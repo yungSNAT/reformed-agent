@@ -1,6 +1,7 @@
 struct ThreadRenameAdapter {
     messages: Arc<Mutex<Vec<(String, String)>>>,
     renames: Arc<Mutex<Vec<(String, String)>>>,
+    rename_error: Option<&'static str>,
 }
 
 #[async_trait::async_trait]
@@ -49,7 +50,10 @@ impl PlatformAdapter for ThreadRenameAdapter {
             .lock()
             .unwrap()
             .push((thread_id.to_string(), title.to_string()));
-        Ok(true)
+        match self.rename_error {
+            Some(error) => Err(GatewayError::Platform(error.into())),
+            None => Ok(true),
+        }
     }
 
     fn is_running(&self) -> bool {
@@ -955,30 +959,46 @@ async fn gateway_compress_command_emits_summary_without_warning() {
 
 #[tokio::test]
 async fn gateway_context_compaction_keeps_short_history_and_rejects_stale_generation() {
+    let sent = Arc::new(Mutex::new(Vec::new()));
     let sessions = Arc::new(SessionManager::new(SessionConfig::default()));
-    let gw = Gateway::new(
-        sessions.clone(),
-        DmManager::with_pair_behavior(),
-        GatewayConfig::default(),
-    );
+    let mut dm = DmManager::with_pair_behavior();
+    dm.authorize_user("user1");
+    let gw = Gateway::new(sessions.clone(), dm, GatewayConfig::default());
+    gw.register_adapter("test", Arc::new(TestAdapter { messages: sent.clone() })).await;
+    let incoming = IncomingMessage {
+        chat_id: "compaction-short".into(),
+        ..test_incoming("/compress")
+    };
     let admission = sessions
-        .admit_session("test", "compaction-short", "user", None)
+        .admit_session(&incoming.platform, &incoming.chat_id, &incoming.user_id, None)
         .await
         .unwrap();
-    let key = sessions.compose_session_key("test", "compaction-short", "user");
+    let key = sessions.compose_session_key(&incoming.platform, &incoming.chat_id, &incoming.user_id);
     let history = [Message::system("Drafting instructions"), Message::user("Review this draft")];
     for message in &history {
         sessions.add_message(&key, message.clone()).await;
     }
     let outcome = gw.compress_context(&key, &admission.generation, 2).await;
     assert!(matches!(outcome, Some(CompressionOutcome::Unchanged)));
+    gw.route_message(&incoming).await.unwrap();
     assert_eq!(sessions.get_messages(&key).await, history);
 
     sessions.reset_session(&key).await;
     let new_message = Message::user("Start a new draft");
     sessions.add_message(&key, new_message.clone()).await;
     assert!(gw.compress_context(&key, &admission.generation, 0).await.is_none());
+    assert!(gw.apply_command_result(
+        &incoming,
+        &key,
+        GatewayCommandResult::CompressContext(String::new()),
+        None,
+        Some(admission.generation),
+    ).await.unwrap());
     assert_eq!(sessions.get_messages(&key).await, [new_message]);
+    assert_eq!(
+        *sent.lock().unwrap(),
+        [(incoming.chat_id, "📦 Context compressed. Removed 0 old messages.".into())],
+    );
 }
 
 #[tokio::test]
@@ -1494,11 +1514,13 @@ async fn gateway_title_command_persists_and_surfaces_session_title() {
 
 #[tokio::test]
 async fn gateway_title_command_mirrors_discord_thread_title() {
+    for rename_error in [None, Some("title service unavailable")] {
     let sent = Arc::new(Mutex::new(Vec::new()));
     let renames = Arc::new(Mutex::new(Vec::new()));
     let adapter = Arc::new(ThreadRenameAdapter {
         messages: sent.clone(),
         renames: renames.clone(),
+        rename_error,
     });
 
     let session_mgr = Arc::new(SessionManager::new(SessionConfig::default()));
@@ -1528,11 +1550,15 @@ async fn gateway_title_command_mirrors_discord_thread_title() {
         *renames.lock().unwrap(),
         vec![("thread-42".to_string(), "Release readiness".to_string())]
     );
-    assert!(sent
-        .lock()
-        .unwrap()
-        .iter()
-        .any(|(_, text)| text == "🏷 Session title set to: Release readiness"));
+    let mut expected = "🏷 Session title set to: Release readiness".to_owned();
+    if let Some(error) = rename_error {
+        expected.push_str(&format!(
+            "\n⚠️ Discord thread title mirror failed: {}",
+            GatewayError::Platform(error.into())
+        ));
+    }
+    assert!(sent.lock().unwrap().iter().any(|(_, text)| text == &expected));
+    }
 }
 
 #[tokio::test]
@@ -1578,15 +1604,24 @@ async fn gateway_sessions_search_matches_title_without_cross_user_leakage() {
         is_dm: true,
     };
     assert!(gw.route_message(&search).await.is_ok());
+    gw.route_message(&IncomingMessage {
+        text: "/sessions search unmatched-fixture".into(),
+        ..search
+    }).await.unwrap();
 
     let msgs = sent.lock().unwrap();
-    let reply = msgs.last().map(|(_, text)| text.as_str()).unwrap_or("");
+    assert_eq!(msgs.len(), 2);
+    let (first_chat_id, reply) = &msgs[0];
+    let (second_chat_id, no_matches) = &msgs[1];
+    assert_eq!(first_chat_id, "chat-search");
+    assert_eq!(second_chat_id, "chat-search");
     assert!(reply.contains("Sessions matching `an94`"));
     assert!(reply.contains("AN-94 Prestige Barrel Build #2"));
     assert!(reply.contains(&target_key));
     assert!(!reply.contains("Filler Build"));
     assert!(!reply.contains("secret"));
     assert!(!reply.contains(&other_key));
+    assert_eq!(no_matches, "📚 No sessions matching `unmatched-fixture` found for your user.");
 }
 
 #[tokio::test]
