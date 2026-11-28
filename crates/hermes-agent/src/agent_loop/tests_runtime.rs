@@ -235,31 +235,41 @@
             _model: Option<&str>,
             _extra_body: Option<&serde_json::Value>,
         ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
-            futures::stream::empty().boxed()
+            futures::stream::iter([
+                Ok(stream_chunk_content("done")),
+                Ok(stream_chunk_finish("stop")),
+            ])
+            .boxed()
         }
     }
 
-    #[test]
-    fn test_self_evolution_skill_counter_ticks_each_iteration() {
-        let mut registry = ToolRegistry::new();
-        registry.register(
-            "skill_manage",
-            ToolSchema::new("skill_manage", "Manage skills", JsonSchema::new("object")),
-            Arc::new(|_args| Ok("{\"success\":true}".to_string())),
-        );
+    #[tokio::test]
+    async fn test_self_evolution_skill_counter_ticks_each_iteration() {
+        for streaming in [false, true] {
+            let mut registry = ToolRegistry::new();
+            registry.register(
+                "skill_manage",
+                ToolSchema::new("skill_manage", "Manage skills", JsonSchema::new("object")),
+                Arc::new(|_args| Ok("{\"success\":true}".to_string())),
+            );
 
-        let config = AgentConfig {
-            skill_creation_nudge_interval: 10,
-            ..AgentConfig::default()
-        };
-        let agent = AgentLoop::new(config, Arc::new(registry), Arc::new(CounterReplyProvider));
-        let rt = tokio::runtime::Runtime::new().expect("runtime");
-        let _ = rt
-            .block_on(agent.run(vec![Message::user("hello")], None))
+            let mut config = AgentConfig {
+                skill_creation_nudge_interval: 10,
+                ..AgentConfig::default()
+            };
+            let _home = isolate_route_learning_home(&mut config);
+            let agent = AgentLoop::new(config, Arc::new(registry), Arc::new(CounterReplyProvider));
+            let messages = vec![Message::user("hello")];
+            if streaming {
+                agent.run_stream(messages, None, Some(Box::new(|_| {}))).await
+            } else {
+                agent.run(messages, None).await
+            }
             .expect("agent run should succeed");
 
-        let counters = agent.evolution_counters.lock().expect("counter lock");
-        assert_eq!(counters.iters_since_skill, 1);
+            let counters = agent.evolution_counters.lock().expect("counter lock");
+            assert_eq!(counters.iters_since_skill, 1, "streaming={streaming}");
+        }
     }
 
     #[test]

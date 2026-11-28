@@ -168,14 +168,19 @@
 
         fn chat_completion_stream(
             &self,
-            _messages: &[Message],
+            messages: &[Message],
             _tools: &[ToolSchema],
             _max_tokens: Option<u32>,
             _temperature: Option<f64>,
             _model: Option<&str>,
             _extra_body: Option<&serde_json::Value>,
         ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
-            futures::stream::empty().boxed()
+            *self.seen_messages.lock().expect("seen messages lock") = messages.to_vec();
+            futures::stream::iter([
+                Ok(stream_chunk_content("done")),
+                Ok(stream_chunk_finish("stop")),
+            ])
+            .boxed()
         }
     }
 
@@ -234,42 +239,53 @@
 
     #[tokio::test]
     async fn ephemeral_system_prompt_is_model_visible_but_not_returned_for_persistence() {
-        let provider = std::sync::Arc::new(CapturingProvider::default());
-        let mut config = AgentConfig {
-            skip_memory: true,
-            skip_context_files: true,
-            ephemeral_system_prompt: Some("ephemeral test-only system prompt".to_string()),
-            ..AgentConfig::default()
-        };
-        let _home = isolate_route_learning_home(&mut config);
-        let agent = AgentLoop::new(
-            config,
-            std::sync::Arc::new(ToolRegistry::new()),
-            provider.clone(),
-        );
-
-        let result = agent
-            .run(vec![Message::user("real question")], Some(Vec::new()))
-            .await
+        let prompt = "ephemeral test-only system prompt";
+        for streaming in [false, true] {
+            let provider = Arc::new(CapturingProvider::default());
+            let mut config = AgentConfig {
+                skip_memory: true,
+                skip_context_files: true,
+                ephemeral_system_prompt: Some(prompt.to_string()),
+                ..AgentConfig::default()
+            };
+            let _home = isolate_route_learning_home(&mut config);
+            let agent = AgentLoop::new(config, Arc::new(ToolRegistry::new()), provider.clone());
+            let messages = vec![Message::user("real question")];
+            let result = if streaming {
+                agent
+                    .run_stream(messages, Some(Vec::new()), Some(Box::new(|_| {})))
+                    .await
+            } else {
+                agent.run(messages, Some(Vec::new())).await
+            }
             .expect("agent run");
 
-        let seen = provider.seen_messages.lock().expect("seen messages lock");
-        let question = seen.iter().position(|m| m.content.as_deref() == Some("real question"));
-        let extra = seen.iter().position(|m| m.content.as_deref() == Some("ephemeral test-only system prompt"));
-        assert!(question.expect("user question") < extra.expect("ephemeral system prompt"));
+            let seen = provider.seen_messages.lock().expect("seen messages lock");
+            let question = seen.iter().position(|message| {
+                message.role == MessageRole::User
+                    && message.content.as_deref() == Some("real question")
+            });
+            let extra = seen.iter().position(|message| {
+                message.role == MessageRole::System && message.content.as_deref() == Some(prompt)
+            });
+            assert!(
+                question.expect("user question") < extra.expect("ephemeral system prompt"),
+                "streaming={streaming}"
+            );
 
-        assert!(!result
-            .messages
-            .iter()
-            .any(|m| m.content.as_deref() == Some("ephemeral test-only system prompt")));
-        assert!(result
-            .messages
-            .iter()
-            .any(|m| m.content.as_deref() == Some("real question")));
-        assert!(result
-            .messages
-            .iter()
-            .any(|m| m.content.as_deref() == Some("done")));
+            assert!(!result
+                .messages
+                .iter()
+                .any(|m| m.content.as_deref() == Some(prompt)));
+            assert!(result
+                .messages
+                .iter()
+                .any(|m| m.content.as_deref() == Some("real question")));
+            assert!(result
+                .messages
+                .iter()
+                .any(|m| m.content.as_deref() == Some("done")));
+        }
     }
 
     #[test]
