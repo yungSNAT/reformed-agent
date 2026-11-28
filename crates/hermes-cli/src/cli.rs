@@ -1190,6 +1190,30 @@ pub struct Cli {
     /// Ignore local instruction/rules context injection (AGENTS.md/SOUL.md/etc.) for this run.
     #[arg(long, global = true)]
     pub ignore_rules: bool,
+
+    #[command(flatten)]
+    pub run_limits: RunLimitArgs,
+}
+
+/// Limits on one query run (`-z` / `chat --query`). A run one of them stops exits 3.
+#[derive(Debug, Clone, Copy, Default, Args)]
+pub struct RunLimitArgs {
+    /// Stop a query run (`-z` / `chat --query`) after N model turns and exit 3. Overrides
+    /// `max_turns` and `HERMES_MAX_TURNS_UNLIMITED`; 0 means no limit, as in config.
+    #[arg(long, global = true, value_name = "N")]
+    pub max_turns: Option<u32>,
+
+    /// Stop a query run (`-z` / `chat --query`) once its estimated spend reaches USD and exit 3.
+    /// Overrides `agent.max_session_cost_usd`; 0 means no cap, as in config.
+    #[arg(long, global = true, value_name = "USD", value_parser = parse_max_cost)]
+    pub max_cost: Option<f64>,
+}
+
+fn parse_max_cost(raw: &str) -> Result<f64, String> {
+    raw.parse::<f64>()
+        .ok()
+        .filter(|usd| usd.is_finite() && *usd >= 0.0)
+        .ok_or_else(|| format!("`{raw}` is not a non-negative number of US dollars"))
 }
 
 impl Cli {

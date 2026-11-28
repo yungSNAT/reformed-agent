@@ -208,6 +208,15 @@ fn print_app_oneshot_result(app: &App) {
     }
 }
 
+/// Exit 3 after `--max-turns` or `--max-cost` stopped a query run; no other query-run outcome
+/// uses 3 (`gateway ensure` keeps upstream's own codes).
+fn exit_on_run_limit(stop: Option<String>) {
+    if let Some(line) = stop {
+        eprintln!("{line}");
+        std::process::exit(3);
+    }
+}
+
 async fn handle_local_slash_query(cli: Cli, query: &str) -> Result<bool, AgentError> {
     if !query_is_local_slash_command(query) {
         return Ok(false);

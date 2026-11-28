@@ -779,3 +779,29 @@ fn cli_parse_skills_blank_slate_flags() {
         _ => panic!("Expected Skills opt-in command"),
     }
 }
+
+#[test]
+fn cli_parse_run_limit_flags() {
+    let cli = Cli::try_parse_from([
+        "hermes",
+        "-z",
+        "go",
+        "--max-turns",
+        "2",
+        "--max-cost",
+        "0.25",
+    ])
+    .unwrap();
+    assert_eq!(cli.run_limits.max_turns, Some(2));
+    assert_eq!(cli.run_limits.max_cost, Some(0.25));
+    let cli = Cli::try_parse_from(["hermes", "chat", "--query", "go", "--max-cost", "0"]).unwrap();
+    assert_eq!(cli.run_limits.max_cost, Some(0.0));
+    assert_eq!(cli.run_limits.max_turns, None);
+    for bad in ["NaN", "-1", "inf", "abc", ""] {
+        let flag = format!("--max-cost={bad}");
+        let err = Cli::try_parse_from(["hermes", "-z", "go", flag.as_str()]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation, "{bad}");
+    }
+    let err = Cli::try_parse_from(["hermes", "-z", "go", "--max-turns=-1"]).unwrap_err();
+    assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
+}

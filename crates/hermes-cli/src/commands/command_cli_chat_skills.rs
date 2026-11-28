@@ -72,7 +72,8 @@ pub fn read_chat_query(
     Ok(Some(text.to_string()))
 }
 
-/// Handle `hermes chat [--query ...] [--preload-skill ...] [--yolo]`.
+/// Handle `hermes chat [--query ...] [--preload-skill ...] [--yolo]`. A query run that
+/// `run_limits` stopped returns the line to print on stderr before exiting 3.
 pub async fn handle_cli_chat(
     query: Option<String>,
     preload_skill: Option<String>,
@@ -80,7 +81,8 @@ pub async fn handle_cli_chat(
     model_override: Option<String>,
     provider_override: Option<String>,
     allow_tools_flag: bool,
-) -> Result<(), hermes_core::AgentError> {
+    run_limits: crate::cli::RunLimitArgs,
+) -> Result<Option<String>, hermes_core::AgentError> {
     use crate::runtime_tool_wiring::{
         connect_configured_mcp_servers, wire_cron_scheduler_backend, wire_stdio_clarify_backend,
     };
@@ -102,6 +104,14 @@ pub async fn handle_cli_chat(
 
     if yolo {
         config.approval.require_approval = false;
+    }
+    if let Some(turns) = run_limits.max_turns {
+        config.max_turns = turns;
+        // The loop reads this variable itself, so it would lift the flag's limit.
+        std::env::remove_var("HERMES_MAX_TURNS_UNLIMITED");
+    }
+    if let Some(usd) = run_limits.max_cost {
+        config.agent.max_session_cost_usd = Some(usd);
     }
 
     let query_mode = query.is_some();
@@ -263,13 +273,37 @@ pub async fn handle_cli_chat(
                 use std::io::Write as _;
                 let _ = writeln!(std::io::stderr(), "{warning}");
             }
+            return Ok(run_limit_stop(run_limits, &outcome.result));
         }
         None => {
             println!("Starting interactive chat session...");
             println!("(Use `hermes` for the default interactive TUI)");
         }
     }
-    Ok(())
+    Ok(None)
+}
+
+/// The stderr line when a limit set by `--max-turns` or `--max-cost` stopped the run. The
+/// loop's own checks stop it; this reads which one did, as the embedding facade's `Ending` does.
+fn run_limit_stop(
+    limits: crate::cli::RunLimitArgs,
+    result: &hermes_core::AgentResult,
+) -> Option<String> {
+    if result.finished_naturally || result.interrupted {
+        return None;
+    }
+    if let Some(usd) = limits.max_cost.filter(|usd| *usd > 0.0) {
+        let spent = result.session_cost_usd.unwrap_or(0.0);
+        if spent >= usd {
+            return Some(format!(
+                "Stopped: --max-cost {usd} reached (estimated spend ${spent:.4})."
+            ));
+        }
+    }
+    limits
+        .max_turns
+        .filter(|turns| *turns > 0 && result.total_turns >= *turns)
+        .map(|turns| format!("Stopped: --max-turns {turns} reached."))
 }
 
 /// Handle `hermes skills [action] [name] [--extra ...]`.

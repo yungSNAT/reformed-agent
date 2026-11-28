@@ -135,12 +135,16 @@ Per-run overrides (no mutation to `~/.hermes/config.yaml`):
 |---|---|---|
 | `-m` / `--model <model>` | `HERMES_INFERENCE_MODEL` | Override the model for this run |
 | `--provider <provider>` | `HERMES_INFERENCE_PROVIDER` | Override the provider for this run |
+| `--max-turns <N>` | none | Stop after N model turns; overrides `max_turns` and `HERMES_MAX_TURNS_UNLIMITED` (0: no limit) |
+| `--max-cost <USD>` | none | Stop once the estimated spend reaches USD; overrides `agent.max_session_cost_usd` (0: no cap) |
 
 ```bash
 hermes -z "…" --provider openrouter --model openai/gpt-5.5
 # or:
 HERMES_INFERENCE_MODEL=anthropic/claude-sonnet-4.6 hermes -z "…"
 ```
+
+When `--max-turns` or `--max-cost` stops the run, the reply so far is still printed, one stderr line names the limit and the exit code is 3. Otherwise `-z` exits 0 when the run ends (a limit set only in config included), 1 on an error and 2 on a usage error such as `--max-cost NaN`. Both flags also apply to `hermes chat -q`.
 
 Same agent, same tools, same skills — just strips every interactive / cosmetic layer. If you need tool output in the transcript too, use `hermes chat -q` instead; `-z` is explicitly for "I only want the final answer".
 

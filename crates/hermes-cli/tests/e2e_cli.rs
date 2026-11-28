@@ -551,6 +551,20 @@ async fn run_oneshot_against_mock(
     body: serde_json::Value,
     stderr: std::process::Stdio,
 ) -> (tempfile::TempDir, std::process::Output) {
+    run_oneshot_with(dir, env, &[], "", status, body, stderr).await
+}
+
+/// [`run_oneshot_against_mock`] with `args` after the prompt and `config` appended to
+/// `config.yaml`.
+async fn run_oneshot_with(
+    dir: tempfile::TempDir,
+    env: &'static [(&'static str, &'static str)],
+    args: &'static [&'static str],
+    config: &'static str,
+    status: u16,
+    body: serde_json::Value,
+    stderr: std::process::Stdio,
+) -> (tempfile::TempDir, std::process::Output) {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -572,7 +586,7 @@ llm_providers:
     discover_models: false
     models:
       deterministic: {{}}
-"#,
+{config}"#,
             server.uri()
         ),
     )
@@ -586,6 +600,7 @@ llm_providers:
             .env_remove("HERMES_QUORUM_AUTO_ARM")
             .envs(env.iter().copied())
             .args(["-z", "where did the heron nest"])
+            .args(args)
             .stderr(stderr)
             .output()
             .expect("run hermes")
@@ -873,4 +888,151 @@ async fn e2e_cli_memory_setup_previews_and_saves_self_hosted_configuration() {
     assert_eq!(config["host"], host);
     assert_eq!(config["base_url"], host);
     server.verify().await;
+}
+
+/// A reply asking for one more `read_file` call; 400,000 prompt tokens at the gpt-4o rate
+/// cost about $1.
+fn read_again_reply() -> serde_json::Value {
+    serde_json::json!({
+        "id": "chatcmpl-read-again",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "gpt-4o",
+        "choices": [{
+            "index": 0,
+            "message": {
+                "role": "assistant",
+                "content": "still reading",
+                "tool_calls": [{
+                    "id": "call-read",
+                    "type": "function",
+                    "function": {"name": "read_file", "arguments": "{\"path\":\"notes.txt\"}"}
+                }]
+            },
+            "finish_reason": "tool_calls"
+        }],
+        "usage": {"prompt_tokens": 400_000, "completion_tokens": 1, "total_tokens": 400_001}
+    })
+}
+
+fn home_with_notes() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::write(
+        dir.path().join("notes.txt"),
+        "the heron nests by the weir\n",
+    )
+    .expect("notes");
+    dir
+}
+
+fn tool_runs(output: &std::process::Output) -> usize {
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|line| line.contains("read_file") && line.contains(" done"))
+        .count()
+}
+
+fn last_stderr_line(output: &std::process::Output) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    stderr.lines().last().unwrap_or_default().to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_max_turns_flag_stops_the_run_with_exit_3() {
+    // The flag beats the configured limit (1) and the unlimited-turns override; the
+    // --max-cost backstop ends a run that ignores the flag at turn 5 instead of never.
+    let (_dir, output) = run_oneshot_with(
+        home_with_notes(),
+        &[
+            ("HERMES_MAX_TURNS", "1"),
+            ("HERMES_MAX_TURNS_UNLIMITED", "1"),
+        ],
+        &["--max-turns", "2", "--max-cost", "4.5"],
+        "",
+        200,
+        read_again_reply(),
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert_eq!(last_stderr_line(&output), "Stopped: --max-turns 2 reached.");
+    assert_eq!(tool_runs(&output), 2, "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).ends_with("still reading\n"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_max_cost_flag_stops_the_run_with_exit_3() {
+    let (_dir, output) = run_oneshot_with(
+        home_with_notes(),
+        &[],
+        &["--max-cost", "0.5"],
+        "agent:\n  max_session_cost_usd: 1000\n",
+        200,
+        read_again_reply(),
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let line = last_stderr_line(&output);
+    assert!(
+        line.starts_with("Stopped: --max-cost 0.5 reached (estimated spend $"),
+        "{line}"
+    );
+    assert_eq!(tool_runs(&output), 0, "{output:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_run_limit_flags_leave_a_finished_run_at_exit_0() {
+    let (_dir, output) = run_oneshot_with(
+        tempfile::tempdir().expect("tempdir"),
+        &[],
+        &["--max-turns", "3", "--max-cost", "5"],
+        "",
+        200,
+        oneshot_reply(),
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "under the willow bridge\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_run_limit_flags_refuse_the_app_runtime() {
+    let (_dir, output) = run_oneshot_with(
+        tempfile::tempdir().expect("tempdir"),
+        &[("HERMES_ONESHOT_APP_RUNTIME", "1")],
+        &["--max-turns", "2"],
+        "",
+        200,
+        oneshot_reply(),
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(last_stderr_line(&output).contains("--max-turns and --max-cost do not apply"));
+    assert!(output.stdout.is_empty(), "{output:?}");
+}
+
+#[test]
+fn e2e_cli_bad_run_limit_values_are_usage_errors() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for bad in [
+        "--max-cost=NaN",
+        "--max-cost=-0.5",
+        "--max-cost=ten",
+        "--max-turns=two",
+    ] {
+        let assert = Command::cargo_bin("hermes")
+            .expect("hermes binary")
+            .env("HERMES_HOME", dir.path())
+            .args(["-z", "where did the heron nest", bad])
+            .assert()
+            .code(2);
+        let stderr = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
+        assert!(stderr.contains("invalid value"), "{bad}: {stderr}");
+    }
 }

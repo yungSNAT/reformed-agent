@@ -188,6 +188,7 @@ async fn run_main() {
     let global_model_override = cli.model.clone();
     let global_provider_override = cli.provider.clone();
     let global_allow_tools_override = cli.allow_tools;
+    let global_run_limits = cli.run_limits;
     let oneshot_auth_model_hint = global_model_override.clone().or_else(|| {
         load_config(cli.config_dir.as_deref())
             .ok()
@@ -235,6 +236,10 @@ async fn run_main() {
             }
         }
         if oneshot_should_use_app_runtime(&prompt) {
+            if global_run_limits.max_turns.is_some() || global_run_limits.max_cost.is_some() {
+                eprintln!("Error: --max-turns and --max-cost do not apply to one-shot runs that HERMES_ONESHOT_APP_RUNTIME or HERMES_QUORUM_AUTO_ARM sends to the app runtime. Unset them to use the flags.");
+                std::process::exit(1);
+            }
             let mut app = match App::new(cli.clone()).await {
                 Ok(app) => app,
                 Err(err) => {
@@ -259,6 +264,7 @@ async fn run_main() {
             global_model_override.clone(),
             global_provider_override.clone(),
             global_allow_tools_override,
+            global_run_limits,
         )
         .await;
         if let Err(err) = &result {
@@ -301,6 +307,7 @@ async fn run_main() {
                     global_model_override.clone(),
                     global_provider_override.clone(),
                     global_allow_tools_override,
+                    global_run_limits,
                 )
                 .await;
                 if let Err(retry_err) = &result {
@@ -357,6 +364,7 @@ async fn run_main() {
                                     global_model_override.clone(),
                                     global_provider_override.clone(),
                                     global_allow_tools_override,
+                                    global_run_limits,
                                 )
                                 .await;
                             }
@@ -365,7 +373,7 @@ async fn run_main() {
                 }
             }
         }
-        if let Err(e) = result {
+        if let Err(e) = result.map(exit_on_run_limit) {
             eprintln!("Error: {}", e);
             std::process::exit(1);
         }
@@ -406,8 +414,10 @@ async fn run_main() {
                             global_model_override.clone(),
                             global_provider_override.clone(),
                             global_allow_tools_override,
+                            global_run_limits,
                         )
                         .await
+                        .map(exit_on_run_limit)
                     }
                     Err(err) => Err(err),
                 }
@@ -419,8 +429,10 @@ async fn run_main() {
                     global_model_override.clone(),
                     global_provider_override.clone(),
                     global_allow_tools_override,
+                    global_run_limits,
                 )
                 .await
+                .map(exit_on_run_limit)
             }
         }
         CliCommand::Model(ModelArgs {
