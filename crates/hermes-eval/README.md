@@ -39,6 +39,15 @@ cargo run -p hermes-eval --bin hermes-bench -- \
 
 Use the same manifest with `--rollout agent` for live interactive behavior checks.
 
+## Concurrent session memory
+
+On Linux, `session_memory` starts N one-shot sessions at once against a local mock provider and prints the peak and median of their summed resident memory as JSON. The config template's `{base_url}` becomes the mock's URL; the command after `--` can be any agent that reads `config.yaml` from `HERMES_HOME`:
+
+```bash
+cargo run --release -p hermes-eval --example session_memory -- --sessions 5 --delay-ms 2000 \
+  --config config.yaml --work /tmp/session-memory -- target/release/hermes-agent-ultra -z 'Reply with ok.'
+```
+
 ## Dataset Format
 
 Datasets are `.toml` or `.json` files with:
