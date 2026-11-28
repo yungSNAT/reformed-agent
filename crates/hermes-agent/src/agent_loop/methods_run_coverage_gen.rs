@@ -96,6 +96,7 @@ async fn context_expansion_skips_non_string_acp_text_and_expands_the_following_p
 struct TurnBudgetProvider {
     streams: std::sync::atomic::AtomicUsize,
     summaries: std::sync::atomic::AtomicUsize,
+    rate_limit_started: Option<tokio::sync::Notify>,
 }
 
 #[async_trait::async_trait]
@@ -110,6 +111,12 @@ impl LlmProvider for TurnBudgetProvider {
         _extra_body: Option<&Value>,
     ) -> Result<LlmResponse, AgentError> {
         self.summaries.fetch_add(1, Ordering::Relaxed);
+        if let Some(started) = &self.rate_limit_started {
+            started.notify_one();
+            return Err(AgentError::RateLimited {
+                retry_after_secs: None,
+            });
+        }
         assert!(tools.is_empty(), "the final summary must not ask for tools");
         assert!(messages.iter().any(|message| {
             message.role == MessageRole::System
@@ -245,4 +252,33 @@ async fn interrupt_before_streaming_preserves_user_message_without_calling_provi
     }));
     assert_eq!(provider.streams.load(Ordering::Relaxed), 0);
     assert_eq!(provider.summaries.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn interrupt_after_rate_limit_preserves_the_user_message() {
+    let home = tempfile::tempdir().unwrap();
+    let provider = Arc::new(TurnBudgetProvider {
+        rate_limit_started: Some(tokio::sync::Notify::new()),
+        ..TurnBudgetProvider::default()
+    });
+    let started = provider.rate_limit_started.as_ref().unwrap();
+    let agent = turn_budget_agent(home.path(), provider.clone());
+    let prompt = "Record the nest.";
+    let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(agent.run(vec![Message::user(prompt)], None), async {
+            started.notified().await;
+            agent.interrupt.interrupt(None);
+        })
+    })
+    .await
+    .expect("run and interrupt finished");
+    let result = result.expect("interrupt returns a partial result");
+
+    assert!(result.interrupted);
+    assert!(!result.finished_naturally);
+    assert!(result.messages.iter().any(|message| {
+        message.role == MessageRole::User && message.content.as_deref() == Some(prompt)
+    }));
+    assert_eq!(provider.summaries.load(Ordering::Relaxed), 1);
+    assert_eq!(provider.streams.load(Ordering::Relaxed), 0);
 }
