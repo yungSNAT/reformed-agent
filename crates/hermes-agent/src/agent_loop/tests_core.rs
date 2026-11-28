@@ -141,6 +141,16 @@
         assert!(config.prefill_messages.is_empty());
     }
 
+    fn record_stream_text() -> (Arc<Mutex<String>>, impl Fn(StreamChunk) + Send + Sync + 'static) {
+        let text = Arc::new(Mutex::new(String::new()));
+        let recorded = Arc::clone(&text);
+        (text, move |chunk: StreamChunk| {
+            if let Some(content) = chunk.delta.and_then(|delta| delta.content) {
+                recorded.lock().expect("stream text lock").push_str(&content);
+            }
+        })
+    }
+
     #[derive(Default)]
     struct CapturingProvider {
         seen_messages: Mutex<Vec<Message>>,
@@ -251,14 +261,19 @@
             let _home = isolate_route_learning_home(&mut config);
             let agent = AgentLoop::new(config, Arc::new(ToolRegistry::new()), provider.clone());
             let messages = vec![Message::user("real question")];
+            let (stream_text, on_chunk) = record_stream_text();
             let result = if streaming {
                 agent
-                    .run_stream(messages, Some(Vec::new()), Some(Box::new(|_| {})))
+                    .run_stream(messages, Some(Vec::new()), Some(Box::new(on_chunk)))
                     .await
             } else {
                 agent.run(messages, Some(Vec::new())).await
             }
             .expect("agent run");
+            assert_eq!(
+                stream_text.lock().expect("stream text lock").as_str(),
+                if streaming { "done" } else { "" }
+            );
 
             let seen = provider.seen_messages.lock().expect("seen messages lock");
             let question = seen.iter().position(|message| {

@@ -260,12 +260,18 @@
             let _home = isolate_route_learning_home(&mut config);
             let agent = AgentLoop::new(config, Arc::new(registry), Arc::new(CounterReplyProvider));
             let messages = vec![Message::user("hello")];
-            if streaming {
-                agent.run_stream(messages, None, Some(Box::new(|_| {}))).await
+            let (stream_text, on_chunk) = record_stream_text();
+            let result = if streaming {
+                agent.run_stream(messages, None, Some(Box::new(on_chunk))).await
             } else {
                 agent.run(messages, None).await
             }
             .expect("agent run should succeed");
+            assert!(result.finished_naturally);
+            assert_eq!(
+                stream_text.lock().expect("stream text lock").as_str(),
+                if streaming { "done" } else { "" }
+            );
 
             let counters = agent.evolution_counters.lock().expect("counter lock");
             assert_eq!(counters.iters_since_skill, 1, "streaming={streaming}");
