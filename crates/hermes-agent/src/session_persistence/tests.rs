@@ -361,6 +361,46 @@ fn unrepairable_sessions_db_fails_safely_with_backup() {
 }
 
 #[test]
+fn session_schema_migrations_report_read_only_errors() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE sessions (id TEXT PRIMARY KEY);
+         INSERT INTO sessions VALUES ('fixture');
+         PRAGMA query_only = ON;",
+    )
+    .unwrap();
+
+    for (column, result) in [
+        (
+            "title",
+            SessionPersistence::ensure_text_column(&conn, "sessions", "title"),
+        ),
+        (
+            "spent_usd",
+            SessionPersistence::ensure_numeric_column(&conn, "sessions", "spent_usd", "REAL"),
+        ),
+    ] {
+        assert!(matches!(
+            result,
+            Err(AgentError::Io(message))
+                if message.starts_with(&format!("Failed to migrate sessions.{column}:"))
+        ));
+    }
+    let id: String = conn
+        .query_row("SELECT id FROM sessions", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(id, "fixture");
+    let columns: u32 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('sessions')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(columns, 1);
+}
+
+#[test]
 fn sessions_backup_keeps_the_database_and_readable_sidecar() {
     let tmp = tempfile::tempdir().unwrap();
     let sp = SessionPersistence::new(tmp.path());
