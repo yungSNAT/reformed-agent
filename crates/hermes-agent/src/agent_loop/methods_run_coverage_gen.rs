@@ -96,7 +96,7 @@ async fn context_expansion_skips_non_string_acp_text_and_expands_the_following_p
 struct TurnBudgetProvider {
     streams: std::sync::atomic::AtomicUsize,
     summaries: std::sync::atomic::AtomicUsize,
-    rate_limit_started: Option<tokio::sync::Notify>,
+    rate_limit: bool,
 }
 
 #[async_trait::async_trait]
@@ -111,8 +111,7 @@ impl LlmProvider for TurnBudgetProvider {
         _extra_body: Option<&Value>,
     ) -> Result<LlmResponse, AgentError> {
         self.summaries.fetch_add(1, Ordering::Relaxed);
-        if let Some(started) = &self.rate_limit_started {
-            started.notify_one();
+        if self.rate_limit {
             return Err(AgentError::RateLimited {
                 retry_after_secs: None,
             });
@@ -254,25 +253,32 @@ async fn interrupt_before_streaming_preserves_user_message_without_calling_provi
     assert_eq!(provider.summaries.load(Ordering::Relaxed), 0);
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn interrupt_after_rate_limit_preserves_the_user_message() {
     let home = tempfile::tempdir().unwrap();
     let provider = Arc::new(TurnBudgetProvider {
-        rate_limit_started: Some(tokio::sync::Notify::new()),
+        rate_limit: true,
         ..TurnBudgetProvider::default()
     });
-    let started = provider.rate_limit_started.as_ref().unwrap();
-    let agent = turn_budget_agent(home.path(), provider.clone());
+    let mut agent = turn_budget_agent(home.path(), provider.clone());
+    agent.config.retry.base_delay_ms = 1;
+    let interrupt = agent.interrupt.clone();
+    let agent = agent.with_callbacks(AgentCallbacks {
+        status_callback: Some(Arc::new(move |kind, message| {
+            if kind == "lifecycle" && message.starts_with("LLM API retry in ") {
+                interrupt.interrupt(None);
+            }
+        })),
+        ..AgentCallbacks::default()
+    });
     let prompt = "Record the nest.";
-    let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        tokio::join!(agent.run(vec![Message::user(prompt)], None), async {
-            started.notified().await;
-            agent.interrupt.interrupt(None);
-        })
-    })
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        agent.run(vec![Message::user(prompt)], None),
+    )
     .await
-    .expect("run and interrupt finished");
-    let result = result.expect("interrupt returns a partial result");
+    .expect("run finished")
+    .expect("interrupt returns a partial result");
 
     assert!(result.interrupted);
     assert!(!result.finished_naturally);
