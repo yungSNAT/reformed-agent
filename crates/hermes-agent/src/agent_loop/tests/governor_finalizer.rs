@@ -442,10 +442,11 @@ fn turn_tool_preparation_keeps_only_calls_the_history_can_use() {
     assert!(review.get_messages()[assistant_idx..]
         .iter()
         .all(|message| message.tool_calls.is_none()));
-    assert!(review
-        .get_messages()
-        .last()
-        .and_then(|message| message.content.as_deref())
+    let retry = review.get_messages().last().unwrap();
+    assert_eq!(retry.role, MessageRole::System);
+    assert!(retry
+        .content
+        .as_deref()
         .is_some_and(|text| text.contains("policy filtered this turn")));
 
     let mut mail = ContextManager::new(100_000);
@@ -461,13 +462,18 @@ fn turn_tool_preparation_keeps_only_calls_the_history_can_use() {
     assert!(agent
         .prepare_turn_tool_calls(&mutation, &mut mail, assistant_idx, &mut budget)
         .is_none());
-    assert!(mail.get_messages()[assistant_idx..]
-        .iter()
-        .all(|message| message.tool_calls.is_none()));
-    assert!(mail
-        .get_messages()
-        .last()
-        .and_then(|message| message.content.as_deref())
+    let redirect = &mail.get_messages()[assistant_idx..];
+    assert_eq!(redirect.len(), 2);
+    assert!(redirect.iter().all(|message| message.tool_calls.is_none()));
+    assert_eq!(redirect[0].role, MessageRole::System);
+    assert!(redirect[0]
+        .content
+        .as_deref()
+        .is_some_and(|text| text.contains("Google Workspace auth blocker already observed")));
+    assert_eq!(redirect[1].role, MessageRole::User);
+    assert!(redirect[1]
+        .content
+        .as_deref()
         .is_some_and(|text| text.contains("Final-answer the exact Google Workspace auth blocker")));
 }
 
