@@ -109,19 +109,6 @@ One-shot query:
 hermes-ultra chat --query "summarize this repository"
 ```
 
-A one-shot run (`-z "<prompt>"` or `chat --query`) can be capped for that run alone. `--max-turns <N>` overrides `max_turns` and `HERMES_MAX_TURNS_UNLIMITED`; `--max-cost <USD>` overrides `agent.max_session_cost_usd` and must be a non-negative number. 0 lifts either limit, as it does in config. When a flag's limit stops the run, the reply so far is still printed and stderr names the limit:
-
-```bash
-hermes-ultra -z "fix the failing test" --max-turns 20 --max-cost 0.50
-```
-
-| Exit code | One-shot outcome |
-| --- | --- |
-| 0 | Finished, or stopped by a limit set only in config |
-| 1 | Error, including the flags under `HERMES_ONESHOT_APP_RUNTIME` or `HERMES_QUORUM_AUTO_ARM`, which they do not cover |
-| 2 | Usage error, such as `--max-cost NaN` |
-| 3 | Stopped by `--max-turns` or `--max-cost` |
-
 Gateway mode, in the foreground. Without chat platforms the gateway serves only cron jobs and HTTP webhooks; `hermes-ultra gateway setup` enables platforms:
 
 ```bash
