@@ -1,6 +1,6 @@
 use super::*;
 use hermes_core::time::rfc3339;
-use hermes_core::Message;
+use hermes_core::{FunctionCall, Message, ToolCall};
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::params;
 
@@ -575,17 +575,35 @@ fn test_save_session_log() {
     let tmp = tempfile::tempdir().unwrap();
     let sp = SessionPersistence::new(tmp.path());
 
-    let messages = vec![Message::user("What is 2+2?"), Message::assistant("4")];
+    let messages = [
+        Message::system("Use an arithmetic tool."),
+        Message::user("What is 2+2?"),
+        Message::assistant_with_tool_calls(
+            None,
+            vec![ToolCall {
+                id: "sum-1".into(),
+                function: FunctionCall {
+                    name: "sum".into(),
+                    arguments: r#"{"a":2,"b":2}"#.into(),
+                },
+                extra_content: None,
+            }],
+        ),
+        Message::tool_result("sum-1", "4"),
+    ];
 
     let path = sp
         .save_session_log("log-test", &messages, Some("gpt-4o"))
         .unwrap();
 
-    assert!(path.exists());
     let content = std::fs::read_to_string(&path).unwrap();
-    assert!(content.contains("What is 2+2?"));
-    assert!(content.contains("👤 User"));
-    assert!(content.contains("🤖 Assistant"));
+    assert!(content.starts_with("# Session: log-test\n\nModel: gpt-4o\n"));
+    assert!(content.contains("### 🔧 System\n\nUse an arithmetic tool."));
+    assert!(content.contains("### 👤 User\n\nWhat is 2+2?"));
+    assert!(content.contains(concat!(
+        "### 🤖 Assistant\n\n**Tool call:** ",
+        "`sum({\"a\":2,\"b\":2})`\n\n### 🔨 Tool\n\n4",
+    )));
 }
 
 #[test]
