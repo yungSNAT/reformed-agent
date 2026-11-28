@@ -964,13 +964,24 @@ async fn gateway_context_compaction_keeps_short_history_and_rejects_stale_genera
     let mut dm = DmManager::with_pair_behavior();
     dm.authorize_user("user1");
     let gw = Gateway::new(sessions.clone(), dm, GatewayConfig::default());
-    gw.register_adapter("test", Arc::new(TestAdapter { messages: sent.clone() })).await;
+    gw.register_adapter(
+        "test",
+        Arc::new(TestAdapter {
+            messages: sent.clone(),
+        }),
+    )
+    .await;
     let incoming = IncomingMessage {
         chat_id: "compaction-short".into(),
         ..test_incoming("/compress")
     };
     let admission = sessions
-        .admit_session(&incoming.platform, &incoming.chat_id, &incoming.user_id, None)
+        .admit_session(
+            &incoming.platform,
+            &incoming.chat_id,
+            &incoming.user_id,
+            None,
+        )
         .await
         .unwrap();
     let key = sessions.compose_session_key(&incoming.platform, &incoming.chat_id, &incoming.user_id);
@@ -980,25 +991,34 @@ async fn gateway_context_compaction_keeps_short_history_and_rejects_stale_genera
     }
     let outcome = gw.compress_context(&key, &admission.generation, 2).await;
     assert!(matches!(outcome, Some(CompressionOutcome::Unchanged)));
+    assert_eq!(sessions.get_messages(&key).await, history);
+
     gw.route_message(&incoming).await.unwrap();
     assert_eq!(sessions.get_messages(&key).await, history);
+    assert_eq!(
+        *sent.lock().unwrap(),
+        [(
+            incoming.chat_id.clone(),
+            "📦 Context compressed. Removed 0 old messages.".into(),
+        )],
+    );
 
     sessions.reset_session(&key).await;
     let new_message = Message::user("Start a new draft");
     sessions.add_message(&key, new_message.clone()).await;
     assert!(gw.compress_context(&key, &admission.generation, 0).await.is_none());
-    assert!(gw.apply_command_result(
-        &incoming,
-        &key,
-        GatewayCommandResult::CompressContext(String::new()),
-        None,
-        Some(admission.generation),
-    ).await.unwrap());
+    assert!(gw
+        .apply_command_result(
+            &incoming,
+            &key,
+            GatewayCommandResult::CompressContext(String::new()),
+            None,
+            Some(admission.generation),
+        )
+        .await
+        .unwrap());
     assert_eq!(sessions.get_messages(&key).await, [new_message]);
-    assert_eq!(
-        *sent.lock().unwrap(),
-        [(incoming.chat_id, "📦 Context compressed. Removed 0 old messages.".into())],
-    );
+    assert_eq!(sent.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -1515,49 +1535,49 @@ async fn gateway_title_command_persists_and_surfaces_session_title() {
 #[tokio::test]
 async fn gateway_title_command_mirrors_discord_thread_title() {
     for rename_error in [None, Some("title service unavailable")] {
-    let sent = Arc::new(Mutex::new(Vec::new()));
-    let renames = Arc::new(Mutex::new(Vec::new()));
-    let adapter = Arc::new(ThreadRenameAdapter {
-        messages: sent.clone(),
-        renames: renames.clone(),
-        rename_error,
-    });
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let renames = Arc::new(Mutex::new(Vec::new()));
+        let adapter = Arc::new(ThreadRenameAdapter {
+            messages: sent.clone(),
+            renames: renames.clone(),
+            rename_error,
+        });
 
-    let session_mgr = Arc::new(SessionManager::new(SessionConfig::default()));
-    let mut dm_manager = DmManager::with_pair_behavior();
-    dm_manager.authorize_user("user1");
-    let gw = Gateway::new(session_mgr.clone(), dm_manager, GatewayConfig::default());
-    gw.register_adapter("discord", adapter).await;
+        let session_mgr = Arc::new(SessionManager::new(SessionConfig::default()));
+        let mut dm_manager = DmManager::with_pair_behavior();
+        dm_manager.authorize_user("user1");
+        let gw = Gateway::new(session_mgr.clone(), dm_manager, GatewayConfig::default());
+        gw.register_adapter("discord", adapter).await;
 
-    let title = IncomingMessage {
-        platform: "discord".into(),
-        chat_id: "parent-channel".into(),
-        user_id: "user1".into(),
-        text: "/title Release readiness".into(),
-        message_id: Some("msg-1".into()),
-        thread_id: Some("thread-42".into()),
-        is_dm: false,
-    };
+        let title = IncomingMessage {
+            platform: "discord".into(),
+            chat_id: "parent-channel".into(),
+            user_id: "user1".into(),
+            text: "/title Release readiness".into(),
+            message_id: Some("msg-1".into()),
+            thread_id: Some("thread-42".into()),
+            is_dm: false,
+        };
 
-    assert!(gw.route_message(&title).await.is_ok());
+        assert!(gw.route_message(&title).await.is_ok());
 
-    let session_key = session_mgr.compose_session_key("discord", "parent-channel", "user1");
-    assert_eq!(
-        session_mgr.get_title(&session_key).await.as_deref(),
-        Some("Release readiness")
-    );
-    assert_eq!(
-        *renames.lock().unwrap(),
-        vec![("thread-42".to_string(), "Release readiness".to_string())]
-    );
-    let mut expected = "🏷 Session title set to: Release readiness".to_owned();
-    if let Some(error) = rename_error {
-        expected.push_str(&format!(
-            "\n⚠️ Discord thread title mirror failed: {}",
-            GatewayError::Platform(error.into())
-        ));
-    }
-    assert!(sent.lock().unwrap().iter().any(|(_, text)| text == &expected));
+        let session_key = session_mgr.compose_session_key("discord", "parent-channel", "user1");
+        assert_eq!(
+            session_mgr.get_title(&session_key).await.as_deref(),
+            Some("Release readiness")
+        );
+        assert_eq!(
+            *renames.lock().unwrap(),
+            [("thread-42".to_string(), "Release readiness".to_string())]
+        );
+        let mut expected = "🏷 Session title set to: Release readiness".to_owned();
+        if let Some(error) = rename_error {
+            expected.push_str(&format!(
+                "\n⚠️ Discord thread title mirror failed: {}",
+                GatewayError::Platform(error.into())
+            ));
+        }
+        assert!(sent.lock().unwrap().iter().any(|(_, text)| text == &expected));
     }
 }
 
@@ -1607,7 +1627,9 @@ async fn gateway_sessions_search_matches_title_without_cross_user_leakage() {
     gw.route_message(&IncomingMessage {
         text: "/sessions search unmatched-fixture".into(),
         ..search
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
 
     let msgs = sent.lock().unwrap();
     assert_eq!(msgs.len(), 2);
@@ -1621,7 +1643,10 @@ async fn gateway_sessions_search_matches_title_without_cross_user_leakage() {
     assert!(!reply.contains("Filler Build"));
     assert!(!reply.contains("secret"));
     assert!(!reply.contains(&other_key));
-    assert_eq!(no_matches, "📚 No sessions matching `unmatched-fixture` found for your user.");
+    assert_eq!(
+        no_matches,
+        "📚 No sessions matching `unmatched-fixture` found for your user."
+    );
 }
 
 #[tokio::test]
