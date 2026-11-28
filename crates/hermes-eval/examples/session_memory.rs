@@ -14,7 +14,7 @@
 
 #[cfg(target_os = "linux")]
 fn main() -> Result<(), linux::Failure> {
-    linux::run_cli(std::env::args_os()).map(|report| println!("{report}"))
+    linux::run_cli(clap::Parser::try_parse()).map(|report| println!("{report}"))
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -43,7 +43,7 @@ mod linux {
     const REPLY: &str = "ok";
 
     #[derive(Parser)]
-    struct Args {
+    pub struct Args {
         /// Sessions started at once.
         #[arg(long, default_value_t = 1)]
         sessions: usize,
@@ -79,56 +79,64 @@ mod linux {
         }
     }
 
-    pub fn run_cli<I, T>(argv: I) -> Result<String, Failure>
-    where
-        I: IntoIterator<Item = T>,
-        T: Into<OsString> + Clone,
-    {
-        let args = Args::try_parse_from(argv)?;
-        Ok(tokio::runtime::Runtime::new()?
-            .block_on(run(args))?
-            .to_string())
-    }
-
-    async fn run(args: Args) -> io::Result<Value> {
+    /// Prepares the session homes, then runs the sessions and the mock provider.
+    pub fn run_cli(args: clap::error::Result<Args>) -> Result<String, Failure> {
+        let args = args?;
         let template = fs::read_to_string(&args.config)?;
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let base_url = format!("http://{}/v1", listener.local_addr()?);
-        let chats = Arc::new(AtomicU64::new(0));
-        let delay = Duration::from_millis(args.delay_ms);
-        tokio::spawn(serve(listener, delay, chats.clone()));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+        listener.set_nonblocking(true)?;
+        let config = template.replace(
+            "{base_url}",
+            &format!("http://{}/v1", listener.local_addr()?),
+        );
         let session = |name: &str| -> io::Result<Command> {
             let home = args.work.join(name);
             let hermes = home.join(".hermes");
             fs::create_dir_all(&hermes)?;
-            fs::write(
-                hermes.join("config.yaml"),
-                template.replace("{base_url}", &base_url),
-            )?;
+            fs::write(hermes.join("config.yaml"), &config)?;
             let mut command = Command::new(&args.command[0]);
             command
                 .env("HOME", &home)
                 .env("HERMES_HOME", &hermes)
                 .current_dir(&home);
-            command
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(fs::File::create(home.join("stderr.log"))?);
+            command.stdin(Stdio::null()).stdout(Stdio::null());
+            command.stderr(fs::File::create(home.join("stderr.log"))?);
             command.kill_on_drop(true);
             Ok(command)
         };
-        let version = session("version")?
-            .arg("--version")
-            .stdout(Stdio::piped())
-            .output()
-            .await?;
-        let version = String::from_utf8_lossy(&version.stdout);
-        let mut children = (0..args.sessions)
+        let mut version = session("version")?;
+        version.arg("--version").stdout(Stdio::piped());
+        let sessions = (0..args.sessions)
             .map(|index| {
-                session(&format!("s{index}"))?
-                    .args(&args.command[1..])
-                    .spawn()
+                let mut command = session(&format!("s{index}"))?;
+                command.args(&args.command[1..]);
+                Ok(command)
             })
+            .collect::<io::Result<Vec<Command>>>()?;
+        let runtime = tokio::runtime::Runtime::new()?;
+        Ok(runtime
+            .block_on(run(&args, listener, version, sessions))?
+            .to_string())
+    }
+
+    async fn run(
+        args: &Args,
+        listener: std::net::TcpListener,
+        mut version: Command,
+        sessions: Vec<Command>,
+    ) -> io::Result<Value> {
+        let chats = Arc::new(AtomicU64::new(0));
+        let delay = Duration::from_millis(args.delay_ms);
+        tokio::spawn(serve(
+            TcpListener::from_std(listener)?,
+            delay,
+            chats.clone(),
+        ));
+        let version = version.output().await?;
+        let version = String::from_utf8_lossy(&version.stdout);
+        let mut children = sessions
+            .into_iter()
+            .map(|mut command| command.spawn())
             .collect::<io::Result<Vec<Child>>>()?;
         let mut samples = Vec::new();
         let mut failed = 0;
@@ -331,7 +339,7 @@ mod linux {
                 "10",
             ]);
             argv.extend(extra);
-            Ok(serde_json::from_str(&run_cli(argv)?).unwrap())
+            Ok(serde_json::from_str(&run_cli(Args::try_parse_from(argv))?).unwrap())
         }
 
         #[test]
@@ -375,7 +383,11 @@ mod linux {
                 format!("{missing:?}").contains("No such file"),
                 "{missing:?}"
             );
-            assert!(format!("{:?}", run_cli(["session_memory"]).unwrap_err()).contains("--config"));
+            assert!(format!(
+                "{:?}",
+                run_cli(Args::try_parse_from(["session_memory"])).unwrap_err()
+            )
+            .contains("--config"));
             // The test harness's own arguments never form a valid command line.
             assert!(super::super::main().is_err());
         }
