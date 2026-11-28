@@ -1142,10 +1142,19 @@ mod tests {
         assert_eq!(ready.state, "ready");
         assert_eq!(ready.endpoint.unwrap()["profile_id"], "survey");
 
+        for state in ["starting", "draining", "conflict"] {
+            let mut candidate = reply.clone();
+            candidate["result"] = json!({
+                "runtime_protocol": 1,
+                "served_profiles": reply["result"]["served_profiles"],
+                "state": state
+            });
+            let verdict = endpoint_verdict(&serde_json::to_vec(&candidate).unwrap(), &home);
+            assert_eq!((verdict.state, verdict.reason_code), (state, None));
+            assert!(verdict.endpoint.is_none());
+        }
+
         for (field, value, state, reason) in [
-            ("state", json!("starting"), "starting", None),
-            ("state", json!("draining"), "draining", None),
-            ("state", json!("conflict"), "conflict", None),
             (
                 "state",
                 json!("unknown"),
@@ -1215,6 +1224,11 @@ mod tests {
             assert_eq!(verdict.reason_code, Some("invalid_control_peer"));
             assert!(verdict.endpoint.is_none());
         }
+
+        let incomplete = endpoint_verdict(br#"{"ok":true,"protocol":1,"id":1}"#, &home);
+        assert_eq!(incomplete.state, "incompatible");
+        assert_eq!(incomplete.reason_code, Some("runtime_protocol"));
+        assert!(incomplete.endpoint.is_none());
     }
 
     #[test]
