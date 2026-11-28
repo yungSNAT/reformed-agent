@@ -7,8 +7,8 @@ import os
 import re
 import types
 from pathlib import Path
-from urllib.parse import urlsplit
 from unittest.mock import MagicMock, patch
+from urllib.parse import urlsplit
 
 import pytest
 import yaml
@@ -522,7 +522,7 @@ class TestPromptPluginEnvVars:
         mock_save.assert_called_once_with("LANGFUSE_PUBLIC_KEY", "pk-lf-123")
         # Should show url hint
         printed = " ".join(str(c) for c in console.print.call_args_list)
-        assert any(urlsplit(u).hostname == "langfuse.com" for u in re.findall(r"https?://[^\s\[\]'\")]+", printed))
+        assert any(urlsplit(u).hostname == "langfuse.com" for u in re.findall(r"https?://[^\s)\[\]'\",]+", printed))
 
     def test_secret_uses_getpass(self):
         from hermes_cli.plugins_cmd import _prompt_plugin_env_vars

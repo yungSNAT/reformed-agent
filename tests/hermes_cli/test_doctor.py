@@ -5,9 +5,9 @@ import sys
 import types
 import io
 import contextlib
-from urllib.parse import urlsplit
 from argparse import Namespace
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 import pytest
 

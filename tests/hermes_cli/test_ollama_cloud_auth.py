@@ -10,9 +10,9 @@ Covers:
 """
 
 import os
-from urllib.parse import urlsplit
 import pytest
 from unittest.mock import patch, MagicMock
+from urllib.parse import urlsplit
 
 
 def _is_ollama_host(url):

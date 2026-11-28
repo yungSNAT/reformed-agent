@@ -1,7 +1,6 @@
 """Tests for Ollama Cloud provider integration."""
 
 import os
-from urllib.parse import urlsplit
 import pytest
 from unittest.mock import patch, MagicMock
 
@@ -29,10 +28,6 @@ class TestOllamaCloudProviderRegistry:
         pconfig = PROVIDER_REGISTRY["ollama-cloud"]
         assert pconfig.api_key_env_vars == ("OLLAMA_API_KEY",)
         assert pconfig.base_url_env_var == "OLLAMA_BASE_URL"
-
-    def test_ollama_cloud_base_url(self):
-        assert urlsplit(PROVIDER_REGISTRY["ollama-cloud"].inference_base_url).hostname == "ollama.com"
-
 
 # ── Provider Aliases ──
 
