@@ -731,12 +731,6 @@ mod tests {
             (".hidden", "hidden path segments are not allowed"),
             ("name\u{0007}", "use lowercase letters"),
             (overlong.as_str(), "value exceeds"),
-            ("con", "reserved Windows device name"),
-            ("nul", "reserved Windows device name"),
-            ("com1", "reserved Windows device name"),
-            ("lpt9", "reserved Windows device name"),
-            ("aux.md", "reserved Windows device name"),
-            ("skill.", "trailing '.' is not allowed"),
         ] {
             let result = FileSkillStore::validate_segment(name, "name");
             assert!(
@@ -744,6 +738,52 @@ mod tests {
                 "expected {expected:?} for {name:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn save_refuses_windows_device_names_and_a_trailing_dot() {
+        let dir = tempdir().unwrap();
+        let store = FileSkillStore::new(dir.path().to_path_buf());
+        let device = "reserved Windows device name";
+        for (name, category, expected) in [
+            ("con", None, device),
+            ("prn", None, device),
+            ("nul", None, device),
+            ("com0", None, device),
+            ("com1", None, device),
+            ("lpt0", None, device),
+            ("lpt9", None, device),
+            ("aux.md", None, device),
+            ("con.txt", None, device),
+            ("skill.", None, "trailing '.' is not allowed"),
+            ("demo", Some("aux"), device),
+            ("demo", Some("ops."), "trailing '.' is not allowed"),
+        ] {
+            let skill = Skill {
+                name: name.to_string(),
+                content: "Body".to_string(),
+                category: category.map(str::to_string),
+                description: None,
+            };
+            let result = store.save(&skill).await;
+            assert!(
+                matches!(result, Err(SkillError::GuardViolation(message)) if message.contains(expected)),
+                "expected {expected:?} for {name:?} in {category:?}"
+            );
+        }
+    }
+
+    // A skill saved under a device name before names were refused on save
+    // must still load and delete where the platform allows the folder.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_existing_skill_under_a_device_name_still_loads_and_deletes() {
+        let dir = tempdir().unwrap();
+        let store = FileSkillStore::new(dir.path().to_path_buf());
+        write_skill(&dir.path().join("con"), "con").await;
+        assert!(store.load("con").await.unwrap().is_some());
+        store.delete("con").await.unwrap();
+        assert!(store.load("con").await.unwrap().is_none());
     }
 
     #[tokio::test]
