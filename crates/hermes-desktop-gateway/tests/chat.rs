@@ -840,9 +840,10 @@ async fn a_slow_reader_is_closed_once_a_frame_has_waited_the_write_timeout() {
     // Every frame of the turn is queued once its reply is saved.
     wait_for_saved_reply(&saved_replies, &session).await;
 
+    // The frames were queued before the saved reply was seen, so on a slow runner the
+    // connection can close before the first delta is read; a close at any point here passes.
     tokio::time::sleep(pause).await;
-    while client.next_json().await["params"]["type"] != "message.delta" {}
-    tokio::time::sleep(pause).await;
+    let mut paused_again = false;
     loop {
         let frame = tokio::time::timeout(Duration::from_secs(20), client.socket.next())
             .await
@@ -854,6 +855,10 @@ async fn a_slow_reader_is_closed_once_a_frame_has_waited_the_write_timeout() {
                     frame["params"]["type"], "message.complete",
                     "the turn's last event reached a reader that paused twice for {pause:?}"
                 );
+                if !paused_again && frame["params"]["type"] == "message.delta" {
+                    paused_again = true;
+                    tokio::time::sleep(pause).await;
+                }
             }
             Some(Ok(Message::Close(_)) | Err(_)) | None => break,
             Some(Ok(_)) => {}
