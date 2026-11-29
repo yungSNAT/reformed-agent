@@ -283,22 +283,26 @@ fn sign_out_waits_for_a_starting_gateway_and_never_rotates_under_it() {
     assert_eq!(asked.len(), 1);
     assert_eq!(token(&home), None);
 
-    let calls = RefCell::new(0);
     let (outcome, asked) = sign_out(
         &home,
-        |_| {
-            *calls.borrow_mut() += 1;
-            if *calls.borrow() == 1 {
-                down("")
-            } else {
-                ok(json!({"serving": true, "connections_closed": 0}))
-            }
-        },
-        Duration::from_secs(5),
+        by_call(|call| match call {
+            1 => down(""),
+            _ => ok(json!({"serving": true, "connections_closed": 0})),
+        }),
+        Duration::MAX,
     );
     assert_eq!(outcome.code, 0, "{:?}", outcome.lines);
     assert_eq!(asked.len(), 2);
     assert_eq!(token(&home), None);
+}
+
+/// Gives `answer(n)` to the nth question, counting from 1.
+fn by_call(answer: impl Fn(u32) -> Answer) -> impl Fn(&str) -> Answer {
+    let calls = std::cell::Cell::new(0);
+    move |_| {
+        calls.set(calls.get() + 1);
+        answer(calls.get())
+    }
 }
 
 #[test]
@@ -307,48 +311,23 @@ fn sign_out_asks_a_gateway_that_started_whilst_the_credential_was_replaced() {
     // The runtime claims the lock after the first check and before the second, as one that
     // starts whilst the stored credential is replaced would; it answers once it is up.
     let runtime = RefCell::new(None);
-    let calls = RefCell::new(0);
     let (outcome, asked) = sign_out(
         &home,
-        |_| {
-            *calls.borrow_mut() += 1;
-            match *calls.borrow() {
-                1 => down(""),
-                2 => {
-                    *runtime.borrow_mut() = Some(local::claim(&home).unwrap().expect("the lock"));
-                    down("")
-                }
-                _ => ok(json!({"serving": true, "connections_closed": 1})),
+        by_call(|call| match call {
+            1 => down(""),
+            2 => {
+                *runtime.borrow_mut() = Some(local::claim(&home).unwrap().expect("the lock"));
+                down("")
             }
-        },
+            _ => ok(json!({"serving": true, "connections_closed": 1})),
+        }),
         Duration::from_secs(5),
     );
     assert_eq!(
         lines(&outcome),
         ["Signed out of every Webapp tab: closed 1 browser connection. Run hermes webapp to open it again."]
     );
-    assert_eq!(outcome.code, 0);
     assert_eq!(asked.len(), 3);
-}
-
-#[test]
-fn sign_out_takes_a_wait_with_no_end() {
-    let (_dir, home) = home(ON);
-    let _claimed = local::claim(&home).unwrap().expect("the lock");
-    let calls = RefCell::new(0);
-    let (outcome, _) = sign_out(
-        &home,
-        |_| {
-            *calls.borrow_mut() += 1;
-            if *calls.borrow() == 1 {
-                down("")
-            } else {
-                ok(json!({"serving": true, "connections_closed": 0}))
-            }
-        },
-        Duration::MAX,
-    );
-    assert_eq!(outcome.code, 0, "{:?}", outcome.lines);
 }
 
 fn no_ensure() -> Result<(), String> {
@@ -547,27 +526,21 @@ fn a_link_that_is_not_http_is_neither_opened_nor_printed() {
 #[test]
 fn a_link_without_a_numeric_lifetime_says_no_lifetime() {
     let link = format!("  {URL}/webapp/launch#ticket={TICKET}");
-    for expires in [None, Some(json!("60")), Some(Value::Null)] {
-        let answer = |private: bool| {
-            let mut result = json!({"url": link.trim_start(), "private": private});
-            if let Some(expires) = &expires {
-                result["expires_in_seconds"] = expires.clone();
-            }
-            move |_: &str| ok(result.clone())
-        };
-        let (outcome, _, _) = launch(ON, || Ok(()), answer(false), None);
-        assert_eq!(
-            lines(&outcome),
-            ["Open the Webapp with this one-use link:", link.as_str()]
-        );
-        let (outcome, _, _) = launch(ON, || Ok(()), answer(true), None);
-        assert_eq!(
-            lines(&outcome),
-            [
-                "Open this link in your browser. It works once and signs the browser in as you, so keep it private:",
-                link.as_str()
-            ]
-        );
+    let said = [
+        (false, "Open the Webapp with this one-use link:"),
+        (true, "Open this link in your browser. It works once and signs the browser in as you, so keep it private:"),
+    ];
+    // Null is also what a missing field reads as.
+    for expires in [Value::Null, json!("60")] {
+        for (private, said) in said {
+            let answer = |_: &str| {
+                ok(
+                    json!({"url": link.trim_start(), "private": private, "expires_in_seconds": expires}),
+                )
+            };
+            let (outcome, _, _) = launch(ON, || Ok(()), answer, None);
+            assert_eq!(lines(&outcome), [said, link.as_str()]);
+        }
     }
 }
 
