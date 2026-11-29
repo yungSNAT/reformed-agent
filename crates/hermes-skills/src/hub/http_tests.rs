@@ -1,11 +1,13 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
+use hermes_core::traits::SkillProvider;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
 use super::{Skill, SkillError, SkillMeta, SkillsHubClient};
+use crate::{FileSkillStore, SkillManager, SkillStore};
 
 async fn stub_skill_hub(
     request_line: &'static str,
@@ -19,7 +21,7 @@ async fn stub_skill_hub(
     let deadline = Duration::from_secs(5);
     let mut client = SkillsHubClient::with_base_url(
         format!("http://{}/api/v1", listener.local_addr().unwrap()),
-        "",
+        "local-fixture-key",
     );
     client.client = reqwest::Client::builder()
         .no_proxy()
@@ -172,5 +174,92 @@ async fn download_distinguishes_status_errors_and_invalid_responses() {
             matches!(&result, Err(SkillError::HubError(detail)) if detail.starts_with(message)),
             "unexpected download result: {result:?}"
         );
+    }
+}
+
+#[tokio::test]
+async fn sync_counts_only_accepted_uploads() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(FileSkillStore::new(dir.path().to_path_buf()));
+    let skill = Skill {
+        name: "garden-plan".into(),
+        content: "# Seasonal plan".into(),
+        category: Some("planning".into()),
+        description: Some("List planting dates.".into()),
+    };
+    store.save(&skill).await.unwrap();
+
+    for (status, response, expected) in [
+        ("201 Created", r#"{"id":"garden-plan-1"}"#, 1),
+        ("503 Service Unavailable", "Try again later", 0),
+        ("201 Created", "{}", 0),
+    ] {
+        let (client, server) = stub_skill_hub(
+            "POST /api/v1/skills HTTP/1.1",
+            Some(json!({
+                "name": skill.name,
+                "content": skill.content,
+                "category": skill.category,
+                "description": skill.description,
+            })),
+            status,
+            response,
+        )
+        .await;
+        let manager = SkillManager::with_hub(store.clone(), client);
+        let synced = manager.sync_with_hub().await.unwrap();
+        server.await.unwrap();
+        assert_eq!(synced, expected, "{status} {response}");
+        assert_eq!(store.load(&skill.name).await.unwrap(), Some(skill.clone()));
+    }
+}
+
+#[tokio::test]
+async fn create_and_update_keep_local_content_when_upload_fails() {
+    for (status, response) in [
+        ("201 Created", r#"{"id":"garden-plan-1"}"#),
+        ("503 Service Unavailable", "Try again later"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(FileSkillStore::new(dir.path().to_path_buf()));
+        let (client, server) = stub_skill_hub(
+            "POST /api/v1/skills HTTP/1.1",
+            Some(json!({
+                "name": "garden-plan",
+                "content": "# Seasonal plan",
+                "category": "planning",
+            })),
+            status,
+            response,
+        )
+        .await;
+        let manager = SkillManager::with_hub(store.clone(), client);
+        let created = manager
+            .create_skill("garden-plan", "# Seasonal plan", Some("planning"))
+            .await
+            .unwrap();
+        server.await.unwrap();
+        assert_eq!(created.content, "# Seasonal plan");
+        assert_eq!(store.load("garden-plan").await.unwrap(), Some(created));
+
+        let (client, server) = stub_skill_hub(
+            "POST /api/v1/skills HTTP/1.1",
+            Some(json!({
+                "name": "garden-plan",
+                "content": "# Seasonal plan\nList planting dates.",
+                "category": "planning",
+            })),
+            status,
+            response,
+        )
+        .await;
+        let manager = SkillManager::with_hub(store.clone(), client);
+        let updated = manager
+            .update_skill("garden-plan", "# Seasonal plan\nList planting dates.")
+            .await
+            .unwrap();
+        server.await.unwrap();
+        assert_eq!(updated.content, "# Seasonal plan\nList planting dates.");
+        assert_eq!(store.load("garden-plan").await.unwrap(), Some(updated));
     }
 }
