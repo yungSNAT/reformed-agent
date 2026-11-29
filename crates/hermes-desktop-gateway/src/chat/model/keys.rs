@@ -25,7 +25,7 @@ pub(in crate::chat) struct Keys {
     pub(super) started_in_project_file: BTreeSet<String>,
     /// The variable each provider entry's `api_key` names in `config.yaml` as a whole `${...}`,
     /// read from the file at start-up, before start-up expands it.
-    references: HashMap<String, String>,
+    pub(super) references: HashMap<String, String>,
 }
 
 /// The assignments in `dir`'s `.env` as start-up's fill-only project read takes them (the
