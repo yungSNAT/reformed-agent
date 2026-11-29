@@ -66,3 +66,6 @@ fd76830cc553625030df46400f012575cf905d9e:hermes_cli/copilot_auth.py:generic-api-
 # Fixture credentials ("fixture-..." values and loopback hosts) that the e2e test gateway_cli_setup_persists_platform_specific_fields writes through gateway setup and reads back from a temporary home.
 266298f8ebc6ab3314f4b7c29c370f37b3334ca1:crates/hermes-cli/tests/e2e_gateway_process.rs:generic-password:294
 266298f8ebc6ab3314f4b7c29c370f37b3334ca1:crates/hermes-cli/tests/e2e_gateway_process.rs:generic-password:303
+
+# A fixture on a pull request branch, since replaced by plain fixture-named values; the commit stays in the branch's history.
+7f1845819e2be3377556104879e35adaf9720dc5:crates/hermes-cli/src/auth/tests.rs:generic-api-key:1619

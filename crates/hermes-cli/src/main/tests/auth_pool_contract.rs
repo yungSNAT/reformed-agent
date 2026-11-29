@@ -244,3 +244,21 @@ fn auth_pool_is_written_owner_only() {
     let mode = std::fs::metadata(&pool_path).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
 }
+
+#[test]
+fn a_registered_pool_token_never_shows_in_the_pool_parse_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool_path = dir.path().join("pool.json");
+    // A token stored as a number is registered, and serde quotes it when the
+    // field wants a string.
+    std::fs::write(
+        &pool_path,
+        r#"{"providers": {"openrouter": [{"id": "a", "label": "a", "auth_type": "api_key", "source": "manual", "access_token": 52807316495183}]}}"#,
+    )
+    .unwrap();
+
+    let err = load_auth_pool_store(&pool_path).unwrap_err().to_string();
+
+    assert!(!err.contains("52807316495183"), "{err}");
+    assert!(err.contains(hermes_core::secret_values::MASK), "{err}");
+}

@@ -1610,23 +1610,67 @@ fn auth_and_oauth_files_register_their_tokens_for_masking() {
     let store = dir.path().join("auth.json");
     std::fs::write(
         &store,
-        json!({"providers": {"nous": {"access_token": "store-9c1e5a7b3d2f"}}}).to_string(),
+        json!({"providers": {"nous": {"access_token": "nous-access-fixture-1"}}}).to_string(),
     )
     .unwrap();
     let nous = dir.path().join("nous.json");
     std::fs::write(
         &nous,
-        json!({"refresh_token": "nous-2b6d8f0a4c1e"}).to_string(),
+        json!({"refresh_token": "nous-refresh-fixture-2"}).to_string(),
     )
     .unwrap();
 
     let _ = load_auth_store(&store);
     let _ = load_nous_oauth_import_from_path(&nous);
 
-    for token in ["store-9c1e5a7b3d2f", "nous-2b6d8f0a4c1e"] {
+    for token in ["nous-access-fixture-1", "nous-refresh-fixture-2"] {
         assert!(
             hermes_core::secret_values::find(token).is_some(),
             "{token} is not masked"
+        );
+    }
+}
+
+#[test]
+fn a_registered_token_never_shows_in_an_auth_file_parse_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("auth.json");
+    // A token stored as a number is registered; serde quotes the number when
+    // the same value sits in a field that wants something else.
+    std::fs::write(
+        &store,
+        r#"{"version": 73915026481937, "providers": {"nous": {"access_token": 73915026481937}}}"#,
+    )
+    .unwrap();
+
+    let err = load_auth_store(&store).unwrap_err().to_string();
+
+    assert!(!err.contains("73915026481937"), "{err}");
+    assert!(err.contains(hermes_core::secret_values::MASK), "{err}");
+}
+
+#[test]
+fn token_type_and_scope_are_not_registered_as_secrets() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("auth.json");
+    std::fs::write(
+        &store,
+        json!({"providers": {"nous": {
+            "access_token": "nous-access-fixture-3",
+            "token_type": "bearer-type-fixture",
+            "scope": "inference:fixture-scope"
+        }}})
+        .to_string(),
+    )
+    .unwrap();
+
+    load_auth_store(&store).unwrap();
+
+    assert!(hermes_core::secret_values::find("nous-access-fixture-3").is_some());
+    for plain in ["bearer-type-fixture", "inference:fixture-scope"] {
+        assert!(
+            hermes_core::secret_values::find(plain).is_none(),
+            "{plain} was registered"
         );
     }
 }
