@@ -70,6 +70,28 @@ async fn a_pty_timeout_ends_a_nohup_grandchild() {
     assert!(ends(pid).await, "the nohup grandchild outlived the timeout");
 }
 
+/// A grandchild that starts a session of its own from inside the PTY
+/// command's session is ended too.
+#[tokio::test]
+async fn a_pty_timeout_ends_a_grandchild_in_a_session_of_its_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("pid");
+    let command = format!(
+        "setsid sh -c 'echo $$ > \"$0\"; exec sleep 300' '{}' >/dev/null 2>&1 &\nsleep 60\n",
+        pid_file.display()
+    );
+    let backend = LocalBackend::default();
+    let result = backend
+        .execute_command(&command, Some(2), None, false, true)
+        .await;
+    assert!(matches!(result, Err(AgentError::Timeout(_))), "{result:?}");
+    let pid = recorded_pid(&pid_file).await;
+    assert!(
+        ends(pid).await,
+        "the setsid grandchild outlived the timeout"
+    );
+}
+
 #[tokio::test]
 async fn kill_process_ends_a_pty_sessions_nohup_grandchild() {
     let dir = tempfile::tempdir().unwrap();

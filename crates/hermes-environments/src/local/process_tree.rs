@@ -237,15 +237,27 @@ struct ProcStat {
 /// cannot be listed.
 #[cfg(target_os = "linux")]
 fn proc_stats() -> Option<Vec<ProcStat>> {
-    let stats = std::fs::read_dir("/proc")
-        .ok()?
-        .flatten()
-        .filter_map(|entry| {
-            let pid = entry.file_name().to_str()?.parse().ok()?;
-            parse_proc_stat(pid, &std::fs::read(entry.path().join("stat")).ok()?)
-        })
-        .collect();
+    let mut stats = Vec::new();
+    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse().ok())
+        else {
+            continue;
+        };
+        stats.extend(match std::fs::read(entry.path().join("stat")) {
+            Ok(stat) => parse_proc_stat(pid, &stat),
+            Err(err) => unreadable_stat(pid, &err)?,
+        });
+    }
     Some(stats)
+}
+
+/// What a failed read of `pid`'s stat leaves to count: nothing.
+#[cfg(target_os = "linux")]
+fn unreadable_stat(_pid: libc::pid_t, _err: &io::Error) -> Option<Option<ProcStat>> {
+    Some(None)
 }
 
 /// Parses `pid (comm) state ppid pgrp session ...`, reading only the ASCII
@@ -373,7 +385,42 @@ fn proc_stat_live_in_group(stat: &[u8], pgid: libc::pid_t) -> bool {
 
 #[cfg(all(target_os = "linux", test))]
 mod tests {
-    use super::proc_stat_live_in_group;
+    use super::{proc_stat_live_in_group, unreadable_stat, ProcessTree};
+    use std::io;
+
+    /// A remembered session with no live process left is forgotten, so its
+    /// id, once free, is never taken for the command's.
+    #[test]
+    fn signal_sessions_forgets_a_session_with_no_live_member() {
+        let tree = ProcessTree {
+            pgid: libc::pid_t::MAX,
+            sessions: std::sync::Mutex::new(vec![libc::pid_t::MAX]),
+        };
+        tree.signal_sessions(0);
+        assert!(tree.sessions.lock().unwrap().is_empty());
+    }
+
+    /// A stat hidden from this user (`hidepid=1`) counts as a live process in
+    /// the group and session getpgid and getsid report; a read that fails
+    /// otherwise makes the scan fail closed.
+    #[test]
+    fn an_unreadable_stat_counts_as_live_or_fails_the_scan() {
+        let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+        let me = std::process::id() as libc::pid_t;
+        let hidden = unreadable_stat(me, &denied).unwrap().unwrap();
+        // SAFETY: getpgrp and getsid read no memory of ours.
+        assert_eq!(hidden.pgrp, unsafe { libc::getpgrp() });
+        assert_eq!(hidden.session, unsafe { libc::getsid(0) });
+        assert!(hidden.live);
+        // Reaped since the listing.
+        assert!(unreadable_stat(libc::pid_t::MAX, &denied)
+            .unwrap()
+            .is_none());
+        let gone = io::Error::from(io::ErrorKind::NotFound);
+        assert!(unreadable_stat(me, &gone).unwrap().is_none());
+        let other = io::Error::from(io::ErrorKind::Other);
+        assert!(unreadable_stat(me, &other).is_none());
+    }
 
     #[test]
     fn proc_stat_parser_skips_non_utf8_comm_and_fails_closed() {
