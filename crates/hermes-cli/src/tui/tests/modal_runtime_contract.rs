@@ -83,7 +83,7 @@ fn provider_picker_hides_values_and_disconnects_only_the_selected_provider() {
         .seed_cache(serde_json::json!({"fixture": {"models": {}}}));
     let mut app = build_test_app(&home);
     app.current_model = "openai:fixture-chat".to_owned();
-    let sample = format!("fixture-value-{}", uuid::Uuid::nil());
+    let sample = format!("fixture-value-{}", uuid::Uuid::new_v4());
     std::env::set_var("OPENAI_API_KEY", &sample);
 
     let mut state = TuiState::default();
@@ -106,17 +106,13 @@ fn provider_picker_hides_values_and_disconnects_only_the_selected_provider() {
         assert!(auth_path.starts_with(&home));
         let store = FileTokenStore::new(&token_path).await.unwrap();
         for provider in ["openai", "anthropic"] {
-            store
-                .upsert(hermes_auth::OAuthCredential {
-                    provider: provider.to_owned(),
-                    access_token: sample.clone(),
-                    refresh_token: None,
-                    token_type: "bearer".to_owned(),
-                    scope: None,
-                    expires_at: None,
-                })
-                .await
-                .unwrap();
+            let fixture = serde_json::from_value(serde_json::json!({
+                "provider": provider,
+                "access_token": sample.as_str(),
+                "token_type": "bearer",
+            }))
+            .unwrap();
+            store.upsert(fixture).await.unwrap();
             assert_eq!(
                 crate::auth::save_provider_auth_state(provider, serde_json::json!({
                     "access_token": sample.as_str(),
