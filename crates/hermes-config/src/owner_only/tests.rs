@@ -130,12 +130,15 @@ fn a_folder_whose_owner_cannot_be_replaced_is_an_error_naming_the_owner() {
     if !give_to(&folder, "S-1-5-18") {
         return;
     }
-    // The current user may rewrite the DACL but not take ownership.
-    let only = format!("*{user}:(RC,RA,WDAC)");
+    // The current user may list and rewrite the DACL but not take ownership,
+    // so only the owner request can be refused.
+    let only = format!("*{user}:(RC,RA,WDAC,RD)");
     icacls(&folder, &["/inheritance:r", "/grant:r", &only]);
-    // A run holding the restore privilege, as hosted CI does, may replace
-    // any owner (windows-test at da1fc2aa and 834870f7), so the case cannot
-    // be built there.
+    let before = sddl_of(&folder);
+
+    // Hosted CI's run may replace any owner, even with its thread's
+    // privileges disabled (windows-test at da1fc2aa, 834870f7 and 68db0caa),
+    // so the case cannot be built there.
     if windows::open(
         &folder,
         windows_sys::Win32::Storage::FileSystem::WRITE_OWNER,
@@ -145,7 +148,6 @@ fn a_folder_whose_owner_cannot_be_replaced_is_an_error_naming_the_owner() {
         icacls(&folder, &["/grant", &format!("*{user}:(F)")]);
         return;
     }
-    let before = sddl_of(&folder);
 
     let refused = create_dir_owner_only(&folder);
 
@@ -401,11 +403,17 @@ fn an_entry_deleted_after_the_listing_counts_as_gone_and_one_still_there_does_no
 
     let err = windows::open_by_id(&folder, gone_id, READ_CONTROL).unwrap_err();
 
-    assert!(windows::vanished(&folder, gone_id, &err).unwrap(), "{err}");
+    let room = windows::WALK.entries;
+    assert!(
+        windows::vanished(&folder, gone_id, &err, room).unwrap(),
+        "{err}"
+    );
     let denied = std::io::Error::from_raw_os_error(5);
-    assert!(!windows::vanished(&folder, kept_id, &denied).unwrap());
+    assert!(!windows::vanished(&folder, kept_id, &denied, room).unwrap());
     let missing = std::io::Error::from_raw_os_error(2);
-    assert!(!windows::vanished(&folder, kept_id, &missing).unwrap());
+    assert!(!windows::vanished(&folder, kept_id, &missing, room).unwrap());
+    // A listing cut short at the bound cannot show the entry has gone.
+    assert!(!windows::vanished(&folder, gone_id, &err, 0).unwrap());
 }
 
 #[test]
@@ -417,4 +425,186 @@ fn win32_paths_carry_the_long_path_prefix() {
     assert_eq!(text(r"C:\a\b"), r"\\?\C:\a\b");
     assert_eq!(text(r"\\server\share\a"), r"\\?\UNC\server\share\a");
     assert_eq!(text(r"\\?\C:\a"), r"\\?\C:\a");
+}
+
+#[test]
+fn an_entry_inside_this_account_may_not_open_fails_the_call() {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, READ_CONTROL,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("sessions");
+    let denied = folder.join("x.md");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(&denied, "x").unwrap();
+    let id = crate::file_identity(&denied).unwrap().file as i64;
+    // Another account's entry that grants this one nothing.
+    if !give_to(&denied, "S-1-5-18") {
+        return;
+    }
+    icacls(&denied, &["/inheritance:r", "/grant:r", "*S-1-5-18:(F)"]);
+
+    // Hosted CI's run opens it whatever its DACL says, even with its
+    // thread's privileges disabled (windows-test at 68db0caa), so the case
+    // cannot be built there.
+    let listing = windows::open(&folder, FILE_LIST_DIRECTORY).unwrap();
+    if windows::open_by_id(&listing, id, READ_CONTROL | FILE_READ_ATTRIBUTES).is_ok() {
+        return;
+    }
+
+    let refused = create_dir_owner_only(&folder);
+
+    let err = refused.expect_err("reported success with an entry inside it may not open");
+    assert!(err.to_string().contains("x.md"), "{err}");
+    assert!(!already_owner_only(&folder));
+}
+
+/// Makes `path` owner-only through its own handle, as the walk's last step
+/// does, without walking what it holds.
+fn narrow_alone(path: &Path) {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_READ_ATTRIBUTES, READ_CONTROL};
+    let user = windows::current_user().unwrap();
+    let ours = windows::Descriptor::parse(&windows::sddl(&user, true)).unwrap();
+    let opened = windows::open(path, READ_CONTROL | FILE_READ_ATTRIBUTES).unwrap();
+    windows::Narrowing::start(path, &opened, &user, |access| windows::open(path, access))
+        .unwrap()
+        .finish(&ours)
+        .unwrap();
+}
+
+#[test]
+fn narrowing_a_folder_leaves_what_it_holds_to_the_walk() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("sessions");
+    std::fs::create_dir(&folder).unwrap();
+    icacls(&folder, &["/grant", "*S-1-5-32-546:(OI)(CI)(R)"]);
+    std::fs::write(folder.join("old.md"), "x").unwrap();
+    let before = sddl_of(&folder.join("old.md"));
+    assert!(before.contains(";;;BG)"), "{before}");
+
+    narrow_alone(&folder);
+
+    assert_owner_only(&folder);
+    assert_eq!(
+        sddl_of(&folder.join("old.md")),
+        before,
+        "the folder's new entries were propagated to what it holds"
+    );
+}
+
+#[test]
+fn narrowing_a_folder_handle_that_is_a_junction_leaves_its_target_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("elsewhere");
+    std::fs::create_dir(&target).unwrap();
+    icacls(&target, &["/grant", "*S-1-5-32-546:(OI)(CI)(R)"]);
+    std::fs::write(target.join("notes.md"), "x").unwrap();
+    std::fs::create_dir(target.join("inner")).unwrap();
+    let link = dir.path().join("sessions");
+    junction(&link, &target);
+    let watched = [
+        target.clone(),
+        target.join("notes.md"),
+        target.join("inner"),
+    ];
+    let before: Vec<String> = watched.iter().map(|path| sddl_of(path)).collect();
+
+    narrow_alone(&link);
+
+    let after: Vec<String> = watched.iter().map(|path| sddl_of(path)).collect();
+    assert_eq!(after, before, "the junction's target was changed");
+}
+
+#[test]
+fn a_folder_longer_than_one_listing_call_is_narrowed_throughout() {
+    use windows_sys::Win32::Storage::FileSystem::READ_CONTROL;
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("sessions");
+    std::fs::create_dir(&folder).unwrap();
+    // Inherited by each file made after it.
+    icacls(&folder, &["/grant", "*S-1-5-32-546:(OI)(CI)(R)"]);
+    // A record for `0000.md` takes 120 bytes, so 546 fill one 64 KiB call.
+    let files: Vec<_> = (0..1000)
+        .map(|i| folder.join(format!("{i:04}.md")))
+        .collect();
+    for file in &files {
+        std::fs::write(file, "x").unwrap();
+    }
+
+    create_dir_owner_only(&folder).unwrap();
+
+    let user = windows::current_user().unwrap();
+    let ours = windows::Descriptor::parse(&windows::sddl(&user, false)).unwrap();
+    let left_open: Vec<_> = files
+        .iter()
+        .filter(|file| {
+            let opened = windows::open(file, READ_CONTROL).unwrap();
+            !windows::Current::read(&opened)
+                .unwrap()
+                .matches(&ours)
+                .unwrap()
+        })
+        .collect();
+    assert!(left_open.is_empty(), "not narrowed: {left_open:?}");
+}
+
+#[test]
+fn a_listing_record_is_read_only_from_within_its_buffer() {
+    use std::mem::offset_of;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ID_BOTH_DIR_INFO as Info;
+    let set = |bytes: &mut [u8], at: usize, value: &[u8]| {
+        bytes[at..at + value.len()].copy_from_slice(value);
+    };
+    // One record named `a` that ends where the buffer ends, 106 bytes in,
+    // short of the 112 bytes the whole structure takes.
+    let name_at = offset_of!(Info, FileName);
+    let mut bytes = vec![0u8; name_at + 2];
+    set(
+        &mut bytes,
+        offset_of!(Info, FileNameLength),
+        &2u32.to_ne_bytes(),
+    );
+    set(&mut bytes, offset_of!(Info, FileId), &7i64.to_ne_bytes());
+    set(&mut bytes, name_at, &u16::from(b'a').to_ne_bytes());
+    let mut entries = Vec::new();
+
+    windows::records(&bytes, &mut entries).unwrap();
+
+    assert_eq!(entries.len(), 1);
+    assert_eq!((entries[0].name.to_str(), entries[0].id), (Some("a"), 7));
+    // A name said to run past the buffer, or a next record that would.
+    set(
+        &mut bytes,
+        offset_of!(Info, FileNameLength),
+        &4u32.to_ne_bytes(),
+    );
+    assert!(windows::records(&bytes, &mut Vec::new()).is_err());
+    set(
+        &mut bytes,
+        offset_of!(Info, FileNameLength),
+        &2u32.to_ne_bytes(),
+    );
+    set(
+        &mut bytes,
+        offset_of!(Info, NextEntryOffset),
+        &8u32.to_ne_bytes(),
+    );
+    assert!(windows::records(&bytes, &mut Vec::new()).is_err());
+}
+
+#[test]
+fn a_listing_stops_once_it_passes_the_room_left() {
+    use windows_sys::Win32::Storage::FileSystem::FILE_LIST_DIRECTORY;
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..1000 {
+        std::fs::write(dir.path().join(format!("{i:04}.md")), "x").unwrap();
+    }
+    let folder = windows::open(dir.path(), FILE_LIST_DIRECTORY).unwrap();
+
+    let short = windows::list(&folder, 10).unwrap().len();
+    let whole = windows::list(&folder, usize::MAX).unwrap().len();
+
+    // One listing call returns at most 546 entries named like these.
+    assert!((11..=546).contains(&short), "{short} listed");
+    assert_eq!(whole, 1000);
 }

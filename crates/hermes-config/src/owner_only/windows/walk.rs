@@ -5,6 +5,7 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::io;
 use std::os::windows::ffi::OsStringExt;
+use std::os::windows::fs::MetadataExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::Path;
 use std::ptr::null_mut;
@@ -25,12 +26,13 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL,
     WRITE_DAC, WRITE_OWNER,
 };
+use windows_sys::Win32::System::SystemServices::MAXIMUM_ALLOWED;
 
 use super::{at, sddl, sid_string, Current, Descriptor, Walk};
 
 /// A file or folder open to be made owner-only, with WRITE_OWNER as well
 /// when another account owns it.
-pub(super) struct Narrowing<'a> {
+pub(in crate::owner_only) struct Narrowing<'a> {
     path: &'a Path,
     pub(super) file: File,
     owner: String,
@@ -40,7 +42,7 @@ pub(super) struct Narrowing<'a> {
 impl<'a> Narrowing<'a> {
     /// `opened` is `path` opened with READ_CONTROL; `reopen` opens the
     /// same entry again with the access it is given.
-    pub(super) fn start(
+    pub(in crate::owner_only) fn start(
         path: &'a Path,
         opened: &File,
         user: &str,
@@ -51,6 +53,16 @@ impl<'a> Narrowing<'a> {
         let mut access = READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES;
         if take {
             access |= WRITE_OWNER;
+        }
+        // SetSecurityInfo passes a folder's inheritable entries on to what
+        // it holds, walking it itself, unless the handle was opened with
+        // MAXIMUM_ALLOWED. The walk narrows each entry itself, so only this
+        // one may change, even if the folder has since become a junction.
+        // The rights named above are still required: an open that cannot
+        // have all of them fails.
+        let meta = opened.metadata().map_err(|err| at(path, err))?;
+        if meta.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0 {
+            access |= MAXIMUM_ALLOWED;
         }
         let refuse = |err| refusal(path, &owner, err);
         let file = reopen(access).map_err(refuse)?;
@@ -72,7 +84,7 @@ impl<'a> Narrowing<'a> {
         })
     }
 
-    pub(super) fn finish(self, ours: &Descriptor) -> io::Result<()> {
+    pub(in crate::owner_only) fn finish(self, ours: &Descriptor) -> io::Result<()> {
         let (owner, dacl) = ours.parts()?;
         let mut what = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
         if self.take {
@@ -136,25 +148,25 @@ fn take_one(
 }
 
 /// One entry of a folder listing.
-struct Entry {
-    name: OsString,
-    id: i64,
+pub(in crate::owner_only) struct Entry {
+    pub(in crate::owner_only) name: OsString,
+    pub(in crate::owner_only) id: i64,
     /// A folder that is no reparse point, as the listing saw it.
-    folder: bool,
+    pub(in crate::owner_only) folder: bool,
 }
 
 /// What the folder `dir` is open on holds, read through that handle, so a
 /// folder moved away or replaced by a junction since it was opened is
-/// never listed by its path.
-fn list(dir: &File) -> io::Result<Vec<Entry>> {
+/// never listed by its path. Listing stops once it holds more than `room`
+/// entries, which the caller's count then refuses, so a huge folder costs
+/// no more than one call's worth past the bound.
+pub(in crate::owner_only) fn list(dir: &File, room: usize) -> io::Result<Vec<Entry>> {
     // 8-byte aligned, as FILE_ID_BOTH_DIR_INFO must be.
     let mut buf = vec![0u64; 8192];
     let size = size_of_val(buf.as_slice());
-    let name_at = std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileName);
-    let overrun = || io::Error::other("a folder listing ran past its buffer");
     let mut class = FileIdBothDirectoryRestartInfo;
     let mut entries = Vec::new();
-    loop {
+    while entries.len() <= room {
         // SAFETY: the handle is open on a folder for the synchronous call,
         // and `buf` is writable for the size passed.
         let ok = unsafe {
@@ -174,47 +186,51 @@ fn list(dir: &File) -> io::Result<Vec<Entry>> {
         }
         // Later calls go on from the last entry returned.
         class = FileIdBothDirectoryInfo;
-        let bytes = buf.as_ptr().cast::<u8>();
-        let mut at = 0;
-        loop {
-            if at + name_at > size {
-                return Err(overrun());
-            }
-            // SAFETY: the record's fixed part lies within `buf`, checked
-            // above; it is copied out, so its alignment does not matter.
-            let info = unsafe {
-                bytes
-                    .add(at)
-                    .cast::<FILE_ID_BOTH_DIR_INFO>()
-                    .read_unaligned()
-            };
-            let len = info.FileNameLength as usize / 2;
-            if at + name_at + len * 2 > size {
-                return Err(overrun());
-            }
-            let name: Vec<u16> = (0..len)
-                // SAFETY: the name's FileNameLength bytes lie within
-                // `buf`, checked above; each unit is copied out.
-                .map(|i| unsafe {
-                    bytes
-                        .add(at + name_at)
-                        .cast::<u16>()
-                        .add(i)
-                        .read_unaligned()
-                })
-                .collect();
-            if name != [0x2e] && name != [0x2e, 0x2e] {
-                entries.push(Entry {
-                    name: OsString::from_wide(&name),
-                    id: info.FileId,
-                    folder: info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0
-                        && info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0,
-                });
-            }
-            match info.NextEntryOffset {
-                0 => break,
-                next => at += next as usize,
-            }
+        let bytes: Vec<u8> = buf.iter().flat_map(|word| word.to_ne_bytes()).collect();
+        records(&bytes, &mut entries)?;
+    }
+    Ok(entries)
+}
+
+/// Adds the FILE_ID_BOTH_DIR_INFO records of one listing call, `bytes`, to
+/// `entries`. Each field used is read singly and only from within `bytes`,
+/// so a record near the end, or an offset or length past it, cannot make a
+/// read overrun; it is an error.
+pub(in crate::owner_only) fn records(bytes: &[u8], entries: &mut Vec<Entry>) -> io::Result<()> {
+    use std::mem::offset_of;
+    type Info = FILE_ID_BOTH_DIR_INFO;
+    let read = |at: usize, len: usize| {
+        at.checked_add(len)
+            .and_then(|end| bytes.get(at..end))
+            .ok_or_else(|| io::Error::other("a folder listing ran past its buffer"))
+    };
+    let word = |at: usize| -> io::Result<u32> {
+        let mut word = [0; 4];
+        word.copy_from_slice(read(at, 4)?);
+        Ok(u32::from_ne_bytes(word))
+    };
+    let mut at = 0usize;
+    loop {
+        let next = word(at + offset_of!(Info, NextEntryOffset))?;
+        let attributes = word(at + offset_of!(Info, FileAttributes))?;
+        let name_len = word(at + offset_of!(Info, FileNameLength))? as usize;
+        let mut id = [0; 8];
+        id.copy_from_slice(read(at + offset_of!(Info, FileId), 8)?);
+        let name: Vec<u16> = read(at + offset_of!(Info, FileName), name_len)?
+            .chunks_exact(2)
+            .map(|unit| u16::from_ne_bytes([unit[0], unit[1]]))
+            .collect();
+        if name != [0x2e] && name != [0x2e, 0x2e] {
+            entries.push(Entry {
+                name: OsString::from_wide(&name),
+                id: i64::from_ne_bytes(id),
+                folder: attributes & FILE_ATTRIBUTE_DIRECTORY != 0
+                    && attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+            });
+        }
+        match next {
+            0 => return Ok(()),
+            next => at += next as usize,
         }
     }
 }
@@ -248,25 +264,38 @@ pub(in crate::owner_only) fn open_by_id(dir: &File, id: i64, access: u32) -> io:
 }
 
 /// Whether `err`, from opening entry `id` of `dir`, means the entry went
-/// after the listing. A file deleted whilst still open refuses every
-/// open with access denied, where one merely denied to this account
-/// still opens asking no access; a deleted id is checked against a new
-/// listing, so an id the volume cannot open is never taken as gone.
-pub(in crate::owner_only) fn vanished(dir: &File, id: i64, err: &io::Error) -> io::Result<bool> {
-    Ok(match err.raw_os_error().map(|code| code as u32) {
-        Some(ERROR_ACCESS_DENIED) => open_by_id(dir, id, 0).is_err(),
-        Some(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND | ERROR_INVALID_PARAMETER) => {
-            !list(dir)?.iter().any(|entry| entry.id == id)
-        }
-        _ => false,
-    })
+/// after the listing: only an id absent from a new listing counts as gone.
+/// An entry this account is denied still lists, so it fails the call, as
+/// does an id the volume cannot open; so does a file deleted whilst still
+/// open whose name still lists, and the next call walks it again. A new
+/// listing longer than `room` proves nothing, so that fails it too.
+pub(in crate::owner_only) fn vanished(
+    dir: &File,
+    id: i64,
+    err: &io::Error,
+    room: usize,
+) -> io::Result<bool> {
+    let code = err.raw_os_error().map(|code| code as u32);
+    if !matches!(
+        code,
+        Some(
+            ERROR_ACCESS_DENIED
+                | ERROR_FILE_NOT_FOUND
+                | ERROR_PATH_NOT_FOUND
+                | ERROR_INVALID_PARAMETER
+        )
+    ) {
+        return Ok(false);
+    }
+    let listed = list(dir, room)?;
+    Ok(listed.len() <= room && !listed.iter().any(|entry| entry.id == id))
 }
 
 /// Counts what `dir` holds against `walk` before anything is changed. A
 /// folder this account cannot list yet is counted but not entered; the
 /// narrowing pass still stops at the bound.
 fn count(dir: &File, shown: &Path, depth: usize, walk: Walk, left: &mut usize) -> io::Result<()> {
-    for entry in list(dir).map_err(|err| at(shown, err))? {
+    for entry in list(dir, *left).map_err(|err| at(shown, err))? {
         take_one(shown, entry.folder, depth, walk, left)?;
         if entry.folder {
             if let Ok(inner) = open_by_id(dir, entry.id, FILE_LIST_DIRECTORY) {
@@ -289,27 +318,32 @@ fn narrow_within(
     walk: Walk,
     left: &mut usize,
 ) -> io::Result<()> {
-    for entry in list(dir).map_err(|err| at(shown, err))? {
+    for entry in list(dir, *left).map_err(|err| at(shown, err))? {
+        // Every entry listed is counted, as `count` counts it, so a listing
+        // cut short at the bound always ends in an error.
+        take_one(shown, entry.folder, depth, walk, left)?;
         let path = shown.join(&entry.name);
         let opened = match open_by_id(dir, entry.id, READ_CONTROL | FILE_READ_ATTRIBUTES) {
             Ok(opened) => opened,
-            Err(err) if vanished(dir, entry.id, &err).map_err(|e| at(shown, e))? => continue,
+            Err(err) if vanished(dir, entry.id, &err, *left).map_err(|e| at(shown, e))? => continue,
             Err(err) => return Err(at(&path, err)),
         };
-        let kind = opened.metadata().map_err(|err| at(&path, err))?.file_type();
-        if kind.is_symlink() {
+        let meta = opened.metadata().map_err(|err| at(&path, err))?;
+        if meta.file_type().is_symlink() {
             continue;
         }
-        take_one(shown, kind.is_dir(), depth, walk, left)?;
+        // Entered only as `count` enters it: a folder that is no reparse
+        // point, as the listing saw it and as its handle shows it now.
+        let folder = meta.is_dir() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0;
         let identity = crate::file_identity_from_file(&opened)
             .ok_or_else(|| at(&path, io::Error::other("its file id could not be read")))?;
-        if identity.file != entry.id as u64 {
+        if identity.file != entry.id as u64 || folder != entry.folder {
             return Err(at(
                 &path,
                 io::Error::other("it changed whilst its folder was walked"),
             ));
         }
-        if !kind.is_dir() && identity.links > 1 {
+        if !meta.is_dir() && identity.links > 1 {
             return Err(at(
                 &path,
                 io::Error::other(format!(
@@ -318,18 +352,14 @@ fn narrow_within(
                 )),
             ));
         }
-        let list_too = if kind.is_dir() {
-            FILE_LIST_DIRECTORY
-        } else {
-            0
-        };
+        let list_too = if folder { FILE_LIST_DIRECTORY } else { 0 };
         let narrowing = Narrowing::start(&path, &opened, user, |access| {
             open_by_id(dir, entry.id, access | list_too)
         })?;
-        if kind.is_dir() {
+        if folder {
             narrow_within(&narrowing.file, &path, user, ours, depth + 1, walk, left)?;
         }
-        narrowing.finish(if kind.is_dir() { ours.1 } else { ours.0 })?;
+        narrowing.finish(if meta.is_dir() { ours.1 } else { ours.0 })?;
     }
     Ok(())
 }

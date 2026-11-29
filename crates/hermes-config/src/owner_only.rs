@@ -19,12 +19,15 @@ use std::path::Path;
 /// file id, never by path, so a folder swapped for a junction mid-walk is not
 /// followed. The walk goes at most 16 folders deep and through at most
 /// 100,000 entries, counted before anything is changed; a larger tree is an
-/// error. A walk that fails part way leaves the entries it narrowed narrowed
-/// and the folder itself as it was, so the next call walks it again. Links
-/// and junctions inside are neither followed nor changed, an entry gone
-/// before it is opened is passed over, and a file inside that another hard
-/// link names is an error, as `atomic_write_owner_only` refuses one. A link
-/// or junction at `dir` is refused, as is a volume that keeps no ACLs (FAT,
+/// error. Each entry's DACL is set on that entry alone, never passed on by
+/// the system to what a folder holds. A walk that fails part way leaves the
+/// entries it narrowed narrowed and the folder itself as it was, so the next
+/// call walks it again. Links and junctions inside are neither followed nor
+/// changed, a folder inside that is some other reparse point is narrowed but
+/// not walked, and an entry gone before it is opened is passed over. An entry
+/// this account may not open is an error, as is a file inside that another
+/// hard link names, as `atomic_write_owner_only` refuses one. A link or
+/// junction at `dir` is refused, as is a volume that keeps no ACLs (FAT,
 /// exFAT). An owner the process may not replace is an error naming the path
 /// and that owner's SID. Missing parents are created as `create_dir_all`
 /// makes them, following links. Any failure is an error.
@@ -403,10 +406,9 @@ mod windows {
     }
 
     mod walk;
-    pub(super) use walk::narrow_held;
-    use walk::Narrowing;
     #[cfg(test)]
-    pub(super) use walk::{open_by_id, vanished};
+    pub(super) use walk::{list, open_by_id, records, vanished};
+    pub(super) use walk::{narrow_held, Narrowing};
 
     pub(super) fn dir_as(dir: &Path, user: &str, walk: Walk) -> io::Result<()> {
         if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -443,7 +445,9 @@ mod windows {
             }
             return Err(err);
         }
-        if created || Current::read(&opened)?.matches(&folder)? {
+        // A folder just made is checked too: another account may have put
+        // its own in its place, or the volume may have dropped the descriptor.
+        if Current::read(&opened)?.matches(&folder)? {
             return Ok(());
         }
         // The folder is narrowed last, so a walk that fails leaves it to be
