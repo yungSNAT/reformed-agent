@@ -16,8 +16,8 @@ pub(super) fn key_vars(slug: &str) -> Option<Vec<&'static str>> {
         return None;
     }
     let mut vars = provider_api_key_env_vars(&configured, &canonical).to_vec();
-    for var in provider_api_key_env_vars(&canonical, &canonical) {
-        if !vars.contains(var) {
+    for &var in provider_api_key_env_vars(&canonical, &canonical) {
+        if !vars.contains(&var) {
             vars.push(var);
         }
     }
