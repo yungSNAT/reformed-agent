@@ -203,6 +203,8 @@ impl Chat {
             .map(|p| (None, p));
         // The entries whose routes were dropped: a later route to one has no entry either.
         let mut dropped: Vec<String> = Vec::new();
+        // The entries taken out whose routes the turn's entry alone serves, with that entry.
+        let mut served: Vec<(String, String)> = Vec::new();
         for (route, route_provider) in routes.chain(cheap) {
             match self.changed_key(&keys, route_provider.trim()) {
                 Ok(None) => {}
@@ -241,7 +243,13 @@ impl Chat {
                                     key_vars(slug).into_iter().flatten().find_map(env_value)
                                         == Some(key)
                                 }
-                                [only] => turn_entry(config.as_ref()).as_ref() == Some(*only),
+                                [only] => {
+                                    let turns = turn_entry(config.as_ref()).as_ref() == Some(*only);
+                                    if turns {
+                                        served.push((name.clone(), (*only).clone()));
+                                    }
+                                    turns
+                                }
                                 _ => false,
                             };
                             if !keep {
@@ -252,7 +260,9 @@ impl Chat {
                         taken.push(name.clone());
                     }
                     if route.is_none() {
-                        Self::cheap_reads_entry(&keys, &mut config, &name);
+                        let reads = served.iter().find(|(added, _)| *added == name);
+                        let reads = reads.map_or(&name, |(_, entry)| entry);
+                        Self::cheap_reads_entry(&keys, &mut config, reads);
                     }
                 }
                 Err(_) => drop_route(config.to_mut(), route),
@@ -273,7 +283,7 @@ impl Chat {
 
     /// Clears the cheap model's own `api_key_env`, which the agent loop reads from the process
     /// environment before the entry, when it names a variable changed since start-up whose key
-    /// the cheap provider's entry `name` now holds.
+    /// the entry `name` it reads now holds.
     fn cheap_reads_entry(keys: &Keys, config: &mut Cow<'_, GatewayConfig>, name: &str) {
         let cheap = config.smart_model_routing.cheap_model.as_ref();
         let var = cheap
