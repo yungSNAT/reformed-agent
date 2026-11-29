@@ -1358,11 +1358,13 @@ fn recall_prefers_abstracts_but_still_reads_an_item_without_one() {
 fn recall_reads_scores_as_python_float_clamped_to_1() {
     // 1.7 clamps to 1.0, under the level 2 item's 0.95 + 0.12; true counts as 1.0
     // (a tie keeps the server's order); a numeric string counts as its number and
-    // any other string as 0 (dropped by the threshold).
+    // any other string as 0 (dropped by the threshold); "nan" counts as 1.0, as
+    // `max(0.0, min(1.0, nan))` gives.
     let search = r#"{"results":[
         {"uri":"viking://user/usr/memories/high.md","abstract":"High","score":1.7},
         {"uri":"viking://user/usr/memories/leaf.md","abstract":"Leaf","score":0.95,"level":2},
         {"uri":"viking://user/usr/memories/flag.md","abstract":"Flag score","score":true},
+        {"uri":"viking://user/usr/memories/nan.md","abstract":"NaN score","score":"nan"},
         {"uri":"viking://user/usr/memories/text.md","abstract":"Text score","score":" 0.9 "},
         {"uri":"viking://user/usr/memories/word.md","abstract":"Word score","score":"high"}
     ]}"#;
@@ -1381,7 +1383,27 @@ fn recall_reads_scores_as_python_float_clamped_to_1() {
         "- [memory]\n  <uri>viking://user/usr/memories/leaf.md</uri>\n  Leaf\n\
          - [memory]\n  <uri>viking://user/usr/memories/high.md</uri>\n  High\n\
          - [memory]\n  <uri>viking://user/usr/memories/flag.md</uri>\n  Flag score\n\
+         - [memory]\n  <uri>viking://user/usr/memories/nan.md</uri>\n  NaN score\n\
          - [memory]\n  <uri>viking://user/usr/memories/text.md</uri>\n  Text score"
+    );
+    rx.recv_timeout(StdDuration::from_secs(2)).expect("search");
+}
+
+#[test]
+fn recall_keeps_a_full_read_whole_within_the_budget() {
+    // No 2,500-character cut: a 3,000-character body fits the default 4,000 budget.
+    let search = r#"{"results":[{"uri":"viking://user/usr/memories/long.md","abstract":"Long","score":0.6,"level":2}]}"#;
+    let body = "x".repeat(3000);
+    let full: &'static str = Box::leak(format!(r#"{{"result":"{body}"}}"#).into_boxed_str());
+    let (endpoint, rx) = openviking_server(vec![(200, search), (200, full)]);
+
+    let out = prefetch_for(endpoint, "", OpenVikingRecallConfig::default())
+        .run()
+        .expect("recall text");
+
+    assert_eq!(
+        out,
+        format!("- [memory]\n  <uri>viking://user/usr/memories/long.md</uri>\n  {body}")
     );
     rx.recv_timeout(StdDuration::from_secs(2)).expect("search");
 }
