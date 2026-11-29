@@ -537,6 +537,7 @@ async fn save_tts_audio_response(
 pub struct MultiTtsBackend {
     client: Client,
     elevenlabs_key: Option<String>,
+    elevenlabs_base_url: String,
     openai_base_url: String,
     minimax: MiniMaxTtsBackend,
     minimax_available: bool,
@@ -552,6 +553,7 @@ impl MultiTtsBackend {
         Self {
             client: Client::new(),
             elevenlabs_key: std::env::var("ELEVENLABS_API_KEY").ok(),
+            elevenlabs_base_url: "https://api.elevenlabs.io/v1".to_string(),
             openai_base_url: std::env::var("OPENAI_BASE_URL")
                 .unwrap_or_else(|_| "https://api.openai.com/v1".to_string()),
             minimax: MiniMaxTtsBackend::from_env(),
@@ -587,8 +589,8 @@ impl MultiTtsBackend {
         let resp = self
             .client
             .post(format!(
-                "https://api.elevenlabs.io/v1/text-to-speech/{}",
-                voice
+                "{}/text-to-speech/{voice}",
+                self.elevenlabs_base_url
             ))
             .header("xi-api-key", api_key)
             .json(&body)
