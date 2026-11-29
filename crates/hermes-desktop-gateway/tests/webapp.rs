@@ -76,11 +76,17 @@ fn control(home: &Path, verb: &str, params: Value) -> Value {
     serde_json::from_str(&line).unwrap()
 }
 
-/// A served runtime and its Webapp origin.
+/// A served runtime and its Webapp origin. Another process can take the free port before the
+/// runtime binds it, so a runtime that reports the Webapp unavailable starts again on another.
 fn serving(home: &Path) -> (LocalRuntime, String) {
-    let port = free_port();
-    let runtime = start(home, &format!("webapp:\n  enabled: true\n  port: {port}\n"));
-    (runtime, format!("http://127.0.0.1:{port}"))
+    for _ in 0..20 {
+        let port = free_port();
+        let runtime = start(home, &format!("webapp:\n  enabled: true\n  port: {port}\n"));
+        if control(home, "webapp-status", json!({}))["result"]["state"] == "serving" {
+            return (runtime, format!("http://127.0.0.1:{port}"));
+        }
+    }
+    panic!("another process took each of 20 free ports before the Webapp bound it");
 }
 
 fn launch_ticket(home: &Path) -> String {
