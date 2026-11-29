@@ -456,19 +456,12 @@ mod tests {
         let usage: UsageStats = serde_json::from_value(legacy.clone()).unwrap();
         assert_eq!(serde_json::to_value(&usage).unwrap(), legacy);
 
-        let (cached, written) = (3, 1);
-        let usage = UsageStats {
-            cache_read_tokens: cached,
-            cache_write_tokens: written,
-            ..usage
-        };
-        let encoded = serde_json::to_value(&usage).unwrap();
-        assert_eq!(encoded["cache_read_tokens"], cached);
-        assert_eq!(encoded["cache_write_tokens"], written);
-        assert_eq!(
-            serde_json::from_value::<UsageStats>(encoded).unwrap(),
-            usage
-        );
+        let mut with_cache = legacy;
+        with_cache["cache_read_tokens"] = 3.into();
+        with_cache["cache_write_tokens"] = 1.into();
+        let usage: UsageStats = serde_json::from_value(with_cache.clone()).unwrap();
+        assert_eq!((usage.cache_read_tokens, usage.cache_write_tokens), (3, 1));
+        assert_eq!(serde_json::to_value(&usage).unwrap(), with_cache);
     }
 
     #[test]
