@@ -303,11 +303,13 @@ pub(crate) fn bash() -> String {
     bash_on_path(path.as_deref(), Path::is_file)
 }
 
-/// The first `bash.exe` in a `path` entry for which `is_file` holds, else
-/// `bash`.
+/// The first `bash.exe` in an absolute `path` entry for which `is_file`
+/// holds, else `bash`. Empty and relative entries are skipped, so a
+/// `bash.exe` in the current folder is never chosen.
 fn bash_on_path(path: Option<&std::ffi::OsStr>, is_file: impl Fn(&Path) -> bool) -> String {
     path.and_then(|path| {
         std::env::split_paths(path)
+            .filter(|dir| dir.is_absolute())
             .map(|dir| dir.join("bash.exe"))
             .find(|exe| is_file(exe))
     })
