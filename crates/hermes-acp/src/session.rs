@@ -768,7 +768,7 @@ mod tests {
     }
 
     #[test]
-    fn a_cancelled_turn_finishes_and_leaves_its_queue_for_the_next() {
+    fn a_cancel_drops_the_prompts_queued_before_it() {
         let sessions = SessionManager::new();
         let id = sessions.create_session(".").session_id;
         let a = sessions.prompt_received(&id).unwrap();
@@ -779,7 +779,7 @@ mod tests {
             sessions.next_queued_or_finish(&id, a, SessionPhase::Idle),
             QueuedOrFinished::Finished { cancelled: true }
         );
-        assert_eq!(sessions.take_queued_prompts(&id), vec!["b".to_string()]);
+        assert!(sessions.take_queued_prompts(&id).is_empty());
     }
 
     #[test]
