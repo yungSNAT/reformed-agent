@@ -301,6 +301,56 @@ fn sign_out_waits_for_a_starting_gateway_and_never_rotates_under_it() {
     assert_eq!(token(&home), None);
 }
 
+#[test]
+fn sign_out_asks_a_gateway_that_started_whilst_the_credential_was_replaced() {
+    let (_dir, home) = home(ON);
+    // The runtime claims the lock after the first check and before the second, as one that
+    // starts whilst the stored credential is replaced would; it answers once it is up.
+    let runtime = RefCell::new(None);
+    let calls = RefCell::new(0);
+    let (outcome, asked) = sign_out(
+        &home,
+        |_| {
+            *calls.borrow_mut() += 1;
+            match *calls.borrow() {
+                1 => down(""),
+                2 => {
+                    *runtime.borrow_mut() = Some(local::claim(&home).unwrap().expect("the lock"));
+                    down("")
+                }
+                _ => ok(json!({"serving": true, "connections_closed": 1})),
+            }
+        },
+        Duration::from_secs(5),
+    );
+    assert_eq!(
+        lines(&outcome),
+        ["Signed out of every Webapp tab: closed 1 browser connection. Run hermes webapp to open it again."]
+    );
+    assert_eq!(outcome.code, 0);
+    assert_eq!(asked.len(), 3);
+}
+
+#[test]
+fn sign_out_takes_a_wait_with_no_end() {
+    let (_dir, home) = home(ON);
+    let _claimed = local::claim(&home).unwrap().expect("the lock");
+    let calls = RefCell::new(0);
+    let (outcome, _) = sign_out(
+        &home,
+        |_| {
+            *calls.borrow_mut() += 1;
+            if *calls.borrow() == 1 {
+                down("")
+            } else {
+                ok(json!({"serving": true, "connections_closed": 0}))
+            }
+        },
+        Duration::MAX,
+    );
+    assert_eq!(outcome.code, 0, "{:?}", outcome.lines);
+}
+
 fn no_ensure() -> Result<(), String> {
     panic!("the gateway must not be started")
 }
@@ -478,6 +528,47 @@ fn a_launch_answer_without_a_link_echoes_nothing() {
     let (outcome, _, _) = launch(ON, || Ok(()), answer, None);
     assert_eq!(lines(&outcome), ["The gateway gave no launch link."]);
     assert_eq!(outcome.code, 1);
+}
+
+#[test]
+fn a_link_that_is_not_http_is_neither_opened_nor_printed() {
+    let open = |url: &str| -> bool { panic!("{url} went to a browser launcher") };
+    for url in ["file:///tmp/x.html", "--version", "javascript:alert(1)"] {
+        for private in [false, true] {
+            let answer =
+                |_: &str| ok(json!({"url": url, "private": private, "expires_in_seconds": 60}));
+            let (outcome, _, _) = launch(ON, || Ok(()), answer, Some(&open));
+            assert_eq!(lines(&outcome), ["The gateway gave no launch link."]);
+            assert_eq!(outcome.code, 1);
+        }
+    }
+}
+
+#[test]
+fn a_link_without_a_numeric_lifetime_says_no_lifetime() {
+    let link = format!("  {URL}/webapp/launch#ticket={TICKET}");
+    for expires in [None, Some(json!("60")), Some(Value::Null)] {
+        let answer = |private: bool| {
+            let mut result = json!({"url": link.trim_start(), "private": private});
+            if let Some(expires) = &expires {
+                result["expires_in_seconds"] = expires.clone();
+            }
+            move |_: &str| ok(result.clone())
+        };
+        let (outcome, _, _) = launch(ON, || Ok(()), answer(false), None);
+        assert_eq!(
+            lines(&outcome),
+            ["Open the Webapp with this one-use link:", link.as_str()]
+        );
+        let (outcome, _, _) = launch(ON, || Ok(()), answer(true), None);
+        assert_eq!(
+            lines(&outcome),
+            [
+                "Open this link in your browser. It works once and signs the browser in as you, so keep it private:",
+                link.as_str()
+            ]
+        );
+    }
 }
 
 #[test]
