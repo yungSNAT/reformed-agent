@@ -688,7 +688,15 @@ mod tests {
             assert!(store.save(&skill).await.is_err(), "{name} should fail");
         }
 
-        for name in ["my-skill", "skill123", "my_skill.v2", "a"] {
+        for name in [
+            "my-skill",
+            "skill123",
+            "my_skill.v2",
+            "a",
+            "console",
+            "com10",
+            "nul-check",
+        ] {
             let skill = Skill {
                 name: name.to_string(),
                 content: "Body".to_string(),
@@ -707,6 +715,12 @@ mod tests {
             (".hidden", "hidden path segments are not allowed"),
             ("name\u{0007}", "use lowercase letters"),
             (overlong.as_str(), "value exceeds"),
+            ("con", "reserved Windows device name"),
+            ("nul", "reserved Windows device name"),
+            ("com1", "reserved Windows device name"),
+            ("lpt9", "reserved Windows device name"),
+            ("aux.md", "reserved Windows device name"),
+            ("skill.", "trailing '.' is not allowed"),
         ] {
             let result = FileSkillStore::validate_segment(name, "name");
             assert!(

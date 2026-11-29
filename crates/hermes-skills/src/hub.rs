@@ -779,6 +779,20 @@ mod tests {
     }
 
     #[test]
+    fn signed_skill_payload_bytes_are_fixed() {
+        let skill = Skill {
+            name: "demo".to_string(),
+            content: "hi".to_string(),
+            category: Some("ops".to_string()),
+            description: None,
+        };
+        assert_eq!(
+            String::from_utf8(signed_skill_payload(&skill).unwrap()).unwrap(),
+            r#"{"category":"ops","content":"hi","description":null,"name":"demo"}"#
+        );
+    }
+
+    #[test]
     fn test_verify_skill_signature_bad_key_id() {
         let skill = Skill {
             name: "test".to_string(),
