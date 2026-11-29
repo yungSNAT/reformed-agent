@@ -230,7 +230,7 @@ fn tool_result_status(message: &Value) -> &'static str {
         return TOOL_STATUS_COMPLETED;
     }
 
-    if let Ok(Value::Object(parsed)) = serde_json::from_str::<Value>(&message_text(message)) {
+    if let Ok(Value::Object(parsed)) = serde_json::from_str::<Value>(message_text(message).trim()) {
         // Python's `isinstance(exit_code, int)` also holds for a bool.
         let exit_code_error = match parsed.get("exit_code") {
             Some(Value::Bool(flag)) => *flag,
@@ -445,12 +445,13 @@ fn fallback_turn_batch(
     ]
 }
 
-fn post_openviking_batch(st: &VikingState, batch_messages: &[Value]) -> Result<(), String> {
-    if batch_messages.is_empty() {
-        return Ok(());
-    }
+/// Most messages one `messages/batch` request carries.
+const SESSION_MESSAGE_BATCH_LIMIT: usize = 100;
+
+/// POSTs `body` to `/api/v1/sessions/<session>/<path>`.
+fn post_session(st: &VikingState, path: &str, body: &Value) -> Result<(), String> {
     let url = format!(
-        "{}/api/v1/sessions/{}/messages/batch",
+        "{}/api/v1/sessions/{}/{path}",
         st.endpoint,
         urlencoding::encode(&st.session_id)
     );
@@ -458,13 +459,70 @@ fn post_openviking_batch(st: &VikingState, batch_messages: &[Value]) -> Result<(
         .client
         .post(&url)
         .headers(viking_headers(st))
-        .json(&json!({"messages": batch_messages}))
+        .json(body)
         .send()
-        .map_err(|e| format!("OpenViking structured sync failed: {e}"))?;
+        .map_err(|e| format!("OpenViking {path} sync failed: {e}"))?;
     if resp.status().is_success() {
         Ok(())
     } else {
-        Err(format!("OpenViking structured sync HTTP {}", resp.status()))
+        Err(format!("OpenViking {path} sync HTTP {}", resp.status()))
+    }
+}
+
+/// One pass of the turn upload from `next`: structured batches, or the text turn
+/// when the first batch fails or there is none. A later batch's failure is returned.
+fn post_turn(
+    batch: &[Value],
+    text_turn: &[Value],
+    next: &mut usize,
+    post: &mut impl FnMut(&str, &Value) -> Result<(), String>,
+) -> Result<(), String> {
+    for chunk in batch[*next..].chunks(SESSION_MESSAGE_BATCH_LIMIT) {
+        if let Err(error) = post("messages/batch", &json!({"messages": chunk})) {
+            if *next > 0 {
+                return Err(error);
+            }
+            tracing::warn!("OpenViking structured sync failed; falling back to text sync: {error}");
+            break;
+        }
+        *next += chunk.len();
+    }
+    if !batch.is_empty() && *next == batch.len() {
+        return Ok(());
+    }
+    post("messages/batch", &json!({"messages": text_turn}))
+}
+
+/// Uploads one turn as the Python plugin's `_TurnUpload.run`: a failed pass is
+/// retried once from where it stopped, then the messages left are sent one by one.
+fn upload_turn(
+    batch: &[Value],
+    text_turn: &[Value],
+    mut post: impl FnMut(&str, &Value) -> Result<(), String>,
+) {
+    let mut next = 0;
+    let Err(error) = post_turn(batch, text_turn, &mut next, &mut post) else {
+        return;
+    };
+    tracing::debug!("OpenViking sync_turn failed, retrying: {error}");
+    let Err(retry_error) = post_turn(batch, text_turn, &mut next, &mut post) else {
+        return;
+    };
+    if next >= batch.len() {
+        tracing::warn!("OpenViking sync_turn failed: {retry_error}");
+        return;
+    }
+    tracing::warn!(
+        "OpenViking structured sync retry failed; writing {} remaining messages individually: {retry_error}",
+        batch.len() - next
+    );
+    for message in &batch[next..] {
+        if let Err(error) = post("messages", message) {
+            tracing::warn!(
+                "OpenViking sync_turn failed during individual-message fallback: {error}"
+            );
+            return;
+        }
     }
 }
 

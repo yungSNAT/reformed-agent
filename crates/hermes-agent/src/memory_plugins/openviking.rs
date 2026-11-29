@@ -600,10 +600,7 @@ impl MemoryProviderPlugin for OpenVikingMemoryPlugin {
             }
         }
 
-        let mut batch_messages = messages_to_openviking_batch(&turn_messages, Some(&stc.agent));
-        if batch_messages.is_empty() {
-            batch_messages = fallback_turn_batch(user_content, assistant_content, &stc.agent);
-        }
+        let batch_messages = messages_to_openviking_batch(&turn_messages, Some(&stc.agent));
 
         if openviking_sync_trace_enabled() {
             tracing::info!(
@@ -621,19 +618,11 @@ impl MemoryProviderPlugin for OpenVikingMemoryPlugin {
             );
         }
 
-        let u = user_content.to_string();
-        let a = assistant_content.to_string();
+        let text_turn = fallback_turn_batch(user_content, assistant_content, &stc.agent);
         self.spawn_session_writer(sid, move || {
-            if let Err(batch_error) = post_openviking_batch(&stc, &batch_messages) {
-                tracing::warn!(
-                    "OpenViking structured sync failed; falling back to text sync: {}",
-                    batch_error
-                );
-                let text_turn = fallback_turn_batch(&u, &a, &stc.agent);
-                if let Err(text_error) = post_openviking_batch(&stc, &text_turn) {
-                    tracing::warn!("OpenViking text sync fallback failed: {}", text_error);
-                }
-            }
+            upload_turn(&batch_messages, &text_turn, |path, body| {
+                post_session(&stc, path, body)
+            });
         });
     }
 
