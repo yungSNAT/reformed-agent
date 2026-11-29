@@ -520,6 +520,10 @@ fn stop_signals_a_run_a_read_only_lock_left_lockless() {
     let lock = home.join("gateway.lock");
     std::fs::write(&lock, "").unwrap();
     std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o400)).unwrap();
+    if std::fs::OpenOptions::new().write(true).open(&lock).is_ok() {
+        eprintln!("skipped: this user can write a mode 0400 file, so the run claims the lock");
+        return;
+    }
     let mut run = spawn_hermes(&home, &["gateway", "run"]);
     let ready = pid_file_names_within(&home, &mut run, Duration::from_secs(60));
     let stop = hermes(&home, &["gateway", "stop"]);
@@ -548,10 +552,16 @@ fn restart_waits_for_a_lockless_run_it_signalled() {
         .unwrap();
     let old_pid = old.id();
     std::fs::write(home.join("gateway.pid"), format!("{old_pid}\n")).unwrap();
-    let ended = std::thread::spawn(move || old.wait());
+    let (ended, reaped) = std::sync::mpsc::channel();
+    let reaper = std::thread::spawn(move || {
+        let _ = old.wait();
+        let _ = ended.send(());
+    });
     let mut restart = spawn_hermes(&home, &["gateway", "restart"]);
     let started = pid_file_names_within(&home, &mut restart, Duration::from_secs(60));
-    let old_ended_first = ended.is_finished();
+    // The reaper reports a moment after the wait returns; without the wait the old run would
+    // still have about 10 s to live.
+    let old_ended_first = reaped.recv_timeout(Duration::from_millis(500)).is_ok();
     let _ = restart.kill();
     let _ = restart.wait();
     if !old_ended_first {
@@ -559,7 +569,7 @@ fn restart_waits_for_a_lockless_run_it_signalled() {
             .args(["-9", &old_pid.to_string()])
             .status();
     }
-    let _ = ended.join();
+    let _ = reaper.join();
     assert!(started, "the restarted run did not start");
     assert!(
         old_ended_first,
