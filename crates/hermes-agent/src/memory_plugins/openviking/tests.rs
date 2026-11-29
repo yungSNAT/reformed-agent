@@ -1291,6 +1291,15 @@ fn file_uris_decode_to_local_paths_or_explain_the_rejection() {
         file_uri_to_path("file:///srv/plain.md").unwrap(),
         PathBuf::from("/srv/plain.md")
     );
+    // Lenient like Python's `unquote`: bad escapes stay, invalid UTF-8 is replaced.
+    assert_eq!(
+        file_uri_to_path("file:///srv/100%zz%2").unwrap(),
+        PathBuf::from("/srv/100%zz%2")
+    );
+    assert_eq!(
+        file_uri_to_path("file:///srv/%ff.md").unwrap(),
+        PathBuf::from("/srv/\u{FFFD}.md")
+    );
     for (uri, error) in [
         (
             "https://example.com/a.md",
@@ -1367,4 +1376,10 @@ fn expanduser_resolves_the_home_directory_prefix() {
         PathBuf::from("~/notes/a.md").expanduser(),
         home.join("notes/a.md")
     );
+    let backslashed = PathBuf::from("~\\notes").expanduser();
+    if cfg!(windows) {
+        assert_eq!(backslashed, home.join("notes"));
+    } else {
+        assert_eq!(backslashed, PathBuf::from("~\\notes"));
+    }
 }

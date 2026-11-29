@@ -42,30 +42,12 @@ fn file_uri_to_path(uri: &str) -> Result<PathBuf, String> {
     } else {
         return Err(format!("Unsupported non-local file URI: {uri}"));
     };
-    percent_decode_path(&path).map(PathBuf::from)
-}
-
-fn percent_decode_path(raw: &str) -> Result<String, String> {
-    let mut out = Vec::with_capacity(raw.len());
-    let bytes = raw.as_bytes();
-    let mut idx = 0;
-    while idx < bytes.len() {
-        if bytes[idx] == b'%' {
-            if idx + 2 >= bytes.len() {
-                return Err(format!("Invalid percent escape in path: {raw}"));
-            }
-            let hex = std::str::from_utf8(&bytes[idx + 1..idx + 3])
-                .map_err(|_| format!("Invalid percent escape in path: {raw}"))?;
-            let value = u8::from_str_radix(hex, 16)
-                .map_err(|_| format!("Invalid percent escape in path: {raw}"))?;
-            out.push(value);
-            idx += 3;
-        } else {
-            out.push(bytes[idx]);
-            idx += 1;
-        }
-    }
-    String::from_utf8(out).map_err(|_| format!("Invalid UTF-8 in path URI: {raw}"))
+    // Python's `url2pathname` (`unquote`): a malformed escape stays as written and
+    // invalid UTF-8 becomes U+FFFD.
+    let decoded = urlencoding::decode_binary(path.as_bytes());
+    Ok(PathBuf::from(
+        String::from_utf8_lossy(&decoded).into_owned(),
+    ))
 }
 
 fn zip_directory(dir_path: &Path) -> Result<PathBuf, String> {
@@ -257,7 +239,11 @@ impl ExpandUserPath for PathBuf {
                 return home;
             }
         }
-        if let Some(rest) = raw.strip_prefix("~/").or_else(|| raw.strip_prefix("~\\")) {
+        // A backslash separates only on Windows, as in Python's `expanduser`.
+        let rest = raw
+            .strip_prefix("~/")
+            .or_else(|| raw.strip_prefix("~\\").filter(|_| cfg!(windows)));
+        if let Some(rest) = rest {
             if let Some(home) = dirs::home_dir() {
                 return home.join(rest);
             }
