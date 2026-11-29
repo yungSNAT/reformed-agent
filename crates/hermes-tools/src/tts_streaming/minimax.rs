@@ -338,6 +338,14 @@ mod tests {
                 &["MiniMax HTTP 429", "rate limited"][..],
             ),
             (
+                ResponseTemplate::new(502).set_body_string("upstream unavailable"),
+                &["MiniMax HTTP 502 Bad Gateway: upstream unavailable"][..],
+            ),
+            (
+                ResponseTemplate::new(502),
+                &["MiniMax HTTP 502 Bad Gateway: "][..],
+            ),
+            (
                 ResponseTemplate::new(200).set_body_string("invalid JSON"),
                 &["MiniMax JSON decode failed"][..],
             ),
@@ -363,6 +371,30 @@ mod tests {
             }
             assert!(!output.exists());
         }
+    }
+
+    #[tokio::test]
+    async fn minimax_http_error_detail_is_bounded() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/t2a_v2"))
+            .respond_with(ResponseTemplate::new(503).set_body_string("é".repeat(10_000)))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let error = loopback_backend(&server)
+            .synthesize("hello", None, None, None, None)
+            .await
+            .unwrap_err();
+
+        let ToolError::ExecutionFailed(message) = error else {
+            panic!("expected synthesis failure, got {error}");
+        };
+        assert_eq!(
+            message,
+            format!("MiniMax HTTP 503 Service Unavailable: {}", "é".repeat(500))
+        );
     }
 
     #[test]
