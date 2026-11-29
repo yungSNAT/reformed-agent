@@ -595,6 +595,7 @@ mod tests {
         // A request that starts now sees only the new, stale bundle.
         let stale = resolve(Some(&dist), "/", &boot).err().unwrap();
         assert_eq!(stale.0, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(missing_reason(Some(&dist)).unwrap().contains(STALE_MARKER));
         let unset = resolve(None, "/", &boot).err().unwrap();
         assert_eq!(unset, (StatusCode::NOT_FOUND, MISSING_DETAIL.to_string()));
     }
