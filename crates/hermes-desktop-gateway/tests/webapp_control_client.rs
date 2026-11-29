@@ -78,6 +78,17 @@ fn a_file_in_place_of_the_socket_is_refused() {
 }
 
 #[test]
+fn a_socket_left_by_a_runtime_that_ended_is_an_error() {
+    let (_dir, home) = private_home();
+    let socket = home.join("gateway.sock");
+    drop(UnixListener::bind(&socket).unwrap());
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    let err = local::query(&home, "webapp-status", json!({})).expect_err("nothing listens");
+    assert!(err.starts_with("no gateway is listening on"), "{err}");
+}
+
+#[test]
 fn a_missing_home_is_an_error() {
     let (_dir, home) = private_home();
 
