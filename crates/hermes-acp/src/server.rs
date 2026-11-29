@@ -978,10 +978,9 @@ mod tests {
         while responses.contains(&serde_json::Value::Null) || !started {
             let line = client.next().await;
             if line.get("method").is_none() {
-                let Some(at) = ids.iter().position(|id| line["id"] == *id) else {
-                    panic!("unexpected response {line}");
-                };
-                responses[at] = line;
+                let at = ids.iter().position(|id| line["id"] == *id);
+                assert!(at.is_some(), "unexpected response {line}");
+                responses[at.unwrap()] = line;
             } else {
                 started |= is_reply_chunk(&line, "partial");
             }
