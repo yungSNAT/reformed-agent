@@ -367,6 +367,9 @@ pub fn sddl_of(path: &Path) -> String {
             "(Get-Acl -LiteralPath $env:HERMES_ACL_PATH).GetSecurityDescriptorSddlForm('Owner,Access')",
         ])
         .env("HERMES_ACL_PATH", path)
+        // PowerShell 7's module path, as CI sets it, stops Windows PowerShell
+        // loading Get-Acl.
+        .env_remove("PSModulePath")
         .output()
         .unwrap();
     assert!(out.status.success(), "Get-Acl {}: {out:?}", path.display());
