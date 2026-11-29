@@ -1315,6 +1315,35 @@ fn file_uris_decode_to_local_paths_or_explain_the_rejection() {
 }
 
 #[test]
+fn file_uris_drop_query_and_fragment_and_read_drive_letters_on_windows() {
+    // As `urlparse(url).path`: the query and fragment go before decoding.
+    assert_eq!(
+        file_uri_to_path("file:///srv/a.md#intro").unwrap(),
+        PathBuf::from("/srv/a.md")
+    );
+    assert_eq!(
+        file_uri_to_path("file:///srv/a%23b.md?x=1").unwrap(),
+        PathBuf::from("/srv/a#b.md")
+    );
+    // As Windows `url2pathname`: `/C:/x` is the drive path `C:/x`.
+    assert_eq!(
+        uri_drive_path("/C:/Users/me/notes.md", true),
+        "C:/Users/me/notes.md"
+    );
+    assert_eq!(
+        uri_drive_path("/C:/Users/me/notes.md", false),
+        "/C:/Users/me/notes.md"
+    );
+    assert_eq!(uri_drive_path("/srv/a.md", true), "/srv/a.md");
+    if cfg!(windows) {
+        assert_eq!(
+            file_uri_to_path("file:///C:/Users/me/notes.md").unwrap(),
+            PathBuf::from(r"C:\Users\me\notes.md")
+        );
+    }
+}
+
+#[test]
 fn local_path_references_are_told_apart_from_names_and_urls() {
     for value in [
         "C:\\docs\\a.md",
