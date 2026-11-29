@@ -31,7 +31,6 @@ const RECALL_MIN_TIMEOUT: Duration = Duration::from_millis(50);
 const RECALL_TIMEOUT_FLOOR: Duration = Duration::from_millis(250);
 const RECALL_TIMEOUT_CAP: Duration = Duration::from_secs(60);
 const READ_BATCH_LIMIT: usize = 3;
-const READ_BATCH_FULL_LIMIT: usize = 2500;
 const REMOTE_RESOURCE_PREFIXES: &[&str] = &["http://", "https://", "git@", "ssh://", "git://"];
 const SYNC_TRACE_ENV: &str = "HERMES_OPENVIKING_SYNC_TRACE";
 const VIKING_SEARCH_TOOL: &str = "viking_search";
