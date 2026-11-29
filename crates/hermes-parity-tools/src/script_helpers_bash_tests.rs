@@ -75,6 +75,30 @@ fn skips_the_system_folder_in_any_case() {
         found_after(&system_folder("system32")),
         py::path_str(&in_git)
     );
+    assert_eq!(
+        found_after(&system_folder("System32").join("")),
+        py::path_str(&in_git)
+    );
+}
+
+#[test]
+fn skips_the_store_alias_folder_in_any_case() {
+    let in_git = git_bin().join("bash.exe");
+    let apps = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("Microsoft")
+        .join("WindowsApps");
+    assert_eq!(found_after(&apps), py::path_str(&in_git));
+    assert_eq!(
+        found_after(&apps.with_file_name("windowsapps")),
+        py::path_str(&in_git)
+    );
+}
+
+#[test]
+fn falls_back_to_bash_when_only_the_store_alias_folder_holds_it() {
+    let apps = Path::new(env!("CARGO_MANIFEST_DIR")).join("WindowsApps");
+    let path = std::env::join_paths([apps]).unwrap();
+    assert_eq!(bash_on_path(Some(path.as_os_str()), |_| true), "bash");
 }
 
 #[test]
