@@ -53,7 +53,7 @@ async fn query_mode_remediation_target(provider_model: &str) -> Option<QueryMode
 pub fn read_chat_query(
     query: Option<String>,
     mut stdin: impl std::io::Read,
-) -> Result<Option<(i32, String)>, hermes_core::AgentError> {
+) -> Result<Option<String>, hermes_core::AgentError> {
     if query.as_deref() != Some("-") {
         return Ok(query);
     }
@@ -82,7 +82,7 @@ pub async fn handle_cli_chat(
     model_override: Option<String>,
     provider_override: Option<String>,
     allow_tools_flag: bool,
-) -> Result<Option<String>, hermes_core::AgentError> {
+) -> Result<Option<(i32, String)>, hermes_core::AgentError> {
     use crate::runtime_tool_wiring::{
         connect_configured_mcp_servers, wire_cron_scheduler_backend, wire_stdio_clarify_backend,
     };
