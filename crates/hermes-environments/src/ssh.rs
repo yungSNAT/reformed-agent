@@ -252,8 +252,9 @@ impl TerminalBackend for SshBackend {
                 child.wait_with_output()
             );
             let output = output?;
-            // A failed remote reports its stderr below; one that exits 0
-            // before taking all the content has not written it.
+            // The exit status is the completion check: remote `cat` exits 0
+            // only after end of input. A failed remote reports its stderr
+            // below; a write error is still a failure after exit 0.
             if output.status.success() {
                 written?;
             }
@@ -414,6 +415,7 @@ PATH=/usr/bin:/bin exec /bin/sh -c "$command"
             ("marker.txt", "x\nHERMES_EOF\ntouch pwned"),
             ("empty.txt", ""),
             ("newline.txt", "line\n"),
+            ("dir (1);x/it's & more.txt", "nested"),
         ] {
             backend.write_file(path, content).await.unwrap();
             assert_eq!(
