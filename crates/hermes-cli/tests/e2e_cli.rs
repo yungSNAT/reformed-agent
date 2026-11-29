@@ -968,6 +968,30 @@ async fn e2e_cli_max_turns_flag_stops_the_run_with_exit_3() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_max_turns_counts_execute_code_only_turns() {
+    // The loop gives back a turn whose every call is `execute_code` unless the flag says
+    // to count it; without that, this run would end at the tool-loop guard (turn 4) or the
+    // --max-cost backstop instead. Python is refused before any process starts, so the
+    // call fails the same way on every host.
+    let mut code = read_again_reply();
+    code["choices"][0]["message"]["tool_calls"][0]["function"] = serde_json::json!({
+        "name": "execute_code",
+        "arguments": "{\"code\":\"print(1)\",\"language\":\"python\"}"
+    });
+    let (_dir, output) = run_oneshot_with(
+        tempfile::tempdir().expect("tempdir"),
+        &[],
+        &["--max-turns", "2", "--max-cost", "4.5"],
+        "",
+        vec![(200, code)],
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert_eq!(last_stderr_line(&output), "Stopped: --max-turns 2 reached.");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn e2e_cli_max_cost_flag_stops_the_run_with_exit_3() {
     let (_dir, output) = run_oneshot_with(
         home_with_notes(),
