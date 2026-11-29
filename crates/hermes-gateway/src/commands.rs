@@ -950,13 +950,14 @@ mod usage_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::assert_matches;
 
     #[test]
     fn test_new_command() {
-        match handle_command("/new") {
-            GatewayCommandResult::ResetSession(_) => {}
-            other => panic!("Expected ResetSession, got {:?}", other),
-        }
+        assert_matches!(
+            handle_command("/new"),
+            GatewayCommandResult::ResetSession(_)
+        );
     }
 
     #[test]
@@ -1008,113 +1009,88 @@ mod tests {
 
     #[test]
     fn test_help_command() {
-        match handle_command("/help") {
-            GatewayCommandResult::ShowHelp(text) => {
-                assert!(text.contains("Available Commands"));
-            }
-            other => panic!("Expected ShowHelp, got {:?}", other),
-        }
-
-        match handle_command("/commands") {
-            GatewayCommandResult::ShowHelp(text) => {
-                assert!(text.contains("Available Commands"));
-                assert!(text.contains("`/start`"));
-                assert!(text.contains("`/version`"));
-            }
-            other => panic!("Expected ShowHelp for /commands, got {:?}", other),
-        }
+        assert_matches!(
+            handle_command("/help"),
+            GatewayCommandResult::ShowHelp(text) if text.contains("Available Commands")
+        );
+        assert_matches!(
+            handle_command("/commands"),
+            GatewayCommandResult::ShowHelp(text)
+                if text.contains("Available Commands")
+                    && text.contains("`/start`")
+                    && text.contains("`/version`")
+        );
     }
 
     #[test]
     fn test_version_command_returns_shared_version_label() {
-        match handle_command("/version") {
-            GatewayCommandResult::ShowVersion(text) => {
-                assert_eq!(text, hermes_core::version::version_label());
-            }
-            other => panic!("Expected ShowVersion, got {:?}", other),
-        }
+        assert_matches!(
+            handle_command("/version"),
+            GatewayCommandResult::ShowVersion(text) if text == hermes_core::version::version_label()
+        );
         assert!(should_bypass_active_session(Some("/version")));
     }
 
     #[test]
     fn test_start_noop_and_fast_service_tier() {
-        match handle_command("/start") {
-            GatewayCommandResult::Noop => {}
-            other => panic!("Expected Noop for /start, got {:?}", other),
-        }
-
-        match handle_command("/fast") {
-            GatewayCommandResult::SwitchFast { service_tier, .. } => {
-                assert_eq!(service_tier.as_deref(), Some("priority"));
+        assert_matches!(handle_command("/start"), GatewayCommandResult::Noop);
+        assert_matches!(
+            handle_command("/fast"),
+            GatewayCommandResult::SwitchFast { service_tier, .. }
+                if service_tier.as_deref() == Some("priority")
+        );
+        assert_matches!(
+            handle_command("/fast off"),
+            GatewayCommandResult::SwitchFast {
+                service_tier: None,
+                ..
             }
-            other => panic!("Expected SwitchFast for /fast, got {:?}", other),
-        }
-
-        match handle_command("/fast off") {
-            GatewayCommandResult::SwitchFast { service_tier, .. } => {
-                assert!(service_tier.is_none());
-            }
-            other => panic!("Expected SwitchFast disable for /fast off, got {:?}", other),
-        }
-
-        match handle_command("/fast turbo") {
-            GatewayCommandResult::Reply(text) => assert!(text.contains("Usage")),
-            other => panic!("Expected usage reply for invalid /fast, got {:?}", other),
-        }
+        );
+        assert_matches!(
+            handle_command("/fast turbo"),
+            GatewayCommandResult::Reply(text) if text.contains("Usage")
+        );
     }
 
     #[test]
     fn test_topic_command_help_off_and_restore() {
-        match handle_command("/topic") {
-            GatewayCommandResult::Reply(text) => {
-                assert!(text.contains("Telegram topic sessions"));
-                assert!(text.contains("Rust gateway"));
-            }
-            other => panic!("Expected topic status reply, got {:?}", other),
-        }
-
-        match handle_command("/topic help") {
-            GatewayCommandResult::Reply(text) => {
-                assert!(text.contains("/topic off"));
-                assert!(text.contains("/topic <id>"));
-                assert!(text.contains("General topic"));
-            }
-            other => panic!("Expected topic help reply, got {:?}", other),
-        }
-
-        match handle_command("/topic off") {
-            GatewayCommandResult::Reply(text) => {
-                assert!(text.contains("not enabled in the Rust gateway"));
-                assert!(text.contains("no SQLite topic bindings"));
-            }
-            other => panic!("Expected topic off reply, got {:?}", other),
-        }
-
-        match handle_command("/topic session-123") {
-            GatewayCommandResult::SwitchSession { session_id } => {
-                assert_eq!(session_id, "session-123");
-            }
-            other => panic!("Expected topic restore to switch session, got {:?}", other),
-        }
+        assert_matches!(
+            handle_command("/topic"),
+            GatewayCommandResult::Reply(text)
+                if text.contains("Telegram topic sessions") && text.contains("Rust gateway")
+        );
+        assert_matches!(
+            handle_command("/topic help"),
+            GatewayCommandResult::Reply(text)
+                if text.contains("/topic off")
+                    && text.contains("/topic <id>")
+                    && text.contains("General topic")
+        );
+        assert_matches!(
+            handle_command("/topic off"),
+            GatewayCommandResult::Reply(text)
+                if text.contains("not enabled in the Rust gateway")
+                    && text.contains("no SQLite topic bindings")
+        );
+        assert_matches!(
+            handle_command("/topic session-123"),
+            GatewayCommandResult::SwitchSession { session_id } if session_id == "session-123"
+        );
     }
 
     #[test]
     fn test_unknown_command() {
-        match handle_command("/xyz123") {
-            GatewayCommandResult::Unknown(_) => {}
-            other => panic!("Expected Unknown, got {:?}", other),
-        }
+        assert_matches!(handle_command("/xyz123"), GatewayCommandResult::Unknown(_));
     }
 
     #[test]
     fn test_reload_skills_command() {
-        match handle_command("/reload-skills") {
-            GatewayCommandResult::ReloadSkills => {}
-            other => panic!("Expected ReloadSkills for /reload-skills, got {:?}", other),
-        }
-        match handle_command("/reload_skills") {
-            GatewayCommandResult::ReloadSkills => {}
-            other => panic!("Expected ReloadSkills for /reload_skills, got {:?}", other),
+        for command in ["/reload-skills", "/reload_skills"] {
+            assert_matches!(
+                handle_command(command),
+                GatewayCommandResult::ReloadSkills,
+                "{command}"
+            );
         }
     }
 
@@ -1339,17 +1315,12 @@ mod tests {
 
     #[test]
     fn test_title_commands() {
-        match handle_command("/title") {
-            GatewayCommandResult::ShowTitle => {}
-            other => panic!("Expected ShowTitle, got {:?}", other),
-        }
-        match handle_command("/title Release readiness") {
-            GatewayCommandResult::SetTitle { title, reply } => {
-                assert_eq!(title, "Release readiness");
-                assert!(reply.contains("Release readiness"));
-            }
-            other => panic!("Expected SetTitle, got {:?}", other),
-        }
+        assert_matches!(handle_command("/title"), GatewayCommandResult::ShowTitle);
+        assert_matches!(
+            handle_command("/title Release readiness"),
+            GatewayCommandResult::SetTitle { title, reply }
+                if title == "Release readiness" && reply.contains("Release readiness")
+        );
     }
 
     #[test]
@@ -1390,51 +1361,52 @@ mod tests {
 
     #[test]
     fn test_sessions_and_budget_and_insights() {
-        match handle_command("/sessions") {
-            GatewayCommandResult::ListSessions => {}
-            other => panic!("Expected ListSessions, got {:?}", other),
+        assert_matches!(
+            handle_command("/sessions"),
+            GatewayCommandResult::ListSessions
+        );
+        for (command, expected) in [
+            ("/sessions search an94", "an94"),
+            ("/sessions find AN-94 build", "AN-94 build"),
+        ] {
+            assert_matches!(
+                handle_command(command),
+                GatewayCommandResult::SearchSessions { query } if query == expected,
+                "{command}"
+            );
         }
-        match handle_command("/sessions search an94") {
-            GatewayCommandResult::SearchSessions { query } => assert_eq!(query, "an94"),
-            other => panic!("Expected SearchSessions, got {:?}", other),
+        assert_matches!(
+            handle_command("/sessions search"),
+            GatewayCommandResult::Reply(text) if text.contains("/sessions search <query>")
+        );
+        for (command, expected) in [
+            ("/sessions abc-123", "abc-123"),
+            ("/sessions multi word id", "multi word id"),
+        ] {
+            assert_matches!(
+                handle_command(command),
+                GatewayCommandResult::SwitchSession { session_id } if session_id == expected,
+                "{command}"
+            );
         }
-        match handle_command("/sessions find AN-94 build") {
-            GatewayCommandResult::SearchSessions { query } => assert_eq!(query, "AN-94 build"),
-            other => panic!("Expected SearchSessions, got {:?}", other),
+        assert_matches!(
+            handle_command("/budget"),
+            GatewayCommandResult::ShowBudget { new_budget: None }
+        );
+        assert_matches!(
+            handle_command("/budget 12.5"),
+            GatewayCommandResult::ShowBudget { new_budget } if new_budget == Some(12.5)
+        );
+        for command in ["/budget -1", "/budget nan"] {
+            assert_matches!(
+                handle_command(command),
+                GatewayCommandResult::Reply(text) if text.contains("Usage"),
+                "{command}"
+            );
         }
-        match handle_command("/sessions search") {
-            GatewayCommandResult::Reply(msg) => assert!(msg.contains("/sessions search <query>")),
-            other => panic!("Expected usage Reply, got {:?}", other),
-        }
-        match handle_command("/sessions abc-123") {
-            GatewayCommandResult::SwitchSession { session_id } => assert_eq!(session_id, "abc-123"),
-            other => panic!("Expected SwitchSession, got {:?}", other),
-        }
-        match handle_command("/sessions multi word id") {
-            GatewayCommandResult::SwitchSession { session_id } => {
-                assert_eq!(session_id, "multi word id")
-            }
-            other => panic!("Expected SwitchSession, got {:?}", other),
-        }
-        match handle_command("/budget") {
-            GatewayCommandResult::ShowBudget { new_budget } => assert!(new_budget.is_none()),
-            other => panic!("Expected ShowBudget (show), got {:?}", other),
-        }
-        match handle_command("/budget 12.5") {
-            GatewayCommandResult::ShowBudget { new_budget } => assert_eq!(new_budget, Some(12.5)),
-            other => panic!("Expected ShowBudget (set), got {:?}", other),
-        }
-        match handle_command("/budget -1") {
-            GatewayCommandResult::Reply(msg) => assert!(msg.contains("Usage")),
-            other => panic!("Expected Reply for invalid budget, got {:?}", other),
-        }
-        match handle_command("/budget nan") {
-            GatewayCommandResult::Reply(msg) => assert!(msg.contains("Usage")),
-            other => panic!("Expected Reply for invalid budget, got {:?}", other),
-        }
-        match handle_command("/insights") {
-            GatewayCommandResult::ShowInsights(s) => assert!(!s.is_empty()),
-            other => panic!("Expected ShowInsights, got {:?}", other),
-        }
+        assert_matches!(
+            handle_command("/insights"),
+            GatewayCommandResult::ShowInsights(text) if !text.is_empty()
+        );
     }
 }
