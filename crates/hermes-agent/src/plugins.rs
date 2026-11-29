@@ -1208,7 +1208,8 @@ dependencies:
             assert_scope(root, &discovered, enabled);
         }
 
-        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        // Re-run this unit test with an isolated directory and environment.
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap()); // nosemgrep: rust.lang.security.current-exe.current-exe
         child
             .env_clear()
             .current_dir(&project)
