@@ -155,10 +155,12 @@ impl Chat {
     /// start-up of the turn's provider and of each other route the agent loop may take (a
     /// `provider:model` fallback, the cheap model); an error when a change removed the key the
     /// turn's provider had. A route whose provider's key was removed is dropped: the agent loop
-    /// would send that key from the process environment. So is a route whose entry added here
-    /// was taken out again, unless the process environment's key is the one set here, and a
-    /// cheap model whose own `api_key_env`, still named, holds here a value the process
-    /// environment does not. A route that reads an entry whose key is
+    /// would send that key from the process environment. So is every route to a provider whose
+    /// entry, added here, was taken out again because it would move a model with no provider
+    /// part, unless the process environment's key is the one set here; and a cheap model whose
+    /// own `api_key_env`, still named, holds here a value the process environment does not. A
+    /// route whose added entry was taken out because the turn's build would read it is kept: the
+    /// agent loop finds the turn's entry for it. A route that reads an entry whose key is
     /// already set here, the turn provider's first, leaves that key. One turn reads one copy of
     /// the keys.
     pub(super) fn turn_config(&self, model: &str) -> Result<Cow<'_, GatewayConfig>, String> {
@@ -198,6 +200,8 @@ impl Chat {
         let cheap = cheap
             .and_then(|cheap| cheap.provider.as_deref())
             .map(|p| (None, p));
+        // The entries whose routes were dropped: a later route to one has no entry either.
+        let mut dropped: Vec<String> = Vec::new();
         for (route, route_provider) in routes.chain(cheap) {
             match self.changed_key(&keys, route_provider.trim()) {
                 Ok(None) => {}
@@ -205,20 +209,26 @@ impl Chat {
                 // become the entry the turn's build reads (`kimi` for `kimi-coding-cn`, whose own
                 // entry is named in another case).
                 Ok(Some((name, key))) => {
-                    if !taken.contains(&name) {
+                    if dropped.contains(&name) {
+                        drop_route(config.to_mut(), route);
+                    } else if !taken.contains(&name) {
                         let added = !config.llm_providers.contains_key(&name);
                         set_key(config.to_mut(), name.clone(), key.clone());
-                        let moved = resolve(config.as_ref()).0 != provider
-                            || turn_entry(config.as_ref()).as_ref() == Some(&name);
-                        if added && moved {
+                        let moves = resolve(config.as_ref()).0 != provider;
+                        let read = turn_entry(config.as_ref()).as_ref() == Some(&name);
+                        if added && (moves || read) {
                             config.to_mut().llm_providers.remove(&name);
                             // With no entry the route sends the process environment's first key.
+                            // Where only the turn's build would read the entry, the agent loop
+                            // finds the turn's entry for the route (`Kimi-Coding-CN` for `kimi`,
+                            // by canonical id), so the route is kept.
                             let sent = key_vars(route_provider.trim())
                                 .into_iter()
                                 .flatten()
                                 .find_map(env_value);
-                            if sent != Some(key) {
+                            if moves && sent != Some(key) {
                                 drop_route(config.to_mut(), route);
+                                dropped.push(name.clone());
                             }
                         }
                         taken.push(name.clone());
