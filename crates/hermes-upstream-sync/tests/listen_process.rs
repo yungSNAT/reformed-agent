@@ -211,8 +211,15 @@ fn no_secret_signature_or_body_reaches_the_log() {
         body,
     );
     assert!(reply.starts_with("HTTP/1.1 401"), "{reply}");
-    for leaked in [SECRET, &signature, "body-marker-77"] {
-        assert!(!reply.contains(leaked), "reply carries {leaked}");
+    // The messages name what leaked, never the value or the text that carries it.
+    let secrets = [
+        ("the secret", SECRET),
+        ("the signature", signature.as_str()),
+        ("the body", "body-marker-77"),
+        ("the query", "query-marker-91"),
+    ];
+    for (name, value) in &secrets[..3] {
+        assert!(!reply.contains(value), "the reply carries {name}");
     }
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream
@@ -226,7 +233,7 @@ fn no_secret_signature_or_body_reaches_the_log() {
         log.contains("\" 401 -") && log.contains("\"POST /x HTTP/1.1\" 404 -"),
         "{log}"
     );
-    for leaked in [SECRET, &signature, "body-marker-77", "query-marker-91"] {
-        assert!(!log.contains(leaked), "log carries {leaked}: {log}");
+    for (name, value) in secrets {
+        assert!(!log.contains(value), "the log carries {name}");
     }
 }
