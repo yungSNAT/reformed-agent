@@ -373,3 +373,35 @@ fn a_folder_and_file_past_the_old_path_limit_are_made_owner_only() {
     assert!(already_owner_only(&folder));
     assert!(folder.join("auth.json").is_file());
 }
+
+#[test]
+fn an_entry_deleted_after_the_listing_counts_as_gone_and_one_still_there_does_not() {
+    use windows_sys::Win32::Storage::FileSystem::{FILE_LIST_DIRECTORY, READ_CONTROL};
+    let dir = tempfile::tempdir().unwrap();
+    let (gone, kept) = (dir.path().join("gone.tmp"), dir.path().join("kept.json"));
+    std::fs::write(&gone, "x").unwrap();
+    std::fs::write(&kept, "x").unwrap();
+    let id = |path: &Path| crate::file_identity(path).unwrap().file as i64;
+    let (gone_id, kept_id) = (id(&gone), id(&kept));
+    let folder = windows::open(dir.path(), FILE_LIST_DIRECTORY).unwrap();
+    std::fs::remove_file(&gone).unwrap();
+
+    let err = windows::open_by_id(&folder, gone_id, READ_CONTROL).unwrap_err();
+
+    assert!(windows::vanished(&folder, gone_id, &err).unwrap(), "{err}");
+    let denied = std::io::Error::from_raw_os_error(5);
+    assert!(!windows::vanished(&folder, kept_id, &denied).unwrap());
+    let missing = std::io::Error::from_raw_os_error(2);
+    assert!(!windows::vanished(&folder, kept_id, &missing).unwrap());
+}
+
+#[test]
+fn win32_paths_carry_the_long_path_prefix() {
+    let text = |path: &str| {
+        let name = windows::wide(Path::new(path)).unwrap();
+        String::from_utf16(name.strip_suffix(&[0]).unwrap()).unwrap()
+    };
+    assert_eq!(text(r"C:\a\b"), r"\\?\C:\a\b");
+    assert_eq!(text(r"\\server\share\a"), r"\\?\UNC\server\share\a");
+    assert_eq!(text(r"\\?\C:\a"), r"\\?\C:\a");
+}

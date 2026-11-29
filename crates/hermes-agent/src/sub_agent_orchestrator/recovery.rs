@@ -60,7 +60,7 @@ fn pending_dir(hermes_home: &Path, session_id: &str) -> PathBuf {
 pub(super) fn write_lineage(hermes_home: &Path, lineage: &SubAgentLineage) {
     let path = record_path(hermes_home, &lineage.sub_agent_id);
     if let Err(e) = hermes_config::create_dir_owner_only(&lineage_dir(hermes_home)) {
-        tracing::debug!(error = %e, "sub-agent lineage dir create failed");
+        tracing::warn!(error = %e, "sub-agent lineage dir create failed");
         return;
     }
     let body = match serde_json::to_vec_pretty(lineage) {

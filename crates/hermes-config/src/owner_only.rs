@@ -15,18 +15,30 @@ use std::path::Path;
 /// owner-only is taken from any other owner and narrowed, and so is each file
 /// and folder it holds: Windows lets anyone open a file by its full path
 /// whatever its folder's DACL, so a held file's own grants would survive.
-/// The walk goes at most 16 folders deep and through at most 100,000 entries;
-/// a larger tree is an error, with the folder left as it was so the next call
-/// walks it again. Links and junctions inside are neither followed nor
-/// changed; a link or junction at `dir` is refused, as is a volume that keeps
-/// no ACLs (FAT, exFAT). An owner the process may not replace is an error
-/// naming the path and that owner's SID. Missing parents are created as
-/// `create_dir_all` makes them, following links. Any failure is an error.
+/// Each folder is listed through its open handle and each entry opened by its
+/// file id, never by path, so a folder swapped for a junction mid-walk is not
+/// followed. The walk goes at most 16 folders deep and through at most
+/// 100,000 entries, counted before anything is changed; a larger tree is an
+/// error. A walk that fails part way leaves the entries it narrowed narrowed
+/// and the folder itself as it was, so the next call walks it again. Links
+/// and junctions inside are neither followed nor changed, an entry gone
+/// before it is opened is passed over, and a file inside that another hard
+/// link names is an error, as `atomic_write_owner_only` refuses one. A link
+/// or junction at `dir` is refused, as is a volume that keeps no ACLs (FAT,
+/// exFAT). An owner the process may not replace is an error naming the path
+/// and that owner's SID. Missing parents are created as `create_dir_all`
+/// makes them, following links. Any failure is an error.
+///
+/// On Unix a folder that is not 0700 is chmodded to it, through a link at
+/// `dir` too; a volume that refuses chmod then fails the call.
 pub fn create_dir_owner_only(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::create_dir_all(dir)?;
+        if std::fs::metadata(dir)?.permissions().mode() & 0o777 == 0o700 {
+            return Ok(());
+        }
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
     }
     #[cfg(windows)]
@@ -44,9 +56,10 @@ pub use windows::create_new;
 
 #[cfg(windows)]
 mod windows {
+    use std::ffi::OsString;
     use std::fs::File;
     use std::io;
-    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use std::os::windows::io::{AsRawHandle, FromRawHandle};
     use std::path::Path;
@@ -54,24 +67,28 @@ mod windows {
 
     use windows_sys::core::PWSTR;
     use windows_sys::Win32::Foundation::{
-        CloseHandle, LocalFree, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GENERIC_WRITE, HANDLE,
-        INVALID_HANDLE_VALUE,
+        CloseHandle, LocalFree, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND,
+        ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS,
+        GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE,
     };
     use windows_sys::Win32::Security::Authorization::{
         ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
         GetSecurityInfo, SetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT,
     };
     use windows_sys::Win32::Security::{
-        EqualSid, GetSecurityDescriptorControl, GetSecurityDescriptorDacl,
-        GetSecurityDescriptorOwner, GetTokenInformation, TokenUser, ACL, DACL_SECURITY_INFORMATION,
-        OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
-        PSID, SECURITY_ATTRIBUTES, SE_DACL_PROTECTED, TOKEN_QUERY, TOKEN_USER,
+        AclSizeInformation, EqualSid, GetAclInformation, GetSecurityDescriptorControl,
+        GetSecurityDescriptorDacl, GetSecurityDescriptorOwner, GetTokenInformation, TokenUser, ACL,
+        ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+        PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
+        SE_DACL_PROTECTED, TOKEN_QUERY, TOKEN_USER,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        CreateDirectoryW, CreateFileW, GetVolumeInformationByHandleW, CREATE_NEW,
-        FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-        FILE_SHARE_WRITE, READ_CONTROL, WRITE_DAC, WRITE_OWNER,
+        CreateDirectoryW, CreateFileW, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo,
+        FileIdType, GetFileInformationByHandleEx, GetVolumeInformationByHandleW, OpenFileById,
+        CREATE_NEW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_BOTH_DIR_INFO,
+        FILE_ID_DESCRIPTOR, FILE_ID_DESCRIPTOR_0, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
+        FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL, WRITE_DAC, WRITE_OWNER,
     };
     use windows_sys::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
@@ -192,19 +209,25 @@ mod windows {
             let (owner, dacl) = ours.parts()?;
             let (mut control, mut revision) = (0, 0);
             // An ACL's size field can count slack, so compare the entries:
-            // AceCount of them after the 8-byte header, each starting with a
-            // 4-byte header whose last 2 bytes are the entry's whole size.
-            let entries = |acl: *const ACL| {
-                // SAFETY: `acl` is a valid ACL owned by a live descriptor, so
-                // its AceCount entries lie within it.
-                unsafe {
-                    let first = acl.cast::<u8>().add(size_of::<ACL>());
-                    let mut len = 0;
-                    for _ in 0..(*acl).AceCount {
-                        len += usize::from(first.add(len + 2).cast::<u16>().read_unaligned());
-                    }
-                    std::slice::from_raw_parts(first, len)
-                }
+            // the bytes in use after the 8-byte header.
+            let entries = |acl: *const ACL| -> Option<Vec<u8>> {
+                let mut size = ACL_SIZE_INFORMATION::default();
+                // SAFETY: `acl` is a valid ACL owned by a live descriptor and
+                // `size` a live buffer of the size passed.
+                let ok = unsafe {
+                    GetAclInformation(
+                        acl,
+                        (&raw mut size).cast(),
+                        size_of::<ACL_SIZE_INFORMATION>() as u32,
+                        AclSizeInformation,
+                    )
+                } != 0;
+                let used = (size.AclBytesInUse as usize).checked_sub(size_of::<ACL>())?;
+                // SAFETY: the ACL's first AclBytesInUse bytes lie within it.
+                ok.then(|| unsafe {
+                    std::slice::from_raw_parts(acl.cast::<u8>().add(size_of::<ACL>()), used)
+                        .to_vec()
+                })
             };
             // SAFETY: both descriptors, and the SIDs and ACLs in them, are live.
             let control_read = unsafe {
@@ -216,7 +239,7 @@ mod windows {
                 && control & SE_DACL_PROTECTED != 0
                 && same_owner
                 && !self.dacl.is_null()
-                && entries(self.dacl) == entries(dacl))
+                && entries(self.dacl).is_some_and(|held| Some(held) == entries(dacl)))
         }
     }
 
@@ -277,8 +300,22 @@ mod windows {
         sid_string(unsafe { (*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid })
     }
 
-    fn wide(path: &Path) -> io::Result<Vec<u16>> {
-        let mut name: Vec<u16> = path.as_os_str().encode_wide().collect();
+    /// `path` made absolute and NUL-terminated for a wide Win32 call, with the
+    /// `\\?\` prefix that lifts the 260-character limit, as `std::fs` adds it.
+    pub(super) fn wide(path: &Path) -> io::Result<Vec<u16>> {
+        let full: Vec<u16> = std::path::absolute(path)?
+            .as_os_str()
+            .encode_wide()
+            .collect();
+        let starts = |prefix: &str| full.starts_with(&prefix.encode_utf16().collect::<Vec<_>>());
+        let (prefix, rest) = if starts(r"\\?\") || starts(r"\\.\") {
+            ("", &full[..])
+        } else if starts(r"\\") {
+            (r"\\?\UNC\", &full[2..])
+        } else {
+            (r"\\?\", &full[..])
+        };
+        let mut name: Vec<u16> = prefix.encode_utf16().chain(rest.iter().copied()).collect();
         if name.contains(&0) {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -379,8 +416,14 @@ mod windows {
     }
 
     impl<'a> Narrowing<'a> {
-        /// `opened` is `path` as `open` gave it, with READ_CONTROL.
-        fn start(path: &'a Path, opened: &File, user: &str) -> io::Result<Self> {
+        /// `opened` is `path` opened with READ_CONTROL; `reopen` opens the
+        /// same entry again with the access it is given.
+        fn start(
+            path: &'a Path,
+            opened: &File,
+            user: &str,
+            reopen: impl FnOnce(u32) -> io::Result<File>,
+        ) -> io::Result<Self> {
             let owner = sid_string(Current::read(opened).map_err(|err| at(path, err))?.owner)?;
             let take = owner != user;
             let mut access = READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES;
@@ -388,7 +431,7 @@ mod windows {
                 access |= WRITE_OWNER;
             }
             let refuse = |err| refusal(path, &owner, err);
-            let file = open(path, access).map_err(refuse)?;
+            let file = reopen(access).map_err(refuse)?;
             let same = match (
                 crate::file_identity_from_file(opened),
                 crate::file_identity_from_file(&file),
@@ -445,55 +488,246 @@ mod windows {
         )
     }
 
-    /// Narrows what `dir` holds, deepest first; `depth` is how deep its
-    /// entries lie below the folder the walk began at.
-    fn narrow_within(
+    fn too_big(dir: &Path, walk: Walk) -> io::Error {
+        io::Error::other(format!(
+            "{} lies in a tree deeper than {} folders or larger than {} entries; \
+             refusing to leave any of it open",
+            dir.display(),
+            walk.depth,
+            walk.entries
+        ))
+    }
+
+    /// Counts one entry `depth` folders below the walk's start against `walk`.
+    fn take_one(
         dir: &Path,
+        folder: bool,
+        depth: usize,
+        walk: Walk,
+        left: &mut usize,
+    ) -> io::Result<()> {
+        if *left == 0 || (folder && depth > walk.depth) {
+            return Err(too_big(dir, walk));
+        }
+        *left -= 1;
+        Ok(())
+    }
+
+    /// One entry of a folder listing.
+    struct Entry {
+        name: OsString,
+        id: i64,
+        /// A folder that is no reparse point, as the listing saw it.
+        folder: bool,
+    }
+
+    /// What the folder `dir` is open on holds, read through that handle, so a
+    /// folder moved away or replaced by a junction since it was opened is
+    /// never listed by its path.
+    fn list(dir: &File) -> io::Result<Vec<Entry>> {
+        // 8-byte aligned, as FILE_ID_BOTH_DIR_INFO must be.
+        let mut buf = vec![0u64; 8192];
+        let size = size_of_val(buf.as_slice());
+        let name_at = std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileName);
+        let overrun = || io::Error::other("a folder listing ran past its buffer");
+        let mut class = FileIdBothDirectoryRestartInfo;
+        let mut entries = Vec::new();
+        loop {
+            // SAFETY: the handle is open on a folder for the synchronous call,
+            // and `buf` is writable for the size passed.
+            let ok = unsafe {
+                GetFileInformationByHandleEx(
+                    dir.as_raw_handle(),
+                    class,
+                    buf.as_mut_ptr().cast(),
+                    size as u32,
+                )
+            } != 0;
+            if !ok {
+                let err = io::Error::last_os_error();
+                if err.raw_os_error() == Some(ERROR_NO_MORE_FILES as i32) {
+                    return Ok(entries);
+                }
+                return Err(err);
+            }
+            // Later calls go on from the last entry returned.
+            class = FileIdBothDirectoryInfo;
+            let bytes = buf.as_ptr().cast::<u8>();
+            let mut at = 0;
+            loop {
+                if at + name_at > size {
+                    return Err(overrun());
+                }
+                // SAFETY: the record's fixed part lies within `buf`, checked
+                // above; it is copied out, so its alignment does not matter.
+                let info = unsafe {
+                    bytes
+                        .add(at)
+                        .cast::<FILE_ID_BOTH_DIR_INFO>()
+                        .read_unaligned()
+                };
+                let len = info.FileNameLength as usize / 2;
+                if at + name_at + len * 2 > size {
+                    return Err(overrun());
+                }
+                let name: Vec<u16> = (0..len)
+                    // SAFETY: the name's FileNameLength bytes lie within
+                    // `buf`, checked above; each unit is copied out.
+                    .map(|i| unsafe {
+                        bytes
+                            .add(at + name_at)
+                            .cast::<u16>()
+                            .add(i)
+                            .read_unaligned()
+                    })
+                    .collect();
+                if name != [0x2e] && name != [0x2e, 0x2e] {
+                    entries.push(Entry {
+                        name: OsString::from_wide(&name),
+                        id: info.FileId,
+                        folder: info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0
+                            && info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+                    });
+                }
+                match info.NextEntryOffset {
+                    0 => break,
+                    next => at += next as usize,
+                }
+            }
+        }
+    }
+
+    /// The file or folder `id` names on `dir`'s volume, opened without
+    /// following a reparse point and without any path.
+    pub(super) fn open_by_id(dir: &File, id: i64, access: u32) -> io::Result<File> {
+        let descriptor = FILE_ID_DESCRIPTOR {
+            dwSize: size_of::<FILE_ID_DESCRIPTOR>() as u32,
+            Type: FileIdType,
+            Anonymous: FILE_ID_DESCRIPTOR_0 { FileId: id },
+        };
+        // SAFETY: `dir` is an open handle on the volume and `descriptor` a
+        // live FILE_ID_DESCRIPTOR of the size it states; the security
+        // attributes parameter is reserved and passed null.
+        let handle = unsafe {
+            OpenFileById(
+                dir.as_raw_handle(),
+                &descriptor,
+                access,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                std::ptr::null(),
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the handle is new, valid and owned by nothing else.
+        Ok(unsafe { File::from_raw_handle(handle) })
+    }
+
+    /// Whether `err`, from opening entry `id` of `dir`, means the entry went
+    /// after the listing. A file deleted whilst still open refuses every
+    /// open with access denied, where one merely denied to this account
+    /// still opens asking no access; a deleted id is checked against a new
+    /// listing, so an id the volume cannot open is never taken as gone.
+    pub(super) fn vanished(dir: &File, id: i64, err: &io::Error) -> io::Result<bool> {
+        Ok(match err.raw_os_error().map(|code| code as u32) {
+            Some(ERROR_ACCESS_DENIED) => open_by_id(dir, id, 0).is_err(),
+            Some(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND | ERROR_INVALID_PARAMETER) => {
+                !list(dir)?.iter().any(|entry| entry.id == id)
+            }
+            _ => false,
+        })
+    }
+
+    /// Counts what `dir` holds against `walk` before anything is changed. A
+    /// folder this account cannot list yet is counted but not entered; the
+    /// narrowing pass still stops at the bound.
+    fn count(
+        dir: &File,
+        shown: &Path,
+        depth: usize,
+        walk: Walk,
+        left: &mut usize,
+    ) -> io::Result<()> {
+        for entry in list(dir).map_err(|err| at(shown, err))? {
+            take_one(shown, entry.folder, depth, walk, left)?;
+            if entry.folder {
+                if let Ok(inner) = open_by_id(dir, entry.id, FILE_LIST_DIRECTORY) {
+                    count(&inner, &shown.join(&entry.name), depth + 1, walk, left)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Narrows what the folder `dir` is open on holds, deepest first, each
+    /// entry opened by its id through `dir`; `shown` names `dir` in errors
+    /// and `depth` is how deep its entries lie below the walk's start.
+    fn narrow_within(
+        dir: &File,
+        shown: &Path,
         user: &str,
         ours: (&Descriptor, &Descriptor),
         depth: usize,
         walk: Walk,
         left: &mut usize,
     ) -> io::Result<()> {
-        let too_big = || {
-            io::Error::other(format!(
-                "{} lies in a tree deeper than {} folders or larger than {} entries; \
-                 refusing to leave any of it open",
-                dir.display(),
-                walk.depth,
-                walk.entries
-            ))
-        };
-        for entry in std::fs::read_dir(dir).map_err(|err| at(dir, err))? {
-            let path = entry.map_err(|err| at(dir, err))?.path();
-            let opened =
-                open(&path, READ_CONTROL | FILE_READ_ATTRIBUTES).map_err(|err| at(&path, err))?;
+        for entry in list(dir).map_err(|err| at(shown, err))? {
+            let path = shown.join(&entry.name);
+            let opened = match open_by_id(dir, entry.id, READ_CONTROL | FILE_READ_ATTRIBUTES) {
+                Ok(opened) => opened,
+                Err(err) if vanished(dir, entry.id, &err).map_err(|e| at(shown, e))? => continue,
+                Err(err) => return Err(at(&path, err)),
+            };
             let kind = opened.metadata().map_err(|err| at(&path, err))?.file_type();
             if kind.is_symlink() {
                 continue;
             }
-            if *left == 0 || (kind.is_dir() && depth > walk.depth) {
-                return Err(too_big());
+            take_one(shown, kind.is_dir(), depth, walk, left)?;
+            let identity = crate::file_identity_from_file(&opened)
+                .ok_or_else(|| at(&path, io::Error::other("its file id could not be read")))?;
+            if identity.file != entry.id as u64 {
+                return Err(at(
+                    &path,
+                    io::Error::other("it changed whilst its folder was walked"),
+                ));
             }
-            *left -= 1;
-            let narrowing = Narrowing::start(&path, &opened, user)?;
+            if !kind.is_dir() && identity.links > 1 {
+                return Err(at(
+                    &path,
+                    io::Error::other(format!(
+                        "{} hard links name it; refusing to change a file shared with another name",
+                        identity.links
+                    )),
+                ));
+            }
+            let list_too = if kind.is_dir() {
+                FILE_LIST_DIRECTORY
+            } else {
+                0
+            };
+            let narrowing = Narrowing::start(&path, &opened, user, |access| {
+                open_by_id(dir, entry.id, access | list_too)
+            })?;
             if kind.is_dir() {
-                narrow_within(&path, user, ours, depth + 1, walk, left)?;
+                narrow_within(&narrowing.file, &path, user, ours, depth + 1, walk, left)?;
             }
             narrowing.finish(if kind.is_dir() { ours.1 } else { ours.0 })?;
         }
         Ok(())
     }
 
-    /// Narrows what the folder `dir` is open on holds, not the folder itself;
-    /// `shown` names it in errors.
-    #[cfg(test)]
+    /// Narrows what the folder `dir` is open on holds, not the folder itself,
+    /// once a read-only pass has found the tree within `walk`; `shown` names
+    /// it in errors. `dir` must be open with FILE_LIST_DIRECTORY.
     pub(super) fn narrow_held(dir: &File, shown: &Path, user: &str, walk: Walk) -> io::Result<()> {
-        let _ = dir;
+        let mut left = walk.entries;
+        count(dir, shown, 1, walk, &mut left)?;
         let file = Descriptor::parse(&sddl(user, false))?;
         let folder = Descriptor::parse(&sddl(user, true))?;
         let mut left = walk.entries;
-        narrow_within(shown, user, (&file, &folder), 1, walk, &mut left)
+        narrow_within(dir, shown, user, (&file, &folder), 1, walk, &mut left)
     }
 
     pub(super) fn dir_as(dir: &Path, user: &str, walk: Walk) -> io::Result<()> {
@@ -535,11 +769,12 @@ mod windows {
             return Ok(());
         }
         // The folder is narrowed last, so a walk that fails leaves it to be
-        // walked again by the next call.
-        let narrowing = Narrowing::start(dir, &opened, user)?;
-        let file = Descriptor::parse(&sddl(user, false))?;
-        let mut left = walk.entries;
-        narrow_within(dir, user, (&file, &folder), 1, walk, &mut left)?;
+        // walked again by the next call; its entries are walked through the
+        // handle checked to be the folder just opened.
+        let narrowing = Narrowing::start(dir, &opened, user, |access| {
+            open(dir, access | FILE_LIST_DIRECTORY)
+        })?;
+        narrow_held(&narrowing.file, dir, user, walk)?;
         narrowing.finish(&folder)
     }
 }
