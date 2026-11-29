@@ -119,6 +119,43 @@ fn without_a_checkout_prints_the_checkpoint_cases_and_a_note() {
 }
 
 #[test]
+fn recorder_binary_preserves_streams_and_reports_output_failure() {
+    let dir = Scratch::new("recorder-binary");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let py_root = python_checkout_beside(&root);
+    let missing_python = dir.path().join("missing-test-interpreter");
+    let expected = record(&py_root, missing_python.to_str().unwrap());
+    let command = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_record_fixtures"));
+        command
+            .env_clear()
+            .env("PARITY_PYTHON", &missing_python)
+            .current_dir(dir.path());
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            command.env("SystemRoot", root);
+        }
+        command
+    };
+
+    let output = command().output().unwrap();
+    assert_eq!(output.status.code(), Some(expected.code));
+    assert_eq!(output.stdout, expected.stdout);
+    assert_eq!(output.stderr, expected.stderr);
+
+    if !expected.stdout.is_empty() {
+        let path = dir.path().join("stdout.txt");
+        fs::write(&path, b"existing output").unwrap();
+        let output = command()
+            .stdout(fs::File::open(&path).unwrap())
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(output.stderr, expected.stderr);
+        assert_eq!(fs::read(path).unwrap(), b"existing output");
+    }
+}
+
+#[test]
 fn with_a_checkout_records_the_adapter_cases_from_python() {
     let dir = checkout("fake", FAKE_ADAPTER);
     let py_root = dir.path().join("hermes-agent");
