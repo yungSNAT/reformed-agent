@@ -420,7 +420,11 @@ fn load_auth_pool_store(path: &Path) -> Result<AuthPoolStore, AgentError> {
     if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
         hermes_core::secret_values::register_json("auth.pool", &value);
     }
-    serde_json::from_str(&raw).map_err(|e| AgentError::Config(format!("parse pool: {}", e)))
+    // A token in a mistyped field would be quoted in the parse error.
+    serde_json::from_str(&raw).map_err(|e| {
+        let shown = hermes_core::secret_values::mask(&e.to_string()).into_owned();
+        AgentError::Config(format!("parse pool: {shown}"))
+    })
 }
 
 /// Writes the pool owner-only, as it holds credentials.

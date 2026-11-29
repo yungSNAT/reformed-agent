@@ -40,8 +40,11 @@ fn load_auth_store(path: &Path) -> Result<AuthStore, AgentError> {
         return Ok(AuthStore::default());
     }
     register_token_file("auth", &raw);
-    serde_json::from_str(&raw)
-        .map_err(|e| AgentError::Config(format!("parse {}: {}", path.display(), e)))
+    // A token in a mistyped field would be quoted in the parse error.
+    serde_json::from_str(&raw).map_err(|e| {
+        let shown = hermes_core::secret_values::mask(&e.to_string()).into_owned();
+        AgentError::Config(format!("parse {}: {shown}", path.display()))
+    })
 }
 
 fn write_owner_only_atomic(path: &Path, raw: &str) -> Result<(), AgentError> {
