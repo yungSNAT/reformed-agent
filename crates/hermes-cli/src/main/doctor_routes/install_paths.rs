@@ -6,24 +6,33 @@ fn canonical_or_raw(path: &Path) -> PathBuf {
 
 /// Each CLI executable on `path` in search order, flagged when it is found
 /// before `running` (or at all, when `running` is not on PATH). Copies that
-/// resolve to `running`, such as symlinks, are never flagged.
+/// resolve to `running`, such as symlinks, and copies beside it are never
+/// flagged. Only paths are compared, so a hard link to `running` in another
+/// directory counts as another binary.
 fn cli_binaries_on_path(
     path: &std::ffi::OsStr,
     pathext: Option<&str>,
     running: &Path,
 ) -> Vec<(PathBuf, bool)> {
-    let exts: Vec<&str> = pathext.map_or(vec![""], |exts| {
-        exts.split(';')
-            .map(str::trim)
-            .filter(|ext| ext.starts_with('.'))
-            .collect()
-    });
+    let exts: Vec<&str> = pathext.map_or(vec![""], |exts| pathext_extensions(exts).collect());
     let mut dirs_seen = std::collections::HashSet::new();
     let mut found = Vec::new();
     let mut running_dir = None;
     for (index, dir) in std::env::split_paths(path).enumerate() {
-        if dir.as_os_str().is_empty() || !dirs_seen.insert(dir.clone()) {
+        // A POSIX shell reads an empty entry as the working directory; Windows skips it.
+        #[cfg(unix)]
+        let dir = if dir.as_os_str().is_empty() {
+            PathBuf::from(".")
+        } else {
+            dir
+        };
+        let real_dir = canonical_or_raw(&dir);
+        if dir.as_os_str().is_empty() || !dirs_seen.insert(real_dir.clone()) {
             continue;
+        }
+        // Copies under the installer's legacy aliases sit beside the running one.
+        if running.parent() == Some(real_dir.as_path()) {
+            running_dir.get_or_insert(index);
         }
         for name in CLI_NAMES {
             for ext in &exts {
@@ -31,7 +40,7 @@ fn cli_binaries_on_path(
                 if !is_executable_file(&file) {
                     continue;
                 }
-                if file.canonicalize().is_ok_and(|file| file == running) {
+                if canonical_or_raw(&file) == running {
                     running_dir.get_or_insert(index);
                 }
                 found.push((file, index));
