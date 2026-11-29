@@ -38,13 +38,22 @@ pub fn private_home() -> (tempfile::TempDir, PathBuf) {
 /// before the runtime binds it; the runtime then reports the Webapp unavailable, and this starts
 /// it again on another port.
 pub fn serving(home: &Path) -> (LocalRuntime, String) {
+    serving_on(home, std::iter::repeat_with(free_port).take(20))
+}
+
+/// A port nothing listens on when picked.
+pub fn free_port() -> u16 {
+    std::net::TcpListener::bind(("127.0.0.1", 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// A runtime serving the Webapp on the first of `ports` it can bind.
+pub fn serving_on(home: &Path, ports: impl IntoIterator<Item = u16>) -> (LocalRuntime, String) {
     bundle();
-    for _ in 0..20 {
-        let port = std::net::TcpListener::bind(("127.0.0.1", 0))
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+    for port in ports {
         std::fs::write(
             home.join("config.yaml"),
             format!("webapp:\n  enabled: true\n  port: {port}\n"),
@@ -56,7 +65,7 @@ pub fn serving(home: &Path) -> (LocalRuntime, String) {
             return (runtime, format!("http://127.0.0.1:{port}"));
         }
     }
-    panic!("another process took each of 20 free ports before the Webapp bound it");
+    panic!("another process took each port before the Webapp bound it");
 }
 
 pub fn control(home: &Path, verb: &str, params: Value) -> Value {
