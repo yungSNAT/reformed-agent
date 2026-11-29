@@ -208,12 +208,13 @@ fn print_app_oneshot_result(app: &App) {
     }
 }
 
-/// Exit 3 after `--max-turns` or `--max-cost` stopped a query run; no other query-run outcome
-/// uses 3 (`gateway ensure` keeps upstream's own codes).
-fn exit_on_run_limit(stop: Option<String>) {
-    if let Some(line) = stop {
+/// Exit 3 after `--max-turns` or `--max-cost` stopped a query run, or 1 when `--max-cost` could
+/// not be enforced; no other query-run outcome uses 3 (`gateway ensure` keeps upstream's own
+/// codes).
+fn exit_on_run_limit(stop: Option<(i32, String)>) {
+    if let Some((code, line)) = stop {
         eprintln!("{line}");
-        std::process::exit(3);
+        std::process::exit(code);
     }
 }
 

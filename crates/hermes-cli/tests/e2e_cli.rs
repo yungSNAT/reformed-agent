@@ -983,13 +983,15 @@ async fn e2e_cli_max_cost_flag_stops_the_run_with_exit_3() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn e2e_cli_run_limit_flags_leave_a_finished_run_at_exit_0() {
+    let mut priced = oneshot_reply();
+    priced["model"] = "gpt-4o".into();
     let (_dir, output) = run_oneshot_with(
         tempfile::tempdir().expect("tempdir"),
         &[],
         &["--max-turns", "3", "--max-cost", "5"],
         "",
         200,
-        oneshot_reply(),
+        priced,
         std::process::Stdio::piped(),
     )
     .await;
@@ -998,6 +1000,75 @@ async fn e2e_cli_run_limit_flags_leave_a_finished_run_at_exit_0() {
         String::from_utf8_lossy(&output.stdout),
         "under the willow bridge\n"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_max_cost_on_an_unpriced_model_says_so_and_exits_1() {
+    // `deterministic` has no known price and the reply reports no cost, so the cap
+    // cannot stop the run; the run must not pass for one the cap guarded.
+    let (_dir, output) = run_oneshot_with(
+        tempfile::tempdir().expect("tempdir"),
+        &[],
+        &["--max-cost", "5"],
+        "",
+        200,
+        oneshot_reply(),
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "under the willow bridge\n"
+    );
+    let line = last_stderr_line(&output);
+    assert!(
+        line.starts_with("Error: --max-cost 5 was not enforced: no price is known for `")
+            && line.contains("deterministic")
+            && line.ends_with("so the estimated spend stayed $0."),
+        "{line}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_max_turns_0_lifts_the_turn_limit() {
+    // Without the lift the configured limit (1) would end the run after one turn at exit 0;
+    // the --max-cost backstop ends it instead at turn 3, after 2 tool runs.
+    let (_dir, output) = run_oneshot_with(
+        home_with_notes(),
+        &[("HERMES_MAX_TURNS", "1")],
+        &["--max-turns", "0", "--max-cost", "2.5"],
+        "",
+        200,
+        read_again_reply(),
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let line = last_stderr_line(&output);
+    assert!(
+        line.starts_with("Stopped: --max-cost 2.5 reached (estimated spend $"),
+        "{line}"
+    );
+    assert_eq!(tool_runs(&output), 2, "{output:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_max_cost_0_lifts_the_configured_cap() {
+    // The configured cap (0.5) would stop the run at turn 1 with no tool run.
+    let (_dir, output) = run_oneshot_with(
+        home_with_notes(),
+        &[],
+        &["--max-cost", "0", "--max-turns", "2"],
+        "agent:\n  max_session_cost_usd: 0.5\n",
+        200,
+        read_again_reply(),
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert_eq!(last_stderr_line(&output), "Stopped: --max-turns 2 reached.");
+    assert_eq!(tool_runs(&output), 2, "{output:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1024,7 +1095,9 @@ fn e2e_cli_bad_run_limit_values_are_usage_errors() {
         "--max-cost=NaN",
         "--max-cost=-0.5",
         "--max-cost=ten",
+        "--max-cost=inf",
         "--max-turns=two",
+        "--max-turns=-1",
     ] {
         let assert = Command::cargo_bin("hermes")
             .expect("hermes binary")

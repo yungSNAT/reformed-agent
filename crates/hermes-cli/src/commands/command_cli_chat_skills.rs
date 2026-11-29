@@ -53,7 +53,7 @@ async fn query_mode_remediation_target(provider_model: &str) -> Option<QueryMode
 pub fn read_chat_query(
     query: Option<String>,
     mut stdin: impl std::io::Read,
-) -> Result<Option<String>, hermes_core::AgentError> {
+) -> Result<Option<(i32, String)>, hermes_core::AgentError> {
     if query.as_deref() != Some("-") {
         return Ok(query);
     }
@@ -73,8 +73,8 @@ pub fn read_chat_query(
 }
 
 /// Handle `hermes chat [--query ...] [--preload-skill ...] [--yolo]`. A query run that the
-/// installed [`crate::cli::RunLimitArgs`] stopped returns the line to print on stderr before
-/// exiting 3.
+/// installed [`crate::cli::RunLimitArgs`] stopped, or whose `--max-cost` could not be enforced,
+/// returns the exit code and the line to print on stderr.
 pub async fn handle_cli_chat(
     query: Option<String>,
     preload_skill: Option<String>,
@@ -274,7 +274,7 @@ pub async fn handle_cli_chat(
                 use std::io::Write as _;
                 let _ = writeln!(std::io::stderr(), "{warning}");
             }
-            return Ok(run_limit_stop(run_limits, &outcome.result));
+            return Ok(run_limit_stop(run_limits, &outcome.active_model, &outcome.result));
         }
         None => {
             println!("Starting interactive chat session...");
@@ -284,27 +284,41 @@ pub async fn handle_cli_chat(
     Ok(None)
 }
 
-/// The stderr line when a limit set by `--max-turns` or `--max-cost` stopped the run. The
+/// The exit code and stderr line when a limit set by `--max-turns` or `--max-cost` stopped the
+/// run (3), or when `--max-cost` could not stop it because the run was priced at $0 (1). The
 /// loop's own checks stop it; this reads which one did, as the embedding facade's `Ending` does.
 fn run_limit_stop(
     limits: crate::cli::RunLimitArgs,
+    model: &str,
     result: &hermes_core::AgentResult,
-) -> Option<String> {
-    if result.finished_naturally || result.interrupted {
+) -> Option<(i32, String)> {
+    if result.interrupted {
         return None;
     }
     if let Some(usd) = limits.max_cost.filter(|usd| *usd > 0.0) {
         let spent = result.session_cost_usd.unwrap_or(0.0);
-        if spent >= usd {
-            return Some(format!(
-                "Stopped: --max-cost {usd} reached (estimated spend ${spent:.4})."
+        if spent <= 0.0 {
+            return Some((
+                1,
+                format!(
+                    "Error: --max-cost {usd} was not enforced: no price is known for `{model}` and the provider reported no cost, so the estimated spend stayed $0."
+                ),
             ));
         }
+        if spent >= usd && !result.finished_naturally {
+            return Some((
+                3,
+                format!("Stopped: --max-cost {usd} reached (estimated spend ${spent:.4})."),
+            ));
+        }
+    }
+    if result.finished_naturally {
+        return None;
     }
     limits
         .max_turns
         .filter(|turns| *turns > 0 && result.total_turns >= *turns)
-        .map(|turns| format!("Stopped: --max-turns {turns} reached."))
+        .map(|turns| (3, format!("Stopped: --max-turns {turns} reached.")))
 }
 
 /// Handle `hermes skills [action] [name] [--extra ...]`.
