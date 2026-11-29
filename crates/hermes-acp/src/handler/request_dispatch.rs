@@ -251,6 +251,8 @@ impl AcpHandler for HermesAcpHandler {
                 let mut user_content = extraction.user_content;
                 let text_only_prompt = extraction.text_only_prompt;
                 let has_content = extraction.has_content;
+                // Guidance the running turn did not take: a prompt, never a slash command.
+                let mut steer_rewritten = false;
 
                 if !has_content {
                     return AcpResponse::success(
@@ -299,6 +301,7 @@ impl AcpHandler for HermesAcpHandler {
                                     );
                                 }
                                 user_text = args.to_string();
+                                steer_rewritten = true;
                             } else if let Some(interrupted) = self
                                 .session_manager
                                 .take_interrupted_prompt_text(session_id)
@@ -315,7 +318,7 @@ impl AcpHandler for HermesAcpHandler {
                 }
 
                 // Intercept slash commands
-                if text_only_prompt && user_text.starts_with('/') {
+                if text_only_prompt && !steer_rewritten && user_text.starts_with('/') {
                     if let Some(response_text) = self.handle_slash_command(&user_text, session_id) {
                         self.event_sink
                             .push(AcpEvent::message_complete(session_id, &response_text));
