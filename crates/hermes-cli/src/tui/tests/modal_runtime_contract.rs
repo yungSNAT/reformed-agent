@@ -146,12 +146,12 @@ fn provider_picker_hides_values_and_disconnects_only_the_selected_provider() {
 
         open_personality_modal(&mut state, &app);
         process_modal_disconnect(&mut state, &mut app).await.unwrap();
-        let unsupported = "Disconnect is only supported in provider picker";
-        assert_eq!(state.status_message, unsupported);
+        assert_eq!(state.status_message, "Disconnect is only supported in provider picker");
 
         state.close_modal();
+        state.status_message = "Picker closed".to_owned();
         process_modal_disconnect(&mut state, &mut app).await.unwrap();
-        assert_eq!(state.status_message, unsupported);
+        assert_eq!(state.status_message, "Picker closed");
     });
 }
 
