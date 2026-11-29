@@ -202,7 +202,7 @@ fn strip_newlines(text: &str) -> String {
 fn bash_capture(command: &str) -> (bool, String) {
     let run = || -> std::io::Result<(ExitStatus, Vec<u8>)> {
         let (mut reader, writer) = std::io::pipe()?;
-        let mut cmd = Command::new("bash");
+        let mut cmd = Command::new(crate::script_helpers::bash());
         cmd.arg("-lc")
             .arg(command)
             .stdout(writer.try_clone()?)

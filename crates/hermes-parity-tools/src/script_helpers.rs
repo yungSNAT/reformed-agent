@@ -291,8 +291,23 @@ pub(crate) fn run_process(
     })
 }
 
+/// `bash` as a shell finds it on PATH. Windows searches its system folder
+/// before PATH, and WSL installs a `bash.exe` there, so take the first
+/// `bash.exe` on PATH (Git for Windows or MSYS2) when there is one.
+pub(crate) fn bash() -> String {
+    #[cfg(windows)]
+    if let Some(found) = std::env::var_os("PATH").and_then(|path| {
+        std::env::split_paths(&path)
+            .map(|dir| dir.join("bash.exe"))
+            .find(|exe| exe.is_file())
+    }) {
+        return py::path_str(&found);
+    }
+    "bash".to_string()
+}
+
 pub(crate) fn run_bash_lc(command: &str, cwd: &Path) -> Result<CaptureResult, String> {
-    let argv = vec!["bash".to_string(), "-lc".to_string(), command.to_string()];
+    let argv = vec![bash(), "-lc".to_string(), command.to_string()];
     run_process(&argv, cwd, None)
 }
 
