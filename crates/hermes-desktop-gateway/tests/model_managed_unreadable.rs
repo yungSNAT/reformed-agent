@@ -72,14 +72,25 @@ fn a_managed_env_or_config_yaml_that_cannot_be_read_refuses_the_save_and_the_dis
     let env = managed.path().join(".env");
     let yaml = managed.path().join("config.yaml");
 
-    // No managed `.env` or `config.yaml`: they pin nothing, and both go through as before.
-    let save = json!({"slug": SAVED, "api_key": "user-key"});
-    let (reply, home_env) = after(&runtime, "model.save_key", save);
-    assert!(reply["error"].is_null(), "{reply}");
-    assert_eq!(home_env, format!("{KEY_ENV}=user-key\n"));
-    let (reply, home_env) = after(&runtime, "model.disconnect", json!({"slug": SAVED}));
-    assert!(reply["error"].is_null(), "{reply}");
-    assert!(!home_env.contains(KEY_ENV), "{home_env}");
+    // No managed `.env` or `config.yaml`, a `config.yaml` start-up reads (a mapping) or one it
+    // reads as empty: they pin nothing, and both go through as before.
+    for (case, text) in [
+        ("no managed file", None),
+        ("config.yaml a mapping", Some("max_turns: 5\n")),
+        ("config.yaml empty", Some("")),
+    ] {
+        if let Some(text) = text {
+            std::fs::write(&yaml, text).unwrap();
+        }
+        let save = json!({"slug": SAVED, "api_key": "user-key"});
+        let (reply, home_env) = after(&runtime, "model.save_key", save);
+        assert!(reply["error"].is_null(), "{case}: {reply}");
+        assert_eq!(home_env, format!("{KEY_ENV}=user-key\n"), "{case}");
+        let (reply, home_env) = after(&runtime, "model.disconnect", json!({"slug": SAVED}));
+        assert!(reply["error"].is_null(), "{case}: {reply}");
+        assert!(!home_env.contains(KEY_ENV), "{case}: {home_env}");
+        reset(managed.path());
+    }
 
     // A folder in its place.
     std::fs::create_dir(&env).unwrap();
