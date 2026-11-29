@@ -120,6 +120,22 @@ impl FileSkillStore {
                 "Invalid skill {field}: use lowercase letters, digits, '-', '_' or '.'"
             )));
         }
+        // Windows drops a trailing dot and opens a device for these names.
+        if segment.ends_with('.') {
+            return Err(SkillError::GuardViolation(format!(
+                "Invalid skill {field}: trailing '.' is not allowed"
+            )));
+        }
+        let base = segment.split('.').next().unwrap_or_default();
+        if matches!(base, "con" | "prn" | "aux" | "nul")
+            || (base.len() == 4
+                && (base.starts_with("com") || base.starts_with("lpt"))
+                && base.as_bytes()[3].is_ascii_digit())
+        {
+            return Err(SkillError::GuardViolation(format!(
+                "Invalid skill {field}: {base} is a reserved Windows device name"
+            )));
+        }
         Ok(segment)
     }
 
