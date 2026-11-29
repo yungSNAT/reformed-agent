@@ -896,7 +896,8 @@ fn install_check_tries_each_pathext_extension() {
         cli_binaries_on_path(
             sandbox.path().as_os_str(),
             Some(".COM; .EXE;bad"),
-            &sandbox.path().join("elsewhere"),
+            // Off PATH: a running binary in the PATH directory would vouch for its siblings.
+            &sandbox.path().join("elsewhere").join("hermes-ultra"),
         ),
         vec![(sandbox.path().join("hermes-ultra.EXE"), true)]
     );
