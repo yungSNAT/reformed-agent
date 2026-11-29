@@ -117,8 +117,8 @@ hermes-ultra -z "fix the failing test" --max-turns 20 --max-cost 0.50
 
 | Exit code | One-shot outcome |
 | --- | --- |
-| 0 | Finished, or stopped by a limit set only in config |
-| 1 | Error; the flags outside a query run, on a slash command or under `HERMES_ONESHOT_APP_RUNTIME` or `HERMES_QUORUM_AUTO_ARM`, which they do not cover; or `--max-cost` on a run whose estimated spend stayed $0 (no usage or price reported, or a $0 price), which it could not stop, even when `--max-turns` also stopped it |
+| 0 | Finished, or stopped by a limit set only in config (a cost stop prints the guard's note on stderr) |
+| 1 | Error; the flags outside a query run, on a slash command or under `HERMES_ONESHOT_APP_RUNTIME` or `HERMES_QUORUM_AUTO_ARM`, which they do not cover; or `--max-cost` on a run whose estimated spend stayed $0 (no usage or price reported, or a $0 price), which it could not stop, even when `--max-turns` also stopped it (an interrupted run excepted) |
 | 2 | Usage error, such as `--max-cost NaN` |
 | 3 | Stopped by `--max-turns` or `--max-cost` |
 

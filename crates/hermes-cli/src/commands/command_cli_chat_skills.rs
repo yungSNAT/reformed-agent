@@ -285,7 +285,9 @@ pub async fn handle_cli_chat(
 }
 
 /// The exit code and stderr line when a limit set by `--max-turns` or `--max-cost` stopped the
-/// run (3), or when `--max-cost` could not stop it because the run was priced at $0 (1). The
+/// run (3), when `--max-cost` could not stop it because the run was priced at $0 (1), or when a
+/// cost cap set only in config stopped it (0, with the guard's note, as the reply printed may be
+/// partial). The
 /// loop's own checks stop it; this reads which one did. A flag replaces the config value, so a
 /// set flag is the limit the loop enforced. The turn stop is known by the notice it adds, so a
 /// run another guard ended on the same turn count (invalid tools, the tool-loop guard) keeps
@@ -315,12 +317,19 @@ fn run_limit_stop(
             .max_turns
             .map(|turns| (3, format!("Stopped: --max-turns {turns} reached.")));
     }
-    cap.filter(|usd| spent >= *usd).map(|usd| {
-        (
+    if let Some(usd) = cap.filter(|usd| spent >= *usd) {
+        return Some((
             3,
             format!("Stopped: --max-cost {usd} reached (estimated spend ${spent:.4})."),
-        )
-    })
+        ));
+    }
+    result
+        .messages
+        .last()
+        .filter(|message| message.role == hermes_core::MessageRole::System)
+        .and_then(|message| message.content.clone())
+        .filter(|note| note.starts_with("Cost guard tripped"))
+        .map(|note| (0, note))
 }
 
 /// Handle `hermes skills [action] [name] [--extra ...]`.
