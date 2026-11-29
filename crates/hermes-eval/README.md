@@ -41,7 +41,7 @@ Use the same manifest with `--rollout agent` for live interactive behavior check
 
 ## Concurrent session memory
 
-On Linux, `session_memory` starts N one-shot sessions at once against a local mock provider and prints the peak and median of their summed resident memory as JSON. The config template's `{base_url}` becomes the mock's URL; the command after `--` can be any agent that reads `config.yaml` from `HERMES_HOME`:
+On Linux, `session_memory` starts N one-shot sessions at once against a local mock provider and prints the peak and median of their summed resident (RSS) and proportional (PSS) memory as JSON. A session counts every process in its process group or descended from it. The config template's `{base_url}` becomes the mock's URL; the command after `--` can be any agent that reads `config.yaml` from `HERMES_HOME`:
 
 ```bash
 cargo run --release -p hermes-eval --example session_memory -- --sessions 5 --delay-ms 2000 \

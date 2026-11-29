@@ -4,8 +4,10 @@
 //! `config.yaml` is the `--config` template with `{base_url}` replaced by a local mock
 //! provider. The mock answers every chat request with a fixed short reply after `--delay-ms`.
 //! Each session's stderr goes to `stderr.log` in its home.
-//! Every `--interval-ms` the runner sums the resident set of each session's process tree,
-//! until all sessions exit, then prints one JSON line with the peak and median of that sum.
+//! Every `--interval-ms` the runner sums the resident set (RSS) and the proportional set
+//! (PSS, which shares each shared page amongst the processes mapping it) over every process
+//! in each session's process group or descended from it, until none is left. It then prints
+//! one JSON line with the peak and median of both sums.
 //!
 //! ```text
 //! cargo run --release -p hermes-eval --example session_memory -- --sessions 5 \
@@ -27,7 +29,7 @@ fn main() {
 mod linux {
     use clap::Parser;
     use serde_json::{json, Value};
-    use std::collections::HashMap;
+    use std::collections::{HashMap, HashSet};
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};
     use std::process::Stdio;
@@ -38,6 +40,7 @@ mod linux {
     use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
     use tokio::process::{Child, Command};
+    use tokio::time::MissedTickBehavior;
 
     const MODEL: &str = "mock";
     const REPLY: &str = "ok";
@@ -89,19 +92,27 @@ mod linux {
             "{base_url}",
             &format!("http://{}/v1", listener.local_addr()?),
         );
+        // Sessions run in their own homes, so relative paths are resolved here first.
+        let work = std::path::absolute(&args.work)?;
+        let program = Path::new(&args.command[0]);
+        let program = if program.components().count() > 1 {
+            std::path::absolute(program)?
+        } else {
+            program.to_path_buf()
+        };
         let session = |name: &str| -> io::Result<Command> {
-            let home = args.work.join(name);
+            let home = work.join(name);
             let hermes = home.join(".hermes");
             fs::create_dir_all(&hermes)?;
             fs::write(hermes.join("config.yaml"), &config)?;
-            let mut command = Command::new(&args.command[0]);
+            let mut command = Command::new(&program);
             command
                 .env("HOME", &home)
                 .env("HERMES_HOME", &hermes)
                 .current_dir(&home);
             command.stdin(Stdio::null()).stdout(Stdio::null());
             command.stderr(fs::File::create(home.join("stderr.log"))?);
-            command.kill_on_drop(true);
+            command.kill_on_drop(true).process_group(0);
             Ok(command)
         };
         let mut version = session("version")?;
@@ -138,23 +149,34 @@ mod linux {
             .into_iter()
             .map(|mut command| command.spawn())
             .collect::<io::Result<Vec<Child>>>()?;
-        let mut samples = Vec::new();
-        let mut failed = 0;
+        // Each session leads its own process group, so a descendant reparented after its
+        // parent exits still counts. A group stays measured until it has no process left.
+        let mut groups: Vec<u32> = children.iter().filter_map(Child::id).collect();
+        let mut ticker = tokio::time::interval(Duration::from_millis(args.interval_ms));
+        ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let (mut rss, mut pss, mut failed) = (Vec::new(), Vec::new(), 0);
         loop {
-            // A reaped child has no id, so a reused pid is never counted.
-            let roots: Vec<u32> = children.iter().filter_map(Child::id).collect();
-            samples.push(tree_rss_kib(&read_procs(Path::new("/proc")), &roots));
-            children.retain_mut(|child| match child.try_wait() {
-                Ok(Some(status)) => {
-                    failed += usize::from(!status.success());
-                    false
+            ticker.tick().await;
+            let mut running = Vec::new();
+            for mut child in children {
+                match child.try_wait()? {
+                    Some(status) => failed += usize::from(!status.success()),
+                    None => running.push(child),
                 }
-                _ => true,
+            }
+            children = running;
+            let live: Vec<u32> = children.iter().filter_map(Child::id).collect();
+            let procs = read_procs(Path::new("/proc"));
+            // An emptied group is dropped for good, so a later process reusing its id is never counted.
+            groups.retain(|group| {
+                live.contains(group) || procs.values().any(|process| process.pgrp == *group)
             });
-            if children.is_empty() {
+            if groups.is_empty() {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(args.interval_ms)).await;
+            let found = members(&procs, &groups);
+            rss.push(found.iter().map(|pid| procs[pid].rss).sum::<u64>());
+            pss.push(found.iter().map(|pid| procs[pid].pss).sum::<u64>());
         }
         Ok(json!({
             "command": args.command[0].to_string_lossy(),
@@ -162,22 +184,34 @@ mod linux {
             "sessions": args.sessions,
             "delay_ms": args.delay_ms,
             "interval_ms": args.interval_ms,
-            "samples": samples.len(),
-            "peak_rss_kib": samples.iter().max(),
-            "median_rss_kib": median(samples),
+            "samples": rss.len(),
+            "peak_rss_kib": rss.iter().max(),
+            "median_rss_kib": median(rss),
+            "peak_pss_kib": pss.iter().max(),
+            "median_pss_kib": median(pss),
             "chat_requests": chats.load(Ordering::SeqCst),
             "failed_sessions": failed,
         }))
     }
 
-    /// The upper median, so a single sample is its own median.
-    fn median(mut values: Vec<u64>) -> u64 {
+    /// The upper median, so a single sample is its own median; none without samples.
+    fn median(mut values: Vec<u64>) -> Option<u64> {
         values.sort_unstable();
-        values[values.len() / 2]
+        values.get(values.len() / 2).copied()
     }
 
-    /// Parent pid and resident set in KiB of each process under `proc_root`.
-    fn read_procs(proc_root: &Path) -> HashMap<u32, (u32, u64)> {
+    /// One process: parent, process group, and resident and proportional set sizes in KiB.
+    #[derive(Debug, PartialEq)]
+    struct Proc {
+        ppid: u32,
+        pgrp: u32,
+        rss: u64,
+        pss: u64,
+    }
+
+    /// Every process under `proc_root`. Sizes are 0 where unreadable: kernel threads,
+    /// zombies and processes that exit between listing and reading.
+    fn read_procs(proc_root: &Path) -> HashMap<u32, Proc> {
         let mut procs = HashMap::new();
         for entry in fs::read_dir(proc_root).into_iter().flatten().flatten() {
             let Some(pid) = entry
@@ -187,48 +221,55 @@ mod linux {
             else {
                 continue;
             };
-            // A process that exits between listing and reading is skipped.
-            let stat = fs::read_to_string(entry.path().join("stat")).unwrap_or_default();
-            let status = fs::read_to_string(entry.path().join("status")).unwrap_or_default();
-            if let Some(ppid) = parse_ppid(&stat) {
-                procs.insert(pid, (ppid, parse_rss_kib(&status).unwrap_or(0)));
+            let read = |name: &str| fs::read_to_string(entry.path().join(name)).unwrap_or_default();
+            if let Some((ppid, pgrp)) = parse_stat(&read("stat")) {
+                let rss = parse_kib(&read("status"), "VmRSS:").unwrap_or(0);
+                let pss = parse_kib(&read("smaps_rollup"), "Pss:").unwrap_or(0);
+                procs.insert(
+                    pid,
+                    Proc {
+                        ppid,
+                        pgrp,
+                        rss,
+                        pss,
+                    },
+                );
             }
         }
         procs
     }
 
-    /// The parent pid: the second field after the command name, which may hold spaces or ')'.
-    fn parse_ppid(stat: &str) -> Option<u32> {
-        stat.rsplit_once(')')?
-            .1
-            .split_whitespace()
-            .nth(1)?
-            .parse()
-            .ok()
+    /// Parent pid and process group: the 2nd and 3rd fields after the command name,
+    /// which may hold spaces or ')'.
+    fn parse_stat(stat: &str) -> Option<(u32, u32)> {
+        let mut fields = stat.rsplit_once(')')?.1.split_whitespace().skip(1);
+        Some((fields.next()?.parse().ok()?, fields.next()?.parse().ok()?))
     }
 
-    /// `VmRSS` in KiB; kernel threads and zombies have none.
-    fn parse_rss_kib(status: &str) -> Option<u64> {
-        let line = status
-            .lines()
-            .find_map(|line| line.strip_prefix("VmRSS:"))?;
+    /// The KiB value of a `field` line in `status` or `smaps_rollup`.
+    fn parse_kib(text: &str, field: &str) -> Option<u64> {
+        let line = text.lines().find_map(|line| line.strip_prefix(field))?;
         line.split_whitespace().next()?.parse().ok()
     }
 
-    /// Summed resident set of the roots and all their descendants.
-    fn tree_rss_kib(procs: &HashMap<u32, (u32, u64)>, roots: &[u32]) -> u64 {
-        let mut total = 0;
-        let mut pending = roots.to_vec();
-        while let Some(pid) = pending.pop() {
-            total += procs.get(&pid).map_or(0, |&(_, rss)| rss);
-            pending.extend(
-                procs
-                    .iter()
-                    .filter(|(_, (ppid, _))| *ppid == pid)
-                    .map(|(child, _)| *child),
-            );
+    /// Every process in the groups, and every descendant of one, even in another group.
+    fn members(procs: &HashMap<u32, Proc>, groups: &[u32]) -> HashSet<u32> {
+        let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
+        for (&pid, process) in procs {
+            children.entry(process.ppid).or_default().push(pid);
         }
-        total
+        let mut pending: Vec<u32> = procs
+            .iter()
+            .filter(|(_, process)| groups.contains(&process.pgrp))
+            .map(|(&pid, _)| pid)
+            .collect();
+        let mut found = HashSet::new();
+        while let Some(pid) = pending.pop() {
+            if found.insert(pid) {
+                pending.extend(children.get(&pid).into_iter().flatten());
+            }
+        }
+        found
     }
 
     async fn serve(listener: TcpListener, delay: Duration, chats: Arc<AtomicU64>) {
@@ -345,19 +386,22 @@ mod linux {
         #[test]
         fn measures_sessions_that_reach_the_mock_provider() {
             let dir = tempfile::tempdir().unwrap();
-            let script = r#"curl -sf -d '{"stream":true}' "$(cat "$HERMES_HOME/config.yaml")/chat/completions" | grep -q 'data: \[DONE\]'"#;
+            // The backgrounded sleep is reparented when its subshell exits, and still counted.
+            let script = r#"(sleep 0.5 &); curl -sf -d '{"stream":true}' "$(cat "$HERMES_HOME/config.yaml")/chat/completions" | grep -q 'data: \[DONE\]'"#;
             let report = run_args(dir.path(), &["--", "sh", "-c", script])
                 .unwrap_or_else(|error| panic!("{error:?}"));
             assert_eq!(report["command"], "sh");
             assert_eq!(report["sessions"], 2);
             assert_eq!(report["chat_requests"], 2);
             assert_eq!(report["failed_sessions"], 0);
-            let peak = report["peak_rss_kib"].as_u64().unwrap();
-            let median = report["median_rss_kib"].as_u64().unwrap();
-            assert!(peak > 0 && median <= peak, "{report}");
+            for size in ["rss", "pss"] {
+                let peak = report[format!("peak_{size}_kib")].as_u64().unwrap();
+                let median = report[format!("median_{size}_kib")].as_u64().unwrap();
+                assert!(peak > 0 && median <= peak, "{report}");
+            }
             assert!(
-                report["samples"].as_u64().unwrap() >= 5,
-                "a 100 ms reply sampled every 10 ms: {report}"
+                report["samples"].as_u64().unwrap() >= 25,
+                "a 500 ms reparented sleep sampled every 10 ms: {report}"
             );
         }
 
@@ -378,7 +422,7 @@ mod linux {
         fn reports_errors_as_plain_messages() {
             let dir = tempfile::tempdir().unwrap();
             let missing =
-                run_args(dir.path(), &["--", "/nonexistent/session-memory-command"]).unwrap_err();
+                run_args(dir.path(), &["--", "nonexistent/session-memory-command"]).unwrap_err();
             assert!(
                 format!("{missing:?}").contains("No such file"),
                 "{missing:?}"
@@ -393,40 +437,51 @@ mod linux {
         }
 
         #[test]
-        fn reads_parent_and_resident_set_from_proc_fixtures() {
+        fn counts_process_groups_and_their_descendants_from_proc_fixtures() {
             let dir = tempfile::tempdir().unwrap();
-            let write = |pid: &str, stat: &str, status: Option<&str>| {
+            let write = |pid: &str, stat: &str, kib: Option<(u64, u64)>| {
                 let path = dir.path().join(pid);
                 fs::create_dir(&path).unwrap();
                 fs::write(path.join("stat"), stat).unwrap();
-                if let Some(status) = status {
+                if let Some((rss, pss)) = kib {
+                    let status = format!("Name:\tx\nVmRSS:\t {rss} kB\n");
                     fs::write(path.join("status"), status).unwrap();
+                    let rollup = format!("Rss: {rss} kB\nPss: {pss} kB\n");
+                    fs::write(path.join("smaps_rollup"), rollup).unwrap();
                 }
             };
-            write(
-                "10",
-                "10 (agent) S 1 10 10",
-                Some("Name:\tagent\nVmRSS:\t   4000 kB\n"),
-            );
-            write("11", "11 (tool (a) b) S 10 10 10", Some("VmRSS:\t500 kB\n"));
+            write("10", "10 (agent) S 1 10 10", Some((4000, 3000)));
+            write("11", "11 (tool (a) b) S 10 10 10", Some((500, 400)));
             write("12", "12 (zombie) Z 11 10 10", None);
-            write("13", "13 (grandchild) S 12 10 10", Some("VmRSS:\t25 kB\n"));
-            write("20", "20 (other) S 1 20 20", Some("VmRSS:\t9999 kB\n"));
+            write("14", "14 (reparented) S 1 10 10", Some((7, 5)));
+            write("15", "15 (own group) S 11 15 15", Some((100, 90)));
+            write("20", "20 (other) S 1 20 20", Some((9999, 9999)));
             write("self", "1 (x) S 0", None);
             write("21", "garbage", None);
             let procs = read_procs(dir.path());
-            assert_eq!(procs.len(), 5);
-            assert_eq!(procs[&11], (10, 500));
-            assert_eq!(procs[&12], (11, 0));
-            assert_eq!(tree_rss_kib(&procs, &[10]), 4525);
-            assert_eq!(tree_rss_kib(&procs, &[10, 20, 99]), 14524);
+            assert_eq!(procs.len(), 6);
+            let tool = Proc {
+                ppid: 10,
+                pgrp: 10,
+                rss: 500,
+                pss: 400,
+            };
+            assert_eq!(procs[&11], tool);
+            assert_eq!((procs[&12].rss, procs[&12].pss), (0, 0));
+            let sum = |found: HashSet<u32>| {
+                let rss = found.iter().map(|pid| procs[pid].rss).sum::<u64>();
+                (rss, found.iter().map(|pid| procs[pid].pss).sum::<u64>())
+            };
+            assert_eq!(sum(members(&procs, &[10])), (4607, 3495));
+            assert_eq!(sum(members(&procs, &[10, 20, 99])), (14606, 13494));
             assert!(read_procs(&dir.path().join("absent")).is_empty());
         }
 
         #[test]
         fn median_is_the_upper_middle_value() {
-            assert_eq!(median(vec![7]), 7);
-            assert_eq!(median(vec![9, 1, 5, 3]), 5);
+            assert_eq!(median(vec![7]), Some(7));
+            assert_eq!(median(vec![9, 1, 5, 3]), Some(5));
+            assert_eq!(median(Vec::new()), None);
         }
 
         #[tokio::test]
