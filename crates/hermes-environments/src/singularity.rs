@@ -3,6 +3,7 @@
 use async_trait::async_trait;
 use tokio::process::Command as TokioCommand;
 
+use crate::shell::quote_path;
 use hermes_core::{subprocess::CommandNoWindowExt, AgentError, CommandOutput, TerminalBackend};
 
 /// A [`TerminalBackend`] that runs commands inside a Singularity (Apptainer) container.
@@ -184,13 +185,13 @@ impl TerminalBackend for SingularityBackend {
                     "sed -n '{},{}p' {}",
                     start,
                     start + lim - 1,
-                    shlex_quote_singularity(path)
+                    quote_path(path)
                 )
             } else {
-                format!("sed -n '{},\\$p' {}", start, shlex_quote_singularity(path))
+                format!("sed -n '{},\\$p' {}", start, quote_path(path))
             }
         } else {
-            format!("cat {}", shlex_quote_singularity(path))
+            format!("cat {}", quote_path(path))
         };
 
         let mut args = vec!["exec".to_string()];
@@ -250,7 +251,7 @@ impl TerminalBackend for SingularityBackend {
             .unwrap_or_default();
 
         if !parent_dir.is_empty() {
-            let mkdir_cmd = format!("mkdir -p {}", shlex_quote_singularity(&parent_dir));
+            let mkdir_cmd = format!("mkdir -p {}", quote_path(&parent_dir));
             let mut mkdir_args = vec!["exec".to_string()];
             for bind in &self.bind_paths {
                 mkdir_args.push("--bind".to_string());
@@ -287,7 +288,7 @@ impl TerminalBackend for SingularityBackend {
         let escaped_content = content.replace('\'', "'\\''");
         let write_cmd = format!(
             "cat > {} << 'HERMES_EOF'\n{}\nHERMES_EOF",
-            shlex_quote_singularity(path),
+            quote_path(path),
             escaped_content
         );
 
@@ -323,7 +324,7 @@ impl TerminalBackend for SingularityBackend {
     async fn file_exists(&self, path: &str) -> Result<bool, AgentError> {
         let image = self.image_path()?;
 
-        let inner_cmd = format!("test -e {}", shlex_quote_singularity(path));
+        let inner_cmd = format!("test -e {}", quote_path(path));
 
         let mut args = vec!["exec".to_string()];
         for bind in &self.bind_paths {
@@ -347,21 +348,6 @@ impl TerminalBackend for SingularityBackend {
     }
 }
 
-/// Simple shell quoting for Singularity paths.
-fn shlex_quote_singularity(s: &str) -> String {
-    if s.is_empty() {
-        "''".to_string()
-    } else if !s
-        .chars()
-        .any(|c| c.is_whitespace() || c == '\'' || c == '"' || c == '\\' || c == '$' || c == '`')
-    {
-        s.to_string()
-    } else {
-        format!("'{}'", s.replace('\'', "'\\''"))
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -411,15 +397,5 @@ mod tests {
         assert!(backend.file_exists("a;b").await.unwrap());
         assert!(!backend.file_exists("a;touch pwned").await.unwrap());
         assert!(!root.path().join("pwned").exists());
-    }
-
-    #[test]
-    fn test_shlex_quote_singularity() {
-        assert_eq!(shlex_quote_singularity("simple"), "simple");
-        assert_eq!(shlex_quote_singularity(""), "''");
-        assert_eq!(
-            shlex_quote_singularity("/path/with spaces"),
-            "'/path/with spaces'"
-        );
     }
 }

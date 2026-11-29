@@ -5,6 +5,7 @@ use std::process::Stdio;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command as TokioCommand;
 
+use crate::shell::{quote, quote_path};
 use hermes_core::{subprocess::CommandNoWindowExt, AgentError, CommandOutput, TerminalBackend};
 
 /// A [`TerminalBackend`] that runs commands on a remote machine via SSH.
@@ -70,6 +71,7 @@ impl SshBackend {
         } else {
             self.host.clone()
         };
+        args.push("--".to_string());
         args.push(destination);
 
         args
@@ -108,12 +110,12 @@ impl TerminalBackend for SshBackend {
         // Build the remote command
         let mut remote_command = String::new();
         if let Some(dir) = workdir {
-            remote_command.push_str(&format!("cd {} && ", shlex_quote_local(dir)));
+            remote_command.push_str(&format!("cd {} && ", quote_path(dir)));
         }
 
         if background {
-            // Run in background on the remote machine using nohup
-            remote_command.push_str(&format!("nohup {} >/dev/null 2>&1 &", command));
+            // `sh -c` makes the whole command, not only its last part, the background job.
+            remote_command.push_str(&format!("nohup sh -c {} >/dev/null 2>&1 &", quote(command)));
         } else {
             remote_command.push_str(command);
         }
@@ -167,13 +169,13 @@ impl TerminalBackend for SshBackend {
                     "sed -n '{},{}p' {}",
                     start,
                     start + lim - 1,
-                    shlex_quote_local(path)
+                    quote_path(path)
                 )
             } else {
-                format!("sed -n '{},\\$p' {}", start, shlex_quote_local(path))
+                format!("sed -n '{},$p' {}", start, quote_path(path))
             }
         } else {
-            format!("cat {}", shlex_quote_local(path))
+            format!("cat {}", quote_path(path))
         };
 
         let mut ssh_args = self.build_ssh_args();
@@ -210,72 +212,83 @@ impl TerminalBackend for SshBackend {
     }
 
     async fn write_file(&self, path: &str, content: &str) -> Result<(), AgentError> {
-        // Ensure parent directory exists
-        let parent_dir = std::path::Path::new(path)
-            .parent()
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_default();
+        let timeout_secs = self.default_timeout;
+        let result = tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), async {
+            // Ensure parent directory exists
+            let parent_dir = std::path::Path::new(path)
+                .parent()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_default();
 
-        if !parent_dir.is_empty() {
-            let mkdir_cmd = format!("mkdir -p {}", shlex_quote_local(&parent_dir));
+            if !parent_dir.is_empty() {
+                let mkdir_cmd = format!("mkdir -p {}", quote_path(&parent_dir));
+                let mut ssh_args = self.build_ssh_args();
+                ssh_args.push(mkdir_cmd);
+
+                let mkdir_output = self.ssh_command(&ssh_args).output().await.map_err(|e| {
+                    AgentError::Io(format!("Failed to create parent dir via SSH: {}", e))
+                })?;
+
+                if !mkdir_output.status.success() {
+                    let stderr = String::from_utf8_lossy(&mkdir_output.stderr);
+                    return Err(AgentError::Io(format!(
+                        "Failed to create parent directory '{}': {}",
+                        parent_dir, stderr
+                    )));
+                }
+            }
+
+            // Send the content on stdin, so the remote shell never parses it.
             let mut ssh_args = self.build_ssh_args();
-            ssh_args.push(mkdir_cmd);
+            ssh_args.push(format!("cat > {}", quote_path(path)));
 
-            let mkdir_output = self.ssh_command(&ssh_args).output().await.map_err(|e| {
-                AgentError::Io(format!("Failed to create parent dir via SSH: {}", e))
-            })?;
+            let mut command = self.ssh_command(&ssh_args);
+            command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true);
+            let output = async {
+                let mut child = command.spawn()?;
+                let mut stdin = child.stdin.take().expect("stdin is piped");
+                let (written, output) = tokio::join!(
+                    // Dropping stdin after the write sends end of input.
+                    async move { stdin.write_all(content.as_bytes()).await },
+                    child.wait_with_output()
+                );
+                let output = output?;
+                // The exit status is the completion check: remote `cat` exits 0
+                // only after end of input. A failed remote reports its stderr
+                // below; a write error is still a failure after exit 0.
+                if output.status.success() {
+                    written?;
+                }
+                Ok::<_, std::io::Error>(output)
+            }
+            .await
+            .map_err(|e| AgentError::Io(format!("Failed to write file via SSH: {}", e)))?;
 
-            if !mkdir_output.status.success() {
-                let stderr = String::from_utf8_lossy(&mkdir_output.stderr);
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
                 return Err(AgentError::Io(format!(
-                    "Failed to create parent directory '{}': {}",
-                    parent_dir, stderr
+                    "Failed to write file '{}': {}",
+                    path, stderr
                 )));
             }
-        }
 
-        // Send the content on stdin, so the remote shell never parses it.
-        let mut ssh_args = self.build_ssh_args();
-        ssh_args.push(format!("cat > {}", shlex_quote_local(path)));
-
-        let mut command = self.ssh_command(&ssh_args);
-        command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let output = async {
-            let mut child = command.spawn()?;
-            let mut stdin = child.stdin.take().expect("stdin is piped");
-            let (written, output) = tokio::join!(
-                // Dropping stdin after the write sends end of input.
-                async move { stdin.write_all(content.as_bytes()).await },
-                child.wait_with_output()
-            );
-            let output = output?;
-            // The exit status is the completion check: remote `cat` exits 0
-            // only after end of input. A failed remote reports its stderr
-            // below; a write error is still a failure after exit 0.
-            if output.status.success() {
-                written?;
-            }
-            Ok::<_, std::io::Error>(output)
-        }
-        .await
-        .map_err(|e| AgentError::Io(format!("Failed to write file via SSH: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(AgentError::Io(format!(
-                "Failed to write file '{}': {}",
-                path, stderr
-            )));
-        }
-
-        Ok(())
+            Ok(())
+        })
+        .await;
+        result.unwrap_or_else(|_| {
+            Err(AgentError::Timeout(format!(
+                "SSH write_file timed out after {} seconds",
+                timeout_secs
+            )))
+        })
     }
 
     async fn file_exists(&self, path: &str) -> Result<bool, AgentError> {
-        let test_cmd = format!("test -e {}", shlex_quote_local(path));
+        let test_cmd = format!("test -e {}", quote_path(path));
         let mut ssh_args = self.build_ssh_args();
         ssh_args.push(test_cmd);
 
@@ -286,18 +299,6 @@ impl TerminalBackend for SshBackend {
             .map_err(|e| AgentError::Io(format!("Failed to check file via SSH: {}", e)))?;
 
         Ok(output.status.success())
-    }
-}
-
-/// Quotes an argument for a POSIX remote shell, as Python's `shlex.quote` does.
-fn shlex_quote_local(s: &str) -> String {
-    if !s.is_empty()
-        && s.chars()
-            .all(|c| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c))
-    {
-        s.to_string()
-    } else {
-        format!("'{}'", s.replace('\'', "'\\''"))
     }
 }
 
@@ -597,88 +598,6 @@ PATH=/usr/bin:/bin exec /bin/sh -c "$command"
     }
 
     #[cfg(unix)]
-    #[test]
-    fn shlex_quote_local_round_trips_through_each_shell() {
-        let root = tempfile::tempdir().unwrap();
-        // `*`, `?` and `[g]` would expand to these files.
-        std::fs::write(root.path().join("glob-match"), "").unwrap();
-        std::fs::write(root.path().join("g"), "").unwrap();
-        let home = root.path().to_str().unwrap();
-        let mut rows: Vec<(&str, String)> = [
-            ";",
-            "&",
-            "|",
-            "(",
-            ")",
-            "<",
-            ">",
-            "*",
-            "?",
-            "[g]",
-            "{a,b}",
-            "#",
-            "$",
-            "`",
-            "\"",
-            "!",
-            "=ls",
-            " ",
-            "\t",
-            "\n",
-            "'",
-            "",
-            "\\",
-            r"a\\b",
-            r"\' ; touch pwned ; echo \",
-            "café",
-            "a~b",
-            "~user/x",
-            "~-",
-            "notes(1).txt",
-            "a;b",
-            "a@%+:,./-_b",
-        ]
-        .into_iter()
-        .map(|word| (word, word.to_owned()))
-        .collect();
-        rows.extend([
-            ("~", home.to_owned()),
-            ("~/notes.txt", format!("{home}/notes.txt")),
-            ("-", "./-".to_owned()),
-            ("-e1e touch pwned", "./-e1e touch pwned".to_owned()),
-        ]);
-        // The remote login shell is assumed POSIX; zsh and fish run too where installed.
-        let shells: [&[&str]; 3] = [&["sh"], &["zsh", "-f"], &["fish", "--no-config"]];
-        for shell in shells {
-            let run = |script: &str| {
-                std::process::Command::new(shell[0])
-                    .args(&shell[1..])
-                    .arg("-c")
-                    .arg(script)
-                    .current_dir(root.path())
-                    .env("HOME", root.path())
-                    .output()
-            };
-            if !run("true").is_ok_and(|output| output.status.success()) {
-                continue; // Not installed here.
-            }
-            for (word, expected) in &rows {
-                let quoted = shlex_quote_local(word);
-                let output = run(format!("printf '[%s]' {quoted}").as_str()).unwrap();
-                assert_eq!(
-                    (
-                        output.status.success(),
-                        String::from_utf8_lossy(&output.stdout).into_owned()
-                    ),
-                    (true, format!("[{expected}]")),
-                    "{shell:?}: {word:?} quoted as {quoted}"
-                );
-            }
-            assert!(!root.path().join("pwned").exists(), "{shell:?}");
-        }
-    }
-
-    #[cfg(unix)]
     #[tokio::test]
     async fn ssh_backend_reports_command_and_file_results() {
         let Some(directory) = isolated_ssh_fixture(
@@ -749,21 +668,5 @@ esac
         assert!(backend.file_exists("docs/notes.txt").await.unwrap());
         assert!(!backend.file_exists("missing.txt").await.unwrap());
         assert!(directory.join("fixture-missing-check").is_file());
-    }
-
-    #[test]
-    fn test_shlex_quote_local() {
-        assert_eq!(shlex_quote_local("simple"), "simple");
-        assert_eq!(shlex_quote_local(""), "''");
-        assert_eq!(
-            shlex_quote_local("/path/with spaces"),
-            "'/path/with spaces'"
-        );
-        assert_eq!(shlex_quote_local("it's"), r"'it'\''s'");
-        assert_eq!(shlex_quote_local(r"a\b"), r"'a'\\'b'");
-        assert_eq!(shlex_quote_local("a=b"), "'a=b'");
-        assert_eq!(shlex_quote_local("-e"), "./-e");
-        assert_eq!(shlex_quote_local("~/a b"), "~/'a b'");
-        assert_eq!(shlex_quote_local("~user"), "'~user'");
     }
 }

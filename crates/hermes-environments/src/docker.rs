@@ -7,6 +7,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command as TokioCommand;
 use tokio::sync::Mutex;
 
+use crate::shell::quote_path;
 use hermes_core::{subprocess::CommandNoWindowExt, AgentError, CommandOutput, TerminalBackend};
 
 /// A [`TerminalBackend`] that runs commands inside a Docker container.
@@ -353,7 +354,7 @@ impl TerminalBackend for DockerBackend {
         let container_id = self.ensure_container().await?;
 
         // Use docker exec cat to read the file
-        let mut cat_cmd = format!("cat {}", shlex_quote(path));
+        let mut cat_cmd = format!("cat {}", quote_path(path));
         if offset.is_some() || limit.is_some() {
             // Use sed for offset/limit support
             let start = offset.unwrap_or(0) + 1; // sed is 1-indexed
@@ -362,10 +363,10 @@ impl TerminalBackend for DockerBackend {
                     "sed -n '{},{}p' {}",
                     start,
                     start + lim - 1,
-                    shlex_quote(path)
+                    quote_path(path)
                 );
             } else {
-                cat_cmd = format!("sed -n '{},$p' {}", start, shlex_quote(path));
+                cat_cmd = format!("sed -n '{},$p' {}", start, quote_path(path));
             }
         }
 
@@ -398,7 +399,7 @@ impl TerminalBackend for DockerBackend {
             .unwrap_or_default();
 
         if !parent_dir.is_empty() {
-            let mkdir_cmd = format!("mkdir -p {}", shlex_quote(&parent_dir));
+            let mkdir_cmd = format!("mkdir -p {}", quote_path(&parent_dir));
             let mkdir_output = TokioCommand::new("docker")
                 .args(["exec", container_id.as_str(), "sh", "-c", &mkdir_cmd])
                 .suppress_windows_console()
@@ -417,7 +418,7 @@ impl TerminalBackend for DockerBackend {
             }
         }
 
-        let write_cmd = format!("cat > {}", shlex_quote(path));
+        let write_cmd = format!("cat > {}", quote_path(path));
         let mut child = TokioCommand::new("docker")
             .args(["exec", "-i", container_id.as_str(), "sh", "-c", &write_cmd])
             .stdin(Stdio::piped())
@@ -532,31 +533,9 @@ mod quote_tests {
     }
 }
 
-/// Simple shell-style quoting for file paths.
-fn shlex_quote(s: &str) -> String {
-    if s.is_empty() {
-        "''".to_string()
-    } else if !s
-        .chars()
-        .any(|c| c.is_whitespace() || c == '\'' || c == '"' || c == '\\' || c == '$' || c == '`')
-    {
-        s.to_string()
-    } else {
-        format!("'{}'", s.replace('\'', "'\\''"))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_shlex_quote() {
-        assert_eq!(shlex_quote("simple"), "simple");
-        assert_eq!(shlex_quote(""), "''");
-        assert_eq!(shlex_quote("/path/with spaces"), "'/path/with spaces'");
-        assert_eq!(shlex_quote("/path/with'quote"), "'/path/with'\\''quote'");
-    }
 
     #[test]
     fn detects_docker_container_removed_or_stopped_messages() {
