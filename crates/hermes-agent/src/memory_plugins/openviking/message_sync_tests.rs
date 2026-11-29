@@ -44,6 +44,16 @@ fn tool_call_input_parses_arguments_into_an_object() {
         (json!({"args": "{\"k\":\"v\"}"}), json!({"k": "v"})),
         (json!({"args": 7}), json!({"value": 7})),
         (json!({"id": "call_1"}), json!({})),
+        // A null `function.arguments` falls through; an unparsable string is
+        // kept as written.
+        (
+            json!({"function": {"arguments": null}, "args": {"k": 1}}),
+            json!({"k": 1}),
+        ),
+        (
+            json!({"function": {"arguments": " not json "}}),
+            json!({"value": " not json "}),
+        ),
     ];
     for (tool_call, expected) in cases {
         assert_eq!(tool_call_input(&tool_call), expected, "{tool_call}");
@@ -67,6 +77,25 @@ fn tool_result_status_reads_aliases_then_the_json_result() {
             "completed",
         ),
         (json!({"content": ""}), "completed"),
+        // A JSON status alias, Python truthiness for error, no is_error, no trim,
+        // tool_status when status is blank or null, and a bool exit code.
+        (json!({"content": "{\"status\": \"Failed\"}"}), "error"),
+        (json!({"content": "{\"error\": \"\"}"}), "completed"),
+        (json!({"content": "{\"error\": 0}"}), "completed"),
+        (json!({"content": "{\"error\": false}"}), "completed"),
+        (json!({"content": "{\"error\": []}"}), "completed"),
+        (json!({"content": "{\"error\": {\"m\": 1}}"}), "error"),
+        (json!({"content": "{\"is_error\": true}"}), "completed"),
+        (json!({"status": " failed ", "content": "ok"}), "completed"),
+        (json!({"status": "", "tool_status": "failed"}), "error"),
+        (json!({"status": null, "tool_status": "error"}), "error"),
+        (json!({"content": "{\"exit_code\": true}"}), "error"),
+        (
+            json!({"content": "{\"exit_code\": 18446744073709551615}"}),
+            "error",
+        ),
+        (json!({"content": "{\"exit_code\": 1.5}"}), "completed"),
+        (json!({"content": "[1]"}), "completed"),
     ];
     for (message, expected) in cases {
         assert_eq!(tool_result_status(&message), expected, "{message}");
@@ -98,4 +127,18 @@ fn current_turn_falls_back_to_the_nearest_user_and_needs_one() {
         "no user message gives no turn"
     );
     assert!(extract_current_turn_messages(&[], "q", "a").is_empty());
+}
+
+#[test]
+fn current_turn_ends_at_the_assistant_not_trailing_tool_messages() {
+    let messages = vec![
+        json!({"role": "user", "content": "question"}),
+        json!({"role": "assistant", "content": "answer"}),
+        json!({"role": "tool", "content": "late tool output"}),
+    ];
+
+    assert_eq!(
+        extract_current_turn_messages(&messages, "question", "answer"),
+        messages[..2].to_vec()
+    );
 }

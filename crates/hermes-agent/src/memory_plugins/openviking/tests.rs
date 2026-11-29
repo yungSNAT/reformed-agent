@@ -710,6 +710,31 @@ fn messages_to_openviking_batch_preserves_responses_text_parts_and_peer_id() {
 }
 
 #[test]
+fn text_fallback_posts_one_batch_with_both_turns() {
+    let (endpoint, rx) = openviking_server(vec![(500, "{}"), (200, "{}")]);
+    let plugin = plugin_with_endpoint(endpoint);
+
+    plugin.sync_turn("hello there", "general reply", "fallback-sid");
+
+    let structured = rx.recv_timeout(StdDuration::from_secs(5)).expect("batch");
+    let text = rx
+        .recv_timeout(StdDuration::from_secs(5))
+        .expect("fallback");
+    assert!(structured.starts_with("POST /api/v1/sessions/fallback-sid/messages/batch "));
+    assert!(
+        text.starts_with("POST /api/v1/sessions/fallback-sid/messages/batch "),
+        "the text fallback is one batch, not 2 /messages calls: {text}"
+    );
+    assert!(text.contains("\"text\":\"hello there\""));
+    assert!(text.contains("\"text\":\"general reply\""));
+    assert!(text.contains("\"peer_id\":\"hermes\""));
+    assert!(
+        rx.recv_timeout(StdDuration::from_millis(300)).is_err(),
+        "nothing is posted after the fallback"
+    );
+}
+
+#[test]
 fn fallback_turn_batch_preserves_empty_assistant_turn() {
     let batch = fallback_turn_batch("hello", "", "hermes");
 

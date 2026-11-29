@@ -604,9 +604,6 @@ impl MemoryProviderPlugin for OpenVikingMemoryPlugin {
         if batch_messages.is_empty() {
             batch_messages = fallback_turn_batch(user_content, assistant_content, &stc.agent);
         }
-        if batch_messages.is_empty() {
-            return;
-        }
 
         if openviking_sync_trace_enabled() {
             tracing::info!(
@@ -632,7 +629,8 @@ impl MemoryProviderPlugin for OpenVikingMemoryPlugin {
                     "OpenViking structured sync failed; falling back to text sync: {}",
                     batch_error
                 );
-                if let Err(text_error) = post_openviking_text_turn(&stc, &u, &a) {
+                let text_turn = fallback_turn_batch(&u, &a, &stc.agent);
+                if let Err(text_error) = post_openviking_batch(&stc, &text_turn) {
                     tracing::warn!("OpenViking text sync fallback failed: {}", text_error);
                 }
             }
