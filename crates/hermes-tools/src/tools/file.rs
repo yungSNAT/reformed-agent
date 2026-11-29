@@ -195,6 +195,74 @@ pub fn content_looks_like_internal_read_status(content: &str) -> bool {
     content.chars().count() <= READ_DEDUP_STATUS_MESSAGE.chars().count() + 128
 }
 
+/// Past this many entries a listing points to a glob search instead.
+const DIR_LISTING_MAX_ENTRIES: usize = 500;
+
+/// `ls -la` for `path` when it is a directory on a local terminal (upstream
+/// `directory_listing`): directories first, then by name, capped at
+/// [`DIR_LISTING_MAX_ENTRIES`] and at the read budget in whole rows.
+fn local_directory_listing(path: &str) -> Option<String> {
+    if crate::terminal_requirements::non_local_terminal_backend().is_some() {
+        return None;
+    }
+    let dir = crate::credential_guard::local_write_path(Path::new(path))?;
+    let mut items: Vec<(bool, String, String)> = std::fs::read_dir(&dir)
+        .ok()?
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            let meta = entry.path().symlink_metadata().ok()?;
+            let key = entry.file_name().to_string_lossy().into_owned();
+            let mut name = key.clone();
+            if meta.is_dir() {
+                name.push('/');
+            } else if meta.is_symlink() {
+                let target = std::fs::read_link(entry.path()).ok()?;
+                name = format!("{name} -> {}", target.display());
+            }
+            if name.chars().any(char::is_control) {
+                // A newline in a name must not split one entry over two rows.
+                name = format!("{name:?}");
+            }
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| jiff::Timestamp::try_from(t).ok())
+                .map(|t| {
+                    t.to_zoned(jiff::tz::TimeZone::system())
+                        .strftime("%Y-%m-%d %H:%M")
+                        .to_string()
+                })
+                .unwrap_or_default();
+            let row = format!("{:>10}  {mtime}  {name}", meta.len());
+            Some((meta.is_dir(), key, row))
+        })
+        .collect();
+    items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let dirs = items.iter().filter(|(is_dir, ..)| *is_dir).count();
+    let mut listing = format!(
+        "{}: {} entries ({dirs} dirs, {} other). size  mtime  name",
+        dir.display(),
+        items.len(),
+        items.len() - dirs
+    );
+    let mut shown = 0;
+    for (.., row) in items.iter().take(DIR_LISTING_MAX_ENTRIES) {
+        if listing.len() + 1 + row.len() > DEFAULT_MAX_READ_CHARS {
+            break;
+        }
+        listing.push('\n');
+        listing.push_str(row);
+        shown += 1;
+    }
+    if shown < items.len() {
+        listing.push_str(&format!(
+            "\nShowing {shown} of {} entries. Use search_files with target='files' and a glob to narrow it.",
+            items.len()
+        ));
+    }
+    Some(listing)
+}
+
 // ---------------------------------------------------------------------------
 // ReadFileHandler
 // ---------------------------------------------------------------------------
@@ -227,15 +295,41 @@ impl ToolHandler for ReadFileHandler {
 
         CredentialGuard::new().check_read_access(Path::new(path))?;
 
-        let (offset, limit) = normalize_read_pagination(params.get("offset"), params.get("limit"));
+        if let Some(listing) = local_directory_listing(path) {
+            return Ok(listing);
+        }
 
-        let content = self
-            .backend
-            .read_file(path, offset, limit)
-            .await
-            .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?;
+        let unbounded = params.get("limit").is_none();
+        let (mut offset, mut limit) =
+            normalize_read_pagination(params.get("offset"), params.get("limit"));
+        // A negative offset asks for the last N lines; limit still bounds the page.
+        let tail = Some(parse_int_param(params.get("offset"), DEFAULT_READ_OFFSET))
+            .filter(|n| *n < 0)
+            .map(i64::unsigned_abs);
 
-        if limit.is_none() && content.chars().count() > DEFAULT_MAX_READ_CHARS {
+        let content = if let Some(n) = tail {
+            let whole = self
+                .backend
+                .read_file(path, None, None)
+                .await
+                .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?;
+            let lines: Vec<&str> = whole.lines().collect();
+            let start = lines
+                .len()
+                .saturating_sub(usize::try_from(n).unwrap_or(usize::MAX));
+            let page = n.min(limit.unwrap_or(u64::MAX));
+            let end = usize::try_from(page)
+                .map_or(lines.len(), |p| start.saturating_add(p).min(lines.len()));
+            (offset, limit) = (Some(start as u64), Some((end - start) as u64));
+            lines[start..end].join("\n")
+        } else {
+            self.backend
+                .read_file(path, offset, limit)
+                .await
+                .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?
+        };
+
+        if unbounded && content.chars().count() > DEFAULT_MAX_READ_CHARS {
             return Err(ToolError::ExecutionFailed(format!(
                 "Read safety limit exceeded for '{}'; use offset and limit to read smaller chunks",
                 path
@@ -254,14 +348,14 @@ impl ToolHandler for ReadFileHandler {
             "path".into(),
             json!({
                 "type": "string",
-                "description": "The file path to read"
+                "description": "The file to read, or a directory to list with each entry's size"
             }),
         );
         props.insert(
             "offset".into(),
             json!({
                 "type": "integer",
-                "description": "Line number to start reading from (1-indexed)"
+                "description": "Line number to start reading from (1-indexed); negative reads the last N lines"
             }),
         );
         props.insert(
@@ -274,7 +368,7 @@ impl ToolHandler for ReadFileHandler {
 
         tool_schema(
             "read_file",
-            "Read file contents with optional offset and line limit. Returns the file content as a string with line numbers.",
+            "Read file contents with optional offset and line limit, or list a directory. Returns the file content as a string with line numbers.",
             JsonSchema::object(props, vec!["path".into()]),
         )
     }
