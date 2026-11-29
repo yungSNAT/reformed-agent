@@ -292,19 +292,31 @@ pub(crate) fn run_process(
 }
 
 /// `bash` as a shell finds it on PATH. Windows searches its system folder
-/// before PATH, and WSL installs a `bash.exe` there, so take the first
-/// `bash.exe` on PATH (Git for Windows or MSYS2) when there is one.
+/// before PATH, and WSL installs a `bash.exe` there, so on Windows take the
+/// first `bash.exe` on PATH. This helps only when a folder holding
+/// `bash.exe` (Git's `usr\bin`, or MSYS2's) is on PATH.
 pub(crate) fn bash() -> String {
     #[cfg(windows)]
-    if let Some(found) = std::env::var_os("PATH").and_then(|path| {
-        std::env::split_paths(&path)
-            .map(|dir| dir.join("bash.exe"))
-            .find(|exe| exe.is_file())
-    }) {
-        return py::path_str(&found);
-    }
-    "bash".to_string()
+    let path = std::env::var_os("PATH");
+    #[cfg(not(windows))]
+    let path: Option<std::ffi::OsString> = None;
+    bash_on_path(path.as_deref(), Path::is_file)
 }
+
+/// The first `bash.exe` in a `path` entry for which `is_file` holds, else
+/// `bash`.
+fn bash_on_path(path: Option<&std::ffi::OsStr>, is_file: impl Fn(&Path) -> bool) -> String {
+    path.and_then(|path| {
+        std::env::split_paths(path)
+            .map(|dir| dir.join("bash.exe"))
+            .find(|exe| is_file(exe))
+    })
+    .map_or_else(|| "bash".to_string(), |found| py::path_str(&found))
+}
+
+#[cfg(test)]
+#[path = "script_helpers_bash_tests.rs"]
+mod bash_tests;
 
 pub(crate) fn run_bash_lc(command: &str, cwd: &Path) -> Result<CaptureResult, String> {
     let argv = vec![bash(), "-lc".to_string(), command.to_string()];
