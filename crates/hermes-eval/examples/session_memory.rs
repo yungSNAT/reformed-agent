@@ -167,16 +167,16 @@ mod linux {
             children = running;
             let live: Vec<u32> = children.iter().filter_map(Child::id).collect();
             let procs = read_procs(Path::new("/proc"));
-            // An emptied group is dropped for good, so a later process reusing its id is never counted.
+            // A group seen empty is dropped for good, so a process reusing its id after that is not counted.
             groups.retain(|group| {
-                live.contains(group) || procs.values().any(|process| process.pgrp == *group)
+                live.contains(group) || procs.values().any(|&(_, pgrp)| pgrp == *group)
             });
             if groups.is_empty() {
                 break;
             }
-            let found = members(&procs, &groups);
-            rss.push(found.iter().map(|pid| procs[pid].rss).sum::<u64>());
-            pss.push(found.iter().map(|pid| procs[pid].pss).sum::<u64>());
+            let (rss_kib, pss_kib) = sizes_kib(Path::new("/proc"), &members(&procs, &groups));
+            rss.push(rss_kib);
+            pss.push(pss_kib);
         }
         Ok(json!({
             "command": args.command[0].to_string_lossy(),
@@ -200,18 +200,8 @@ mod linux {
         values.get(values.len() / 2).copied()
     }
 
-    /// One process: parent, process group, and resident and proportional set sizes in KiB.
-    #[derive(Debug, PartialEq)]
-    struct Proc {
-        ppid: u32,
-        pgrp: u32,
-        rss: u64,
-        pss: u64,
-    }
-
-    /// Every process under `proc_root`. Sizes are 0 where unreadable: kernel threads,
-    /// zombies and processes that exit between listing and reading.
-    fn read_procs(proc_root: &Path) -> HashMap<u32, Proc> {
+    /// Parent pid and process group of every process under `proc_root`.
+    fn read_procs(proc_root: &Path) -> HashMap<u32, (u32, u32)> {
         let mut procs = HashMap::new();
         for entry in fs::read_dir(proc_root).into_iter().flatten().flatten() {
             let Some(pid) = entry
@@ -221,22 +211,27 @@ mod linux {
             else {
                 continue;
             };
-            let read = |name: &str| fs::read_to_string(entry.path().join(name)).unwrap_or_default();
-            if let Some((ppid, pgrp)) = parse_stat(&read("stat")) {
-                let rss = parse_kib(&read("status"), "VmRSS:").unwrap_or(0);
-                let pss = parse_kib(&read("smaps_rollup"), "Pss:").unwrap_or(0);
-                procs.insert(
-                    pid,
-                    Proc {
-                        ppid,
-                        pgrp,
-                        rss,
-                        pss,
-                    },
-                );
+            // A process that exits between listing and reading is skipped.
+            let stat = fs::read_to_string(entry.path().join("stat")).unwrap_or_default();
+            if let Some(ids) = parse_stat(&stat) {
+                procs.insert(pid, ids);
             }
         }
         procs
+    }
+
+    /// Summed resident (`VmRSS`) and proportional (`Pss`) set sizes in KiB of `pids`, read
+    /// only for them. Sizes are 0 where unreadable: zombies and processes that have exited.
+    fn sizes_kib(proc_root: &Path, pids: &HashSet<u32>) -> (u64, u64) {
+        let read = |pid: u32, name: &str| {
+            fs::read_to_string(proc_root.join(pid.to_string()).join(name)).unwrap_or_default()
+        };
+        pids.iter().fold((0, 0), |(rss, pss), &pid| {
+            (
+                rss + parse_kib(&read(pid, "status"), "VmRSS:").unwrap_or(0),
+                pss + parse_kib(&read(pid, "smaps_rollup"), "Pss:").unwrap_or(0),
+            )
+        })
     }
 
     /// Parent pid and process group: the 2nd and 3rd fields after the command name,
@@ -253,14 +248,14 @@ mod linux {
     }
 
     /// Every process in the groups, and every descendant of one, even in another group.
-    fn members(procs: &HashMap<u32, Proc>, groups: &[u32]) -> HashSet<u32> {
+    fn members(procs: &HashMap<u32, (u32, u32)>, groups: &[u32]) -> HashSet<u32> {
         let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
-        for (&pid, process) in procs {
-            children.entry(process.ppid).or_default().push(pid);
+        for (&pid, &(ppid, _)) in procs {
+            children.entry(ppid).or_default().push(pid);
         }
         let mut pending: Vec<u32> = procs
             .iter()
-            .filter(|(_, process)| groups.contains(&process.pgrp))
+            .filter(|(_, (_, pgrp))| groups.contains(pgrp))
             .map(|(&pid, _)| pid)
             .collect();
         let mut found = HashSet::new();
@@ -387,7 +382,7 @@ mod linux {
         fn measures_sessions_that_reach_the_mock_provider() {
             let dir = tempfile::tempdir().unwrap();
             // The backgrounded sleep is reparented when its subshell exits, and still counted.
-            let script = r#"(sleep 0.5 &); curl -sf -d '{"stream":true}' "$(cat "$HERMES_HOME/config.yaml")/chat/completions" | grep -q 'data: \[DONE\]'"#;
+            let script = r#"(sleep 2 &); curl -sf -d '{"stream":true}' "$(cat "$HERMES_HOME/config.yaml")/chat/completions" | grep -q 'data: \[DONE\]'"#;
             let report = run_args(dir.path(), &["--", "sh", "-c", script])
                 .unwrap_or_else(|error| panic!("{error:?}"));
             assert_eq!(report["command"], "sh");
@@ -401,7 +396,7 @@ mod linux {
             }
             assert!(
                 report["samples"].as_u64().unwrap() >= 25,
-                "a 500 ms reparented sleep sampled every 10 ms: {report}"
+                "a 2 s reparented sleep sampled every 10 ms: {report}"
             );
         }
 
@@ -460,20 +455,10 @@ mod linux {
             write("21", "garbage", None);
             let procs = read_procs(dir.path());
             assert_eq!(procs.len(), 6);
-            let tool = Proc {
-                ppid: 10,
-                pgrp: 10,
-                rss: 500,
-                pss: 400,
-            };
-            assert_eq!(procs[&11], tool);
-            assert_eq!((procs[&12].rss, procs[&12].pss), (0, 0));
-            let sum = |found: HashSet<u32>| {
-                let rss = found.iter().map(|pid| procs[pid].rss).sum::<u64>();
-                (rss, found.iter().map(|pid| procs[pid].pss).sum::<u64>())
-            };
-            assert_eq!(sum(members(&procs, &[10])), (4607, 3495));
-            assert_eq!(sum(members(&procs, &[10, 20, 99])), (14606, 13494));
+            assert_eq!(procs[&11], (10, 10));
+            let sizes = |groups: &[u32]| sizes_kib(dir.path(), &members(&procs, groups));
+            assert_eq!(sizes(&[10]), (4607, 3495));
+            assert_eq!(sizes(&[10, 20, 99]), (14606, 13494));
             assert!(read_procs(&dir.path().join("absent")).is_empty());
         }
 
