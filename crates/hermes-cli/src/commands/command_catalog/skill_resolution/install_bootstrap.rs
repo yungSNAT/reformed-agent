@@ -112,17 +112,17 @@ fn install_skill_files(
     std::fs::create_dir_all(skills_dir)
         .map_err(|e| AgentError::Io(format!("Failed to create skills dir: {}", e)))?;
 
-    let target = skills_dir.join(install_name);
-    if target.exists() {
-        std::fs::remove_dir_all(&target)
-            .map_err(|e| AgentError::Io(format!("Failed to remove existing skill dir: {}", e)))?;
-    }
-    std::fs::create_dir_all(&target)
+    // Write the bundle into a hidden staging folder (skill loaders skip
+    // dot folders) and replace the installed skill only once it is complete,
+    // so a refused bundle leaves the installed skill in place.
+    let staging = tempfile::Builder::new()
+        .prefix(".install-")
+        .tempdir_in(skills_dir)
         .map_err(|e| AgentError::Io(format!("Failed to create skill dir: {}", e)))?;
 
     for (rel_path, bytes) in files {
         ensure_safe_relative_path(rel_path)?;
-        let output = target.join(rel_path);
+        let output = staging.path().join(rel_path);
         if let Some(parent) = output.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| AgentError::Io(format!("Failed to create parent dirs: {}", e)))?;
@@ -131,13 +131,20 @@ fn install_skill_files(
             .map_err(|e| AgentError::Io(format!("Failed to write {}: {}", output.display(), e)))?;
     }
 
-    let skill_md = target.join("SKILL.md");
-    if !skill_md.exists() {
+    let target = skills_dir.join(install_name);
+    if !staging.path().join("SKILL.md").exists() {
         return Err(AgentError::Config(format!(
             "Installed skill is missing SKILL.md at {}",
-            skill_md.display()
+            target.join("SKILL.md").display()
         )));
     }
+
+    if target.exists() {
+        std::fs::remove_dir_all(&target)
+            .map_err(|e| AgentError::Io(format!("Failed to remove existing skill dir: {}", e)))?;
+    }
+    std::fs::rename(staging.path(), &target)
+        .map_err(|e| AgentError::Io(format!("Failed to create skill dir: {}", e)))?;
 
     Ok(target)
 }

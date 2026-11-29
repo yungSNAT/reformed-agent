@@ -102,7 +102,7 @@ pub(super) async fn search<T: SkillTapSource>(
         let fallback = search_skills_via_taps(&tap_source(&client), &taps, query, 20).await?;
         if fallback.is_empty() {
             display(format_args!(
-                "No tap-backed matches found for \"{}\".",
+                "No matches found for \"{}\" in the multi-registry index, Skills Hub, Skills.sh or skill taps.",
                 query
             ));
         } else {
