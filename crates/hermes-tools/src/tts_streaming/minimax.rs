@@ -148,16 +148,15 @@ impl MiniMaxTtsBackend {
             .map_err(|e| ToolError::ExecutionFailed(format!("MiniMax request failed: {e}")))?;
 
         let status = resp.status();
-        let body: Value = resp
-            .json()
-            .await
-            .map_err(|e| ToolError::ExecutionFailed(format!("MiniMax JSON decode failed: {e}")))?;
-
+        let text = resp.text().await.unwrap_or_default();
         if !status.is_success() {
+            let detail: String = text.chars().take(500).collect();
             return Err(ToolError::ExecutionFailed(format!(
-                "MiniMax HTTP {status}: {body}"
+                "MiniMax HTTP {status}: {detail}"
             )));
         }
+        let body: Value = serde_json::from_str(&text)
+            .map_err(|e| ToolError::ExecutionFailed(format!("MiniMax JSON decode failed: {e}")))?;
 
         parse_response_audio(&body)
     }
