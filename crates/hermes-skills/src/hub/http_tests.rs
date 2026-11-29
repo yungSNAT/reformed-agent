@@ -116,37 +116,6 @@ async fn search_sends_the_query_and_an_optional_category() {
 }
 
 #[tokio::test]
-async fn updates_skip_empty_input_and_decode_available_versions() {
-    let (client, server) = stub_skill_hub(
-        "POST /api/v1/skills/check-updates HTTP/1.1",
-        Some(json!({"skills":[{"name":"garden-plan","version":""}]})),
-        "200 OK",
-        r#"{"updates":[{"name":"garden-plan","current_version":"1","latest_version":"2","changelog":"Add autumn planting dates."}]}"#,
-    )
-    .await;
-    assert!(client.check_updates(&[]).await.unwrap().is_empty());
-    let updates = client
-        .check_updates(&[SkillMeta {
-            name: "garden-plan".into(),
-            category: Some("planning".into()),
-            description: None,
-        }])
-        .await
-        .unwrap();
-    server.await.unwrap();
-    let [update] = updates.as_slice() else {
-        panic!("expected one skill update, got {updates:?}");
-    };
-    assert_eq!(update.name, "garden-plan");
-    assert_eq!(update.current_version, "1");
-    assert_eq!(update.latest_version, "2");
-    assert_eq!(
-        update.changelog.as_deref(),
-        Some("Add autumn planting dates.")
-    );
-}
-
-#[tokio::test]
 async fn download_preserves_the_skill_fields() {
     let signing = SigningKey::from_bytes(&[7u8; 32]);
     let base64 = base64::engine::general_purpose::STANDARD;

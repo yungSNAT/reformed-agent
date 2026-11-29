@@ -42,41 +42,6 @@ struct DownloadResponse {
     source_signature: Option<String>,
 }
 
-/// Request body for the batch version check endpoint.
-#[derive(Debug, Serialize)]
-struct CheckUpdatesRequest {
-    /// Names (or IDs) of skills to check.
-    skills: Vec<SkillVersionEntry>,
-}
-
-/// A single skill entry for the version check request.
-#[derive(Debug, Serialize)]
-struct SkillVersionEntry {
-    name: String,
-    /// Current local version hash.
-    version: String,
-}
-
-/// Response from the batch version check endpoint.
-#[derive(Debug, Deserialize)]
-struct CheckUpdatesResponse {
-    updates: Vec<SkillUpdate>,
-}
-
-/// Information about an available update for a single skill.
-#[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct SkillUpdate {
-    /// Skill name.
-    pub name: String,
-    /// Version currently installed locally.
-    pub current_version: String,
-    /// Latest version available on the hub.
-    pub latest_version: String,
-    /// Short changelog or summary (if provided by the hub).
-    #[serde(default)]
-    pub changelog: Option<String>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RegistrySkillMeta {
     pub name: String,
@@ -432,16 +397,28 @@ impl SkillsHubClient {
 
     /// Download a skill from the hub by its ID.
     ///
-    /// Verifies source integrity if a signature is provided.
+    /// The ID is sent as one percent-encoded path segment. The reply must carry
+    /// a `source_signature` that verifies against a key in
+    /// `HERMES_SKILLS_HUB_TRUSTED_KEYS`; an unsigned or badly signed reply is refused.
     #[instrument(skip(self))]
     pub async fn download_skill(&self, skill_id: &str) -> Result<Skill, SkillError> {
         debug!("Downloading skill from hub: {}", skill_id);
 
-        let url = format!("{}/skills/{}", self.base_url, skill_id);
+        if matches!(skill_id, "" | "." | "..") {
+            return Err(SkillError::HubError(format!(
+                "Invalid skill id: {skill_id:?}"
+            )));
+        }
+        let mut url = reqwest::Url::parse(&self.base_url)
+            .map_err(|e| SkillError::HubError(format!("Invalid hub URL: {e}")))?;
+        url.path_segments_mut()
+            .map_err(|()| SkillError::HubError(format!("Invalid hub URL: {}", self.base_url)))?
+            .pop_if_empty()
+            .extend(["skills", skill_id]);
 
         let resp = self
             .client
-            .get(&url)
+            .get(url)
             .send()
             .await
             .map_err(|e| SkillError::HubError(format!("Download request failed: {}", e)))?;
@@ -459,67 +436,17 @@ impl SkillsHubClient {
             SkillError::HubError(format!("Failed to parse download response: {}", e))
         })?;
 
-        // Verify source integrity if a signature is present.
-        if let Some(ref sig) = dl_resp.source_signature {
-            verify_skill_signature(&dl_resp.skill, sig)?;
-        }
+        let signature = dl_resp.source_signature.as_deref().ok_or_else(|| {
+            SkillError::HubError(
+                "Skills hub reply has no source_signature; refusing unsigned skill".to_string(),
+            )
+        })?;
+        verify_skill_signature(&dl_resp.skill, signature)?;
 
         // Validate the downloaded skill through the guard.
         crate::guard::SkillGuard::default().validate_skill(&dl_resp.skill)?;
 
         Ok(dl_resp.skill)
-    }
-
-    /// Check if any of the given locally-installed skills have newer
-    /// versions available on the hub.
-    ///
-    /// Sends the local skill names + version hashes to the hub's
-    /// `/skills/check-updates` endpoint and returns the list of skills
-    /// that have updates available.
-    #[instrument(skip(self, installed))]
-    pub async fn check_updates(
-        &self,
-        installed: &[SkillMeta],
-    ) -> Result<Vec<SkillUpdate>, SkillError> {
-        debug!("Checking updates for {} installed skills", installed.len());
-
-        if installed.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let entries: Vec<SkillVersionEntry> = installed
-            .iter()
-            .map(|m| SkillVersionEntry {
-                name: m.name.clone(),
-                version: String::new(),
-            })
-            .collect();
-
-        let url = format!("{}/skills/check-updates", self.base_url);
-        let body = CheckUpdatesRequest { skills: entries };
-
-        let resp = self
-            .client
-            .post(&url)
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| SkillError::HubError(format!("Check-updates request failed: {}", e)))?;
-
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
-            return Err(SkillError::HubError(format!(
-                "Check-updates failed ({}): {}",
-                status, text
-            )));
-        }
-
-        let check_resp: CheckUpdatesResponse = resp.json().await.map_err(|e| {
-            SkillError::HubError(format!("Failed to parse check-updates response: {}", e))
-        })?;
-
-        Ok(check_resp.updates)
     }
 
     /// Upload a skill to the hub. Returns the hub-assigned ID on success.
