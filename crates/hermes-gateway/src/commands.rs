@@ -851,8 +851,12 @@ pub fn handle_command(input: &str) -> GatewayCommandResult {
             if args.is_empty() {
                 GatewayCommandResult::Rollback { steps: 2 }
             } else {
-                let parsed = args.parse::<usize>().unwrap_or(2).max(1);
-                GatewayCommandResult::Rollback { steps: parsed }
+                match args.parse::<usize>() {
+                    Ok(steps) => GatewayCommandResult::Rollback {
+                        steps: steps.max(1),
+                    },
+                    Err(_) => GatewayCommandResult::Reply("Usage: /rollback [steps]".to_string()),
+                }
             }
         }
         "/update" => GatewayCommandResult::CheckUpdate,
