@@ -131,6 +131,7 @@ mod tests {
             "notes(1).txt",
             "a;b",
             "a@%+:,./-_b",
+            "%self",
         ]
         .into_iter()
         .map(|word| (word, word.to_owned()))
@@ -183,5 +184,25 @@ mod tests {
         assert_eq!(quote_path("-e"), "./-e");
         assert_eq!(quote_path("~/a b"), "~/'a b'");
         assert_eq!(quote_path("~user"), "'~user'");
+        assert_eq!(quote_path("%self"), "'%self'");
+    }
+
+    #[test]
+    fn read_command_with_a_zero_limit_prints_nothing() {
+        assert_eq!(read_command("f", None, Some(0)), ":");
+        assert_eq!(read_command("f", Some(4), Some(0)), ":");
+    }
+
+    #[test]
+    fn read_command_saturates_a_huge_offset() {
+        let max = u64::MAX;
+        assert_eq!(
+            read_command("f", Some(max), None),
+            format!("sed -n '{max},$p' f")
+        );
+        assert_eq!(
+            read_command("f", Some(max - 1), Some(3)),
+            format!("sed -n '{max},{max}p' f")
+        );
     }
 }

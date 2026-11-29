@@ -379,9 +379,13 @@ mod tests {
     async fn shell_characters_in_a_path_stay_one_argument() {
         let (root, backend) = stand_in_backend();
         std::fs::write(root.path().join("a;b"), "").unwrap();
+        let exists = backend.file_exists("a;>pwned").await.unwrap();
+        assert!(
+            !root.path().join("pwned").exists(),
+            "`a;>pwned` ran a redirection"
+        );
+        assert!(!exists);
         assert!(backend.file_exists("a;b").await.unwrap());
-        assert!(!backend.file_exists("a;touch pwned").await.unwrap());
-        assert!(!root.path().join("pwned").exists());
     }
 
     #[cfg(unix)]
@@ -421,6 +425,7 @@ mod tests {
                 (Some(1), None, "b\nc\n"),
                 (None, Some(2), "a\nb\n"),
                 (Some(1), Some(1), "b\n"),
+                (None, Some(0), ""),
             ] {
                 assert_eq!(
                     backend.read_file(path, offset, limit).await.unwrap(),

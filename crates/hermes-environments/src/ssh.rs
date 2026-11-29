@@ -392,6 +392,19 @@ PATH=/usr/bin:/bin exec /bin/sh -c "$command"
         }
         assert!(!remote.join("pwned").exists());
 
+        // A parent folder that cannot be made is reported before any content is sent.
+        std::fs::write(remote.join("blocker"), "").unwrap();
+        let failure = backend.write_file("blocker/x.txt", "x").await.unwrap_err();
+        assert!(
+            matches!(&failure, AgentError::Io(message) if message.starts_with("Failed to create parent directory 'blocker': ")),
+            "{failure}"
+        );
+        let failure = backend.write_file("a\0b/c.txt", "x").await.unwrap_err();
+        assert!(
+            matches!(&failure, AgentError::Io(message) if message.starts_with("Failed to create parent dir via SSH: ")),
+            "{failure}"
+        );
+
         // A remote `cat` that cannot write exits non-zero and its stderr is reported.
         std::fs::create_dir(remote.join("occupied")).unwrap();
         let failure = backend.write_file("occupied", "x").await.unwrap_err();
@@ -406,7 +419,7 @@ PATH=/usr/bin:/bin exec /bin/sh -c "$command"
             .await
             .unwrap_err();
         assert!(
-            matches!(&failure, AgentError::Io(message) if message.starts_with("Failed to write file via SSH: ") && message.contains("Broken pipe")),
+            matches!(&failure, AgentError::Io(message) if message.starts_with("Failed to write file via SSH: ") && message.contains("Broken pipe") && message.ends_with("; the file at 'early-exit.txt' may be empty or cut short")),
             "{failure}"
         );
 
@@ -414,7 +427,7 @@ PATH=/usr/bin:/bin exec /bin/sh -c "$command"
         let impatient = SshBackend::new("fixture.invalid".to_owned(), 22, None, None, 1, 1 << 20);
         let failure = impatient.write_file("stalled.txt", "x").await.unwrap_err();
         assert!(
-            matches!(&failure, AgentError::Timeout(message) if message == "SSH write_file timed out after 1 seconds"),
+            matches!(&failure, AgentError::Timeout(message) if message == "SSH write_file timed out after 1 seconds; the file at 'stalled.txt' may be empty or cut short"),
             "{failure}"
         );
     }
