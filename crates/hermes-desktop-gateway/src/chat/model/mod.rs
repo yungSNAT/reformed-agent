@@ -9,8 +9,9 @@
 //! threads and C libraries read whilst turns run. The key methods serve only clients on this
 //! machine. The picker lists what the configuration names and which keys are set; it fetches
 //! no live model catalogue, prices or usage. A provider's key is changed where it is set, never
-//! here, when the managed `.env` pins any of its key variables or `config.yaml` sets it. `model.disconnect` removes `.env` keys only, not a stored OAuth
-//! grant (upstream clears that too).
+//! here, when the managed `.env` pins any of its key variables or `config.yaml` sets it.
+//! `model.disconnect` removes `.env` keys only, not a stored OAuth grant (upstream clears that
+//! too).
 
 mod keys;
 mod options;
@@ -32,7 +33,7 @@ use hermes_core::providers::{canonical_provider_id, provider_api_key_env_vars, K
 use serde_json::{json, Map, Value};
 
 pub(super) use keys::Keys;
-use keys::{env_file_values, env_write, home_env_names, PROJECT};
+use keys::{config_yaml_readable, env_file_values, env_write, home_env_names, PROJECT};
 use options::{key_vars, literal_source, option_rows, parse_switch, reference, row};
 
 use super::{ready, Chat, Handler, Origin, Reply, Request, RpcError, SESSION_NOT_FOUND};
@@ -240,7 +241,7 @@ impl Chat {
             .map(str::trim)
             .filter(|var| !var.is_empty())
             .into_iter()
-            .chain(key_vars(provider).unwrap_or_default().iter().copied())
+            .chain(key_vars(provider).into_iter().flatten())
             .collect();
         // A key in `config.yaml` that start-up took from a variable follows that variable;
         // one written out comes first, as the provider build reads it. The build reads a whole
@@ -309,7 +310,7 @@ impl Chat {
             .map(str::trim)
             .filter(|var| !var.is_empty())
             .into_iter()
-            .chain(known.iter().copied())
+            .chain(known)
             .collect();
         // A key that expanded to nothing comes from the provider's own variables, as a turn
         // reads it. An empty `${}` stays, to be refused as no variable name.
@@ -353,8 +354,21 @@ impl Chat {
     /// them: written out in `config.yaml` or taken from another variable.
     fn refuse_overridden(&self, slug: &str, vars: &[&str]) -> Result<(), RpcError> {
         // Missing, it pins nothing. Present but unreadable (no permission, not UTF-8, a folder),
-        // what it pins is unknown: refuse rather than risk a change it would override.
-        let pinned = hermes_config::managed_scope_dir()
+        // what it pins is unknown: refuse rather than risk a change it would override. Likewise a
+        // managed `config.yaml` start-up skipped, whose key is back once it is repaired.
+        let managed = hermes_config::managed_scope_dir();
+        if managed
+            .as_deref()
+            .is_some_and(|dir| !config_yaml_readable(dir))
+        {
+            return Err((
+                CONFIGURED_IN_FILE,
+                "the administrator's managed config.yaml cannot be read: keys cannot be changed \
+                 here"
+                    .to_string(),
+            ));
+        }
+        let pinned = managed
             .map(|dir| {
                 env_file_values(&dir).ok_or((
                     CONFIGURED_IN_FILE,

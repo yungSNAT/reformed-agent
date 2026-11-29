@@ -47,6 +47,18 @@ pub(super) fn env_file_values(dir: &Path) -> Option<HashMap<String, String>> {
     }
 }
 
+/// Whether start-up reads `dir`'s `config.yaml`: missing, empty or a mapping. Start-up skips one
+/// it cannot read or parse, or that is not a mapping.
+pub(super) fn config_yaml_readable(dir: &Path) -> bool {
+    match std::fs::read_to_string(dir.join("config.yaml")) {
+        Ok(text) => matches!(
+            serde_yaml::from_str::<serde_yaml::Value>(&text),
+            Ok(serde_yaml::Value::Mapping(_) | serde_yaml::Value::Null)
+        ),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
 /// The names in `home`'s `.env`, as [`env_file_values`] gives them.
 pub(super) fn home_env_names(home: &Path) -> Option<BTreeSet<String>> {
     env_file_values(home).map(|values| values.into_keys().collect())
