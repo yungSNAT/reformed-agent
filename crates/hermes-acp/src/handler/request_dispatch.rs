@@ -339,8 +339,7 @@ impl AcpHandler for HermesAcpHandler {
                 };
                 let start = self
                     .session_manager
-                    .begin_turn_after_cancel(session_id, seq, queued_text)
-                    .await;
+                    .begin_turn_or_queue(session_id, seq, queued_text);
                 let seq = match start {
                     TurnStart::Started(seq) => seq,
                     TurnStart::Cancelled => {
