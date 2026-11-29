@@ -140,7 +140,8 @@ async fn run(
     let mut output = Vec::new();
     let finished = tokio::time::timeout_at(deadline, async {
         if let Some(stdout) = &mut stdout {
-            stdout.read_to_end(&mut output).await?;
+            // Only the first line is kept; a command that writes without end is read no further.
+            stdout.take(65536).read_to_end(&mut output).await?;
         }
         version.wait().await
     })
@@ -209,11 +210,15 @@ async fn run(
         }
         let found = members(&procs, &groups, &carried);
         // Nothing found whilst a group is live (a session leader that has just exited, or
-        // one counted in `hidden`) gives no sample, never a zero one.
+        // one counted in `hidden`), or found processes that all exited before their sizes
+        // were read, gives no sample, never a zero one.
         if found.is_empty() {
             continue;
         }
         let sample = sample_kib(proc_root, &found);
+        if sample.rss == 0 && sample.pss_unreadable == 0 {
+            continue;
+        }
         rss.push(sample.rss);
         pss.push(sample.pss);
         pss_unreadable += sample.pss_unreadable;
@@ -235,7 +240,7 @@ async fn run(
     let cleanup = clean_up(proc_root, &leaders, carried).await?;
     if let Some(error) = cleanup.error {
         notes.push(format!(
-            "could not read {} at cleanup: {error}",
+            "could not read {} at cleanup: {error}; only the sessions not yet reaped were killed",
             proc_root.display()
         ));
     }
@@ -302,7 +307,7 @@ async fn run(
 /// Reads of `/proc` at cleanup before the processes they found are killed.
 const CLEANUP_READS: usize = 5;
 
-/// What cleanup did: processes killed, signals not sent because the pid named another
+/// What cleanup did: processes sent SIGKILL, signals not sent because the pid named another
 /// process by then, and a `/proc` read that failed.
 #[derive(Default)]
 struct Cleanup {
@@ -316,6 +321,7 @@ struct Cleanup {
 /// the same process, and their descendants. Each read stops the processes it finds, so none
 /// of them can fork after it, and finds what they forked before; reads repeat until one finds
 /// nothing new, at most `CLEANUP_READS` times, and then every stopped process is killed.
+/// When a read fails, only the leaders in `groups` can be found, and they are killed.
 async fn clean_up(
     proc_root: &Path,
     groups: &[u32],
@@ -328,6 +334,13 @@ async fn clean_up(
             Ok(procs) => procs,
             Err(error) => {
                 cleanup.error = Some(error);
+                // Sessions not yet reaped keep their pids, so they need no start-time check.
+                let leaders: Vec<u32> = groups.iter().copied().filter(|&pid| pid > 1).collect();
+                for name in ["-STOP", "-KILL"] {
+                    send(name, &leaders).await?;
+                }
+                stopped.retain(|pid, _| !leaders.contains(pid));
+                cleanup.killed += leaders.len();
                 break;
             }
         };
@@ -346,29 +359,35 @@ async fn clean_up(
     }
     let (sent, reused) = signal(proc_root, "-KILL", &stopped).await?;
     cleanup.reused += reused;
-    cleanup.killed = sent.len();
+    cleanup.killed += sent.len();
     Ok(cleanup)
 }
 
-/// Sends signal `name` through `kill(1)` to each of `targets` that is still the same process,
-/// checked just before; returns the pids it was sent to and how many named another
-/// process. Its exit status is not checked: a target that exits in between is no failure.
+/// Sends signal `name` to each of `targets` that is still the same process, checked just
+/// before; returns the pids it was sent to and how many named another process.
 async fn signal(
     proc_root: &Path,
     name: &str,
     targets: &HashMap<u32, u64>,
 ) -> io::Result<(Vec<u32>, usize)> {
     let (same, reused) = still_same(proc_root, targets);
-    if !same.is_empty() {
+    send(name, &same).await?;
+    Ok((same, reused))
+}
+
+/// Sends signal `name` to `pids` through `kill(1)`. Its exit status is not checked: a
+/// target that exits in between is no failure.
+async fn send(name: &str, pids: &[u32]) -> io::Result<()> {
+    if !pids.is_empty() {
         Command::new("kill")
             .args([name, "--"])
-            .args(same.iter().map(u32::to_string))
+            .args(pids.iter().map(u32::to_string))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
             .await?;
     }
-    Ok((same, reused))
+    Ok(())
 }
 
 /// The pids in `targets` (pid to start time) still running as that same process, and how
@@ -377,15 +396,20 @@ async fn signal(
 fn still_same(proc_root: &Path, targets: &HashMap<u32, u64>) -> (Vec<u32>, usize) {
     let (mut same, mut reused) = (Vec::new(), 0);
     for (&pid, &start) in targets.iter().filter(|&(&pid, _)| pid > 1) {
-        let stat =
-            fs::read_to_string(proc_root.join(pid.to_string()).join("stat")).unwrap_or_default();
-        match parse_stat(&stat) {
+        let stat = fs::read(proc_root.join(pid.to_string()).join("stat")).unwrap_or_default();
+        match parse_stat(&String::from_utf8_lossy(&stat)) {
             Some(process) if process.start == start => same.push(pid),
             Some(_) => reused += 1,
             None => {}
         }
     }
     (same, reused)
+}
+
+/// Whether `self_link`, read from `/proc/self`, names `pid`: when it does not, `/proc`
+/// belongs to another pid namespace and its pids are not the ones this process signals.
+pub fn same_pid_namespace(self_link: io::Result<PathBuf>, pid: u32) -> bool {
+    self_link.is_ok_and(|link| link == Path::new(&pid.to_string()))
 }
 
 /// The upper median, so a single sample is its own median; none without samples.
@@ -418,7 +442,8 @@ fn read_procs(proc_root: &Path) -> io::Result<HashMap<u32, Process>> {
             continue;
         };
         let path = entry.path().join("stat");
-        let stat = match fs::read_to_string(&path) {
+        // The command name's bytes are printed raw, so they need not be UTF-8.
+        let stat = match fs::read(&path) {
             Ok(stat) => stat,
             // A process that exits between listing and reading is skipped.
             Err(error)
@@ -434,7 +459,7 @@ fn read_procs(proc_root: &Path) -> io::Result<HashMap<u32, Process>> {
                 ))
             }
         };
-        if let Some(process) = parse_stat(&stat) {
+        if let Some(process) = parse_stat(&String::from_utf8_lossy(&stat)) {
             procs.insert(pid, process);
         }
     }

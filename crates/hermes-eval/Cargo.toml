@@ -36,7 +36,7 @@ toml = "0.8"
 [dev-dependencies]
 tempfile = "3"
 
-# Runs its own tests under `cargo test`, so the runner is covered.
+# Runs its own tests under `cargo test`, so its tests run in CI.
 [[example]]
 name = "session_memory"
 test = true

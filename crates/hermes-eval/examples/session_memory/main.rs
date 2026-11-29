@@ -17,7 +17,17 @@
 
 #[cfg(target_os = "linux")]
 fn main() -> Result<std::process::ExitCode, linux::Failure> {
-    let report = linux::run_cli(clap::Parser::try_parse(), std::path::Path::new("/proc"))?;
+    let proc_root = std::path::Path::new("/proc");
+    // In another pid namespace's `/proc` the sessions' pids would name other processes.
+    if !linux::same_pid_namespace(
+        std::fs::read_link(proc_root.join("self")),
+        std::process::id(),
+    ) {
+        return Err(linux::Failure::from(
+            "/proc/self does not name this process, so /proc is from another pid namespace",
+        ));
+    }
+    let report = linux::run_cli(clap::Parser::try_parse(), proc_root)?;
     println!("{report}");
     Ok(if report["valid"] == true {
         std::process::ExitCode::SUCCESS
