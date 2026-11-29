@@ -709,22 +709,21 @@ impl LlmProvider for CodexProvider {
 }
 
 /// Usage from a Responses API `usage` object. Its `input_tokens` includes the
-/// `input_tokens_details.cached_tokens` read from the prompt cache.
+/// `input_tokens_details` counts read from and written to the prompt cache.
 fn responses_usage(u: &Value) -> UsageStats {
-    let count = |key: &str| u.get(key).and_then(Value::as_u64).unwrap_or(0);
-    let input = count("input_tokens");
-    let output = count("output_tokens");
+    let count = |pointer: &str| u.pointer(pointer).and_then(Value::as_u64).unwrap_or(0);
+    let input = count("/input_tokens");
+    let output = count("/output_tokens");
+    let cache_read_tokens = count("/input_tokens_details/cached_tokens").min(input);
+    let cache_write_tokens =
+        count("/input_tokens_details/cache_write_tokens").min(input - cache_read_tokens);
     UsageStats {
         prompt_tokens: input,
         completion_tokens: output,
-        total_tokens: input + output,
+        total_tokens: input.saturating_add(output),
         estimated_cost: None,
-        cache_read_tokens: u // nosemgrep: codacy.yaml.security.hard-coded-tokens
-            .pointer("/input_tokens_details/cached_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or(0)
-            .min(input),
-        cache_write_tokens: 0, // nosemgrep: codacy.yaml.security.hard-coded-tokens
+        cache_read_tokens,
+        cache_write_tokens,
     }
 }
 
