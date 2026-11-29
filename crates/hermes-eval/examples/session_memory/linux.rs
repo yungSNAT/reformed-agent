@@ -136,12 +136,14 @@ async fn run(
     tokio::spawn(serve(TcpListener::from_std(listener)?, mock.clone()));
     let mut timed_out = false;
     let mut version = version.spawn()?;
-    let mut stdout = version.stdout.take();
+    let stdout = version.stdout.take();
     let mut output = Vec::new();
     let finished = tokio::time::timeout_at(deadline, async {
-        if let Some(stdout) = &mut stdout {
-            // Only the first line is kept; a command that writes without end is read no further.
-            stdout.take(65536).read_to_end(&mut output).await?;
+        if let Some(mut stdout) = stdout {
+            // Only the first 64 KiB are kept. The rest is read and dropped, so a long output
+            // cannot fill the pipe and block the command; one without end meets the timeout.
+            (&mut stdout).take(65536).read_to_end(&mut output).await?;
+            tokio::io::copy(&mut stdout, &mut tokio::io::sink()).await?;
         }
         version.wait().await
     })
@@ -319,7 +321,7 @@ struct Cleanup {
 /// Kills what the sessions left: each process in `groups` (led by sessions not yet reaped,
 /// so the ids cannot have been reused), each in `known` (pid to start time) that is still
 /// the same process, and their descendants. Each read stops the processes it finds, so none
-/// of them can fork after it, and finds what they forked before; reads repeat until one finds
+/// of them can start another fork, and finds what they forked before; reads repeat until one finds
 /// nothing new, at most `CLEANUP_READS` times, and then every stopped process is killed.
 /// When a read fails, only the leaders in `groups` can be found, and they are killed.
 async fn clean_up(
@@ -534,7 +536,8 @@ fn sample_kib(proc_root: &Path, pids: &HashSet<u32>) -> Sample {
             sample.rss += rss;
             sample.pss += pss;
         } else if let Some(rss) = parse_kib(
-            &fs::read_to_string(dir.join("status")).unwrap_or_default(),
+            // `status` prints the command name raw, so it need not be UTF-8.
+            &String::from_utf8_lossy(&fs::read(dir.join("status")).unwrap_or_default()),
             "VmRSS:",
         ) {
             sample.rss += rss;

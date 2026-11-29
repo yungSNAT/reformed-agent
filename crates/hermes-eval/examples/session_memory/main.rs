@@ -24,7 +24,7 @@ fn main() -> Result<std::process::ExitCode, linux::Failure> {
         std::process::id(),
     ) {
         return Err(linux::Failure::from(
-            "/proc/self does not name this process, so /proc is from another pid namespace",
+            "/proc/self does not name this process, so /proc is not mounted or is from another pid namespace",
         ));
     }
     let report = linux::run_cli(clap::Parser::try_parse(), proc_root)?;
