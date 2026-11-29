@@ -30,6 +30,7 @@ fn gateway_busy_control_preserves_steers_on_redirect_and_drops_them_on_stop() {
 
     assert!(control.steer("Keep the headings"));
     assert_eq!(control.redirect("Show the draft").as_deref(), Some("Keep the headings"));
+    assert_eq!(control.take_steer(), None);
     assert_eq!(interrupt.take_interrupt_graceful(), Some(Some("Show the draft".into())));
 
     assert!(control.steer("Use short sentences"));
