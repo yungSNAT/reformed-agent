@@ -29,6 +29,7 @@ fn read_qwen_cli_tokens() -> Result<QwenCliTokens, AgentError> {
         .map_err(|e| AgentError::Io(format!("read {}: {}", auth_path.display(), e)))?;
     let payload: Value = serde_json::from_str(&raw)
         .map_err(|e| AgentError::Config(format!("parse {}: {}", auth_path.display(), e)))?;
+    hermes_core::secret_values::register_json("qwen_oauth_file", &payload);
     let object = payload.as_object().ok_or_else(|| {
         AgentError::Config(format!(
             "invalid Qwen CLI credentials in {}",

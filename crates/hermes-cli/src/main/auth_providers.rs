@@ -417,6 +417,9 @@ fn load_auth_pool_store(path: &Path) -> Result<AuthPoolStore, AgentError> {
     }
     let raw = std::fs::read_to_string(path)
         .map_err(|e| AgentError::Io(format!("read {}: {}", path.display(), e)))?;
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) {
+        hermes_core::secret_values::register_json("auth.pool", &value);
+    }
     serde_json::from_str(&raw).map_err(|e| AgentError::Config(format!("parse pool: {}", e)))
 }
 

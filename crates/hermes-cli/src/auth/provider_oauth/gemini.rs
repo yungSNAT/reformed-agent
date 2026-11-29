@@ -73,6 +73,7 @@ fn read_gemini_cli_state() -> Result<GeminiOAuthFileState, AgentError> {
         .map_err(|e| AgentError::Io(format!("read {}: {}", auth_path.display(), e)))?;
     let payload: Value = serde_json::from_str(&raw)
         .map_err(|e| AgentError::Config(format!("parse {}: {}", auth_path.display(), e)))?;
+    hermes_core::secret_values::register_json("gemini_oauth_file", &payload);
     let object = payload.as_object().ok_or_else(|| {
         AgentError::Config(format!(
             "invalid Google OAuth credentials in {}",

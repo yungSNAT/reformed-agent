@@ -78,6 +78,7 @@ impl FileTokenStore {
         let key_path = path.with_extension("key");
         let key = load_or_create_store_key(&key_path).await?;
         let (initial, migrate_legacy) = load_token_cache(&path, &key).await?;
+        register_secrets(&initial);
         let store = Self {
             path,
             key: Arc::new(key),
@@ -115,6 +116,7 @@ impl FileTokenStore {
         let _lock = lock_store_file(&self.path).await?;
         let (mut current, _) = load_token_cache(&self.path, &self.key).await?;
         change(&mut current);
+        register_secrets(&current);
         *self.cache.write().await = current;
         self.flush().await
     }
@@ -132,6 +134,14 @@ impl FileTokenStore {
             serde_json::to_vec_pretty(&envelope).map_err(|e| AgentError::Config(e.to_string()))?
         };
         write_file_private(&self.path, &content).await
+    }
+}
+
+/// Registers every token in `cache` for exact-value masking, so a token
+/// shows up masked in tool output and errors whatever its shape.
+fn register_secrets(cache: &TokenCache) {
+    if let Ok(value) = serde_json::to_value(cache) {
+        hermes_core::secret_values::register_json("auth.tokens", &value);
     }
 }
 
@@ -883,5 +893,28 @@ mod tests {
 
         let providers = store.list_providers().await;
         assert_eq!(providers, vec!["anthropic", "nous", "openai"]);
+    }
+
+    #[tokio::test]
+    async fn file_token_store_registers_its_tokens_for_masking() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("tokens.json");
+        let mut legacy = HashMap::new();
+        legacy.insert(
+            "anthropic".to_string(),
+            sample_credential("anthropic", "loaded-7f3a9c2e1b5d"),
+        );
+        tokio::fs::write(&path, serde_json::to_string(&legacy).unwrap())
+            .await
+            .unwrap();
+
+        let store = FileTokenStore::new(&path).await.unwrap();
+        assert!(hermes_core::secret_values::find("x loaded-7f3a9c2e1b5d x").is_some());
+
+        store
+            .upsert(sample_credential("openai", "saved-4e8b2d6a0c9f"))
+            .await
+            .unwrap();
+        assert!(hermes_core::secret_values::find("saved-4e8b2d6a0c9f").is_some());
     }
 }
