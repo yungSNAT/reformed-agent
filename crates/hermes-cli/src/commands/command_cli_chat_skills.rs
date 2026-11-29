@@ -292,10 +292,10 @@ fn run_limit_stop(
     model: &str,
     result: &hermes_core::AgentResult,
 ) -> Option<(i32, String)> {
-    if result.interrupted {
-        return None;
-    }
-    if let Some(usd) = limits.max_cost.filter(|usd| *usd > 0.0) {
+    if let Some(usd) = limits
+        .max_cost
+        .filter(|usd| *usd > 0.0 && !result.interrupted)
+    {
         let spent = result.session_cost_usd.unwrap_or(0.0);
         if spent <= 0.0 {
             return Some((
@@ -312,7 +312,7 @@ fn run_limit_stop(
             ));
         }
     }
-    if result.finished_naturally {
+    if result.finished_naturally || result.interrupted {
         return None;
     }
     limits
