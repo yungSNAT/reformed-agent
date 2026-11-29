@@ -844,6 +844,49 @@ mod tests {
         assert!(sessions.take_queued_prompts(&id).is_empty());
     }
 
+    /// Prompts B then C sent after a cancel, C's task first: B still waits
+    /// out the cancelled turn and runs first, whichever wakes first.
+    #[test]
+    fn prompts_after_a_cancel_run_in_the_order_sent_whatever_their_task_order() {
+        use std::future::Future;
+        use std::task::{Context, Poll, Waker};
+        let mut cx = Context::from_waker(Waker::noop());
+        for b_wakes_first in [false, true] {
+            let sessions = SessionManager::new();
+            let id = sessions.create_session(".").session_id;
+            let a = sessions.prompt_received(&id).unwrap();
+            assert_eq!(sessions.begin_turn(&id, Some(a)), TurnStart::Started(a));
+            sessions.request_cancel(&id);
+            let b = sessions.prompt_received(&id).unwrap();
+            let c = sessions.prompt_received(&id).unwrap();
+            let mut c_wait = std::pin::pin!(sessions.begin_turn_or_wait(&id, Some(c), "c"));
+            let mut b_wait = std::pin::pin!(sessions.begin_turn_or_wait(&id, Some(b), "b"));
+            assert!(c_wait.as_mut().poll(&mut cx).is_pending());
+            assert!(b_wait.as_mut().poll(&mut cx).is_pending());
+            assert_eq!(
+                sessions.next_queued_or_finish(&id, a, SessionPhase::Idle),
+                QueuedOrFinished::Finished { cancelled: true }
+            );
+            let (b_start, c_start) = if b_wakes_first {
+                let b_start = b_wait.as_mut().poll(&mut cx);
+                (b_start, c_wait.as_mut().poll(&mut cx))
+            } else {
+                let c_start = c_wait.as_mut().poll(&mut cx);
+                (b_wait.as_mut().poll(&mut cx), c_start)
+            };
+            assert_eq!(b_start, Poll::Ready(TurnStart::Started(b)));
+            assert_eq!(c_start, Poll::Ready(TurnStart::Busy));
+            assert_eq!(
+                sessions.next_queued_or_finish(&id, b, SessionPhase::Idle),
+                QueuedOrFinished::Queued("c".into())
+            );
+            assert_eq!(
+                sessions.next_queued_or_finish(&id, b, SessionPhase::Idle),
+                QueuedOrFinished::Finished { cancelled: false }
+            );
+        }
+    }
+
     #[test]
     fn test_create_and_get_session() {
         let mgr = SessionManager::new();

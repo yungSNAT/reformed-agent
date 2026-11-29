@@ -978,8 +978,10 @@ mod tests {
         while responses.contains(&serde_json::Value::Null) || !started {
             let line = client.next().await;
             if line.get("method").is_none() {
-                let at = ids.iter().position(|id| line["id"] == *id);
-                responses[at.unwrap_or_else(|| panic!("unexpected response {line}"))] = line;
+                let Some(at) = ids.iter().position(|id| line["id"] == *id) else {
+                    panic!("unexpected response {line}");
+                };
+                responses[at] = line;
             } else {
                 started |= is_reply_chunk(&line, "partial");
             }
@@ -1003,18 +1005,30 @@ mod tests {
         // A cancel whilst the turn still runs, with nothing sent after it:
         // the cancelled turn runs no follow-up and no other turn starts.
         client.send(cancel_request(&session_id)).await;
+        // A /queue after the cancel is answered and starts no turn.
+        client
+            .send(text_prompt(&session_id, 4, "/queue later"))
+            .await;
+        let (_, queue) = client.until_response(4).await;
+        assert_eq!(queue["result"]["stopReason"], "end_turn", "{queue}");
         release.notify_one();
         let (_, first) = client.until_response(2).await;
         assert_eq!(first["result"]["stopReason"], "cancelled", "{first}");
         assert_eq!(runs.lock().unwrap().as_slice(), ["first"]);
 
-        // The cancel dropped the follow-up, so the next prompt runs alone.
-        client.send(text_prompt(&session_id, 4, "second")).await;
+        // The cancel dropped the follow-up, so the next prompt runs, then
+        // the prompt queued after the cancel.
+        client.send(text_prompt(&session_id, 5, "second")).await;
         while !is_reply_chunk(&client.next().await, "partial") {}
         release.notify_one();
-        let (_, second) = client.until_response(4).await;
+        while !is_reply_chunk(&client.next().await, "partial") {}
+        release.notify_one();
+        let (_, second) = client.until_response(5).await;
         assert_eq!(second["result"]["stopReason"], "end_turn", "{second}");
-        assert_eq!(runs.lock().unwrap().as_slice(), ["first", "second"]);
+        assert_eq!(
+            runs.lock().unwrap().as_slice(),
+            ["first", "second", "later"]
+        );
 
         client.writer.shutdown().await.unwrap();
         client.server.await.unwrap();
