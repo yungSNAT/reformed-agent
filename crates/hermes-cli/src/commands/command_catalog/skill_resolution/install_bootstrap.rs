@@ -132,19 +132,26 @@ fn install_skill_files(
     }
 
     let target = skills_dir.join(install_name);
-    if !staging.path().join("SKILL.md").exists() {
+    if !staging.path().join("SKILL.md").is_file() {
         return Err(AgentError::Config(format!(
             "Installed skill is missing SKILL.md at {}",
             target.join("SKILL.md").display()
         )));
     }
 
+    // Move the installed skill aside, and put it back if the new one cannot
+    // take its place. With no installed skill, the restore and the backup
+    // removal fail harmlessly.
+    let backup = staging.path().with_extension("old");
     if target.exists() {
-        std::fs::remove_dir_all(&target)
+        std::fs::rename(&target, &backup)
             .map_err(|e| AgentError::Io(format!("Failed to remove existing skill dir: {}", e)))?;
     }
-    std::fs::rename(staging.path(), &target)
-        .map_err(|e| AgentError::Io(format!("Failed to create skill dir: {}", e)))?;
+    if let Err(e) = std::fs::rename(staging.path(), &target) {
+        let _ = std::fs::rename(&backup, &target);
+        return Err(AgentError::Io(format!("Failed to create skill dir: {}", e)));
+    }
+    let _ = std::fs::remove_dir_all(&backup);
 
     Ok(target)
 }
