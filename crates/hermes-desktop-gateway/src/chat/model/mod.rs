@@ -25,6 +25,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
 
+use hermes_agent::provider_profiles::canonical_provider_profile_id;
 use hermes_config::loader::{
     dotenv_values_in, env_name_key, env_name_writable, env_value_round_trips, set_env_file_value,
 };
@@ -157,10 +158,10 @@ impl Chat {
     /// turn's provider had. A route whose provider's key was removed is dropped: the agent loop
     /// would send that key from the process environment. So is every route to a provider whose
     /// entry, added here, was taken out again because it would move a model with no provider
-    /// part, unless the process environment's key is the one set here; and a cheap model whose
-    /// own `api_key_env`, still named, holds here a value the process environment does not. A
-    /// route whose added entry was taken out because the turn's build would read it is kept: the
-    /// agent loop finds the turn's entry for it. A route that reads an entry whose key is
+    /// part or become the entry the turn's build reads, unless the agent loop can find for it
+    /// only the turn's entry or, finding none, sends the process environment's key and that is
+    /// the one set here; and a cheap model whose own `api_key_env`, still named, holds here a
+    /// value the process environment does not. A route that reads an entry whose key is
     /// already set here, the turn provider's first, leaves that key. One turn reads one copy of
     /// the keys.
     pub(super) fn turn_config(&self, model: &str) -> Result<Cow<'_, GatewayConfig>, String> {
@@ -218,15 +219,32 @@ impl Chat {
                         let read = turn_entry(config.as_ref()).as_ref() == Some(&name);
                         if added && (moves || read) {
                             config.to_mut().llm_providers.remove(&name);
-                            // With no entry the route sends the process environment's first key.
-                            // Where only the turn's build would read the entry, the agent loop
-                            // finds the turn's entry for the route (`Kimi-Coding-CN` for `kimi`,
-                            // by canonical id), so the route is kept.
-                            let sent = key_vars(route_provider.trim())
-                                .into_iter()
-                                .flatten()
-                                .find_map(env_value);
-                            if moves && sent != Some(key) {
+                            // The agent loop sends the key of an entry sharing the route's
+                            // canonical or profile id, or with none the process environment's
+                            // first. Another entry (`kimi-coding` for `kimi`) may hold a key
+                            // replaced since start-up; the turn's own (`google` for `gemini`)
+                            // holds the key this turn reads.
+                            let slug = route_provider.trim();
+                            let canonical = canonical_provider_id(slug);
+                            let profile = canonical_provider_profile_id(slug);
+                            let serving: Vec<&String> = config
+                                .llm_providers
+                                .keys()
+                                .filter(|n| {
+                                    canonical_provider_id(n) == canonical
+                                        || profile.is_some()
+                                            && canonical_provider_profile_id(n) == profile
+                                })
+                                .collect();
+                            let keep = match serving.as_slice() {
+                                [] => {
+                                    key_vars(slug).into_iter().flatten().find_map(env_value)
+                                        == Some(key)
+                                }
+                                [only] => turn_entry(config.as_ref()).as_ref() == Some(*only),
+                                _ => false,
+                            };
+                            if !keep {
                                 drop_route(config.to_mut(), route);
                                 dropped.push(name.clone());
                             }
