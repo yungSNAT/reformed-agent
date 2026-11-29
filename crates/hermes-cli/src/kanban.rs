@@ -32,6 +32,7 @@ const DEFAULT_BOARD_ID: &str = "main";
 /// Longest slug a board name gives: with `unique_board_id`'s longest suffix (a dash and a
 /// 32-digit uuid) the id stays within the 100 characters a worker's scope marker allows.
 const MAX_BOARD_SLUG_CHARS: usize = 64;
+const _: () = assert!(MAX_BOARD_SLUG_CHARS + 33 <= tools::MAX_NAME_CHARS);
 const CONTEXTLATTICE_DEFAULT_ORCHESTRATOR_URL: &str = "http://127.0.0.1:8075";
 const CONTEXTLATTICE_KANBAN_FILE: &str = "notes/hermes-kanban.md";
 
