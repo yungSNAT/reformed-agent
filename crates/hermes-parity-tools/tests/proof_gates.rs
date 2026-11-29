@@ -324,9 +324,8 @@ fn workstream_report_counts_source_evidence_and_marks_deferred_work() {
         0,
         "generate isolated workstream reports",
     );
-    let report: Value =
-        serde_json::from_slice(&fs::read(root.join("docs/parity/workstream-status.json")).unwrap())
-            .unwrap();
+    let report_path = root.join("docs/parity/workstream-status.json");
+    let report: Value = serde_json::from_slice(&fs::read(&report_path).unwrap()).unwrap();
     assert_eq!(report["head_sha"], local);
     assert_eq!(report["upstream_ref"], "HEAD^");
     assert_eq!(report["upstream_sha"], upstream);
@@ -357,6 +356,33 @@ fn workstream_report_counts_source_evidence_and_marks_deferred_work() {
     assert!(markdown.contains(&format!("- Upstream: `HEAD^` (`{upstream}`)")));
     assert!(markdown.contains("| `WS4` | Skills parity | **in_progress** |"));
     assert!(markdown.contains("rows are deferred or not rechecked"));
+
+    fixture_git(
+        root,
+        &["update-ref", "refs/remotes/upstream/cached", &upstream],
+    );
+    let fetch_report = |reference: &str| {
+        let mut command = parity_tool(root, "generate-workstream-status");
+        isolate_git(&mut command, root);
+        command
+            .args(["--upstream-ref", reference, "--upstream-url"])
+            .arg(root.join("unused-upstream"))
+            .output()
+            .unwrap()
+    };
+    let cached = fetch_report("upstream/cached");
+    assert!(String::from_utf8_lossy(&cached.stderr)
+        .contains("scoped fetch for upstream/cached failed; using existing ref"));
+    assert_exit(cached, 0, "use the cached upstream when fetch fails");
+    let cached_bytes = fs::read(&report_path).unwrap();
+    let report: Value = serde_json::from_slice(&cached_bytes).unwrap();
+    assert_eq!(report["upstream_ref"], "upstream/cached");
+    assert_eq!(report["upstream_sha"], upstream);
+
+    let missing = fetch_report("upstream/missing");
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("git fetch upstream missing failed"));
+    assert_exit(missing, 1, "fail when the requested ref is not cached");
+    assert_eq!(fs::read(report_path).unwrap(), cached_bytes);
 }
 
 #[test]
