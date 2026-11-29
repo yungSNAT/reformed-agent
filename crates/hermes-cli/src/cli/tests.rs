@@ -797,7 +797,7 @@ fn cli_parse_run_limit_flags() {
     let cli = Cli::try_parse_from(["hermes", "chat", "--query", "go", "--max-cost", "0"]).unwrap();
     assert_eq!(cli.run_limits.max_cost, Some(0.0));
     assert_eq!(cli.run_limits.max_turns, None);
-    for bad in ["NaN", "-1", "inf", "abc", ""] {
+    for bad in ["NaN", "-1", "inf", "abc", "", "1e-400"] {
         let flag = format!("--max-cost={bad}");
         let err = Cli::try_parse_from(["hermes", "-z", "go", flag.as_str()]).unwrap_err();
         assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation, "{bad}");

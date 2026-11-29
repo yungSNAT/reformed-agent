@@ -551,29 +551,37 @@ async fn run_oneshot_against_mock(
     body: serde_json::Value,
     stderr: std::process::Stdio,
 ) -> (tempfile::TempDir, std::process::Output) {
-    run_oneshot_with(dir, env, &[], "", status, body, stderr).await
+    run_oneshot_with(dir, env, &[], "", vec![(status, body)], stderr).await
 }
 
-/// [`run_oneshot_against_mock`] with `args` after the prompt and `config` appended to
-/// `config.yaml`.
+/// [`run_oneshot_against_mock`] with `args` after the prompt, `config` appended to
+/// `config.yaml` and `replies` (status, body) answering the requests in order; the last
+/// one answers every request after it.
 async fn run_oneshot_with(
     dir: tempfile::TempDir,
     env: &'static [(&'static str, &'static str)],
     args: &'static [&'static str],
     config: &'static str,
-    status: u16,
-    body: serde_json::Value,
+    replies: Vec<(u16, serde_json::Value)>,
     stderr: std::process::Stdio,
 ) -> (tempfile::TempDir, std::process::Output) {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/chat/completions"))
-        .respond_with(ResponseTemplate::new(status).set_body_json(body))
-        .mount(&server)
-        .await;
+    let last = replies.len() - 1;
+    for (i, (status, body)) in replies.into_iter().enumerate() {
+        let mock = Mock::given(method("POST"))
+            .and(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(status).set_body_json(body));
+        // An exhausted mock stops matching, so the next one mounted answers.
+        let mock = if i < last {
+            mock.up_to_n_times(1)
+        } else {
+            mock
+        };
+        mock.mount(&server).await;
+    }
     fs::write(
         dir.path().join("config.yaml"),
         format!(
@@ -949,8 +957,7 @@ async fn e2e_cli_max_turns_flag_stops_the_run_with_exit_3() {
         ],
         &["--max-turns", "2", "--max-cost", "4.5"],
         "max_turns: 1\n",
-        200,
-        read_again_reply(),
+        vec![(200, read_again_reply())],
         std::process::Stdio::piped(),
     )
     .await;
@@ -967,8 +974,7 @@ async fn e2e_cli_max_cost_flag_stops_the_run_with_exit_3() {
         &[],
         &["--max-cost", "0.5"],
         "agent:\n  max_session_cost_usd: 1000\n",
-        200,
-        read_again_reply(),
+        vec![(200, read_again_reply())],
         std::process::Stdio::piped(),
     )
     .await;
@@ -979,6 +985,11 @@ async fn e2e_cli_max_cost_flag_stops_the_run_with_exit_3() {
         "{line}"
     );
     assert_eq!(tool_runs(&output), 0, "{output:?}");
+    // The reply that crossed the cap is paid for, so its text is printed.
+    assert!(
+        String::from_utf8_lossy(&output.stdout).ends_with("still reading\n"),
+        "{output:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -990,8 +1001,7 @@ async fn e2e_cli_run_limit_flags_leave_a_finished_run_at_exit_0() {
         &[],
         &["--max-turns", "3", "--max-cost", "5"],
         "",
-        200,
-        priced,
+        vec![(200, priced)],
         std::process::Stdio::piped(),
     )
     .await;
@@ -1011,8 +1021,7 @@ async fn e2e_cli_max_cost_on_an_unpriced_model_says_so_and_exits_1() {
         &[],
         &["--max-cost", "5"],
         "",
-        200,
-        oneshot_reply(),
+        vec![(200, oneshot_reply())],
         std::process::Stdio::piped(),
     )
     .await;
@@ -1022,12 +1031,9 @@ async fn e2e_cli_max_cost_on_an_unpriced_model_says_so_and_exits_1() {
         "under the willow bridge\n"
     );
     let line = last_stderr_line(&output);
-    assert!(
-        line.starts_with(
-            "Error: --max-cost 5 was not enforced: the estimated spend stayed $0 (no price is known for `"
-        ) && line.contains("deterministic")
-            && line.ends_with("or its price is $0)."),
-        "{line}"
+    assert_eq!(
+        line,
+        "Error: --max-cost 5 was not enforced: the estimated spend stayed $0 (no usage or price was reported for its replies, or their price is $0)."
     );
 }
 
@@ -1040,8 +1046,7 @@ async fn e2e_cli_max_turns_0_lifts_the_turn_limit() {
         &[("HERMES_MAX_TURNS", "1")],
         &["--max-turns", "0", "--max-cost", "2.5"],
         "",
-        200,
-        read_again_reply(),
+        vec![(200, read_again_reply())],
         std::process::Stdio::piped(),
     )
     .await;
@@ -1063,8 +1068,7 @@ async fn e2e_cli_config_cost_cap_on_the_last_flag_turn_keeps_exit_0() {
         &[],
         &["--max-turns", "1"],
         "agent:\n  max_session_cost_usd: 0.5\n",
-        200,
-        read_again_reply(),
+        vec![(200, read_again_reply())],
         std::process::Stdio::piped(),
     )
     .await;
@@ -1080,8 +1084,7 @@ async fn e2e_cli_max_cost_0_lifts_the_configured_cap() {
         &[],
         &["--max-cost", "0", "--max-turns", "2"],
         "agent:\n  max_session_cost_usd: 0.5\n",
-        200,
-        read_again_reply(),
+        vec![(200, read_again_reply())],
         std::process::Stdio::piped(),
     )
     .await;
@@ -1097,8 +1100,7 @@ async fn e2e_cli_run_limit_flags_refuse_the_app_runtime() {
         &[("HERMES_ONESHOT_APP_RUNTIME", "1")],
         &["--max-turns", "2"],
         "",
-        200,
-        oneshot_reply(),
+        vec![(200, oneshot_reply())],
         std::process::Stdio::piped(),
     )
     .await;
@@ -1117,6 +1119,7 @@ fn e2e_cli_bad_run_limit_values_are_usage_errors() {
         "--max-cost=inf",
         "--max-turns=two",
         "--max-turns=-1",
+        "--max-cost=1e-400",
     ] {
         let assert = Command::cargo_bin("hermes")
             .expect("hermes binary")
@@ -1136,8 +1139,7 @@ async fn e2e_cli_max_turns_flag_alone_stops_the_run_with_exit_3() {
         &[],
         &["--max-turns", "1"],
         "",
-        200,
-        read_again_reply(),
+        vec![(200, read_again_reply())],
         std::process::Stdio::piped(),
     )
     .await;
@@ -1158,12 +1160,158 @@ fn e2e_cli_chat_without_a_query_exits_0() {
         .expect("hermes binary")
         .current_dir(dir.path())
         .env("HERMES_HOME", dir.path())
-        .args(["chat", "--max-turns", "2"])
+        .args(["chat"])
         .assert()
         .success();
     let stdout = String::from_utf8_lossy(&assert.get_output().stdout).into_owned();
     assert!(
         stdout.contains("Starting interactive chat session..."),
         "{stdout}"
+    );
+}
+
+#[test]
+fn e2e_cli_run_limit_flags_refuse_a_run_without_a_query() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for args in [
+        &["chat", "--max-turns", "2"][..],
+        &["--max-cost", "1", "version"],
+    ] {
+        let assert = Command::cargo_bin("hermes")
+            .expect("hermes binary")
+            .env("HERMES_HOME", dir.path())
+            .args(args)
+            .assert()
+            .code(1);
+        let stderr = String::from_utf8_lossy(&assert.get_output().stderr).into_owned();
+        assert!(
+            stderr.contains(
+                "Error: --max-turns and --max-cost apply only to query runs (`-z` or `chat --query`)."
+            ),
+            "{args:?}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn e2e_cli_run_limit_flags_refuse_a_slash_command() {
+    // A slash command runs in the app runtime, which can start the model loop without them.
+    let dir = tempfile::tempdir().expect("tempdir");
+    for args in [
+        &["-z", "/init", "--max-turns", "2"][..],
+        &["chat", "--query", "/help", "--max-cost", "1"],
+    ] {
+        let assert = Command::cargo_bin("hermes")
+            .expect("hermes binary")
+            .current_dir(dir.path())
+            .env("HERMES_HOME", dir.path())
+            .env_remove("HERMES_ONESHOT_APP_RUNTIME")
+            .env_remove("HERMES_QUORUM_AUTO_ARM")
+            .args(args)
+            .assert()
+            .code(1);
+        let output = assert.get_output();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(
+            stderr.contains(
+                "Error: --max-turns and --max-cost do not apply to a slash command, which runs in the app runtime."
+            ),
+            "{args:?}: {stderr}"
+        );
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_max_cost_keeps_an_answer_that_crosses_the_cap() {
+    // A reply with no tool calls is the answer: it is paid for, so the run finished with it.
+    let mut answer = oneshot_reply();
+    answer["model"] = "gpt-4o".into();
+    answer["usage"] = read_again_reply()["usage"].clone();
+    let (_dir, output) = run_oneshot_with(
+        tempfile::tempdir().expect("tempdir"),
+        &[],
+        &["--max-cost", "0.5"],
+        "",
+        vec![(200, answer)],
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "under the willow bridge\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_max_cost_counts_an_unpriced_reply_as_0() {
+    // About $1 priced, then an answer from a model with no known price: the estimate adds $0
+    // for it, so the cap (5) is not reached and the run ends as it would without the flag.
+    let (_dir, output) = run_oneshot_with(
+        home_with_notes(),
+        &[],
+        &["--max-cost", "5"],
+        "",
+        vec![(200, read_again_reply()), (200, oneshot_reply())],
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(tool_runs(&output), 1, "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stdout).ends_with("under the willow bridge\n"),
+        "{output:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_max_turns_is_not_named_for_the_invalid_tool_stop() {
+    // The model calls a tool the run does not offer on every turn; the invalid-tool guard
+    // (3 tries) ends the run on turn 3, which --max-turns 3 would also allow, so the run
+    // ends as it would without the flag.
+    let mut unknown = read_again_reply();
+    unknown["choices"][0]["message"]["tool_calls"][0]["function"]["name"] = "no_such_tool".into();
+    let (_dir, output) = run_oneshot_with(
+        tempfile::tempdir().expect("tempdir"),
+        &[],
+        &["--max-turns", "3"],
+        "",
+        vec![(200, unknown)],
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        !String::from_utf8_lossy(&output.stderr).contains("Stopped:"),
+        "{output:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_max_turns_stop_survives_a_failed_summary_request() {
+    // The turn stop asks for a summary in one more request; when that fails, the run that
+    // already happened is still printed and the limit still named.
+    let (_dir, output) = run_oneshot_with(
+        home_with_notes(),
+        &[],
+        &["--max-turns", "1"],
+        "",
+        vec![
+            (200, read_again_reply()),
+            (
+                400,
+                serde_json::json!({"error": {"message": "bad request"}}),
+            ),
+        ],
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert_eq!(last_stderr_line(&output), "Stopped: --max-turns 1 reached.");
+    assert_eq!(tool_runs(&output), 1, "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stdout).ends_with("still reading\n"),
+        "{output:?}"
     );
 }
