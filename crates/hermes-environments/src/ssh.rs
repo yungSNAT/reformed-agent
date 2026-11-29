@@ -425,6 +425,14 @@ PATH=/usr/bin:/bin exec /bin/sh -c "$command"
         }
         assert!(!remote.join("pwned").exists());
 
+        // A remote `cat` that cannot write exits non-zero and its stderr is reported.
+        std::fs::create_dir(remote.join("occupied")).unwrap();
+        let failure = backend.write_file("occupied", "x").await.unwrap_err();
+        assert!(
+            matches!(&failure, AgentError::Io(message) if message.starts_with("Failed to write file 'occupied': ")),
+            "{failure}"
+        );
+
         // A remote that exits 0 before taking all the content has not written it.
         let failure = backend
             .write_file("early-exit.txt", &"x".repeat(4 << 20))
@@ -512,9 +520,10 @@ PATH=/usr/bin:/bin exec /bin/sh -c "$command"
             "notes(1).txt",
             "a;b",
         ] {
+            let quoted = shlex_quote_local(word);
             let output = std::process::Command::new("/bin/sh")
                 .arg("-c")
-                .arg(format!("printf %s {}", shlex_quote_local(word)))
+                .arg(format!("printf %s {quoted}"))
                 .current_dir(root.path())
                 .env("HOME", root.path())
                 .output()
@@ -522,8 +531,7 @@ PATH=/usr/bin:/bin exec /bin/sh -c "$command"
             assert_eq!(
                 (output.status.success(), output.stdout.as_slice()),
                 (true, word.as_bytes()),
-                "{word:?} quoted as {}",
-                shlex_quote_local(word)
+                "{word:?} quoted as {quoted}"
             );
         }
     }
