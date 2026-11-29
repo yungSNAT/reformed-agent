@@ -762,9 +762,45 @@ mod tests {
         ));
     }
 
+    pub(super) const CHILD: &str = "HERMES_TEST_SKILLS_HUB_TRUST_CHILD";
+
+    /// Re-runs one test of this Cargo test binary with an isolated environment
+    /// holding only `CHILD=case` and the given trusted hub keys.
+    pub(super) async fn run_with_trusted_keys(test: &str, case: &str, trusted_keys: &str) {
+        let home = tempfile::tempdir().unwrap();
+        let cwd = std::env::current_dir().unwrap();
+        let exe = std::env::current_exe().expect("Cargo test executable"); // nosemgrep: rust.lang.security.current-exe.current-exe
+        let mut child = tokio::process::Command::new(&exe);
+        child
+            .env_clear()
+            .env(CHILD, case)
+            .env(HUB_TRUSTED_KEYS_ENV, trusted_keys)
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .current_dir(home.path())
+            .kill_on_drop(true)
+            .args(["--exact", test]);
+        if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+            child.env("LLVM_PROFILE_FILE", cwd.join(profile));
+        }
+        #[cfg(windows)]
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            child.env("SystemRoot", root);
+        }
+        let output = tokio::time::timeout(std::time::Duration::from_secs(20), child.output())
+            .await
+            .expect("skills hub trust fixture timed out")
+            .expect("run skills hub trust fixture");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{case}: {stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
     #[tokio::test]
     async fn verify_skill_signature_reads_isolated_trust_config() {
-        const CHILD: &str = "HERMES_TEST_SKILLS_HUB_TRUST_CHILD";
         let skill = Skill {
             name: "test".to_string(),
             content: "hello".to_string(),
@@ -795,45 +831,17 @@ mod tests {
 
         let public = base64.encode(signing.verifying_key().as_bytes());
         let named = format!("k1={public}");
-        let home = tempfile::tempdir().unwrap();
-        let cwd = std::env::current_dir().unwrap();
-        // Re-run this Cargo test binary with an isolated environment.
-        let exe = std::env::current_exe().expect("Cargo test executable"); // nosemgrep: rust.lang.security.current-exe.current-exe
         for (case, value) in [
             ("unlabelled", public.as_str()),
             ("named", named.as_str()),
             ("empty", ""),
         ] {
-            let mut child = tokio::process::Command::new(&exe);
-            child
-                .env_clear()
-                .env(CHILD, case)
-                .env(HUB_TRUSTED_KEYS_ENV, value)
-                .env("HOME", home.path())
-                .env("USERPROFILE", home.path())
-                .current_dir(home.path())
-                .kill_on_drop(true)
-                .args([
-                    "--exact",
-                    "hub::tests::verify_skill_signature_reads_isolated_trust_config",
-                ]);
-            if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
-                child.env("LLVM_PROFILE_FILE", cwd.join(profile));
-            }
-            #[cfg(windows)]
-            if let Some(root) = std::env::var_os("SystemRoot") {
-                child.env("SystemRoot", root);
-            }
-            let output = tokio::time::timeout(std::time::Duration::from_secs(20), child.output())
-                .await
-                .expect("skills hub trust fixture timed out")
-                .expect("run skills hub trust fixture");
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            assert!(
-                output.status.success() && stdout.contains("1 passed"),
-                "{case}: {stdout}\n{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
+            run_with_trusted_keys(
+                "hub::tests::verify_skill_signature_reads_isolated_trust_config",
+                case,
+                value,
+            )
+            .await;
         }
     }
 
