@@ -510,11 +510,10 @@ async fn a_child_that_never_reports_ready_is_killed_and_reaped() {
 async fn a_child_whose_port_refuses_is_replaced_before_the_request_fails() {
     use std::os::unix::fs::PermissionsExt;
     let scripts = tempfile::tempdir().unwrap();
-    let dead = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    // Reserve the port without listening so another fixture cannot reuse it.
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let dead = socket.local_addr().unwrap().port();
     let mark = scripts.path().join("started");
     let program = scripts.path().join("child.sh");
     // The first start reports a port nothing listens on and stays up until its input closes;
