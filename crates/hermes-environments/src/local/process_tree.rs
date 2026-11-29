@@ -246,8 +246,14 @@ struct ProcStat {
 /// process cannot be placed.
 #[cfg(target_os = "linux")]
 fn proc_stats() -> Option<Vec<ProcStat>> {
+    proc_stats_in(std::path::Path::new("/proc"))
+}
+
+/// [`proc_stats`] over a `/proc`-shaped directory.
+#[cfg(target_os = "linux")]
+fn proc_stats_in(proc: &std::path::Path) -> Option<Vec<ProcStat>> {
     let mut stats = Vec::new();
-    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
+    for entry in std::fs::read_dir(proc).ok()?.flatten() {
         let Some(pid) = entry
             .file_name()
             .to_str()
@@ -416,8 +422,23 @@ fn proc_stat_live_in_group(stat: &[u8], pgid: libc::pid_t) -> bool {
 
 #[cfg(all(target_os = "linux", test))]
 mod tests {
-    use super::{proc_stat_live_in_group, unreadable_stat, ProcessTree};
+    use super::{proc_stat_live_in_group, proc_stats_in, unreadable_stat, ProcessTree};
     use std::io;
+
+    /// A stat that cannot be parsed makes the scan fail closed; a name that
+    /// is not a pid, or a pid whose stat has gone, is skipped.
+    #[test]
+    fn proc_stats_fails_closed_on_a_stat_it_cannot_parse() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["self", "123", "125"] {
+            std::fs::create_dir(dir.path().join(name)).unwrap();
+        }
+        std::fs::write(dir.path().join("123/stat"), "123 (ok) S 1 123 123\n").unwrap();
+        assert_eq!(proc_stats_in(dir.path()).unwrap().len(), 1);
+        std::fs::create_dir(dir.path().join("124")).unwrap();
+        std::fs::write(dir.path().join("124/stat"), "124 (truncated").unwrap();
+        assert!(proc_stats_in(dir.path()).is_none());
+    }
 
     /// A remembered session with no live process left is forgotten, so its
     /// id, once free, is never taken for the command's.
