@@ -16,21 +16,37 @@ pub(super) fn key_vars(slug: &str) -> Option<&'static [&'static str]> {
         .then(|| provider_api_key_env_vars(&configured, &canonical))
 }
 
-/// The variable a provider's `config.yaml` key comes from, as start-up leaves it: `reference`,
-/// the `${...}` the file holds ([`Keys::reference`]), when the key is that variable's start-up
-/// value; else the text of a whole `${...}` start-up could not expand, untrimmed as the provider
-/// build looks it up (it may not be a variable name). `None` for a key written out, whatever
-/// variable holds the same value.
+/// The variable a provider's key `literal` comes from, as start-up leaves it, given `text`, the
+/// entry's `api_key` as `config.yaml` writes it ([`Keys::config_key`]): the variable a whole
+/// `${...}` text names, when the key is that variable's start-up value; else the text of a whole
+/// `${...}` start-up could not expand, untrimmed as the provider build looks it up (it may not be
+/// a variable name); `None` when the key is the text written out; else the first of `vars` whose
+/// start-up value it is (start-up sets a provider's `api_key` from its own variable, such as
+/// `XIAOMI_API_KEY`, over what `config.yaml` writes). `None` when no variable gives it.
 ///
 /// Expansion rule: start-up replaces each `${NAME}` (`NAME` of `A-Z`, `0-9` and `_`) with the
 /// variable's value in one pass, never rescanning a value, and leaves an unset or ill-formed
 /// one as written; a `.env` value is never expanded. So a variable whose value is itself
 /// `${OTHER}`, `$${OTHER}` or `${${OTHER}}` (as the managed `.env` may pin) gives the key that
-/// text, and `reference` is checked first: the key comes from the pinned variable, not `OTHER`.
-pub(super) fn literal_source<'a>(literal: &'a str, reference: Option<&'a str>) -> Option<&'a str> {
-    reference
-        .filter(|var| std::env::var(var).is_ok_and(|value| value.trim() == literal))
-        .or_else(|| literal.strip_prefix("${").and_then(|v| v.strip_suffix('}')))
+/// text, and the variable `text` names is checked first: the key comes from the pinned variable,
+/// not `OTHER`.
+pub(super) fn literal_source<'a>(
+    literal: &'a str,
+    text: Option<&'a str>,
+    vars: &[&'a str],
+) -> Option<&'a str> {
+    let whole = |text: &'a str| text.strip_prefix("${").and_then(|v| v.strip_suffix('}'));
+    let start_up = |var: &&str| std::env::var(var).is_ok_and(|value| value.trim() == literal);
+    if let Some(var) = text.and_then(whole).filter(start_up) {
+        return Some(var);
+    }
+    if let Some(var) = whole(literal) {
+        return Some(var);
+    }
+    if text == Some(literal) {
+        return None;
+    }
+    vars.iter().copied().find(start_up)
 }
 
 /// A configured provider's key variable and whether its key is set.
@@ -45,8 +61,12 @@ pub(super) fn configured_key(
         .map(str::trim)
         .filter(|v| !v.is_empty());
     let literal = provider.api_key.as_deref().map(str::trim).unwrap_or("");
+    let vars: Vec<&str> = env
+        .into_iter()
+        .chain(key_vars(slug).unwrap_or_default().iter().copied())
+        .collect();
     let from_literal = !literal.is_empty()
-        && literal_source(literal, keys.reference(slug))
+        && literal_source(literal, keys.config_key(slug), &vars)
             .is_none_or(|var| keys.value(var).is_some());
     (
         env.map(str::to_string),

@@ -123,7 +123,7 @@ impl Chat {
             )
             .chain(self.config.llm_providers.values().filter_map(|provider| {
                 let literal = provider.api_key.as_deref()?.trim();
-                literal_source(literal, None).map(str::to_string)
+                literal_source(literal, None, &[]).map(str::to_string)
             }))
             .collect();
         vars.sort();
@@ -153,7 +153,8 @@ impl Chat {
         if !literal.is_empty() {
             match literal_source(
                 literal,
-                entry.and_then(|(name, _)| self.keys.reference(name)),
+                entry.and_then(|(name, _)| self.keys.config_key(name)),
+                &vars,
             ) {
                 Some(var) => vars = vec![var],
                 None => return Ok(Cow::Borrowed(&self.config)),
@@ -215,7 +216,7 @@ impl Chat {
                 .as_deref()
                 .map(str::trim)
                 .filter(|literal| !literal.is_empty())
-                .and_then(|literal| literal_source(literal, self.keys.reference(name)));
+                .and_then(|literal| literal_source(literal, self.keys.config_key(name), &[]));
             reference.into_iter().chain(
                 c.api_key_env
                     .as_deref()
@@ -280,7 +281,7 @@ impl Chat {
         let overridden = self.slug_entry(slug).into_iter().any(|(name, c)| {
             let literal = c.api_key.as_deref().map_or("", str::trim);
             !literal.is_empty()
-                && literal_source(literal, self.keys.reference(name))
+                && literal_source(literal, self.keys.config_key(name), vars)
                     .is_none_or(|var| !vars.contains(&var))
         });
         if overridden {
