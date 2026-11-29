@@ -273,24 +273,43 @@ impl AcpHandler for HermesAcpHandler {
                                 );
                             }
 
-                            let active = self
+                            let state = self
                                 .session_manager
                                 .get_session(session_id)
-                                .map(|s| s.phase == SessionPhase::Active)
-                                .unwrap_or(false);
-                            if !active {
-                                if let Some(interrupted) = self
-                                    .session_manager
-                                    .take_interrupted_prompt_text(session_id)
-                                {
-                                    user_text = format!(
-                                        "{interrupted}\n\nUser correction/guidance after interrupt: {args}"
+                                .filter(|s| s.phase == SessionPhase::Active);
+                            if let Some(state) = state {
+                                // A steer the running turn does not take runs as a
+                                // prompt: queued for that turn, or its own if it ended.
+                                let steered = self
+                                    .prompt_executor
+                                    .as_ref()
+                                    .map_or(Ok(false), |executor| executor.steer_prompt(&state, args))
+                                    .unwrap_or_else(|err| {
+                                        tracing::warn!(%err, "steer failed; running it as a prompt");
+                                        false
+                                    });
+                                if steered {
+                                    self.event_sink.push(AcpEvent::message_complete(
+                                        session_id,
+                                        "Steered the active ACP session.",
+                                    ));
+                                    return AcpResponse::success(
+                                        request.id,
+                                        prompt_response_value(StopReason::EndTurn, None),
                                     );
-                                } else {
-                                    user_text = args.to_string();
                                 }
-                                user_content = Value::String(user_text.clone());
+                                user_text = args.to_string();
+                            } else if let Some(interrupted) = self
+                                .session_manager
+                                .take_interrupted_prompt_text(session_id)
+                            {
+                                user_text = format!(
+                                    "{interrupted}\n\nUser correction/guidance after interrupt: {args}"
+                                );
+                            } else {
+                                user_text = args.to_string();
                             }
+                            user_content = Value::String(user_text.clone());
                         }
                     }
                 }
@@ -320,7 +339,8 @@ impl AcpHandler for HermesAcpHandler {
                 };
                 let start = self
                     .session_manager
-                    .begin_turn_or_queue(session_id, seq, queued_text);
+                    .begin_turn_after_cancel(session_id, seq, queued_text)
+                    .await;
                 let seq = match start {
                     TurnStart::Started(seq) => seq,
                     TurnStart::Cancelled => {

@@ -219,6 +219,8 @@ type PersistCallback = dyn Fn(&SessionState) + Send + Sync;
 pub struct SessionManager {
     sessions: Mutex<HashMap<String, SessionState>>,
     on_persist: Option<Box<PersistCallback>>,
+    /// Woken whenever a turn finishes, for prompts waiting out a cancelled one.
+    turn_ended: tokio::sync::Notify,
 }
 
 impl SessionManager {
@@ -226,6 +228,7 @@ impl SessionManager {
         Self {
             sessions: Mutex::new(HashMap::new()),
             on_persist: None,
+            turn_ended: tokio::sync::Notify::new(),
         }
     }
 
@@ -364,7 +367,8 @@ impl SessionManager {
     /// called directly) is numbered now. A prompt that a later cancel covers
     /// does not start or queue, whether or not another turn runs.
     pub fn begin_turn(&self, session_id: &str, seq: Option<u64>) -> TurnStart {
-        self.begin_turn_inner(session_id, seq, None)
+        self.begin_turn_inner(session_id, seq, None, false)
+            .unwrap_or(TurnStart::Busy)
     }
 
     /// [`Self::begin_turn`], queueing `prompt` for the running turn when the
@@ -377,18 +381,42 @@ impl SessionManager {
         seq: Option<u64>,
         prompt: &str,
     ) -> TurnStart {
-        self.begin_turn_inner(session_id, seq, Some(prompt))
+        self.begin_turn_inner(session_id, seq, Some(prompt), false)
+            .unwrap_or(TurnStart::Busy)
     }
 
+    /// [`Self::begin_turn_or_queue`], except that a prompt finding a cancelled
+    /// turn running waits for it to end instead of queueing: a cancelled turn
+    /// runs no queued prompt, so one queued there would run after a later one.
+    pub async fn begin_turn_after_cancel(
+        &self,
+        session_id: &str,
+        seq: Option<u64>,
+        prompt: &str,
+    ) -> TurnStart {
+        let seq = seq.or_else(|| self.prompt_received(session_id));
+        loop {
+            let ended = self.turn_ended.notified();
+            tokio::pin!(ended);
+            ended.as_mut().enable();
+            match self.begin_turn_inner(session_id, seq, Some(prompt), true) {
+                Some(start) => return start,
+                None => ended.await,
+            }
+        }
+    }
+
+    /// `None` when `wait_out_cancel` is set and a cancelled turn runs.
     fn begin_turn_inner(
         &self,
         session_id: &str,
         seq: Option<u64>,
         queue: Option<&str>,
-    ) -> TurnStart {
+        wait_out_cancel: bool,
+    ) -> Option<TurnStart> {
         let mut sessions = self.sessions.lock().unwrap();
         let Some(state) = sessions.get_mut(session_id) else {
-            return TurnStart::Missing;
+            return Some(TurnStart::Missing);
         };
         let seq = seq.unwrap_or_else(|| {
             state.prompts_received += 1;
@@ -401,28 +429,34 @@ impl SessionManager {
             if state.turn_seq.is_none() {
                 state.phase = SessionPhase::Idle;
             }
-            return TurnStart::Cancelled;
+            return Some(TurnStart::Cancelled);
         }
-        if state.turn_seq.is_some() {
+        if let Some(running) = state.turn_seq {
+            if wait_out_cancel && running <= state.cancel_through {
+                return None;
+            }
             if let Some(prompt) = queue.map(str::trim).filter(|p| !p.is_empty()) {
                 state.queued_prompts.push(prompt.to_string());
             }
-            return TurnStart::Busy;
+            return Some(TurnStart::Busy);
         }
         state.turn_seq = Some(seq);
         state.phase = SessionPhase::Active;
-        TurnStart::Started(seq)
+        Some(TurnStart::Started(seq))
     }
 
     /// Finish the turn numbered `seq`, if it is the running one, leaving the
     /// session in `phase`. Returns whether a cancel covers it, read under
     /// the same lock, so a cancel cannot fall between the two.
     pub fn finish_turn(&self, session_id: &str, seq: u64, phase: SessionPhase) -> bool {
-        let mut sessions = self.sessions.lock().unwrap();
-        let Some(state) = sessions.get_mut(session_id) else {
-            return false;
-        };
-        state.finish_turn(seq, phase)
+        let cancelled = self
+            .sessions
+            .lock()
+            .unwrap()
+            .get_mut(session_id)
+            .is_some_and(|state| state.finish_turn(seq, phase));
+        self.turn_ended.notify_waiters();
+        cancelled
     }
 
     /// The next queued prompt for the running turn `seq`, or, when none is
@@ -435,18 +469,20 @@ impl SessionManager {
         seq: u64,
         phase: SessionPhase,
     ) -> QueuedOrFinished {
-        let mut sessions = self.sessions.lock().unwrap();
-        let Some(state) = sessions.get_mut(session_id) else {
-            return QueuedOrFinished::Finished { cancelled: false };
+        let cancelled = {
+            let mut sessions = self.sessions.lock().unwrap();
+            match sessions.get_mut(session_id) {
+                // A cancelled turn leaves queued prompts for the next turn.
+                Some(state) if seq > state.cancel_through && !state.queued_prompts.is_empty() => {
+                    state.touch();
+                    return QueuedOrFinished::Queued(state.queued_prompts.remove(0));
+                }
+                Some(state) => state.finish_turn(seq, phase),
+                None => false,
+            }
         };
-        // A cancelled turn leaves queued prompts for the next turn.
-        if seq > state.cancel_through && !state.queued_prompts.is_empty() {
-            state.touch();
-            return QueuedOrFinished::Queued(state.queued_prompts.remove(0));
-        }
-        QueuedOrFinished::Finished {
-            cancelled: state.finish_turn(seq, phase),
-        }
+        self.turn_ended.notify_waiters();
+        QueuedOrFinished::Finished { cancelled }
     }
 
     /// Mark the session cancelled, covering every prompt received so far.
@@ -765,6 +801,16 @@ mod tests {
             TurnStart::Started(d)
         );
         assert!(sessions.take_queued_prompts(&id).is_empty());
+    }
+
+    #[test]
+    fn finishing_a_turn_of_a_missing_session_reports_no_cancel() {
+        let sessions = SessionManager::new();
+        assert!(!sessions.finish_turn("gone", 1, SessionPhase::Idle));
+        assert_eq!(
+            sessions.next_queued_or_finish("gone", 1, SessionPhase::Idle),
+            QueuedOrFinished::Finished { cancelled: false }
+        );
     }
 
     #[test]
