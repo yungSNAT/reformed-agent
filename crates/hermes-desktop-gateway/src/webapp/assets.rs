@@ -189,9 +189,8 @@ fn resolve(dist: Option<&Path>, path: &str, boot: &Bootstrap) -> Result<Page, Re
         return not_found(format!("No such API endpoint: {path}"));
     }
     let opened = match dist {
-        Some(dist) => open_bundle(dist).map_err(|why| {
+        Some(dist) => open_bundle(dist).inspect_err(|&why| {
             tracing::warn!("the Webapp bundle is not served: {}", reason(dist, why));
-            why
         }),
         None => {
             let unset = missing_reason(None).unwrap_or_default();
