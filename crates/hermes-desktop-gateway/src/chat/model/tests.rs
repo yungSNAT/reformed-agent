@@ -626,6 +626,13 @@ fn a_route_never_adds_the_entry_the_turns_provider_reads_under_its_runtime_name(
         (name.as_str(), entry.api_key.as_deref()),
         ("Kimi-Coding-CN", Some("cn-key"))
     );
+    // Its entry not added, the `kimi` route would send the process environment's key, not the
+    // one saved: it is dropped.
+    assert!(
+        config.fallback_models.is_empty(),
+        "kimi route kept: {:?}",
+        config.fallback_models
+    );
 }
 
 /// A gateway whose turns run on `mock` and whose cheap model is `cheap` (`provider`, `model`,
@@ -644,21 +651,39 @@ fn chat_with_cheap(cheap: Value) -> Chat {
     Chat::new(config)
 }
 
-#[test]
-fn a_cheap_route_whose_own_variable_was_removed_is_dropped() {
-    // The agent loop would send the removed key from the process environment.
-    let var = "DESKTOP_MODEL_UNIT_TEST_CHEAP_KEY";
-    let chat = chat_with_cheap(json!({
+/// [`chat_with_cheap`] with a `custom` cheap model that reads its key from `PATH`, which the
+/// process environment holds.
+fn chat_with_custom_cheap() -> Chat {
+    chat_with_cheap(json!({
         "provider": "custom",
         "base_url": "http://127.0.0.1:9/v1",
         "model": "mini",
-        "api_key_env": var,
-    }));
-    chat.keys.set(var, None);
+        "api_key_env": "PATH",
+    }))
+}
+
+#[test]
+fn a_cheap_route_whose_own_variable_was_removed_is_dropped() {
+    // The agent loop would send the removed key from the process environment.
+    let chat = chat_with_custom_cheap();
+    chat.keys.set("PATH", None);
     let config = chat.turn_config("mock:m").unwrap();
     assert!(
         config.smart_model_routing.cheap_model.is_none(),
         "custom cheap route kept"
+    );
+}
+
+#[test]
+fn a_cheap_route_whose_own_variable_was_reread_unchanged_is_kept() {
+    // `reload.env` records every key variable it reads, changed or not; the process
+    // environment still holds this one's value.
+    let chat = chat_with_custom_cheap();
+    chat.keys.set("PATH", std::env::var("PATH").ok());
+    let config = chat.turn_config("mock:m").unwrap();
+    assert!(
+        config.smart_model_routing.cheap_model.is_some(),
+        "custom cheap route dropped"
     );
 }
 
@@ -673,7 +698,7 @@ fn a_cheap_route_whose_own_variable_changed_behind_a_written_key_is_dropped() {
         "model": "fast",
         "api_key_env": "DEEPSEEK_API_KEY",
     }));
-    chat.keys.set("DEEPSEEK_API_KEY", None);
+    chat.keys.set("DEEPSEEK_API_KEY", Some("saved-key".into()));
     let config = chat.turn_config("mock:m").unwrap();
     assert!(
         config.smart_model_routing.cheap_model.is_none(),
