@@ -894,6 +894,11 @@ fn render_prune_preview(candidates: &[SessionSnapshotEntry]) -> String {
     )
 }
 
+/// The action `hermes sessions` runs when given none.
+fn default_sessions_action(_on_terminal: bool) -> &'static str {
+    "list"
+}
+
 /// Handle `hermes sessions [action] [--id ...] [--name ...]`.
 pub async fn handle_cli_sessions(
     options: CliSessionsOptions,
@@ -914,7 +919,11 @@ pub async fn handle_cli_sessions(
         older_than,
     } = options;
 
-    match action.as_deref().unwrap_or("list") {
+    let on_terminal = std::io::IsTerminal::is_terminal(&std::io::stdout());
+    match action
+        .as_deref()
+        .unwrap_or_else(|| default_sessions_action(on_terminal))
+    {
         "list" => {
             if !sessions_dir.exists() {
                 println!("No sessions directory found.");
@@ -2168,3 +2177,14 @@ include!("command_cli_sessions_acp/acp_backup.rs");
 #[cfg(test)]
 #[path = "command_cli_sessions_acp_coverage_gen.rs"]
 mod coverage_gen_commands_command_cli_sessions_acp;
+
+#[cfg(test)]
+mod sessions_default_action_tests {
+    use super::default_sessions_action;
+
+    #[test]
+    fn no_action_browses_on_a_terminal_and_lists_off_one() {
+        assert_eq!(default_sessions_action(true), "browse");
+        assert_eq!(default_sessions_action(false), "list");
+    }
+}
