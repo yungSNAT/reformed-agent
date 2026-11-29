@@ -11,18 +11,19 @@ const UNKNOWN_PROVIDERS: [&str; 3] = ["definitely-not-a-provider", "", "   "];
 #[tokio::test]
 async fn model_catalog_filters_ids_and_returns_empty_on_failures() {
     let server = MockServer::start().await;
+    let timeout = std::time::Duration::from_secs(5);
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs(5))
+        .timeout(timeout)
         .build()
         .unwrap();
     Mock::given(method("GET"))
         .and(path("/models"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "data": [
-                {"id": " Alpha-vision "},
-                {"id": "alpha-VISION"},
+                {"id": " Zeta-vision "},
+                {"id": "zeta-VISION"},
                 {"id": "   "},
                 {"id": 42},
                 {"owner": "fixture"},
@@ -34,7 +35,7 @@ async fn model_catalog_filters_ids_and_returns_empty_on_failures() {
         .await;
 
     let ids = fetch_model_catalog_ids(client.get(format!("{}/models", server.uri()))).await;
-    assert_eq!(ids, ["Alpha-vision", "beta"]);
+    assert_eq!(ids, ["Zeta-vision", "beta"]);
 
     for (route, response) in [
         (
@@ -59,11 +60,20 @@ async fn model_catalog_filters_ids_and_returns_empty_on_failures() {
         let models = fetch_model_catalog_ids(client.get(format!("{}{route}", server.uri()))).await;
         assert!(models.is_empty(), "{route} returned {models:?}");
     }
-    assert!(
-        fetch_model_catalog_ids(client.get("http://127.0.0.1:65536/models"))
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let disconnect = async {
+        let (socket, _) = tokio::time::timeout(timeout, listener.accept())
             .await
-            .is_empty()
+            .unwrap()
+            .unwrap();
+        drop(socket);
+    };
+    let (models, ()) = tokio::join!(
+        fetch_model_catalog_ids(client.get(format!("http://{addr}/models"))),
+        disconnect
     );
+    assert!(models.is_empty());
     server.verify().await;
 }
 
