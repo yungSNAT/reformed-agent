@@ -233,11 +233,13 @@ pub fn launch(
     let Some(url) = link["url"]
         .as_str()
         .filter(|url| url.starts_with("http://") || url.starts_with("https://"))
+        .filter(|url| !url.contains(char::is_control))
     else {
         return said(1, &["The gateway gave no launch link."]);
     };
     let expires = link["expires_in_seconds"].as_u64();
-    if link["private"] == true {
+    // Only a link the runtime marks `private: false` may reach `open`.
+    if link["private"] != false {
         let within = expires.map_or(String::new(), |s| format!(" within {s} seconds"));
         return said(0, &[&format!("Open this link in your browser{within}. It works once and signs the browser in as you, so keep it private:"), &format!("  {url}")]);
     }
