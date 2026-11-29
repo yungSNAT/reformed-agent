@@ -936,3 +936,37 @@ fn install_route_reads_the_binary_location() {
         assert_eq!(install_route(Path::new(bare), None, None), "unknown");
     }
 }
+
+#[test]
+fn install_route_matches_a_home_spelt_another_way() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let real = sandbox.path().join("real");
+    for dir in [".cargo", ".local", "cargo"] {
+        fs::create_dir_all(real.join(dir).join("bin")).unwrap();
+    }
+    // Unix reaches home through a symlink; on Windows the canonical path gains `\\?\`.
+    #[cfg(unix)]
+    let home = {
+        let link = sandbox.path().join("home");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        link
+    };
+    #[cfg(not(unix))]
+    let home = real.clone();
+    let canonical = real.canonicalize().unwrap();
+    assert_ne!(home, canonical);
+    let exe = |dir: &str| canonical.join(dir).join("bin").join("hermes-ultra");
+
+    assert_eq!(
+        install_route(&exe(".cargo"), Some(&home), None),
+        "cargo install"
+    );
+    assert_eq!(
+        install_route(&exe("cargo"), Some(&home), Some(&home.join("cargo"))),
+        "cargo install"
+    );
+    assert_eq!(
+        install_route(&exe(".local"), Some(&home), None),
+        "release installer"
+    );
+}
