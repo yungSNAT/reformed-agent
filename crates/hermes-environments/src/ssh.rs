@@ -352,14 +352,15 @@ mod tests {
     }
 
     /// An `ssh` that runs the remote command with a real `/bin/sh` in
-    /// `$HOME/remote`, as sshd hands it to a POSIX login shell.
+    /// `$HOME/remote`, as sshd hands it to a POSIX login shell, with `SHELL`
+    /// set to that shell, as sshd sets it.
     #[cfg(unix)]
     const REMOTE_SHELL_SSH: &str = r#"#!/bin/sh
 for argument do command=$argument; done
 [ "$command" = 'cat > early-exit.txt' ] && exit 0
 [ "$command" = 'cat > stalled.txt' ] && exec /bin/sleep 3
 cd "$HOME/remote" || exit 90
-PATH=/usr/bin:/bin exec /bin/sh -c "$command"
+SHELL=/bin/sh PATH=/usr/bin:/bin exec /bin/sh -c "$command"
 "#;
 
     #[cfg(unix)]
@@ -413,7 +414,7 @@ PATH=/usr/bin:/bin exec /bin/sh -c "$command"
         std::fs::create_dir(remote.join("occupied")).unwrap();
         let failure = backend.write_file("occupied", "x").await.unwrap_err();
         assert!(
-            matches!(&failure, AgentError::Io(message) if message.starts_with("Failed to write file 'occupied': ")),
+            matches!(&failure, AgentError::Io(message) if message.starts_with("Failed to write file 'occupied': ") && message.ends_with("; the file at 'occupied' may be empty or cut short")),
             "{failure}"
         );
 
@@ -585,12 +586,13 @@ PATH=/usr/bin:/bin exec /bin/sh -c "$command"
 pty=$1
 for argument do command=$argument; done
 case "$command" in
-    "cd '/fixture work' && nohup sh -c fixture-command >/dev/null 2>&1 &")
+    "cd '/fixture work' && nohup \"\$SHELL\" -c fixture-command >/dev/null 2>&1 &")
         [ "$pty" = '-t' ] || exit 80
         printf 'café and more'
         printf 'warning' >&2
         exit 3
         ;;
+    "nohup \"\$SHELL\" -c 'echo \"it'\\''s\"; echo done' >/dev/null 2>&1 &") ;;
     "sed -n '2,3p' docs/notes.txt") printf 'second\nthird\n' ;;
     "cat missing.txt") printf 'fixture path missing' >&2; exit 1 ;;
     "mkdir -p docs") : > "$HOME/fixture-directory" ;;
@@ -622,6 +624,12 @@ esac
             ),
             (3, "caf", "warn")
         );
+        // A quote and a `;` stay inside the one argument the login shell runs.
+        let output = backend
+            .execute_command("echo \"it's\"; echo done", None, None, true, false)
+            .await
+            .unwrap();
+        assert_eq!(output.exit_code, 0, "{}", output.stderr);
         assert_eq!(
             backend
                 .read_file("docs/notes.txt", Some(1), Some(2))
