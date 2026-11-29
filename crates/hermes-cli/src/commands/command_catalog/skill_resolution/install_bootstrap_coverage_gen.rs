@@ -140,6 +140,7 @@ fn install_skill_files_keeps_the_installed_skill_when_a_bundle_is_refused() {
             ("../escape.md".to_string(), Bytes::from_static(b"x")),
         ],
         vec![("README.md".to_string(), Bytes::from_static(b"no skill"))],
+        vec![("SKILL.md/child".to_string(), Bytes::from_static(b"x"))],
     ] {
         assert!(install_skill_files(&skills, "demo", &files).is_err());
         assert_eq!(
@@ -152,6 +153,23 @@ fn install_skill_files_keeps_the_installed_skill_when_a_bundle_is_refused() {
             .collect();
         assert_eq!(names, ["demo"], "no staging folder is left behind");
     }
+}
+
+#[test]
+fn install_skill_files_reports_a_skill_folder_it_cannot_create() {
+    if run_isolated("install_skill_files_reports_a_skill_folder_it_cannot_create") {
+        return;
+    }
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let skills = tmp.path().join("skills");
+    let files = vec![("SKILL.md".to_string(), skill_md(""))];
+    assert!(install_skill_files(&skills, "missing-parent/demo", &files).is_err());
+    assert_eq!(
+        std::fs::read_dir(&skills).expect("read skills").count(),
+        0,
+        "no staging or backup folder is left behind"
+    );
 }
 
 #[test]
