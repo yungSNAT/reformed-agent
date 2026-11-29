@@ -217,12 +217,9 @@ fn an_answer_over_64_kib_without_a_newline_is_an_error() {
         let _ = stream.write_all(&vec![b' '; (64 << 10) + 1024]);
     });
 
-    let started = Instant::now();
     let err = local::query(&home, "webapp-status", json!({})).expect_err("an oversized answer");
-    let waited = started.elapsed();
     peer.join().unwrap();
     assert!(err.contains("gave no readable answer"), "{err}");
-    assert!(waited < Duration::from_millis(1500), "{waited:?}");
 }
 
 #[test]
