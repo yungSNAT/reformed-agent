@@ -394,17 +394,7 @@ impl CodexProvider {
             }
         }
 
-        let usage = json.get("usage").map(|u| {
-            let input = u.get("input_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
-            let output = u.get("output_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
-            UsageStats {
-                prompt_tokens: input,
-                completion_tokens: output,
-                total_tokens: input + output,
-                estimated_cost: None,
-                ..Default::default()
-            }
-        });
+        let usage = json.get("usage").map(responses_usage);
 
         let model = json
             .get("model")
@@ -702,17 +692,7 @@ impl LlmProvider for CodexProvider {
                         });
                     }
                     "response.completed" => {
-                        let usage = json.get("response").and_then(|r| r.get("usage")).map(|u| {
-                            let input = u.get("input_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
-                            let output = u.get("output_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
-                            UsageStats {
-                                prompt_tokens: input,
-                                completion_tokens: output,
-                                total_tokens: input + output,
-                                estimated_cost: None,
-                                ..Default::default()
-                            }
-                        });
+                        let usage = json.get("response").and_then(|r| r.get("usage")).map(responses_usage);
                         yield Ok(StreamChunk {
                             delta: None,
                             finish_reason: Some("stop".to_string()),
@@ -725,6 +705,26 @@ impl LlmProvider for CodexProvider {
             }
         }
         .boxed()
+    }
+}
+
+/// Usage from a Responses API `usage` object. Its `input_tokens` includes the
+/// `input_tokens_details.cached_tokens` read from the prompt cache.
+fn responses_usage(u: &Value) -> UsageStats {
+    let count = |key: &str| u.get(key).and_then(Value::as_u64).unwrap_or(0);
+    let input = count("input_tokens");
+    let output = count("output_tokens");
+    UsageStats {
+        prompt_tokens: input,
+        completion_tokens: output,
+        total_tokens: input + output,
+        estimated_cost: None,
+        cache_read_tokens: u
+            .pointer("/input_tokens_details/cached_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            .min(input),
+        cache_write_tokens: 0,
     }
 }
 
@@ -982,6 +982,20 @@ mod tests {
         let resp = CodexProvider::parse_response(&json).unwrap();
         assert_eq!(resp.message.content.as_deref(), Some("Hello!"));
         assert_eq!(resp.finish_reason.as_deref(), Some("stop"));
+    }
+
+    #[test]
+    fn responses_usage_counts_cached_prompt_tokens() {
+        let json = serde_json::json!({
+            "output": [],
+            "model": "codex-mini-latest",
+            "status": "completed",
+            "usage": {"input_tokens": 100, "output_tokens": 5,
+                      "input_tokens_details": {"cached_tokens": 80}}
+        });
+        let usage = CodexProvider::parse_response(&json).unwrap().usage.unwrap();
+        assert_eq!((usage.prompt_tokens, usage.cache_read_tokens), (100, 80));
+        assert_eq!(usage.total_tokens, 105);
     }
 
     #[test]
