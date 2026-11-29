@@ -326,30 +326,28 @@ pub fn assert_owner_only(path: &Path) {
     }
     #[cfg(windows)]
     {
+        // SIDs, not SDDL, which writes some accounts as aliases (`LA`).
         let user = windows::current_user().unwrap();
-        let sddl = sddl_of(path);
-        assert!(
-            sddl.starts_with(&format!("O:{user}")),
-            "{} is not owned by {user}: {sddl}",
-            path.display()
+        let acl = get_acl(
+            path,
+            "$sid = [Security.Principal.SecurityIdentifier]; 'owner ' + $acl.GetOwner($sid).Value; 'protected ' + $acl.AreAccessRulesProtected; foreach ($rule in $acl.GetAccessRules($true, $true, $sid)) { 'entry ' + $rule.IdentityReference.Value }",
         );
-        let dacl = sddl.split_once("D:").map(|(_, d)| d).unwrap_or_default();
-        assert!(dacl.starts_with('P'), "{} inherits: {sddl}", path.display());
-        let trustees: Vec<&str> = dacl
-            .split('(')
-            .skip(1)
-            .map(|ace| ace.trim_end_matches(')').rsplit(';').next().unwrap_or(""))
+        let shown = format!("{}: {acl}", path.display());
+        assert!(
+            acl.lines()
+                .any(|line| line.trim() == format!("owner {user}")),
+            "not owned by {user}: {shown}"
+        );
+        assert!(acl.contains("protected True"), "inherits: {shown}");
+        let entries: Vec<&str> = acl
+            .lines()
+            .filter_map(|l| l.strip_prefix("entry "))
             .collect();
-        assert!(
-            !trustees.is_empty(),
-            "{} has no entries: {sddl}",
-            path.display()
-        );
-        for trustee in trustees {
+        assert!(!entries.is_empty(), "no entries: {shown}");
+        for entry in entries {
             assert!(
-                trustee == user || trustee == "SY" || trustee == "BA",
-                "{} lets in {trustee}: {sddl}",
-                path.display()
+                [user.as_str(), "S-1-5-18", "S-1-5-32-544"].contains(&entry.trim()),
+                "lets in {entry}: {shown}"
             );
         }
     }
@@ -359,13 +357,19 @@ pub fn assert_owner_only(path: &Path) {
 #[cfg(all(windows, any(test, feature = "test-helpers")))]
 #[doc(hidden)]
 pub fn sddl_of(path: &Path) -> String {
+    get_acl(path, "$acl.GetSecurityDescriptorSddlForm('Owner,Access')")
+        .trim()
+        .to_owned()
+}
+
+/// Runs `script` in Windows PowerShell with `$acl` set to `path`'s ACL.
+#[cfg(all(windows, any(test, feature = "test-helpers")))]
+fn get_acl(path: &Path, script: &str) -> String {
     let out = std::process::Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            "(Get-Acl -LiteralPath $env:HERMES_ACL_PATH).GetSecurityDescriptorSddlForm('Owner,Access')",
-        ])
+        .args(["-NoProfile", "-NonInteractive", "-Command"])
+        .arg(format!(
+            "$acl = Get-Acl -LiteralPath $env:HERMES_ACL_PATH; {script}"
+        ))
         .env("HERMES_ACL_PATH", path)
         // PowerShell 7's module path, as CI sets it, stops Windows PowerShell
         // loading Get-Acl.
@@ -373,7 +377,7 @@ pub fn sddl_of(path: &Path) -> String {
         .output()
         .unwrap();
     assert!(out.status.success(), "Get-Acl {}: {out:?}", path.display());
-    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
 #[cfg(all(test, windows))]
