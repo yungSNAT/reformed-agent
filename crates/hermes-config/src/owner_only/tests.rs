@@ -10,12 +10,12 @@ fn icacls(path: &Path, args: &[&str]) {
     assert!(status.success(), "icacls {args:?}");
 }
 
-/// Makes Administrators own `path`. That needs an elevated run, as hosted CI
-/// is; elsewhere the caller's test is skipped.
-fn give_to_administrators(path: &Path) -> bool {
+/// Makes the account `sid` own `path`. That needs an elevated run, as hosted
+/// CI is; elsewhere the caller's test is skipped.
+fn give_to(path: &Path, sid: &str) -> bool {
     let status = std::process::Command::new("icacls")
         .arg(path)
-        .args(["/setowner", "*S-1-5-32-544"])
+        .args(["/setowner", &format!("*{sid}")])
         .stdout(std::process::Stdio::null())
         .status()
         .unwrap();
@@ -111,7 +111,7 @@ fn an_existing_folder_another_account_owns_is_taken() {
     let folder = dir.path().join("sessions");
     std::fs::create_dir(&folder).unwrap();
     // Administrators as owner could rewrite the DACL whenever it liked.
-    if !give_to_administrators(&folder) {
+    if !give_to(&folder, "S-1-5-32-544") {
         return;
     }
 
@@ -126,7 +126,9 @@ fn a_folder_whose_owner_cannot_be_replaced_is_an_error_naming_the_owner() {
     let folder = dir.path().join("sessions");
     std::fs::create_dir(&folder).unwrap();
     let user = windows::current_user().unwrap();
-    if !give_to_administrators(&folder) {
+    // SYSTEM, not Administrators: an elevated run is in Administrators, and
+    // hosted CI let it replace that owner (windows-test at da1fc2aa).
+    if !give_to(&folder, "S-1-5-18") {
         return;
     }
     // The current user may rewrite the DACL but not take ownership.
@@ -138,9 +140,9 @@ fn a_folder_whose_owner_cannot_be_replaced_is_an_error_naming_the_owner() {
 
     let unchanged = sddl_of(&folder);
     icacls(&folder, &["/grant", &format!("*{user}:(F)")]);
-    let err = refused.expect_err("reported success whilst Administrators own the folder");
+    let err = refused.expect_err("reported success whilst SYSTEM owns the folder");
     let text = err.to_string();
-    assert!(text.contains("S-1-5-32-544"), "{text}");
+    assert!(text.contains("S-1-5-18"), "{text}");
     assert!(text.contains(&folder.display().to_string()), "{text}");
     assert_eq!(unchanged, before, "the DACL was narrowed without the owner");
 }
