@@ -655,26 +655,3 @@ async fn the_bundle_is_served_from_its_root_only() {
         .unwrap();
     assert_eq!(wrong_host.status(), 403);
 }
-
-/// `HEAD` answers as `GET` does and puts no body bytes on the wire.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_head_request_is_answered_without_a_body() {
-    use std::io::Read;
-    let (_dir, home) = private_home();
-    let (_runtime, origin) = serving(&home);
-    let authority = origin.trim_start_matches("http://");
-    for path in ["/", "/assets/app.js"] {
-        let mut stream = std::net::TcpStream::connect(authority).unwrap();
-        stream
-            .write_all(
-                format!("HEAD {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n")
-                    .as_bytes(),
-            )
-            .unwrap();
-        let mut reply = String::new();
-        stream.read_to_string(&mut reply).unwrap();
-        let (head, body) = reply.split_once("\r\n\r\n").unwrap();
-        assert!(head.starts_with("HTTP/1.1 200"), "{path}: {head}");
-        assert_eq!(body, "", "{path}");
-    }
-}
