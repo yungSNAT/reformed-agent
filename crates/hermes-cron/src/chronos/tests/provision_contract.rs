@@ -61,7 +61,11 @@ fn run_isolated(test_name: &str, test: impl Future<Output = ()>) {
         .enable_all()
         .build()
         .unwrap()
-        .block_on(test);
+        .block_on(async {
+            tokio::time::timeout(Duration::from_secs(16), test)
+                .await
+                .expect("Chronos fixture timed out");
+        });
 }
 
 fn job(id: &str, status: JobStatus, time: Option<&str>) -> CronJob {
@@ -222,6 +226,9 @@ async fn serve_responses(
                 }
                 assert_eq!(authorization.as_deref(), expected_authorization);
                 assert!(length <= 1024, "unexpected request body length");
+            if body.is_null() {
+                assert_eq!(length, 0, "unexpected request body for {request}");
+            }
                 let mut data = vec![0; length];
                 reader.read_exact(&mut data).await.unwrap();
                 let received = if data.is_empty() {
