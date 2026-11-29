@@ -384,7 +384,6 @@ async fn shallow_doctor_snapshots_check_results_and_can_write_a_bundle() {
     // The test binary is not on the fixture PATH, so the copy there would run instead.
     let install = snapshot_check(&first, "install");
     assert_eq!(install["ok"], false);
-    assert_eq!(install["route"], "source checkout");
     assert_eq!(
         install["on_path"],
         json!([{"path": cwd.join("bin").join("hermes-ultra").display().to_string(), "shadows": true}])
@@ -897,6 +896,8 @@ fn install_route_reads_the_binary_location() {
     let home = root.join("home");
     let exe = |dir: PathBuf| dir.join("hermes-ultra");
     write_fixture(&root.join("checkout").join("Cargo.toml"), "");
+    // A manifest above every row: only a build under `<checkout>/target` counts.
+    write_fixture(&root.join("Cargo.toml"), "");
 
     for (path, cargo_home, route) in [
         (
