@@ -134,7 +134,7 @@ impl MiniMaxTtsBackend {
         let api_key = self
             .api_key
             .as_ref()
-            .filter(|key| !key.is_empty())
+            .filter(|key| !key.trim().is_empty())
             .ok_or_else(|| ToolError::ExecutionFailed("MINIMAX_API_KEY not set".into()))?;
         let payload = self.build_payload(text, voice);
 
