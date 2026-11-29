@@ -1695,3 +1695,38 @@ fn token_type_scope_and_times_are_not_registered_as_secrets() {
         );
     }
 }
+
+#[test]
+fn gemini_oauth_file_tokens_are_registered_for_masking() {
+    let _guard = test_env_lock::lock();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let auth_path = tmp.path().join("google_oauth.json");
+    std::env::set_var("HERMES_GEMINI_OAUTH_FILE", &auth_path);
+    let access = format!("gemini-file-access-{}", "1".repeat(12));
+    let refresh = format!("gemini-file-refresh-{}", "2".repeat(12));
+    let packed = format!("gemini-packed-refresh-{}", "3".repeat(12));
+    // The keys this program writes, whose names say nothing of a credential,
+    // then a packed `refresh_token`: the bare token sits before the first `|`.
+    let files = [
+        (
+            json!({"access": access, "refresh": format!("{refresh}|proj|managed"), "expires": 1}),
+            vec![&access, &refresh],
+        ),
+        (
+            json!({"refresh_token": format!("{packed}|proj|managed")}),
+            vec![&packed],
+        ),
+    ];
+
+    for (file, tokens) in files {
+        std::fs::write(&auth_path, file.to_string()).expect("write");
+        read_gemini_cli_state().expect("read");
+        for token in tokens {
+            assert!(
+                hermes_core::secret_values::find(token).is_some(),
+                "{token} is not masked"
+            );
+        }
+    }
+    std::env::remove_var("HERMES_GEMINI_OAUTH_FILE");
+}
