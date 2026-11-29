@@ -203,7 +203,7 @@ impl Chat {
             .map(str::trim)
             .filter(|var| !var.is_empty())
             .into_iter()
-            .chain(key_vars(&provider).unwrap_or_default().iter().copied())
+            .chain(key_vars(provider).unwrap_or_default().iter().copied())
             .collect();
         // A key in `config.yaml` that start-up took from a variable follows that variable;
         // one written out comes first, as the provider build reads it.
