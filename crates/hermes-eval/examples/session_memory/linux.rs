@@ -2,6 +2,7 @@ use clap::Parser;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -74,13 +75,22 @@ pub fn run_cli(args: clap::error::Result<Args>, proc_root: &Path) -> Result<Valu
     // directory are resolved here first; the command's own arguments are passed unchanged.
     let work = std::path::absolute(&args.work)?;
     fs::create_dir_all(&work)?;
+    let path = std::env::var_os("PATH");
+    // `setsid(1)` starts the command, so a missing one is refused here, before any session.
     let program = Path::new(&args.command[0]);
     let program = if program.components().count() > 1 {
-        std::path::absolute(program)?
+        let program = std::path::absolute(program)?;
+        fs::metadata(&program)
+            .map_err(|error| Failure(format!("{}: {error}", program.display())))?;
+        program
     } else {
-        program.to_path_buf()
+        std::env::split_paths(path.as_deref().unwrap_or_default())
+            .map(|dir| dir.join(program))
+            .find(|found| {
+                fs::metadata(found).is_ok_and(|meta| meta.is_file() && meta.mode() & 0o111 != 0)
+            })
+            .ok_or_else(|| Failure(format!("{} is not on PATH", program.display())))?
     };
-    let path = std::env::var_os("PATH");
     let session = |name: &str| -> Result<Command, Failure> {
         let home = work.join(name);
         // A home left by an earlier run would carry its state into this one.
