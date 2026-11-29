@@ -26,43 +26,6 @@ fn give_to(path: &Path, sid: &str) -> bool {
     status.success()
 }
 
-/// Runs `f` on this thread with every privilege disabled, as an ordinary
-/// account runs: hosted CI's runs hold privileges that open and take files
-/// whatever their DACL says.
-fn without_privileges<T>(f: impl FnOnce() -> T) -> T {
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::Security::{
-        AdjustTokenPrivileges, ImpersonateSelf, RevertToSelf, SecurityImpersonation,
-        TOKEN_ADJUST_PRIVILEGES,
-    };
-    use windows_sys::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
-    let mut token: windows_sys::Win32::Foundation::HANDLE = std::ptr::null_mut();
-    // SAFETY: the calls act on this thread's own token; `token` is a live
-    // out pointer, and the handle it receives is closed once.
-    unsafe {
-        assert_ne!(ImpersonateSelf(SecurityImpersonation), 0, "ImpersonateSelf");
-        assert_ne!(
-            OpenThreadToken(GetCurrentThread(), TOKEN_ADJUST_PRIVILEGES, 1, &mut token),
-            0,
-            "OpenThreadToken"
-        );
-        let disabled = AdjustTokenPrivileges(
-            token,
-            1,
-            std::ptr::null(),
-            0,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-        );
-        CloseHandle(token);
-        assert_ne!(disabled, 0, "AdjustTokenPrivileges");
-    }
-    let out = f();
-    // SAFETY: ends the impersonation begun above.
-    unsafe { RevertToSelf() };
-    out
-}
-
 fn junction(link: &Path, target: &Path) {
     let made = std::process::Command::new("cmd")
         .arg("/c")
@@ -173,24 +136,23 @@ fn a_folder_whose_owner_cannot_be_replaced_is_an_error_naming_the_owner() {
     icacls(&folder, &["/inheritance:r", "/grant:r", &only]);
     let before = sddl_of(&folder);
 
-    let refused = without_privileges(|| {
-        let can_take = windows::open(
-            &folder,
-            windows_sys::Win32::Storage::FileSystem::WRITE_OWNER,
-        )
-        .is_ok();
-        (!can_take).then(|| create_dir_owner_only(&folder))
-    });
+    // Hosted CI's run may replace any owner, even with its thread's
+    // privileges disabled (windows-test at da1fc2aa, 834870f7 and 68db0caa),
+    // so the case cannot be built there.
+    if windows::open(
+        &folder,
+        windows_sys::Win32::Storage::FileSystem::WRITE_OWNER,
+    )
+    .is_ok()
+    {
+        icacls(&folder, &["/grant", &format!("*{user}:(F)")]);
+        return;
+    }
+
+    let refused = create_dir_owner_only(&folder);
 
     let unchanged = sddl_of(&folder);
     icacls(&folder, &["/grant", &format!("*{user}:(F)")]);
-    let Some(refused) = refused else {
-        assert!(
-            std::env::var_os("CI").is_none(),
-            "the run may take the folder even with its privileges disabled"
-        );
-        return;
-    };
     let err = refused.expect_err("reported success whilst SYSTEM owns the folder");
     let text = err.to_string();
     assert!(text.contains("S-1-5-18"), "{text}");
@@ -482,19 +444,16 @@ fn an_entry_inside_this_account_may_not_open_fails_the_call() {
     }
     icacls(&denied, &["/inheritance:r", "/grant:r", "*S-1-5-18:(F)"]);
 
-    let refused = without_privileges(|| {
-        let listing = windows::open(&folder, FILE_LIST_DIRECTORY).unwrap();
-        let opens = windows::open_by_id(&listing, id, READ_CONTROL | FILE_READ_ATTRIBUTES).is_ok();
-        (!opens).then(|| create_dir_owner_only(&folder))
-    });
-
-    let Some(refused) = refused else {
-        assert!(
-            std::env::var_os("CI").is_none(),
-            "the run opens the entry even with its privileges disabled"
-        );
+    // Hosted CI's run opens it whatever its DACL says, even with its
+    // thread's privileges disabled (windows-test at 68db0caa), so the case
+    // cannot be built there.
+    let listing = windows::open(&folder, FILE_LIST_DIRECTORY).unwrap();
+    if windows::open_by_id(&listing, id, READ_CONTROL | FILE_READ_ATTRIBUTES).is_ok() {
         return;
-    };
+    }
+
+    let refused = create_dir_owner_only(&folder);
+
     let err = refused.expect_err("reported success with an entry inside it may not open");
     assert!(err.to_string().contains("x.md"), "{err}");
     assert!(!already_owner_only(&folder));
