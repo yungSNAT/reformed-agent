@@ -7,8 +7,10 @@
 mod webapp_support;
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixListener;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::Path;
+use std::time::{Duration, Instant};
 
 use hermes_desktop_gateway::local;
 use serde_json::json;
@@ -96,25 +98,131 @@ fn a_missing_home_is_an_error() {
     assert!(err.starts_with("cannot read the Hermes home"), "{err}");
 }
 
+/// Root ignores the permission bits the next 2 tests rely on.
+fn owned_by_root(home: &Path) -> bool {
+    std::fs::metadata(home).unwrap().uid() == 0
+}
+
 #[test]
 fn a_home_this_user_cannot_search_is_an_error() {
     let (_dir, home) = private_home();
+    if owned_by_root(&home) {
+        return;
+    }
     std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o600)).unwrap();
 
     let err = local::query(&home, "webapp-status", json!({})).expect_err("no search permission");
     std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(err.starts_with("cannot read "), "{err}");
+    assert!(err.contains("gateway.sock"), "{err}");
 }
 
 #[test]
 fn a_socket_this_user_cannot_write_is_an_error() {
     let (_dir, home) = private_home();
+    if owned_by_root(&home) {
+        return;
+    }
     let socket = home.join("gateway.sock");
     let _listener = UnixListener::bind(&socket).unwrap();
     std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o400)).unwrap();
 
     let err = local::query(&home, "webapp-status", json!({})).expect_err("no write permission");
+    assert!(
+        err.starts_with(&format!("cannot connect to {}: ", socket.display())),
+        "{err}"
+    );
     assert!(err.to_lowercase().contains("permission denied"), "{err}");
+}
+
+/// A listener on the home's socket, mode 600, whose one connection `peer` handles.
+fn fake_runtime<T: Send + 'static>(
+    home: &Path,
+    peer: impl FnOnce(UnixStream) -> T + Send + 'static,
+) -> std::thread::JoinHandle<T> {
+    let socket = home.join("gateway.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::thread::spawn(move || peer(listener.accept().unwrap().0))
+}
+
+fn read_request(stream: &UnixStream) {
+    BufReader::new(stream)
+        .read_line(&mut String::new())
+        .unwrap();
+}
+
+#[test]
+fn a_peer_that_closes_without_answering_is_an_error() {
+    let (_dir, home) = private_home();
+    let peer = fake_runtime(&home, |stream| read_request(&stream));
+
+    let err = local::query(&home, "webapp-status", json!({})).expect_err("an empty answer");
+    peer.join().unwrap();
+    assert!(err.contains("gave no readable answer"), "{err}");
+}
+
+#[test]
+fn a_peer_that_never_answers_is_an_error_within_the_timeout() {
+    let (_dir, home) = private_home();
+    // The thread hands back the open stream, so the peer stays connected until the join.
+    let peer = fake_runtime(&home, |stream| stream);
+
+    let started = Instant::now();
+    let err = local::query(&home, "webapp-status", json!({})).expect_err("a silent peer");
+    let waited = started.elapsed();
+    drop(peer.join().unwrap());
+    assert!(
+        err.starts_with(&format!(
+            "the gateway on {} did not answer: ",
+            home.join("gateway.sock").display()
+        )),
+        "{err}"
+    );
+    assert!(
+        waited >= Duration::from_millis(1500) && waited < Duration::from_secs(10),
+        "{waited:?}"
+    );
+}
+
+#[test]
+fn a_peer_dripping_bytes_cannot_hold_the_reply_past_the_timeout() {
+    let (_dir, home) = private_home();
+    // A byte every 100 ms keeps each read short of a 2 s timeout; only a deadline on the whole
+    // reply ends this before the peer gives up after 8 s.
+    let peer = fake_runtime(&home, |mut stream| {
+        read_request(&stream);
+        for _ in 0..80 {
+            std::thread::sleep(Duration::from_millis(100));
+            if stream.write_all(b" ").is_err() {
+                return;
+            }
+        }
+    });
+
+    let started = Instant::now();
+    let err = local::query(&home, "webapp-status", json!({})).expect_err("a dripping peer");
+    let waited = started.elapsed();
+    peer.join().unwrap();
+    assert!(err.contains("did not answer"), "{err}");
+    assert!(waited < Duration::from_secs(4), "{waited:?}");
+}
+
+#[test]
+fn an_answer_over_64_kib_without_a_newline_is_an_error() {
+    let (_dir, home) = private_home();
+    let peer = fake_runtime(&home, |mut stream| {
+        read_request(&stream);
+        // The client stops reading at the cap and hangs up, so this write may fail.
+        let _ = stream.write_all(&vec![b' '; (64 << 10) + 1024]);
+    });
+
+    let started = Instant::now();
+    let err = local::query(&home, "webapp-status", json!({})).expect_err("an oversized answer");
+    let waited = started.elapsed();
+    peer.join().unwrap();
+    assert!(err.contains("gave no readable answer"), "{err}");
+    assert!(waited < Duration::from_millis(1500), "{waited:?}");
 }
 
 #[test]
