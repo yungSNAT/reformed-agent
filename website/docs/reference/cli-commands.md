@@ -144,7 +144,7 @@ hermes -z "…" --provider openrouter --model openai/gpt-5.5
 HERMES_INFERENCE_MODEL=anthropic/claude-sonnet-4.6 hermes -z "…"
 ```
 
-When `--max-turns` or `--max-cost` stops the run, the reply so far is still printed, one stderr line names the limit and the exit code is 3. Otherwise `-z` exits 0 when the run ends (a limit set only in config included), 1 on an error and 2 on a usage error such as `--max-cost NaN`. `--max-cost` needs a priced model: when the run's estimated spend stays $0 (no price is known for the model and the provider reported no cost), the cap could not stop it, so the reply is printed, stderr says the cap was not enforced and the exit code is 1; `--max-turns` still applies. Both flags also apply to `hermes chat -q`.
+When `--max-turns` or `--max-cost` stops the run, the reply so far is still printed, one stderr line names the limit and the exit code is 3. Otherwise `-z` exits 0 when the run ends (a limit set only in config included), 1 on an error and 2 on a usage error such as `--max-cost NaN`. `--max-cost` needs a priced model: when the run's estimated spend stays $0 (no price is known for the model, or its price is $0), the cap could not stop it, so the reply is printed, stderr says the cap was not enforced and the exit code is 1; `--max-turns` still applies. The estimate counts a reply with no known price as $0, so a run that moves to an unpriced model part way can pass the cap. Both flags also apply to `hermes chat -q`.
 
 Same agent, same tools, same skills — just strips every interactive / cosmetic layer. If you need tool output in the transcript too, use `hermes chat -q` instead; `-z` is explicitly for "I only want the final answer".
 

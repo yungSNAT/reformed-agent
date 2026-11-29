@@ -948,7 +948,7 @@ async fn e2e_cli_max_turns_flag_stops_the_run_with_exit_3() {
             ("HERMES_MAX_TURNS_UNLIMITED", "1"),
         ],
         &["--max-turns", "2", "--max-cost", "4.5"],
-        "",
+        "max_turns: 1\n",
         200,
         read_again_reply(),
         std::process::Stdio::piped(),
@@ -1023,9 +1023,10 @@ async fn e2e_cli_max_cost_on_an_unpriced_model_says_so_and_exits_1() {
     );
     let line = last_stderr_line(&output);
     assert!(
-        line.starts_with("Error: --max-cost 5 was not enforced: no price is known for `")
-            && line.contains("deterministic")
-            && line.ends_with("so the estimated spend stayed $0."),
+        line.starts_with(
+            "Error: --max-cost 5 was not enforced: the estimated spend stayed $0 (no price is known for `"
+        ) && line.contains("deterministic")
+            && line.ends_with("or its price is $0)."),
         "{line}"
     );
 }
@@ -1051,6 +1052,24 @@ async fn e2e_cli_max_turns_0_lifts_the_turn_limit() {
         "{line}"
     );
     assert_eq!(tool_runs(&output), 2, "{output:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_config_cost_cap_on_the_last_flag_turn_keeps_exit_0() {
+    // The configured cap (0.5) stops the run on its first reply, the turn --max-turns 1
+    // also allows; the config's limit stopped it, so the old exit 0 stands.
+    let (_dir, output) = run_oneshot_with(
+        home_with_notes(),
+        &[],
+        &["--max-turns", "1"],
+        "agent:\n  max_session_cost_usd: 0.5\n",
+        200,
+        read_again_reply(),
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(tool_runs(&output), 0, "{output:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

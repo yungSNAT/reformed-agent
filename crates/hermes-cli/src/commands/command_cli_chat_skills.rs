@@ -274,7 +274,12 @@ pub async fn handle_cli_chat(
                 use std::io::Write as _;
                 let _ = writeln!(std::io::stderr(), "{warning}");
             }
-            return Ok(run_limit_stop(run_limits, &outcome.active_model, &outcome.result));
+            return Ok(run_limit_stop(
+                run_limits,
+                config.agent.max_session_cost_usd,
+                &outcome.active_model,
+                &outcome.result,
+            ));
         }
         None => {
             println!("Starting interactive chat session...");
@@ -287,33 +292,36 @@ pub async fn handle_cli_chat(
 /// The exit code and stderr line when a limit set by `--max-turns` or `--max-cost` stopped the
 /// run (3), or when `--max-cost` could not stop it because the run was priced at $0 (1). The
 /// loop's own checks stop it; this reads which one did, as the embedding facade's `Ending` does.
+/// `cost_cap` is the cap the loop enforced (the flag's or the config's): the cost check and the
+/// next turn check can both see the same turn count, so a reached cap names the cost guard.
 fn run_limit_stop(
     limits: crate::cli::RunLimitArgs,
+    cost_cap: Option<f64>,
     model: &str,
     result: &hermes_core::AgentResult,
 ) -> Option<(i32, String)> {
+    let spent = result.session_cost_usd.unwrap_or(0.0);
     if let Some(usd) = limits
         .max_cost
-        .filter(|usd| *usd > 0.0 && !result.interrupted)
+        .filter(|usd| *usd > 0.0 && spent <= 0.0 && !result.interrupted)
     {
-        let spent = result.session_cost_usd.unwrap_or(0.0);
-        if spent <= 0.0 {
-            return Some((
-                1,
-                format!(
-                    "Error: --max-cost {usd} was not enforced: no price is known for `{model}` and the provider reported no cost, so the estimated spend stayed $0."
-                ),
-            ));
-        }
-        if spent >= usd && !result.finished_naturally {
-            return Some((
-                3,
-                format!("Stopped: --max-cost {usd} reached (estimated spend ${spent:.4})."),
-            ));
-        }
+        return Some((
+            1,
+            format!(
+                "Error: --max-cost {usd} was not enforced: the estimated spend stayed $0 (no price is known for `{model}`, or its price is $0)."
+            ),
+        ));
     }
     if result.finished_naturally || result.interrupted {
         return None;
+    }
+    if cost_cap.is_some_and(|cap| cap > 0.0 && spent >= cap) {
+        return limits.max_cost.map(|usd| {
+            (
+                3,
+                format!("Stopped: --max-cost {usd} reached (estimated spend ${spent:.4})."),
+            )
+        });
     }
     limits
         .max_turns
