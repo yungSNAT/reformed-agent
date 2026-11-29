@@ -936,10 +936,12 @@ mod tests {
             .await
             .unwrap();
 
-        let Err(err) = FileTokenStore::new(&path).await else {
-            panic!("a store holding a bare string loaded");
-        };
-        let err = err.to_string();
+        // `err().expect`: a token store has no `Debug` to print.
+        let err = FileTokenStore::new(&path)
+            .await
+            .err()
+            .expect("a store holding a bare string loaded")
+            .to_string();
 
         assert!(!err.contains(&token), "{err}");
         assert!(err.contains("line 1"), "{err}");
@@ -961,10 +963,9 @@ mod tests {
             ciphertext_b64: base64::engine::general_purpose::STANDARD.encode(ciphertext),
         };
 
-        let Err(err) = decrypt_token_cache(&key, &envelope) else {
-            panic!("a store holding a bare string decrypted");
-        };
-        let err = err.to_string();
+        let err = decrypt_token_cache(&key, &envelope)
+            .expect_err("a store holding a bare string decrypted")
+            .to_string();
 
         assert!(!err.contains(&token), "{err}");
         assert!(err.contains("line 1"), "{err}");
