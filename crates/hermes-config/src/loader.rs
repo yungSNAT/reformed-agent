@@ -368,7 +368,11 @@ fn atomic_write_bytes_with_mode(
         let exposed = |_: &std::fs::Metadata| true;
         if let Some(links) = crate::file_identity(target)
             .map(|id| id.links)
-            .filter(|&n| n > 1 && std::fs::metadata(target).is_ok_and(|meta| exposed(&meta)))
+            // A folder's link count counts its subfolders, not other names for it.
+            .filter(|&n| {
+                n > 1
+                    && std::fs::metadata(target).is_ok_and(|meta| meta.is_file() && exposed(&meta))
+            })
         {
             return Err(ConfigError::ParseError(format!(
                 "{} has {links} hard links, so the others would keep the old content and access; not writing it",
