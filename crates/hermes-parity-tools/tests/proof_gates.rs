@@ -760,6 +760,52 @@ fn case_proofs_reject_superior_cases_when_required_evidence_is_missing() {
 }
 
 #[test]
+fn behavioral_proof_distinguishes_invalid_and_empty_manifests() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let manifest = root.join("cases.json");
+    let report = root.join("report.json");
+    let markdown = root.join("report.md");
+    let invocation = || {
+        let mut tool = parity_tool(root, "generate-behavioral-similarity-diff");
+        tool.args([
+            "--cases",
+            "cases.json",
+            "--out-json",
+            "report.json",
+            "--out-md",
+            "report.md",
+            "--min-superiority-cases",
+            "0",
+        ]);
+        tool
+    };
+
+    fs::write(&manifest, "[]").unwrap();
+    let invalid = invocation().output().unwrap();
+    assert!(
+        String::from_utf8_lossy(&invalid.stderr).contains("behavioral manifest must be an object")
+    );
+    assert_exit(invalid, 1, "reject a manifest with the wrong shape");
+    assert!(!report.exists() && !markdown.exists());
+
+    fs::write(manifest, r#"{"cases":[]}"#).unwrap();
+    assert_exit(
+        invocation().arg("--check").output().unwrap(),
+        1,
+        "reject an empty manifest in check mode",
+    );
+    assert!(!report.exists() && !markdown.exists());
+    assert_exit(invocation().output().unwrap(), 0, "write gate diagnostics");
+    let report: Value = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+    assert_eq!(report["summary"]["total_cases"], 0);
+    assert_eq!(report["gate"]["pass"], false);
+    assert_eq!(report["gate_failures"][0]["kind"], "empty_cases");
+    assert_eq!(report["gate_failures"][1]["kind"], "similarity_ratio");
+    assert!(markdown.is_file());
+}
+
+#[test]
 fn deep_proof_reports_missing_references_and_unmet_thresholds() {
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path();
