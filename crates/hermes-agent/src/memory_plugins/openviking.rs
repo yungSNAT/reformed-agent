@@ -528,10 +528,15 @@ impl MemoryProviderPlugin for OpenVikingMemoryPlugin {
             return String::new();
         }
         let recall = self.recall.lock().unwrap().clone();
+        let session_id = match session_id.trim() {
+            "" => st.session_id.trim(),
+            session_id => session_id,
+        }
+        .to_string();
         let plugin = OpenVikingPrefetch {
             st,
             q: query,
-            session_id: session_id.trim().to_string(),
+            session_id,
             recall,
         };
         match plugin.run() {

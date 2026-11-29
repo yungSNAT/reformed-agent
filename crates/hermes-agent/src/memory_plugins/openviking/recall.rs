@@ -189,14 +189,22 @@ fn collect_recall_items_from_array(value: &Value, key: &str, out: &mut Vec<OpenV
                 .unwrap_or_default()
                 .trim()
                 .to_string(),
-            // `_clamp_score`: a missing or non-numeric score counts as 0.
-            score: item
-                .get("score")
-                .and_then(Value::as_f64)
-                .map_or(0.0, |score| score.clamp(0.0, 1.0)),
+            score: clamp_score(item.get("score")),
             leaf: item.get("level").and_then(Value::as_f64) == Some(2.0),
         });
     }
+}
+
+/// `_clamp_score`: Python's `float()` of a number, bool or numeric string, held to
+/// 0..=1 (NaN gives 1, as `max(0.0, min(1.0, nan))` does); anything else counts as 0.
+fn clamp_score(value: Option<&Value>) -> f64 {
+    let score = match value {
+        Some(Value::Number(number)) => number.as_f64(),
+        Some(Value::Bool(flag)) => Some(f64::from(u8::from(*flag))),
+        Some(Value::String(text)) => text.trim().parse::<f64>().ok(),
+        _ => None,
+    };
+    score.map_or(0.0, |score| score.min(1.0).max(0.0))
 }
 
 /// `_select_recall_candidates`: drop items under the threshold, keep the first of
