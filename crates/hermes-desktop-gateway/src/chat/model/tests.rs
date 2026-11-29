@@ -654,6 +654,76 @@ fn a_route_never_adds_the_entry_the_turns_provider_reads_under_its_runtime_name(
     assert_eq!(config.fallback_models, ["kimi:x"], "kimi route dropped");
 }
 
+#[test]
+fn a_route_the_agent_loop_may_send_to_another_entry_is_dropped() {
+    // The agent loop takes `kimi-coding` (its profile id) or `moonshot` before
+    // `Kimi-Coding-CN` for the `kimi` route; no route refreshed that entry, so it would send
+    // the key start-up read, replaced since.
+    let kimi = [
+        "KIMI_API_KEY",
+        "KIMI_CODING_API_KEY",
+        "KIMI_CN_API_KEY",
+        "MOONSHOT_API_KEY",
+    ];
+    if !unset(&kimi) {
+        return;
+    }
+    for other in ["kimi-coding", "moonshot"] {
+        let mut config = GatewayConfig {
+            fallback_models: vec!["kimi:x".into()],
+            ..GatewayConfig::default()
+        };
+        let entry = |fields| serde_json::from_value::<LlmProviderConfig>(fields).unwrap();
+        config
+            .llm_providers
+            .insert("Kimi-Coding-CN".into(), entry(json!({})));
+        config
+            .llm_providers
+            .insert(other.into(), entry(json!({"api_key": "old"})));
+        let chat = Chat::new(config);
+        chat.keys.set("KIMI_CN_API_KEY", Some("cn".into()));
+        chat.keys.set("KIMI_API_KEY", Some("new".into()));
+        let config = chat.turn_config("kimi-coding-cn:m").unwrap();
+        assert!(!config.llm_providers.contains_key("kimi"), "{other}");
+        assert!(
+            config.fallback_models.is_empty(),
+            "kimi route kept beside {other}"
+        );
+    }
+}
+
+#[test]
+fn a_route_the_turns_entry_serves_is_kept_although_its_added_entry_would_move_the_turn() {
+    // `gemini`'s entry, added, would send `m` to `openai`; without it the agent loop finds
+    // `google` for `gemini` by canonical id and sends the key this turn set there.
+    if !unset(&["GEMINI_API_KEY", "GOOGLE_API_KEY"]) {
+        return;
+    }
+    let mut config = GatewayConfig {
+        fallback_models: vec!["gemini:x".into()],
+        ..GatewayConfig::default()
+    };
+    config.smart_model_routing.cheap_model =
+        Some(serde_json::from_value(json!({"provider": "gemini", "model": "y"})).unwrap());
+    let entry = serde_json::from_value(json!({})).unwrap();
+    config.llm_providers.insert("google".into(), entry);
+    let chat = Chat::new(config);
+    chat.keys.set("GEMINI_API_KEY", Some("saved-key".into()));
+    let config = chat.turn_config("m").unwrap();
+    let (provider, _) = hermes_provider_runtime::resolve_provider_and_model(&config, "m");
+    assert_eq!(provider, "google");
+    assert!(!config.llm_providers.contains_key("gemini"));
+    assert_eq!(
+        config.llm_providers["google"].api_key.as_deref(),
+        Some("saved-key")
+    );
+    assert_eq!(config.fallback_models, ["gemini:x"], "gemini route dropped");
+    assert!(
+        config.smart_model_routing.cheap_model.is_some(),
+        "gemini cheap route dropped"
+    );
+}
+
 /// A gateway whose turns run on `mock` and whose cheap model is `cheap` (`provider`, `model`,
 /// `api_key_env`); `deepseek` holds a key written out in `config.yaml`.
 fn chat_with_cheap(cheap: Value) -> Chat {
