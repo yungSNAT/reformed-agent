@@ -403,8 +403,7 @@ mod windows {
     }
 
     mod walk;
-    pub(super) use walk::narrow_held;
-    use walk::Narrowing;
+    pub(super) use walk::{narrow_held, Narrowing};
     #[cfg(test)]
     pub(super) use walk::{open_by_id, vanished};
 

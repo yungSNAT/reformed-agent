@@ -30,7 +30,7 @@ use super::{at, sddl, sid_string, Current, Descriptor, Walk};
 
 /// A file or folder open to be made owner-only, with WRITE_OWNER as well
 /// when another account owns it.
-pub(super) struct Narrowing<'a> {
+pub(in crate::owner_only) struct Narrowing<'a> {
     path: &'a Path,
     pub(super) file: File,
     owner: String,
@@ -40,7 +40,7 @@ pub(super) struct Narrowing<'a> {
 impl<'a> Narrowing<'a> {
     /// `opened` is `path` opened with READ_CONTROL; `reopen` opens the
     /// same entry again with the access it is given.
-    pub(super) fn start(
+    pub(in crate::owner_only) fn start(
         path: &'a Path,
         opened: &File,
         user: &str,
@@ -72,7 +72,7 @@ impl<'a> Narrowing<'a> {
         })
     }
 
-    pub(super) fn finish(self, ours: &Descriptor) -> io::Result<()> {
+    pub(in crate::owner_only) fn finish(self, ours: &Descriptor) -> io::Result<()> {
         let (owner, dacl) = ours.parts()?;
         let mut what = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
         if self.take {
