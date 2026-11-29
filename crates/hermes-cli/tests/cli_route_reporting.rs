@@ -216,10 +216,13 @@ async fn cli_reports_empty_routes_and_clears_only_the_requested_artifacts() {
         assert!(overrides.is_file());
     }
 
+    stdout(&run(home, &["route-health"]).await);
+    let stored_health = fs::read(&health).unwrap();
     let cleared = run(home, &["route-autotune", "clear"]).await;
     assert!(stdout(&cleared).contains("Route-autotune artifacts cleared."));
     assert!(!autotune.exists());
     assert!(!overrides.exists());
+    assert_eq!(fs::read(&health).unwrap(), stored_health);
 }
 
 #[tokio::test]
