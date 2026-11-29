@@ -57,6 +57,12 @@ pub fn router(served: &Served) -> Router {
         served.clone(),
         served.clone(),
     );
+    // A static path wins over `{id}` for every method, so a gateway whose id is a static path's
+    // name ('Launch mode' is `launch-mode`) is removed there; upstream matches per method.
+    let remove_named = |id: &'static str| {
+        let served = served.clone();
+        move |ctx: Ctx| remove_connection(served.clone(), ctx, UrlPath(id.to_owned()))
+    };
     Router::new()
         .route(
             "/api/gateway-connections",
@@ -70,13 +76,15 @@ pub fn router(served: &Served) -> Router {
             "/api/gateway-connections/last-used",
             post(move |ctx: Ctx, body: Result<Json<Value>, JsonRejection>| {
                 set_last_used(last.clone(), ctx, body)
-            }),
+            })
+            .delete(remove_named("last-used")),
         )
         .route(
             "/api/gateway-connections/launch-mode",
             post(move |ctx: Ctx, body: Result<Json<Value>, JsonRejection>| {
                 set_launch_mode(mode.clone(), ctx, body)
-            }),
+            })
+            .delete(remove_named("launch-mode")),
         )
         .route(
             "/api/gateway-connections/{id}/primary",
@@ -897,11 +905,18 @@ async fn set_primary(served: Served, ctx: Ctx, UrlPath(id): UrlPath<String>) -> 
     Ok(Json(answer(&doc, None)))
 }
 
-/// The body's string `key`, or empty.
+/// The body's `key` as upstream's `str(body.get(key) or "")` gives a string, a number or `true`;
+/// a false value is empty, and so is a list or object (which Python would print).
 fn body_str(body: Result<Json<Value>, JsonRejection>, key: &str) -> String {
-    body.ok()
-        .and_then(|Json(b)| b.get(key).and_then(Value::as_str).map(str::to_owned))
-        .unwrap_or_default()
+    let value = body
+        .ok()
+        .and_then(|Json(mut b)| b.get_mut(key).map(Value::take));
+    match value {
+        Some(Value::String(text)) => text,
+        Some(Value::Bool(true)) => "True".to_owned(),
+        Some(Value::Number(n)) if n.as_f64() != Some(0.0) => n.to_string(),
+        _ => String::new(),
+    }
 }
 
 // ---- Relay ----------------------------------------------------------------------------------
