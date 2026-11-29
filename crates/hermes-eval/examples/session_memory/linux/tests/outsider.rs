@@ -29,3 +29,14 @@ fn a_process_outside_the_sessions_cannot_join_a_session_group() {
         }
     });
 }
+
+#[test]
+fn refuses_a_proc_from_another_pid_namespace() {
+    let status = |ids: &str| Ok(format!("Name:\tx\nNSpid:\t{ids}\n").into_bytes());
+    assert!(same_pid_namespace(status("42"), 42));
+    // A `/proc` of an ancestor namespace lists the pid there first, even when it is the same.
+    assert!(!same_pid_namespace(status("42\t42"), 42));
+    assert!(!same_pid_namespace(status("7"), 42));
+    assert!(!same_pid_namespace(Ok(b"Name:\tx\n".to_vec()), 42));
+    assert!(!same_pid_namespace(Err(io::ErrorKind::NotFound.into()), 42));
+}

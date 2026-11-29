@@ -555,13 +555,6 @@ fn counts_groups_descendants_and_carried_processes_from_proc_fixtures() {
 }
 
 #[test]
-fn refuses_a_proc_from_another_pid_namespace() {
-    assert!(same_pid_namespace(Ok(PathBuf::from("42")), 42));
-    assert!(!same_pid_namespace(Ok(PathBuf::from("7")), 42));
-    assert!(!same_pid_namespace(Err(io::ErrorKind::NotFound.into()), 42));
-}
-
-#[test]
 fn median_is_the_upper_middle_value() {
     assert_eq!(median(vec![7]), Some(7));
     assert_eq!(median(vec![9, 1, 5, 3]), Some(5));
