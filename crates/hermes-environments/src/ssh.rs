@@ -444,7 +444,7 @@ SHELL=/bin/sh PATH=/usr/bin:/bin exec /bin/sh -c "$command"
     #[cfg(unix)]
     #[tokio::test]
     async fn background_command_discards_output_under_posix_sh() {
-        let Some((backend, _)) =
+        let Some((backend, remote)) =
             remote_shell_backend("ssh::tests::background_command_discards_output_under_posix_sh")
                 .await
         else {
@@ -481,6 +481,35 @@ SHELL=/bin/sh PATH=/usr/bin:/bin exec /bin/sh -c "$command"
                 output.stderr.as_str()
             ),
             (0, "", "")
+        );
+
+        // The command actually runs: empty output is also what a command that never starts gives.
+        let output = backend
+            .execute_command("echo ran > ran.txt", None, None, true, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            (
+                output.exit_code,
+                output.stdout.as_str(),
+                output.stderr.as_str()
+            ),
+            (0, "", "")
+        );
+        let ran = remote.join("ran.txt");
+        let mut content = String::new();
+        for _ in 0..50 {
+            content = std::fs::read_to_string(&ran).unwrap_or_default();
+            if content == "ran\n" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        assert_eq!(
+            content,
+            "ran\n",
+            "the background command did not write {} within 5 s",
+            ran.display()
         );
     }
 
