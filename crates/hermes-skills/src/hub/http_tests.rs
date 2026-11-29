@@ -157,6 +157,12 @@ async fn download_sends_the_skill_id_as_one_encoded_path_segment() {
     for (skill_id, request_line) in [
         ("../admin", "GET /api/v1/skills/..%2Fadmin HTTP/1.1"),
         ("x?y=1", "GET /api/v1/skills/x%3Fy=1 HTTP/1.1"),
+        (
+            "%2e%2e%2Fadmin",
+            "GET /api/v1/skills/%252e%252e%252Fadmin HTTP/1.1",
+        ),
+        (r"a\b", "GET /api/v1/skills/a%5Cb HTTP/1.1"),
+        ("été", "GET /api/v1/skills/%C3%A9t%C3%A9 HTTP/1.1"),
     ] {
         let (client, server) =
             stub_skill_hub(request_line, None, "404 Not Found", "Skill not found").await;
@@ -175,6 +181,9 @@ async fn download_refuses_unusable_skill_ids_and_hub_urls() {
         ("http://127.0.0.1:9/api/v1", "", "Invalid skill id"),
         ("http://127.0.0.1:9/api/v1", ".", "Invalid skill id"),
         ("http://127.0.0.1:9/api/v1", "..", "Invalid skill id"),
+        ("http://127.0.0.1:9/api/v1", "..\n", "Invalid skill id"),
+        ("http://127.0.0.1:9/api/v1", ".\t", "Invalid skill id"),
+        ("http://127.0.0.1:9/api/v1", "\r", "Invalid skill id"),
         ("not a url", "garden-plan", "Invalid hub URL"),
         ("mailto:hub@example.com", "garden-plan", "Invalid hub URL"),
     ] {
