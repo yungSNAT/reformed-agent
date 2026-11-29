@@ -7,11 +7,13 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::{fmt, fs, io};
+use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
 use tokio::process::{Child, Command};
 use tokio::time::{Instant, MissedTickBehavior};
 
-const PROC: &str = "/proc";
+/// `read` error for a process that has exited between listing and reading.
+const ESRCH: i32 = 3;
 
 #[derive(Parser)]
 pub struct Args {
@@ -55,7 +57,8 @@ impl<E: fmt::Display> From<E> for Failure {
 }
 
 /// Prepares the session homes, then runs the sessions and the mock provider.
-pub fn run_cli(args: clap::error::Result<Args>) -> Result<Value, Failure> {
+/// `proc_root` is where `/proc` is read.
+pub fn run_cli(args: clap::error::Result<Args>, proc_root: &Path) -> Result<Value, Failure> {
     let args = args?;
     let template = fs::read_to_string(&args.config)?;
     if !template.contains("{base_url}") {
@@ -115,11 +118,12 @@ pub fn run_cli(args: clap::error::Result<Args>) -> Result<Value, Failure> {
         })
         .collect::<Result<Vec<Command>, Failure>>()?;
     let runtime = tokio::runtime::Runtime::new()?;
-    Ok(runtime.block_on(run(&args, listener, version, sessions))?)
+    Ok(runtime.block_on(run(&args, proc_root, listener, version, sessions))?)
 }
 
 async fn run(
     args: &Args,
+    proc_root: &Path,
     listener: std::net::TcpListener,
     mut version: Command,
     sessions: Vec<Command>,
@@ -127,24 +131,27 @@ async fn run(
     let deadline = Instant::now() + Duration::from_millis(args.timeout_ms);
     let mock = Arc::new(Mock {
         delay: Duration::from_millis(args.delay_ms),
-        requests: Mutex::new(Requests {
-            chats: vec![0; sessions.len()],
-            ..Requests::default()
-        }),
+        requests: Mutex::new(Requests::new(sessions.len())),
     });
     tokio::spawn(serve(TcpListener::from_std(listener)?, mock.clone()));
     let mut timed_out = false;
-    let version = version.spawn()?;
-    let version_group = version.id();
-    let version = match tokio::time::timeout_at(deadline, version.wait_with_output()).await {
-        Ok(output) => output?.stdout,
-        Err(_) => {
-            timed_out = true;
-            send_kill(version_group.as_slice(), &[]).await?;
-            Vec::new()
+    let mut version = version.spawn()?;
+    let mut stdout = version.stdout.take();
+    let mut output = Vec::new();
+    let finished = tokio::time::timeout_at(deadline, async {
+        if let Some(stdout) = &mut stdout {
+            stdout.read_to_end(&mut output).await?;
         }
-    };
-    let version = String::from_utf8_lossy(&version);
+        version.wait().await
+    })
+    .await;
+    match finished {
+        Ok(status) => {
+            status?;
+        }
+        Err(_) => timed_out = true,
+    }
+    let version_line = String::from_utf8_lossy(&output);
     let start = Instant::now();
     let mut children = Vec::new();
     if !timed_out {
@@ -161,6 +168,9 @@ async fn run(
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let (mut rss, mut pss) = (Vec::new(), Vec::new());
     let (mut failed, mut pss_unreadable, mut peak_processes) = (0, 0, 0);
+    let (mut peak_sessions, mut hidden) = (0, 0);
+    // Reasons found whilst sampling or cleaning up, reported after the others.
+    let mut notes = Vec::new();
     while !timed_out {
         if tokio::time::timeout_at(deadline, ticker.tick())
             .await
@@ -178,7 +188,18 @@ async fn run(
         }
         children = running;
         let live: Vec<u32> = children.iter().filter_map(Child::id).collect();
-        let procs = read_procs(Path::new(PROC));
+        // A session not yet reaped here has a `/proc` entry, as a zombie if it has exited.
+        hidden += live
+            .iter()
+            .filter(|pid| !proc_root.join(pid.to_string()).exists())
+            .count();
+        let procs = match read_procs(proc_root) {
+            Ok(procs) => procs,
+            Err(error) => {
+                notes.push(format!("could not read {}: {error}", proc_root.display()));
+                break;
+            }
+        };
         // A group seen empty is dropped for good, so a process reusing its id after that is not counted.
         groups.retain(|group| {
             live.contains(group) || procs.values().any(|process| process.pgrp == *group)
@@ -187,31 +208,37 @@ async fn run(
             break;
         }
         let found = members(&procs, &groups, &carried);
-        let sample = sample_kib(Path::new(PROC), &found);
+        // Nothing found whilst a group is live (a session leader that has just exited, or
+        // one counted in `hidden`) gives no sample, never a zero one.
+        if found.is_empty() {
+            continue;
+        }
+        let sample = sample_kib(proc_root, &found);
         rss.push(sample.rss);
         pss.push(sample.pss);
         pss_unreadable += sample.pss_unreadable;
         peak_processes = peak_processes.max(found.len());
+        peak_sessions = peak_sessions.max(mock.requests().busy_sessions());
         carried = found
             .iter()
             .filter_map(|pid| Some((*pid, procs.get(pid)?.start)))
             .collect();
     }
     let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
-    // Counted processes outside every group that outlived the sessions are killed, so
-    // they cannot weigh on the next run, and so are the groups a timed-out run leaves.
-    let procs = read_procs(Path::new(PROC));
-    let left: Vec<u32> = carried
+    // What the sessions left is killed, so it cannot weigh on the next run. Sessions not yet
+    // reaped (a timed-out run's) keep their pids, and so their group ids, from being reused.
+    let leaders: Vec<u32> = children
         .iter()
-        .filter(|&(pid, start)| {
-            procs
-                .get(pid)
-                .is_some_and(|process| process.start == *start && !groups.contains(&process.pgrp))
-        })
-        .map(|(&pid, _)| pid)
+        .chain(std::iter::once(&version))
+        .filter_map(Child::id)
         .collect();
-    send_kill(&groups, &left).await?;
-    let left_running = left.len();
+    let cleanup = clean_up(proc_root, &leaders, carried).await?;
+    if let Some(error) = cleanup.error {
+        notes.push(format!(
+            "could not read {} at cleanup: {error}",
+            proc_root.display()
+        ));
+    }
     let requests = mock.requests();
     let silent = requests.chats.iter().filter(|&&count| count == 0).count();
     let mut invalid = Vec::new();
@@ -227,10 +254,9 @@ async fn run(
     if silent > 0 {
         invalid.push(format!("{silent} sessions made no chat request"));
     }
-    if requests.peak_in_flight < args.sessions {
+    if peak_sessions < args.sessions {
         invalid.push(format!(
-            "at most {} chat requests were in flight at once",
-            requests.peak_in_flight
+            "at most {peak_sessions} sessions had a chat request in flight at one sample"
         ));
     }
     if pss_unreadable > 0 {
@@ -238,11 +264,18 @@ async fn run(
             "PSS was unreadable for {pss_unreadable} process samples"
         ));
     }
+    if hidden > 0 {
+        invalid.push(format!(
+            "a running session was missing from {} at {hidden} reads",
+            proc_root.display()
+        ));
+    }
+    invalid.extend(notes);
     Ok(json!({
         "valid": invalid.is_empty(),
         "invalid": invalid,
         "command": args.command.iter().map(|part| part.to_string_lossy()).collect::<Vec<_>>(),
-        "version": version.lines().next().unwrap_or("").trim(),
+        "version": version_line.lines().next().unwrap_or("").trim(),
         "sessions": args.sessions,
         "delay_ms": args.delay_ms,
         "interval_ms": args.interval_ms,
@@ -258,32 +291,101 @@ async fn run(
         "chat_requests": requests.chats,
         "other_requests": requests.other,
         "peak_concurrent_requests": requests.peak_in_flight,
+        "peak_concurrent_sessions": peak_sessions,
         "failed_sessions": failed,
-        "left_running": left_running,
+        "left_running": cleanup.killed,
+        "reused_ids_skipped": cleanup.reused,
         "timed_out": timed_out,
     }))
 }
 
-/// SIGKILL, through `kill(1)`, to every process in `groups` and to each of `pids`. Ids below 2
-/// are skipped: 0 and 1 would name this runner's own group and init. Its exit status is not
-/// checked, as a target that has already exited is no failure here.
-async fn send_kill(groups: &[u32], pids: &[u32]) -> io::Result<()> {
-    let targets: Vec<String> = groups
-        .iter()
-        .filter(|&&id| id > 1)
-        .map(|id| format!("-{id}"))
-        .chain(pids.iter().filter(|&&id| id > 1).map(u32::to_string))
-        .collect();
-    if !targets.is_empty() {
+/// Reads of `/proc` at cleanup before the processes they found are killed.
+const CLEANUP_READS: usize = 5;
+
+/// What cleanup did: processes killed, signals not sent because the pid named another
+/// process by then, and a `/proc` read that failed.
+#[derive(Default)]
+struct Cleanup {
+    killed: usize,
+    reused: usize,
+    error: Option<io::Error>,
+}
+
+/// Kills what the sessions left: each process in `groups` (led by sessions not yet reaped,
+/// so the ids cannot have been reused), each in `known` (pid to start time) that is still
+/// the same process, and their descendants. Each read stops the processes it finds, so none
+/// of them can fork after it, and finds what they forked before; reads repeat until one finds
+/// nothing new, at most `CLEANUP_READS` times, and then every stopped process is killed.
+async fn clean_up(
+    proc_root: &Path,
+    groups: &[u32],
+    mut known: HashMap<u32, u64>,
+) -> io::Result<Cleanup> {
+    let mut cleanup = Cleanup::default();
+    let mut stopped: HashMap<u32, u64> = HashMap::new();
+    for _ in 0..CLEANUP_READS {
+        let procs = match read_procs(proc_root) {
+            Ok(procs) => procs,
+            Err(error) => {
+                cleanup.error = Some(error);
+                break;
+            }
+        };
+        let new: HashMap<u32, u64> = members(&procs, groups, &known)
+            .into_iter()
+            .filter(|pid| !stopped.contains_key(pid))
+            .filter_map(|pid| Some((pid, procs.get(&pid)?.start)))
+            .collect();
+        if new.is_empty() {
+            break;
+        }
+        let (sent, reused) = signal(proc_root, "-STOP", &new).await?;
+        cleanup.reused += reused;
+        stopped.extend(sent.into_iter().map(|pid| (pid, new[&pid])));
+        known.extend(new);
+    }
+    let (sent, reused) = signal(proc_root, "-KILL", &stopped).await?;
+    cleanup.reused += reused;
+    cleanup.killed = sent.len();
+    Ok(cleanup)
+}
+
+/// Sends signal `name` through `kill(1)` to each of `targets` that is still the same process,
+/// checked just before; returns the pids it was sent to and how many named another
+/// process. Its exit status is not checked: a target that exits in between is no failure.
+async fn signal(
+    proc_root: &Path,
+    name: &str,
+    targets: &HashMap<u32, u64>,
+) -> io::Result<(Vec<u32>, usize)> {
+    let (same, reused) = still_same(proc_root, targets);
+    if !same.is_empty() {
         Command::new("kill")
-            .args(["-KILL", "--"])
-            .args(&targets)
+            .args([name, "--"])
+            .args(same.iter().map(u32::to_string))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
             .await?;
     }
-    Ok(())
+    Ok((same, reused))
+}
+
+/// The pids in `targets` (pid to start time) still running as that same process, and how
+/// many now name another process; one that has exited is in neither. Pids below 2 are left
+/// out: 0 and 1 would name this runner's own group and init.
+fn still_same(proc_root: &Path, targets: &HashMap<u32, u64>) -> (Vec<u32>, usize) {
+    let (mut same, mut reused) = (Vec::new(), 0);
+    for (&pid, &start) in targets.iter().filter(|&(&pid, _)| pid > 1) {
+        let stat =
+            fs::read_to_string(proc_root.join(pid.to_string()).join("stat")).unwrap_or_default();
+        match parse_stat(&stat) {
+            Some(process) if process.start == start => same.push(pid),
+            Some(_) => reused += 1,
+            None => {}
+        }
+    }
+    (same, reused)
 }
 
 /// The upper median, so a single sample is its own median; none without samples.
@@ -301,11 +403,13 @@ struct Process {
     start: u64,
 }
 
-/// Every live process under `proc_root`. Zombies are left out: they hold no memory and,
-/// having exited, no children.
-fn read_procs(proc_root: &Path) -> HashMap<u32, Process> {
+/// Every live process under `proc_root`; an error when it cannot be listed or a process's
+/// `stat` cannot be read for a reason other than its exit. Zombies are left out: they hold
+/// no memory and, having exited, no children.
+fn read_procs(proc_root: &Path) -> io::Result<HashMap<u32, Process>> {
     let mut procs = HashMap::new();
-    for entry in fs::read_dir(proc_root).into_iter().flatten().flatten() {
+    for entry in fs::read_dir(proc_root)? {
+        let entry = entry?;
         let Some(pid) = entry
             .file_name()
             .to_str()
@@ -313,13 +417,28 @@ fn read_procs(proc_root: &Path) -> HashMap<u32, Process> {
         else {
             continue;
         };
-        // A process that exits between listing and reading is skipped.
-        let stat = fs::read_to_string(entry.path().join("stat")).unwrap_or_default();
+        let path = entry.path().join("stat");
+        let stat = match fs::read_to_string(&path) {
+            Ok(stat) => stat,
+            // A process that exits between listing and reading is skipped.
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound
+                    || error.raw_os_error() == Some(ESRCH) =>
+            {
+                continue
+            }
+            Err(error) => {
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!("{}: {error}", path.display()),
+                ))
+            }
+        };
         if let Some(process) = parse_stat(&stat) {
             procs.insert(pid, process);
         }
     }
-    procs
+    Ok(procs)
 }
 
 /// The fields of `stat` after the command name, which may hold spaces or ')'; none for

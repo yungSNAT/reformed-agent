@@ -16,8 +16,28 @@ pub(super) struct Requests {
     /// Chat requests by session index.
     pub(super) chats: Vec<u64>,
     pub(super) other: u64,
-    pub(super) in_flight: u64,
+    /// Chat requests awaiting their reply, by session index.
+    pub(super) in_flight: Vec<u64>,
     pub(super) peak_in_flight: u64,
+}
+
+impl Requests {
+    /// No requests yet from `sessions` sessions.
+    pub(super) fn new(sessions: usize) -> Self {
+        Self {
+            chats: vec![0; sessions],
+            in_flight: vec![0; sessions],
+            ..Self::default()
+        }
+    }
+
+    /// How many sessions have a chat request awaiting its reply.
+    pub(super) fn busy_sessions(&self) -> u64 {
+        self.in_flight
+            .iter()
+            .map(|&count| u64::from(count > 0))
+            .sum()
+    }
 }
 
 pub(super) struct Mock {
@@ -50,11 +70,12 @@ async fn answer(mut stream: TcpStream, mock: Arc<Mock>) -> io::Result<()> {
         let mut guard = mock.requests();
         let requests = &mut *guard;
         requests.chats[session] += 1;
-        requests.in_flight += 1;
-        requests.peak_in_flight = requests.peak_in_flight.max(requests.in_flight);
+        requests.in_flight[session] += 1;
+        let total = requests.in_flight.iter().sum();
+        requests.peak_in_flight = requests.peak_in_flight.max(total);
     }
     tokio::time::sleep(mock.delay).await;
-    mock.requests().in_flight -= 1;
+    mock.requests().in_flight[session] -= 1;
     let (kind, text) = reply(&body);
     let response = format!(
         "HTTP/1.1 200 OK\r\ncontent-type: {kind}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",
@@ -196,3 +217,6 @@ pub(super) fn reply(body: &[u8]) -> (&'static str, String) {
         format!("data: {first}\n\ndata: {last}\n\ndata: [DONE]\n\n"),
     )
 }
+
+#[cfg(test)]
+mod tests;

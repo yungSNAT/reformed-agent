@@ -17,7 +17,7 @@
 
 #[cfg(target_os = "linux")]
 fn main() -> Result<std::process::ExitCode, linux::Failure> {
-    let report = linux::run_cli(clap::Parser::try_parse())?;
+    let report = linux::run_cli(clap::Parser::try_parse(), std::path::Path::new("/proc"))?;
     println!("{report}");
     Ok(if report["valid"] == true {
         std::process::ExitCode::SUCCESS

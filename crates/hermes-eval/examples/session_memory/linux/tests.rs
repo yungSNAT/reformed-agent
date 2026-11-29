@@ -1,4 +1,3 @@
-use super::mock::{chat_session, header, read_request, reply, REPLY};
 use super::*;
 use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
@@ -7,6 +6,7 @@ use std::os::unix::process::CommandExt;
 const CLIENT: &str = "linux::tests::session_client";
 /// How a config written by `run_mode` starts.
 const MARKER: &str = "session-memory-test ";
+const PROC: &str = "/proc";
 
 /// This test binary.
 fn test_binary() -> PathBuf {
@@ -14,6 +14,11 @@ fn test_binary() -> PathBuf {
 }
 
 fn cli(dir: &Path, template: &str, rest: &[&str]) -> Result<Value, Failure> {
+    cli_at(dir, template, rest, Path::new(PROC))
+}
+
+/// `cli` with `/proc` read from `proc_root`.
+fn cli_at(dir: &Path, template: &str, rest: &[&str], proc_root: &Path) -> Result<Value, Failure> {
     let config = dir.join("config.yaml");
     fs::write(&config, template).unwrap();
     let work = dir.join("work");
@@ -25,11 +30,16 @@ fn cli(dir: &Path, template: &str, rest: &[&str]) -> Result<Value, Failure> {
         work.to_str().unwrap(),
     ];
     argv.extend(rest);
-    run_cli(Args::try_parse_from(argv))
+    run_cli(Args::try_parse_from(argv), proc_root)
 }
 
 /// Two sessions of this test binary, each acting as `session_client` in `mode`.
 fn run_mode(dir: &Path, mode: &str, extra: &[&str]) -> Result<Value, Failure> {
+    run_mode_at(dir, mode, extra, Path::new(PROC))
+}
+
+/// `run_mode` with `/proc` read from `proc_root`.
+fn run_mode_at(dir: &Path, mode: &str, extra: &[&str], proc_root: &Path) -> Result<Value, Failure> {
     let exe = test_binary();
     let mut rest = vec!["--sessions", "2"];
     for (flag, value) in [("--delay-ms", "1000"), ("--interval-ms", "10")] {
@@ -45,7 +55,12 @@ fn run_mode(dir: &Path, mode: &str, extra: &[&str]) -> Result<Value, Failure> {
         "--exact",
         "--nocapture",
     ]);
-    cli(dir, &format!("{MARKER}{mode} {{base_url}}"), &rest)
+    cli_at(
+        dir,
+        &format!("{MARKER}{mode} {{base_url}}"),
+        &rest,
+        proc_root,
+    )
 }
 
 /// A session in the end-to-end tests, not a test on its own: it acts only when
@@ -201,6 +216,8 @@ fn measures_sessions_that_reach_the_mock_provider() {
     assert_eq!(report["chat_requests"], json!([1, 1]));
     assert_eq!(report["other_requests"], 2);
     assert_eq!(report["peak_concurrent_requests"], 2);
+    assert_eq!(report["peak_concurrent_sessions"], 2);
+    assert_eq!(report["reused_ids_skipped"], 0);
     assert_eq!(report["failed_sessions"], 0);
     assert_eq!(report["pss_unreadable"], 0);
     assert_eq!(report["timed_out"], false);
@@ -276,17 +293,48 @@ fn marks_a_run_whose_sessions_never_overlapped_invalid() {
 #[test]
 fn a_proc_scan_that_cannot_list_or_read_a_process_fails() {
     let dir = tempfile::tempdir().unwrap();
-    let scan = |root: &Path| format!("{:?}", read_procs(root));
-    assert!(scan(&dir.path().join("absent")).starts_with("Err"));
+    let error = read_procs(&dir.path().join("absent")).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::NotFound);
     // A process that exited between listing and reading is skipped.
     fs::create_dir(dir.path().join("6")).unwrap();
-    assert!(
-        scan(dir.path()).starts_with("Ok({})"),
-        "{}",
-        scan(dir.path())
-    );
+    assert!(read_procs(dir.path()).unwrap().is_empty());
     fs::create_dir_all(dir.path().join("5/stat")).unwrap();
-    assert!(scan(dir.path()).starts_with("Err"), "{}", scan(dir.path()));
+    let error = read_procs(dir.path()).unwrap_err();
+    assert!(error.to_string().contains("5/stat"), "{error}");
+}
+
+#[test]
+fn marks_a_run_invalid_when_proc_cannot_be_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let absent = dir.path().join("absent");
+    let report =
+        run_mode_at(dir.path(), "chat", &[], &absent).unwrap_or_else(|error| panic!("{error:?}"));
+    assert_eq!(report["valid"], false, "{report}");
+    assert_eq!(report["samples"], 0, "{report}");
+    let invalid = report["invalid"].to_string();
+    assert!(
+        invalid.contains("no sample was taken")
+            && invalid.contains(&format!("could not read {}", absent.display()))
+            && invalid.contains("at cleanup"),
+        "{report}"
+    );
+}
+
+#[test]
+fn takes_no_zero_sample_when_sessions_are_missing_from_proc() {
+    let dir = tempfile::tempdir().unwrap();
+    let empty = tempfile::tempdir().unwrap();
+    let report = run_mode_at(dir.path(), "chat", &[], empty.path())
+        .unwrap_or_else(|error| panic!("{error:?}"));
+    assert_eq!(report["valid"], false, "{report}");
+    assert_eq!(report["samples"], 0, "{report}");
+    assert_eq!(report["peak_rss_kib"], Value::Null, "{report}");
+    let invalid = report["invalid"].to_string();
+    assert!(
+        invalid.contains("no sample was taken")
+            && invalid.contains("a running session was missing from"),
+        "{report}"
+    );
 }
 
 #[test]
@@ -322,7 +370,7 @@ fn marks_a_run_with_failed_or_silent_sessions_invalid() {
     assert!(
         invalid.contains("2 sessions exited with failure")
             && invalid.contains("2 sessions made no chat request")
-            && invalid.contains("at most 0 chat requests"),
+            && invalid.contains("at most 0 sessions had a chat request"),
         "{report}"
     );
 }
@@ -364,7 +412,7 @@ fn refuses_arguments_and_set_ups_that_would_mislead() {
     assert!(format!("{error:?}").contains("No such file"), "{error:?}");
     assert!(format!(
         "{:?}",
-        run_cli(Args::try_parse_from(["session_memory"])).unwrap_err()
+        run_cli(Args::try_parse_from(["session_memory"]), Path::new(PROC)).unwrap_err()
     )
     .contains("--config"));
     // The test harness's own arguments never form a valid command line.
@@ -408,7 +456,7 @@ fn counts_groups_descendants_and_carried_processes_from_proc_fixtures() {
     fs::write(dir.path().join("self/stat"), "1 (x) S 0").unwrap();
     fs::create_dir(dir.path().join("21")).unwrap();
     fs::write(dir.path().join("21/stat"), "garbage").unwrap();
-    let procs = read_procs(dir.path());
+    let procs = read_procs(dir.path()).unwrap();
     assert_eq!(procs.len(), 7);
     assert_eq!(
         procs[&11],
@@ -446,7 +494,11 @@ fn counts_groups_descendants_and_carried_processes_from_proc_fixtures() {
             pss_unreadable: 1
         }
     );
-    assert!(read_procs(&dir.path().join("absent")).is_empty());
+    // Only a pid that is still the same process is signalled.
+    let targets = [(10, 110), (11, 999), (1, 101), (30, 130)]
+        .into_iter()
+        .collect();
+    assert_eq!(still_same(dir.path(), &targets), (vec![10], 1));
 }
 
 #[test]
@@ -454,70 +506,4 @@ fn median_is_the_upper_middle_value() {
     assert_eq!(median(vec![7]), Some(7));
     assert_eq!(median(vec![9, 1, 5, 3]), Some(5));
     assert_eq!(median(Vec::new()), None);
-}
-
-#[test]
-fn counts_only_chat_completions_of_known_sessions() {
-    assert_eq!(
-        chat_session("POST /s1/v1/chat/completions HTTP/1.1", 2),
-        Some(1)
-    );
-    assert_eq!(
-        chat_session("POST /s0/v1/chat/completions?x=1 HTTP/1.1", 2),
-        Some(0)
-    );
-    for head in [
-        "GET /s0/v1/chat/completions HTTP/1.1",
-        "POST /s0/v1/responses HTTP/1.1",
-        "POST /s2/v1/chat/completions HTTP/1.1",
-        "POST /version/v1/chat/completions HTTP/1.1",
-        "POST /api/show HTTP/1.1",
-        "",
-    ] {
-        assert_eq!(chat_session(head, 2), None, "{head}");
-    }
-}
-
-#[tokio::test]
-async fn reads_a_request_by_content_length_or_chunks() {
-    let request = &b"POST /v1/chat/completions HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}extra"[..];
-    assert_eq!(read_request(request).await.unwrap().1, b"{}");
-    let chunked = &b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n2;x=y\r\n{}\r\n1\r\n \r\n0\r\nTrailer: z\r\n\r\n"[..];
-    let (head, body) = read_request(chunked).await.unwrap();
-    assert!(head.starts_with("POST"));
-    assert_eq!(body, b"{} ");
-    for truncated in [
-        &b"POST / HTTP/1.1\r\ncontent-length: 9\r\n\r\n{}"[..],
-        &b"POST / HTTP/1.1\r\ntransfer-encoding: chunked\r\n\r\n2\r\n{}"[..],
-    ] {
-        let error = read_request(truncated).await.unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
-    }
-    let bad = &b"POST / HTTP/1.1\r\ntransfer-encoding: chunked\r\n\r\nzz\r\n"[..];
-    let error = read_request(bad).await.unwrap_err();
-    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-    assert_eq!(header("GET / HTTP/1.1\r\nHost: x", "content-length"), None);
-}
-
-#[test]
-fn replies_with_a_completion_or_a_stream() {
-    let (kind, body) = reply(br#"{"stream":false}"#);
-    let completion: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(
-        (kind, &completion["choices"][0]["message"]["content"]),
-        ("application/json", &json!(REPLY))
-    );
-    let (kind, stream) = reply(br#"{"stream": true}"#);
-    assert_eq!(kind, "text/event-stream");
-    let first: Value = serde_json::from_str(
-        stream
-            .lines()
-            .next()
-            .unwrap()
-            .strip_prefix("data: ")
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(first["choices"][0]["delta"]["content"], REPLY);
-    assert!(stream.ends_with("data: [DONE]\n\n"));
 }

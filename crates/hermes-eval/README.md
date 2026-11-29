@@ -56,7 +56,9 @@ cargo run --release -p hermes-eval --example session_memory -- --sessions 5 --de
   --config config.yaml --work /tmp/session-memory -- target/release/hermes-agent-ultra -z 'Reply with ok.'
 ```
 
-A session counts every process in its group, every descendant of one, and every process counted in the previous sample that still runs, so a helper that leaves the group and loses its parent stays counted. Sampling ends when every group is empty, or at `--timeout-ms`, which kills every group. A run is marked `"valid": false`, with its reasons in `invalid`, and exits 1 when a session failed or made no chat request, fewer than N chat requests were in flight at once, no sample was taken, PSS could not be read for a process, or the run timed out. Compare valid runs only.
+A session counts every process in its group, every descendant of one, and every process counted in the previous sample that is still the same process (same pid and start time), so a helper that leaves the group and loses its parent stays counted. Sampling ends when every group is empty, or at `--timeout-ms`. A sample that finds no session process is skipped, never counted as zero. A run is marked `"valid": false`, with its reasons in `invalid`, and exits 1 when a session failed or made no chat request, no sample found all N sessions with a chat request in flight (`peak_concurrent_sessions`), no sample was taken, `/proc` could not be read or did not show a running session, PSS could not be read for a process, or the run timed out. Compare valid runs only.
+
+At the end, every process left is stopped with SIGSTOP, so it cannot fork: those counted in the last sample that are still the same process, their descendants, and, after a timeout, every process in a session's group. `/proc` is read again until a read finds nothing new, at most 5 times, and each stopped process is then killed and counted in `left_running`. Before each signal the pid's start time is checked again; a pid that now names another process is skipped and counted in `reused_ids_skipped`.
 
 Limits:
 
@@ -66,7 +68,8 @@ Limits:
 - Swap and kernel memory are not counted.
 - A process the session did not start, such as a helper an outside daemon starts for it, is not counted; nor is one that leaves its group and loses its parent before any sample sees it.
 - A child between `vfork` (or `posix_spawn`) and `exec` shares its parent's memory but has its own `/proc` entry, so a sample in that window counts that memory twice.
-- The median runs from the first spawn until the last group empties, so a lingering helper pulls it down. Counted processes outside every group that are still running then are reported as `left_running` and killed.
+- The median runs from the first spawn until the last group empties, so a lingering helper pulls it down.
+- Signals go through `kill(1)` by pid. A pid reused between its start-time check and the signal can still be signalled, and start times are in clock ticks, so a process given the pid of one started in the same tick passes the check. A process forked after the last cleanup read is not killed.
 - One run gives one figure with no spread; repeat runs to see it.
 
 ## Dataset Format
