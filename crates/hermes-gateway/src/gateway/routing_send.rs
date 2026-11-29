@@ -730,7 +730,6 @@ impl Gateway {
                 "No message handler configured".into(),
             ));
         }
-
         let task_id = if isolated_context {
             Self::python_async_task_id("btw")
         } else {
@@ -749,13 +748,11 @@ impl Gateway {
                 preview, task_id
             )
         };
-        if let Err(error) = self
-            .send_message(&incoming.platform, &incoming.chat_id, &ack, None)
+        self.send_message(&incoming.platform, &incoming.chat_id, &ack, None)
             .await
-        {
-            self.background_tasks.cancel(&task_id);
-            return Err(error);
-        }
+            .inspect_err(|_| {
+                self.background_tasks.cancel(&task_id);
+            })?;
         let manager = self.background_tasks.clone();
         let task_id_for_task = task_id.clone();
         let adapters = self.adapters.read().await.clone();
