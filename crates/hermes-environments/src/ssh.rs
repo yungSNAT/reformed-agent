@@ -321,24 +321,211 @@ mod tests {
         assert!(args.contains(&"example.com".to_string()));
     }
 
+    /// Re-runs libtest `test` in a child whose cleared environment has `HOME`,
+    /// `PATH` and the working directory set to a temporary folder holding
+    /// `ssh_script` as `ssh`. Returns `None` in the parent once the child has
+    /// passed, and the folder in the child.
     #[cfg(unix)]
-    #[tokio::test]
-    async fn ssh_backend_reports_command_and_file_results() {
+    async fn isolated_ssh_fixture(test: &str, ssh_script: &str) -> Option<std::path::PathBuf> {
         use std::os::unix::fs::PermissionsExt;
         use std::time::Duration;
 
         const CHILD: &str = "HERMES_SSH_BACKEND_TEST_CHILD";
-        if std::env::var_os(CHILD).is_none() {
-            let root = tempfile::tempdir().unwrap();
-            let fixture = root.path().canonicalize().unwrap();
-            let ssh = fixture.join("ssh");
-            std::fs::write(
-                &ssh,
-                r#"#!/bin/sh
+        if std::env::var_os(CHILD).is_some() {
+            let directory = std::env::current_dir().unwrap();
+            assert_eq!(
+                std::env::var_os("PATH").as_deref(),
+                Some(directory.as_os_str())
+            );
+            return Some(directory);
+        }
+        let root = tempfile::tempdir().unwrap();
+        let fixture = root.path().canonicalize().unwrap();
+        let ssh = fixture.join("ssh");
+        std::fs::write(&ssh, ssh_script).unwrap();
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut child = TokioCommand::new(std::env::current_exe().unwrap()); // nosemgrep: rust.lang.security.current-exe.current-exe
+        child
+            .env_clear()
+            .env("HOME", &fixture)
+            .env("PATH", &fixture)
+            .env(CHILD, "1")
+            .current_dir(&fixture)
+            .kill_on_drop(true)
+            .args(["--exact", test, "--color", "never"]);
+        if let Some(path) = std::env::var_os("LLVM_PROFILE_FILE") {
+            // The child runs in the fixture folder, which is deleted afterwards.
+            child.env("LLVM_PROFILE_FILE", std::path::absolute(path).unwrap());
+        }
+        let output = tokio::time::timeout(Duration::from_secs(12), child.output())
+            .await
+            .expect("isolated SSH fixture deadline")
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("1 passed; 0 failed"),
+            "isolated SSH fixture exited {}\n{stdout}\n{stderr}",
+            output.status
+        );
+        None
+    }
+
+    /// An `ssh` that runs the remote command with a real `/bin/sh` in
+    /// `$HOME/remote`, as sshd hands it to a POSIX login shell.
+    #[cfg(unix)]
+    const REMOTE_SHELL_SSH: &str = r#"#!/bin/sh
+for argument do command=$argument; done
+[ "$command" = 'cat > early-exit.txt' ] && exit 0
+cd "$HOME/remote" || exit 90
+PATH=/usr/bin:/bin exec /bin/sh -c "$command"
+"#;
+
+    #[cfg(unix)]
+    async fn remote_shell_backend(test: &str) -> Option<(SshBackend, std::path::PathBuf)> {
+        let remote = isolated_ssh_fixture(test, REMOTE_SHELL_SSH)
+            .await?
+            .join("remote");
+        std::fs::create_dir(&remote).unwrap();
+        let backend = SshBackend::new("fixture.invalid".to_owned(), 22, None, None, 5, 1 << 20);
+        Some((backend, remote))
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn write_file_sends_content_byte_for_byte() {
+        let Some((backend, remote)) =
+            remote_shell_backend("ssh::tests::write_file_sends_content_byte_for_byte").await
+        else {
+            return;
+        };
+        for (path, content) in [
+            ("apostrophe.txt", "it's"),
+            ("marker.txt", "x\nHERMES_EOF\ntouch pwned"),
+            ("empty.txt", ""),
+            ("newline.txt", "line\n"),
+        ] {
+            backend.write_file(path, content).await.unwrap();
+            assert_eq!(
+                std::fs::read(remote.join(path)).unwrap(),
+                content.as_bytes()
+            );
+        }
+        assert!(!remote.join("pwned").exists());
+
+        // A remote that exits 0 before taking all the content has not written it.
+        let failure = backend
+            .write_file("early-exit.txt", &"x".repeat(4 << 20))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&failure, AgentError::Io(message) if message.starts_with("Failed to write file via SSH: ") && message.contains("Broken pipe")),
+            "{failure}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn background_command_discards_output_under_posix_sh() {
+        let Some((backend, _)) =
+            remote_shell_backend("ssh::tests::background_command_discards_output_under_posix_sh")
+                .await
+        else {
+            return;
+        };
+        let output = backend
+            .execute_command(
+                "sh -c 'echo leaked; echo leaked >&2'",
+                None,
+                None,
+                true,
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            (
+                output.exit_code,
+                output.stdout.as_str(),
+                output.stderr.as_str()
+            ),
+            (0, "", "")
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn remote_paths_with_shell_characters_stay_one_argument() {
+        let Some((backend, remote)) = remote_shell_backend(
+            "ssh::tests::remote_paths_with_shell_characters_stay_one_argument",
+        )
+        .await
+        else {
+            return;
+        };
+        std::fs::write(remote.join("notes(1).txt"), "kept").unwrap();
+        std::fs::write(remote.join("a;b"), "").unwrap();
+        assert_eq!(
+            backend.read_file("notes(1).txt", None, None).await.unwrap(),
+            "kept"
+        );
+        assert!(backend.file_exists("a;b").await.unwrap());
+        assert!(!backend.file_exists("a;touch pwned").await.unwrap());
+        assert!(!remote.join("pwned").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shlex_quote_local_round_trips_through_sh() {
+        let root = tempfile::tempdir().unwrap();
+        // `*` would expand to this file and `~` to the home folder.
+        std::fs::write(root.path().join("glob-match"), "").unwrap();
+        for word in [
+            ";",
+            "&",
+            "|",
+            "(",
+            ")",
+            "<",
+            ">",
+            "*",
+            "~",
+            "#",
+            "$",
+            "`",
+            " ",
+            "\n",
+            "'",
+            "",
+            "notes(1).txt",
+            "a;b",
+        ] {
+            let output = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!("printf %s {}", shlex_quote_local(word)))
+                .current_dir(root.path())
+                .env("HOME", root.path())
+                .output()
+                .unwrap();
+            assert_eq!(
+                (output.status.success(), output.stdout.as_slice()),
+                (true, word.as_bytes()),
+                "{word:?} quoted as {}",
+                shlex_quote_local(word)
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ssh_backend_reports_command_and_file_results() {
+        let Some(directory) = isolated_ssh_fixture(
+            "ssh::tests::ssh_backend_reports_command_and_file_results",
+            r#"#!/bin/sh
 pty=$1
 for argument do command=$argument; done
 case "$command" in
-    "cd '/fixture work' && nohup fixture-command &>/dev/null &")
+    "cd '/fixture work' && nohup fixture-command >/dev/null 2>&1 &")
         [ "$pty" = '-t' ] || exit 80
         printf 'café and more'
         printf 'warning' >&2
@@ -347,57 +534,20 @@ case "$command" in
     "sed -n '2,3p' docs/notes.txt") printf 'second\nthird\n' ;;
     "cat missing.txt") printf 'fixture path missing' >&2; exit 1 ;;
     "mkdir -p docs") : > "$HOME/fixture-directory" ;;
-    "cat > docs/notes.txt << 'HERMES_EOF'
-Night heron
-HERMES_EOF")
+    "cat > docs/notes.txt")
         [ -f "$HOME/fixture-directory" ] || exit 82
-        : > "$HOME/fixture-file"
+        /bin/cat > "$HOME/fixture-file"
         ;;
     "test -e docs/notes.txt") [ -f "$HOME/fixture-file" ] ;;
     "test -e missing.txt") : > "$HOME/fixture-missing-check"; exit 1 ;;
     *) printf 'Unexpected arguments: %s\n' "$*" >&2; exit 81 ;;
 esac
 "#,
-            )
-            .unwrap();
-            std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o700)).unwrap();
-            // Re-run this libtest fixture with a temporary home and a cleared environment.
-            let mut child = TokioCommand::new(std::env::current_exe().unwrap()); // nosemgrep: rust.lang.security.current-exe.current-exe
-            child
-                .env_clear()
-                .env("HOME", &fixture)
-                .env("PATH", &fixture)
-                .env(CHILD, "1")
-                .current_dir(&fixture)
-                .kill_on_drop(true)
-                .args([
-                    "--exact",
-                    "ssh::tests::ssh_backend_reports_command_and_file_results",
-                    "--color",
-                    "never",
-                ]);
-            if let Some(path) = std::env::var_os("LLVM_PROFILE_FILE") {
-                child.env("LLVM_PROFILE_FILE", path);
-            }
-            let output = tokio::time::timeout(Duration::from_secs(12), child.output())
-                .await
-                .expect("isolated SSH fixture deadline")
-                .unwrap();
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            assert!(
-                output.status.success() && stdout.contains("1 passed; 0 failed"),
-                "isolated SSH fixture exited {}\n{stdout}\n{stderr}",
-                output.status
-            );
+        )
+        .await
+        else {
             return;
-        }
-
-        let directory = std::env::current_dir().unwrap();
-        assert_eq!(
-            std::env::var_os("PATH").as_deref(),
-            Some(directory.as_os_str())
-        );
+        };
         assert!(directory.join("ssh").is_file());
         let backend = SshBackend::new("fixture.invalid".to_owned(), 22, None, None, 2, 4);
         let output = backend
@@ -430,6 +580,10 @@ esac
             .write_file("docs/notes.txt", "Night heron")
             .await
             .unwrap();
+        assert_eq!(
+            std::fs::read(directory.join("fixture-file")).unwrap(),
+            b"Night heron"
+        );
         assert!(backend.file_exists("docs/notes.txt").await.unwrap());
         assert!(!backend.file_exists("missing.txt").await.unwrap());
         assert!(directory.join("fixture-missing-check").is_file());
