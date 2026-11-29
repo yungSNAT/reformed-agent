@@ -173,6 +173,49 @@ fn install_skill_files_reports_a_skill_folder_it_cannot_create() {
 }
 
 #[test]
+fn swap_skill_dir_restores_or_names_the_previous_skill_when_the_new_one_cannot_move_in() {
+    if run_isolated(
+        "swap_skill_dir_restores_or_names_the_previous_skill_when_the_new_one_cannot_move_in",
+    ) {
+        return;
+    }
+
+    for restore_fails in [false, true] {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (staging, target, backup) = (
+            tmp.path().join(".install-x"),
+            tmp.path().join("demo"),
+            tmp.path().join(".install-x.old"),
+        );
+        for (dir, text) in [(&staging, "new"), (&target, "installed")] {
+            std::fs::create_dir_all(dir).expect("create dir");
+            std::fs::write(dir.join("SKILL.md"), text).expect("write SKILL.md");
+        }
+        let refused = |from: &std::path::Path, to: &std::path::Path| {
+            if from == staging || (restore_fails && from == backup) {
+                Err(std::io::Error::other("refused"))
+            } else {
+                std::fs::rename(from, to)
+            }
+        };
+
+        let message = swap_skill_dir(&staging, &target, &backup, refused)
+            .expect_err("swap refused")
+            .to_string();
+        let kept = if restore_fails { &backup } else { &target };
+        assert_eq!(
+            std::fs::read_to_string(kept.join("SKILL.md")).expect("previous skill kept"),
+            "installed"
+        );
+        assert_eq!(
+            message.contains(&backup.display().to_string()),
+            restore_fails,
+            "{message}"
+        );
+    }
+}
+
+#[test]
 fn auto_bootstrap_enabled_respects_env() {
     if run_isolated("auto_bootstrap_enabled_respects_env") {
         return;
