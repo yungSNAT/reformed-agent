@@ -76,19 +76,26 @@ pub fn run_cli(args: clap::error::Result<Args>, proc_root: &Path) -> Result<Valu
     let work = std::path::absolute(&args.work)?;
     fs::create_dir_all(&work)?;
     let path = std::env::var_os("PATH");
-    // `setsid(1)` starts the command, so a missing one is refused here, before any session.
+    // `setsid(1)` starts the command, so one it cannot run is refused here, before any session.
+    let runnable = |meta: fs::Metadata| meta.is_file() && meta.mode() & 0o111 != 0;
     let program = Path::new(&args.command[0]);
     let program = if program.components().count() > 1 {
         let program = std::path::absolute(program)?;
-        fs::metadata(&program)
+        let meta = fs::metadata(&program)
             .map_err(|error| Failure(format!("{}: {error}", program.display())))?;
+        if !runnable(meta) {
+            return Err(Failure(format!(
+                "{} is not an executable file",
+                program.display()
+            )));
+        }
         program
     } else {
+        // A relative entry would be read from each session's home, not from here.
         std::env::split_paths(path.as_deref().unwrap_or_default())
+            .filter(|dir| dir.is_absolute())
             .map(|dir| dir.join(program))
-            .find(|found| {
-                fs::metadata(found).is_ok_and(|meta| meta.is_file() && meta.mode() & 0o111 != 0)
-            })
+            .find(|found| fs::metadata(found).is_ok_and(runnable))
             .ok_or_else(|| Failure(format!("{} is not on PATH", program.display())))?
     };
     let session = |name: &str| -> Result<Command, Failure> {
@@ -148,7 +155,10 @@ async fn run(
     });
     tokio::spawn(serve(TcpListener::from_std(listener)?, mock.clone()));
     let mut timed_out = false;
-    let mut version = version.spawn()?;
+    // The command was found before, so a failure here is `setsid(1)`'s own.
+    let mut version = version
+        .spawn()
+        .map_err(|error| io::Error::new(error.kind(), format!("setsid: {error}")))?;
     let stdout = version.stdout.take();
     let mut output = Vec::new();
     let finished = tokio::time::timeout_at(deadline, async {
@@ -508,9 +518,10 @@ fn parse_kib(text: &str, field: &str) -> Option<u64> {
     line.split_whitespace().next()?.parse().ok()
 }
 
-/// Every process in the groups or descended from one, and every process counted in the
-/// last sample that is still the same process (`carried`: pid to start time) with its
-/// descendants, so one that left its group and lost its parent stays counted.
+/// Every process in the groups, whose pid is a group id or descended from one, and every
+/// process counted in the last sample that is still the same process (`carried`: pid to
+/// start time) with its descendants, so one that left its group and lost its parent stays
+/// counted.
 fn members(
     procs: &HashMap<u32, Process>,
     groups: &[u32],
@@ -523,7 +534,11 @@ fn members(
     let mut pending: Vec<u32> = procs
         .iter()
         .filter(|&(pid, process)| {
-            groups.contains(&process.pgrp) || carried.get(pid) == Some(&process.start)
+            // A session is in the runner's group until `setsid(1)` calls `setsid(2)`; its
+            // pid stays reserved whilst it is unreaped or leads a group.
+            groups.contains(&process.pgrp)
+                || groups.contains(pid)
+                || carried.get(pid) == Some(&process.start)
         })
         .map(|(&pid, _)| pid)
         .collect();
