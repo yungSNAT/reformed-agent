@@ -123,6 +123,38 @@ fn install_skill_files_rejects_unsafe_paths() {
 }
 
 #[test]
+fn install_skill_files_keeps_the_installed_skill_when_a_bundle_is_refused() {
+    if run_isolated("install_skill_files_keeps_the_installed_skill_when_a_bundle_is_refused") {
+        return;
+    }
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let skills = tmp.path().join("skills");
+    let installed = skills.join("demo");
+    std::fs::create_dir_all(&installed).expect("create installed");
+    std::fs::write(installed.join("SKILL.md"), "installed").expect("write installed");
+
+    for files in [
+        vec![
+            ("SKILL.md".to_string(), skill_md("")),
+            ("../escape.md".to_string(), Bytes::from_static(b"x")),
+        ],
+        vec![("README.md".to_string(), Bytes::from_static(b"no skill"))],
+    ] {
+        assert!(install_skill_files(&skills, "demo", &files).is_err());
+        assert_eq!(
+            std::fs::read_to_string(installed.join("SKILL.md")).expect("installed kept"),
+            "installed"
+        );
+        let names: Vec<_> = std::fs::read_dir(&skills)
+            .expect("read skills")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect();
+        assert_eq!(names, ["demo"], "no staging folder is left behind");
+    }
+}
+
+#[test]
 fn auto_bootstrap_enabled_respects_env() {
     if run_isolated("auto_bootstrap_enabled_respects_env") {
         return;

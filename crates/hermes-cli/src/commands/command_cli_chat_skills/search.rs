@@ -338,7 +338,7 @@ mod tests {
             output,
             concat!(
                 "Searching registries for: \"report\"...\n",
-                "No tap-backed matches found for \"report\".\n",
+                "No matches found for \"report\" in the multi-registry index, Skills Hub, Skills.sh or skill taps.\n",
             )
         );
     }
@@ -364,7 +364,9 @@ mod tests {
             )
             .await;
             assert!(output.contains(diagnostic), "{output}");
-            assert!(output.ends_with("No tap-backed matches found for \"report\".\n"));
+            assert!(output.ends_with(
+                "No matches found for \"report\" in the multi-registry index, Skills Hub, Skills.sh or skill taps.\n"
+            ));
         }
     }
 
