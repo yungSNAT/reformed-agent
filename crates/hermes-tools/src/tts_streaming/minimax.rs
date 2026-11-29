@@ -134,6 +134,7 @@ impl MiniMaxTtsBackend {
         let api_key = self
             .api_key
             .as_ref()
+            .filter(|key| !key.is_empty())
             .ok_or_else(|| ToolError::ExecutionFailed("MINIMAX_API_KEY not set".into()))?;
         let payload = self.build_payload(text, voice);
 
@@ -148,13 +149,20 @@ impl MiniMaxTtsBackend {
             .map_err(|e| ToolError::ExecutionFailed(format!("MiniMax request failed: {e}")))?;
 
         let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
+        let text = resp.text().await;
         if !status.is_success() {
+            // The key is masked in case the endpoint echoes the Authorization header.
+            let text = text
+                .unwrap_or_default()
+                .replace(api_key.as_str(), "[REDACTED]");
             let detail: String = text.chars().take(500).collect();
             return Err(ToolError::ExecutionFailed(format!(
                 "MiniMax HTTP {status}: {detail}"
             )));
         }
+        let text = text.map_err(|e| {
+            ToolError::ExecutionFailed(format!("MiniMax response read failed: {e}"))
+        })?;
         let body: Value = serde_json::from_str(&text)
             .map_err(|e| ToolError::ExecutionFailed(format!("MiniMax JSON decode failed: {e}")))?;
 
