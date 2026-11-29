@@ -109,7 +109,7 @@ One-shot query:
 hermes-ultra chat --query "summarize this repository"
 ```
 
-A one-shot run (`-z "<prompt>"` or `chat --query`) can be capped for that run alone. `--max-turns <N>` overrides `max_turns` and `HERMES_MAX_TURNS_UNLIMITED`; `--max-cost <USD>` overrides `agent.max_session_cost_usd` and must be a non-negative number. 0 lifts either limit, as it does in config. When a flag's limit stops the run, the reply so far is still printed and stderr names the limit:
+A one-shot run (`-z "<prompt>"` or `chat --query`) can be capped for that run alone. `--max-turns <N>` overrides `max_turns`, `HERMES_MAX_TURNS` and `HERMES_MAX_TURNS_UNLIMITED`; `--max-cost <USD>` overrides `agent.max_session_cost_usd` and must be 0 or a positive number. 0 lifts either limit for the run (config takes 0 for the cost cap, not for `max_turns`). Other commands and slash commands such as `-z "/init"` refuse the flags. When a flag's limit stops the run, the reply so far is still printed and stderr names the limit:
 
 ```bash
 hermes-ultra -z "fix the failing test" --max-turns 20 --max-cost 0.50
@@ -118,9 +118,11 @@ hermes-ultra -z "fix the failing test" --max-turns 20 --max-cost 0.50
 | Exit code | One-shot outcome |
 | --- | --- |
 | 0 | Finished, or stopped by a limit set only in config |
-| 1 | Error, including the flags under `HERMES_ONESHOT_APP_RUNTIME` or `HERMES_QUORUM_AUTO_ARM`, which they do not cover, and `--max-cost` on a run priced at $0 (no known price for the model, or a $0 price), which it could not stop |
+| 1 | Error; the flags outside a query run, on a slash command or under `HERMES_ONESHOT_APP_RUNTIME` or `HERMES_QUORUM_AUTO_ARM`, which they do not cover; or `--max-cost` on a run whose estimated spend stayed $0 (no usage or price reported, or a $0 price), which it could not stop, even when `--max-turns` also stopped it |
 | 2 | Usage error, such as `--max-cost NaN` |
 | 3 | Stopped by `--max-turns` or `--max-cost` |
+
+The cost cap is an estimate from each reply's reported usage and the model's listed price. It is checked after each reply, so spend can pass it by up to one reply; the reply that crosses it is kept and printed. A reply with no usage or no listed price counts as $0, so a run that moves to such a model part way can pass the cap. At 80% of the cap the run switches to the first fallback model (`fallback_model`, `fallback_models` or `HERMES_FALLBACK_MODELS`), or to `openai:gpt-4o-mini` on OpenAI when none is set. A `--max-turns` stop asks the model for a summary in one more request, which the cost cap does not count.
 
 Gateway mode, in the foreground. Without chat platforms the gateway serves only cron jobs and HTTP webhooks; `hermes-ultra gateway setup` enables platforms:
 
