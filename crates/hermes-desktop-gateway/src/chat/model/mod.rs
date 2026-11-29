@@ -264,11 +264,14 @@ impl Chat {
     fn slug_key_vars(&self, slug: &str) -> Option<Vec<&str>> {
         let known = key_vars(slug)?;
         let configured = self.slug_entry(slug).into_iter().flat_map(|(name, c)| {
+            // A key that expanded to nothing comes from the provider's own variables, as a
+            // turn reads it. An empty `${}` stays, to be refused as no variable name.
             let reference = c
                 .api_key
                 .as_deref()
-                .and_then(|literal| literal_source(literal.trim(), self.keys.reference(name)));
-            // An empty `${}` stays, to be refused as no variable name.
+                .map(str::trim)
+                .filter(|literal| !literal.is_empty())
+                .and_then(|literal| literal_source(literal, self.keys.reference(name)));
             reference.into_iter().chain(
                 c.api_key_env
                     .as_deref()
