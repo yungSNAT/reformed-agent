@@ -719,12 +719,12 @@ fn responses_usage(u: &Value) -> UsageStats {
         completion_tokens: output,
         total_tokens: input + output,
         estimated_cost: None,
-        cache_read_tokens: u
+        cache_read_tokens: u // nosemgrep: codacy.yaml.security.hard-coded-tokens
             .pointer("/input_tokens_details/cached_tokens")
             .and_then(Value::as_u64)
             .unwrap_or(0)
             .min(input),
-        cache_write_tokens: 0,
+        cache_write_tokens: 0, // nosemgrep: codacy.yaml.security.hard-coded-tokens
     }
 }
 
