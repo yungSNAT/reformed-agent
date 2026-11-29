@@ -98,6 +98,16 @@ impl Keys {
         self.config_keys.get(name).map(String::as_str)
     }
 
+    /// The changes made so far and the `config.yaml` keys, for one turn to read one generation
+    /// of keys whilst a save, a disconnect or a reload goes on.
+    pub(super) fn snapshot(&self) -> Self {
+        Self {
+            changed: Mutex::new(self.lock().clone()),
+            config_keys: self.config_keys.clone(),
+            ..Self::default()
+        }
+    }
+
     fn names_from_file(&self) -> MutexGuard<'_, BTreeSet<String>> {
         self.from_file.lock().unwrap_or_else(|e| e.into_inner())
     }

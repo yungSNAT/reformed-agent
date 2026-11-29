@@ -144,13 +144,22 @@ impl Chat {
     /// start-up of the turn's provider and of each other route the agent loop may take (a
     /// `provider:model` fallback, the cheap model); an error when a change removed the key the
     /// turn's provider had. A route whose provider's key was removed is dropped: the agent loop
-    /// would send that key from the process environment. A route that reads an entry whose key
-    /// is already set here, the turn provider's first, leaves that key.
+    /// would send that key from the process environment, as is a cheap model whose own
+    /// `api_key_env` changed and still names it. A route that reads an entry whose key is
+    /// already set here, the turn provider's first, leaves that key. One turn reads one copy of
+    /// the keys.
     pub(super) fn turn_config(&self, model: &str) -> Result<Cow<'_, GatewayConfig>, String> {
+        let keys = self.keys.snapshot();
         let resolve = |config: &GatewayConfig| {
             hermes_provider_runtime::resolve_provider_and_model(config, model)
         };
         let (provider, _) = resolve(&self.config);
+        let runtime = hermes_provider_runtime::normalize_runtime_provider_name(&provider);
+        // The entry the turn's build reads.
+        let turn_entry = |config: &GatewayConfig| {
+            hermes_provider_runtime::active_llm_provider_entry(config, &provider, &runtime)
+                .map(|(name, _)| name.clone())
+        };
         let mut config = Cow::Borrowed(&self.config);
         // The entries whose key is set here, the turn provider's first. A route that reads one
         // (`minimax-cn` reads `minimax`'s) leaves it: its variables, in another order, may give
@@ -158,7 +167,7 @@ impl Chat {
         let mut taken = vec![self
             .slug_entry(&provider)
             .map_or_else(|| provider.clone(), |(name, _)| name.clone())];
-        if let Some((name, key)) = self.changed_key(&provider)? {
+        if let Some((name, key)) = self.changed_key(&keys, &provider)? {
             set_key(config.to_mut(), name, key);
         }
         // A route with no provider part goes to the turn's provider.
@@ -177,20 +186,24 @@ impl Chat {
             .and_then(|cheap| cheap.provider.as_deref())
             .map(|p| (None, p));
         for (route, route_provider) in routes.chain(cheap) {
-            match self.changed_key(route_provider.trim()) {
+            match self.changed_key(&keys, route_provider.trim()) {
                 Ok(None) => {}
-                // An entry added for a route must not move a model with no provider part.
+                // An entry added for a route must not move a model with no provider part, nor
+                // become the entry the turn's build reads (`kimi` for `kimi-coding-cn`, whose own
+                // entry is named in another case).
                 Ok(Some((name, key))) => {
                     if !taken.contains(&name) {
                         let added = !config.llm_providers.contains_key(&name);
                         set_key(config.to_mut(), name.clone(), key);
-                        if added && resolve(config.as_ref()).0 != provider {
+                        let moved = resolve(config.as_ref()).0 != provider
+                            || turn_entry(config.as_ref()).as_ref() == Some(&name);
+                        if added && moved {
                             config.to_mut().llm_providers.remove(&name);
                         }
                         taken.push(name.clone());
                     }
                     if route.is_none() {
-                        self.cheap_reads_entry(&mut config, &name);
+                        Self::cheap_reads_entry(&keys, &mut config, &name);
                     }
                 }
                 Err(_) => {
@@ -205,13 +218,22 @@ impl Chat {
                 }
             }
         }
+        // A cheap model's own `api_key_env` changed since start-up and still named: the agent
+        // loop would send its start-up value, or a removed key, from the process environment.
+        let cheap = config.smart_model_routing.cheap_model.as_ref();
+        let stale = cheap
+            .and_then(|cheap| cheap.api_key_env.as_deref())
+            .is_some_and(|var| keys.changed(var.trim()));
+        if stale {
+            config.to_mut().smart_model_routing.cheap_model = None;
+        }
         Ok(config)
     }
 
     /// Clears the cheap model's own `api_key_env`, which the agent loop reads from the process
     /// environment before the entry, when it names a variable changed since start-up whose key
     /// the cheap provider's entry `name` now holds.
-    fn cheap_reads_entry(&self, config: &mut Cow<'_, GatewayConfig>, name: &str) {
+    fn cheap_reads_entry(keys: &Keys, config: &mut Cow<'_, GatewayConfig>, name: &str) {
         let cheap = config.smart_model_routing.cheap_model.as_ref();
         let var = cheap
             .and_then(|c| c.api_key_env.as_deref())
@@ -220,9 +242,8 @@ impl Chat {
             .llm_providers
             .get(name)
             .and_then(|c| c.api_key.as_deref());
-        let clear = self.keys.changed(var)
-            && self
-                .keys
+        let clear = keys.changed(var)
+            && keys
                 .value(var)
                 .is_some_and(|key| held == Some(key.as_str()));
         if clear {
@@ -234,7 +255,7 @@ impl Chat {
 
     /// A change since start-up to `provider`'s key: the entry a turn's build reads and the key
     /// now, `None` when no change applies, or an error when the change removed the key it had.
-    fn changed_key(&self, provider: &str) -> Result<Option<(String, String)>, String> {
+    fn changed_key(&self, keys: &Keys, provider: &str) -> Result<Option<(String, String)>, String> {
         let entry = self.slug_entry(provider);
         let mut vars: Vec<&str> = entry
             .and_then(|(_, c)| c.api_key_env.as_deref())
@@ -253,7 +274,7 @@ impl Chat {
         if !literal.is_empty() {
             match literal_source(
                 literal,
-                entry.and_then(|(name, _)| self.keys.config_key(name)),
+                entry.and_then(|(name, _)| keys.config_key(name)),
                 &vars,
             ) {
                 Some(var) if reference(literal).is_some() => vars.insert(0, var),
@@ -261,10 +282,10 @@ impl Chat {
                 None => return Ok(None),
             }
         }
-        if !vars.iter().any(|var| self.keys.changed(var)) {
+        if !vars.iter().any(|var| keys.changed(var)) {
             return Ok(None);
         }
-        let Some(key) = vars.iter().find_map(|var| self.keys.value(var)) else {
+        let Some(key) = vars.iter().find_map(|var| keys.value(var)) else {
             if vars.iter().any(|var| std::env::var_os(var).is_some()) {
                 return Err(format!(
                     "No API key for provider '{provider}': it was disconnected."
