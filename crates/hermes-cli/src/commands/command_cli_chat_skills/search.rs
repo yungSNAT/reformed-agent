@@ -48,11 +48,7 @@ pub(super) async fn search<T: SkillTapSource>(
         Ok(resp) if resp.status().is_success() => {
             if let Ok(data) = resp.json::<serde_json::Value>().await {
                 if let Some(results) = data.get("results").and_then(|r| r.as_array()) {
-                    if results.is_empty() {
-                        if !displayed_results {
-                            display(format_args!("No skills found matching \"{}\".", query));
-                        }
-                    } else {
+                    if !results.is_empty() {
                         displayed_results = true;
                         display(format_args!("\nLegacy Skills Hub matches:"));
                         for skill in results {
