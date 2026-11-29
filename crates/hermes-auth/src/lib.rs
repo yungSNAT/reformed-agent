@@ -947,8 +947,8 @@ mod tests {
 
     #[test]
     fn a_token_never_shows_in_a_decrypted_store_parse_error() {
-        let key = [7u8; TOKEN_STORE_KEY_BYTES];
-        let nonce = [9u8; TOKEN_STORE_NONCE_BYTES];
+        let key: [u8; TOKEN_STORE_KEY_BYTES] = rand::random();
+        let nonce: [u8; TOKEN_STORE_NONCE_BYTES] = rand::random();
         let token = format!("store-decrypted-{}", "8".repeat(12));
         let plaintext = serde_json::json!({ "anthropic": token }).to_string();
         let ciphertext = Aes256Gcm::new_from_slice(&key)
