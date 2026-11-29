@@ -240,7 +240,10 @@ fn a_key_written_out_in_config_yaml_is_not_shadowed_by_a_saved_one() {
     let chat = xiaomi_chat(dir.path(), json!({"api_key": "written-key"}));
     let (code, message) = chat.save_key("xiaomi", "saved-key").unwrap_err();
     assert_eq!(code, CONFIGURED_IN_FILE);
-    assert!(message.contains("config.yaml"), "{message}");
+    assert!(
+        message.contains("is set outside this profile's .env (config.yaml"),
+        "{message}"
+    );
     let env = std::fs::read_to_string(dir.path().join(".env")).unwrap();
     assert_eq!(env, "OTHER_KEY=keep-me\n");
     let config = chat.turn_config("xiaomi:m").unwrap();
