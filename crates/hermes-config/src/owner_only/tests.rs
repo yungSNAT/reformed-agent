@@ -126,14 +126,25 @@ fn a_folder_whose_owner_cannot_be_replaced_is_an_error_naming_the_owner() {
     let folder = dir.path().join("sessions");
     std::fs::create_dir(&folder).unwrap();
     let user = windows::current_user().unwrap();
-    // SYSTEM, not Administrators: an elevated run is in Administrators, and
-    // hosted CI let it replace that owner (windows-test at da1fc2aa).
+    // SYSTEM, not Administrators: an elevated run is in Administrators.
     if !give_to(&folder, "S-1-5-18") {
         return;
     }
     // The current user may rewrite the DACL but not take ownership.
     let only = format!("*{user}:(RC,RA,WDAC)");
     icacls(&folder, &["/inheritance:r", "/grant:r", &only]);
+    // A run holding the restore privilege, as hosted CI does, may replace
+    // any owner (windows-test at da1fc2aa and 834870f7), so the case cannot
+    // be built there.
+    if windows::open(
+        &folder,
+        windows_sys::Win32::Storage::FileSystem::WRITE_OWNER,
+    )
+    .is_ok()
+    {
+        icacls(&folder, &["/grant", &format!("*{user}:(F)")]);
+        return;
+    }
     let before = sddl_of(&folder);
 
     let refused = create_dir_owner_only(&folder);
