@@ -148,11 +148,11 @@ fn take_one(
 }
 
 /// One entry of a folder listing.
-struct Entry {
-    name: OsString,
-    id: i64,
+pub(in crate::owner_only) struct Entry {
+    pub(in crate::owner_only) name: OsString,
+    pub(in crate::owner_only) id: i64,
     /// A folder that is no reparse point, as the listing saw it.
-    folder: bool,
+    pub(in crate::owner_only) folder: bool,
 }
 
 /// What the folder `dir` is open on holds, read through that handle, so a
@@ -162,8 +162,6 @@ fn list(dir: &File) -> io::Result<Vec<Entry>> {
     // 8-byte aligned, as FILE_ID_BOTH_DIR_INFO must be.
     let mut buf = vec![0u64; 8192];
     let size = size_of_val(buf.as_slice());
-    let name_at = std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileName);
-    let overrun = || io::Error::other("a folder listing ran past its buffer");
     let mut class = FileIdBothDirectoryRestartInfo;
     let mut entries = Vec::new();
     loop {
@@ -186,47 +184,50 @@ fn list(dir: &File) -> io::Result<Vec<Entry>> {
         }
         // Later calls go on from the last entry returned.
         class = FileIdBothDirectoryInfo;
-        let bytes = buf.as_ptr().cast::<u8>();
-        let mut at = 0;
-        loop {
-            if at + name_at > size {
-                return Err(overrun());
-            }
-            // SAFETY: the record's fixed part lies within `buf`, checked
-            // above; it is copied out, so its alignment does not matter.
-            let info = unsafe {
-                bytes
-                    .add(at)
-                    .cast::<FILE_ID_BOTH_DIR_INFO>()
-                    .read_unaligned()
-            };
-            let len = info.FileNameLength as usize / 2;
-            if at + name_at + len * 2 > size {
-                return Err(overrun());
-            }
-            let name: Vec<u16> = (0..len)
-                // SAFETY: the name's FileNameLength bytes lie within
-                // `buf`, checked above; each unit is copied out.
-                .map(|i| unsafe {
-                    bytes
-                        .add(at + name_at)
-                        .cast::<u16>()
-                        .add(i)
-                        .read_unaligned()
-                })
-                .collect();
-            if name != [0x2e] && name != [0x2e, 0x2e] {
-                entries.push(Entry {
-                    name: OsString::from_wide(&name),
-                    id: info.FileId,
-                    folder: info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY != 0
-                        && info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0,
-                });
-            }
-            match info.NextEntryOffset {
-                0 => break,
-                next => at += next as usize,
-            }
+        let bytes: Vec<u8> = buf.iter().flat_map(|word| word.to_ne_bytes()).collect();
+        records(&bytes, &mut entries)?;
+    }
+}
+
+/// Adds the FILE_ID_BOTH_DIR_INFO records of one listing call, `bytes`, to
+/// `entries`. Each field used is read singly and only from within `bytes`,
+/// so a record near the end, or an offset or length past it, cannot make a
+/// read overrun; it is an error.
+pub(in crate::owner_only) fn records(bytes: &[u8], entries: &mut Vec<Entry>) -> io::Result<()> {
+    use std::mem::offset_of;
+    type Info = FILE_ID_BOTH_DIR_INFO;
+    let read = |at: usize, len: usize| {
+        at.checked_add(len)
+            .and_then(|end| bytes.get(at..end))
+            .ok_or_else(|| io::Error::other("a folder listing ran past its buffer"))
+    };
+    let word = |at: usize| -> io::Result<u32> {
+        let mut word = [0; 4];
+        word.copy_from_slice(read(at, 4)?);
+        Ok(u32::from_ne_bytes(word))
+    };
+    let mut at = 0usize;
+    loop {
+        let next = word(at + offset_of!(Info, NextEntryOffset))?;
+        let attributes = word(at + offset_of!(Info, FileAttributes))?;
+        let name_len = word(at + offset_of!(Info, FileNameLength))? as usize;
+        let mut id = [0; 8];
+        id.copy_from_slice(read(at + offset_of!(Info, FileId), 8)?);
+        let name: Vec<u16> = read(at + offset_of!(Info, FileName), name_len)?
+            .chunks_exact(2)
+            .map(|unit| u16::from_ne_bytes([unit[0], unit[1]]))
+            .collect();
+        if name != [0x2e] && name != [0x2e, 0x2e] {
+            entries.push(Entry {
+                name: OsString::from_wide(&name),
+                id: i64::from_ne_bytes(id),
+                folder: attributes & FILE_ATTRIBUTE_DIRECTORY != 0
+                    && attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+            });
+        }
+        match next {
+            0 => return Ok(()),
+            next => at += next as usize,
         }
     }
 }

@@ -582,3 +582,47 @@ fn a_folder_longer_than_one_listing_call_is_narrowed_throughout() {
         .collect();
     assert!(left_open.is_empty(), "not narrowed: {left_open:?}");
 }
+
+#[test]
+fn a_listing_record_is_read_only_from_within_its_buffer() {
+    use std::mem::offset_of;
+    use windows_sys::Win32::Storage::FileSystem::FILE_ID_BOTH_DIR_INFO as Info;
+    let set = |bytes: &mut [u8], at: usize, value: &[u8]| {
+        bytes[at..at + value.len()].copy_from_slice(value);
+    };
+    // One record named `a` that ends where the buffer ends, 106 bytes in,
+    // short of the 112 bytes the whole structure takes.
+    let name_at = offset_of!(Info, FileName);
+    let mut bytes = vec![0u8; name_at + 2];
+    set(
+        &mut bytes,
+        offset_of!(Info, FileNameLength),
+        &2u32.to_ne_bytes(),
+    );
+    set(&mut bytes, offset_of!(Info, FileId), &7i64.to_ne_bytes());
+    set(&mut bytes, name_at, &u16::from(b'a').to_ne_bytes());
+    let mut entries = Vec::new();
+
+    windows::records(&bytes, &mut entries).unwrap();
+
+    assert_eq!(entries.len(), 1);
+    assert_eq!((entries[0].name.to_str(), entries[0].id), (Some("a"), 7));
+    // A name said to run past the buffer, or a next record that would.
+    set(
+        &mut bytes,
+        offset_of!(Info, FileNameLength),
+        &4u32.to_ne_bytes(),
+    );
+    assert!(windows::records(&bytes, &mut Vec::new()).is_err());
+    set(
+        &mut bytes,
+        offset_of!(Info, FileNameLength),
+        &2u32.to_ne_bytes(),
+    );
+    set(
+        &mut bytes,
+        offset_of!(Info, NextEntryOffset),
+        &8u32.to_ne_bytes(),
+    );
+    assert!(windows::records(&bytes, &mut Vec::new()).is_err());
+}
