@@ -128,8 +128,11 @@ pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), ConfigError> 
     atomic_write_bytes_with_mode(path, bytes, AtomicWriteMode::PreserveExisting, None)
 }
 
-/// Atomically write private bytes (`0o600` on Unix) to `path`, keeping a
-/// symlinked store linked whilst refusing a link whose target folder is missing.
+/// Atomically write private bytes to `path`, keeping a symlinked store linked
+/// whilst refusing a link whose target folder is missing. The file is
+/// owner-only from creation (`0o600` on Unix; on Windows the DACL of
+/// [`crate::owner_only`]), and a looser file it replaces, or a link's target,
+/// ends owner-only too.
 pub fn atomic_write_owner_only(path: &Path, bytes: &[u8]) -> Result<(), ConfigError> {
     atomic_write_bytes_with_mode(path, bytes, AtomicWriteMode::OwnerOnly, None)
 }
@@ -440,11 +443,11 @@ fn atomic_write_bytes_with_mode(
             }
         }
         drop(held.take());
-        replace_temp_file(
-            &tmp_path,
-            target,
-            matches!(mode, AtomicWriteMode::NoFollowExisting(_)),
-        )?;
+        // On Windows an owner-only file is renamed into place with its own
+        // DACL: ReplaceFileW, or a copy, would keep the replaced file's.
+        let plain_rename = matches!(mode, AtomicWriteMode::NoFollowExisting(_))
+            || (cfg!(windows) && matches!(mode, AtomicWriteMode::OwnerOnly));
+        replace_temp_file(&tmp_path, target, plain_rename)?;
         #[cfg(unix)]
         if matches!(mode, AtomicWriteMode::OwnerOnly) {
             use std::os::unix::fs::PermissionsExt;
@@ -494,14 +497,18 @@ fn create_temp_file(
             options.mode(existing.permissions().mode() & 0o777);
         }
     }
+    #[cfg(windows)]
+    if owner_only {
+        return crate::owner_only::create_new(tmp_path);
+    }
     #[cfg(not(unix))]
     let _ = (target, owner_only);
     options.open(tmp_path)
 }
 
-fn replace_temp_file(tmp_path: &Path, path: &Path, no_follow: bool) -> Result<(), ConfigError> {
+fn replace_temp_file(tmp_path: &Path, path: &Path, plain_rename: bool) -> Result<(), ConfigError> {
     #[cfg(windows)]
-    if !no_follow
+    if !plain_rename
         && std::fs::symlink_metadata(path)
             .is_ok_and(|meta| !meta.file_type().is_symlink() && meta.is_file())
         && replace_file_keeping_acl(tmp_path, path)
@@ -510,7 +517,7 @@ fn replace_temp_file(tmp_path: &Path, path: &Path, no_follow: bool) -> Result<()
     }
     match std::fs::rename(tmp_path, path) {
         Ok(()) => Ok(()),
-        Err(err) if !no_follow && is_cross_device_rename_error(&err) => {
+        Err(err) if !plain_rename && is_cross_device_rename_error(&err) => {
             std::fs::copy(tmp_path, path).map_err(io_to_config_error)?;
             let _ = std::fs::remove_file(tmp_path);
             Ok(())
