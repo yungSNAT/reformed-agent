@@ -10,7 +10,12 @@
 //!
 //! shortcut: only the exact text is matched. A copy that was encoded (base64,
 //! percent-encoding of reserved characters) or split across arguments is not
-//! found; catching those needs a decoder per encoding.
+//! found; catching those needs a decoder per encoding. Four credential files
+//! are read without registering what they hold: the Lumio token
+//! (`hermes-cli` `lumio.rs`, `load_token`), a Weixin account token
+//! (`main/auth_providers.rs`, `load_persisted_weixin_token`), the Skills Hub
+//! token (`command_cli_chat_skills/publish.rs`) and a Vertex service account
+//! file with its private key (`hermes-agent` `vertex/credentials.rs`).
 //!
 //! Other credential-name rules serve other purposes: the import filter in
 //! `hermes-cli` (`agent_import.rs`), the gateway's agent cache key and the

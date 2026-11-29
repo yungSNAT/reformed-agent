@@ -515,6 +515,16 @@ impl AgentLoop {
                 return None;
             }
         };
+        // Before first use and before the write, which can fail and leave
+        // the token in memory only.
+        let register = |field: &str, token: &str| {
+            let label = format!("auth.tokens.{provider_key}.{field}");
+            hermes_core::secret_values::register_credential(&label, token);
+        };
+        register("access_token", &refreshed.access_token);
+        if let Some(refresh) = refreshed.refresh_token.as_deref() {
+            register("refresh_token", refresh);
+        }
         let access_token = refreshed.access_token.clone();
         if let Ok(mut unsaved) = UNSAVED_OAUTH_CREDENTIALS.lock() {
             // After an earlier exchange that was not written either, the
