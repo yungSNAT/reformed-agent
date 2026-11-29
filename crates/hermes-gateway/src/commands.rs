@@ -587,13 +587,7 @@ Quality bar:
 - Do not write a router/index/hub skill that only points at other skills.
 - Larger scripts/parsers belong in `scripts/`, references go in `references/`, and templates go in `templates/`."###;
 
-fn build_learn_prompt(lesson: &str) -> String {
-    let lesson = lesson.trim();
-    let source = if lesson.is_empty() {
-        "the workflow we just went through in this conversation"
-    } else {
-        lesson
-    };
+fn build_learn_prompt(source: &str) -> String {
     format!(
         "[/learn] The user wants you to learn a reusable skill from the source(s) they described and save it.\n\n\
 What to learn from:\n{source}\n\n\
