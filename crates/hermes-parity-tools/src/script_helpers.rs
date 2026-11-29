@@ -293,8 +293,9 @@ pub(crate) fn run_process(
 
 /// `bash` as a shell finds it on PATH. Windows searches its system folder
 /// before PATH, and WSL installs a `bash.exe` there, so on Windows take the
-/// first `bash.exe` on PATH. This helps only when a folder holding
-/// `bash.exe` (Git's `usr\bin`, or MSYS2's) is on PATH.
+/// first `bash.exe` on PATH outside the system folder. This helps only when
+/// another folder holding `bash.exe` (Git's `usr\bin`, or MSYS2's) is on
+/// PATH; otherwise the caller starts bare `bash`, WSL's where it is installed.
 pub(crate) fn bash() -> String {
     #[cfg(windows)]
     let path = std::env::var_os("PATH");
@@ -305,11 +306,16 @@ pub(crate) fn bash() -> String {
 
 /// The first `bash.exe` in an absolute `path` entry for which `is_file`
 /// holds, else `bash`. Empty and relative entries are skipped, so a
-/// `bash.exe` in the current folder is never chosen.
+/// `bash.exe` in the current folder is never chosen, and so is any
+/// `System32` entry, which holds WSL's launcher.
 fn bash_on_path(path: Option<&std::ffi::OsStr>, is_file: impl Fn(&Path) -> bool) -> String {
     path.and_then(|path| {
         std::env::split_paths(path)
             .filter(|dir| dir.is_absolute())
+            .filter(|dir| {
+                !dir.file_name()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("System32"))
+            })
             .map(|dir| dir.join("bash.exe"))
             .find(|exe| is_file(exe))
     })
