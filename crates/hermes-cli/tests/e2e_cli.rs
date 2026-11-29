@@ -989,6 +989,12 @@ async fn e2e_cli_max_turns_counts_execute_code_only_turns() {
     .await;
     assert_eq!(output.status.code(), Some(3), "{output:?}");
     assert_eq!(last_stderr_line(&output), "Stopped: --max-turns 2 reached.");
+    // The call must be dispatched: an invalid-tool turn is never refunded, so it would
+    // pass without the counted line.
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("execute_code"),
+        "{output:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
