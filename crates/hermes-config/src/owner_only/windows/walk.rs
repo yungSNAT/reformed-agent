@@ -328,19 +328,22 @@ fn narrow_within(
             Err(err) if vanished(dir, entry.id, &err, *left).map_err(|e| at(shown, e))? => continue,
             Err(err) => return Err(at(&path, err)),
         };
-        let kind = opened.metadata().map_err(|err| at(&path, err))?.file_type();
-        if kind.is_symlink() {
+        let meta = opened.metadata().map_err(|err| at(&path, err))?;
+        if meta.file_type().is_symlink() {
             continue;
         }
+        // Entered only as `count` enters it: a folder that is no reparse
+        // point, as the listing saw it and as its handle shows it now.
+        let folder = meta.is_dir() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0;
         let identity = crate::file_identity_from_file(&opened)
             .ok_or_else(|| at(&path, io::Error::other("its file id could not be read")))?;
-        if identity.file != entry.id as u64 {
+        if identity.file != entry.id as u64 || folder != entry.folder {
             return Err(at(
                 &path,
                 io::Error::other("it changed whilst its folder was walked"),
             ));
         }
-        if !kind.is_dir() && identity.links > 1 {
+        if !meta.is_dir() && identity.links > 1 {
             return Err(at(
                 &path,
                 io::Error::other(format!(
@@ -349,18 +352,14 @@ fn narrow_within(
                 )),
             ));
         }
-        let list_too = if kind.is_dir() {
-            FILE_LIST_DIRECTORY
-        } else {
-            0
-        };
+        let list_too = if folder { FILE_LIST_DIRECTORY } else { 0 };
         let narrowing = Narrowing::start(&path, &opened, user, |access| {
             open_by_id(dir, entry.id, access | list_too)
         })?;
-        if kind.is_dir() {
+        if folder {
             narrow_within(&narrowing.file, &path, user, ours, depth + 1, walk, left)?;
         }
-        narrowing.finish(if kind.is_dir() { ours.1 } else { ours.0 })?;
+        narrowing.finish(if meta.is_dir() { ours.1 } else { ours.0 })?;
     }
     Ok(())
 }
