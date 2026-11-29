@@ -48,7 +48,9 @@ impl<'a> Narrowing<'a> {
         user: &str,
         reopen: impl FnOnce(u32) -> io::Result<File>,
     ) -> io::Result<Self> {
-        let owner = sid_string(Current::read(opened).map_err(|err| at(path, err))?.owner)?;
+        let owner = Current::read(opened)
+            .and_then(|held| sid_string(held.owner))
+            .map_err(|err| at(path, err))?;
         let take = owner != user;
         let mut access = READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES;
         if take {
@@ -56,7 +58,9 @@ impl<'a> Narrowing<'a> {
         }
         // SetSecurityInfo passes a folder's inheritable entries on to what
         // it holds, walking it itself, unless the handle was opened with
-        // MAXIMUM_ALLOWED. The walk narrows each entry itself, so only this
+        // MAXIMUM_ALLOWED; what it decides on is the rights the handle was
+        // granted, and that it stops is shown only for a handle granted
+        // every right. The walk narrows each entry itself, so only this
         // one may change, even if the folder has since become a junction.
         // The rights named above are still required: an open that cannot
         // have all of them fails.
@@ -327,7 +331,11 @@ fn narrow_within(
         let path = shown.join(&entry.name);
         let opened = match open_by_id(dir, entry.id, READ_CONTROL | FILE_READ_ATTRIBUTES) {
             Ok(opened) => opened,
-            Err(err) if vanished(dir, entry.id, &err, *left).map_err(|e| at(shown, e))? => continue,
+            Err(err)
+                if vanished(dir, entry.id, &err, walk.entries).map_err(|e| at(shown, e))? =>
+            {
+                continue
+            }
             Err(err) => return Err(at(&path, err)),
         };
         let meta = opened.metadata().map_err(|err| at(&path, err))?;

@@ -133,8 +133,9 @@ fn a_folder_whose_owner_cannot_be_replaced_is_an_error_naming_the_owner() {
         return;
     }
     // The current user may list and rewrite the DACL but not take ownership,
-    // so only the owner request can be refused.
-    let only = format!("*{user}:(RC,RA,WDAC,RD)");
+    // so only the owner request can be refused; every open also asks for
+    // SYNCHRONIZE.
+    let only = format!("*{user}:(RC,RA,WDAC,RD,S)");
     icacls(&folder, &["/inheritance:r", "/grant:r", &only]);
     let before = sddl_of(&folder);
 
@@ -465,6 +466,54 @@ fn narrowing_a_folder_leaves_what_it_holds_to_the_walk() {
         before,
         "the folder's new entries were propagated to what it holds"
     );
+}
+
+#[test]
+fn narrowing_a_folder_granted_only_the_rights_it_names_leaves_what_it_holds_alone() {
+    use windows_sys::Win32::Storage::FileSystem::FILE_WRITE_DATA;
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("sessions");
+    let held = folder.join("old.md");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(&held, "x").unwrap();
+    let user = windows::current_user().unwrap();
+    // Its own entries, which it keeps when the folder stops passing any on.
+    icacls(
+        &held,
+        &["/grant", &format!("*{user}:(F)"), "*S-1-5-32-546:(R)"],
+    );
+    // Another account's folder granting the user only what narrowing asks
+    // for, so MAXIMUM_ALLOWED adds to the named rights at most the DELETE
+    // its parent's grant gives.
+    if !give_to(&folder, "S-1-5-18") {
+        return;
+    }
+    let only = format!("*{user}:(RC,RA,WDAC,WO,RD,S)");
+    icacls(&folder, &["/inheritance:r", "/grant:r", &only]);
+    let before = sddl_of(&held);
+    assert!(before.contains(";;;BG)"), "{before}");
+
+    // Hosted CI's run is granted rights the DACL withholds, as the 2 tests
+    // above find, so the case cannot be built there.
+    if windows::open(&folder, FILE_WRITE_DATA).is_ok() {
+        icacls(&folder, &["/grant", &format!("*{user}:(F)")]);
+        return;
+    }
+
+    narrow_alone(&folder);
+
+    assert_owner_only(&folder);
+    assert_eq!(
+        sddl_of(&held),
+        before,
+        "the folder's new entries were propagated to what it holds"
+    );
+}
+
+#[test]
+fn a_sid_that_is_not_set_is_an_error() {
+    let err = windows::sid_string(std::ptr::null_mut()).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData, "{err}");
 }
 
 #[test]

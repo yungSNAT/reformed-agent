@@ -882,7 +882,6 @@ fn grant_guests_read(path: &Path) {
     assert!(crate::owner_only::sddl_of(path).contains(";;;BG)"));
 }
 
-#[cfg(windows)]
 #[test]
 fn owner_only_write_creates_an_owner_only_file() {
     let dir = tempfile::tempdir().unwrap();
