@@ -9,6 +9,11 @@ use tokio::process::{Child, Command};
 #[cfg(unix)]
 pub(super) struct ProcessTree {
     pgid: libc::pid_t,
+    /// Sessions a member started, as `script` does for a PTY command: found
+    /// whilst the leader's parent is still a member, and kept so they are
+    /// still ended once that parent has gone.
+    #[cfg(target_os = "linux")]
+    sessions: std::sync::Mutex<Vec<libc::pid_t>>,
 }
 
 #[cfg(windows)]
@@ -28,6 +33,8 @@ pub(super) fn spawn(cmd: &mut Command) -> io::Result<(Child, ProcessTree)> {
         child,
         ProcessTree {
             pgid: pid as libc::pid_t,
+            #[cfg(target_os = "linux")]
+            sessions: Default::default(),
         },
     ))
 }
@@ -129,7 +136,7 @@ impl ProcessTree {
     pub(super) async fn has_ended(&self) -> bool {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         for _ in 0..40 {
-            if group_has_exited(self.pgid) {
+            if group_has_exited(self.pgid) && self.sessions_ended() {
                 return true;
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -138,6 +145,9 @@ impl ProcessTree {
     }
 
     fn signal(&self, signal: libc::c_int) -> io::Result<()> {
+        // First, whilst `script` still runs and so names its session's leader.
+        #[cfg(target_os = "linux")]
+        self.signal_sessions(signal);
         // SAFETY: kill(2) with a negative pid signals a process group and
         // touches no memory.
         if unsafe { libc::kill(-self.pgid, signal) } == 0 {
@@ -155,6 +165,104 @@ impl ProcessTree {
         }
         Err(err)
     }
+
+    /// Signals each process group live in a session a member started, such
+    /// as a `nohup` grandchild of a PTY command, which the terminal's hangup
+    /// does not end. A group is signalled only whilst a live member is seen in
+    /// it, which keeps its id from being reused. The tree's own group gives
+    /// `signal`'s result.
+    #[cfg(target_os = "linux")]
+    fn signal_sessions(&self, signal: libc::c_int) {
+        let Some(procs) = proc_stats() else { return };
+        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let members: Vec<libc::pid_t> = procs
+            .iter()
+            .filter(|p| p.pgrp == self.pgid)
+            .map(|p| p.pid)
+            .collect();
+        for leader in procs
+            .iter()
+            .filter(|p| p.pid == p.session && members.contains(&p.ppid))
+        {
+            if !sessions.contains(&leader.session) {
+                sessions.push(leader.session);
+            }
+        }
+        let mut groups: Vec<libc::pid_t> = procs
+            .iter()
+            .filter(|p| p.live && sessions.contains(&p.session))
+            .map(|p| p.pgrp)
+            .collect();
+        groups.sort_unstable();
+        groups.dedup();
+        for group in groups {
+            // SAFETY: kill(2) with a negative pid signals a process group and
+            // touches no memory.
+            unsafe { libc::kill(-group, signal) };
+        }
+    }
+
+    /// Whether no live process is left in the sessions members started.
+    /// False when `/proc` cannot be listed.
+    #[cfg(target_os = "linux")]
+    fn sessions_ended(&self) -> bool {
+        let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        sessions.is_empty()
+            || proc_stats().is_some_and(|procs| {
+                !procs
+                    .iter()
+                    .any(|p| p.live && sessions.contains(&p.session))
+            })
+    }
+
+    /// Sessions are tracked only on Linux.
+    #[cfg(target_os = "macos")]
+    fn sessions_ended(&self) -> bool {
+        true
+    }
+}
+
+/// The fields of `/proc/<pid>/stat` a process tree needs.
+#[cfg(target_os = "linux")]
+struct ProcStat {
+    pid: libc::pid_t,
+    ppid: libc::pid_t,
+    pgrp: libc::pid_t,
+    session: libc::pid_t,
+    /// Neither a zombie nor dead.
+    live: bool,
+}
+
+/// Every process `/proc` lists whose stat can be read; None when `/proc`
+/// cannot be listed.
+#[cfg(target_os = "linux")]
+fn proc_stats() -> Option<Vec<ProcStat>> {
+    let stats = std::fs::read_dir("/proc")
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let pid = entry.file_name().to_str()?.parse().ok()?;
+            parse_proc_stat(pid, &std::fs::read(entry.path().join("stat")).ok()?)
+        })
+        .collect();
+    Some(stats)
+}
+
+/// Parses `pid (comm) state ppid pgrp session ...`, reading only the ASCII
+/// suffix after the last `)`, since `comm` may hold spaces, `)` and raw bytes.
+#[cfg(target_os = "linux")]
+fn parse_proc_stat(pid: libc::pid_t, stat: &[u8]) -> Option<ProcStat> {
+    let close = stat.iter().rposition(|&byte| byte == b')')?;
+    let suffix = std::str::from_utf8(&stat[close + 1..]).ok()?;
+    let mut fields = suffix.split_whitespace();
+    let state = fields.next()?;
+    Some(ProcStat {
+        pid,
+        ppid: fields.next()?.parse().ok()?,
+        pgrp: fields.next()?.parse().ok()?,
+        session: fields.next()?.parse().ok()?,
+        live: !matches!(state, "Z" | "X" | "x"),
+    })
 }
 
 /// Whether every process left in group `pgid` is a zombie or in exit, which
@@ -260,22 +368,7 @@ pub(super) fn group_has_exited(pgid: libc::pid_t) -> bool {
 /// bytes in `comm` never hide group exit; fails closed on malformed fields.
 #[cfg(target_os = "linux")]
 fn proc_stat_live_in_group(stat: &[u8], pgid: libc::pid_t) -> bool {
-    // `pid (comm) state ppid pgrp ...`; `comm` may hold spaces, `)` and raw bytes.
-    let Some(close) = stat.iter().rposition(|&byte| byte == b')') else {
-        return true;
-    };
-    let Ok(suffix) = std::str::from_utf8(&stat[close + 1..]) else {
-        return true;
-    };
-    let mut fields = suffix.split_whitespace();
-    let (Some(state), Some(_ppid), Some(pgrp)) = (fields.next(), fields.next(), fields.next())
-    else {
-        return true;
-    };
-    let Ok(member_pgrp) = pgrp.parse::<libc::pid_t>() else {
-        return true;
-    };
-    member_pgrp == pgid && !matches!(state, "Z" | "X" | "x")
+    parse_proc_stat(0, stat).is_none_or(|member| member.pgrp == pgid && member.live)
 }
 
 #[cfg(all(target_os = "linux", test))]
