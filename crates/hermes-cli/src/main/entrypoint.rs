@@ -200,6 +200,7 @@ async fn run_main() {
     let global_provider_override = cli.provider.clone();
     let global_allow_tools_override = cli.allow_tools;
     let run_limits = cli.run_limits;
+    run_limits.install();
     let oneshot_auth_model_hint = global_model_override.clone().or_else(|| {
         load_config(cli.config_dir.as_deref())
             .ok()
@@ -275,7 +276,6 @@ async fn run_main() {
             global_model_override.clone(),
             global_provider_override.clone(),
             global_allow_tools_override,
-            run_limits,
         )
         .await;
         if let Err(err) = &result {
@@ -318,7 +318,6 @@ async fn run_main() {
                     global_model_override.clone(),
                     global_provider_override.clone(),
                     global_allow_tools_override,
-                    run_limits,
                 )
                 .await;
                 if let Err(retry_err) = &result {
@@ -375,7 +374,6 @@ async fn run_main() {
                                     global_model_override.clone(),
                                     global_provider_override.clone(),
                                     global_allow_tools_override,
-                                    run_limits,
                                 )
                                 .await;
                             }
@@ -425,7 +423,6 @@ async fn run_main() {
                             global_model_override.clone(),
                             global_provider_override.clone(),
                             global_allow_tools_override,
-                            run_limits,
                         )
                         .await
                         .map(exit_on_run_limit)
@@ -440,7 +437,6 @@ async fn run_main() {
                     global_model_override.clone(),
                     global_provider_override.clone(),
                     global_allow_tools_override,
-                    run_limits,
                 )
                 .await
                 .map(exit_on_run_limit)

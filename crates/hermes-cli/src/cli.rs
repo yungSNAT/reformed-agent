@@ -1211,6 +1211,23 @@ pub struct RunLimitArgs {
     pub max_cost: Option<f64>,
 }
 
+static RUN_LIMITS: std::sync::OnceLock<RunLimitArgs> = std::sync::OnceLock::new();
+
+impl RunLimitArgs {
+    /// Make these the limits for query runs in this process, as `--ignore-rules` sets its
+    /// environment variable for the whole process. The first call wins. A process-wide value
+    /// rather than a parameter: one of `handle_cli_chat`'s 5 callers is an OAuth retry no test
+    /// can reach, and a new argument there would be an untested line.
+    pub fn install(self) {
+        let _ = RUN_LIMITS.set(self);
+    }
+
+    /// The installed limits; none when nothing was installed.
+    pub fn installed() -> Self {
+        RUN_LIMITS.get().copied().unwrap_or_default()
+    }
+}
+
 /// A finite amount of 0 or more; text such as `1e-400` that parses to 0 without being a zero
 /// is refused, so it cannot lift the cap.
 fn parse_max_cost(raw: &str) -> Result<f64, String> {
