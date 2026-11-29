@@ -97,6 +97,26 @@ fn a_config_key_from_the_environment_follows_later_key_changes() {
 }
 
 #[test]
+fn a_key_an_environment_variable_set_at_start_up_follows_later_key_changes() {
+    // Start-up puts a provider's own variable (`XIAOMI_API_KEY` for `xiaomi`) into its
+    // `api_key`, whether `config.yaml` gives none or writes out another.
+    let dir = tempfile::tempdir().unwrap();
+    let start_up = std::env::var("PATH").unwrap();
+    for written in ["", "written-key"] {
+        let chat = chat_with_key(dir.path(), written, &start_up, Some("PATH"));
+        chat.keys.set("PATH", Some("saved-key".into()));
+        assert_eq!(
+            turn_key(&chat).unwrap().as_deref(),
+            Some("saved-key"),
+            "config.yaml api_key '{written}'"
+        );
+        let (_, authenticated) =
+            configured_key("envkey", &chat.config.llm_providers["envkey"], &chat.keys);
+        assert!(authenticated, "config.yaml api_key '{written}'");
+    }
+}
+
+#[test]
 fn a_saved_key_goes_to_the_key_env_the_provider_is_configured_with() {
     let dir = tempfile::tempdir().unwrap();
     let var = "DESKTOP_MODEL_UNIT_TEST_CONFIGURED_KEY";

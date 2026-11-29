@@ -23,9 +23,9 @@ pub(in crate::chat) struct Keys {
     pub(super) started_in_home_file: BTreeSet<String>,
     /// The names in the project `.env` (the working folder's) at start-up, likewise.
     pub(super) started_in_project_file: BTreeSet<String>,
-    /// The variable each provider entry's `api_key` names in `config.yaml` as a whole `${...}`,
-    /// read from the file at start-up, before start-up expands it.
-    pub(super) references: HashMap<String, String>,
+    /// Each provider entry's `api_key` as `config.yaml` writes it (trimmed, not empty), read
+    /// from the file at start-up, before start-up expands it or sets it from the environment.
+    pub(super) config_keys: HashMap<String, String>,
 }
 
 /// The assignments in `dir`'s `.env` as start-up's fill-only project read takes them (the
@@ -52,9 +52,9 @@ pub(super) fn home_env_names(home: &Path) -> Option<BTreeSet<String>> {
     env_file_values(home).map(|values| values.into_keys().collect())
 }
 
-/// The `${...}` each provider entry's `api_key` is in `home`'s `config.yaml`, unexpanded; none
-/// when the file cannot be read.
-fn config_references(home: &Path) -> HashMap<String, String> {
+/// Each provider entry's `api_key` text in `home`'s `config.yaml`, unexpanded; none when the
+/// file cannot be read.
+fn config_keys(home: &Path) -> HashMap<String, String> {
     let config = hermes_config::load_user_config_file(&home.join("config.yaml"));
     let providers = config
         .map(|config| config.llm_providers)
@@ -62,13 +62,8 @@ fn config_references(home: &Path) -> HashMap<String, String> {
     providers
         .into_iter()
         .filter_map(|(name, provider)| {
-            let key = provider.api_key?;
-            let var = key
-                .trim()
-                .strip_prefix("${")?
-                .strip_suffix('}')?
-                .to_string();
-            Some((name, var))
+            let key = provider.api_key?.trim().to_string();
+            (!key.is_empty()).then_some((name, key))
         })
         .collect()
 }
@@ -82,13 +77,13 @@ impl Keys {
             from_file: Mutex::new(names.clone()),
             started_in_home_file: names,
             started_in_project_file: home_env_names(Path::new(PROJECT)).unwrap_or_default(),
-            references: config_references(home),
+            config_keys: config_keys(home),
         }
     }
 
-    /// The variable provider entry `name`'s `api_key` names in `config.yaml`, if any.
-    pub(super) fn reference(&self, name: &str) -> Option<&str> {
-        self.references.get(name).map(String::as_str)
+    /// Provider entry `name`'s `api_key` as `config.yaml` writes it, if it does.
+    pub(super) fn config_key(&self, name: &str) -> Option<&str> {
+        self.config_keys.get(name).map(String::as_str)
     }
 
     fn names_from_file(&self) -> MutexGuard<'_, BTreeSet<String>> {
