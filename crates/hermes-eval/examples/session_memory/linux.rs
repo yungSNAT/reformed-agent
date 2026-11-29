@@ -92,7 +92,10 @@ pub fn run_cli(args: clap::error::Result<Args>, proc_root: &Path) -> Result<Valu
             hermes.join("config.yaml"),
             template.replace("{base_url}", &base_url),
         )?;
-        let mut command = Command::new(&program);
+        // `setsid(1)` makes each session lead a POSIX session of its own, so no process outside
+        // it can join its process group. It does not fork: the child is no group leader.
+        let mut command = Command::new("setsid");
+        command.arg("--").arg(&program);
         // Nothing else from the runner's environment (a model override, a provider key,
         // a proxy) can change what is measured.
         command.env_clear();
@@ -105,7 +108,7 @@ pub fn run_cli(args: clap::error::Result<Args>, proc_root: &Path) -> Result<Valu
             .current_dir(&home);
         command.stdin(Stdio::null()).stdout(Stdio::null());
         command.stderr(fs::File::create(home.join("stderr.log"))?);
-        command.kill_on_drop(true).process_group(0);
+        command.kill_on_drop(true);
         Ok(command)
     };
     let mut version = session("version")?;
@@ -408,10 +411,17 @@ fn still_same(proc_root: &Path, targets: &HashMap<u32, u64>) -> (Vec<u32>, usize
     (same, reused)
 }
 
-/// Whether `self_link`, read from `/proc/self`, names `pid`: when it does not, `/proc`
-/// belongs to another pid namespace and its pids are not the ones this process signals.
-pub fn same_pid_namespace(self_link: io::Result<PathBuf>, pid: u32) -> bool {
-    self_link.is_ok_and(|link| link == Path::new(&pid.to_string()))
+/// Whether `status`, read from `/proc/self/status`, gives `pid` as this process's only pid.
+/// `NSpid` lists its pid in the pid namespace of that `/proc` and in each one nested below,
+/// so a `/proc` of an ancestor namespace lists 2 or more and one of an unrelated namespace
+/// does not show this process at all: either way its pids are not the ones signalled.
+pub fn same_pid_namespace(status: io::Result<Vec<u8>>, pid: u32) -> bool {
+    status.is_ok_and(|status| {
+        String::from_utf8_lossy(&status)
+            .lines()
+            .find_map(|line| line.strip_prefix("NSpid:"))
+            .is_some_and(|ids| ids.split_whitespace().eq([pid.to_string().as_str()]))
+    })
 }
 
 /// The upper median, so a single sample is its own median; none without samples.

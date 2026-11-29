@@ -41,7 +41,7 @@ Use the same manifest with `--rollout agent` for live interactive behavior check
 
 ## Concurrent session memory
 
-On Linux, `session_memory` starts N one-shot sessions at once against a local mock provider and prints one JSON line with the peak and median of their summed resident (RSS) and proportional (PSS) memory. Each session runs the command after `--` in its own process group, with only `PATH`, its own `HOME` and its own `HERMES_HOME` in its environment. Its `config.yaml` is the template with `{base_url}` replaced by that session's URL on the mock, so any agent that reads `config.yaml` from `HERMES_HOME` can be measured. The mock answers `POST .../chat/completions` after `--delay-ms` and anything else with 404. A template without `{base_url}` is refused, as is a session home already in `--work`, and so is a `/proc` whose `self` does not name the runner (one from another pid namespace). A minimal template:
+On Linux, `session_memory` starts N one-shot sessions at once against a local mock provider and prints one JSON line with the peak and median of their summed resident (RSS) and proportional (PSS) memory. Each session runs the command after `--` through `setsid(1)`, so it leads its own POSIX session and process group and no process outside that session can join the group, with only `PATH`, its own `HOME` and its own `HERMES_HOME` in its environment. Its `config.yaml` is the template with `{base_url}` replaced by that session's URL on the mock, so any agent that reads `config.yaml` from `HERMES_HOME` can be measured. The mock answers `POST .../chat/completions` after `--delay-ms` and anything else with 404. A template without `{base_url}` is refused, as is a session home already in `--work`, and so is a `/proc` whose `self/status` does not give the runner's pid as its only `NSpid` (one from another pid namespace). A minimal template:
 
 ```yaml
 model:
@@ -69,13 +69,11 @@ Limits:
 - RSS counts a shared page once per process. PSS divides it amongst them, and falls when unrelated processes on the host map the same files.
 - Swap and kernel memory are not counted.
 - A process the session did not start, such as a helper an outside daemon starts for it, is not counted; nor is one that leaves its group and loses its parent before any sample sees it.
-- A session is a process group, not a POSIX session, so another process in the runner's own session that deliberately joins a session's process group is counted, stopped and killed with it.
-- The check that `/proc` belongs to the runner's pid namespace compares pid numbers only, so a `/proc` from another namespace in which `self` happens to have the runner's pid passes it.
 - A child between `vfork` (or `posix_spawn`) and `exec` shares its parent's memory but has its own `/proc` entry, so a sample in that window counts that memory twice.
 - The median runs from the first spawn until the last group empties, so a lingering helper pulls it down.
 - Signals go through `kill(1)` by pid. A pid reused between its start-time check and the signal can still be signalled, and start times are in clock ticks, so a process given the pid of one started in the same tick passes the check. That signal can be SIGSTOP, which leaves the unrelated process stopped, and when the runner is root that process can belong to any user. A process forked after the last cleanup read is not killed, nor is a process not counted in the last sample whose parent exited before the first cleanup read (a double fork after the last sample).
 - A process whose main thread has exited whilst its other threads run shows as a zombie in `/proc/<pid>/stat`, so it is not counted, stopped or killed, and its group can look empty and end sampling early.
-- Interrupting the runner (Ctrl-C, say) leaves the sessions running: each leads its own process group, so the terminal's signal reaches the runner alone, and nothing is cleaned up.
+- Interrupting the runner (Ctrl-C, say) leaves the sessions running: each leads its own POSIX session, so the terminal's signal reaches the runner alone, and nothing is cleaned up.
 - One run gives one figure with no spread; repeat runs to see it.
 
 ## Dataset Format
