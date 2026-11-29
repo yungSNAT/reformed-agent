@@ -274,12 +274,7 @@ pub async fn handle_cli_chat(
                 use std::io::Write as _;
                 let _ = writeln!(std::io::stderr(), "{warning}");
             }
-            return Ok(run_limit_stop(
-                run_limits,
-                config.agent.max_session_cost_usd,
-                &outcome.active_model,
-                &outcome.result,
-            ));
+            return Ok(run_limit_stop(run_limits, &outcome.result));
         }
         None => {
             println!("Starting interactive chat session...");
@@ -291,42 +286,41 @@ pub async fn handle_cli_chat(
 
 /// The exit code and stderr line when a limit set by `--max-turns` or `--max-cost` stopped the
 /// run (3), or when `--max-cost` could not stop it because the run was priced at $0 (1). The
-/// loop's own checks stop it; this reads which one did, as the embedding facade's `Ending` does.
-/// `cost_cap` is the cap the loop enforced (the flag's or the config's): the cost check and the
-/// next turn check can both see the same turn count, so a reached cap names the cost guard.
+/// loop's own checks stop it; this reads which one did. A flag replaces the config value, so a
+/// set flag is the limit the loop enforced. The turn stop is known by the notice it adds, so a
+/// run another guard ended on the same turn count (invalid tools, the tool-loop guard) keeps
+/// its old exit code.
 fn run_limit_stop(
     limits: crate::cli::RunLimitArgs,
-    cost_cap: Option<f64>,
-    model: &str,
     result: &hermes_core::AgentResult,
 ) -> Option<(i32, String)> {
     let spent = result.session_cost_usd.unwrap_or(0.0);
-    if let Some(usd) = limits
-        .max_cost
-        .filter(|usd| *usd > 0.0 && spent <= 0.0 && !result.interrupted)
-    {
+    let cap = limits.max_cost.filter(|usd| *usd > 0.0);
+    if let Some(usd) = cap.filter(|_| spent <= 0.0 && !result.interrupted) {
         return Some((
             1,
             format!(
-                "Error: --max-cost {usd} was not enforced: the estimated spend stayed $0 (no price is known for `{model}`, or its price is $0)."
+                "Error: --max-cost {usd} was not enforced: the estimated spend stayed $0 (no usage or price was reported for its replies, or their price is $0)."
             ),
         ));
     }
     if result.finished_naturally || result.interrupted {
         return None;
     }
-    if cost_cap.is_some_and(|cap| cap > 0.0 && spent >= cap) {
-        return limits.max_cost.map(|usd| {
-            (
-                3,
-                format!("Stopped: --max-cost {usd} reached (estimated spend ${spent:.4})."),
-            )
-        });
+    let turn_notice = Some(hermes_agent::AgentLoop::MAX_TURNS_NOTICE);
+    if result.messages.iter().any(|message| {
+        message.role == hermes_core::MessageRole::System && message.content.as_deref() == turn_notice
+    }) {
+        return limits
+            .max_turns
+            .map(|turns| (3, format!("Stopped: --max-turns {turns} reached.")));
     }
-    limits
-        .max_turns
-        .filter(|turns| *turns > 0 && result.total_turns >= *turns)
-        .map(|turns| (3, format!("Stopped: --max-turns {turns} reached.")))
+    cap.filter(|usd| spent >= *usd).map(|usd| {
+        (
+            3,
+            format!("Stopped: --max-cost {usd} reached (estimated spend ${spent:.4})."),
+        )
+    })
 }
 
 /// Handle `hermes skills [action] [name] [--extra ...]`.
