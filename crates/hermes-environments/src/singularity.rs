@@ -3,7 +3,7 @@
 use async_trait::async_trait;
 use tokio::process::Command as TokioCommand;
 
-use crate::shell::quote_path;
+use crate::shell::{output_with_stdin, quote_path, read_command};
 use hermes_core::{subprocess::CommandNoWindowExt, AgentError, CommandOutput, TerminalBackend};
 
 /// A [`TerminalBackend`] that runs commands inside a Singularity (Apptainer) container.
@@ -177,22 +177,7 @@ impl TerminalBackend for SingularityBackend {
     ) -> Result<String, AgentError> {
         let image = self.image_path()?;
 
-        // Build a cat/sed command inside the container
-        let inner_cmd = if offset.is_some() || limit.is_some() {
-            let start = offset.unwrap_or(0) + 1; // sed is 1-indexed
-            if let Some(lim) = limit {
-                format!(
-                    "sed -n '{},{}p' {}",
-                    start,
-                    start + lim - 1,
-                    quote_path(path)
-                )
-            } else {
-                format!("sed -n '{},\\$p' {}", start, quote_path(path))
-            }
-        } else {
-            format!("cat {}", quote_path(path))
-        };
+        let inner_cmd = read_command(path, offset, limit);
 
         let mut args = vec!["exec".to_string()];
 
@@ -284,14 +269,7 @@ impl TerminalBackend for SingularityBackend {
             }
         }
 
-        // Write content using heredoc inside the container
-        let escaped_content = content.replace('\'', "'\\''");
-        let write_cmd = format!(
-            "cat > {} << 'HERMES_EOF'\n{}\nHERMES_EOF",
-            quote_path(path),
-            escaped_content
-        );
-
+        // Send the content on stdin, so the shell in the container never parses it.
         let mut args = vec!["exec".to_string()];
         for bind in &self.bind_paths {
             args.push("--bind".to_string());
@@ -300,13 +278,11 @@ impl TerminalBackend for SingularityBackend {
         args.push(image.to_string());
         args.push("sh".to_string());
         args.push("-c".to_string());
-        args.push(write_cmd);
+        args.push(format!("cat > {}", quote_path(path)));
 
-        let binary = self.binary().to_string();
-        let output = TokioCommand::new(&binary)
-            .args(&args)
-            .suppress_windows_console()
-            .output()
+        let mut command = TokioCommand::new(self.binary());
+        command.args(&args).suppress_windows_console();
+        let output = output_with_stdin(&mut command, content.as_bytes())
             .await
             .map_err(|e| AgentError::Io(format!("Failed to write file via singularity: {}", e)))?;
 

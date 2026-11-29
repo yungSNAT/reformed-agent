@@ -1,13 +1,10 @@
 //! Docker terminal backend – executes commands inside Docker containers.
 
-use std::process::Stdio;
-
 use async_trait::async_trait;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command as TokioCommand;
 use tokio::sync::Mutex;
 
-use crate::shell::quote_path;
+use crate::shell::{output_with_stdin, quote_path, read_command};
 use hermes_core::{subprocess::CommandNoWindowExt, AgentError, CommandOutput, TerminalBackend};
 
 /// A [`TerminalBackend`] that runs commands inside a Docker container.
@@ -353,23 +350,7 @@ impl TerminalBackend for DockerBackend {
     ) -> Result<String, AgentError> {
         let container_id = self.ensure_container().await?;
 
-        // Use docker exec cat to read the file
-        let mut cat_cmd = format!("cat {}", quote_path(path));
-        if offset.is_some() || limit.is_some() {
-            // Use sed for offset/limit support
-            let start = offset.unwrap_or(0) + 1; // sed is 1-indexed
-            if let Some(lim) = limit {
-                cat_cmd = format!(
-                    "sed -n '{},{}p' {}",
-                    start,
-                    start + lim - 1,
-                    quote_path(path)
-                );
-            } else {
-                cat_cmd = format!("sed -n '{},$p' {}", start, quote_path(path));
-            }
-        }
-
+        let cat_cmd = read_command(path, offset, limit);
         let output = TokioCommand::new("docker")
             .args(["exec", container_id.as_str(), "sh", "-c", &cat_cmd])
             .suppress_windows_console()
@@ -419,24 +400,12 @@ impl TerminalBackend for DockerBackend {
         }
 
         let write_cmd = format!("cat > {}", quote_path(path));
-        let mut child = TokioCommand::new("docker")
+        let mut command = TokioCommand::new("docker");
+        command
             .args(["exec", "-i", container_id.as_str(), "sh", "-c", &write_cmd])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .suppress_windows_console()
-            .spawn()
-            .map_err(|e| AgentError::Io(format!("Failed to write file via docker: {}", e)))?;
-        let mut stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| AgentError::Io("Docker file writer has no standard input".into()))?;
-        let (sent, output) = tokio::join!(
-            async move { stdin.write_all(content.as_bytes()).await },
-            child.wait_with_output()
-        );
-        let output = output
+            .suppress_windows_console();
+        let output = output_with_stdin(&mut command, content.as_bytes())
+            .await
             .map_err(|e| AgentError::Io(format!("Failed to write file via docker: {}", e)))?;
 
         if !output.status.success() {
@@ -447,7 +416,7 @@ impl TerminalBackend for DockerBackend {
             )));
         }
 
-        sent.map_err(|e| AgentError::Io(format!("Failed to send file content via docker: {}", e)))
+        Ok(())
     }
 
     async fn file_exists(&self, path: &str) -> Result<bool, AgentError> {

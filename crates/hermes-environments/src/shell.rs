@@ -1,7 +1,12 @@
-//! Quoting for commands that the Docker, SSH and Singularity backends hand to a shell.
+//! Commands that the Docker, SSH and Singularity backends hand to a shell, and
+//! file content sent to them on standard input instead.
 //!
 //! The quoted form is read the same way by a POSIX shell, which is what these
 //! backends assume, and by zsh and fish.
+
+use std::process::{Output, Stdio};
+use tokio::io::AsyncWriteExt;
+use tokio::process::Command;
 
 /// Quotes `word` as one shell argument, as Python's `shlex.quote` does, with
 /// two changes: `=` is quoted, as zsh expands a leading one, and each
@@ -39,6 +44,46 @@ pub(crate) fn quote_path(path: &str) -> String {
     } else {
         quote(path)
     }
+}
+
+/// The command that prints the file at `path`, or at most `limit` of its lines
+/// from line `offset` (counted from 0).
+pub(crate) fn read_command(path: &str, offset: Option<u64>, limit: Option<u64>) -> String {
+    let path = quote_path(path);
+    if offset.is_none() && limit.is_none() {
+        return format!("cat {path}");
+    }
+    let start = offset.unwrap_or(0) + 1; // sed counts lines from 1
+    match limit {
+        Some(limit) => format!("sed -n '{start},{}p' {path}", start + limit - 1),
+        None => format!("sed -n '{start},$p' {path}"),
+    }
+}
+
+/// Runs `command` with `content` on its standard input, so no shell parses the
+/// content, and waits for it to exit. A failed write is an error only when the
+/// command still exits 0; otherwise its exit status and stderr say why.
+pub(crate) async fn output_with_stdin(
+    command: &mut Command,
+    content: &[u8],
+) -> std::io::Result<Output> {
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = command.spawn()?;
+    let mut stdin = child.stdin.take().expect("stdin is piped");
+    let (written, output) = tokio::join!(
+        // Dropping stdin after the write sends end of input.
+        async move { stdin.write_all(content).await },
+        child.wait_with_output()
+    );
+    let output = output?;
+    if output.status.success() {
+        written?;
+    }
+    Ok(output)
 }
 
 #[cfg(test)]

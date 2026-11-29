@@ -2,10 +2,9 @@
 
 use async_trait::async_trait;
 use std::process::Stdio;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command as TokioCommand;
 
-use crate::shell::{quote, quote_path};
+use crate::shell::{output_with_stdin, quote, quote_path, read_command};
 use hermes_core::{subprocess::CommandNoWindowExt, AgentError, CommandOutput, TerminalBackend};
 
 /// A [`TerminalBackend`] that runs commands on a remote machine via SSH.
@@ -161,25 +160,8 @@ impl TerminalBackend for SshBackend {
         offset: Option<u64>,
         limit: Option<u64>,
     ) -> Result<String, AgentError> {
-        // Build a remote command to read the file with offset/limit
-        let remote_cmd = if offset.is_some() || limit.is_some() {
-            let start = offset.unwrap_or(0) + 1; // sed is 1-indexed
-            if let Some(lim) = limit {
-                format!(
-                    "sed -n '{},{}p' {}",
-                    start,
-                    start + lim - 1,
-                    quote_path(path)
-                )
-            } else {
-                format!("sed -n '{},$p' {}", start, quote_path(path))
-            }
-        } else {
-            format!("cat {}", quote_path(path))
-        };
-
         let mut ssh_args = self.build_ssh_args();
-        ssh_args.push(remote_cmd);
+        ssh_args.push(read_command(path, offset, limit));
 
         let timeout_secs = self.default_timeout;
         let result = tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), async {
@@ -242,31 +224,11 @@ impl TerminalBackend for SshBackend {
             let mut ssh_args = self.build_ssh_args();
             ssh_args.push(format!("cat > {}", quote_path(path)));
 
-            let mut command = self.ssh_command(&ssh_args);
-            command
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true);
-            let output = async {
-                let mut child = command.spawn()?;
-                let mut stdin = child.stdin.take().expect("stdin is piped");
-                let (written, output) = tokio::join!(
-                    // Dropping stdin after the write sends end of input.
-                    async move { stdin.write_all(content.as_bytes()).await },
-                    child.wait_with_output()
-                );
-                let output = output?;
-                // The exit status is the completion check: remote `cat` exits 0
-                // only after end of input. A failed remote reports its stderr
-                // below; a write error is still a failure after exit 0.
-                if output.status.success() {
-                    written?;
-                }
-                Ok::<_, std::io::Error>(output)
-            }
-            .await
-            .map_err(|e| AgentError::Io(format!("Failed to write file via SSH: {}", e)))?;
+            // The exit status is the completion check: remote `cat` exits 0
+            // only after end of input.
+            let output = output_with_stdin(&mut self.ssh_command(&ssh_args), content.as_bytes())
+                .await
+                .map_err(|e| AgentError::Io(format!("Failed to write file via SSH: {}", e)))?;
 
             if !output.status.success() {
                 let stderr = String::from_utf8_lossy(&output.stderr);
