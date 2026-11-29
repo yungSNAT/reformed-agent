@@ -348,8 +348,33 @@ impl TerminalBackend for SingularityBackend {
     }
 }
 
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A backend whose runtime stand-in runs its last argument, the `sh -c`
+    /// command, with a real `/bin/sh` in the returned folder. Standard input
+    /// passes through, as with `singularity exec`.
+    #[cfg(unix)]
+    fn stand_in_backend() -> (tempfile::TempDir, SingularityBackend) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let runtime = root.path().join("runtime");
+        std::fs::write(
+            &runtime,
+            "#!/bin/sh\nfor argument do command=$argument; done\ncd \"${0%/*}\" && exec /bin/sh -c \"$command\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let backend = SingularityBackend::new(
+            Some("image.sif".to_owned()),
+            Some(runtime.to_str().unwrap().to_owned()),
+            5,
+            1 << 20,
+        );
+        (root, backend)
+    }
 
     #[test]
     fn test_singularity_backend_default() {
@@ -376,26 +401,58 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn shell_characters_in_a_path_stay_one_argument() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let root = tempfile::tempdir().unwrap();
-        let runtime = root.path().join("runtime");
-        // Runs the last argument, the `sh -c` command, with a real `/bin/sh` in this folder.
-        std::fs::write(
-            &runtime,
-            "#!/bin/sh\nfor argument do command=$argument; done\ncd \"${0%/*}\" && exec /bin/sh -c \"$command\"\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (root, backend) = stand_in_backend();
         std::fs::write(root.path().join("a;b"), "").unwrap();
-        let backend = SingularityBackend::new(
-            Some("image.sif".to_owned()),
-            Some(runtime.to_str().unwrap().to_owned()),
-            5,
-            1 << 20,
-        );
         assert!(backend.file_exists("a;b").await.unwrap());
         assert!(!backend.file_exists("a;touch pwned").await.unwrap());
+        assert!(!root.path().join("pwned").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn write_file_sends_content_byte_for_byte() {
+        let (root, backend) = stand_in_backend();
+        for (path, content) in [
+            ("marker.txt", "x\nHERMES_EOF\ntouch pwned"),
+            ("apostrophe.txt", "it's"),
+            ("empty.txt", ""),
+            ("newline.txt", "line\n"),
+            ("dir (1);x/it's & more.txt", "nested"),
+            ("-d/option.txt", "not an option"),
+        ] {
+            let written = backend.write_file(path, content).await;
+            assert!(
+                !root.path().join("pwned").exists(),
+                "{path}: a content line ran as a command"
+            );
+            written.unwrap();
+            assert_eq!(
+                std::fs::read(root.path().join(path)).unwrap(),
+                content.as_bytes(),
+                "{path}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn read_file_returns_the_requested_lines() {
+        let (root, backend) = stand_in_backend();
+        for path in ["lines.txt", "-n;touch pwned"] {
+            std::fs::write(root.path().join(path), "a\nb\nc\n").unwrap();
+            for (offset, limit, expected) in [
+                (None, None, "a\nb\nc\n"),
+                (Some(1), None, "b\nc\n"),
+                (None, Some(2), "a\nb\n"),
+                (Some(1), Some(1), "b\n"),
+            ] {
+                assert_eq!(
+                    backend.read_file(path, offset, limit).await.unwrap(),
+                    expected,
+                    "{path} {offset:?} {limit:?}"
+                );
+            }
+        }
         assert!(!root.path().join("pwned").exists());
     }
 }
