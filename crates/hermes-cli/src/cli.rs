@@ -1208,8 +1208,9 @@ pub struct RunLimitArgs {
     /// Overrides `agent.max_session_cost_usd`; 0 lifts the cap, as in config. Spend is checked
     /// after each reply, so it can pass the cap by one reply; that reply's text, if any, is
     /// printed, and exit 3 holds even when it was the whole final answer. Requests a tool makes
-    /// itself are not counted: each `delegate_task` sub-agent can spend up to the budget left, on
-    /// top of the run's own spend. A reply with no usage or listed price counts as $0, so the cap cannot stop a run on an unpriced model. The summary request
+    /// itself are not counted: each `delegate_task` sub-agent can spend up to the budget left,
+    /// plus one reply, on top of the run's own spend. A reply with no usage or listed price
+    /// counts as $0, so the cap cannot stop a run on an unpriced model. The summary request
     /// after a `--max-turns` stop is not counted.
     #[arg(long, global = true, value_name = "USD", value_parser = parse_max_cost)]
     pub max_cost: Option<f64>,

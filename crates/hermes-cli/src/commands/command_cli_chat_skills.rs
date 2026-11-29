@@ -108,6 +108,7 @@ pub async fn handle_cli_chat(
     let run_limits = crate::cli::RunLimitArgs::installed();
     if let Some(turns) = run_limits.max_turns {
         config.max_turns = turns;
+        config.agent.count_execute_code_turns = true;
         // The loop reads this variable itself, so it would lift the flag's limit.
         std::env::remove_var("HERMES_MAX_TURNS_UNLIMITED");
     }

@@ -1470,7 +1470,8 @@ impl AgentLoop {
                     compressed_transcripts: ctx.take_compressed_transcripts(),
                 });
             }
-            if !tool_calls.is_empty()
+            if !self.config.count_execute_code_turns
+                && !tool_calls.is_empty()
                 && tool_calls
                     .iter()
                     .all(|tc| tc.function.name == "execute_code")
