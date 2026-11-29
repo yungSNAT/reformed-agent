@@ -250,5 +250,5 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "hermes-bench_coverage_gen.rs"]
+#[path = "coverage/hermes_bench.rs"]
 mod coverage_gen;
