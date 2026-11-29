@@ -150,12 +150,7 @@ fn session_client() {
                 });
                 fs::write(&done, "").unwrap();
             } else {
-                for _ in 0..200 {
-                    if done.exists() {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(50));
-                }
+                wait_for(&done);
                 chat(base_url);
             }
         }
@@ -203,11 +198,7 @@ fn chat(base_url: &str) {
 /// The report with the first session's stderr, for assertion messages.
 fn explain(dir: &Path, report: &Value) -> String {
     let log = fs::read_to_string(dir.join("work/s0/stderr.log")).unwrap_or_default();
-    format!(
-        "{report}
-s0 stderr:
-{log}"
-    )
+    format!("{report}\ns0 stderr:\n{log}")
 }
 
 /// Waits up to 5 s for the process named in `pid_file` to be gone or a zombie.
