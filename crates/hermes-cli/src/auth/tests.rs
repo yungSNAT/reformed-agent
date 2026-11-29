@@ -1603,3 +1603,30 @@ fn owner_only_credential_write_refuses_a_link_whose_target_folder_is_missing() {
     assert!(write_owner_only_atomic(&link, "{}\n").is_err());
     assert!(!missing.exists(), "the link's target folder was created");
 }
+
+#[test]
+fn auth_and_oauth_files_register_their_tokens_for_masking() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("auth.json");
+    std::fs::write(
+        &store,
+        json!({"providers": {"nous": {"access_token": "store-9c1e5a7b3d2f"}}}).to_string(),
+    )
+    .unwrap();
+    let nous = dir.path().join("nous.json");
+    std::fs::write(
+        &nous,
+        json!({"refresh_token": "nous-2b6d8f0a4c1e"}).to_string(),
+    )
+    .unwrap();
+
+    let _ = load_auth_store(&store);
+    let _ = load_nous_oauth_import_from_path(&nous);
+
+    for token in ["store-9c1e5a7b3d2f", "nous-2b6d8f0a4c1e"] {
+        assert!(
+            hermes_core::secret_values::find(token).is_some(),
+            "{token} is not masked"
+        );
+    }
+}

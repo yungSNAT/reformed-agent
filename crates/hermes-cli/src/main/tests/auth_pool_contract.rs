@@ -209,3 +209,22 @@ async fn auth_pool_imports_openai_from_the_isolated_fixture() {
             .is_none());
     }
 }
+
+#[test]
+fn auth_pool_tokens_are_registered_for_masking() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool_path = dir.path().join("pool.json");
+    std::fs::write(
+        &pool_path,
+        serde_json::json!({"providers": {"openrouter": [{
+            "id": "a", "label": "a", "auth_type": "api_key", "source": "manual",
+            "access_token": "pool-5d3f1b9e7a2c"
+        }]}})
+        .to_string(),
+    )
+    .unwrap();
+
+    load_auth_pool_store(&pool_path).unwrap();
+
+    assert!(hermes_core::secret_values::find("pool-5d3f1b9e7a2c").is_some());
+}
