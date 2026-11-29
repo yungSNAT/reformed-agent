@@ -280,6 +280,10 @@ mod rest_contract {
 
         assert_eq!(adapter.send_text("channel", text).await.unwrap(), ["plain"]);
         server.verify().await;
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+        assert!(body.get("message_reference").is_none());
     }
 
     #[tokio::test]
@@ -294,10 +298,6 @@ mod rest_contract {
             .respond_with(|request: &wiremock::Request| {
                 let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
                 if body.get("message_reference").is_some() {
-                    assert_eq!(
-                        body["message_reference"],
-                        json!({"message_id": "original", "fail_if_not_exists": false})
-                    );
                     ResponseTemplate::new(400).set_body_string("Unknown Message")
                 } else {
                     ResponseTemplate::new(403).set_body_string("missing channel permission")
@@ -316,6 +316,17 @@ mod rest_contract {
             GatewayError::SendFailed(message) if message == "Discord API error: missing channel permission"
         ));
         server.verify().await;
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 2);
+        let mut expected_retry: serde_json::Value =
+            serde_json::from_slice(&requests[0].body).unwrap();
+        assert_eq!(
+            expected_retry["message_reference"],
+            json!({"message_id": "original", "fail_if_not_exists": false})
+        );
+        expected_retry.as_object_mut().unwrap().remove("message_reference");
+        let retry: serde_json::Value = serde_json::from_slice(&requests[1].body).unwrap();
+        assert_eq!(retry, expected_retry);
     }
 
     #[tokio::test]
