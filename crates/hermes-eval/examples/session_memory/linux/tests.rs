@@ -2,6 +2,7 @@ use super::*;
 use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
 
+mod outsider;
 mod version;
 
 /// The test that acts as a session when this test binary is the session command.
