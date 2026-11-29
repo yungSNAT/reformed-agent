@@ -493,6 +493,11 @@ impl AgentLoop {
                 if let Some(ref u) = r.usage {
                     turn_usage_acc = Some(merge_usage(turn_usage_acc, u));
                 }
+                // A reply that reaches the cost cap is the last request: no retry follows it.
+                let spent_usd = spent_before_run_usd + session_cost_usd;
+                if self.config.max_cost_usd.is_some_and(|limit| spent_usd >= limit) {
+                    break r;
+                }
 
                 let has_tools = r
                     .message
