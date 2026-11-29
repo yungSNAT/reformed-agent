@@ -1199,36 +1199,27 @@ pub struct Cli {
 #[derive(Debug, Clone, Copy, Default, Args)]
 pub struct RunLimitArgs {
     /// Stop a query run (`-z` / `chat --query`) after N model turns and exit 3. Overrides
-    /// `max_turns` and `HERMES_MAX_TURNS_UNLIMITED`; 0 means no limit, as in config.
+    /// `max_turns`, `HERMES_MAX_TURNS` and `HERMES_MAX_TURNS_UNLIMITED`; 0 lifts the limit for
+    /// the run (config takes no 0). The stop asks the model for a summary in one more request.
     #[arg(long, global = true, value_name = "N")]
     pub max_turns: Option<u32>,
 
     /// Stop a query run (`-z` / `chat --query`) once its estimated spend reaches USD and exit 3.
-    /// Overrides `agent.max_session_cost_usd`; 0 means no cap, as in config.
+    /// Overrides `agent.max_session_cost_usd`; 0 lifts the cap, as in config. Spend is checked
+    /// after each reply, so it can pass the cap by one reply.
     #[arg(long, global = true, value_name = "USD", value_parser = parse_max_cost)]
     pub max_cost: Option<f64>,
 }
 
-static RUN_LIMITS: std::sync::OnceLock<RunLimitArgs> = std::sync::OnceLock::new();
-
-impl RunLimitArgs {
-    /// Make these the limits for query runs in this process, as `--ignore-rules` sets its
-    /// environment variable for the whole process. The first call wins.
-    pub fn install(self) {
-        let _ = RUN_LIMITS.set(self);
-    }
-
-    /// The installed limits; none when nothing was installed.
-    pub fn installed() -> Self {
-        RUN_LIMITS.get().copied().unwrap_or_default()
-    }
-}
-
+/// A finite amount of 0 or more; text such as `1e-400` that parses to 0 without being a zero
+/// is refused, so it cannot lift the cap.
 fn parse_max_cost(raw: &str) -> Result<f64, String> {
     raw.parse::<f64>()
         .ok()
-        .filter(|usd| usd.is_finite() && *usd >= 0.0)
-        .ok_or_else(|| format!("`{raw}` is not a non-negative number of US dollars"))
+        .filter(|usd| {
+            usd.is_finite() && (*usd > 0.0 || raw.bytes().all(|b| matches!(b, b'0' | b'.')))
+        })
+        .ok_or_else(|| format!("`{raw}` is not 0 or a positive number of US dollars"))
 }
 
 impl Cli {

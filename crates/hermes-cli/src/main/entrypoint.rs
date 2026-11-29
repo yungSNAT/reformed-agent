@@ -25,6 +25,17 @@ fn main() {
 async fn run_main() {
     let mut cli = Cli::parse();
     let effective_command = cli.effective_command();
+    if cli.oneshot.is_none()
+        && !matches!(
+            &effective_command,
+            CliCommand::Chat(ChatArgs { query: Some(_), .. })
+        )
+    {
+        refuse_run_limits(
+            cli.run_limits,
+            "apply only to query runs (`-z` or `chat --query`)",
+        );
+    }
     if cli.oneshot.is_some() && matches!(effective_command, CliCommand::Resume(_)) {
         eprintln!(
             "Error: `resume` cannot be combined with -z/--oneshot, which starts a fresh session \
@@ -188,7 +199,7 @@ async fn run_main() {
     let global_model_override = cli.model.clone();
     let global_provider_override = cli.provider.clone();
     let global_allow_tools_override = cli.allow_tools;
-    cli.run_limits.install();
+    let run_limits = cli.run_limits;
     let oneshot_auth_model_hint = global_model_override.clone().or_else(|| {
         load_config(cli.config_dir.as_deref())
             .ok()
@@ -236,10 +247,10 @@ async fn run_main() {
             }
         }
         if oneshot_should_use_app_runtime(&prompt) {
-            if cli.run_limits.max_turns.is_some() || cli.run_limits.max_cost.is_some() {
-                eprintln!("Error: --max-turns and --max-cost do not apply to one-shot runs that HERMES_ONESHOT_APP_RUNTIME or HERMES_QUORUM_AUTO_ARM sends to the app runtime. Unset them to use the flags.");
-                std::process::exit(1);
-            }
+            refuse_run_limits(
+                run_limits,
+                "do not apply to one-shot runs that HERMES_ONESHOT_APP_RUNTIME or HERMES_QUORUM_AUTO_ARM sends to the app runtime. Unset them to use the flags",
+            );
             let mut app = match App::new(cli.clone()).await {
                 Ok(app) => app,
                 Err(err) => {
@@ -264,6 +275,7 @@ async fn run_main() {
             global_model_override.clone(),
             global_provider_override.clone(),
             global_allow_tools_override,
+            run_limits,
         )
         .await;
         if let Err(err) = &result {
@@ -306,6 +318,7 @@ async fn run_main() {
                     global_model_override.clone(),
                     global_provider_override.clone(),
                     global_allow_tools_override,
+                    run_limits,
                 )
                 .await;
                 if let Err(retry_err) = &result {
@@ -362,6 +375,7 @@ async fn run_main() {
                                     global_model_override.clone(),
                                     global_provider_override.clone(),
                                     global_allow_tools_override,
+                                    run_limits,
                                 )
                                 .await;
                             }
@@ -411,6 +425,7 @@ async fn run_main() {
                             global_model_override.clone(),
                             global_provider_override.clone(),
                             global_allow_tools_override,
+                            run_limits,
                         )
                         .await
                         .map(exit_on_run_limit)
@@ -425,6 +440,7 @@ async fn run_main() {
                     global_model_override.clone(),
                     global_provider_override.clone(),
                     global_allow_tools_override,
+                    run_limits,
                 )
                 .await
                 .map(exit_on_run_limit)
