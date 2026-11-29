@@ -72,11 +72,13 @@ fn session_client() {
         std::thread::sleep(Duration::from_millis(millis));
         return;
     }
+    // A coverage build's profiling runtime sets its own marker in this process at start-up.
     let names: Vec<OsString> = std::env::vars_os().map(|(name, _)| name).collect();
     assert!(
-        names
-            .iter()
-            .all(|name| matches!(name.to_str(), Some("HERMES_HOME" | "HOME" | "PATH"))),
+        names.iter().all(|name| matches!(
+            name.to_str(),
+            Some("HERMES_HOME" | "HOME" | "PATH" | "__LLVM_PROFILE_RT_INIT_ONCE")
+        )),
         "{names:?}"
     );
     let spawn = |role: &str, own_group: bool| {
