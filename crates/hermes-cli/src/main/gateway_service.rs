@@ -165,6 +165,26 @@ fn gateway_pid_is_alive(_pid: u32) -> bool {
     false
 }
 
+/// Whether `pid`, read from `gateway.pid`, is the gateway running for `home`, so `gateway stop`
+/// and `restart` may signal it and `run` defers to it. Where the home's `gateway.lock` is in use,
+/// only the pid its live holder names is, so a pid the kernel reused for another process is never
+/// signalled. A lock that cannot be used, or a home too deep for local mode, whose run claims no
+/// lock, keeps the liveness and command-line check.
+#[cfg(unix)]
+fn gateway_pid_owns_home(home: &Path, pid: u32) -> bool {
+    use hermes_desktop_gateway::local::{self, LockHolder};
+    match local::lock_holder(home) {
+        Ok(LockHolder::Held(holder)) => holder == Some(pid),
+        Ok(LockHolder::Free) if local::control_socket_fits(home) => false,
+        _ => gateway_pid_is_alive(pid),
+    }
+}
+
+#[cfg(not(unix))]
+fn gateway_pid_owns_home(_home: &Path, pid: u32) -> bool {
+    gateway_pid_is_alive(pid)
+}
+
 #[cfg(unix)]
 fn gateway_pid_terminate(pid: u32) -> std::io::Result<()> {
     let r = unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
