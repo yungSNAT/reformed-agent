@@ -1555,7 +1555,11 @@ fn a_long_board_name_still_gives_its_workers_a_scope() {
         .id
         .clone();
     assert_ne!(first, second);
-    for id in [&first, &second] {
+    // The cap cuts this slug just after its dash, so the trim must remove it.
+    let third = create_or_select_board(&mut store, &format!("{} b", "a".repeat(63)), None)
+        .id
+        .clone();
+    for id in [&first, &second, &third] {
         assert!(id.len() <= MAX_NAME_CHARS, "{id}");
         assert!(!id.contains("--") && !id.ends_with('-'), "{id}");
         assert_eq!(
