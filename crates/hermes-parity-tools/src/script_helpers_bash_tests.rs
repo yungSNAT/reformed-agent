@@ -57,3 +57,28 @@ fn falls_back_to_bash_without_a_match() {
     assert_eq!(bash_on_path(Some(path.as_os_str()), |_| false), "bash");
     assert_eq!(bash_on_path(None, |_| true), "bash");
 }
+
+fn system_folder(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("Windows")
+        .join(name)
+}
+
+#[test]
+fn skips_the_system_folder_in_any_case() {
+    let in_git = git_bin().join("bash.exe");
+    assert_eq!(
+        found_after(&system_folder("System32")),
+        py::path_str(&in_git)
+    );
+    assert_eq!(
+        found_after(&system_folder("system32")),
+        py::path_str(&in_git)
+    );
+}
+
+#[test]
+fn falls_back_to_bash_when_only_the_system_folder_holds_it() {
+    let path = std::env::join_paths([system_folder("System32")]).unwrap();
+    assert_eq!(bash_on_path(Some(path.as_os_str()), |_| true), "bash");
+}
