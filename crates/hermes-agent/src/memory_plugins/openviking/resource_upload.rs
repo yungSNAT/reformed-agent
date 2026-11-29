@@ -35,6 +35,8 @@ fn file_uri_to_path(uri: &str) -> Result<PathBuf, String> {
     let Some(rest) = uri.strip_prefix("file://") else {
         return Err(format!("Unsupported file URI: {uri}"));
     };
+    // `urlparse(url).path`: the query and fragment are not part of the path.
+    let rest = rest.split(['?', '#']).next().unwrap_or_default();
     let path = if let Some(path) = rest.strip_prefix("localhost/") {
         format!("/{path}")
     } else if rest.starts_with('/') {
@@ -44,10 +46,19 @@ fn file_uri_to_path(uri: &str) -> Result<PathBuf, String> {
     };
     // Python's `url2pathname` (`unquote`): a malformed escape stays as written and
     // invalid UTF-8 becomes U+FFFD.
+    let path = uri_drive_path(&path, cfg!(windows));
     let decoded = urlencoding::decode_binary(path.as_bytes());
     Ok(PathBuf::from(
         String::from_utf8_lossy(&decoded).into_owned(),
     ))
+}
+
+/// Windows `url2pathname` reads `/C:/x` as the drive path `C:/x`.
+fn uri_drive_path(path: &str, windows: bool) -> &str {
+    match path.strip_prefix('/') {
+        Some(drive_path) if windows && is_windows_absolute_path(drive_path) => drive_path,
+        _ => path,
+    }
 }
 
 fn zip_directory(dir_path: &Path) -> Result<PathBuf, String> {
