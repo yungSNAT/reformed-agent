@@ -981,6 +981,73 @@ mod tests {
         crate::file_state::delivered("read_file", &params, true, &content, false);
     }
 
+    #[tokio::test]
+    async fn a_negative_offset_reads_the_last_lines() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("app.log");
+        std::fs::write(&file, "a\nb\nc\nd\ne\n").unwrap();
+        let path = file.to_str().unwrap();
+        let read = |params: Value| async move {
+            ReadFileHandler::new(Arc::new(DiskBackend))
+                .execute(params)
+                .await
+                .unwrap()
+        };
+
+        assert_eq!(read(json!({"path": path, "offset": -2})).await, "d\ne");
+        assert_eq!(read(json!({"path": path, "offset": "-3"})).await, "c\nd\ne");
+        // The window starts N lines from the end; limit still bounds the page.
+        assert_eq!(
+            read(json!({"path": path, "offset": -3, "limit": 2})).await,
+            "c\nd"
+        );
+        assert_eq!(
+            read(json!({"path": path, "offset": -10})).await,
+            "a\nb\nc\nd\ne"
+        );
+    }
+
+    #[test]
+    fn a_directory_path_lists_its_entries() {
+        // Only a local terminal lists: hold the lock the tests that set TERMINAL_ENV take.
+        let _lock = crate::approval::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join("zsub")).unwrap();
+        std::fs::write(tmp.path().join("a.txt"), "abc").unwrap();
+        let listing = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(
+                ReadFileHandler::new(Arc::new(DiskBackend))
+                    .execute(json!({ "path": tmp.path().to_str().unwrap() })),
+            )
+            .unwrap();
+
+        let rows: Vec<&str> = listing.lines().collect();
+        assert!(
+            rows[0].ends_with(": 2 entries (1 dirs, 1 other). size  mtime  name"),
+            "{listing}"
+        );
+        // Directories first, then files by name, each with its size.
+        assert!(rows[1].ends_with("  zsub/"), "{listing}");
+        assert!(rows[2].trim_start().starts_with("3  "), "{listing}");
+        assert!(rows[2].ends_with("  a.txt"), "{listing}");
+        assert_eq!(rows.len(), 3, "{listing}");
+    }
+
+    #[test]
+    fn read_file_schema_offers_tail_reads_and_listings() {
+        let schema =
+            serde_json::to_string(&ReadFileHandler::new(Arc::new(MockBackend)).schema()).unwrap();
+        assert!(
+            schema.contains("negative reads the last N lines"),
+            "{schema}"
+        );
+        assert!(schema.contains("list a directory"), "{schema}");
+    }
+
     /// Counts its calls and keeps the last path it was given.
     #[derive(Default)]
     struct CountingPatch(
