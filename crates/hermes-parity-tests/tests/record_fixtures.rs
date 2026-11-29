@@ -131,8 +131,10 @@ fn recorder_binary_preserves_streams_and_reports_output_failure() {
             .env_clear()
             .env("PARITY_PYTHON", &missing_python)
             .current_dir(dir.path());
-        if let Some(root) = std::env::var_os("SystemRoot") {
-            command.env("SystemRoot", root);
+        for key in ["LLVM_PROFILE_FILE", "SystemRoot"] {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
         }
         command
     };
