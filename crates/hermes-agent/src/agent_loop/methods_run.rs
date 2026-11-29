@@ -637,6 +637,7 @@ impl AgentLoop {
                     }
                 }
                 if session_cost_usd >= limit {
+                    Self::keep_capped_reply(&mut ctx, &response.message);
                     ctx.add_message(Message::system(format!(
                         "Cost guard tripped: session spend ${:.4} exceeded max_cost_usd ${:.4}. Stopping loop.",
                         session_cost_usd, limit
