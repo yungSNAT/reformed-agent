@@ -1422,6 +1422,11 @@ pub(crate) async fn relay(
     relayed
 }
 
+/// `POST /api/gateway-connections/{id}/test`: not served yet.
+pub(crate) async fn probe(_store: &Path, id: &str, _own: Option<SocketAddr>) -> ApiResult {
+    Err(missing(id).into())
+}
+
 /// This listener's own address as the browser named it (the guard already checked it is
 /// loopback): the relay never dials it.
 fn own_address(headers: &HeaderMap) -> Option<SocketAddr> {

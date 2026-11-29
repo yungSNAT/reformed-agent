@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use webapp_support::*;
 
 /// Every route in the group, with a method the page uses.
-const ROUTES: [(&str, &str); 10] = [
+const ROUTES: [(&str, &str); 11] = [
     ("GET", "/api/gateway-connections"),
     ("POST", "/api/gateway-connections"),
     ("POST", "/api/gateway-connections/last-used"),
@@ -19,6 +19,7 @@ const ROUTES: [(&str, &str); 10] = [
     ("POST", "/api/gateway-connections/launch-mode"),
     ("DELETE", "/api/gateway-connections/launch-mode"),
     ("POST", "/api/gateway-connections/remote-1/primary"),
+    ("POST", "/api/gateway-connections/remote-1/test"),
     ("DELETE", "/api/gateway-connections/remote-1"),
     ("GET", "/api/relay/remote-1/api/status"),
     ("POST", "/api/relay/remote-1/api/sessions"),
