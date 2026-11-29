@@ -1,7 +1,8 @@
 //! The machine's saved gateways and the relay that carries the Webapp's REST calls to them.
 //!
 //! Upstream at the pin: `hermes_cli/gateway_connections.py` (the store),
-//! `hermes_cli/web_routers/gateway_connections.py` (the routes, but for `POST /{id}/test`) and
+//! `hermes_cli/web_routers/gateway_connections.py` (the routes), `gateway_connections_probe.py`
+//! (`POST /{id}/test`, for the entries this gateway dials) and
 //! `hermes_cli/web_routers/webapp_relay_proxy.py` (the relay). The list is
 //! `<root>/gateway-connections.json`, shared with native Desktop under the same `<store>.lock`
 //! folder lock as the UI preferences. Only the Webapp reaches these routes; other callers get 404.
@@ -48,7 +49,8 @@ use crate::webapp::api::{ApiError, ApiResult, Ctx};
 /// Each handler gets `served` from the route, not from the request; no request value builds a
 /// path.
 pub fn router(served: &Served) -> Router {
-    let (list, save, last, mode, primary, remove, relay) = (
+    let (list, save, last, mode, primary, test, remove, relay) = (
+        served.clone(),
         served.clone(),
         served.clone(),
         served.clone(),
@@ -89,6 +91,12 @@ pub fn router(served: &Served) -> Router {
         .route(
             "/api/gateway-connections/{id}/primary",
             post(move |ctx: Ctx, id: UrlPath<String>| set_primary(primary.clone(), ctx, id)),
+        )
+        .route(
+            "/api/gateway-connections/{id}/test",
+            post(move |ctx: Ctx, id: UrlPath<String>, headers: HeaderMap| {
+                test_connection(test.clone(), ctx, id, headers)
+            }),
         )
         .route(
             "/api/gateway-connections/{id}",
@@ -1246,6 +1254,25 @@ fn forwarded_headers(incoming: &HeaderMap, dial: &Dial) -> HeaderMap {
     out
 }
 
+/// A client for `dial` that connects only to its checked addresses, never through a proxy and
+/// never following a redirect; `Err` names why the address is refused.
+async fn pinned_client(
+    dial: &Dial,
+    own: Option<SocketAddr>,
+) -> Result<reqwest::ClientBuilder, &'static str> {
+    let addrs = checked_addresses(&dial.base, dial.allow_private, own).await?;
+    let builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .read_timeout(BODY_IDLE_TIMEOUT)
+        .pool_max_idle_per_host(0);
+    Ok(match dial.base.domain() {
+        Some(name) => builder.resolve_to_addrs(name, &addrs),
+        None => builder,
+    })
+}
+
 /// Sends `request` to saved gateway `id` and answers with what it returns, under the relay's
 /// header and redirect rules. `own` is this listener's address, which the relay never dials.
 pub(crate) async fn relay(
@@ -1297,8 +1324,8 @@ pub(crate) async fn relay(
     let Some(target) = relay_target(request.uri().path(), request.uri().query(), id) else {
         return detail(StatusCode::BAD_REQUEST, "Not a route this relay carries");
     };
-    let addrs = match checked_addresses(&dial.base, dial.allow_private, own).await {
-        Ok(addrs) => addrs,
+    let builder = match pinned_client(&dial, own).await {
+        Ok(builder) => builder,
         Err(why) => {
             return refusal(
                 "relay_refused",
@@ -1308,15 +1335,6 @@ pub(crate) async fn relay(
             );
         }
     };
-    let mut builder = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .no_proxy()
-        .connect_timeout(CONNECT_TIMEOUT)
-        .read_timeout(BODY_IDLE_TIMEOUT)
-        .pool_max_idle_per_host(0);
-    if let Some(name) = dial.base.domain() {
-        builder = builder.resolve_to_addrs(name, &addrs);
-    }
     let base = stored_url(&dial.base);
     let method = request.method().clone();
     let headers = forwarded_headers(request.headers(), &dial);
@@ -1422,9 +1440,84 @@ pub(crate) async fn relay(
     relayed
 }
 
-/// `POST /api/gateway-connections/{id}/test`: not served yet.
-pub(crate) async fn probe(_store: &Path, id: &str, _own: Option<SocketAddr>) -> ApiResult {
-    Err(missing(id).into())
+/// The probe's whole budget, as upstream's.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(8);
+/// Past this many bytes a status body is read no further and names no version.
+const PROBE_BODY_MAX: usize = 64 * 1024;
+
+/// The Webapp's Test button (upstream `probe_connection`): `GET <url>/api/status` on saved gateway
+/// `id` with its saved credential, under the relay's dial rules. `local` is this gateway. Every
+/// failure is a fixed text naming the gateway: no transport error reaches the answer.
+pub(crate) async fn probe(store: &Path, id: &str, own: Option<SocketAddr>) -> ApiResult {
+    if id == LOCAL_ID {
+        let version = env!("CARGO_PKG_VERSION");
+        return Ok(Json(
+            json!({"ok": true, "baseUrl": null, "version": version}),
+        ));
+    }
+    let dial = {
+        let (store, id) = (store.to_owned(), id.to_owned());
+        blocking(move || match dial_of(&store, &id) {
+            Ok(dial) => Ok(dial),
+            Err(DialError::Missing) => Err(missing(&id).into()),
+            Err(DialError::NotRelayable(why)) => Err(refused(why).into()),
+            Err(DialError::Store(err)) => Err(err.into()),
+        })
+        .await?
+    };
+    let label = &dial.label;
+    let builder = pinned_client(&dial, own)
+        .await
+        .map_err(|why| refused(format!("{label} is refused: {why}.")))?;
+    let base = stored_url(&dial.base);
+    let sent = async {
+        let client = builder.timeout(PROBE_TIMEOUT).build().ok()?;
+        let headers = forwarded_headers(&HeaderMap::new(), &dial);
+        client
+            .get(format!("{base}/api/status"))
+            .headers(headers)
+            .send()
+            .await
+            .ok()
+    };
+    let response = sent
+        .await
+        .ok_or_else(|| refused(format!("{label} is not reachable from this gateway.")))?;
+    let status = response.status().as_u16();
+    if matches!(status, 401 | 403) {
+        return Err(refused(format!(
+            "{label} refused the saved credential (HTTP {status})."
+        ))
+        .into());
+    }
+    if status >= 400 {
+        return Err(refused(format!("{label} answered HTTP {status}.")).into());
+    }
+    let mut body = Vec::new();
+    let mut chunks = response.bytes_stream();
+    while let Some(Ok(chunk)) = chunks.next().await {
+        body.extend_from_slice(&chunk);
+        if body.len() > PROBE_BODY_MAX {
+            body.clear();
+            break;
+        }
+    }
+    let version = serde_json::from_slice::<Value>(&body)
+        .ok()
+        .and_then(|v| v.get("version")?.as_str().map(str::to_owned));
+    Ok(Json(
+        json!({"ok": true, "baseUrl": base, "version": version}),
+    ))
+}
+
+async fn test_connection(
+    served: Served,
+    ctx: Ctx,
+    UrlPath(id): UrlPath<String>,
+    headers: HeaderMap,
+) -> ApiResult {
+    webapp_only(&ctx)?;
+    probe(&store_path(&served), &id, own_address(&headers)).await
 }
 
 /// This listener's own address as the browser named it (the guard already checked it is
