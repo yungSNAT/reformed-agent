@@ -1,52 +1,8 @@
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
 use std::process::{exit, Command};
 
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
-
-pub(super) fn candidate_targets(current: Option<&Path>) -> Vec<OsString> {
-    let mut out: Vec<OsString> = Vec::new();
-    let current_exe = current.and_then(|path| path.canonicalize().ok());
-
-    if let Ok(explicit) = std::env::var("HERMES_ULTRA_BIN") {
-        let explicit = explicit.trim();
-        if !explicit.is_empty() {
-            let explicit_path = PathBuf::from(explicit);
-            if current_exe
-                .as_ref()
-                .and_then(|current| {
-                    explicit_path
-                        .canonicalize()
-                        .ok()
-                        .map(|path| path == *current)
-                })
-                .unwrap_or(false)
-            {
-                eprintln!("Ignoring HERMES_ULTRA_BIN because it points back to this wrapper.");
-            } else {
-                out.push(OsString::from(explicit));
-            }
-        }
-    }
-
-    if let Some(dir) = current.and_then(Path::parent) {
-        let local = dir.join("hermes-agent-ultra");
-        if local.exists() {
-            out.push(local.into_os_string());
-        }
-    }
-
-    if let Ok(home) = std::env::var("HOME") {
-        let cargo_bin = PathBuf::from(home).join(".cargo/bin/hermes-agent-ultra");
-        if cargo_bin.exists() {
-            out.push(cargo_bin.into_os_string());
-        }
-    }
-
-    out.push(OsString::from("hermes-agent-ultra"));
-    out
-}
 
 pub(super) fn unique_targets(candidates: Vec<OsString>) -> Vec<OsString> {
     let mut seen = std::collections::HashSet::new();
