@@ -9,7 +9,10 @@ use crate::py;
 
 /// Git's `usr\bin` under an absolute folder.
 fn git_bin() -> PathBuf {
-    std::env::temp_dir().join("Git").join("usr").join("bin")
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("Git")
+        .join("usr")
+        .join("bin")
 }
 
 /// The `bash.exe` found when `first` precedes Git's folder on PATH and both
@@ -26,7 +29,7 @@ fn found_after(first: &Path) -> String {
 
 #[test]
 fn takes_the_first_absolute_entry_that_holds_bash_exe() {
-    let other = std::env::temp_dir().join("System");
+    let other = Path::new(env!("CARGO_MANIFEST_DIR")).join("System");
     let git = git_bin();
     let path = std::env::join_paths([other.as_path(), git.as_path()]).unwrap();
     let in_git = git.join("bash.exe");
