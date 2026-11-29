@@ -25,7 +25,16 @@ fn main() {
 async fn run_main() {
     let mut cli = Cli::parse();
     let effective_command = cli.effective_command();
-    if cli.oneshot.is_none()
+    // These run before the one-shot branch below, so `-z` does not make them a query run.
+    let runs_before_oneshot = matches!(
+        effective_command,
+        CliCommand::ImportHermesSessions(_)
+            | CliCommand::Migrate(_)
+            | CliCommand::ImportAgent(_)
+            | CliCommand::SloRollback(_)
+            | CliCommand::SessionEval(_)
+    );
+    if (cli.oneshot.is_none() || runs_before_oneshot)
         && !matches!(
             &effective_command,
             CliCommand::Chat(ChatArgs { query: Some(_), .. })

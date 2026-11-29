@@ -656,11 +656,10 @@ impl AgentLoop {
         out
     }
 
-    /// Ask the LLM for a final summary when the turn budget is exhausted.
     /// The reply that took the spend to the cap is paid for: keep its text, without the tool
-    /// calls that will not run, so the caller can show and save it.
+    /// calls that will not run (declared or written as text), so the caller can show and save it.
     fn keep_capped_reply(ctx: &mut ContextManager, reply: &Message) {
-        let mut reply = reply.clone();
+        let (mut reply, _, _) = Self::coerce_textual_tool_calls(reply.clone());
         reply.tool_calls = None;
         if reply
             .content
@@ -671,6 +670,7 @@ impl AgentLoop {
         }
     }
 
+    /// Ask the LLM for a final summary when the turn budget is exhausted.
     async fn handle_max_iterations(
         &self,
         ctx: &mut ContextManager,
