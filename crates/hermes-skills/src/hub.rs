@@ -821,6 +821,33 @@ mod tests {
     }
 
     #[test]
+    fn verify_skill_signature_refuses_a_small_order_key() {
+        let skill = Skill {
+            name: "test".to_string(),
+            content: "hello".to_string(),
+            category: None,
+            description: None,
+        };
+        // With the identity point as the key, R = basepoint and s = 1
+        // satisfies the non-strict check for any message.
+        let mut forged = [0u8; 64];
+        forged[0] = 0x58;
+        forged[1..32].fill(0x66);
+        forged[32] = 1;
+        let mut identity = [0u8; 32];
+        identity[0] = 1;
+        let parsed = ParsedSignature {
+            key_id: None,
+            signature: Signature::from_bytes(&forged),
+        };
+        let trusted = vec![TrustedHubKey {
+            key_id: None,
+            key: VerifyingKey::from_bytes(&identity).unwrap(),
+        }];
+        assert!(verify_skill_signature_with_keys(&skill, &parsed, &trusted).is_err());
+    }
+
+    #[test]
     fn test_parse_ed25519_signature_formats() {
         let sig = base64::engine::general_purpose::STANDARD.encode([1u8; 64]);
         let with_kid = format!("ed25519:k1:{}", sig);
