@@ -720,10 +720,10 @@ mod tests {
             .expect("skills hub trust fixture timed out")
             .expect("run skills hub trust fixture");
         let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             output.status.success() && stdout.contains("1 passed"),
-            "{case}: {stdout}\n{}",
-            String::from_utf8_lossy(&output.stderr)
+            "{case}: {stdout}\n{stderr}"
         );
     }
 
