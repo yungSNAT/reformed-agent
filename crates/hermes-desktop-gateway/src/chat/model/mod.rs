@@ -258,16 +258,16 @@ impl Chat {
         )
     }
 
-    /// A known provider's key variables, first to last: the `${VAR}` its configured `api_key`
-    /// still holds, the `key_env` it is configured with, then its own; `None` for a provider
-    /// this gateway does not know.
+    /// A known provider's key variables, first to last: the variable its configured `api_key`
+    /// comes from ([`literal_source`]), the `key_env` it is configured with, then its own;
+    /// `None` for a provider this gateway does not know.
     fn slug_key_vars(&self, slug: &str) -> Option<Vec<&str>> {
         let known = key_vars(slug)?;
-        let configured = self.slug_entry(slug).into_iter().flat_map(|(_, c)| {
+        let configured = self.slug_entry(slug).into_iter().flat_map(|(name, c)| {
             let reference = c
                 .api_key
                 .as_deref()
-                .and_then(|literal| literal_source(literal.trim(), None));
+                .and_then(|literal| literal_source(literal.trim(), self.keys.reference(name)));
             // An empty `${}` stays, to be refused as no variable name.
             reference.into_iter().chain(
                 c.api_key_env
@@ -307,10 +307,20 @@ impl Chat {
     /// write would override: one the administrator pinned in the managed `.env`, which
     /// start-up reads last, or a key `config.yaml` writes out or takes from another variable.
     fn refuse_overridden(&self, slug: &str, vars: &[&str]) -> Result<(), RpcError> {
-        // Unreadable, it pins nothing, as start-up reads it.
+        // Missing, it pins nothing. Present but unreadable (no permission, not UTF-8, a folder),
+        // what it pins is unknown: refuse rather than risk a change it would override.
         let pinned = hermes_config::managed_scope_dir()
-            .and_then(|dir| env_file_values(&dir))
+            .map(|dir| {
+                env_file_values(&dir).ok_or((
+                    CONFIGURED_IN_FILE,
+                    "the administrator's managed .env cannot be read: keys cannot be changed here"
+                        .to_string(),
+                ))
+            })
+            .transpose()?
             .unwrap_or_default();
+        // `vars` names the pinned variable itself when `config.yaml`'s `${PINNED}` expands to a
+        // pinned value such as `${OTHER}`: expansion is one pass ([`literal_source`]).
         if let Some(var) = vars
             .iter()
             .find(|var| pinned.contains_key(&env_name_key(var)))
