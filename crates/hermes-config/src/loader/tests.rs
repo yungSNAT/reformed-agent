@@ -844,6 +844,26 @@ fn owner_only_write_refuses_a_file_with_another_hard_link() {
     assert_eq!(std::fs::read_to_string(&other).unwrap(), "old");
 }
 
+/// Another account can hard-link a Unix file it cannot read; that must not
+/// stop the owner's writes when the file is owner-only already.
+#[cfg(unix)]
+#[test]
+fn owner_only_write_replaces_an_owner_only_file_with_another_hard_link() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.json");
+    let other = dir.path().join("elsewhere.json");
+    std::fs::write(&path, "old").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::hard_link(&path, &other).unwrap();
+
+    atomic_write_owner_only(&path, b"new").unwrap();
+
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+    let mode = std::fs::metadata(&other).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
 #[cfg(windows)]
 fn grant_guests_read(path: &Path) {
     let status = std::process::Command::new("icacls")
