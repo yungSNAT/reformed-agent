@@ -237,3 +237,41 @@ fn turn_upload_retries_a_later_batch_then_writes_what_is_left_one_by_one() {
         ]
     );
 }
+
+/// The warnings `upload_turn` logs for the same failures as `upload_calls`.
+fn upload_warnings(batch: &[Value], failing: &[usize]) -> Vec<String> {
+    let logs = tempfile::tempdir().unwrap();
+    let log_path = logs.path().join("warnings.log");
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .without_time()
+        .with_target(false)
+        .with_level(false)
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(Mutex::new(std::fs::File::create(&log_path).unwrap()))
+        .finish();
+    tracing::subscriber::with_default(subscriber, || upload_calls(batch, failing));
+    let log = std::fs::read_to_string(&log_path).unwrap();
+    log.lines().map(|line| line.trim().to_string()).collect()
+}
+
+#[test]
+fn turn_upload_warns_with_the_count_left_and_each_failure() {
+    assert_eq!(
+        upload_warnings(&numbered_messages(101), &[2, 3]),
+        ["OpenViking structured sync retry failed; writing 1 remaining messages individually: refused"]
+    );
+    assert_eq!(
+        upload_warnings(&numbered_messages(2), &[1, 2, 3, 4, 5]),
+        [
+            "OpenViking structured sync failed; falling back to text sync: refused",
+            "OpenViking structured sync failed; falling back to text sync: refused",
+            "OpenViking structured sync retry failed; writing 2 remaining messages individually: refused",
+            "OpenViking sync_turn failed during individual-message fallback: refused",
+        ]
+    );
+    assert_eq!(
+        upload_warnings(&[], &[1, 2]),
+        ["OpenViking sync_turn failed: refused"]
+    );
+}
