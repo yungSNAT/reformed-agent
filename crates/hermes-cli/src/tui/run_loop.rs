@@ -451,19 +451,10 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                         state.status_message = msg;
                         needs_redraw = true;
                     }
-                    Some(event @ (Event::AgentRunComplete { .. } | Event::ManagedAppRunComplete { .. })) => {
-                        active_agent_task = None;
-                        needs_redraw |= process_stream_lane_event(&mut app, &mut state, event);
-                    }
-                    Some(event @ (Event::Interrupt | Event::Shutdown)) => {
-                        let reason = if matches!(event, Event::Shutdown) {
-                            app.interrupt_controller.interrupt(None);
-                            "shutdown_signal"
-                        } else {
-                            "interrupt_event"
-                        };
+                    Some(Event::Shutdown) => {
+                        app.interrupt_controller.interrupt(None);
                         abort_and_join_task(&mut active_agent_task).await;
-                        finalize_interrupted_tui_session(&mut app, &mut state, reason);
+                        finalize_interrupted_tui_session(&mut app, &mut state, "shutdown_signal");
                         state.finish_processing_cycle("⏹ interrupted after");
                         state.stream_buffer.clear();
                         state.stream_muted = false;
@@ -472,9 +463,14 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                         app.running = false;
                         break 'main_loop;
                     }
-                    Some(Event::StreamDelta(_)) | Some(Event::StreamChunk(_)) | Some(Event::AgentDone) => {
-                        // Stream events are consumed on the dedicated stream lane.
-                    }
+                    Some(
+                        Event::StreamDelta(_)
+                        | Event::StreamChunk(_)
+                        | Event::AgentDone
+                        | Event::AgentRunComplete { .. }
+                        | Event::ManagedAppRunComplete { .. }
+                        | Event::Interrupt,
+                    ) => {}
                     None => {
                         // Channel closed
                         break 'main_loop;
