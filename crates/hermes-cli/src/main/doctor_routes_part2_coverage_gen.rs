@@ -840,6 +840,7 @@ fn install_check_names_earlier_copies_and_tolerates_odd_path_entries() {
         dir("missing"),
         dir("run"),
         dir("early"),
+        dir("run").join("..").join("early"),
         dir("later"),
     ])
     .unwrap();
@@ -856,6 +857,32 @@ fn install_check_names_earlier_copies_and_tolerates_odd_path_entries() {
     let elsewhere = cli_binaries_on_path(&path, None, &dir("elsewhere"));
     assert!(elsewhere.iter().all(|(_, shadows)| *shadows));
     assert!(cli_binaries_on_path(std::ffi::OsStr::new(""), None, &running).is_empty());
+    // Run under a legacy alias, the copies beside it are the same install.
+    write_executable_fixture(&dir("alias").join("hermes"), "");
+    write_executable_fixture(&dir("alias").join("hermes-ultra"), "");
+    let alias = dir("alias").join("hermes").canonicalize().unwrap();
+    assert_eq!(
+        cli_binaries_on_path(dir("alias").as_os_str(), None, &alias),
+        vec![(dir("alias").join("hermes-ultra"), false)]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn install_check_reads_an_empty_path_entry_as_the_working_directory() {
+    if isolated_cli(
+        "install_check_reads_an_empty_path_entry_as_the_working_directory",
+        &[],
+    )
+    .is_none()
+    {
+        return;
+    }
+    write_executable_fixture(&std::env::current_dir().unwrap().join("hermes-ultra"), "");
+    assert_eq!(
+        cli_binaries_on_path(std::ffi::OsStr::new(":"), None, Path::new("/elsewhere")),
+        vec![(PathBuf::from("./hermes-ultra"), true)]
+    );
 }
 
 #[test]
@@ -863,6 +890,8 @@ fn install_check_tries_each_pathext_extension() {
     let sandbox = tempfile::tempdir().unwrap();
     write_executable_fixture(&sandbox.path().join("hermes-ultra.EXE"), "");
     write_executable_fixture(&sandbox.path().join("hermes-agent-ultra"), "");
+    // `bad` lacks a leading dot, so it is not an extension.
+    write_executable_fixture(&sandbox.path().join("hermes-ultrabad"), "");
     assert_eq!(
         cli_binaries_on_path(
             sandbox.path().as_os_str(),
