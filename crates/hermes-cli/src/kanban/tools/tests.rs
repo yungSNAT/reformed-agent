@@ -1549,9 +1549,9 @@ fn a_toolset_list_may_name_kanban_in_its_tools_form() {
 fn a_long_board_name_still_gives_its_workers_a_scope() {
     let mut store = KanbanStore::default();
     let name = "Quarterly release train ".repeat(8);
-    let first = create_or_select_board(&mut store, &name).id.clone();
+    let first = create_or_select_board(&mut store, &name, None).id.clone();
     // Same leading 64 characters: the cap makes the 2 slugs collide, so one takes a suffix.
-    let second = create_or_select_board(&mut store, &format!("{name} part 2"))
+    let second = create_or_select_board(&mut store, &format!("{name} part 2"), None)
         .id
         .clone();
     assert_ne!(first, second);
