@@ -260,6 +260,12 @@ mod tests {
             assert_eq!(model.max_input, None, "{invalid}");
             assert_eq!(model.max_output, 0, "{invalid}");
         }
+
+        let exact_limit =
+            json!({"limit": {"context": u64::MAX, "ctx_size": 8192, "output": u64::MAX}});
+        let model = parse_model_info("fixture-model", &exact_limit, "fixture-provider");
+        assert_eq!(model.context_window, u64::MAX);
+        assert_eq!(model.max_output, u64::MAX);
     }
 
     #[test]
