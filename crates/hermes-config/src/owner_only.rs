@@ -251,7 +251,7 @@ mod windows {
     }
 
     /// A SID as a string such as `S-1-5-32-544`.
-    fn sid_string(sid: PSID) -> io::Result<String> {
+    pub(super) fn sid_string(sid: PSID) -> io::Result<String> {
         let mut text: PWSTR = null_mut();
         // SAFETY: `sid` is a valid SID; the string it allocates is freed below.
         if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
