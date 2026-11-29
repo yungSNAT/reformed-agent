@@ -152,14 +152,12 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                         continue;
                     }
                     Some(Event::Key(key)) => {
-                        // Ctrl+C always exits back to parent terminal. If work is in flight,
-                        // emit interrupt first so in-progress tools can stop gracefully.
+                        // Ctrl+C cancels the active turn before restoring the terminal.
                         if is_ctrl_c(&key) {
                             if state.processing {
                                 app.interrupt_controller.interrupt(None);
                                 abort_and_join_task(&mut active_agent_task).await;
                                 finalize_interrupted_tui_session(&mut app, &mut state, "ctrl_c");
-                                tui.event_sender().send(Event::Interrupt).ok();
                             }
                             app.running = false;
                             break 'main_loop;
@@ -453,47 +451,19 @@ pub async fn run(mut app: App) -> Result<(), AgentError> {
                         state.status_message = msg;
                         needs_redraw = true;
                     }
-                    Some(Event::AgentRunComplete {
-                        result,
-                        elapsed_secs,
-                    }) => {
+                    Some(event @ (Event::AgentRunComplete { .. } | Event::ManagedAppRunComplete { .. })) => {
                         active_agent_task = None;
-                        handle_agent_run_complete(
-                            &mut app,
-                            &mut state,
-                            result,
-                            elapsed_secs,
-                        );
-                        needs_redraw = true;
+                        needs_redraw |= process_stream_lane_event(&mut app, &mut state, event);
                     }
-                    Some(Event::ManagedAppRunComplete {
-                        result,
-                        elapsed_secs,
-                    }) => {
-                        active_agent_task = None;
-                        handle_managed_app_run_complete(
-                            &mut app,
-                            &mut state,
-                            result,
-                            elapsed_secs,
-                        );
-                        needs_redraw = true;
-                    }
-                    Some(Event::Interrupt) => {
+                    Some(event @ (Event::Interrupt | Event::Shutdown)) => {
+                        let reason = if matches!(event, Event::Shutdown) {
+                            app.interrupt_controller.interrupt(None);
+                            "shutdown_signal"
+                        } else {
+                            "interrupt_event"
+                        };
                         abort_and_join_task(&mut active_agent_task).await;
-                        finalize_interrupted_tui_session(&mut app, &mut state, "interrupt_event");
-                        state.finish_processing_cycle("⏹ interrupted after");
-                        state.stream_buffer.clear();
-                        state.stream_muted = false;
-                        state.stream_needs_break = false;
-                        state.active_tools.clear();
-                        app.running = false;
-                        break 'main_loop;
-                    }
-                    Some(Event::Shutdown) => {
-                        app.interrupt_controller.interrupt(None);
-                        abort_and_join_task(&mut active_agent_task).await;
-                        finalize_interrupted_tui_session(&mut app, &mut state, "shutdown_signal");
+                        finalize_interrupted_tui_session(&mut app, &mut state, reason);
                         state.finish_processing_cycle("⏹ interrupted after");
                         state.stream_buffer.clear();
                         state.stream_muted = false;
