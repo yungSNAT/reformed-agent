@@ -124,6 +124,16 @@ fn chat(base_url: &str) {
     assert!(chat.ends_with("data: [DONE]\n\n"), "{chat}");
 }
 
+/// The report with the first session's stderr, for assertion messages.
+fn explain(dir: &Path, report: &Value) -> String {
+    let log = fs::read_to_string(dir.join("work/s0/stderr.log")).unwrap_or_default();
+    format!(
+        "{report}
+s0 stderr:
+{log}"
+    )
+}
+
 /// Waits up to 5 s for the process named in `pid_file` to be gone or a zombie.
 fn assert_ends(pid_file: &Path) {
     let pid = fs::read_to_string(pid_file).unwrap();
@@ -141,7 +151,7 @@ fn assert_ends(pid_file: &Path) {
 fn measures_sessions_that_reach_the_mock_provider() {
     let dir = tempfile::tempdir().unwrap();
     let report = run_mode(dir.path(), "chat", &[]).unwrap_or_else(|error| panic!("{error:?}"));
-    assert_eq!(report["valid"], true, "{report}");
+    assert_eq!(report["valid"], true, "{}", explain(dir.path(), &report));
     assert_eq!(report["invalid"], json!([]));
     assert_eq!(report["command"][1], CLIENT);
     assert_eq!(report["chat_requests"], json!([1, 1]));
@@ -163,7 +173,7 @@ fn measures_sessions_that_reach_the_mock_provider() {
 fn keeps_counting_a_process_that_left_its_group_and_lost_its_parent() {
     let dir = tempfile::tempdir().unwrap();
     let report = run_mode(dir.path(), "escape", &[]).unwrap_or_else(|error| panic!("{error:?}"));
-    assert_eq!(report["valid"], true, "{report}");
+    assert_eq!(report["valid"], true, "{}", explain(dir.path(), &report));
     // Each session's escaped process was still counted when its group emptied.
     assert_eq!(report["left_running"], 2, "{report}");
     assert!(report["peak_processes"].as_u64().unwrap() >= 6, "{report}");
@@ -180,7 +190,12 @@ fn times_out_and_kills_every_session_process() {
     let dir = tempfile::tempdir().unwrap();
     let report = run_mode(dir.path(), "hang", &["--timeout-ms", "1500"])
         .unwrap_or_else(|error| panic!("{error:?}"));
-    assert_eq!(report["timed_out"], true, "{report}");
+    assert_eq!(
+        report["timed_out"],
+        true,
+        "{}",
+        explain(dir.path(), &report)
+    );
     assert_eq!(report["valid"], false, "{report}");
     assert_eq!(report["invalid"][0], "timed out after 1500 ms", "{report}");
     assert!(report["elapsed_ms"].as_u64().unwrap() < 10_000, "{report}");
