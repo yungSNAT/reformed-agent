@@ -26,6 +26,7 @@ fn elevenlabs_speech_preserves_audio_and_reports_service_and_file_errors() {
 #[tokio::test]
 #[ignore = "run with isolated credentials by the parent test"]
 async fn elevenlabs_speech_round_trip() {
+    std::env::var_os(CHILD_ROOT).expect("isolated ElevenLabs fixture");
     let server = MockServer::start().await;
     assert!(server.address().ip().is_loopback());
     let backend = MultiTtsBackend {
@@ -429,6 +430,7 @@ fn openai_speech_uses_the_configured_endpoint_and_preserves_output_on_error() {
 #[tokio::test]
 #[ignore = "run with isolated credentials by the parent test"]
 async fn openai_speech_round_trip() {
+    std::env::var_os(CHILD_ROOT).expect("isolated OpenAI fixture");
     let server = MockServer::start().await;
     assert!(server.address().ip().is_loopback());
     let audio = b"fixture audio";
