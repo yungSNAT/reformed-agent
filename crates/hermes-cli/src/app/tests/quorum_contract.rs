@@ -29,6 +29,50 @@ fn configure_quorum_fixture_environment(home: &Path) -> EnvSnapshot {
     env
 }
 
+#[test]
+fn quorum_requires_enabled_policy_and_a_user_turn() {
+    let _lock = env_test_lock();
+    let home = tempfile::tempdir().unwrap();
+    let _env = configure_quorum_fixture_environment(home.path());
+    let _auto_arm = EnvSnapshot::capture(&["HERMES_QUORUM_AUTO_ARM"]);
+    std::env::remove_var("HERMES_QUORUM_AUTO_ARM");
+
+    let state_dir = crate::alpha_runtime::alpha_state_dir();
+    assert!(state_dir.starts_with(home.path()));
+    let mut app = build_minimal_test_app_with_state_root(home.path().to_path_buf());
+    let prompt = hermes_core::Message::user("Review the fixture survey.");
+    app.quorum_armed_once = true;
+    app.messages.push(prompt.clone());
+
+    set_quorum_policy(false, Some(3), Some(vec!["custom:survey-a".into()])).unwrap();
+    assert!(app.quorum_mode_armed_for_turn().is_none());
+
+    let enabled = set_quorum_policy(true, None, None).unwrap();
+    app.messages.clear();
+    assert!(app.quorum_mode_armed_for_turn().is_none());
+
+    app.messages.push(prompt);
+    assert_eq!(app.quorum_mode_armed_for_turn().unwrap().voters, 3);
+    app.quorum_armed_once = false;
+    assert!(app.quorum_mode_armed_for_turn().is_none());
+
+    std::env::set_var("HERMES_QUORUM_AUTO_ARM", " YES ");
+    assert_eq!(
+        app.quorum_mode_armed_for_turn().unwrap().models,
+        enabled.models
+    );
+
+    std::env::remove_var("HERMES_QUORUM_AUTO_ARM");
+    app.messages.insert(
+        0,
+        hermes_core::Message::system(format!("{QUORUM_HINT_PREFIX}survey")),
+    );
+    assert_eq!(app.quorum_mode_armed_for_turn().unwrap().voters, 3);
+
+    std::fs::write(state_dir.join("quorum_policy.json"), "{").unwrap();
+    assert!(app.quorum_mode_armed_for_turn().is_none());
+}
+
 async fn mock_quorum_surveys(server: &MockServer, fixture_key: &str, synthesis: &str) {
     use wiremock::matchers::{body_partial_json, header};
 
