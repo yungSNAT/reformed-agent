@@ -228,3 +228,19 @@ fn auth_pool_tokens_are_registered_for_masking() {
 
     assert!(hermes_core::secret_values::find("pool-5d3f1b9e7a2c").is_some());
 }
+
+#[cfg(unix)]
+#[test]
+fn auth_pool_is_written_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let pool_path = dir.path().join("auth").join("pool.json");
+    std::fs::create_dir_all(pool_path.parent().unwrap()).unwrap();
+    std::fs::write(&pool_path, "{}").unwrap();
+    std::fs::set_permissions(&pool_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    save_auth_pool_store(&pool_path, &AuthPoolStore::default()).unwrap();
+
+    let mode = std::fs::metadata(&pool_path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}

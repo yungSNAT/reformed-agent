@@ -423,13 +423,10 @@ fn load_auth_pool_store(path: &Path) -> Result<AuthPoolStore, AgentError> {
     serde_json::from_str(&raw).map_err(|e| AgentError::Config(format!("parse pool: {}", e)))
 }
 
+/// Writes the pool owner-only, as it holds credentials.
 fn save_auth_pool_store(path: &Path, store: &AuthPoolStore) -> Result<(), AgentError> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| AgentError::Io(format!("mkdir {}: {}", parent.display(), e)))?;
-    }
     let raw = serde_json::to_string_pretty(store).map_err(|e| AgentError::Config(e.to_string()))?;
-    std::fs::write(path, raw)
+    hermes_config::atomic_write_owner_only(path, raw.as_bytes())
         .map_err(|e| AgentError::Io(format!("write {}: {}", path.display(), e)))
 }
 
