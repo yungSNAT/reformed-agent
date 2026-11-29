@@ -1,7 +1,7 @@
-//! `model.save_key` and `model.disconnect` when the administrator's managed `.env` exists but
-//! cannot be read: what it pins is unknown, so a change is refused. Its own test binary: it sets
-//! `HERMES_MANAGED_DIR` for the whole process, and its one test changes that folder's `.env`
-//! between cases.
+//! `model.save_key` and `model.disconnect` when the administrator's managed `.env` or
+//! `config.yaml` exists but cannot be read: what it sets is unknown, so a change is refused. Its
+//! own test binary: it sets `HERMES_MANAGED_DIR` for the whole process, and its one test changes
+//! that folder's files between cases.
 
 mod model_support;
 
@@ -26,17 +26,23 @@ fn after(runtime: &tokio::runtime::Runtime, method: &str, params: Value) -> (Val
     })
 }
 
-fn assert_both_refused(runtime: &tokio::runtime::Runtime, case: &str) {
+/// Asserts a save and a disconnect are refused with a message naming the managed `file`, and the
+/// home `.env` is unchanged.
+fn assert_both_refused(runtime: &tokio::runtime::Runtime, case: &str, file: &str) {
     let save = json!({"slug": SAVED, "api_key": "user-key"});
     for (method, params) in [
         ("model.save_key", save),
         ("model.disconnect", json!({"slug": SAVED})),
     ] {
         let (reply, env) = after(runtime, method, params);
+        assert!(
+            reply["error"].is_object(),
+            "{case}, {method} accepted: {reply}"
+        );
         assert_eq!(code(&reply), 4003, "{case}, {method}: {reply}");
         let message = reply["error"]["message"].as_str().unwrap();
         assert!(
-            message.contains("managed .env"),
+            message.contains(&format!("managed {file}")),
             "{case}, {method}: {reply}"
         );
         assert_eq!(env, format!("{KEY_ENV}=home-key\n"), "{case}, {method}");
@@ -44,16 +50,18 @@ fn assert_both_refused(runtime: &tokio::runtime::Runtime, case: &str) {
 }
 
 fn reset(managed: &Path) {
-    let env = managed.join(".env");
-    if env.is_dir() {
-        std::fs::remove_dir(&env).unwrap();
-    } else if env.exists() {
-        std::fs::remove_file(&env).unwrap();
+    for file in [".env", "config.yaml"] {
+        let path = managed.join(file);
+        if path.is_dir() {
+            std::fs::remove_dir(&path).unwrap();
+        } else if path.exists() {
+            std::fs::remove_file(&path).unwrap();
+        }
     }
 }
 
 #[test]
-fn a_managed_env_that_cannot_be_read_refuses_the_save_and_the_disconnect() {
+fn a_managed_env_or_config_yaml_that_cannot_be_read_refuses_the_save_and_the_disconnect() {
     let managed = tempfile::tempdir().unwrap();
     // SAFETY: the only test in this binary, before its runtime starts any thread.
     unsafe { std::env::set_var("HERMES_MANAGED_DIR", managed.path()) }; // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
@@ -62,8 +70,9 @@ fn a_managed_env_that_cannot_be_read_refuses_the_save_and_the_disconnect() {
         .build()
         .unwrap();
     let env = managed.path().join(".env");
+    let yaml = managed.path().join("config.yaml");
 
-    // No managed `.env`: it pins nothing, and both go through as before.
+    // No managed `.env` or `config.yaml`: they pin nothing, and both go through as before.
     let save = json!({"slug": SAVED, "api_key": "user-key"});
     let (reply, home_env) = after(&runtime, "model.save_key", save);
     assert!(reply["error"].is_null(), "{reply}");
@@ -74,12 +83,25 @@ fn a_managed_env_that_cannot_be_read_refuses_the_save_and_the_disconnect() {
 
     // A folder in its place.
     std::fs::create_dir(&env).unwrap();
-    assert_both_refused(&runtime, "a folder");
+    assert_both_refused(&runtime, "a folder", ".env");
     reset(managed.path());
 
     // Not UTF-8.
     std::fs::write(&env, b"OTHER=\xff\xfe\n").unwrap();
-    assert_both_refused(&runtime, "not UTF-8");
+    assert_both_refused(&runtime, "not UTF-8", ".env");
+    reset(managed.path());
+
+    // A managed `config.yaml` start-up skipped: the key it sets is back once it is repaired.
+    for (case, text) in [
+        ("config.yaml with a syntax error", "llm_providers: [\n"),
+        ("config.yaml not a mapping", "- llm_providers\n"),
+    ] {
+        std::fs::write(&yaml, text).unwrap();
+        assert_both_refused(&runtime, case, "config.yaml");
+        reset(managed.path());
+    }
+    std::fs::create_dir(&yaml).unwrap();
+    assert_both_refused(&runtime, "config.yaml a folder", "config.yaml");
     reset(managed.path());
 
     // No read permission (root reads it regardless, so the case is skipped there).
@@ -89,7 +111,7 @@ fn a_managed_env_that_cannot_be_read_refuses_the_save_and_the_disconnect() {
         std::fs::write(&env, "OTHER=value\n").unwrap();
         std::fs::set_permissions(&env, std::fs::Permissions::from_mode(0o000)).unwrap();
         if std::fs::read(&env).is_err() {
-            assert_both_refused(&runtime, "no read permission");
+            assert_both_refused(&runtime, "no read permission", ".env");
         } else {
             eprintln!("skipped the no-read-permission case: this user reads any file");
         }

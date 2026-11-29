@@ -21,8 +21,8 @@ const NESTED_KEY_ENV: &str = "DESKTOP_MODEL_MANAGED_NESTED_TEST_KEY";
 /// Not pinned; the home `.env` sets it.
 const OTHER_KEY_ENV: &str = "DESKTOP_MODEL_MANAGED_OTHER_TEST_KEY";
 
-/// Pins the 2 managed keys, the 3 that name `OTHER_KEY_ENV` and `GEMINI_API_KEY` in a managed
-/// `.env`, once for this process.
+/// Pins the 2 managed keys, the 3 that name `OTHER_KEY_ENV`, `GEMINI_API_KEY` and
+/// `KIMI_CN_API_KEY` in a managed `.env`, once for this process.
 fn pin_managed_key() {
     static MANAGED: OnceLock<tempfile::TempDir> = OnceLock::new();
     MANAGED.get_or_init(|| {
@@ -31,7 +31,7 @@ fn pin_managed_key() {
             managed.path().join(".env"),
             format!(
                 "{MANAGED_KEY_ENV}=managed-key\n{MANAGED_DISCONNECT_KEY_ENV}=managed-key\n\
-                 GEMINI_API_KEY=admin-key\n\
+                 GEMINI_API_KEY=admin-key\nKIMI_CN_API_KEY=admin-key\n\
                  {REF_KEY_ENV}=${{{OTHER_KEY_ENV}}}\n\
                  {DOLLAR_KEY_ENV}=$${{{OTHER_KEY_ENV}}}\n{NESTED_KEY_ENV}=${{${{{OTHER_KEY_ENV}}}}}\n"
             ),
@@ -189,5 +189,25 @@ fn a_save_is_refused_whilst_any_of_the_providers_key_variables_is_pinned() {
         let message = reply["error"]["message"].as_str().unwrap();
         assert!(message.contains("GEMINI_API_KEY"), "{reply}");
         assert_eq!(env_lines(home.path()), home_env());
+    });
+}
+
+#[test]
+fn a_save_for_an_alias_is_refused_whilst_a_variable_its_runtime_name_reads_is_pinned() {
+    // `kimi-coding` reads its own variables, then those of `kimi`, its runtime name, which
+    // include `KIMI_CN_API_KEY`.
+    pin_managed_key();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let (home, mut client, _) = start_home("model: \"kimi-coding:m\"\n", "").await;
+        let save = json!({"slug": "kimi-coding", "api_key": "user-key"});
+        let reply = client.call(3, "model.save_key", save).await;
+        assert_eq!(code(&reply), 4003, "{reply}");
+        let message = reply["error"]["message"].as_str().unwrap();
+        assert!(message.contains("KIMI_CN_API_KEY"), "{reply}");
+        assert_eq!(env_lines(home.path()), "");
     });
 }

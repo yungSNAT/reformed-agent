@@ -113,6 +113,23 @@ fn a_reference_start_up_could_not_expand_falls_through_to_the_other_key_variable
 }
 
 #[test]
+fn the_picker_counts_the_key_a_turn_reads_after_an_unset_reference() {
+    // With `${VAR}` unset, a turn reads the provider's own variables next.
+    let keys = Keys::default();
+    let provider: LlmProviderConfig = serde_json::from_value(
+        json!({"api_key": "${DESKTOP_MODEL_UNIT_TEST_PICKER_REFERENCE_KEY}"}),
+    )
+    .unwrap();
+    keys.set("DEEPSEEK_API_KEY", None);
+    assert!(!configured_key("deepseek", &provider, &keys).1);
+    keys.set("DEEPSEEK_API_KEY", Some("saved-key".into()));
+    assert!(
+        configured_key("deepseek", &provider, &keys).1,
+        "a key in DEEPSEEK_API_KEY counts"
+    );
+}
+
+#[test]
 fn a_key_an_environment_variable_set_at_start_up_follows_later_key_changes() {
     // Start-up puts a provider's own variable (`XIAOMI_API_KEY` for `xiaomi`) into its
     // `api_key`, whether `config.yaml` gives none or writes out another.
