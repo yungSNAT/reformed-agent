@@ -347,7 +347,7 @@ fn launch(
     (outcome, asked, (dir, home))
 }
 
-fn link(private: bool) -> Answer {
+fn link(private: Value) -> Answer {
     ok(json!({
         "url": format!("{URL}/webapp/launch#ticket={TICKET}"),
         "private": private,
@@ -357,7 +357,7 @@ fn link(private: bool) -> Answer {
 
 fn launches(private: bool) -> impl Fn(&str) -> Answer {
     move |verb| match verb {
-        "webapp-launch" => link(private),
+        "webapp-launch" => link(json!(private)),
         _ => panic!("{verb}"),
     }
 }
@@ -471,6 +471,12 @@ fn a_private_link_is_printed_and_never_opened() {
     assert_eq!(outcome.code, 0);
     assert_eq!(asked, ["webapp-launch"]);
     ticket_only_in_link(&outcome);
+
+    // Only a link the runtime marks `private: false` is checked; missing or odd marks count as private.
+    for private in [Value::Null, json!("true"), json!(1)] {
+        let answer = |_: &str| link(private.clone());
+        assert_eq!(launch(ON, || Ok(()), answer, Some(&open)).0, outcome);
+    }
 }
 
 #[test]
@@ -502,24 +508,24 @@ fn a_checked_link_is_opened_or_printed() {
 }
 
 #[test]
-fn a_launch_answer_without_a_link_echoes_nothing() {
-    let answer = |_: &str| ok(json!({"link": format!("{URL}/webapp/launch#ticket={TICKET}")}));
-    let (outcome, _, _) = launch(ON, || Ok(()), answer, None);
-    assert_eq!(lines(&outcome), ["The gateway gave no launch link."]);
-    assert_eq!(outcome.code, 1);
-}
-
-#[test]
-fn a_link_that_is_not_http_is_neither_opened_nor_printed() {
+fn a_launch_answer_without_an_http_link_echoes_nothing() {
     let open = |url: &str| -> bool { panic!("{url} went to a browser launcher") };
-    for url in ["file:///tmp/x.html", "--version", "javascript:alert(1)"] {
-        for private in [false, true] {
-            let answer =
-                |_: &str| ok(json!({"url": url, "private": private, "expires_in_seconds": 60}));
-            let (outcome, _, _) = launch(ON, || Ok(()), answer, Some(&open));
-            assert_eq!(lines(&outcome), ["The gateway gave no launch link."]);
-            assert_eq!(outcome.code, 1);
-        }
+    let ticket = format!("{URL}/webapp/launch#ticket={TICKET}");
+    let urls = [
+        "file:///x",
+        "--version",
+        "javascript:x",
+        "https://h/\n#t",
+        "http://h/\r",
+    ];
+    let answers = [json!({"link": ticket}), json!({"url": 1})];
+    for result in answers
+        .into_iter()
+        .chain(urls.map(|url| json!({"url": url})))
+    {
+        let (outcome, _, _) = launch(ON, || Ok(()), |_: &str| ok(result.clone()), Some(&open));
+        assert_eq!(lines(&outcome), ["The gateway gave no launch link."]);
+        assert_eq!(outcome.code, 1);
     }
 }
 
