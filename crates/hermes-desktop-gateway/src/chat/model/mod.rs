@@ -8,8 +8,8 @@
 //! changed after start-up is kept in [`Keys`], never set in the process environment, which other
 //! threads and C libraries read whilst turns run. The key methods serve only clients on this
 //! machine. The picker lists what the configuration names and which keys are set; it fetches
-//! no live model catalogue, prices or usage. A key the managed `.env` pins or `config.yaml` sets
-//! is changed there, never here. `model.disconnect` removes `.env` keys only, not a stored OAuth
+//! no live model catalogue, prices or usage. A provider's key is changed where it is set, never
+//! here, when the managed `.env` pins any of its key variables or `config.yaml` sets it. `model.disconnect` removes `.env` keys only, not a stored OAuth
 //! grant (upstream clears that too).
 
 mod keys;
@@ -250,13 +250,14 @@ impl Chat {
                 ),
             ));
         }
-        self.refuse_overridden(slug, &[var])?;
+        // A pin on any of the provider's variables refuses a save, as it refuses a disconnect.
+        self.refuse_overridden(slug, &vars)?;
         Ok(var)
     }
 
-    /// Refuses a change to `slug`'s key variables `vars` that a file this gateway does not
-    /// write would override: one the administrator pinned in the managed `.env`, which
-    /// start-up reads last, or a key `config.yaml` writes out or takes from another variable.
+    /// Refuses a change to `slug`'s key variables `vars` when the administrator pinned any of
+    /// them in the managed `.env`, which start-up reads last, or when the key is set outside
+    /// them: written out in `config.yaml` or taken from another variable.
     fn refuse_overridden(&self, slug: &str, vars: &[&str]) -> Result<(), RpcError> {
         // Missing, it pins nothing. Present but unreadable (no permission, not UTF-8, a folder),
         // what it pins is unknown: refuse rather than risk a change it would override.
@@ -289,8 +290,8 @@ impl Chat {
             return Err((
                 CONFIGURED_IN_FILE,
                 format!(
-                    "config.yaml sets the key for {slug} (written out or from another variable): \
-                     change it there"
+                    "the key for {slug} is set outside this profile's .env (config.yaml, a \
+                     managed file or another environment variable)"
                 ),
             ));
         }
@@ -320,8 +321,8 @@ impl Chat {
     /// `model.save_key {slug, api_key}`: the key goes into this home's `.env` and the next
     /// turns; answers the provider's refreshed row. Refused before anything is written: a key
     /// that a `.env` file would not read back as itself, a key variable from `config.yaml` that
-    /// is not a variable name, and a key the managed `.env` pins or `config.yaml` sets (either
-    /// would win over the saved one).
+    /// is not a variable name, a provider any of whose key variables the managed `.env` pins,
+    /// and a key set outside them (in `config.yaml` or another variable, which would win).
     fn save_key(&self, slug: &str, key: &str) -> Result<Value, RpcError> {
         if slug.is_empty() || key.is_empty() {
             return Err((REQUIRED, "slug and api_key are required".into()));
