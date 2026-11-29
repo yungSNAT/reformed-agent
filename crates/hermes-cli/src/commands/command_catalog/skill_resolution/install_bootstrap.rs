@@ -161,10 +161,13 @@ fn swap_skill_dir(
             .map_err(|e| AgentError::Io(format!("Failed to remove existing skill dir: {}", e)))?;
     }
     if let Err(e) = rename(staging, target) {
-        if moved_aside {
-            let _ = rename(backup, target);
-        }
-        return Err(AgentError::Io(format!("Failed to create skill dir: {}", e)));
+        return Err(AgentError::Io(match moved_aside.then(|| rename(backup, target)) {
+            Some(Err(restore)) => format!(
+                "Failed to create skill dir: {e}; the previous skill could not be restored ({restore}) and is kept at {}",
+                backup.display()
+            ),
+            _ => format!("Failed to create skill dir: {}", e),
+        }));
     }
     let _ = std::fs::remove_dir_all(backup);
     Ok(())
