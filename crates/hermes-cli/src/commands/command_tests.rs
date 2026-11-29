@@ -696,6 +696,47 @@ mod tests {
         assert!(latest_ui_assistant_text(&app).contains("Prompt captured from editor"));
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn prompt_editor_failures_discard_the_temporary_draft() {
+        if !crate::isolated_test_profile::enter(
+            "commands::tests::prompt_editor_failures_discard_the_temporary_draft",
+        ) {
+            return;
+        }
+        let tmp = tempdir().expect("tempdir");
+        let mut app = build_test_app_with_stream(tmp.path()).await;
+        let drafts = tmp.path().join("drafts");
+        std::fs::create_dir(&drafts).expect("create draft directory");
+        let _draft_root = EnvVarGuard::set("TMPDIR", &drafts);
+        let _visual_guard = EnvVarGuard::remove("VISUAL");
+        let editor = tmp.path().join("fixture-editor");
+        let command = shlex::try_quote(editor.to_str().expect("editor path")).expect("quote path");
+        let _editor_guard = EnvVarGuard::set("EDITOR", &*command);
+
+        for (script, message) in [
+            (None, "Could not launch editor"),
+            (Some("#!/bin/sh\nexit 4\n"), "exited with status"),
+            (
+                Some("#!/bin/sh\nprintf '\\377' > \"$1\"\n"),
+                "Failed to read prompt draft",
+            ),
+        ] {
+            if let Some(script) = script {
+                write_test_executable(&editor);
+                std::fs::write(&editor, script).expect("write editor fixture");
+            }
+            let result = handle_slash_command(&mut app, "/prompt", &["a draft"])
+                .await
+                .expect("handle editor failure");
+            assert_eq!(result, CommandResult::Handled);
+            let output = latest_ui_assistant_text(&app);
+            assert!(output.contains(message), "{output}");
+            assert!(app.take_pending_agent_seed().is_none());
+            assert!(std::fs::read_dir(&drafts).expect("list drafts").next().is_none());
+        }
+    }
+
     #[tokio::test]
     async fn init_command_queues_the_agents_md_prompt_for_the_working_directory() {
         let _guard = test_env_lock::lock_async().await;
