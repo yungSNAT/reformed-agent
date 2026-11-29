@@ -348,9 +348,7 @@ async fn test_acp_steer_slash_command_signals_active_executor_and_does_not_queue
 async fn test_acp_steer_no_agent_takes_is_queued_for_the_next_turn() {
     let handler = make_handler();
     let session_id = create_session(&handler).await;
-    handler
-        .session_manager
-        .set_phase(&session_id, SessionPhase::Active);
+    handler.session_manager.begin_turn(&session_id, None);
 
     let resp = handler
         .handle_request(AcpRequest {
@@ -514,4 +512,133 @@ async fn test_acp_cancelled_prompt_is_not_queued_into_a_later_running_turn() {
     assert!(state.queued_prompts.is_empty());
     assert_eq!(state.phase, SessionPhase::Active);
     assert!(executor.runs.lock().unwrap().is_empty());
+}
+
+/// Ends the running turn when asked to steer it, as a turn finishing just
+/// before the steer reaches it does, and then does not take the steer.
+struct TurnEndingSteerExecutor {
+    sessions: Arc<SessionManager>,
+    fail: bool,
+    runs: std::sync::Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait]
+impl AcpPromptExecutor for TurnEndingSteerExecutor {
+    async fn execute_prompt(
+        &self,
+        _session: &SessionState,
+        user_text: &str,
+        _history: &[Value],
+    ) -> Result<PromptExecutionOutput, String> {
+        self.runs.lock().unwrap().push(user_text.to_string());
+        Ok(PromptExecutionOutput {
+            response_text: format!("ran:{user_text}"),
+            usage: None,
+            total_turns: Some(1),
+            events: Vec::new(),
+            streamed_text: false,
+        })
+    }
+
+    fn steer_prompt(&self, session: &SessionState, _guidance: &str) -> Result<bool, String> {
+        let running = session.turn_seq.expect("a turn runs");
+        self.sessions
+            .next_queued_or_finish(&session.session_id, running, SessionPhase::Idle);
+        if self.fail {
+            Err("the turn has no controller".into())
+        } else {
+            Ok(false)
+        }
+    }
+}
+
+/// A steer the running turn misses because it has just ended runs as its own
+/// turn. Queued under a second lock, it waited behind the next prompt.
+#[tokio::test]
+async fn a_steer_the_ending_turn_misses_runs_as_its_own_turn() {
+    for fail in [false, true] {
+        let sessions = Arc::new(SessionManager::new());
+        let executor = Arc::new(TurnEndingSteerExecutor {
+            sessions: sessions.clone(),
+            fail,
+            runs: Default::default(),
+        });
+        let handler = HermesAcpHandler::new(
+            sessions,
+            Arc::new(EventSink::default()),
+            Arc::new(PermissionStore::new()),
+        )
+        .with_prompt_executor(executor.clone());
+        let session_id = create_session(&handler).await;
+        handler.session_manager.begin_turn(&session_id, None);
+
+        let resp = handler
+            .handle_request(AcpRequest {
+                jsonrpc: "2.0".into(),
+                id: Some(json!(2)),
+                method: "prompt".into(),
+                params: Some(json!({
+                    "session_id": session_id.clone(),
+                    "text": "/steer prefer the simpler fix",
+                })),
+            })
+            .await;
+
+        assert_eq!(resp.result.unwrap()["stopReason"], "end_turn", "fail={fail}");
+        assert_eq!(
+            executor.runs.lock().unwrap().as_slice(),
+            ["prefer the simpler fix"],
+            "fail={fail}"
+        );
+        let state = handler.session_manager.get_session(&session_id).unwrap();
+        assert!(state.queued_prompts.is_empty(), "fail={fail}");
+    }
+}
+
+/// A prompt that arrives whilst a cancelled turn still runs waits for it to
+/// end and runs as its own turn. Queued into the cancelled turn, which runs no
+/// queue, it stayed queued and then ran after a later prompt.
+#[tokio::test]
+async fn a_prompt_after_a_cancel_waits_for_the_cancelled_turn_then_runs() {
+    let executor = Arc::new(SteeringPromptExecutor::default());
+    let handler = make_handler().with_prompt_executor(executor.clone());
+    let session_id = create_session(&handler).await;
+    let crate::session::TurnStart::Started(running) =
+        handler.session_manager.begin_turn(&session_id, None)
+    else {
+        panic!("the first turn starts");
+    };
+    handler.session_manager.request_cancel(&session_id);
+
+    let prompt = handler.handle_request(AcpRequest {
+        jsonrpc: "2.0".into(),
+        id: Some(json!(2)),
+        method: "prompt".into(),
+        params: Some(json!({"session_id": session_id.clone(), "text": "b"})),
+    });
+    let end_cancelled_turn = async {
+        // The cancelled turn ends once "b" has arrived.
+        while handler
+            .session_manager
+            .get_session(&session_id)
+            .unwrap()
+            .prompts_received
+            < 2
+        {
+            tokio::task::yield_now().await;
+        }
+        handler
+            .session_manager
+            .next_queued_or_finish(&session_id, running, SessionPhase::Idle)
+    };
+    let (resp, ended) = tokio::join!(prompt, end_cancelled_turn);
+
+    assert_eq!(
+        ended,
+        crate::session::QueuedOrFinished::Finished { cancelled: true }
+    );
+    assert_eq!(resp.result.unwrap()["stopReason"], "end_turn");
+    assert_eq!(executor.runs.lock().unwrap().as_slice(), ["b"]);
+    let state = handler.session_manager.get_session(&session_id).unwrap();
+    assert!(state.queued_prompts.is_empty());
 }
