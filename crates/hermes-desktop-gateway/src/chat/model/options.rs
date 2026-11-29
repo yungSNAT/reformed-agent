@@ -16,31 +16,37 @@ pub(super) fn key_vars(slug: &str) -> Option<&'static [&'static str]> {
         .then(|| provider_api_key_env_vars(&configured, &canonical))
 }
 
+/// The variable a whole `${...}` key names, untrimmed as the provider build looks it up at each
+/// turn (it may not be a variable name).
+pub(super) fn reference(key: &str) -> Option<&str> {
+    key.strip_prefix("${").and_then(|v| v.strip_suffix('}'))
+}
+
 /// The variable a provider's key `literal` comes from, as start-up leaves it, given `text`, the
-/// entry's `api_key` as `config.yaml` writes it ([`Keys::config_key`]): the variable a whole
-/// `${...}` text names, when the key is that variable's start-up value; else the text of a whole
-/// `${...}` start-up could not expand, untrimmed as the provider build looks it up (it may not be
-/// a variable name); `None` when the key is the text written out; else the first of `vars` whose
-/// start-up value it is (start-up sets a provider's `api_key` from its own variable, such as
-/// `XIAOMI_API_KEY`, over what `config.yaml` writes). `None` when no variable gives it.
+/// entry's `api_key` as `config.yaml` writes it ([`Keys::config_key`]): the [`reference`] a whole
+/// `${...}` literal names, which the provider build reads at each turn; else the variable a
+/// whole `${...}` text names, when the key is that variable's start-up value; `None` when the
+/// key is the text written out; else the first of `vars` whose start-up value it is (start-up
+/// sets a provider's `api_key` from its own variable, such as `XIAOMI_API_KEY`, over what
+/// `config.yaml` writes). `None` when no variable gives it.
 ///
 /// Expansion rule: start-up replaces each `${NAME}` (`NAME` of `A-Z`, `0-9` and `_`) with the
 /// variable's value in one pass, never rescanning a value, and leaves an unset or ill-formed
-/// one as written; a `.env` value is never expanded. So a variable whose value is itself
-/// `${OTHER}`, `$${OTHER}` or `${${OTHER}}` (as the managed `.env` may pin) gives the key that
-/// text, and the variable `text` names is checked first: the key comes from the pinned variable,
-/// not `OTHER`.
+/// one as written; a `.env` value is never expanded. So with `text` `${PINNED}` and `PINNED`
+/// set to `${OTHER}` (as the managed `.env` may pin), the key is `${OTHER}`, which the build
+/// reads from `OTHER` at each turn: it comes from `OTHER`. Set to `$${OTHER}`, the key is sent
+/// as written: it comes from `PINNED`. Set to `${${OTHER}}`, it names `${OTHER}`, not a
+/// variable name.
 pub(super) fn literal_source<'a>(
     literal: &'a str,
     text: Option<&'a str>,
     vars: &[&'a str],
 ) -> Option<&'a str> {
-    let whole = |text: &'a str| text.strip_prefix("${").and_then(|v| v.strip_suffix('}'));
     let start_up = |var: &&str| std::env::var(var).is_ok_and(|value| value.trim() == literal);
-    if let Some(var) = text.and_then(whole).filter(start_up) {
+    if let Some(var) = reference(literal) {
         return Some(var);
     }
-    if let Some(var) = whole(literal) {
+    if let Some(var) = text.and_then(reference).filter(start_up) {
         return Some(var);
     }
     if text == Some(literal) {
