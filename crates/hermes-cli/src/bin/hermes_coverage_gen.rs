@@ -1,4 +1,5 @@
-use super::launcher::{candidate_targets, run_target, unique_targets};
+use super::candidate_targets;
+use super::launcher::{run_target, unique_targets};
 use std::ffi::OsString;
 use std::fs;
 use std::path::PathBuf;

@@ -1,6 +1,7 @@
 use std::ffi::OsString;
 
-use super::launcher::{candidate_targets, unique_targets};
+use super::candidate_targets;
+use super::launcher::unique_targets;
 
 #[test]
 fn unique_targets_removes_duplicates_preserving_order() {

@@ -1,7 +1,14 @@
+use std::ffi::OsString;
+
 mod launcher;
 
+fn candidate_targets() -> Vec<OsString> {
+    launcher::candidate_targets(std::env::current_exe().ok().as_deref())
+}
+
 fn main() {
-    launcher::run();
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    launcher::run(&args, candidate_targets());
 }
 
 #[cfg(test)]

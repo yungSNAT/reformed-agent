@@ -1,15 +1,13 @@
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{exit, Command};
 
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 
-pub(super) fn candidate_targets() -> Vec<OsString> {
+pub(super) fn candidate_targets(current: Option<&Path>) -> Vec<OsString> {
     let mut out: Vec<OsString> = Vec::new();
-    let current_exe = std::env::current_exe()
-        .ok()
-        .and_then(|path| path.canonicalize().ok());
+    let current_exe = current.and_then(|path| path.canonicalize().ok());
 
     if let Ok(explicit) = std::env::var("HERMES_ULTRA_BIN") {
         let explicit = explicit.trim();
@@ -32,12 +30,10 @@ pub(super) fn candidate_targets() -> Vec<OsString> {
         }
     }
 
-    if let Ok(current) = std::env::current_exe() {
-        if let Some(dir) = current.parent() {
-            let local = dir.join("hermes-agent-ultra");
-            if local.exists() {
-                out.push(local.into_os_string());
-            }
+    if let Some(dir) = current.and_then(Path::parent) {
+        let local = dir.join("hermes-agent-ultra");
+        if local.exists() {
+            out.push(local.into_os_string());
         }
     }
 
@@ -81,11 +77,10 @@ pub(super) fn run_target(target: OsString, args: &[OsString]) -> Result<i32, Str
     }
 }
 
-pub(super) fn run() {
-    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+pub(super) fn run(args: &[OsString], candidates: Vec<OsString>) {
     let mut launch_errors: Vec<String> = Vec::new();
-    for target in unique_targets(candidate_targets()) {
-        match run_target(target, &args) {
+    for target in unique_targets(candidates) {
+        match run_target(target, args) {
             Ok(code) => exit(code),
             Err(err) => launch_errors.push(err),
         }
