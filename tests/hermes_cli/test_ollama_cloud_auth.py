@@ -13,8 +13,6 @@ import os
 from unittest.mock import patch, MagicMock
 from urllib.parse import urlsplit
 
-import pytest
-
 
 def _is_ollama_host(url):
     host = urlsplit(url).hostname or ""
