@@ -404,7 +404,8 @@ impl SkillsHubClient {
     pub async fn download_skill(&self, skill_id: &str) -> Result<Skill, SkillError> {
         debug!("Downloading skill from hub: {}", skill_id);
 
-        if matches!(skill_id, "" | "." | "..") {
+        // The URL parser drops tab, CR and LF, so "..\n" would become "..".
+        if matches!(skill_id, "" | "." | "..") || skill_id.chars().any(char::is_control) {
             return Err(SkillError::HubError(format!(
                 "Invalid skill id: {skill_id:?}"
             )));
