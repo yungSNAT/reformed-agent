@@ -114,8 +114,12 @@ impl TerminalBackend for SshBackend {
         }
 
         if background {
-            // `sh -c` makes the whole command, not only its last part, the background job.
-            remote_command.push_str(&format!("nohup sh -c {} >/dev/null 2>&1 &", quote(command)));
+            // `-c` makes the whole command, not only its last part, the background
+            // job; `$SHELL`, which sshd sets, keeps the login shell's syntax.
+            remote_command.push_str(&format!(
+                "nohup \"$SHELL\" -c {} >/dev/null 2>&1 &",
+                quote(command)
+            ));
         } else {
             remote_command.push_str(command);
         }
@@ -237,9 +241,9 @@ impl TerminalBackend for SshBackend {
 
             if !output.status.success() {
                 let stderr = String::from_utf8_lossy(&output.stderr);
+                let stderr = stderr.trim_end();
                 return Err(AgentError::Io(format!(
-                    "Failed to write file '{}': {}",
-                    path, stderr
+                    "Failed to write file '{path}': {stderr}; the file at '{path}' may be empty or cut short"
                 )));
             }
 
