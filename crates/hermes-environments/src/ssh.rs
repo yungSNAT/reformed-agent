@@ -353,7 +353,7 @@ mod tests {
     const REMOTE_SHELL_SSH: &str = r#"#!/bin/sh
 for argument do command=$argument; done
 [ "$command" = 'cat > early-exit.txt' ] && exit 0
-[ "$command" = 'cat > stalled.txt' ] && exec sleep 3
+[ "$command" = 'cat > stalled.txt' ] && exec /bin/sleep 3
 cd "$HOME/remote" || exit 90
 PATH=/usr/bin:/bin exec /bin/sh -c "$command"
 "#;
