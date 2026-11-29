@@ -262,15 +262,15 @@ impl Chat {
     fn refuse_overridden(&self, slug: &str, vars: &[&str]) -> Result<(), RpcError> {
         // Missing, it pins nothing. Present but unreadable (no permission, not UTF-8, a folder),
         // what it pins is unknown: refuse rather than risk a change it would override. Likewise a
-        // managed `config.yaml` start-up skipped, whose key is back once it is repaired.
+        // managed `config.yaml` start-up skips, whose key is back once it is repaired.
         let managed = hermes_config::managed_scope_dir();
         if managed
             .as_deref()
-            .is_some_and(|dir| !config_yaml_readable(dir))
+            .is_some_and(|dir| !config_yaml_readable(dir, &self.config))
         {
             return Err((
                 CONFIGURED_IN_FILE,
-                "the administrator's managed config.yaml cannot be read: keys cannot be changed \
+                "the administrator's managed config.yaml cannot be loaded: keys cannot be changed \
                  here"
                     .to_string(),
             ));
