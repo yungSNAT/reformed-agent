@@ -1805,8 +1805,8 @@ fn saving_the_qwen_file_registers_the_tokens_it_writes() {
     let refresh = format!("qwen-saved-refresh-{}", "7".repeat(12));
 
     save_qwen_cli_tokens(&QwenCliTokens {
-        access_token: access.clone(),
-        refresh_token: Some(refresh.clone()),
+        access_token: access.clone(), // nosemgrep: codacy.yaml.security.hard-coded-tokens
+        refresh_token: Some(refresh.clone()), // nosemgrep: codacy.yaml.security.hard-coded-tokens
         token_type: "Bearer".to_string(),
         resource_url: "portal.qwen.ai".to_string(),
         expiry_date: None,
