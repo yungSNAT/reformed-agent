@@ -1,0 +1,87 @@
+//! `local::query`, the client `hermes webapp` uses: one control request to the runtime serving a
+//! home, with the checks `gateway ensure` makes before it trusts the socket. Every refusal here is
+//! an access boundary: the Webapp's verbs mint browser sign-in links.
+#![cfg(unix)]
+
+mod webapp_support;
+
+use std::os::unix::fs::PermissionsExt;
+
+use hermes_desktop_gateway::local;
+use serde_json::json;
+use webapp_support::*;
+
+#[test]
+fn a_serving_runtime_answers_the_webapp_verbs() {
+    let (_dir, home) = private_home();
+    let (_runtime, origin) = serving(&home);
+
+    let status = local::query(&home, "webapp-status", json!({})).expect("the runtime answers");
+    assert_eq!(status["ok"], true, "{status}");
+    assert_eq!(status["result"]["state"], "serving", "{status}");
+    assert_eq!(status["result"]["url"], origin.as_str(), "{status}");
+
+    let launch = local::query(&home, "webapp-launch", json!({})).expect("the runtime answers");
+    let url = launch["result"]["url"].as_str().expect("a launch link");
+    assert!(
+        url.starts_with(&format!("{origin}/webapp/launch#ticket=")),
+        "{url}"
+    );
+}
+
+#[test]
+fn a_refusal_comes_back_as_the_runtimes_answer() {
+    let (_dir, home) = private_home();
+    let (_runtime, _origin) = serving(&home);
+
+    let reply = local::query(&home, "no-such-verb", json!({})).expect("the runtime answers");
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["error"], "unknown verb: no-such-verb", "{reply}");
+}
+
+#[test]
+fn no_runtime_is_an_error_and_starts_none() {
+    let (_dir, home) = private_home();
+
+    let err = local::query(&home, "webapp-status", json!({})).expect_err("nothing listens");
+    assert!(err.contains("gateway.sock"), "{err}");
+    assert!(!home.join("gateway.sock").exists());
+    assert!(!local::lock_held(&home));
+}
+
+#[test]
+fn a_home_other_users_can_write_is_refused() {
+    let (_dir, home) = private_home();
+    let (_runtime, _origin) = serving(&home);
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o777)).unwrap();
+
+    let err = local::query(&home, "webapp-launch", json!({})).expect_err("an unsafe home");
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(err.contains("writable by other users"), "{err}");
+}
+
+#[test]
+fn a_file_in_place_of_the_socket_is_refused() {
+    let (_dir, home) = private_home();
+    std::fs::write(home.join("gateway.sock"), b"").unwrap();
+    std::fs::set_permissions(
+        home.join("gateway.sock"),
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .unwrap();
+
+    let err = local::query(&home, "webapp-launch", json!({})).expect_err("not a socket");
+    assert!(err.contains("must be a socket"), "{err}");
+}
+
+#[test]
+fn a_socket_others_can_reach_is_refused() {
+    let (_dir, home) = private_home();
+    let (_runtime, _origin) = serving(&home);
+    let socket = home.join("gateway.sock");
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o666)).unwrap();
+
+    let err = local::query(&home, "webapp-launch", json!({})).expect_err("an open socket");
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(err.contains("mode 600"), "{err}");
+}
