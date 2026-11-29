@@ -1118,6 +1118,22 @@ async fn e2e_cli_run_limit_flags_refuse_the_app_runtime() {
     assert!(output.stdout.is_empty(), "{output:?}");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_run_limit_flags_refuse_the_quorum_auto_arm_runtime() {
+    let (_dir, output) = run_oneshot_with(
+        tempfile::tempdir().expect("tempdir"),
+        &[("HERMES_QUORUM_AUTO_ARM", "1")],
+        &["--max-cost", "1"],
+        "",
+        vec![(200, oneshot_reply())],
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(last_stderr_line(&output).contains("--max-turns and --max-cost do not apply"));
+    assert!(output.stdout.is_empty(), "{output:?}");
+}
+
 #[test]
 fn e2e_cli_bad_run_limit_values_are_usage_errors() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1302,6 +1318,35 @@ async fn e2e_cli_max_cost_strips_a_textual_tool_call_from_the_kept_reply() {
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
         "under the willow bridge\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_max_cost_sends_no_retry_after_an_empty_reply_crosses_it() {
+    // An empty reply is asked again, but this one cost about $1, past the 0.5 cap: the run
+    // stops on it and the answer behind it is never requested.
+    let mut empty = oneshot_reply();
+    empty["model"] = "gpt-4o".into();
+    empty["usage"] = read_again_reply()["usage"].clone();
+    empty["choices"][0]["message"]["content"] = "".into();
+    empty["choices"][0]["finish_reason"] = "length".into();
+    let (_dir, output) = run_oneshot_with(
+        tempfile::tempdir().expect("tempdir"),
+        &[],
+        &["--max-cost", "0.5"],
+        "",
+        vec![(200, empty), (200, oneshot_reply())],
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "(no assistant reply)\n"
+    );
+    assert!(
+        last_stderr_line(&output).starts_with("Stopped: --max-cost 0.5 reached"),
+        "{output:?}"
     );
 }
 

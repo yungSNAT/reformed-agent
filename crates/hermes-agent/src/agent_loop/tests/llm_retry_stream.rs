@@ -1005,6 +1005,8 @@
     #[derive(Clone, Copy)]
     enum StreamRetryScenario {
         CostLimit,
+        /// Every reply costs $0.50 and has no visible text (reasoning only, or empty).
+        CostCapNoText { reasoning: bool },
         UnknownTool,
         SemanticRetry,
         SemanticRetryFailure { retryable: bool },
@@ -1104,6 +1106,19 @@
                     finish_reason: Some("stop".into()),
                 });
             }
+            if let StreamRetryScenario::CostCapNoText { reasoning } = self.scenario {
+                *self.calls.lock().expect("calls lock") += 1;
+                let mut message = Message::assistant("");
+                if reasoning {
+                    message.reasoning_content = Some("Fixture draft reasoning".into());
+                }
+                return Ok(hermes_core::LlmResponse {
+                    message,
+                    usage: Some(Self::cost_limit_usage()),
+                    model: "fixture-model".into(),
+                    finish_reason: Some("length".into()),
+                });
+            }
             if matches!(self.scenario, StreamRetryScenario::InvalidArgumentBatch) {
                 let mut calls = self.calls.lock().expect("calls lock");
                 *calls += 1;
@@ -1179,6 +1194,15 @@
                         ..stream_chunk_finish("stop")
                     }),
                 ],
+                StreamRetryScenario::CostCapNoText { reasoning } => vec![Ok(StreamChunk {
+                    delta: reasoning.then(|| hermes_core::StreamDelta {
+                        content: None,
+                        tool_calls: None,
+                        extra: Some(serde_json::json!({"thinking":"Fixture draft reasoning"})),
+                    }),
+                    usage: Some(Self::cost_limit_usage()),
+                    ..stream_chunk_finish("length")
+                })],
                 StreamRetryScenario::UnknownTool => vec![
                     Ok(stream_chunk_tool_name(
                         0,
@@ -1716,6 +1740,72 @@
         assert!(result.messages.iter().any(|row| {
             row.role == MessageRole::Assistant && row.content.as_deref() == Some("Fixture draft")
         }));
+    }
+
+    fn cost_cap_no_text_agent(reasoning: bool) -> (tempfile::TempDir, Arc<StreamRetryProvider>, AgentLoop) {
+        let home = tempfile::tempdir().expect("fixture home");
+        let provider = Arc::new(StreamRetryProvider::new(StreamRetryScenario::CostCapNoText {
+            reasoning,
+        }));
+        let agent = AgentLoop::new(
+            AgentConfig {
+                model: "anthropic:fixture-model".into(),
+                hermes_home: Some(home.path().to_string_lossy().into_owned()),
+                max_cost_usd: Some(0.75),
+                skip_memory: true,
+                skip_context_files: true,
+                code_index_enabled: false,
+                ..AgentConfig::default()
+            },
+            Arc::new(ToolRegistry::new()),
+            provider.clone(),
+        );
+        (home, provider, agent)
+    }
+
+    /// A reply with no visible text is asked again while the spend is under the cap ($0.50 of
+    /// $0.75), but the reply that reaches the cap ends the run: no retry request follows it.
+    fn assert_no_retry_after_the_cost_cap(provider: &StreamRetryProvider, result: &hermes_core::AgentResult) {
+        assert_eq!(*provider.calls.lock().expect("calls lock"), 2);
+        assert!(!result.finished_naturally);
+        assert!(!result.interrupted);
+        assert_eq!(result.total_turns, 1);
+        assert_eq!(result.session_cost_usd, Some(1.0));
+        assert!(result.messages.iter().any(|row| {
+            row.role == MessageRole::System
+                && row
+                    .content
+                    .as_deref()
+                    .is_some_and(|text| text.contains("Cost guard tripped"))
+        }));
+    }
+
+    #[tokio::test]
+    async fn nonstreaming_reply_without_text_is_not_retried_past_the_cost_cap() {
+        for reasoning in [false, true] {
+            let (_home, provider, agent) = cost_cap_no_text_agent(reasoning);
+            let result = agent
+                .run(vec![Message::user("Fixture question")], None)
+                .await
+                .expect("cost guard returns the session state");
+            assert_no_retry_after_the_cost_cap(&provider, &result);
+        }
+    }
+
+    #[tokio::test]
+    async fn streamed_reply_without_text_is_not_retried_past_the_cost_cap() {
+        for reasoning in [false, true] {
+            let (_home, provider, agent) = cost_cap_no_text_agent(reasoning);
+            let result = agent
+                .run_stream(
+                    vec![Message::user("Fixture question")],
+                    None,
+                    Some(Box::new(|_| {})),
+                )
+                .await
+                .expect("cost guard returns the session state");
+            assert_no_retry_after_the_cost_cap(&provider, &result);
+        }
     }
 
     #[tokio::test]
