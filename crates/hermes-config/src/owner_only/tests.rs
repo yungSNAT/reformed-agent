@@ -190,6 +190,59 @@ fn a_folder_nested_deeper_than_the_walk_goes_is_refused() {
     assert!(err.to_string().contains("deep"), "{err}");
 }
 
+/// Whether `folder` already has the owner-only DACL, so a call skips it.
+fn already_owner_only(folder: &Path) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::READ_CONTROL;
+    let user = windows::current_user().unwrap();
+    let ours = windows::Descriptor::parse(&windows::sddl(&user, true)).unwrap();
+    let opened = windows::open(folder, READ_CONTROL).unwrap();
+    windows::Current::read(&opened)
+        .unwrap()
+        .matches(&ours)
+        .unwrap()
+}
+
+#[test]
+fn a_folder_made_or_narrowed_owner_only_is_left_alone_after() {
+    let dir = tempfile::tempdir().unwrap();
+    let made = dir.path().join("made");
+    let narrowed = dir.path().join("narrowed");
+    std::fs::create_dir(&narrowed).unwrap();
+    assert!(!already_owner_only(&narrowed));
+
+    create_dir_owner_only(&made).unwrap();
+    create_dir_owner_only(&narrowed).unwrap();
+
+    assert!(already_owner_only(&made));
+    assert!(already_owner_only(&narrowed));
+}
+
+#[test]
+fn a_walk_over_its_entry_bound_is_refused_and_walked_again_next_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("sessions");
+    std::fs::create_dir(&folder).unwrap();
+    for name in ["a.md", "b.md"] {
+        let path = folder.join(name);
+        std::fs::write(&path, "x").unwrap();
+        icacls(&path, &["/grant", "*S-1-5-32-546:(R)"]);
+    }
+    let user = windows::current_user().unwrap();
+    let small = windows::Walk {
+        depth: 16,
+        entries: 1,
+    };
+
+    let err = windows::dir_as(&folder, &user, small).unwrap_err();
+
+    assert!(err.to_string().contains("larger than 1 entries"), "{err}");
+    assert!(!already_owner_only(&folder));
+    create_dir_owner_only(&folder).unwrap();
+    for name in ["a.md", "b.md"] {
+        assert_owner_only(&folder.join(name));
+    }
+}
+
 #[test]
 fn a_junction_is_refused_not_followed() {
     let dir = tempfile::tempdir().unwrap();

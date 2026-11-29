@@ -3,7 +3,7 @@
 //! in only the current user, SYSTEM and Administrators (both can take any
 //! file whatever its DACL says, and the user profile's default ACL holds
 //! both), with the current user as owner: an elevated run would otherwise
-//! make Administrators the owner.
+//! make Administrators the owner, and any owner can rewrite the DACL.
 
 use std::io;
 use std::path::Path;
@@ -11,10 +11,17 @@ use std::path::Path;
 /// Create `dir` and any missing parents, then make `dir` itself owner-only.
 ///
 /// On Windows a new folder is created with the owner-only DACL already set,
-/// inherited by what it will hold; an existing folder has its DACL narrowed
-/// to the same, which Windows passes down to what it already holds. A link or
-/// junction at `dir` is refused, never followed, as is a volume that keeps no
-/// ACLs (FAT, exFAT). Any failure to protect the folder is an error.
+/// inherited by what it will hold. An existing folder that is not already
+/// owner-only is taken from any other owner and narrowed, and so is each file
+/// and folder it holds: Windows lets anyone open a file by its full path
+/// whatever its folder's DACL, so a held file's own grants would survive.
+/// The walk goes at most 16 folders deep and through at most 100,000 entries;
+/// a larger tree is an error, with the folder left as it was so the next call
+/// walks it again. Links and junctions inside are neither followed nor
+/// changed; a link or junction at `dir` is refused, as is a volume that keeps
+/// no ACLs (FAT, exFAT). An owner the process may not replace is an error
+/// naming the path and that owner's SID. Missing parents are created as
+/// `create_dir_all` makes them, following links. Any failure is an error.
 pub fn create_dir_owner_only(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
@@ -24,7 +31,7 @@ pub fn create_dir_owner_only(dir: &Path) -> io::Result<()> {
     }
     #[cfg(windows)]
     {
-        windows::dir_as(dir, &windows::current_user()?)
+        windows::dir_as(dir, &windows::current_user()?, windows::WALK)
     }
     #[cfg(not(any(unix, windows)))]
     {
@@ -52,21 +59,34 @@ mod windows {
     };
     use windows_sys::Win32::Security::Authorization::{
         ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-        SetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT,
+        GetSecurityInfo, SetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT,
     };
     use windows_sys::Win32::Security::{
-        GetSecurityDescriptorDacl, GetTokenInformation, TokenUser, ACL, DACL_SECURITY_INFORMATION,
-        PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
-        TOKEN_QUERY, TOKEN_USER,
+        EqualSid, GetSecurityDescriptorControl, GetSecurityDescriptorDacl,
+        GetSecurityDescriptorOwner, GetTokenInformation, TokenUser, ACL, DACL_SECURITY_INFORMATION,
+        OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+        PSID, SECURITY_ATTRIBUTES, SE_DACL_PROTECTED, TOKEN_QUERY, TOKEN_USER,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         CreateDirectoryW, CreateFileW, GetVolumeInformationByHandleW, CREATE_NEW,
         FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
         FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-        FILE_SHARE_WRITE, READ_CONTROL, WRITE_DAC,
+        FILE_SHARE_WRITE, READ_CONTROL, WRITE_DAC, WRITE_OWNER,
     };
     use windows_sys::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
     use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+
+    /// How far a narrowed folder's walk goes: folders deep, and entries in all.
+    #[derive(Clone, Copy)]
+    pub(super) struct Walk {
+        pub(super) depth: usize,
+        pub(super) entries: usize,
+    }
+
+    pub(super) const WALK: Walk = Walk {
+        depth: 16,
+        entries: 100_000,
+    };
 
     /// The SDDL of an owner-only object owned by `owner` (a SID string); a
     /// folder's entries are inherited by the files and folders it holds.
@@ -76,10 +96,10 @@ mod windows {
     }
 
     /// A security descriptor parsed from SDDL, freed on drop.
-    struct Descriptor(PSECURITY_DESCRIPTOR);
+    pub(super) struct Descriptor(PSECURITY_DESCRIPTOR);
 
     impl Descriptor {
-        fn parse(sddl: &str) -> io::Result<Self> {
+        pub(super) fn parse(sddl: &str) -> io::Result<Self> {
             let text: Vec<u16> = sddl.encode_utf16().chain([0]).collect();
             let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
             // SAFETY: `text` is NUL-terminated and outlives the call; the
@@ -105,6 +125,23 @@ mod windows {
                 bInheritHandle: 0,
             }
         }
+
+        /// Its owner and DACL, both pointing into it.
+        fn parts(&self) -> io::Result<(PSID, *mut ACL)> {
+            let (mut owner, mut dacl) = (null_mut(), null_mut());
+            let (mut present, mut defaulted) = (0, 0);
+            // SAFETY: the descriptor is valid and the out pointers are live
+            // locals; what they receive points into the descriptor.
+            let ok = unsafe {
+                GetSecurityDescriptorOwner(self.0, &mut owner, &mut defaulted) != 0
+                    && GetSecurityDescriptorDacl(self.0, &mut present, &mut dacl, &mut defaulted)
+                        != 0
+            };
+            if !ok || owner.is_null() || present == 0 || dacl.is_null() {
+                return Err(io::Error::other("the owner-only DACL could not be built"));
+            }
+            Ok((owner, dacl))
+        }
     }
 
     impl Drop for Descriptor {
@@ -112,6 +149,101 @@ mod windows {
             // SAFETY: the descriptor was allocated with LocalAlloc by the parse.
             unsafe { LocalFree(self.0.cast()) };
         }
+    }
+
+    /// The owner and DACL an open file or folder has now, freed on drop.
+    pub(super) struct Current {
+        descriptor: PSECURITY_DESCRIPTOR,
+        owner: PSID,
+        dacl: *mut ACL,
+    }
+
+    impl Current {
+        /// `file` must be open with READ_CONTROL.
+        pub(super) fn read(file: &File) -> io::Result<Self> {
+            let mut current = Self {
+                descriptor: null_mut(),
+                owner: null_mut(),
+                dacl: null_mut(),
+            };
+            // SAFETY: the handle is open; the out pointers are live fields, and
+            // the owner and DACL point into the descriptor, which `Drop` frees.
+            let status = unsafe {
+                GetSecurityInfo(
+                    file.as_raw_handle(),
+                    SE_FILE_OBJECT,
+                    OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                    &mut current.owner,
+                    null_mut(),
+                    &mut current.dacl,
+                    null_mut(),
+                    &mut current.descriptor,
+                )
+            };
+            if status != ERROR_SUCCESS {
+                return Err(io::Error::from_raw_os_error(status as i32));
+            }
+            Ok(current)
+        }
+
+        /// Whether this is `ours` already: the same owner, a protected DACL
+        /// and the same entries in the same order.
+        pub(super) fn matches(&self, ours: &Descriptor) -> io::Result<bool> {
+            let (owner, dacl) = ours.parts()?;
+            let (mut control, mut revision) = (0, 0);
+            // An ACL's size field can count slack, so compare the entries:
+            // AceCount of them after the 8-byte header, each starting with a
+            // 4-byte header whose last 2 bytes are the entry's whole size.
+            let entries = |acl: *const ACL| {
+                // SAFETY: `acl` is a valid ACL owned by a live descriptor, so
+                // its AceCount entries lie within it.
+                unsafe {
+                    let first = acl.cast::<u8>().add(size_of::<ACL>());
+                    let mut len = 0;
+                    for _ in 0..(*acl).AceCount {
+                        len += usize::from(first.add(len + 2).cast::<u16>().read_unaligned());
+                    }
+                    std::slice::from_raw_parts(first, len)
+                }
+            };
+            // SAFETY: both descriptors, and the SIDs and ACLs in them, are live.
+            let control_read = unsafe {
+                GetSecurityDescriptorControl(self.descriptor, &mut control, &mut revision)
+            } != 0;
+            // SAFETY: as above; neither SID is null.
+            let same_owner = !self.owner.is_null() && unsafe { EqualSid(self.owner, owner) } != 0;
+            Ok(control_read
+                && control & SE_DACL_PROTECTED != 0
+                && same_owner
+                && !self.dacl.is_null()
+                && entries(self.dacl) == entries(dacl))
+        }
+    }
+
+    impl Drop for Current {
+        fn drop(&mut self) {
+            // SAFETY: allocated with LocalAlloc by GetSecurityInfo, or null,
+            // which LocalFree accepts.
+            unsafe { LocalFree(self.descriptor.cast()) };
+        }
+    }
+
+    /// A SID as a string such as `S-1-5-32-544`.
+    fn sid_string(sid: PSID) -> io::Result<String> {
+        let mut text: PWSTR = null_mut();
+        // SAFETY: `sid` is a valid SID; the string it allocates is freed below.
+        if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `text` is the NUL-terminated string just allocated with
+        // LocalAlloc, read and then freed once.
+        let sid = unsafe {
+            let len = (0..).take_while(|&i| *text.add(i) != 0).count();
+            let sid = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
+            LocalFree(text.cast());
+            sid
+        };
+        Ok(sid)
     }
 
     /// The SID string of the user this process runs as.
@@ -141,23 +273,8 @@ mod windows {
         if ok == 0 {
             return Err(error);
         }
-        let mut text: PWSTR = null_mut();
-        // SAFETY: on success `buf` starts with a TOKEN_USER whose SID lies in
-        // `buf`; the string it allocates is freed below.
-        let ok = unsafe {
-            ConvertSidToStringSidW((*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid, &mut text)
-        };
-        if ok == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: `text` is the NUL-terminated string just allocated.
-        let sid = unsafe {
-            let len = (0..).take_while(|&i| *text.add(i) != 0).count();
-            String::from_utf16_lossy(std::slice::from_raw_parts(text, len))
-        };
-        // SAFETY: allocated with LocalAlloc by ConvertSidToStringSidW.
-        unsafe { LocalFree(text.cast()) };
-        Ok(sid)
+        // SAFETY: on success `buf` starts with a TOKEN_USER whose SID lies in `buf`.
+        sid_string(unsafe { (*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid })
     }
 
     fn wide(path: &Path) -> io::Result<Vec<u16>> {
@@ -239,13 +356,142 @@ mod windows {
         Ok(file)
     }
 
-    pub(super) fn dir_as(dir: &Path, owner: &str) -> io::Result<()> {
+    /// `path` opened with `access`; a link or junction there is opened, not
+    /// followed.
+    pub(super) fn open(path: &Path, access: u32) -> io::Result<File> {
+        std::fs::OpenOptions::new()
+            .access_mode(access)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)
+    }
+
+    fn at(path: &Path, err: io::Error) -> io::Error {
+        io::Error::new(err.kind(), format!("{}: {err}", path.display()))
+    }
+
+    /// A file or folder open to be made owner-only, with WRITE_OWNER as well
+    /// when another account owns it.
+    struct Narrowing<'a> {
+        path: &'a Path,
+        file: File,
+        owner: String,
+        take: bool,
+    }
+
+    impl<'a> Narrowing<'a> {
+        /// `opened` is `path` as `open` gave it, with READ_CONTROL.
+        fn start(path: &'a Path, opened: &File, user: &str) -> io::Result<Self> {
+            let owner = sid_string(Current::read(opened).map_err(|err| at(path, err))?.owner)?;
+            let take = owner != user;
+            let mut access = READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES;
+            if take {
+                access |= WRITE_OWNER;
+            }
+            let refuse = |err| refusal(path, &owner, err);
+            let file = open(path, access).map_err(refuse)?;
+            let same = match (
+                crate::file_identity_from_file(opened),
+                crate::file_identity_from_file(&file),
+            ) {
+                (Some(a), Some(b)) => a.same_file(&b),
+                _ => false,
+            };
+            if !same {
+                return Err(refuse(io::Error::other("it was replaced whilst opened")));
+            }
+            Ok(Self {
+                path,
+                file,
+                owner,
+                take,
+            })
+        }
+
+        fn finish(self, ours: &Descriptor) -> io::Result<()> {
+            let (owner, dacl) = ours.parts()?;
+            let mut what = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
+            if self.take {
+                what |= OWNER_SECURITY_INFORMATION;
+            }
+            // SAFETY: the handle is open with WRITE_DAC, and with WRITE_OWNER
+            // when the owner is set; `owner` and `dacl` point into the live
+            // descriptor.
+            let status = unsafe {
+                SetSecurityInfo(
+                    self.file.as_raw_handle(),
+                    SE_FILE_OBJECT,
+                    what,
+                    if self.take { owner } else { null_mut() },
+                    null_mut(),
+                    dacl,
+                    null_mut(),
+                )
+            };
+            if status != ERROR_SUCCESS {
+                let err = io::Error::from_raw_os_error(status as i32);
+                return Err(refusal(self.path, &self.owner, err));
+            }
+            Ok(())
+        }
+    }
+
+    fn refusal(path: &Path, owner: &str, err: io::Error) -> io::Error {
+        io::Error::new(
+            err.kind(),
+            format!(
+                "{} cannot be made owner-only whilst {owner} owns it: {err}",
+                path.display()
+            ),
+        )
+    }
+
+    /// Narrows what `dir` holds, deepest first; `depth` is how deep its
+    /// entries lie below the folder the walk began at.
+    fn narrow_within(
+        dir: &Path,
+        user: &str,
+        ours: (&Descriptor, &Descriptor),
+        depth: usize,
+        walk: Walk,
+        left: &mut usize,
+    ) -> io::Result<()> {
+        let too_big = || {
+            io::Error::other(format!(
+                "{} lies in a tree deeper than {} folders or larger than {} entries; \
+                 refusing to leave any of it open",
+                dir.display(),
+                walk.depth,
+                walk.entries
+            ))
+        };
+        for entry in std::fs::read_dir(dir).map_err(|err| at(dir, err))? {
+            let path = entry.map_err(|err| at(dir, err))?.path();
+            let opened =
+                open(&path, READ_CONTROL | FILE_READ_ATTRIBUTES).map_err(|err| at(&path, err))?;
+            let kind = opened.metadata().map_err(|err| at(&path, err))?.file_type();
+            if kind.is_symlink() {
+                continue;
+            }
+            if *left == 0 || (kind.is_dir() && depth > walk.depth) {
+                return Err(too_big());
+            }
+            *left -= 1;
+            let narrowing = Narrowing::start(&path, &opened, user)?;
+            if kind.is_dir() {
+                narrow_within(&path, user, ours, depth + 1, walk, left)?;
+            }
+            narrowing.finish(if kind.is_dir() { ours.1 } else { ours.0 })?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn dir_as(dir: &Path, user: &str, walk: Walk) -> io::Result<()> {
         if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
         }
         let name = wide(dir)?;
-        let descriptor = Descriptor::parse(&sddl(owner, true))?;
-        let attributes = descriptor.attributes();
+        let folder = Descriptor::parse(&sddl(user, true))?;
+        let attributes = folder.attributes();
         // SAFETY: `name` is NUL-terminated; `attributes` and its descriptor
         // outlive the synchronous call.
         let created = unsafe { CreateDirectoryW(name.as_ptr(), &attributes) } != 0;
@@ -256,11 +502,8 @@ mod windows {
             }
         }
         // The folder itself: a link or junction swapped in is opened, not followed.
-        let folder = std::fs::OpenOptions::new()
-            .access_mode(READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(dir)?;
-        let meta = folder.metadata()?;
+        let opened = open(dir, READ_CONTROL | FILE_READ_ATTRIBUTES)?;
+        let meta = opened.metadata()?;
         if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || !meta.is_dir() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -270,44 +513,23 @@ mod windows {
                 ),
             ));
         }
-        if let Err(err) = require_acls(&folder) {
-            drop(folder);
+        if let Err(err) = require_acls(&opened) {
+            drop(opened);
             if created {
                 let _ = std::fs::remove_dir(dir);
             }
             return Err(err);
         }
-        if created {
+        if created || Current::read(&opened)?.matches(&folder)? {
             return Ok(());
         }
-        let mut present = 0;
-        let mut defaulted = 0;
-        let mut dacl: *mut ACL = null_mut();
-        // SAFETY: the descriptor is valid; the out pointers are valid, and
-        // `dacl` points into the descriptor, which outlives its use below.
-        let ok = unsafe {
-            GetSecurityDescriptorDacl(descriptor.0, &mut present, &mut dacl, &mut defaulted)
-        };
-        if ok == 0 || present == 0 || dacl.is_null() {
-            return Err(io::Error::other("the owner-only DACL could not be built"));
-        }
-        // SAFETY: the handle is open with WRITE_DAC; `dacl` points into the
-        // live descriptor.
-        let status = unsafe {
-            SetSecurityInfo(
-                folder.as_raw_handle(),
-                SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                null_mut(),
-                null_mut(),
-                dacl,
-                null_mut(),
-            )
-        };
-        if status != ERROR_SUCCESS {
-            return Err(io::Error::from_raw_os_error(status as i32));
-        }
-        Ok(())
+        // The folder is narrowed last, so a walk that fails leaves it to be
+        // walked again by the next call.
+        let narrowing = Narrowing::start(dir, &opened, user)?;
+        let file = Descriptor::parse(&sddl(user, false))?;
+        let mut left = walk.entries;
+        narrow_within(dir, user, (&file, &folder), 1, walk, &mut left)?;
+        narrowing.finish(&folder)
     }
 }
 

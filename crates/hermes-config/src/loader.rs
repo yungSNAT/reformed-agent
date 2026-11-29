@@ -132,7 +132,9 @@ pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), ConfigError> 
 /// whilst refusing a link whose target folder is missing. The file is
 /// owner-only from creation (`0o600` on Unix; on Windows the DACL of
 /// [`crate::owner_only`]), and a looser file it replaces, or a link's target,
-/// ends owner-only too.
+/// ends owner-only too. A file with more than one hard link is refused, not
+/// rewritten: a new file renamed over one name would leave the old content,
+/// with its old access, under the others.
 pub fn atomic_write_owner_only(path: &Path, bytes: &[u8]) -> Result<(), ConfigError> {
     atomic_write_bytes_with_mode(path, bytes, AtomicWriteMode::OwnerOnly, None)
 }
@@ -352,6 +354,17 @@ fn atomic_write_bytes_with_mode(
         }
     };
     let target = target_buf.as_path();
+    if matches!(mode, AtomicWriteMode::OwnerOnly) {
+        if let Some(links) = crate::file_identity(target)
+            .map(|id| id.links)
+            .filter(|&n| n > 1)
+        {
+            return Err(ConfigError::ParseError(format!(
+                "{} has {links} hard links, so the others would keep the old content and access; not writing it",
+                path.display()
+            )));
+        }
+    }
     let parent = target_parent(target);
     if !matches!(mode, AtomicWriteMode::NoFollowExisting(_)) {
         std::fs::create_dir_all(parent).map_err(io_to_config_error)?;
