@@ -59,8 +59,8 @@ fn assert_refused_and_unchanged(var: &str, method: &'static str, params: Value) 
             "model: \"xiaomi:m\"\nllm_providers:\n  xiaomi:\n    base_url: BASE_URL\n    \
              api_key_env: {var}\n"
         );
-        let home_env = format!("{var}=home-key\n");
-        let (home, mut client, seen) = start_home(&yaml, &home_env).await;
+        let env = format!("{var}=home-key\n");
+        let (home, mut client, seen) = start_home(&yaml, &env).await;
         let session = client.create().await;
         client.turn(&session).await;
         let reply = client.call(3, method, params).await;
@@ -68,7 +68,7 @@ fn assert_refused_and_unchanged(var: &str, method: &'static str, params: Value) 
         assert_eq!(code(&reply), 4003, "{reply}");
         let message = reply["error"]["message"].as_str().unwrap();
         assert!(message.contains("managed"), "{reply}");
-        assert_eq!(env_lines(home.path()), home_env);
+        assert_eq!(env_lines(home.path()), env);
         assert_eq!(
             auth_sent(&seen),
             ["Bearer managed-key", "Bearer managed-key"]
@@ -115,8 +115,7 @@ fn through_reference<T, F: std::future::Future<Output = T>>(
 }
 
 /// Sends a save and then a disconnect for `xiaomi` through `${pinned}`; asserts they are refused
-/// with `codes` and the home `.env` is unchanged; answers their messages. No turn: the key is
-/// not a usable one.
+/// with `codes` and the home `.env` is unchanged; answers their messages.
 fn refusals_through_reference(pinned: &'static str, codes: [i64; 2]) -> Vec<String> {
     through_reference(pinned, |home, mut client, _| async move {
         let save = json!({"slug": SAVED, "api_key": "user-key"});
