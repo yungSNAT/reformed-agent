@@ -441,11 +441,17 @@ fn an_entry_deleted_after_the_listing_counts_as_gone_and_one_still_there_does_no
 
     let err = windows::open_by_id(&folder, gone_id, READ_CONTROL).unwrap_err();
 
-    assert!(windows::vanished(&folder, gone_id, &err).unwrap(), "{err}");
+    let room = windows::WALK.entries;
+    assert!(
+        windows::vanished(&folder, gone_id, &err, room).unwrap(),
+        "{err}"
+    );
     let denied = std::io::Error::from_raw_os_error(5);
-    assert!(!windows::vanished(&folder, kept_id, &denied).unwrap());
+    assert!(!windows::vanished(&folder, kept_id, &denied, room).unwrap());
     let missing = std::io::Error::from_raw_os_error(2);
-    assert!(!windows::vanished(&folder, kept_id, &missing).unwrap());
+    assert!(!windows::vanished(&folder, kept_id, &missing, room).unwrap());
+    // A listing cut short at the bound cannot show the entry has gone.
+    assert!(!windows::vanished(&folder, gone_id, &err, 0).unwrap());
 }
 
 #[test]
@@ -625,4 +631,21 @@ fn a_listing_record_is_read_only_from_within_its_buffer() {
         &8u32.to_ne_bytes(),
     );
     assert!(windows::records(&bytes, &mut Vec::new()).is_err());
+}
+
+#[test]
+fn a_listing_stops_once_it_passes_the_room_left() {
+    use windows_sys::Win32::Storage::FileSystem::FILE_LIST_DIRECTORY;
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..1000 {
+        std::fs::write(dir.path().join(format!("{i:04}.md")), "x").unwrap();
+    }
+    let folder = windows::open(dir.path(), FILE_LIST_DIRECTORY).unwrap();
+
+    let short = windows::list(&folder, 10).unwrap().len();
+    let whole = windows::list(&folder, usize::MAX).unwrap().len();
+
+    // One listing call returns at most 546 entries named like these.
+    assert!((11..=546).contains(&short), "{short} listed");
+    assert_eq!(whole, 1000);
 }

@@ -157,14 +157,16 @@ pub(in crate::owner_only) struct Entry {
 
 /// What the folder `dir` is open on holds, read through that handle, so a
 /// folder moved away or replaced by a junction since it was opened is
-/// never listed by its path.
-fn list(dir: &File) -> io::Result<Vec<Entry>> {
+/// never listed by its path. Listing stops once it holds more than `room`
+/// entries, which the caller's count then refuses, so a huge folder costs
+/// no more than one call's worth past the bound.
+pub(in crate::owner_only) fn list(dir: &File, room: usize) -> io::Result<Vec<Entry>> {
     // 8-byte aligned, as FILE_ID_BOTH_DIR_INFO must be.
     let mut buf = vec![0u64; 8192];
     let size = size_of_val(buf.as_slice());
     let mut class = FileIdBothDirectoryRestartInfo;
     let mut entries = Vec::new();
-    loop {
+    while entries.len() <= room {
         // SAFETY: the handle is open on a folder for the synchronous call,
         // and `buf` is writable for the size passed.
         let ok = unsafe {
@@ -187,6 +189,7 @@ fn list(dir: &File) -> io::Result<Vec<Entry>> {
         let bytes: Vec<u8> = buf.iter().flat_map(|word| word.to_ne_bytes()).collect();
         records(&bytes, &mut entries)?;
     }
+    Ok(entries)
 }
 
 /// Adds the FILE_ID_BOTH_DIR_INFO records of one listing call, `bytes`, to
@@ -264,8 +267,14 @@ pub(in crate::owner_only) fn open_by_id(dir: &File, id: i64, access: u32) -> io:
 /// after the listing: only an id absent from a new listing counts as gone.
 /// An entry this account is denied still lists, so it fails the call, as
 /// does an id the volume cannot open; so does a file deleted whilst still
-/// open whose name still lists, and the next call walks it again.
-pub(in crate::owner_only) fn vanished(dir: &File, id: i64, err: &io::Error) -> io::Result<bool> {
+/// open whose name still lists, and the next call walks it again. A new
+/// listing longer than `room` proves nothing, so that fails it too.
+pub(in crate::owner_only) fn vanished(
+    dir: &File,
+    id: i64,
+    err: &io::Error,
+    room: usize,
+) -> io::Result<bool> {
     let code = err.raw_os_error().map(|code| code as u32);
     if !matches!(
         code,
@@ -278,14 +287,15 @@ pub(in crate::owner_only) fn vanished(dir: &File, id: i64, err: &io::Error) -> i
     ) {
         return Ok(false);
     }
-    Ok(!list(dir)?.iter().any(|entry| entry.id == id))
+    let listed = list(dir, room)?;
+    Ok(listed.len() <= room && !listed.iter().any(|entry| entry.id == id))
 }
 
 /// Counts what `dir` holds against `walk` before anything is changed. A
 /// folder this account cannot list yet is counted but not entered; the
 /// narrowing pass still stops at the bound.
 fn count(dir: &File, shown: &Path, depth: usize, walk: Walk, left: &mut usize) -> io::Result<()> {
-    for entry in list(dir).map_err(|err| at(shown, err))? {
+    for entry in list(dir, *left).map_err(|err| at(shown, err))? {
         take_one(shown, entry.folder, depth, walk, left)?;
         if entry.folder {
             if let Ok(inner) = open_by_id(dir, entry.id, FILE_LIST_DIRECTORY) {
@@ -308,18 +318,20 @@ fn narrow_within(
     walk: Walk,
     left: &mut usize,
 ) -> io::Result<()> {
-    for entry in list(dir).map_err(|err| at(shown, err))? {
+    for entry in list(dir, *left).map_err(|err| at(shown, err))? {
+        // Every entry listed is counted, as `count` counts it, so a listing
+        // cut short at the bound always ends in an error.
+        take_one(shown, entry.folder, depth, walk, left)?;
         let path = shown.join(&entry.name);
         let opened = match open_by_id(dir, entry.id, READ_CONTROL | FILE_READ_ATTRIBUTES) {
             Ok(opened) => opened,
-            Err(err) if vanished(dir, entry.id, &err).map_err(|e| at(shown, e))? => continue,
+            Err(err) if vanished(dir, entry.id, &err, *left).map_err(|e| at(shown, e))? => continue,
             Err(err) => return Err(at(&path, err)),
         };
         let kind = opened.metadata().map_err(|err| at(&path, err))?.file_type();
         if kind.is_symlink() {
             continue;
         }
-        take_one(shown, kind.is_dir(), depth, walk, left)?;
         let identity = crate::file_identity_from_file(&opened)
             .ok_or_else(|| at(&path, io::Error::other("its file id could not be read")))?;
         if identity.file != entry.id as u64 {

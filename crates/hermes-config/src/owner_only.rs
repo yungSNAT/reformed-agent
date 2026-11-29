@@ -404,9 +404,9 @@ mod windows {
     }
 
     mod walk;
-    pub(super) use walk::{narrow_held, Narrowing};
     #[cfg(test)]
-    pub(super) use walk::{open_by_id, records, vanished};
+    pub(super) use walk::{list, open_by_id, records, vanished};
+    pub(super) use walk::{narrow_held, Narrowing};
 
     pub(super) fn dir_as(dir: &Path, user: &str, walk: Walk) -> io::Result<()> {
         if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
