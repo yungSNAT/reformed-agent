@@ -849,14 +849,20 @@ mod tests {
         assert!(sessions.take_queued_prompts(&id).is_empty());
     }
 
-    /// Prompts B then C sent after a cancel, C's task first: B still waits
-    /// out the cancelled turn and runs first, whichever wakes first.
+    /// Prompts B then C sent after a cancel, C's task first: B runs first and
+    /// C queues into B's turn, whether B's task arrives before or after the
+    /// cancelled turn ends and whichever task wakes first.
     #[test]
     fn prompts_after_a_cancel_run_in_the_order_sent_whatever_their_task_order() {
         use std::future::Future;
         use std::task::{Context, Poll, Waker};
         let mut cx = Context::from_waker(Waker::noop());
-        for b_wakes_first in [false, true] {
+        for case in [
+            "c displaced",
+            "c wakes first",
+            "b wakes first",
+            "b after the end",
+        ] {
             let sessions = SessionManager::new();
             let id = sessions.create_session(".").session_id;
             let a = sessions.prompt_received(&id).unwrap();
@@ -866,21 +872,26 @@ mod tests {
             let c = sessions.prompt_received(&id).unwrap();
             let mut c_wait = std::pin::pin!(sessions.begin_turn_or_wait(&id, Some(c), "c"));
             let mut b_wait = std::pin::pin!(sessions.begin_turn_or_wait(&id, Some(b), "b"));
-            assert!(c_wait.as_mut().poll(&mut cx).is_pending());
-            assert!(b_wait.as_mut().poll(&mut cx).is_pending());
+            assert!(c_wait.as_mut().poll(&mut cx).is_pending(), "{case}");
+            let mut c_start = None;
+            if case != "b after the end" {
+                assert!(b_wait.as_mut().poll(&mut cx).is_pending(), "{case}");
+                if case == "c displaced" {
+                    // Woken by the displacement, C queues before A ends.
+                    c_start = Some(c_wait.as_mut().poll(&mut cx));
+                }
+            }
             assert_eq!(
                 sessions.next_queued_or_finish(&id, a, SessionPhase::Idle),
                 QueuedOrFinished::Finished { cancelled: true }
             );
-            let (b_start, c_start) = if b_wakes_first {
-                let b_start = b_wait.as_mut().poll(&mut cx);
-                (b_start, c_wait.as_mut().poll(&mut cx))
-            } else {
-                let c_start = c_wait.as_mut().poll(&mut cx);
-                (b_wait.as_mut().poll(&mut cx), c_start)
-            };
-            assert_eq!(b_start, Poll::Ready(TurnStart::Started(b)));
-            assert_eq!(c_start, Poll::Ready(TurnStart::Busy));
+            if case == "c wakes first" {
+                c_start = Some(c_wait.as_mut().poll(&mut cx));
+            }
+            let b_start = b_wait.as_mut().poll(&mut cx);
+            let c_start = c_start.unwrap_or_else(|| c_wait.as_mut().poll(&mut cx));
+            assert_eq!(b_start, Poll::Ready(TurnStart::Started(b)), "{case}");
+            assert_eq!(c_start, Poll::Ready(TurnStart::Busy), "{case}");
             assert_eq!(
                 sessions.next_queued_or_finish(&id, b, SessionPhase::Idle),
                 QueuedOrFinished::Queued("c".into())
