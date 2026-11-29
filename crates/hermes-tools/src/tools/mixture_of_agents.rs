@@ -792,7 +792,8 @@ mod tests {
 
         let (_, module) = module_path!().split_once("::").unwrap();
         let test = format!("{module}::mixture_of_agents_executes_two_layer_openai_compatible_flow");
-        let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
+        // Re-run this unit test with isolated environment variables.
+        let mut child = tokio::process::Command::new(std::env::current_exe().unwrap()); // nosemgrep: rust.lang.security.current-exe.current-exe
         child
             .env_clear()
             .env(CHILD, "1")
