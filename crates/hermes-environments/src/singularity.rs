@@ -387,6 +387,32 @@ mod tests {
         assert_eq!(backend.bind_paths.len(), 2);
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shell_characters_in_a_path_stay_one_argument() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let runtime = root.path().join("runtime");
+        // Runs the last argument, the `sh -c` command, with a real `/bin/sh` in this folder.
+        std::fs::write(
+            &runtime,
+            "#!/bin/sh\nfor argument do command=$argument; done\ncd \"${0%/*}\" && exec /bin/sh -c \"$command\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(root.path().join("a;b"), "").unwrap();
+        let backend = SingularityBackend::new(
+            Some("image.sif".to_owned()),
+            Some(runtime.to_str().unwrap().to_owned()),
+            5,
+            1 << 20,
+        );
+        assert!(backend.file_exists("a;b").await.unwrap());
+        assert!(!backend.file_exists("a;touch pwned").await.unwrap());
+        assert!(!root.path().join("pwned").exists());
+    }
+
     #[test]
     fn test_shlex_quote_singularity() {
         assert_eq!(shlex_quote_singularity("simple"), "simple");

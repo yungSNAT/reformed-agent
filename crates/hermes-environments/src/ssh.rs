@@ -320,6 +320,8 @@ mod tests {
         assert!(args.contains(&"-i".to_string()));
         assert!(args.contains(&"/home/user/.ssh/id_rsa".to_string()));
         assert!(args.contains(&"user@example.com".to_string()));
+        // `--` keeps a host that begins with `-` from being read as an option.
+        assert_eq!(args[args.len() - 2..], ["--", "user@example.com"]);
     }
 
     #[test]
@@ -388,6 +390,7 @@ mod tests {
     const REMOTE_SHELL_SSH: &str = r#"#!/bin/sh
 for argument do command=$argument; done
 [ "$command" = 'cat > early-exit.txt' ] && exit 0
+[ "$command" = 'cat > stalled.txt' ] && exec sleep 3
 cd "$HOME/remote" || exit 90
 PATH=/usr/bin:/bin exec /bin/sh -c "$command"
 "#;
@@ -416,6 +419,7 @@ PATH=/usr/bin:/bin exec /bin/sh -c "$command"
             ("empty.txt", ""),
             ("newline.txt", "line\n"),
             ("dir (1);x/it's & more.txt", "nested"),
+            ("-d/option.txt", "not an option"),
         ] {
             backend.write_file(path, content).await.unwrap();
             assert_eq!(
@@ -440,6 +444,14 @@ PATH=/usr/bin:/bin exec /bin/sh -c "$command"
             .unwrap_err();
         assert!(
             matches!(&failure, AgentError::Io(message) if message.starts_with("Failed to write file via SSH: ") && message.contains("Broken pipe")),
+            "{failure}"
+        );
+
+        // A remote that neither reads nor exits is stopped at the default timeout.
+        let impatient = SshBackend::new("fixture.invalid".to_owned(), 22, None, None, 1, 1 << 20);
+        let failure = impatient.write_file("stalled.txt", "x").await.unwrap_err();
+        assert!(
+            matches!(&failure, AgentError::Timeout(message) if message == "SSH write_file timed out after 1 seconds"),
             "{failure}"
         );
     }
@@ -471,6 +483,20 @@ PATH=/usr/bin:/bin exec /bin/sh -c "$command"
             ),
             (0, "", "")
         );
+
+        // The whole compound command goes to the background, not only its last part.
+        let output = backend
+            .execute_command("sleep 100; echo done", None, None, true, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            (
+                output.exit_code,
+                output.stdout.as_str(),
+                output.stderr.as_str()
+            ),
+            (0, "", "")
+        );
     }
 
     #[cfg(unix)]
@@ -492,15 +518,93 @@ PATH=/usr/bin:/bin exec /bin/sh -c "$command"
         assert!(backend.file_exists("a;b").await.unwrap());
         assert!(!backend.file_exists("a;touch pwned").await.unwrap());
         assert!(!remote.join("pwned").exists());
+
+        // A path that begins with `-` is a file, never an option.
+        std::fs::write(remote.join("1,5p"), "x").unwrap();
+        std::fs::write(remote.join("-e1e touch pwned"), "line\n").unwrap();
+        assert_eq!(
+            backend
+                .read_file("-e1e touch pwned", Some(0), Some(5))
+                .await
+                .unwrap(),
+            "line\n"
+        );
+        assert!(!remote.join("pwned").exists());
+        std::fs::write(remote.join("victim"), "keep").unwrap();
+        std::fs::create_dir(remote.join("-e1w.")).unwrap();
+        std::fs::write(remote.join("-e1w./victim"), "w\n").unwrap();
+        assert_eq!(
+            backend
+                .read_file("-e1w./victim", Some(0), Some(7))
+                .await
+                .unwrap(),
+            "w\n"
+        );
+        assert_eq!(std::fs::read(remote.join("victim")).unwrap(), b"keep");
+        std::fs::write(remote.join("-"), "dash").unwrap();
+        assert_eq!(backend.read_file("-", None, None).await.unwrap(), "dash");
+        std::fs::create_dir(remote.join("-P")).unwrap();
+        let output = backend
+            .execute_command("pwd", None, Some("-P"), false, false)
+            .await
+            .unwrap();
+        assert_eq!(output.stdout, format!("{}\n", remote.join("-P").display()));
+
+        // An offset with no limit reads to the last line.
+        std::fs::write(remote.join("lines.txt"), "a\nb\nc\n").unwrap();
+        assert_eq!(
+            backend.read_file("lines.txt", Some(1), None).await.unwrap(),
+            "b\nc\n"
+        );
+
+        // A leading `~` or `~/` is the remote home folder; `~user` and `a~b` stay literal.
+        let home = remote.parent().unwrap();
+        std::fs::write(home.join("notes.txt"), "home").unwrap();
+        std::fs::create_dir(home.join("project")).unwrap();
+        assert_eq!(
+            backend.read_file("~/notes.txt", None, None).await.unwrap(),
+            "home"
+        );
+        for (workdir, expected) in [
+            ("~", home.to_path_buf()),
+            ("~/project", home.join("project")),
+        ] {
+            let output = backend
+                .execute_command("pwd", None, Some(workdir), false, false)
+                .await
+                .unwrap();
+            assert_eq!(
+                output.stdout,
+                format!("{}\n", expected.display()),
+                "{workdir}"
+            );
+        }
+        std::fs::create_dir(remote.join("~user")).unwrap();
+        std::fs::write(remote.join("~user/x"), "literal").unwrap();
+        std::fs::write(remote.join("a~b"), "tilde").unwrap();
+        assert_eq!(
+            backend.read_file("~user/x", None, None).await.unwrap(),
+            "literal"
+        );
+        assert_eq!(backend.read_file("a~b", None, None).await.unwrap(), "tilde");
+
+        // A path holding NUL cannot reach the remote shell at all.
+        assert!(backend
+            .read_file("a\0;touch pwned", None, None)
+            .await
+            .is_err());
+        assert!(!remote.join("pwned").exists());
     }
 
     #[cfg(unix)]
     #[test]
-    fn shlex_quote_local_round_trips_through_sh() {
+    fn shlex_quote_local_round_trips_through_each_shell() {
         let root = tempfile::tempdir().unwrap();
-        // `*` would expand to this file and `~` to the home folder.
+        // `*`, `?` and `[g]` would expand to these files.
         std::fs::write(root.path().join("glob-match"), "").unwrap();
-        for word in [
+        std::fs::write(root.path().join("g"), "").unwrap();
+        let home = root.path().to_str().unwrap();
+        let mut rows: Vec<(&str, String)> = [
             ";",
             "&",
             "|",
@@ -509,30 +613,68 @@ PATH=/usr/bin:/bin exec /bin/sh -c "$command"
             "<",
             ">",
             "*",
-            "~",
+            "?",
+            "[g]",
+            "{a,b}",
             "#",
             "$",
             "`",
+            "\"",
+            "!",
+            "=ls",
             " ",
+            "\t",
             "\n",
             "'",
             "",
+            "\\",
+            r"a\\b",
+            r"\' ; touch pwned ; echo \",
+            "café",
+            "a~b",
+            "~user/x",
+            "~-",
             "notes(1).txt",
             "a;b",
-        ] {
-            let quoted = shlex_quote_local(word);
-            let output = std::process::Command::new("/bin/sh")
-                .arg("-c")
-                .arg(format!("printf %s {quoted}"))
-                .current_dir(root.path())
-                .env("HOME", root.path())
-                .output()
-                .unwrap();
-            assert_eq!(
-                (output.status.success(), output.stdout.as_slice()),
-                (true, word.as_bytes()),
-                "{word:?} quoted as {quoted}"
-            );
+            "a@%+:,./-_b",
+        ]
+        .into_iter()
+        .map(|word| (word, word.to_owned()))
+        .collect();
+        rows.extend([
+            ("~", home.to_owned()),
+            ("~/notes.txt", format!("{home}/notes.txt")),
+            ("-", "./-".to_owned()),
+            ("-e1e touch pwned", "./-e1e touch pwned".to_owned()),
+        ]);
+        // The remote login shell is assumed POSIX; zsh and fish run too where installed.
+        let shells: [&[&str]; 3] = [&["sh"], &["zsh", "-f"], &["fish", "--no-config"]];
+        for shell in shells {
+            let run = |script: &str| {
+                std::process::Command::new(shell[0])
+                    .args(&shell[1..])
+                    .arg("-c")
+                    .arg(script)
+                    .current_dir(root.path())
+                    .env("HOME", root.path())
+                    .output()
+            };
+            if !run("true").is_ok_and(|output| output.status.success()) {
+                continue; // Not installed here.
+            }
+            for (word, expected) in &rows {
+                let quoted = shlex_quote_local(word);
+                let output = run(format!("printf '[%s]' {quoted}").as_str()).unwrap();
+                assert_eq!(
+                    (
+                        output.status.success(),
+                        String::from_utf8_lossy(&output.stdout).into_owned()
+                    ),
+                    (true, format!("[{expected}]")),
+                    "{shell:?}: {word:?} quoted as {quoted}"
+                );
+            }
+            assert!(!root.path().join("pwned").exists(), "{shell:?}");
         }
     }
 
@@ -545,7 +687,7 @@ PATH=/usr/bin:/bin exec /bin/sh -c "$command"
 pty=$1
 for argument do command=$argument; done
 case "$command" in
-    "cd '/fixture work' && nohup fixture-command >/dev/null 2>&1 &")
+    "cd '/fixture work' && nohup sh -c fixture-command >/dev/null 2>&1 &")
         [ "$pty" = '-t' ] || exit 80
         printf 'café and more'
         printf 'warning' >&2
@@ -617,5 +759,11 @@ esac
             shlex_quote_local("/path/with spaces"),
             "'/path/with spaces'"
         );
+        assert_eq!(shlex_quote_local("it's"), r"'it'\''s'");
+        assert_eq!(shlex_quote_local(r"a\b"), r"'a'\\'b'");
+        assert_eq!(shlex_quote_local("a=b"), "'a=b'");
+        assert_eq!(shlex_quote_local("-e"), "./-e");
+        assert_eq!(shlex_quote_local("~/a b"), "~/'a b'");
+        assert_eq!(shlex_quote_local("~user"), "'~user'");
     }
 }
