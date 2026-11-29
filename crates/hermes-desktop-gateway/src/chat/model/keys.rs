@@ -23,6 +23,9 @@ pub(in crate::chat) struct Keys {
     pub(super) started_in_home_file: BTreeSet<String>,
     /// The names in the project `.env` (the working folder's) at start-up, likewise.
     pub(super) started_in_project_file: BTreeSet<String>,
+    /// The variable each provider entry's `api_key` names in `config.yaml` as a whole `${...}`,
+    /// read from the file at start-up, before start-up expands it.
+    references: HashMap<String, String>,
 }
 
 /// The assignments in `dir`'s `.env` as start-up's fill-only project read takes them (the
@@ -49,6 +52,27 @@ pub(super) fn home_env_names(home: &Path) -> Option<BTreeSet<String>> {
     env_file_values(home).map(|values| values.into_keys().collect())
 }
 
+/// The `${...}` each provider entry's `api_key` is in `home`'s `config.yaml`, unexpanded; none
+/// when the file cannot be read.
+fn config_references(home: &Path) -> HashMap<String, String> {
+    let config = hermes_config::load_user_config_file(&home.join("config.yaml"));
+    let providers = config
+        .map(|config| config.llm_providers)
+        .unwrap_or_default();
+    providers
+        .into_iter()
+        .filter_map(|(name, provider)| {
+            let key = provider.api_key?;
+            let var = key
+                .trim()
+                .strip_prefix("${")?
+                .strip_suffix('}')?
+                .to_string();
+            Some((name, var))
+        })
+        .collect()
+}
+
 impl Keys {
     /// No changes yet; the names in `home`'s `.env` as it stands.
     pub(in crate::chat) fn at_start_up(home: &Path) -> Self {
@@ -58,7 +82,13 @@ impl Keys {
             from_file: Mutex::new(names.clone()),
             started_in_home_file: names,
             started_in_project_file: home_env_names(Path::new(PROJECT)).unwrap_or_default(),
+            references: config_references(home),
         }
+    }
+
+    /// The variable provider entry `name`'s `api_key` names in `config.yaml`, if any.
+    pub(super) fn reference(&self, name: &str) -> Option<&str> {
+        self.references.get(name).map(String::as_str)
     }
 
     fn names_from_file(&self) -> MutexGuard<'_, BTreeSet<String>> {

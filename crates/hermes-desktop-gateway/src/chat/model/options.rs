@@ -18,15 +18,14 @@ pub(super) fn key_vars(slug: &str) -> Option<&'static [&'static str]> {
 
 /// The variable a provider's `config.yaml` key comes from, as start-up leaves it (it expands
 /// `${VAR}`): the text of a whole `${...}` it could not expand, untrimmed as the provider build
-/// looks it up (it may not be a variable name), or the start-up value of one of `vars`. `None`
-/// for a key written out.
-pub(super) fn literal_source<'a>(literal: &'a str, vars: &[&'a str]) -> Option<&'a str> {
+/// looks it up (it may not be a variable name), or `reference`, the `${...}` the file holds
+/// ([`Keys::reference`]), when the key is that variable's start-up value. `None` for a key
+/// written out, whatever variable holds the same value.
+pub(super) fn literal_source<'a>(literal: &'a str, reference: Option<&'a str>) -> Option<&'a str> {
     if let Some(var) = literal.strip_prefix("${").and_then(|v| v.strip_suffix('}')) {
         return Some(var);
     }
-    vars.iter()
-        .copied()
-        .find(|var| std::env::var(var).is_ok_and(|value| value.trim() == literal))
+    reference.filter(|var| std::env::var(var).is_ok_and(|value| value.trim() == literal))
 }
 
 /// A configured provider's key variable and whether its key is set.
@@ -41,12 +40,9 @@ pub(super) fn configured_key(
         .map(str::trim)
         .filter(|v| !v.is_empty());
     let literal = provider.api_key.as_deref().map(str::trim).unwrap_or("");
-    let vars: Vec<&str> = env
-        .into_iter()
-        .chain(key_vars(slug).unwrap_or_default().iter().copied())
-        .collect();
     let from_literal = !literal.is_empty()
-        && literal_source(literal, &vars).is_none_or(|var| keys.value(var).is_some());
+        && literal_source(literal, keys.reference(slug))
+            .is_none_or(|var| keys.value(var).is_some());
     (
         env.map(str::to_string),
         from_literal || env.is_some_and(|var| keys.value(var).is_some()),
