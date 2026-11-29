@@ -208,23 +208,24 @@ impl Chat {
     /// `None` for a provider this gateway does not know.
     fn slug_key_vars(&self, slug: &str) -> Option<Vec<&str>> {
         let known = key_vars(slug)?;
-        let configured = self.slug_entry(slug).into_iter().flat_map(|(name, c)| {
-            // A key that expanded to nothing comes from the provider's own variables, as a
-            // turn reads it. An empty `${}` stays, to be refused as no variable name.
-            let reference = c
-                .api_key
-                .as_deref()
-                .map(str::trim)
-                .filter(|literal| !literal.is_empty())
-                .and_then(|literal| literal_source(literal, self.keys.config_key(name), &[]));
-            reference.into_iter().chain(
-                c.api_key_env
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|var| !var.is_empty()),
-            )
+        let entry = self.slug_entry(slug);
+        let mut vars: Vec<&str> = entry
+            .and_then(|(_, c)| c.api_key_env.as_deref())
+            .map(str::trim)
+            .filter(|var| !var.is_empty())
+            .into_iter()
+            .chain(known.iter().copied())
+            .collect();
+        // A key that expanded to nothing comes from the provider's own variables, as a turn
+        // reads it. An empty `${}` stays, to be refused as no variable name.
+        let reference = entry.and_then(|(name, c)| {
+            let literal = c.api_key.as_deref().map(str::trim);
+            let literal = literal.filter(|literal| !literal.is_empty())?;
+            literal_source(literal, self.keys.config_key(name), &vars)
         });
-        let mut vars: Vec<&str> = configured.chain(known.iter().copied()).collect();
+        if let Some(var) = reference {
+            vars.insert(0, var);
+        }
         let mut seen = std::collections::HashSet::new();
         vars.retain(|var| seen.insert(*var));
         Some(vars)
