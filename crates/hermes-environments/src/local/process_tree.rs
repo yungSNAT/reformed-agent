@@ -169,25 +169,34 @@ impl ProcessTree {
     /// Signals each process group live in a session a member started, such
     /// as a `nohup` grandchild of a PTY command, which the terminal's hangup
     /// does not end. A group is signalled only whilst a live member is seen in
-    /// it, which keeps its id from being reused. The tree's own group gives
-    /// `signal`'s result.
+    /// it, which keeps its id from being reused, and a session is forgotten
+    /// once none is. A process in a session already found counts as a member,
+    /// so a session started from inside one is found too. The tree's own group
+    /// gives `signal`'s result.
     #[cfg(target_os = "linux")]
     fn signal_sessions(&self, signal: libc::c_int) {
         let Some(procs) = proc_stats() else { return };
         let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
-        let members: Vec<libc::pid_t> = procs
-            .iter()
-            .filter(|p| p.pgrp == self.pgid)
-            .map(|p| p.pid)
-            .collect();
-        for leader in procs
-            .iter()
-            .filter(|p| p.pid == p.session && members.contains(&p.ppid))
-        {
-            if !sessions.contains(&leader.session) {
-                sessions.push(leader.session);
+        loop {
+            let members: std::collections::HashSet<libc::pid_t> = procs
+                .iter()
+                .filter(|p| p.pgrp == self.pgid || sessions.contains(&p.session))
+                .map(|p| p.pid)
+                .collect();
+            let known = sessions.len();
+            for leader in procs
+                .iter()
+                .filter(|p| p.pid == p.session && members.contains(&p.ppid))
+            {
+                if !sessions.contains(&leader.session) {
+                    sessions.push(leader.session);
+                }
+            }
+            if sessions.len() == known {
+                break;
             }
         }
+        sessions.retain(|&session| procs.iter().any(|p| p.live && p.session == session));
         let mut groups: Vec<libc::pid_t> = procs
             .iter()
             .filter(|p| p.live && sessions.contains(&p.session))
@@ -233,8 +242,8 @@ struct ProcStat {
     live: bool,
 }
 
-/// Every process `/proc` lists whose stat can be read; None when `/proc`
-/// cannot be listed.
+/// Every process `/proc` lists; None when `/proc` cannot be listed or a
+/// process cannot be placed.
 #[cfg(target_os = "linux")]
 fn proc_stats() -> Option<Vec<ProcStat>> {
     let mut stats = Vec::new();
@@ -254,10 +263,32 @@ fn proc_stats() -> Option<Vec<ProcStat>> {
     Some(stats)
 }
 
-/// What a failed read of `pid`'s stat leaves to count: nothing.
+/// What a failed read of `pid`'s stat leaves to count: nothing for a process
+/// reaped since the listing; for one `hidepid=1` hides, a live process in the
+/// group and session getpgid and getsid still report; None, failing the scan
+/// closed, when the process cannot be placed.
 #[cfg(target_os = "linux")]
-fn unreadable_stat(_pid: libc::pid_t, _err: &io::Error) -> Option<Option<ProcStat>> {
-    Some(None)
+fn unreadable_stat(pid: libc::pid_t, err: &io::Error) -> Option<Option<ProcStat>> {
+    if err.kind() == io::ErrorKind::NotFound {
+        return Some(None);
+    }
+    if err.kind() != io::ErrorKind::PermissionDenied {
+        return None;
+    }
+    // SAFETY: getpgid and getsid read no memory of ours.
+    let (pgrp, session) = unsafe { (libc::getpgid(pid), libc::getsid(pid)) };
+    if pgrp == -1 || session == -1 {
+        let gone = io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+        return gone.then_some(None);
+    }
+    Some(Some(ProcStat {
+        pid,
+        // Unknown: the process is another user's, not the command's.
+        ppid: 0,
+        pgrp,
+        session,
+        live: true,
+    }))
 }
 
 /// Parses `pid (comm) state ppid pgrp session ...`, reading only the ASCII
