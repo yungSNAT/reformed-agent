@@ -451,12 +451,13 @@ fn a_providers_own_model_lists_first_among_its_models() {
 }
 
 /// A gateway whose turns run on `mock` and whose other routes, a fallback and the cheap model,
-/// go to `deepseek`; `deepseek` reads `PATH` when `deepseek_env` is set.
-fn chat_with_routes(deepseek_env: bool) -> Chat {
-    assert!(
-        std::env::var_os("DEEPSEEK_API_KEY").is_none(),
-        "this test needs DEEPSEEK_API_KEY unset"
-    );
+/// go to `deepseek`; `deepseek` reads `PATH` when `deepseek_env` is set. `None`, and the test
+/// skipped, when the shell exports `DEEPSEEK_API_KEY`.
+fn chat_with_routes(deepseek_env: bool) -> Option<Chat> {
+    if std::env::var_os("DEEPSEEK_API_KEY").is_some() {
+        eprintln!("skipped: this test needs DEEPSEEK_API_KEY unset");
+        return None;
+    }
     let mut config = GatewayConfig {
         fallback_models: vec!["deepseek:fast".into(), "other-model".into()],
         fallback_model: Some("deepseek:fast".into()),
@@ -472,14 +473,16 @@ fn chat_with_routes(deepseek_env: bool) -> Chat {
         let entry = provider(json!({"api_key_env": "PATH"}));
         config.llm_providers.insert("deepseek".into(), entry);
     }
-    Chat::new(config)
+    Some(Chat::new(config))
 }
 
 #[test]
 fn a_disconnected_providers_other_routes_are_dropped() {
     // Start-up read `deepseek`'s key from `PATH`; the gateway has since removed it, so the agent
     // loop, which reads the process environment, must not route there.
-    let chat = chat_with_routes(true);
+    let Some(chat) = chat_with_routes(true) else {
+        return;
+    };
     chat.keys.set("PATH", None);
     let config = chat.turn_config("mock:m").unwrap();
     assert_eq!(config.fallback_models, ["other-model"]);
@@ -489,7 +492,9 @@ fn a_disconnected_providers_other_routes_are_dropped() {
 
 #[test]
 fn a_key_saved_for_another_routes_provider_reaches_that_route() {
-    let chat = chat_with_routes(false);
+    let Some(chat) = chat_with_routes(false) else {
+        return;
+    };
     chat.keys.set("DEEPSEEK_API_KEY", Some("saved-key".into()));
     let config = chat.turn_config("mock:m").unwrap();
     let key = config
@@ -516,4 +521,48 @@ fn a_key_saved_for_another_route_never_changes_the_turns_provider() {
     let (provider, _) = hermes_provider_runtime::resolve_provider_and_model(&config, "bare-model");
     assert_eq!(provider, "mock");
     assert!(!config.llm_providers.contains_key("deepseek"));
+}
+
+#[test]
+fn a_key_saved_for_the_cheap_models_own_variable_reaches_the_cheap_route() {
+    // The agent loop reads a cheap model's `api_key_env` from the process environment before
+    // the entry; once that variable changed, the turn's copy has the entry, holding its key, read.
+    let Some(mut chat) = chat_with_routes(false) else {
+        return;
+    };
+    let cheap = chat
+        .config
+        .smart_model_routing
+        .cheap_model
+        .as_mut()
+        .unwrap();
+    cheap.api_key_env = Some("DEEPSEEK_API_KEY".into());
+    chat.keys.set("DEEPSEEK_API_KEY", Some("saved-key".into()));
+    let config = chat.turn_config("mock:m").unwrap();
+    let cheap = config.smart_model_routing.cheap_model.as_ref().unwrap();
+    assert_eq!(cheap.api_key_env, None);
+    assert_eq!(
+        config.llm_providers["deepseek"].api_key.as_deref(),
+        Some("saved-key")
+    );
+}
+
+#[test]
+fn a_route_on_the_turn_providers_entry_never_changes_the_turns_key() {
+    // `minimax-cn` reads the `minimax` entry, with its variables in the other order: its key is
+    // for another region's endpoint.
+    let mut config = GatewayConfig {
+        fallback_models: vec!["minimax-cn:m".into()],
+        ..GatewayConfig::default()
+    };
+    let entry = serde_json::from_value(json!({})).unwrap();
+    config.llm_providers.insert("minimax".into(), entry);
+    let chat = Chat::new(config);
+    chat.keys.set("MINIMAX_CN_API_KEY", Some("cn-key".into()));
+    chat.keys.set("MINIMAX_API_KEY", Some("saved-key".into()));
+    let config = chat.turn_config("minimax:m").unwrap();
+    assert_eq!(
+        config.llm_providers["minimax"].api_key.as_deref(),
+        Some("saved-key")
+    );
 }
