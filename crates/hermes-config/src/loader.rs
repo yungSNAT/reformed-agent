@@ -134,7 +134,9 @@ pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), ConfigError> 
 /// [`crate::owner_only`]), and a looser file it replaces, or a link's target,
 /// ends owner-only too. A file with more than one hard link is refused, not
 /// rewritten: a new file renamed over one name would leave the old content,
-/// with its old access, under the others.
+/// with its old access, under the others. On Unix a file already `0o600` is
+/// rewritten all the same, as its other names show nothing to anyone else and
+/// another account can hard-link a file it cannot read.
 pub fn atomic_write_owner_only(path: &Path, bytes: &[u8]) -> Result<(), ConfigError> {
     atomic_write_bytes_with_mode(path, bytes, AtomicWriteMode::OwnerOnly, None)
 }
@@ -355,9 +357,18 @@ fn atomic_write_bytes_with_mode(
     };
     let target = target_buf.as_path();
     if matches!(mode, AtomicWriteMode::OwnerOnly) {
+        // Another account can hard-link a Unix file it cannot read, and a
+        // file already 0600 shows nothing under its other names.
+        #[cfg(unix)]
+        let exposed = |meta: &std::fs::Metadata| {
+            use std::os::unix::fs::PermissionsExt;
+            meta.permissions().mode() & 0o077 != 0
+        };
+        #[cfg(not(unix))]
+        let exposed = |_: &std::fs::Metadata| true;
         if let Some(links) = crate::file_identity(target)
             .map(|id| id.links)
-            .filter(|&n| n > 1)
+            .filter(|&n| n > 1 && std::fs::metadata(target).is_ok_and(|meta| exposed(&meta)))
         {
             return Err(ConfigError::ParseError(format!(
                 "{} has {links} hard links, so the others would keep the old content and access; not writing it",
