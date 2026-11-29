@@ -120,7 +120,15 @@ impl FileSkillStore {
                 "Invalid skill {field}: use lowercase letters, digits, '-', '_' or '.'"
             )));
         }
-        // Windows drops a trailing dot and opens a device for these names.
+        Ok(segment)
+    }
+
+    /// Validate a segment for a new skill folder. Beyond `validate_segment`, it
+    /// refuses names Windows cannot hold: it drops a trailing dot and opens a
+    /// device for these names. Lookups keep `validate_segment`, so a skill
+    /// saved under such a name before this check still loads and deletes.
+    fn validate_new_segment(value: &str, field: &str) -> Result<String, SkillError> {
+        let segment = Self::validate_segment(value, field)?;
         if segment.ends_with('.') {
             return Err(SkillError::GuardViolation(format!(
                 "Invalid skill {field}: trailing '.' is not allowed"
@@ -145,9 +153,9 @@ impl FileSkillStore {
 
     /// Compute the directory path for a given skill name and optional category.
     fn skill_dir(&self, name: &str, category: Option<&str>) -> Result<PathBuf, SkillError> {
-        let safe_name = Self::validate_segment(name, "name")?;
+        let safe_name = Self::validate_new_segment(name, "name")?;
         let safe_category = category
-            .map(|c| Self::validate_segment(c, "category"))
+            .map(|c| Self::validate_new_segment(c, "category"))
             .transpose()?;
         Ok(match safe_category {
             Some(cat) => self.skills_dir.join(cat).join(safe_name),
