@@ -583,3 +583,100 @@ fn a_route_on_the_turn_providers_entry_never_changes_the_turns_key() {
         Some("saved-key")
     );
 }
+
+/// Whether none of `vars` is set in the process environment; else the test is skipped.
+fn unset(vars: &[&str]) -> bool {
+    let set: Vec<_> = vars
+        .iter()
+        .filter(|v| std::env::var_os(v).is_some())
+        .collect();
+    if !set.is_empty() {
+        eprintln!("skipped: this test needs {set:?} unset");
+    }
+    set.is_empty()
+}
+
+#[test]
+fn a_route_never_adds_the_entry_the_turns_provider_reads_under_its_runtime_name() {
+    // The turn's entry is found by name in another case; an exact entry under `kimi`, its
+    // runtime name, would be found first.
+    let kimi = [
+        "KIMI_API_KEY",
+        "KIMI_CODING_API_KEY",
+        "KIMI_CN_API_KEY",
+        "MOONSHOT_API_KEY",
+    ];
+    if !unset(&kimi) {
+        return;
+    }
+    let mut config = GatewayConfig {
+        fallback_models: vec!["kimi:x".into()],
+        ..GatewayConfig::default()
+    };
+    let entry = serde_json::from_value(json!({})).unwrap();
+    config.llm_providers.insert("Kimi-Coding-CN".into(), entry);
+    let chat = Chat::new(config);
+    chat.keys.set("KIMI_CN_API_KEY", Some("cn-key".into()));
+    chat.keys.set("KIMI_API_KEY", Some("route-key".into()));
+    let config = chat.turn_config("kimi-coding-cn:m").unwrap();
+    let read =
+        hermes_provider_runtime::active_llm_provider_entry(&config, "kimi-coding-cn", "kimi");
+    let (name, entry) = read.unwrap();
+    assert_eq!(
+        (name.as_str(), entry.api_key.as_deref()),
+        ("Kimi-Coding-CN", Some("cn-key"))
+    );
+}
+
+/// A gateway whose turns run on `mock` and whose cheap model is `cheap` (`provider`, `model`,
+/// `api_key_env`); `deepseek` holds a key written out in `config.yaml`.
+fn chat_with_cheap(cheap: Value) -> Chat {
+    let mut config = GatewayConfig::default();
+    config.smart_model_routing.cheap_model = Some(serde_json::from_value(cheap).unwrap());
+    let provider = |fields| serde_json::from_value::<LlmProviderConfig>(fields).unwrap();
+    config
+        .llm_providers
+        .insert("mock".into(), provider(json!({})));
+    config.llm_providers.insert(
+        "deepseek".into(),
+        provider(json!({"api_key": "sk-written"})),
+    );
+    Chat::new(config)
+}
+
+#[test]
+fn a_cheap_route_whose_own_variable_was_removed_is_dropped() {
+    // The agent loop would send the removed key from the process environment.
+    let var = "DESKTOP_MODEL_UNIT_TEST_CHEAP_KEY";
+    let chat = chat_with_cheap(json!({
+        "provider": "custom",
+        "base_url": "http://127.0.0.1:9/v1",
+        "model": "mini",
+        "api_key_env": var,
+    }));
+    chat.keys.set(var, None);
+    let config = chat.turn_config("mock:m").unwrap();
+    assert!(
+        config.smart_model_routing.cheap_model.is_none(),
+        "custom cheap route kept"
+    );
+}
+
+#[test]
+fn a_cheap_route_whose_own_variable_changed_behind_a_written_key_is_dropped() {
+    // `deepseek`'s key is written out in `config.yaml`, so its change reaches no entry.
+    if !unset(&["DEEPSEEK_API_KEY"]) {
+        return;
+    }
+    let chat = chat_with_cheap(json!({
+        "provider": "deepseek",
+        "model": "fast",
+        "api_key_env": "DEEPSEEK_API_KEY",
+    }));
+    chat.keys.set("DEEPSEEK_API_KEY", None);
+    let config = chat.turn_config("mock:m").unwrap();
+    assert!(
+        config.smart_model_routing.cheap_model.is_none(),
+        "deepseek cheap route kept"
+    );
+}
