@@ -8,9 +8,9 @@ const CLIENT: &str = "linux::tests::session_client";
 /// How a config written by `run_mode` starts.
 const MARKER: &str = "session-memory-test ";
 
-/// This test binary, as it was started.
-fn test_binary() -> OsString {
-    std::env::args_os().next().unwrap()
+/// This test binary.
+fn test_binary() -> PathBuf {
+    fs::read_link("/proc/self/exe").unwrap()
 }
 
 fn cli(dir: &Path, template: &str, rest: &[&str]) -> Result<Value, Failure> {
@@ -40,7 +40,13 @@ fn run_mode(dir: &Path, mode: &str, extra: &[&str]) -> Result<Value, Failure> {
         "10",
     ];
     rest.extend(extra);
-    rest.extend(["--", exe.to_str().unwrap(), CLIENT, "--exact"]);
+    rest.extend([
+        "--",
+        exe.to_str().unwrap(),
+        CLIENT,
+        "--exact",
+        "--nocapture",
+    ]);
     cli(dir, &format!("{MARKER}{mode} {{base_url}}"), &rest)
 }
 
@@ -76,7 +82,7 @@ fn session_client() {
     let spawn = |role: &str, own_group: bool| {
         let mut command = std::process::Command::new(test_binary());
         command
-            .args([CLIENT, "--exact"])
+            .args([CLIENT, "--exact", "--nocapture"])
             .env("SESSION_MEMORY_ROLE", role)
             .stdout(Stdio::null());
         if own_group {
