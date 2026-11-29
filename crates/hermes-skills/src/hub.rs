@@ -400,10 +400,11 @@ impl SkillsHubClient {
     /// The ID is sent as one percent-encoded path segment. The reply must carry
     /// a `source_signature` that verifies against a key in
     /// `HERMES_SKILLS_HUB_TRUSTED_KEYS`; an unsigned or badly signed reply is refused.
+    /// Success means the reply is a skill signed by a trusted key, not necessarily
+    /// the skill named by `skill_id` or its newest revision, so a caller must
+    /// compare `skill.name`.
     #[instrument(skip(self))]
     pub async fn download_skill(&self, skill_id: &str) -> Result<Skill, SkillError> {
-        debug!("Downloading skill from hub: {}", skill_id);
-
         // The URL parser drops tab, CR and LF, so "..\n" would become "..".
         if matches!(skill_id, "" | "." | "..") || skill_id.chars().any(char::is_control) {
             return Err(SkillError::HubError(format!(
