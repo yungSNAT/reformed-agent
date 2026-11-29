@@ -33,7 +33,7 @@ use hermes_core::providers::{canonical_provider_id, provider_api_key_env_vars, K
 use serde_json::{json, Map, Value};
 
 pub(super) use keys::Keys;
-use keys::{config_yaml_readable, env_file_values, env_write, home_env_names, PROJECT};
+use keys::{config_yaml_readable, env_file_values, env_value, env_write, home_env_names, PROJECT};
 use options::{key_vars, literal_source, option_rows, parse_switch, reference, row};
 
 use super::{ready, Chat, Handler, Origin, Reply, Request, RpcError, SESSION_NOT_FOUND};
@@ -94,6 +94,17 @@ fn set_key(config: &mut GatewayConfig, name: String, key: String) {
     slot.api_key = Some(key);
 }
 
+/// Drops `route` from `config`'s fallbacks, or the cheap model when `route` is `None`.
+fn drop_route(config: &mut GatewayConfig, route: Option<&String>) {
+    match route {
+        Some(route) => {
+            config.fallback_models.retain(|m| m != route);
+            config.fallback_model.take_if(|m| m == route);
+        }
+        None => config.smart_model_routing.cheap_model = None,
+    }
+}
+
 fn flag(params: &Map<String, Value>, key: &str) -> bool {
     params.get(key).and_then(Value::as_bool).unwrap_or(false)
 }
@@ -144,8 +155,10 @@ impl Chat {
     /// start-up of the turn's provider and of each other route the agent loop may take (a
     /// `provider:model` fallback, the cheap model); an error when a change removed the key the
     /// turn's provider had. A route whose provider's key was removed is dropped: the agent loop
-    /// would send that key from the process environment, as is a cheap model whose own
-    /// `api_key_env` changed and still names it. A route that reads an entry whose key is
+    /// would send that key from the process environment. So is a route whose entry added here
+    /// was taken out again, unless the process environment's key is the one set here, and a
+    /// cheap model whose own `api_key_env`, still named, holds here a value the process
+    /// environment does not. A route that reads an entry whose key is
     /// already set here, the turn provider's first, leaves that key. One turn reads one copy of
     /// the keys.
     pub(super) fn turn_config(&self, model: &str) -> Result<Cow<'_, GatewayConfig>, String> {
@@ -194,11 +207,19 @@ impl Chat {
                 Ok(Some((name, key))) => {
                     if !taken.contains(&name) {
                         let added = !config.llm_providers.contains_key(&name);
-                        set_key(config.to_mut(), name.clone(), key);
+                        set_key(config.to_mut(), name.clone(), key.clone());
                         let moved = resolve(config.as_ref()).0 != provider
                             || turn_entry(config.as_ref()).as_ref() == Some(&name);
                         if added && moved {
                             config.to_mut().llm_providers.remove(&name);
+                            // With no entry the route sends the process environment's first key.
+                            let sent = key_vars(route_provider.trim())
+                                .into_iter()
+                                .flatten()
+                                .find_map(env_value);
+                            if sent != Some(key) {
+                                drop_route(config.to_mut(), route);
+                            }
                         }
                         taken.push(name.clone());
                     }
@@ -206,24 +227,16 @@ impl Chat {
                         Self::cheap_reads_entry(&keys, &mut config, &name);
                     }
                 }
-                Err(_) => {
-                    let config = config.to_mut();
-                    match route {
-                        Some(route) => {
-                            config.fallback_models.retain(|m| m != route);
-                            config.fallback_model.take_if(|m| m == route);
-                        }
-                        None => config.smart_model_routing.cheap_model = None,
-                    }
-                }
+                Err(_) => drop_route(config.to_mut(), route),
             }
         }
-        // A cheap model's own `api_key_env` changed since start-up and still named: the agent
-        // loop would send its start-up value, or a removed key, from the process environment.
+        // A cheap model's own `api_key_env`, still named, whose value here is not the process
+        // environment's: the agent loop would send the environment's, or a removed key.
         let cheap = config.smart_model_routing.cheap_model.as_ref();
         let stale = cheap
             .and_then(|cheap| cheap.api_key_env.as_deref())
-            .is_some_and(|var| keys.changed(var.trim()));
+            .map(str::trim)
+            .is_some_and(|var| keys.value(var) != env_value(var));
         if stale {
             config.to_mut().smart_model_routing.cheap_model = None;
         }

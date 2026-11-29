@@ -59,6 +59,11 @@ pub(super) fn config_yaml_readable(dir: &Path) -> bool {
     }
 }
 
+/// `var`'s value in the process environment, if set and not blank.
+pub(super) fn env_value(var: &str) -> Option<String> {
+    std::env::var(var).ok().filter(|v| !v.trim().is_empty())
+}
+
 /// The names in `home`'s `.env`, as [`env_file_values`] gives them.
 pub(super) fn home_env_names(home: &Path) -> Option<BTreeSet<String>> {
     env_file_values(home).map(|values| values.into_keys().collect())
@@ -129,11 +134,10 @@ impl Keys {
 
     /// `var`'s value now, if set and not blank: a change since start-up, else the environment's.
     pub(super) fn value(&self, var: &str) -> Option<String> {
-        let value = match self.lock().get(var) {
-            Some(changed) => changed.clone(),
-            None => std::env::var(var).ok(),
-        };
-        value.filter(|v| !v.trim().is_empty())
+        match self.lock().get(var) {
+            Some(changed) => changed.clone().filter(|v| !v.trim().is_empty()),
+            None => env_value(var),
+        }
     }
 
     /// Whether `var` was changed since start-up.
