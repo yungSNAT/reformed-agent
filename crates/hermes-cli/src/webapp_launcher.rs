@@ -132,13 +132,16 @@ fn signed_out(result: &Value) -> String {
 /// `hermes webapp --sign-out`. Success is reported only after the credential was replaced: by
 /// the runtime's own answer, or, with no runtime holding the lock, by replacing the stored one.
 /// A runtime that holds the lock but does not answer may already hold the credential in memory,
-/// so it is asked again until `start_wait` passes and the stored one is left alone.
+/// so it is asked again until `start_wait` passes and the stored one is left alone. A runtime
+/// claims the lock before it loads the credential, so one that started whilst the stored one was
+/// replaced is caught by the next check and asked in turn.
 pub fn sign_out(
     home: &Path,
     query: impl Fn(&str, Value) -> Answer,
     start_wait: Duration,
 ) -> Outcome {
-    let deadline = Instant::now() + start_wait;
+    let deadline = Instant::now().checked_add(start_wait);
+    let mut rotated = false;
     loop {
         let error = match query("webapp-sign-out", json!({})) {
             Ok(response) if response["ok"] == true => {
@@ -153,12 +156,16 @@ pub fn sign_out(
             Err(error) => error,
         };
         if !hermes_desktop_gateway::local::lock_held(home) {
-            return match credential::rotate_stored(home) {
-                Ok(()) => said(0, &["No gateway is running for this profile. Replaced the stored Webapp credential: every browser must sign in again when the gateway next serves the Webapp."]),
-                Err(e) => said(1, &[&format!("Nobody was signed out: {e}")]),
-            };
+            if rotated {
+                return said(0, &["No gateway is running for this profile. Replaced the stored Webapp credential: every browser must sign in again when the gateway next serves the Webapp."]);
+            }
+            if let Err(e) = credential::rotate_stored(home) {
+                return said(1, &[&format!("Nobody was signed out: {e}")]);
+            }
+            rotated = true;
+            continue;
         }
-        if Instant::now() >= deadline {
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             return said(1, &[&format!("Nobody was signed out: {error}. If the gateway is still starting, run hermes webapp --sign-out again once it is up ({RESTART} if it never comes up).")]);
         }
         std::thread::sleep(Duration::from_millis(500));
@@ -223,12 +230,16 @@ pub fn launch(
         };
     }
     let link = &response["result"];
-    let Some(url) = link["url"].as_str() else {
+    let Some(url) = link["url"]
+        .as_str()
+        .filter(|url| url.starts_with("http://") || url.starts_with("https://"))
+    else {
         return said(1, &["The gateway gave no launch link."]);
     };
-    let expires = &link["expires_in_seconds"];
+    let expires = link["expires_in_seconds"].as_u64();
     if link["private"] == true {
-        return said(0, &[&format!("Open this link in your browser within {expires} seconds. It works once and signs the browser in as you, so keep it private:"), &format!("  {url}")]);
+        let within = expires.map_or(String::new(), |s| format!(" within {s} seconds"));
+        return said(0, &[&format!("Open this link in your browser{within}. It works once and signs the browser in as you, so keep it private:"), &format!("  {url}")]);
     }
     if open.is_some_and(|open| open(url)) {
         return said(0, &["Opened the Webapp in your browser."]);
@@ -236,7 +247,10 @@ pub fn launch(
     said(
         0,
         &[
-            &format!("Open the Webapp with this one-use link (valid for {expires} seconds):"),
+            &format!(
+                "Open the Webapp with this one-use link{}:",
+                expires.map_or(String::new(), |s| format!(" (valid for {s} seconds)"))
+            ),
             &format!("  {url}"),
         ],
     )
