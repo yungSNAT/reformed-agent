@@ -1,7 +1,7 @@
 //! The machine's saved gateways and the relay that carries the Webapp's REST calls to them.
 //!
 //! Upstream at the pin: `hermes_cli/gateway_connections.py` (the store),
-//! `hermes_cli/web_routers/gateway_connections.py` (the 4 routes) and
+//! `hermes_cli/web_routers/gateway_connections.py` (the routes, but for `POST /{id}/test`) and
 //! `hermes_cli/web_routers/webapp_relay_proxy.py` (the relay). The list is
 //! `<root>/gateway-connections.json`, shared with native Desktop under the same `<store>.lock`
 //! folder lock as the UI preferences. Only the Webapp reaches these routes; other callers get 404.
@@ -48,7 +48,9 @@ use crate::webapp::api::{ApiError, ApiResult, Ctx};
 /// Each handler gets `served` from the route, not from the request; no request value builds a
 /// path.
 pub fn router(served: &Served) -> Router {
-    let (list, save, last, remove, relay) = (
+    let (list, save, last, mode, primary, remove, relay) = (
+        served.clone(),
+        served.clone(),
         served.clone(),
         served.clone(),
         served.clone(),
@@ -69,6 +71,16 @@ pub fn router(served: &Served) -> Router {
             post(move |ctx: Ctx, body: Result<Json<Value>, JsonRejection>| {
                 set_last_used(last.clone(), ctx, body)
             }),
+        )
+        .route(
+            "/api/gateway-connections/launch-mode",
+            post(move |ctx: Ctx, body: Result<Json<Value>, JsonRejection>| {
+                set_launch_mode(mode.clone(), ctx, body)
+            }),
+        )
+        .route(
+            "/api/gateway-connections/{id}/primary",
+            post(move |ctx: Ctx, id: UrlPath<String>| set_primary(primary.clone(), ctx, id)),
         )
         .route(
             "/api/gateway-connections/{id}",
@@ -776,10 +788,28 @@ pub(crate) fn remove(path: &Path, id: &str) -> Result<Map<String, Value>, StoreE
     .map(|(doc, ())| doc)
 }
 
-pub(crate) fn last_used(path: &Path, id: &str) -> Result<Map<String, Value>, StoreError> {
+/// Names a saved connection as `key` (`lastUsed` or `primary`).
+fn name_entry(path: &Path, key: &str, id: &str) -> Result<Map<String, Value>, StoreError> {
     mutate(path, |doc, list| {
         find(list, id).ok_or_else(|| missing(id))?;
-        doc.insert("lastUsed".into(), json!(id));
+        doc.insert(key.into(), json!(id));
+        Ok(())
+    })
+    .map(|(doc, ())| doc)
+}
+
+pub(crate) fn last_used(path: &Path, id: &str) -> Result<Map<String, Value>, StoreError> {
+    name_entry(path, "lastUsed", id)
+}
+
+pub(crate) fn launch_mode(path: &Path, mode: &str) -> Result<Map<String, Value>, StoreError> {
+    mutate(path, |doc, _| {
+        if !matches!(mode, "last-used" | "primary") {
+            return Err(refused(format!(
+                "Unknown connection launch mode \"{mode}\"."
+            )));
+        }
+        doc.insert("launchMode".into(), json!(mode));
         Ok(())
     })
     .map(|(doc, ())| doc)
@@ -842,13 +872,36 @@ async fn set_last_used(
     body: Result<Json<Value>, JsonRejection>,
 ) -> ApiResult {
     webapp_only(&ctx)?;
-    let id = body
-        .ok()
-        .and_then(|Json(b)| b.get("id").and_then(Value::as_str).map(str::to_owned))
-        .unwrap_or_default();
+    let id = body_str(body, "id");
     let path = store_path(&served);
     let doc = blocking(move || last_used(&path, &id).map_err(ApiError::from)).await?;
     Ok(Json(answer(&doc, None)))
+}
+
+async fn set_launch_mode(
+    served: Served,
+    ctx: Ctx,
+    body: Result<Json<Value>, JsonRejection>,
+) -> ApiResult {
+    webapp_only(&ctx)?;
+    let mode = body_str(body, "mode");
+    let path = store_path(&served);
+    let doc = blocking(move || launch_mode(&path, &mode).map_err(ApiError::from)).await?;
+    Ok(Json(answer(&doc, None)))
+}
+
+async fn set_primary(served: Served, ctx: Ctx, UrlPath(id): UrlPath<String>) -> ApiResult {
+    webapp_only(&ctx)?;
+    let path = store_path(&served);
+    let doc = blocking(move || name_entry(&path, "primary", &id).map_err(ApiError::from)).await?;
+    Ok(Json(answer(&doc, None)))
+}
+
+/// The body's string `key`, or empty.
+fn body_str(body: Result<Json<Value>, JsonRejection>, key: &str) -> String {
+    body.ok()
+        .and_then(|Json(b)| b.get(key).and_then(Value::as_str).map(str::to_owned))
+        .unwrap_or_default()
 }
 
 // ---- Relay ----------------------------------------------------------------------------------
