@@ -1270,18 +1270,52 @@ cp "$FIXTURE_ARCHIVES/$version.crate" "$8"
 "#,
     );
     let fixture_path = path_with(&mock_bin);
-    let run = |args: &[&str]| {
-        Command::new(bin())
-            .args(["refresh-rustsec-patches", "--repo-root", "."])
-            .args(args)
+    let command = || {
+        let mut command = Command::new(bin());
+        command
+            .arg("refresh-rustsec-patches")
             .current_dir(root)
             .env("PATH", &fixture_path)
             .env("TMPDIR", &scratch)
             .env("FIXTURE_ARCHIVES", &archives)
             .env("FIXTURE_DOWNLOADS", &downloads)
+            .env("GIT_CEILING_DIRECTORIES", root.parent().unwrap())
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE");
+        command
+    };
+    let run = |args: &[&str]| {
+        command()
+            .args(["--repo-root", "."])
+            .args(args)
             .output()
             .expect("run patch refresh CLI")
     };
+
+    let outside_repo = command()
+        .args(["check", "all"])
+        .current_dir(&archives)
+        .output()
+        .expect("run check outside a Git repository");
+    assert_eq!(outside_repo.status.code(), Some(1), "{outside_repo:?}");
+    assert!(String::from_utf8_lossy(&outside_repo.stderr)
+        .contains("git rev-parse --show-toplevel failed"));
+    assert!(!downloads.exists());
+    let init = Command::new("git")
+        .args(["init", "--quiet", "--template="])
+        .current_dir(root)
+        .env_clear()
+        .env("PATH", &fixture_path)
+        .output()
+        .expect("initialise the fixture repository");
+    assert!(init.status.success(), "{init:?}");
+
+    let invalid = run(&["refresh", "tungstenite", "0.29.0+metadata."]);
+    assert_eq!(invalid.status.code(), Some(1), "{invalid:?}");
+    assert!(
+        String::from_utf8_lossy(&invalid.stderr).contains("invalid crate version build metadata")
+    );
+    assert!(!downloads.exists());
 
     let refresh = run(&["refresh", "tungstenite"]);
     assert!(refresh.status.success(), "{refresh:?}");
@@ -1294,7 +1328,11 @@ cp "$FIXTURE_ARCHIVES/$version.crate" "$8"
     for path in ["Cargo.lock", "examples", "src/snapshots", "stale.txt"] {
         assert!(!configured.join(path).exists(), "{path}");
     }
-    let check = run(&["check", "all"]);
+    let check = command()
+        .args(["check", "all"])
+        .current_dir(&archives)
+        .output()
+        .expect("run check from a repository subdirectory");
     assert!(check.status.success(), "{check:?}");
     assert_eq!(check.stdout, b"ok tungstenite 0.29.0\n");
 
