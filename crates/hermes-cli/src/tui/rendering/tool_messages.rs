@@ -191,3 +191,32 @@ fn tool_policy_remediation_from_payload(
     }
     Some(rows)
 }
+
+#[cfg(test)]
+mod tool_message_render_tests {
+    use super::*;
+
+    #[test]
+    fn nested_json_result_is_indented_and_empty_fields_are_omitted() {
+        let _guard = crate::test_env_lock::lock();
+        let payload = r#"{"result":" {\"count\":2,\"state\":\"ready\"} ","stderr":"\n "}"#;
+        let lines = format_tool_message_lines(payload);
+        assert_eq!(lines.first().map(String::as_str), Some("[result]"));
+        assert!(lines.iter().any(|line| line == "  \"count\": 2,"));
+        assert!(lines.iter().any(|line| line == "  \"state\": \"ready\""));
+        assert!(!lines.iter().any(|line| line == "[stderr]"));
+    }
+
+    #[test]
+    fn standalone_results_retain_their_text() {
+        let _guard = crate::test_env_lock::lock();
+        for (input, expected) in [
+            (" \n", ""),
+            ("queued\nready", "queued\nready"),
+            ("true", "true"),
+            (r#""complete""#, r#""complete""#),
+        ] {
+            assert_eq!(format_tool_message_lines(input).join("\n"), expected);
+        }
+    }
+}
