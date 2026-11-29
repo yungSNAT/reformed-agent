@@ -1,14 +1,71 @@
 // Coverage tests for the private helpers in `model_switch::live_catalog`.
-//
-// Not covered here: the bodies of `fetch_openai_compatible_live_models` and
-// `fetch_nous_live_models` return early when `cfg!(test)` is set, and
-// `resolve_nous_catalog_endpoint_and_token` needs real Nous credentials
-// (home directory or network). None of those lines can be reached safely.
 
 use super::*;
+use serde_json::json;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 // Provider names that no lookup table recognises.
 const UNKNOWN_PROVIDERS: [&str; 3] = ["definitely-not-a-provider", "", "   "];
+
+#[tokio::test]
+async fn model_catalog_filters_ids_and_returns_empty_on_failures() {
+    let server = MockServer::start().await;
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .unwrap();
+    Mock::given(method("GET"))
+        .and(path("/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [
+                {"id": " Alpha-vision "},
+                {"id": "alpha-VISION"},
+                {"id": "   "},
+                {"id": 42},
+                {"owner": "fixture"},
+                {"id": "beta"}
+            ]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let ids = fetch_model_catalog_ids(client.get(format!("{}/models", server.uri()))).await;
+    assert_eq!(ids, ["Alpha-vision", "beta"]);
+
+    for (route, response) in [
+        (
+            "/unavailable",
+            ResponseTemplate::new(503).set_body_json(json!({"data": [{"id": "not-available"}]})),
+        ),
+        (
+            "/invalid-json",
+            ResponseTemplate::new(200).set_body_string("invalid JSON"),
+        ),
+        (
+            "/invalid-data",
+            ResponseTemplate::new(200).set_body_json(json!({"data": false})),
+        ),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(route))
+            .respond_with(response)
+            .expect(1)
+            .mount(&server)
+            .await;
+        let models = fetch_model_catalog_ids(client.get(format!("{}{route}", server.uri()))).await;
+        assert!(models.is_empty(), "{route} returned {models:?}");
+    }
+    assert!(
+        fetch_model_catalog_ids(client.get("http://127.0.0.1:65536/models"))
+            .await
+            .is_empty()
+    );
+    server.verify().await;
+}
 
 fn set_env(name: &str, value: &str) {
     std::env::set_var(name, value);
