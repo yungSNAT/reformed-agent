@@ -782,3 +782,84 @@
             );
         }
     }
+
+    /// Exchanges a stored Anthropic credential whose tokens end in `tag`,
+    /// with the auth folder writable or not, and returns the minted access
+    /// and refresh tokens. Nothing reads the store after the exchange.
+    async fn refresh_with_store_writable(tag: &str, writable: bool) -> (String, String) {
+        use wiremock::matchers::{body_string_contains, method};
+        use wiremock::{Mock, ResponseTemplate};
+
+        let (home, server, cfg) = anthropic_oauth_fixture("old-access").await;
+        let auth_dir = home.path().join("auth");
+        let stored_refresh = format!("refreshed-store-old-{tag}-{}", "4".repeat(12));
+        let access = format!("refreshed-store-access-{tag}-{}", "5".repeat(12));
+        let refresh = format!("refreshed-store-refresh-{tag}-{}", "6".repeat(12));
+        let store = serde_json::json!({"anthropic": {
+            "provider": "anthropic",
+            "access_token": "old-access",
+            "refresh_token": stored_refresh,
+            "expires_at": "2000-01-01T00:00:00Z"
+        }});
+        std::fs::write(auth_dir.join("tokens.json"), store.to_string()).expect("token store");
+        Mock::given(method("POST"))
+            .and(body_string_contains(format!("refresh_token={stored_refresh}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": access,
+                "refresh_token": refresh,
+                "token_type": "Bearer",
+                "expires_in": 3600
+            })))
+            .mount(&server)
+            .await;
+        let provider = UnauthorizedUntilRefreshed::new("old-access", "unused");
+        let agent = AgentLoop::new(cfg, Arc::new(ToolRegistry::new()), provider);
+        let locked = agent.lock_oauth_store().await.expect("store lock");
+        let entries = AgentLoop::read_oauth_store(&locked.path)
+            .await
+            .expect("stored credential");
+
+        assert!(writable || cfg!(unix), "only a Unix folder mode refuses the write");
+        #[cfg(unix)]
+        let set_mode = |mode| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&auth_dir, std::fs::Permissions::from_mode(mode))
+                .expect("set the auth folder's mode");
+        };
+        #[cfg(unix)]
+        if !writable {
+            set_mode(0o500);
+        }
+        let minted = agent
+            .refresh_oauth_store_entry(&locked, "anthropic", &entries["anthropic"])
+            .await;
+        #[cfg(unix)]
+        if !writable {
+            set_mode(0o700);
+            assert_eq!(stored_anthropic_token(&home).1, stored_refresh, "the write failed");
+        }
+        assert_eq!(minted.as_deref(), Some(access.as_str()));
+        (access, refresh)
+    }
+
+    fn assert_masked(tokens: [String; 2]) {
+        for token in tokens {
+            assert!(
+                hermes_core::secret_values::find(&token).is_some(),
+                "{token} is not masked"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refreshed_token_is_registered_before_the_store_is_read_again() {
+        let (access, refresh) = refresh_with_store_writable("written", true).await;
+        assert_masked([access, refresh]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_refreshed_token_that_cannot_be_written_is_registered() {
+        let (access, refresh) = refresh_with_store_writable("unwritten", false).await;
+        assert_masked([access, refresh]);
+    }

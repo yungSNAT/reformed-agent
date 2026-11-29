@@ -360,10 +360,24 @@ fn a_pool_that_cannot_be_narrowed_is_still_read() {
     let path = std::path::Path::new("/proc/self/status");
     let before = std::fs::metadata(path).unwrap().permissions().mode();
     assert_ne!(before & 0o077, 0, "the fixture must be open to others");
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("warnings.log");
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_ansi(false)
+        .with_writer(std::fs::File::create(&log).unwrap())
+        .finish();
 
-    let err = load_auth_pool_store(path).unwrap_err().to_string();
+    let err = tracing::subscriber::with_default(subscriber, || load_auth_pool_store(path))
+        .unwrap_err()
+        .to_string();
 
     assert!(err.contains("parse pool: syntax error"), "{err}");
     let after = std::fs::metadata(path).unwrap().permissions().mode();
     assert_eq!(after, before);
+    let warnings = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        warnings.contains("could not be narrowed") && warnings.contains("/proc/self/status"),
+        "{warnings}"
+    );
 }

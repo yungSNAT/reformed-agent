@@ -944,4 +944,29 @@ mod tests {
         assert!(!err.contains(&token), "{err}");
         assert!(err.contains("line 1"), "{err}");
     }
+
+    #[test]
+    fn a_token_never_shows_in_a_decrypted_store_parse_error() {
+        let key = [7u8; TOKEN_STORE_KEY_BYTES];
+        let nonce = [9u8; TOKEN_STORE_NONCE_BYTES];
+        let token = format!("store-decrypted-{}", "8".repeat(12));
+        let plaintext = serde_json::json!({ "anthropic": token }).to_string();
+        let ciphertext = Aes256Gcm::new_from_slice(&key)
+            .unwrap()
+            .encrypt(Nonce::from_slice(&nonce), plaintext.as_bytes())
+            .unwrap();
+        let envelope = TokenStoreEnvelope {
+            version: TOKEN_STORE_ENVELOPE_VERSION,
+            nonce_b64: base64::engine::general_purpose::STANDARD.encode(nonce),
+            ciphertext_b64: base64::engine::general_purpose::STANDARD.encode(ciphertext),
+        };
+
+        let Err(err) = decrypt_token_cache(&key, &envelope) else {
+            panic!("a store holding a bare string decrypted");
+        };
+        let err = err.to_string();
+
+        assert!(!err.contains(&token), "{err}");
+        assert!(err.contains("line 1"), "{err}");
+    }
 }
