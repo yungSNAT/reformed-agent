@@ -526,8 +526,13 @@ fn a_key_saved_for_another_routes_provider_reaches_that_route() {
 #[test]
 fn a_key_saved_for_another_route_never_changes_the_turns_provider() {
     // The only entry takes a model with no provider part; a second would send it to `openai`.
+    // With no entry, each route to `deepseek` would send the process environment's key.
     let mut config = GatewayConfig {
-        fallback_models: vec!["deepseek:fast".into(), "xiaomi:unchanged".into()],
+        fallback_models: vec![
+            "deepseek:fast".into(),
+            "xiaomi:unchanged".into(),
+            "deepseek:other".into(),
+        ],
         ..GatewayConfig::default()
     };
     let entry = serde_json::from_value(json!({"base_url": "http://127.0.0.1:9/v1"})).unwrap();
@@ -538,6 +543,24 @@ fn a_key_saved_for_another_route_never_changes_the_turns_provider() {
     let (provider, _) = hermes_provider_runtime::resolve_provider_and_model(&config, "bare-model");
     assert_eq!(provider, "mock");
     assert!(!config.llm_providers.contains_key("deepseek"));
+    assert_eq!(config.fallback_models, ["xiaomi:unchanged"]);
+}
+
+#[test]
+fn a_cheap_route_to_a_provider_whose_first_route_was_dropped_is_dropped() {
+    // Adding `deepseek`'s entry would send a model with no provider part to `openai`; without
+    // it, the fallback and the cheap model would send the process environment's key.
+    let Some(chat) = chat_with_routes(false) else {
+        return;
+    };
+    chat.keys.set("DEEPSEEK_API_KEY", Some("saved-key".into()));
+    let config = chat.turn_config("bare-model").unwrap();
+    assert_eq!(config.fallback_models, ["other-model"]);
+    assert_eq!(config.fallback_model, None);
+    assert!(
+        config.smart_model_routing.cheap_model.is_none(),
+        "deepseek cheap route kept"
+    );
 }
 
 #[test]
@@ -626,13 +649,9 @@ fn a_route_never_adds_the_entry_the_turns_provider_reads_under_its_runtime_name(
         (name.as_str(), entry.api_key.as_deref()),
         ("Kimi-Coding-CN", Some("cn-key"))
     );
-    // Its entry not added, the `kimi` route would send the process environment's key, not the
-    // one saved: it is dropped.
-    assert!(
-        config.fallback_models.is_empty(),
-        "kimi route kept: {:?}",
-        config.fallback_models
-    );
+    // Its entry not added, the agent loop finds `Kimi-Coding-CN` for the `kimi` route by its
+    // canonical id and sends `cn-key`, the key this turn set, as after a restart: it is kept.
+    assert_eq!(config.fallback_models, ["kimi:x"], "kimi route dropped");
 }
 
 /// A gateway whose turns run on `mock` and whose cheap model is `cheap` (`provider`, `model`,
