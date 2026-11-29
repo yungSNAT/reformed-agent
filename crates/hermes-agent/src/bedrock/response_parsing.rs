@@ -631,10 +631,11 @@ fn parse_bedrock_usage(usage: &Value) -> UsageStats {
         .saturating_add(cache_read_tokens)
         .saturating_add(cache_write_tokens);
     let completion_tokens = count("outputTokens");
+    let total_tokens = prompt_tokens.saturating_add(completion_tokens);
     UsageStats {
         prompt_tokens,
         completion_tokens,
-        total_tokens: prompt_tokens.saturating_add(completion_tokens),
+        total_tokens,
         estimated_cost: None,
         cache_read_tokens,
         cache_write_tokens,

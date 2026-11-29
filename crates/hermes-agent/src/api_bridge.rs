@@ -714,13 +714,14 @@ fn responses_usage(u: &Value) -> UsageStats {
     let count = |pointer: &str| u.pointer(pointer).and_then(Value::as_u64).unwrap_or(0);
     let input = count("/input_tokens");
     let output = count("/output_tokens");
+    let total_tokens = input.saturating_add(output);
     let cache_read_tokens = count("/input_tokens_details/cached_tokens").min(input);
     let cache_write_tokens =
         count("/input_tokens_details/cache_write_tokens").min(input - cache_read_tokens);
     UsageStats {
         prompt_tokens: input,
         completion_tokens: output,
-        total_tokens: input.saturating_add(output),
+        total_tokens,
         estimated_cost: None,
         cache_read_tokens,
         cache_write_tokens,
