@@ -136,7 +136,7 @@ fn exercise_gate_reports(sandbox: &Path) {
     fs::create_dir(&repo).unwrap();
 
     // The policy guard must write a report even before Git is initialized.
-    let blocked_path = py::join(sandbox, "reports/blocked.json");
+    let blocked_path = sandbox.join("reports/blocked.json");
     let mut args = gate_args(&repo);
     args.prefix = vec!["./tests//fixture.py".to_owned(), "test".to_owned()];
     args.report_path = py::path_str(&blocked_path);
@@ -232,7 +232,7 @@ fn exercise_gate_reports(sandbox: &Path) {
     args.local_mode = LocalMode::Worktree;
     args.prefix = vec!["docs".to_owned(), "tests".to_owned()];
     args.allow_python_test_surfaces = true;
-    let worktree_path = py::join(sandbox, "reports/worktree.json");
+    let worktree_path = sandbox.join("reports/worktree.json");
     args.report_path = py::path_str(&worktree_path);
     assert_eq!(run(args).unwrap(), 0);
 
