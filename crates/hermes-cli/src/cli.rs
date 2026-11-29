@@ -1207,11 +1207,11 @@ pub struct RunLimitArgs {
     /// Stop a query run (`-z` / `chat --query`) once its estimated spend reaches USD and exit 3.
     /// Overrides `agent.max_session_cost_usd`; 0 lifts the cap, as in config. Spend is checked
     /// after each reply, so it can pass the cap by one reply; that reply's text, if any, is
-    /// printed, and exit 3 holds even when it was the whole final answer. Requests a tool makes
-    /// itself are not counted: each `delegate_task` sub-agent can spend up to the budget left,
-    /// plus one reply, on top of the run's own spend. A reply with no usage or listed price
-    /// counts as $0, so the cap cannot stop a run on an unpriced model. The summary request
-    /// after a `--max-turns` stop is not counted.
+    /// printed, and exit 3 holds even when it was the whole final answer. A query run starts no
+    /// sub-agent: `delegate_task` returns a pending request. Requests a tool makes itself, such
+    /// as `mixture_of_agents`, are not counted. A reply with no usage or listed price counts as
+    /// $0, so the cap cannot stop a run on an unpriced model. The summary request after a
+    /// `--max-turns` stop is not counted.
     #[arg(long, global = true, value_name = "USD", value_parser = parse_max_cost)]
     pub max_cost: Option<f64>,
 }
@@ -1230,6 +1230,19 @@ impl RunLimitArgs {
     /// The installed limits; none when nothing was installed.
     pub fn installed() -> Self {
         RUN_LIMITS.get().copied().unwrap_or_default()
+    }
+
+    /// Write these limits into the run's config. A turn cap above 0 also counts turns that
+    /// call only `execute_code`, which the loop otherwise gives back; 0 lifts the limit and
+    /// changes nothing else.
+    pub fn apply(self, config: &mut hermes_config::GatewayConfig) {
+        if let Some(turns) = self.max_turns {
+            config.max_turns = turns;
+            config.agent.count_execute_code_turns = turns > 0;
+        }
+        if let Some(usd) = self.max_cost {
+            config.agent.max_session_cost_usd = Some(usd);
+        }
     }
 }
 

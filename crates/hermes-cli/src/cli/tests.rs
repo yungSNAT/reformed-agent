@@ -805,3 +805,30 @@ fn cli_parse_run_limit_flags() {
     let err = Cli::try_parse_from(["hermes", "-z", "go", "--max-turns=-1"]).unwrap_err();
     assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
 }
+
+#[test]
+fn run_limits_count_execute_code_turns_only_under_a_turn_cap() {
+    let applied = |max_turns, max_cost| {
+        let mut config = hermes_config::GatewayConfig::default();
+        RunLimitArgs {
+            max_turns,
+            max_cost,
+        }
+        .apply(&mut config);
+        (
+            config.max_turns,
+            config.agent.count_execute_code_turns,
+            config.agent.max_session_cost_usd,
+        )
+    };
+    let default = hermes_config::GatewayConfig::default();
+    assert_eq!(
+        applied(Some(2), None),
+        (2, true, default.agent.max_session_cost_usd)
+    );
+    assert_eq!(applied(Some(0), Some(0.5)), (0, false, Some(0.5)));
+    assert_eq!(
+        applied(None, None),
+        (default.max_turns, false, default.agent.max_session_cost_usd)
+    );
+}

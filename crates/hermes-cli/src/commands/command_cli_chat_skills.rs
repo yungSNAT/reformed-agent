@@ -106,14 +106,10 @@ pub async fn handle_cli_chat(
         config.approval.require_approval = false;
     }
     let run_limits = crate::cli::RunLimitArgs::installed();
-    if let Some(turns) = run_limits.max_turns {
-        config.max_turns = turns;
-        config.agent.count_execute_code_turns = true;
+    run_limits.apply(&mut config);
+    if run_limits.max_turns.is_some() {
         // The loop reads this variable itself, so it would lift the flag's limit.
         std::env::remove_var("HERMES_MAX_TURNS_UNLIMITED");
-    }
-    if let Some(usd) = run_limits.max_cost {
-        config.agent.max_session_cost_usd = Some(usd);
     }
 
     let query_mode = query.is_some();
