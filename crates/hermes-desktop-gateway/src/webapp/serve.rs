@@ -193,7 +193,8 @@ impl Webapp {
     /// has ended that generation, so a request admitted before it mints nothing after it.
     pub fn mint_ticket(&self, kind: Kind, generation: u64) -> Option<Result<String, &'static str>> {
         let credential = self.serving_credential()?;
-        (credential.generation() == generation).then(|| self.tickets.mint(kind, generation))
+        self.tickets
+            .mint_current(kind, generation, || credential.generation())
     }
 
     /// The credential's generation watch and a count of this open socket, for a browser socket
@@ -276,8 +277,9 @@ impl Webapp {
             );
         };
         let open = self.sockets.load(Ordering::SeqCst);
-        let generation = credential.rotate().map_err(|e| e.to_string())?;
-        self.tickets.retire_before(generation);
+        self.tickets
+            .rotate(|| credential.rotate())
+            .map_err(|e| e.to_string())?;
         Ok(
             json!({"signed_out": true, "serving": true, "sign_in_gate": false,
             "connections_closed": open}),
