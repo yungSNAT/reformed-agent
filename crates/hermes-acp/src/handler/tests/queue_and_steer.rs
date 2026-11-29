@@ -345,7 +345,7 @@ async fn test_acp_steer_slash_command_signals_active_executor_and_does_not_queue
 }
 
 #[tokio::test]
-async fn test_acp_steer_no_agent_takes_is_queued_for_the_next_turn() {
+async fn test_acp_steer_no_agent_takes_is_queued_behind_the_running_turn() {
     let handler = make_handler();
     let session_id = create_session(&handler).await;
     handler.session_manager.begin_turn(&session_id, None);
@@ -365,6 +365,36 @@ async fn test_acp_steer_no_agent_takes_is_queued_for_the_next_turn() {
     assert_eq!(resp.result.unwrap()["stopReason"], "end_turn");
     let state = handler.session_manager.get_session(&session_id).unwrap();
     assert_eq!(state.queued_prompts, vec!["prefer the simpler fix"]);
+}
+
+/// Guidance the running turn does not take is a prompt for later, so a slash
+/// command in it must not run mid-turn.
+#[tokio::test]
+async fn test_acp_steer_not_taken_skips_slash_commands_during_a_turn() {
+    let handler = make_handler();
+    let session_id = create_session(&handler).await;
+    let history = vec![json!({"role": "user", "content": "keep me"})];
+    handler
+        .session_manager
+        .set_history(&session_id, history.clone());
+    handler.session_manager.begin_turn(&session_id, None);
+
+    let resp = handler
+        .handle_request(AcpRequest {
+            jsonrpc: "2.0".into(),
+            id: Some(json!(2)),
+            method: "prompt".into(),
+            params: Some(json!({
+                "session_id": session_id.clone(),
+                "text": "/steer /reset",
+            })),
+        })
+        .await;
+
+    assert_eq!(resp.result.unwrap()["stopReason"], "end_turn");
+    let state = handler.session_manager.get_session(&session_id).unwrap();
+    assert_eq!(state.history, history);
+    assert_eq!(state.queued_prompts, vec!["/reset"]);
 }
 
 #[tokio::test]
