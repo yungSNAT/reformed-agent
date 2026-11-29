@@ -204,7 +204,13 @@ fn clamp_score(value: Option<&Value>) -> f64 {
         Some(Value::String(text)) => text.trim().parse::<f64>().ok(),
         _ => None,
     };
-    score.map_or(0.0, |score| score.min(1.0).max(0.0))
+    score.map_or(0.0, |score| {
+        if score.is_nan() {
+            1.0
+        } else {
+            score.clamp(0.0, 1.0)
+        }
+    })
 }
 
 /// `_select_recall_candidates`: drop items under the threshold, keep the first of
