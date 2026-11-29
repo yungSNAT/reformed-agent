@@ -33,7 +33,7 @@ use serde_json::{json, Map, Value};
 
 pub(super) use keys::Keys;
 use keys::{env_file_values, env_write, home_env_names, PROJECT};
-use options::{key_vars, literal_source, option_rows, parse_switch, row};
+use options::{key_vars, literal_source, option_rows, parse_switch, reference, row};
 
 use super::{ready, Chat, Handler, Origin, Reply, Request, RpcError, SESSION_NOT_FOUND};
 
@@ -145,7 +145,8 @@ impl Chat {
             .chain(key_vars(&provider).unwrap_or_default().iter().copied())
             .collect();
         // A key in `config.yaml` that start-up took from a variable follows that variable;
-        // one written out comes first, as the provider build reads it.
+        // one written out comes first, as the provider build reads it. The build reads a whole
+        // `${VAR}` at each turn and, with `VAR` unset, the other variables.
         let literal = entry
             .and_then(|(_, c)| c.api_key.as_deref())
             .map(str::trim)
@@ -156,6 +157,7 @@ impl Chat {
                 entry.and_then(|(name, _)| self.keys.config_key(name)),
                 &vars,
             ) {
+                Some(var) if reference(literal).is_some() => vars.insert(0, var),
                 Some(var) => vars = vec![var],
                 None => return Ok(Cow::Borrowed(&self.config)),
             }
@@ -218,12 +220,12 @@ impl Chat {
             .collect();
         // A key that expanded to nothing comes from the provider's own variables, as a turn
         // reads it. An empty `${}` stays, to be refused as no variable name.
-        let reference = entry.and_then(|(name, c)| {
+        let source = entry.and_then(|(name, c)| {
             let literal = c.api_key.as_deref().map(str::trim);
             let literal = literal.filter(|literal| !literal.is_empty())?;
             literal_source(literal, self.keys.config_key(name), &vars)
         });
-        if let Some(var) = reference {
+        if let Some(var) = source {
             vars.insert(0, var);
         }
         let mut seen = std::collections::HashSet::new();
@@ -268,8 +270,6 @@ impl Chat {
             })
             .transpose()?
             .unwrap_or_default();
-        // `vars` names the pinned variable itself when `config.yaml`'s `${PINNED}` expands to a
-        // pinned value such as `${OTHER}`: expansion is one pass ([`literal_source`]).
         if let Some(var) = vars
             .iter()
             .find(|var| pinned.contains_key(&env_name_key(var)))
