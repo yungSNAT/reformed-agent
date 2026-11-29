@@ -14,6 +14,10 @@ pub(super) struct ProcessTree {
     /// still ended once that parent has gone.
     #[cfg(target_os = "linux")]
     sessions: std::sync::Mutex<std::collections::HashSet<libc::pid_t>>,
+    /// Whether the last scan for those sessions failed, so a session it
+    /// would have found may be missing from `sessions`.
+    #[cfg(target_os = "linux")]
+    scan_failed: std::sync::atomic::AtomicBool,
 }
 
 #[cfg(windows)]
@@ -35,6 +39,8 @@ pub(super) fn spawn(cmd: &mut Command) -> io::Result<(Child, ProcessTree)> {
             pgid: pid as libc::pid_t,
             #[cfg(target_os = "linux")]
             sessions: Default::default(),
+            #[cfg(target_os = "linux")]
+            scan_failed: Default::default(),
         },
     ))
 }
@@ -175,7 +181,13 @@ impl ProcessTree {
     /// gives `signal`'s result.
     #[cfg(target_os = "linux")]
     fn signal_sessions(&self, signal: libc::c_int) {
-        let Some(procs) = proc_stats() else { return };
+        self.signal_sessions_in(proc_stats(), signal);
+    }
+
+    /// [`Self::signal_sessions`] over the scan `procs`, None when it failed.
+    #[cfg(target_os = "linux")]
+    fn signal_sessions_in(&self, procs: Option<Vec<ProcStat>>, signal: libc::c_int) {
+        let Some(procs) = procs else { return };
         let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             let members: std::collections::HashSet<libc::pid_t> = procs
@@ -424,6 +436,21 @@ mod tests {
     use super::{proc_stat_live_in_group, proc_stats_in, unreadable_stat, ProcessTree};
     use std::io;
 
+    /// A failed scan may have missed a session, so the sessions do not read
+    /// as ended until a later scan succeeds.
+    #[test]
+    fn a_failed_session_scan_does_not_read_as_ended() {
+        let tree = ProcessTree {
+            pgid: libc::pid_t::MAX,
+            sessions: Default::default(),
+            scan_failed: Default::default(),
+        };
+        tree.signal_sessions_in(None, 0);
+        assert!(!tree.sessions_ended());
+        tree.signal_sessions_in(Some(Vec::new()), 0);
+        assert!(tree.sessions_ended());
+    }
+
     /// A stat that cannot be parsed makes the scan fail closed; a name that
     /// is not a pid, or a pid whose stat has gone, is skipped.
     #[test]
@@ -446,6 +473,7 @@ mod tests {
         let tree = ProcessTree {
             pgid: libc::pid_t::MAX,
             sessions: std::sync::Mutex::new([libc::pid_t::MAX].into()),
+            scan_failed: Default::default(),
         };
         tree.signal_sessions(0);
         assert!(tree.sessions.lock().unwrap().is_empty());
