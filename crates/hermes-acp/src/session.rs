@@ -389,11 +389,11 @@ impl SessionManager {
             .unwrap_or(TurnStart::Busy)
     }
 
-    /// [`Self::begin_turn_or_queue`], except that the first prompt sent after
-    /// a cancel whilst the cancelled turn still runs waits for that turn to
-    /// end and then starts its own: a cancelled turn runs no queued prompt, so
-    /// queued there it would wait behind the next prompt. Prompts sent whilst
-    /// it waits queue behind it.
+    /// [`Self::begin_turn_or_queue`], except that the lowest numbered prompt
+    /// sent after a cancel whilst the cancelled turn still runs waits for that
+    /// turn to end and then starts its own: a cancelled turn runs no queued
+    /// prompt, so queued there it would wait behind the next prompt. The
+    /// other prompts after the cancel queue behind it.
     pub(crate) async fn begin_turn_or_wait(
         &self,
         session_id: &str,
@@ -441,7 +441,12 @@ impl SessionManager {
             let unwinding = state
                 .turn_seq
                 .is_some_and(|running| running <= state.cancel_through);
-            if wait && unwinding && state.after_cancel.is_none() {
+            // The lowest numbered prompt waits, whichever task arrives
+            // first; a displaced waiter is woken to queue itself.
+            if wait && unwinding && state.after_cancel.is_none_or(|first| seq < first) {
+                if state.after_cancel.is_some() {
+                    self.turn_ended.notify_waiters();
+                }
                 state.after_cancel = Some(seq);
             }
             if state.after_cancel == Some(seq) {

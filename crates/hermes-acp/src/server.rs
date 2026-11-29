@@ -1046,8 +1046,6 @@ mod tests {
 
         client.send(cancel_request(&session_id)).await;
         client.send(text_prompt(&session_id, 3, "second")).await;
-        // Let the server take up "second" before the prompts after it.
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         client
             .send(text_prompt(&session_id, 4, "/steer do it differently"))
             .await;
