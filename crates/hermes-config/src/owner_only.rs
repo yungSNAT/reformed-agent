@@ -443,7 +443,9 @@ mod windows {
             }
             return Err(err);
         }
-        if created || Current::read(&opened)?.matches(&folder)? {
+        // A folder just made is checked too: another account may have put
+        // its own in its place, or the volume may have dropped the descriptor.
+        if Current::read(&opened)?.matches(&folder)? {
             return Ok(());
         }
         // The folder is narrowed last, so a walk that fails leaves it to be
