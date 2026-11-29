@@ -512,9 +512,9 @@ fn upload_turn(
         tracing::warn!("OpenViking sync_turn failed: {retry_error}");
         return;
     }
+    let remaining = batch.len() - next;
     tracing::warn!(
-        "OpenViking structured sync retry failed; writing {} remaining messages individually: {retry_error}",
-        batch.len() - next
+        "OpenViking structured sync retry failed; writing {remaining} remaining messages individually: {retry_error}"
     );
     for message in &batch[next..] {
         if let Err(error) = post("messages", message) {
