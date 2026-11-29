@@ -1185,6 +1185,8 @@ fn e2e_cli_run_limit_flags_refuse_a_run_without_a_query() {
     for args in [
         &["chat", "--max-turns", "2"][..],
         &["--max-cost", "1", "version"],
+        // Runs before the one-shot branch, so `-z` does not make it a query run.
+        &["-z", "x", "session-eval", "--max-turns", "2"],
     ] {
         let assert = Command::cargo_bin("hermes")
             .expect("hermes binary")
@@ -1269,6 +1271,34 @@ async fn e2e_cli_max_cost_keeps_an_answer_that_crosses_the_cap() {
         last_stderr_line(&output).starts_with("Stopped: --max-cost 0.5 reached"),
         "{output:?}"
     );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "under the willow bridge\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_max_cost_strips_a_textual_tool_call_from_the_kept_reply() {
+    // A tool call the model wrote as text will not run once the cap is reached; only the
+    // reply's own text is printed, as on a run with no cap.
+    let mut answer = oneshot_reply();
+    answer["model"] = "gpt-4o".into();
+    answer["usage"] = read_again_reply()["usage"].clone();
+    answer["choices"][0]["message"]["content"] = concat!(
+        "under the willow bridge\n",
+        r#"<tool_call>{"name":"read_file","arguments":{"path":"notes.txt"}}</tool_call>"#
+    )
+    .into();
+    let (_dir, output) = run_oneshot_with(
+        tempfile::tempdir().expect("tempdir"),
+        &[],
+        &["--max-cost", "0.5"],
+        "",
+        vec![(200, answer)],
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
         "under the willow bridge\n"
