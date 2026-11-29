@@ -1313,15 +1313,23 @@ mod tests {
             GatewayCommandResult::SwitchProfile { profile, .. } => assert_eq!(profile, "prod"),
             other => panic!("Expected SwitchProfile, got {:?}", other),
         }
-        for (command, expected_steps) in [
-            ("/rollback", 2),
-            ("/rollback five", 2),
-            ("/rollback 0", 1),
-            ("/rollback 5", 5),
-        ] {
+        for (command, expected_steps) in [("/rollback", 2), ("/rollback 0", 1), ("/rollback 5", 5)]
+        {
             assert!(
                 matches!(handle_command(command), GatewayCommandResult::Rollback { steps }
                 if steps == expected_steps),
+                "{command}"
+            );
+        }
+        for command in [
+            "/rollback five",
+            "/rollback -1",
+            "/rollback 2x",
+            "/rollback 99999999999999999999999",
+        ] {
+            assert!(
+                matches!(handle_command(command), GatewayCommandResult::Reply(text)
+                if text == "Usage: /rollback [steps]"),
                 "{command}"
             );
         }
