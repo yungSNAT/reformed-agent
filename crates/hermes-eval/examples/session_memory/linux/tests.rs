@@ -31,14 +31,12 @@ fn cli(dir: &Path, template: &str, rest: &[&str]) -> Result<Value, Failure> {
 /// Two sessions of this test binary, each acting as `session_client` in `mode`.
 fn run_mode(dir: &Path, mode: &str, extra: &[&str]) -> Result<Value, Failure> {
     let exe = test_binary();
-    let mut rest = vec![
-        "--sessions",
-        "2",
-        "--delay-ms",
-        "1000",
-        "--interval-ms",
-        "10",
-    ];
+    let mut rest = vec!["--sessions", "2"];
+    for (flag, value) in [("--delay-ms", "1000"), ("--interval-ms", "10")] {
+        if !extra.contains(&flag) {
+            rest.extend([flag, value]);
+        }
+    }
     rest.extend(extra);
     rest.extend([
         "--",
@@ -54,7 +52,6 @@ fn run_mode(dir: &Path, mode: &str, extra: &[&str]) -> Result<Value, Failure> {
 /// `HERMES_HOME/config.yaml` was written by `run_mode`. Its helpers are left running
 /// on purpose, as an agent's would be.
 #[test]
-#[allow(clippy::zombie_processes)]
 fn session_client() {
     let home = PathBuf::from(std::env::var_os("HERMES_HOME").unwrap_or_default());
     let config = fs::read_to_string(home.join("config.yaml")).unwrap_or_default();
@@ -65,8 +62,18 @@ fn session_client() {
         return;
     };
     if let Ok(role) = std::env::var("SESSION_MEMORY_ROLE") {
-        if role == "linger" {
-            fs::write(home.join("linger.pid"), std::process::id().to_string()).unwrap();
+        if role != "stay" {
+            fs::write(
+                home.join(format!("{role}.pid")),
+                std::process::id().to_string(),
+            )
+            .unwrap();
+        }
+        if role == "forker" {
+            // Forks after the runner's sample at 1 s and before its next one.
+            std::thread::sleep(Duration::from_millis(1500));
+            let child = spawn_role("linger", false);
+            fs::write(home.join("child.pid"), child.to_string()).unwrap();
         }
         let millis = if role == "stay" { 2500 } else { 60_000 };
         std::thread::sleep(Duration::from_millis(millis));
@@ -81,33 +88,62 @@ fn session_client() {
         )),
         "{names:?}"
     );
-    let spawn = |role: &str, own_group: bool| {
-        let mut command = std::process::Command::new(test_binary());
-        command
-            .args([CLIENT, "--exact", "--nocapture"])
-            .env("SESSION_MEMORY_ROLE", role)
-            .stdout(Stdio::null());
-        if own_group {
-            command.process_group(0);
-        }
-        command.spawn().unwrap();
-    };
     match mode {
         "fail" => panic!("this session fails"),
         "hang" => {
-            spawn("linger", false);
+            spawn_role("linger", false);
             std::thread::sleep(Duration::from_secs(60));
         }
         "escape" => {
             // Kept in the group after this process exits.
-            spawn("stay", false);
+            spawn_role("stay", false);
             // Leaves the group, then loses its parent when this process exits.
-            spawn("linger", true);
+            spawn_role("linger", true);
             chat(base_url);
             std::thread::sleep(Duration::from_millis(300));
         }
+        "fork" => {
+            // Leaves the group and forks a child after the last sample.
+            spawn_role("forker", true);
+            chat(base_url);
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        "burst" => {
+            // s0 sends 2 chat requests at once; s1 sends its own only after both are answered.
+            let done = home.parent().unwrap().parent().unwrap().join("s0.done");
+            if home.ends_with("s0/.hermes") {
+                std::thread::scope(|scope| {
+                    scope.spawn(|| chat(base_url));
+                    chat(base_url);
+                });
+                fs::write(&done, "").unwrap();
+            } else {
+                for _ in 0..200 {
+                    if done.exists() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                chat(base_url);
+            }
+        }
         _ => chat(base_url),
     }
+}
+
+/// Starts this test binary as a helper acting as `role`, in its own process group if
+/// `own_group`, and leaves it running; returns its pid.
+#[allow(clippy::zombie_processes)]
+fn spawn_role(role: &str, own_group: bool) -> u32 {
+    let mut command = std::process::Command::new(test_binary());
+    command
+        .args([CLIENT, "--exact", "--nocapture"])
+        .env("SESSION_MEMORY_ROLE", role)
+        .stdout(Stdio::null());
+    if own_group {
+        command.process_group(0);
+    }
+    command.spawn().unwrap().id()
 }
 
 /// A model-list probe, answered 404, and a chunked, streamed chat request.
@@ -191,6 +227,66 @@ fn keeps_counting_a_process_that_left_its_group_and_lost_its_parent() {
                 .join(format!("work/{session}/.hermes/linger.pid")),
         );
     }
+}
+
+#[test]
+fn kills_a_child_forked_after_the_last_sample() {
+    let dir = tempfile::tempdir().unwrap();
+    let report = run_mode(dir.path(), "fork", &["--interval-ms", "1000"])
+        .unwrap_or_else(|error| panic!("{error:?}"));
+    // Each session's forker and the child it forked after the sample at 1 s.
+    assert_eq!(
+        report["left_running"],
+        4,
+        "{}",
+        explain(dir.path(), &report)
+    );
+    for session in ["s0", "s1"] {
+        for role in ["forker", "child"] {
+            assert_ends(
+                &dir.path()
+                    .join(format!("work/{session}/.hermes/{role}.pid")),
+            );
+        }
+    }
+}
+
+#[test]
+fn marks_a_run_whose_sessions_never_overlapped_invalid() {
+    let dir = tempfile::tempdir().unwrap();
+    let report = run_mode(dir.path(), "burst", &[]).unwrap_or_else(|error| panic!("{error:?}"));
+    assert_eq!(
+        report["chat_requests"],
+        json!([2, 1]),
+        "{}",
+        explain(dir.path(), &report)
+    );
+    // Two requests were in flight at once, but from one session only.
+    assert_eq!(report["peak_concurrent_requests"], 2, "{report}");
+    assert_eq!(report["valid"], false, "{report}");
+    assert_eq!(report["peak_concurrent_sessions"], 1, "{report}");
+    assert!(
+        report["invalid"]
+            .to_string()
+            .contains("at most 1 sessions had a chat request in flight at one sample"),
+        "{report}"
+    );
+}
+
+#[test]
+fn a_proc_scan_that_cannot_list_or_read_a_process_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let scan = |root: &Path| format!("{:?}", read_procs(root));
+    assert!(scan(&dir.path().join("absent")).starts_with("Err"));
+    // A process that exited between listing and reading is skipped.
+    fs::create_dir(dir.path().join("6")).unwrap();
+    assert!(
+        scan(dir.path()).starts_with("Ok({})"),
+        "{}",
+        scan(dir.path())
+    );
+    fs::create_dir_all(dir.path().join("5/stat")).unwrap();
+    assert!(scan(dir.path()).starts_with("Err"), "{}", scan(dir.path()));
 }
 
 #[test]
