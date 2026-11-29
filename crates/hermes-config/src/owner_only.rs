@@ -485,6 +485,17 @@ mod windows {
         Ok(())
     }
 
+    /// Narrows what the folder `dir` is open on holds, not the folder itself;
+    /// `shown` names it in errors.
+    #[cfg(test)]
+    pub(super) fn narrow_held(dir: &File, shown: &Path, user: &str, walk: Walk) -> io::Result<()> {
+        let _ = dir;
+        let file = Descriptor::parse(&sddl(user, false))?;
+        let folder = Descriptor::parse(&sddl(user, true))?;
+        let mut left = walk.entries;
+        narrow_within(shown, user, (&file, &folder), 1, walk, &mut left)
+    }
+
     pub(super) fn dir_as(dir: &Path, user: &str, walk: Walk) -> io::Result<()> {
         if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)?;
@@ -604,3 +615,28 @@ fn get_acl(path: &Path, script: &str) -> String {
 
 #[cfg(all(test, windows))]
 mod tests;
+
+#[cfg(all(test, unix))]
+mod unix_tests {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    /// A volume that refuses chmod must still take a folder that is 0700
+    /// already; any chmod, even to the same mode, moves the change time.
+    #[test]
+    fn a_folder_already_0700_is_not_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("sessions");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let changed = |path: &std::path::Path| {
+            let meta = std::fs::metadata(path).unwrap();
+            (meta.ctime(), meta.ctime_nsec())
+        };
+        let before = changed(&folder);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+
+        super::create_dir_owner_only(&folder).unwrap();
+
+        assert_eq!(changed(&folder), before, "the folder was chmodded again");
+    }
+}

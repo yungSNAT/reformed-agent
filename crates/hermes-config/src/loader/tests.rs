@@ -835,6 +835,12 @@ fn owner_only_write_refuses_a_file_with_another_hard_link() {
     let path = dir.path().join("auth.json");
     let other = dir.path().join("auth-backup.json");
     std::fs::write(&path, "old").unwrap();
+    // Not owner-only whatever the umask, or Unix would write it anyway.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
     std::fs::hard_link(&path, &other).unwrap();
 
     let err = atomic_write_owner_only(&path, b"new").unwrap_err();

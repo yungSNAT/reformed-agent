@@ -10,6 +10,35 @@ fn icacls(path: &Path, args: &[&str]) {
     assert!(status.success(), "icacls {args:?}");
 }
 
+/// Makes Administrators own `path`. That needs an elevated run, as hosted CI
+/// is; elsewhere the caller's test is skipped.
+fn give_to_administrators(path: &Path) -> bool {
+    let status = std::process::Command::new("icacls")
+        .arg(path)
+        .args(["/setowner", "*S-1-5-32-544"])
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(
+        status.success() || std::env::var_os("CI").is_none(),
+        "icacls /setowner"
+    );
+    status.success()
+}
+
+fn junction(link: &Path, target: &Path) {
+    let made = std::process::Command::new("cmd")
+        .arg("/c")
+        .arg("mklink")
+        .arg("/J")
+        .arg(link)
+        .arg(target)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(made.success(), "mklink /J");
+}
+
 #[test]
 fn a_new_file_is_owner_only() {
     let dir = tempfile::tempdir().unwrap();
@@ -82,7 +111,9 @@ fn an_existing_folder_another_account_owns_is_taken() {
     let folder = dir.path().join("sessions");
     std::fs::create_dir(&folder).unwrap();
     // Administrators as owner could rewrite the DACL whenever it liked.
-    icacls(&folder, &["/setowner", "*S-1-5-32-544"]);
+    if !give_to_administrators(&folder) {
+        return;
+    }
 
     create_dir_owner_only(&folder).unwrap();
 
@@ -95,7 +126,9 @@ fn a_folder_whose_owner_cannot_be_replaced_is_an_error_naming_the_owner() {
     let folder = dir.path().join("sessions");
     std::fs::create_dir(&folder).unwrap();
     let user = windows::current_user().unwrap();
-    icacls(&folder, &["/setowner", "*S-1-5-32-544"]);
+    if !give_to_administrators(&folder) {
+        return;
+    }
     // The current user may rewrite the DACL but not take ownership.
     let only = format!("*{user}:(RC,RA,WDAC)");
     icacls(&folder, &["/inheritance:r", "/grant:r", &only]);
@@ -149,16 +182,7 @@ fn links_inside_a_narrowed_folder_are_not_followed() {
     std::fs::write(outside.join("notes.md"), "x").unwrap();
     let folder = dir.path().join("sessions");
     std::fs::create_dir(&folder).unwrap();
-    let made = std::process::Command::new("cmd")
-        .arg("/c")
-        .arg("mklink")
-        .arg("/J")
-        .arg(folder.join("out"))
-        .arg(&outside)
-        .stdout(std::process::Stdio::null())
-        .status()
-        .unwrap();
-    assert!(made.success(), "mklink /J");
+    junction(&folder.join("out"), &outside);
     // A file link needs Developer Mode or an elevated run; hosted CI has both.
     if let Err(err) =
         std::os::windows::fs::symlink_file(outside.join("notes.md"), folder.join("notes.md"))
@@ -237,6 +261,13 @@ fn a_walk_over_its_entry_bound_is_refused_and_walked_again_next_time() {
 
     assert!(err.to_string().contains("larger than 1 entries"), "{err}");
     assert!(!already_owner_only(&folder));
+    for name in ["a.md", "b.md"] {
+        let held = sddl_of(&folder.join(name));
+        assert!(
+            held.contains(";;;BG)"),
+            "changed before the bound was met: {held}"
+        );
+    }
     create_dir_owner_only(&folder).unwrap();
     for name in ["a.md", "b.md"] {
         assert_owner_only(&folder.join(name));
@@ -249,16 +280,7 @@ fn a_junction_is_refused_not_followed() {
     let target = dir.path().join("elsewhere");
     std::fs::create_dir(&target).unwrap();
     let link = dir.path().join("sessions");
-    let made = std::process::Command::new("cmd")
-        .arg("/c")
-        .arg("mklink")
-        .arg("/J")
-        .arg(&link)
-        .arg(&target)
-        .stdout(std::process::Stdio::null())
-        .status()
-        .unwrap();
-    assert!(made.success(), "mklink /J");
+    junction(&link, &target);
     let before = sddl_of(&target);
 
     assert!(create_dir_owner_only(&link).is_err());
@@ -268,4 +290,86 @@ fn a_junction_is_refused_not_followed() {
         before,
         "the junction's target was changed"
     );
+}
+
+#[test]
+fn a_folder_nested_as_deep_as_the_walk_goes_is_narrowed() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("s");
+    // 16 folders below the one narrowed.
+    let deepest = (0..16).fold(folder.clone(), |path, _| path.join("d"));
+    std::fs::create_dir_all(&deepest).unwrap();
+
+    create_dir_owner_only(&folder).unwrap();
+
+    assert_owner_only(&deepest);
+}
+
+#[test]
+fn a_junction_swapped_in_after_its_folder_was_opened_is_not_followed() {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, READ_CONTROL,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let outside = dir.path().join("elsewhere");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("notes.md"), "x").unwrap();
+    let folder = dir.path().join("sessions");
+    let held = folder.join("a");
+    std::fs::create_dir_all(&held).unwrap();
+    std::fs::write(held.join("old.json"), "{}").unwrap();
+    let opened = windows::open(
+        &held,
+        READ_CONTROL | FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES,
+    )
+    .unwrap();
+    // Another account moves the folder away and puts a junction in its place.
+    std::fs::rename(&held, folder.join("moved")).unwrap();
+    junction(&held, &outside);
+    let before = (sddl_of(&outside), sddl_of(&outside.join("notes.md")));
+    let user = windows::current_user().unwrap();
+
+    windows::narrow_held(&opened, &held, &user, windows::WALK).unwrap();
+
+    assert_eq!(
+        (sddl_of(&outside), sddl_of(&outside.join("notes.md"))),
+        before,
+        "the junction swapped in was followed"
+    );
+    assert_owner_only(&folder.join("moved").join("old.json"));
+}
+
+#[test]
+fn a_file_inside_with_another_hard_link_is_refused_and_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let outside = dir.path().join("elsewhere.json");
+    std::fs::write(&outside, "{}").unwrap();
+    icacls(&outside, &["/grant", "*S-1-5-32-546:(R)"]);
+    let folder = dir.path().join("sessions");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::hard_link(&outside, folder.join("linked.json")).unwrap();
+    let before = sddl_of(&outside);
+
+    let err = create_dir_owner_only(&folder).unwrap_err();
+
+    assert!(err.to_string().contains("2 hard links"), "{err}");
+    assert_eq!(sddl_of(&outside), before, "the shared file was narrowed");
+}
+
+#[test]
+fn a_folder_and_file_past_the_old_path_limit_are_made_owner_only() {
+    let dir = tempfile::tempdir().unwrap();
+    // Past MAX_PATH (260) whatever the temp folder's length.
+    let folder = dir
+        .path()
+        .join("p".repeat(120))
+        .join("q".repeat(120))
+        .join("sessions");
+    assert!(folder.as_os_str().len() > 260);
+
+    create_dir_owner_only(&folder).unwrap();
+    drop(create_new(&folder.join("auth.json")).unwrap());
+
+    assert!(already_owner_only(&folder));
+    assert!(folder.join("auth.json").is_file());
 }
