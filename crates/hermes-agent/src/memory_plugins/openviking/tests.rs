@@ -1356,11 +1356,13 @@ fn recall_prefers_abstracts_but_still_reads_an_item_without_one() {
 
 #[test]
 fn recall_reads_scores_as_python_float_clamped_to_1() {
-    // 1.7 clamps to 1.0, under the level 2 item's 0.95 + 0.12; a numeric string
-    // counts as its number and any other string as 0 (dropped by the threshold).
+    // 1.7 clamps to 1.0, under the level 2 item's 0.95 + 0.12; true counts as 1.0
+    // (a tie keeps the server's order); a numeric string counts as its number and
+    // any other string as 0 (dropped by the threshold).
     let search = r#"{"results":[
         {"uri":"viking://user/usr/memories/high.md","abstract":"High","score":1.7},
         {"uri":"viking://user/usr/memories/leaf.md","abstract":"Leaf","score":0.95,"level":2},
+        {"uri":"viking://user/usr/memories/flag.md","abstract":"Flag score","score":true},
         {"uri":"viking://user/usr/memories/text.md","abstract":"Text score","score":" 0.9 "},
         {"uri":"viking://user/usr/memories/word.md","abstract":"Word score","score":"high"}
     ]}"#;
@@ -1378,6 +1380,7 @@ fn recall_reads_scores_as_python_float_clamped_to_1() {
         out,
         "- [memory]\n  <uri>viking://user/usr/memories/leaf.md</uri>\n  Leaf\n\
          - [memory]\n  <uri>viking://user/usr/memories/high.md</uri>\n  High\n\
+         - [memory]\n  <uri>viking://user/usr/memories/flag.md</uri>\n  Flag score\n\
          - [memory]\n  <uri>viking://user/usr/memories/text.md</uri>\n  Text score"
     );
     rx.recv_timeout(StdDuration::from_secs(2)).expect("search");
