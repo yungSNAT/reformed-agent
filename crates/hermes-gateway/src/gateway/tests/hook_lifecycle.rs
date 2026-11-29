@@ -1775,6 +1775,7 @@ async fn gateway_idle_expiry_keeps_sessions_when_browser_worker_has_stopped() {
         .get_or_create_session("test", "idle-browser-chat", "user1")
         .await;
     let key = sessions.compose_session_key("test", "idle-browser-chat", "user1");
+    assert!(session.should_reset());
     let queue = BrowserReleaseQueue::start(SessionBrowsers::new(|| {
         unavailable_browser_backend("fixture browser")
     }));
