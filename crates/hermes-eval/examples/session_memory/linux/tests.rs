@@ -2,6 +2,8 @@ use super::*;
 use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
 
+mod version;
+
 /// The test that acts as a session when this test binary is the session command.
 const CLIENT: &str = "linux::tests::session_client";
 /// How a config written by `run_mode` starts.
@@ -91,9 +93,10 @@ fn session_client() {
             fs::write(home.join("child.pid"), child.to_string()).unwrap();
         }
         if role == "swarm" {
-            // Forks a child every millisecond until it is stopped or killed.
+            // Forks a child every millisecond until it is stopped or killed, at most 2,000
+            // times, so a cleanup that misses it cannot fill the process table.
             wait_for(&home.join("swarm.go"));
-            loop {
+            for _ in 0..2000 {
                 spawn_role("linger", false);
                 std::thread::sleep(Duration::from_millis(1));
             }
@@ -479,7 +482,9 @@ fn counts_groups_descendants_and_carried_processes_from_proc_fixtures() {
         stat.extend(format!(") {state} {ppid} {pgrp}{zeros} {} 0", pid + 100).bytes());
         fs::write(path.join("stat"), stat).unwrap();
         for (name, text) in files {
-            fs::write(path.join(name), text).unwrap();
+            // `status` prints the command name raw too: here a lone 0xff byte.
+            let head: &[u8] = if *name == "status" { b"\xff\n" } else { b"" };
+            fs::write(path.join(name), [head, text.as_bytes()].concat()).unwrap();
         }
     };
     let rollup = |rss: u64, pss: u64| {
@@ -487,7 +492,7 @@ fn counts_groups_descendants_and_carried_processes_from_proc_fixtures() {
             format!("00400000-ff r [rollup]\nRss: {rss} kB\nPss: {pss} kB\nPss_Anon: 1 kB\n");
         ("smaps_rollup", text)
     };
-    let status = |rss: u64| ("status", format!("Name:\tx\nVmRSS:\t {rss} kB\n"));
+    let status = |rss: u64| ("status", format!("VmRSS:\t {rss} kB\n"));
     // Session group 10: the rollup is read, not `status`.
     write(10, "S", 1, 10, &[rollup(4000, 3000), status(9)]);
     write(11, "S", 10, 10, &[rollup(500, 400)]);
