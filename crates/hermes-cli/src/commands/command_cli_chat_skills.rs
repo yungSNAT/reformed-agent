@@ -72,8 +72,9 @@ pub fn read_chat_query(
     Ok(Some(text.to_string()))
 }
 
-/// Handle `hermes chat [--query ...] [--preload-skill ...] [--yolo]`. A query run that
-/// `run_limits` stopped returns the line to print on stderr before exiting 3.
+/// Handle `hermes chat [--query ...] [--preload-skill ...] [--yolo]`. A query run that the
+/// installed [`crate::cli::RunLimitArgs`] stopped returns the line to print on stderr before
+/// exiting 3.
 pub async fn handle_cli_chat(
     query: Option<String>,
     preload_skill: Option<String>,
@@ -81,7 +82,6 @@ pub async fn handle_cli_chat(
     model_override: Option<String>,
     provider_override: Option<String>,
     allow_tools_flag: bool,
-    run_limits: crate::cli::RunLimitArgs,
 ) -> Result<Option<String>, hermes_core::AgentError> {
     use crate::runtime_tool_wiring::{
         connect_configured_mcp_servers, wire_cron_scheduler_backend, wire_stdio_clarify_backend,
@@ -105,6 +105,7 @@ pub async fn handle_cli_chat(
     if yolo {
         config.approval.require_approval = false;
     }
+    let run_limits = crate::cli::RunLimitArgs::installed();
     if let Some(turns) = run_limits.max_turns {
         config.max_turns = turns;
         // The loop reads this variable itself, so it would lift the flag's limit.

@@ -805,3 +805,20 @@ fn cli_parse_run_limit_flags() {
     let err = Cli::try_parse_from(["hermes", "-z", "go", "--max-turns=-1"]).unwrap_err();
     assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
 }
+
+#[test]
+fn run_limits_install_once_for_the_process() {
+    RunLimitArgs {
+        max_turns: Some(4),
+        max_cost: None,
+    }
+    .install();
+    RunLimitArgs {
+        max_turns: Some(9),
+        max_cost: Some(1.0),
+    }
+    .install();
+    let installed = RunLimitArgs::installed();
+    assert_eq!(installed.max_turns, Some(4));
+    assert_eq!(installed.max_cost, None);
+}

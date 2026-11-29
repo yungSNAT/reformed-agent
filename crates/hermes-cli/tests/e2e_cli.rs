@@ -1036,3 +1036,42 @@ fn e2e_cli_bad_run_limit_values_are_usage_errors() {
         assert!(stderr.contains("invalid value"), "{bad}: {stderr}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_max_turns_flag_alone_stops_the_run_with_exit_3() {
+    let (_dir, output) = run_oneshot_with(
+        home_with_notes(),
+        &[],
+        &["--max-turns", "1"],
+        "",
+        200,
+        read_again_reply(),
+        std::process::Stdio::piped(),
+    )
+    .await;
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert_eq!(last_stderr_line(&output), "Stopped: --max-turns 1 reached.");
+    assert_eq!(tool_runs(&output), 1, "{output:?}");
+}
+
+#[test]
+fn e2e_cli_chat_without_a_query_exits_0() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    fs::write(
+        dir.path().join("config.yaml"),
+        "model: local-test:deterministic\nllm_providers:\n  local-test:\n    base_url: http://127.0.0.1:9\n    api_key: test-key\n    discover_models: false\n    models:\n      deterministic: {}\n",
+    )
+    .expect("write config");
+    let assert = Command::cargo_bin("hermes")
+        .expect("hermes binary")
+        .current_dir(dir.path())
+        .env("HERMES_HOME", dir.path())
+        .args(["chat", "--max-turns", "2"])
+        .assert()
+        .success();
+    let stdout = String::from_utf8_lossy(&assert.get_output().stdout).into_owned();
+    assert!(
+        stdout.contains("Starting interactive chat session..."),
+        "{stdout}"
+    );
+}

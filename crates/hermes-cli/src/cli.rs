@@ -1209,6 +1209,21 @@ pub struct RunLimitArgs {
     pub max_cost: Option<f64>,
 }
 
+static RUN_LIMITS: std::sync::OnceLock<RunLimitArgs> = std::sync::OnceLock::new();
+
+impl RunLimitArgs {
+    /// Make these the limits for query runs in this process, as `--ignore-rules` sets its
+    /// environment variable for the whole process. The first call wins.
+    pub fn install(self) {
+        let _ = RUN_LIMITS.set(self);
+    }
+
+    /// The installed limits; none when nothing was installed.
+    pub fn installed() -> Self {
+        RUN_LIMITS.get().copied().unwrap_or_default()
+    }
+}
+
 fn parse_max_cost(raw: &str) -> Result<f64, String> {
     raw.parse::<f64>()
         .ok()
