@@ -1,13 +1,14 @@
-//! Resident memory of N one-shot sessions running at once (Linux only: it samples `/proc`).
+//! Memory of N one-shot sessions running at once (Linux only: it samples `/proc`).
 //!
-//! Each session runs the given command with its own `HOME` and `HERMES_HOME`, whose
-//! `config.yaml` is the `--config` template with `{base_url}` replaced by a local mock
-//! provider. The mock answers every chat request with a fixed short reply after `--delay-ms`.
-//! Each session's stderr goes to `stderr.log` in its home.
+//! Each session runs the given command with only `PATH`, its own `HOME` and its own
+//! `HERMES_HOME` in its environment. `HERMES_HOME/config.yaml` is the `--config` template with
+//! `{base_url}` replaced by that session's URL on a local mock provider, which answers
+//! `POST .../chat/completions` with a fixed short reply after `--delay-ms` and anything else
+//! with 404. Each session's stderr goes to `stderr.log` in its home.
 //! Every `--interval-ms` the runner sums the resident set (RSS) and the proportional set
 //! (PSS, which shares each shared page amongst the processes mapping it) over every process
-//! in each session's process group or descended from it, until none is left. It then prints
-//! one JSON line with the peak and median of both sums.
+//! of every session, until each session's process group is empty or `--timeout-ms` passes.
+//! It then prints one JSON line; a run it marks `"valid": false` exits with status 1.
 //!
 //! ```text
 //! cargo run --release -p hermes-eval --example session_memory -- --sessions 5 \
@@ -15,8 +16,14 @@
 //! ```
 
 #[cfg(target_os = "linux")]
-fn main() -> Result<(), linux::Failure> {
-    linux::run_cli(clap::Parser::try_parse()).map(|report| println!("{report}"))
+fn main() -> Result<std::process::ExitCode, linux::Failure> {
+    let report = linux::run_cli(clap::Parser::try_parse())?;
+    println!("{report}");
+    Ok(if report["valid"] == true {
+        std::process::ExitCode::SUCCESS
+    } else {
+        std::process::ExitCode::FAILURE
+    })
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -33,33 +40,37 @@ mod linux {
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};
     use std::process::Stdio;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
     use std::time::Duration;
     use std::{fmt, fs, io};
     use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
     use tokio::process::{Child, Command};
-    use tokio::time::MissedTickBehavior;
+    use tokio::time::{Instant, MissedTickBehavior};
 
     const MODEL: &str = "mock";
     const REPLY: &str = "ok";
+    const PROC: &str = "/proc";
 
     #[derive(Parser)]
     pub struct Args {
         /// Sessions started at once.
-        #[arg(long, default_value_t = 1)]
-        sessions: usize,
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..))]
+        sessions: u64,
         /// Milliseconds the mock provider waits before each chat reply.
         #[arg(long, default_value_t = 2000)]
         delay_ms: u64,
         /// Milliseconds between samples.
-        #[arg(long, default_value_t = 50)]
+        #[arg(long, default_value_t = 50, value_parser = clap::value_parser!(u64).range(1..))]
         interval_ms: u64,
-        /// Config template; `{base_url}` becomes the mock provider's URL.
+        /// Milliseconds after which every session is killed and the run marked invalid.
+        #[arg(long, default_value_t = 600_000,
+              value_parser = clap::value_parser!(u64).range(1..=86_400_000))]
+        timeout_ms: u64,
+        /// Config template; `{base_url}` becomes the session's URL on the mock provider.
         #[arg(long)]
         config: PathBuf,
-        /// Directory for the session homes.
+        /// Directory for the session homes; a home already in it is refused.
         #[arg(long)]
         work: PathBuf,
         /// One session's command, such as `hermes-agent-ultra -z 'Reply with ok.'`.
@@ -83,29 +94,48 @@ mod linux {
     }
 
     /// Prepares the session homes, then runs the sessions and the mock provider.
-    pub fn run_cli(args: clap::error::Result<Args>) -> Result<String, Failure> {
+    pub fn run_cli(args: clap::error::Result<Args>) -> Result<Value, Failure> {
         let args = args?;
         let template = fs::read_to_string(&args.config)?;
+        if !template.contains("{base_url}") {
+            return Err(Failure(format!(
+                "{} has no {{base_url}}, so sessions would not use the mock provider",
+                args.config.display()
+            )));
+        }
         let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         listener.set_nonblocking(true)?;
-        let config = template.replace(
-            "{base_url}",
-            &format!("http://{}/v1", listener.local_addr()?),
-        );
-        // Sessions run in their own homes, so relative paths are resolved here first.
+        let address = listener.local_addr()?;
+        // Sessions run in their own homes, so `--work`, `--config` and a command path with a
+        // directory are resolved here first; the command's own arguments are passed unchanged.
         let work = std::path::absolute(&args.work)?;
+        fs::create_dir_all(&work)?;
         let program = Path::new(&args.command[0]);
         let program = if program.components().count() > 1 {
             std::path::absolute(program)?
         } else {
             program.to_path_buf()
         };
-        let session = |name: &str| -> io::Result<Command> {
+        let path = std::env::var_os("PATH");
+        let session = |name: &str| -> Result<Command, Failure> {
             let home = work.join(name);
+            // A home left by an earlier run would carry its state into this one.
+            fs::create_dir(&home)
+                .map_err(|error| Failure(format!("{}: {error}", home.display())))?;
             let hermes = home.join(".hermes");
-            fs::create_dir_all(&hermes)?;
-            fs::write(hermes.join("config.yaml"), &config)?;
+            fs::create_dir(&hermes)?;
+            let base_url = format!("http://{address}/{name}/v1");
+            fs::write(
+                hermes.join("config.yaml"),
+                template.replace("{base_url}", &base_url),
+            )?;
             let mut command = Command::new(&program);
+            // Nothing else from the runner's environment (a model override, a provider key,
+            // a proxy) can change what is measured.
+            command.env_clear();
+            if let Some(path) = &path {
+                command.env("PATH", path);
+            }
             command
                 .env("HOME", &home)
                 .env("HERMES_HOME", &hermes)
@@ -123,11 +153,9 @@ mod linux {
                 command.args(&args.command[1..]);
                 Ok(command)
             })
-            .collect::<io::Result<Vec<Command>>>()?;
+            .collect::<Result<Vec<Command>, Failure>>()?;
         let runtime = tokio::runtime::Runtime::new()?;
-        Ok(runtime
-            .block_on(run(&args, listener, version, sessions))?
-            .to_string())
+        Ok(runtime.block_on(run(&args, listener, version, sessions))?)
     }
 
     async fn run(
@@ -136,27 +164,53 @@ mod linux {
         mut version: Command,
         sessions: Vec<Command>,
     ) -> io::Result<Value> {
-        let chats = Arc::new(AtomicU64::new(0));
-        let delay = Duration::from_millis(args.delay_ms);
-        tokio::spawn(serve(
-            TcpListener::from_std(listener)?,
-            delay,
-            chats.clone(),
-        ));
-        let version = version.output().await?;
-        let version = String::from_utf8_lossy(&version.stdout);
-        let mut children = sessions
-            .into_iter()
-            .map(|mut command| command.spawn())
-            .collect::<io::Result<Vec<Child>>>()?;
+        let deadline = Instant::now() + Duration::from_millis(args.timeout_ms);
+        let mock = Arc::new(Mock {
+            delay: Duration::from_millis(args.delay_ms),
+            requests: Mutex::new(Requests {
+                chats: vec![0; sessions.len()],
+                ..Requests::default()
+            }),
+        });
+        tokio::spawn(serve(TcpListener::from_std(listener)?, mock.clone()));
+        let mut timed_out = false;
+        let version = version.spawn()?;
+        let version_group = version.id();
+        let version = match tokio::time::timeout_at(deadline, version.wait_with_output()).await {
+            Ok(output) => output?.stdout,
+            Err(_) => {
+                timed_out = true;
+                if let Some(group) = version_group {
+                    send_kill(group, true);
+                }
+                Vec::new()
+            }
+        };
+        let version = String::from_utf8_lossy(&version);
+        let start = Instant::now();
+        let mut children = Vec::new();
+        if !timed_out {
+            for mut command in sessions {
+                children.push(command.spawn()?);
+            }
+        }
         // Each session leads its own process group, so a descendant reparented after its
         // parent exits still counts. A group stays measured until it has no process left.
         let mut groups: Vec<u32> = children.iter().filter_map(Child::id).collect();
+        // Processes counted in the last sample, by pid, with their start times.
+        let mut carried: HashMap<u32, u64> = HashMap::new();
         let mut ticker = tokio::time::interval(Duration::from_millis(args.interval_ms));
         ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        let (mut rss, mut pss, mut failed) = (Vec::new(), Vec::new(), 0);
-        loop {
-            ticker.tick().await;
+        let (mut rss, mut pss) = (Vec::new(), Vec::new());
+        let (mut failed, mut pss_unreadable, mut peak_processes) = (0, 0, 0);
+        while !timed_out {
+            if tokio::time::timeout_at(deadline, ticker.tick())
+                .await
+                .is_err()
+            {
+                timed_out = true;
+                break;
+            }
             let mut running = Vec::new();
             for mut child in children {
                 match child.try_wait()? {
@@ -166,32 +220,105 @@ mod linux {
             }
             children = running;
             let live: Vec<u32> = children.iter().filter_map(Child::id).collect();
-            let procs = read_procs(Path::new("/proc"));
+            let procs = read_procs(Path::new(PROC));
             // A group seen empty is dropped for good, so a process reusing its id after that is not counted.
             groups.retain(|group| {
-                live.contains(group) || procs.values().any(|&(_, pgrp)| pgrp == *group)
+                live.contains(group) || procs.values().any(|process| process.pgrp == *group)
             });
             if groups.is_empty() {
                 break;
             }
-            let (rss_kib, pss_kib) = sizes_kib(Path::new("/proc"), &members(&procs, &groups));
-            rss.push(rss_kib);
-            pss.push(pss_kib);
+            let found = members(&procs, &groups, &carried);
+            let sample = sample_kib(Path::new(PROC), &found);
+            rss.push(sample.rss);
+            pss.push(sample.pss);
+            pss_unreadable += sample.pss_unreadable;
+            peak_processes = peak_processes.max(found.len());
+            carried = found
+                .iter()
+                .filter_map(|pid| Some((*pid, procs.get(pid)?.start)))
+                .collect();
+        }
+        let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        // Groups are left only when the run timed out.
+        for &group in &groups {
+            send_kill(group, true);
+        }
+        // Counted processes outside every group that outlived the sessions are killed, so
+        // they cannot weigh on the next run.
+        let procs = read_procs(Path::new(PROC));
+        let mut left_running = 0;
+        for (pid, start) in &carried {
+            if procs
+                .get(pid)
+                .is_some_and(|process| process.start == *start && !groups.contains(&process.pgrp))
+            {
+                send_kill(*pid, false);
+                left_running += 1;
+            }
+        }
+        let requests = mock.requests();
+        let silent = requests.chats.iter().filter(|&&count| count == 0).count();
+        let mut invalid = Vec::new();
+        if timed_out {
+            invalid.push(format!("timed out after {} ms", args.timeout_ms));
+        }
+        if failed > 0 {
+            invalid.push(format!("{failed} sessions exited with failure"));
+        }
+        if rss.is_empty() {
+            invalid.push("no sample was taken".to_owned());
+        }
+        if silent > 0 {
+            invalid.push(format!("{silent} sessions made no chat request"));
+        }
+        if requests.peak_in_flight < args.sessions {
+            invalid.push(format!(
+                "at most {} chat requests were in flight at once",
+                requests.peak_in_flight
+            ));
+        }
+        if pss_unreadable > 0 {
+            invalid.push(format!(
+                "PSS was unreadable for {pss_unreadable} process samples"
+            ));
         }
         Ok(json!({
-            "command": args.command[0].to_string_lossy(),
+            "valid": invalid.is_empty(),
+            "invalid": invalid,
+            "command": args.command.iter().map(|part| part.to_string_lossy()).collect::<Vec<_>>(),
             "version": version.lines().next().unwrap_or("").trim(),
             "sessions": args.sessions,
             "delay_ms": args.delay_ms,
             "interval_ms": args.interval_ms,
+            "timeout_ms": args.timeout_ms,
+            "elapsed_ms": elapsed_ms,
             "samples": rss.len(),
             "peak_rss_kib": rss.iter().max(),
             "median_rss_kib": median(rss),
             "peak_pss_kib": pss.iter().max(),
             "median_pss_kib": median(pss),
-            "chat_requests": chats.load(Ordering::SeqCst),
+            "peak_processes": peak_processes,
+            "pss_unreadable": pss_unreadable,
+            "chat_requests": requests.chats,
+            "other_requests": requests.other,
+            "peak_concurrent_requests": requests.peak_in_flight,
             "failed_sessions": failed,
+            "left_running": left_running,
+            "timed_out": timed_out,
         }))
+    }
+
+    /// SIGKILL to one process, or to every process in a group.
+    fn send_kill(pid: u32, group: bool) {
+        unsafe extern "C" {
+            fn kill(pid: i32, signal: i32) -> i32;
+        }
+        // 0 and 1 would name this process's own group and init, and -1 every process.
+        if let Ok(pid @ 2..) = i32::try_from(pid) {
+            // SAFETY: kill(2) takes two integers and reads no memory of this process.
+            unsafe { kill(if group { -pid } else { pid }, 9) };
+        }
     }
 
     /// The upper median, so a single sample is its own median; none without samples.
@@ -200,8 +327,18 @@ mod linux {
         values.get(values.len() / 2).copied()
     }
 
-    /// Parent pid and process group of every process under `proc_root`.
-    fn read_procs(proc_root: &Path) -> HashMap<u32, (u32, u32)> {
+    /// A live process's parent, group and start time (clock ticks after boot); the start
+    /// time tells it apart from a later process given the same pid.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct Process {
+        ppid: u32,
+        pgrp: u32,
+        start: u64,
+    }
+
+    /// Every live process under `proc_root`. Zombies are left out: they hold no memory and,
+    /// having exited, no children.
+    fn read_procs(proc_root: &Path) -> HashMap<u32, Process> {
         let mut procs = HashMap::new();
         for entry in fs::read_dir(proc_root).into_iter().flatten().flatten() {
             let Some(pid) = entry
@@ -213,32 +350,25 @@ mod linux {
             };
             // A process that exits between listing and reading is skipped.
             let stat = fs::read_to_string(entry.path().join("stat")).unwrap_or_default();
-            if let Some(ids) = parse_stat(&stat) {
-                procs.insert(pid, ids);
+            if let Some(process) = parse_stat(&stat) {
+                procs.insert(pid, process);
             }
         }
         procs
     }
 
-    /// Summed resident (`VmRSS`) and proportional (`Pss`) set sizes in KiB of `pids`, read
-    /// only for them. Sizes are 0 where unreadable: zombies and processes that have exited.
-    fn sizes_kib(proc_root: &Path, pids: &HashSet<u32>) -> (u64, u64) {
-        let read = |pid: u32, name: &str| {
-            fs::read_to_string(proc_root.join(pid.to_string()).join(name)).unwrap_or_default()
-        };
-        pids.iter().fold((0, 0), |(rss, pss), &pid| {
-            (
-                rss + parse_kib(&read(pid, "status"), "VmRSS:").unwrap_or(0),
-                pss + parse_kib(&read(pid, "smaps_rollup"), "Pss:").unwrap_or(0),
-            )
+    /// The fields of `stat` after the command name, which may hold spaces or ')'; none for
+    /// a zombie or an unreadable line.
+    fn parse_stat(stat: &str) -> Option<Process> {
+        let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
+        if *fields.first()? == "Z" {
+            return None;
+        }
+        Some(Process {
+            ppid: fields.get(1)?.parse().ok()?,
+            pgrp: fields.get(2)?.parse().ok()?,
+            start: fields.get(19)?.parse().ok()?,
         })
-    }
-
-    /// Parent pid and process group: the 2nd and 3rd fields after the command name,
-    /// which may hold spaces or ')'.
-    fn parse_stat(stat: &str) -> Option<(u32, u32)> {
-        let mut fields = stat.rsplit_once(')')?.1.split_whitespace().skip(1);
-        Some((fields.next()?.parse().ok()?, fields.next()?.parse().ok()?))
     }
 
     /// The KiB value of a `field` line in `status` or `smaps_rollup`.
@@ -247,15 +377,23 @@ mod linux {
         line.split_whitespace().next()?.parse().ok()
     }
 
-    /// Every process in the groups, and every descendant of one, even in another group.
-    fn members(procs: &HashMap<u32, (u32, u32)>, groups: &[u32]) -> HashSet<u32> {
+    /// Every process in the groups or descended from one, and every process counted in the
+    /// last sample that is still the same process (`carried`: pid to start time) with its
+    /// descendants, so one that left its group and lost its parent stays counted.
+    fn members(
+        procs: &HashMap<u32, Process>,
+        groups: &[u32],
+        carried: &HashMap<u32, u64>,
+    ) -> HashSet<u32> {
         let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
-        for (&pid, &(ppid, _)) in procs {
-            children.entry(ppid).or_default().push(pid);
+        for (&pid, process) in procs {
+            children.entry(process.ppid).or_default().push(pid);
         }
         let mut pending: Vec<u32> = procs
             .iter()
-            .filter(|(_, (_, pgrp))| groups.contains(pgrp))
+            .filter(|&(pid, process)| {
+                groups.contains(&process.pgrp) || carried.get(pid) == Some(&process.start)
+            })
             .map(|(&pid, _)| pid)
             .collect();
         let mut found = HashSet::new();
@@ -267,23 +405,85 @@ mod linux {
         found
     }
 
-    async fn serve(listener: TcpListener, delay: Duration, chats: Arc<AtomicU64>) {
-        while let Ok((stream, _)) = listener.accept().await {
-            tokio::spawn(answer(stream, delay, chats.clone()));
+    /// One sample's sums, in KiB.
+    #[derive(Debug, Default, PartialEq)]
+    struct Sample {
+        rss: u64,
+        pss: u64,
+        pss_unreadable: u64,
+    }
+
+    /// Sums `Rss` and `Pss` over `pids`, both from one `smaps_rollup` read per process. A
+    /// process whose rollup cannot be read (one that is not dumpable) adds its `VmRSS` from
+    /// `status` and counts in `pss_unreadable`; one with neither (it has exited) adds nothing.
+    fn sample_kib(proc_root: &Path, pids: &HashSet<u32>) -> Sample {
+        let mut sample = Sample::default();
+        for pid in pids {
+            let dir = proc_root.join(pid.to_string());
+            let rollup = fs::read_to_string(dir.join("smaps_rollup")).unwrap_or_default();
+            if let (Some(rss), Some(pss)) = (parse_kib(&rollup, "Rss:"), parse_kib(&rollup, "Pss:"))
+            {
+                sample.rss += rss;
+                sample.pss += pss;
+            } else if let Some(rss) = parse_kib(
+                &fs::read_to_string(dir.join("status")).unwrap_or_default(),
+                "VmRSS:",
+            ) {
+                sample.rss += rss;
+                sample.pss_unreadable += 1;
+            }
+        }
+        sample
+    }
+
+    /// Requests the mock provider has seen.
+    #[derive(Default)]
+    struct Requests {
+        /// Chat requests by session index.
+        chats: Vec<u64>,
+        other: u64,
+        in_flight: u64,
+        peak_in_flight: u64,
+    }
+
+    struct Mock {
+        delay: Duration,
+        requests: Mutex<Requests>,
+    }
+
+    impl Mock {
+        fn requests(&self) -> MutexGuard<'_, Requests> {
+            self.requests.lock().unwrap_or_else(PoisonError::into_inner)
         }
     }
 
-    async fn answer(
-        mut stream: TcpStream,
-        delay: Duration,
-        chats: Arc<AtomicU64>,
-    ) -> io::Result<()> {
-        let (head, body) = read_request(&mut stream).await?;
-        if head.starts_with("POST") {
-            chats.fetch_add(1, Ordering::SeqCst);
-            tokio::time::sleep(delay).await;
+    async fn serve(listener: TcpListener, mock: Arc<Mock>) {
+        while let Ok((stream, _)) = listener.accept().await {
+            tokio::spawn(answer(stream, mock.clone()));
         }
-        let (kind, text) = reply(&head, &body);
+    }
+
+    async fn answer(mut stream: TcpStream, mock: Arc<Mock>) -> io::Result<()> {
+        let (head, body) = read_request(&mut stream).await?;
+        let session = chat_session(&head, mock.requests().chats.len());
+        let Some(session) = session else {
+            mock.requests().other += 1;
+            return stream
+                .write_all(
+                    b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                )
+                .await;
+        };
+        {
+            let mut guard = mock.requests();
+            let requests = &mut *guard;
+            requests.chats[session] += 1;
+            requests.in_flight += 1;
+            requests.peak_in_flight = requests.peak_in_flight.max(requests.in_flight);
+        }
+        tokio::time::sleep(mock.delay).await;
+        mock.requests().in_flight -= 1;
+        let (kind, text) = reply(&body);
         let response = format!(
             "HTTP/1.1 200 OK\r\ncontent-type: {kind}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{text}",
             text.len()
@@ -291,41 +491,114 @@ mod linux {
         stream.write_all(response.as_bytes()).await
     }
 
-    /// The request head and its body, read as far as `content-length` says.
+    /// The session index of a `POST /s<index>/.../chat/completions`; none for any other request.
+    fn chat_session(head: &str, sessions: usize) -> Option<usize> {
+        let mut request_line = head.split_whitespace();
+        let (method, target) = (request_line.next()?, request_line.next()?);
+        let path = target.split('?').next()?;
+        let index: usize = path.strip_prefix("/s")?.split_once('/')?.0.parse().ok()?;
+        (method == "POST" && path.ends_with("/chat/completions") && index < sessions)
+            .then_some(index)
+    }
+
+    fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+        haystack
+            .windows(needle.len())
+            .position(|window| window == needle)
+    }
+
+    /// Reads more of the request into `buffer`; the stream ending first is an error.
+    async fn fill(input: &mut (impl AsyncRead + Unpin), buffer: &mut Vec<u8>) -> io::Result<()> {
+        let mut chunk = [0; 8192];
+        let read = input.read(&mut chunk).await?;
+        if read == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+        Ok(())
+    }
+
+    /// Where the line starting at `at` ends, reading more as needed.
+    async fn line_end(
+        input: &mut (impl AsyncRead + Unpin),
+        buffer: &mut Vec<u8>,
+        at: usize,
+    ) -> io::Result<usize> {
+        loop {
+            if let Some(end) = buffer.get(at..).and_then(|rest| find(rest, b"\r\n")) {
+                return Ok(at + end);
+            }
+            fill(input, buffer).await?;
+        }
+    }
+
+    /// The request head and its body, read as far as `content-length` says or decoded from
+    /// `transfer-encoding: chunked`, trailers included, so nothing is left unread.
     async fn read_request(mut input: impl AsyncRead + Unpin) -> io::Result<(String, Vec<u8>)> {
         let mut buffer = Vec::new();
-        let mut chunk = [0; 8192];
+        let end = loop {
+            if let Some(end) = find(&buffer, b"\r\n\r\n") {
+                break end;
+            }
+            fill(&mut input, &mut buffer).await?;
+        };
+        let head = String::from_utf8_lossy(&buffer[..end]).into_owned();
+        let mut rest = buffer.split_off(end + 4);
+        let chunked = header(&head, "transfer-encoding")
+            .is_some_and(|value| value.to_ascii_lowercase().contains("chunked"));
+        if !chunked {
+            let length = header(&head, "content-length")
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(0);
+            while rest.len() < length {
+                fill(&mut input, &mut rest).await?;
+            }
+            rest.truncate(length);
+            return Ok((head, rest));
+        }
+        let bad_size = || io::Error::new(io::ErrorKind::InvalidData, "bad chunk size");
+        let (mut body, mut at) = (Vec::new(), 0);
         loop {
-            if let Some(end) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
-                let head = String::from_utf8_lossy(&buffer[..end]).into_owned();
-                let total = end + 4 + content_length(&head);
-                if buffer.len() >= total {
-                    return Ok((head, buffer[end + 4..total].to_vec()));
-                }
+            let end = line_end(&mut input, &mut rest, at).await?;
+            let size = std::str::from_utf8(&rest[at..end])
+                .ok()
+                .and_then(|line| usize::from_str_radix(line.split(';').next()?.trim(), 16).ok())
+                .ok_or_else(bad_size)?;
+            at = end + 2;
+            if size == 0 {
+                break;
             }
-            let read = input.read(&mut chunk).await?;
-            if read == 0 {
-                return Err(io::ErrorKind::UnexpectedEof.into());
+            let next = at
+                .checked_add(size)
+                .and_then(|end| end.checked_add(2))
+                .ok_or_else(bad_size)?;
+            while rest.len() < next {
+                fill(&mut input, &mut rest).await?;
             }
-            buffer.extend_from_slice(&chunk[..read]);
+            body.extend_from_slice(&rest[at..at + size]);
+            at = next;
+        }
+        // Trailer lines, then the empty line that ends the request.
+        loop {
+            let end = line_end(&mut input, &mut rest, at).await?;
+            if end == at {
+                return Ok((head, body));
+            }
+            at = end + 2;
         }
     }
 
-    fn content_length(head: &str) -> usize {
+    /// The value of the header `name` in a request head.
+    fn header<'a>(head: &'a str, name: &str) -> Option<&'a str> {
         head.lines()
+            .skip(1)
             .filter_map(|line| line.split_once(':'))
-            .find(|(name, _)| name.trim().eq_ignore_ascii_case("content-length"))
-            .and_then(|(_, value)| value.trim().parse().ok())
-            .unwrap_or(0)
+            .find(|(key, _)| key.trim().eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.trim())
     }
 
-    /// Content type and body: a model list for a GET, otherwise a chat completion,
-    /// streamed when the request asks for it.
-    fn reply(head: &str, body: &[u8]) -> (&'static str, String) {
-        if head.starts_with("GET") {
-            let models = json!({"object": "list", "data": [{"id": MODEL, "object": "model"}]});
-            return ("application/json", models.to_string());
-        }
+    /// Content type and body of a chat completion, streamed when the request asks for it.
+    fn reply(body: &[u8]) -> (&'static str, String) {
         let message = json!({"role": "assistant", "content": REPLY});
         let streamed =
             serde_json::from_slice::<Value>(body).is_ok_and(|request| request["stream"] == true);

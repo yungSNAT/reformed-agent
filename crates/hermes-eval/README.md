@@ -41,12 +41,33 @@ Use the same manifest with `--rollout agent` for live interactive behavior check
 
 ## Concurrent session memory
 
-On Linux, `session_memory` starts N one-shot sessions at once against a local mock provider and prints the peak and median of their summed resident (RSS) and proportional (PSS) memory as JSON. A session counts every process in its process group or descended from it. The config template's `{base_url}` becomes the mock's URL; the command after `--` can be any agent that reads `config.yaml` from `HERMES_HOME`:
+On Linux, `session_memory` starts N one-shot sessions at once against a local mock provider and prints one JSON line with the peak and median of their summed resident (RSS) and proportional (PSS) memory. Each session runs the command after `--` in its own process group, with only `PATH`, its own `HOME` and its own `HERMES_HOME` in its environment. Its `config.yaml` is the template with `{base_url}` replaced by that session's URL on the mock, so any agent that reads `config.yaml` from `HERMES_HOME` can be measured. The mock answers `POST .../chat/completions` after `--delay-ms` and anything else with 404. A template without `{base_url}` is refused, as is a session home already in `--work`. A minimal template:
+
+```yaml
+model:
+  default: mock
+  provider: custom
+  base_url: "{base_url}"
+  api_key: local-mock
+```
 
 ```bash
 cargo run --release -p hermes-eval --example session_memory -- --sessions 5 --delay-ms 2000 \
   --config config.yaml --work /tmp/session-memory -- target/release/hermes-agent-ultra -z 'Reply with ok.'
 ```
+
+A session counts every process in its group, every descendant of one, and every process counted in the previous sample that still runs, so a helper that leaves the group and loses its parent stays counted. Sampling ends when every group is empty, or at `--timeout-ms`, which kills every group. A run is marked `"valid": false`, with its reasons in `invalid`, and exits 1 when a session failed or made no chat request, fewer than N chat requests were in flight at once, no sample was taken, PSS could not be read for a process, or the run timed out. Compare valid runs only.
+
+Limits:
+
+- The figures are totals over all N sessions. The peak is the largest sum at one sample, not a sum of per-process peaks.
+- Samples are taken every `--interval-ms` at best, so a process or allocation shorter than that is missed and the peak is a lower bound. Reading `/proc` takes longer as processes grow in number and size, so the effective interval is `elapsed_ms` divided by `samples`.
+- RSS counts a shared page once per process. PSS divides it amongst them, and falls when unrelated processes on the host map the same files.
+- Swap and kernel memory are not counted.
+- A process the session did not start, such as a helper an outside daemon starts for it, is not counted; nor is one that leaves its group and loses its parent before any sample sees it.
+- A child between `vfork` (or `posix_spawn`) and `exec` shares its parent's memory but has its own `/proc` entry, so a sample in that window counts that memory twice.
+- The median runs from the first spawn until the last group empties, so a lingering helper pulls it down. Counted processes outside every group that are still running then are reported as `left_running` and killed.
+- One run gives one figure with no spread; repeat runs to see it.
 
 ## Dataset Format
 
