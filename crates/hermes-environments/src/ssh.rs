@@ -2,6 +2,7 @@
 
 use async_trait::async_trait;
 use std::process::Stdio;
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command as TokioCommand;
 
 use hermes_core::{subprocess::CommandNoWindowExt, AgentError, CommandOutput, TerminalBackend};
@@ -112,7 +113,7 @@ impl TerminalBackend for SshBackend {
 
         if background {
             // Run in background on the remote machine using nohup
-            remote_command.push_str(&format!("nohup {} &>/dev/null &", command));
+            remote_command.push_str(&format!("nohup {} >/dev/null 2>&1 &", command));
         } else {
             remote_command.push_str(command);
         }
@@ -233,22 +234,33 @@ impl TerminalBackend for SshBackend {
             }
         }
 
-        // Write content using heredoc over SSH
-        let escaped_content = content.replace('\'', "'\\''");
-        let write_cmd = format!(
-            "cat > {} << 'HERMES_EOF'\n{}\nHERMES_EOF",
-            shlex_quote_local(path),
-            escaped_content
-        );
-
+        // Send the content on stdin, so the remote shell never parses it.
         let mut ssh_args = self.build_ssh_args();
-        ssh_args.push(write_cmd);
+        ssh_args.push(format!("cat > {}", shlex_quote_local(path)));
 
-        let output = self
-            .ssh_command(&ssh_args)
-            .output()
-            .await
-            .map_err(|e| AgentError::Io(format!("Failed to write file via SSH: {}", e)))?;
+        let mut command = self.ssh_command(&ssh_args);
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let output = async {
+            let mut child = command.spawn()?;
+            let mut stdin = child.stdin.take().expect("stdin is piped");
+            let (written, output) = tokio::join!(
+                // Dropping stdin after the write sends end of input.
+                async move { stdin.write_all(content.as_bytes()).await },
+                child.wait_with_output()
+            );
+            let output = output?;
+            // A failed remote reports its stderr below; one that exits 0
+            // before taking all the content has not written it.
+            if output.status.success() {
+                written?;
+            }
+            Ok::<_, std::io::Error>(output)
+        }
+        .await
+        .map_err(|e| AgentError::Io(format!("Failed to write file via SSH: {}", e)))?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -276,13 +288,11 @@ impl TerminalBackend for SshBackend {
     }
 }
 
-/// Simple shell quoting for local arguments (paths, etc.).
+/// Quotes an argument for a POSIX remote shell, as Python's `shlex.quote` does.
 fn shlex_quote_local(s: &str) -> String {
-    if s.is_empty() {
-        "''".to_string()
-    } else if !s
-        .chars()
-        .any(|c| c.is_whitespace() || c == '\'' || c == '"' || c == '\\' || c == '$' || c == '`')
+    if !s.is_empty()
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c))
     {
         s.to_string()
     } else {
