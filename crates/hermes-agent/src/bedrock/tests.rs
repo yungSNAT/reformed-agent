@@ -379,6 +379,23 @@ fn bedrock_usage_counts_prompt_cache_reads_and_writes() {
 }
 
 #[test]
+fn bedrock_usage_sums_saturate_instead_of_overflowing() {
+    let raw = json!({
+        "output": {"message": {"role": "assistant", "content": [{"text": "Hi."}]}},
+        "stopReason": "end_turn",
+        "usage": {"inputTokens": u64::MAX, "outputTokens": 1, "cacheReadInputTokens": 1}
+    });
+    let usage = parse_bedrock_response(&raw, "anthropic.claude")
+        .expect("response")
+        .usage
+        .expect("usage");
+    assert_eq!(
+        (usage.prompt_tokens, usage.total_tokens),
+        (u64::MAX, u64::MAX)
+    );
+}
+
+#[test]
 fn bedrock_openai_style_usage_counts_cached_prompt_tokens() {
     let raw = json!({
         "choices": [{"message": {"role": "assistant", "content": "Hi."},

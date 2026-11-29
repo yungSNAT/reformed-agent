@@ -991,11 +991,31 @@ mod tests {
             "model": "codex-mini-latest",
             "status": "completed",
             "usage": {"input_tokens": 100, "output_tokens": 5,
-                      "input_tokens_details": {"cached_tokens": 80}}
+                      "input_tokens_details": {"cached_tokens": 80, "cache_write_tokens": 15}}
         });
         let usage = CodexProvider::parse_response(&json).unwrap().usage.unwrap();
-        assert_eq!((usage.prompt_tokens, usage.cache_read_tokens), (100, 80));
+        assert_eq!(
+            (
+                usage.prompt_tokens,
+                usage.cache_read_tokens,
+                usage.cache_write_tokens
+            ),
+            (100, 80, 15)
+        );
         assert_eq!(usage.total_tokens, 105);
+
+        // Reads and writes are parts of `input_tokens`, so neither exceeds it.
+        let clamped = |details: Value| {
+            let usage = responses_usage(&serde_json::json!({
+                "input_tokens": 10, "output_tokens": 1, "input_tokens_details": details
+            }));
+            (usage.cache_read_tokens, usage.cache_write_tokens)
+        };
+        assert_eq!(clamped(serde_json::json!({"cached_tokens": 99})), (10, 0));
+        assert_eq!(
+            clamped(serde_json::json!({"cached_tokens": 4, "cache_write_tokens": 9})),
+            (4, 6)
+        );
     }
 
     #[test]
