@@ -758,3 +758,27 @@
         }
         panic!("the token endpoint at {address} still accepts connections after its test ended");
     }
+
+    // Fixture tokens are built at run time, so no source line looks like a
+    // credential to a secret scanner.
+    #[tokio::test]
+    async fn token_store_tokens_are_registered_for_masking() {
+        let tmp = tempfile::tempdir().expect("token store folder");
+        let path = tmp.path().join("tokens.json");
+        let access = format!("agent-store-access-{}", "1".repeat(12));
+        let refresh = format!("agent-store-refresh-{}", "2".repeat(12));
+        let store = serde_json::json!({"anthropic": {
+            "access_token": access,
+            "refresh_token": refresh
+        }});
+        std::fs::write(&path, store.to_string()).expect("token store");
+
+        assert!(AgentLoop::read_oauth_store(&path).await.is_some());
+
+        for token in [&access, &refresh] {
+            assert!(
+                hermes_core::secret_values::find(token).is_some(),
+                "{token} is not masked"
+            );
+        }
+    }
