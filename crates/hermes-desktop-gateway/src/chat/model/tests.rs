@@ -650,7 +650,9 @@ fn a_route_never_adds_the_entry_the_turns_provider_reads_under_its_runtime_name(
         ("Kimi-Coding-CN", Some("cn-key"))
     );
     // Its entry not added, the agent loop finds `Kimi-Coding-CN` for the `kimi` route by its
-    // canonical id and sends `cn-key`, the key this turn set, as after a restart: it is kept.
+    // canonical id and sends `cn-key`, the key this turn set, which a restart may change: with
+    // no key written on that entry the route then reads its own provider's variables in its own
+    // order (`KIMI_API_KEY` before `KIMI_CN_API_KEY` for `kimi`). It is kept.
     assert_eq!(config.fallback_models, ["kimi:x"], "kimi route dropped");
 }
 
@@ -722,6 +724,34 @@ fn a_route_the_turns_entry_serves_is_kept_although_its_added_entry_would_move_th
         config.smart_model_routing.cheap_model.is_some(),
         "gemini cheap route dropped"
     );
+}
+
+#[test]
+fn a_cheap_route_the_turns_entry_serves_is_kept_although_it_names_its_own_variable() {
+    // With `GEMINI_API_KEY` cleared the agent loop reads `google`'s entry, which holds the key
+    // saved here; so too after a `gemini` fallback kept the same way.
+    if !unset(&["GEMINI_API_KEY", "GOOGLE_API_KEY"]) {
+        return;
+    }
+    for fallback in [None, Some("gemini:x")] {
+        let mut config = GatewayConfig::default();
+        config.fallback_models.extend(fallback.map(String::from));
+        let cheap = json!({"provider": "gemini", "model": "y", "api_key_env": "GEMINI_API_KEY"});
+        config.smart_model_routing.cheap_model = Some(serde_json::from_value(cheap).unwrap());
+        let entry = serde_json::from_value(json!({})).unwrap();
+        config.llm_providers.insert("google".into(), entry);
+        let chat = Chat::new(config);
+        chat.keys.set("GEMINI_API_KEY", Some("new".into()));
+        let config = chat.turn_config("m").unwrap();
+        assert_eq!(
+            config.llm_providers["google"].api_key.as_deref(),
+            Some("new")
+        );
+        assert_eq!(config.fallback_models.first().map(String::as_str), fallback);
+        let cheap = config.smart_model_routing.cheap_model.as_ref();
+        assert!(cheap.is_some(), "gemini cheap route dropped ({fallback:?})");
+        assert_eq!(cheap.and_then(|c| c.api_key_env.as_deref()), None);
+    }
 }
 
 /// A gateway whose turns run on `mock` and whose cheap model is `cheap` (`provider`, `model`,
