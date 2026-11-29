@@ -218,6 +218,10 @@ async fn serve_responses(
                         break;
                     }
                     let (key, value) = line.split_once(':').unwrap();
+                assert!(
+                    !key.eq_ignore_ascii_case("transfer-encoding"),
+                    "unexpected transfer encoding for {request}"
+                );
                     if key.eq_ignore_ascii_case("authorization") {
                         authorization = Some(value.trim().to_owned());
                     } else if key.eq_ignore_ascii_case("content-length") {
@@ -226,9 +230,7 @@ async fn serve_responses(
                 }
                 assert_eq!(authorization.as_deref(), expected_authorization);
                 assert!(length <= 1024, "unexpected request body length");
-            if body.is_null() {
-                assert_eq!(length, 0, "unexpected request body for {request}");
-            }
+            assert_eq!(length == 0, body.is_null(), "body presence for {request}");
                 let mut data = vec![0; length];
                 reader.read_exact(&mut data).await.unwrap();
                 let received = if data.is_empty() {
