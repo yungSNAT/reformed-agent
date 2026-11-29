@@ -396,8 +396,11 @@ fn test_anthropic_parse_response_counts_cached_prompt_tokens() {
 
 #[tokio::test]
 async fn a_refused_message_request_is_retried() {
-    let socket = tokio::net::TcpSocket::new_v4().unwrap();
-    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    // A connected client occupies its local port and refuses new connections to it.
+    let peer = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let socket = tokio::net::TcpStream::connect(peer.local_addr().unwrap())
+        .await
+        .unwrap();
     let address = socket.local_addr().unwrap();
     let provider = AnthropicProvider::new("test-credential")
         .with_base_url(format!("http://{address}"))
