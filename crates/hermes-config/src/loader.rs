@@ -2,7 +2,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 // Re-export ConfigError for convenience
 pub use hermes_core::ConfigError;
@@ -958,6 +958,16 @@ fn env_truthy(name: &str) -> bool {
     })
 }
 
+/// Whether the most recent [`load_config`] in this process skipped the managed scope's
+/// `config.yaml`: one it could not read, parse, take as a mapping or convert, or whose overlay
+/// did not deserialise or validate. A missing file, or one naming nothing, is not skipped.
+static MANAGED_CONFIG_SKIPPED: AtomicBool = AtomicBool::new(false);
+
+/// [`MANAGED_CONFIG_SKIPPED`].
+pub fn managed_config_skipped() -> bool {
+    MANAGED_CONFIG_SKIPPED.load(Ordering::Relaxed)
+}
+
 /// Return the active managed-scope directory, if configured.
 ///
 /// Python Hermes treats `$HERMES_MANAGED_DIR` as an optional administrator
@@ -1148,6 +1158,12 @@ pub fn load_config(home_dir: Option<&str>) -> Result<GatewayConfig, ConfigError>
     normalize_provider_secrets(&mut config);
 
     let managed_overlay = load_managed_config_overlay_json();
+    MANAGED_CONFIG_SKIPPED.store(
+        managed_overlay.is_none()
+            && managed_scope_dir()
+                .is_some_and(|dir| crate::managed_config::managed_config_yaml(&dir).is_err()),
+        Ordering::Relaxed,
+    );
     if let Some(overlay) = &managed_overlay {
         let mut managed_config = config.clone();
         let applied = apply_managed_config_overlay(&mut managed_config, overlay).and_then(|()| {
@@ -1161,6 +1177,7 @@ pub fn load_config(home_dir: Option<&str>) -> Result<GatewayConfig, ConfigError>
                 bridge_managed_overlay_to_env(&config, overlay);
             }
             Err(err) => {
+                MANAGED_CONFIG_SKIPPED.store(true, Ordering::Relaxed);
                 skip_unloadable_config("the managed scope config overlay", Some(overlay), &err)?
             }
         }

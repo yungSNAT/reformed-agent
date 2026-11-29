@@ -33,7 +33,7 @@ use hermes_core::providers::{canonical_provider_id, provider_api_key_env_vars, K
 use serde_json::{json, Map, Value};
 
 pub(super) use keys::Keys;
-use keys::{config_yaml_readable, env_file_values, env_write, home_env_names, PROJECT};
+use keys::{env_file_values, env_write, home_env_names, managed_config_loads, PROJECT};
 use options::{key_vars, literal_source, option_rows, parse_switch, reference, row};
 
 use super::{ready, Chat, Handler, Origin, Reply, Request, RpcError, SESSION_NOT_FOUND};
@@ -262,11 +262,12 @@ impl Chat {
     fn refuse_overridden(&self, slug: &str, vars: &[&str]) -> Result<(), RpcError> {
         // Missing, it pins nothing. Present but unreadable (no permission, not UTF-8, a folder),
         // what it pins is unknown: refuse rather than risk a change it would override. Likewise a
-        // managed `config.yaml` start-up skips, whose key is back once it is repaired.
+        // managed `config.yaml` naming a provider that start-up skipped, whose key is back once it
+        // is repaired.
         let managed = hermes_config::managed_scope_dir();
         if managed
             .as_deref()
-            .is_some_and(|dir| !config_yaml_readable(dir, &self.config))
+            .is_some_and(|dir| !managed_config_loads(dir))
         {
             return Err((
                 CONFIGURED_IN_FILE,

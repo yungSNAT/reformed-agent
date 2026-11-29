@@ -4,9 +4,10 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
-use hermes_config::loader::{dotenv_assignment, env_name_key, env_value_round_trips, strip_quotes};
+use hermes_config::loader::{
+    dotenv_assignment, env_name_key, env_value_round_trips, managed_config_skipped, strip_quotes,
+};
 use hermes_config::managed_config::managed_config_yaml;
-use hermes_config::{deep_merge, validate_config, GatewayConfig};
 
 /// The project `.env`'s folder: the working folder, as start-up reads it.
 pub(super) const PROJECT: &str = "";
@@ -49,27 +50,14 @@ pub(super) fn env_file_values(dir: &Path) -> Option<HashMap<String, String>> {
     }
 }
 
-/// Whether start-up lays `dir`'s managed `config.yaml` over `config`, the configuration it
-/// started with, or the file names nothing. Start-up skips one it cannot read, parse or take as a
-/// mapping (which [`managed_config_yaml`] refuses), or whose overlay does not deserialise or
-/// validate.
-pub(super) fn config_yaml_readable(dir: &Path, config: &GatewayConfig) -> bool {
-    let Ok(overlay) = managed_config_yaml(dir) else {
-        return false;
-    };
-    overlay.is_none_or(|overlay| {
-        // A value that cannot be converted is null, which does not deserialise.
-        let mut merged = serde_json::to_value(config).unwrap_or_default();
-        deep_merge(
-            &mut merged,
-            &serde_json::to_value(overlay).unwrap_or_default(),
-        );
-        serde_json::from_value::<GatewayConfig>(merged).is_ok_and(|mut merged| {
-            // Start-up drops a blank provider key before it validates.
-            for provider in merged.llm_providers.values_mut() {
-                provider.api_key = provider.api_key.take().filter(|key| !key.trim().is_empty());
-            }
-            validate_config(&merged).is_ok()
+/// Whether `dir`'s managed `config.yaml` loads for a key change: as it now stands it names
+/// nothing, names no provider (no `llm_providers`, so it sets no key whether start-up applies it
+/// or not), or start-up applied it ([`managed_config_skipped`]). One [`managed_config_yaml`]
+/// refuses now does not load.
+pub(super) fn managed_config_loads(dir: &Path) -> bool {
+    managed_config_yaml(dir).is_ok_and(|overlay| {
+        overlay.is_none_or(|overlay| {
+            overlay.get("llm_providers").is_none() || !managed_config_skipped()
         })
     })
 }
