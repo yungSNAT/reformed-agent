@@ -5,6 +5,7 @@ use std::ffi::OsString;
 use std::fs::File;
 use std::io;
 use std::os::windows::ffi::OsStringExt;
+use std::os::windows::fs::MetadataExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::Path;
 use std::ptr::null_mut;
@@ -25,6 +26,7 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, READ_CONTROL,
     WRITE_DAC, WRITE_OWNER,
 };
+use windows_sys::Win32::System::SystemServices::MAXIMUM_ALLOWED;
 
 use super::{at, sddl, sid_string, Current, Descriptor, Walk};
 
@@ -51,6 +53,16 @@ impl<'a> Narrowing<'a> {
         let mut access = READ_CONTROL | WRITE_DAC | FILE_READ_ATTRIBUTES;
         if take {
             access |= WRITE_OWNER;
+        }
+        // SetSecurityInfo passes a folder's inheritable entries on to what
+        // it holds, walking it itself, unless the handle was opened with
+        // MAXIMUM_ALLOWED. The walk narrows each entry itself, so only this
+        // one may change, even if the folder has since become a junction.
+        // The rights named above are still required: an open that cannot
+        // have all of them fails.
+        let meta = opened.metadata().map_err(|err| at(path, err))?;
+        if meta.file_attributes() & FILE_ATTRIBUTE_DIRECTORY != 0 {
+            access |= MAXIMUM_ALLOWED;
         }
         let refuse = |err| refusal(path, &owner, err);
         let file = reopen(access).map_err(refuse)?;
