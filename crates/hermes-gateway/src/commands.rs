@@ -852,9 +852,7 @@ pub fn handle_command(input: &str) -> GatewayCommandResult {
                 GatewayCommandResult::Rollback { steps: 2 }
             } else {
                 match args.parse::<usize>() {
-                    Ok(steps) => GatewayCommandResult::Rollback {
-                        steps: steps.max(1),
-                    },
+                    Ok(steps) => GatewayCommandResult::Rollback { steps },
                     Err(_) => GatewayCommandResult::Reply("Usage: /rollback [steps]".to_string()),
                 }
             }
