@@ -466,7 +466,7 @@ fn a_key_saved_for_another_routes_provider_reaches_that_route() {
 fn a_key_saved_for_another_route_never_changes_the_turns_provider() {
     // The only entry takes a model with no provider part; a second would send it to `openai`.
     let mut config = GatewayConfig {
-        fallback_models: vec!["deepseek:fast".into()],
+        fallback_models: vec!["deepseek:fast".into(), "xiaomi:unchanged".into()],
         ..GatewayConfig::default()
     };
     let entry = serde_json::from_value(json!({"base_url": "http://127.0.0.1:9/v1"})).unwrap();

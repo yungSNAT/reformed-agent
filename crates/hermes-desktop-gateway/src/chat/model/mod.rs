@@ -85,6 +85,14 @@ fn text(params: &Map<String, Value>, key: &str) -> String {
         .to_string()
 }
 
+/// Sets provider entry `name`'s key in `config`, adding the entry if it is missing.
+fn set_key(config: &mut GatewayConfig, name: String, key: String) {
+    let slot = config.llm_providers.entry(name).or_insert_with(|| {
+        serde_json::from_value(json!({})).expect("every provider field has a default")
+    });
+    slot.api_key = Some(key);
+}
+
 fn flag(params: &Map<String, Value>, key: &str) -> bool {
     params.get(key).and_then(Value::as_bool).unwrap_or(false)
 }
@@ -131,12 +139,65 @@ impl Chat {
         vars
     }
 
-    /// The configuration a turn on `model` runs with: the gateway's, with the provider's key
-    /// from a change since start-up; an error when that change removed the key it had.
+    /// The configuration a turn on `model` runs with: the gateway's, with the key changed since
+    /// start-up of the turn's provider and of each other route the agent loop may take (a
+    /// `provider:model` fallback, the cheap model); an error when a change removed the key the
+    /// turn's provider had. A route whose provider's key was removed is dropped: the agent loop
+    /// would send that key from the process environment.
     pub(super) fn turn_config(&self, model: &str) -> Result<Cow<'_, GatewayConfig>, String> {
-        let (provider, _) =
-            hermes_provider_runtime::resolve_provider_and_model(&self.config, model);
-        let entry = self.slug_entry(&provider);
+        let resolve = |config: &GatewayConfig| {
+            hermes_provider_runtime::resolve_provider_and_model(config, model)
+        };
+        let (provider, _) = resolve(&self.config);
+        let mut config = Cow::Borrowed(&self.config);
+        if let Some((name, key)) = self.changed_key(&provider)? {
+            set_key(config.to_mut(), name, key);
+        }
+        // A route with no provider part goes to the turn's provider.
+        let routes = self
+            .config
+            .fallback_models
+            .iter()
+            .chain(&self.config.fallback_model);
+        let routes = routes.filter_map(|route| {
+            let (named, named_model) = route.split_once(':')?;
+            let both = !named.trim().is_empty() && !named_model.trim().is_empty();
+            both.then_some((Some(route), named))
+        });
+        let cheap = self.config.smart_model_routing.cheap_model.as_ref();
+        let cheap = cheap
+            .and_then(|cheap| cheap.provider.as_deref())
+            .map(|p| (None, p));
+        for (route, route_provider) in routes.chain(cheap) {
+            match self.changed_key(route_provider.trim()) {
+                Ok(None) => {}
+                // An entry added for a route must not move a model with no provider part.
+                Ok(Some((name, key))) => {
+                    let added = !config.llm_providers.contains_key(&name);
+                    set_key(config.to_mut(), name.clone(), key);
+                    if added && resolve(config.as_ref()).0 != provider {
+                        config.to_mut().llm_providers.remove(&name);
+                    }
+                }
+                Err(_) => {
+                    let config = config.to_mut();
+                    match route {
+                        Some(route) => {
+                            config.fallback_models.retain(|m| m != route);
+                            config.fallback_model.take_if(|m| m == route);
+                        }
+                        None => config.smart_model_routing.cheap_model = None,
+                    }
+                }
+            }
+        }
+        Ok(config)
+    }
+
+    /// A change since start-up to `provider`'s key: the entry a turn's build reads and the key
+    /// now, `None` when no change applies, or an error when the change removed the key it had.
+    fn changed_key(&self, provider: &str) -> Result<Option<(String, String)>, String> {
+        let entry = self.slug_entry(provider);
         let mut vars: Vec<&str> = entry
             .and_then(|(_, c)| c.api_key_env.as_deref())
             .map(str::trim)
@@ -156,11 +217,11 @@ impl Chat {
                 entry.and_then(|(name, _)| self.keys.reference(name)),
             ) {
                 Some(var) => vars = vec![var],
-                None => return Ok(Cow::Borrowed(&self.config)),
+                None => return Ok(None),
             }
         }
         if !vars.iter().any(|var| self.keys.changed(var)) {
-            return Ok(Cow::Borrowed(&self.config));
+            return Ok(None);
         }
         let Some(key) = vars.iter().find_map(|var| self.keys.value(var)) else {
             if vars.iter().any(|var| std::env::var_os(var).is_some()) {
@@ -168,15 +229,10 @@ impl Chat {
                     "No API key for provider '{provider}': it was disconnected."
                 ));
             }
-            return Ok(Cow::Borrowed(&self.config));
+            return Ok(None);
         };
-        let mut config = self.config.clone();
-        let name = entry.map_or_else(|| provider.clone(), |(name, _)| name.clone());
-        let slot = config.llm_providers.entry(name).or_insert_with(|| {
-            serde_json::from_value(json!({})).expect("every provider field has a default")
-        });
-        slot.api_key = Some(key);
-        Ok(Cow::Owned(config))
+        let name = entry.map_or_else(|| provider.to_string(), |(name, _)| name.clone());
+        Ok(Some((name, key)))
     }
 
     /// `model.options`: `{providers, model, provider}`.
