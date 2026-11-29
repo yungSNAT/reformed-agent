@@ -718,6 +718,19 @@ impl Gateway {
             return Ok(true);
         }
 
+        let legacy_handler = self.message_handler.read().await.as_ref().cloned();
+        let context_handler = self
+            .message_handler_with_context
+            .read()
+            .await
+            .as_ref()
+            .cloned();
+        if context_handler.is_none() && legacy_handler.is_none() {
+            return Err(GatewayError::Platform(
+                "No message handler configured".into(),
+            ));
+        }
+
         let task_id = if isolated_context {
             Self::python_async_task_id("btw")
         } else {
@@ -736,20 +749,12 @@ impl Gateway {
                 preview, task_id
             )
         };
-        self.send_message(&incoming.platform, &incoming.chat_id, &ack, None)
-            .await?;
-
-        let legacy_handler = self.message_handler.read().await.as_ref().cloned();
-        let context_handler = self
-            .message_handler_with_context
-            .read()
+        if let Err(error) = self
+            .send_message(&incoming.platform, &incoming.chat_id, &ack, None)
             .await
-            .as_ref()
-            .cloned();
-        if context_handler.is_none() && legacy_handler.is_none() {
-            return Err(GatewayError::Platform(
-                "No message handler configured".into(),
-            ));
+        {
+            self.background_tasks.cancel(&task_id);
+            return Err(error);
         }
         let manager = self.background_tasks.clone();
         let task_id_for_task = task_id.clone();
@@ -775,19 +780,15 @@ impl Gateway {
         } else {
             vec![Message::user(trimmed)]
         };
-        let legacy_messages = original_messages.clone();
         let runtime_context = self
             .build_runtime_context(incoming, session_key, browser, generation)
             .await;
         tokio::spawn(async move {
             let result = if let Some(handler) = context_handler {
                 handler(original_messages, runtime_context).await
-            } else if let Some(handler) = legacy_handler {
-                handler(legacy_messages).await
             } else {
-                Err(GatewayError::Platform(
-                    "No message handler configured".into(),
-                ))
+                let handler = legacy_handler.expect("message handler checked before submission");
+                handler(original_messages).await
             };
 
             match result {
