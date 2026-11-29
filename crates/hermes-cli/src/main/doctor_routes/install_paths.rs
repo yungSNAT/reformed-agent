@@ -46,8 +46,7 @@ fn cli_binaries_on_path(
 
 /// How the canonical executable `exe` was installed, judged from where it lives.
 fn install_route(exe: &Path, home: Option<&Path>, cargo_home: Option<&Path>) -> &'static str {
-    // An empty directory would make the checkout test below read the working directory.
-    let Some(dir) = exe.parent().filter(|dir| !dir.as_os_str().is_empty()) else {
+    let Some(dir) = exe.parent() else {
         return "unknown";
     };
     // `exe` is canonical, so the known locations are canonicalised before comparing.
@@ -60,13 +59,17 @@ fn install_route(exe: &Path, home: Option<&Path>, cargo_home: Option<&Path>) -> 
         "homebrew"
     } else if cargo_bin.as_deref() == Some(dir) {
         "cargo install"
-    } else if dir.ancestors().any(|dir| dir.join("Cargo.toml").is_file()) {
-        "source checkout"
     } else if dir.ends_with("Programs/ReformedAgent")
         || dir == Path::new("/usr/local/bin")
         || local_bin.as_deref() == Some(dir)
     {
         "release installer"
+    } else if dir
+        .ancestors()
+        .any(|dir| dir.ends_with("target") && dir.with_file_name("Cargo.toml").is_file())
+    {
+        // A build in the checkout's default output folder.
+        "source checkout"
     } else {
         "unknown"
     }
