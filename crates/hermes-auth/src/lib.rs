@@ -78,6 +78,7 @@ impl FileTokenStore {
         let key_path = path.with_extension("key");
         let key = load_or_create_store_key(&key_path).await?;
         let (initial, migrate_legacy) = load_token_cache(&path, &key).await?;
+        register_secrets(&initial);
         let store = Self {
             path,
             key: Arc::new(key),
@@ -115,6 +116,7 @@ impl FileTokenStore {
         let _lock = lock_store_file(&self.path).await?;
         let (mut current, _) = load_token_cache(&self.path, &self.key).await?;
         change(&mut current);
+        register_secrets(&current);
         *self.cache.write().await = current;
         self.flush().await
     }
@@ -132,6 +134,14 @@ impl FileTokenStore {
             serde_json::to_vec_pretty(&envelope).map_err(|e| AgentError::Config(e.to_string()))?
         };
         write_file_private(&self.path, &content).await
+    }
+}
+
+/// Registers every token in `cache` for exact-value masking, so a token
+/// shows up masked in tool output and errors whatever its shape.
+fn register_secrets(cache: &TokenCache) {
+    if let Ok(value) = serde_json::to_value(cache) {
+        hermes_core::secret_values::register_json("auth.tokens", &value);
     }
 }
 
@@ -179,8 +189,9 @@ async fn load_token_cache(
         return Ok((cache, false));
     }
 
-    let legacy: TokenCache =
-        serde_json::from_str(&raw).map_err(|e| AgentError::Config(e.to_string()))?;
+    // serde's own message would quote a token it could not use.
+    let legacy: TokenCache = serde_json::from_str(&raw)
+        .map_err(|e| AgentError::Config(hermes_core::secret_values::json_error_at(&e)))?;
     tracing::warn!(
         path = %path.display(),
         "Legacy plaintext token store detected; migrating to encrypted format"
@@ -232,7 +243,8 @@ fn decrypt_token_cache(
     let plaintext = cipher
         .decrypt(Nonce::from_slice(&nonce), ciphertext.as_ref())
         .map_err(|_| AgentError::AuthFailed("failed to decrypt token store".into()))?;
-    serde_json::from_slice::<TokenCache>(&plaintext).map_err(|e| AgentError::Config(e.to_string()))
+    serde_json::from_slice::<TokenCache>(&plaintext)
+        .map_err(|e| AgentError::Config(hermes_core::secret_values::json_error_at(&e)))
 }
 
 async fn load_or_create_store_key(path: &Path) -> Result<[u8; TOKEN_STORE_KEY_BYTES], AgentError> {

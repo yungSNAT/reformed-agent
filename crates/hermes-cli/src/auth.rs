@@ -22,6 +22,14 @@ fn auth_json_path() -> PathBuf {
     hermes_config::paths::auth_json_override().unwrap_or_else(hermes_config::paths::auth_json_path)
 }
 
+/// Registers the tokens in a credential file's JSON for exact-value masking,
+/// so a token shows up masked in tool output and errors whatever its shape.
+fn register_token_file(label: &str, raw: &str) {
+    if let Ok(value) = serde_json::from_str::<Value>(raw) {
+        hermes_core::secret_values::register_json(label, &value);
+    }
+}
+
 fn load_auth_store(path: &Path) -> Result<AuthStore, AgentError> {
     if !path.exists() {
         return Ok(AuthStore::default());
@@ -31,8 +39,15 @@ fn load_auth_store(path: &Path) -> Result<AuthStore, AgentError> {
     if raw.trim().is_empty() {
         return Ok(AuthStore::default());
     }
-    serde_json::from_str(&raw)
-        .map_err(|e| AgentError::Config(format!("parse {}: {}", path.display(), e)))
+    // serde's own message would quote a token it could not use.
+    let store: AuthStore = serde_json::from_str(&raw).map_err(|e| {
+        let at = hermes_core::secret_values::json_error_at(&e);
+        AgentError::Config(format!("parse {}: {at}", path.display()))
+    })?;
+    if let Ok(value) = serde_json::to_value(&store) {
+        hermes_core::secret_values::register_json("auth", &value);
+    }
+    Ok(store)
 }
 
 fn write_owner_only_atomic(path: &Path, raw: &str) -> Result<(), AgentError> {
@@ -174,6 +189,7 @@ fn decode_jwt_exp_seconds(token: &str) -> Option<i64> {
 
 fn load_openai_oauth_import_from_path(path: &Path, base_url: &str) -> Option<OpenAiOAuthImport> {
     let raw = std::fs::read_to_string(path).ok()?;
+    register_token_file("openai_oauth_file", &raw);
     let parsed: ExternalOpenAiAuthFile = serde_json::from_str(&raw).ok()?;
     let tokens = parsed.tokens?;
     let access_token = tokens
@@ -230,6 +246,7 @@ pub fn discover_existing_openai_oauth() -> Result<Option<OpenAiOAuthImport>, Age
 fn read_provider_auth_state_from_store_path(path: &Path, provider: &str) -> Option<Value> {
     let raw = std::fs::read_to_string(path).ok()?;
     let parsed: Value = serde_json::from_str(&raw).ok()?;
+    hermes_core::secret_values::register_json("auth", &parsed);
     parsed
         .get("providers")
         .and_then(Value::as_object)
@@ -359,6 +376,7 @@ fn load_anthropic_oauth_import_from_claude_credentials_json(
 }
 
 fn load_anthropic_oauth_import_from_keychain_payload(raw: &str) -> Option<AnthropicOAuthImport> {
+    register_token_file("claude_keychain", raw);
     load_anthropic_oauth_import_from_claude_credentials_json(
         raw,
         anthropic_keychain_source_path(),
@@ -415,6 +433,7 @@ fn load_anthropic_oauth_import_from_keychain() -> Option<AnthropicOAuthImport> {
 
 fn load_anthropic_oauth_import_from_path(path: &Path) -> Option<AnthropicOAuthImport> {
     let raw = std::fs::read_to_string(path).ok()?;
+    register_token_file("claude_credentials_file", &raw);
 
     if let Some(imported) = load_anthropic_oauth_import_from_claude_credentials_json(
         &raw,
@@ -603,6 +622,7 @@ pub fn read_valid_nous_auth_state() -> Result<Option<NousAuthState>, AgentError>
 fn load_nous_oauth_import_from_path(path: &Path) -> Option<NousOAuthImport> {
     let raw = std::fs::read_to_string(path).ok()?;
     let parsed: Value = serde_json::from_str(&raw).ok()?;
+    hermes_core::secret_values::register_json("nous_oauth_file", &parsed);
     let state = parse_nous_oauth_state(parsed)?;
     Some(NousOAuthImport {
         state,

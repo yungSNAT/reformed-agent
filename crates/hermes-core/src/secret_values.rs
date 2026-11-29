@@ -4,14 +4,13 @@
 //! known shape passes it. This module knows the values themselves: those of
 //! environment variables with credential names, where the active profile's
 //! `.env`, a vault hydration or the shell put them, and those registered when
-//! the configuration loads. Redaction masks them, and the tool registry refuses
-//! a call whose arguments carry one.
+//! the configuration or an auth store (the token store, credential pool,
+//! `auth.json` and OAuth files) loads. Redaction masks them, and the tool
+//! registry refuses a call whose arguments carry one.
 //!
 //! shortcut: only the exact text is matched. A copy that was encoded (base64,
 //! percent-encoding of reserved characters) or split across arguments is not
-//! found; catching those needs a decoder per encoding. Tokens held only in the
-//! auth stores (the token store, credential pool and OAuth files) are not
-//! known here; pattern redaction alone covers them.
+//! found; catching those needs a decoder per encoding.
 //!
 //! Other credential-name rules serve other purposes: the import filter in
 //! `hermes-cli` (`agent_import.rs`), the gateway's agent cache key and the
@@ -85,8 +84,9 @@ static REGISTERED: LazyLock<RwLock<Vec<(String, String)>>> =
 /// `PAT` (a personal access token), or the last word is `PASS`, `AUTH`,
 /// `AUTHORIZATION`, `COOKIE` or, after another word, `PWD`. It does not count
 /// when the last word is `PATH`, `FILE`, `DIR`, `ENV`, `URL`, `ID`,
-/// `ENDPOINT`, `TYPE`, `SECONDS` or `STDOUT`, which name where a secret is
-/// kept, which one it is or a setting about it, or for
+/// `ENDPOINT`, `TYPE`, `SECONDS`, `STDOUT`, `AT` or `IN`, which name where a
+/// secret is kept, which one it is, a setting about it or when it expires
+/// (`agent_key_expires_at`), or for
 /// names that hold identifiers: Git's indexed `GIT_CONFIG_KEY_<n>` option
 /// names and `HERMES_SESSION_KEY`, the gateway session.
 pub fn is_secret_name(name: &str) -> bool {
@@ -116,6 +116,8 @@ pub fn is_secret_name(name: &str) -> bool {
                 | "TYPE"
                 | "SECONDS"
                 | "STDOUT"
+                | "AT"
+                | "IN"
         )
     {
         return false;
@@ -269,6 +271,18 @@ pub fn find_in_json(value: &Value) -> Option<String> {
         }
     }
     walk(&known(), value)
+}
+
+/// A JSON parse error by kind and position only. serde's own message quotes
+/// the value it could not use, which in a credential file may be a token that
+/// sits under no credential name and so was never registered.
+pub fn json_error_at(error: &serde_json::Error) -> String {
+    let kind = format!("{:?}", error.classify()).to_ascii_lowercase();
+    format!(
+        "{kind} error at line {}, column {}",
+        error.line(),
+        error.column()
+    )
 }
 
 /// `text` with every known secret value replaced by [`MASK`].
