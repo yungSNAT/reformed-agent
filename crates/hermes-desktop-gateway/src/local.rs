@@ -956,7 +956,12 @@ fn connect_control(home: &Path) -> Result<std::os::unix::net::UnixStream, Unreac
         Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
             return Err(Unreachable::NotListening)
         }
-        Err(e) => return Err(Unreachable::Refused("invalid_control_peer", e.to_string())),
+        Err(e) => {
+            return Err(Unreachable::Refused(
+                "invalid_control_peer",
+                format!("cannot connect to {}: {e}", path.display()),
+            ))
+        }
     };
     // connect() follows whatever is at the path by now, so authenticate the listener itself.
     check_peer(&path, peer_uid(&stream))?;
@@ -973,19 +978,37 @@ fn check_peer(path: &Path, found: std::io::Result<u32>) -> Result<(), Unreachabl
     Err(Unreachable::Refused("invalid_control_peer", detail))
 }
 
-/// One request line out, one reply line back, each way within `CONTROL_TIMEOUT`.
+/// One request line out, then one reply line of at most `MAX_LINE` bytes back, the whole reply
+/// within `CONTROL_TIMEOUT` of the start (each write call is bounded by it too), so a peer
+/// dripping bytes cannot hold the caller.
 fn exchange(
     mut stream: std::os::unix::net::UnixStream,
     request: &[u8],
 ) -> std::io::Result<Vec<u8>> {
-    stream.set_read_timeout(Some(CONTROL_TIMEOUT))?;
+    let deadline = Instant::now() + CONTROL_TIMEOUT;
     stream.set_write_timeout(Some(CONTROL_TIMEOUT))?;
     stream.write_all(request)?;
     let mut line = Vec::new();
-    BufReader::new(stream)
+    BufReader::new(ReadBy(stream, deadline))
         .take(MAX_LINE as u64)
         .read_until(b'\n', &mut line)?;
     Ok(line)
+}
+
+/// A control socket whose every read ends by one deadline, however the peer paces its bytes.
+struct ReadBy(std::os::unix::net::UnixStream, Instant);
+
+impl Read for ReadBy {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        // set_read_timeout refuses a zero timeout, so a spent deadline ends here.
+        let left = self
+            .1
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())
+            .ok_or(std::io::ErrorKind::TimedOut)?;
+        self.0.set_read_timeout(Some(left))?;
+        self.0.read(buf)
+    }
 }
 
 /// One control request to the runtime serving `home` (upstream `private_control_query`), with
@@ -1002,12 +1025,14 @@ pub fn query(home: &Path, verb: &str, params: Value) -> Result<Value, String> {
     })?;
     let mut request = json!({"protocol": 1, "id": 1, "verb": verb, "params": params}).to_string();
     request.push('\n');
-    let line = exchange(stream, request.as_bytes()).map_err(|e| e.to_string())?;
+    let socket = home.join(SOCKET);
+    let line = exchange(stream, request.as_bytes())
+        .map_err(|e| format!("the gateway on {} did not answer: {e}", socket.display()))?;
     match serde_json::from_slice(&line) {
         Ok(reply @ Value::Object(_)) => Ok(reply),
         _ => Err(format!(
             "the gateway on {} gave no readable answer",
-            home.join(SOCKET).display()
+            socket.display()
         )),
     }
 }
