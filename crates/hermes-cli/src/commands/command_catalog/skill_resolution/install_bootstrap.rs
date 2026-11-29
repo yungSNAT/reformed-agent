@@ -139,21 +139,35 @@ fn install_skill_files(
         )));
     }
 
-    // Move the installed skill aside, and put it back if the new one cannot
-    // take its place. With no installed skill, the restore and the backup
-    // removal fail harmlessly.
     let backup = staging.path().with_extension("old");
-    if target.exists() {
-        std::fs::rename(&target, &backup)
+    swap_skill_dir(staging.path(), &target, &backup, |from, to| {
+        std::fs::rename(from, to)
+    })?;
+    Ok(target)
+}
+
+/// Move the installed skill at `target` aside to `backup`, move `staging` into
+/// its place, and put the old skill back if the new one cannot take its place.
+/// `rename` is `std::fs::rename` outside tests.
+fn swap_skill_dir(
+    staging: &std::path::Path,
+    target: &std::path::Path,
+    backup: &std::path::Path,
+    rename: impl Fn(&std::path::Path, &std::path::Path) -> std::io::Result<()>,
+) -> Result<(), AgentError> {
+    let moved_aside = target.exists();
+    if moved_aside {
+        rename(target, backup)
             .map_err(|e| AgentError::Io(format!("Failed to remove existing skill dir: {}", e)))?;
     }
-    if let Err(e) = std::fs::rename(staging.path(), &target) {
-        let _ = std::fs::rename(&backup, &target);
+    if let Err(e) = rename(staging, target) {
+        if moved_aside {
+            let _ = rename(backup, target);
+        }
         return Err(AgentError::Io(format!("Failed to create skill dir: {}", e)));
     }
-    let _ = std::fs::remove_dir_all(&backup);
-
-    Ok(target)
+    let _ = std::fs::remove_dir_all(backup);
+    Ok(())
 }
 
 fn skill_auto_bootstrap_enabled() -> bool {
