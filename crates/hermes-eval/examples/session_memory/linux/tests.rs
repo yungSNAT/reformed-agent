@@ -461,6 +461,13 @@ fn refuses_arguments_and_set_ups_that_would_mislead() {
     )
     .unwrap_err();
     assert!(format!("{error:?}").contains("No such file"), "{error:?}");
+    // The template check failed before `literal` gained a work folder.
+    let error = cli(
+        literal.path(),
+        "{base_url}",
+        &["--", "session-memory-no-such-command"],
+    );
+    assert!(format!("{:?}", error.unwrap_err()).contains("not on PATH"));
     assert!(format!(
         "{:?}",
         run_cli(Args::try_parse_from(["session_memory"]), Path::new(PROC)).unwrap_err()
