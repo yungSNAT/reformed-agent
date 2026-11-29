@@ -93,8 +93,8 @@ pub struct SessionState {
     /// The number of the running turn's prompt. Kept apart from `phase`,
     /// which a cancel sets whilst the turn still runs.
     pub turn_seq: Option<u64>,
-    /// The first prompt sent after a cancel whilst the cancelled turn still
-    /// runs: it waits for that turn to end, then starts its own.
+    /// The lowest numbered prompt sent after a cancel whilst the cancelled
+    /// turn still runs: it waits for that turn to end, then starts its own.
     after_cancel: Option<u64>,
     pub created_at: u64,
     pub updated_at: u64,
@@ -437,7 +437,9 @@ impl SessionManager {
             }
             return Some(TurnStart::Cancelled);
         }
-        if state.turn_seq.is_some() || state.after_cancel.is_some_and(|first| first != seq) {
+        // With no turn running, a prompt numbered below the waiter starts now;
+        // the waiter, woken by the cancelled turn's end, then queues into its turn.
+        if state.turn_seq.is_some() || state.after_cancel.is_some_and(|first| first < seq) {
             let unwinding = state
                 .turn_seq
                 .is_some_and(|running| running <= state.cancel_through);
