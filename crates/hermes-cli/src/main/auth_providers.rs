@@ -426,8 +426,9 @@ fn load_auth_pool_store(path: &Path) -> Result<AuthPoolStore, AgentError> {
             .filter(|meta| meta.is_file() && meta.permissions().mode() & 0o077 != 0)
             .map(|_| std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)));
         if let Some(Err(error)) = narrowed {
+            let path = path.display();
             tracing::warn!(
-                path = %path.display(),
+                %path,
                 %error,
                 "credential pool is open to other accounts and could not be narrowed"
             );
