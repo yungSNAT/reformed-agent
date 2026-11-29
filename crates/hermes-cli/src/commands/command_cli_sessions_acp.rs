@@ -894,9 +894,14 @@ fn render_prune_preview(candidates: &[SessionSnapshotEntry]) -> String {
     )
 }
 
-/// The action `hermes sessions` runs when given none.
-fn default_sessions_action(_on_terminal: bool) -> &'static str {
-    "list"
+/// The action `hermes sessions` runs when given none: the browser on a
+/// terminal, else `list` (upstream v0.23.5).
+fn default_sessions_action(on_terminal: bool) -> &'static str {
+    if on_terminal {
+        "browse"
+    } else {
+        "list"
+    }
 }
 
 /// Handle `hermes sessions [action] [--id ...] [--name ...]`.
