@@ -217,8 +217,10 @@ pub(in crate::owner_only) fn records(bytes: &[u8], entries: &mut Vec<Entry>) -> 
         let mut id = [0; 8];
         id.copy_from_slice(read(at + offset_of!(Info, FileId), 8)?);
         let name: Vec<u16> = read(at + offset_of!(Info, FileName), name_len)?
-            .chunks_exact(2)
-            .map(|unit| u16::from_ne_bytes([unit[0], unit[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|unit| u16::from_ne_bytes(*unit))
             .collect();
         if name != [0x2e] && name != [0x2e, 0x2e] {
             entries.push(Entry {
