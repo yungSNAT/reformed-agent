@@ -1,7 +1,7 @@
 //! Skills Hub client for interacting with the agentskills.io API.
 
 use base64::Engine;
-use ed25519_dalek::{Signature, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -542,7 +542,11 @@ fn verify_skill_signature_with_keys(
             continue;
         }
         checked += 1;
-        if trusted.key.verify(&payload, &parsed.signature).is_ok() {
+        if trusted
+            .key
+            .verify_strict(&payload, &parsed.signature)
+            .is_ok()
+        {
             return Ok(());
         }
     }
