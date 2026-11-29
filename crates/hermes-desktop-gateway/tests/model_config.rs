@@ -473,7 +473,12 @@ async fn reload_env_keeps_a_key_the_project_env_still_holds() {
 }
 
 /// `config.yaml` with the scripted provider as `xiaomi`, the default model, given `fields`.
+/// Needs `XIAOMI_API_KEY` unset: start-up would copy it over `api_key`.
 fn xiaomi_yaml(fields: &str) -> String {
+    assert!(
+        std::env::var_os("XIAOMI_API_KEY").is_none(),
+        "this test needs XIAOMI_API_KEY unset"
+    );
     format!("model: \"xiaomi:m\"\nllm_providers:\n  xiaomi:\n    base_url: BASE_URL\n{fields}")
 }
 

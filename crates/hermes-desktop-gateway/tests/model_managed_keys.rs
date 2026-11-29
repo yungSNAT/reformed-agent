@@ -9,7 +9,10 @@ use std::sync::OnceLock;
 use model_support::*;
 use serde_json::{json, Value};
 
+/// Pinned; one per test, as each start-up sets its variable to the home `.env`'s value and then
+/// the pinned one, and a turn of another test may read it between the 2.
 const MANAGED_KEY_ENV: &str = "DESKTOP_MODEL_MANAGED_KEYS_TEST_KEY";
+const MANAGED_DISCONNECT_KEY_ENV: &str = "DESKTOP_MODEL_MANAGED_DISCONNECT_TEST_KEY";
 /// Pinned by the managed `.env` to text that names `OTHER_KEY_ENV` (a `.env` value is never
 /// expanded); `config.yaml`'s `${...}` of one expands to that text and no further.
 const REF_KEY_ENV: &str = "DESKTOP_MODEL_MANAGED_REF_TEST_KEY";
@@ -18,7 +21,7 @@ const NESTED_KEY_ENV: &str = "DESKTOP_MODEL_MANAGED_NESTED_TEST_KEY";
 /// Not pinned; the home `.env` sets it.
 const OTHER_KEY_ENV: &str = "DESKTOP_MODEL_MANAGED_OTHER_TEST_KEY";
 
-/// Pins `MANAGED_KEY_ENV` and the 3 that name `OTHER_KEY_ENV` in a managed `.env`, once for
+/// Pins the 2 managed keys and the 3 that name `OTHER_KEY_ENV` in a managed `.env`, once for
 /// this process.
 fn pin_managed_key() {
     static MANAGED: OnceLock<tempfile::TempDir> = OnceLock::new();
@@ -27,7 +30,8 @@ fn pin_managed_key() {
         std::fs::write(
             managed.path().join(".env"),
             format!(
-                "{MANAGED_KEY_ENV}=managed-key\n{REF_KEY_ENV}=${{{OTHER_KEY_ENV}}}\n\
+                "{MANAGED_KEY_ENV}=managed-key\n{MANAGED_DISCONNECT_KEY_ENV}=managed-key\n\
+                 {REF_KEY_ENV}=${{{OTHER_KEY_ENV}}}\n\
                  {DOLLAR_KEY_ENV}=$${{{OTHER_KEY_ENV}}}\n{NESTED_KEY_ENV}=${{${{{OTHER_KEY_ENV}}}}}\n"
             ),
         )
@@ -39,10 +43,11 @@ fn pin_managed_key() {
     });
 }
 
-/// Starts a gateway whose `xiaomi` provider reads `MANAGED_KEY_ENV`, which the home `.env` sets
-/// and the managed `.env` pins; sends `method` for `xiaomi`; answers the reply, the home `.env`
-/// after it and the keys 2 turns sent, one before and one after.
-fn after_managed(method: &'static str, params: Value) -> (Value, String, Vec<String>) {
+/// Starts a gateway whose `xiaomi` provider reads `var`, which the home `.env` sets and the
+/// managed `.env` pins; sends `method` for `xiaomi`; asserts it is refused as the managed
+/// `.env`'s, the home `.env` is unchanged and 2 turns, one before and one after, sent the
+/// pinned key.
+fn assert_refused_and_unchanged(var: &str, method: &'static str, params: Value) {
     pin_managed_key();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -51,36 +56,35 @@ fn after_managed(method: &'static str, params: Value) -> (Value, String, Vec<Str
     runtime.block_on(async {
         let yaml = format!(
             "model: \"xiaomi:m\"\nllm_providers:\n  xiaomi:\n    base_url: BASE_URL\n    \
-             api_key_env: {MANAGED_KEY_ENV}\n"
+             api_key_env: {var}\n"
         );
-        let (home, mut client, seen) =
-            start_home(&yaml, &format!("{MANAGED_KEY_ENV}=home-key\n")).await;
+        let home_env = format!("{var}=home-key\n");
+        let (home, mut client, seen) = start_home(&yaml, &home_env).await;
         let session = client.create().await;
         client.turn(&session).await;
         let reply = client.call(3, method, params).await;
         client.turn(&session).await;
-        (reply, env_lines(home.path()), auth_sent(&seen))
-    })
-}
-
-fn assert_refused_and_unchanged((reply, env, sent): (Value, String, Vec<String>)) {
-    assert_eq!(code(&reply), 4003, "{reply}");
-    let message = reply["error"]["message"].as_str().unwrap();
-    assert!(message.contains("managed"), "{reply}");
-    assert_eq!(env, format!("{MANAGED_KEY_ENV}=home-key\n"));
-    assert_eq!(sent, ["Bearer managed-key", "Bearer managed-key"]);
+        assert_eq!(code(&reply), 4003, "{reply}");
+        let message = reply["error"]["message"].as_str().unwrap();
+        assert!(message.contains("managed"), "{reply}");
+        assert_eq!(env_lines(home.path()), home_env);
+        assert_eq!(
+            auth_sent(&seen),
+            ["Bearer managed-key", "Bearer managed-key"]
+        );
+    });
 }
 
 #[test]
 fn a_save_never_overrides_the_administrator_pinned_env() {
     let params = json!({"slug": SAVED, "api_key": "user-key"});
-    assert_refused_and_unchanged(after_managed("model.save_key", params));
+    assert_refused_and_unchanged(MANAGED_KEY_ENV, "model.save_key", params);
 }
 
 #[test]
 fn a_disconnect_never_removes_an_administrator_pinned_key() {
     let params = json!({"slug": SAVED});
-    assert_refused_and_unchanged(after_managed("model.disconnect", params));
+    assert_refused_and_unchanged(MANAGED_DISCONNECT_KEY_ENV, "model.disconnect", params);
 }
 
 /// Starts a gateway whose `xiaomi` provider's `api_key` is `${pinned}`, with `OTHER_KEY_ENV` in
