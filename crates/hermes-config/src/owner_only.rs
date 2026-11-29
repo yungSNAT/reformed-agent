@@ -22,8 +22,9 @@ use std::path::Path;
 /// error. A walk that fails part way leaves the entries it narrowed narrowed
 /// and the folder itself as it was, so the next call walks it again. Links
 /// and junctions inside are neither followed nor changed, an entry gone
-/// before it is opened is passed over, and a file inside that another hard
-/// link names is an error, as `atomic_write_owner_only` refuses one. A link
+/// before it is opened is passed over, an entry this account may not open is
+/// an error, and a file inside that another hard link names is an error, as
+/// `atomic_write_owner_only` refuses one. A link
 /// or junction at `dir` is refused, as is a volume that keeps no ACLs (FAT,
 /// exFAT). An owner the process may not replace is an error naming the path
 /// and that owner's SID. Missing parents are created as `create_dir_all`

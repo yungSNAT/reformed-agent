@@ -248,18 +248,24 @@ pub(in crate::owner_only) fn open_by_id(dir: &File, id: i64, access: u32) -> io:
 }
 
 /// Whether `err`, from opening entry `id` of `dir`, means the entry went
-/// after the listing. A file deleted whilst still open refuses every
-/// open with access denied, where one merely denied to this account
-/// still opens asking no access; a deleted id is checked against a new
-/// listing, so an id the volume cannot open is never taken as gone.
+/// after the listing: only an id absent from a new listing counts as gone.
+/// An entry this account is denied still lists, so it fails the call, as
+/// does an id the volume cannot open; so does a file deleted whilst still
+/// open whose name still lists, and the next call walks it again.
 pub(in crate::owner_only) fn vanished(dir: &File, id: i64, err: &io::Error) -> io::Result<bool> {
-    Ok(match err.raw_os_error().map(|code| code as u32) {
-        Some(ERROR_ACCESS_DENIED) => open_by_id(dir, id, 0).is_err(),
-        Some(ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND | ERROR_INVALID_PARAMETER) => {
-            !list(dir)?.iter().any(|entry| entry.id == id)
-        }
-        _ => false,
-    })
+    let code = err.raw_os_error().map(|code| code as u32);
+    if !matches!(
+        code,
+        Some(
+            ERROR_ACCESS_DENIED
+                | ERROR_FILE_NOT_FOUND
+                | ERROR_PATH_NOT_FOUND
+                | ERROR_INVALID_PARAMETER
+        )
+    ) {
+        return Ok(false);
+    }
+    Ok(!list(dir)?.iter().any(|entry| entry.id == id))
 }
 
 /// Counts what `dir` holds against `walk` before anything is changed. A
