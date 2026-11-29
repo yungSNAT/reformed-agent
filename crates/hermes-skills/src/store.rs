@@ -739,6 +739,7 @@ mod tests {
             (".hidden", "hidden path segments are not allowed"),
             ("name\u{0007}", "use lowercase letters"),
             (overlong.as_str(), "value exceeds"),
+            ("skill.", "trailing '.' is not allowed"),
         ] {
             let result = FileSkillStore::validate_segment(name, "name");
             assert!(
