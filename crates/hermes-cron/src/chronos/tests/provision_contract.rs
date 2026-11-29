@@ -313,7 +313,7 @@ async fn verify_public_key_sources() {
             r#"{"keys":false}"#.into(),
             "Chronos inline JWKS parse failed:",
         ),
-        ("{}".into(), "Chronos inline JWK parse failed:"),
+        (r#"{"kid":0}"#.into(), "Chronos inline JWK parse failed:"),
         (invalid_key.to_string(), "Chronos JWK key invalid:"),
         ("invalid PEM".into(), "Chronos PEM key invalid:"),
     ] {
