@@ -97,6 +97,22 @@ fn a_config_key_from_the_environment_follows_later_key_changes() {
 }
 
 #[test]
+fn a_reference_start_up_could_not_expand_falls_through_to_the_other_key_variables() {
+    // The provider build reads an unset `${VAR}` as no key, then the configured `key_env`, then
+    // the provider's own variables. `PATH` stands for a key the shell set.
+    let dir = tempfile::tempdir().unwrap();
+    let var = "DESKTOP_MODEL_UNIT_TEST_UNSET_REFERENCE_KEY";
+    let reference = format!("${{{var}}}");
+    let chat = chat_with_key(dir.path(), &reference, &reference, Some("PATH"));
+    chat.keys.set("PATH", Some("saved-key".into()));
+    assert_eq!(turn_key(&chat).unwrap().as_deref(), Some("saved-key"));
+    // A disconnect marks each of the provider's variables removed.
+    chat.keys.set(var, None);
+    chat.keys.set("PATH", None);
+    assert!(turn_key(&chat).unwrap_err().contains("disconnected"));
+}
+
+#[test]
 fn a_key_an_environment_variable_set_at_start_up_follows_later_key_changes() {
     // Start-up puts a provider's own variable (`XIAOMI_API_KEY` for `xiaomi`) into its
     // `api_key`, whether `config.yaml` gives none or writes out another.

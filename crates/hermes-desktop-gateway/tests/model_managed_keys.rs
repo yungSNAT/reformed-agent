@@ -87,10 +87,17 @@ fn a_disconnect_never_removes_an_administrator_pinned_key() {
     assert_refused_and_unchanged(MANAGED_DISCONNECT_KEY_ENV, "model.disconnect", params);
 }
 
-/// Starts a gateway whose `xiaomi` provider's `api_key` is `${pinned}`, with `OTHER_KEY_ENV` in
-/// the home `.env`; sends a save and then a disconnect for `xiaomi`; asserts both are refused as
-/// the managed `.env`'s and the home `.env` is unchanged. No turn: the key is not a usable one.
-fn assert_pin_holds_through_reference(pinned: &str) {
+/// The home `.env` of a gateway that reads `OTHER_KEY_ENV` through a pinned variable.
+fn home_env() -> String {
+    format!("{OTHER_KEY_ENV}=home-key\n")
+}
+
+/// Runs `steps` on a gateway whose `xiaomi` provider's `api_key` is `${pinned}`, with
+/// [`home_env`] as its home `.env`; answers what they answer.
+fn through_reference<T, F: std::future::Future<Output = T>>(
+    pinned: &str,
+    steps: impl FnOnce(tempfile::TempDir, Client, Seen) -> F,
+) -> T {
     pin_managed_key();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -101,33 +108,72 @@ fn assert_pin_holds_through_reference(pinned: &str) {
             "model: \"xiaomi:m\"\nllm_providers:\n  xiaomi:\n    base_url: BASE_URL\n    \
              api_key: \"${{{pinned}}}\"\n"
         );
-        let home_env = format!("{OTHER_KEY_ENV}=home-key\n");
-        let (home, mut client, _) = start_home(&yaml, &home_env).await;
+        let (home, client, seen) = start_home(&yaml, &home_env()).await;
+        steps(home, client, seen).await
+    })
+}
+
+/// Sends a save and then a disconnect for `xiaomi` through `${pinned}`; asserts they are refused
+/// with `codes` and the home `.env` is unchanged; answers their messages. No turn: the key is
+/// not a usable one.
+fn refusals_through_reference(pinned: &'static str, codes: [i64; 2]) -> Vec<String> {
+    through_reference(pinned, |home, mut client, _| async move {
         let save = json!({"slug": SAVED, "api_key": "user-key"});
-        for (id, method, params) in [
+        let mut messages = Vec::new();
+        for ((id, method, params), want) in [
             (3, "model.save_key", save),
             (4, "model.disconnect", json!({"slug": SAVED})),
-        ] {
+        ]
+        .into_iter()
+        .zip(codes)
+        {
             let reply = client.call(id, method, params).await;
-            assert_eq!(code(&reply), 4003, "{pinned}, {method}: {reply}");
-            let message = reply["error"]["message"].as_str().unwrap();
-            assert!(message.contains(pinned), "{pinned}, {method}: {reply}");
-            assert_eq!(env_lines(home.path()), home_env, "{pinned}, {method}");
+            assert_eq!(code(&reply), want, "{pinned}, {method}: {reply}");
+            messages.push(reply["error"]["message"].as_str().unwrap().to_string());
+            assert_eq!(env_lines(home.path()), home_env(), "{pinned}, {method}");
         }
+        messages
+    })
+}
+
+#[test]
+fn a_pinned_value_naming_another_variable_follows_that_variable() {
+    // `${REF}` expands to `${OTHER}`, which the provider build reads at each turn: a change of
+    // `OTHER` reaches the next turn, and `OTHER`, not pinned, is saved to.
+    through_reference(REF_KEY_ENV, |home, mut client, seen| async move {
+        let session = client.create().await;
+        client.turn(&session).await;
+        let edited = format!("{OTHER_KEY_ENV}=edited-key\n");
+        std::fs::write(home.path().join(".env"), edited).unwrap();
+        let reloaded = client.call(3, "reload.env", json!({})).await;
+        assert_eq!(reloaded["result"]["updated"], 1, "{reloaded}");
+        client.turn(&session).await;
+        assert_eq!(auth_sent(&seen), ["Bearer home-key", "Bearer edited-key"]);
+
+        let save = json!({"slug": SAVED, "api_key": "user-key"});
+        let reply = client.call(4, "model.save_key", save).await;
+        assert!(reply["error"].is_null(), "{reply}");
+        let saved = format!("{OTHER_KEY_ENV}=user-key\n");
+        assert_eq!(env_lines(home.path()), saved);
+        client.turn(&session).await;
+        assert_eq!(
+            auth_sent(&seen),
+            ["Bearer home-key", "Bearer edited-key", "Bearer user-key"]
+        );
     });
 }
 
 #[test]
-fn a_pinned_value_naming_another_variable_still_pins_the_key() {
-    assert_pin_holds_through_reference(REF_KEY_ENV);
-}
-
-#[test]
 fn a_pinned_value_with_a_dollar_before_a_reference_still_pins_the_key() {
-    assert_pin_holds_through_reference(DOLLAR_KEY_ENV);
+    // `$${OTHER}` is sent as written: the key is the pinned variable's.
+    for message in refusals_through_reference(DOLLAR_KEY_ENV, [4003, 4003]) {
+        assert!(message.contains(DOLLAR_KEY_ENV), "{message}");
+    }
 }
 
 #[test]
-fn a_pinned_value_with_a_nested_reference_still_pins_the_key() {
-    assert_pin_holds_through_reference(NESTED_KEY_ENV);
+fn a_pinned_value_with_a_nested_reference_names_no_variable_to_change() {
+    // `${${OTHER}}` names `${OTHER}`, which is not a variable name: the save is refused as that,
+    // the disconnect as a key set outside this profile's `.env`.
+    refusals_through_reference(NESTED_KEY_ENV, [4004, 4003]);
 }
