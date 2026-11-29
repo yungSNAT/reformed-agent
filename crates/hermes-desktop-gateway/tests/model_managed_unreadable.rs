@@ -1,7 +1,7 @@
 //! `model.save_key` and `model.disconnect` when the administrator's managed `.env` or
-//! `config.yaml` exists but cannot be read: what it sets is unknown, so a change is refused. Its
-//! own test binary: it sets `HERMES_MANAGED_DIR` for the whole process, and its one test changes
-//! that folder's files between cases.
+//! `config.yaml` exists but start-up cannot read or apply it: what it sets is unknown, or back
+//! once it is repaired, so a change is refused. Its own test binary: it sets `HERMES_MANAGED_DIR`
+//! for the whole process, and its one test changes that folder's files between cases.
 
 mod model_support;
 
@@ -72,11 +72,16 @@ fn a_managed_env_or_config_yaml_that_cannot_be_read_refuses_the_save_and_the_dis
     let env = managed.path().join(".env");
     let yaml = managed.path().join("config.yaml");
 
-    // No managed `.env` or `config.yaml`, a `config.yaml` start-up reads (a mapping) or one it
-    // reads as empty: they pin nothing, and both go through as before.
+    // No managed `.env` or `config.yaml`, a `config.yaml` start-up lays over the configuration
+    // (one whose blank key start-up drops before it validates) or one it reads as empty: they pin
+    // nothing, and both go through as before.
     for (case, text) in [
         ("no managed file", None),
         ("config.yaml a mapping", Some("max_turns: 5\n")),
+        (
+            "config.yaml with a blank key",
+            Some("llm_providers:\n  other:\n    api_key: \"\"\n"),
+        ),
         ("config.yaml empty", Some("")),
     ] {
         if let Some(text) = text {
@@ -102,11 +107,33 @@ fn a_managed_env_or_config_yaml_that_cannot_be_read_refuses_the_save_and_the_dis
     assert_both_refused(&runtime, "not UTF-8", ".env");
     reset(managed.path());
 
+    // A managed mapping whose overlay start-up skips, as it does not deserialise or does not
+    // validate. Every save is tried before any is asserted, so a failure names each one let through.
+    let skipped_mappings = [
+        ("config.yaml failing deserialisation", "llm_providers: []\n"),
+        ("config.yaml failing validation", "max_turns: 0\n"),
+    ];
+    let accepted: Vec<&str> = skipped_mappings
+        .iter()
+        .filter(|(_, text)| {
+            std::fs::write(&yaml, text).unwrap();
+            let save = json!({"slug": SAVED, "api_key": "user-key"});
+            let (reply, _) = after(&runtime, "model.save_key", save);
+            reset(managed.path());
+            reply["error"].is_null()
+        })
+        .map(|(case, _)| *case)
+        .collect();
+    assert!(accepted.is_empty(), "saves let through: {accepted:?}");
+
     // A managed `config.yaml` start-up skipped: the key it sets is back once it is repaired.
     for (case, text) in [
         ("config.yaml with a syntax error", "llm_providers: [\n"),
         ("config.yaml not a mapping", "- llm_providers\n"),
-    ] {
+    ]
+    .into_iter()
+    .chain(skipped_mappings)
+    {
         std::fs::write(&yaml, text).unwrap();
         assert_both_refused(&runtime, case, "config.yaml");
         reset(managed.path());
