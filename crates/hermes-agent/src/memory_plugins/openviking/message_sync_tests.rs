@@ -1,6 +1,6 @@
 //! Message sync helpers. Expected values follow the Python plugin this port replaced
 //! (OpenViking `e855796c`, `examples/hermes-plugin/__init__.py`: `_preview`,
-//! `_tool_call_input`, `_tool_result_status`, `_extract_current_turn_messages`).
+//! `_tool_call_input`, `_tool_result_status`, `_extract_current_turn_messages`, `_TurnUpload`).
 
 use super::*;
 
@@ -96,6 +96,8 @@ fn tool_result_status_reads_aliases_then_the_json_result() {
         ),
         (json!({"content": "{\"exit_code\": 1.5}"}), "completed"),
         (json!({"content": "[1]"}), "completed"),
+        // The output is stripped of Unicode whitespace before it is parsed.
+        (json!({"content": "\u{a0}{\"success\": false}\n"}), "error"),
     ];
     for (message, expected) in cases {
         assert_eq!(tool_result_status(&message), expected, "{message}");
@@ -140,5 +142,98 @@ fn current_turn_ends_at_the_assistant_not_trailing_tool_messages() {
     assert_eq!(
         extract_current_turn_messages(&messages, "question", "answer"),
         messages[..2].to_vec()
+    );
+}
+
+fn numbered_messages(count: usize) -> Vec<Value> {
+    (0..count)
+        .map(|index| json!({"role": "user", "parts": [{"type": "text", "text": format!("m{index}")}]}))
+        .collect()
+}
+
+/// Runs `upload_turn`, failing the calls numbered in `failing` (from 1), and
+/// returns each call as (path, message count, whether it was the text turn).
+fn upload_calls(batch: &[Value], failing: &[usize]) -> Vec<(String, usize, bool)> {
+    let text_turn = fallback_turn_batch("question", "answer", "hermes");
+    let text_body = json!({"messages": text_turn});
+    let mut calls = Vec::new();
+    upload_turn(batch, &text_turn, |path, body| {
+        let count = body["messages"].as_array().map_or(1, Vec::len);
+        calls.push((path.to_string(), count, *body == text_body));
+        if failing.contains(&calls.len()) {
+            Err("refused".to_string())
+        } else {
+            Ok(())
+        }
+    });
+    calls
+}
+
+fn call(path: &str, count: usize, text: bool) -> (String, usize, bool) {
+    (path.to_string(), count, text)
+}
+
+#[test]
+fn turn_upload_sends_batches_of_at_most_100() {
+    assert_eq!(
+        upload_calls(&numbered_messages(101), &[]),
+        [
+            call("messages/batch", 100, false),
+            call("messages/batch", 1, false)
+        ]
+    );
+}
+
+#[test]
+fn turn_upload_posts_the_text_turn_when_the_first_batch_fails_or_none_was_built() {
+    assert_eq!(
+        upload_calls(&numbered_messages(3), &[1]),
+        [
+            call("messages/batch", 3, false),
+            call("messages/batch", 2, true)
+        ]
+    );
+    assert_eq!(upload_calls(&[], &[]), [call("messages/batch", 2, true)]);
+    // An empty batch whose text turn fails twice has nothing left to write singly.
+    assert_eq!(
+        upload_calls(&[], &[1, 2]),
+        [
+            call("messages/batch", 2, true),
+            call("messages/batch", 2, true)
+        ]
+    );
+}
+
+#[test]
+fn turn_upload_retries_a_later_batch_then_writes_what_is_left_one_by_one() {
+    assert_eq!(
+        upload_calls(&numbered_messages(101), &[2]),
+        [
+            call("messages/batch", 100, false),
+            call("messages/batch", 1, false),
+            call("messages/batch", 1, false),
+        ],
+        "the retry resumes at the failed batch"
+    );
+    assert_eq!(
+        upload_calls(&numbered_messages(101), &[2, 3]),
+        [
+            call("messages/batch", 100, false),
+            call("messages/batch", 1, false),
+            call("messages/batch", 1, false),
+            call("messages", 1, false),
+        ]
+    );
+    // Structured and text posts fail twice: each message goes alone, stopping at
+    // the first refusal.
+    assert_eq!(
+        upload_calls(&numbered_messages(2), &[1, 2, 3, 4, 5]),
+        [
+            call("messages/batch", 2, false),
+            call("messages/batch", 2, true),
+            call("messages/batch", 2, false),
+            call("messages/batch", 2, true),
+            call("messages", 1, false),
+        ]
     );
 }

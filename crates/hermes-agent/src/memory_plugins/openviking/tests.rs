@@ -474,7 +474,7 @@ fn extract_current_turn_anchors_on_latest_matching_user_and_assistant() {
 }
 
 #[test]
-fn extract_current_turn_includes_trailing_tool_result_after_empty_assistant() {
+fn extract_current_turn_drops_trailing_tool_result_after_empty_assistant() {
     let messages = vec![
         json!({"role": "user", "content": "Run the check."}),
         json!({
@@ -499,7 +499,12 @@ fn extract_current_turn_includes_trailing_tool_result_after_empty_assistant() {
 
     let turn = extract_current_turn_messages(&messages, "Run the check.", "");
 
-    assert_eq!(turn, messages);
+    // As the Python plugin: the turn ends at the assistant message, so the call
+    // syncs as pending and its output is not stored.
+    assert_eq!(turn, messages[..2].to_vec());
+    let batch = serde_json::to_string(&messages_to_openviking_batch(&turn, None)).unwrap();
+    assert!(batch.contains("\"tool_status\":\"pending\""), "{batch}");
+    assert!(!batch.contains("test result: ok"), "{batch}");
 }
 
 #[test]
