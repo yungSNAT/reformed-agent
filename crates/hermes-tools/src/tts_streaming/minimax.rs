@@ -387,12 +387,10 @@ mod tests {
             .await
             .unwrap_err();
 
-        let ToolError::ExecutionFailed(message) = error else {
-            panic!("expected synthesis failure, got {error}");
-        };
-        assert_eq!(
-            message,
-            format!("MiniMax HTTP 503 Service Unavailable: {}", "é".repeat(500))
+        let expected = format!("MiniMax HTTP 503 Service Unavailable: {}", "é".repeat(500));
+        assert!(
+            matches!(&error, ToolError::ExecutionFailed(message) if *message == expected),
+            "{error}"
         );
     }
 
