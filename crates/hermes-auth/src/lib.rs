@@ -884,4 +884,52 @@ mod tests {
         let providers = store.list_providers().await;
         assert_eq!(providers, vec!["anthropic", "nous", "openai"]);
     }
+
+    // Fixture tokens are built at run time, so no source line looks like a
+    // credential to a secret scanner.
+
+    #[tokio::test]
+    async fn file_token_store_registers_its_tokens_for_masking() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("tokens.json");
+        let loaded = format!("store-loaded-{}", "3".repeat(12));
+        let saved = format!("store-saved-{}", "4".repeat(12));
+        let mut legacy = HashMap::new();
+        legacy.insert(
+            "anthropic".to_string(),
+            sample_credential("anthropic", &loaded),
+        );
+        tokio::fs::write(&path, serde_json::to_string(&legacy).unwrap())
+            .await
+            .unwrap();
+
+        let store = FileTokenStore::new(&path).await.unwrap();
+        assert!(hermes_core::secret_values::find(&loaded).is_some());
+
+        store
+            .upsert(sample_credential("openai", &saved))
+            .await
+            .unwrap();
+        assert!(hermes_core::secret_values::find(&saved).is_some());
+    }
+
+    #[tokio::test]
+    async fn a_token_never_shows_in_a_token_store_parse_error() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("tokens.json");
+        let token = format!("store-unparsed-{}", "5".repeat(12));
+        // A credential where the legacy format wants an object: serde's own
+        // message would quote it.
+        tokio::fs::write(&path, serde_json::json!({ "anthropic": token }).to_string())
+            .await
+            .unwrap();
+
+        let Err(err) = FileTokenStore::new(&path).await else {
+            panic!("a store holding a bare string loaded");
+        };
+        let err = err.to_string();
+
+        assert!(!err.contains(&token), "{err}");
+        assert!(err.contains("line 1"), "{err}");
+    }
 }

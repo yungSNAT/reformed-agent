@@ -382,6 +382,9 @@ mod tests {
             "OPENVIKING_API_KEY_TYPE",
             "HERMES_CHRONOS_TOKEN_LEEWAY_SECONDS",
             "HERMES_ALLOW_SECRET_STDOUT",
+            "agent_key_expires_at",
+            "agent_key_obtained_at",
+            "agent_key_expires_in",
         ] {
             assert!(!is_secret_name(name), "{name} was taken for a credential");
         }

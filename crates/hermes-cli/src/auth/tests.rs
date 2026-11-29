@@ -1603,3 +1603,95 @@ fn owner_only_credential_write_refuses_a_link_whose_target_folder_is_missing() {
     assert!(write_owner_only_atomic(&link, "{}\n").is_err());
     assert!(!missing.exists(), "the link's target folder was created");
 }
+
+// Fixture tokens are built at run time, so no source line looks like a
+// credential to a secret scanner. Each test's values carry a prefix no other
+// test uses, as the registry they land in is shared by the whole binary.
+
+#[test]
+fn auth_and_oauth_files_register_their_tokens_for_masking() {
+    let dir = tempfile::tempdir().unwrap();
+    let access = format!("auth-store-access-{}", "1".repeat(12));
+    let refresh = format!("nous-file-refresh-{}", "2".repeat(12));
+    let codex = format!("auth-store-codex-{}", "3".repeat(12));
+    let keychain = format!("keychain-payload-{}", "4".repeat(12));
+    let store = dir.path().join("auth.json");
+    std::fs::write(
+        &store,
+        json!({"providers": {"nous": {"access_token": access}}}).to_string(),
+    )
+    .unwrap();
+    // A store read only as a source of imports, never through load_auth_store.
+    let import = dir.path().join("import.json");
+    std::fs::write(
+        &import,
+        json!({"providers": {"openai-codex": {"tokens": {"access_token": codex}}}}).to_string(),
+    )
+    .unwrap();
+    let nous = dir.path().join("nous.json");
+    std::fs::write(&nous, json!({"refresh_token": refresh}).to_string()).unwrap();
+
+    load_auth_store(&store).unwrap();
+    let _ = load_nous_oauth_import_from_path(&nous);
+    let _ = read_provider_auth_state_from_store_path(&import, "openai-codex");
+    let _ = load_anthropic_oauth_import_from_keychain_payload(
+        &json!({"claudeAiOauth": {"accessToken": keychain}}).to_string(),
+    );
+
+    for token in [&access, &refresh, &codex, &keychain] {
+        assert!(
+            hermes_core::secret_values::find(token).is_some(),
+            "{token} is not masked"
+        );
+    }
+}
+
+#[test]
+fn a_token_never_shows_in_an_auth_file_parse_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("auth.json");
+    let token = format!("auth-store-unparsed-{}", "5".repeat(12));
+    // A credential where the version number belongs: serde's own message
+    // would quote it, and under that key it is not registered for masking.
+    std::fs::write(&store, json!({"version": token}).to_string()).unwrap();
+
+    let err = load_auth_store(&store).unwrap_err().to_string();
+
+    assert!(!err.contains(&token), "{err}");
+    assert!(err.contains("line 1"), "{err}");
+}
+
+#[test]
+fn token_type_scope_and_times_are_not_registered_as_secrets() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("auth.json");
+    let access = format!("auth-store-plain-{}", "6".repeat(12));
+    let plain = [
+        "unmasked-type-value",
+        "unmasked:scope-value",
+        "2031-07-04T05:06:07+00:00",
+        "2031-07-04T05:06:08+00:00",
+    ];
+    std::fs::write(
+        &store,
+        json!({"providers": {"nous": {
+            "access_token": access,
+            "token_type": plain[0],
+            "scope": plain[1],
+            "agent_key_expires_at": plain[2],
+            "agent_key_obtained_at": plain[3]
+        }}})
+        .to_string(),
+    )
+    .unwrap();
+
+    load_auth_store(&store).unwrap();
+
+    assert!(hermes_core::secret_values::find(&access).is_some());
+    for value in plain {
+        assert!(
+            hermes_core::secret_values::find(value).is_none(),
+            "{value} was registered"
+        );
+    }
+}

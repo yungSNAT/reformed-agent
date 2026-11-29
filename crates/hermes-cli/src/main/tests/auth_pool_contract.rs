@@ -209,3 +209,76 @@ async fn auth_pool_imports_openai_from_the_isolated_fixture() {
             .is_none());
     }
 }
+
+// Fixture tokens are built at run time, so no source line looks like a
+// credential to a secret scanner.
+
+#[test]
+fn auth_pool_tokens_are_registered_for_masking() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool_path = dir.path().join("pool.json");
+    let token = format!("pool-entry-{}", "7".repeat(12));
+    std::fs::write(
+        &pool_path,
+        serde_json::json!({"providers": {"openrouter": [{
+            "id": "a", "label": "a", "auth_type": "api_key", "source": "manual",
+            "access_token": token
+        }]}})
+        .to_string(),
+    )
+    .unwrap();
+
+    load_auth_pool_store(&pool_path).unwrap();
+
+    assert!(hermes_core::secret_values::find(&token).is_some());
+}
+
+#[test]
+fn a_token_never_shows_in_the_pool_parse_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool_path = dir.path().join("pool.json");
+    let token = format!("pool-unparsed-{}", "8".repeat(12));
+    // A bare credential where an entry belongs: it sits under no credential
+    // name, so it is not registered, and serde's own message would quote it.
+    std::fs::write(
+        &pool_path,
+        serde_json::json!({"providers": {"openrouter": [token]}}).to_string(),
+    )
+    .unwrap();
+
+    let err = load_auth_pool_store(&pool_path).unwrap_err().to_string();
+
+    assert!(!err.contains(&token), "{err}");
+    assert!(err.contains("line 1"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn auth_pool_is_written_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let pool_path = dir.path().join("auth").join("pool.json");
+    std::fs::create_dir_all(pool_path.parent().unwrap()).unwrap();
+    std::fs::write(&pool_path, "{}").unwrap();
+    std::fs::set_permissions(&pool_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    save_auth_pool_store(&pool_path, &AuthPoolStore::default()).unwrap();
+
+    let mode = std::fs::metadata(&pool_path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pool_open_to_other_accounts_is_narrowed_when_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let pool_path = dir.path().join("pool.json");
+    std::fs::write(&pool_path, "{}").unwrap();
+    std::fs::set_permissions(&pool_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    load_auth_pool_store(&pool_path).unwrap();
+
+    let mode = std::fs::metadata(&pool_path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
