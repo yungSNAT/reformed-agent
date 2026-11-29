@@ -800,8 +800,14 @@ fn behavioral_proof_distinguishes_invalid_and_empty_manifests() {
     let report: Value = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
     assert_eq!(report["summary"]["total_cases"], 0);
     assert_eq!(report["gate"]["pass"], false);
-    assert_eq!(report["gate_failures"][0]["kind"], "empty_cases");
-    assert_eq!(report["gate_failures"][1]["kind"], "similarity_ratio");
+    let failures = report["gate_failures"].as_array().unwrap();
+    assert_eq!(failures.len(), 2);
+    for kind in ["empty_cases", "similarity_ratio"] {
+        assert!(
+            failures.iter().any(|failure| failure["kind"] == kind),
+            "{kind}"
+        );
+    }
     assert!(markdown.is_file());
 }
 
