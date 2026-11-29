@@ -42,7 +42,10 @@ fn cli_binaries_on_path(
 
 /// How the canonical executable `exe` was installed, judged from where it lives.
 fn install_route(exe: &Path, home: Option<&Path>, cargo_home: Option<&Path>) -> &'static str {
-    let dir = exe.parent().unwrap_or(exe);
+    // An empty directory would make the checkout test below read the working directory.
+    let Some(dir) = exe.parent().filter(|dir| !dir.as_os_str().is_empty()) else {
+        return "unknown";
+    };
     let cargo_bin = cargo_home
         .map(Path::to_path_buf)
         .or_else(|| home.map(|home| home.join(".cargo")))

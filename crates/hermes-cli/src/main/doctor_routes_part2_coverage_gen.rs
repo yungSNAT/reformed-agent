@@ -935,5 +935,7 @@ fn install_route_reads_the_binary_location() {
             path.display()
         );
     }
-    assert_eq!(install_route(Path::new(""), None, None), "unknown");
+    for bare in ["", "hermes-ultra"] {
+        assert_eq!(install_route(Path::new(bare), None, None), "unknown");
+    }
 }

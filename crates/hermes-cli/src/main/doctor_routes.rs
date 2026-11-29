@@ -263,7 +263,8 @@ async fn run_doctor(
     }
 
     println!("\nInstall:");
-    let running = std::env::current_exe().unwrap_or_default();
+    // Only reported and compared with PATH entries; nothing is trusted or run from it.
+    let running = std::env::current_exe().unwrap_or_default(); // nosemgrep: rust.lang.security.current-exe.current-exe
     let canonical = running.canonicalize().unwrap_or_else(|_| running.clone());
     let route = install_route(
         &canonical,
