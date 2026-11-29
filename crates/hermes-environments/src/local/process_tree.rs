@@ -13,7 +13,7 @@ pub(super) struct ProcessTree {
     /// whilst the leader's parent is still a member, and kept so they are
     /// still ended once that parent has gone.
     #[cfg(target_os = "linux")]
-    sessions: std::sync::Mutex<Vec<libc::pid_t>>,
+    sessions: std::sync::Mutex<std::collections::HashSet<libc::pid_t>>,
 }
 
 #[cfg(windows)]
@@ -188,9 +188,7 @@ impl ProcessTree {
                 .iter()
                 .filter(|p| p.pid == p.session && members.contains(&p.ppid))
             {
-                if !sessions.contains(&leader.session) {
-                    sessions.push(leader.session);
-                }
+                sessions.insert(leader.session);
             }
             if sessions.len() == known {
                 break;
@@ -253,7 +251,8 @@ fn proc_stats() -> Option<Vec<ProcStat>> {
 #[cfg(target_os = "linux")]
 fn proc_stats_in(proc: &std::path::Path) -> Option<Vec<ProcStat>> {
     let mut stats = Vec::new();
-    for entry in std::fs::read_dir(proc).ok()?.flatten() {
+    for entry in std::fs::read_dir(proc).ok()? {
+        let entry = entry.ok()?;
         let Some(pid) = entry
             .file_name()
             .to_str()
@@ -262,7 +261,7 @@ fn proc_stats_in(proc: &std::path::Path) -> Option<Vec<ProcStat>> {
             continue;
         };
         stats.extend(match std::fs::read(entry.path().join("stat")) {
-            Ok(stat) => parse_proc_stat(pid, &stat),
+            Ok(stat) => Some(parse_proc_stat(pid, &stat)?),
             Err(err) => unreadable_stat(pid, &err)?,
         });
     }
@@ -446,7 +445,7 @@ mod tests {
     fn signal_sessions_forgets_a_session_with_no_live_member() {
         let tree = ProcessTree {
             pgid: libc::pid_t::MAX,
-            sessions: std::sync::Mutex::new(vec![libc::pid_t::MAX]),
+            sessions: std::sync::Mutex::new([libc::pid_t::MAX].into()),
         };
         tree.signal_sessions(0);
         assert!(tree.sessions.lock().unwrap().is_empty());
