@@ -1074,6 +1074,15 @@ async fn e2e_cli_config_cost_cap_on_the_last_flag_turn_keeps_exit_0() {
     .await;
     assert!(output.status.success(), "{output:?}");
     assert_eq!(tool_runs(&output), 0, "{output:?}");
+    // The kept reply is printed, and stderr says the cap stopped the run.
+    assert!(
+        String::from_utf8_lossy(&output.stdout).ends_with("still reading\n"),
+        "{output:?}"
+    );
+    assert!(
+        last_stderr_line(&output).starts_with("Cost guard tripped: session spend $"),
+        "{output:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1220,6 +1229,23 @@ fn e2e_cli_run_limit_flags_refuse_a_slash_command() {
         );
         assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
     }
+    // `chat --query -` reads the query from standard input before the slash check.
+    let assert = Command::cargo_bin("hermes")
+        .expect("hermes binary")
+        .current_dir(dir.path())
+        .env("HERMES_HOME", dir.path())
+        .env_remove("HERMES_ONESHOT_APP_RUNTIME")
+        .env_remove("HERMES_QUORUM_AUTO_ARM")
+        .args(["chat", "--query", "-", "--max-turns", "2"])
+        .write_stdin("/init\n")
+        .assert()
+        .code(1);
+    let output = assert.get_output();
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("do not apply to a slash command"),
+        "{output:?}"
+    );
+    assert!(output.stdout.is_empty(), "{output:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
