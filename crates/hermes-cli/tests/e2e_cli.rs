@@ -1224,7 +1224,8 @@ fn e2e_cli_run_limit_flags_refuse_a_slash_command() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn e2e_cli_max_cost_keeps_an_answer_that_crosses_the_cap() {
-    // A reply with no tool calls is the answer: it is paid for, so the run finished with it.
+    // The answer that crossed the cap is paid for, so it is printed; the cap was reached, so
+    // the exit code still says so.
     let mut answer = oneshot_reply();
     answer["model"] = "gpt-4o".into();
     answer["usage"] = read_again_reply()["usage"].clone();
@@ -1237,7 +1238,11 @@ async fn e2e_cli_max_cost_keeps_an_answer_that_crosses_the_cap() {
         std::process::Stdio::piped(),
     )
     .await;
-    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert!(
+        last_stderr_line(&output).starts_with("Stopped: --max-cost 0.5 reached"),
+        "{output:?}"
+    );
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
         "under the willow bridge\n"

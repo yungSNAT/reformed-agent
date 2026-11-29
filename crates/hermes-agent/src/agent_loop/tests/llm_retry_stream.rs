@@ -1667,10 +1667,10 @@
             assert!(notices
                 .iter()
                 .any(|text| text.contains("Cost guard tripped")));
-            assert!(!result
-                .messages
-                .iter()
-                .any(|message| message.role == MessageRole::Assistant));
+            assert!(result.messages.iter().any(|message| {
+                message.role == MessageRole::Assistant
+                    && message.content.as_deref() == Some("Fixture draft")
+            }));
         }
     }
 
@@ -1713,10 +1713,9 @@
                     .as_deref()
                     .is_some_and(|text| text.contains("Cost guard tripped"))
         }));
-        assert!(!result
-            .messages
-            .iter()
-            .any(|row| row.role == MessageRole::Assistant));
+        assert!(result.messages.iter().any(|row| {
+            row.role == MessageRole::Assistant && row.content.as_deref() == Some("Fixture draft")
+        }));
     }
 
     #[tokio::test]
