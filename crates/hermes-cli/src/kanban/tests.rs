@@ -97,7 +97,7 @@ fn load_store_normalises_legacy_metadata_without_rewriting_the_snapshot() {
 }
 
 #[test]
-fn load_store_preserves_backups_of_malformed_json_and_non_utf8() {
+fn load_store_refuses_malformed_existing_store_and_preserves_backup() {
     for (original, error) in [
         (b"{ not valid json".as_slice(), "parse failed"),
         (b"\xff\xfe{\0}\0".as_slice(), "read failed"),
