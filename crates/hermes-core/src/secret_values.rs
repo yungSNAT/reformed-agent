@@ -4,9 +4,9 @@
 //! known shape passes it. This module knows the values themselves: those of
 //! environment variables with credential names, where the active profile's
 //! `.env`, a vault hydration or the shell put them, and those registered when
-//! the configuration or an auth store (the token store, credential pool,
-//! `auth.json` and OAuth files) loads. Redaction masks them, and the tool
-//! registry refuses a call whose arguments carry one.
+//! the configuration loads or a credential file (the token store, credential
+//! pool, `auth.json` and OAuth files) is read or written. Redaction masks
+//! them, and the tool registry refuses a call whose arguments carry one.
 //!
 //! shortcut: only the exact text is matched. A copy that was encoded (base64,
 //! percent-encoding of reserved characters) or split across arguments is not
@@ -135,9 +135,10 @@ pub fn is_secret_name(name: &str) -> bool {
 }
 
 /// Whether a value under a credential name is worth matching: long enough,
-/// not only a short word, not a documented placeholder, and not a path or a
-/// `${VAR}` reference.
-fn is_secret_value(value: &str) -> bool {
+/// not only a short word, not a documented placeholder, not a `${VAR}`
+/// reference and, unless it comes from a credential file, which holds no
+/// paths (standard base64 may start with `/`), not a path.
+fn is_secret_value(value: &str, credential_file: bool) -> bool {
     let chars = value.chars().count();
     let letters_only = value.chars().all(|c| c.is_ascii_alphabetic());
     let bytes = value.as_bytes();
@@ -150,7 +151,7 @@ fn is_secret_value(value: &str) -> bool {
             && matches!(bytes[2], b'/' | b'\\'));
     chars >= MIN_SECRET_CHARS
         && (!letters_only || chars >= MIN_LETTERS_ONLY_CHARS)
-        && !is_path
+        && (credential_file || !is_path)
         && !value.starts_with("${")
         && !PLACEHOLDER_VALUES
             .iter()
@@ -162,7 +163,7 @@ fn is_secret_value(value: &str) -> bool {
 /// counts only through its credential, which is added without the scheme too,
 /// since a model would send the token alone. Values too short or plain to be
 /// secrets, and values already known, are skipped.
-fn add_value(known: &mut Vec<(String, String)>, label: &str, value: &str) {
+fn add_value(known: &mut Vec<(String, String)>, label: &str, value: &str, credential_file: bool) {
     let value = value.trim();
     let authorisation = label
         .rsplit(|c: char| !c.is_ascii_alphanumeric())
@@ -179,11 +180,11 @@ fn add_value(known: &mut Vec<(String, String)>, label: &str, value: &str) {
                 .filter(|head| head.eq_ignore_ascii_case(scheme))
                 .map(|_| value[scheme.len()..].trim())
         });
-    if bare.is_some_and(|credential| !is_secret_value(credential)) {
+    if bare.is_some_and(|credential| !is_secret_value(credential, credential_file)) {
         return;
     }
     for form in std::iter::once(value).chain(bare) {
-        if is_secret_value(form) && !known.iter().any(|(_, seen)| seen == form) {
+        if is_secret_value(form, credential_file) && !known.iter().any(|(_, seen)| seen == form) {
             known.push((label.to_string(), form.to_string()));
         }
     }
@@ -192,29 +193,51 @@ fn add_value(known: &mut Vec<(String, String)>, label: &str, value: &str) {
 /// Records `value` as a secret reported as `label`, unless it is too short or
 /// plain to be one.
 pub fn register(label: &str, value: &str) {
+    register_value(label, value, false);
+}
+
+/// As [`register`], for a value from a credential file: one that starts like
+/// a path counts too.
+pub fn register_credential(label: &str, value: &str) {
+    register_value(label, value, true);
+}
+
+fn register_value(label: &str, value: &str, credential_file: bool) {
     let mut registered = REGISTERED.write().unwrap_or_else(PoisonError::into_inner);
-    add_value(&mut registered, label, value);
+    add_value(&mut registered, label, value, credential_file);
 }
 
 /// Registers every string or number held under a credential-named key
 /// anywhere in `value`, each labelled with its dotted path from `prefix`.
 pub fn register_json(prefix: &str, value: &Value) {
+    register_json_values(prefix, value, false);
+}
+
+/// As [`register_json`], for a credential file's JSON: values that start like
+/// a path count too.
+pub fn register_credential_json(prefix: &str, value: &Value) {
+    register_json_values(prefix, value, true);
+}
+
+fn register_json_values(prefix: &str, value: &Value, credential_file: bool) {
     match value {
         Value::Object(map) => {
             for (key, item) in map {
                 let label = format!("{prefix}.{key}");
                 match item {
-                    Value::String(text) if is_secret_name(key) => register(&label, text),
-                    Value::Number(number) if is_secret_name(key) => {
-                        register(&label, &number.to_string())
+                    Value::String(text) if is_secret_name(key) => {
+                        register_value(&label, text, credential_file)
                     }
-                    _ => register_json(&label, item),
+                    Value::Number(number) if is_secret_name(key) => {
+                        register_value(&label, &number.to_string(), credential_file)
+                    }
+                    _ => register_json_values(&label, item, credential_file),
                 }
             }
         }
         Value::Array(items) => {
             for (index, item) in items.iter().enumerate() {
-                register_json(&format!("{prefix}[{index}]"), item);
+                register_json_values(&format!("{prefix}[{index}]"), item, credential_file);
             }
         }
         _ => {}
@@ -228,7 +251,7 @@ fn known() -> Vec<(String, String)> {
     for (name, value) in std::env::vars_os() {
         if let (Ok(name), Ok(value)) = (name.into_string(), value.into_string()) {
             if is_secret_name(&name) {
-                add_value(&mut known, &name, &value);
+                add_value(&mut known, &name, &value, false);
             }
         }
     }
@@ -386,7 +409,10 @@ mod tests {
             "sk-no-key-required",
             "dummy-key",
         ] {
-            assert!(!is_secret_value(value), "{value} was taken for a secret");
+            assert!(
+                !is_secret_value(value, false),
+                "{value} was taken for a secret"
+            );
         }
     }
 
@@ -468,14 +494,33 @@ mod tests {
             "C:\\keys\\a",
             "${OPENAI_API_KEY}",
         ] {
-            assert!(!is_secret_value(value), "{value} was taken for a secret");
+            assert!(
+                !is_secret_value(value, false),
+                "{value} was taken for a secret"
+            );
         }
         for value in [
             "hunter2!x",
             "correcthorsebatterystaple",
             "made-up-0123456789",
         ] {
-            assert!(is_secret_value(value), "{value} was not taken for a secret");
+            assert!(
+                is_secret_value(value, false),
+                "{value} was not taken for a secret"
+            );
+        }
+        // A credential file holds no paths, so only the path rule lifts.
+        for value in ["/etc/key.pem", "~/.ssh/id", "C:\\keys\\a"] {
+            assert!(
+                is_secret_value(value, true),
+                "{value} was not taken for a secret"
+            );
+        }
+        for value in ["hunter2", "${OPENAI_API_KEY}", "not-needed"] {
+            assert!(
+                !is_secret_value(value, true),
+                "{value} was taken for a secret"
+            );
         }
     }
 

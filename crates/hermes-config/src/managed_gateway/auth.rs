@@ -62,6 +62,7 @@ pub fn read_nous_provider_state() -> NousProviderState {
         Ok(v) => v,
         Err(_) => return NousProviderState::default(),
     };
+    hermes_core::secret_values::register_credential_json("auth", &value);
     let providers = match value.get("providers") {
         Some(Value::Object(map)) => map,
         _ => return NousProviderState::default(),

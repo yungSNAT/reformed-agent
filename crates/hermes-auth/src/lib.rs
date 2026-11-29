@@ -141,7 +141,7 @@ impl FileTokenStore {
 /// shows up masked in tool output and errors whatever its shape.
 fn register_secrets(cache: &TokenCache) {
     if let Ok(value) = serde_json::to_value(cache) {
-        hermes_core::secret_values::register_json("auth.tokens", &value);
+        hermes_core::secret_values::register_credential_json("auth.tokens", &value);
     }
 }
 

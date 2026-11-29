@@ -293,6 +293,7 @@ fn user_home_dir() -> Option<PathBuf> {
 fn read_spotify_credentials_from_auth_store(path: &PathBuf) -> Option<SpotifyRuntimeCredentials> {
     let raw = std::fs::read_to_string(path).ok()?;
     let value = serde_json::from_str::<Value>(&raw).ok()?;
+    hermes_core::secret_values::register_credential_json("auth", &value);
     let spotify = value
         .get("providers")
         .and_then(Value::as_object)?

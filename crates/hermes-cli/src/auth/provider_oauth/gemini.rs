@@ -73,7 +73,7 @@ fn read_gemini_cli_state() -> Result<GeminiOAuthFileState, AgentError> {
         .map_err(|e| AgentError::Io(format!("read {}: {}", auth_path.display(), e)))?;
     let payload: Value = serde_json::from_str(&raw)
         .map_err(|e| AgentError::Config(format!("parse {}: {}", auth_path.display(), e)))?;
-    hermes_core::secret_values::register_json("gemini_oauth_file", &payload);
+    register_credential_json("gemini_oauth_file", &payload);
     let object = payload.as_object().ok_or_else(|| {
         AgentError::Config(format!(
             "invalid Google OAuth credentials in {}",
@@ -156,12 +156,13 @@ fn register_gemini_tokens(state: &GeminiOAuthFileState) {
         ("gemini_oauth_file.refresh", refresh.as_deref()),
     ] {
         if let Some(token) = token {
-            hermes_core::secret_values::register(label, token);
+            hermes_core::secret_values::register_credential(label, token);
         }
     }
 }
 
 fn save_gemini_cli_state(state: &GeminiOAuthFileState) -> Result<PathBuf, AgentError> {
+    register_gemini_tokens(state);
     let auth_path = gemini_cli_auth_path();
     let mut raw = serde_json::to_string_pretty(state)
         .map_err(|e| AgentError::Config(format!("serialize Google OAuth credentials: {}", e)))?;
