@@ -1330,6 +1330,76 @@ fn recall_prefers_abstracts_without_full_reads_when_configured() {
 }
 
 #[test]
+fn recall_prefers_abstracts_but_still_reads_an_item_without_one() {
+    let search = r#"{"results":[{"uri":"viking://user/usr/memories/bare.md","score":0.6}]}"#;
+    let full = r#"{"result":{"content":"Bare body"}}"#;
+    let (endpoint, rx) = openviking_server(vec![(200, search), (200, full)]);
+    let recall = OpenVikingRecallConfig {
+        prefer_abstract: true,
+        ..OpenVikingRecallConfig::default()
+    };
+
+    let out = prefetch_for(endpoint, "", recall)
+        .run()
+        .expect("recall text");
+
+    assert_eq!(
+        out,
+        "- [memory]\n  <uri>viking://user/usr/memories/bare.md</uri>\n  Bare body"
+    );
+    rx.recv_timeout(StdDuration::from_secs(2)).expect("search");
+    assert!(rx
+        .recv_timeout(StdDuration::from_secs(2))
+        .expect("read")
+        .starts_with("GET /api/v1/content/read?"));
+}
+
+#[test]
+fn recall_reads_scores_as_python_float_clamped_to_1() {
+    // 1.7 clamps to 1.0, under the level 2 item's 0.95 + 0.12; a numeric string
+    // counts as its number and any other string as 0 (dropped by the threshold).
+    let search = r#"{"results":[
+        {"uri":"viking://user/usr/memories/high.md","abstract":"High","score":1.7},
+        {"uri":"viking://user/usr/memories/leaf.md","abstract":"Leaf","score":0.95,"level":2},
+        {"uri":"viking://user/usr/memories/text.md","abstract":"Text score","score":" 0.9 "},
+        {"uri":"viking://user/usr/memories/word.md","abstract":"Word score","score":"high"}
+    ]}"#;
+    let (endpoint, rx) = openviking_server(vec![(200, search)]);
+    let recall = OpenVikingRecallConfig {
+        prefer_abstract: true,
+        ..OpenVikingRecallConfig::default()
+    };
+
+    let out = prefetch_for(endpoint, "", recall)
+        .run()
+        .expect("recall text");
+
+    assert_eq!(
+        out,
+        "- [memory]\n  <uri>viking://user/usr/memories/leaf.md</uri>\n  Leaf\n\
+         - [memory]\n  <uri>viking://user/usr/memories/high.md</uri>\n  High\n\
+         - [memory]\n  <uri>viking://user/usr/memories/text.md</uri>\n  Text score"
+    );
+    rx.recv_timeout(StdDuration::from_secs(2)).expect("search");
+}
+
+#[test]
+fn prefetch_with_a_blank_session_uses_the_stored_session() {
+    let (endpoint, rx) = openviking_server(vec![(200, RANKED_SEARCH)]);
+    let plugin = plugin_with_endpoint(endpoint);
+
+    let out = plugin.prefetch("where is the plan", " ");
+
+    assert!(out.starts_with("## OpenViking Context\n"), "{out}");
+    let request = rx.recv_timeout(StdDuration::from_secs(2)).expect("search");
+    assert!(
+        request.starts_with("POST /api/v1/search/search "),
+        "{request}"
+    );
+    assert!(request.contains("\"session_id\":\"sid\""), "{request}");
+}
+
+#[test]
 fn recall_fails_when_nothing_usable_comes_back() {
     let cases: [Vec<(u16, &'static str)>; 2] = [
         // Search and find both fail.
