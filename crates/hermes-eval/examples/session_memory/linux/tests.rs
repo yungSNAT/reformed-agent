@@ -90,6 +90,14 @@ fn session_client() {
             let child = spawn_role("linger", false);
             fs::write(home.join("child.pid"), child.to_string()).unwrap();
         }
+        if role == "swarm" {
+            // Forks a child every millisecond until it is stopped or killed.
+            wait_for(&home.join("swarm.go"));
+            loop {
+                spawn_role("linger", false);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
         let millis = if role == "stay" { 2500 } else { 60_000 };
         std::thread::sleep(Duration::from_millis(millis));
         return;
@@ -121,7 +129,16 @@ fn session_client() {
             // Leaves the group and forks a child after the last sample.
             spawn_role("forker", true);
             chat(base_url);
-            std::thread::sleep(Duration::from_millis(500));
+            // Exits only once the child exists, however long start-ups take.
+            wait_for(&home.join("child.pid"));
+        }
+        "swarm" => {
+            // Leaves the group and forks without pause from just before this process exits,
+            // so it is still forking when cleanup starts.
+            spawn_role("swarm", true);
+            chat(base_url);
+            wait_for(&home.join("swarm.pid"));
+            fs::write(home.join("swarm.go"), "").unwrap();
         }
         "burst" => {
             // s0 sends 2 chat requests at once; s1 sends its own only after both are answered.
@@ -206,6 +223,29 @@ fn assert_ends(pid_file: &Path) {
     panic!("process {pid} is still running");
 }
 
+/// Waits up to 5 s for process group `group` to have no live process.
+fn assert_group_ends(group: u32) {
+    for _ in 0..50 {
+        let procs = read_procs(Path::new(PROC)).unwrap();
+        if procs.values().all(|process| process.pgrp != group) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("process group {group} still has a live process");
+}
+
+/// Waits up to 10 s for `path` to exist.
+fn wait_for(path: &Path) {
+    for _ in 0..1000 {
+        if path.exists() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("{} did not appear", path.display());
+}
+
 #[test]
 fn measures_sessions_that_reach_the_mock_provider() {
     let dir = tempfile::tempdir().unwrap();
@@ -269,6 +309,19 @@ fn kills_a_child_forked_after_the_last_sample() {
 }
 
 #[test]
+fn kills_children_forked_whilst_cleanup_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let report = run_mode(dir.path(), "swarm", &[]).unwrap_or_else(|error| panic!("{error:?}"));
+    // Each helper forks every millisecond until it is stopped, so a child forked between a
+    // cleanup read and the SIGSTOP is found only by reading `/proc` again.
+    for session in ["s0", "s1"] {
+        let pid = fs::read_to_string(dir.path().join(format!("work/{session}/.hermes/swarm.pid")))
+            .unwrap_or_else(|error| panic!("{error}: {}", explain(dir.path(), &report)));
+        assert_group_ends(pid.parse().unwrap());
+    }
+}
+
+#[test]
 fn marks_a_run_whose_sessions_never_overlapped_invalid() {
     let dir = tempfile::tempdir().unwrap();
     let report = run_mode(dir.path(), "burst", &[]).unwrap_or_else(|error| panic!("{error:?}"));
@@ -315,9 +368,12 @@ fn marks_a_run_invalid_when_proc_cannot_be_read() {
     assert!(
         invalid.contains("no sample was taken")
             && invalid.contains(&format!("could not read {}", absent.display()))
-            && invalid.contains("at cleanup"),
+            && invalid.contains("at cleanup")
+            && invalid.contains("only the sessions not yet reaped were killed"),
         "{report}"
     );
+    // Sampling stopped at its first read, whilst both sessions ran, so both were killed.
+    assert_eq!(report["left_running"], 2, "{report}");
 }
 
 #[test]
@@ -426,10 +482,10 @@ fn counts_groups_descendants_and_carried_processes_from_proc_fixtures() {
         let path = dir.path().join(pid.to_string());
         fs::create_dir(&path).unwrap();
         let zeros = " 0".repeat(16);
-        let stat = format!(
-            "{pid} (tool (a) b) {state} {ppid} {pgrp}{zeros} {} 0",
-            pid + 100
-        );
+        // The kernel prints a command name's bytes raw, so it need not be UTF-8.
+        let mut stat = format!("{pid} (tool (a) b").into_bytes();
+        stat.push(0xff);
+        stat.extend(format!(") {state} {ppid} {pgrp}{zeros} {} 0", pid + 100).bytes());
         fs::write(path.join("stat"), stat).unwrap();
         for (name, text) in files {
             fs::write(path.join(name), text).unwrap();
