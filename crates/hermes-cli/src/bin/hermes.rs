@@ -1,9 +1,11 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
+use std::process::{exit, Command};
 
-mod launcher;
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 
-fn candidate_targets() -> Vec<OsString> {
+pub(super) fn candidate_targets() -> Vec<OsString> {
     let mut out: Vec<OsString> = Vec::new();
     let current_exe = std::env::current_exe()
         .ok()
@@ -50,14 +52,41 @@ fn candidate_targets() -> Vec<OsString> {
     out
 }
 
-fn main() {
+pub(super) fn unique_targets(candidates: Vec<OsString>) -> Vec<OsString> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for candidate in candidates {
+        let key = candidate.to_string_lossy().to_string();
+        if seen.insert(key) {
+            out.push(candidate);
+        }
+    }
+    out
+}
+
+pub(super) fn run_target(target: OsString, args: &[OsString]) -> String {
+    #[cfg(unix)]
+    let err = Command::new(&target).args(args).exec();
+    #[cfg(not(unix))]
+    let err = match Command::new(&target).args(args).status() {
+        Ok(status) => exit(status.code().unwrap_or(1)),
+        Err(err) => err,
+    };
+    format!("{} ({})", target.to_string_lossy(), err)
+}
+
+pub(super) fn run() -> ! {
     let mut args = std::env::args_os();
     let _ = args.next();
     let args: Vec<OsString> = args.collect();
 
-    launcher::run(&args, candidate_targets());
+    let launch_errors: Vec<_> = unique_targets(candidate_targets())
+        .into_iter()
+        .map(|target| run_target(target, &args))
+        .collect();
+    eprintln!(
+        "Failed to launch hermes-agent-ultra. Attempts: {}",
+        launch_errors.join(" ; ")
+    );
+    exit(1);
 }
-
-#[cfg(test)]
-#[path = "hermes_coverage_gen.rs"]
-mod coverage_gen_bin_hermes;
