@@ -1275,13 +1275,17 @@ cp "$FIXTURE_ARCHIVES/$version.crate" "$8"
         command
             .arg("refresh-rustsec-patches")
             .current_dir(root)
+            .env_clear()
+            .env("HOME", root)
             .env("PATH", &fixture_path)
             .env("TMPDIR", &scratch)
             .env("FIXTURE_ARCHIVES", &archives)
             .env("FIXTURE_DOWNLOADS", &downloads)
             .env("GIT_CEILING_DIRECTORIES", root.parent().unwrap())
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE");
+            .env("GIT_CONFIG_NOSYSTEM", "1");
+        if let Some(profile_file) = std::env::var_os("LLVM_PROFILE_FILE") {
+            command.env("LLVM_PROFILE_FILE", profile_file);
+        }
         command
     };
     let run = |args: &[&str]| {
@@ -1305,7 +1309,9 @@ cp "$FIXTURE_ARCHIVES/$version.crate" "$8"
         .args(["init", "--quiet", "--template="])
         .current_dir(root)
         .env_clear()
+        .env("HOME", root)
         .env("PATH", &fixture_path)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .output()
         .expect("initialise the fixture repository");
     assert!(init.status.success(), "{init:?}");
