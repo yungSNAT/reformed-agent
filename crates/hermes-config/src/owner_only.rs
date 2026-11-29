@@ -19,10 +19,12 @@ use std::path::Path;
 /// file id, never by path, so a folder swapped for a junction mid-walk is not
 /// followed. The walk goes at most 16 folders deep and through at most
 /// 100,000 entries, counted before anything is changed; a larger tree is an
-/// error. Each entry's DACL is set on that entry alone, never passed on by
-/// the system to what a folder holds. A walk that fails part way leaves the
-/// entries it narrowed narrowed and the folder itself as it was, so the next
-/// call walks it again. Links and junctions inside are neither followed nor
+/// error. Each entry's DACL is set on that entry alone: a folder is reopened
+/// with MAXIMUM_ALLOWED so the system does not pass it on to what the folder
+/// holds, which rests on the rights the handle is granted and is shown only
+/// where the run holds every right on the folder. A walk that fails part way
+/// leaves the entries it narrowed narrowed and the folder itself as it was,
+/// so the next call walks it again. Links and junctions inside are neither followed nor
 /// changed, a folder inside that is some other reparse point is narrowed but
 /// not walked, and an entry gone before it is opened is passed over. An entry
 /// this account may not open is an error, as is a file inside that another
@@ -252,8 +254,16 @@ mod windows {
 
     /// A SID as a string such as `S-1-5-32-544`.
     pub(super) fn sid_string(sid: PSID) -> io::Result<String> {
+        // A descriptor with no owner reads as a null owner SID.
+        if sid.is_null() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "it has no owner",
+            ));
+        }
         let mut text: PWSTR = null_mut();
-        // SAFETY: `sid` is a valid SID; the string it allocates is freed below.
+        // SAFETY: `sid` is a SID, checked above not to be null, from a live
+        // descriptor or token; the string it allocates is freed below.
         if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -427,8 +437,8 @@ mod windows {
             }
         }
         // The folder itself: a link or junction swapped in is opened, not followed.
-        let opened = open(dir, READ_CONTROL | FILE_READ_ATTRIBUTES)?;
-        let meta = opened.metadata()?;
+        let opened = open(dir, READ_CONTROL | FILE_READ_ATTRIBUTES).map_err(|err| at(dir, err))?;
+        let meta = opened.metadata().map_err(|err| at(dir, err))?;
         if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || !meta.is_dir() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -447,7 +457,10 @@ mod windows {
         }
         // A folder just made is checked too: another account may have put
         // its own in its place, or the volume may have dropped the descriptor.
-        if Current::read(&opened)?.matches(&folder)? {
+        if Current::read(&opened)
+            .and_then(|held| held.matches(&folder))
+            .map_err(|err| at(dir, err))?
+        {
             return Ok(());
         }
         // The folder is narrowed last, so a walk that fails leaves it to be
