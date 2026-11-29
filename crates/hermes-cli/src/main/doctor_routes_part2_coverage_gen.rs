@@ -928,12 +928,9 @@ fn install_route_reads_the_binary_location() {
         ),
         (exe(root.join("other")), None, "unknown"),
     ] {
-        assert_eq!(
-            install_route(&path, Some(&home), cargo_home.as_deref()),
-            route,
-            "{}",
-            path.display()
-        );
+        // The path rides in the comparison so a failure names it.
+        let got = install_route(&path, Some(&home), cargo_home.as_deref());
+        assert_eq!((&path, got), (&path, route));
     }
     for bare in ["", "hermes-ultra"] {
         assert_eq!(install_route(Path::new(bare), None, None), "unknown");
