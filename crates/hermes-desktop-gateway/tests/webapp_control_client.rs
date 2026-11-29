@@ -1,6 +1,7 @@
 //! `local::query`, the client `hermes webapp` uses: one control request to the runtime serving a
 //! home, with the checks `gateway ensure` makes before it trusts the socket. Every refusal here is
 //! an access boundary: the Webapp's verbs mint browser sign-in links.
+//! A serving runtime runs on its test's multi-thread Tokio runtime whilst `query` blocks one worker.
 #![cfg(unix)]
 
 mod webapp_support;
@@ -13,8 +14,8 @@ use hermes_desktop_gateway::local;
 use serde_json::json;
 use webapp_support::*;
 
-#[test]
-fn a_serving_runtime_answers_the_webapp_verbs() {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_serving_runtime_answers_the_webapp_verbs() {
     let (_dir, home) = private_home();
     let (_runtime, origin) = serving(&home);
 
@@ -31,8 +32,8 @@ fn a_serving_runtime_answers_the_webapp_verbs() {
     );
 }
 
-#[test]
-fn a_refusal_comes_back_as_the_runtimes_answer() {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_comes_back_as_the_runtimes_answer() {
     let (_dir, home) = private_home();
     let (_runtime, _origin) = serving(&home);
 
@@ -51,8 +52,8 @@ fn no_runtime_is_an_error_and_starts_none() {
     assert!(!local::lock_held(&home));
 }
 
-#[test]
-fn a_home_other_users_can_write_is_refused() {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_home_other_users_can_write_is_refused() {
     let (_dir, home) = private_home();
     let (_runtime, _origin) = serving(&home);
     std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o777)).unwrap();
@@ -128,8 +129,8 @@ fn an_answer_that_is_not_a_json_object_is_an_error() {
     );
 }
 
-#[test]
-fn a_socket_others_can_reach_is_refused() {
+#[tokio::test(flavor = "multi_thread")]
+async fn a_socket_others_can_reach_is_refused() {
     let (_dir, home) = private_home();
     let (_runtime, _origin) = serving(&home);
     let socket = home.join("gateway.sock");
