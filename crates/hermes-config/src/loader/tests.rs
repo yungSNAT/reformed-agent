@@ -829,6 +829,21 @@ fn atomic_write_to_a_file_held_open_fails_and_keeps_the_old_content() {
     assert_eq!(names, [".env"], "the temp file was left behind");
 }
 
+#[test]
+fn owner_only_write_refuses_a_file_with_another_hard_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.json");
+    let other = dir.path().join("auth-backup.json");
+    std::fs::write(&path, "old").unwrap();
+    std::fs::hard_link(&path, &other).unwrap();
+
+    let err = atomic_write_owner_only(&path, b"new").unwrap_err();
+
+    assert!(err.to_string().contains("2 hard links"), "{err}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+    assert_eq!(std::fs::read_to_string(&other).unwrap(), "old");
+}
+
 #[cfg(windows)]
 fn grant_guests_read(path: &Path) {
     let status = std::process::Command::new("icacls")
