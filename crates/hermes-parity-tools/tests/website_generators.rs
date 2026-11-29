@@ -130,13 +130,12 @@ fn extract_skills_matches_the_python_generator_in_every_index_mode() {
 
 #[test]
 fn extract_skills_keeps_the_legacy_catalogue_when_the_unified_index_is_unusable() {
-    let (_dir, root) = tree("legacy");
-    let api = root.join("website/static/api");
-    fs::create_dir_all(&api).unwrap();
-    let index = api.join("skills-index.json");
-    let data = root.join("website/src/data");
-
     for (contents, parse_error) in [("{", true), (r#"{"skills":{}}"#, false)] {
+        let (_dir, root) = tree("legacy");
+        let api = root.join("website/static/api");
+        fs::create_dir_all(&api).unwrap();
+        let index = api.join("skills-index.json");
+        let data = root.join("website/src/data");
         fs::write(&index, contents).unwrap();
         let stdout = run(&root, "extract-skills");
         assert_eq!(

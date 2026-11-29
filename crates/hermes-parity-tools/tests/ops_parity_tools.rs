@@ -137,10 +137,10 @@ fn check_skills_index_reports_input_errors_and_date_only_freshness() {
         fs::write(&index, contents).unwrap();
         let mut command = Command::new(bin());
         command
-            .args(["check-skills-index", "--repo-root", "."])
+            .args(["check-skills-index", "--repo-root"])
+            .arg(root)
             .env_clear()
-            .env("SKILLS_INDEX_MAX_AGE_HOURS", "0.5")
-            .current_dir(root);
+            .env("SKILLS_INDEX_MAX_AGE_HOURS", "0.5");
         if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
             command.env("LLVM_PROFILE_FILE", profile);
         }
