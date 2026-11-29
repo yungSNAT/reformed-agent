@@ -143,13 +143,20 @@ impl Chat {
     /// start-up of the turn's provider and of each other route the agent loop may take (a
     /// `provider:model` fallback, the cheap model); an error when a change removed the key the
     /// turn's provider had. A route whose provider's key was removed is dropped: the agent loop
-    /// would send that key from the process environment.
+    /// would send that key from the process environment. A route that reads an entry whose key
+    /// is already set here, the turn provider's first, leaves that key.
     pub(super) fn turn_config(&self, model: &str) -> Result<Cow<'_, GatewayConfig>, String> {
         let resolve = |config: &GatewayConfig| {
             hermes_provider_runtime::resolve_provider_and_model(config, model)
         };
         let (provider, _) = resolve(&self.config);
         let mut config = Cow::Borrowed(&self.config);
+        // The entries whose key is set here, the turn provider's first. A route that reads one
+        // (`minimax-cn` reads `minimax`'s) leaves it: its variables, in another order, may give
+        // another region's key.
+        let mut taken = vec![self
+            .slug_entry(&provider)
+            .map_or_else(|| provider.clone(), |(name, _)| name.clone())];
         if let Some((name, key)) = self.changed_key(&provider)? {
             set_key(config.to_mut(), name, key);
         }
@@ -173,10 +180,16 @@ impl Chat {
                 Ok(None) => {}
                 // An entry added for a route must not move a model with no provider part.
                 Ok(Some((name, key))) => {
-                    let added = !config.llm_providers.contains_key(&name);
-                    set_key(config.to_mut(), name.clone(), key);
-                    if added && resolve(config.as_ref()).0 != provider {
-                        config.to_mut().llm_providers.remove(&name);
+                    if !taken.contains(&name) {
+                        let added = !config.llm_providers.contains_key(&name);
+                        set_key(config.to_mut(), name.clone(), key);
+                        if added && resolve(config.as_ref()).0 != provider {
+                            config.to_mut().llm_providers.remove(&name);
+                        }
+                        taken.push(name.clone());
+                    }
+                    if route.is_none() {
+                        self.cheap_reads_entry(&mut config, &name);
                     }
                 }
                 Err(_) => {
@@ -192,6 +205,30 @@ impl Chat {
             }
         }
         Ok(config)
+    }
+
+    /// Clears the cheap model's own `api_key_env`, which the agent loop reads from the process
+    /// environment before the entry, when it names a variable changed since start-up whose key
+    /// the cheap provider's entry `name` now holds.
+    fn cheap_reads_entry(&self, config: &mut Cow<'_, GatewayConfig>, name: &str) {
+        let cheap = config.smart_model_routing.cheap_model.as_ref();
+        let var = cheap
+            .and_then(|c| c.api_key_env.as_deref())
+            .map_or("", str::trim);
+        let held = config
+            .llm_providers
+            .get(name)
+            .and_then(|c| c.api_key.as_deref());
+        let clear = self.keys.changed(var)
+            && self
+                .keys
+                .value(var)
+                .is_some_and(|key| held == Some(key.as_str()));
+        if clear {
+            if let Some(cheap) = config.to_mut().smart_model_routing.cheap_model.as_mut() {
+                cheap.api_key_env = None;
+            }
+        }
     }
 
     /// A change since start-up to `provider`'s key: the entry a turn's build reads and the key
