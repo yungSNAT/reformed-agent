@@ -143,15 +143,11 @@ fn recorder_binary_preserves_streams_and_reports_output_failure() {
     assert_eq!(output.stderr, expected.stderr);
 
     assert!(!expected.stderr.is_empty());
-    let path = dir.path().join("stderr.txt");
-    fs::write(&path, b"existing output").unwrap();
-    let output = command()
-        .stderr(fs::File::open(&path).unwrap())
-        .output()
-        .unwrap();
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let output = command().stderr(writer).output().unwrap();
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(output.stdout, expected.stdout);
-    assert_eq!(fs::read(path).unwrap(), b"existing output");
 }
 
 #[test]
