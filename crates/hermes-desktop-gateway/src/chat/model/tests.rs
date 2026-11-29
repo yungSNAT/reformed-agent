@@ -410,3 +410,71 @@ fn a_providers_own_model_lists_first_among_its_models() {
         json!(["mimo-a", "mimo-b"])
     );
 }
+
+/// A gateway whose turns run on `mock` and whose other routes, a fallback and the cheap model,
+/// go to `deepseek`; `deepseek` reads `PATH` when `deepseek_env` is set.
+fn chat_with_routes(deepseek_env: bool) -> Chat {
+    assert!(
+        std::env::var_os("DEEPSEEK_API_KEY").is_none(),
+        "this test needs DEEPSEEK_API_KEY unset"
+    );
+    let mut config = GatewayConfig {
+        fallback_models: vec!["deepseek:fast".into(), "other-model".into()],
+        fallback_model: Some("deepseek:fast".into()),
+        ..GatewayConfig::default()
+    };
+    config.smart_model_routing.cheap_model =
+        Some(serde_json::from_value(json!({"provider": "deepseek", "model": "fast"})).unwrap());
+    let provider = |fields| serde_json::from_value::<LlmProviderConfig>(fields).unwrap();
+    config
+        .llm_providers
+        .insert("mock".into(), provider(json!({})));
+    if deepseek_env {
+        let entry = provider(json!({"api_key_env": "PATH"}));
+        config.llm_providers.insert("deepseek".into(), entry);
+    }
+    Chat::new(config)
+}
+
+#[test]
+fn a_disconnected_providers_other_routes_are_dropped() {
+    // Start-up read `deepseek`'s key from `PATH`; the gateway has since removed it, so the agent
+    // loop, which reads the process environment, must not route there.
+    let chat = chat_with_routes(true);
+    chat.keys.set("PATH", None);
+    let config = chat.turn_config("mock:m").unwrap();
+    assert_eq!(config.fallback_models, ["other-model"]);
+    assert_eq!(config.fallback_model, None);
+    assert!(config.smart_model_routing.cheap_model.is_none());
+}
+
+#[test]
+fn a_key_saved_for_another_routes_provider_reaches_that_route() {
+    let chat = chat_with_routes(false);
+    chat.keys.set("DEEPSEEK_API_KEY", Some("saved-key".into()));
+    let config = chat.turn_config("mock:m").unwrap();
+    let key = config
+        .llm_providers
+        .get("deepseek")
+        .and_then(|c| c.api_key.as_deref());
+    assert_eq!(key, Some("saved-key"));
+    assert_eq!(config.fallback_models, ["deepseek:fast", "other-model"]);
+    assert!(config.smart_model_routing.cheap_model.is_some());
+}
+
+#[test]
+fn a_key_saved_for_another_route_never_changes_the_turns_provider() {
+    // The only entry takes a model with no provider part; a second would send it to `openai`.
+    let mut config = GatewayConfig {
+        fallback_models: vec!["deepseek:fast".into()],
+        ..GatewayConfig::default()
+    };
+    let entry = serde_json::from_value(json!({"base_url": "http://127.0.0.1:9/v1"})).unwrap();
+    config.llm_providers.insert("mock".into(), entry);
+    let chat = Chat::new(config);
+    chat.keys.set("DEEPSEEK_API_KEY", Some("saved-key".into()));
+    let config = chat.turn_config("bare-model").unwrap();
+    let (provider, _) = hermes_provider_runtime::resolve_provider_and_model(&config, "bare-model");
+    assert_eq!(provider, "mock");
+    assert!(!config.llm_providers.contains_key("deepseek"));
+}
