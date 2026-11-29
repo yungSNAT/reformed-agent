@@ -187,6 +187,8 @@ impl ProcessTree {
     /// [`Self::signal_sessions`] over the scan `procs`, None when it failed.
     #[cfg(target_os = "linux")]
     fn signal_sessions_in(&self, procs: Option<Vec<ProcStat>>, signal: libc::c_int) {
+        self.scan_failed
+            .store(procs.is_none(), std::sync::atomic::Ordering::Relaxed);
         let Some(procs) = procs else { return };
         let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         loop {
@@ -222,10 +224,14 @@ impl ProcessTree {
     }
 
     /// Whether no live process is left in the sessions members started.
-    /// False when `/proc` cannot be listed.
+    /// False when `/proc` cannot be listed, or when the last scan for those
+    /// sessions failed and so may have missed one.
     #[cfg(target_os = "linux")]
     fn sessions_ended(&self) -> bool {
         let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        if self.scan_failed.load(std::sync::atomic::Ordering::Relaxed) {
+            return false;
+        }
         sessions.is_empty()
             || proc_stats().is_some_and(|procs| {
                 !procs
