@@ -16,16 +16,21 @@ pub(super) fn key_vars(slug: &str) -> Option<&'static [&'static str]> {
         .then(|| provider_api_key_env_vars(&configured, &canonical))
 }
 
-/// The variable a provider's `config.yaml` key comes from, as start-up leaves it (it expands
-/// `${VAR}`): the text of a whole `${...}` it could not expand, untrimmed as the provider build
-/// looks it up (it may not be a variable name), or `reference`, the `${...}` the file holds
-/// ([`Keys::reference`]), when the key is that variable's start-up value. `None` for a key
-/// written out, whatever variable holds the same value.
+/// The variable a provider's `config.yaml` key comes from, as start-up leaves it: `reference`,
+/// the `${...}` the file holds ([`Keys::reference`]), when the key is that variable's start-up
+/// value; else the text of a whole `${...}` start-up could not expand, untrimmed as the provider
+/// build looks it up (it may not be a variable name). `None` for a key written out, whatever
+/// variable holds the same value.
+///
+/// Expansion rule: start-up replaces each `${NAME}` (`NAME` of `A-Z`, `0-9` and `_`) with the
+/// variable's value in one pass, never rescanning a value, and leaves an unset or ill-formed
+/// one as written; a `.env` value is never expanded. So a variable whose value is itself
+/// `${OTHER}`, `$${OTHER}` or `${${OTHER}}` (as the managed `.env` may pin) gives the key that
+/// text, and `reference` is checked first: the key comes from the pinned variable, not `OTHER`.
 pub(super) fn literal_source<'a>(literal: &'a str, reference: Option<&'a str>) -> Option<&'a str> {
-    if let Some(var) = literal.strip_prefix("${").and_then(|v| v.strip_suffix('}')) {
-        return Some(var);
-    }
-    reference.filter(|var| std::env::var(var).is_ok_and(|value| value.trim() == literal))
+    reference
+        .filter(|var| std::env::var(var).is_ok_and(|value| value.trim() == literal))
+        .or_else(|| literal.strip_prefix("${").and_then(|v| v.strip_suffix('}')))
 }
 
 /// A configured provider's key variable and whether its key is set.
