@@ -109,20 +109,22 @@ async fn run_gateway(
             }
             let pid_path = gateway_pid_path_for_cli(&cli);
             let home = hermes_state_root(&cli);
-            if let Some(pid) = read_gateway_pid(&pid_path) {
-                if gateway_pid_owns_home(&home, pid) {
-                    let _ = gateway_pid_terminate(pid);
-                    cleanup_stale_gateway_metadata(&pid_path);
-                    println!("Stopped existing gateway process {}.", pid);
-                }
+            let signalled =
+                read_gateway_pid(&pid_path).filter(|&pid| gateway_pid_owns_home(&home, pid));
+            if let Some(pid) = signalled {
+                let _ = gateway_pid_terminate(pid);
+                cleanup_stale_gateway_metadata(&pid_path);
+                println!("Stopped existing gateway process {}.", pid);
             }
-            // The old owner holds the home until it has shut down; give it time to finish. A lock
-            // that cannot be used is not waited on: the run names the refusal.
+            // The old owner holds the home until it has shut down, and a run without the lock
+            // lives until then; give it time to finish. A lock that cannot be used is not waited
+            // on for its own sake: the run names the refusal.
             #[cfg(unix)]
             {
                 use hermes_desktop_gateway::local::{lock_holder, LockHolder};
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-                while matches!(lock_holder(&home), Ok(LockHolder::Held(_)))
+                while (matches!(lock_holder(&home), Ok(LockHolder::Held(_)))
+                    || signalled.is_some_and(gateway_pid_is_alive))
                     && std::time::Instant::now() < deadline
                 {
                     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
