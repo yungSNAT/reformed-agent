@@ -9,13 +9,14 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 /// Quotes `word` as one shell argument, as Python's `shlex.quote` does, with
-/// two changes: `=` is quoted, as zsh expands a leading one, and each
-/// backslash goes outside the quotes, as fish reads `\'` and `\\` inside them.
+/// three changes: `=` is quoted, as zsh expands a leading one; `%` is quoted,
+/// as fish expands `%self`; and each backslash goes outside the quotes, as
+/// fish reads `\'` and `\\` inside them.
 pub(crate) fn quote(word: &str) -> String {
     if !word.is_empty()
         && word
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "_@%+:,./-".contains(c))
+            .all(|c| c.is_ascii_alphanumeric() || "_@+:,./-".contains(c))
     {
         return word.to_owned();
     }
@@ -47,15 +48,20 @@ pub(crate) fn quote_path(path: &str) -> String {
 }
 
 /// The command that prints the file at `path`, or at most `limit` of its lines
-/// from line `offset` (counted from 0).
+/// from line `offset` (counted from 0). A zero limit prints nothing.
 pub(crate) fn read_command(path: &str, offset: Option<u64>, limit: Option<u64>) -> String {
     let path = quote_path(path);
     if offset.is_none() && limit.is_none() {
         return format!("cat {path}");
     }
-    let start = offset.unwrap_or(0) + 1; // sed counts lines from 1
+    let start = offset.unwrap_or(0).saturating_add(1); // sed counts lines from 1
     match limit {
-        Some(limit) => format!("sed -n '{start},{}p' {path}", start + limit - 1),
+        // sed prints the first line of `'N,N-1p'`.
+        Some(0) => ":".to_owned(),
+        Some(limit) => format!(
+            "sed -n '{start},{}p' {path}",
+            start.saturating_add(limit - 1)
+        ),
         None => format!("sed -n '{start},$p' {path}"),
     }
 }

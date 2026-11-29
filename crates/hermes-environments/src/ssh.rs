@@ -86,7 +86,8 @@ impl SshBackend {
 
     fn ssh_command(&self, args: &[String]) -> TokioCommand {
         let mut command = TokioCommand::new("ssh");
-        command.args(args).stdin(Stdio::null());
+        // A timeout drops the future; the local `ssh` must not outlive it.
+        command.args(args).stdin(Stdio::null()).kill_on_drop(true);
         command.suppress_windows_console();
         command
     }
@@ -228,7 +229,11 @@ impl TerminalBackend for SshBackend {
             // only after end of input.
             let output = output_with_stdin(&mut self.ssh_command(&ssh_args), content.as_bytes())
                 .await
-                .map_err(|e| AgentError::Io(format!("Failed to write file via SSH: {}", e)))?;
+                .map_err(|e| {
+                    AgentError::Io(format!(
+                        "Failed to write file via SSH: {e}; the file at '{path}' may be empty or cut short"
+                    ))
+                })?;
 
             if !output.status.success() {
                 let stderr = String::from_utf8_lossy(&output.stderr);
@@ -243,8 +248,7 @@ impl TerminalBackend for SshBackend {
         .await;
         result.unwrap_or_else(|_| {
             Err(AgentError::Timeout(format!(
-                "SSH write_file timed out after {} seconds",
-                timeout_secs
+                "SSH write_file timed out after {timeout_secs} seconds; the file at '{path}' may be empty or cut short"
             )))
         })
     }
