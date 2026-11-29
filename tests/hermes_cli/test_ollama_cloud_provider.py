@@ -29,6 +29,7 @@ class TestOllamaCloudProviderRegistry:
         assert pconfig.api_key_env_vars == ("OLLAMA_API_KEY",)
         assert pconfig.base_url_env_var == "OLLAMA_BASE_URL"
 
+
 # ── Provider Aliases ──
 
 PROVIDER_ENV_VARS = (

@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 
 def _is_ollama_host(url):
-    host = urlsplit(url).hostname or ""
+    host = (urlsplit(url if "://" in url else "//" + url).hostname or "").rstrip(".")
     return host == "ollama.com" or host.endswith(".ollama.com")
 
 

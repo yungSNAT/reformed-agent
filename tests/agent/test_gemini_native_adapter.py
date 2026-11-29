@@ -246,7 +246,7 @@ def test_native_client_rejects_empty_api_key_with_actionable_message():
             GeminiNativeClient(api_key=bad)  # type: ignore[arg-type]
         msg = str(excinfo.value)
         assert "GOOGLE_API_KEY" in msg and "GEMINI_API_KEY" in msg
-        assert any(urlsplit(u).hostname == "aistudio.google.com" for u in re.findall(r"https?://[^\s)\[\]'\",]+", msg))
+        assert any(urlsplit(u.rstrip(".")).hostname == "aistudio.google.com" for u in re.findall(r"https?://[^\s)\[\]'\",<>*;\\]+", msg))
 
 
 @pytest.mark.asyncio
