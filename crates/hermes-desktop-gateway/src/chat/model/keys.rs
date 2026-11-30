@@ -54,10 +54,14 @@ pub(super) fn env_file_values(dir: &Path) -> Option<HashMap<String, String>> {
 }
 
 /// The keys `dir`'s managed `config.yaml` sets as it now stands, read once: each provider entry's
-/// name and `api_key` (trimmed, not empty). `None` when it does not load for a key change: one
-/// [`managed_config_yaml`] refuses, or one naming a provider (`llm_providers`) when start-up
-/// skipped the file (`skipped`), whose keys are back once it is repaired.
-pub(super) fn managed_config_keys(dir: &Path, skipped: bool) -> Option<Vec<(String, String)>> {
+/// name, `api_key` (trimmed, expanded) and `api_key_env` (trimmed, not empty). `None` when it does
+/// not load for a key change: one [`managed_config_yaml`] refuses, or one naming a provider
+/// (`llm_providers`) when start-up skipped the file (`skipped`), whose keys are back once it is
+/// repaired.
+pub(super) fn managed_config_keys(
+    dir: &Path,
+    skipped: bool,
+) -> Option<Vec<(String, String, Option<String>)>> {
     let Some(overlay) = managed_config_yaml(dir).ok()? else {
         return Some(Vec::new());
     };
@@ -71,10 +75,14 @@ pub(super) fn managed_config_keys(dir: &Path, skipped: bool) -> Option<Vec<(Stri
     Some(
         entries
             .filter_map(|(name, entry)| {
-                let key = entry.get("api_key")?.as_str()?.trim();
-                Some((name.as_str()?.to_string(), key.to_string()))
+                let field = |name: &str| entry.get(name).and_then(|v| v.as_str()).map(str::trim);
+                let env = field("api_key_env").filter(|env| !env.is_empty());
+                Some((
+                    name.as_str()?.to_string(),
+                    field("api_key").unwrap_or_default().to_string(),
+                    env.map(str::to_string),
+                ))
             })
-            .filter(|(_, key)| !key.is_empty())
             .collect(),
     )
 }
@@ -89,10 +97,10 @@ pub(super) fn home_env_names(home: &Path) -> Option<BTreeSet<String>> {
     env_file_values(home).map(|values| values.into_keys().collect())
 }
 
-/// Each provider entry's `api_key` text in `home`'s `config.yaml`, unexpanded; none when the
+/// Each provider entry's `api_key` text in `dir`'s `config.yaml`, unexpanded; none when the
 /// file cannot be read.
-fn config_keys(home: &Path) -> HashMap<String, String> {
-    let config = hermes_config::load_user_config_file(&home.join("config.yaml"));
+pub(super) fn config_keys(dir: &Path) -> HashMap<String, String> {
+    let config = hermes_config::load_user_config_file(&dir.join("config.yaml"));
     let providers = config
         .map(|config| config.llm_providers)
         .unwrap_or_default();

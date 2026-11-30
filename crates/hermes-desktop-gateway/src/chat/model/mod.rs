@@ -34,7 +34,10 @@ use hermes_core::providers::{canonical_provider_id, provider_api_key_env_vars, K
 use serde_json::{json, Map, Value};
 
 pub(super) use keys::Keys;
-use keys::{env_file_values, env_value, env_write, home_env_names, managed_config_keys, PROJECT};
+use keys::{
+    config_keys, env_file_values, env_value, env_write, home_env_names, managed_config_keys,
+    PROJECT,
+};
 use options::{key_vars, literal_source, option_rows, parse_switch, reference, row, sets_key};
 
 use super::{ready, Chat, Handler, Origin, Reply, Request, RpcError, SESSION_NOT_FOUND};
@@ -438,24 +441,29 @@ impl Chat {
         // Missing, it pins nothing. Present but unreadable (no permission, not UTF-8, a folder),
         // what it pins is unknown: refuse rather than risk a change it would override. Likewise a
         // managed `config.yaml` naming a provider that start-up skipped, whose key is back once it
-        // is repaired.
+        // is repaired. Each key is compared as the file writes it, so a written-out value equal to
+        // a variable's is not read as that variable.
         let managed = hermes_config::managed_scope_dir();
-        let managed_keys = match &managed {
-            Some(dir) => managed_config_keys(dir, self.keys.managed_config_skipped).ok_or((
-                CONFIGURED_IN_FILE,
-                "the administrator's managed config.yaml cannot be loaded: keys cannot be changed \
-                 here"
-                    .to_string(),
-            ))?,
-            None => Vec::new(),
+        let (managed_keys, texts) = match &managed {
+            Some(dir) => (
+                managed_config_keys(dir, self.keys.managed_config_skipped).ok_or((
+                    CONFIGURED_IN_FILE,
+                    "the administrator's managed config.yaml cannot be loaded or was not loaded \
+                     at start-up: keys cannot be changed here"
+                        .to_string(),
+                ))?,
+                config_keys(dir),
+            ),
+            None => Default::default(),
         };
         // The managed `config.yaml` as it now stands, not as start-up applied it: a key it has
         // gained since takes over at the next restart. Any entry a turn may pick for `slug` counts.
         let trimmed = slug.trim();
         let runtime = hermes_provider_runtime::normalize_runtime_provider_name(trimmed);
-        if managed_keys.iter().any(|(name, key)| {
+        if managed_keys.iter().any(|(name, key, env)| {
             (name.eq_ignore_ascii_case(trimmed) || name.eq_ignore_ascii_case(&runtime))
-                && sets_key(key, None, vars)
+                && (sets_key(key, texts.get(name).map(String::as_str), vars)
+                    || env.as_deref().is_some_and(|env| !vars.contains(&env)))
         }) {
             return Err((
                 CONFIGURED_IN_FILE,
