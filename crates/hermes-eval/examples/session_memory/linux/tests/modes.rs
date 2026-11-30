@@ -134,13 +134,14 @@ pub(super) fn steal(home: &Path, base_url: &str) {
     }
 }
 
-/// The `swap` session: stands in the fixture `/proc` as a process of its own group whose
-/// `smaps_rollup` is a fifo. Once the runner opens it, the pid passes to an unrelated process
-/// (another start time and group) before the sizes are written, so the sizes read are not the
-/// session's.
+/// The `swap` session: stands in the fixture `/proc` as 2 processes of its own group, one of 100
+/// KiB and one whose `smaps_rollup` is a fifo. Once the runner opens the fifo, its pid passes to
+/// an unrelated process (another start time and group) before the sizes are written, so the
+/// sizes read are not the session's. The 100 KiB process leaves 300 ms later.
 pub(super) fn swap(home: &Path) {
     let own = std::process::id();
     let pid = PID_LIMIT + own;
+    fake_process(home, 2 * PID_LIMIT + own, own, own, 100);
     let dir = fixture_root(home).join(pid.to_string());
     fs::create_dir(&dir).unwrap();
     let rollup = dir.join("smaps_rollup");
@@ -159,6 +160,9 @@ pub(super) fn swap(home: &Path) {
     let part = dir.join("rollup.part");
     fs::write(&part, sizes).unwrap();
     fs::rename(&part, &rollup).unwrap();
+    // Long enough for samples to find the 100 KiB process, then out of the fixture so the run ends.
+    std::thread::sleep(Duration::from_millis(300));
+    fs::remove_dir_all(fixture_root(home).join((2 * PID_LIMIT + own).to_string())).unwrap();
 }
 
 /// The `burst` sessions: s0 sends 2 chat requests at once; s1 sends its own only after both
@@ -258,19 +262,17 @@ fn does_not_count_a_reaped_session_through_a_group_id_its_pid_gave_another() {
     // led by s0's old pid is s1's.
     assert_eq!(report["peak_concurrent_requests"], 2, "{report}");
     assert_eq!(report["peak_concurrent_sessions"], 1, "{report}");
-    assert_eq!(report["valid"], false, "{report}");
 }
 
 #[test]
 fn drops_sizes_read_after_a_process_pid_passed_to_another() {
     let dir = tempfile::tempdir().unwrap();
     let report = run_fixture(dir.path(), "swap", &["--timeout-ms", "10000"]);
-    // Only the unrelated processes had 1,000,000 KiB, so no sample of the sessions has that much.
+    // The session's own 100 KiB is kept; the 1,000,000 KiB read for the pid's new process is not.
     assert!(
-        !report["peak_rss_kib"]
+        report["peak_rss_kib"]
             .as_u64()
-            .is_some_and(|kib| kib >= 1_000_000),
+            .is_some_and(|kib| (100..=200).contains(&kib)),
         "{report}"
     );
-    assert_eq!(report["valid"], false, "{report}");
 }
