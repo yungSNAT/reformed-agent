@@ -1053,6 +1053,29 @@ mod tests {
         }
     }
 
+    struct ManagedProviderEvents(Arc<StdMutex<Vec<tracing::Level>>>);
+
+    impl tracing::Subscriber for ManagedProviderEvents {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            metadata.is_event()
+                && metadata.target() == "hermes_cron::scheduler"
+                && metadata.fields().field("provider").is_some()
+        }
+
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            self.0.lock().unwrap().push(*event.metadata().level());
+        }
+    }
+
     #[async_trait::async_trait]
     impl CronJobExecutor for BlockingTestExecutor {
         async fn run_job(&self, job: &CronJob) -> Result<AgentResult, CronError> {
@@ -1216,6 +1239,10 @@ mod tests {
         executor.release.add_permits(1);
         let (scheduler, _dir) = make_executor_scheduler(executor.clone());
         let mut job = CronJob::new("0 9 * * *", "Summarise the fixture");
+        assert!(matches!(
+            scheduler.update_job("missing", job.clone()).await,
+            Err(CronError::JobNotFound(id)) if id == "missing"
+        ));
         job.id.clear();
         let id = scheduler.create_job(job).await.unwrap();
         assert!(!id.is_empty());
@@ -1591,6 +1618,8 @@ mod tests {
 
     #[tokio::test]
     async fn managed_provider_errors_keep_local_cron_mutations() {
+        let events = Arc::new(StdMutex::new(Vec::new()));
+        let _subscriber = tracing::subscriber::set_default(ManagedProviderEvents(events.clone()));
         let executor = Arc::new(BlockingTestExecutor::default());
         let (mut sched, dir) = make_executor_scheduler(executor);
         let provider = Arc::new(RecordingManagedProvider {
@@ -1614,6 +1643,109 @@ mod tests {
         assert_eq!(provider.cancels(), vec![id.clone()]);
         assert!(sched.get_job(&id).await.is_none());
         assert!(persistence.load_jobs().await.unwrap().is_empty());
+        assert_eq!(events.lock().unwrap().as_slice(), [tracing::Level::WARN; 2]);
+    }
+
+    #[tokio::test]
+    async fn managed_scheduler_start_reconciles_once_until_stopped() {
+        for reject_requests in [false, true] {
+            let provider = Arc::new(RecordingManagedProvider {
+                reject_requests,
+                ..RecordingManagedProvider::default()
+            });
+            let executor = Arc::new(BlockingTestExecutor::default());
+            let (scheduler, _dir) =
+                make_executor_scheduler_with_provider(executor, provider.clone());
+            let events = Arc::new(StdMutex::new(Vec::new()));
+            let _subscriber =
+                tracing::subscriber::set_default(ManagedProviderEvents(events.clone()));
+
+            scheduler.start().await;
+            scheduler.start().await;
+            assert!(scheduler.is_running().await);
+            assert_eq!(provider.reconcile_count(), 1);
+
+            scheduler.stop().await;
+            assert!(!scheduler.is_running().await);
+            scheduler.start().await;
+            assert_eq!(provider.reconcile_count(), 2);
+            scheduler.stop().await;
+            let expected_level = if reject_requests {
+                tracing::Level::WARN
+            } else {
+                tracing::Level::INFO
+            };
+            assert_eq!(events.lock().unwrap().as_slice(), [expected_level; 2]);
+        }
+    }
+
+    #[tokio::test]
+    async fn managed_rearm_failure_keeps_the_completed_run_in_storage() {
+        let provider = Arc::new(RecordingManagedProvider {
+            reject_requests: true,
+            ..RecordingManagedProvider::default()
+        });
+        let executor = Arc::new(BlockingTestExecutor::default());
+        executor.release.add_permits(1);
+        let (scheduler, dir) = make_executor_scheduler_with_provider(executor, provider.clone());
+        let id = scheduler
+            .create_job(due_test_job("summarise the agenda"))
+            .await
+            .unwrap();
+        let events = Arc::new(StdMutex::new(Vec::new()));
+        let _subscriber = tracing::subscriber::set_default(ManagedProviderEvents(events.clone()));
+
+        assert!(scheduler.fire_managed_job(&id, None).await.unwrap());
+        tokio::time::timeout(StdDuration::from_secs(2), async {
+            while scheduler.running_job_ids.lock().await.contains(&id) {
+                sleep(StdDuration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("managed dispatch finished");
+
+        assert_eq!(provider.reconcile_count(), 2);
+        let completed = scheduler.get_job(&id).await.unwrap();
+        assert_eq!(completed.run_count, 1);
+        assert!(completed.last_run.is_some());
+        let persisted = FileJobPersistence::with_dir(dir.path().to_path_buf());
+        assert_eq!(persisted.load_jobs().await.unwrap(), [completed]);
+        assert_eq!(events.lock().unwrap().as_slice(), [tracing::Level::WARN]);
+    }
+
+    #[tokio::test]
+    async fn manual_run_reports_a_save_failure_and_can_be_retried() {
+        let dir = tempdir().unwrap();
+        let jobs = dir.path().join("jobs");
+        let backup = dir.path().join("saved-jobs");
+        let persistence = Arc::new(FileJobPersistence::with_dir(jobs.clone()));
+        let executor = Arc::new(BlockingTestExecutor::default());
+        let scheduler = CronScheduler::new_with_executor(persistence.clone(), executor.clone());
+        let id = scheduler
+            .create_job(due_test_job("summarise the workshop"))
+            .await
+            .unwrap();
+        let original = scheduler.get_job(&id).await.unwrap();
+
+        std::fs::rename(&jobs, &backup).unwrap();
+        std::fs::write(&jobs, "The job directory is unavailable.").unwrap();
+        executor.release.add_permits(1);
+        assert!(matches!(
+            scheduler.run_job(&id).await,
+            Err(CronError::Persistence(_))
+        ));
+        assert_eq!(executor.completed.load(Ordering::SeqCst), 1);
+
+        std::fs::remove_file(&jobs).unwrap();
+        std::fs::rename(&backup, &jobs).unwrap();
+        assert_eq!(persistence.load_jobs().await.unwrap(), [original]);
+        executor.release.add_permits(1);
+        scheduler.run_job(&id).await.unwrap();
+
+        let completed = scheduler.get_job(&id).await.unwrap();
+        assert!(completed.last_run.is_some());
+        assert_eq!(completed.run_count, 0);
+        assert_eq!(persistence.load_jobs().await.unwrap(), [completed]);
     }
 
     #[test]
