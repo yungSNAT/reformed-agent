@@ -3,9 +3,10 @@ fn value_to_display_text(value: &serde_json::Value) -> String {
         serde_json::Value::String(raw) => {
             let trimmed = raw.trim();
             if trimmed.starts_with('{') || trimmed.starts_with('[') {
-                if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(trimmed) {
-                    return serde_json::to_string_pretty(&parsed)
-                        .unwrap_or_else(|_| raw.to_string());
+                let formatted = serde_json::from_str::<serde_json::Value>(trimmed)
+                    .and_then(|parsed| serde_json::to_string_pretty(&parsed));
+                if let Ok(formatted) = formatted {
+                    return formatted;
                 }
             }
             raw.to_string()
@@ -52,9 +53,6 @@ fn finalize_tool_message_lines(raw_lines: Vec<String>) -> Vec<String> {
             "… tool output truncated ({} lines omitted)",
             omitted
         ));
-    }
-    if out.is_empty() {
-        out.push(String::new());
     }
     out
 }
@@ -117,15 +115,14 @@ fn format_tool_message_lines(content: &str) -> Vec<String> {
         }
     }
 
+    let formatted = serde_json::to_string_pretty(&parsed);
     finalize_tool_message_lines(
-        serde_json::to_string_pretty(&parsed)
-            .map(|s| s.lines().map(std::string::ToString::to_string).collect())
-            .unwrap_or_else(|_| {
-                content
-                    .lines()
-                    .map(std::string::ToString::to_string)
-                    .collect()
-            }),
+        formatted
+            .as_deref()
+            .unwrap_or(content)
+            .lines()
+            .map(str::to_owned)
+            .collect(),
     )
 }
 
