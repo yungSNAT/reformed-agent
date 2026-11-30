@@ -599,7 +599,7 @@ fn a_key_change_reaches_a_name_in_another_case_where_the_platform_ignores_case()
 }
 
 #[test]
-fn a_cheap_models_variable_in_another_case_never_sends_a_replaced_or_removed_key() {
+fn a_cheap_models_variable_in_another_case_never_sends_a_replaced_key() {
     // `deepseek` reads `PATH`, set at start-up; the cheap model names it in lower case, which
     // Windows reads as the same variable from the process environment: the start-up key.
     let Some(mut chat) = chat_with_routes(true) else {
@@ -621,9 +621,6 @@ fn a_cheap_models_variable_in_another_case_never_sends_a_replaced_or_removed_key
             "cheap route sends the start-up key"
         );
     }
-    chat.keys.set("PATH", None);
-    let config = chat.turn_config("mock:m").unwrap();
-    assert!(config.smart_model_routing.cheap_model.is_none());
 }
 
 #[test]
@@ -868,6 +865,25 @@ fn a_cheap_route_whose_own_variable_was_removed_is_dropped() {
     assert!(
         config.smart_model_routing.cheap_model.is_none(),
         "custom cheap route kept"
+    );
+}
+
+#[test]
+fn a_cheap_route_whose_own_variable_in_another_case_was_removed_is_dropped() {
+    // `PATH` removed; the cheap model names it in lower case, which Windows reads as the same
+    // variable, so the agent loop would send the start-up key from the process environment.
+    let chat = chat_with_cheap(json!({
+        "provider": "custom",
+        "base_url": "http://127.0.0.1:9/v1",
+        "model": "mini",
+        "api_key_env": "path",
+    }));
+    chat.keys.set("PATH", None);
+    let config = chat.turn_config("mock:m").unwrap();
+    assert_eq!(
+        config.smart_model_routing.cheap_model.is_none(),
+        cfg!(windows),
+        "cheap route kept or dropped against the platform's case rule"
     );
 }
 

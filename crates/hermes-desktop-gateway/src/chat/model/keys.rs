@@ -13,7 +13,7 @@ use hermes_config::managed_config::managed_config_yaml;
 pub(super) const PROJECT: &str = "";
 
 /// Key variables changed since start-up by `model.save_key`, `model.disconnect` or
-/// `reload.env`, names as [`env_name_key`] gives them; `None` for a removed one. A turn and the picker read these before the process
+/// `reload.env`; `None` for a removed one. A turn and the picker read these before the process
 /// environment, which only start-up sets.
 #[derive(Default)]
 pub(in crate::chat) struct Keys {
@@ -163,7 +163,7 @@ impl Keys {
 
     /// `var`'s value now, if set and not blank: a change since start-up, else the environment's.
     pub(super) fn value(&self, var: &str) -> Option<String> {
-        match self.lock().get(&env_name_key(var)) {
+        match self.lock().get(var) {
             Some(changed) => changed.clone().filter(|v| !v.trim().is_empty()),
             None => env_value(var),
         }
@@ -171,14 +171,14 @@ impl Keys {
 
     /// Whether `var` was changed since start-up.
     pub(super) fn changed(&self, var: &str) -> bool {
-        self.lock().contains_key(&env_name_key(var))
+        self.lock().contains_key(var)
     }
 
     /// Sets `var` to `value` (`None` removes it); whether its value changed.
     pub(super) fn set(&self, var: &str, value: Option<String>) -> bool {
         let value = value.filter(|v| !v.trim().is_empty());
         let changed = self.value(var) != value;
-        self.lock().insert(env_name_key(var), value);
+        self.lock().insert(var.to_string(), value);
         changed
     }
 
@@ -192,10 +192,10 @@ impl Keys {
         var: &str,
         project: Option<&HashMap<String, String>>,
     ) -> bool {
-        let key = env_name_key(var);
-        if matches!(self.lock().get(&key), Some(None)) {
+        if matches!(self.lock().get(var), Some(None)) {
             return false;
         }
+        let key = env_name_key(var);
         let in_project = self.started_in_project_file.contains(&key);
         let in_home = self.started_in_home_file.contains(&key);
         if !in_project && !in_home && std::env::var_os(var).is_some() {
@@ -214,7 +214,7 @@ impl Keys {
     /// Forgets `var`'s change, so its start-up value applies; whether its value changed.
     fn back_to_start_up(&self, var: &str) -> bool {
         let before = self.value(var);
-        self.lock().remove(&env_name_key(var));
+        self.lock().remove(var);
         self.value(var) != before
     }
 }
