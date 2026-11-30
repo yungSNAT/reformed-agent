@@ -135,6 +135,23 @@ fn survey_quorum_policy() -> QuorumPolicy {
     }
 }
 
+async fn run_survey_quorum(app: &mut App, server: &MockServer) -> Result<bool, AgentError> {
+    // Three voters make two sequential passes each, followed by synthesis.
+    // The fixture gives each request a three-second timeout.
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        app.run_quorum_fanout_turn(Instant::now(), survey_quorum_policy()),
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => panic!(
+            "quorum fixture timed out after {} mock requests",
+            server.received_requests().await.unwrap().len()
+        ),
+    }
+}
+
 #[tokio::test]
 async fn quorum_synthesises_a_majority_and_preserves_each_voter_outcome() {
     let _lock = test_env_lock::lock_async().await;
@@ -156,13 +173,7 @@ async fn quorum_synthesises_a_majority_and_preserves_each_voter_outcome() {
     .await;
 
     let mut app = survey_quorum_app(temp.path(), &server, fixture_key);
-    let completed = tokio::time::timeout(
-        std::time::Duration::from_secs(12),
-        app.run_quorum_fanout_turn(Instant::now(), survey_quorum_policy()),
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let completed = run_survey_quorum(&mut app, &server).await.unwrap();
     assert!(completed);
     assert_eq!(app.current_model, "custom:survey-summary");
     assert_eq!(App::extract_last_assistant_output(&app.messages), synthesis);
@@ -200,13 +211,7 @@ async fn quorum_keeps_failed_voters_and_skips_synthesis_without_a_majority() {
         .await;
 
     let mut app = survey_quorum_app(temp.path(), &server, fixture_key);
-    let err = tokio::time::timeout(
-        std::time::Duration::from_secs(12),
-        app.run_quorum_fanout_turn(Instant::now(), survey_quorum_policy()),
-    )
-    .await
-    .unwrap()
-    .unwrap_err();
+    let err = run_survey_quorum(&mut app, &server).await.unwrap_err();
     assert!(
         matches!(err, AgentError::LlmApi(ref message) if message.contains("required=2, got=1")),
         "{err}"
