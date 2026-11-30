@@ -1848,7 +1848,7 @@ pub async fn handle_cli_pairing(
                                 "  (plaintext output enabled via HERMES_ALLOW_SECRET_STDOUT=1)"
                             );
                         } else {
-                            println!("  Shared secret: {}", mask_secret_value(secret));
+                            println!("  Shared secret: {}", hermes_core::secret_values::mask_secret(secret));
                             println!(
                                 "  (set HERMES_ALLOW_SECRET_STDOUT=1 to reveal plaintext once)"
                             );
