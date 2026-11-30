@@ -293,6 +293,12 @@ mod tests {
         assert!(args.contains(&"user@example.com".to_string()));
         // `--` keeps a host that begins with `-` from being read as an option.
         assert_eq!(args[args.len() - 2..], ["--", "user@example.com"]);
+        // A changed host key is refused; only a host never seen is trusted.
+        let checking: Vec<_> = args
+            .iter()
+            .filter(|arg| arg.starts_with("StrictHostKeyChecking="))
+            .collect();
+        assert_eq!(checking, ["StrictHostKeyChecking=accept-new"]);
     }
 
     #[test]
