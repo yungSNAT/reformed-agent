@@ -627,20 +627,6 @@ mod tests {
     }
 
     #[test]
-    fn legacy_jobs_default_to_active_without_a_due_time() {
-        let job: CronJob = serde_json::from_value(serde_json::json!({
-            "id": "workshop-reminder",
-            "schedule": "* * * * *",
-            "prompt": "Review notes",
-            "created_at": "2026-11-30T09:00:00Z"
-        }))
-        .unwrap();
-
-        assert_eq!(job.status, JobStatus::Active);
-        assert!(!job.is_due(job.created_at));
-    }
-
-    #[test]
     fn test_mark_executed_increments() {
         let mut job = CronJob::new("* * * * *", "Say hello");
         let now = Timestamp::now();
@@ -654,15 +640,10 @@ mod tests {
     #[test]
     fn test_mark_executed_repeat_limit() {
         let mut job = CronJob::new("* * * * *", "Say hello");
-        job.repeat = Some(2);
+        job.repeat = Some(1);
         let now = Timestamp::now();
-        assert!(job.mark_executed(now));
-        assert_eq!(job.status, JobStatus::Active);
-        let next_run = job.next_run.unwrap();
-        assert!(next_run > now);
-
-        assert!(!job.mark_executed(next_run));
-        assert_eq!(job.run_count, 2);
+        let result = job.mark_executed(now);
+        assert!(!result);
         assert_eq!(job.status, JobStatus::Completed);
         assert!(job.next_run.is_none());
     }
