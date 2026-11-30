@@ -1,6 +1,6 @@
 use super::*;
 use std::io::Write;
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 
 #[test]
 fn a_process_outside_the_sessions_cannot_join_a_session_group() {
@@ -174,4 +174,66 @@ fn does_not_signal_a_pid_reused_after_its_start_time_check() {
     other.wait().unwrap();
     assert!(!stopped, "the process now at pid {pid} was stopped");
     assert_eq!(result, (Vec::new(), 1));
+}
+
+/// The test below, by the name the test binary takes.
+const FEW_DESCRIPTORS: &str =
+    "linux::tests::outsider::cleans_up_more_processes_than_the_runner_has_free_descriptors";
+
+#[test]
+fn cleans_up_more_processes_than_the_runner_has_free_descriptors() {
+    if std::env::var_os("SESSION_MEMORY_FEW_DESCRIPTORS").is_none() {
+        // Runs again with at most 64 descriptors, so the limit binds this test alone.
+        let status = std::process::Command::new("sh")
+            .args(["-c", "ulimit -n 64 && exec \"$0\" \"$@\""])
+            .arg(test_binary())
+            .args([FEW_DESCRIPTORS, "--exact", "--nocapture"])
+            .env("SESSION_MEMORY_FEW_DESCRIPTORS", "1")
+            .status()
+            .unwrap();
+        assert!(status.success(), "{status}");
+        return;
+    }
+    // Children of this test stand in for what the sessions left; each keeps its pid until reaped.
+    let mut children: Vec<_> = (0..100)
+        .map(|_| {
+            std::process::Command::new("sleep")
+                .arg("30")
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    let dir = tempfile::tempdir().unwrap();
+    let known = children
+        .iter()
+        .map(|child| {
+            let pid = child.id();
+            let stat = fs::read(format!("/proc/{pid}/stat")).unwrap();
+            let start = parse_stat(&String::from_utf8_lossy(&stat)).unwrap().start;
+            let entry = dir.path().join(pid.to_string());
+            fs::create_dir(&entry).unwrap();
+            fs::write(entry.join("stat"), &stat).unwrap();
+            (pid, start)
+        })
+        .collect();
+    let cleanup = clean_up(dir.path(), &[], known).map(|cleanup| cleanup.killed);
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let mut killed = 0;
+    for child in &mut children {
+        let status = loop {
+            match child.try_wait().unwrap() {
+                None if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                status => break status,
+            }
+        };
+        killed += usize::from(status.and_then(|status| status.signal()) == Some(9));
+        if status.is_none() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+    assert_eq!(cleanup.map_err(|error| error.to_string()), Ok(100));
+    assert_eq!(killed, 100);
 }

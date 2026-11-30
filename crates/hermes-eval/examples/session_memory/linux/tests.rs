@@ -97,6 +97,9 @@ fn session_client() {
         if role == "ghost" {
             return modes::ghost(&home);
         }
+        if role == "sweeper" {
+            return modes::sweep(&home);
+        }
         if role == "swarm" {
             // Forks a child every millisecond until it is stopped or killed, at most 2,000
             // times, so a cleanup that misses it cannot fill the process table.
@@ -151,6 +154,9 @@ fn session_client() {
         "reuse" => modes::reuse(&home, base_url),
         "early" => modes::early(&home, base_url),
         "burst" => modes::burst(&home, base_url),
+        "orphan" => modes::orphan(&home),
+        "steal" => modes::steal(&home, base_url),
+        "swap" => modes::swap(&home),
         _ => chat(base_url),
     }
 }
