@@ -1552,3 +1552,43 @@ async fn e2e_cli_run_limit_flags_run_no_cron_job() {
     });
     assert_eq!((requests.len(), cron.count()), (1, 0));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_run_limit_flags_refuse_cron_job_run() {
+    // The `cronjob` tool's `run` runs the job's own loop inside the tool call, which the
+    // limits do not count, so it is refused.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut job = hermes_cron::CronJob::new("0 * * * *", "count the egrets on the weir");
+    job.id = "e2e-run-limit-run".to_string();
+    fs::create_dir_all(dir.path().join("cron")).expect("cron dir");
+    fs::write(
+        dir.path().join("cron").join(format!("{}.json", job.id)),
+        serde_json::to_vec_pretty(&job).expect("job"),
+    )
+    .expect("write job");
+    let mut run = read_again_reply();
+    run["choices"][0]["message"]["tool_calls"][0]["function"] = serde_json::json!({
+        "name": "cronjob",
+        "arguments": "{\"action\":\"run\",\"id\":\"e2e-run-limit-run\"}"
+    });
+    let server = mock_provider(&dir, "", vec![(200, run), (200, oneshot_reply())]).await;
+    let mut command = oneshot_command(dir.path(), &[], &["--max-turns", "5"]);
+    let output = tokio::task::spawn_blocking(move || command.output().expect("run hermes"))
+        .await
+        .expect("join");
+    assert!(output.status.success(), "{output:?}");
+    let requests = server.received_requests().await.expect("recorded");
+    let bodies: Vec<_> = requests
+        .iter()
+        .map(|request| String::from_utf8_lossy(&request.body).into_owned())
+        .collect();
+    let cron = bodies
+        .iter()
+        .filter(|body| body.contains("count the egrets on the weir"));
+    assert_eq!((bodies.len(), cron.count()), (2, 0));
+    assert!(
+        bodies[1].contains("refused under --max-turns or --max-cost"),
+        "{}",
+        bodies[1]
+    );
+}
