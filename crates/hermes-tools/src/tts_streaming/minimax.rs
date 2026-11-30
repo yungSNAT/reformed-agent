@@ -134,11 +134,12 @@ impl MiniMaxTtsBackend {
         let api_key = self
             .api_key
             .as_ref()
-            .filter(|key| !key.trim().is_empty())
+            .map(|key| key.trim())
+            .filter(|key| !key.is_empty())
             .ok_or_else(|| ToolError::ExecutionFailed("MINIMAX_API_KEY not set".into()))?;
         let payload = self.build_payload(text, voice);
 
-        let resp = self
+        let mut resp = self
             .client
             .post(&self.base_url)
             .header("Content-Type", "application/json")
@@ -149,18 +150,29 @@ impl MiniMaxTtsBackend {
             .map_err(|e| ToolError::ExecutionFailed(format!("MiniMax request failed: {e}")))?;
 
         let status = resp.status();
-        let text = resp.text().await;
         if !status.is_success() {
+            const DETAIL_CHARS: usize = 500;
+            // Enough bytes for DETAIL_CHARS characters of 4 bytes, or for one whole
+            // key per 10 characters of "[REDACTED]", so no cut key reaches the detail.
+            let limit = DETAIL_CHARS * 4 + DETAIL_CHARS / 10 * api_key.len();
+            let mut body = Vec::new();
+            while body.len() < limit {
+                match resp.chunk().await {
+                    Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+                    _ => break,
+                }
+            }
             // The key is masked in case the endpoint echoes the Authorization header.
-            let text = text
-                .unwrap_or_default()
-                .replace(api_key.as_str(), "[REDACTED]");
-            let detail: String = text.chars().take(500).collect();
+            let detail: String = String::from_utf8_lossy(&body)
+                .replace(api_key, "[REDACTED]")
+                .chars()
+                .take(DETAIL_CHARS)
+                .collect();
             return Err(ToolError::ExecutionFailed(format!(
                 "MiniMax HTTP {status}: {detail}"
             )));
         }
-        let text = text.map_err(|e| {
+        let text = resp.text().await.map_err(|e| {
             ToolError::ExecutionFailed(format!("MiniMax response read failed: {e}"))
         })?;
         let body: Value = serde_json::from_str(&text)
