@@ -562,6 +562,15 @@
                 "streaming={streaming}",
             );
         }
+
+        for (_, name) in CALLS {
+            let tool = registry.get(name).expect("registered fixture tool");
+            assert_eq!(
+                (tool.handler)(serde_json::json!({})).expect("fixture tool succeeds"),
+                "tool ran"
+            );
+        }
+        assert_eq!(executions.load(Ordering::SeqCst), 2);
     }
 
     #[test]
