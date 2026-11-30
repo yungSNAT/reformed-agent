@@ -144,9 +144,12 @@ async fn official_catalog_prefers_index_locations_then_tries_repository_paths() 
         ("schedule", "optional-skills/schedule", 2),
         (" /official/record/ ", "skills/record", 4),
     ] {
-        let source = resolve_official_skill_source_from_catalog(requested, &OfficialCatalogFixture, || {
-            client.get(&index)
-        })
+        let source = resolve_official_skill_source_from_catalog(
+            requested,
+            &OfficialCatalogFixture,
+            &client,
+            &index,
+        )
         .await
         .unwrap();
         assert_eq!(source.repo, OFFICIAL_SKILLS_REPO);
@@ -159,9 +162,12 @@ async fn official_catalog_prefers_index_locations_then_tries_repository_paths() 
         );
     }
 
-    let missing = resolve_official_skill_source_from_catalog("missing", &OfficialCatalogFixture, || {
-        client.get(&index)
-    })
+    let missing = resolve_official_skill_source_from_catalog(
+        "missing",
+        &OfficialCatalogFixture,
+        &client,
+        &index,
+    )
     .await
     .unwrap_err();
     assert!(config_message(missing).contains("Official skill 'missing' not found"));
