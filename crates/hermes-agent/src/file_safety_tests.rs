@@ -1,0 +1,198 @@
+//! One test for each class of path upstream's `get_read_block_error` refuses.
+
+use super::*;
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    home: PathBuf,
+    outside: PathBuf,
+}
+
+fn fixture() -> Fixture {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let home = dir.path().join("home");
+    let outside = dir.path().join("project");
+    std::fs::create_dir_all(&home).expect("home");
+    std::fs::create_dir_all(&outside).expect("project");
+    Fixture {
+        _dir: dir,
+        home,
+        outside,
+    }
+}
+
+fn touch(path: &Path) -> &Path {
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("parents");
+    std::fs::write(path, "fixture").expect("write");
+    path
+}
+
+const FOLD_CASE: bool = cfg!(any(windows, target_os = "macos"));
+
+fn check(fx: &Fixture, path: &Path, fold_case: bool) -> Option<String> {
+    read_block_error_in(path, &fx.home, cfg!(windows), fold_case)
+}
+
+fn blocked(fx: &Fixture, path: &Path) -> String {
+    check(fx, path, FOLD_CASE).unwrap_or_else(|| panic!("{} must be refused", path.display()))
+}
+
+fn allowed(fx: &Fixture, path: &Path) {
+    let error = check(fx, path, FOLD_CASE);
+    assert_eq!(error, None, "{} must stay readable", path.display());
+}
+
+#[test]
+fn refuses_nt_namespace_prefixes_and_keeps_the_local_long_form() {
+    let fx = fixture();
+    for raw in [
+        r"\??\C:\notes.md",
+        r"\\.\PhysicalDrive0",
+        "//./pipe/fixture",
+        r"\\?\UNC\fixture-host\share\notes.md",
+        r"\\?\unc\fixture-host\share\notes.md",
+        r"\\?\GLOBALROOT\Device\HarddiskVolume1\notes.md",
+    ] {
+        let error = blocked(&fx, Path::new(raw));
+        assert!(error.contains("NT or device namespace"), "{raw}: {error}");
+    }
+    allowed(&fx, Path::new(r"\\?\C:\fixture\notes.md"));
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_device_and_process_files() {
+    let fx = fixture();
+    let paths = [
+        "/dev/zero",
+        "/dev/./urandom",
+        "/dev/stdin",
+        "/dev/fd/0",
+        "/proc/1/environ",
+        "/proc/1/task/1/mem",
+        "/proc/self/cmdline",
+    ];
+    for raw in paths {
+        let error = blocked(&fx, Path::new(raw));
+        assert!(error.contains("device or process file"), "{raw}: {error}");
+    }
+    allowed(&fx, Path::new("/dev/null"));
+}
+
+#[test]
+fn refuses_the_skills_hub_cache() {
+    let fx = fixture();
+    let cache = touch(&fx.home.join("skills").join(".hub").join("index.json")).to_path_buf();
+    assert!(blocked(&fx, &cache).contains("skills hub cache"));
+    allowed(
+        &fx,
+        touch(&fx.home.join("skills").join("mine").join("SKILL.md")),
+    );
+}
+
+#[test]
+fn refuses_each_credential_file_in_the_home_only() {
+    let fx = fixture();
+    for name in CREDENTIAL_FILES {
+        let path = touch(&home_path(&fx.home, name)).to_path_buf();
+        assert!(blocked(&fx, &path).contains("credential store"), "{name}");
+        if !name.starts_with(".env") {
+            allowed(&fx, touch(&home_path(&fx.outside, name)));
+        }
+    }
+}
+
+#[test]
+fn refuses_each_credential_tree_and_its_files() {
+    let fx = fixture();
+    for name in CREDENTIAL_DIRS {
+        let dir = home_path(&fx.home, name);
+        let file = touch(&dir.join("tokens.json")).to_path_buf();
+        assert!(blocked(&fx, &dir).contains("credential store"), "{name}");
+        assert!(blocked(&fx, &file).contains("credential store"), "{name}");
+    }
+    allowed(&fx, touch(&fx.home.join("vault-notes.md")));
+}
+
+#[test]
+fn refuses_project_env_files_anywhere_in_any_case() {
+    let fx = fixture();
+    let names = PROJECT_ENV_NAMES
+        .iter()
+        .copied()
+        .chain([".ENV", ".env.ſtaging"]);
+    for name in names {
+        let path = fx.outside.join(name);
+        assert!(blocked(&fx, &path).contains("environment file"), "{name}");
+    }
+    allowed(&fx, touch(&fx.outside.join(".env.example")));
+}
+
+#[test]
+fn credential_names_match_without_case_only_where_the_file_system_ignores_it() {
+    let fx = fixture();
+    let path = fx.home.join("MCP-Tokens").join("server.json");
+    let error = check(&fx, &path, true).expect("folded names match");
+    assert!(error.contains("credential store"), "{error}");
+    assert_eq!(check(&fx, &path, false), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_a_credential_store_reached_through_a_link() {
+    let fx = fixture();
+    touch(&fx.home.join("auth.json"));
+    let link = fx.outside.join("home-link");
+    std::os::unix::fs::symlink(&fx.home, &link).expect("symlink");
+    assert!(blocked(&fx, &link.join("auth.json")).contains("credential store"));
+}
+
+#[test]
+fn reads_a_loopback_admin_share_as_its_drive_path() {
+    for (raw, expected) in [
+        (
+            r"\\localhost\C$\Users\me\auth.json",
+            r"C:\Users\me\auth.json",
+        ),
+        (
+            r"\\127.0.0.1\c$\Users\me\auth.json",
+            r"c:\Users\me\auth.json",
+        ),
+        ("//[::1]/D$/me/auth.json", r"D:\me\auth.json"),
+    ] {
+        let local = local_drive_spelling(raw, true);
+        assert_eq!(local, PathBuf::from(expected), "{raw}");
+    }
+    assert_eq!(
+        local_drive_spelling(r"\\localhost\C$", true),
+        PathBuf::from(r"C:\")
+    );
+    for raw in [
+        r"\\fileserver\C$\notes.md",
+        r"\\localhost\share\notes.md",
+        r"\\localhost\1$\notes.md",
+    ] {
+        assert_eq!(local_drive_spelling(raw, true), PathBuf::from(raw), "{raw}");
+    }
+    let raw = r"\\localhost\C$\notes.md";
+    assert_eq!(local_drive_spelling(raw, false), PathBuf::from(raw));
+}
+
+#[cfg(windows)]
+#[test]
+fn refuses_a_credential_store_named_through_a_loopback_admin_share() {
+    let fx = fixture();
+    let auth = touch(&fx.home.join("auth.json")).to_path_buf();
+    let plain = std::fs::canonicalize(&auth).expect("canonical");
+    let plain = plain.to_string_lossy();
+    let plain = plain.strip_prefix(r"\\?\").unwrap_or(&plain);
+    let (drive, rest) = plain.split_once(':').expect("drive path");
+    let share = format!(r"\\localhost\{drive}${rest}");
+    assert!(blocked(&fx, Path::new(&share)).contains("credential store"));
+}
+
+#[test]
+fn the_default_home_is_the_configured_one() {
+    let relative = Path::new("notes-that-do-not-exist.md");
+    assert_eq!(read_block_error(relative), None);
+}
