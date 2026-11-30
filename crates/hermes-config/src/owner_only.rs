@@ -151,6 +151,7 @@ mod windows {
             let (mut present, mut defaulted) = (0, 0);
             // SAFETY: the descriptor is valid and the out pointers are live
             // locals; what they receive points into the descriptor.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             let ok = unsafe {
                 GetSecurityDescriptorOwner(self.0, &mut owner, &mut defaulted) != 0
                     && GetSecurityDescriptorDacl(self.0, &mut present, &mut dacl, &mut defaulted)
@@ -218,6 +219,7 @@ mod windows {
                 let mut size = ACL_SIZE_INFORMATION::default();
                 // SAFETY: `acl` is a valid ACL owned by a live descriptor and
                 // `size` a live buffer of the size passed.
+                // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
                 let ok = unsafe {
                     GetAclInformation(
                         acl,
@@ -300,6 +302,7 @@ mod windows {
         let mut buf = [0u64; 16];
         let mut len = 0u32;
         // SAFETY: `token` was opened above with TOKEN_QUERY; `buf` has the stated size.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let ok = unsafe {
             GetTokenInformation(
                 token,
@@ -358,6 +361,7 @@ mod windows {
     fn require_acls(file: &File) -> io::Result<()> {
         let mut flags = 0;
         // SAFETY: the handle and the flags buffer remain valid for the call.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let ok = unsafe {
             GetVolumeInformationByHandleW(
                 file.as_raw_handle(),
