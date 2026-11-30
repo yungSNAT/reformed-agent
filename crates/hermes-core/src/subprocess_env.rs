@@ -351,6 +351,26 @@ mod tests {
     }
 
     #[test]
+    fn model_facing_force_overrides_cannot_restore_a_kanban_binding() {
+        if std::env::var_os("REFORMED_TEST_CHILD").is_some() {
+            let env = hermes_subprocess_env_with_passthrough(&BTreeSet::new());
+            assert!(!env.contains_key("HERMES_KANBAN_TASK"));
+            assert_eq!(
+                env.get("OPENAI_API_KEY").map(String::as_str),
+                Some("fixture")
+            );
+            return;
+        }
+        assert!(passes_in_child(
+            "subprocess_env::tests::model_facing_force_overrides_cannot_restore_a_kanban_binding",
+            &[
+                ("_HERMES_FORCE_HERMES_KANBAN_TASK".into(), "fixture".into()),
+                ("_HERMES_FORCE_OPENAI_API_KEY".into(), "fixture".into()),
+            ],
+        ));
+    }
+
+    #[test]
     fn provider_keys_are_stripped_by_default() {
         let env = build(
             &[
