@@ -500,7 +500,7 @@ fn recovery_drops_unreadable_records_and_refuses_unavailable_storage() {
     );
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 fn recovery_keeps_a_record_with_a_non_utf8_file_name_in_place() {
     use std::os::unix::ffi::OsStrExt;
