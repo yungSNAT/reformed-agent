@@ -19,7 +19,9 @@ const PROJECT_ENV_NAMES: &[&str] = &[
     ".envrc",
 ];
 
-/// Credential files under the Hermes home.
+/// Credential files under the Hermes home. From `mcp_auth.json` on they are
+/// this fork's: MCP server tokens, the skills hub token, paired devices' shared
+/// secrets and the memory providers' API keys.
 const CREDENTIAL_FILES: &[&str] = &[
     "auth.json",
     "auth.json.corrupt",
@@ -39,10 +41,18 @@ const CREDENTIAL_FILES: &[&str] = &[
     "cache/bws_cache.enc.json",
     "cache/op_cache.json",
     "runtime/photon-sidecar.json",
+    "mcp_auth.json",
+    "hub_token",
+    "pairing.json",
+    "honcho.json",
+    "mem0.json",
+    "supermemory.json",
+    "openviking.json",
 ];
 
 /// Credential trees under the Hermes home. `auth` holds upstream's
-/// `auth/google_oauth.json` and this fork's `auth/tokens.json`.
+/// `auth/google_oauth.json` and this fork's `auth/tokens.json`; `weixin/accounts`
+/// holds this fork's WeChat bot tokens.
 const CREDENTIAL_DIRS: &[&str] = &[
     "auth",
     "mcp-tokens",
@@ -56,6 +66,7 @@ const CREDENTIAL_DIRS: &[&str] = &[
     "matrix/store",
     "platforms/matrix/store",
     "backend_migration",
+    "weixin/accounts",
 ];
 
 /// Device and descriptor files whose reads never end, block or make no sense.
@@ -116,7 +127,7 @@ fn read_block_error_in(
     if is_nt_namespace_path(&raw) {
         return Some(format!(
             "Access denied: {raw} uses a Windows NT or device namespace prefix \
-             (\\??\\, \\\\.\\, \\\\?\\UNC\\ or GLOBALROOT); use a normal absolute path."
+             (\\??\\, \\\\.\\ or \\\\?\\ other than a drive); use a normal absolute path."
         ));
     }
     let local = local_drive_spelling(&raw, windows);
@@ -124,7 +135,8 @@ fn read_block_error_in(
     let home = resolve(hermes_home);
     let key = |path: &Path| deny_key(path, fold_case);
     let target = key(&resolved);
-    let home_key = |name: &str| key(&home_path(&home, name));
+    // Resolved, so a store folder that links elsewhere is denied where it points.
+    let home_key = |name: &str| key(&resolve(&home_path(&home, name)));
     let under_home = |names: &[&str]| {
         names.iter().any(|name| {
             let base = home_key(name);
@@ -139,9 +151,10 @@ fn read_block_error_in(
         || CREDENTIAL_FILES.iter().any(|name| target == home_key(name))
     {
         "is a Hermes credential store and cannot be read directly."
-    } else if resolved
-        .file_name()
-        .is_some_and(|name| PROJECT_ENV_NAMES.contains(&fold(&name.to_string_lossy()).as_str()))
+    } else if !resolved.is_dir()
+        && resolved
+            .file_name()
+            .is_some_and(|name| PROJECT_ENV_NAMES.contains(&fold(&name.to_string_lossy()).as_str()))
     {
         "is a secret-bearing environment file; read .env.example instead."
     } else {
@@ -150,13 +163,15 @@ fn read_block_error_in(
     Some(format!("Access denied: {raw} {reason}"))
 }
 
+/// Every `\\?\` form but a drive (`\\?\C:\`) can reach the NT object namespace:
+/// `UNC\`, `GLOBAL\UNC\` and `GLOBALROOT\` a remote host, `PIPE\` a named pipe.
 fn is_nt_namespace_path(raw: &str) -> bool {
     let s = raw.replace('/', "\\");
     s.starts_with(r"\??\")
         || s.starts_with(r"\\.\")
         || s.strip_prefix(r"\\?\").is_some_and(|rest| {
-            let rest = rest.to_ascii_uppercase();
-            rest.starts_with(r"UNC\") || rest.starts_with(r"GLOBALROOT\")
+            !matches!(rest.as_bytes(), [letter, b':', tail @ ..]
+                if letter.is_ascii_alphabetic() && matches!(tail.first(), None | Some(b'\\')))
         })
 }
 
@@ -180,7 +195,8 @@ fn is_loopback_host(host: &str) -> bool {
         host.as_str(),
         "localhost" | "[::1]" | "0--1.ipv6-literal.net"
     ) || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
-        || std::env::var("COMPUTERNAME").is_ok_and(|name| host == name.to_ascii_lowercase())
+        || std::env::var("COMPUTERNAME")
+            .is_ok_and(|name| host.split('.').next() == Some(&*name.to_ascii_lowercase()))
 }
 
 fn resolve(path: &Path) -> PathBuf {
@@ -216,9 +232,13 @@ fn deny_key(path: &Path, fold_case: bool) -> String {
     }
 }
 
-/// Lower case, with the long s that APFS folds to `s`, as Python's `casefold`.
+/// Upper then lower case, which folds `ß`, `ſ` and the `ﬆ` ligature as Python's
+/// `casefold` does.
 fn fold(text: &str) -> String {
-    text.to_lowercase().replace('ſ', "s")
+    text.chars()
+        .flat_map(char::to_uppercase)
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 #[cfg(test)]

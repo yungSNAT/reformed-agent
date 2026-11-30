@@ -60,8 +60,9 @@ fn add_resource_refuses_process_files() {
 }
 
 fn zipped_names(dir: &Path) -> Vec<String> {
-    let (_, upload) = add_resource_payload_for_source(dir.to_str().expect("utf-8 path"), &json!({}))
-        .expect("payload");
+    let (_, upload) =
+        add_resource_payload_for_source(dir.to_str().expect("utf-8 path"), &json!({}))
+            .expect("payload");
     let zip_path = upload.expect("zip path");
     let mut archive =
         zip::ZipArchive::new(std::fs::File::open(&zip_path).expect("open zip")).expect("zip");
