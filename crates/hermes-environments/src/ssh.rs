@@ -47,7 +47,8 @@ impl SshBackend {
     fn build_ssh_args(&self) -> Vec<String> {
         let mut args = vec![
             "-o".to_string(),
-            "StrictHostKeyChecking=no".to_string(),
+            // Trust a new host's key on first contact, but refuse a changed one.
+            "StrictHostKeyChecking=accept-new".to_string(),
             "-o".to_string(),
             "BatchMode=yes".to_string(), // Non-interactive
             "-o".to_string(),
