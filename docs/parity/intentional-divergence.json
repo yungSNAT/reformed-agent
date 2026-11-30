@@ -218,7 +218,7 @@
       "ticket": 25,
       "last_reviewed": "2026-11-30",
       "review_date": "2027-02-28",
-      "rationale": "crates/hermes-http/src/dashboard_oidc.rs implements discovery, authorization code with PKCE and ID token verification for a self-hosted OIDC provider; the Rust runtime never loads Python dashboard auth plugins, so the upstream tree is reference-only.",
+      "rationale": "crates/hermes-http/src/dashboard_oidc.rs implements discovery, authorization code with PKCE and ID token verification for a self-hosted OIDC provider; the Rust runtime never loads Python dashboard auth plugins, so the upstream tree is reference-only. Known gaps against the upstream plugin: configuration comes from HERMES_DASHBOARD_OIDC_* environment variables only (no dashboard.oauth.self_hosted keys in config.yaml), HERMES_DASHBOARD_SESSION_SECRET (at least 16 bytes) is required, and there is no token refresh (authorization_code grant only).",
       "path_prefixes": [
         "plugins/dashboard_auth/self_hosted/"
       ]
