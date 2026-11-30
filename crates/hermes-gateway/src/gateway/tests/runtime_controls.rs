@@ -416,6 +416,45 @@ async fn gateway_model_switch_persists_default_and_applies_to_new_sessions() {
         .any(|(_, text)| text.contains("ctx model=Some(\"openrouter:zai/glm-5.2\")")));
 }
 
+async fn gateway_with_recorded_replies(config: GatewayConfig) -> (Gateway, Arc<TestAdapter>) {
+    let mut dm_manager = DmManager::with_pair_behavior();
+    dm_manager.authorize_user("user1");
+    let gateway = Gateway::new(
+        Arc::new(SessionManager::new(SessionConfig::default())),
+        dm_manager,
+        config,
+    );
+    let adapter = Arc::new(TestAdapter {
+        messages: Default::default(),
+    });
+    gateway.register_adapter("test", adapter.clone()).await;
+    (gateway, adapter)
+}
+
+#[tokio::test]
+async fn gateway_quick_alias_routes_to_builtin_command() {
+    let mut config = GatewayConfig::default();
+    config.quick_commands.insert(
+        "stat".into(),
+        QuickCommandConfig {
+            kind: "alias".into(),
+            target: Some("/status".into()),
+            ..Default::default()
+        },
+    );
+    let (gateway, adapter) = gateway_with_recorded_replies(config).await;
+
+    gateway
+        .route_message(&test_incoming("/stat"))
+        .await
+        .unwrap();
+
+    let replies = adapter.messages.lock().unwrap();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].0, "chat1");
+    assert!(replies[0].1.contains("Status information"));
+}
+
 #[tokio::test]
 async fn gateway_model_switch_remains_active_without_a_config_save() {
     let tmp = tempfile::tempdir().unwrap();
@@ -435,18 +474,7 @@ async fn gateway_model_switch_remains_active_without_a_config_save() {
             model_switch_preflight_warning: false,
             ..GatewayConfig::default()
         };
-        let session_mgr = Arc::new(SessionManager::new(SessionConfig::default()));
-        let mut dm_manager = DmManager::with_pair_behavior();
-        dm_manager.authorize_user("user1");
-        let gw = Gateway::new(session_mgr, dm_manager, cfg);
-        let sent = Arc::new(Mutex::new(Vec::new()));
-        gw.register_adapter(
-            "test",
-            Arc::new(TestAdapter {
-                messages: sent.clone(),
-            }),
-        )
-        .await;
+        let (gw, adapter) = gateway_with_recorded_replies(cfg).await;
 
         gw.route_message(&test_incoming("/model fixture-model --refresh"))
             .await
@@ -456,7 +484,7 @@ async fn gateway_model_switch_remains_active_without_a_config_save() {
             gw.default_model.read().await.as_deref(),
             Some("fixture-model")
         );
-        let sent = sent.lock().unwrap();
+        let sent = adapter.messages.lock().unwrap();
         assert_eq!(sent.len(), 1);
         assert!(sent[0].1.contains(notice), "{:?}", sent[0].1);
         assert!(sent[0].1.contains("Refresh flag accepted"));

@@ -633,38 +633,6 @@ async fn gateway_quick_exec_reports_timeout_and_missing_command() {
     assert!(missing.contains("no command defined"));
 }
 
-#[tokio::test]
-async fn gateway_quick_alias_routes_to_builtin_command() {
-    let session_mgr = Arc::new(SessionManager::new(SessionConfig::default()));
-    let mut dm_manager = DmManager::with_pair_behavior();
-    dm_manager.authorize_user("user1");
-    let mut cfg = GatewayConfig::default();
-    cfg.quick_commands.insert(
-        "stat".to_string(),
-        QuickCommandConfig {
-            kind: "alias".to_string(),
-            target: Some("/status".to_string()),
-            ..Default::default()
-        },
-    );
-    let gw = Gateway::new(session_mgr, dm_manager, cfg);
-    let sent = Arc::new(Mutex::new(Vec::new()));
-    gw.register_adapter(
-        "test",
-        Arc::new(TestAdapter {
-            messages: sent.clone(),
-        }),
-    )
-    .await;
-
-    gw.route_message(&test_incoming("/stat")).await.unwrap();
-
-    let sent = sent.lock().unwrap();
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].0, "chat1");
-    assert!(sent[0].1.contains("Status information"));
-}
-
 #[test]
 fn split_slash_command_normalizes_ios_dashes_in_args_only() {
     let (cmd, args) =
