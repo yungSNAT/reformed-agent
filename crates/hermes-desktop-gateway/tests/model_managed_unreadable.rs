@@ -12,6 +12,16 @@ use serde_json::{json, Value};
 
 const KEY_ENV: &str = "DESKTOP_MODEL_MANAGED_UNREADABLE_TEST_KEY";
 
+/// Starts a gateway whose `xiaomi` provider reads `KEY_ENV`, which the home `.env` sets, with
+/// `providers` added to the user configuration's `llm_providers`.
+async fn start_xiaomi(providers: &str) -> (tempfile::TempDir, Client, Seen) {
+    let yaml = format!(
+        "model: \"xiaomi:m\"\nllm_providers:\n  xiaomi:\n    base_url: BASE_URL\n    \
+         api_key_env: {KEY_ENV}\n{providers}"
+    );
+    start_home(&yaml, &format!("{KEY_ENV}=home-key\n")).await
+}
+
 /// Starts a gateway whose `xiaomi` provider reads `KEY_ENV`, which the home `.env` sets; sends
 /// `method` for `xiaomi`; answers the reply and the home `.env` after it.
 fn after(runtime: &tokio::runtime::Runtime, method: &str, params: Value) -> (Value, String) {
@@ -26,11 +36,7 @@ fn after_with(
     params: Value,
 ) -> (Value, String) {
     runtime.block_on(async {
-        let yaml = format!(
-            "model: \"xiaomi:m\"\nllm_providers:\n  xiaomi:\n    base_url: BASE_URL\n    \
-             api_key_env: {KEY_ENV}\n{providers}"
-        );
-        let (home, mut client, _) = start_home(&yaml, &format!("{KEY_ENV}=home-key\n")).await;
+        let (home, mut client, _) = start_xiaomi(providers).await;
         let reply = client.call(3, method, params).await;
         (reply, env_lines(home.path()))
     })
@@ -159,6 +165,31 @@ fn a_managed_env_or_config_yaml_that_cannot_be_read_refuses_the_save_and_the_dis
     std::fs::create_dir(&yaml).unwrap();
     assert_both_refused(&runtime, "config.yaml a folder", "config.yaml");
     reset(managed.path());
+
+    // A `config.yaml` start-up skipped and since rewritten into one naming the provider's key: as
+    // it now stands it loads, but start-up skipped it, so the key it sets takes over at the next
+    // restart and the save is refused.
+    for (case, text) in [
+        ("rewritten after a syntax error", "llm_providers: [\n"),
+        (
+            "rewritten after failing deserialisation",
+            "llm_providers: []\n",
+        ),
+    ] {
+        std::fs::write(&yaml, text).unwrap();
+        let (reply, home_env) = runtime.block_on(async {
+            let (home, mut client, _) = start_xiaomi("").await;
+            std::fs::write(&yaml, "llm_providers:\n  xiaomi:\n    api_key: corp-key\n").unwrap();
+            let save = json!({"slug": SAVED, "api_key": "user-key"});
+            let reply = client.call(3, "model.save_key", save).await;
+            (reply, env_lines(home.path()))
+        });
+        assert_eq!(code(&reply), 4003, "{case}: {reply}");
+        let message = reply["error"]["message"].as_str().unwrap();
+        assert!(message.contains("managed config.yaml"), "{case}: {reply}");
+        assert_eq!(home_env, format!("{KEY_ENV}=home-key\n"), "{case}");
+        reset(managed.path());
+    }
 
     // No read permission (root reads it regardless, so the case is skipped there).
     #[cfg(unix)]

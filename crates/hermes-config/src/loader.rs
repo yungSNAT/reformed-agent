@@ -1157,14 +1157,8 @@ pub fn load_config(home_dir: Option<&str>) -> Result<GatewayConfig, ConfigError>
     normalize_platform_aliases(&mut config);
     normalize_provider_secrets(&mut config);
 
-    let managed_overlay = load_managed_config_overlay_json();
-    MANAGED_CONFIG_SKIPPED.store(
-        managed_overlay.is_none()
-            && managed_scope_dir()
-                .is_some_and(|dir| crate::managed_config::managed_config_yaml(&dir).is_err()),
-        Ordering::Relaxed,
-    );
-    if let Some(overlay) = &managed_overlay {
+    // Each path stores the record once, so no reader sees `false` for a file being skipped.
+    if let Some(overlay) = &load_managed_config_overlay_json() {
         let mut managed_config = config.clone();
         let applied = apply_managed_config_overlay(&mut managed_config, overlay).and_then(|()| {
             normalize_platform_aliases(&mut managed_config);
@@ -1173,6 +1167,7 @@ pub fn load_config(home_dir: Option<&str>) -> Result<GatewayConfig, ConfigError>
         });
         match applied {
             Ok(()) => {
+                MANAGED_CONFIG_SKIPPED.store(false, Ordering::Relaxed);
                 config = managed_config;
                 bridge_managed_overlay_to_env(&config, overlay);
             }
@@ -1181,6 +1176,12 @@ pub fn load_config(home_dir: Option<&str>) -> Result<GatewayConfig, ConfigError>
                 skip_unloadable_config("the managed scope config overlay", Some(overlay), &err)?
             }
         }
+    } else {
+        MANAGED_CONFIG_SKIPPED.store(
+            managed_scope_dir()
+                .is_some_and(|dir| crate::managed_config::managed_config_yaml(&dir).is_err()),
+            Ordering::Relaxed,
+        );
     }
 
     // Record the effective home dir
