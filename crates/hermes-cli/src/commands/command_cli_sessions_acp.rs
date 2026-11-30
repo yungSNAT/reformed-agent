@@ -2188,8 +2188,10 @@ mod sessions_default_action_tests {
     use super::default_sessions_action;
 
     #[test]
-    fn no_action_browses_on_a_terminal_and_lists_off_one() {
-        assert_eq!(default_sessions_action(true), "browse");
-        assert_eq!(default_sessions_action(false), "list");
+    fn no_action_browses_only_when_stdin_and_stdout_are_terminals() {
+        assert_eq!(default_sessions_action(true, true), "browse");
+        assert_eq!(default_sessions_action(false, true), "list");
+        assert_eq!(default_sessions_action(true, false), "list");
+        assert_eq!(default_sessions_action(false, false), "list");
     }
 }
