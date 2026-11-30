@@ -156,7 +156,8 @@ pub(crate) fn run_git_fixture_in_child(module: &str, test: &str) -> bool {
     let home = tempfile::tempdir().unwrap();
     let mut child = Command::new(std::env::current_exe().unwrap());
     for (key, _) in std::env::vars_os() {
-        if key.to_string_lossy().to_ascii_uppercase().starts_with("GIT_") {
+        let key_uppercase = key.to_string_lossy().to_ascii_uppercase();
+        if key_uppercase.starts_with("GIT_") {
             child.env_remove(key);
         }
     }
