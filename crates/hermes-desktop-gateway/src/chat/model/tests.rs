@@ -671,6 +671,31 @@ fn a_route_never_adds_the_entry_the_turns_provider_reads_under_its_runtime_name(
 }
 
 #[test]
+fn identical_routes_the_turns_entry_serves_are_treated_alike() {
+    // As above with a second `kimi` route: it reads what the first reads, so it is kept too.
+    let kimi = [
+        "KIMI_API_KEY",
+        "KIMI_CODING_API_KEY",
+        "KIMI_CN_API_KEY",
+        "MOONSHOT_API_KEY",
+    ];
+    if !unset(&kimi) {
+        return;
+    }
+    let mut config = GatewayConfig {
+        fallback_models: vec!["kimi:x".into(), "kimi:y".into()],
+        ..GatewayConfig::default()
+    };
+    let entry = serde_json::from_value(json!({})).unwrap();
+    config.llm_providers.insert("Kimi-Coding-CN".into(), entry);
+    let chat = Chat::new(config);
+    chat.keys.set("KIMI_CN_API_KEY", Some("cn-key".into()));
+    chat.keys.set("KIMI_API_KEY", Some("route-key".into()));
+    let config = chat.turn_config("kimi-coding-cn:m").unwrap();
+    assert_eq!(config.fallback_models, ["kimi:x", "kimi:y"]);
+}
+
+#[test]
 fn a_route_the_agent_loop_may_send_to_another_entry_is_dropped() {
     // The agent loop takes `kimi-coding` (its profile id) or `moonshot` before
     // `Kimi-Coding-CN` for the `kimi` route; no route refreshed that entry, so it would send
