@@ -144,6 +144,46 @@ pub(crate) fn python_lines(text: &str) -> impl Iterator<Item = &str> {
     ])
 }
 
+#[cfg(test)]
+pub(crate) fn run_git_fixture_in_child(module: &str, test: &str) -> bool {
+    const FIXTURE: &str = "HERMES_PARITY_GIT_FIXTURE";
+    let (_, module) = module.split_once("::").unwrap();
+    let name = format!("{module}::{test}");
+    if std::env::var_os(FIXTURE).as_deref() == Some(std::ffi::OsStr::new(&name)) {
+        return false;
+    }
+
+    let home = tempfile::tempdir().unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("GIT_") {
+            child.env_remove(key);
+        }
+    }
+    let output = child
+        .args(["--exact", &name])
+        .env(FIXTURE, &name)
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .env("XDG_CONFIG_HOME", home.path())
+        .env("GIT_CONFIG_GLOBAL", home.path().join("gitconfig"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_ALLOW_PROTOCOL", "file")
+        .env("GIT_AUTHOR_NAME", "Report Fixture")
+        .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+        .env("GIT_COMMITTER_NAME", "Report Fixture")
+        .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("running 1 test"),
+        "Git fixture {name} failed:\n{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    true
+}
+
 pub(crate) fn python_words(text: &str) -> impl Iterator<Item = &str> {
     text.split(|ch: char| ch.is_whitespace() || matches!(ch, '\u{1c}'..='\u{1f}'))
         .filter(|word| !word.is_empty())

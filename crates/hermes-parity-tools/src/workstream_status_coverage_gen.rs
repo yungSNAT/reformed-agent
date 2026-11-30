@@ -217,6 +217,13 @@ fn render_markdown_lists_all_workstreams() {
 
 #[test]
 fn offline_workstream_report_counts_local_and_upstream_skills() {
+    if crate::git::run_git_fixture_in_child(
+        module_path!(),
+        "offline_workstream_report_counts_local_and_upstream_skills",
+    ) {
+        return;
+    }
+
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     for path in [
@@ -241,19 +248,7 @@ fn offline_workstream_report_counts_local_and_upstream_skills() {
     git_text(root, &["add", "--", "optional-skills"], true).unwrap();
     git_text(
         root,
-        &[
-            "-c",
-            "user.name=Coverage Fixture",
-            "-c",
-            "user.email=coverage-fixture@example.invalid",
-            "-c",
-            "core.hooksPath=.git/hooks",
-            "commit",
-            "--no-gpg-sign",
-            "--quiet",
-            "-m",
-            "Add an upstream skill fixture",
-        ],
+        &["commit", "--quiet", "-m", "Add an upstream skill fixture"],
         true,
     )
     .unwrap();
