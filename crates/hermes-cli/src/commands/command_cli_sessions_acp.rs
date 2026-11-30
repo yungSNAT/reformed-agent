@@ -894,10 +894,10 @@ fn render_prune_preview(candidates: &[SessionSnapshotEntry]) -> String {
     )
 }
 
-/// The action `hermes sessions` runs when given none: the browser on a
-/// terminal, else `list` (upstream v0.23.5).
-fn default_sessions_action(on_terminal: bool) -> &'static str {
-    if on_terminal {
+/// The action `hermes sessions` runs when given none: `browse` when stdin and
+/// stdout are both terminals, else `list` (upstream v0.23.5).
+fn default_sessions_action(stdin_is_terminal: bool, stdout_is_terminal: bool) -> &'static str {
+    if stdin_is_terminal && stdout_is_terminal {
         "browse"
     } else {
         "list"
@@ -924,11 +924,13 @@ pub async fn handle_cli_sessions(
         older_than,
     } = options;
 
-    let on_terminal = std::io::IsTerminal::is_terminal(&std::io::stdout());
-    match action
-        .as_deref()
-        .unwrap_or_else(|| default_sessions_action(on_terminal))
-    {
+    match action.as_deref().unwrap_or_else(|| {
+        use std::io::IsTerminal;
+        default_sessions_action(
+            std::io::stdin().is_terminal(),
+            std::io::stdout().is_terminal(),
+        )
+    }) {
         "list" => {
             if !sessions_dir.exists() {
                 println!("No sessions directory found.");
