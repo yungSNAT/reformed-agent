@@ -796,6 +796,10 @@ mod tests {
         assert!(manager.should_split(long));
         let chunks = manager.split_content(long);
         assert_eq!(chunks, ["abc\n", "defghij\n", "klmn"]);
+        assert_eq!(
+            manager.split_content("abcdefghij\nklmnopqrst"),
+            ["abcdefghij", "\n", "klmnopqrst"]
+        );
     }
 
     // -- StreamConsumer -----------------------------------------------------
