@@ -968,18 +968,38 @@ fn test_execute_command_force_prefix_reinjects_blocked_var() {
 #[test]
 fn force_prefix_never_reinjects_a_kanban_binding() {
     let _lock = lock_env();
-    let _bound = EnvGuard::set("HERMES_KANBAN_TASK", "K-0001");
-    let _forced = EnvGuard::set("_HERMES_FORCE_HERMES_KANBAN_TASK", "K-0002");
+    let (task, scope, force_task, force_scope) = if cfg!(windows) {
+        (
+            "Hermes_Kanban_Task",
+            "Hermes_Kanban_Worker_Scope",
+            "_HERMES_FORCE_Hermes_Kanban_Task",
+            "_HERMES_FORCE_Hermes_Kanban_Worker_Scope",
+        )
+    } else {
+        assert!(!should_strip_subprocess_env("Hermes_Kanban_Task"));
+        (
+            "HERMES_KANBAN_TASK",
+            "HERMES_KANBAN_WORKER_SCOPE",
+            "_HERMES_FORCE_HERMES_KANBAN_TASK",
+            "_HERMES_FORCE_HERMES_KANBAN_WORKER_SCOPE",
+        )
+    };
+    let _bound = EnvGuard::set(task, "K-0001");
+    let _scope = EnvGuard::set(scope, "main/K-0001");
+    let _forced = EnvGuard::set(force_task, "K-0002");
+    let _forced_scope = EnvGuard::set(force_scope, "main/K-0002");
     let mut cmd = TokioCommand::new("true");
-    scrub_subprocess_env(&mut cmd, &[]);
+    scrub_subprocess_env(&mut cmd, &[task.to_owned(), scope.to_owned()]);
     let env = |name: &str| {
         cmd.as_std()
             .get_envs()
             .find(|(key, _)| *key == name)
             .map(|(_, value)| value.map(|value| value.to_string_lossy().into_owned()))
     };
-    assert_eq!(env("HERMES_KANBAN_TASK"), Some(None));
-    assert_eq!(env("_HERMES_FORCE_HERMES_KANBAN_TASK"), Some(None));
+    assert_eq!(env(task), Some(None));
+    assert_eq!(env(scope), None, "scope must stay inherited");
+    assert_eq!(env(force_task), Some(None));
+    assert_eq!(env(force_scope), Some(None));
     assert_eq!(env("HERMES_SUBPROCESS_FORCE_TARGETS"), Some(None));
 }
 
