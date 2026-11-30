@@ -237,7 +237,7 @@ fn offline_workstream_report_counts_local_and_upstream_skills() {
     write_parity_files(&parity, r#"{"items":[]}"#);
     fs::write(parity.join("intentional-divergence.json"), "{}").unwrap();
 
-    git_text(root, &["init", "--quiet"], true).unwrap();
+    git_text(root, &["init", "--quiet", "--template="], true).unwrap();
     git_text(root, &["add", "--", "optional-skills"], true).unwrap();
     git_text(
         root,
@@ -247,8 +247,9 @@ fn offline_workstream_report_counts_local_and_upstream_skills() {
             "-c",
             "user.email=coverage-fixture@example.invalid",
             "-c",
-            "commit.gpgsign=false",
+            "core.hooksPath=.git/hooks",
             "commit",
+            "--no-gpg-sign",
             "--quiet",
             "-m",
             "Add an upstream skill fixture",
