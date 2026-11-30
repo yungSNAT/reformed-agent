@@ -156,6 +156,17 @@ fn a_past_review_date_is_overdue() {
 }
 
 #[test]
+fn invalid_last_reviewed_date_is_an_error() {
+    let row = validate_item(
+        &item(json!({"last_reviewed": "2026-02-30"})),
+        &BTreeSet::new(),
+        today(),
+    );
+    assert!(py::dumps(row.get("errors").unwrap(), None, false)
+        .contains("last_reviewed must be ISO-8601 date (YYYY-MM-DD)"));
+}
+
+#[test]
 fn registry_path_is_reported_relative_to_the_repository() {
     let root = Path::new("/tmp/repo");
     assert_eq!(
@@ -177,6 +188,62 @@ fn the_committed_report_names_the_registry_by_its_repository_path() {
         report.get("divergence_file"),
         Some(&Py::from("docs/parity/intentional-divergence.json"))
     );
+}
+
+#[test]
+fn an_empty_registry_validates_against_a_local_upstream() {
+    use crate::git::git_checked;
+
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    git_checked(
+        root,
+        &["init", "--quiet", "--initial-branch=fixture", "--template="],
+    )
+    .unwrap();
+    std::fs::write(root.join("guide.md"), "Fixture documentation\n").unwrap();
+    git_checked(root, &["add", "--", "guide.md"]).unwrap();
+    git_checked(
+        root,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "core.hooksPath=.git/hooks",
+            "commit",
+            "--no-gpg-sign",
+            "--quiet",
+            "-m",
+            "Add fixture documentation",
+        ],
+    )
+    .unwrap();
+    std::fs::write(root.join("registry.json"), "{}\n").unwrap();
+
+    let root_path = root.to_str().unwrap().to_owned();
+    let exit_code = run(DivergenceArgs {
+        repo_root: root_path.clone(),
+        divergence_file: "registry.json".to_owned(),
+        upstream_remote: "upstream".to_owned(),
+        upstream_url: root_path,
+        upstream_ref: "upstream/fixture".to_owned(),
+        no_fetch: false,
+        output_json: "reports/validation.json".to_owned(),
+        check: true,
+        allow_warnings: false,
+    })
+    .unwrap();
+
+    let report: Value =
+        serde_json::from_slice(&std::fs::read(root.join("reports/validation.json")).unwrap())
+            .unwrap();
+    assert_eq!(exit_code, 0);
+    assert_eq!(report["divergence_file"], "registry.json");
+    assert_eq!(report["summary"]["items"], 0);
+    assert_eq!(report["summary"]["local_paths"], 1);
+    assert_eq!(report["summary"]["upstream_paths"], 1);
 }
 
 #[test]
