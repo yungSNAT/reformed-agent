@@ -227,6 +227,16 @@ fn a_managed_env_or_config_yaml_that_cannot_be_read_refuses_the_save_and_the_dis
             "max_turns: 5\n",
             "llm_providers:\n  XIAOMI:\n    api_key: corp-key\n",
         ),
+        (
+            "applied, then naming a variable outside the provider's",
+            "max_turns: 5\n",
+            "llm_providers:\n  xiaomi:\n    api_key_env: CORP_XIAOMI_KEY\n",
+        ),
+        (
+            "applied, then writing out the value of the provider's variable",
+            "max_turns: 5\n",
+            "llm_providers:\n  xiaomi:\n    api_key: home-key\n",
+        ),
     ] {
         for (method, params) in methods() {
             let (reply, home_env) = after_rewrite(&runtime, &yaml, (before, now), (method, params));
@@ -239,6 +249,28 @@ fn a_managed_env_or_config_yaml_that_cannot_be_read_refuses_the_save_and_the_dis
             reset(managed.path());
         }
     }
+
+    // Rewritten to set the key under `kimi`, the runtime name of `kimi-coding`, which a
+    // `kimi-coding` turn reads: a save for `kimi-coding` is refused.
+    let (reply, home_env) = after_rewrite(
+        &runtime,
+        &yaml,
+        (
+            "max_turns: 5\n",
+            "llm_providers:\n  kimi:\n    api_key: corp-key\n",
+        ),
+        (
+            "model.save_key",
+            json!({"slug": "kimi-coding", "api_key": "user-key"}),
+        ),
+    );
+    assert_refused(
+        "applied naming the runtime name",
+        &reply,
+        &home_env,
+        "config.yaml",
+    );
+    reset(managed.path());
 
     // Rewritten to take the key from the provider's own variable: the save still goes through.
     let [save, _] = methods();
