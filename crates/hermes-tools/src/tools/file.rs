@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 
 use hermes_core::{tool_schema, JsonSchema, TerminalBackend, ToolError, ToolHandler, ToolSchema};
 
+use std::collections::BinaryHeap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -202,9 +203,6 @@ const DIR_LISTING_MAX_ENTRIES: usize = 500;
 /// `directory_listing`): directories first, then by name, capped at
 /// [`DIR_LISTING_MAX_ENTRIES`] and at the read budget in whole rows.
 fn local_directory_listing(path: &str) -> Option<String> {
-    if crate::terminal_requirements::non_local_terminal_backend().is_some() {
-        return None;
-    }
     let dir = crate::credential_guard::local_write_path(Path::new(path))?;
     let entries = std::fs::read_dir(&dir).ok()?;
     // The caller's guard judged the path as written; `.` or a link can lead into
@@ -212,58 +210,67 @@ fn local_directory_listing(path: &str) -> Option<String> {
     if CredentialGuard::new().is_protected_file(&std::fs::canonicalize(&dir).ok()?) {
         return None;
     }
-    let mut items: Vec<(bool, String, String)> = entries
-        .filter_map(|entry| {
-            let entry = entry.ok()?;
-            let meta = entry.metadata().ok()?;
-            let key = entry.file_name().to_string_lossy().into_owned();
-            let mut name = key.clone();
-            if meta.is_dir() {
-                name.push('/');
-            } else if meta.is_symlink() {
-                let target = std::fs::read_link(entry.path());
-                let target = target.map_or_else(|_| "?".into(), |t| t.display().to_string());
-                name = format!("{name} -> {target}");
-            }
-            if name.chars().any(char::is_control) {
-                // A newline in a name must not split one entry over two rows.
-                name = format!("{name:?}");
-            }
-            let mtime = meta
-                .modified()
-                .ok()
-                .and_then(|t| jiff::Timestamp::try_from(t).ok())
-                .map(|t| {
-                    t.to_zoned(jiff::tz::TimeZone::system())
-                        .strftime("%Y-%m-%d %H:%M")
-                        .to_string()
-                })
-                .unwrap_or_default();
-            let row = format!("{:>10}  {mtime}  {name}", meta.len());
-            Some((meta.is_dir(), key, row))
-        })
-        .collect();
-    items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-    let dirs = items.iter().filter(|(is_dir, ..)| *is_dir).count();
+    // Count the whole directory, keeping only the first page in display order.
+    let mut first = BinaryHeap::with_capacity(DIR_LISTING_MAX_ENTRIES);
+    let (mut total, mut dirs) = (0, 0);
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        let is_dir = file_type.is_dir();
+        let name = entry.file_name();
+        let rank = (!is_dir, name.to_string_lossy().into_owned(), name);
+        total += 1;
+        dirs += usize::from(is_dir);
+        if first.len() < DIR_LISTING_MAX_ENTRIES {
+            first.push(rank);
+        } else if let Some(mut last) = first.peek_mut().filter(|last| rank < **last) {
+            *last = rank;
+        }
+    }
     let mut listing = format!(
-        "{}: {} entries ({dirs} dirs, {} other). size  mtime  name",
+        "{}: {total} entries ({dirs} dirs, {} other). size  mtime  name",
         dir.display(),
-        items.len(),
-        items.len() - dirs
+        total - dirs
     );
     let mut shown = 0;
-    for (.., row) in items.iter().take(DIR_LISTING_MAX_ENTRIES) {
+    for (_, mut name, file_name) in first.into_sorted_vec() {
+        let path = dir.join(file_name);
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.is_dir() {
+            name.push('/');
+        } else if meta.is_symlink() {
+            let target = std::fs::read_link(&path);
+            let target = target.map_or_else(|_| "?".into(), |t| t.display().to_string());
+            name = format!("{name} -> {target}");
+        }
+        if name.chars().any(char::is_control) {
+            // A newline in a name must not split one entry over two rows.
+            name = format!("{name:?}");
+        }
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| jiff::Timestamp::try_from(t).ok())
+            .map(|t| {
+                t.to_zoned(jiff::tz::TimeZone::system())
+                    .strftime("%Y-%m-%d %H:%M")
+                    .to_string()
+            })
+            .unwrap_or_default();
+        let row = format!("{:>10}  {mtime}  {name}", meta.len());
         if listing.len() + 1 + row.len() > DEFAULT_MAX_READ_CHARS {
             break;
         }
         listing.push('\n');
-        listing.push_str(row);
+        listing.push_str(&row);
         shown += 1;
     }
-    if shown < items.len() {
+    if shown < total {
         listing.push_str(&format!(
-            "\nShowing {shown} of {} entries. Use search_files with target='files' and a glob to narrow it.",
-            items.len()
+            "\nShowing {shown} of {total} entries. Use search_files with target='files' and a glob to narrow it."
         ));
     }
     Some(listing)
@@ -340,8 +347,14 @@ impl ToolHandler for ReadFileHandler {
 
         CredentialGuard::new().check_read_access(Path::new(path))?;
 
-        if let Some(listing) = local_directory_listing(path) {
-            return Ok(listing);
+        if crate::terminal_requirements::non_local_terminal_backend().is_none() {
+            let local_path = path.to_owned();
+            let listing = tokio::task::spawn_blocking(move || local_directory_listing(&local_path))
+                .await
+                .map_err(|error| ToolError::ExecutionFailed(error.to_string()))?;
+            if let Some(listing) = listing {
+                return Ok(listing);
+            }
         }
 
         let unbounded = params.get("limit").is_none();
@@ -1289,13 +1302,18 @@ mod tests {
     #[test]
     fn a_long_listing_stops_at_its_entry_cap() {
         let tmp = tempfile::tempdir().unwrap();
-        for i in 0..=DIR_LISTING_MAX_ENTRIES {
+        for i in (0..=DIR_LISTING_MAX_ENTRIES).rev() {
             std::fs::write(tmp.path().join(format!("f{i:04}")), "").unwrap();
         }
+        std::fs::create_dir(tmp.path().join("zsub")).unwrap();
         let listing = read_on(None, json!({ "path": tmp.path().to_str().unwrap() })).unwrap();
-        assert_eq!(listing.lines().count(), DIR_LISTING_MAX_ENTRIES + 2);
+        let rows: Vec<_> = listing.lines().collect();
+        assert_eq!(rows.len(), DIR_LISTING_MAX_ENTRIES + 2);
+        assert!(rows[1].ends_with("  zsub/"));
+        assert!(rows[2].ends_with("  f0000"));
+        assert!(rows[DIR_LISTING_MAX_ENTRIES].ends_with("  f0498"));
         assert!(listing.ends_with(
-            "\nShowing 500 of 501 entries. Use search_files with target='files' and a glob to narrow it."
+            "\nShowing 500 of 502 entries. Use search_files with target='files' and a glob to narrow it."
         ));
     }
 
