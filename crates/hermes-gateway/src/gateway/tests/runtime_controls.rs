@@ -417,6 +417,65 @@ async fn gateway_model_switch_persists_default_and_applies_to_new_sessions() {
 }
 
 #[tokio::test]
+async fn gateway_model_switch_remains_active_without_a_config_save() {
+    let tmp = tempfile::tempdir().unwrap();
+    let invalid_config = tmp.path().join("config.yaml");
+    let invalid_yaml = b"model: [\n";
+    std::fs::write(&invalid_config, invalid_yaml).unwrap();
+
+    for (config_path, notice) in [
+        (None, "no config path was configured"),
+        (
+            Some(invalid_config.to_string_lossy().into_owned()),
+            "Config save failed",
+        ),
+    ] {
+        let cfg = GatewayConfig {
+            model_switch_config_path: config_path,
+            model_switch_preflight_warning: false,
+            ..GatewayConfig::default()
+        };
+        let session_mgr = Arc::new(SessionManager::new(SessionConfig::default()));
+        let mut dm_manager = DmManager::with_pair_behavior();
+        dm_manager.authorize_user("user1");
+        let gw = Gateway::new(session_mgr, dm_manager, cfg);
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        gw.register_adapter(
+            "test",
+            Arc::new(TestAdapter {
+                messages: sent.clone(),
+            }),
+        )
+        .await;
+
+        gw.route_message(&IncomingMessage {
+            platform: "test".into(),
+            chat_id: "chat1".into(),
+            user_id: "user1".into(),
+            text: "/model fixture-model --refresh".into(),
+            message_id: None,
+            thread_id: None,
+            is_dm: true,
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(
+            gw.default_model.read().await.as_deref(),
+            Some("fixture-model")
+        );
+        let sent = sent.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].1.contains(notice), "{:?}", sent[0].1);
+        assert!(sent[0].1.contains("Refresh flag accepted"));
+    }
+    assert_eq!(
+        std::fs::read(invalid_config).unwrap().as_slice(),
+        invalid_yaml
+    );
+}
+
+#[tokio::test]
 async fn gateway_model_switch_session_scope_does_not_persist_and_warns_on_large_context() {
     let tmp = tempfile::tempdir().unwrap();
     let config_path = tmp.path().join("config.yaml");

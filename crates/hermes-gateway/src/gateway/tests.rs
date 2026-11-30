@@ -636,7 +636,8 @@ async fn gateway_quick_exec_reports_timeout_and_missing_command() {
 #[tokio::test]
 async fn gateway_quick_alias_routes_to_builtin_command() {
     let session_mgr = Arc::new(SessionManager::new(SessionConfig::default()));
-    let dm_manager = DmManager::with_pair_behavior();
+    let mut dm_manager = DmManager::with_pair_behavior();
+    dm_manager.authorize_user("user1");
     let mut cfg = GatewayConfig::default();
     cfg.quick_commands.insert(
         "stat".to_string(),
@@ -647,14 +648,31 @@ async fn gateway_quick_alias_routes_to_builtin_command() {
         },
     );
     let gw = Gateway::new(session_mgr, dm_manager, cfg);
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    gw.register_adapter(
+        "test",
+        Arc::new(TestAdapter {
+            messages: sent.clone(),
+        }),
+    )
+    .await;
 
-    let reply = gw
-        .resolve_quick_command("/stat")
-        .await
-        .expect("alias command")
-        .expect("alias reply");
+    gw.route_message(&IncomingMessage {
+        platform: "test".into(),
+        chat_id: "chat1".into(),
+        user_id: "user1".into(),
+        text: "/stat".into(),
+        message_id: None,
+        thread_id: None,
+        is_dm: true,
+    })
+    .await
+    .unwrap();
 
-    assert!(reply.contains("Status information"));
+    let sent = sent.lock().unwrap();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, "chat1");
+    assert!(sent[0].1.contains("Status information"));
 }
 
 #[test]
