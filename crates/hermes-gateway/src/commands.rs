@@ -954,10 +954,8 @@ mod tests {
 
     #[test]
     fn test_new_command() {
-        assert_matches!(
-            handle_command("/new"),
-            GatewayCommandResult::ResetSession(_)
-        );
+        let new_session = handle_command("/new");
+        assert_matches!(new_session, GatewayCommandResult::ResetSession(_));
     }
 
     #[test]
@@ -1033,15 +1031,17 @@ mod tests {
 
     #[test]
     fn test_start_noop_and_fast_service_tier() {
+        use GatewayCommandResult::SwitchFast;
+
         assert_matches!(handle_command("/start"), GatewayCommandResult::Noop);
         assert_matches!(
             handle_command("/fast"),
-            GatewayCommandResult::SwitchFast { service_tier, .. }
-                if service_tier.as_deref() == Some("priority")
+            SwitchFast { service_tier, .. } if service_tier.as_deref() == Some("priority")
         );
+        let fast_off = handle_command("/fast off");
         assert_matches!(
-            handle_command("/fast off"),
-            GatewayCommandResult::SwitchFast {
+            fast_off,
+            SwitchFast {
                 service_tier: None,
                 ..
             }
@@ -1086,11 +1086,8 @@ mod tests {
     #[test]
     fn test_reload_skills_command() {
         for command in ["/reload-skills", "/reload_skills"] {
-            assert_matches!(
-                handle_command(command),
-                GatewayCommandResult::ReloadSkills,
-                "{command}"
-            );
+            let reload = handle_command(command);
+            assert_matches!(reload, GatewayCommandResult::ReloadSkills, "{command}");
         }
     }
 
@@ -1361,10 +1358,10 @@ mod tests {
 
     #[test]
     fn test_sessions_and_budget_and_insights() {
-        assert_matches!(
-            handle_command("/sessions"),
-            GatewayCommandResult::ListSessions
-        );
+        use GatewayCommandResult::ShowBudget;
+
+        let sessions = handle_command("/sessions");
+        assert_matches!(sessions, GatewayCommandResult::ListSessions);
         for (command, expected) in [
             ("/sessions search an94", "an94"),
             ("/sessions find AN-94 build", "AN-94 build"),
@@ -1389,13 +1386,11 @@ mod tests {
                 "{command}"
             );
         }
-        assert_matches!(
-            handle_command("/budget"),
-            GatewayCommandResult::ShowBudget { new_budget: None }
-        );
+        let budget = handle_command("/budget");
+        assert_matches!(budget, ShowBudget { new_budget: None });
         assert_matches!(
             handle_command("/budget 12.5"),
-            GatewayCommandResult::ShowBudget { new_budget } if new_budget == Some(12.5)
+            ShowBudget { new_budget } if new_budget == Some(12.5)
         );
         for command in ["/budget -1", "/budget nan"] {
             assert_matches!(
@@ -1404,9 +1399,7 @@ mod tests {
                 "{command}"
             );
         }
-        assert_matches!(
-            handle_command("/insights"),
-            GatewayCommandResult::ShowInsights(text) if !text.is_empty()
-        );
+        let insights = handle_command("/insights");
+        assert_matches!(insights, GatewayCommandResult::ShowInsights(text) if !text.is_empty());
     }
 }
