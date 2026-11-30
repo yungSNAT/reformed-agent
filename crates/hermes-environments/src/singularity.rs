@@ -3,7 +3,7 @@
 use async_trait::async_trait;
 use tokio::process::Command as TokioCommand;
 
-use crate::shell::{output_with_stdin, quote_path, read_command};
+use crate::shell::{bounded, output_with_stdin, quote_path, read_command, write_command};
 use hermes_core::{subprocess::CommandNoWindowExt, AgentError, CommandOutput, TerminalBackend};
 
 /// A [`TerminalBackend`] that runs commands inside a Singularity (Apptainer) container.
@@ -91,7 +91,8 @@ impl SingularityBackend {
         }
     }
 
-    /// Build the common singularity exec arguments.
+    /// Build the common singularity exec arguments, up to and including the
+    /// image, followed by `sh -c <script>`.
     fn build_exec_args(&self, workdir: Option<&str>) -> Result<Vec<String>, AgentError> {
         let mut args = vec!["exec".to_string()];
 
@@ -107,10 +108,23 @@ impl SingularityBackend {
             args.push(dir.to_string());
         }
 
-        // Add the image
+        // Add the image; `--` keeps one that begins with `-` from being read as an option.
+        args.push("--".to_string());
         args.push(self.image_path()?.to_string());
 
         Ok(args)
+    }
+
+    /// The runtime running `script` with `sh -c` in the image, killed when
+    /// dropped, as a timeout drops it.
+    fn sh_command(&self, workdir: Option<&str>, script: &str) -> Result<TokioCommand, AgentError> {
+        let mut command = TokioCommand::new(self.binary());
+        command
+            .args(self.build_exec_args(workdir)?)
+            .args(["sh", "-c", script])
+            .kill_on_drop(true)
+            .suppress_windows_console();
+        Ok(command)
     }
 }
 
@@ -125,25 +139,12 @@ impl TerminalBackend for SingularityBackend {
         _pty: bool,
     ) -> Result<CommandOutput, AgentError> {
         let timeout_secs = timeout.unwrap_or(self.default_timeout);
+        let mut cmd = self.sh_command(workdir, command)?;
+        if background {
+            cmd.stdin(std::process::Stdio::null());
+        }
 
-        let mut args = self.build_exec_args(workdir)?;
-
-        // Add the command to execute
-        args.push("sh".to_string());
-        args.push("-c".to_string());
-        args.push(command.to_string());
-
-        let binary = self.binary().to_string();
-
-        let result = tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), async {
-            let mut cmd = TokioCommand::new(&binary);
-            cmd.args(&args);
-
-            if background {
-                cmd.stdin(std::process::Stdio::null());
-            }
-            cmd.suppress_windows_console();
-
+        bounded(timeout_secs, "Singularity command", async {
             let output = cmd.output().await.map_err(|e| {
                 AgentError::Io(format!("Failed to execute singularity command: {}", e))
             })?;
@@ -157,16 +158,7 @@ impl TerminalBackend for SingularityBackend {
                 stderr,
             })
         })
-        .await;
-
-        match result {
-            Ok(Ok(output)) => Ok(output),
-            Ok(Err(e)) => Err(e),
-            Err(_) => Err(AgentError::Timeout(format!(
-                "Singularity command timed out after {} seconds",
-                timeout_secs
-            ))),
-        }
+        .await
     }
 
     async fn read_file(
@@ -175,34 +167,12 @@ impl TerminalBackend for SingularityBackend {
         offset: Option<u64>,
         limit: Option<u64>,
     ) -> Result<String, AgentError> {
-        let image = self.image_path()?;
+        let mut command = self.sh_command(None, &read_command(path, offset, limit))?;
 
-        let inner_cmd = read_command(path, offset, limit);
-
-        let mut args = vec!["exec".to_string()];
-
-        for bind in &self.bind_paths {
-            args.push("--bind".to_string());
-            args.push(bind.clone());
-        }
-
-        args.push(image.to_string());
-        args.push("sh".to_string());
-        args.push("-c".to_string());
-        args.push(inner_cmd);
-
-        let binary = self.binary().to_string();
-        let timeout_secs = self.default_timeout;
-
-        let result = tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), async {
-            let output = TokioCommand::new(&binary)
-                .args(&args)
-                .suppress_windows_console()
-                .output()
-                .await
-                .map_err(|e| {
-                    AgentError::Io(format!("Failed to read file via singularity: {}", e))
-                })?;
+        bounded(self.default_timeout, "Singularity read_file", async {
+            let output = command.output().await.map_err(|e| {
+                AgentError::Io(format!("Failed to read file via singularity: {}", e))
+            })?;
 
             if !output.status.success() {
                 let stderr = String::from_utf8_lossy(&output.stderr);
@@ -214,113 +184,68 @@ impl TerminalBackend for SingularityBackend {
 
             Ok(String::from_utf8_lossy(&output.stdout).to_string())
         })
-        .await;
-
-        match result {
-            Ok(Ok(content)) => Ok(content),
-            Ok(Err(e)) => Err(e),
-            Err(_) => Err(AgentError::Timeout(format!(
-                "Singularity read_file timed out after {} seconds",
-                timeout_secs
-            ))),
-        }
+        .await
     }
 
     async fn write_file(&self, path: &str, content: &str) -> Result<(), AgentError> {
-        let image = self.image_path()?;
-
         // Ensure parent directory exists inside the container
         let parent_dir = std::path::Path::new(path)
             .parent()
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_default();
+        let mut mkdir = (!parent_dir.is_empty())
+            .then(|| self.sh_command(None, &format!("mkdir -p {}", quote_path(&parent_dir))))
+            .transpose()?;
+        // Send the content on stdin, so the shell in the container never parses it.
+        let mut write = self.sh_command(None, &write_command(path, content.len()))?;
 
-        if !parent_dir.is_empty() {
-            let mkdir_cmd = format!("mkdir -p {}", quote_path(&parent_dir));
-            let mut mkdir_args = vec!["exec".to_string()];
-            for bind in &self.bind_paths {
-                mkdir_args.push("--bind".to_string());
-                mkdir_args.push(bind.clone());
-            }
-            mkdir_args.push(image.to_string());
-            mkdir_args.push("sh".to_string());
-            mkdir_args.push("-c".to_string());
-            mkdir_args.push(mkdir_cmd);
-
-            let binary = self.binary().to_string();
-            let mkdir_output = TokioCommand::new(&binary)
-                .args(&mkdir_args)
-                .suppress_windows_console()
-                .output()
-                .await
-                .map_err(|e| {
+        bounded(self.default_timeout, "Singularity write_file", async {
+            if let Some(mkdir) = mkdir.as_mut() {
+                let mkdir_output = mkdir.output().await.map_err(|e| {
                     AgentError::Io(format!(
                         "Failed to create parent dir via singularity: {}",
                         e
                     ))
                 })?;
 
-            if !mkdir_output.status.success() {
-                let stderr = String::from_utf8_lossy(&mkdir_output.stderr);
+                if !mkdir_output.status.success() {
+                    let stderr = String::from_utf8_lossy(&mkdir_output.stderr);
+                    return Err(AgentError::Io(format!(
+                        "Failed to create parent directory '{}': {}",
+                        parent_dir, stderr
+                    )));
+                }
+            }
+
+            let output = output_with_stdin(&mut write, content.as_bytes())
+                .await
+                .map_err(|e| {
+                    AgentError::Io(format!("Failed to write file via singularity: {}", e))
+                })?;
+
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
                 return Err(AgentError::Io(format!(
-                    "Failed to create parent directory '{}': {}",
-                    parent_dir, stderr
+                    "Failed to write file '{}': {}",
+                    path, stderr
                 )));
             }
-        }
 
-        // Send the content on stdin, so the shell in the container never parses it.
-        let mut args = vec!["exec".to_string()];
-        for bind in &self.bind_paths {
-            args.push("--bind".to_string());
-            args.push(bind.clone());
-        }
-        args.push(image.to_string());
-        args.push("sh".to_string());
-        args.push("-c".to_string());
-        args.push(format!("cat > {}", quote_path(path)));
-
-        let mut command = TokioCommand::new(self.binary());
-        command.args(&args).suppress_windows_console();
-        let output = output_with_stdin(&mut command, content.as_bytes())
-            .await
-            .map_err(|e| AgentError::Io(format!("Failed to write file via singularity: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(AgentError::Io(format!(
-                "Failed to write file '{}': {}",
-                path, stderr
-            )));
-        }
-
-        Ok(())
+            Ok(())
+        })
+        .await
     }
 
     async fn file_exists(&self, path: &str) -> Result<bool, AgentError> {
-        let image = self.image_path()?;
+        let mut command = self.sh_command(None, &format!("test -e {}", quote_path(path)))?;
 
-        let inner_cmd = format!("test -e {}", quote_path(path));
-
-        let mut args = vec!["exec".to_string()];
-        for bind in &self.bind_paths {
-            args.push("--bind".to_string());
-            args.push(bind.clone());
-        }
-        args.push(image.to_string());
-        args.push("sh".to_string());
-        args.push("-c".to_string());
-        args.push(inner_cmd);
-
-        let binary = self.binary().to_string();
-        let output = TokioCommand::new(&binary)
-            .args(&args)
-            .suppress_windows_console()
-            .output()
-            .await
-            .map_err(|e| AgentError::Io(format!("Failed to check file via singularity: {}", e)))?;
-
-        Ok(output.status.success())
+        bounded(self.default_timeout, "Singularity file_exists", async {
+            let output = command.output().await.map_err(|e| {
+                AgentError::Io(format!("Failed to check file via singularity: {}", e))
+            })?;
+            Ok(output.status.success())
+        })
+        .await
     }
 }
 
