@@ -963,6 +963,26 @@ fn test_execute_command_force_prefix_reinjects_blocked_var() {
     assert_eq!(output.stdout, "sk-explicit|");
 }
 
+/// A kanban worker's binding stays its own process's: `_HERMES_FORCE_` cannot
+/// hand it to a terminal child, nor exempt it from the in-shell clean-up.
+#[test]
+fn force_prefix_never_reinjects_a_kanban_binding() {
+    let _lock = lock_env();
+    let _bound = EnvGuard::set("HERMES_KANBAN_TASK", "K-0001");
+    let _forced = EnvGuard::set("_HERMES_FORCE_HERMES_KANBAN_TASK", "K-0002");
+    let mut cmd = TokioCommand::new("true");
+    scrub_subprocess_env(&mut cmd, &[]);
+    let env = |name: &str| {
+        cmd.as_std()
+            .get_envs()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| value.map(|value| value.to_string_lossy().into_owned()))
+    };
+    assert_eq!(env("HERMES_KANBAN_TASK"), Some(None));
+    assert_eq!(env("_HERMES_FORCE_HERMES_KANBAN_TASK"), Some(None));
+    assert_eq!(env("HERMES_SUBPROCESS_FORCE_TARGETS"), Some(None));
+}
+
 // Shell init files are sourced only on Unix; see `with_login_profile_sources`.
 #[cfg(unix)]
 #[test]
