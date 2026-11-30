@@ -14,8 +14,8 @@ pub(super) struct ProcessTree {
     /// still ended once that parent has gone.
     #[cfg(target_os = "linux")]
     sessions: std::sync::Mutex<std::collections::HashSet<libc::pid_t>>,
-    /// Whether the last scan for those sessions failed, so a session it
-    /// would have found may be missing from `sessions`.
+    /// Whether any scan for those sessions failed, so a session it would have
+    /// found may be missing from `sessions`.
     #[cfg(target_os = "linux")]
     scan_failed: std::sync::atomic::AtomicBool,
 }
@@ -154,12 +154,9 @@ impl ProcessTree {
         // First, whilst `script` still runs and so names its session's leader.
         #[cfg(target_os = "linux")]
         self.signal_sessions(signal);
-        // SAFETY: kill(2) with a negative pid signals a process group and
-        // touches no memory.
-        if unsafe { libc::kill(-self.pgid, signal) } == 0 {
+        let Err(err) = kill_group(self.pgid, signal) else {
             return Ok(());
-        }
-        let err = io::Error::last_os_error();
+        };
         // macOS signals neither zombies nor, at times, processes already in
         // exit, and answers EPERM when it signalled nobody; Linux counts a
         // zombie as signalled. The leader stays unreaped until the last
@@ -185,10 +182,12 @@ impl ProcessTree {
     }
 
     /// [`Self::signal_sessions`] over the scan `procs`, None when it failed.
+    /// A failure stays recorded: the session it missed may no longer be
+    /// findable once its leader's parent has gone.
     #[cfg(target_os = "linux")]
     fn signal_sessions_in(&self, procs: Option<Vec<ProcStat>>, signal: libc::c_int) {
         self.scan_failed
-            .store(procs.is_none(), std::sync::atomic::Ordering::Relaxed);
+            .fetch_or(procs.is_none(), std::sync::atomic::Ordering::Relaxed);
         let Some(procs) = procs else { return };
         let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         loop {
@@ -217,14 +216,12 @@ impl ProcessTree {
         groups.sort_unstable();
         groups.dedup();
         for group in groups {
-            // SAFETY: kill(2) with a negative pid signals a process group and
-            // touches no memory.
-            unsafe { libc::kill(-group, signal) };
+            let _ = kill_group(group, signal);
         }
     }
 
     /// Whether no live process is left in the sessions members started.
-    /// False when `/proc` cannot be listed, or when the last scan for those
+    /// False when `/proc` cannot be listed, or when a scan for those
     /// sessions failed and so may have missed one.
     #[cfg(target_os = "linux")]
     fn sessions_ended(&self) -> bool {
@@ -244,6 +241,19 @@ impl ProcessTree {
     #[cfg(target_os = "macos")]
     fn sessions_ended(&self) -> bool {
         true
+    }
+}
+
+/// Sends `signal` to every process in group `group`.
+#[cfg(unix)]
+fn kill_group(group: libc::pid_t, signal: libc::c_int) -> io::Result<()> {
+    // SAFETY: kill(2) with a negative pid signals a process group and
+    // touches no memory.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    if unsafe { libc::kill(-group, signal) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
     }
 }
 
@@ -287,18 +297,20 @@ fn proc_stats_in(proc: &std::path::Path) -> Option<Vec<ProcStat>> {
 }
 
 /// What a failed read of `pid`'s stat leaves to count: nothing for a process
-/// reaped since the listing; for one `hidepid=1` hides, a live process in the
-/// group and session getpgid and getsid still report; None, failing the scan
-/// closed, when the process cannot be placed.
+/// reaped since the listing (ENOENT) or since the stat was opened (ESRCH);
+/// for one `hidepid=1` hides, a live process in the group and session
+/// getpgid and getsid still report; None, failing the scan closed, when the
+/// process cannot be placed.
 #[cfg(target_os = "linux")]
 fn unreadable_stat(pid: libc::pid_t, err: &io::Error) -> Option<Option<ProcStat>> {
-    if err.kind() == io::ErrorKind::NotFound {
+    if err.kind() == io::ErrorKind::NotFound || err.raw_os_error() == Some(libc::ESRCH) {
         return Some(None);
     }
     if err.kind() != io::ErrorKind::PermissionDenied {
         return None;
     }
     // SAFETY: getpgid and getsid read no memory of ours.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let (pgrp, session) = unsafe { (libc::getpgid(pid), libc::getsid(pid)) };
     if pgrp == -1 || session == -1 {
         let gone = io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
