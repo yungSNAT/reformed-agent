@@ -590,21 +590,35 @@ fn a_key_saved_for_the_cheap_models_own_variable_reaches_the_cheap_route() {
 #[test]
 fn a_route_on_the_turn_providers_entry_never_changes_the_turns_key() {
     // `minimax-cn` reads the `minimax` entry, with its variables in the other order: its key is
-    // for another region's endpoint.
-    let mut config = GatewayConfig {
-        fallback_models: vec!["minimax-cn:m".into()],
-        ..GatewayConfig::default()
-    };
-    let entry = serde_json::from_value(json!({})).unwrap();
-    config.llm_providers.insert("minimax".into(), entry);
-    let chat = Chat::new(config);
-    chat.keys.set("MINIMAX_CN_API_KEY", Some("cn-key".into()));
-    chat.keys.set("MINIMAX_API_KEY", Some("saved-key".into()));
-    let config = chat.turn_config("minimax:m").unwrap();
-    assert_eq!(
-        config.llm_providers["minimax"].api_key.as_deref(),
-        Some("saved-key")
-    );
+    // for another region's endpoint. The entry holds the turn's key, so the route, which would
+    // send it, is dropped; with no key of its own, the route's key is the turn's and it stays.
+    if !unset(&["MINIMAX_CN_API_KEY"]) {
+        return;
+    }
+    for (cn, kept) in [(Some("cn-key"), false), (None, true)] {
+        let mut config = GatewayConfig {
+            fallback_models: vec!["minimax-cn:m".into()],
+            ..GatewayConfig::default()
+        };
+        let entry = serde_json::from_value(json!({})).unwrap();
+        config.llm_providers.insert("minimax".into(), entry);
+        let chat = Chat::new(config);
+        if let Some(cn) = cn {
+            chat.keys.set("MINIMAX_CN_API_KEY", Some(cn.into()));
+        }
+        chat.keys.set("MINIMAX_API_KEY", Some("saved-key".into()));
+        let config = chat.turn_config("minimax:m").unwrap();
+        assert_eq!(
+            config.llm_providers["minimax"].api_key.as_deref(),
+            Some("saved-key"),
+            "{cn:?}"
+        );
+        assert_eq!(
+            config.fallback_models.contains(&"minimax-cn:m".to_string()),
+            kept,
+            "{cn:?}"
+        );
+    }
 }
 
 /// Whether none of `vars` is set in the process environment; else the test is skipped.
