@@ -1212,9 +1212,11 @@ pub struct RunLimitArgs {
     /// `HERMES_ONESHOT_APP_RUNTIME` or `HERMES_QUORUM_AUTO_ARM` refuse both flags, as their
     /// runtime can start one. Either flag turns off the end-of-run memory and skill review and
     /// the running of cron jobs (due jobs and the `cronjob` tool's `run`), whose loops it would
-    /// not count. Requests a tool makes itself, such as `mixture_of_agents`, are not counted. A
-    /// reply with no usage or listed price counts as $0, so the cap cannot stop a run on an
-    /// unpriced model. The summary request after a
+    /// not count. Requests a tool makes itself (`vision_analyze`, `video_analyze`,
+    /// `browser_vision`, `image_generate`, `video_generate`, `text_to_speech`, `tts_premium`,
+    /// `web_search`, `web_extract`, `web_crawl`, `session_search` summaries and
+    /// `mixture_of_agents`) are not counted by either flag. A reply with no usage or listed price
+    /// counts as $0, so the cap cannot stop a run on an unpriced model. The summary request after a
     /// `--max-turns` stop is not counted.
     #[arg(long, global = true, value_name = "USD", value_parser = parse_max_cost)]
     pub max_cost: Option<f64>,
@@ -1242,9 +1244,9 @@ impl RunLimitArgs {
     }
 
     /// Write these limits into the run's config. A turn cap above 0 also counts turns that
-    /// call only `execute_code`, which the loop otherwise gives back; 0 lifts the limit and
-    /// changes no other turn setting. Either flag turns off the end-of-run review, a second loop the
-    /// limits do not count.
+    /// call only `execute_code`, which the loop otherwise gives back; 0 lifts the limit and changes
+    /// no other turn setting. Either flag turns off the end-of-run review, a second loop the limits
+    /// do not count.
     pub fn apply(self, config: &mut hermes_config::GatewayConfig) {
         if self.any() {
             config.agent.background_review_enabled = false;
