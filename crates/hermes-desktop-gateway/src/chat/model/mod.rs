@@ -162,8 +162,8 @@ impl Chat {
     /// only the turn's entry or, finding none, sends the process environment's key and that is
     /// the one set here; and a cheap model whose own `api_key_env`, still named, holds here a
     /// value the process environment does not. A route that reads an entry whose key is
-    /// already set here, the turn provider's first, leaves that key. One turn reads one copy of
-    /// the keys.
+    /// already set here, the turn provider's first, leaves that key, and is dropped when its
+    /// own key differs. One turn reads one copy of the keys.
     pub(super) fn turn_config(&self, model: &str) -> Result<Cow<'_, GatewayConfig>, String> {
         let keys = self.keys.snapshot();
         let resolve = |config: &GatewayConfig| {
@@ -179,7 +179,7 @@ impl Chat {
         let mut config = Cow::Borrowed(&self.config);
         // The entries whose key is set here, the turn provider's first. A route that reads one
         // (`minimax-cn` reads `minimax`'s) leaves it: its variables, in another order, may give
-        // another region's key.
+        // another region's key, and then the route is dropped.
         let mut taken = vec![self
             .slug_entry(&provider)
             .map_or_else(|| provider.clone(), |(name, _)| name.clone())];
@@ -258,6 +258,15 @@ impl Chat {
                             }
                         }
                         taken.push(name.clone());
+                    } else if config
+                        .llm_providers
+                        .get(&name)
+                        .and_then(|c| c.api_key.as_deref())
+                        != Some(key.as_str())
+                    {
+                        // The entry holds another key, set here first (`minimax`'s for a
+                        // `minimax-cn` route): the route would send it.
+                        drop_route(config.to_mut(), route);
                     }
                     if route.is_none() {
                         let reads = served.iter().find(|(added, _)| *added == name);
