@@ -364,10 +364,26 @@ mod tests {
             )
             .await;
             assert!(output.contains(diagnostic), "{output}");
-            assert!(output.ends_with(
-                "No matches found for \"report\" in the multi-registry index, Skills Hub, Skills.sh or skill taps.\n"
-            ));
+            assert!(
+                output.ends_with("No matches found for \"report\" in Skills.sh or skill taps.\n"),
+                "{output}"
+            );
         }
+    }
+
+    #[tokio::test]
+    async fn search_names_only_the_sources_that_answered_in_its_miss_line() {
+        let output = search_fixture(
+            ResponseTemplate::new(503),
+            None,
+            Some(ResponseTemplate::new(503)),
+            false,
+        )
+        .await;
+        assert!(
+            output.ends_with("No matches found for \"report\" in skill taps.\n"),
+            "{output}"
+        );
     }
 
     #[tokio::test]

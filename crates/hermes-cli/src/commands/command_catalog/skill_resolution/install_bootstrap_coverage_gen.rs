@@ -100,8 +100,13 @@ fn install_skill_files_requires_skill_md() {
         "README.md".to_string(),
         Bytes::from_static(b"# readme\nplain text"),
     )];
-    let result = install_skill_files(&skills, "demo", &files);
-    assert!(result.is_err());
+    let message = install_skill_files(&skills, "demo", &files)
+        .expect_err("no SKILL.md")
+        .to_string();
+    assert!(
+        message.contains("Skill bundle has no SKILL.md file"),
+        "{message}"
+    );
     assert!(!skills.join("demo").join("SKILL.md").exists());
 }
 
@@ -213,6 +218,74 @@ fn swap_skill_dir_restores_or_names_the_previous_skill_when_the_new_one_cannot_m
             "{message}"
         );
     }
+}
+
+/// An installed skill holding a read-only folder with a file in it: moving it aside
+/// works, removing it afterwards does not.
+#[cfg(unix)]
+fn install_a_skill_that_cannot_be_removed(skills: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let assets = skills.join("demo").join("assets");
+    std::fs::create_dir_all(&assets).expect("create assets");
+    std::fs::write(skills.join("demo").join("SKILL.md"), "installed").expect("write SKILL.md");
+    std::fs::write(assets.join("a.txt"), "a").expect("write asset");
+    std::fs::set_permissions(&assets, std::fs::Permissions::from_mode(0o555)).expect("chmod");
+}
+
+/// The `.install-*.old` folders left in `skills`, made writable again so the
+/// temporary folder can be removed.
+#[cfg(unix)]
+fn leftover_backups(skills: &std::path::Path) -> Vec<std::path::PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let backups: Vec<_> = std::fs::read_dir(skills)
+        .expect("read skills")
+        .map(|entry| entry.expect("entry").path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "old"))
+        .collect();
+    for backup in &backups {
+        std::fs::set_permissions(
+            backup.join("assets"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .expect("chmod back");
+    }
+    backups
+}
+
+#[cfg(unix)]
+#[test]
+fn a_previous_skill_that_cannot_be_removed_is_named_and_the_install_still_succeeds() {
+    if run_isolated(
+        "a_previous_skill_that_cannot_be_removed_is_named_and_the_install_still_succeeds",
+    ) {
+        return;
+    }
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let skills = tmp.path().join("swap");
+    install_a_skill_that_cannot_be_removed(&skills);
+    let staging = skills.join(".install-x");
+    std::fs::create_dir_all(&staging).expect("create staging");
+    std::fs::write(staging.join("SKILL.md"), "new").expect("write SKILL.md");
+    let backup = skills.join(".install-x.old");
+    let warning = swap_skill_dir(&staging, &skills.join("demo"), &backup, |from, to| {
+        std::fs::rename(from, to)
+    })
+    .expect("swap succeeds");
+    assert_eq!(leftover_backups(&skills), [backup.clone()]);
+    let warning = warning.expect("a warning");
+    assert!(warning.contains(&backup.display().to_string()), "{warning}");
+    assert_eq!(
+        std::fs::read_to_string(skills.join("demo").join("SKILL.md")).expect("new skill"),
+        "new"
+    );
+
+    let skills = tmp.path().join("skills");
+    install_a_skill_that_cannot_be_removed(&skills);
+    let files = vec![("SKILL.md".to_string(), skill_md(""))];
+    let installed = install_skill_files(&skills, "demo", &files);
+    assert_eq!(leftover_backups(&skills).len(), 1);
+    assert_eq!(installed.expect("install succeeds"), skills.join("demo"));
 }
 
 #[test]
