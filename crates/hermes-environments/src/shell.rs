@@ -249,4 +249,121 @@ mod tests {
             format!("sed -n '{max},{max}p' f")
         );
     }
+
+    /// Runs `write_command(path, content.len())` with `/bin/sh` in `dir`, which
+    /// is also its home folder, with `content` on standard input and `bin`
+    /// searched before `/usr/bin:/bin`.
+    #[cfg(unix)]
+    async fn write_in(
+        dir: &std::path::Path,
+        bin: Option<&std::path::Path>,
+        path: &str,
+        content: &str,
+    ) -> Output {
+        let search = match bin {
+            Some(bin) => format!("{}:/usr/bin:/bin", bin.display()),
+            None => "/usr/bin:/bin".to_owned(),
+        };
+        let mut sh = Command::new("/bin/sh");
+        sh.args(["-c", &write_command(path, content.len())])
+            .current_dir(dir)
+            .env("HOME", dir)
+            .env("PATH", search);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            output_with_stdin(&mut sh, content.as_bytes()),
+        )
+        .await
+        .expect("the write finished")
+        .unwrap()
+    }
+
+    #[cfg(unix)]
+    fn assert_written(output: Output) {
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn write_command_writes_in_place_when_it_cannot_make_a_temporary_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        // The temporary file's suffix takes this name past NAME_MAX (255 bytes).
+        let long = "a".repeat(250);
+        std::fs::write(root.path().join(&long), "old").unwrap();
+        assert_written(write_in(root.path(), None, &long, "new").await);
+        assert_eq!(std::fs::read(root.path().join(&long)).unwrap(), b"new");
+
+        // A writable file in a folder that is not (root ignores the mode).
+        let locked = root.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::write(locked.join("f"), "old").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let output = write_in(root.path(), None, "locked/f", "new").await;
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_written(output);
+        assert_eq!(std::fs::read(locked.join("f")).unwrap(), b"new");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn write_command_writes_through_a_target_that_is_not_a_regular_file() {
+        use std::os::unix::fs::FileTypeExt;
+
+        let root = tempfile::tempdir().unwrap();
+        assert_written(write_in(root.path(), None, "/dev/null", "x").await);
+        assert!(std::fs::metadata("/dev/null")
+            .unwrap()
+            .file_type()
+            .is_char_device());
+
+        let fifo = root.path().join("fifo");
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success());
+        let reader = {
+            let fifo = fifo.clone();
+            std::thread::spawn(move || std::fs::read(fifo))
+        };
+        assert_written(write_in(root.path(), None, "fifo", "through").await);
+        assert_eq!(reader.join().unwrap().unwrap(), b"through");
+        assert!(std::fs::metadata(&fifo).unwrap().file_type().is_fifo());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn write_command_copies_in_place_when_the_rename_fails() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        // This `mv` fails, as a rename over a single-file bind mount does (EBUSY).
+        let bin = root.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        std::fs::write(bin.join("mv"), "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(bin.join("mv"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(root.path().join("f"), "old").unwrap();
+        assert_written(write_in(root.path(), Some(&bin), "f", "new content").await);
+        assert_eq!(std::fs::read(root.path().join("f")).unwrap(), b"new content");
+        let left: Vec<_> = std::fs::read_dir(root.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.contains(".hermes-tmp."))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn write_command_expands_a_home_path() {
+        let root = tempfile::tempdir().unwrap();
+        assert_written(write_in(root.path(), None, "~/home.txt", "here").await);
+        assert_eq!(std::fs::read(root.path().join("home.txt")).unwrap(), b"here");
+    }
 }

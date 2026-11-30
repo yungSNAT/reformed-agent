@@ -323,6 +323,33 @@ exec /bin/sh -c "$command"
         );
     }
 
+    #[tokio::test]
+    async fn a_missing_runtime_fails_each_operation_with_its_message() {
+        let backend = SingularityBackend::new(
+            Some("image.sif".to_owned()),
+            Some("/nonexistent/hermes-runtime".to_owned()),
+            5,
+            1 << 20,
+        );
+        let (command, read, write, exists) = tokio::join!(
+            backend.execute_command("true", None, None, false, false),
+            backend.read_file("f", None, None),
+            backend.write_file("f", "x"),
+            backend.file_exists("f"),
+        );
+        for (prefix, result) in [
+            ("Failed to execute singularity command: ", command.map(drop)),
+            ("Failed to read file via singularity: ", read.map(drop)),
+            ("Failed to write file via singularity: ", write),
+            ("Failed to check file via singularity: ", exists.map(drop)),
+        ] {
+            assert!(
+                matches!(&result, Err(AgentError::Io(message)) if message.starts_with(prefix)),
+                "{prefix}{result:?}"
+            );
+        }
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn a_cut_write_leaves_the_old_file_whole() {
