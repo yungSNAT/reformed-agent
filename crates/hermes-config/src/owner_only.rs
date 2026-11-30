@@ -122,6 +122,7 @@ mod windows {
             let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
             // SAFETY: `text` is NUL-terminated and outlives the call; the
             // descriptor it allocates is freed by `Drop`.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             let ok = unsafe {
                 ConvertStringSecurityDescriptorToSecurityDescriptorW(
                     text.as_ptr(),
@@ -150,6 +151,7 @@ mod windows {
             let (mut present, mut defaulted) = (0, 0);
             // SAFETY: the descriptor is valid and the out pointers are live
             // locals; what they receive points into the descriptor.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             let ok = unsafe {
                 GetSecurityDescriptorOwner(self.0, &mut owner, &mut defaulted) != 0
                     && GetSecurityDescriptorDacl(self.0, &mut present, &mut dacl, &mut defaulted)
@@ -165,6 +167,7 @@ mod windows {
     impl Drop for Descriptor {
         fn drop(&mut self) {
             // SAFETY: the descriptor was allocated with LocalAlloc by the parse.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             unsafe { LocalFree(self.0.cast()) };
         }
     }
@@ -186,6 +189,7 @@ mod windows {
             };
             // SAFETY: the handle is open; the out pointers are live fields, and
             // the owner and DACL point into the descriptor, which `Drop` frees.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             let status = unsafe {
                 GetSecurityInfo(
                     file.as_raw_handle(),
@@ -215,6 +219,7 @@ mod windows {
                 let mut size = ACL_SIZE_INFORMATION::default();
                 // SAFETY: `acl` is a valid ACL owned by a live descriptor and
                 // `size` a live buffer of the size passed.
+                // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
                 let ok = unsafe {
                     GetAclInformation(
                         acl,
@@ -225,16 +230,19 @@ mod windows {
                 } != 0;
                 let used = (size.AclBytesInUse as usize).checked_sub(size_of::<ACL>())?;
                 // SAFETY: the ACL's first AclBytesInUse bytes lie within it.
+                // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
                 ok.then(|| unsafe {
                     std::slice::from_raw_parts(acl.cast::<u8>().add(size_of::<ACL>()), used)
                         .to_vec()
                 })
             };
             // SAFETY: both descriptors, and the SIDs and ACLs in them, are live.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             let control_read = unsafe {
                 GetSecurityDescriptorControl(self.descriptor, &mut control, &mut revision)
             } != 0;
             // SAFETY: as above; neither SID is null.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             let same_owner = !self.owner.is_null() && unsafe { EqualSid(self.owner, owner) } != 0;
             Ok(control_read
                 && control & SE_DACL_PROTECTED != 0
@@ -248,6 +256,7 @@ mod windows {
         fn drop(&mut self) {
             // SAFETY: allocated with LocalAlloc by GetSecurityInfo, or null,
             // which LocalFree accepts.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             unsafe { LocalFree(self.descriptor.cast()) };
         }
     }
@@ -264,11 +273,13 @@ mod windows {
         let mut text: PWSTR = null_mut();
         // SAFETY: `sid` is a SID, checked above not to be null, from a live
         // descriptor or token; the string it allocates is freed below.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: `text` is the NUL-terminated string just allocated with
         // LocalAlloc, read and then freed once.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let sid = unsafe {
             let len = (0..).take_while(|&i| *text.add(i) != 0).count();
             let sid = String::from_utf16_lossy(std::slice::from_raw_parts(text, len));
@@ -282,6 +293,7 @@ mod windows {
     pub(super) fn current_user() -> io::Result<String> {
         let mut token: HANDLE = null_mut();
         // SAFETY: the pseudo-handle needs no closing; `token` is a valid out pointer.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -290,6 +302,7 @@ mod windows {
         let mut buf = [0u64; 16];
         let mut len = 0u32;
         // SAFETY: `token` was opened above with TOKEN_QUERY; `buf` has the stated size.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let ok = unsafe {
             GetTokenInformation(
                 token,
@@ -301,11 +314,13 @@ mod windows {
         };
         let error = io::Error::last_os_error();
         // SAFETY: `token` was opened above and is closed once here.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe { CloseHandle(token) };
         if ok == 0 {
             return Err(error);
         }
         // SAFETY: on success `buf` starts with a TOKEN_USER whose SID lies in `buf`.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         sid_string(unsafe { (*buf.as_ptr().cast::<TOKEN_USER>()).User.Sid })
     }
 
@@ -346,6 +361,7 @@ mod windows {
     fn require_acls(file: &File) -> io::Result<()> {
         let mut flags = 0;
         // SAFETY: the handle and the flags buffer remain valid for the call.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let ok = unsafe {
             GetVolumeInformationByHandleW(
                 file.as_raw_handle(),
@@ -378,6 +394,7 @@ mod windows {
         // SAFETY: `name` is NUL-terminated; `attributes` and its descriptor
         // outlive the synchronous call. CREATE_NEW fails if anything is at
         // `path`, and FILE_FLAG_OPEN_REPARSE_POINT keeps a link from being followed.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let handle = unsafe {
             CreateFileW(
                 name.as_ptr(),
@@ -393,6 +410,7 @@ mod windows {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: the handle is new, valid and owned by nothing else.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let file = unsafe { File::from_raw_handle(handle) };
         if let Err(err) = require_acls(&file) {
             drop(file);
@@ -429,6 +447,7 @@ mod windows {
         let attributes = folder.attributes();
         // SAFETY: `name` is NUL-terminated; `attributes` and its descriptor
         // outlive the synchronous call.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let created = unsafe { CreateDirectoryW(name.as_ptr(), &attributes) } != 0;
         if !created {
             let err = io::Error::last_os_error();

@@ -97,6 +97,7 @@ impl<'a> Narrowing<'a> {
         // SAFETY: the handle is open with WRITE_DAC, and with WRITE_OWNER
         // when the owner is set; `owner` and `dacl` point into the live
         // descriptor.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let status = unsafe {
             SetSecurityInfo(
                 self.file.as_raw_handle(),
@@ -173,6 +174,7 @@ pub(in crate::owner_only) fn list(dir: &File, room: usize) -> io::Result<Vec<Ent
     while entries.len() <= room {
         // SAFETY: the handle is open on a folder for the synchronous call,
         // and `buf` is writable for the size passed.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         let ok = unsafe {
             GetFileInformationByHandleEx(
                 dir.as_raw_handle(),
@@ -252,6 +254,7 @@ pub(in crate::owner_only) fn open_by_id(dir: &File, id: i64, access: u32) -> io:
     // SAFETY: `dir` is an open handle on the volume and `descriptor` a
     // live FILE_ID_DESCRIPTOR of the size it states; the security
     // attributes parameter is reserved and passed null.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let handle = unsafe {
         OpenFileById(
             dir.as_raw_handle(),
@@ -266,6 +269,7 @@ pub(in crate::owner_only) fn open_by_id(dir: &File, id: i64, access: u32) -> io:
         return Err(io::Error::last_os_error());
     }
     // SAFETY: the handle is new, valid and owned by nothing else.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     Ok(unsafe { File::from_raw_handle(handle) })
 }
 
