@@ -84,7 +84,7 @@ pub async fn handle_cli_chat(
     allow_tools_flag: bool,
 ) -> Result<Option<(i32, String)>, hermes_core::AgentError> {
     use crate::runtime_tool_wiring::{
-        connect_configured_mcp_servers, wire_cron_scheduler_backend, wire_stdio_clarify_backend,
+        connect_configured_mcp_servers, register_cronjob_tool, wire_stdio_clarify_backend,
     };
     use crate::terminal_backend::build_terminal_backend;
     use hermes_cli_ui::tool_preview::{build_tool_preview_from_value, tool_emoji};
@@ -154,11 +154,19 @@ pub async fn handle_cli_chat(
             .load_persisted_jobs()
             .await
             .map_err(|e| hermes_core::AgentError::Config(format!("cron load: {e}")))?;
-        // A due job runs its own loop, which the run limits do not count.
-        if !run_limits.any() {
+        // A job runs its own loop, which the run limits do not count, so under either flag
+        // no due job is polled and the tool's `run` is refused.
+        let cron_backend = hermes_cron::ScheduledCronjobBackend::new(Arc::clone(&cron_scheduler));
+        let cron_backend = if run_limits.any() {
+            cron_backend.refusing_run(
+                "`run` is refused under --max-turns or --max-cost: the job runs its own loop, \
+                 which the limits do not count.",
+            )
+        } else {
             cron_scheduler.start().await;
-        }
-        wire_cron_scheduler_backend(&tool_registry, cron_scheduler);
+            cron_backend
+        };
+        register_cronjob_tool(&tool_registry, cron_backend);
         let mut schemas =
             hermes_tool_planning::resolve_platform_tool_schemas(&config, "cli", &tool_registry);
         crate::kanban::offer_kanban_worker_tools(&mut schemas, kanban_binding.as_ref());

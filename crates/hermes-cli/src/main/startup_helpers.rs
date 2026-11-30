@@ -222,7 +222,7 @@ fn exit_on_run_limit(stop: Option<(i32, String)>) {
 /// Exit 1 when `--max-turns` or `--max-cost` was given to a run they cannot limit, rather than
 /// run it without them.
 fn refuse_run_limits(limits: hermes_cli::cli::RunLimitArgs, why: &str) {
-    if limits.max_turns.is_some() || limits.max_cost.is_some() {
+    if limits.any() {
         eprintln!("Error: --max-turns and --max-cost {why}.");
         std::process::exit(1);
     }
