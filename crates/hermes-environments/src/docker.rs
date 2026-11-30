@@ -203,9 +203,9 @@ impl DockerBackend {
     }
 
     async fn container_is_gone(container_id: &str, timeout_secs: u64) -> bool {
-        let mut inspect = TokioCommand::new("docker");
-        inspect
-            .args([
+        let Ok(Ok(output)) = tokio::time::timeout(
+            std::time::Duration::from_secs(timeout_secs),
+            docker([
                 "container",
                 "inspect",
                 "--format",
@@ -213,11 +213,7 @@ impl DockerBackend {
                 "--",
                 container_id,
             ])
-            .kill_on_drop(true)
-            .suppress_windows_console();
-        let Ok(Ok(output)) = tokio::time::timeout(
-            std::time::Duration::from_secs(timeout_secs),
-            inspect.output(),
+            .output(),
         )
         .await
         else {
