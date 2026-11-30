@@ -439,11 +439,14 @@ fn proc_stat_live_in_group(stat: &[u8], pgid: libc::pid_t) -> bool {
 
 #[cfg(all(target_os = "linux", test))]
 mod tests {
-    use super::{proc_stat_live_in_group, proc_stats, proc_stats_in, unreadable_stat, ProcessTree};
+    use super::{
+        proc_stat_live_in_group, proc_stats, proc_stats_in, unreadable_stat, ProcStat, ProcessTree,
+    };
     use std::io;
 
-    /// A failed scan may have missed a session, so the sessions do not read
-    /// as ended until a later scan succeeds.
+    /// A failed scan may have missed a session whose leader's parent has
+    /// since gone, which no later scan can find, so the sessions never read
+    /// as ended after one, even once a later scan succeeds.
     #[test]
     fn a_failed_session_scan_does_not_read_as_ended() {
         let tree = ProcessTree {
@@ -451,10 +454,50 @@ mod tests {
             sessions: Default::default(),
             scan_failed: Default::default(),
         };
+        tree.signal_sessions_in(Some(Vec::new()), 0);
+        assert!(tree.sessions_ended());
         tree.signal_sessions_in(None, 0);
         assert!(!tree.sessions_ended());
         tree.signal_sessions_in(Some(Vec::new()), 0);
-        assert!(tree.sessions_ended());
+        assert!(!tree.sessions_ended());
+    }
+
+    /// Only a session whose leader's parent is a member, or is in a session
+    /// already found, is tracked; one an unrelated process leads is not.
+    /// The pids are above any kernel's pid_max, and signal 0 sends nothing.
+    #[test]
+    fn signal_sessions_tracks_only_sessions_members_started() {
+        let max = libc::pid_t::MAX;
+        let stat = |pid, ppid, pgrp, session| ProcStat {
+            pid,
+            ppid,
+            pgrp,
+            session,
+            live: true,
+        };
+        let tree = ProcessTree {
+            pgid: max,
+            sessions: Default::default(),
+            scan_failed: Default::default(),
+        };
+        tree.signal_sessions_in(
+            Some(vec![
+                // The tree's shell, in its own group.
+                stat(max, 1, max, max - 9),
+                // A session the shell started, and one started inside it.
+                stat(max - 1, max, max - 1, max - 1),
+                stat(max - 2, max - 1, max - 2, max - 2),
+                // An unrelated leader, and a member of the shell's session
+                // outside its group, which counts for nothing.
+                stat(max - 3, 1, max - 3, max - 3),
+                stat(max - 4, 1, max - 4, max - 9),
+                stat(max - 5, max - 4, max - 5, max - 5),
+            ]),
+            0,
+        );
+        let mut tracked: Vec<_> = tree.sessions.lock().unwrap().iter().copied().collect();
+        tracked.sort_unstable();
+        assert_eq!(tracked, [max - 2, max - 1]);
     }
 
     /// A tracked session reads as ended only once no live process is left in
@@ -524,6 +567,9 @@ mod tests {
             .is_none());
         let gone = io::Error::from(io::ErrorKind::NotFound);
         assert!(unreadable_stat(me, &gone).unwrap().is_none());
+        // Reaped between the open and the read of its stat.
+        let reaped = io::Error::from_raw_os_error(libc::ESRCH);
+        assert!(unreadable_stat(me, &reaped).unwrap().is_none());
         let other = io::Error::from(io::ErrorKind::Other);
         assert!(unreadable_stat(me, &other).is_none());
     }
