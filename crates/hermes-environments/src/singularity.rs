@@ -339,7 +339,16 @@ mod tests {
         let runtime = root.path().join("runtime");
         std::fs::write(
             &runtime,
-            "#!/bin/sh\nfor argument do command=$argument; done\ncd \"${0%/*}\" && exec /bin/sh -c \"$command\"\n",
+            r#"#!/bin/sh
+for argument do command=$argument; done
+cd "${0%/*}" || exit 90
+case $command in
+    # Only the first 3 bytes arrive, as when the connection drops.
+    *cut-short.txt*) /usr/bin/head -c 3 | /bin/sh -c "$command"; exit ;;
+    *stalled*) /bin/sleep 2; : > survived; exit 0 ;;
+esac
+exec /bin/sh -c "$command"
+"#,
         )
         .unwrap();
         std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -372,6 +381,86 @@ mod tests {
         assert!(backend.use_apptainer);
         assert_eq!(backend.binary(), "apptainer");
         assert_eq!(backend.bind_paths.len(), 2);
+        // `--` keeps an image that begins with `-` from being read as an option.
+        assert_eq!(
+            backend.build_exec_args(Some("/w")).unwrap(),
+            [
+                "exec",
+                "--bind",
+                "/data:/data",
+                "--bind",
+                "/home:/home",
+                "--pwd",
+                "/w",
+                "--",
+                "ubuntu.sif"
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cut_write_leaves_the_old_file_whole() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (root, backend) = stand_in_backend();
+        let cut = root.path().join("cut-short.txt");
+        std::fs::write(&cut, "old").unwrap();
+        let failure = backend
+            .write_file("cut-short.txt", "new content")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&failure, AgentError::Io(message) if message == "Failed to write file 'cut-short.txt': only part of the content arrived\n"),
+            "{failure}"
+        );
+        assert_eq!(std::fs::read(&cut).unwrap(), b"old");
+        let left: Vec<_> = std::fs::read_dir(root.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.contains(".hermes-tmp."))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+
+        // A replaced file keeps its mode.
+        let script = root.path().join("script.sh");
+        std::fs::write(&script, "old").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o751)).unwrap();
+        backend.write_file("script.sh", "new").await.unwrap();
+        assert_eq!(std::fs::read(&script).unwrap(), b"new");
+        let mode = std::fs::metadata(&script).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o751);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn each_operation_stops_at_the_timeout_and_kills_the_runtime() {
+        let (root, backend) = stand_in_backend();
+        let backend = SingularityBackend {
+            default_timeout: 1,
+            ..backend
+        };
+        let (command, read, write, write_in_folder, exists) = tokio::join!(
+            backend.execute_command("stalled", None, None, false, false),
+            backend.read_file("stalled.txt", None, None),
+            backend.write_file("stalled.txt", "x"),
+            backend.write_file("stalled/x.txt", "x"),
+            backend.file_exists("stalled.txt"),
+        );
+        for (what, result) in [
+            ("Singularity command", command.map(drop)),
+            ("Singularity read_file", read.map(drop)),
+            ("Singularity write_file", write),
+            ("Singularity write_file", write_in_folder),
+            ("Singularity file_exists", exists.map(drop)),
+        ] {
+            assert!(
+                matches!(&result, Err(AgentError::Timeout(message)) if *message == format!("{what} timed out after 1 seconds")),
+                "{what}: {result:?}"
+            );
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        assert!(!root.path().join("survived").exists());
     }
 
     #[cfg(unix)]
