@@ -206,18 +206,24 @@ fn local_directory_listing(path: &str) -> Option<String> {
         return None;
     }
     let dir = crate::credential_guard::local_write_path(Path::new(path))?;
-    let mut items: Vec<(bool, String, String)> = std::fs::read_dir(&dir)
-        .ok()?
+    let entries = std::fs::read_dir(&dir).ok()?;
+    // The caller's guard judged the path as written; `.` or a link can lead into
+    // a protected folder, which is then left to the backend's read to refuse.
+    if CredentialGuard::new().is_protected_file(&std::fs::canonicalize(&dir).ok()?) {
+        return None;
+    }
+    let mut items: Vec<(bool, String, String)> = entries
         .filter_map(|entry| {
             let entry = entry.ok()?;
-            let meta = entry.path().symlink_metadata().ok()?;
+            let meta = entry.metadata().ok()?;
             let key = entry.file_name().to_string_lossy().into_owned();
             let mut name = key.clone();
             if meta.is_dir() {
                 name.push('/');
             } else if meta.is_symlink() {
-                let target = std::fs::read_link(entry.path()).ok()?;
-                name = format!("{name} -> {}", target.display());
+                let target = std::fs::read_link(entry.path());
+                let target = target.map_or_else(|_| "?".into(), |t| t.display().to_string());
+                name = format!("{name} -> {target}");
             }
             if name.chars().any(char::is_control) {
                 // A newline in a name must not split one entry over two rows.
@@ -263,27 +269,25 @@ fn local_directory_listing(path: &str) -> Option<String> {
     Some(listing)
 }
 
-/// The window of at most `page` lines starting `n` lines from the end, with
-/// its 0-based first line. `open` is called twice, to count the lines and then
-/// to keep the window, so a large log is never held whole; with `max_chars`
-/// the window stops once it passes that many characters. Line ends are those
-/// of [`str::lines`]. A file that shrinks between the passes gives a shorter
-/// window, not an error.
-fn tail_window<R: std::io::BufRead>(
-    mut open: impl FnMut() -> std::io::Result<R>,
+/// The window of at most `page` lines starting `n` lines from the end.
+/// `reader` is read twice, rewound between the passes: the first counts lines,
+/// the second keeps the window, which stops once it passes `max_chars`
+/// characters. Only the window is held, but a line in it is read whole before
+/// `max_chars` is tested. Line ends are those of [`str::lines`], and only the
+/// window must be UTF-8. A file truncated in place between the passes gives a
+/// shorter window, not an error.
+fn tail_window<R: std::io::BufRead + std::io::Seek>(
+    mut reader: R,
     n: u64,
     page: u64,
     max_chars: Option<usize>,
-) -> std::io::Result<(u64, Vec<String>)> {
-    let mut reader = open()?;
+) -> std::io::Result<Vec<String>> {
     let mut total = 0u64;
     while reader.skip_until(b'\n')? > 0 {
         total += 1;
     }
-    let start = total.saturating_sub(n);
-
-    let mut reader = open()?;
-    for _ in 0..start {
+    reader.rewind()?;
+    for _ in 0..total.saturating_sub(n) {
         if reader.skip_until(b'\n')? == 0 {
             break;
         }
@@ -301,7 +305,7 @@ fn tail_window<R: std::io::BufRead>(
             break;
         }
     }
-    Ok((start, lines))
+    Ok(lines)
 }
 
 // ---------------------------------------------------------------------------
@@ -341,8 +345,7 @@ impl ToolHandler for ReadFileHandler {
         }
 
         let unbounded = params.get("limit").is_none();
-        let (mut offset, mut limit) =
-            normalize_read_pagination(params.get("offset"), params.get("limit"));
+        let (offset, limit) = normalize_read_pagination(params.get("offset"), params.get("limit"));
         // A negative offset asks for the last N lines; limit still bounds the page.
         let tail = Some(parse_int_param(params.get("offset"), DEFAULT_READ_OFFSET))
             .filter(|n| *n < 0)
@@ -358,11 +361,11 @@ impl ToolHandler for ReadFileHandler {
             let window = if let Some(file) = local {
                 // Read a local file from disk in blocks, off the async workers.
                 tokio::task::spawn_blocking(move || {
-                    let open = || std::fs::File::open(&file).map(std::io::BufReader::new);
-                    tail_window(open, n, page, max_chars)
+                    let reader = std::io::BufReader::new(std::fs::File::open(&file)?);
+                    tail_window(reader, n, page, max_chars)
                 })
                 .await
-                .expect("the tail read does not panic")
+                .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?
             } else {
                 // Other backends can only return the whole file.
                 let whole = self
@@ -370,12 +373,11 @@ impl ToolHandler for ReadFileHandler {
                     .read_file(path, None, None)
                     .await
                     .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?;
-                tail_window(|| Ok(whole.as_bytes()), n, page, max_chars)
+                tail_window(std::io::Cursor::new(whole), n, page, max_chars)
             };
-            let (start, lines) = window.map_err(|e| {
+            let lines = window.map_err(|e| {
                 ToolError::ExecutionFailed(format!("Failed to read file '{path}': {e}"))
             })?;
-            (offset, limit) = (Some(start), Some(lines.len() as u64));
             lines.join("\n")
         } else {
             self.backend
@@ -391,7 +393,8 @@ impl ToolHandler for ReadFileHandler {
             )));
         }
 
-        if let Some(file) = crate::file_state::tracked_file(path).await {
+        // A tail earns no read credit: checking its view would load the whole file.
+        if let (None, Some(file)) = (tail, crate::file_state::tracked_file(path).await) {
             crate::file_state::note_read(&params, &file, offset, limit, &content).await;
         }
         Ok(content)
@@ -1197,9 +1200,9 @@ mod tests {
     fn a_tail_keeps_characters_that_straddle_read_blocks() {
         // A 2-byte buffer splits every multi-byte character across 2 reads.
         let text = "é\n日本語\r\n🙂x";
-        let open = || Ok(std::io::BufReader::with_capacity(2, text.as_bytes()));
-        let window = tail_window(open, 2, 2, None).unwrap();
-        assert_eq!(window, (1, vec!["日本語".to_owned(), "🙂x".to_owned()]));
+        let reader = std::io::BufReader::with_capacity(2, std::io::Cursor::new(text));
+        let window = tail_window(reader, 2, 2, None).unwrap();
+        assert_eq!(window, vec!["日本語".to_owned(), "🙂x".to_owned()]);
     }
 
     #[test]
@@ -1228,17 +1231,34 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "a\nb\n");
     }
 
+    /// Reads `now` until rewound, then `after`: a file truncated in place
+    /// between the passes.
+    struct Truncated {
+        now: std::io::Cursor<&'static str>,
+        after: &'static str,
+    }
+    impl std::io::Read for Truncated {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            std::io::Read::read(&mut self.now, buf)
+        }
+    }
+    impl std::io::Seek for Truncated {
+        fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+            self.now = std::io::Cursor::new(self.after);
+            std::io::Seek::seek(&mut self.now, pos)
+        }
+    }
+
     #[test]
-    fn a_file_that_shrinks_between_passes_gives_a_shorter_window() {
-        let mut reads = ["a\nb\nc\nd\n", "a\nb\nc\n"].into_iter();
-        let open = || Ok(reads.next().unwrap().as_bytes());
-        assert_eq!(
-            tail_window(open, 2, 2, None).unwrap(),
-            (2, vec!["c".into()])
-        );
-        let mut reads = ["a\nb\nc\nd\n", ""].into_iter();
-        let open = || Ok(reads.next().unwrap().as_bytes());
-        assert_eq!(tail_window(open, 2, 2, None).unwrap(), (2, vec![]));
+    fn a_file_truncated_between_passes_gives_a_shorter_window() {
+        let truncated = |now, after| {
+            let now = std::io::Cursor::new(now);
+            std::io::BufReader::new(Truncated { now, after })
+        };
+        let window = tail_window(truncated("a\nb\nc\nd\n", "a\nb\nc\n"), 2, 2, None);
+        assert_eq!(window.unwrap(), vec!["c".to_owned()]);
+        let window = tail_window(truncated("a\nb\nc\nd\n", ""), 2, 2, None);
+        assert!(window.unwrap().is_empty());
     }
 
     #[test]
