@@ -11,6 +11,8 @@ use model_support::*;
 use serde_json::{json, Value};
 
 const KEY_ENV: &str = "DESKTOP_MODEL_MANAGED_UNREADABLE_TEST_KEY";
+/// A managed `config.yaml` setting the provider's key.
+const CORP_KEY: &str = "llm_providers:\n  xiaomi:\n    api_key: corp-key\n";
 
 /// Starts a gateway whose `xiaomi` provider reads `KEY_ENV`, which the home `.env` sets, with
 /// `providers` added to the user configuration's `llm_providers`.
@@ -42,26 +44,54 @@ fn after_with(
     })
 }
 
+/// A save's and a disconnect's method and parameters, for `xiaomi`.
+fn methods() -> [(&'static str, Value); 2] {
+    [
+        (
+            "model.save_key",
+            json!({"slug": SAVED, "api_key": "user-key"}),
+        ),
+        ("model.disconnect", json!({"slug": SAVED})),
+    ]
+}
+
+/// Writes `before` as the managed `config.yaml` (`yaml`), starts the gateway [`start_xiaomi`]
+/// starts, rewrites the file to `now` and sends `method` for `xiaomi`; answers the reply and the
+/// home `.env` after it.
+fn after_rewrite(
+    runtime: &tokio::runtime::Runtime,
+    yaml: &Path,
+    (before, now): (&str, &str),
+    (method, params): (&str, Value),
+) -> (Value, String) {
+    std::fs::write(yaml, before).unwrap();
+    runtime.block_on(async {
+        let (home, mut client, _) = start_xiaomi("").await;
+        std::fs::write(yaml, now).unwrap();
+        let reply = client.call(3, method, params).await;
+        (reply, env_lines(home.path()))
+    })
+}
+
+/// Asserts `reply` refuses with a message naming the managed `file`, and the home `.env` (`env`)
+/// is unchanged.
+fn assert_refused(case: &str, reply: &Value, env: &str, file: &str) {
+    assert!(reply["error"].is_object(), "{case} accepted: {reply}");
+    assert_eq!(code(reply), 4003, "{case}: {reply}");
+    let message = reply["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains(&format!("managed {file}")),
+        "{case}: {reply}"
+    );
+    assert_eq!(env, format!("{KEY_ENV}=home-key\n"), "{case}");
+}
+
 /// Asserts a save and a disconnect are refused with a message naming the managed `file`, and the
 /// home `.env` is unchanged.
 fn assert_both_refused(runtime: &tokio::runtime::Runtime, case: &str, file: &str) {
-    let save = json!({"slug": SAVED, "api_key": "user-key"});
-    for (method, params) in [
-        ("model.save_key", save),
-        ("model.disconnect", json!({"slug": SAVED})),
-    ] {
+    for (method, params) in methods() {
         let (reply, env) = after(runtime, method, params);
-        assert!(
-            reply["error"].is_object(),
-            "{case}, {method} accepted: {reply}"
-        );
-        assert_eq!(code(&reply), 4003, "{case}, {method}: {reply}");
-        let message = reply["error"]["message"].as_str().unwrap();
-        assert!(
-            message.contains(&format!("managed {file}")),
-            "{case}, {method}: {reply}"
-        );
-        assert_eq!(env, format!("{KEY_ENV}=home-key\n"), "{case}, {method}");
+        assert_refused(&format!("{case}, {method}"), &reply, &env, file);
     }
 }
 
@@ -148,11 +178,12 @@ fn a_managed_env_or_config_yaml_that_cannot_be_read_refuses_the_save_and_the_dis
 
     // A managed `config.yaml` start-up skipped, as it cannot be parsed or taken as a mapping, or
     // as a mapping naming a provider does not deserialise or does not validate: the key it sets is
-    // back once it is repaired.
+    // back once it is repaired. The first case follows start-ups that recorded no skip, so its own
+    // record is what refuses it.
     for (case, text) in [
+        ("config.yaml failing deserialisation", "llm_providers: []\n"),
         ("config.yaml with a syntax error", "llm_providers: [\n"),
         ("config.yaml not a mapping", "- llm_providers\n"),
-        ("config.yaml failing deserialisation", "llm_providers: []\n"),
         (
             "config.yaml failing validation",
             "llm_providers:\n  other:\n    max_tokens: 4096\nmax_turns: 0\n",
@@ -176,20 +207,53 @@ fn a_managed_env_or_config_yaml_that_cannot_be_read_refuses_the_save_and_the_dis
             "llm_providers: []\n",
         ),
     ] {
-        std::fs::write(&yaml, text).unwrap();
-        let (reply, home_env) = runtime.block_on(async {
-            let (home, mut client, _) = start_xiaomi("").await;
-            std::fs::write(&yaml, "llm_providers:\n  xiaomi:\n    api_key: corp-key\n").unwrap();
-            let save = json!({"slug": SAVED, "api_key": "user-key"});
-            let reply = client.call(3, "model.save_key", save).await;
-            (reply, env_lines(home.path()))
-        });
-        assert_eq!(code(&reply), 4003, "{case}: {reply}");
-        let message = reply["error"]["message"].as_str().unwrap();
-        assert!(message.contains("managed config.yaml"), "{case}: {reply}");
-        assert_eq!(home_env, format!("{KEY_ENV}=home-key\n"), "{case}");
+        let [save, _] = methods();
+        let (reply, home_env) = after_rewrite(&runtime, &yaml, (text, CORP_KEY), save);
+        assert_refused(case, &reply, &home_env, "config.yaml");
         reset(managed.path());
     }
+
+    // A `config.yaml` start-up applied, setting no key for the provider, since rewritten to set
+    // one (under the provider's name in any case): as it now stands it sets the key, which takes
+    // over at the next restart, so the save and the disconnect are refused.
+    for (case, before, now) in [
+        (
+            "applied naming another provider",
+            "llm_providers:\n  other:\n    max_output_tokens: 4096\n",
+            CORP_KEY,
+        ),
+        (
+            "applied naming no provider",
+            "max_turns: 5\n",
+            "llm_providers:\n  XIAOMI:\n    api_key: corp-key\n",
+        ),
+    ] {
+        for (method, params) in methods() {
+            let (reply, home_env) = after_rewrite(&runtime, &yaml, (before, now), (method, params));
+            assert_refused(
+                &format!("{case}, {method}"),
+                &reply,
+                &home_env,
+                "config.yaml",
+            );
+            reset(managed.path());
+        }
+    }
+
+    // Rewritten to take the key from the provider's own variable: the save still goes through.
+    let [save, _] = methods();
+    let (reply, home_env) = after_rewrite(
+        &runtime,
+        &yaml,
+        (
+            "max_turns: 5\n",
+            &format!("llm_providers:\n  xiaomi:\n    api_key: ${{{KEY_ENV}}}\n"),
+        ),
+        save,
+    );
+    assert!(reply["error"].is_null(), "{reply}");
+    assert_eq!(home_env, format!("{KEY_ENV}=user-key\n"));
+    reset(managed.path());
 
     // No read permission (root reads it regardless, so the case is skipped there).
     #[cfg(unix)]

@@ -63,6 +63,13 @@ pub(super) fn literal_source<'a>(
     vars.iter().copied().find(start_up)
 }
 
+/// Whether a provider's `api_key` `literal` (`text` as `config.yaml` writes it, if known) sets the
+/// key outside its variables `vars`: written out, or taken from another variable.
+pub(super) fn sets_key(literal: &str, text: Option<&str>, vars: &[&str]) -> bool {
+    !literal.is_empty()
+        && literal_source(literal, text, vars).is_none_or(|var| !vars.contains(&var))
+}
+
 /// A configured provider's key variable and whether its key is set.
 pub(super) fn configured_key(
     slug: &str,

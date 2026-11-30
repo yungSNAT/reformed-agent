@@ -29,6 +29,9 @@ pub(in crate::chat) struct Keys {
     /// Each provider entry's `api_key` as `config.yaml` writes it (trimmed, not empty), read
     /// from the file at start-up, before start-up expands it or sets it from the environment.
     pub(super) config_keys: HashMap<String, String>,
+    /// Whether start-up skipped the managed `config.yaml` ([`managed_config_skipped`]), read
+    /// once here: a later load in the process, such as a turn's, overwrites the loader's record.
+    pub(super) managed_config_skipped: bool,
 }
 
 /// The assignments in `dir`'s `.env` as start-up's fill-only project read takes them (the
@@ -50,16 +53,30 @@ pub(super) fn env_file_values(dir: &Path) -> Option<HashMap<String, String>> {
     }
 }
 
-/// Whether `dir`'s managed `config.yaml` loads for a key change: as it now stands it names
-/// nothing, names no provider (no `llm_providers`, so it sets no key whether start-up applies it
-/// or not), or start-up applied it ([`managed_config_skipped`]). One [`managed_config_yaml`]
-/// refuses now does not load.
-pub(super) fn managed_config_loads(dir: &Path) -> bool {
-    managed_config_yaml(dir).is_ok_and(|overlay| {
-        overlay.is_none_or(|overlay| {
-            overlay.get("llm_providers").is_none() || !managed_config_skipped()
-        })
-    })
+/// The keys `dir`'s managed `config.yaml` sets as it now stands, read once: each provider entry's
+/// name and `api_key` (trimmed, not empty). `None` when it does not load for a key change: one
+/// [`managed_config_yaml`] refuses, or one naming a provider (`llm_providers`) when start-up
+/// skipped the file (`skipped`), whose keys are back once it is repaired.
+pub(super) fn managed_config_keys(dir: &Path, skipped: bool) -> Option<Vec<(String, String)>> {
+    let Some(overlay) = managed_config_yaml(dir).ok()? else {
+        return Some(Vec::new());
+    };
+    let Some(providers) = overlay.get("llm_providers") else {
+        return Some(Vec::new());
+    };
+    if skipped {
+        return None;
+    }
+    let entries = providers.as_mapping().into_iter().flatten();
+    Some(
+        entries
+            .filter_map(|(name, entry)| {
+                let key = entry.get("api_key")?.as_str()?.trim();
+                Some((name.as_str()?.to_string(), key.to_string()))
+            })
+            .filter(|(_, key)| !key.is_empty())
+            .collect(),
+    )
 }
 
 /// `var`'s value in the process environment, if set and not blank.
@@ -98,6 +115,7 @@ impl Keys {
             started_in_home_file: names,
             started_in_project_file: home_env_names(Path::new(PROJECT)).unwrap_or_default(),
             config_keys: config_keys(home),
+            managed_config_skipped: managed_config_skipped(),
         }
     }
 

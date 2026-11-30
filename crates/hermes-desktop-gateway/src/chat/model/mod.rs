@@ -34,8 +34,8 @@ use hermes_core::providers::{canonical_provider_id, provider_api_key_env_vars, K
 use serde_json::{json, Map, Value};
 
 pub(super) use keys::Keys;
-use keys::{env_file_values, env_value, env_write, home_env_names, managed_config_loads, PROJECT};
-use options::{key_vars, literal_source, option_rows, parse_switch, reference, row};
+use keys::{env_file_values, env_value, env_write, home_env_names, managed_config_keys, PROJECT};
+use options::{key_vars, literal_source, option_rows, parse_switch, reference, row, sets_key};
 
 use super::{ready, Chat, Handler, Origin, Reply, Request, RpcError, SESSION_NOT_FOUND};
 
@@ -430,15 +430,29 @@ impl Chat {
         // managed `config.yaml` naming a provider that start-up skipped, whose key is back once it
         // is repaired.
         let managed = hermes_config::managed_scope_dir();
-        if managed
-            .as_deref()
-            .is_some_and(|dir| !managed_config_loads(dir))
-        {
-            return Err((
+        let managed_keys = match &managed {
+            Some(dir) => managed_config_keys(dir, self.keys.managed_config_skipped).ok_or((
                 CONFIGURED_IN_FILE,
                 "the administrator's managed config.yaml cannot be loaded: keys cannot be changed \
                  here"
                     .to_string(),
+            ))?,
+            None => Vec::new(),
+        };
+        // The managed `config.yaml` as it now stands, not as start-up applied it: a key it has
+        // gained since takes over at the next restart. Any entry a turn may pick for `slug` counts.
+        let trimmed = slug.trim();
+        let runtime = hermes_provider_runtime::normalize_runtime_provider_name(trimmed);
+        if managed_keys.iter().any(|(name, key)| {
+            (name.eq_ignore_ascii_case(trimmed) || name.eq_ignore_ascii_case(&runtime))
+                && sets_key(key, None, vars)
+        }) {
+            return Err((
+                CONFIGURED_IN_FILE,
+                format!(
+                    "the administrator's managed config.yaml sets the key for {slug}: it cannot be \
+                     changed here"
+                ),
             ));
         }
         let pinned = managed
@@ -462,9 +476,7 @@ impl Chat {
         }
         let overridden = self.slug_entry(slug).into_iter().any(|(name, c)| {
             let literal = c.api_key.as_deref().map_or("", str::trim);
-            !literal.is_empty()
-                && literal_source(literal, self.keys.config_key(name), vars)
-                    .is_none_or(|var| !vars.contains(&var))
+            sets_key(literal, self.keys.config_key(name), vars)
         });
         if overridden {
             return Err((
