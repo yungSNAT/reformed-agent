@@ -626,15 +626,21 @@ cron:
                 "Chronos JWKS did not contain kid missing",
             ),
             (Some("fixture"), key_set, "Chronos JWKS key invalid:"),
-            (None, "{}".into(), "Chronos inline JWK parse failed:"),
+            (
+                None,
+                r#"{"kid":42}"#.into(),
+                "Chronos inline JWK parse failed:",
+            ),
             (None, invalid_jwk.to_string(), "Chronos JWK key invalid:"),
             (None, "fixture PEM".into(), "Chronos PEM key invalid:"),
         ];
         for (kid, source, diagnostic) in cases {
-            let result = decoding_key_for_token(&kid.map(str::to_string), &source).await;
+            let Err(error) = decoding_key_for_token(&kid.map(str::to_string), &source).await else {
+                panic!("unexpectedly accepted {source}");
+            };
             assert!(
-                matches!(result, Err(CronError::Scheduler(message)) if message.starts_with(diagnostic)),
-                "expected {diagnostic} for {source}"
+                matches!(&error, CronError::Scheduler(message) if message.starts_with(diagnostic)),
+                "expected {diagnostic} for {source}, got {error}"
             );
         }
     }
