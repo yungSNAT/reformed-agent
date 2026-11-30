@@ -469,7 +469,7 @@ pub(crate) fn py_float(value: Option<&Py>, default: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::{
-        collect_rs_files, extract_report_path, fs, py_float, py_int, py_int_or_zero,
+        collect_rs_files, extract_report_path, fs, py, py_float, py_int, py_int_or_zero,
         read_rust_surface, run_process, shlex_join, shlex_split, Py,
     };
     use std::path::Path;
@@ -570,6 +570,22 @@ mod tests {
         ] {
             assert_eq!(py_int(Some(&Py::Float(value)), 7), Err(message.into()));
         }
+        let big = "9".repeat(40);
+        for value in [
+            Py::Str(format!(" {big} ")),
+            Py::Str(format!("-{big}")),
+            Py::Float(2f64.powi(127)),
+            Py::Float(-1e40),
+        ] {
+            assert_eq!(
+                py_int(Some(&value), 7),
+                Err(format!("integer too large: {}", py::repr(&value)))
+            );
+        }
+        assert_eq!(
+            py_int(Some(&Py::Float(-(2f64.powi(127)))), 7),
+            Ok(i128::MIN)
+        );
         for (value, name) in [
             (Py::Null, "NoneType"),
             (Py::List(Vec::new()), "list"),

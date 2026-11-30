@@ -114,3 +114,38 @@ fn chaos_compare_uses_the_latest_sample_and_reports_missing_metrics() {
         assert_eq!(fs::read(&path).unwrap(), saved);
     }
 }
+
+#[test]
+fn chaos_harness_fails_on_a_scenario_whose_actual_is_not_an_object() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (actual, name) in [
+        ("null", "NoneType"),
+        ("true", "bool"),
+        ("3", "int"),
+        ("1.5", "float"),
+        (r#""ok""#, "str"),
+        ("[]", "list"),
+    ] {
+        let line =
+            format!(r#"adapter chaos harness results: [{{"scenario":"s1","actual":{actual}}}]"#);
+        fs::write(
+            tmp.path().join("reporter.sh"),
+            format!("#!/bin/sh\nprintf '%s\\n' '{line}'\n"),
+        )
+        .unwrap();
+        let result = run_cli(
+            tmp.path(),
+            &[
+                "run-adapter-chaos-harness",
+                "--command",
+                "/bin/sh ./reporter.sh",
+                "--output",
+                "harness.json",
+            ],
+        );
+        assert_eq!(result.status.code(), Some(1), "{result:?}");
+        let stderr = String::from_utf8(result.stderr).unwrap();
+        assert_eq!(stderr, format!("'{name}' object has no attribute 'get'\n"));
+        assert!(!tmp.path().join("harness.json").exists());
+    }
+}
