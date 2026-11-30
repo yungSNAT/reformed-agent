@@ -68,28 +68,38 @@ pub(crate) fn read_command(path: &str, offset: Option<u64>, limit: Option<u64>) 
 }
 
 /// The POSIX `sh` script that writes its standard input, `len` bytes of it, to
-/// `path`. The bytes go to a temporary file beside `path`, made with the mode
-/// of the file it replaces, and are renamed over `path` only once all `len`
-/// have arrived, so a cut connection leaves `path` as it was. The temporary
-/// file is removed whenever the script stops short of the rename.
+/// `path`. For a new or regular file the bytes go to a temporary file beside
+/// `path` and are renamed over it only once all `len` have arrived, so a cut
+/// connection leaves `path` as it was. `cp -p` gives the temporary file the
+/// mode of the file it replaces (and, as root, its owner) at the cost of one
+/// extra read of that file, as POSIX `sh` has no other way to copy a mode.
+/// When the rename fails, as over a single-file bind mount, the verified bytes
+/// are copied into `path` instead. A target that is not a regular file, such
+/// as `/dev/null` or a FIFO, or one with no room for a temporary file beside
+/// it (a read-only folder, a name near NAME_MAX), is written in place without
+/// the length check. The temporary file is removed when the script stops
+/// short, unless the shell itself is killed (SIGKILL).
 pub(crate) fn write_command(path: &str, len: usize) -> String {
     let path = quote_path(path);
     [
         format!("t={path}.hermes-tmp.$$"),
         r#"trap 'rm -f -- "$t"' EXIT"#.to_owned(),
         "trap 'exit 1' HUP INT TERM PIPE".to_owned(),
-        format!(r#"if [ -e {path} ]; then cp -p -- {path} "$t" || exit; fi"#),
+        format!("if [ -e {path} ] && [ ! -f {path} ]; then exec cat > {path}; fi"),
+        format!(
+            r#"{{ if [ -e {path} ]; then cp -p -- {path} "$t"; else : > "$t"; fi; }} 2>/dev/null || {{ rm -f -- "$t"; exec cat > {path}; }}"#
+        ),
         r#"cat > "$t" || exit"#.to_owned(),
         format!(
             r#"[ $(($(wc -c < "$t"))) -eq {len} ] || {{ echo 'only part of the content arrived' >&2; exit 1; }}"#
         ),
-        format!(r#"mv -f -- "$t" {path}"#),
+        format!(r#"mv -f -- "$t" {path} 2>/dev/null || cat -- "$t" > {path}"#),
     ]
     .join("\n")
 }
 
 /// Runs `operation`, or fails with a timeout after `secs` seconds. Dropping
-/// the operation kills its child, as each backend's commands are `kill_on_drop`.
+/// the operation kills its child only if the caller made it `kill_on_drop`.
 pub(crate) async fn bounded<T>(
     secs: u64,
     what: &str,
@@ -350,7 +360,10 @@ mod tests {
         std::fs::set_permissions(bin.join("mv"), std::fs::Permissions::from_mode(0o700)).unwrap();
         std::fs::write(root.path().join("f"), "old").unwrap();
         assert_written(write_in(root.path(), Some(&bin), "f", "new content").await);
-        assert_eq!(std::fs::read(root.path().join("f")).unwrap(), b"new content");
+        assert_eq!(
+            std::fs::read(root.path().join("f")).unwrap(),
+            b"new content"
+        );
         let left: Vec<_> = std::fs::read_dir(root.path())
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -364,6 +377,9 @@ mod tests {
     async fn write_command_expands_a_home_path() {
         let root = tempfile::tempdir().unwrap();
         assert_written(write_in(root.path(), None, "~/home.txt", "here").await);
-        assert_eq!(std::fs::read(root.path().join("home.txt")).unwrap(), b"here");
+        assert_eq!(
+            std::fs::read(root.path().join("home.txt")).unwrap(),
+            b"here"
+        );
     }
 }
