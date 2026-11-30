@@ -1,4 +1,5 @@
 use super::*;
+use std::io::Write;
 use std::os::unix::process::CommandExt;
 
 #[test]
@@ -89,4 +90,91 @@ fn counts_a_session_that_has_not_yet_left_the_runner_group() {
         members(&procs, &[10], &HashMap::new()),
         HashSet::from([10, 11])
     );
+}
+
+#[test]
+fn does_not_trust_a_group_id_once_its_session_is_reaped() {
+    let dir = tempfile::tempdir().unwrap();
+    let proc_root = dir.path().join("work/proc");
+    fs::create_dir_all(&proc_root).unwrap();
+    let report = run_mode_at(dir.path(), "reuse", &["--timeout-ms", "10000"], &proc_root)
+        .unwrap_or_else(|error| panic!("{error:?}"));
+    // Each session's own process has 100 KiB; the unrelated one in its old group 1,000,000.
+    assert_eq!(
+        report["timed_out"],
+        false,
+        "{}",
+        explain(dir.path(), &report)
+    );
+    assert!(
+        report["peak_rss_kib"]
+            .as_u64()
+            .is_some_and(|kib| kib <= 200),
+        "{report}"
+    );
+    assert_eq!(report["left_running"], 0, "{report}");
+}
+
+#[test]
+fn does_not_signal_a_pid_reused_after_its_start_time_check() {
+    // A child of this test stands in for an unrelated process given a counted process's pid.
+    let mut other = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+    let pid = other.id();
+    let dir = tempfile::tempdir().unwrap();
+    let stat = dir.path().join(pid.to_string()).join("stat");
+    fs::create_dir(stat.parent().unwrap()).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(&stat)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    // The check's read of `stat` opens the fifo. If the runner already holds a pidfd on the pid,
+    // the read gives the process now at it; if not, the counted process (start time 1), which is
+    // then taken to exit and its pid to be reused before the signal.
+    let writer = std::thread::spawn({
+        let stat = stat.clone();
+        move || {
+            let mut fifo = fs::OpenOptions::new().write(true).open(&stat).unwrap();
+            let line = format!("Pid:\t{pid}");
+            let held = fs::read_dir("/proc/self/fdinfo")
+                .unwrap()
+                .flatten()
+                .any(|entry| {
+                    fs::read_to_string(entry.path())
+                        .is_ok_and(|info| info.lines().any(|found| found == line))
+                });
+            let text = if held {
+                fs::read(format!("/proc/{pid}/stat")).unwrap()
+            } else {
+                format!("{pid} (counted) S 1 {pid}{} 1 0", " 0".repeat(16)).into_bytes()
+            };
+            fifo.write_all(&text).unwrap();
+        }
+    });
+    let targets = HashMap::from([(pid, 1)]);
+    let result = tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(signal(dir.path(), "-STOP", &targets))
+        .unwrap();
+    // Opening a fifo to read and write never blocks, and frees a writer the check never met.
+    let unblock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&stat)
+        .unwrap();
+    writer.join().unwrap();
+    drop(unblock);
+    let stopped = (0..50).any(|_| {
+        std::thread::sleep(Duration::from_millis(10));
+        let now = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+        now.rsplit_once(')')
+            .is_some_and(|(_, rest)| rest.trim_start().starts_with('T'))
+    });
+    other.kill().unwrap();
+    other.wait().unwrap();
+    assert!(!stopped, "the process now at pid {pid} was stopped");
+    assert_eq!(result, (Vec::new(), 1));
 }
