@@ -493,13 +493,15 @@ fn counts_groups_descendants_and_carried_processes_from_proc_fixtures() {
     // Left its group and lost its parent, with a child: found only when carried.
     write(16, "S", 1, 16, &[rollup(60, 50)]);
     write(17, "S", 16, 16, &[rollup(3, 2)]);
+    // Gone before its sizes were read.
+    write(18, "S", 10, 10, &[]);
     write(20, "S", 1, 20, &[rollup(9999, 9999)]);
     fs::create_dir(dir.path().join("self")).unwrap();
     fs::write(dir.path().join("self/stat"), "1 (x) S 0").unwrap();
     fs::create_dir(dir.path().join("21")).unwrap();
     fs::write(dir.path().join("21/stat"), "garbage").unwrap();
     let procs = read_procs(dir.path()).unwrap();
-    assert_eq!(procs.len(), 7);
+    assert_eq!(procs.len(), 8);
     assert_eq!(
         procs[&11],
         Process {
@@ -509,8 +511,11 @@ fn counts_groups_descendants_and_carried_processes_from_proc_fixtures() {
         }
     );
     let sizes = |groups: &[u32], carried: &[(u32, u64)]| {
-        let carried = carried.iter().copied().collect();
-        sample_kib(dir.path(), &members(&procs, groups, &carried))
+        let carried = carried
+            .iter()
+            .map(|&(pid, start)| (pid, (start, 0)))
+            .collect();
+        sample_kib(dir.path(), &procs, &members(&procs, groups, &carried)).0
     };
     let session = Sample {
         rss: 4607,
@@ -537,10 +542,9 @@ fn counts_groups_descendants_and_carried_processes_from_proc_fixtures() {
         }
     );
     // Only a pid that is still the same process is signalled.
-    let targets = [(10, 110), (11, 999), (1, 101), (30, 130)]
-        .into_iter()
-        .collect();
-    assert_eq!(still_same(dir.path(), &targets), (vec![10], 1));
+    assert_eq!(same(dir.path(), 10, 110), Some(true));
+    assert_eq!(same(dir.path(), 11, 999), Some(false));
+    assert_eq!(same(dir.path(), 30, 130), None);
 }
 
 #[test]

@@ -1,4 +1,6 @@
+use super::super::cleanup::signal;
 use super::*;
+use rustix::process::Signal;
 use std::io::Write;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 
@@ -88,7 +90,7 @@ fn counts_a_session_that_has_not_yet_left_the_runner_group() {
     ]);
     assert_eq!(
         members(&procs, &[10], &HashMap::new()),
-        HashSet::from([10, 11])
+        HashMap::from([(10, 10), (11, 10)])
     );
 }
 
@@ -213,7 +215,7 @@ fn cleans_up_more_processes_than_the_runner_has_free_descriptors() {
             let entry = dir.path().join(pid.to_string());
             fs::create_dir(&entry).unwrap();
             fs::write(entry.join("stat"), &stat).unwrap();
-            (pid, start)
+            (pid, (start, pid))
         })
         .collect();
     let cleanup = clean_up(dir.path(), &[], known).map(|cleanup| cleanup.killed);

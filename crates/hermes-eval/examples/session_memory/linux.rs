@@ -61,6 +61,9 @@ impl<E: fmt::Display> From<E> for Failure {
 /// `proc_root` is where `/proc` is read.
 pub fn run_cli(args: clap::error::Result<Args>, proc_root: &Path) -> Result<Value, Failure> {
     let args = args?;
+    // Cleanup signals through pidfds, so a kernel or sandbox without them fails here, before
+    // any session starts.
+    cleanup::pidfd(std::process::id())?;
     let template = fs::read_to_string(&args.config)?;
     if !template.contains("{base_url}") {
         return Err(Failure(format!(
@@ -191,9 +194,9 @@ async fn run(
     // counts only if it was counted in the last sample or descends from one that was. A group
     // stays measured until no counted process is left in it.
     let ids: Vec<u32> = children.iter().filter_map(Child::id).collect();
-    let mut groups = ids.clone();
-    // Processes counted in the last sample, by pid, with their start times.
-    let mut carried: HashMap<u32, u64> = HashMap::new();
+    // Processes counted in the last sample, by pid, with their start times and the sessions
+    // (by id) they were found for.
+    let mut carried: HashMap<u32, (u64, u32)> = HashMap::new();
     let mut ticker = tokio::time::interval(Duration::from_millis(args.interval_ms));
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let (mut rss, mut pss) = (Vec::new(), Vec::new());
@@ -209,6 +212,23 @@ async fn run(
             timed_out = true;
             break;
         }
+        // Sessions are reaped only after `/proc` is read, so each in `live` keeps its pid, and
+        // so its group id, until the read is over, and a helper it started just before it
+        // exited is found in its group.
+        let live: Vec<u32> = children.iter().filter_map(Child::id).collect();
+        // A session not yet reaped here has a `/proc` entry, as a zombie if it has exited.
+        hidden += live
+            .iter()
+            .filter(|pid| !proc_root.join(pid.to_string()).exists())
+            .count();
+        let busy: HashSet<usize> = mock.requests().busy().collect();
+        let procs = match read_procs(proc_root) {
+            Ok(procs) => procs,
+            Err(error) => {
+                notes.push(format!("could not read {}: {error}", proc_root.display()));
+                break;
+            }
+        };
         let mut running = Vec::new();
         for mut child in children {
             match child.try_wait()? {
@@ -217,24 +237,8 @@ async fn run(
             }
         }
         children = running;
-        let live: Vec<u32> = children.iter().filter_map(Child::id).collect();
-        // A session not yet reaped here has a `/proc` entry, as a zombie if it has exited.
-        hidden += live
-            .iter()
-            .filter(|pid| !proc_root.join(pid.to_string()).exists())
-            .count();
-        let procs = match read_procs(proc_root) {
-            Ok(procs) => procs,
-            Err(error) => {
-                notes.push(format!("could not read {}: {error}", proc_root.display()));
-                break;
-            }
-        };
         let found = members(&procs, &live, &carried);
-        groups.retain(|group| {
-            live.contains(group) || found.iter().any(|pid| procs[pid].pgrp == *group)
-        });
-        if groups.is_empty() {
+        if live.is_empty() && !found.keys().any(|pid| ids.contains(&procs[pid].pgrp)) {
             break;
         }
         // Nothing found whilst a group is live (a session leader that has just exited, or
@@ -243,7 +247,7 @@ async fn run(
         if found.is_empty() {
             continue;
         }
-        let sample = sample_kib(proc_root, &found);
+        let (sample, owners) = sample_kib(proc_root, &procs, &found);
         if sample.rss == 0 && sample.pss_unreadable == 0 {
             continue;
         }
@@ -251,20 +255,18 @@ async fn run(
         pss.push(sample.pss);
         pss_unreadable += sample.pss_unreadable;
         peak_processes = peak_processes.max(found.len());
-        // A session counts only when its chat request is in flight and this sample measured
-        // the session itself or a process of its group.
+        // A session counts only when its chat request was in flight both before `/proc` was
+        // read and after the sizes were, and this sample added the sizes of a process found
+        // for it whilst it was unreaped.
         let measured = mock
             .requests()
             .busy()
-            .filter(|&index| {
-                let id = ids[index];
-                found.iter().any(|pid| *pid == id || procs[pid].pgrp == id)
-            })
+            .filter(|index| busy.contains(index) && owners.contains(&ids[*index]))
             .count();
         peak_sessions = peak_sessions.max(measured);
         carried = found
-            .iter()
-            .filter_map(|pid| Some((*pid, procs.get(pid)?.start)))
+            .into_iter()
+            .map(|(pid, owner)| (pid, (procs[&pid].start, owner)))
             .collect();
     }
     let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -297,7 +299,7 @@ async fn run(
     if silent > 0 {
         invalid.push(format!("{silent} sessions made no chat request"));
     }
-    if u64::try_from(peak_sessions).unwrap_or(u64::MAX) < args.sessions {
+    if peak_sessions < requests.chats.len() {
         invalid.push(format!(
             "at most {peak_sessions} sessions were measured with a chat request in flight at one sample"
         ));
@@ -431,32 +433,39 @@ fn parse_kib(text: &str, field: &str) -> Option<u64> {
 
 /// Every process in the groups, whose pid is a group id or descended from one, and every
 /// process counted in the last sample that is still the same process (`carried`: pid to
-/// start time) with its descendants, so one that left its group and lost its parent stays
-/// counted.
+/// start time and owner) with its descendants, so one that left its group and lost its parent
+/// stays counted. Each maps to its owner: the group it was found in, or its carried owner, or
+/// its parent's.
 fn members(
     procs: &HashMap<u32, Process>,
     groups: &[u32],
-    carried: &HashMap<u32, u64>,
-) -> HashSet<u32> {
+    carried: &HashMap<u32, (u64, u32)>,
+) -> HashMap<u32, u32> {
     let mut children: HashMap<u32, Vec<u32>> = HashMap::new();
     for (&pid, process) in procs {
         children.entry(process.ppid).or_default().push(pid);
     }
-    let mut pending: Vec<u32> = procs
+    let mut pending: Vec<(u32, u32)> = procs
         .iter()
-        .filter(|&(pid, process)| {
+        .filter_map(|(&pid, process)| {
             // A session is in the runner's group until `setsid(1)` calls `setsid(2)`; its
             // pid stays reserved whilst it is unreaped or leads a group.
-            groups.contains(&process.pgrp)
-                || groups.contains(pid)
-                || carried.get(pid) == Some(&process.start)
+            [process.pgrp, pid]
+                .into_iter()
+                .find(|id| groups.contains(id))
+                .or_else(|| {
+                    let &(start, owner) = carried.get(&pid)?;
+                    (start == process.start).then_some(owner)
+                })
+                .map(|owner| (pid, owner))
         })
-        .map(|(&pid, _)| pid)
         .collect();
-    let mut found = HashSet::new();
-    while let Some(pid) = pending.pop() {
-        if found.insert(pid) {
-            pending.extend(children.get(&pid).into_iter().flatten());
+    let mut found = HashMap::new();
+    while let Some((pid, owner)) = pending.pop() {
+        if let std::collections::hash_map::Entry::Vacant(entry) = found.entry(pid) {
+            entry.insert(owner);
+            let descendants = children.get(&pid).into_iter().flatten();
+            pending.extend(descendants.map(|&child| (child, owner)));
         }
     }
     found
@@ -470,37 +479,54 @@ struct Sample {
     pss_unreadable: u64,
 }
 
-/// Sums `Rss` and `Pss` over `pids`, both from one `smaps_rollup` read per process. A
-/// process whose rollup cannot be read (one that is not dumpable) adds its `VmRSS` from
-/// `status` and counts in `pss_unreadable`; one with neither (it has exited) adds nothing.
-fn sample_kib(proc_root: &Path, pids: &HashSet<u32>) -> Sample {
-    let mut sample = Sample::default();
-    for pid in pids {
+/// Sums `Rss` and `Pss` over `found` (pid to owner), both from one `smaps_rollup` read per
+/// process. A process whose rollup cannot be read (one that is not dumpable) adds its `VmRSS`
+/// from `status` and counts in `pss_unreadable`; one with neither (it has exited) adds nothing.
+/// Sizes count only if the pid's start time is still the one in `procs` after they are read,
+/// so they came from that process, not one given its pid since. Returns the sums and the
+/// owners of the processes whose sizes were added.
+fn sample_kib(
+    proc_root: &Path,
+    procs: &HashMap<u32, Process>,
+    found: &HashMap<u32, u32>,
+) -> (Sample, HashSet<u32>) {
+    let (mut sample, mut owners) = (Sample::default(), HashSet::new());
+    for (&pid, &owner) in found {
         let dir = proc_root.join(pid.to_string());
         let rollup = fs::read_to_string(dir.join("smaps_rollup")).unwrap_or_default();
-        if let (Some(rss), Some(pss)) = (parse_kib(&rollup, "Rss:"), parse_kib(&rollup, "Pss:")) {
-            sample.rss += rss;
-            sample.pss += pss;
-        } else if let Some(rss) = parse_kib(
-            // `status` prints the command name raw, so it need not be UTF-8.
-            &String::from_utf8_lossy(&fs::read(dir.join("status")).unwrap_or_default()),
-            "VmRSS:",
-        ) {
-            sample.rss += rss;
-            sample.pss_unreadable += 1;
+        let sizes = match (parse_kib(&rollup, "Rss:"), parse_kib(&rollup, "Pss:")) {
+            (Some(rss), Some(pss)) => (rss, Some(pss)),
+            _ => match parse_kib(
+                // `status` prints the command name raw, so it need not be UTF-8.
+                &String::from_utf8_lossy(&fs::read(dir.join("status")).unwrap_or_default()),
+                "VmRSS:",
+            ) {
+                Some(rss) => (rss, None),
+                None => continue,
+            },
+        };
+        if same(proc_root, pid, procs[&pid].start) != Some(true) {
+            continue;
         }
+        sample.rss += sizes.0;
+        match sizes.1 {
+            Some(pss) => sample.pss += pss,
+            None => sample.pss_unreadable += 1,
+        }
+        owners.insert(owner);
     }
-    sample
+    (sample, owners)
+}
+
+/// Whether the process at `pid` still has start time `start`; none when no live process has
+/// the pid.
+fn same(proc_root: &Path, pid: u32, start: u64) -> Option<bool> {
+    let stat = fs::read(proc_root.join(pid.to_string()).join("stat")).ok()?;
+    parse_stat(&String::from_utf8_lossy(&stat)).map(|process| process.start == start)
 }
 
 mod cleanup;
 use cleanup::clean_up;
-// For the tests, through `use super::*`.
-#[cfg(test)]
-use {
-    cleanup::{signal, still_same},
-    rustix::process::Signal,
-};
 
 mod mock;
 use mock::{serve, Mock, Requests};

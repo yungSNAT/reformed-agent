@@ -7,7 +7,8 @@
 //! with 404. Each session's stderr goes to `stderr.log` in its home.
 //! Every `--interval-ms` the runner sums the resident set (RSS) and the proportional set
 //! (PSS, which shares each shared page amongst the processes mapping it) over every process
-//! of every session, until each session's process group is empty or `--timeout-ms` passes.
+//! of every session, until every session is reaped and no counted process is left in its
+//! group, or `--timeout-ms` passes.
 //! It then prints one JSON line; a run it marks `"valid": false` exits with status 1.
 //!
 //! ```text
