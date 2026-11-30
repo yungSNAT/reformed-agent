@@ -216,6 +216,49 @@ fn a_member_that_leaves_by_setsid_between_scans_is_still_signalled() {
     assert!(!tree.sessions_ended());
 }
 
+/// A member a scan saw whose stat turns unreadable before the next scan
+/// (`hidepid=1`, once it is not dumpable), and which has left by then,
+/// cannot be told from a stranger given its pid, so the tree never reads
+/// as ended. This test's own process plays the member, listed first in a
+/// session the shell started whose ids are above any kernel's pid_max,
+/// then in its real group and session; signal 0 sends nothing.
+#[test]
+fn a_member_whose_stat_turns_unreadable_does_not_read_as_ended() {
+    let max = libc::pid_t::MAX;
+    let me = std::process::id() as libc::pid_t;
+    let tree = tree_of(max);
+    let shell = || row(max, 1, max, max - 9, 100);
+    tree.signal_sessions_in(
+        Some(vec![
+            shell(),
+            row(max - 1, max, max - 1, max - 1, 200),
+            me_as(max - 1, max - 1, max - 1),
+        ]),
+        0,
+    );
+    let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+    let hidden = unreadable_stat(me, &denied).unwrap().unwrap();
+    tree.signal_sessions_in(Some(vec![shell(), hidden]), 0);
+    assert!(!tree.sessions_ended());
+}
+
+/// A member a scan saw that moves to a group of its own by `setpgid`,
+/// outside every tracked session, is not signalled, since its new group
+/// may hold strangers, but stays remembered, so the tree does not read as
+/// ended whilst it lives. This test's own process plays the member; the
+/// other ids are above any kernel's pid_max, and signal 0 sends nothing.
+#[test]
+fn a_member_that_leaves_by_setpgid_between_scans_is_remembered() {
+    let max = libc::pid_t::MAX;
+    let me = std::process::id() as libc::pid_t;
+    let tree = tree_of(max);
+    let shell = || row(max, 1, max, max - 9, 100);
+    tree.signal_sessions_in(Some(vec![shell(), me_as(max, max, max - 9)]), 0);
+    tree.signal_sessions_in(Some(vec![shell(), me_as(max, me, max - 9)]), 0);
+    assert!(tracked(&tree).is_empty());
+    assert!(!tree.sessions_ended());
+}
+
 /// A tracked session reads as ended only once no live process is left in
 /// it: this test's own session has one, an unused session id has none.
 #[test]
