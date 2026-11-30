@@ -163,7 +163,8 @@ impl Chat {
     /// the one set here; and a cheap model whose own `api_key_env`, still named, holds here a
     /// value the process environment does not. A route that reads an entry whose key is
     /// already set here, the turn provider's first, leaves that key, and is dropped when its
-    /// own key differs. One turn reads one copy of the keys.
+    /// own key differs; a later route to an entry taken out follows the first route to it. One
+    /// turn reads one copy of the keys.
     pub(super) fn turn_config(&self, model: &str) -> Result<Cow<'_, GatewayConfig>, String> {
         let keys = self.keys.snapshot();
         let resolve = |config: &GatewayConfig| {
@@ -258,20 +259,15 @@ impl Chat {
                             }
                         }
                         taken.push(name.clone());
-                    } else {
-                        // The entry the route reads (the one serving it, if its own was taken
-                        // out) holds a key set here first: with another key (`minimax`'s for a
-                        // `minimax-cn` route), the route would send that one. With no entry it
-                        // reads the process environment, as kept above.
-                        let reads = served.iter().find(|(added, _)| *added == name);
-                        let reads = reads.map_or(&name, |(_, entry)| entry);
-                        let held = config
-                            .llm_providers
-                            .get(reads)
-                            .map(|c| c.api_key.as_deref());
-                        if held.is_some_and(|held| held != Some(key.as_str())) {
-                            drop_route(config.to_mut(), route);
-                        }
+                    } else if config
+                        .llm_providers
+                        .get(&name)
+                        .is_some_and(|c| c.api_key.as_deref() != Some(key.as_str()))
+                    {
+                        // The route's entry holds a key set here first: with another key
+                        // (`minimax`'s for a `minimax-cn` route), the route would send that one.
+                        // A route whose entry was taken out follows the first route to it.
+                        drop_route(config.to_mut(), route);
                     }
                     if route.is_none() {
                         let reads = served.iter().find(|(added, _)| *added == name);
