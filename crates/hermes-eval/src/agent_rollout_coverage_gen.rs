@@ -1,7 +1,8 @@
 use super::*;
 use hermes_agent::{agent_loop::ToolRegistry, AgentConfig};
 use hermes_core::{
-    AgentError, AgentResult, LlmProvider, LlmResponse, MessageRole, StreamChunk, ToolSchema,
+    AgentError, AgentResult, LlmProvider, LlmResponse, MessageRole, StreamChunk, StreamDelta,
+    ToolSchema,
 };
 
 fn serialized_default<T: Default + serde::Serialize>(_field: fn(&AgentResult) -> &T) -> Value {
@@ -127,12 +128,20 @@ impl LlmProvider for FixtureReply {
         _model: Option<&str>,
         _extra_body: Option<&Value>,
     ) -> futures::stream::BoxStream<'static, Result<StreamChunk, AgentError>> {
-        Box::pin(futures::stream::empty())
+        Box::pin(futures::stream::iter([Ok(StreamChunk {
+            delta: Some(StreamDelta {
+                content: Some("Sample summary.".into()),
+                tool_calls: None,
+                extra: None,
+            }),
+            finish_reason: Some("stop".into()),
+            usage: None,
+        })]))
     }
 }
 
 #[tokio::test]
-async fn rollout_passes_the_task_instruction_and_returns_the_reply() {
+async fn rollout_passes_the_task_instruction_and_summarizes_both_reply_modes() {
     let home = tempfile::tempdir().expect("temporary agent home");
     let agent = Arc::new(AgentLoop::new(
         AgentConfig {
@@ -155,13 +164,39 @@ async fn rollout_passes_the_task_instruction_and_returns_the_reply() {
         timeout: std::time::Duration::from_secs(5),
     };
 
-    let summary = tokio::time::timeout(task.timeout, AgentLoopRollout::new(agent).execute(&task))
-        .await
-        .expect("fixture reply within the task timeout")
-        .expect("task summary");
+    let summary = tokio::time::timeout(
+        task.timeout,
+        AgentLoopRollout::new(agent.clone()).execute(&task),
+    )
+    .await
+    .expect("fixture reply within the task timeout")
+    .expect("task summary");
 
     assert_eq!(summary["task_id"], "sample-task");
     assert_eq!(summary["last_assistant_preview"], "Sample summary.");
     assert_eq!(summary["finished_naturally"], true);
     assert_eq!(summary["total_turns"], 1);
+
+    let streamed = tokio::time::timeout(
+        task.timeout,
+        agent.run_stream(
+            vec![Message::user(task.instruction)],
+            None,
+            Some(Box::new(|_| {})),
+        ),
+    )
+    .await
+    .expect("streamed reply within the task timeout")
+    .expect("streamed result");
+    let streamed_summary =
+        AgentLoopRollout::summarize_result(&streamed, &task.task_id, false).expect("task summary");
+    assert_eq!(
+        streamed_summary["last_assistant_preview"],
+        summary["last_assistant_preview"]
+    );
+    assert_eq!(
+        streamed_summary["finished_naturally"],
+        summary["finished_naturally"]
+    );
+    assert_eq!(streamed_summary["total_turns"], summary["total_turns"]);
 }
