@@ -177,15 +177,9 @@ mod tests {
     #[test]
     fn overview_counts_subscription_usage_as_included() {
         let mut data = InMemorySessionData::new();
-        data.add_session(SessionRow {
-            id: "subscription".into(),
-            started_at: Some(ts(1.0, 0.0)),
-            model: Some("gpt-4o".into()),
-            billing_provider: Some("openai-codex".into()),
-            input_tokens: Some(200),
-            output_tokens: Some(100),
-            ..SessionRow::default()
-        });
+        let mut row = session("subscription", "cli", "gpt-4o", 1.0, 0.0, 0, 0, 200, 100);
+        row.billing_provider = Some("openai-codex".into());
+        data.add_session(row);
 
         let report = SessionInsightsEngine::new(&data).generate(7, None, FIXED_NOW);
         assert_eq!(report.overview.total_tokens, 300);
@@ -484,15 +478,10 @@ mod tests {
 
     #[test]
     fn top_sessions_keep_usage_for_undated_rows() {
-        let sessions = [SessionRow {
-            id: "undated".into(),
-            message_count: Some(9),
-            input_tokens: Some(80),
-            output_tokens: Some(20),
-            tool_call_count: Some(2),
-            ..SessionRow::default()
-        }];
-        let top = engine::compute_top_sessions(&sessions);
+        let mut row = session("undated", "cli", "fixture-model", 1.0, 0.0, 9, 2, 80, 20);
+        row.started_at = None;
+        row.ended_at = None;
+        let top = engine::compute_top_sessions(&[row]);
         let rows: Vec<_> = top
             .iter()
             .map(|row| (row.label.as_str(), row.value.as_str(), row.date.as_str()))
@@ -570,20 +559,10 @@ mod tests {
     #[test]
     fn formatters_shorten_long_names_by_character() {
         let name = "café café café café books and readings";
-        let report = InsightsReport {
-            models: vec![ModelBreakdownRow {
-                model: name.into(),
-                sessions: 1,
-                total_tokens: 8,
-                ..ModelBreakdownRow::default()
-            }],
-            tools: vec![ToolBreakdownRow {
-                tool: name.into(),
-                count: 2,
-                percentage: 100.0,
-            }],
-            ..InsightsReport::default()
-        };
+        let mut data = InMemorySessionData::new();
+        data.add_session(session("long-label", "cli", name, 1.0, 0.0, 2, 2, 5, 3))
+            .add_tool_message("long-label", Some("cli".into()), name, 2);
+        let report = SessionInsightsEngine::new(&data).generate(7, None, FIXED_NOW);
 
         let terminal = format_terminal(&report);
         assert_eq!(terminal.matches("café café café café books an").count(), 2);
