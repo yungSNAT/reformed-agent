@@ -959,6 +959,7 @@ mod tests {
     use tempfile::tempdir;
     use tokio::sync::Semaphore;
     use tokio::time::sleep;
+    use tracing_subscriber::layer::SubscriberExt;
 
     use crate::cli_support::cron_scheduler_for_data_dir;
     use crate::job::CronJob;
@@ -1055,25 +1056,26 @@ mod tests {
 
     struct ManagedProviderEvents(Arc<StdMutex<Vec<tracing::Level>>>);
 
-    impl tracing::Subscriber for ManagedProviderEvents {
-        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-            metadata.is_event()
-                && metadata.target() == "hermes_cron::scheduler"
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for ManagedProviderEvents {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            let metadata = event.metadata();
+            if metadata.target() == "hermes_cron::scheduler"
                 && metadata.fields().field("provider").is_some()
+            {
+                self.0.lock().unwrap().push(*metadata.level());
+            }
         }
+    }
 
-        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-            tracing::span::Id::from_u64(1)
-        }
-
-        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-        fn enter(&self, _: &tracing::span::Id) {}
-        fn exit(&self, _: &tracing::span::Id) {}
-
-        fn event(&self, event: &tracing::Event<'_>) {
-            self.0.lock().unwrap().push(*event.metadata().level());
-        }
+    fn capture_managed_provider_events(
+        events: &Arc<StdMutex<Vec<tracing::Level>>>,
+    ) -> tracing::subscriber::DefaultGuard {
+        let layer = ManagedProviderEvents(events.clone());
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(layer))
     }
 
     #[async_trait::async_trait]
@@ -1619,7 +1621,7 @@ mod tests {
     #[tokio::test]
     async fn managed_provider_errors_keep_local_cron_mutations() {
         let events = Arc::new(StdMutex::new(Vec::new()));
-        let _subscriber = tracing::subscriber::set_default(ManagedProviderEvents(events.clone()));
+        let _subscriber = capture_managed_provider_events(&events);
         let executor = Arc::new(BlockingTestExecutor::default());
         let (mut sched, dir) = make_executor_scheduler(executor);
         let provider = Arc::new(RecordingManagedProvider {
@@ -1657,8 +1659,7 @@ mod tests {
             let (scheduler, _dir) =
                 make_executor_scheduler_with_provider(executor, provider.clone());
             let events = Arc::new(StdMutex::new(Vec::new()));
-            let _subscriber =
-                tracing::subscriber::set_default(ManagedProviderEvents(events.clone()));
+            let _subscriber = capture_managed_provider_events(&events);
 
             scheduler.start().await;
             scheduler.start().await;
@@ -1693,7 +1694,7 @@ mod tests {
             .await
             .unwrap();
         let events = Arc::new(StdMutex::new(Vec::new()));
-        let _subscriber = tracing::subscriber::set_default(ManagedProviderEvents(events.clone()));
+        let _subscriber = capture_managed_provider_events(&events);
 
         assert!(scheduler.fire_managed_job(&id, None).await.unwrap());
         tokio::time::timeout(StdDuration::from_secs(2), async {
