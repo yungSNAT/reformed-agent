@@ -1259,6 +1259,50 @@ mod tests {
     }
 
     #[test]
+    fn a_long_listing_stops_at_its_entry_cap() {
+        let tmp = tempfile::tempdir().unwrap();
+        for i in 0..=DIR_LISTING_MAX_ENTRIES {
+            std::fs::write(tmp.path().join(format!("f{i:04}")), "").unwrap();
+        }
+        let listing = read_on(None, json!({ "path": tmp.path().to_str().unwrap() })).unwrap();
+        assert_eq!(listing.lines().count(), DIR_LISTING_MAX_ENTRIES + 2);
+        assert!(listing.ends_with(
+            "\nShowing 500 of 501 entries. Use search_files with target='files' and a glob to narrow it."
+        ));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn listing_rows_show_link_targets_and_escape_control_characters() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("a.txt"), "").unwrap();
+        std::os::unix::fs::symlink("a.txt", tmp.path().join("link")).unwrap();
+        std::fs::write(tmp.path().join("two\nrows"), "").unwrap();
+        let listing = read_on(None, json!({ "path": tmp.path().to_str().unwrap() })).unwrap();
+        let rows: Vec<&str> = listing.lines().collect();
+        assert_eq!(rows.len(), 4, "{listing}");
+        assert!(rows[2].ends_with("  link -> a.txt"), "{listing}");
+        assert!(rows[3].ends_with("  \"two\\nrows\""), "{listing}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_listing_stops_in_whole_rows_at_the_read_budget() {
+        // Each escaped name is about 1,200 characters, so 200 rows pass the budget.
+        let tmp = tempfile::tempdir().unwrap();
+        let control = "\u{1}".repeat(200);
+        for i in 0..200 {
+            std::fs::write(tmp.path().join(format!("{i:03}{control}")), "").unwrap();
+        }
+        let listing = read_on(None, json!({ "path": tmp.path().to_str().unwrap() })).unwrap();
+        let (rows, note) = listing.rsplit_once('\n').unwrap();
+        assert!(rows.len() <= DEFAULT_MAX_READ_CHARS);
+        let shown = rows.lines().count() - 1;
+        assert!((100..200).contains(&shown), "{shown}");
+        assert!(note.starts_with(&format!("Showing {shown} of 200 entries.")));
+    }
+
+    #[test]
     fn read_file_schema_offers_tail_reads_and_listings() {
         let schema =
             serde_json::to_string(&ReadFileHandler::new(Arc::new(MockBackend)).schema()).unwrap();
