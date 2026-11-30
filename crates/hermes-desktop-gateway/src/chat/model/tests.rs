@@ -588,6 +588,45 @@ fn a_key_saved_for_the_cheap_models_own_variable_reaches_the_cheap_route() {
 }
 
 #[test]
+fn a_key_change_reaches_a_name_in_another_case_where_the_platform_ignores_case() {
+    let keys = Keys::default();
+    keys.set("PATH", Some("saved-key".into()));
+    assert_eq!(keys.changed("path"), cfg!(windows));
+    let path = keys.value("path");
+    assert_eq!(path.as_deref() == Some("saved-key"), cfg!(windows));
+    keys.set("path", None);
+    assert_eq!(keys.value("PATH").is_none(), cfg!(windows));
+}
+
+#[test]
+fn a_cheap_models_variable_in_another_case_never_sends_a_replaced_or_removed_key() {
+    // `deepseek` reads `PATH`, set at start-up; the cheap model names it in lower case, which
+    // Windows reads as the same variable from the process environment: the start-up key.
+    let Some(mut chat) = chat_with_routes(true) else {
+        return;
+    };
+    let cheap = chat
+        .config
+        .smart_model_routing
+        .cheap_model
+        .as_mut()
+        .unwrap();
+    cheap.api_key_env = Some("path".into());
+    chat.keys.set("PATH", Some("saved-key".into()));
+    let config = chat.turn_config("mock:m").unwrap();
+    if cfg!(windows) {
+        let cheap = config.smart_model_routing.cheap_model.as_ref();
+        assert!(
+            cheap.is_none_or(|c| c.api_key_env.is_none()),
+            "cheap route sends the start-up key"
+        );
+    }
+    chat.keys.set("PATH", None);
+    let config = chat.turn_config("mock:m").unwrap();
+    assert!(config.smart_model_routing.cheap_model.is_none());
+}
+
+#[test]
 fn a_route_on_the_turn_providers_entry_never_changes_the_turns_key() {
     // `minimax-cn` reads the `minimax` entry, with its variables in the other order: its key is
     // for another region's endpoint. The entry holds the turn's key, so the route, which would
