@@ -258,15 +258,20 @@ impl Chat {
                             }
                         }
                         taken.push(name.clone());
-                    } else if config
-                        .llm_providers
-                        .get(&name)
-                        .and_then(|c| c.api_key.as_deref())
-                        != Some(key.as_str())
-                    {
-                        // The entry holds another key, set here first (`minimax`'s for a
-                        // `minimax-cn` route): the route would send it.
-                        drop_route(config.to_mut(), route);
+                    } else {
+                        // The entry the route reads (the one serving it, if its own was taken
+                        // out) holds a key set here first: with another key (`minimax`'s for a
+                        // `minimax-cn` route), the route would send that one. With no entry it
+                        // reads the process environment, as kept above.
+                        let reads = served.iter().find(|(added, _)| *added == name);
+                        let reads = reads.map_or(&name, |(_, entry)| entry);
+                        let held = config
+                            .llm_providers
+                            .get(reads)
+                            .map(|c| c.api_key.as_deref());
+                        if held.is_some_and(|held| held != Some(key.as_str())) {
+                            drop_route(config.to_mut(), route);
+                        }
                     }
                     if route.is_none() {
                         let reads = served.iter().find(|(added, _)| *added == name);
