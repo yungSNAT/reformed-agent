@@ -1208,8 +1208,11 @@ pub struct RunLimitArgs {
     /// Overrides `agent.max_session_cost_usd`; 0 lifts the cap, as in config. Spend is checked
     /// after each reply, so it can pass the cap by one reply; that reply's text, if any, is
     /// printed, and exit 3 holds even when it was the whole final answer. A query run starts no
-    /// sub-agent: `delegate_task` returns a pending request. Requests a tool makes itself, such
-    /// as `mixture_of_agents`, are not counted. A reply with no usage or listed price counts as
+    /// sub-agent: `delegate_task` returns a pending request. A slash command and a `-z` run under
+    /// `HERMES_ONESHOT_APP_RUNTIME` or `HERMES_QUORUM_AUTO_ARM` refuse both flags, as their
+    /// runtime can start one. Either flag turns off the end-of-run memory and skill review and
+    /// the running of due cron jobs, whose loops it would not count. Requests a tool makes
+    /// itself, such as `mixture_of_agents`, are not counted. A reply with no usage or listed price counts as
     /// $0, so the cap cannot stop a run on an unpriced model. The summary request after a
     /// `--max-turns` stop is not counted.
     #[arg(long, global = true, value_name = "USD", value_parser = parse_max_cost)]
@@ -1232,10 +1235,19 @@ impl RunLimitArgs {
         RUN_LIMITS.get().copied().unwrap_or_default()
     }
 
+    /// Whether either flag was given.
+    pub fn any(self) -> bool {
+        self.max_turns.is_some() || self.max_cost.is_some()
+    }
+
     /// Write these limits into the run's config. A turn cap above 0 also counts turns that
     /// call only `execute_code`, which the loop otherwise gives back; 0 lifts the limit and
-    /// changes nothing else.
+    /// changes nothing else. Either flag turns off the end-of-run review, a second loop the
+    /// limits do not count.
     pub fn apply(self, config: &mut hermes_config::GatewayConfig) {
+        if self.any() {
+            config.agent.background_review_enabled = false;
+        }
         if let Some(turns) = self.max_turns {
             config.max_turns = turns;
             config.agent.count_execute_code_turns = turns > 0;

@@ -154,7 +154,10 @@ pub async fn handle_cli_chat(
             .load_persisted_jobs()
             .await
             .map_err(|e| hermes_core::AgentError::Config(format!("cron load: {e}")))?;
-        cron_scheduler.start().await;
+        // A due job runs its own loop, which the run limits do not count.
+        if !run_limits.any() {
+            cron_scheduler.start().await;
+        }
         wire_cron_scheduler_backend(&tool_registry, cron_scheduler);
         let mut schemas =
             hermes_tool_planning::resolve_platform_tool_schemas(&config, "cli", &tool_registry);
