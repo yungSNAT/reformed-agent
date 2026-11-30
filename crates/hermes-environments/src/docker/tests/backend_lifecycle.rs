@@ -173,6 +173,19 @@ async fn verify_docker_backend() {
     std::fs::write("-", "dash").unwrap();
     assert_eq!(backend.read_file("-", None, None).await.unwrap(), "dash");
 
+    // A missing file and a parent folder that cannot be made each fail with their path.
+    let missing = backend.read_file("missing.txt", None, None).await;
+    assert!(
+        matches!(&missing, Err(AgentError::Io(message)) if message.starts_with("Failed to read file 'missing.txt': ")),
+        "{missing:?}"
+    );
+    std::fs::write("blocker", "").unwrap();
+    let blocked = backend.write_file("blocker/x.txt", "x").await;
+    assert!(
+        matches!(&blocked, Err(AgentError::Io(message)) if message.starts_with("Failed to create parent directory 'blocker': ")),
+        "{blocked:?}"
+    );
+
     // A cut connection leaves the old file whole and no temporary file.
     std::fs::write("cut-short.txt", "old").unwrap();
     let failure = backend
