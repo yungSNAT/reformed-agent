@@ -1,6 +1,12 @@
-//! A command's whole process tree: a process group on Unix, a job object on
-//! Windows. Ending the tree ends every descendant the shell started, which
-//! ending the shell alone does not.
+//! A command's whole process tree: a process group on Unix, with the sessions
+//! its members start on Linux; a job object on Windows. Ending the tree ends
+//! every descendant the shell started, which ending the shell alone does not.
+//!
+//! Limits on Linux: a process is told from a later one given its pid by its
+//! start time in clock ticks, so a pid freed and reused within the tick its
+//! first holder started in is not told apart. A process started after the
+//! last scan that leaves its group by `setsid` before that group's kill is
+//! neither signalled nor seen, so `kill_process` can report it killed.
 
 use std::io;
 
@@ -9,15 +15,24 @@ use tokio::process::{Child, Command};
 #[cfg(unix)]
 pub(super) struct ProcessTree {
     pgid: libc::pid_t,
+    #[cfg(target_os = "linux")]
+    tracked: std::sync::Mutex<Tracked>,
+    /// Whether any scan for the tracked sessions failed, or forgot one with
+    /// processes left in it, so a session of the command's may be untracked.
+    #[cfg(target_os = "linux")]
+    scan_failed: std::sync::atomic::AtomicBool,
+}
+
+/// What a scan for the sessions members started carries to the next.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct Tracked {
     /// Sessions a member started, as `script` does for a PTY command: found
     /// whilst the leader's parent is still a member, and kept so they are
     /// still ended once that parent has gone.
-    #[cfg(target_os = "linux")]
-    sessions: std::sync::Mutex<std::collections::HashSet<libc::pid_t>>,
-    /// Whether any scan for those sessions failed, so a session it would have
-    /// found may be missing from `sessions`.
-    #[cfg(target_os = "linux")]
-    scan_failed: std::sync::atomic::AtomicBool,
+    sessions: std::collections::HashSet<libc::pid_t>,
+    /// Each member the last scan saw, by [`ProcStat::id`].
+    members: std::collections::HashSet<(libc::pid_t, u64)>,
 }
 
 #[cfg(windows)]
@@ -38,7 +53,7 @@ pub(super) fn spawn(cmd: &mut Command) -> io::Result<(Child, ProcessTree)> {
         ProcessTree {
             pgid: pid as libc::pid_t,
             #[cfg(target_os = "linux")]
-            sessions: Default::default(),
+            tracked: Default::default(),
             #[cfg(target_os = "linux")]
             scan_failed: Default::default(),
         },
@@ -171,11 +186,14 @@ impl ProcessTree {
 
     /// Signals each process group live in a session a member started, such
     /// as a `nohup` grandchild of a PTY command, which the terminal's hangup
-    /// does not end. A group is signalled only whilst a live member is seen in
-    /// it, which keeps its id from being reused, and a session is forgotten
-    /// once none is. A process in a session already found counts as a member,
-    /// so a session started from inside one is found too. The tree's own group
-    /// gives `signal`'s result.
+    /// does not end. A group is signalled only when this scan sees a live
+    /// process of a tracked session in it, and a session stays tracked from
+    /// one scan to the next only whilst a process the last scan saw as a
+    /// member, by pid and start time, is still in it, holding the id; so a
+    /// session id freed and taken by an unrelated `setsid` between scans is
+    /// never signalled. A process in a session already found counts as a
+    /// member, so a session started from inside one is found too. The tree's
+    /// own group gives `signal`'s result.
     #[cfg(target_os = "linux")]
     fn signal_sessions(&self, signal: libc::c_int) {
         self.signal_sessions_in(proc_stats(), signal);
@@ -186,10 +204,29 @@ impl ProcessTree {
     /// findable once its leader's parent has gone.
     #[cfg(target_os = "linux")]
     fn signal_sessions_in(&self, procs: Option<Vec<ProcStat>>, signal: libc::c_int) {
-        self.scan_failed
-            .fetch_or(procs.is_none(), std::sync::atomic::Ordering::Relaxed);
+        use std::sync::atomic::Ordering::Relaxed;
+
+        self.scan_failed.fetch_or(procs.is_none(), Relaxed);
         let Some(procs) = procs else { return };
-        let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let mut tracked = self.tracked.lock().unwrap_or_else(|e| e.into_inner());
+        let Tracked {
+            sessions,
+            members: remembered,
+        } = &mut *tracked;
+        let held: std::collections::HashSet<libc::pid_t> = procs
+            .iter()
+            .filter(|p| p.id().is_some_and(|id| remembered.contains(&id)))
+            .map(|p| p.session)
+            .collect();
+        // An id no remembered member holds may have been freed and reused,
+        // so processes left in it cannot be told from a stranger's.
+        sessions.retain(|&session| {
+            let kept = held.contains(&session);
+            if !kept && procs.iter().any(|p| p.live && p.session == session) {
+                self.scan_failed.store(true, Relaxed);
+            }
+            kept
+        });
         loop {
             let members: std::collections::HashSet<libc::pid_t> = procs
                 .iter()
@@ -208,6 +245,11 @@ impl ProcessTree {
             }
         }
         sessions.retain(|&session| procs.iter().any(|p| p.live && p.session == session));
+        *remembered = procs
+            .iter()
+            .filter(|p| p.pgrp == self.pgid || sessions.contains(&p.session))
+            .filter_map(ProcStat::id)
+            .collect();
         let mut groups: Vec<libc::pid_t> = procs
             .iter()
             .filter(|p| p.live && sessions.contains(&p.session))
@@ -220,20 +262,24 @@ impl ProcessTree {
         }
     }
 
-    /// Whether no live process is left in the sessions members started.
-    /// False when `/proc` cannot be listed, or when a scan for those
-    /// sessions failed and so may have missed one.
+    /// Whether no live process is left in the sessions members started and
+    /// none of the members the last scan saw is alive, since one may have
+    /// left its group or session by `setsid` after that scan. False when
+    /// `/proc` cannot be listed, or when a scan for those sessions failed and
+    /// so may have missed one.
     #[cfg(target_os = "linux")]
     fn sessions_ended(&self) -> bool {
-        let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let tracked = self.tracked.lock().unwrap_or_else(|e| e.into_inner());
         if self.scan_failed.load(std::sync::atomic::Ordering::Relaxed) {
             return false;
         }
-        sessions.is_empty()
+        (tracked.sessions.is_empty() && tracked.members.is_empty())
             || proc_stats().is_some_and(|procs| {
-                !procs
-                    .iter()
-                    .any(|p| p.live && sessions.contains(&p.session))
+                !procs.iter().any(|p| {
+                    p.live
+                        && (tracked.sessions.contains(&p.session)
+                            || p.id().is_some_and(|id| tracked.members.contains(&id)))
+                })
             })
     }
 
@@ -264,8 +310,21 @@ struct ProcStat {
     ppid: libc::pid_t,
     pgrp: libc::pid_t,
     session: libc::pid_t,
+    /// Clock ticks from boot to the process's start; None when its stat is
+    /// hidden or gives none.
+    start: Option<u64>,
     /// Neither a zombie nor dead.
     live: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl ProcStat {
+    /// The process's pid and start time, which a process later given the
+    /// same pid does not share unless it starts in the same clock tick; None
+    /// when the start time is unknown.
+    fn id(&self) -> Option<(libc::pid_t, u64)> {
+        Some((self.pid, self.start?))
+    }
 }
 
 /// Every process `/proc` lists; None when `/proc` cannot be listed or a
@@ -322,12 +381,14 @@ fn unreadable_stat(pid: libc::pid_t, err: &io::Error) -> Option<Option<ProcStat>
         ppid: 0,
         pgrp,
         session,
+        start: None,
         live: true,
     }))
 }
 
-/// Parses `pid (comm) state ppid pgrp session ...`, reading only the ASCII
-/// suffix after the last `)`, since `comm` may hold spaces, `)` and raw bytes.
+/// Parses `pid (comm) state ppid pgrp session ... starttime ...` (starttime is
+/// field 22), reading only the ASCII suffix after the last `)`, since `comm`
+/// may hold spaces, `)` and raw bytes.
 #[cfg(target_os = "linux")]
 fn parse_proc_stat(pid: libc::pid_t, stat: &[u8]) -> Option<ProcStat> {
     let close = stat.iter().rposition(|&byte| byte == b')')?;
@@ -339,6 +400,7 @@ fn parse_proc_stat(pid: libc::pid_t, stat: &[u8]) -> Option<ProcStat> {
         ppid: fields.next()?.parse().ok()?,
         pgrp: fields.next()?.parse().ok()?,
         session: fields.next()?.parse().ok()?,
+        start: fields.nth(15).and_then(|field| field.parse().ok()),
         live: !matches!(state, "Z" | "X" | "x"),
     })
 }
@@ -461,19 +523,26 @@ mod tests {
     fn tree_of(pgid: libc::pid_t) -> ProcessTree {
         ProcessTree {
             pgid,
-            sessions: Default::default(),
+            tracked: Default::default(),
             scan_failed: Default::default(),
         }
     }
 
     /// Makes `tree` track `session`, as if a scan had found it.
     fn track(tree: &ProcessTree, session: libc::pid_t) {
-        tree.sessions.lock().unwrap().insert(session);
+        tree.tracked.lock().unwrap().sessions.insert(session);
     }
 
     /// The sessions `tree` tracks, sorted.
     fn tracked(tree: &ProcessTree) -> Vec<libc::pid_t> {
-        let mut tracked: Vec<_> = tree.sessions.lock().unwrap().iter().copied().collect();
+        let mut tracked: Vec<_> = tree
+            .tracked
+            .lock()
+            .unwrap()
+            .sessions
+            .iter()
+            .copied()
+            .collect();
         tracked.sort_unstable();
         tracked
     }
