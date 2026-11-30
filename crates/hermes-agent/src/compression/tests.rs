@@ -386,10 +386,13 @@ mod tests {
         };
         let compressor =
             ContextCompressor::new(cfg, aux_with_provider(CannedSummaryProvider::new("x")));
-        let big = vec![msg(MessageRole::User, &"x".repeat(10_000_000))];
-        let budget = compressor.compute_summary_budget(&big);
-        assert!(budget <= SUMMARY_TOKENS_CEILING);
-        assert!(budget >= MIN_SUMMARY_TOKENS);
+        let arguments = format!(r#"{{"draft":"{}"}}"#, "x".repeat(300_000));
+        let turns = [assistant_with_tool_call("c1", "check_draft", &arguments)];
+        assert_eq!(compressor.compute_summary_budget(&[]), MIN_SUMMARY_TOKENS);
+        assert_eq!(
+            compressor.compute_summary_budget(&turns),
+            SUMMARY_TOKENS_CEILING
+        );
     }
 
     // ---------- tool-output pruning ----------
@@ -482,20 +485,25 @@ mod tests {
     // ---------- serialisation ----------
 
     #[test]
-    fn serialize_includes_tool_call_arguments() {
+    fn serialize_labels_transcript_and_includes_tool_call_arguments() {
         let cfg = quiet_config();
         let compressor =
             ContextCompressor::new(cfg, aux_with_provider(CannedSummaryProvider::new("x")));
-        let turns = vec![
-            msg(MessageRole::User, "do thing"),
-            assistant_with_tool_call("c1", "fs_write", r#"{"path":"a.txt"}"#),
-            tool_msg("c1", "ok"),
+        let turns = [
+            msg(MessageRole::System, "Summarise the transcript."),
+            msg(MessageRole::User, "Check the Falador journal."),
+            assistant_with_tool_call("c1", "check_draft", r#"{"path":"journal.txt"}"#),
+            tool_msg("c1", "No edits needed."),
         ];
-        let block = compressor.serialize_for_summary(&turns);
-        assert!(block.contains("[USER]: do thing"));
-        assert!(block.contains("fs_write"));
-        assert!(block.contains("a.txt"));
-        assert!(block.contains("[TOOL RESULT c1]: ok"));
+        assert_eq!(
+            compressor.serialize_for_summary(&turns),
+            concat!(
+                "[SYSTEM]: Summarise the transcript.\n\n",
+                "[USER]: Check the Falador journal.\n\n",
+                "[ASSISTANT]: \n[Tool calls:\n  check_draft({\"path\":\"journal.txt\"})\n]\n\n",
+                "[TOOL RESULT c1]: No edits needed.",
+            )
+        );
     }
 
     #[test]
@@ -840,6 +848,59 @@ mod tests {
     }
 
     // ---------- end-to-end compress() ----------
+
+    #[test]
+    fn tail_budget_keeps_a_tool_request_with_its_result() {
+        let compressor = ContextCompressor::new(
+            quiet_config(),
+            aux_with_provider(CannedSummaryProvider::new("unused")),
+        );
+        let messages = [
+            msg(MessageRole::System, "Use Celsius"),
+            msg(MessageRole::User, "Check the forecast"),
+            assistant_with_tool_call("forecast", "weather", r#"{"place":"park"}"#),
+            tool_msg("forecast", "Showers"),
+            msg(MessageRole::Assistant, "It may rain"),
+            msg(MessageRole::User, "Thanks"),
+        ];
+
+        for budget in [0, 1_000] {
+            assert_eq!(
+                compressor.find_tail_cut_by_tokens(&messages, 1, Some(budget)),
+                2
+            );
+        }
+        assert_eq!(
+            compressor.find_tail_cut_by_tokens(&messages[..2], 1, Some(0)),
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn compression_preserves_a_protected_tool_turn_at_the_end_of_history() {
+        let provider = CannedSummaryProvider::new("unused");
+        let cfg = CompressorConfig {
+            protect_first_n: 3,
+            ..quiet_config()
+        };
+        let mut compressor = ContextCompressor::new(cfg, aux_with_provider(provider.clone()));
+        let mut assistant = assistant_with_tool_call("forecast-0", "weather", r#"{"place":"park"}"#);
+        let calls = assistant.tool_calls.as_mut().unwrap();
+        for index in 1..5 {
+            let mut call = calls[0].clone();
+            call.id = format!("forecast-{index}");
+            calls.push(call);
+        }
+        let mut messages = vec![
+            msg(MessageRole::System, "Use Celsius"),
+            msg(MessageRole::User, "Check the next five days"),
+            assistant,
+        ];
+        messages.extend((0..5).map(|index| tool_msg(&format!("forecast-{index}"), "Showers")));
+
+        assert_eq!(compressor.compress(messages.clone(), None).await, messages);
+        assert_eq!(provider.call_count(), 0);
+    }
 
     #[tokio::test]
     async fn compress_short_conversation_is_noop() {

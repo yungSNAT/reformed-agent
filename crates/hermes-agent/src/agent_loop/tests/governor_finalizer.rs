@@ -90,15 +90,18 @@ fn test_governor_reduces_budget_under_latency_degradation() {
         max_tokens: Some(1200),
         ..AgentConfig::default()
     };
-    let runtime = GovernorRuntimeState {
-        avg_llm_latency_ms: Some(7000.0),
-        avg_tool_error_rate: 0.0,
-        consecutive_error_turns: 0,
-    };
-    let gov = governor_for_turn(&config, &ctx, 6, Some(&runtime));
-    assert!(gov.latency_degraded);
-    assert!(gov.max_tokens.unwrap_or(1200) < 1200);
-    assert!(gov.tool_concurrency <= 2);
+    for (latency, token_budget, max_tools) in [(4000.0, 600, 4), (7000.0, 300, 2)] {
+        let runtime = GovernorRuntimeState {
+            avg_llm_latency_ms: Some(latency),
+            avg_tool_error_rate: 0.0,
+            consecutive_error_turns: 0,
+        };
+        let gov = governor_for_turn(&config, &ctx, 6, Some(&runtime));
+        assert!(gov.latency_degraded);
+        assert!(!gov.error_degraded);
+        assert_eq!(gov.max_tokens, Some(token_budget));
+        assert!((1..=max_tools).contains(&gov.tool_concurrency));
+    }
 }
 
 #[test]
@@ -108,15 +111,23 @@ fn test_governor_reduces_budget_under_error_degradation() {
         max_tokens: Some(1200),
         ..AgentConfig::default()
     };
-    let runtime = GovernorRuntimeState {
-        avg_llm_latency_ms: Some(1000.0),
-        avg_tool_error_rate: 0.55,
-        consecutive_error_turns: 3,
-    };
-    let gov = governor_for_turn(&config, &ctx, 10, Some(&runtime));
-    assert!(gov.error_degraded);
-    assert!(gov.max_tokens.unwrap_or(1200) < 1200);
-    assert!(gov.tool_concurrency <= 2);
+    for (error_rate, error_turns, token_budget, max_tools) in [
+        (0.25, 0, 600, 4),
+        (0.0, 1, 600, 4),
+        (0.55, 0, 300, 2),
+        (0.0, 3, 300, 2),
+    ] {
+        let runtime = GovernorRuntimeState {
+            avg_llm_latency_ms: Some(1000.0),
+            avg_tool_error_rate: error_rate,
+            consecutive_error_turns: error_turns,
+        };
+        let gov = governor_for_turn(&config, &ctx, 10, Some(&runtime));
+        assert!(gov.error_degraded);
+        assert!(!gov.latency_degraded);
+        assert_eq!(gov.max_tokens, Some(token_budget));
+        assert!((1..=max_tools).contains(&gov.tool_concurrency));
+    }
 }
 
 #[test]
@@ -374,6 +385,107 @@ fn test_repo_review_tool_profile_keeps_todo_filters_messaging() {
     assert!(note.is_some());
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].function.name, "todo");
+}
+
+#[test]
+fn turn_tool_preparation_keeps_only_calls_the_history_can_use() {
+    let _guard = env_test_lock();
+    let _profile = EnvVarGuard::set("HERMES_REPO_REVIEW_TOOL_PROFILE_MODE", "balanced");
+    let _budget = EnvVarGuard::set("HERMES_REPO_REVIEW_DISCOVERY_BUDGET_MODE", "enforce");
+    let _threshold = EnvVarGuard::set("HERMES_REPO_REVIEW_LOW_SIGNAL_STREAK_THRESHOLD", "2");
+    let _keep = EnvVarGuard::set("HERMES_REPO_REVIEW_KEEP_LIMIT_LOW_SIGNAL", "1");
+    let agent = AgentLoop::new(
+        AgentConfig::default(),
+        Arc::new(ToolRegistry::new()),
+        Arc::new(FinalizerReplyProvider {
+            calls: Default::default(),
+            first_reply: None,
+            reply: String::new(),
+            retry_contract: None,
+        }),
+    );
+    let call = |id: &str, name: &str, arguments: serde_json::Value| ToolCall {
+        id: id.into(),
+        function: hermes_core::FunctionCall {
+            name: name.into(),
+            arguments: arguments.to_string(),
+        },
+        extra_content: None,
+    };
+    let mut budget = RepoReviewBudgetState {
+        low_signal_streak: 2,
+        ..Default::default()
+    };
+    let mut review = ContextManager::new(100_000);
+    review.add_message(Message::user("Review repo at /tmp/app and diagnose issue"));
+    let unrelated = call("filter", "telegram_send", json!({"text": "status"}));
+    let calls = [
+        call("keep", "read_file", json!({"path": "src/lib.rs"})),
+        call("trim", "read_file", json!({"path": "src/main.rs"})),
+        unrelated.clone(),
+    ];
+    let assistant_idx = review.get_messages().len();
+    review.add_message(Message::assistant_with_tool_calls(None, calls.to_vec()));
+    let prepared = agent
+        .prepare_turn_tool_calls(&calls, &mut review, assistant_idx, &mut budget)
+        .unwrap();
+    assert_eq!(prepared.len(), 1);
+    assert_eq!(prepared[0].id, "keep");
+    let stored = review.get_messages()[assistant_idx]
+        .tool_calls
+        .as_ref()
+        .unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].id, "keep");
+    assert!(review.get_messages().iter().any(|message| {
+        message
+            .content
+            .as_deref()
+            .is_some_and(|text| text.contains("Discovery budget policy engaged"))
+    }));
+
+    let unrelated = [unrelated];
+    let assistant_idx = review.get_messages().len();
+    review.add_message(Message::assistant_with_tool_calls(None, unrelated.to_vec()));
+    assert!(agent
+        .prepare_turn_tool_calls(&unrelated, &mut review, assistant_idx, &mut budget)
+        .is_none());
+    assert!(review.get_messages()[assistant_idx..]
+        .iter()
+        .all(|message| message.tool_calls.is_none()));
+    let retry = review.get_messages().last().unwrap();
+    assert_eq!(retry.role, MessageRole::System);
+    assert!(retry
+        .content
+        .as_deref()
+        .is_some_and(|text| text.contains("policy filtered this turn")));
+
+    let mut mail = ContextManager::new(100_000);
+    mail.add_message(Message::user("Summarise recent Gmail messages."));
+    mail.add_message(Message::tool_result_with_name(
+        "probe",
+        "terminal",
+        "NOT_AUTHENTICATED: No token",
+    ));
+    let mutation = [call("blocked", "write_file", json!({"path": "fixture.json"}))];
+    let assistant_idx = mail.get_messages().len();
+    mail.add_message(Message::assistant_with_tool_calls(None, mutation.to_vec()));
+    assert!(agent
+        .prepare_turn_tool_calls(&mutation, &mut mail, assistant_idx, &mut budget)
+        .is_none());
+    let redirect = &mail.get_messages()[assistant_idx..];
+    assert_eq!(redirect.len(), 2);
+    assert!(redirect.iter().all(|message| message.tool_calls.is_none()));
+    assert_eq!(redirect[0].role, MessageRole::System);
+    assert!(redirect[0]
+        .content
+        .as_deref()
+        .is_some_and(|text| text.contains("Google Workspace auth blocker already observed")));
+    assert_eq!(redirect[1].role, MessageRole::User);
+    assert!(redirect[1]
+        .content
+        .as_deref()
+        .is_some_and(|text| text.contains("Final-answer the exact Google Workspace auth blocker")));
 }
 
 #[test]

@@ -105,12 +105,7 @@ mod tests {
         let tool_registry = Arc::new(ToolRegistry::new());
         let cron_dir = state_root.join("cron");
         std::fs::create_dir_all(&cron_dir).expect("create cron test dir");
-        let cron_scheduler = Arc::new(build_runtime_cron_scheduler(
-            config.as_ref(),
-            "dynamic",
-            cron_dir,
-            &tool_registry,
-        ));
+        let cron_scheduler = Arc::new(hermes_cron::cron_scheduler_for_data_dir(cron_dir));
         let agent_tool_registry = Arc::new(bridge_tool_registry(&tool_registry));
         let session_id = "test-session".to_string();
         let mut agent_config = build_agent_config(config.as_ref(), "dynamic");
@@ -164,6 +159,50 @@ mod tests {
             tool_snapshot_sync_error: None,
             fail_model_rebuild_for: None,
         }
+    }
+
+    #[tokio::test]
+    async fn provider_command_lists_pinned_models_without_discovery() {
+        let root = tempfile::tempdir().expect("app state");
+        let mut app = build_minimal_test_app_with_memory(root.path().to_path_buf(), false);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<crate::tui::Event>();
+        app.set_stream_handle(Some(tx.into()));
+        let provider = LlmProviderConfig {
+            models: vec![
+                " fixture-first ".into(),
+                "FIXTURE-FIRST".into(),
+                "fixture-second".into(),
+            ],
+            discover_models: false,
+            ..Default::default()
+        };
+        let providers = crate::model_switch::curated_provider_slugs();
+        Arc::make_mut(&mut app.config).llm_providers = providers
+            .into_iter()
+            .chain(["croft-manor"])
+            .map(|name| (name.to_string(), provider.clone()))
+            .collect();
+
+        let result = crate::commands::handle_slash_command(&mut app, "/provider", &[])
+            .await
+            .expect("provider command");
+
+        assert_eq!(result, crate::commands::CommandResult::Handled);
+        let text = app
+            .ui_messages
+            .last()
+            .and_then(|row| row.message.content.as_deref())
+            .expect("provider catalogue output");
+        assert!(text.starts_with("Current model: dynamic\n\nProviders:\n"));
+        let built_in = format!(
+            "  - {:<14} fixture-first, fixture-second",
+            crate::model_switch::MOA_PROVIDER
+        );
+        assert!(text.lines().any(|line| line == built_in));
+        assert_eq!(
+            text.lines().last(),
+            Some("  - croft-manor    fixture-first, fixture-second")
+        );
     }
 
     #[test]
@@ -495,6 +534,112 @@ mod tests {
             app.current_model = current.to_string();
             assert!(app.model_auto_remediation_target(&unavailable).await.is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn not_found_response_switches_to_catalogue_model_and_retries() {
+        use wiremock::matchers::body_partial_json;
+
+        const TEST: &str = "app::tests::not_found_response_switches_to_catalogue_model_and_retries";
+        const PROVIDER: &str = "ollama-local";
+        const RETIRED: &str = "fixture-model-20200101";
+        const PROMPT: &str = "When did the observatory open?";
+        const ANSWER: &str = "At dawn.";
+        if !crate::isolated_test_profile::enter(TEST) {
+            return;
+        }
+        std::env::set_var("HERMES_CONTEXTLATTICE_UI_STATUS", "off");
+
+        let server = MockServer::start().await;
+        assert!(server.address().ip().is_loopback());
+        let base_url = format!("{}/v1", server.uri());
+        std::env::set_var("OLLAMA_BASE_URL", &base_url);
+        let replacement = crate::model_switch::provider_curated_models(PROVIDER)[0];
+        for (model, response) in [
+            (
+                RETIRED,
+                ResponseTemplate::new(404).set_body_json(serde_json::json!({
+                    "error": {"message": "Model not found"}
+                })),
+            ),
+            (
+                replacement,
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "id": "fixture-completion",
+                    "object": "chat.completion",
+                    "created": 0,
+                    "model": replacement,
+                    "choices": [{
+                        "index": 0,
+                        "message": {"role": "assistant", "content": ANSWER},
+                        "finish_reason": "stop"
+                    }],
+                    "usage": {"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8}
+                })),
+            ),
+        ] {
+            Mock::given(method("POST"))
+                .and(path("/v1/chat/completions"))
+                .and(body_partial_json(serde_json::json!({"model": model})))
+                .respond_with(response)
+                .expect(1)
+                .mount(&server)
+                .await;
+        }
+
+        let mut app = build_minimal_test_app_with_memory(hermes_home_dir(), false);
+        let config = Arc::make_mut(&mut app.config);
+        config.streaming.enabled = false;
+        config.agent.api_max_retries = Some(0);
+        config.llm_providers.insert(
+            PROVIDER.into(),
+            LlmProviderConfig {
+                base_url: Some(base_url),
+                request_timeout_seconds: Some(3.0),
+                ..Default::default()
+            },
+        );
+        app.try_switch_model(&format!("{PROVIDER}:{RETIRED}")).unwrap();
+        let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+        app.set_stream_handle(Some(StreamHandle::from(tx)));
+        let expected = format!("{PROVIDER}:{replacement}");
+
+        tokio::time::timeout(Duration::from_secs(10), app.handle_input(PROMPT))
+            .await
+            .expect("model recovery deadline")
+            .unwrap();
+        assert_eq!(app.current_model, expected);
+        assert_eq!(App::extract_last_assistant_output(&app.messages), ANSWER);
+        assert_eq!(app.input_history, [PROMPT]);
+        let completions: Vec<Value> = server
+            .received_requests()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|request| request.url.path() == "/v1/chat/completions")
+            .map(|request| request.body_json().unwrap())
+            .collect();
+        let models: Vec<_> = completions.iter().map(|payload| payload["model"].as_str()).collect();
+        assert_eq!(models, [Some(RETIRED), Some(replacement)]);
+        for payload in &completions {
+            let user_turns: Vec<_> = payload["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|turn| turn["role"] == "user")
+                .map(|turn| turn["content"].as_str())
+                .collect();
+            assert_eq!(user_turns, [Some(PROMPT)]);
+        }
+        let notice = format!("auto-remediation switching model to {expected}");
+        assert!(std::iter::from_fn(|| events.try_recv().ok()).any(|event| {
+            let crate::tui::Event::StreamChunk(chunk) = event else {
+                return false;
+            };
+            chunk.delta.and_then(|delta| delta.extra).is_some_and(|extra| {
+                extra["ui_event"] == "lifecycle" && extra["message"] == notice
+            })
+        }));
     }
 
     #[cfg(unix)]

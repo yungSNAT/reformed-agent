@@ -1,6 +1,6 @@
 use super::*;
 use hermes_core::time::rfc3339;
-use hermes_core::Message;
+use hermes_core::{FunctionCall, Message, ToolCall};
 use jiff::{SignedDuration, Timestamp};
 use rusqlite::params;
 
@@ -361,6 +361,67 @@ fn unrepairable_sessions_db_fails_safely_with_backup() {
 }
 
 #[test]
+fn ensure_db_reports_filesystem_obstructions() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("blocked-home");
+    std::fs::write(&file, "fixture").unwrap();
+    let blocked_home = SessionPersistence::new(&file);
+    assert!(matches!(
+        blocked_home.ensure_db(),
+        Err(AgentError::Io(message)) if message.starts_with("Failed to create db directory:")
+    ));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "fixture");
+
+    let blocked_db = SessionPersistence::new(home.path());
+    std::fs::create_dir(blocked_db.db_path()).unwrap();
+    assert!(matches!(
+        blocked_db.ensure_db(),
+        Err(AgentError::Io(message)) if message.starts_with("Failed to open sessions db:")
+    ));
+    assert!(blocked_db.db_path().is_dir());
+}
+
+#[test]
+fn session_schema_migrations_report_read_only_errors() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE sessions (id TEXT PRIMARY KEY);
+         INSERT INTO sessions VALUES ('fixture');
+         PRAGMA query_only = ON;",
+    )
+    .unwrap();
+
+    for (column, result) in [
+        (
+            "title",
+            SessionPersistence::ensure_text_column(&conn, "sessions", "title"),
+        ),
+        (
+            "spent_usd",
+            SessionPersistence::ensure_numeric_column(&conn, "sessions", "spent_usd", "REAL"),
+        ),
+    ] {
+        assert!(matches!(
+            result,
+            Err(AgentError::Io(message))
+                if message.starts_with(&format!("Failed to migrate sessions.{column}:"))
+        ));
+    }
+    let id: String = conn
+        .query_row("SELECT id FROM sessions", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(id, "fixture");
+    let columns: u32 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('sessions')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(columns, 1);
+}
+
+#[test]
 fn sessions_backup_keeps_the_database_and_readable_sidecar() {
     let tmp = tempfile::tempdir().unwrap();
     let sp = SessionPersistence::new(tmp.path());
@@ -535,17 +596,35 @@ fn test_save_session_log() {
     let tmp = tempfile::tempdir().unwrap();
     let sp = SessionPersistence::new(tmp.path());
 
-    let messages = vec![Message::user("What is 2+2?"), Message::assistant("4")];
+    let messages = [
+        Message::system("Use an arithmetic tool."),
+        Message::user("What is 2+2?"),
+        Message::assistant_with_tool_calls(
+            None,
+            vec![ToolCall {
+                id: "sum-1".into(),
+                function: FunctionCall {
+                    name: "sum".into(),
+                    arguments: r#"{"a":2,"b":2}"#.into(),
+                },
+                extra_content: None,
+            }],
+        ),
+        Message::tool_result("sum-1", "4"),
+    ];
 
     let path = sp
         .save_session_log("log-test", &messages, Some("gpt-4o"))
         .unwrap();
 
-    assert!(path.exists());
     let content = std::fs::read_to_string(&path).unwrap();
-    assert!(content.contains("What is 2+2?"));
-    assert!(content.contains("👤 User"));
-    assert!(content.contains("🤖 Assistant"));
+    assert!(content.starts_with("# Session: log-test\n\nModel: gpt-4o\n"));
+    assert!(content.contains("### 🔧 System\n\nUse an arithmetic tool."));
+    assert!(content.contains("### 👤 User\n\nWhat is 2+2?"));
+    assert!(content.contains(concat!(
+        "### 🤖 Assistant\n\n**Tool call:** ",
+        "`sum({\"a\":2,\"b\":2})`\n\n### 🔨 Tool\n\n4",
+    )));
 }
 
 #[test]
@@ -1584,6 +1663,49 @@ fn test_fts_unavailable_error_classifier_matches_missing_modules() {
         .execute_batch("CREATE VIRTUAL TABLE broken_fts USING definitely_missing_module(content);")
         .expect_err("missing virtual table module should fail");
     assert!(SessionPersistence::is_fts5_unavailable_error(&err));
+}
+
+#[test]
+fn named_fts_table_reports_unsupported_names_and_malformed_indexes() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    assert!(matches!(
+        SessionPersistence::named_fts_table_exists(&conn, "sessions"),
+        Err(AgentError::Config(message)) if message.contains("Unsupported FTS table name")
+    ));
+
+    conn.execute_batch("CREATE VIEW messages_fts AS SELECT missing_column;")
+        .unwrap();
+    assert!(matches!(
+        SessionPersistence::named_fts_table_exists(&conn, "messages_fts"),
+        Err(AgentError::Io(message)) if message.starts_with("Failed to inspect messages_fts")
+    ));
+}
+
+#[test]
+fn optimize_fts_reports_read_only_indexes_and_preserves_search() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE VIRTUAL TABLE messages_fts USING fts5(content);
+         INSERT INTO messages_fts VALUES ('fixture note');
+         PRAGMA query_only = ON;",
+    )
+    .unwrap();
+
+    let (optimized, logged) =
+        capture_storage_logs(|| SessionPersistence::optimize_fts_on_conn(&conn));
+    assert_eq!(optimized.unwrap(), 0);
+    assert!(
+        logged.contains("FTS optimize failed for messages_fts"),
+        "{logged}"
+    );
+    let content: String = conn
+        .query_row(
+            "SELECT content FROM messages_fts WHERE messages_fts MATCH 'fixture'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(content, "fixture note");
 }
 
 #[test]
