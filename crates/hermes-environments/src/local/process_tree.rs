@@ -439,7 +439,7 @@ fn proc_stat_live_in_group(stat: &[u8], pgid: libc::pid_t) -> bool {
 
 #[cfg(all(target_os = "linux", test))]
 mod tests {
-    use super::{proc_stat_live_in_group, proc_stats_in, unreadable_stat, ProcessTree};
+    use super::{proc_stat_live_in_group, proc_stats, proc_stats_in, unreadable_stat, ProcessTree};
     use std::io;
 
     /// A failed scan may have missed a session, so the sessions do not read
@@ -454,6 +454,27 @@ mod tests {
         tree.signal_sessions_in(None, 0);
         assert!(!tree.sessions_ended());
         tree.signal_sessions_in(Some(Vec::new()), 0);
+        assert!(tree.sessions_ended());
+    }
+
+    /// A tracked session reads as ended only once no live process is left in
+    /// it: this test's own session has one, an unused session id has none.
+    #[test]
+    fn a_session_with_a_live_member_does_not_read_as_ended() {
+        let me = std::process::id() as libc::pid_t;
+        let own = proc_stats()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.pid == me)
+            .unwrap()
+            .session;
+        let tree = ProcessTree {
+            pgid: libc::pid_t::MAX,
+            sessions: std::sync::Mutex::new([own].into()),
+            scan_failed: Default::default(),
+        };
+        assert!(!tree.sessions_ended());
+        *tree.sessions.lock().unwrap() = [libc::pid_t::MAX].into();
         assert!(tree.sessions_ended());
     }
 
