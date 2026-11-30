@@ -1,7 +1,7 @@
 //! `model.save_key` and `model.disconnect` when the administrator's managed `.env` or
-//! `config.yaml` exists but cannot be read: what it sets is unknown, so a change is refused. Its
-//! own test binary: it sets `HERMES_MANAGED_DIR` for the whole process, and its one test changes
-//! that folder's files between cases.
+//! `config.yaml` exists but start-up cannot read or apply it: what it sets is unknown, or back
+//! once it is repaired, so a change is refused. Its own test binary: it sets `HERMES_MANAGED_DIR`
+//! for the whole process, and its one test changes that folder's files between cases.
 
 mod model_support;
 
@@ -12,15 +12,31 @@ use serde_json::{json, Value};
 
 const KEY_ENV: &str = "DESKTOP_MODEL_MANAGED_UNREADABLE_TEST_KEY";
 
+/// Starts a gateway whose `xiaomi` provider reads `KEY_ENV`, which the home `.env` sets, with
+/// `providers` added to the user configuration's `llm_providers`.
+async fn start_xiaomi(providers: &str) -> (tempfile::TempDir, Client, Seen) {
+    let yaml = format!(
+        "model: \"xiaomi:m\"\nllm_providers:\n  xiaomi:\n    base_url: BASE_URL\n    \
+         api_key_env: {KEY_ENV}\n{providers}"
+    );
+    start_home(&yaml, &format!("{KEY_ENV}=home-key\n")).await
+}
+
 /// Starts a gateway whose `xiaomi` provider reads `KEY_ENV`, which the home `.env` sets; sends
 /// `method` for `xiaomi`; answers the reply and the home `.env` after it.
 fn after(runtime: &tokio::runtime::Runtime, method: &str, params: Value) -> (Value, String) {
+    after_with(runtime, "", method, params)
+}
+
+/// [`after`], with `providers` added to the user configuration's `llm_providers`.
+fn after_with(
+    runtime: &tokio::runtime::Runtime,
+    providers: &str,
+    method: &str,
+    params: Value,
+) -> (Value, String) {
     runtime.block_on(async {
-        let yaml = format!(
-            "model: \"xiaomi:m\"\nllm_providers:\n  xiaomi:\n    base_url: BASE_URL\n    \
-             api_key_env: {KEY_ENV}\n"
-        );
-        let (home, mut client, _) = start_home(&yaml, &format!("{KEY_ENV}=home-key\n")).await;
+        let (home, mut client, _) = start_xiaomi(providers).await;
         let reply = client.call(3, method, params).await;
         (reply, env_lines(home.path()))
     })
@@ -72,21 +88,49 @@ fn a_managed_env_or_config_yaml_that_cannot_be_read_refuses_the_save_and_the_dis
     let env = managed.path().join(".env");
     let yaml = managed.path().join("config.yaml");
 
-    // No managed `.env` or `config.yaml`, a `config.yaml` start-up reads (a mapping) or one it
-    // reads as empty: they pin nothing, and both go through as before.
-    for (case, text) in [
-        ("no managed file", None),
-        ("config.yaml a mapping", Some("max_turns: 5\n")),
-        ("config.yaml empty", Some("")),
+    // No managed `.env` or `config.yaml`, a `config.yaml` start-up lays over the configuration
+    // (one whose blank key start-up drops before it validates, or one naming a field by its
+    // alias, with or without the user's entry for that provider) or one it reads as empty: they
+    // pin nothing, and both go through as before. So does one start-up skips that names no
+    // provider, as it sets no key whether start-up applies it or not.
+    for (case, text, providers) in [
+        (
+            "config.yaml naming a field by its alias",
+            Some("llm_providers:\n  other:\n    max_output_tokens: 4096\n"),
+            "",
+        ),
+        (
+            "config.yaml naming by its alias a field the user's entry leaves out",
+            Some("llm_providers:\n  openai:\n    max_output_tokens: 4096\n"),
+            "  openai:\n    base_url: BASE_URL\n",
+        ),
+        (
+            "config.yaml failing validation, naming no provider",
+            Some("max_turns: 0\n"),
+            "",
+        ),
+        ("no managed file", None, ""),
+        ("config.yaml a mapping", Some("max_turns: 5\n"), ""),
+        (
+            "config.yaml with a blank key",
+            Some("llm_providers:\n  other:\n    api_key: \"\"\n"),
+            "",
+        ),
+        ("config.yaml empty", Some(""), ""),
     ] {
         if let Some(text) = text {
             std::fs::write(&yaml, text).unwrap();
         }
         let save = json!({"slug": SAVED, "api_key": "user-key"});
-        let (reply, home_env) = after(&runtime, "model.save_key", save);
+        let (reply, home_env) = after_with(&runtime, providers, "model.save_key", save);
         assert!(reply["error"].is_null(), "{case}: {reply}");
         assert_eq!(home_env, format!("{KEY_ENV}=user-key\n"), "{case}");
-        let (reply, home_env) = after(&runtime, "model.disconnect", json!({"slug": SAVED}));
+        let (reply, home_env) = after_with(
+            &runtime,
+            providers,
+            "model.disconnect",
+            json!({"slug": SAVED}),
+        );
         assert!(reply["error"].is_null(), "{case}: {reply}");
         assert!(!home_env.contains(KEY_ENV), "{case}: {home_env}");
         reset(managed.path());
@@ -102,10 +146,17 @@ fn a_managed_env_or_config_yaml_that_cannot_be_read_refuses_the_save_and_the_dis
     assert_both_refused(&runtime, "not UTF-8", ".env");
     reset(managed.path());
 
-    // A managed `config.yaml` start-up skipped: the key it sets is back once it is repaired.
+    // A managed `config.yaml` start-up skipped, as it cannot be parsed or taken as a mapping, or
+    // as a mapping naming a provider does not deserialise or does not validate: the key it sets is
+    // back once it is repaired.
     for (case, text) in [
         ("config.yaml with a syntax error", "llm_providers: [\n"),
         ("config.yaml not a mapping", "- llm_providers\n"),
+        ("config.yaml failing deserialisation", "llm_providers: []\n"),
+        (
+            "config.yaml failing validation",
+            "llm_providers:\n  other:\n    max_tokens: 4096\nmax_turns: 0\n",
+        ),
     ] {
         std::fs::write(&yaml, text).unwrap();
         assert_both_refused(&runtime, case, "config.yaml");
@@ -114,6 +165,31 @@ fn a_managed_env_or_config_yaml_that_cannot_be_read_refuses_the_save_and_the_dis
     std::fs::create_dir(&yaml).unwrap();
     assert_both_refused(&runtime, "config.yaml a folder", "config.yaml");
     reset(managed.path());
+
+    // A `config.yaml` start-up skipped and since rewritten into one naming the provider's key: as
+    // it now stands it loads, but start-up skipped it, so the key it sets takes over at the next
+    // restart and the save is refused.
+    for (case, text) in [
+        ("rewritten after a syntax error", "llm_providers: [\n"),
+        (
+            "rewritten after failing deserialisation",
+            "llm_providers: []\n",
+        ),
+    ] {
+        std::fs::write(&yaml, text).unwrap();
+        let (reply, home_env) = runtime.block_on(async {
+            let (home, mut client, _) = start_xiaomi("").await;
+            std::fs::write(&yaml, "llm_providers:\n  xiaomi:\n    api_key: corp-key\n").unwrap();
+            let save = json!({"slug": SAVED, "api_key": "user-key"});
+            let reply = client.call(3, "model.save_key", save).await;
+            (reply, env_lines(home.path()))
+        });
+        assert_eq!(code(&reply), 4003, "{case}: {reply}");
+        let message = reply["error"]["message"].as_str().unwrap();
+        assert!(message.contains("managed config.yaml"), "{case}: {reply}");
+        assert_eq!(home_env, format!("{KEY_ENV}=home-key\n"), "{case}");
+        reset(managed.path());
+    }
 
     // No read permission (root reads it regardless, so the case is skipped there).
     #[cfg(unix)]

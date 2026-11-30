@@ -4,7 +4,10 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
-use hermes_config::loader::{dotenv_assignment, env_name_key, env_value_round_trips, strip_quotes};
+use hermes_config::loader::{
+    dotenv_assignment, env_name_key, env_value_round_trips, managed_config_skipped, strip_quotes,
+};
+use hermes_config::managed_config::managed_config_yaml;
 
 /// The project `.env`'s folder: the working folder, as start-up reads it.
 pub(super) const PROJECT: &str = "";
@@ -47,16 +50,16 @@ pub(super) fn env_file_values(dir: &Path) -> Option<HashMap<String, String>> {
     }
 }
 
-/// Whether start-up reads `dir`'s `config.yaml`: missing, empty or a mapping. Start-up skips one
-/// it cannot read or parse, or that is not a mapping.
-pub(super) fn config_yaml_readable(dir: &Path) -> bool {
-    match std::fs::read_to_string(dir.join("config.yaml")) {
-        Ok(text) => matches!(
-            serde_yaml::from_str::<serde_yaml::Value>(&text),
-            Ok(serde_yaml::Value::Mapping(_) | serde_yaml::Value::Null)
-        ),
-        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
-    }
+/// Whether `dir`'s managed `config.yaml` loads for a key change: as it now stands it names
+/// nothing, names no provider (no `llm_providers`, so it sets no key whether start-up applies it
+/// or not), or start-up applied it ([`managed_config_skipped`]). One [`managed_config_yaml`]
+/// refuses now does not load.
+pub(super) fn managed_config_loads(dir: &Path) -> bool {
+    managed_config_yaml(dir).is_ok_and(|overlay| {
+        overlay.is_none_or(|overlay| {
+            overlay.get("llm_providers").is_none() || !managed_config_skipped()
+        })
+    })
 }
 
 /// `var`'s value in the process environment, if set and not blank.
