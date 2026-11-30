@@ -2203,12 +2203,15 @@ pub(super) mod tests {
 
     #[test]
     fn test_parse_sandbox_profile() {
-        assert_eq!(parse_sandbox_profile("strict"), McpSandboxProfile::Strict);
-        assert_eq!(parse_sandbox_profile("relaxed"), McpSandboxProfile::Relaxed);
-        assert_eq!(
-            parse_sandbox_profile("something-else"),
-            McpSandboxProfile::Balanced
-        );
+        for (input, expected, label) in [
+            ("strict", McpSandboxProfile::Strict, "strict"),
+            ("relaxed", McpSandboxProfile::Relaxed, "relaxed"),
+            ("something-else", McpSandboxProfile::Balanced, "balanced"),
+        ] {
+            let profile = parse_sandbox_profile(input);
+            assert_eq!(profile, expected);
+            assert_eq!(profile.as_str(), label);
+        }
     }
 
     #[test]
@@ -2227,6 +2230,11 @@ pub(super) mod tests {
         assert!(command_allowed_by_profile(
             McpSandboxProfile::Relaxed,
             "/bin/sh",
+            &[]
+        ));
+        assert!(command_allowed_by_profile(
+            McpSandboxProfile::Relaxed,
+            "fixture-mcp",
             &[]
         ));
         assert!(!command_allowed_by_profile(
@@ -2368,6 +2376,16 @@ pub(super) mod tests {
         assert!(sanitized.contains_key("HOME"));
         assert!(sanitized.contains_key("MCP_ENDPOINT"));
         assert!(!sanitized.contains_key("CUSTOM_FLAG"));
+    }
+
+    #[test]
+    fn relaxed_child_environment_preserves_fixture_values() {
+        let env = HashMap::from([
+            ("LANG".to_string(), "C".to_string()),
+            ("MCP_REGION".to_string(), "fixture".to_string()),
+            ("CUSTOM_FLAG".to_string(), "1".to_string()),
+        ]);
+        assert_eq!(sanitize_child_env(&env, McpSandboxProfile::Relaxed), env);
     }
 
     #[test]
@@ -2672,20 +2690,20 @@ pub(super) mod tests {
             (first, probe, retry)
         };
         let initialize = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"});
-        let (sent, (first, probe, retry)) = tokio::time::timeout(Duration::from_secs(10), async {
-            tokio::join!(transport.send(initialize), script)
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let (sent, (first, probe, retry)) = tokio::join!(transport.send(initialize), script);
+            sent.unwrap();
+            assert!(first.starts_with("post /mcp "), "{first}");
+            assert!(probe.starts_with("get /mcp/sse "), "{probe}");
+            assert!(retry.starts_with("post /mcp/message "), "{retry}");
+            assert_eq!(transport.receive().await.unwrap(), notification);
+            assert!(matches!(
+                transport.receive().await,
+                Err(McpError::ConnectionError(message)) if message.contains("No pending response")
+            ));
         })
         .await
-        .expect("the client switches to the legacy stream");
-        sent.unwrap();
-        assert!(first.starts_with("post /mcp "), "{first}");
-        assert!(probe.starts_with("get /mcp/sse "), "{probe}");
-        assert!(retry.starts_with("post /mcp/message "), "{retry}");
-        assert_eq!(transport.receive().await.unwrap(), notification);
-        assert!(matches!(
-            transport.receive().await,
-            Err(McpError::ConnectionError(message)) if message.contains("No pending response")
-        ));
+        .expect("the legacy stream delivers a notification and closes");
     }
 
     #[tokio::test]
@@ -2851,6 +2869,16 @@ pub(super) mod tests {
         // Not complete yet: nothing found.
         let partial = b"data: {\"jsonrpc\":\"2.0\",\"method\":\"p\"}\n\ndata: {\"id\":";
         assert_eq!(SseResponseFinder::default().find(partial).unwrap(), None);
+    }
+
+    #[test]
+    fn sse_response_reports_invalid_text_as_a_protocol_error() {
+        let response = b"data: \xff\n\n";
+        assert!(matches!(
+            SseResponseFinder::default().find(response),
+            Err(McpError::Protocol { code: -32700, message })
+                if message.contains("Invalid UTF-8 in response")
+        ));
     }
 
     #[tokio::test]
