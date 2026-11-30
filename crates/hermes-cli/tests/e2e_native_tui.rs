@@ -199,6 +199,66 @@ async fn native_tui_handles_pasted_commands_and_restores_the_terminal_on_interru
 }
 
 #[tokio::test]
+async fn native_tui_exports_saved_tool_cards_after_a_write_failure() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path().join("hermes");
+    let sessions = home.join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::write(
+        sessions.join("session_fixture-toolcards.json"),
+        json!({
+            "session_info": {"session_id": "fixture-toolcards"},
+            "messages": [
+                {"role": "User", "content": "Read the fixture"},
+                {"role": "Assistant", "tool_calls": [
+                    {"id": "fixture-call", "name": "read_file", "arguments": "{}"}
+                ]},
+                {"role": "Tool", "tool_call_id": "fixture-call", "content": "Saved fixture result"},
+                {"role": "Assistant", "content": "Finished reading the fixture"}
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let export = home.join("logs/toolcards-export.txt");
+    std::fs::create_dir_all(&export).unwrap();
+    let (mut child, mut terminal, initial_flags) = start_in_pty(
+        sandbox.path(),
+        &[
+            "--ignore-user-config",
+            "--ignore-rules",
+            "resume",
+            "fixture-toolcards",
+        ],
+        false,
+    );
+    read_until(&mut terminal, b"Resumed session").await;
+
+    let command = b"\x1b[200~/toolcards export\x1b[201~\r";
+    terminal.write_all(command).unwrap();
+    read_until(&mut terminal, b"Export failed").await;
+    assert!(export.is_dir());
+
+    std::fs::remove_dir(&export).unwrap();
+    terminal.write_all(command).unwrap();
+    read_until(&mut terminal, b"Exported tool cards").await;
+    assert_eq!(
+        std::fs::read_to_string(&export).unwrap(),
+        "Saved fixture result\n\n---\n\n"
+    );
+
+    terminal.write_all(b"\x1b[200~/quit\x1b[201~\r").unwrap();
+    let restored = read_until(&mut terminal, b"\x1b[?1049l").await;
+    assert!(restored.windows(8).any(|bytes| bytes == b"\x1b[?2004l"));
+    assert!(timeout(Duration::from_secs(10), child.wait())
+        .await
+        .expect("TUI shutdown timeout")
+        .expect("wait for isolated CLI")
+        .success());
+    assert_eq!(terminal_flags(&terminal), initial_flags);
+}
+
+#[tokio::test]
 async fn native_tui_persists_timestamps_and_inserts_the_selected_question_answer() {
     let sandbox = tempfile::tempdir().unwrap();
     let (mut child, mut terminal, initial_flags) = start_in_pty(
@@ -211,9 +271,22 @@ async fn native_tui_persists_timestamps_and_inserts_the_selected_question_answer
         .write_all(b"\x1b[200~/timestamps on\x1b[201~\r")
         .unwrap();
     read_until(&mut terminal, b"Timestamps visible").await;
-    let config = std::fs::read(sandbox.path().join("hermes/config.yaml")).unwrap();
-    let config: serde_json::Value = serde_yaml::from_slice(&config).unwrap();
+    let config_path = sandbox.path().join("hermes/config.yaml");
+    let valid_config = std::fs::read(&config_path).unwrap();
+    let config: serde_json::Value = serde_yaml::from_slice(&valid_config).unwrap();
     assert_eq!(config["display"]["timestamps"], true);
+
+    let invalid_config = b"display: [\n";
+    std::fs::write(&config_path, invalid_config).unwrap();
+    terminal
+        .write_all(b"\x1b[200~/timestamps off\x1b[201~\r")
+        .unwrap();
+    read_until(&mut terminal, b"Failed to save display.timestamps").await;
+    assert_eq!(
+        std::fs::read(&config_path).unwrap().as_slice(),
+        invalid_config
+    );
+    std::fs::write(&config_path, valid_config).unwrap();
 
     terminal.write_all(b"\x1b[200~/ask\x1b[201~\r").unwrap();
     read_until(&mut terminal, b"Usage:").await;
@@ -238,6 +311,35 @@ async fn native_tui_persists_timestamps_and_inserts_the_selected_question_answer
     .expect("selected answer is persisted in the composer draft");
 
     // Leave the answer in the composer instead of submitting a provider turn.
+    terminal.write_all(b"\x03").unwrap();
+    read_until(&mut terminal, b"\x1b[?1049l").await;
+    assert!(timeout(Duration::from_secs(10), child.wait())
+        .await
+        .expect("TUI shutdown timeout")
+        .expect("wait for isolated CLI")
+        .success());
+    assert_eq!(terminal_flags(&terminal), initial_flags);
+}
+
+#[tokio::test]
+async fn native_tui_mouse_wheel_scrolls_transcript_history() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let mut command = isolated_pty_command(
+        sandbox.path(),
+        &["--ignore-user-config", "--ignore-rules"],
+        false,
+    );
+    command.env("HERMES_TUI_MOUSE", "on");
+    let (mut child, mut terminal, initial_flags) = start_command_in_pty(command);
+    read_until(&mut terminal, b"mouse:on").await;
+
+    terminal.write_all(b"\x1b[200~/help\x1b[201~\r").unwrap();
+    read_until(&mut terminal, b"send a normal chat message.").await;
+    terminal.write_all(b"\x1b[<0;3;3M\x1b[<64;3;3M").unwrap();
+    // The terminal diff can move the cursor between the two words.
+    let history = read_until(&mut terminal, b"+1)").await;
+    assert!(String::from_utf8_lossy(&history).contains("(history"));
+
     terminal.write_all(b"\x03").unwrap();
     read_until(&mut terminal, b"\x1b[?1049l").await;
     assert!(timeout(Duration::from_secs(10), child.wait())
