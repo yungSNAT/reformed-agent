@@ -158,7 +158,10 @@ impl MiniMaxTtsBackend {
             let mut body = Vec::new();
             while body.len() < limit {
                 match resp.chunk().await {
-                    Ok(Some(chunk)) => body.extend_from_slice(&chunk),
+                    Ok(Some(chunk)) => {
+                        let remaining = limit - body.len();
+                        body.extend_from_slice(&chunk[..remaining.min(chunk.len())]);
+                    }
                     _ => break,
                 }
             }
@@ -528,8 +531,10 @@ mod tests {
             .await;
         });
 
+        // Make the request body larger than the fixture's read buffer.
+        let text = "hello ".repeat(800);
         let error = loopback_backend(&format!("http://{address}"))
-            .synthesize("hello", None, None, None, None)
+            .synthesize(&text, None, None, None, None)
             .await
             .unwrap_err();
 
