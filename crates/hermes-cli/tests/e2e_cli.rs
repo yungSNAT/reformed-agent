@@ -565,6 +565,22 @@ async fn run_oneshot_with(
     replies: Vec<(u16, serde_json::Value)>,
     stderr: std::process::Stdio,
 ) -> (tempfile::TempDir, std::process::Output) {
+    let _server = mock_provider(&dir, config, replies).await;
+    let mut command = oneshot_command(dir.path(), env, args);
+    let output =
+        tokio::task::spawn_blocking(move || command.stderr(stderr).output().expect("run hermes"))
+            .await
+            .expect("join");
+    (dir, output)
+}
+
+/// A mock provider answering with `replies` as [`run_oneshot_with`] says, and `config.yaml`
+/// in `dir` pointing at it.
+async fn mock_provider(
+    dir: &tempfile::TempDir,
+    config: &str,
+    replies: Vec<(u16, serde_json::Value)>,
+) -> wiremock::MockServer {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -599,23 +615,25 @@ llm_providers:
         ),
     )
     .expect("write config");
-    let home = dir.path().to_path_buf();
-    let output = tokio::task::spawn_blocking(move || {
-        std::process::Command::new(env!("CARGO_BIN_EXE_hermes"))
-            .current_dir(&home)
-            .env("HERMES_HOME", &home)
-            .env_remove("HERMES_ONESHOT_APP_RUNTIME")
-            .env_remove("HERMES_QUORUM_AUTO_ARM")
-            .envs(env.iter().copied())
-            .args(["-z", "where did the heron nest"])
-            .args(args)
-            .stderr(stderr)
-            .output()
-            .expect("run hermes")
-    })
-    .await
-    .expect("join");
-    (dir, output)
+    server
+}
+
+/// `hermes -z` in `home` with `env` and `args`, outside the app runtime.
+fn oneshot_command(
+    home: &std::path::Path,
+    env: &[(&str, &str)],
+    args: &[&str],
+) -> std::process::Command {
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_hermes"));
+    command
+        .current_dir(home)
+        .env("HERMES_HOME", home)
+        .env_remove("HERMES_ONESHOT_APP_RUNTIME")
+        .env_remove("HERMES_QUORUM_AUTO_ARM")
+        .envs(env.iter().copied())
+        .args(["-z", "where did the heron nest"])
+        .args(args);
+    command
 }
 
 fn oneshot_reply() -> serde_json::Value {
@@ -1450,4 +1468,87 @@ async fn e2e_cli_max_turns_stop_survives_a_failed_summary_request() {
         String::from_utf8_lossy(&output.stdout).ends_with("still reading\n"),
         "{output:?}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_run_limit_flags_start_no_background_review() {
+    // Ten tool turns and a natural finish arm the end-of-run skill review, a second loop the
+    // limits do not count. The answer is larger than a pipe buffer and stdout is read only
+    // later, so hermes waits in its print whilst a review it started would send its request.
+    let mut read = read_again_reply();
+    read["usage"]["prompt_tokens"] = 1_000.into();
+    let mut answer = oneshot_reply();
+    answer["model"] = "gpt-4o".into();
+    answer["choices"][0]["message"]["content"] = "x".repeat(160 * 1024).into();
+    let dir = home_with_notes();
+    let server = mock_provider(
+        &dir,
+        "",
+        [vec![(200, read); 10], vec![(200, answer)]].concat(),
+    )
+    .await;
+    let child = oneshot_command(dir.path(), &[], &["--max-turns", "20", "--max-cost", "5"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("run hermes");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while server.received_requests().await.expect("recorded").len() < 11
+        && std::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    let output = tokio::task::spawn_blocking(move || child.wait_with_output().expect("wait"))
+        .await
+        .expect("join");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(tool_runs(&output), 10, "{output:?}");
+    let requests = server.received_requests().await.expect("recorded");
+    let review = requests.iter().filter(|request| {
+        String::from_utf8_lossy(&request.body).contains("consider saving or updating a skill")
+    });
+    assert_eq!((requests.len(), review.count()), (11, 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e2e_cli_run_limit_flags_run_no_cron_job() {
+    // A due job is polled after 1 second and runs its own loop, which the limits do not
+    // count; the answer takes 4 seconds, so the poll comes first.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut job = hermes_cron::CronJob::new("0 * * * *", "count the herons on the weir");
+    job.id = "e2e-run-limit-job".to_string();
+    job.next_run = Some(jiff::Timestamp::now() - jiff::SignedDuration::from_mins(5));
+    job.repeat = Some(1);
+    fs::create_dir_all(dir.path().join("cron")).expect("cron dir");
+    fs::write(
+        dir.path().join("cron").join(format!("{}.json", job.id)),
+        serde_json::to_vec_pretty(&job).expect("job"),
+    )
+    .expect("write job");
+    let server = mock_provider(&dir, "", vec![(200, oneshot_reply())]).await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200)
+                .set_body_json(oneshot_reply())
+                .set_delay(std::time::Duration::from_secs(4)),
+        )
+        .with_priority(1)
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    let mut command = oneshot_command(
+        dir.path(),
+        &[("HERMES_CRON_TICK_SECS", "1")],
+        &["--max-turns", "5"],
+    );
+    let output = tokio::task::spawn_blocking(move || command.output().expect("run hermes"))
+        .await
+        .expect("join");
+    assert!(output.status.success(), "{output:?}");
+    let requests = server.received_requests().await.expect("recorded");
+    let cron = requests.iter().filter(|request| {
+        String::from_utf8_lossy(&request.body).contains("count the herons on the weir")
+    });
+    assert_eq!((requests.len(), cron.count()), (1, 0));
 }
