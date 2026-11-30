@@ -224,20 +224,22 @@ async fn queued_prompts_merge_available_token_usage() {
 
     let usage = [
         None,
-        Some((None, None)),
-        Some((Some(2), None)),
-        Some((None, Some(4))),
-        Some((Some(3), None)),
-        Some((Some(5), Some(8))),
+        Some((8, 2, None, None)),
+        Some((9, 4, Some(2), None)),
+        Some((10, 5, None, Some(4))),
+        Some((11, 6, Some(3), None)),
+        Some((14, 10, Some(5), Some(8))),
     ]
     .map(|counts| {
-        counts.map(|(thought_tokens, cached_read_tokens)| Usage {
-            input_tokens: 10,
-            output_tokens: 5,
-            total_tokens: 15,
-            thought_tokens,
-            cached_read_tokens,
-        })
+        counts.map(
+            |(input_tokens, output_tokens, thought_tokens, cached_read_tokens)| Usage {
+                input_tokens,
+                output_tokens,
+                total_tokens: input_tokens + output_tokens,
+                thought_tokens,
+                cached_read_tokens,
+            },
+        )
     });
     let executor = Arc::new(UsageExecutor(Mutex::new(usage.into())));
     let handler = make_handler().with_prompt_executor(executor);
@@ -268,9 +270,9 @@ async fn queued_prompts_merge_available_token_usage() {
     assert_eq!(
         result["usage"],
         json!({
-            "inputTokens": 50,
-            "outputTokens": 25,
-            "totalTokens": 75,
+            "inputTokens": 52,
+            "outputTokens": 27,
+            "totalTokens": 79,
             "thoughtTokens": 10,
             "cachedReadTokens": 12,
         })
