@@ -1165,10 +1165,10 @@ llm_providers:
     #[test]
     fn mask_secret_value_hides_payload() {
         let short = "very-secret-value";
-        assert_eq!(hermes_core::secret_values::mask_secret(short), "********");
+        assert_eq!(mask_secret_value(short), "********");
 
         let long = "very-secret-value-012345";
-        let masked = hermes_core::secret_values::mask_secret(long);
+        let masked = mask_secret_value(long);
         assert!(!masked.contains(long));
         assert!(masked.starts_with("very"));
         assert!(masked.ends_with("2345"));

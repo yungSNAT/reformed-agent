@@ -24,6 +24,10 @@ fn secret_stdout_allowed() -> bool {
         })
 }
 
+fn mask_secret_value(secret: &str) -> String {
+    hermes_core::secret_values::mask_secret(secret)
+}
+
 // ---------------------------------------------------------------------------
 // Slash commands
 // ---------------------------------------------------------------------------
