@@ -47,7 +47,7 @@ impl SshBackend {
     fn build_ssh_args(&self) -> Vec<String> {
         let mut args = vec![
             "-o".to_string(),
-            // Trust a new host's key on first contact, but refuse a changed one.
+            // Trust a new host on first contact; refuse a changed key of a type already recorded.
             "StrictHostKeyChecking=accept-new".to_string(),
             "-o".to_string(),
             "BatchMode=yes".to_string(), // Non-interactive
@@ -294,7 +294,7 @@ mod tests {
         assert!(args.contains(&"user@example.com".to_string()));
         // `--` keeps a host that begins with `-` from being read as an option.
         assert_eq!(args[args.len() - 2..], ["--", "user@example.com"]);
-        // A changed host key is refused; only a host never seen is trusted.
+        // A changed host key of a type already recorded is refused; a host or key type never seen is trusted.
         let checking: Vec<_> = args
             .iter()
             .filter(|arg| arg.starts_with("StrictHostKeyChecking="))
