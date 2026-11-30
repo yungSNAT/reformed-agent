@@ -448,17 +448,9 @@ async fn gateway_model_switch_remains_active_without_a_config_save() {
         )
         .await;
 
-        gw.route_message(&IncomingMessage {
-            platform: "test".into(),
-            chat_id: "chat1".into(),
-            user_id: "user1".into(),
-            text: "/model fixture-model --refresh".into(),
-            message_id: None,
-            thread_id: None,
-            is_dm: true,
-        })
-        .await
-        .unwrap();
+        gw.route_message(&test_incoming("/model fixture-model --refresh"))
+            .await
+            .unwrap();
 
         assert_eq!(
             gw.default_model.read().await.as_deref(),

@@ -657,17 +657,7 @@ async fn gateway_quick_alias_routes_to_builtin_command() {
     )
     .await;
 
-    gw.route_message(&IncomingMessage {
-        platform: "test".into(),
-        chat_id: "chat1".into(),
-        user_id: "user1".into(),
-        text: "/stat".into(),
-        message_id: None,
-        thread_id: None,
-        is_dm: true,
-    })
-    .await
-    .unwrap();
+    gw.route_message(&test_incoming("/stat")).await.unwrap();
 
     let sent = sent.lock().unwrap();
     assert_eq!(sent.len(), 1);
