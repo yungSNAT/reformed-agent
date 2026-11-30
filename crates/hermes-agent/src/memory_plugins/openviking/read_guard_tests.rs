@@ -59,22 +59,13 @@ fn add_resource_refuses_process_files() {
     }
 }
 
-#[test]
-fn add_resource_directory_zip_leaves_out_read_blocked_files() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let docs = tmp.path().join("docs");
-    std::fs::create_dir_all(docs.join("nested")).expect("mkdir");
-    std::fs::write(docs.join("guide.md"), "# Guide\n").expect("write guide");
-    std::fs::write(docs.join(".env"), "TOKEN=fixture\n").expect("write env");
-    std::fs::write(docs.join("nested").join(".env.local"), "TOKEN=fixture\n").expect("write env");
-
-    let (_, upload) =
-        add_resource_payload_for_source(docs.to_str().expect("docs path"), &json!({}))
-            .expect("payload");
+fn zipped_names(dir: &Path) -> Vec<String> {
+    let (_, upload) = add_resource_payload_for_source(dir.to_str().expect("utf-8 path"), &json!({}))
+        .expect("payload");
     let zip_path = upload.expect("zip path");
     let mut archive =
         zip::ZipArchive::new(std::fs::File::open(&zip_path).expect("open zip")).expect("zip");
-    let names: Vec<String> = (0..archive.len())
+    let mut names: Vec<String> = (0..archive.len())
         .map(|idx| {
             archive
                 .by_index(idx)
@@ -85,5 +76,46 @@ fn add_resource_directory_zip_leaves_out_read_blocked_files() {
         })
         .collect();
     std::fs::remove_file(&zip_path).expect("cleanup zip");
-    assert_eq!(names, ["guide.md"]);
+    names.sort();
+    names
+}
+
+#[test]
+fn add_resource_directory_zip_leaves_out_read_blocked_files() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let docs = tmp.path().join("docs");
+    std::fs::create_dir_all(docs.join("nested")).expect("mkdir");
+    std::fs::write(docs.join("guide.md"), "# Guide\n").expect("write guide");
+    std::fs::write(docs.join(".env"), "TOKEN=fixture\n").expect("write env");
+    std::fs::write(docs.join("nested").join(".env.local"), "TOKEN=fixture\n").expect("write env");
+    assert_eq!(zipped_names(&docs), ["guide.md"]);
+}
+
+#[test]
+fn add_resource_zip_of_the_home_leaves_out_its_credential_stores() {
+    let _lock = config_io::TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let previous = std::env::var_os("HERMES_HOME");
+    std::env::set_var("HERMES_HOME", tmp.path());
+    std::fs::write(tmp.path().join("SOUL.md"), "# Soul\n").expect("write soul");
+    for store in ["mcp_auth.json", "hub_token", "pairing.json"] {
+        std::fs::write(tmp.path().join(store), "fixture-secret").expect("write store");
+    }
+    let names = zipped_names(tmp.path());
+    match previous {
+        Some(home) => std::env::set_var("HERMES_HOME", home),
+        None => std::env::remove_var("HERMES_HOME"),
+    }
+    assert_eq!(names, ["SOUL.md"]);
+}
+
+#[test]
+fn add_resource_uploads_a_virtualenv_named_env() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let venv = tmp.path().join(".env");
+    std::fs::create_dir_all(&venv).expect("mkdir");
+    std::fs::write(venv.join("pyvenv.cfg"), "home = /usr/bin\n").expect("write cfg");
+    assert_eq!(zipped_names(&venv), ["pyvenv.cfg"]);
 }

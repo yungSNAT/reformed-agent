@@ -192,7 +192,88 @@ fn refuses_a_credential_store_named_through_a_loopback_admin_share() {
 }
 
 #[test]
-fn the_default_home_is_the_configured_one() {
+fn a_missing_relative_path_is_allowed_through_the_default_home() {
     let relative = Path::new("notes-that-do-not-exist.md");
     assert_eq!(read_block_error(relative), None);
+}
+
+#[test]
+fn refuses_this_forks_own_credential_stores() {
+    let fx = fixture();
+    for name in [
+        "mcp_auth.json",
+        "hub_token",
+        "pairing.json",
+        "honcho.json",
+        "mem0.json",
+        "supermemory.json",
+        "openviking.json",
+        "weixin/accounts/fixture.json",
+    ] {
+        let path = touch(&home_path(&fx.home, name)).to_path_buf();
+        assert!(blocked(&fx, &path).contains("credential store"), "{name}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_a_store_whose_folder_in_the_home_links_elsewhere() {
+    let fx = fixture();
+    for (name, file) in [("mcp-tokens", "server.json"), ("skills", ".hub/index.json")] {
+        let target = fx.outside.join(format!("{name}-target"));
+        touch(&target.join(file));
+        std::os::unix::fs::symlink(&target, fx.home.join(name)).expect("symlink");
+        let error = blocked(&fx, &fx.home.join(name).join(file));
+        assert!(error.contains("Access denied"), "{name}: {error}");
+    }
+}
+
+#[test]
+fn refuses_every_long_path_prefix_but_a_drive() {
+    let fx = fixture();
+    for raw in [
+        r"\\?\GLOBAL\UNC\fixture-host\share\notes.md",
+        r"\\?\global\unc\fixture-host\share\notes.md",
+        r"\\?\PIPE\fixture",
+        r"\\?\Volume{00000000-0000-0000-0000-000000000000}\notes.md",
+        "//?/GLOBAL/UNC/fixture-host/share/notes.md",
+    ] {
+        let error = blocked(&fx, Path::new(raw));
+        assert!(error.contains("NT or device namespace"), "{raw}: {error}");
+    }
+    allowed(&fx, Path::new(r"\\?\c:\fixture\notes.md"));
+}
+
+#[test]
+fn reads_an_admin_share_on_this_computers_full_name_as_its_drive_path() {
+    let previous = std::env::var_os("COMPUTERNAME");
+    std::env::set_var("COMPUTERNAME", "FIXTURE-PC");
+    let full = local_drive_spelling(r"\\fixture-pc.corp.example\C$\me\auth.json", true);
+    let other = local_drive_spelling(r"\\fixture-pc2.corp.example\C$\me\auth.json", true);
+    match previous {
+        Some(name) => std::env::set_var("COMPUTERNAME", name),
+        None => std::env::remove_var("COMPUTERNAME"),
+    }
+    assert_eq!(full, PathBuf::from(r"C:\me\auth.json"));
+    assert_eq!(
+        other,
+        PathBuf::from(r"\\fixture-pc2.corp.example\C$\me\auth.json")
+    );
+}
+
+#[test]
+fn project_env_names_fold_as_python_casefold() {
+    let fx = fixture();
+    for name in [".env.teﬆ", ".ENV.ﬆaging"] {
+        let error = blocked(&fx, &fx.outside.join(name));
+        assert!(error.contains("environment file"), "{name}: {error}");
+    }
+}
+
+#[test]
+fn a_directory_with_a_project_env_name_is_allowed() {
+    let fx = fixture();
+    let venv = fx.outside.join(".env");
+    std::fs::create_dir_all(&venv).expect("venv");
+    allowed(&fx, &venv);
 }
