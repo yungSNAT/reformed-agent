@@ -192,8 +192,10 @@ impl ProcessTree {
     /// member, by pid and start time, is still in it, holding the id; so a
     /// session id freed and taken by an unrelated `setsid` between scans is
     /// never signalled. A process in a session already found counts as a
-    /// member, so a session started from inside one is found too. The tree's
-    /// own group gives `signal`'s result.
+    /// member, so a session started from inside one is found too, as does a
+    /// process the last scan saw, so a session one starts by `setsid` once
+    /// its parent has gone is found and it stays remembered. The tree's own
+    /// group gives `signal`'s result.
     #[cfg(target_os = "linux")]
     fn signal_sessions(&self, signal: libc::c_int) {
         self.signal_sessions_in(proc_stats(), signal);
@@ -227,17 +229,23 @@ impl ProcessTree {
             }
             kept
         });
+        // A process the last scan saw stays a member wherever it now is, as
+        // one whose parent has gone may have left by `setsid` since.
+        let is_member = |p: &ProcStat, sessions: &std::collections::HashSet<libc::pid_t>| {
+            p.pgrp == self.pgid
+                || sessions.contains(&p.session)
+                || p.id().is_some_and(|id| remembered.contains(&id))
+        };
         loop {
             let members: std::collections::HashSet<libc::pid_t> = procs
                 .iter()
-                .filter(|p| p.pgrp == self.pgid || sessions.contains(&p.session))
+                .filter(|p| is_member(p, sessions))
                 .map(|p| p.pid)
                 .collect();
             let known = sessions.len();
-            for leader in procs
-                .iter()
-                .filter(|p| p.pid == p.session && members.contains(&p.ppid))
-            {
+            for leader in procs.iter().filter(|p| {
+                p.pid == p.session && (members.contains(&p.ppid) || members.contains(&p.pid))
+            }) {
                 sessions.insert(leader.session);
             }
             if sessions.len() == known {
@@ -245,11 +253,12 @@ impl ProcessTree {
             }
         }
         sessions.retain(|&session| procs.iter().any(|p| p.live && p.session == session));
-        *remembered = procs
+        let seen = procs
             .iter()
-            .filter(|p| p.pgrp == self.pgid || sessions.contains(&p.session))
+            .filter(|p| is_member(p, sessions))
             .filter_map(ProcStat::id)
             .collect();
+        *remembered = seen;
         let mut groups: Vec<libc::pid_t> = procs
             .iter()
             .filter(|p| p.live && sessions.contains(&p.session))
