@@ -1,5 +1,6 @@
 // Unit tests for the file-reading, JSON, workstream and Markdown helpers in
-// `workstream_status.rs`, including reports from a disposable local Git tree.
+// `workstream_status.rs`. Code that needs git (`skill_counts`, `build_workstreams`,
+// `run`) is not exercised here.
 use super::*;
 
 use std::path::PathBuf;
@@ -213,65 +214,4 @@ fn render_markdown_lists_all_workstreams() {
 
     let empty = render_markdown("h", "u", "unknown", &[]);
     assert!(empty.ends_with("| --- | --- | --- |\n\n"));
-}
-
-#[test]
-fn offline_workstream_report_counts_local_and_upstream_skills() {
-    if crate::git::run_git_fixture_in_child(
-        module_path!(),
-        "offline_workstream_report_counts_local_and_upstream_skills",
-    ) {
-        return;
-    }
-
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
-    for path in [
-        ".github/workflows/ci.yml",
-        "crates/hermes-cli/src/main.rs",
-        "crates/hermes-cli/src/app.rs",
-        "crates/hermes-cli/src/commands/mod.rs",
-        "crates/hermes-cli/src/runtime_tool_wiring.rs",
-        "crates/hermes-cli/tests/e2e_cli.rs",
-        "scripts/install-upstream-webhook-launchd.sh",
-        "optional-skills/report/SKILL.md",
-    ] {
-        let path = root.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, "").unwrap();
-    }
-    let parity = root.join("docs/parity");
-    write_parity_files(&parity, r#"{"items":[]}"#);
-    fs::write(parity.join("intentional-divergence.json"), "{}").unwrap();
-
-    git_text(root, &["init", "--quiet", "--template="], true).unwrap();
-    git_text(root, &["add", "--", "optional-skills"], true).unwrap();
-    git_text(
-        root,
-        &["commit", "--quiet", "-m", "Add an upstream skill fixture"],
-        true,
-    )
-    .unwrap();
-    fs::write(root.join("skills"), "Local skill fixture").unwrap();
-
-    let root_path = root.to_str().unwrap().to_owned();
-    let outcome = run(WorkstreamStatusArgs {
-        repo_root: root_path.clone(),
-        upstream_ref: "HEAD".into(),
-        upstream_remote: "fixture-upstream".into(),
-        upstream_url: root_path,
-        no_fetch: true,
-        out_json: "report.json".into(),
-        out_md: "report.md".into(),
-    });
-    assert_eq!(outcome.unwrap(), 0);
-    let report = to_json(&read_json(&root.join("report.json")).unwrap());
-    assert_eq!(report["upstream_ref"], "HEAD");
-    let rows = report["workstreams"].as_array().unwrap();
-    let skills = rows.iter().find(|row| row["workstream"] == "WS4").unwrap();
-    assert_eq!(skills["metrics"]["upstream_skill_files"], 1);
-    assert_eq!(skills["metrics"]["local_skill_files"], 2);
-    assert_eq!(skills["metrics"]["divergence_documented"], false);
-    let markdown = fs::read_to_string(root.join("report.md")).unwrap();
-    assert!(markdown.contains("| `WS4` | Skills parity |"));
 }

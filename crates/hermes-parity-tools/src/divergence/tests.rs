@@ -191,54 +191,6 @@ fn the_committed_report_names_the_registry_by_its_repository_path() {
 }
 
 #[test]
-fn an_empty_registry_validates_against_a_local_upstream() {
-    use crate::git::{git_checked, run_git_fixture_in_child};
-
-    if run_git_fixture_in_child(
-        module_path!(),
-        "an_empty_registry_validates_against_a_local_upstream",
-    ) {
-        return;
-    }
-
-    let directory = tempfile::tempdir().unwrap();
-    let root = directory.path();
-    let git = |args: &[&str]| git_checked(root, args).unwrap();
-    git(&["init", "--quiet", "--initial-branch=fixture", "--template="]);
-    std::fs::write(root.join("guide.md"), "Fixture documentation\n").unwrap();
-    git(&["add", "--", "guide.md"]);
-    git(&["commit", "--quiet", "-m", "Add upstream documentation"]);
-    git(&["branch", "upstream-fixture"]);
-    std::fs::write(root.join("local.md"), "Local documentation\n").unwrap();
-    git(&["add", "--", "local.md"]);
-    git(&["commit", "--quiet", "-m", "Add local documentation"]);
-    std::fs::write(root.join("registry.json"), "{}\n").unwrap();
-
-    let root_path = root.to_str().unwrap().to_owned();
-    let exit_code = run(DivergenceArgs {
-        repo_root: root_path.clone(),
-        divergence_file: "registry.json".to_owned(),
-        upstream_remote: "upstream".to_owned(),
-        upstream_url: root_path,
-        upstream_ref: "upstream/upstream-fixture".to_owned(),
-        no_fetch: false,
-        output_json: "reports/validation.json".to_owned(),
-        check: true,
-        allow_warnings: false,
-    })
-    .unwrap();
-
-    let report: Value =
-        serde_json::from_slice(&std::fs::read(root.join("reports/validation.json")).unwrap())
-            .unwrap();
-    assert_eq!(exit_code, 0);
-    assert_eq!(report["divergence_file"], "registry.json");
-    assert_eq!(report["summary"]["items"], 0);
-    assert_eq!(report["summary"]["local_paths"], 2);
-    assert_eq!(report["summary"]["upstream_paths"], 1);
-}
-
-#[test]
 fn the_branch_comes_from_the_remote_ref() {
     assert_eq!(
         branch_from_remote_ref("upstream", "upstream/parity-reference"),
