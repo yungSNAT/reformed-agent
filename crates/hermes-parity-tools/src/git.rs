@@ -154,15 +154,21 @@ pub(crate) fn run_git_fixture_in_child(module: &str, test: &str) -> bool {
     }
 
     let home = tempfile::tempdir().unwrap();
-    let mut child = Command::new(std::env::current_exe().unwrap());
-    for (key, _) in std::env::vars_os() {
-        let key_uppercase = key.to_string_lossy().to_ascii_uppercase();
-        if key_uppercase.starts_with("GIT_") {
-            child.env_remove(key);
-        }
-    }
-    let output = child
+    let inherited = [
+        "PATH",
+        "SystemRoot",
+        "WINDIR",
+        "TMPDIR",
+        "TMP",
+        "TEMP",
+        "LLVM_PROFILE_FILE",
+    ]
+    .into_iter()
+    .filter_map(|name| std::env::var_os(name).map(|value| (name, value)));
+    let output = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", &name])
+        .env_clear()
+        .envs(inherited)
         .env(FIXTURE, &name)
         .env("HOME", home.path())
         .env("USERPROFILE", home.path())
@@ -177,10 +183,10 @@ pub(crate) fn run_git_fixture_in_child(module: &str, test: &str) -> bool {
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success() && stdout.contains("running 1 test"),
-        "Git fixture {name} failed:\n{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr)
+        "Git fixture {name} failed:\n{stdout}\n{stderr}"
     );
     true
 }
