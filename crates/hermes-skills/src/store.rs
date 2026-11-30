@@ -120,11 +120,6 @@ impl FileSkillStore {
                 "Invalid skill {field}: use lowercase letters, digits, '-', '_' or '.'"
             )));
         }
-        if segment.chars().any(|c| c.is_control()) {
-            return Err(SkillError::GuardViolation(format!(
-                "Invalid skill {field}: control characters are not allowed"
-            )));
-        }
         Ok(segment)
     }
 
@@ -625,6 +620,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unreadable_skill_content_reports_an_io_error() {
+        let dir = tempdir().unwrap();
+        let store = FileSkillStore::new(dir.path().to_path_buf());
+        let skill_dir = dir.path().join("garden-plan");
+        fs::create_dir(&skill_dir).await.unwrap();
+        fs::write(skill_dir.join("SKILL.md"), [0xff]).await.unwrap();
+
+        assert!(matches!(
+            store.load("garden-plan").await,
+            Err(SkillError::Io(_))
+        ));
+        assert!(matches!(store.list().await, Err(SkillError::Io(_))));
+    }
+
+    #[tokio::test]
+    async fn save_reports_a_directory_in_place_of_the_skill_file() {
+        let dir = tempdir().unwrap();
+        let store = FileSkillStore::new(dir.path().to_path_buf());
+        let obstruction = dir.path().join("garden-plan").join("SKILL.md");
+        fs::create_dir_all(&obstruction).await.unwrap();
+        let skill = Skill {
+            name: "garden-plan".into(),
+            content: "# Seasonal plan".into(),
+            category: None,
+            description: None,
+        };
+        assert!(matches!(store.save(&skill).await, Err(SkillError::Io(_))));
+        assert!(obstruction.is_dir());
+    }
+
+    #[tokio::test]
     async fn test_load_nonexistent() {
         let dir = tempdir().unwrap();
         let store = FileSkillStore::new(dir.path().to_path_buf());
@@ -670,6 +696,23 @@ mod tests {
                 description: None,
             };
             assert!(store.save(&skill).await.is_ok(), "{name} should pass");
+        }
+    }
+
+    #[test]
+    fn skill_name_validation_reports_which_constraint_failed() {
+        let overlong = "a".repeat(MAX_SKILL_NAME_LENGTH + 1);
+        for (name, expected) in [
+            (" ", "value must be non-empty"),
+            (".hidden", "hidden path segments are not allowed"),
+            ("name\u{0007}", "use lowercase letters"),
+            (overlong.as_str(), "value exceeds"),
+        ] {
+            let result = FileSkillStore::validate_segment(name, "name");
+            assert!(
+                matches!(result, Err(SkillError::GuardViolation(message)) if message.contains(expected)),
+                "expected {expected:?} for {name:?}"
+            );
         }
     }
 
