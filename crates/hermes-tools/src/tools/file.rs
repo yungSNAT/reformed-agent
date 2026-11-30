@@ -1218,7 +1218,8 @@ mod tests {
         assert_eq!(content, "a\nb");
         crate::file_state::delivered("read_file", &params, true, &content, false);
 
-        let _lock = crate::approval::TEST_ENV_LOCK
+        // The lock is released before the assertions, so a failure does not poison it.
+        let lock = crate::approval::TEST_ENV_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let handler = WriteFileHandler::new(Arc::new(DiskBackend));
@@ -1227,6 +1228,7 @@ mod tests {
             .build()
             .unwrap()
             .block_on(write);
+        drop(lock);
         assert!(written.is_err(), "a tail let write_file replace the file");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "a\nb\n");
     }
