@@ -19,6 +19,7 @@ engines:
       - "**/tests/**"
       - "**/tests.rs"
       - "**/*_tests.rs"
+      - "**/tests_*.rs"
       - "**/__tests__/**"
   bandit:
     exclude_paths:
