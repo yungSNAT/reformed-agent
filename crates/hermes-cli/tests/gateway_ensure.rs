@@ -193,6 +193,45 @@ fn gateway_run_in_a_home_too_deep_for_a_socket_runs_without_local_mode() {
     assert!(stopped.contains("Sent SIGTERM"), "{stopped}");
 }
 
+/// In a home too deep for local mode a run claims no lock, so a second run defers to the first
+/// by its pid and command line, even whilst another process holds a gateway.lock naming itself.
+#[test]
+fn a_run_in_a_home_too_deep_for_a_socket_defers_to_the_running_gateway() {
+    use std::os::unix::process::CommandExt;
+    let (_dir, root) = private_root();
+    let home = root.join("d".repeat(100));
+    std::fs::create_dir(&home).unwrap();
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut first = Command::new("sh")
+        .arg0("hermes gateway run")
+        .args(["-c", "while :; do sleep 0.1; done"])
+        .spawn()
+        .unwrap();
+    std::fs::write(home.join("gateway.pid"), format!("{}\n", first.id())).unwrap();
+    let _lock = hold_lock(&home, std::process::id());
+    let mut second = Command::new(cargo_bin("hermes"))
+        .env("HERMES_HOME", &home)
+        .args(["gateway", "run"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    // A run that does not defer goes on serving; end it rather than wait forever.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while second.try_wait().unwrap().is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = second.kill();
+    let second = second.wait_with_output().unwrap();
+    let survived = first.try_wait().unwrap().is_none();
+    let _ = first.kill();
+    let _ = first.wait();
+    let stdout = String::from_utf8_lossy(&second.stdout);
+    assert!(second.status.success(), "{second:?}");
+    assert!(stdout.contains("already appears to be running"), "{stdout}");
+    assert!(survived);
+}
+
 /// `status` and `restart` must leave the lock inode a live owner holds: a new inode would let a
 /// second owner claim the home whilst the first still runs.
 #[test]
