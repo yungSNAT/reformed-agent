@@ -2,6 +2,7 @@ use super::*;
 use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
 
+mod modes;
 mod outsider;
 mod version;
 
@@ -94,17 +95,7 @@ fn session_client() {
             fs::write(home.join("child.pid"), child.to_string()).unwrap();
         }
         if role == "ghost" {
-            // Once the session is reaped its pid, and so its group id, is free: an unrelated
-            // process in that group joins the fixture, then the session's own process leaves.
-            let group = std::os::unix::process::parent_id();
-            let reaped = (0..1000).any(|_| {
-                std::thread::sleep(Duration::from_millis(10));
-                !Path::new(&format!("/proc/{group}")).exists()
-            });
-            assert!(reaped, "session {group} was not reaped");
-            fake_process(&home, 2 * PID_LIMIT + group, 1, group, 1_000_000);
-            fs::remove_dir_all(fixture_root(&home).join((PID_LIMIT + group).to_string())).unwrap();
-            return;
+            return modes::ghost(&home);
         }
         if role == "swarm" {
             // Forks a child every millisecond until it is stopped or killed, at most 2,000
@@ -157,51 +148,9 @@ fn session_client() {
             wait_for(&home.join("swarm.pid"));
             fs::write(home.join("swarm.go"), "").unwrap();
         }
-        "reuse" => {
-            // Stands in the fixture `/proc` as a process of this session's group, and leaves a
-            // helper that swaps it for an unrelated process once this session is reaped.
-            let group = std::process::id();
-            fake_process(&home, PID_LIMIT + group, group, group, 100);
-            spawn_role("ghost", true);
-            chat(base_url);
-        }
-        "early" => {
-            // s0 sends its chat request and exits without the reply; s1 sends its own only once
-            // s0 has exited, so both requests are in flight whilst only s1 runs.
-            let pid_file = home.parent().unwrap().parent().unwrap().join("s0.pid");
-            if home.ends_with("s0/.hermes") {
-                let (address, path) = address_and_path(base_url);
-                std::net::TcpStream::connect(address)
-                    .unwrap()
-                    .write_all(
-                        format!("POST /{path}/chat/completions HTTP/1.1\r\ncontent-length: 2\r\n\r\n{{}}")
-                            .as_bytes(),
-                    )
-                    .unwrap();
-                // Renamed into place, so s1 never reads it half-written.
-                let part = pid_file.with_extension("part");
-                fs::write(&part, std::process::id().to_string()).unwrap();
-                fs::rename(&part, &pid_file).unwrap();
-            } else {
-                wait_for(&pid_file);
-                assert_ends(&pid_file);
-                chat(base_url);
-            }
-        }
-        "burst" => {
-            // s0 sends 2 chat requests at once; s1 sends its own only after both are answered.
-            let done = home.parent().unwrap().parent().unwrap().join("s0.done");
-            if home.ends_with("s0/.hermes") {
-                std::thread::scope(|scope| {
-                    scope.spawn(|| chat(base_url));
-                    chat(base_url);
-                });
-                fs::write(&done, "").unwrap();
-            } else {
-                wait_for(&done);
-                chat(base_url);
-            }
-        }
+        "reuse" => modes::reuse(&home, base_url),
+        "early" => modes::early(&home, base_url),
+        "burst" => modes::burst(&home, base_url),
         _ => chat(base_url),
     }
 }
@@ -219,33 +168,6 @@ fn spawn_role(role: &str, own_group: bool) -> u32 {
         command.process_group(0);
     }
     command.spawn().unwrap().id()
-}
-
-/// Above the kernel's largest pid (`PID_MAX_LIMIT`), so no real process has `PID_LIMIT + n`.
-const PID_LIMIT: u32 = 4_194_304;
-
-/// The fixture `/proc` of a `reuse` run, beside the session homes.
-fn fixture_root(home: &Path) -> PathBuf {
-    home.parent().unwrap().parent().unwrap().join("proc")
-}
-
-/// Writes running process `pid` into the fixture `/proc`, with parent `ppid`, group `pgrp`,
-/// start time 1 and `rss_kib` of RSS and PSS.
-fn fake_process(home: &Path, pid: u32, ppid: u32, pgrp: u32, rss_kib: u64) {
-    let dir = fixture_root(home).join(pid.to_string());
-    fs::create_dir(&dir).unwrap();
-    fs::write(
-        dir.join("smaps_rollup"),
-        format!("Rss: {rss_kib} kB\nPss: {rss_kib} kB\n"),
-    )
-    .unwrap();
-    // Written last, so a read never finds the process without its sizes.
-    let zeros = " 0".repeat(16);
-    fs::write(
-        dir.join("stat"),
-        format!("{pid} (fake) S {ppid} {pgrp}{zeros} 1 0"),
-    )
-    .unwrap();
 }
 
 /// The mock provider's address and a session's path from its `base_url`.
@@ -393,44 +315,6 @@ fn kills_children_forked_whilst_cleanup_runs() {
 }
 
 #[test]
-fn marks_a_run_whose_sessions_never_overlapped_invalid() {
-    let dir = tempfile::tempdir().unwrap();
-    let report = run_mode(dir.path(), "burst", &[]).unwrap_or_else(|error| panic!("{error:?}"));
-    assert_eq!(
-        report["chat_requests"],
-        json!([2, 1]),
-        "{}",
-        explain(dir.path(), &report)
-    );
-    // Two requests were in flight at once, but from one session only.
-    assert_eq!(report["peak_concurrent_requests"], 2, "{report}");
-    assert_eq!(report["valid"], false, "{report}");
-    assert_eq!(report["peak_concurrent_sessions"], 1, "{report}");
-    assert!(
-        report["invalid"]
-            .to_string()
-            .contains("at most 1 sessions had a chat request in flight at one sample"),
-        "{report}"
-    );
-}
-
-#[test]
-fn marks_a_run_invalid_when_a_session_exits_before_a_sample_counts_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let report = run_mode(dir.path(), "early", &[]).unwrap_or_else(|error| panic!("{error:?}"));
-    assert_eq!(
-        report["chat_requests"],
-        json!([1, 1]),
-        "{}",
-        explain(dir.path(), &report)
-    );
-    // Both requests were in flight at once, but s0 had exited and was never measured with s1.
-    assert_eq!(report["peak_concurrent_requests"], 2, "{report}");
-    assert_eq!(report["peak_concurrent_sessions"], 1, "{report}");
-    assert_eq!(report["valid"], false, "{report}");
-}
-
-#[test]
 fn a_proc_scan_that_cannot_list_or_read_a_process_fails() {
     let dir = tempfile::tempdir().unwrap();
     let error = read_procs(&dir.path().join("absent")).unwrap_err();
@@ -513,7 +397,7 @@ fn marks_a_run_with_failed_or_silent_sessions_invalid() {
     assert!(
         invalid.contains("2 sessions exited with failure")
             && invalid.contains("2 sessions made no chat request")
-            && invalid.contains("at most 0 sessions had a chat request"),
+            && invalid.contains("at most 0 sessions were measured with a chat request"),
         "{report}"
     );
 }

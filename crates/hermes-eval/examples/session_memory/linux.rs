@@ -1,7 +1,10 @@
 use clap::Parser;
+use rustix::io::Errno;
+use rustix::process::{pidfd_open, pidfd_send_signal, Pid, PidfdFlags, Signal};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -186,8 +189,12 @@ async fn run(
         }
     }
     // Each session leads its own process group, so a descendant reparented after its
-    // parent exits still counts. A group stays measured until it has no process left.
-    let mut groups: Vec<u32> = children.iter().filter_map(Child::id).collect();
+    // parent exits still counts. A session's group id is trusted only whilst the session is
+    // unreaped, as until then its pid, and so the id, cannot be reused; after that a process
+    // counts only if it was counted in the last sample or descends from one that was. A group
+    // stays measured until no counted process is left in it.
+    let ids: Vec<u32> = children.iter().filter_map(Child::id).collect();
+    let mut groups = ids.clone();
     // Processes counted in the last sample, by pid, with their start times.
     let mut carried: HashMap<u32, u64> = HashMap::new();
     let mut ticker = tokio::time::interval(Duration::from_millis(args.interval_ms));
@@ -226,14 +233,13 @@ async fn run(
                 break;
             }
         };
-        // A group seen empty is dropped for good, so a process reusing its id after that is not counted.
+        let found = members(&procs, &live, &carried);
         groups.retain(|group| {
-            live.contains(group) || procs.values().any(|process| process.pgrp == *group)
+            live.contains(group) || found.iter().any(|pid| procs[pid].pgrp == *group)
         });
         if groups.is_empty() {
             break;
         }
-        let found = members(&procs, &groups, &carried);
         // Nothing found whilst a group is live (a session leader that has just exited, or
         // one counted in `hidden`), or found processes that all exited before their sizes
         // were read, gives no sample, never a zero one.
@@ -248,7 +254,17 @@ async fn run(
         pss.push(sample.pss);
         pss_unreadable += sample.pss_unreadable;
         peak_processes = peak_processes.max(found.len());
-        peak_sessions = peak_sessions.max(mock.requests().busy_sessions());
+        // A session counts only when its chat request is in flight and this sample measured
+        // the session itself or a process of its group.
+        let measured = mock
+            .requests()
+            .busy()
+            .filter(|&index| {
+                let id = ids[index];
+                found.iter().any(|pid| *pid == id || procs[pid].pgrp == id)
+            })
+            .count();
+        peak_sessions = peak_sessions.max(measured);
         carried = found
             .iter()
             .filter_map(|pid| Some((*pid, procs.get(pid)?.start)))
@@ -262,7 +278,7 @@ async fn run(
         .chain(std::iter::once(&version))
         .filter_map(Child::id)
         .collect();
-    let cleanup = clean_up(proc_root, &leaders, carried).await?;
+    let cleanup = clean_up(proc_root, &leaders, carried)?;
     if let Some(error) = cleanup.error {
         notes.push(format!(
             "could not read {} at cleanup: {error}; only the sessions not yet reaped were killed",
@@ -284,9 +300,9 @@ async fn run(
     if silent > 0 {
         invalid.push(format!("{silent} sessions made no chat request"));
     }
-    if peak_sessions < args.sessions {
+    if u64::try_from(peak_sessions).unwrap_or(u64::MAX) < args.sessions {
         invalid.push(format!(
-            "at most {peak_sessions} sessions had a chat request in flight at one sample"
+            "at most {peak_sessions} sessions were measured with a chat request in flight at one sample"
         ));
     }
     if pss_unreadable > 0 {
@@ -347,11 +363,7 @@ struct Cleanup {
 /// of them can start another fork, and finds what they forked before; reads repeat until one finds
 /// nothing new, at most `CLEANUP_READS` times, and then every stopped process is killed.
 /// When a read fails, only the leaders in `groups` can be found, and they are killed.
-async fn clean_up(
-    proc_root: &Path,
-    groups: &[u32],
-    mut known: HashMap<u32, u64>,
-) -> io::Result<Cleanup> {
+fn clean_up(proc_root: &Path, groups: &[u32], mut known: HashMap<u32, u64>) -> io::Result<Cleanup> {
     let mut cleanup = Cleanup::default();
     let mut stopped: HashMap<u32, u64> = HashMap::new();
     for _ in 0..CLEANUP_READS {
@@ -361,8 +373,8 @@ async fn clean_up(
                 cleanup.error = Some(error);
                 // Sessions not yet reaped keep their pids, so they need no start-time check.
                 let leaders: Vec<u32> = groups.iter().copied().filter(|&pid| pid > 1).collect();
-                for name in ["-STOP", "-KILL"] {
-                    send(name, &leaders).await?;
+                for sig in [Signal::STOP, Signal::KILL] {
+                    send(sig, &leaders)?;
                 }
                 stopped.retain(|pid, _| !leaders.contains(pid));
                 cleanup.killed += leaders.len();
@@ -377,42 +389,62 @@ async fn clean_up(
         if new.is_empty() {
             break;
         }
-        let (sent, reused) = signal(proc_root, "-STOP", &new).await?;
+        let (sent, reused) = signal(proc_root, Signal::STOP, &new)?;
         cleanup.reused += reused;
         stopped.extend(sent.into_iter().map(|pid| (pid, new[&pid])));
         known.extend(new);
     }
-    let (sent, reused) = signal(proc_root, "-KILL", &stopped).await?;
+    let (sent, reused) = signal(proc_root, Signal::KILL, &stopped)?;
     cleanup.reused += reused;
     cleanup.killed += sent.len();
     Ok(cleanup)
 }
 
-/// Sends signal `name` to each of `targets` that is still the same process, checked just
-/// before; returns the pids it was sent to and how many named another process.
-async fn signal(
+/// Sends `sig` to each of `targets` that is still the same process; returns the pids it was
+/// sent to and how many named another process. A pidfd is taken on each pid before its start
+/// time is checked, and the signal goes through it, so a pid reused after the check names a
+/// process the signal does not reach. Whether the signal was delivered is not checked: a
+/// target that exits in between is no failure.
+fn signal(
     proc_root: &Path,
-    name: &str,
+    sig: Signal,
     targets: &HashMap<u32, u64>,
 ) -> io::Result<(Vec<u32>, usize)> {
-    let (same, reused) = still_same(proc_root, targets);
-    send(name, &same).await?;
+    let mut handles = HashMap::new();
+    for &pid in targets.keys() {
+        if let Some(handle) = pidfd(pid)? {
+            handles.insert(pid, handle);
+        }
+    }
+    let (mut same, reused) = still_same(proc_root, targets);
+    // A pid that named no process when the pidfds were taken is not signalled.
+    same.retain(|pid| handles.contains_key(pid));
+    for pid in &same {
+        let _ = pidfd_send_signal(&handles[pid], sig);
+    }
     Ok((same, reused))
 }
 
-/// Sends signal `name` to `pids` through `kill(1)`. Its exit status is not checked: a
-/// target that exits in between is no failure.
-async fn send(name: &str, pids: &[u32]) -> io::Result<()> {
-    if !pids.is_empty() {
-        Command::new("kill")
-            .args([name, "--"])
-            .args(pids.iter().map(u32::to_string))
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await?;
+/// Sends `sig` to `pids`, each a child not yet reaped, whose pid therefore still names it.
+fn send(sig: Signal, pids: &[u32]) -> io::Result<()> {
+    for &pid in pids {
+        if let Some(handle) = pidfd(pid)? {
+            let _ = pidfd_send_signal(&handle, sig);
+        }
     }
     Ok(())
+}
+
+/// A pidfd on the process now at `pid`; none when no process has it.
+fn pidfd(pid: u32) -> io::Result<Option<OwnedFd>> {
+    let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw) else {
+        return Ok(None);
+    };
+    match pidfd_open(pid, PidfdFlags::empty()) {
+        Ok(handle) => Ok(Some(handle)),
+        Err(Errno::SRCH) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// The pids in `targets` (pid to start time) still running as that same process, and how

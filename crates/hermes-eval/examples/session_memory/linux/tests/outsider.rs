@@ -155,10 +155,7 @@ fn does_not_signal_a_pid_reused_after_its_start_time_check() {
         }
     });
     let targets = HashMap::from([(pid, 1)]);
-    let result = tokio::runtime::Runtime::new()
-        .unwrap()
-        .block_on(signal(dir.path(), "-STOP", &targets))
-        .unwrap();
+    let result = signal(dir.path(), Signal::STOP, &targets).unwrap();
     // Opening a fifo to read and write never blocks, and frees a writer the check never met.
     let unblock = fs::OpenOptions::new()
         .read(true)

@@ -31,12 +31,13 @@ impl Requests {
         }
     }
 
-    /// How many sessions have a chat request awaiting its reply.
-    pub(super) fn busy_sessions(&self) -> u64 {
+    /// The sessions with a chat request awaiting its reply, by index.
+    pub(super) fn busy(&self) -> impl Iterator<Item = usize> + '_ {
         self.in_flight
             .iter()
-            .map(|&count| u64::from(count > 0))
-            .sum()
+            .enumerate()
+            .filter(|&(_, &count)| count > 0)
+            .map(|(index, _)| index)
     }
 }
 
