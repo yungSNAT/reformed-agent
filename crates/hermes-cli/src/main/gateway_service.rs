@@ -174,12 +174,13 @@ fn gateway_pid_is_alive(_pid: u32) -> bool {
 #[cfg(unix)]
 fn gateway_pid_owns_home(home: &Path, pid: u32) -> bool {
     use hermes_desktop_gateway::local::{self, LockHolder};
-    if !local::control_socket_fits(home) {
+    if !local::control_socket_fits(home) || !lock_writable(home) {
         return gateway_pid_is_alive(pid);
     }
     match local::lock_holder(home) {
-        Ok(LockHolder::Held(holder)) => holder == Some(pid) && gateway_pid_is_alive(pid),
-        Ok(LockHolder::Free) if lock_writable(home) => false,
+        Ok(LockHolder::Free) => false,
+        Ok(LockHolder::Held(holder)) if holder != Some(pid) => false,
+        // The holder's pid, or a lock the run's claim refuses as well.
         _ => gateway_pid_is_alive(pid),
     }
 }
