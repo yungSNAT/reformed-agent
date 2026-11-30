@@ -78,7 +78,7 @@ impl FileSkillStore {
     }
 
     /// Validate a skill path segment (`name` / `category`) to prevent path traversal.
-    fn validate_segment(value: &str, field: &str) -> Result<String, SkillError> {
+    fn validate_segment(value: &str, field: &str, new_folder: bool) -> Result<String, SkillError> {
         let trimmed = value.trim();
         if trimmed.is_empty() {
             return Err(SkillError::GuardViolation(format!(
@@ -120,8 +120,8 @@ impl FileSkillStore {
                 "Invalid skill {field}: use lowercase letters, digits, '-', '_' or '.'"
             )));
         }
-        // Windows drops a trailing dot, so `skill.` would name `skill`.
-        if segment.ends_with('.') {
+        // Windows drops trailing dots. Elsewhere, retain exact lookup of old folders.
+        if (new_folder || cfg!(windows)) && segment.ends_with('.') {
             return Err(SkillError::GuardViolation(format!(
                 "Invalid skill {field}: trailing '.' is not allowed"
             )));
@@ -134,7 +134,7 @@ impl FileSkillStore {
     /// so a skill saved under such a name before this check still loads and
     /// deletes.
     fn validate_new_segment(value: &str, field: &str) -> Result<String, SkillError> {
-        let segment = Self::validate_segment(value, field)?;
+        let segment = Self::validate_segment(value, field, true)?;
         let base = segment.split('.').next().unwrap_or_default();
         if matches!(base, "con" | "prn" | "aux" | "nul")
             || (base.len() == 4
@@ -388,7 +388,7 @@ impl FileSkillStore {
     /// Build a list of candidate directories where a skill named `name`
     /// might live (root + any category subdirectory).
     async fn candidate_dirs(&self, name: &str) -> Result<Vec<PathBuf>, SkillError> {
-        let safe_name = Self::validate_segment(name, "name")?;
+        let safe_name = Self::validate_segment(name, "name", false)?;
         let root = self.canonical_root().await?;
         let mut dirs = vec![self.skills_dir.join(&safe_name)];
 
@@ -742,7 +742,7 @@ mod tests {
             (overlong.as_str(), "value exceeds"),
             ("skill.", "trailing '.' is not allowed"),
         ] {
-            let result = FileSkillStore::validate_segment(name, "name");
+            let result = FileSkillStore::validate_segment(name, "name", true);
             assert!(
                 matches!(result, Err(SkillError::GuardViolation(message)) if message.contains(expected)),
                 "expected {expected:?} for {name:?}"
@@ -783,17 +783,37 @@ mod tests {
         }
     }
 
-    // A skill saved under a device name before names were refused on save
-    // must still load and delete where the platform allows the folder.
+    // Previously accepted names remain available where the filesystem distinguishes them.
     #[cfg(unix)]
     #[tokio::test]
-    async fn an_existing_skill_under_a_device_name_still_loads_and_deletes() {
+    async fn existing_skills_with_windows_unsafe_names_still_load_and_delete() {
         let dir = tempdir().unwrap();
         let store = FileSkillStore::new(dir.path().to_path_buf());
-        write_skill(&dir.path().join("con"), "con").await;
-        assert!(store.load("con").await.unwrap().is_some());
-        store.delete("con").await.unwrap();
-        assert!(store.load("con").await.unwrap().is_none());
+        write_skill(&dir.path().join("croft"), "croft").await;
+        for name in ["con", "croft."] {
+            write_skill(&dir.path().join(name), name).await;
+            assert_eq!(store.load(name).await.unwrap().unwrap().name, name);
+            store.delete(name).await.unwrap();
+            assert!(store.load(name).await.unwrap().is_none());
+        }
+        assert!(store.load("croft").await.unwrap().is_some());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn lookup_and_delete_refuse_trailing_dot_aliases() {
+        let dir = tempdir().unwrap();
+        let store = FileSkillStore::new(dir.path().to_path_buf());
+        write_skill(&dir.path().join("croft"), "croft").await;
+        assert!(matches!(
+            store.load("croft.").await,
+            Err(SkillError::GuardViolation(_))
+        ));
+        assert!(matches!(
+            store.delete("croft.").await,
+            Err(SkillError::GuardViolation(_))
+        ));
+        assert!(store.load("croft").await.unwrap().is_some());
     }
 
     #[tokio::test]
