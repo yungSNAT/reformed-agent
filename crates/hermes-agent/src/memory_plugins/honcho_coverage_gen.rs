@@ -329,20 +329,20 @@ fn honcho_json_tokens_are_registered_when_loaded_read_and_saved() {
             "clientId": "c", "expiresAt": 999}}}})
         .to_string()
     };
-    std::fs::write(&path, host_block("plain-loaded-a7", "plain-loaded-r7")).unwrap();
+    std::fs::write(&path, host_block("hch-at-loaded-a7", "plain-loaded-r7")).unwrap();
     let _ = HonchoConfig::from_config_file(dir.path().to_str().unwrap());
-    assert!(masked("plain-loaded-a7") && masked("plain-loaded-r7"));
+    assert!(masked("hch-at-loaded-a7") && masked("plain-loaded-r7"));
 
-    std::fs::write(&path, host_block("plain-read-a7", "plain-read-r7")).unwrap();
+    std::fs::write(&path, host_block("hch-at-read-a7", "plain-read-r7")).unwrap();
     read_oauth_credential(&path, "hermes").expect("stored credential");
-    assert!(masked("plain-read-a7") && masked("plain-read-r7"));
+    assert!(masked("hch-at-read-a7") && masked("plain-read-r7"));
 
     // A parent that is a file makes the write fail after registration.
     let unwritable = path.join("honcho.json");
-    let mut rotated = cred("plain-saved-a7", 5000.0);
+    let mut rotated = cred("hch-at-saved-a7", 5000.0);
     rotated.refresh_token = "plain-saved-r7".to_string();
     assert!(persist_oauth_credential(&unwritable, "hermes", &rotated).is_err());
-    assert!(masked("plain-saved-a7") && masked("plain-saved-r7"));
+    assert!(masked("hch-at-saved-a7") && masked("plain-saved-r7"));
 }
 
 #[test]
