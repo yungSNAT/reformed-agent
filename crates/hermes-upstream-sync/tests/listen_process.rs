@@ -211,16 +211,9 @@ fn no_secret_signature_or_body_reaches_the_log() {
         body,
     );
     assert!(reply.starts_with("HTTP/1.1 401"), "{reply}");
-    // The messages name what leaked, never the value or the text that carries it.
-    let secrets = [
-        ("the secret", SECRET),
-        ("the signature", signature.as_str()),
-        ("the body", "body-marker-77"),
-        ("the query", "query-marker-91"),
-    ];
-    for (name, value) in &secrets[..3] {
-        assert!(!reply.contains(value), "the reply carries {name}");
-    }
+    assert_lacks(&reply, SECRET, "the reply carries the secret");
+    assert_lacks(&reply, &signature, "the reply carries the signature");
+    assert_lacks(&reply, "body-marker-77", "the reply carries the body");
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream
         .write_all(b"POST /x?token=query-marker-91 HTTP/1.1\r\nHost: t\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
@@ -233,7 +226,13 @@ fn no_secret_signature_or_body_reaches_the_log() {
         log.contains("\" 401 -") && log.contains("\"POST /x HTTP/1.1\" 404 -"),
         "{log}"
     );
-    for (name, value) in secrets {
-        assert!(!log.contains(value), "the log carries {name}");
-    }
+    assert_lacks(&log, SECRET, "the log carries the secret");
+    assert_lacks(&log, &signature, "the log carries the signature");
+    assert_lacks(&log, "body-marker-77", "the log carries the body");
+    assert_lacks(&log, "query-marker-91", "the log carries the query");
+}
+
+/// Fails with `leak` alone, so a failure never copies the value or the text holding it.
+fn assert_lacks(text: &str, value: &str, leak: &str) {
+    assert!(!text.contains(value), "{leak}");
 }
