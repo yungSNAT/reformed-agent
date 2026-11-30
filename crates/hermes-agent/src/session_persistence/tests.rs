@@ -2561,6 +2561,19 @@ fn messages_saved_without_the_insert_trigger_are_indexed_when_it_returns() {
     assert_eq!(fts_hits(&conn, "mango"), 0);
     write_transaction.commit().unwrap();
 
+    let (restored, logged) =
+        capture_storage_logs(|| SessionPersistence::ensure_fts_schema(&conn, &sp.db_path));
+    assert!(restored.unwrap());
+    assert!(logged.contains("rebuilt the sessions FTS index after restoring its insert trigger"));
+    assert_eq!(
+        fts_hits(&conn, "mango"),
+        1,
+        "the missed message is not indexed"
+    );
+    assert_eq!(fts_hits(&conn, "kiwi"), 1);
+
+    // A later denied rebuild must leave the restored index readable.
+    conn.execute_batch("DROP TRIGGER messages_ai").unwrap();
     conn.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
         AuthAction::Insert {
             table_name: "messages_fts",
@@ -2583,17 +2596,6 @@ fn messages_saved_without_the_insert_trigger_are_indexed_when_it_returns() {
         )
         .unwrap();
     assert!(!trigger_present);
-    assert_eq!(fts_hits(&conn, "mango"), 0);
-
-    let (restored, logged) =
-        capture_storage_logs(|| SessionPersistence::ensure_fts_schema(&conn, &sp.db_path));
-    assert!(restored.unwrap());
-    assert!(logged.contains("rebuilt the sessions FTS index after restoring its insert trigger"));
-    assert_eq!(
-        fts_hits(&conn, "mango"),
-        1,
-        "the missed message is not indexed"
-    );
-    assert_eq!(fts_hits(&conn, "kiwi"), 1);
+    assert_eq!(fts_hits(&conn, "mango"), 1);
     fts_index_check(&conn).expect("the index matches messages");
 }
