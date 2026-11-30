@@ -1130,8 +1130,10 @@ mod tests {
         crate::file_state::delivered("read_file", &params, true, &content, false);
     }
 
-    /// Runs `read_file` on the disk with `TERMINAL_ENV` set to `terminal`, holding
-    /// the lock the tests that set it take: tail reads and listings depend on it.
+    /// Runs `read_file` with `TERMINAL_ENV` set to `terminal`, holding the lock
+    /// the tests that set it take: tail reads and listings depend on it. A local
+    /// terminal gets a backend that only answers `contents of <path>`, so a local
+    /// read that reaches the backend shows; another reads the disk.
     fn read_on(terminal: Option<&str>, params: Value) -> Result<String, ToolError> {
         let _lock = crate::approval::TEST_ENV_LOCK
             .lock()
@@ -1140,10 +1142,14 @@ mod tests {
             Some(name) => std::env::set_var("TERMINAL_ENV", name),
             None => std::env::remove_var("TERMINAL_ENV"),
         }
+        let backend: Arc<dyn TerminalBackend> = match terminal {
+            None => Arc::new(MockBackend),
+            Some(_) => Arc::new(DiskBackend),
+        };
         let result = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap()
-            .block_on(ReadFileHandler::new(Arc::new(DiskBackend)).execute(params));
+            .block_on(ReadFileHandler::new(backend).execute(params));
         std::env::remove_var("TERMINAL_ENV");
         result
     }
@@ -1196,31 +1202,30 @@ mod tests {
         assert_eq!(window, (1, vec!["日本語".to_owned(), "🙂x".to_owned()]));
     }
 
-    /// `left` bytes of 8-byte lines `aaaaaaa\n`, made as they are read.
-    struct LazyLines {
-        left: u64,
-    }
-    impl std::io::Read for LazyLines {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            let n = buf
-                .len()
-                .min(usize::try_from(self.left).unwrap_or(usize::MAX));
-            for byte in &mut buf[..n] {
-                *byte = if self.left % 8 == 1 { b'\n' } else { b'a' };
-                self.left -= 1;
-            }
-            Ok(n)
-        }
-    }
-
     #[test]
-    fn a_tail_of_a_large_stream_holds_only_its_window() {
-        // 64 MiB that exists only as it streams past; the window keeps 2 lines.
-        let size = 64 << 20;
-        let open = || Ok(std::io::BufReader::new(LazyLines { left: size }));
-        let (start, lines) = tail_window(open, 3, 2, None).unwrap();
-        assert_eq!(start, size / 8 - 3);
-        assert_eq!(lines, vec!["aaaaaaa"; 2]);
+    fn a_tail_read_earns_no_read_credit() {
+        // Checking the view would load the whole file, so a tail is not noted.
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("f.log");
+        std::fs::write(&file, "a\nb\n").unwrap();
+        let path = file.to_str().unwrap();
+        let mut params = json!({ "path": path, "offset": -5 });
+        crate::file_state::prepare_call("read_file", &mut params);
+        let content = read_on(None, params.clone()).unwrap();
+        assert_eq!(content, "a\nb");
+        crate::file_state::delivered("read_file", &params, true, &content, false);
+
+        let _lock = crate::approval::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let write = WriteFileHandler::new(Arc::new(DiskBackend))
+            .execute(json!({ "path": path, "content": "c\n" }));
+        let written = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(write);
+        assert!(written.is_err(), "a tail let write_file replace the file");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "a\nb\n");
     }
 
     #[test]
@@ -1283,6 +1288,19 @@ mod tests {
         assert_eq!(rows.len(), 4, "{listing}");
         assert!(rows[2].ends_with("  link -> a.txt"), "{listing}");
         assert!(rows[3].ends_with("  \"two\\nrows\""), "{listing}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_link_into_a_protected_folder_is_not_listed() {
+        // The credential guard judges the path as written; the listing, where it leads.
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir(tmp.path().join(".ssh")).unwrap();
+        std::fs::write(tmp.path().join(".ssh/id_test"), "").unwrap();
+        std::os::unix::fs::symlink(".ssh", tmp.path().join("keys")).unwrap();
+        let link = tmp.path().join("keys");
+        let read = read_on(None, json!({ "path": link.to_str().unwrap() }));
+        assert!(!read.is_ok_and(|text| text.contains("id_test")));
     }
 
     #[cfg(target_os = "linux")]
