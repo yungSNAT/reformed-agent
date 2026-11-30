@@ -365,7 +365,8 @@ impl ToolHandler for ReadFileHandler {
                     tail_window(reader, n, page, max_chars)
                 })
                 .await
-                .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?
+                .map_err(std::io::Error::other)
+                .and_then(|window| window)
             } else {
                 // Other backends can only return the whole file.
                 let whole = self
