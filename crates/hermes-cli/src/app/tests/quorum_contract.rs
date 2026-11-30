@@ -198,11 +198,6 @@ async fn quorum_keeps_failed_voters_and_skips_synthesis_without_a_majority() {
         .expect(1)
         .mount(&server)
         .await;
-    quorum_survey_request("survey-summary", &fixture_key)
-        .respond_with(ResponseTemplate::new(400))
-        .expect(0)
-        .mount(&server)
-        .await;
 
     let mut app = survey_quorum_app(temp.path(), &server, fixture_key);
     let err = tokio::time::timeout(
@@ -218,6 +213,20 @@ async fn quorum_keeps_failed_voters_and_skips_synthesis_without_a_majority() {
     );
     assert_eq!(app.current_model, "custom:survey-summary");
     assert!(App::extract_last_assistant_output(&app.messages).is_empty());
+
+    let requests = server.received_requests().await.unwrap();
+    for request in requests
+        .iter()
+        .filter(|request| request.method.as_str() == "POST")
+    {
+        assert_eq!(request.url.path(), "/chat/completions");
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        assert!(matches!(
+            body["model"].as_str(),
+            Some("survey-a" | "survey-b" | "survey-c")
+        ));
+        assert!(!String::from_utf8_lossy(&request.body).contains("[QUORUM_SYNTHESIS]"));
+    }
 
     let report = read_quorum_artifact(temp.path());
     assert!(report.get("synthesis").is_none());
