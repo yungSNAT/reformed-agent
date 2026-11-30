@@ -681,6 +681,34 @@ mod tests {
     }
 
     #[test]
+    fn rendered_reminder_command_preserves_quotes_and_defaults_blank_delivery() {
+        let bp = get_blueprint("custom-reminder").unwrap();
+        let values = BTreeMap::from([
+            ("what".to_string(), "Review \"workshop notes\"".to_string()),
+            ("deliver".to_string(), String::new()),
+        ]);
+        let command = blueprint_slash_command(&bp, Some(&values));
+        let args = command.strip_prefix("/blueprint ").unwrap();
+
+        let BlueprintCommandAction::Filled(spec) = resolve_blueprint_command(args).unwrap() else {
+            panic!("expected filled reminder");
+        };
+        assert_eq!(spec.prompt, "Remind the user: Review \"workshop notes\"");
+        assert_eq!(spec.schedule, "0 14 * * *");
+        assert_eq!(spec.deliver, "origin");
+    }
+
+    #[test]
+    fn custom_reminder_preserves_a_trailing_backslash() {
+        let command = r"custom-reminder what=folder\";
+        let BlueprintCommandAction::Filled(spec) = resolve_blueprint_command(command).unwrap()
+        else {
+            panic!("expected filled reminder");
+        };
+        assert_eq!(spec.prompt, "Remind the user: folder\\");
+    }
+
+    #[test]
     fn invalid_slot_names_are_rejected() {
         let err =
             resolve_blueprint_command("morning-brief tiem=08:00").expect_err("typo should fail");
