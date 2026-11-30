@@ -1586,10 +1586,11 @@ fn a_long_board_name_still_gives_its_workers_a_scope() {
         assert!(id.len() <= MAX_NAME_CHARS, "{id}");
         assert!(!id.contains("--") && !id.ends_with('-'), "{id}");
         assert_eq!(
-            worker_scope(Some(format!("{id}/K-0001"))),
+            worker_scope(Some(format!("{id}/K-0001/run-a"))),
             Some(Ok(WorkerScope {
                 board: id.clone(),
                 task: "K-0001".to_string(),
+                run: "run-a".to_string(),
             })),
         );
     }
