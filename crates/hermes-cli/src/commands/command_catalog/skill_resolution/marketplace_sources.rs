@@ -100,6 +100,17 @@ async fn resolve_official_skill_source(
     client: &reqwest::Client,
     requested: &str,
 ) -> Result<ResolvedSkillSource, AgentError> {
+    resolve_official_skill_source_from_catalog(requested, client, || {
+        client.get(HERMES_SKILLS_INDEX_URL)
+    })
+    .await
+}
+
+async fn resolve_official_skill_source_from_catalog(
+    requested: &str,
+    tree_source: &impl SkillTapSource,
+    index_request: impl Fn() -> reqwest::RequestBuilder,
+) -> Result<ResolvedSkillSource, AgentError> {
     let req = requested.trim().trim_matches('/');
     if req.is_empty() {
         return Err(AgentError::Config(
@@ -114,8 +125,7 @@ async fn resolve_official_skill_source(
         ));
     }
 
-    let branch = github_default_branch(client, OFFICIAL_SKILLS_REPO).await?;
-    let tree = github_repo_tree(client, OFFICIAL_SKILLS_REPO, &branch).await?;
+    let (branch, tree) = tree_source.branch_and_tree(OFFICIAL_SKILLS_REPO).await?;
     let has_skill_dir = |dir: &str| -> bool {
         let target = format!("{}/SKILL.md", dir.trim_matches('/'));
         tree.iter()
@@ -139,7 +149,7 @@ async fn resolve_official_skill_source(
     candidate_queries.dedup();
 
     for query in candidate_queries {
-        if let Ok(record) = resolve_skill_via_registry_index(client, &query, Some("official")).await
+        if let Ok(record) = resolve_registry_index(index_request(), &query, Some("official")).await
         {
             if let RegistryInstallSource::GitRepo(source) = record.install_source {
                 let mut candidates = official_skill_path_candidates(&source.skill_dir);
