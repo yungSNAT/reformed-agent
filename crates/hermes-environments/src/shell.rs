@@ -70,14 +70,21 @@ pub(crate) fn read_command(path: &str, offset: Option<u64>, limit: Option<u64>) 
 /// The POSIX `sh` script that writes its standard input, `len` bytes of it, to
 /// `path`. The bytes go to a temporary file beside `path`, made with the mode
 /// of the file it replaces, and are renamed over `path` only once all `len`
-/// have arrived, so a cut connection leaves `path` as it was. The temporary
-/// file is removed whenever the script stops short of the rename.
+/// have arrived, so a cut connection leaves `path` as it was. The staging directory
+/// is removed whenever the script stops short of the rename.
 pub(crate) fn write_command(path: &str, len: usize) -> String {
     let path = quote_path(path);
     [
-        format!("t={path}.hermes-tmp.$$"),
-        r#"trap 'rm -f -- "$t"' EXIT"#.to_owned(),
+        format!("stage={path}.hermes-tmp.$$"),
+        "t= stopped=".to_owned(),
+        r#"cleanup() { [ -n "$t" ] || return 0; rm -f -- "$t"; rmdir -- "$stage"; }"#.to_owned(),
+        "trap cleanup EXIT".to_owned(),
+        // Defer cancellation until the shell knows whether it owns the directory.
+        "trap 'stopped=1' HUP INT TERM PIPE".to_owned(),
+        r#"(trap '' HUP INT TERM PIPE; mkdir -m 700 -- "$stage") || exit"#.to_owned(),
+        "t=$stage/content".to_owned(),
         "trap 'exit 1' HUP INT TERM PIPE".to_owned(),
+        r#"[ -z "$stopped" ] || exit 1"#.to_owned(),
         format!(r#"if [ -e {path} ]; then cp -p -- {path} "$t" || exit; fi"#),
         r#"cat > "$t" || exit"#.to_owned(),
         format!(
