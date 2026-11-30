@@ -92,3 +92,16 @@ fn a_failed_insert_trigger_repair_is_not_retried_on_every_open() {
         "the trigger returned without the rebuild"
     );
 }
+
+/// The index check a resume runs whilst a turn saves its messages waits for that save.
+#[test]
+fn the_index_check_waits_for_another_write() {
+    let (_home, store) = store_with("echo");
+    let conn = SessionPersistence::connect(&store.db_path).unwrap();
+    conn.query_row("SELECT COUNT(*) FROM messages", [], |row| {
+        row.get::<_, i64>(0)
+    })
+    .unwrap();
+    let exists = during_another_write(&store, || SessionPersistence::fts_table_exists(&conn));
+    assert!(exists.expect("the check fails during another write"));
+}
