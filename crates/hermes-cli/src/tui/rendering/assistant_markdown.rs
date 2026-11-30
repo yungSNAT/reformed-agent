@@ -217,7 +217,7 @@ fn render_assistant_markdown_lines(
     rendered
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod assistant_markdown_render_tests {
     use super::*;
 

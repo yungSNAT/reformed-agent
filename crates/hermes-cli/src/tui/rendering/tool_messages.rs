@@ -202,6 +202,11 @@ mod tool_message_render_tests {
         assert!(lines.iter().any(|line| line == "  \"count\": 2,"));
         assert!(lines.iter().any(|line| line == "  \"state\": \"ready\""));
         assert!(!lines.iter().any(|line| line == "[stderr]"));
+
+        let nested = serde_json::json!(r#"["report",2]"#);
+        assert_eq!(value_to_display_text(&nested), "[\n  \"report\",\n  2\n]");
+        let plain = serde_json::json!("  [unfinished report");
+        assert_eq!(value_to_display_text(&plain), "  [unfinished report");
     }
 
     #[test]
@@ -211,7 +216,9 @@ mod tool_message_render_tests {
             (" \n", ""),
             ("queued\nready", "queued\nready"),
             ("true", "true"),
+            ("42", "42"),
             (r#""complete""#, r#""complete""#),
+            ("{}", ""),
         ] {
             assert_eq!(format_tool_message_lines(input).join("\n"), expected);
         }

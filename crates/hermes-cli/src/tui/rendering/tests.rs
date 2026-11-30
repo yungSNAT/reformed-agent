@@ -1,6 +1,5 @@
 use super::*;
 
-#[cfg(unix)]
 fn build_test_app(home: &std::path::Path) -> App {
     use clap::Parser;
 
@@ -20,29 +19,6 @@ fn build_test_app(home: &std::path::Path) -> App {
         .expect("build app")
 }
 
-#[test]
-fn tool_messages_expand_nested_json_and_omit_empty_blocks() {
-    let _guard = crate::test_env_lock::lock();
-    let nested = serde_json::json!(r#"["report",2]"#);
-    assert_eq!(value_to_display_text(&nested), "[\n  \"report\",\n  2\n]");
-    let plain = serde_json::json!("  [unfinished report");
-    assert_eq!(value_to_display_text(&plain), "  [unfinished report");
-
-    let lines = format_tool_message_lines(r#"{"result":"[\"report\",2]","stderr":" \t"}"#);
-    assert_eq!(lines.first().map(String::as_str), Some("[result]"));
-    assert!(lines.iter().any(|line| line == r#"  "report","#));
-    assert!(!lines.iter().any(|line| line == "[stderr]"));
-}
-
-#[test]
-fn tool_messages_keep_standalone_values_and_an_empty_placeholder() {
-    let _guard = crate::test_env_lock::lock();
-    for (payload, expected) in [(" \t", ""), ("{}", ""), ("42", "42")] {
-        assert_eq!(format_tool_message_lines(payload), [expected]);
-    }
-}
-
-#[cfg(unix)]
 #[test]
 fn assistant_markdown_closes_unlabelled_fence_before_following_text() {
     if !crate::isolated_test_profile::enter(
@@ -71,7 +47,6 @@ fn assistant_markdown_closes_unlabelled_fence_before_following_text() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn rendering_accepts_a_zero_width_or_height() {
     if !crate::isolated_test_profile::enter(
@@ -92,7 +67,6 @@ fn rendering_accepts_a_zero_width_or_height() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn composer_draft_restores_unsent_text_and_can_be_cleared() {
     if !crate::isolated_test_profile::enter(
@@ -122,7 +96,6 @@ fn composer_draft_restores_unsent_text_and_can_be_cleared() {
     assert!(state.input.is_empty());
 }
 
-#[cfg(unix)]
 #[test]
 fn composer_draft_keeps_input_and_store_when_saved_data_is_invalid() {
     if !crate::isolated_test_profile::enter(
