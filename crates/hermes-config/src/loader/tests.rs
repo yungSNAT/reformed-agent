@@ -130,7 +130,10 @@ fn normalize_provider_secrets_removes_empty_provider_entries() {
         "openrouter".into(),
         crate::config::LlmProviderConfig {
             api_key: Some("   ".into()),
+            api_key_env: Some(" ".into()),
+            base_url: Some("\t".into()),
             oauth_token_url: Some("  ".into()),
+            oauth_client_id: Some(" ".into()),
             ..Default::default()
         },
     );
