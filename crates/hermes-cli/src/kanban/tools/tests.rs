@@ -1265,7 +1265,7 @@ fn oversized_input_is_refused_without_a_trace() {
 fn caller(fx: &Fixture, binding: Option<KanbanWorkerBinding>, marker: Option<&str>) -> CliCaller {
     CliCaller {
         binding,
-        worker_tree: worker_scope(marker.map(str::to_string)),
+        worker_tree: worker_scope(marker.map(OsString::from)),
         jobs_dir: fx.jobs.clone(),
     }
 }
@@ -1362,6 +1362,15 @@ fn a_worker_terminal_of_an_earlier_run_cannot_change_its_task() {
             "{error}"
         );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_non_unicode_worker_marker_is_malformed() {
+    use std::os::unix::ffi::OsStringExt;
+
+    let marker = OsString::from_vec(b"main/K-0001/run-\xff".to_vec());
+    assert!(matches!(worker_scope(Some(marker)), Some(Err(_))));
 }
 
 #[test]
@@ -1586,7 +1595,7 @@ fn a_long_board_name_still_gives_its_workers_a_scope() {
         assert!(id.len() <= MAX_NAME_CHARS, "{id}");
         assert!(!id.contains("--") && !id.ends_with('-'), "{id}");
         assert_eq!(
-            worker_scope(Some(format!("{id}/K-0001/run-a"))),
+            worker_scope(Some(format!("{id}/K-0001/run-a").into())),
             Some(Ok(WorkerScope {
                 board: id.clone(),
                 task: "K-0001".to_string(),

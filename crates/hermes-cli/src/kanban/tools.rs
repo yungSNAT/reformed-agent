@@ -10,6 +10,7 @@
 //! the worker's process and registry, so the agent loop marks each call with
 //! its delegate depth and the tools refuse any call made below the top level.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -56,8 +57,8 @@ struct WorkerScope {
 /// What [`ENV_WORKER_SCOPE`] says about this process: `None` outside a
 /// worker tree, its board, task and run, or `Err` with a value that is not
 /// `<board>/<task>/<run>` of plain ids (which fails closed).
-fn worker_scope(raw: Option<String>) -> Option<Result<WorkerScope, String>> {
-    let raw = raw?;
+fn worker_scope(raw: Option<OsString>) -> Option<Result<WorkerScope, String>> {
+    let raw = raw?.to_string_lossy().into_owned();
     let plain = |id: &str| {
         !id.is_empty()
             && id.len() <= MAX_NAME_CHARS
@@ -331,7 +332,7 @@ pub fn check_cli_lifecycle(
 ) -> Result<(), String> {
     let caller = CliCaller {
         binding: cli_binding(|key| std::env::var(key).ok()),
-        worker_tree: worker_scope(std::env::var(ENV_WORKER_SCOPE).ok()),
+        worker_tree: worker_scope(std::env::var_os(ENV_WORKER_SCOPE)),
         jobs_dir: background_jobs_path(),
     };
     check_cli_lifecycle_with(board, task, verb, completes, force, &caller)
