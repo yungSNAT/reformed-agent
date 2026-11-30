@@ -15,8 +15,11 @@ pub(super) async fn search<T: SkillTapSource>(
     display(format_args!("Searching registries for: \"{}\"...", query));
     let client = create_client();
     let mut displayed_results = false;
+    // The sources that answered, for the miss line.
+    let mut searched = Vec::new();
 
     if let Ok(results) = search_multi_registry(&client, index_url, query, 40).await {
+        searched.push("the multi-registry index");
         if !results.is_empty() {
             displayed_results = true;
             display(format_args!("Multi-registry matches:"));
@@ -48,6 +51,7 @@ pub(super) async fn search<T: SkillTapSource>(
         Ok(resp) if resp.status().is_success() => {
             if let Ok(data) = resp.json::<serde_json::Value>().await {
                 if let Some(results) = data.get("results").and_then(|r| r.as_array()) {
+                    searched.push("Skills Hub");
                     if !results.is_empty() {
                         displayed_results = true;
                         display(format_args!("\nLegacy Skills Hub matches:"));
@@ -83,6 +87,7 @@ pub(super) async fn search<T: SkillTapSource>(
         if let Ok(skills_sh_hits) =
             search_skills_sh_registry(&client, skills_sh_url, query, 20).await
         {
+            searched.push("Skills.sh");
             if !skills_sh_hits.is_empty() {
                 displayed_results = true;
                 display(format_args!("\nSkills.sh fallback matches:"));
@@ -101,9 +106,12 @@ pub(super) async fn search<T: SkillTapSource>(
         let taps = effective_skill_taps(&taps_file, &subscriptions_file);
         let fallback = search_skills_via_taps(&tap_source(&client), &taps, query, 20).await?;
         if fallback.is_empty() {
+            let mut sources = searched.join(", ");
+            if !sources.is_empty() {
+                sources.push_str(" or ");
+            }
             display(format_args!(
-                "No matches found for \"{}\" in the multi-registry index, Skills Hub, Skills.sh or skill taps.",
-                query
+                "No matches found for \"{query}\" in {sources}skill taps."
             ));
         } else {
             display(format_args!("\nTap-backed matches:"));

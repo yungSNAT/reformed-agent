@@ -134,27 +134,30 @@ fn install_skill_files(
     let target = skills_dir.join(install_name);
     if !staging.path().join("SKILL.md").is_file() {
         return Err(AgentError::Config(format!(
-            "Installed skill is missing SKILL.md at {}",
-            target.join("SKILL.md").display()
+            "Skill bundle has no SKILL.md file; {} is unchanged",
+            target.display()
         )));
     }
 
     let backup = staging.path().with_extension("old");
-    swap_skill_dir(staging.path(), &target, &backup, |from, to| {
+    if let Some(warning) = swap_skill_dir(staging.path(), &target, &backup, |from, to| {
         std::fs::rename(from, to)
-    })?;
+    })? {
+        eprintln!("{warning}");
+    }
     Ok(target)
 }
 
 /// Move the installed skill at `target` aside to `backup`, move `staging` into
 /// its place, and put the old skill back if the new one cannot take its place.
-/// `rename` is `std::fs::rename` outside tests.
+/// `rename` is `std::fs::rename` outside tests. Returns a warning naming
+/// `backup` when the old skill cannot be removed afterwards.
 fn swap_skill_dir(
     staging: &std::path::Path,
     target: &std::path::Path,
     backup: &std::path::Path,
     rename: impl Fn(&std::path::Path, &std::path::Path) -> std::io::Result<()>,
-) -> Result<(), AgentError> {
+) -> Result<Option<String>, AgentError> {
     let moved_aside = target.exists();
     if moved_aside {
         rename(target, backup)
@@ -169,8 +172,15 @@ fn swap_skill_dir(
             _ => format!("Failed to create skill dir: {}", e),
         }));
     }
-    let _ = std::fs::remove_dir_all(backup);
-    Ok(())
+    Ok(moved_aside
+        .then(|| std::fs::remove_dir_all(backup))
+        .and_then(Result::err)
+        .map(|e| {
+            format!(
+                "Warning: the previous copy of the skill could not be removed ({e}) and is left at {}",
+                backup.display()
+            )
+        }))
 }
 
 fn skill_auto_bootstrap_enabled() -> bool {
