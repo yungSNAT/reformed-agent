@@ -1123,6 +1123,9 @@ mod tests {
         let lower = prompt.to_ascii_lowercase();
         assert!(lower.contains("<=60"));
         assert!(lower.contains("count the characters"));
+        // The skill index in the system prompt shows each description whole.
+        assert!(!lower.contains("truncate"), "{prompt}");
+        assert!(lower.contains("skill index shows each description in full"));
         assert!(lower.contains("platforms"));
         assert!(lower.contains("author"));
         for tool in ["read_file", "search_files", "patch", "write_file"] {
