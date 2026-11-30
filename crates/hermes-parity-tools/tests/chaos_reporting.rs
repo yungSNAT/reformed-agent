@@ -31,10 +31,10 @@ fn chaos_harness_preserves_failure_details_with_and_without_metrics() {
             serde_json::json!([]),
         ),
         (
-            r#"printf '%s\n' 'adapter chaos harness results: [null,{"scenario":"retry-queue","actual":{"outcome":"error"}}]'
+            r#"printf '%s\n' 'adapter chaos harness results: [null,{"scenario":"retry-queue","actual":{"outcome":"error"}},{"scenario":"no-metrics"}]'
 printf '%s\n' 'Adapter chaos harness mismatches:' 'fixture reply mismatch' >&2"#,
             "Adapter chaos harness mismatches:\nfixture reply mismatch",
-            serde_json::json!([{"scenario":"retry-queue","actual":{"outcome":"error"}}]),
+            serde_json::json!([{"scenario":"retry-queue","actual":{"outcome":"error"}},{"scenario":"no-metrics"}]),
         ),
     ] {
         fs::write(&script, format!("#!/bin/sh\n{body}\nexit 7\n")).unwrap();
