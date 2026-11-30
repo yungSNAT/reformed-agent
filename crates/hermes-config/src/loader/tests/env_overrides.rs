@@ -604,3 +604,19 @@ fn a_platform_whose_names_ignore_case_refuses_a_steering_name_in_any_case() {
     assert_eq!(env_name_key_on("Openai_Api_Key", false), "Openai_Api_Key");
     assert_eq!(env_name_key("PATH"), "PATH");
 }
+
+/// The variables that choose what a launch runs (the `copilot-acp` command and its arguments,
+/// the `hermes` wrapper's target) are refused, as upstream's launch denylist refuses an
+/// external-process provider's command and argument variables.
+#[test]
+fn a_variable_that_chooses_what_a_launch_runs_is_never_written() {
+    for name in [
+        "HERMES_COPILOT_ACP_COMMAND",
+        "COPILOT_CLI_PATH",
+        "HERMES_COPILOT_ACP_ARGS",
+        "HERMES_ULTRA_BIN",
+    ] {
+        assert!(!env_name_writable_on(name, false), "{name}");
+        assert!(!env_name_writable_on(&name.to_ascii_lowercase(), true), "{name}");
+    }
+}
