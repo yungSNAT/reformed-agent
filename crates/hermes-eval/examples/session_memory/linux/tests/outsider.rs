@@ -9,13 +9,16 @@ fn a_process_outside_the_sessions_cannot_join_a_session_group() {
         let run = scope.spawn(|| run_mode(dir.path(), "hang", &["--timeout-ms", "3000"]));
         wait_for(&linger);
         // The helper creates the file before it writes the pid.
-        let pid = loop {
-            let pid = fs::read_to_string(&linger).unwrap();
-            if !pid.is_empty() {
-                break pid;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        };
+        let pid = (0..1000)
+            .find_map(|_| {
+                let pid = fs::read_to_string(&linger).unwrap();
+                if pid.is_empty() {
+                    std::thread::sleep(Duration::from_millis(10));
+                    return None;
+                }
+                Some(pid)
+            })
+            .unwrap_or_else(|| panic!("{} stayed empty", linger.display()));
         let stat = fs::read(format!("/proc/{pid}/stat")).unwrap();
         let group = parse_stat(&String::from_utf8_lossy(&stat)).unwrap().pgrp;
         // This test process is the runner. A process in the runner's own POSIX session may
@@ -70,7 +73,8 @@ fn takes_a_bare_name_on_path_and_refuses_a_file_it_cannot_execute() {
 
 #[test]
 fn counts_a_session_that_has_not_yet_left_the_runner_group() {
-    // Between its spawn and `setsid(2)`, a session and its first child are in the runner's group.
+    // A session counted by its pid, still in the runner's group before `setsid(2)`, brings its
+    // descendants with it.
     let process = |ppid, start| Process {
         ppid,
         pgrp: 1,
