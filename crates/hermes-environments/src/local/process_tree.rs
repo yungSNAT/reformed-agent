@@ -452,20 +452,53 @@ fn proc_stat_live_in_group(stat: &[u8], pgid: libc::pid_t) -> bool {
 #[cfg(all(target_os = "linux", test))]
 mod tests {
     use super::{
-        proc_stat_live_in_group, proc_stats, proc_stats_in, unreadable_stat, ProcStat, ProcessTree,
+        parse_proc_stat, proc_stat_live_in_group, proc_stats, proc_stats_in, unreadable_stat,
+        ProcStat, ProcessTree,
     };
     use std::io;
+
+    /// A tree whose own group is `pgid`, tracking nothing yet.
+    fn tree_of(pgid: libc::pid_t) -> ProcessTree {
+        ProcessTree {
+            pgid,
+            sessions: Default::default(),
+            scan_failed: Default::default(),
+        }
+    }
+
+    /// Makes `tree` track `session`, as if a scan had found it.
+    fn track(tree: &ProcessTree, session: libc::pid_t) {
+        tree.sessions.lock().unwrap().insert(session);
+    }
+
+    /// The sessions `tree` tracks, sorted.
+    fn tracked(tree: &ProcessTree) -> Vec<libc::pid_t> {
+        let mut tracked: Vec<_> = tree.sessions.lock().unwrap().iter().copied().collect();
+        tracked.sort_unstable();
+        tracked
+    }
+
+    /// A process as `/proc/<pid>/stat` lists it, started `start` clock ticks
+    /// after boot.
+    fn row(
+        pid: libc::pid_t,
+        ppid: libc::pid_t,
+        pgrp: libc::pid_t,
+        session: libc::pid_t,
+        start: u64,
+    ) -> ProcStat {
+        let stat = format!(
+            "{pid} (fake) S {ppid} {pgrp} {session} 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 {start}\n"
+        );
+        parse_proc_stat(pid, stat.as_bytes()).unwrap()
+    }
 
     /// A failed scan may have missed a session whose leader's parent has
     /// since gone, which no later scan can find, so the sessions never read
     /// as ended after one, even once a later scan succeeds.
     #[test]
     fn a_failed_session_scan_does_not_read_as_ended() {
-        let tree = ProcessTree {
-            pgid: libc::pid_t::MAX,
-            sessions: Default::default(),
-            scan_failed: Default::default(),
-        };
+        let tree = tree_of(libc::pid_t::MAX);
         tree.signal_sessions_in(Some(Vec::new()), 0);
         assert!(tree.sessions_ended());
         tree.signal_sessions_in(None, 0);
@@ -480,18 +513,8 @@ mod tests {
     #[test]
     fn signal_sessions_tracks_only_sessions_members_started() {
         let max = libc::pid_t::MAX;
-        let stat = |pid, ppid, pgrp, session| ProcStat {
-            pid,
-            ppid,
-            pgrp,
-            session,
-            live: true,
-        };
-        let tree = ProcessTree {
-            pgid: max,
-            sessions: Default::default(),
-            scan_failed: Default::default(),
-        };
+        let stat = |pid, ppid, pgrp, session| row(pid, ppid, pgrp, session, 100);
+        let tree = tree_of(max);
         tree.signal_sessions_in(
             Some(vec![
                 // The tree's shell, in its own group.
@@ -507,9 +530,104 @@ mod tests {
             ]),
             0,
         );
-        let mut tracked: Vec<_> = tree.sessions.lock().unwrap().iter().copied().collect();
-        tracked.sort_unstable();
-        assert_eq!(tracked, [max - 2, max - 1]);
+        assert_eq!(tracked(&tree), [max - 2, max - 1]);
+    }
+
+    /// A tracked session's id may be freed between scans and taken by an
+    /// unrelated process that runs `setsid`. The session is then forgotten
+    /// without signalling its groups, and the tree does not read as ended,
+    /// since processes left in it cannot be told from the command's. The
+    /// pids are above any kernel's pid_max, and signal 0 sends nothing.
+    #[test]
+    fn a_session_id_reused_between_scans_is_not_signalled() {
+        let max = libc::pid_t::MAX;
+        let tree = tree_of(max);
+        // The shell, and a session it started.
+        tree.signal_sessions_in(
+            Some(vec![
+                row(max, 1, max, max - 9, 100),
+                row(max - 1, max, max - 1, max - 1, 200),
+            ]),
+            0,
+        );
+        assert_eq!(tracked(&tree), [max - 1]);
+        // That session's processes have gone; a stranger given its id leads
+        // a session of its own, with a child in a group of its own.
+        tree.signal_sessions_in(
+            Some(vec![
+                row(max, 1, max, max - 9, 100),
+                row(max - 1, 1, max - 1, max - 1, 900),
+                row(max - 2, max - 1, max - 2, max - 1, 901),
+            ]),
+            0,
+        );
+        assert!(tracked(&tree).is_empty());
+        assert!(!tree.sessions_ended());
+    }
+
+    /// A tracked session stays tracked whilst a process an earlier scan saw
+    /// in it is still listed with the same start time, and processes started
+    /// in it since, and the sessions they start, count as the command's.
+    #[test]
+    fn a_session_held_by_a_member_seen_before_stays_tracked() {
+        let max = libc::pid_t::MAX;
+        let tree = tree_of(max);
+        let shell = || row(max, 1, max, max - 9, 100);
+        tree.signal_sessions_in(
+            Some(vec![shell(), row(max - 1, max, max - 1, max - 1, 200)]),
+            0,
+        );
+        tree.signal_sessions_in(
+            Some(vec![
+                shell(),
+                row(max - 1, max, max - 1, max - 1, 200),
+                row(max - 2, max - 1, max - 2, max - 1, 300),
+                row(max - 3, max - 2, max - 3, max - 3, 400),
+            ]),
+            0,
+        );
+        assert_eq!(tracked(&tree), [max - 3, max - 1]);
+        // The leader has gone; the child seen at the last scan holds the id.
+        tree.signal_sessions_in(
+            Some(vec![
+                shell(),
+                row(max - 2, 1, max - 2, max - 1, 300),
+                row(max - 3, 1, max - 3, max - 3, 400),
+            ]),
+            0,
+        );
+        assert_eq!(tracked(&tree), [max - 3, max - 1]);
+        assert!(tree.sessions_ended());
+    }
+
+    /// A member that leaves its session by `setsid` after the last scan is
+    /// still seen live, so the tree does not read as ended. This test's own
+    /// process plays the member, listed in a session the shell started whose
+    /// ids are above any kernel's pid_max; signal 0 sends nothing.
+    #[test]
+    fn a_member_that_leaves_by_setsid_after_the_last_scan_does_not_read_as_ended() {
+        let max = libc::pid_t::MAX;
+        let me = std::process::id() as libc::pid_t;
+        let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
+        let (_, suffix) = stat.rsplit_once(')').unwrap();
+        let mut fields: Vec<&str> = suffix.split_whitespace().collect();
+        // Parent, group and session: the session's leader.
+        let leader = (max - 1).to_string();
+        fields[1..4].fill(leader.as_str());
+        let member = format!("{me} (me) {}\n", fields.join(" "));
+        let tree = tree_of(max);
+        tree.signal_sessions_in(
+            Some(vec![
+                row(max, 1, max, max - 9, 100),
+                row(max - 1, max, max - 1, max - 1, 200),
+                parse_proc_stat(me, member.as_bytes()).unwrap(),
+            ]),
+            0,
+        );
+        assert_eq!(tracked(&tree), [max - 1]);
+        // The live process table has nothing in that session: every other
+        // member has gone, and this one is in a session of its own.
+        assert!(!tree.sessions_ended());
     }
 
     /// A tracked session reads as ended only once no live process is left in
@@ -523,13 +641,11 @@ mod tests {
             .find(|p| p.pid == me)
             .unwrap()
             .session;
-        let tree = ProcessTree {
-            pgid: libc::pid_t::MAX,
-            sessions: std::sync::Mutex::new([own].into()),
-            scan_failed: Default::default(),
-        };
+        let tree = tree_of(libc::pid_t::MAX);
+        track(&tree, own);
         assert!(!tree.sessions_ended());
-        *tree.sessions.lock().unwrap() = [libc::pid_t::MAX].into();
+        let tree = tree_of(libc::pid_t::MAX);
+        track(&tree, libc::pid_t::MAX);
         assert!(tree.sessions_ended());
     }
 
@@ -548,17 +664,15 @@ mod tests {
         assert!(proc_stats_in(dir.path()).is_none());
     }
 
-    /// A remembered session with no live process left is forgotten, so its
-    /// id, once free, is never taken for the command's.
+    /// A remembered session with no process left in it is forgotten, and
+    /// the tree reads as ended.
     #[test]
     fn signal_sessions_forgets_a_session_with_no_live_member() {
-        let tree = ProcessTree {
-            pgid: libc::pid_t::MAX,
-            sessions: std::sync::Mutex::new([libc::pid_t::MAX].into()),
-            scan_failed: Default::default(),
-        };
+        let tree = tree_of(libc::pid_t::MAX);
+        track(&tree, libc::pid_t::MAX);
         tree.signal_sessions(0);
-        assert!(tree.sessions.lock().unwrap().is_empty());
+        assert!(tracked(&tree).is_empty());
+        assert!(tree.sessions_ended());
     }
 
     /// A stat hidden from this user (`hidepid=1`) counts as a live process in
