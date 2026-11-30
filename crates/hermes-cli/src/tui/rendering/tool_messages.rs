@@ -220,7 +220,10 @@ mod tool_message_render_tests {
             (r#""complete""#, r#""complete""#),
             ("{}", ""),
         ] {
-            assert_eq!(format_tool_message_lines(input).join("\n"), expected);
+            assert_eq!(
+                format_tool_message_lines(input),
+                expected.split('\n').collect::<Vec<_>>()
+            );
         }
     }
 }
