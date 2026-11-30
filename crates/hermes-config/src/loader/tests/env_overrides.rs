@@ -606,7 +606,7 @@ fn a_platform_whose_names_ignore_case_refuses_a_steering_name_in_any_case() {
 }
 
 /// The variables that choose what a launch runs (the `copilot-acp` command and its arguments,
-/// the `hermes` wrapper's target) are refused, as upstream's launch denylist refuses an
+/// the `hermes` wrapper's target, the tool, cron, SLO, doctor and Matrix commands) are refused, as upstream's launch denylist refuses an
 /// external-process provider's command and argument variables.
 #[test]
 fn a_variable_that_chooses_what_a_launch_runs_is_never_written() {
@@ -615,6 +615,17 @@ fn a_variable_that_chooses_what_a_launch_runs_is_never_written() {
         "COPILOT_CLI_PATH",
         "HERMES_COPILOT_ACP_ARGS",
         "HERMES_ULTRA_BIN",
+        "HERMES_CUA_DRIVER_CMD",
+        "PIPER_BINARY",
+        "SINGULARITY_BINARY",
+        "HERMES_CRON_SCRIPT_SHELL",
+        "HERMES_CRON_PYTHON",
+        "PYTHON",
+        "HERMES_SLO_CHECK_CMD",
+        "HERMES_SLO_ROLLBACK_CMD",
+        "HERMES_ELITE_GATE_CMD",
+        "HERMES_MATRIX_DECRYPT_FFI_COMMAND",
+        "HERMES_MATRIX_DECRYPT_FFI_ARGS",
     ] {
         assert!(!env_name_writable_on(name, false), "{name}");
         assert!(!env_name_writable_on(&name.to_ascii_lowercase(), true), "{name}");
