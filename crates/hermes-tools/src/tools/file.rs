@@ -1218,8 +1218,8 @@ mod tests {
         let _lock = crate::approval::TEST_ENV_LOCK
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let write = WriteFileHandler::new(Arc::new(DiskBackend))
-            .execute(json!({ "path": path, "content": "c\n" }));
+        let handler = WriteFileHandler::new(Arc::new(DiskBackend));
+        let write = handler.execute(json!({ "path": path, "content": "c\n" }));
         let written = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap()
