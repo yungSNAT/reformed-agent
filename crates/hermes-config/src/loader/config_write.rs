@@ -429,6 +429,10 @@ const ENV_WRITE_DENYLIST: &[&str] = &[
     "HERMES_INTERACTIVE", "HERMES_EXEC_ASK", "HERMES_GATEWAY_SESSION", "HERMES_CRON_SESSION",
     "HERMES_SINGLE_QUERY_SESSION", "HERMES_SESSION_KEY", "HERMES_SESSION_PLATFORM",
     "HERMES_MANAGED_DIR", "GATEWAY_STATUS_REPORT_URL", "HERMES_INSTALL_STATE_DIR",
+    // Upstream's launch denylist (`env_writer_launch_denylist`): what a launch runs. Upstream
+    // builds it from its provider registry; here the `copilot-acp` route and the `hermes`
+    // wrapper read fixed names.
+    "HERMES_COPILOT_ACP_COMMAND", "COPILOT_CLI_PATH", "HERMES_COPILOT_ACP_ARGS", "HERMES_ULTRA_BIN",
 ];
 
 /// `name` as this platform's environment compares it: upper-cased on Windows, whose variable
