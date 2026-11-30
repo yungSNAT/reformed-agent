@@ -263,6 +263,47 @@ fn local_directory_listing(path: &str) -> Option<String> {
     Some(listing)
 }
 
+/// The window of at most `page` lines starting `n` lines from the end, with
+/// its 0-based first line. `open` is called twice, to count the lines and then
+/// to keep the window, so a large log is never held whole; with `max_chars`
+/// the window stops once it passes that many characters. Line ends are those
+/// of [`str::lines`]. A file that shrinks between the passes gives a shorter
+/// window, not an error.
+fn tail_window<R: std::io::BufRead>(
+    mut open: impl FnMut() -> std::io::Result<R>,
+    n: u64,
+    page: u64,
+    max_chars: Option<usize>,
+) -> std::io::Result<(u64, Vec<String>)> {
+    let mut reader = open()?;
+    let mut total = 0u64;
+    while reader.skip_until(b'\n')? > 0 {
+        total += 1;
+    }
+    let start = total.saturating_sub(n);
+
+    let mut reader = open()?;
+    for _ in 0..start {
+        if reader.skip_until(b'\n')? == 0 {
+            break;
+        }
+    }
+    let (mut lines, mut chars, mut line) = (Vec::new(), 0, Vec::new());
+    while (lines.len() as u64) < page && reader.read_until(b'\n', &mut line)? > 0 {
+        if line.pop_if(|b| *b == b'\n').is_some() {
+            line.pop_if(|b| *b == b'\r');
+        }
+        let text = String::from_utf8(std::mem::take(&mut line))
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        chars += text.chars().count();
+        lines.push(text);
+        if max_chars.is_some_and(|max| chars > max) {
+            break;
+        }
+    }
+    Ok((start, lines))
+}
+
 // ---------------------------------------------------------------------------
 // ReadFileHandler
 // ---------------------------------------------------------------------------
@@ -308,20 +349,34 @@ impl ToolHandler for ReadFileHandler {
             .map(i64::unsigned_abs);
 
         let content = if let Some(n) = tail {
-            let whole = self
-                .backend
-                .read_file(path, None, None)
-                .await
-                .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?;
-            let lines: Vec<&str> = whole.lines().collect();
-            let start = lines
-                .len()
-                .saturating_sub(usize::try_from(n).unwrap_or(usize::MAX));
             let page = n.min(limit.unwrap_or(u64::MAX));
-            let end = usize::try_from(page)
-                .map_or(lines.len(), |p| start.saturating_add(p).min(lines.len()));
-            (offset, limit) = (Some(start as u64), Some((end - start) as u64));
-            lines[start..end].join("\n")
+            let max_chars = unbounded.then_some(DEFAULT_MAX_READ_CHARS);
+            let local = crate::terminal_requirements::non_local_terminal_backend()
+                .is_none()
+                .then(|| crate::credential_guard::local_write_path(Path::new(path)))
+                .flatten();
+            let window = if let Some(file) = local {
+                // Read a local file from disk in blocks, off the async workers.
+                tokio::task::spawn_blocking(move || {
+                    let open = || std::fs::File::open(&file).map(std::io::BufReader::new);
+                    tail_window(open, n, page, max_chars)
+                })
+                .await
+                .expect("the tail read does not panic")
+            } else {
+                // Other backends can only return the whole file.
+                let whole = self
+                    .backend
+                    .read_file(path, None, None)
+                    .await
+                    .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?;
+                tail_window(|| Ok(whole.as_bytes()), n, page, max_chars)
+            };
+            let (start, lines) = window.map_err(|e| {
+                ToolError::ExecutionFailed(format!("Failed to read file '{path}': {e}"))
+            })?;
+            (offset, limit) = (Some(start), Some(lines.len() as u64));
+            lines.join("\n")
         } else {
             self.backend
                 .read_file(path, offset, limit)
@@ -1075,49 +1130,121 @@ mod tests {
         crate::file_state::delivered("read_file", &params, true, &content, false);
     }
 
-    #[tokio::test]
-    async fn a_negative_offset_reads_the_last_lines() {
-        let tmp = tempfile::tempdir().unwrap();
-        let file = tmp.path().join("app.log");
-        std::fs::write(&file, "a\nb\nc\nd\ne\n").unwrap();
-        let path = file.to_str().unwrap();
-        let read = |params: Value| async move {
-            ReadFileHandler::new(Arc::new(DiskBackend))
-                .execute(params)
-                .await
-                .unwrap()
-        };
+    /// Runs `read_file` on the disk with `TERMINAL_ENV` set to `terminal`, holding
+    /// the lock the tests that set it take: tail reads and listings depend on it.
+    fn read_on(terminal: Option<&str>, params: Value) -> Result<String, ToolError> {
+        let _lock = crate::approval::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match terminal {
+            Some(name) => std::env::set_var("TERMINAL_ENV", name),
+            None => std::env::remove_var("TERMINAL_ENV"),
+        }
+        let result = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(ReadFileHandler::new(Arc::new(DiskBackend)).execute(params));
+        std::env::remove_var("TERMINAL_ENV");
+        result
+    }
 
-        assert_eq!(read(json!({"path": path, "offset": -2})).await, "d\ne");
-        assert_eq!(read(json!({"path": path, "offset": "-3"})).await, "c\nd\ne");
-        // The window starts N lines from the end; limit still bounds the page.
+    #[test]
+    fn a_negative_offset_reads_the_last_lines_locally_and_through_the_backend() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = |name: &str, bytes: &[u8]| {
+            let path = tmp.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path.to_str().unwrap().to_owned()
+        };
+        let log = file("app.log", b"a\nb\nc\nd\ne\n");
+        let crlf = file("crlf.log", b"a\r\nb\r\nc");
+        let empty = file("empty.log", b"");
+        let not_utf8 = file("bad.log", b"ok\n\xff\n");
+        let wide = "w".repeat(DEFAULT_MAX_READ_CHARS / 2 + 1);
+        let big = file("big.log", format!("{wide}\n{wide}\n{wide}\n").as_bytes());
+        let gone = tmp.path().join("gone.log").to_str().unwrap().to_owned();
+
+        for terminal in [None, Some("docker")] {
+            let read = |path: &str, offset: Value| {
+                read_on(terminal, json!({"path": path, "offset": offset}))
+            };
+            assert_eq!(read(&log, json!(-2)).unwrap(), "d\ne");
+            assert_eq!(read(&log, json!("-3")).unwrap(), "c\nd\ne");
+            // The window starts N lines from the end; limit still bounds the page.
+            let page = read_on(terminal, json!({"path": log, "offset": -3, "limit": 2}));
+            assert_eq!(page.unwrap(), "c\nd");
+            // A file shorter than the tail is read whole.
+            assert_eq!(read(&log, json!(-10)).unwrap(), "a\nb\nc\nd\ne");
+            assert_eq!(read(&crlf, json!(-2)).unwrap(), "b\nc");
+            assert_eq!(read(&empty, json!(-3)).unwrap(), "");
+            assert!(read(&not_utf8, json!(-1)).is_err(), "{terminal:?}");
+            assert!(read(&gone, json!(-1)).is_err(), "{terminal:?}");
+            // An unbounded tail keeps the read safety limit; a bounded one may pass it.
+            let err = read(&big, json!(-3)).unwrap_err().to_string();
+            assert!(err.contains("Read safety limit exceeded"), "{err}");
+            let one = read_on(terminal, json!({"path": big, "offset": -2, "limit": 1}));
+            assert_eq!(one.unwrap(), wide);
+        }
+    }
+
+    #[test]
+    fn a_tail_keeps_characters_that_straddle_read_blocks() {
+        // A 2-byte buffer splits every multi-byte character across 2 reads.
+        let text = "é\n日本語\r\n🙂x";
+        let open = || Ok(std::io::BufReader::with_capacity(2, text.as_bytes()));
+        let window = tail_window(open, 2, 2, None).unwrap();
+        assert_eq!(window, (1, vec!["日本語".to_owned(), "🙂x".to_owned()]));
+    }
+
+    /// `left` bytes of 8-byte lines `aaaaaaa\n`, made as they are read.
+    struct LazyLines {
+        left: u64,
+    }
+    impl std::io::Read for LazyLines {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = buf
+                .len()
+                .min(usize::try_from(self.left).unwrap_or(usize::MAX));
+            for byte in &mut buf[..n] {
+                *byte = if self.left % 8 == 1 { b'\n' } else { b'a' };
+                self.left -= 1;
+            }
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn a_tail_of_a_large_stream_holds_only_its_window() {
+        // 64 MiB that exists only as it streams past; the window keeps 2 lines.
+        let size = 64 << 20;
+        let open = || Ok(std::io::BufReader::new(LazyLines { left: size }));
+        let (start, lines) = tail_window(open, 3, 2, None).unwrap();
+        assert_eq!(start, size / 8 - 3);
+        assert_eq!(lines, vec!["aaaaaaa"; 2]);
+    }
+
+    #[test]
+    fn a_file_that_shrinks_between_passes_gives_a_shorter_window() {
+        let mut reads = ["a\nb\nc\nd\n", "a\nb\nc\n"].into_iter();
+        let open = || Ok(reads.next().unwrap().as_bytes());
         assert_eq!(
-            read(json!({"path": path, "offset": -3, "limit": 2})).await,
-            "c\nd"
+            tail_window(open, 2, 2, None).unwrap(),
+            (2, vec!["c".into()])
         );
-        assert_eq!(
-            read(json!({"path": path, "offset": -10})).await,
-            "a\nb\nc\nd\ne"
-        );
+        let mut reads = ["a\nb\nc\nd\n", ""].into_iter();
+        let open = || Ok(reads.next().unwrap().as_bytes());
+        assert_eq!(tail_window(open, 2, 2, None).unwrap(), (2, vec![]));
     }
 
     #[test]
     fn a_directory_path_lists_its_entries() {
-        // Only a local terminal lists: hold the lock the tests that set TERMINAL_ENV take.
-        let _lock = crate::approval::TEST_ENV_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir(tmp.path().join("zsub")).unwrap();
         std::fs::write(tmp.path().join("a.txt"), "abc").unwrap();
-        let listing = tokio::runtime::Builder::new_current_thread()
-            .build()
-            .unwrap()
-            .block_on(
-                ReadFileHandler::new(Arc::new(DiskBackend))
-                    .execute(json!({ "path": tmp.path().to_str().unwrap() })),
-            )
-            .unwrap();
+        let dir = json!({ "path": tmp.path().to_str().unwrap() });
+        // Only a local terminal lists; another backend is handed the path.
+        assert!(read_on(Some("docker"), dir.clone()).is_err());
+        let listing = read_on(None, dir).unwrap();
 
         let rows: Vec<&str> = listing.lines().collect();
         assert!(
