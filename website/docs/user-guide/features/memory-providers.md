@@ -325,7 +325,7 @@ echo "MEM0_API_KEY=your-key" >> ~/.hermes/.env
 
 ### Hindsight
 
-Long-term memory with knowledge graph, entity resolution and multi-strategy retrieval, reached over the Hindsight HTTP API. The `hindsight_reflect` tool provides cross-memory synthesis that no other provider offers. Automatically retained turns are sent as structured JSON with a per-initialisation `document_id`, so a resumed session appends to a fresh document instead of overwriting earlier retained content.
+Long-term memory with knowledge graph, entity resolution and multi-strategy retrieval, reached over the Hindsight HTTP API. The `hindsight_reflect` tool provides cross-memory synthesis that no other provider offers. Automatically retained turns are sent as structured JSON. On a Hindsight server 0.5.0 or later they are appended to one document per session; on an older server each batch gets its own document.
 
 | | |
 |---|---|
@@ -334,7 +334,7 @@ Long-term memory with knowledge graph, entity resolution and multi-strategy retr
 | **Data storage** | Hindsight Cloud or your own Hindsight service |
 | **Cost** | Hindsight pricing (cloud) or free (self-hosted) |
 
-**Modes:** `cloud` (the default) and `local_external`. The runtime does not launch or manage an embedded Hindsight daemon: the legacy `local` and `local_embedded` values are accepted and treated as `local_external`, which needs `api_url` or `HINDSIGHT_API_URL` (default `http://localhost:8888`).
+**Modes:** `cloud` (the default) and `local_external`. The runtime does not launch or manage an embedded Hindsight daemon: the legacy `local` and `local_embedded` values are accepted and treated as `local_external`, which uses `api_url` or `HINDSIGHT_API_URL`, default `http://localhost:8888`.
 
 **Tools** (in the `hybrid` and `tools` memory modes): `hindsight_retain` (store a memory with optional `context` and `tags`), `hindsight_recall` (multi-strategy search), `hindsight_reflect` (cross-memory synthesis)
 
@@ -356,17 +356,17 @@ Manual local-external configuration:
 }
 ```
 
-**Config:** `$HERMES_HOME/hindsight/config.json` (by default `~/.hermes-agent-ultra/hindsight/config.json`); when it is absent, `~/.hindsight/config.json` is read.
+**Config:** `$HERMES_HOME/hindsight/config.json` (by default `~/.hermes-agent-ultra/hindsight/config.json`); once the provider is active, `~/.hindsight/config.json` is read when that file is absent.
 
 | Key | Default | Description |
 |-----|---------|-------------|
 | `mode` | `cloud` | `cloud` or `local_external`; legacy `local` and `local_embedded` become `local_external` |
-| `api_url` | cloud API URL | Hindsight HTTP API endpoint |
+| `api_url` | cloud API URL, or `http://localhost:8888` in `local_external` | Hindsight HTTP API endpoint |
 | `api_key` | env | Optional API key; `apiKey` is also accepted |
 | `hindsight_timeout` | `120` | HTTP timeout in seconds; `timeout` is also accepted |
 | `bank_id` | `hermes` | Static memory bank fallback |
 | `bank_id_template` | empty | Optional dynamic bank template with `{profile}`, `{workspace}`, `{platform}`, `{user}` and `{session}` placeholders |
-| `recall_budget` | `mid` | Recall thoroughness: `low`, `mid` or `high` |
+| `recall_budget` | `mid` | Recall thoroughness: `low`, `mid` or `high`; `budget` is also accepted |
 | `recall_prefetch_method` | `recall` | Auto-prefetch method: `recall` or `reflect` |
 | `recall_max_tokens` | `4096` | Maximum tokens requested for recall results |
 | `recall_max_input_chars` | `800` | Maximum input query length for auto-recall |
@@ -378,6 +378,7 @@ Manual local-external configuration:
 | `retain_every_n_turns` | `1` | Retain every N turns |
 | `retain_context` | `conversation between Hermes Agent and the User` | Context label for retained memories |
 | `retain_tags` | empty | Default tags applied to retained memories; merged with per-call tool tags |
+| `observation_scopes` | empty | Observation scoping: `combined`, `per_tag`, `all_combinations` or a JSON list of tag lists |
 | `memory_mode` | `hybrid` | `hybrid` (context and tools), `context` (automatic recall only) or `tools` (tools only) |
 
 **Environment variables:**
@@ -391,9 +392,10 @@ Manual local-external configuration:
 | `HINDSIGHT_BUDGET` | Override the recall budget |
 | `HINDSIGHT_MODE` | Override the mode (`cloud` or `local_external`; legacy local values become `local_external`) |
 | `HINDSIGHT_RETAIN_TAGS` | Comma-separated default retain tags |
+| `HINDSIGHT_RETAIN_OBSERVATION_SCOPES` | Default observation scoping |
 | `HINDSIGHT_TIMEOUT` | HTTP timeout in seconds |
 
-Values in `config.json` override the environment variables.
+Values in `config.json` override the environment variables. A legacy `banks.hermes` object with `bankId` and `budget` is read when `bank_id` is absent.
 
 ---
 
