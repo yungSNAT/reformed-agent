@@ -1,5 +1,5 @@
 use super::*;
-use hermes_agent::{AgentConfig, agent_loop::ToolRegistry};
+use hermes_agent::{agent_loop::ToolRegistry, AgentConfig};
 use hermes_core::{
     AgentError, AgentResult, LlmProvider, LlmResponse, MessageRole, StreamChunk, ToolSchema,
 };
