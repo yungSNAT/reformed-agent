@@ -748,7 +748,7 @@ mod tests {
     #[tokio::test]
     async fn stream_manager_update_and_flush() {
         let manager = StreamManager::new(StreamConfig {
-            edit_interval_ms: 0,
+            edit_interval_ms: u64::MAX,
             buffer_threshold: 5,
             ..StreamConfig::default()
         });
@@ -758,15 +758,18 @@ mod tests {
         assert_eq!(manager.update_stream(&id, " there").await, Some(true));
 
         manager.set_message_id(&id, "message1").await;
-        assert_eq!(
-            manager.streams.read().await[&id].message_id.as_deref(),
-            Some("message1")
-        );
+        {
+            let mut streams = manager.streams.write().await;
+            let handle = streams.get_mut(&id).unwrap();
+            assert_eq!(handle.message_id.as_deref(), Some("message1"));
+            handle.last_edit_at = Some(jiff::Timestamp::new(0, 0).unwrap());
+        }
 
-        assert_eq!(manager.update_stream(&id, "!").await, Some(true));
+        assert_eq!(manager.update_stream(&id, "!").await, Some(false));
+        assert_eq!(manager.update_stream(&id, " See you.").await, Some(true));
         assert_eq!(
             manager.finish_stream(&id).await.as_deref(),
-            Some("hi there!")
+            Some("hi there! See you.")
         );
     }
 
