@@ -257,6 +257,25 @@ fn upload_warnings(batch: &[Value], failing: &[usize]) -> Vec<String> {
 
 #[test]
 fn turn_upload_warns_with_the_count_left_and_each_failure() {
+    // Keep the warning callsites isolated from other tests' tracing subscribers.
+    const CHILD: &str = "HERMES_OPENVIKING_WARNING_TEST_CHILD";
+    if std::env::var(CHILD).as_deref() != Ok("1") {
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let test = format!("{module}::turn_upload_warns_with_the_count_left_and_each_failure");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &test, "--color", "never"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains(&format!("test {test} ... ok")),
+            "{stdout}\n{stderr}"
+        );
+        return;
+    }
+
     assert_eq!(
         upload_warnings(&numbered_messages(101), &[2, 3]),
         ["OpenViking structured sync retry failed; writing 1 remaining messages individually: refused"]
