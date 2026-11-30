@@ -1782,6 +1782,28 @@ impl McpTransport for HttpSseTransport {
 pub(super) mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn server_stdio_reports_closed_input_and_broken_output() {
+        let (output, reader) = tokio::io::duplex(64);
+        drop(reader);
+        let mut transport = ServerStdioTransport::with_io(tokio::io::empty(), output);
+        transport.start().await.unwrap();
+        let initialize = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"});
+        assert_eq!(transport.probe_modern_http(initialize).await.unwrap(), None);
+
+        assert!(matches!(
+            transport.receive().await,
+            Err(McpError::ConnectionClosed)
+        ));
+        let response = serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": {}});
+        assert!(matches!(
+            transport.send(response).await,
+            Err(McpError::ConnectionError(message)) if message.contains("Write message failed")
+        ));
+        transport.close().await.unwrap();
+        transport.start().await.unwrap();
+    }
+
     #[tokio::test(start_paused = true)]
     async fn stdio_line_read_retains_partial_and_pipelined_messages() {
         let (mut writer, reader) = tokio::io::duplex(32);
@@ -2622,6 +2644,48 @@ pub(super) mod tests {
             matches!(sent, Err(McpError::ResourceNotFound(message)) if message.contains("404"))
         );
         assert!(!transport.legacy_sse);
+    }
+
+    #[tokio::test]
+    async fn legacy_stream_delivers_an_initial_notification_and_reports_eof() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+        let mut transport = HttpSseTransport::new(&url, None);
+        let notification =
+            serde_json::json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"});
+        let events = format!("event: message\ndata: {notification}\n\n");
+        let script = async {
+            let first = answer_once(&listener, NOT_FOUND.to_string()).await;
+            let probe = answer_once(
+                &listener,
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{events}",
+                    events.len()
+                ),
+            )
+            .await;
+            let retry = answer_once(
+                &listener,
+                "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n".to_string(),
+            )
+            .await;
+            (first, probe, retry)
+        };
+        let initialize = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"});
+        let (sent, (first, probe, retry)) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(transport.send(initialize), script)
+        })
+        .await
+        .expect("the client switches to the legacy stream");
+        sent.unwrap();
+        assert!(first.starts_with("post /mcp "), "{first}");
+        assert!(probe.starts_with("get /mcp/sse "), "{probe}");
+        assert!(retry.starts_with("post /mcp/message "), "{retry}");
+        assert_eq!(transport.receive().await.unwrap(), notification);
+        assert!(matches!(
+            transport.receive().await,
+            Err(McpError::ConnectionError(message)) if message.contains("No pending response")
+        ));
     }
 
     #[tokio::test]
