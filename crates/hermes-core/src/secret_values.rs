@@ -5,13 +5,14 @@
 //! environment variables with credential names, where the active profile's
 //! `.env`, a vault hydration or the shell put them, and those registered when
 //! the configuration loads or a credential file (the token store, credential
-//! pool, `auth.json` and OAuth files) is read or written. Redaction masks
-//! them, and the tool registry refuses a call whose arguments carry one.
+//! pool, `auth.json`, OAuth files and the Honcho plug-in's `honcho.json`) is
+//! read or written. Redaction masks them, and the tool registry refuses a
+//! call whose arguments carry one.
 //!
 //! shortcut: only the exact text is matched. A copy that was encoded (base64,
 //! percent-encoding of reserved characters) or split across arguments is not
-//! found; catching those needs a decoder per encoding. Four credential files
-//! are read without registering what they hold: the Lumio token
+//! found; catching those needs a decoder per encoding. Amongst the credential
+//! files read without registering what they hold are the Lumio token
 //! (`hermes-cli` `lumio.rs`, `load_token`), a Weixin account token
 //! (`main/auth_providers.rs`, `load_persisted_weixin_token`), the Skills Hub
 //! token (`command_cli_chat_skills/publish.rs`) and a Vertex service account

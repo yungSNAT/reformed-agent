@@ -860,6 +860,15 @@
     #[cfg(unix)]
     #[tokio::test]
     async fn a_refreshed_token_that_cannot_be_written_is_registered() {
-        let (access, refresh) = refresh_with_store_writable("unwritten", false).await;
+        use std::os::unix::fs::PermissionsExt;
+        let probe = tempfile::tempdir().expect("probe folder");
+        std::fs::set_permissions(probe.path(), std::fs::Permissions::from_mode(0o500))
+            .expect("set the probe folder's mode");
+        let writes_anyway = std::fs::write(probe.path().join("probe"), "").is_ok();
+        std::fs::set_permissions(probe.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("restore the probe folder's mode");
+        // Running as root, a folder's mode does not stop the write, so the
+        // store is left writable and only the registration is checked.
+        let (access, refresh) = refresh_with_store_writable("unwritten", writes_anyway).await;
         assert_masked([access, refresh]);
     }
