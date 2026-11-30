@@ -1025,6 +1025,7 @@ mod tests {
 
     #[test]
     fn profile_static_metadata_matches_runtime_contracts() {
+        assert_eq!(canonical_provider_profile_id(" \t"), None);
         assert_eq!(default_max_tokens("nvidia"), Some(16_384));
         assert_eq!(default_max_tokens("kimi"), Some(32_000));
         assert_eq!(default_max_tokens("qwen-oauth"), Some(65_536));
@@ -1032,6 +1033,16 @@ mod tests {
         assert!(omit_temperature("kimi"));
         assert_eq!(profile_auth_type("nous"), Some("oauth_device_code"));
         assert_eq!(profile_auth_type("qwen-oauth"), Some("oauth_external"));
+        assert_eq!(profile_auth_type("gmi"), None);
+        for (profile, url) in [
+            ("deepinfra", DEEPINFRA_BASE_URL),
+            ("fireworks", FIREWORKS_BASE_URL),
+            ("upstage", UPSTAGE_BASE_URL),
+        ] {
+            assert_eq!(profile_auth_type(profile), Some("api_key"));
+            assert_eq!(profile_base_url(profile), Some(url));
+        }
+        assert_eq!(profile_base_url("custom"), None);
         assert!(profile_base_url("nvidia").unwrap().contains("nvidia.com"));
         assert_eq!(profile_base_url("kimi-coding"), Some(KIMI_CODE_BASE_URL));
         assert!(profile_base_url("kimi-coding-cn")
@@ -1060,6 +1071,17 @@ mod tests {
             kimi_base_url_for_api_key("sk-legacy-test", KIMI_LEGACY_BASE_URL),
             KIMI_LEGACY_BASE_URL
         );
+        assert_eq!(kimi_base_url_for_api_key("", " "), KIMI_LEGACY_BASE_URL);
+        assert_eq!(
+            kimi_base_url_for_api_key("", KIMI_CN_BASE_URL),
+            KIMI_CN_BASE_URL
+        );
+    }
+
+    #[test]
+    fn empty_configured_keys_and_empty_environment_references_are_absent() {
+        assert_eq!(resolve_api_key_literal_or_env_ref(" \t"), None);
+        assert_eq!(resolve_api_key_literal_or_env_ref("${}"), None);
     }
 
     #[test]
@@ -1132,7 +1154,8 @@ mod tests {
             {"role": "system", "content": [
                 {"type": "text", "text": "Explicit", "cache_control": explicit}
             ]},
-            {"role": "assistant", "content": null}
+            {"role": "assistant", "content": null},
+            {"role": "system", "content": []}
         ]);
 
         normalize_messages_for_profile(Some("qwen-oauth"), &mut messages);
@@ -1145,6 +1168,7 @@ mod tests {
         );
         assert_eq!(messages[2]["content"][0]["cache_control"], explicit);
         assert!(messages[3]["content"].is_null());
+        assert_eq!(messages[4]["content"], serde_json::json!([]));
     }
 
     #[test]
@@ -1175,12 +1199,44 @@ mod tests {
     }
 
     #[test]
+    fn openrouter_forwards_legacy_effort_and_ignores_an_out_of_range_score() {
+        let extra = serde_json::json!({
+            "reasoning_effort": "low",
+            "openrouter_min_coding_score": "1.1"
+        });
+        let mut body = serde_json::json!({});
+        apply_profile_to_body(
+            Some("openrouter"),
+            &mut body,
+            "openrouter/pareto-code",
+            "",
+            Some(&extra),
+        );
+        assert_eq!(
+            body,
+            serde_json::json!({"reasoning": {"enabled": true, "effort": "low"}})
+        );
+    }
+
+    #[test]
+    fn custom_profile_replaces_scalar_options_with_context_options() {
+        let extra = serde_json::json!({"ollama_num_ctx": 4096});
+        let mut body = serde_json::json!({"options": "legacy", "temperature": 0.2});
+        apply_profile_to_body(Some("custom"), &mut body, "fixture", "", Some(&extra));
+        assert_eq!(
+            body,
+            serde_json::json!({"options": {"num_ctx": 4096}, "temperature": 0.2})
+        );
+    }
+
+    #[test]
     fn openrouter_grok_session_affinity_header_is_profile_scoped() {
         let extra = serde_json::json!({"session_id": "sess-abc"});
         assert_eq!(
             extra_headers_for_profile(Some("openrouter"), "x-ai/grok-4", Some(&extra)),
             vec![("x-grok-conv-id".to_string(), "sess-abc".to_string())]
         );
+        assert!(extra_headers_for_profile(Some("openrouter"), "x-ai/grok-4", None).is_empty());
         assert!(extra_headers_for_profile(
             Some("openrouter"),
             "anthropic/claude-sonnet-4.6",
