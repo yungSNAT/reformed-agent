@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use std::process::Stdio;
 use tokio::process::Command as TokioCommand;
 
-use crate::shell::{output_with_stdin, quote, quote_path, read_command};
+use crate::shell::{bounded, output_with_stdin, quote, quote_path, read_command, write_command};
 use hermes_core::{subprocess::CommandNoWindowExt, AgentError, CommandOutput, TerminalBackend};
 
 /// A [`TerminalBackend`] that runs commands on a remote machine via SSH.
@@ -199,8 +199,7 @@ impl TerminalBackend for SshBackend {
     }
 
     async fn write_file(&self, path: &str, content: &str) -> Result<(), AgentError> {
-        let timeout_secs = self.default_timeout;
-        let result = tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), async {
+        bounded(self.default_timeout, "SSH write_file", async {
             // Ensure parent directory exists
             let parent_dir = std::path::Path::new(path)
                 .parent()
@@ -225,36 +224,29 @@ impl TerminalBackend for SshBackend {
                 }
             }
 
-            // Send the content on stdin, so the remote shell never parses it.
+            // Send the content on stdin, so the remote shell never parses it;
+            // `sh` runs the script whatever the login shell is.
             let mut ssh_args = self.build_ssh_args();
-            ssh_args.push(format!("cat > {}", quote_path(path)));
+            ssh_args.push(format!(
+                "sh -c {}",
+                quote(&write_command(path, content.len()))
+            ));
 
-            // The exit status is the completion check: remote `cat` exits 0
-            // only after end of input.
             let output = output_with_stdin(&mut self.ssh_command(&ssh_args), content.as_bytes())
                 .await
-                .map_err(|e| {
-                    AgentError::Io(format!(
-                        "Failed to write file via SSH: {e}; the file at '{path}' may be empty or cut short"
-                    ))
-                })?;
+                .map_err(|e| AgentError::Io(format!("Failed to write file via SSH: {e}")))?;
 
             if !output.status.success() {
                 let stderr = String::from_utf8_lossy(&output.stderr);
                 let stderr = stderr.trim_end();
                 return Err(AgentError::Io(format!(
-                    "Failed to write file '{path}': {stderr}; the file at '{path}' may be empty or cut short"
+                    "Failed to write file '{path}': {stderr}"
                 )));
             }
 
             Ok(())
         })
-        .await;
-        result.unwrap_or_else(|_| {
-            Err(AgentError::Timeout(format!(
-                "SSH write_file timed out after {timeout_secs} seconds; the file at '{path}' may be empty or cut short"
-            )))
-        })
+        .await
     }
 
     async fn file_exists(&self, path: &str) -> Result<bool, AgentError> {
@@ -262,13 +254,15 @@ impl TerminalBackend for SshBackend {
         let mut ssh_args = self.build_ssh_args();
         ssh_args.push(test_cmd);
 
-        let output = self
-            .ssh_command(&ssh_args)
-            .output()
-            .await
-            .map_err(|e| AgentError::Io(format!("Failed to check file via SSH: {}", e)))?;
-
-        Ok(output.status.success())
+        bounded(self.default_timeout, "SSH file_exists", async {
+            let output = self
+                .ssh_command(&ssh_args)
+                .output()
+                .await
+                .map_err(|e| AgentError::Io(format!("Failed to check file via SSH: {}", e)))?;
+            Ok(output.status.success())
+        })
+        .await
     }
 }
 
