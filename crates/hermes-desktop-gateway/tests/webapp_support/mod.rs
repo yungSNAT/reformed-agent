@@ -53,6 +53,7 @@ pub fn free_port() -> u16 {
 /// A runtime serving the Webapp on the first of `ports` it can bind.
 pub fn serving_on(home: &Path, ports: impl IntoIterator<Item = u16>) -> (LocalRuntime, String) {
     bundle();
+    let mut status = Value::Null;
     for port in ports {
         std::fs::write(
             home.join("config.yaml"),
@@ -61,11 +62,12 @@ pub fn serving_on(home: &Path, ports: impl IntoIterator<Item = u16>) -> (LocalRu
         .unwrap();
         let chat = hermes_desktop_gateway::Chat::new(hermes_config::GatewayConfig::default());
         let runtime = local::start(home, chat).expect("the runtime starts");
-        if control(home, "webapp-status", json!({}))["result"]["state"] == "serving" {
+        status = control(home, "webapp-status", json!({}));
+        if status["result"]["state"] == "serving" {
             return (runtime, format!("http://127.0.0.1:{port}"));
         }
     }
-    panic!("another process took each port before the Webapp bound it");
+    panic!("the Webapp bound none of the ports; last webapp-status: {status}");
 }
 
 pub fn control(home: &Path, verb: &str, params: Value) -> Value {
