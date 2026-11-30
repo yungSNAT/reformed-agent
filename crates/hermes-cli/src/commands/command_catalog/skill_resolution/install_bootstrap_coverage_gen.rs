@@ -272,7 +272,7 @@ fn a_previous_skill_that_cannot_be_removed_is_named_and_the_install_still_succee
         std::fs::rename(from, to)
     })
     .expect("swap succeeds");
-    assert_eq!(leftover_backups(&skills), [backup.clone()]);
+    assert_eq!(leftover_backups(&skills), std::slice::from_ref(&backup));
     let warning = warning.expect("a warning");
     assert!(warning.contains(&backup.display().to_string()), "{warning}");
     assert_eq!(
