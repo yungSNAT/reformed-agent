@@ -449,14 +449,9 @@ async fn slow_unsigned_bodies_from_one_peer_leave_a_signed_push_served() {
     }
     tokio::time::sleep(Duration::from_millis(500)).await;
     let github = connect_from("127.0.1.2", addr).await.unwrap();
-    // Well under SLOT_WAIT and the head and body timeouts: served beside the slow requests, not
-    // after a slot frees.
-    let (status, body) = tokio::time::timeout(
-        Duration::from_secs(3),
-        exchange(github, push(PUSH, "d-b1", None)),
-    )
-    .await
-    .expect("the signed push was answered within 3 seconds");
+    // A push that had to wait for a slot is answered 503 at SLOT_WAIT, before the held requests
+    // free theirs at BODY_TIMEOUT, so 200 means it was served beside them.
+    let (status, body) = exchange(github, push(PUSH, "d-b1", None)).await;
     assert_eq!(status, 200, "{body}");
     assert!(body.contains(r#""queued": true"#), "{body}");
     drop(held);
