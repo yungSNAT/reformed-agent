@@ -1103,6 +1103,78 @@ mod tests {
     }
 
     #[test]
+    fn native_gemini_extra_body_requires_a_thinking_setting() {
+        let unrelated = serde_json::json!({"temperature": 0.5});
+        for extra in [None, Some(&Value::Null), Some(&unrelated)] {
+            assert_eq!(clean_extra_body_for_native_gemini(extra), None);
+        }
+    }
+
+    #[test]
+    fn message_normalization_preserves_a_non_array_payload() {
+        let payload = serde_json::json!({"content": "Legacy format"});
+        for profile in ["qwen-oauth", "nvidia"] {
+            let mut messages = payload.clone();
+            normalize_messages_for_profile(Some(profile), &mut messages);
+            assert_eq!(messages, payload);
+        }
+    }
+
+    #[test]
+    fn qwen_system_parts_cache_only_the_tail_and_keep_an_explicit_policy() {
+        let explicit = serde_json::json!({"type": "ephemeral", "ttl": "1h"});
+        let mut messages = serde_json::json!([
+            null,
+            {"role": "system", "content": [
+                {"type": "text", "text": "First"},
+                {"type": "text", "text": "Last"}
+            ]},
+            {"role": "system", "content": [
+                {"type": "text", "text": "Explicit", "cache_control": explicit}
+            ]},
+            {"role": "assistant", "content": null}
+        ]);
+
+        normalize_messages_for_profile(Some("qwen-oauth"), &mut messages);
+
+        assert!(messages[0].is_null());
+        assert!(messages[1]["content"][0].get("cache_control").is_none());
+        assert_eq!(
+            messages[1]["content"][1]["cache_control"],
+            serde_json::json!({"type": "ephemeral"})
+        );
+        assert_eq!(messages[2]["content"][0]["cache_control"], explicit);
+        assert!(messages[3]["content"].is_null());
+    }
+
+    #[test]
+    fn fireworks_filters_falsy_reasoning_effort_values() {
+        for effort in [
+            Value::Null,
+            serde_json::json!(false),
+            serde_json::json!(0),
+            serde_json::json!(""),
+            serde_json::json!([]),
+            serde_json::json!({}),
+        ] {
+            let extra = serde_json::json!({"reasoning_effort": effort});
+            let mut body = extra.clone();
+            apply_profile_to_body(Some("fireworks"), &mut body, "fixture", "", Some(&extra));
+            assert!(body.get("reasoning_effort").is_none(), "effort {effort}");
+        }
+    }
+
+    #[test]
+    fn nous_profile_honours_the_legacy_reasoning_effort_setting() {
+        let extra = serde_json::json!({"supports_reasoning": true, "reasoning_effort": "medium"});
+        let mut body = serde_json::json!({});
+
+        apply_profile_to_body(Some("nous"), &mut body, "fixture", "", Some(&extra));
+
+        assert_eq!(body["reasoning"], serde_json::json!({"effort": "medium"}));
+    }
+
+    #[test]
     fn openrouter_grok_session_affinity_header_is_profile_scoped() {
         let extra = serde_json::json!({"session_id": "sess-abc"});
         assert_eq!(
