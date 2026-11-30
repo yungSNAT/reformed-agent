@@ -193,7 +193,9 @@ mod tests {
         let relative = PathBuf::from("coverage/%p.profraw");
         let absolute = cwd.join(&relative);
         let temp_pattern = PathBuf::from("%t/%p.profraw");
+        let shared = PathBuf::from("coverage/shared.profraw");
         let cases = [
+            (shared, None),
             (relative, Some("tmp".into())),
             (absolute.clone(), Some("tmp".into())),
             (temp_pattern.clone(), Some("tmp".into())),
@@ -203,6 +205,11 @@ mod tests {
         let environments = cases
             .map(|(profile, temp)| child_coverage_environment(profile, temp).collect::<Vec<_>>());
         let expected = [
+            // Without %p or %m the child would write over the parent's profile.
+            vec![(
+                "LLVM_PROFILE_FILE",
+                cwd.join("coverage/shared.profraw.%p.profraw"),
+            )],
             vec![("LLVM_PROFILE_FILE", absolute.clone())],
             vec![("LLVM_PROFILE_FILE", absolute)],
             vec![
