@@ -1393,4 +1393,8 @@ mod metadata_tests;
 mod budget_lock_tests;
 
 #[cfg(test)]
+#[path = "session_persistence/fts_open_tests.rs"]
+mod fts_open_tests;
+
+#[cfg(test)]
 mod tests;
