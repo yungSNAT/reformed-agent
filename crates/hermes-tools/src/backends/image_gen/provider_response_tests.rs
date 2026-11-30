@@ -451,13 +451,13 @@ fn fal_text_payload_applies_only_supported_style_and_count() {
     input.n = Some(2);
 
     for (model, style, count) in [
-        ("fal-ai/ideogram/v3", Some("DESIGN"), None),
-        ("fal-ai/gpt-image-2", None, Some(2)),
+        ("fal-ai/ideogram/v3", Some(json!("DESIGN")), None),
+        ("fal-ai/gpt-image-2", None, Some(json!(2))),
     ] {
         let backend = FalImageGenBackend::new("fixture-only".into()).with_model_path(model);
         let payload = backend.prepare_request(&input).unwrap().body;
-        assert_eq!(payload["style"].as_str(), style);
-        assert_eq!(payload["num_images"].as_u64(), count);
+        assert_eq!(payload.get("style"), style.as_ref());
+        assert_eq!(payload.get("num_images"), count.as_ref());
     }
 }
 
