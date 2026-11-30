@@ -77,17 +77,30 @@ pub(crate) fn read_command(path: &str, offset: Option<u64>, limit: Option<u64>) 
 /// are copied into `path` instead. A target that is not a regular file, such
 /// as `/dev/null` or a FIFO, or one with no room for a temporary file beside
 /// it (a read-only folder, a name near NAME_MAX), is written in place without
-/// the length check. The temporary file is removed when the script stops
+/// the length check. The staging directory is removed when the script stops
 /// short, unless the shell itself is killed (SIGKILL).
 pub(crate) fn write_command(path: &str, len: usize) -> String {
     let path = quote_path(path);
     [
-        format!("t={path}.hermes-tmp.$$"),
-        r#"trap 'rm -f -- "$t"' EXIT"#.to_owned(),
-        "trap 'exit 1' HUP INT TERM PIPE".to_owned(),
         format!("if [ -e {path} ] && [ ! -f {path} ]; then exec cat > {path}; fi"),
+        format!("stage={path}.hermes-tmp.$$"),
+        "t= stopped=".to_owned(),
+        r#"cleanup() { [ -n "$t" ] || return 0; rm -f -- "$t"; rmdir -- "$stage"; }"#.to_owned(),
+        "trap cleanup EXIT".to_owned(),
+        // Defer cancellation until the shell knows whether it owns the directory.
+        "trap 'stopped=1' HUP INT TERM PIPE".to_owned(),
         format!(
-            r#"{{ if [ -e {path} ]; then cp -p -- {path} "$t"; else : > "$t"; fi; }} 2>/dev/null || {{ rm -f -- "$t"; exec cat > {path}; }}"#
+            r#"if ! (trap '' HUP INT TERM PIPE; mkdir -m 700 -- "$stage") 2>/dev/null; then
+    trap 'exit 1' HUP INT TERM PIPE
+    [ -z "$stopped" ] && [ ! -e "$stage" ] && [ ! -L "$stage" ] || exit 1
+    exec cat > {path}
+fi"#
+        ),
+        "t=$stage/content".to_owned(),
+        "trap 'exit 1' HUP INT TERM PIPE".to_owned(),
+        r#"[ -z "$stopped" ] || exit 1"#.to_owned(),
+        format!(
+            r#"{{ if [ -e {path} ]; then cp -p -- {path} "$t"; else : > "$t"; fi; }} 2>/dev/null || {{ cleanup; trap - EXIT; exec cat > {path}; }}"#
         ),
         r#"cat > "$t" || exit"#.to_owned(),
         format!(
