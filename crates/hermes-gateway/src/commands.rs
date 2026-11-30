@@ -1034,18 +1034,13 @@ mod tests {
         use GatewayCommandResult::SwitchFast;
 
         assert_matches!(handle_command("/start"), GatewayCommandResult::Noop);
-        assert_matches!(
-            handle_command("/fast"),
-            SwitchFast { service_tier, .. } if service_tier.as_deref() == Some("priority")
-        );
-        let fast_off = handle_command("/fast off");
-        assert_matches!(
-            fast_off,
-            SwitchFast {
-                service_tier: None,
-                ..
-            }
-        );
+        for (command, expected) in [("/fast", Some("priority")), ("/fast off", None)] {
+            assert_matches!(
+                handle_command(command),
+                SwitchFast { service_tier, .. } if service_tier.as_deref() == expected,
+                "{command}"
+            );
+        }
         assert_matches!(
             handle_command("/fast turbo"),
             GatewayCommandResult::Reply(text) if text.contains("Usage")
