@@ -303,11 +303,18 @@ mod tests {
 
     #[cfg(unix)]
     fn assert_written(output: Output) {
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        assert!(output.status.success(), "{output:?}");
+    }
+
+    /// Puts an executable `name` that runs `script` in `bin`, which
+    /// `write_in` searches first.
+    #[cfg(unix)]
+    fn stand_in(bin: &std::path::Path, name: &str, script: &str) {
+        use std::os::unix::fs::PermissionsExt;
+
+        std::fs::create_dir_all(bin).unwrap();
+        std::fs::write(bin.join(name), script).unwrap();
+        std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o700)).unwrap();
     }
 
     #[cfg(unix)]
@@ -383,6 +390,62 @@ mod tests {
             .filter(|name| name.contains(".hermes-tmp."))
             .collect();
         assert!(left.is_empty(), "{left:?}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn write_command_stages_in_a_private_directory() {
+        let root = tempfile::tempdir().unwrap();
+        // This `mv` records the staging directory's mode, then fails, so the
+        // bytes are copied in.
+        let bin = root.path().join("bin");
+        stand_in(
+            &bin,
+            "mv",
+            "#!/bin/sh\nls -ld \"$(dirname \"$3\")\" > \"$HOME/stage-mode\"\nexit 1\n",
+        );
+        assert_written(write_in(root.path(), Some(&bin), "f", "new").await);
+        let mode = std::fs::read_to_string(root.path().join("stage-mode")).unwrap();
+        assert!(mode.starts_with("drwx------ "), "{mode}");
+        assert_eq!(std::fs::read(root.path().join("f")).unwrap(), b"new");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn write_command_fails_rather_than_follow_an_existing_staging_name() {
+        let root = tempfile::tempdir().unwrap();
+        let elsewhere = root.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::write(root.path().join("f"), "old").unwrap();
+        // This `mkdir` plants a link to `elsewhere` at the staging name, as
+        // another user could, then fails.
+        let bin = root.path().join("bin");
+        stand_in(
+            &bin,
+            "mkdir",
+            &format!(
+                "#!/bin/sh\nln -s {} \"$4\"\nexit 1\n",
+                quote(elsewhere.to_str().unwrap())
+            ),
+        );
+        let output = write_in(root.path(), Some(&bin), "f", "new").await;
+        assert!(!output.status.success(), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(".hermes-tmp.") && stderr.contains("already exists"),
+            "{stderr}"
+        );
+        assert_eq!(std::fs::read(root.path().join("f")).unwrap(), b"old");
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+        let links: Vec<_> = std::fs::read_dir(root.path())
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".hermes-tmp."))
+            .collect();
+        assert!(
+            links.len() == 1 && links[0].file_type().unwrap().is_symlink(),
+            "{links:?}"
+        );
     }
 
     #[cfg(unix)]
