@@ -25,7 +25,7 @@ const PROCESS_OUTPUT_WINDOW_CHARS: usize = 200_000;
 const PROCESS_PREVIEW_CHARS: usize = 1_000;
 const PROCESS_WAIT_OUTPUT_CHARS: usize = 2_000;
 const PROCESS_LOG_DEFAULT_LINES: usize = 200;
-const FOREGROUND_DRAIN_GRACE_MS: u64 = 120;
+const READER_DRAIN_TIMEOUT_MS: u64 = 170;
 
 /// Reaps a child whose exit could not be seen unreaped, checking with its
 /// non-blocking `try_wait`, and returns the lock's guard once it has.
@@ -89,9 +89,7 @@ impl ProcessOutput {
         let Some(from) = self.strip_eof_from else {
             return;
         };
-        if let Some(rel) = self.text[from..].find(PTY_EOF_ECHO) {
-            let pos = from + rel;
-            self.text.drain(pos..pos + PTY_EOF_ECHO.len());
+        if strip_first_pty_eof_from(&mut self.text, from) {
             self.strip_eof_from = None;
         }
     }
@@ -342,9 +340,12 @@ impl LocalBackend {
         let Some(mut handle) = handle else {
             return;
         };
-        if tokio::time::timeout(std::time::Duration::from_millis(50), &mut handle)
-            .await
-            .is_err()
+        if tokio::time::timeout(
+            std::time::Duration::from_millis(READER_DRAIN_TIMEOUT_MS),
+            &mut handle,
+        )
+        .await
+        .is_err()
         {
             // A shell-backgrounded grandchild may still hold the pipe open
             // after the parent shell exits. Abort the reader instead of
@@ -458,18 +459,12 @@ impl LocalBackend {
 
         match wait_result {
             Ok(Ok(status)) => {
-                tokio::time::sleep(std::time::Duration::from_millis(FOREGROUND_DRAIN_GRACE_MS))
-                    .await;
                 Self::finish_or_abort_readers(stdout_task, stderr_task).await;
                 child_guard.disarm();
                 let stdout = Self::decode_output(&stdout);
                 #[cfg(target_os = "macos")]
                 let stdout = if pty {
-                    let mut cleaned = strip_pty_eof_echo(stdout);
-                    if cleaned.len() > self.max_output_size {
-                        cleaned.truncate(cleaned.floor_char_boundary(self.max_output_size));
-                    }
-                    cleaned
+                    finalize_pty_foreground_stdout(stdout, self.max_output_size)
                 } else {
                     stdout
                 };
@@ -536,14 +531,27 @@ async fn write_resolved_file(
 const PTY_EOF_ECHO: &str = "^D\x08\x08";
 
 /// Drop the single `PTY_EOF_ECHO` marker emitted on macOS when PTY stdin closes.
-#[cfg(any(target_os = "macos", test))]
-fn strip_pty_eof_echo(output: String) -> String {
-    let Some(pos) = output.find(PTY_EOF_ECHO) else {
-        return output;
+fn strip_first_pty_eof_from(output: &mut String, from: usize) -> bool {
+    let Some(rel) = output[from..].find(PTY_EOF_ECHO) else {
+        return false;
     };
-    let mut cleaned = String::with_capacity(output.len() - PTY_EOF_ECHO.len());
-    cleaned.push_str(&output[..pos]);
-    cleaned.push_str(&output[pos + PTY_EOF_ECHO.len()..]);
+    let pos = from + rel;
+    output.drain(pos..pos + PTY_EOF_ECHO.len());
+    true
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn strip_pty_eof_echo(mut output: String) -> String {
+    strip_first_pty_eof_from(&mut output, 0);
+    output
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn finalize_pty_foreground_stdout(output: String, max_output_size: usize) -> String {
+    let mut cleaned = strip_pty_eof_echo(output);
+    if cleaned.len() > max_output_size {
+        cleaned.truncate(cleaned.floor_char_boundary(max_output_size));
+    }
     cleaned
 }
 
@@ -675,8 +683,6 @@ impl TerminalBackend for LocalBackend {
                 let waited = child.wait().await;
                 #[cfg(unix)]
                 drop(_signalling);
-                tokio::time::sleep(std::time::Duration::from_millis(FOREGROUND_DRAIN_GRACE_MS))
-                    .await;
                 Self::finish_or_abort_readers(stdout_task, stderr_task).await;
                 match waited {
                     Ok(exit) => {
@@ -733,16 +739,6 @@ impl TerminalBackend for LocalBackend {
                 .execute_command(command, timeout, workdir, background, pty)
                 .await;
         };
-        let rewritten_command = rewrite_compound_background(command);
-        let subprocess_home = subprocess_home_for_mode(self.home_mode);
-        let command_with_profiles = with_login_profile_sources(
-            &rewritten_command,
-            &self.shell_init_files,
-            self.auto_source_bashrc,
-            &self.env_passthrough,
-            subprocess_home.as_deref(),
-        );
-
         if background {
             let started = self
                 .execute_command(command, timeout, workdir, true, pty)
@@ -761,7 +757,16 @@ impl TerminalBackend for LocalBackend {
             return Ok(started);
         }
 
+        let rewritten_command = rewrite_compound_background(command);
         let workdir = guard_command(&rewritten_command, workdir).await?;
+        let subprocess_home = subprocess_home_for_mode(self.home_mode);
+        let command_with_profiles = with_login_profile_sources(
+            &rewritten_command,
+            &self.shell_init_files,
+            self.auto_source_bashrc,
+            &self.env_passthrough,
+            subprocess_home.as_deref(),
+        );
         let timeout_secs = timeout.unwrap_or(self.default_timeout);
         let stdin_owned = stdin_data.to_string();
         let (mut cmd, _script_file, effective_pty) = self.prepare_command(

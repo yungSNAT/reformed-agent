@@ -1927,8 +1927,64 @@ async fn process_output_strips_only_one_eof_echo_after_stdin_closes() {
     trimmed.append("\x08\x08ok", 12);
     assert_eq!(trimmed.text, "89abcdefghok");
 
-    // Missing handles complete cleanly without waiting.
+    // Missing handles complete cleanly without waiting, and lingering readers abort after timeout.
     LocalBackend::finish_or_abort_readers(None, None).await;
+    LocalBackend::finish_or_abort_readers(Some(tokio::spawn(std::future::pending::<()>())), None)
+        .await;
+}
+
+#[test]
+fn process_output_shifts_eof_offset_across_multibyte_utf8_tail_trim() {
+    let mut out = ProcessOutput::default();
+    out.append("aa🦀🦀", 20);
+    out.mark_pty_stdin_closed();
+    // 16 bytes trimmed to 12 starts inside the first 4-byte emoji (byte 4),
+    // advancing to byte 6 so cut = 6 shifts offset 10 -> 4.
+    out.append("1234^D", 12);
+    out.append("\x08\x08ok", 12);
+    assert_eq!(out.text, "🦀1234ok");
+
+    // Pre-close marker trimmed across a multi-byte boundary saturates offset to 0.
+    let mut sat = ProcessOutput::default();
+    sat.append("a^D\x08\x08b🦀", 40);
+    sat.mark_pty_stdin_closed();
+    sat.append("123456^D", 10);
+    sat.append("\x08\x08ok", 20);
+    assert_eq!(sat.text, "123456ok");
+}
+
+#[test]
+fn finalize_pty_foreground_stdout_truncates_on_char_boundary_after_eof_strip() {
+    assert_eq!(
+        finalize_pty_foreground_stdout("^D\x08\x08abcde".to_string(), 5),
+        "abcde"
+    );
+    assert_eq!(
+        finalize_pty_foreground_stdout("^D\x08\x08ab🦀cd".to_string(), 5),
+        "ab"
+    );
+    assert_eq!(finalize_pty_foreground_stdout("ab🦀".to_string(), 5), "ab");
+}
+
+#[tokio::test]
+async fn test_execute_command_with_stdin_background() {
+    let backend = LocalBackend::new_with_shell_init(10, 1_048_576, Vec::new(), false, Vec::new());
+    let started = backend
+        .execute_command_with_stdin("cat", Some(10), None, true, false, Some("bg-stdin\n"))
+        .await
+        .unwrap();
+    let payload: Value = serde_json::from_str(&started.stdout).expect("valid start payload");
+    let session_id = payload["session_id"].as_str().expect("session_id");
+    let waited = backend.wait_process(session_id, Some(10)).await.unwrap();
+    assert_eq!(waited["status"], "exited", "{waited}");
+    assert_eq!(waited["exit_code"], 0, "{waited}");
+    assert!(
+        waited["output"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("bg-stdin"),
+        "{waited}"
+    );
 }
 
 #[cfg(unix)]

@@ -40,7 +40,7 @@ async fn pty_commands_run_under_sh_and_keep_their_exit_status() {
     )
     .unwrap();
     std::fs::set_permissions(&fish, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let backend = LocalBackend::default();
+    let backend = LocalBackend::new_with_shell_init(120, 1_048_576, Vec::new(), false, Vec::new());
     let _restore_shell = ShellGuard(std::env::var_os("SHELL"));
 
     for shell in [Some(fish.as_os_str()), None] {
