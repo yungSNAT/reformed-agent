@@ -76,12 +76,10 @@ pub(crate) fn read_command(path: &str, offset: Option<u64>, limit: Option<u64>) 
 /// POSIX `sh` has no other way to copy a mode. When the rename fails, as over a
 /// single-file bind mount, the verified bytes are copied into `path` instead.
 /// A target that is not a regular file, such as `/dev/null` or a FIFO, is
-/// written in place without the length check, as is any target when the
-/// staging directory cannot be made (a read-only folder, a name near NAME_MAX)
-/// or the copy into it fails (an unreadable target, a full disk, where the
-/// in-place write can cut the target short as it did before). If something
-/// named `<path>.hermes-tmp.<pid>` already exists, the write fails and touches
-/// nothing. The staging directory is removed when the script stops short,
+/// written in place without the length check. When the staging directory
+/// cannot be made (a read-only folder, a name near NAME_MAX, an existing
+/// `<path>.hermes-tmp.<pid>`) or the copy into it fails (an unreadable target,
+/// a full disk), the write fails and leaves `path` as it was. The staging directory is removed when the script stops short,
 /// unless the shell itself is killed (SIGKILL).
 pub(crate) fn write_command(path: &str, len: usize) -> String {
     let path = quote_path(path);
@@ -93,20 +91,16 @@ pub(crate) fn write_command(path: &str, len: usize) -> String {
         "trap cleanup EXIT".to_owned(),
         // Defer cancellation until the shell knows whether it owns the directory.
         "trap 'stopped=1' HUP INT TERM PIPE".to_owned(),
-        format!(
-            r#"if ! (trap '' HUP INT TERM PIPE; mkdir -m 700 -- "$stage") 2>/dev/null; then
-    trap 'exit 1' HUP INT TERM PIPE
-    [ -z "$stopped" ] || exit 1
-    if [ -e "$stage" ] || [ -L "$stage" ]; then echo "$stage already exists" >&2; exit 1; fi
-    exec cat > {path}
+        r#"if ! (trap '' HUP INT TERM PIPE; mkdir -m 700 -- "$stage"); then
+    if [ -e "$stage" ] || [ -L "$stage" ]; then echo "$stage already exists" >&2; fi
+    echo "cannot make $stage, so nothing was written" >&2
+    exit 1
 fi"#
-        ),
+        .to_owned(),
         "t=$stage/content".to_owned(),
         "trap 'exit 1' HUP INT TERM PIPE".to_owned(),
         r#"[ -z "$stopped" ] || exit 1"#.to_owned(),
-        format!(
-            r#"{{ if [ -e {path} ]; then cp -p -- {path} "$t"; else : > "$t"; fi; }} 2>/dev/null || {{ cleanup; trap - EXIT; exec cat > {path}; }}"#
-        ),
+        format!(r#"if [ -e {path} ]; then cp -p -- {path} "$t" || exit; fi"#),
         r#"cat > "$t" || exit"#.to_owned(),
         format!(
             r#"[ $(($(wc -c < "$t"))) -eq {len} ] || {{ echo 'only part of the content arrived' >&2; exit 1; }}"#
