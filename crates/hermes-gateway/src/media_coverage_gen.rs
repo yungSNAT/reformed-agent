@@ -433,6 +433,162 @@ async fn audio_cache_reuses_local_files_according_to_ttl() {
 }
 
 #[tokio::test]
+async fn download_cache_handles_success_and_preserves_files_on_rejection() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    assert!(server.address().ip().is_loopback());
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let body = "workshop notes";
+
+    for (resource, status, max_file_size, max_size, existing, rejection) in [
+        ("new", 200, 0, 0, None, None),
+        ("replace", 200, 32, 0, Some("draft"), None),
+        ("missing", 404, 0, 0, Some("draft"), Some("HTTP 404")),
+        (
+            "file-limit",
+            200,
+            4,
+            0,
+            Some("draft"),
+            Some("Content-Length"),
+        ),
+        (
+            "stream-limit",
+            200,
+            4,
+            0,
+            Some("draft"),
+            Some("downloaded body"),
+        ),
+        (
+            "cache-limit",
+            200,
+            32,
+            16,
+            Some("draft"),
+            Some("Cache size limit exceeded"),
+        ),
+    ] {
+        let request_path = format!("/{resource}");
+        let response = ResponseTemplate::new(status).set_body_string(body);
+        let response = if resource == "stream-limit" {
+            response.insert_header("transfer-encoding", "chunked")
+        } else {
+            response
+        };
+        Mock::given(method("GET"))
+            .and(path(&request_path))
+            .respond_with(response)
+            .expect(1)
+            .mount(&server)
+            .await;
+        let url = format!("{}{}", server.uri(), request_path);
+
+        let root = tempfile::tempdir().unwrap();
+        let mut config = cache_config(root.path());
+        config.max_file_size = max_file_size;
+        config.max_size = max_size;
+        config.ttl_seconds = 1;
+        let cache = MediaCache::new(&config).unwrap();
+        let downloads = root.path().join("downloads");
+        fs::create_dir(&downloads).await.unwrap();
+        let file_name = "notes.txt";
+        let file = downloads.join(file_name);
+        if let Some(previous) = existing {
+            write_at(
+                &file,
+                previous.as_bytes(),
+                SystemTime::now() - Duration::from_secs(60),
+            );
+        }
+        let result = cache
+            .cache_file_from_request(&url, "downloads", file_name, client.get(&url))
+            .await;
+        let expected = if let Some(message) = rejection {
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains(message), "{resource}: {error}");
+            existing.unwrap()
+        } else {
+            assert_eq!(result.unwrap(), file);
+            body
+        };
+        assert_eq!(fs::read_to_string(&file).await.unwrap(), expected);
+        let mut entries = fs::read_dir(&downloads).await.unwrap();
+        assert_eq!(entries.next_entry().await.unwrap().unwrap().path(), file);
+        assert!(entries.next_entry().await.unwrap().is_none());
+    }
+}
+
+#[tokio::test]
+async fn interrupted_download_preserves_the_cached_file_and_removes_its_partial_update() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    use tokio::net::TcpListener;
+
+    let root = tempfile::tempdir().unwrap();
+    let mut config = cache_config(root.path());
+    config.ttl_seconds = 1;
+    let cache = MediaCache::new(&config).unwrap();
+    let downloads = root.path().join("downloads");
+    fs::create_dir(&downloads).await.unwrap();
+    let file_name = "workshop-notes.txt";
+    let file = downloads.join(file_name);
+    write_at(
+        &file,
+        b"previous notes",
+        SystemTime::now() - Duration::from_secs(60),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/{file_name}", listener.local_addr().unwrap());
+    let request = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .get(&url);
+    let interrupted_response = async {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut stream = BufReader::new(stream);
+        let mut header = String::new();
+        loop {
+            header.clear();
+            assert_ne!(stream.read_line(&mut header).await.unwrap(), 0);
+            if header == "\r\n" {
+                break;
+            }
+        }
+        stream
+            .get_mut()
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 16\r\nConnection: close\r\n\r\nDraft")
+            .await
+            .unwrap();
+        stream.get_mut().shutdown().await.unwrap();
+    };
+    let (result, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            cache.cache_file_from_request(&url, "downloads", file_name, request),
+            interrupted_response,
+        )
+    })
+    .await
+    .expect("loopback download completed");
+
+    assert!(matches!(
+        result,
+        Err(GatewayError::ConnectionFailed(message)) if message.starts_with("Failed to read response body:")
+    ));
+    assert_eq!(fs::read(&file).await.unwrap(), b"previous notes");
+    let mut entries = fs::read_dir(&downloads).await.unwrap();
+    assert_eq!(entries.next_entry().await.unwrap().unwrap().path(), file);
+    assert!(entries.next_entry().await.unwrap().is_none());
+}
+
+#[tokio::test]
 async fn cleanup_removes_only_expired_files_and_updates_the_recursive_size() {
     if run_isolated("cleanup_removes_only_expired_files_and_updates_the_recursive_size") {
         return;
