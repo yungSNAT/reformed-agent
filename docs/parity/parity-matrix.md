@@ -1,10 +1,10 @@
 # Parity Matrix
 
-Generated: `2026-12-01T17:08:15.086436+00:00`
+Generated: `2026-12-01T20:57:15.591490+00:00`
 
 ## Scope
 
-- Local ref: `HEAD` (`f609fe0be80fbb5c868ba78be928346876794cc6`)
+- Local ref: `HEAD` (`0d9d112d1cad9f3b9c6361f77ed6e85f8028fec4`)
 - Upstream ref: `upstream/parity-reference` (`a428f5344f777ccafe389c79d5b09384abef1437`)
 - Merge base: `none (history divergence)`
 
@@ -13,17 +13,17 @@ Generated: `2026-12-01T17:08:15.086436+00:00`
 | Metric | Value |
 | --- | ---: |
 | Commits behind local (`upstream` ancestry only) | 1 |
-| Commits ahead local (`local` ancestry only) | 2172 |
+| Commits ahead local (`local` ancestry only) | 2174 |
 | Upstream commits missing by patch-id (`git cherry local upstream`, `+`) | 1 |
 | Upstream commits represented by patch-id (`git cherry local upstream`, `-`) | 0 |
-| Local commits unique by patch-id (`git cherry upstream local`, `+`) | 1903 |
+| Local commits unique by patch-id (`git cherry upstream local`, `+`) | 1905 |
 | Files only in upstream tree | 26165 |
 | Files only in local tree | 2358 |
 | Shared files identical content | 547 |
 | Shared files different content | 1154 |
 | Total files changed (`local` vs `upstream`) | 29435 |
 | Insertions (`local` vs `upstream`) | 4887558 |
-| Deletions (`local` vs `upstream`) | 990478 |
+| Deletions (`local` vs `upstream`) | 990076 |
 
 ## Top 40 upstream-only buckets
 
@@ -176,8 +176,8 @@ Generated: `2026-12-01T17:08:15.086436+00:00`
 
 - Upstream missing by patch-id: `1`
 - Upstream represented by patch-id: `0`
-- Local unique by patch-id: `1903`
-- Intentional divergence tracked items: `25` (covered files: `2838`)
+- Local unique by patch-id: `1905`
+- Intentional divergence tracked items: `26` (covered files: `2838`)
 - Merge base is absent; patch-id mapping is used as primary commit equivalence signal.
 
 ## Intentional Divergence Registry
@@ -197,7 +197,8 @@ Generated: `2026-12-01T17:08:15.086436+00:00`
 | `rust-cli-tui-primary-ux-surface` | approved | WS5 | 1693 | Treat Rust CLI/TUI and gateway as primary UX surface; upstream web/ui-tui trees are tracked as intentional divergence unless explicitly ported. |
 | `rust-memory-provider-plugin-parity` | approved | WS3 | 9 | Keep Honcho, Mem0, ByteRover and Hindsight memory provider behavior in Rust-native memory/provider surfaces instead of vendoring Python plugin trees. |
 | `rust-dashboard-oidc-parity` | approved | WS3 | 2 | Keep self-hosted dashboard OIDC sign-in in the Rust HTTP server instead of vendoring the upstream Python dashboard_auth/self_hosted plugin. |
-| `rust-teams-pipeline-graph-parity` | approved | WS3 | 2 | Keep Microsoft Graph authentication and client helpers in the Rust Teams pipeline backend instead of vendoring upstream Python plugins/teams_pipeline/graph_*.py. |
+| `rust-teams-pipeline-graph-behavior-follow-up` | temporary | WS3 | 2 | Deferred Microsoft Graph client and token behaviours in upstream plugins/teams_pipeline/graph_*.py are not yet ported to crates/hermes-tools/src/teams_pipeline/graph_backend.rs. |
+| `rust-teams-pipeline-graph-parity` | approved | WS3 | 2 | Do not vendor upstream Python plugins/teams_pipeline/graph_*.py; Microsoft Graph auth and client code live in Rust crates/hermes-tools/src/teams_pipeline/graph_backend.rs. |
 | `rust-image-provider-plugin-parity` | approved | WS5 | 4 | Keep OpenRouter and Krea image generation provider behavior in the Rust image backend instead of vendoring upstream Python plugin trees. |
 | `rust-direct-provider-plugin-parity` | approved | WS3 | 6 | Upstream's DeepInfra, Fireworks AI and Upstage Solar Python provider plugins stay reference-only; the 3 providers are ported to Rust provider profiles. |
 | `rust-no-deepinfra-media-generation` | temporary | WS3 | 4 | Upstream's DeepInfra image and video generation plugins are not ported. |

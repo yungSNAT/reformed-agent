@@ -2882,7 +2882,7 @@
     },
     "5f6be7f31bd7": {
       "disposition": "ported",
-      "notes": "Ported/superseded by Rust-native Microsoft Teams pipeline in crates/hermes-tools/src/teams_pipeline.rs, including Graph auth/download, meeting jobs, Teams sink writer, and tests.",
+      "notes": "Ported/superseded by Rust-native Microsoft Teams pipeline in crates/hermes-tools/src/teams_pipeline.rs (token acquisition, Graph REST requests, meeting jobs, Teams sink writer, and tests); unported upstream graph_auth.py/graph_client.py transport retries, 401 refresh, 429/5xx retries, streaming download_to_file, and 120 s skew remain tracked in rust-teams-pipeline-graph-behavior-follow-up.",
       "owner": "rust-runtime"
     },
     "5f91b1a48b06": {

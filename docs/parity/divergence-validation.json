@@ -1,6 +1,6 @@
 {
   "divergence_file": "docs/parity/intentional-divergence.json",
-  "generated_at_utc": "2026-12-01T17:08:17.147089+00:00",
+  "generated_at_utc": "2026-12-01T20:57:17.004794+00:00",
   "items": [
     {
       "errors": [],
@@ -284,6 +284,22 @@
       "review_date": "2027-02-28",
       "status": "approved",
       "ticket": 25,
+      "warnings": []
+    },
+    {
+      "errors": [],
+      "id": "rust-teams-pipeline-graph-behavior-follow-up",
+      "last_reviewed": "2026-12-01",
+      "matched_files": 2,
+      "matched_sample": [
+        "plugins/teams_pipeline/graph_auth.py",
+        "plugins/teams_pipeline/graph_client.py"
+      ],
+      "overdue": false,
+      "owner": "yungSNAT",
+      "review_date": "2027-03-01",
+      "status": "temporary",
+      "ticket": 3524,
       "warnings": []
     },
     {
@@ -576,7 +592,7 @@
   ],
   "summary": {
     "errors": 0,
-    "items": 25,
+    "items": 26,
     "local_paths": 4059,
     "review_overdue": 0,
     "unowned": 0,

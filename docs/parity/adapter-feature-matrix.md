@@ -1,6 +1,6 @@
 # Adapter Feature Matrix
 
-Generated: `2026-12-01T17:08:37.606988+00:00`
+Generated: `2026-12-01T20:57:37.441533+00:00`
 
 | Category | Name | Feature Flag | Status |
 | --- | --- | --- | --- |

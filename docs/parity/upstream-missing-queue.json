@@ -40,7 +40,7 @@
       "target_ticket_name": "GPAR-01 tests+CI parity"
     }
   ],
-  "generated_at_utc": "2026-12-01T18:42:52.924566+00:00",
+  "generated_at_utc": "2026-12-01T20:57:38.752547+00:00",
   "refs": {
     "baseline_start_sha": "a428f5344f777ccafe389c79d5b09384abef1437",
     "local_ref": "HEAD",
