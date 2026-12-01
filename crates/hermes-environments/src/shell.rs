@@ -68,17 +68,21 @@ pub(crate) fn read_command(path: &str, offset: Option<u64>, limit: Option<u64>) 
 }
 
 /// The POSIX `sh` script that writes its standard input, `len` bytes of it, to
-/// `path`. For a new or regular file the bytes go to a temporary file beside
-/// `path` and are renamed over it only once all `len` have arrived, so a cut
-/// connection leaves `path` as it was. `cp -p` gives the temporary file the
-/// mode of the file it replaces (and, as root, its owner) at the cost of one
-/// extra read of that file, as POSIX `sh` has no other way to copy a mode.
-/// When the rename fails, as over a single-file bind mount, the verified bytes
-/// are copied into `path` instead. A target that is not a regular file, such
-/// as `/dev/null` or a FIFO, or one with no room for a temporary file beside
-/// it (a read-only folder, a name near NAME_MAX), is written in place without
-/// the length check. The staging directory is removed when the script stops
-/// short, unless the shell itself is killed (SIGKILL).
+/// `path`. For a new or regular file the bytes go to `content` in a private
+/// (mode 700) staging directory `<path>.hermes-tmp.<pid>` beside `path` and are
+/// renamed over it only once all `len` have arrived, so a cut connection leaves
+/// `path` as it was. `cp -p` gives `content` the mode of the file it replaces
+/// (and, as root, its owner) at the cost of one extra read of that file, as
+/// POSIX `sh` has no other way to copy a mode. When the rename fails, as over a
+/// single-file bind mount, the verified bytes are copied into `path` instead.
+/// A target that is not a regular file, such as `/dev/null` or a FIFO, is
+/// written in place without the length check, as is any target when the
+/// staging directory cannot be made (a read-only folder, a name near NAME_MAX)
+/// or the copy into it fails (an unreadable target, a full disk, where the
+/// in-place write can cut the target short as it did before). If something
+/// named `<path>.hermes-tmp.<pid>` already exists, the write fails and touches
+/// nothing. The staging directory is removed when the script stops short,
+/// unless the shell itself is killed (SIGKILL).
 pub(crate) fn write_command(path: &str, len: usize) -> String {
     let path = quote_path(path);
     [
@@ -92,7 +96,8 @@ pub(crate) fn write_command(path: &str, len: usize) -> String {
         format!(
             r#"if ! (trap '' HUP INT TERM PIPE; mkdir -m 700 -- "$stage") 2>/dev/null; then
     trap 'exit 1' HUP INT TERM PIPE
-    [ -z "$stopped" ] && [ ! -e "$stage" ] && [ ! -L "$stage" ] || exit 1
+    [ -z "$stopped" ] || exit 1
+    if [ -e "$stage" ] || [ -L "$stage" ]; then echo "$stage already exists" >&2; exit 1; fi
     exec cat > {path}
 fi"#
         ),
@@ -323,7 +328,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let root = tempfile::tempdir().unwrap();
-        // The temporary file's suffix takes this name past NAME_MAX (255 bytes).
+        // The staging directory's suffix takes this name past NAME_MAX (255 bytes).
         let long = "a".repeat(250);
         std::fs::write(root.path().join(&long), "old").unwrap();
         assert_written(write_in(root.path(), None, &long, "new").await);
