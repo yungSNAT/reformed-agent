@@ -73,8 +73,16 @@ if [[ -z "${GITHUB_WEBHOOK_SECRET:-}" ]]; then
 fi
 
 cd "${REPO_ROOT}"
-CARGO_INSTALL_ROOT="${CARGO_HOME:-${HOME:+${HOME}/.cargo}}"
-if [[ -n "${CARGO_INSTALL_ROOT}" ]]; then
-  export PATH="${PATH}:${CARGO_INSTALL_ROOT}/bin"
+CARGO_COMMAND="${UPSTREAM_SYNC_CARGO:-}"
+if [[ ! -x "${CARGO_COMMAND}" ]]; then
+  CARGO_COMMAND="$(type -P cargo || true)"
 fi
-exec cargo run --locked -q -p hermes-upstream-sync -- "${ARGS[@]}"
+if [[ -z "${CARGO_COMMAND}" ]]; then
+  DEFAULT_CARGO_HOME=~/.cargo
+  CARGO_COMMAND="${CARGO_HOME:-${DEFAULT_CARGO_HOME}}/bin/cargo"
+fi
+if [[ ! -x "${CARGO_COMMAND}" ]]; then
+  echo "Cargo is unavailable at '${CARGO_COMMAND}'. Install Rust and rerun the launchd setup." >&2
+  exit 127
+fi
+exec "${CARGO_COMMAND}" run --locked -q -p hermes-upstream-sync -- "${ARGS[@]}"

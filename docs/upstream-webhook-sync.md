@@ -201,6 +201,8 @@ python3 scripts/upstream_webhook_sync.py worker \
 
 ## launchd Deployment (Recommended on macOS)
 
+Install the pinned Rust toolchain before setup. For an existing installation, rerun setup after pulling this change. Setup records Cargo's absolute path and its toolchain directories in the listener's plist, which launchd starts with a restricted environment.
+
 Single-command guided setup (recommended):
 
 ```bash
