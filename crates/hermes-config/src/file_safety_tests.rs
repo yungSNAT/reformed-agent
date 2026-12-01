@@ -246,6 +246,7 @@ fn refuses_every_long_path_prefix_but_a_drive() {
 
 #[test]
 fn reads_an_admin_share_on_this_computers_full_name_as_its_drive_path() {
+    let _lock = crate::managed_gateway::test_lock::lock();
     let previous = std::env::var_os("COMPUTERNAME");
     std::env::set_var("COMPUTERNAME", "FIXTURE-PC");
     let full = local_drive_spelling(r"\\fixture-pc.corp.example\C$\me\auth.json", true);
@@ -258,6 +259,32 @@ fn reads_an_admin_share_on_this_computers_full_name_as_its_drive_path() {
     assert_eq!(
         other,
         PathBuf::from(r"\\fixture-pc2.corp.example\C$\me\auth.json")
+    );
+}
+
+#[test]
+fn normalize_path_lexical_handles_dots_and_empty_paths() {
+    assert_eq!(
+        normalize_path_lexical(Path::new("a/./b/../c")),
+        PathBuf::from("a/c")
+    );
+    assert_eq!(normalize_path_lexical(Path::new("")), PathBuf::from("."));
+    assert_eq!(normalize_path_lexical(Path::new("./.")), PathBuf::from("."));
+    assert_eq!(
+        normalize_path_lexical(Path::new("/x/../..")),
+        PathBuf::from("/")
+    );
+}
+
+#[test]
+fn deny_key_strips_windows_long_drive_prefix_and_folds_case_when_requested() {
+    assert_eq!(
+        deny_key(Path::new(r"\\?\C:\Users\Me\Auth.json"), true),
+        r"c:\users\me\auth.json"
+    );
+    assert_eq!(
+        deny_key(Path::new("/tmp/Auth.json"), false),
+        "/tmp/Auth.json"
     );
 }
 

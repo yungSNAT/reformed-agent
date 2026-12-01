@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use hermes_core::{tool_schema, JsonSchema, TerminalBackend, ToolError, ToolHandler, ToolSchema};
 
 use std::collections::BinaryHeap;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::credential_guard::CredentialGuard;
@@ -137,35 +137,16 @@ impl RegexLikeProcFd {
 }
 
 fn expand_user_path(path: &str) -> Option<PathBuf> {
+    let home = || {
+        std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+    };
     if path == "~" {
-        return std::env::var_os("HOME").map(PathBuf::from);
+        return home();
     }
-    path.strip_prefix("~/").and_then(|rest| {
-        std::env::var_os("HOME").map(|home| {
-            let mut expanded = PathBuf::from(home);
-            expanded.push(rest);
-            expanded
-        })
-    })
-}
-
-fn clean_path(path: PathBuf) -> PathBuf {
-    let mut cleaned = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                cleaned.pop();
-            }
-            Component::Normal(part) => cleaned.push(part),
-            Component::RootDir | Component::Prefix(_) => cleaned.push(component.as_os_str()),
-        }
-    }
-    if cleaned.as_os_str().is_empty() {
-        PathBuf::from(".")
-    } else {
-        cleaned
-    }
+    path.strip_prefix("~/")
+        .and_then(|rest| home().map(|h| h.join(rest)))
 }
 
 /// Resolve file-tool paths the same way the Python tool facade did:
@@ -178,7 +159,7 @@ pub fn resolve_tool_path(
 ) -> PathBuf {
     let expanded = expand_user_path(input).unwrap_or_else(|| PathBuf::from(input));
     if expanded.is_absolute() {
-        return clean_path(expanded);
+        return hermes_config::file_safety::normalize_path_lexical(&expanded);
     }
 
     let base = live_cwd
@@ -186,7 +167,7 @@ pub fn resolve_tool_path(
         .map(Path::to_path_buf)
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_else(|| PathBuf::from("."));
-    clean_path(base.join(expanded))
+    hermes_config::file_safety::normalize_path_lexical(&base.join(expanded))
 }
 
 pub fn content_looks_like_internal_read_status(content: &str) -> bool {
@@ -199,23 +180,61 @@ pub fn content_looks_like_internal_read_status(content: &str) -> bool {
 /// Past this many entries a listing points to a glob search instead.
 const DIR_LISTING_MAX_ENTRIES: usize = 500;
 
+fn escape_listing_text(text: &str) -> String {
+    if text.chars().any(char::is_control) {
+        // Control characters in a header or entry name must not split one row across lines.
+        format!("{text:?}")
+    } else {
+        text.to_owned()
+    }
+}
+
+fn listing_truncation_notice(shown: usize, total: usize) -> String {
+    format!(
+        "\nShowing {shown} of {total} entries. Use search_files with target='files' and a glob to narrow it."
+    )
+}
+
+fn is_read_protected_path(path: &Path, guard: &CredentialGuard) -> bool {
+    guard.is_protected_file(path) || hermes_config::file_safety::read_block_error(path).is_some()
+}
+
+fn is_listing_entry_protected(
+    dir: &Path,
+    entry_path: &Path,
+    is_symlink: bool,
+    guard: &CredentialGuard,
+) -> bool {
+    is_read_protected_path(entry_path, guard)
+        || (is_symlink
+            && (std::fs::read_link(entry_path)
+                .is_ok_and(|target| is_read_protected_path(&dir.join(target), guard))
+                || std::fs::canonicalize(entry_path)
+                    .is_ok_and(|canonical| is_read_protected_path(&canonical, guard))))
+}
+
 /// `ls -la` for `path` when it is a directory on a local terminal (upstream
 /// `directory_listing`): directories first, then by name, capped at
 /// [`DIR_LISTING_MAX_ENTRIES`] and at the read budget in whole rows.
 fn local_directory_listing(path: &str) -> Option<String> {
     let dir = crate::credential_guard::local_write_path(Path::new(path))?;
     let entries = std::fs::read_dir(&dir).ok()?;
+    let guard = CredentialGuard::new();
     // The caller's guard judged the path as written; `.` or a link can lead into
     // a protected folder, which is then left to the backend's read to refuse.
-    if CredentialGuard::new().is_protected_file(&std::fs::canonicalize(&dir).ok()?) {
+    if is_read_protected_path(&std::fs::canonicalize(&dir).ok()?, &guard) {
         return None;
     }
-    // Count the whole directory, keeping only the first page in display order.
+    // Count the non-protected entries, keeping only the first page in display order.
     let mut first = BinaryHeap::with_capacity(DIR_LISTING_MAX_ENTRIES);
     let (mut total, mut dirs) = (0, 0);
-    let typed = entries
-        .flatten()
-        .filter_map(|e| Some((e.file_type().ok()?.is_dir(), e.file_name())));
+    let typed = entries.flatten().filter_map(|e| {
+        let file_type = e.file_type().ok()?;
+        if is_listing_entry_protected(&dir, &e.path(), file_type.is_symlink(), &guard) {
+            return None;
+        }
+        Some((file_type.is_dir(), e.file_name()))
+    });
     for (is_dir, name) in typed {
         let rank = (!is_dir, name.to_string_lossy().into_owned(), name);
         total += 1;
@@ -228,7 +247,7 @@ fn local_directory_listing(path: &str) -> Option<String> {
     }
     let mut listing = format!(
         "{}: {total} entries ({dirs} dirs, {} other). size  mtime  name",
-        dir.display(),
+        escape_listing_text(&dir.display().to_string()),
         total - dirs
     );
     let mut shown = 0;
@@ -247,10 +266,6 @@ fn local_directory_listing(path: &str) -> Option<String> {
             let target = target.map_or_else(|_| "?".into(), |t| t.display().to_string());
             name = format!("{name} -> {target}");
         }
-        if name.chars().any(char::is_control) {
-            // A newline in a name must not split one entry over two rows.
-            name = format!("{name:?}");
-        }
         let mtime = meta
             .modified()
             .ok()
@@ -261,18 +276,26 @@ fn local_directory_listing(path: &str) -> Option<String> {
                     .to_string()
             })
             .unwrap_or_default();
-        let row = format!("{:>10}  {mtime}  {name}", meta.len());
-        if listing.len() + 1 + row.len() > DEFAULT_MAX_READ_CHARS {
+        let row = format!(
+            "{:>10}  {mtime}  {}",
+            meta.len(),
+            escape_listing_text(&name)
+        );
+        let next_shown = shown + 1;
+        let notice_len = if next_shown < total {
+            listing_truncation_notice(next_shown, total).len()
+        } else {
+            0
+        };
+        if listing.len() + 1 + row.len() + notice_len > DEFAULT_MAX_READ_CHARS {
             break;
         }
         listing.push('\n');
         listing.push_str(&row);
-        shown += 1;
+        shown = next_shown;
     }
     if shown < total {
-        listing.push_str(&format!(
-            "\nShowing {shown} of {total} entries. Use search_files with target='files' and a glob to narrow it."
-        ));
+        listing.push_str(&listing_truncation_notice(shown, total));
     }
     Some(listing)
 }
@@ -316,6 +339,42 @@ fn tail_window<R: std::io::BufRead + std::io::Seek>(
     Ok(lines)
 }
 
+fn check_single_read_target(
+    target: &Path,
+    guard: &CredentialGuard,
+    device_label: &str,
+) -> Result<(), ToolError> {
+    if is_blocked_device_path(target) {
+        return Err(ToolError::ExecutionFailed(format!(
+            "Refusing to read device file '{device_label}'"
+        )));
+    }
+    if let Some(error) = hermes_config::file_safety::read_block_error(target) {
+        return Err(ToolError::ExecutionFailed(error));
+    }
+    guard.check_read_access(target)
+}
+
+fn check_read_path_access(path: &str, is_local: bool) -> Result<(), ToolError> {
+    let guard = CredentialGuard::new();
+    let raw = Path::new(path);
+    check_single_read_target(raw, &guard, path)?;
+    if is_local {
+        let Some(resolved) = crate::credential_guard::local_write_path(raw) else {
+            return Err(ToolError::ExecutionFailed(format!(
+                "Access denied: '{path}' cannot be verified across home directories"
+            )));
+        };
+        check_single_read_target(&resolved, &guard, path)?;
+        if let Ok(canonical) = std::fs::canonicalize(&resolved) {
+            check_single_read_target(&canonical, &guard, path)?;
+        }
+    } else if let Some(expanded) = expand_user_path(path) {
+        check_single_read_target(&expanded, &guard, path)?;
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // ReadFileHandler
 // ---------------------------------------------------------------------------
@@ -339,16 +398,10 @@ impl ToolHandler for ReadFileHandler {
             .and_then(|v| v.as_str())
             .ok_or_else(|| ToolError::InvalidParams("Missing 'path' parameter".into()))?;
 
-        if is_blocked_device_path(Path::new(path)) {
-            return Err(ToolError::ExecutionFailed(format!(
-                "Refusing to read device file '{}'",
-                path
-            )));
-        }
+        let is_local = crate::terminal_requirements::non_local_terminal_backend().is_none();
+        check_read_path_access(path, is_local)?;
 
-        CredentialGuard::new().check_read_access(Path::new(path))?;
-
-        if crate::terminal_requirements::non_local_terminal_backend().is_none() {
+        if is_local {
             let local_path = path.to_owned();
             let listing = tokio::task::spawn_blocking(move || local_directory_listing(&local_path));
             // The listing is best effort: if it cannot finish, the backend read answers.
@@ -367,8 +420,7 @@ impl ToolHandler for ReadFileHandler {
         let content = if let Some(n) = tail {
             let page = n.min(limit.unwrap_or(u64::MAX));
             let max_chars = unbounded.then_some(DEFAULT_MAX_READ_CHARS);
-            let local = crate::terminal_requirements::non_local_terminal_backend()
-                .is_none()
+            let local = is_local
                 .then(|| crate::credential_guard::local_write_path(Path::new(path)))
                 .flatten();
             let window = if let Some(file) = local {
@@ -1751,3 +1803,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "file_read_guard_tests.rs"]
+mod read_guard_tests;

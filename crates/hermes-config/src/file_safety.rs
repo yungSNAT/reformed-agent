@@ -4,9 +4,7 @@
 //! the terminal tool can still read these files.
 
 use std::net::IpAddr;
-use std::path::{Path, PathBuf, MAIN_SEPARATOR};
-
-use crate::context_references::normalize_path_lexical;
+use std::path::{Component, Path, PathBuf, MAIN_SEPARATOR};
 
 /// Project env files, refused anywhere on disk; `.env.example` stays readable.
 const PROJECT_ENV_NAMES: &[&str] = &[
@@ -101,16 +99,31 @@ const PROC_SUFFIXES: &[&str] = &[
     "/pagemap",
 ];
 
+/// Fold `.` and `..` out of `path` lexically without following symlinks.
+pub fn normalize_path_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir => out.push(component.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                let _ = out.pop();
+            }
+            Component::Normal(seg) => out.push(seg),
+        }
+    }
+    if out.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        out
+    }
+}
+
 /// `Some("Access denied: ...")` when reading `path` could hang or expose a process
 /// file, a Hermes credential store, the skills hub cache or a project `.env` file.
-pub(crate) fn read_block_error(path: &Path) -> Option<String> {
+pub fn read_block_error(path: &Path) -> Option<String> {
     let fold_case = cfg!(any(windows, target_os = "macos"));
-    read_block_error_in(
-        path,
-        &hermes_config::hermes_home(),
-        cfg!(windows),
-        fold_case,
-    )
+    read_block_error_in(path, &crate::paths::hermes_home(), cfg!(windows), fold_case)
 }
 
 /// `fold_case`: the default file system ignores case (Windows and macOS), so
@@ -234,8 +247,8 @@ fn resolve(path: &Path) -> PathBuf {
 }
 
 fn is_device_path(path: &Path) -> bool {
-    let path = path.to_string_lossy();
-    DEVICE_PATHS.contains(&&*path)
+    let path = path.to_string_lossy().replace('\\', "/");
+    DEVICE_PATHS.contains(&path.as_str())
         || (path.starts_with("/proc/") && PROC_SUFFIXES.iter().any(|s| path.ends_with(s)))
 }
 
