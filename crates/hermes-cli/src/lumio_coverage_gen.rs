@@ -449,10 +449,16 @@ async fn interactive_setup_persists_only_a_successful_exchange() {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     if let Ok(case) = env::var(CHILD_CASE) {
+        let expected = match case.as_str() {
+            "accepted" => true,
+            "rejected" => false,
+            _ => unreachable!("only declared fixture cases are passed to the child"),
+        };
         assert_loopback_service();
         let (home, config) = isolated_paths();
+        assert!(!home.exists(), "the fixture profile starts empty");
         let configured = setup(None, false).await.unwrap();
-        assert_eq!(configured, case == "accepted");
+        assert_eq!(configured, expected);
         if configured {
             let stored = load_token().expect("successful setup saves the fixture account");
             assert!(
@@ -461,15 +467,19 @@ async fn interactive_setup_persists_only_a_successful_exchange() {
             );
             assert_eq!(stored.username, "Shawshank fixture");
             assert_eq!(stored.base_url, API_OVERRIDE);
-            assert!(home.join(".env").is_file());
             assert_eq!(
                 fs::read_to_string(config).unwrap(),
                 model_yaml(API_OVERRIDE, LUMIO_DEFAULT_MODEL)
             );
+            let mut names: Vec<_> = fs::read_dir(&home)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort_unstable();
+            assert_eq!(names, [".env", "config.yaml", "lumio.json"]);
+            assert!(home.join(".env").is_file());
         } else {
-            assert!(!token_path().exists());
-            assert!(!home.join(".env").exists());
-            assert!(!config.exists());
+            assert!(!home.exists() || fs::read_dir(home).unwrap().next().is_none());
         }
         println!("\n{DONE}");
         return;
@@ -513,10 +523,16 @@ async fn interactive_setup_persists_only_a_successful_exchange() {
             home.path(),
             &service,
         );
-        callback.query_pairs_mut().append_pair("code", "fixture-code");
+        callback
+            .query_pairs_mut()
+            .append_pair("code", "fixture-code");
         let response = client.get(callback).send().await.unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::OK);
         assert!(response.text().await.unwrap().contains(expected_page));
         child.finish();
+        assert_eq!(
+            service.received_requests().await.unwrap().len(),
+            1 + usize::from(case == "accepted")
+        );
     }
 }
