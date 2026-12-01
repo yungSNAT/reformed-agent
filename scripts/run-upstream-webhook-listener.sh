@@ -68,6 +68,13 @@ if [[ "${BACKEND}" != "sqlite" ]]; then
   exit 2
 fi
 ARGS+=(--sqlite-path "${SQLITE_PATH}")
+if [[ -z "${GITHUB_WEBHOOK_SECRET:-}" ]]; then
+  ARGS+=(--allow-unsigned)
+fi
 
 cd "${REPO_ROOT}"
-exec python3 "${REPO_ROOT}/scripts/upstream_webhook_sync.py" "${ARGS[@]}"
+CARGO_INSTALL_ROOT="${CARGO_HOME:-${HOME:+${HOME}/.cargo}}"
+if [[ -n "${CARGO_INSTALL_ROOT}" ]]; then
+  export PATH="${PATH}:${CARGO_INSTALL_ROOT}/bin"
+fi
+exec cargo run --locked -q -p hermes-upstream-sync -- "${ARGS[@]}"

@@ -15,12 +15,13 @@ SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 
 @unittest.skipUnless(os.name == "posix", "launchd wrappers require Bash")
 class WebhookLaunchdTests(unittest.TestCase):
-    def test_wrappers_refuse_retired_backends_before_starting_python(self):
+    def test_wrappers_refuse_retired_backends_before_starting_a_runtime(self):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch).resolve()
-            python = root / "python3"
-            python.write_text('#!/bin/sh\n: > "${0%/*}/python.called"\n')
-            python.chmod(0o700)
+            for name in ("python3", "cargo"):
+                executable = root / name
+                executable.write_text('#!/bin/sh\n: > "${0%/*}/${0##*/}.called"\n')
+                executable.chmod(0o700)
             env = {
                 "PATH": f"{root}{os.pathsep}{os.defpath}",
                 "REPO_ROOT": str(root),
@@ -37,7 +38,41 @@ class WebhookLaunchdTests(unittest.TestCase):
                         )
                         self.assertEqual(result.returncode, 2, result.stderr)
                         self.assertIn("expected sqlite", result.stderr)
-                        self.assertFalse((root / "python.called").exists())
+                        self.assertFalse((root / "python3.called").exists())
+                        self.assertFalse((root / "cargo.called").exists())
+
+    def test_listener_runs_rust_from_the_repository(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch).resolve()
+            cargo_home = root / "fixture cargo home"
+            cargo = cargo_home / "bin" / "cargo"
+            cargo.parent.mkdir(parents=True)
+            cargo.write_text('#!/bin/sh\nprintf "%s\\n" "$PWD" "$@"\nexit 37\n')
+            cargo.chmod(0o700)
+            for name in ("dirname", "hostname"):
+                (root / name).symlink_to(shutil.which(name))
+            env = {
+                "PATH": str(root),
+                "CARGO_HOME": str(cargo_home),
+                "REPO_ROOT": str(root),
+                "UPSTREAM_SYNC_ENV_FILE": str(root / "unused"),
+                "UPSTREAM_SYNC_SQLITE_PATH": str(root / "queue with spaces.sqlite"),
+            }
+            wrapper = SCRIPTS / "run-upstream-webhook-listener.sh"
+            for secret in ("", "fixture-secret"):
+                with self.subTest(signed=bool(secret)):
+                    result = subprocess.run(
+                        [shutil.which("bash"), str(wrapper)], env={**env, "GITHUB_WEBHOOK_SECRET": secret},
+                        capture_output=True, text=True, timeout=15, check=False,
+                    )
+                    self.assertEqual(result.returncode, 37, result.stderr)
+                    command = result.stdout.splitlines()
+                    self.assertEqual(command[:8], [
+                        str(root), "run", "--locked", "-q", "-p", "hermes-upstream-sync", "--", "listen",
+                    ])
+                    self.assertEqual(command[command.index("--sqlite-path") + 1], env["UPSTREAM_SYNC_SQLITE_PATH"])
+                    self.assertEqual("--allow-unsigned" in command, not secret)
+                    self.assertNotIn("fixture-secret", result.stdout)
 
     def test_guided_setup_preserves_literal_overrides(self):
         with tempfile.TemporaryDirectory() as scratch:
