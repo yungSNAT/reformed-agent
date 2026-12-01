@@ -120,3 +120,31 @@ fn add_resource_uploads_a_virtualenv_named_env() {
     std::fs::write(venv.join("pyvenv.cfg"), "home = /usr/bin\n").expect("write cfg");
     assert_eq!(zipped_names(&venv), ["pyvenv.cfg"]);
 }
+
+#[test]
+fn add_resource_zip_of_the_root_home_leaves_out_every_profiles_stores() {
+    let _lock = config_io::TEST_ENV_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let previous = std::env::var_os("HERMES_HOME");
+    std::env::set_var("HERMES_HOME", tmp.path());
+    for file in [
+        "SOUL.md",
+        "auth.json",
+        "profiles/work/SOUL.md",
+        "profiles/work/auth.json",
+        "profiles/other/mcp_auth.json",
+        "profiles/other/auth/tokens.json",
+    ] {
+        let path = tmp.path().join(file);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(path, "fixture").expect("write");
+    }
+    let names = zipped_names(tmp.path());
+    match previous {
+        Some(home) => std::env::set_var("HERMES_HOME", home),
+        None => std::env::remove_var("HERMES_HOME"),
+    }
+    assert_eq!(names, ["SOUL.md", "profiles/work/SOUL.md"]);
+}

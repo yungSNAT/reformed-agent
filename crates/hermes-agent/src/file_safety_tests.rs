@@ -277,3 +277,45 @@ fn a_directory_with_a_project_env_name_is_allowed() {
     std::fs::create_dir_all(&venv).expect("venv");
     allowed(&fx, &venv);
 }
+
+fn check_in(home: &Path, path: &Path) -> Option<String> {
+    read_block_error_in(path, home, cfg!(windows), FOLD_CASE)
+}
+
+#[test]
+fn refuses_the_roots_and_a_siblings_stores_whilst_a_profile_is_active() {
+    let fx = fixture();
+    let active = fx.home.join("profiles").join("work");
+    std::fs::create_dir_all(&active).expect("active profile");
+    for relative in [
+        "auth.json",
+        "profiles/other/auth.json",
+        "profiles/other/auth/tokens.json",
+    ] {
+        let path = touch(&home_path(&fx.home, relative)).to_path_buf();
+        let error = check_in(&active, &path);
+        assert!(
+            error.is_some_and(|e| e.contains("credential store")),
+            "{relative}"
+        );
+    }
+    let notes = touch(&fx.home.join("profiles").join("other").join("SOUL.md")).to_path_buf();
+    assert_eq!(check_in(&active, &notes), None);
+}
+
+#[test]
+fn refuses_every_profiles_stores_whilst_the_root_is_active() {
+    let fx = fixture();
+    for relative in [
+        "profiles/work/auth.json",
+        "profiles/other/mcp_auth.json",
+        "profiles/other/weixin/accounts/fixture.json",
+    ] {
+        let path = touch(&home_path(&fx.home, relative)).to_path_buf();
+        let error = check_in(&fx.home, &path);
+        assert!(
+            error.is_some_and(|e| e.contains("credential store")),
+            "{relative}"
+        );
+    }
+}
