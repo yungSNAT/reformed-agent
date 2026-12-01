@@ -69,6 +69,8 @@ struct ProcessSession {
     status: Arc<Mutex<ProcessStatus>>,
     output: Arc<Mutex<String>>,
     stdin: Arc<AsyncMutex<Option<ChildStdin>>>,
+    #[cfg(target_os = "macos")]
+    pty: bool,
 }
 
 #[derive(Clone, Default)]
@@ -205,11 +207,16 @@ impl LocalBackend {
     }
 
     fn read_output_snapshot(session: &ProcessSession) -> String {
-        session
+        let output = session
             .output
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .clone()
+            .clone();
+        #[cfg(target_os = "macos")]
+        if session.pty {
+            return strip_pty_eof_echo(output);
+        }
+        output
     }
 
     fn process_summary(session: &ProcessSession) -> Value {
@@ -317,6 +324,7 @@ impl LocalBackend {
         stdin_payload: Option<Vec<u8>>,
         spawn_label: &str,
         timeout_label: &str,
+        pty: bool,
     ) -> Result<CommandOutput, AgentError> {
         let (child, tree) = process_tree::spawn(&mut cmd)
             .map_err(|e| AgentError::Io(format!("Failed to spawn {spawn_label}: {e}")))?;
@@ -368,9 +376,18 @@ impl LocalBackend {
                     Self::finish_or_abort_reader(handle).await;
                 }
                 child_guard.disarm();
+                let stdout = Self::decode_output(&stdout);
+                #[cfg(target_os = "macos")]
+                let stdout = if pty {
+                    strip_pty_eof_echo(stdout)
+                } else {
+                    stdout
+                };
+                #[cfg(not(target_os = "macos"))]
+                let _ = pty;
                 Ok(CommandOutput {
                     exit_code: status.code().unwrap_or(-1),
-                    stdout: Self::decode_output(&stdout),
+                    stdout,
                     stderr: Self::decode_output(&stderr),
                 })
             }
@@ -427,6 +444,21 @@ async fn write_resolved_file(
     .await
     .map_err(|error| AgentError::Io(format!("Failed to write file '{requested}': {error}")))?
     .map_err(|error| AgentError::Io(format!("Failed to write file '{requested}': {error}")))
+}
+
+/// Apple's `script` sends `VEOF` (`^D`) to the PTY master when stdin reaches
+/// EOF, which the macOS TTY driver echoes as `^D\x08\x08` on canonical PTYs.
+/// Drop that single echoed EOF marker from PTY output.
+#[cfg(any(target_os = "macos", test))]
+fn strip_pty_eof_echo(output: String) -> String {
+    const EOF_ECHO: &str = "^D\x08\x08";
+    let Some(pos) = output.find(EOF_ECHO) else {
+        return output;
+    };
+    let mut cleaned = String::with_capacity(output.len() - EOF_ECHO.len());
+    cleaned.push_str(&output[..pos]);
+    cleaned.push_str(&output[pos + EOF_ECHO.len()..]);
+    cleaned
 }
 
 /// `script` running `script_body` in a pseudo-terminal under `sh -c`, as
@@ -504,6 +536,7 @@ impl TerminalBackend for LocalBackend {
                         None,
                         "PTY command",
                         "PTY command",
+                        true,
                     )
                     .await;
             }
@@ -549,7 +582,7 @@ impl TerminalBackend for LocalBackend {
 
         if !background {
             return self
-                .collect_foreground_child(cmd, timeout_secs, None, "command", "Command")
+                .collect_foreground_child(cmd, timeout_secs, None, "command", "Command", false)
                 .await;
         }
 
@@ -574,24 +607,31 @@ impl TerminalBackend for LocalBackend {
                 status: status.clone(),
                 output: output.clone(),
                 stdin,
+                #[cfg(target_os = "macos")]
+                pty,
             };
             self.background_processes
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(session_id.clone(), session);
 
-            if let Some(stdout) = child.stdout.take() {
-                let output = output.clone();
-                tokio::spawn(async move {
-                    Self::read_stream_to_buffer(stdout, output, max_output_chars).await;
-                });
-            }
-            if let Some(stderr) = child.stderr.take() {
-                let output = output.clone();
-                tokio::spawn(async move {
-                    Self::read_stream_to_buffer(stderr, output, max_output_chars).await;
-                });
-            }
+            let readers: Vec<_> = [
+                child.stdout.take().map(|stdout| {
+                    let output = output.clone();
+                    tokio::spawn(async move {
+                        Self::read_stream_to_buffer(stdout, output, max_output_chars).await;
+                    })
+                }),
+                child.stderr.take().map(|stderr| {
+                    let output = output.clone();
+                    tokio::spawn(async move {
+                        Self::read_stream_to_buffer(stderr, output, max_output_chars).await;
+                    })
+                }),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
 
             tokio::spawn(async move {
                 let _script_file = script_file;
@@ -606,7 +646,13 @@ impl TerminalBackend for LocalBackend {
                 };
                 #[cfg(not(unix))]
                 drop(signal_lock);
-                match child.wait().await {
+                let waited = child.wait().await;
+                #[cfg(unix)]
+                drop(_signalling);
+                for handle in readers {
+                    Self::finish_or_abort_reader(handle).await;
+                }
+                match waited {
                     Ok(exit) => {
                         let mut guard = status.lock().unwrap_or_else(|e| e.into_inner());
                         guard.exited = true;
@@ -715,6 +761,7 @@ impl TerminalBackend for LocalBackend {
                         Some(stdin_owned.as_bytes().to_vec()),
                         "PTY command",
                         "PTY command",
+                        true,
                     )
                     .await;
             }
@@ -744,6 +791,7 @@ impl TerminalBackend for LocalBackend {
             Some(stdin_owned.into_bytes()),
             "command",
             "Command",
+            false,
         )
         .await
     }

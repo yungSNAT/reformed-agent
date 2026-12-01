@@ -1848,3 +1848,59 @@ async fn test_write_file_refuses_leaf_symlink() {
     assert!(err_tool.to_string().contains("symlink"), "{err_tool}");
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched");
 }
+
+#[test]
+fn strip_pty_eof_echo_removes_at_most_one_marker() {
+    assert_eq!(strip_pty_eof_echo("x=1\r\n".to_string()), "x=1\r\n");
+    assert_eq!(
+        strip_pty_eof_echo("^D\x08\x08x=1 shell=[/bin/sh]\r\n".to_string()),
+        "x=1 shell=[/bin/sh]\r\n"
+    );
+    assert_eq!(
+        strip_pty_eof_echo("\r\n^D\x08\x08x=1\r\n".to_string()),
+        "\r\nx=1\r\n"
+    );
+    assert_eq!(
+        strip_pty_eof_echo("^D\x08\x08mid^D\x08\x08".to_string()),
+        "mid^D\x08\x08"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_pty_cat_and_background_eof_have_no_eof_echo() {
+    let backend = LocalBackend::new(10, 1_048_576);
+
+    let fg_null = backend
+        .execute_command("cat", Some(10), None, false, true)
+        .await
+        .unwrap();
+    assert_eq!(fg_null.exit_code, 0, "{fg_null:?}");
+    assert_eq!(fg_null.stdout, "", "{fg_null:?}");
+
+    let fg_stdin = backend
+        .execute_command_with_stdin("cat", Some(10), None, false, true, Some("pty-fg-line\n"))
+        .await
+        .unwrap();
+    assert_eq!(fg_stdin.exit_code, 0, "{fg_stdin:?}");
+    assert!(fg_stdin.stdout.contains("pty-fg-line"), "{fg_stdin:?}");
+    assert!(!fg_stdin.stdout.contains("^D\x08\x08"), "{fg_stdin:?}");
+
+    let started = backend
+        .execute_command("cat", Some(10), None, true, true)
+        .await
+        .unwrap();
+    let payload: Value = serde_json::from_str(&started.stdout).expect("valid start payload");
+    let session_id = payload["session_id"].as_str().expect("session_id");
+    backend
+        .write_process_stdin(session_id, "pty-bg-line\n")
+        .await
+        .unwrap();
+    backend.close_process_stdin(session_id).await.unwrap();
+    let waited = backend.wait_process(session_id, Some(10)).await.unwrap();
+    assert_eq!(waited["status"], "exited", "{waited}");
+    assert_eq!(waited["exit_code"], 0, "{waited}");
+    let output = waited["output"].as_str().unwrap_or_default();
+    assert!(output.contains("pty-bg-line"), "{waited}");
+    assert!(!output.contains("^D\x08\x08"), "{waited}");
+}
