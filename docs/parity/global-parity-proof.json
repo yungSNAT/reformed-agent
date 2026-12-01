@@ -230,7 +230,7 @@
       "unverified_cases": 0
     }
   },
-  "generated_at_utc": "2026-12-01T17:16:18.925280+00:00",
+  "generated_at_utc": "2026-12-01T18:45:01.285500+00:00",
   "gpar_completion": {
     "GPAR-01": true,
     "GPAR-02": true,
@@ -498,22 +498,22 @@
     }
   },
   "sources": {
-    "adapter_matrix": "docs\\parity\\adapter-feature-matrix.json",
-    "behavioral_diff": "docs\\parity\\behavioral-similarity-diff.json",
-    "deep_problem_solving_diff": "docs\\parity\\deep-problem-solving-diff.json",
-    "divergence_validation": "docs\\parity\\divergence-validation.json",
-    "intent_mapping": "docs\\parity\\test-intent-mapping.json",
-    "parity_matrix": "docs\\parity\\parity-matrix.json",
-    "patch_queue": "docs\\parity\\upstream-missing-queue.json",
-    "shared_diff_classification": "docs\\parity\\shared-different-classification.json",
-    "sota_harness_matrix": "docs\\parity\\sota-harness-matrix.json",
-    "test_coverage_audit": "docs\\parity\\test-coverage-audit.json",
-    "thresholds": "docs\\parity\\global-parity-thresholds.json",
-    "workstream_status": "docs\\parity\\workstream-status.json"
+    "adapter_matrix": "docs/parity/adapter-feature-matrix.json",
+    "behavioral_diff": "docs/parity/behavioral-similarity-diff.json",
+    "deep_problem_solving_diff": "docs/parity/deep-problem-solving-diff.json",
+    "divergence_validation": "docs/parity/divergence-validation.json",
+    "intent_mapping": "docs/parity/test-intent-mapping.json",
+    "parity_matrix": "docs/parity/parity-matrix.json",
+    "patch_queue": "docs/parity/upstream-missing-queue.json",
+    "shared_diff_classification": "docs/parity/shared-different-classification.json",
+    "sota_harness_matrix": "docs/parity/sota-harness-matrix.json",
+    "test_coverage_audit": "docs/parity/test-coverage-audit.json",
+    "thresholds": "docs/parity/global-parity-thresholds.json",
+    "workstream_status": "docs/parity/workstream-status.json"
   },
   "test_coverage_audit_summary": {
     "audit_gate": {
-      "advisory_gaps": 10,
+      "advisory_gaps": 9,
       "critical_gaps": 0,
       "pass": true
     },
@@ -527,7 +527,7 @@
       "divergence_review_overdue": 0,
       "divergence_unowned": 0,
       "missing_rust_test_refs": 0,
-      "queue_pending": 1,
+      "queue_pending": 0,
       "queue_total": 1,
       "test_intent_mapping_ratio": 1.0,
       "test_intents_mapped": 10,

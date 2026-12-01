@@ -4,7 +4,7 @@
 
 - Audit gate: **PASS**
 - Critical gaps: `0`
-- Advisory gaps: `10`
+- Advisory gaps: `9`
 
 ## Summary
 
@@ -18,7 +18,7 @@
 | `coverage_manifest_deferred_entries` | 140 |
 | `coverage_manifest_not_rechecked_entries` | 332 |
 | `missing_rust_test_refs` | 0 |
-| `queue_pending` | 1 |
+| `queue_pending` | 0 |
 | `queue_total` | 1 |
 | `test_intents_total` | 10 |
 | `test_intents_mapped` | 10 |
@@ -52,7 +52,6 @@
 
 ## Advisory Gaps
 
-- `upstream_queue_pending`: upstream missing queue has pending rows; queue closure is enforced by global parity thresholds
 - `coverage_manifest_deferred`: docs/parity/python-test-suite-coverage.json has rows deferred without Rust test coverage
 - `coverage_manifest_not_rechecked`: docs/parity/python-test-suite-coverage.json has rows whose upstream file changed after their Rust tests were cited, so they do not count as covered
 - `coverage_manifest_deferred`: docs/parity/hermes-cli-test-coverage.json has rows deferred without Rust test coverage

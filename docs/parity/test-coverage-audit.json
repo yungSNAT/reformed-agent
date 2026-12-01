@@ -1,11 +1,6 @@
 {
   "advisory_gaps": [
     {
-      "kind": "upstream_queue_pending",
-      "message": "upstream missing queue has pending rows; queue closure is enforced by global parity thresholds",
-      "pending": 1
-    },
-    {
       "count": 44,
       "kind": "coverage_manifest_deferred",
       "message": "docs/parity/python-test-suite-coverage.json has rows deferred without Rust test coverage"
@@ -55,7 +50,7 @@
     }
   ],
   "audit_gate": {
-    "advisory_gaps": 10,
+    "advisory_gaps": 9,
     "critical_gaps": 0,
     "pass": true
   },
@@ -728,7 +723,7 @@
     "divergence_review_overdue": 0,
     "divergence_unowned": 0,
     "missing_rust_test_refs": 0,
-    "queue_pending": 1,
+    "queue_pending": 0,
     "queue_total": 1,
     "test_intent_mapping_ratio": 1.0,
     "test_intents_mapped": 10,
