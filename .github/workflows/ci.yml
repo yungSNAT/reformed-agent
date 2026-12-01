@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -374,4 +374,4 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Native tests
-        run: cargo test --locked --no-fail-fast -p hermes-config -p hermes-environments -p hermes-mcp -p hermes-parity-tools
+        run: cargo test --locked --no-fail-fast -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools
