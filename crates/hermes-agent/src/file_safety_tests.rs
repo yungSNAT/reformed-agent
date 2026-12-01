@@ -344,6 +344,29 @@ fn refuses_the_roots_and_a_siblings_stores_whilst_the_active_profile_folder_link
 }
 
 #[test]
+fn refuses_the_roots_and_a_siblings_stores_whilst_the_home_is_spelt_through_a_dot_dot() {
+    let fx = fixture();
+    let work = fx.home.join("profiles").join("work");
+    std::fs::create_dir_all(&work).expect("work profile");
+    std::fs::create_dir_all(fx.home.join("profiles").join("other")).expect("other profile");
+    let spelt = work.join("..").join("other");
+    for relative in [
+        "auth.json",
+        "profiles/work/auth.json",
+        "profiles/other/auth.json",
+    ] {
+        let path = touch(&home_path(&fx.home, relative)).to_path_buf();
+        let error = check_in(&spelt, &path);
+        assert!(
+            error.is_some_and(|e| e.contains("credential store")),
+            "{relative}"
+        );
+    }
+    let notes = touch(&fx.home.join("profiles").join("other").join("SOUL.md")).to_path_buf();
+    assert_eq!(check_in(&spelt, &notes), None);
+}
+
+#[test]
 fn refuses_every_credential_name_in_each_home_whilst_a_profile_is_active() {
     let fx = fixture();
     let active = fx.home.join("profiles").join("work");
