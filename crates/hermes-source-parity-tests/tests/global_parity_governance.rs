@@ -710,3 +710,57 @@ fn test_ci_and_release_profiles_share_the_functional_policy() {
         );
     }
 }
+
+#[test]
+fn test_teams_pipeline_graph_divergence_separates_language_from_unported_behaviors() {
+    let payload = read_json("docs/parity/intentional-divergence.json");
+    let items = payload["items"].as_array().expect("items should be array");
+    let find = |id: &str| {
+        items
+            .iter()
+            .position(|item| item["id"].as_str() == Some(id))
+            .unwrap_or_else(|| panic!("missing divergence entry: {id}"))
+    };
+
+    let follow_up_idx = find("rust-teams-pipeline-graph-behavior-follow-up");
+    let language_idx = find("rust-teams-pipeline-graph-parity");
+    assert!(
+        follow_up_idx < language_idx,
+        "temporary follow-up must precede language-level entry so surface gate attributes graph_* files to follow-up"
+    );
+
+    let follow_up = &items[follow_up_idx];
+    assert_eq!(follow_up["status"].as_str(), Some("temporary"));
+    let expected_paths = vec![
+        Value::String("plugins/teams_pipeline/graph_auth.py".into()),
+        Value::String("plugins/teams_pipeline/graph_client.py".into()),
+    ];
+    assert_eq!(follow_up["path_prefixes"].as_array(), Some(&expected_paths));
+    let follow_up_rationale = follow_up["rationale"].as_str().unwrap_or_default();
+    for needle in [
+        "transport retries",
+        "401",
+        "429/5xx",
+        "download_to_file",
+        "120 s",
+        "60 s",
+    ] {
+        assert!(
+            follow_up_rationale.contains(needle),
+            "follow-up rationale must name unported behavior `{needle}`"
+        );
+    }
+
+    let language = &items[language_idx];
+    assert_eq!(language["status"].as_str(), Some("approved"));
+    assert_eq!(language["path_prefixes"].as_array(), Some(&expected_paths));
+    let language_rationale = language["rationale"].as_str().unwrap_or_default();
+    assert!(
+        language_rationale.contains("rust-teams-pipeline-graph-behavior-follow-up"),
+        "language-level divergence must cross-reference the unported follow-up entry"
+    );
+    assert!(
+        language_rationale.contains("does not claim behavioural equivalence"),
+        "language-level divergence must disclaim behavioural equivalence for unported features"
+    );
+}

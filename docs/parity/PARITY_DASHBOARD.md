@@ -1,19 +1,19 @@
 # Parity Dashboard
 
-_Generated from source artifacts: `2026-12-01T18:45:01.285500+00:00`_
+_Generated from source artifacts: `2026-12-01T20:57:39.247310+00:00`_
 
 ## Snapshot
 
 - Upstream target: `upstream/parity-reference` @ `a428f5344f777ccafe389c79d5b09384abef1437`
-- Workstream snapshot generated: `2026-12-02T02:36:39+11:00`
-- Parity matrix generated: `2026-12-01T17:08:15.086436+00:00`
-- Queue snapshot generated: `2026-12-01T18:42:52.924566+00:00`
-- Proof snapshot generated: `2026-12-01T18:45:01.285500+00:00`
+- Workstream snapshot generated: `2026-12-02T06:06:00+11:00`
+- Parity matrix generated: `2026-12-01T20:57:15.591490+00:00`
+- Queue snapshot generated: `2026-12-01T20:57:38.752547+00:00`
+- Proof snapshot generated: `2026-12-01T20:57:39.247310+00:00`
 
 ## Gate Status
 
 - Release gate: **FAIL**
-- CI/tree-drift gate: **PASS**
+- CI functional gate: **PASS**
 - Test coverage audit: **PASS**
 - SOTA harness matrix: **PASS**
 - Behavioral similarity diff: **PASS**
@@ -83,10 +83,10 @@ _Generated from source artifacts: `2026-12-01T18:45:01.285500+00:00`_
 | Metric | Value |
 | --- | ---: |
 | commits_behind | 1 |
-| commits_ahead | 2172 |
+| commits_ahead | 2174 |
 | upstream_patch_missing | 1 |
 | upstream_patch_represented | 0 |
-| local_patch_unique | 1903 |
+| local_patch_unique | 1905 |
 | files_only_upstream | 26165 |
 | files_only_local | 2358 |
 | files_shared_identical | 547 |
