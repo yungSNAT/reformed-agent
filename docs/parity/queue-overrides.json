@@ -4854,6 +4854,11 @@
       "notes": "Upstream installer managed-clone reset is shell/PowerShell installer behavior; Hermes Ultra release/install flow is Rust-first and handled by local installer scripts outside the Rust runtime queue.",
       "owner": "rust-runtime"
     },
+    "a428f5344f777ccafe389c79d5b09384abef1437": {
+      "disposition": "superseded",
+      "notes": "Not carried: upstream fixes Python curses raw ESC/arrow-sequence decoding in hermes_cli/curses_ui.py, plugins_cmd_toggle.py and sessions_cmd_browse.py. Rust's terminal checklist (crates/hermes-cli/src/checklist.rs) uses crossterm::event::read(), whilst `hermes plugins` toggle and `hermes sessions browse` use numbered read_line prompts and a table output rather than Python curses.",
+      "owner": "rust-runtime"
+    },
     "a488fcf107d1c61400db4274c0baf357b908c772": {
       "disposition": "superseded",
       "notes": "Upstream Electron/React/Tauri desktop delta is superseded by Hermes Ultra Rust-first CLI/TUI/gateway/dashboard surfaces; this repo intentionally does not ship apps/desktop or the bootstrap installer as runtime products.",

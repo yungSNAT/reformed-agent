@@ -456,14 +456,14 @@ fn assert_deferred_row_is_explained(source: &str, row: &Value) {
     );
 }
 
-/// Deferred rows allowed at the v0.23.2 pin. Each count must equal the rows left deferred:
+/// Deferred rows allowed at the v0.23.5 pin. Each count must equal the rows left deferred:
 /// a change that resolves rows lowers its number here, and one that raises a number is a
 /// governance change reviewers see in this file.
 const DEFERRED_SHARED_DIFF: u64 = 22;
 const DEFERRED_MANIFEST_ROWS: [(&str, u64); 3] = [
-    ("python-test-suite-coverage.json", 46),
-    ("hermes-cli-test-coverage.json", 36),
-    ("ui-tui-source-coverage.json", 59),
+    ("python-test-suite-coverage.json", 44),
+    ("hermes-cli-test-coverage.json", 35),
+    ("ui-tui-source-coverage.json", 61),
 ];
 
 #[test]
@@ -520,7 +520,7 @@ fn test_deferred_rows_are_explained_and_match_the_ratchet() {
 /// a recheck removes the field and lowers its number here. A re-pin's review sets the field:
 /// nothing here detects a covered row whose upstream file changes after that.
 const NOT_RECHECKED_MANIFEST_ROWS: [(&str, u64); 3] = [
-    ("python-test-suite-coverage.json", 131),
+    ("python-test-suite-coverage.json", 126),
     ("hermes-cli-test-coverage.json", 110),
     ("ui-tui-source-coverage.json", 96),
 ];
