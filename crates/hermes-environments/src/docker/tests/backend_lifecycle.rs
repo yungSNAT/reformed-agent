@@ -248,4 +248,25 @@ async fn verify_docker_backend() {
     }
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     assert!(!std::path::Path::new("survived").exists());
+
+    // With `docker` gone, each operation fails with its own message. The
+    // container is cached, so none of them needs `docker` to find it.
+    std::fs::remove_file("docker").unwrap();
+    let (read, write_in_folder, write, exists) = tokio::join!(
+        backend.read_file("f", None, None),
+        backend.write_file("d/f", "x"),
+        backend.write_file("f", "x"),
+        backend.file_exists("f"),
+    );
+    for (prefix, result) in [
+        ("Failed to read file via docker: ", read.map(drop)),
+        ("Failed to create parent dir via docker: ", write_in_folder),
+        ("Failed to write file via docker: ", write),
+        ("Failed to check file via docker: ", exists.map(drop)),
+    ] {
+        assert!(
+            matches!(&result, Err(AgentError::Io(message)) if message.starts_with(prefix)),
+            "{prefix}: {result:?}"
+        );
+    }
 }
