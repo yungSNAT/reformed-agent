@@ -3,7 +3,7 @@
 //! Implements `MemoryProviderPlugin` for Hindsight — long-term memory with
 //! knowledge graph, entity resolution, and multi-strategy retrieval.
 //!
-//! Mirrors the Python `plugins/memory/hindsight/__init__.py`.
+//! Mirrors upstream's Python `plugins/memory/hindsight/__init__.py`.
 //!
 //! Configuration:
 //!   - `HINDSIGHT_API_KEY` (required for cloud mode)
@@ -506,7 +506,7 @@ impl MemoryProviderPlugin for HindsightPlugin {
 
         let mut q = query.to_string();
         if config.recall_max_input_chars > 0 && q.len() > config.recall_max_input_chars {
-            q.truncate(config.recall_max_input_chars);
+            q.truncate(q.floor_char_boundary(config.recall_max_input_chars));
         }
 
         let cfg = config.clone();
