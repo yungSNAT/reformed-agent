@@ -213,12 +213,10 @@ fn local_directory_listing(path: &str) -> Option<String> {
     // Count the whole directory, keeping only the first page in display order.
     let mut first = BinaryHeap::with_capacity(DIR_LISTING_MAX_ENTRIES);
     let (mut total, mut dirs) = (0, 0);
-    for entry in entries.flatten() {
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        let is_dir = file_type.is_dir();
-        let name = entry.file_name();
+    let typed = entries
+        .flatten()
+        .filter_map(|e| Some((e.file_type().ok()?.is_dir(), e.file_name())));
+    for (is_dir, name) in typed {
         let rank = (!is_dir, name.to_string_lossy().into_owned(), name);
         total += 1;
         dirs += usize::from(is_dir);
@@ -234,11 +232,14 @@ fn local_directory_listing(path: &str) -> Option<String> {
         total - dirs
     );
     let mut shown = 0;
-    for (_, mut name, file_name) in first.into_sorted_vec() {
-        let path = dir.join(file_name);
-        let Ok(meta) = std::fs::symlink_metadata(&path) else {
-            continue;
-        };
+    let stated = first
+        .into_sorted_vec()
+        .into_iter()
+        .filter_map(|(_, name, file_name)| {
+            let path = dir.join(file_name);
+            Some((std::fs::symlink_metadata(&path).ok()?, name, path))
+        });
+    for (meta, mut name, path) in stated {
         if meta.is_dir() {
             name.push('/');
         } else if meta.is_symlink() {
@@ -349,10 +350,9 @@ impl ToolHandler for ReadFileHandler {
 
         if crate::terminal_requirements::non_local_terminal_backend().is_none() {
             let local_path = path.to_owned();
-            let listing = tokio::task::spawn_blocking(move || local_directory_listing(&local_path))
-                .await
-                .map_err(|error| ToolError::ExecutionFailed(error.to_string()))?;
-            if let Some(listing) = listing {
+            let listing = tokio::task::spawn_blocking(move || local_directory_listing(&local_path));
+            // The listing is best effort: if it cannot finish, the backend read answers.
+            if let Ok(Some(listing)) = listing.await {
                 return Ok(listing);
             }
         }
@@ -1302,7 +1302,10 @@ mod tests {
     #[test]
     fn a_long_listing_stops_at_its_entry_cap() {
         let tmp = tempfile::tempdir().unwrap();
-        for i in (0..=DIR_LISTING_MAX_ENTRIES).rev() {
+        // Upper half first, so a smaller name arrives after the first page fills
+        // whether the file system lists in creation order or its reverse.
+        let n = DIR_LISTING_MAX_ENTRIES + 1;
+        for i in (0..n).map(|i| (i + n / 2) % n) {
             std::fs::write(tmp.path().join(format!("f{i:04}")), "").unwrap();
         }
         std::fs::create_dir(tmp.path().join("zsub")).unwrap();
