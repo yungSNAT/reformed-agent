@@ -133,7 +133,7 @@ fn read_block_error_in(
     let local = local_drive_spelling(&raw, windows);
     let resolved = resolve(&local);
     let active = resolve(hermes_home);
-    let homes = install_homes(&active);
+    let homes = install_homes(hermes_home);
     let key = |path: &Path| deny_key(path, fold_case);
     let target = key(&resolved);
     // Resolved, so a store folder that links elsewhere is denied where it points.
@@ -201,22 +201,25 @@ fn is_loopback_host(host: &str) -> bool {
 
 /// The active home, the install root and every profile home under it: a profile's
 /// credentials are as private as the root's (`--profile` and the gateway set
-/// `HERMES_HOME` to either). The root is the grandparent of a home inside `profiles`.
-fn install_homes(active: &Path) -> Vec<PathBuf> {
-    let root = match active.parent() {
+/// `HERMES_HOME` to either). The root is the grandparent of a home inside `profiles`,
+/// read from the path as given (as `profile_home` does) so a profile folder that links
+/// elsewhere still finds it; each home is resolved afterwards.
+fn install_homes(hermes_home: &Path) -> Vec<PathBuf> {
+    let root = match hermes_home.parent() {
         Some(parent) if parent.file_name() == Some("profiles".as_ref()) => {
             parent.parent().unwrap_or(parent)
         }
-        _ => active,
+        _ => hermes_home,
     };
     let profiles = std::fs::read_dir(root.join("profiles"))
         .into_iter()
         .flatten()
         .flatten()
         .map(|entry| entry.path());
-    [active.to_path_buf(), root.to_path_buf()]
+    [hermes_home.to_path_buf(), root.to_path_buf()]
         .into_iter()
         .chain(profiles.filter(|path| path.is_dir()))
+        .map(|home| resolve(&home))
         .collect()
 }
 
