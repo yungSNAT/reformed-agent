@@ -242,6 +242,25 @@ fn a_member_whose_stat_turns_unreadable_does_not_read_as_ended() {
     assert!(!tree.sessions_ended());
 }
 
+/// A member whose stat is unreadable from the first scan that lists it
+/// (`hidepid=1`, not dumpable) is never remembered, so one that then leaves
+/// the tree's group and sessions is not seen again: the tree never reads as
+/// ended. This test's own process plays the member, first in the tree's
+/// group, then in a session of its own; signal 0 sends nothing.
+#[test]
+fn a_member_unreadable_from_the_first_scan_does_not_read_as_ended() {
+    let me = std::process::id() as libc::pid_t;
+    let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+    let hide = || unreadable_stat(me, &denied).unwrap().unwrap();
+    let mut hidden = hide();
+    let tree = tree_of(hidden.pgrp);
+    tree.signal_sessions_in(Some(vec![hide()]), 0);
+    hidden.pgrp = libc::pid_t::MAX - 1;
+    hidden.session = libc::pid_t::MAX - 1;
+    tree.signal_sessions_in(Some(vec![hidden]), 0);
+    assert!(!tree.sessions_ended());
+}
+
 /// A member a scan saw that moves to a group of its own by `setpgid`,
 /// outside every tracked session, is not signalled, since its new group
 /// may hold strangers, but stays remembered, so the tree does not read as
