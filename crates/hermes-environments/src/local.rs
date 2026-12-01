@@ -429,6 +429,32 @@ async fn write_resolved_file(
     .map_err(|error| AgentError::Io(format!("Failed to write file '{requested}': {error}")))
 }
 
+/// `script` running `script_body` in a pseudo-terminal under `sh -c`, as
+/// standard mode does: the command is POSIX sh, whilst `$SHELL` may be fish.
+/// macOS `script` takes the command as arguments and exits with its status.
+/// util-linux `script` takes it with `-c`, runs it under `$SHELL` and exits 0
+/// unless given `-e`, so `SHELL` names sh for `script` and the command gets
+/// the caller's `SHELL` back.
+#[cfg(unix)]
+fn pty_command(script_body: &str) -> TokioCommand {
+    let mut cmd = TokioCommand::new("script");
+    cmd.arg("-q").arg("/dev/null");
+    #[cfg(target_os = "macos")]
+    cmd.arg("sh").arg("-c").arg(script_body);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let restore_shell = match std::env::var("SHELL") {
+            Ok(shell) => format!("SHELL={}; ", shell_single_quote(&shell)),
+            Err(_) => "unset SHELL; ".to_string(),
+        };
+        cmd.arg("-e")
+            .arg("-c")
+            .arg(format!("{restore_shell}{script_body}"))
+            .env("SHELL", "/bin/sh");
+    }
+    cmd
+}
+
 #[async_trait]
 impl TerminalBackend for LocalBackend {
     async fn execute_command(
@@ -458,12 +484,8 @@ impl TerminalBackend for LocalBackend {
             // to a real terminal (enables colors, line editing, etc.).
             #[cfg(unix)]
             {
-                let mut pty_cmd = TokioCommand::new("script");
+                let mut pty_cmd = pty_command(&command_with_profiles);
                 pty_cmd
-                    .arg("-q") // quiet mode
-                    .arg("/dev/null") // discard typescript file
-                    .arg("-c") // command to execute
-                    .arg(&command_with_profiles)
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped())
                     .stdin(Stdio::null());
@@ -495,13 +517,7 @@ impl TerminalBackend for LocalBackend {
         let (mut cmd, script_file) = if pty {
             #[cfg(unix)]
             {
-                let mut pty_cmd = TokioCommand::new("script");
-                pty_cmd
-                    .arg("-q")
-                    .arg("/dev/null")
-                    .arg("-c")
-                    .arg(&command_with_profiles);
-                (pty_cmd, None)
+                (pty_command(&command_with_profiles), None)
             }
             #[cfg(not(unix))]
             {
@@ -679,12 +695,8 @@ impl TerminalBackend for LocalBackend {
         if pty {
             #[cfg(unix)]
             {
-                let mut pty_cmd = TokioCommand::new("script");
+                let mut pty_cmd = pty_command(&command_with_profiles);
                 pty_cmd
-                    .arg("-q")
-                    .arg("/dev/null")
-                    .arg("-c")
-                    .arg(&command_with_profiles)
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped())
                     .stdin(Stdio::piped());
