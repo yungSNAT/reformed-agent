@@ -85,11 +85,13 @@ fn nous_invoke_jwt_usable_uses_invoke_scope_and_jwt_expiry() {
         &token,
         Some(DEFAULT_NOUS_SCOPE),
         None,
+        None,
         NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
     ));
     assert_eq!(
         nous_invoke_jwt_status(
             &nous_test_jwt(900, Value::String("profile".to_string())),
+            None,
             None,
             None,
             NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
@@ -99,6 +101,7 @@ fn nous_invoke_jwt_usable_uses_invoke_scope_and_jwt_expiry() {
     assert_eq!(
         nous_invoke_jwt_status(
             &nous_test_jwt(30, Value::String(NOUS_INFERENCE_INVOKE_SCOPE.to_string())),
+            None,
             None,
             None,
             NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
@@ -129,6 +132,155 @@ fn nous_invoke_jwt_selection_mirrors_access_token_to_agent_key_fields() {
         .expect("jwt expiry mirrored");
     assert!(mirrored_expiry > Timestamp::now() + jiff::SignedDuration::from_secs(600));
     assert_eq!(state.expires_at, state.agent_key_expires_at);
+}
+
+#[tokio::test]
+async fn test_fresh_invoke_jwt_is_usable_when_the_local_clock_runs_ahead() {
+    let _guard = test_env_lock::lock_async().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let _env = ScopedNousEnv::new(&tmp.path().join("auth.json"), None);
+
+    let now = Timestamp::now().as_second();
+    let issuer_now = now - 20 * 60;
+    let encode_jwt = |claims: Value| {
+        let header = BASE64_URL_SAFE_NO_PAD.encode(br#"{"alg":"none","typ":"JWT"}"#);
+        let payload = BASE64_URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap());
+        format!("{header}.{payload}.sig")
+    };
+    let token = encode_jwt(json!({
+        "sub": "u",
+        "scope": NOUS_INFERENCE_INVOKE_SCOPE,
+        "iat": issuer_now,
+        "exp": issuer_now + 900,
+    }));
+    let received = format!("{:.0}", Timestamp::from_second(now - 5).unwrap());
+    let long_ago = format!("{:.0}", Timestamp::from_second(now - 900).unwrap());
+    let future_received = format!("{:.0}", Timestamp::from_second(now + 3600).unwrap());
+
+    assert_eq!(
+        nous_invoke_jwt_status(
+            &token,
+            None,
+            None,
+            Some(&received),
+            NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
+        ),
+        None
+    );
+    for bad_received in [
+        None,
+        Some("not-a-date"),
+        Some(long_ago.as_str()),
+        Some(future_received.as_str()),
+    ] {
+        assert_eq!(
+            nous_invoke_jwt_status(
+                &token,
+                None,
+                None,
+                bad_received,
+                NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
+            ),
+            Some("invoke_jwt_expiring"),
+            "{bad_received:?}"
+        );
+    }
+
+    let non_positive_lifetime = encode_jwt(json!({
+        "scope": NOUS_INFERENCE_INVOKE_SCOPE,
+        "iat": issuer_now,
+        "exp": issuer_now,
+    }));
+    assert_eq!(
+        nous_invoke_jwt_status(
+            &non_positive_lifetime,
+            None,
+            None,
+            Some(&received),
+            NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
+        ),
+        Some("invoke_jwt_expiring")
+    );
+
+    let overflow_lifetime = encode_jwt(json!({
+        "scope": NOUS_INFERENCE_INVOKE_SCOPE,
+        "iat": -300_000_000_000_i64,
+        "exp": issuer_now + 900,
+    }));
+    assert_eq!(
+        nous_invoke_jwt_status(
+            &overflow_lifetime,
+            None,
+            None,
+            Some(&received),
+            NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
+        ),
+        Some("invoke_jwt_expiring")
+    );
+
+    let mut state = nous_test_state(token.clone());
+    state.refresh_token = None;
+    state.obtained_at = received.clone();
+    save_nous_auth_state(&state).expect("save nous state");
+
+    assert!(read_valid_nous_auth_state()
+        .expect("read valid nous state")
+        .is_some());
+    let resolved = resolve_nous_runtime_credentials(
+        false,
+        true,
+        NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
+        DEFAULT_NOUS_AGENT_KEY_MIN_TTL_SECONDS,
+    )
+    .await
+    .expect("fresh skewed-clock token must resolve");
+    assert_eq!(resolved.api_key, token);
+    let stored = read_nous_auth_state()
+        .expect("read stored state")
+        .expect("stored state");
+    assert_eq!(
+        stored.agent_key_obtained_at.as_deref(),
+        Some(received.as_str())
+    );
+    let stored_expiry = stored
+        .agent_key_expires_at
+        .as_deref()
+        .and_then(parse_iso_timestamp_utc)
+        .expect("stored local-clock deadline");
+    assert!(stored_expiry > Timestamp::now() + jiff::SignedDuration::from_secs(600));
+
+    // Reusing an existing agent key keeps its own arrival timestamp; blank `obtained_at` falls back cleanly.
+    let mut reused = stored.clone();
+    reused.agent_key_obtained_at = Some(long_ago.clone());
+    set_nous_agent_key_from_invoke_jwt(&mut reused);
+    assert_eq!(
+        reused.agent_key_obtained_at.as_deref(),
+        Some(long_ago.as_str())
+    );
+
+    let mut blank_obtained = nous_test_state(token.clone());
+    blank_obtained.obtained_at.clear();
+    set_nous_agent_key_from_invoke_jwt(&mut blank_obtained);
+    assert!(blank_obtained.agent_key_obtained_at.is_some());
+
+    // Once its issued lifetime elapses, runtime viability and credential resolution reject it.
+    let mut expired = nous_test_state(token);
+    expired.refresh_token = None;
+    expired.obtained_at = long_ago;
+    save_nous_auth_state(&expired).expect("save expired skewed state");
+    assert!(read_valid_nous_auth_state()
+        .expect("read expired state")
+        .is_none());
+    let err = resolve_nous_runtime_credentials(
+        false,
+        true,
+        NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
+        DEFAULT_NOUS_AGENT_KEY_MIN_TTL_SECONDS,
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("invoke_jwt_expiring"), "{err}");
 }
 
 #[cfg(unix)]

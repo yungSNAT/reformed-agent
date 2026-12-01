@@ -599,6 +599,7 @@ fn nous_auth_state_is_runtime_viable(state: &NousAuthState) -> bool {
         &state.access_token,
         state.scope.as_deref(),
         state.expires_at.as_deref(),
+        Some(state.obtained_at.as_str()),
         NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
     )
     .is_none()
@@ -725,10 +726,46 @@ fn collect_scope_string(scopes: &mut HashSet<String>, value: Option<&str>) {
     }
 }
 
+const MAX_OBTAINED_AT_FUTURE_SKEW_SECONDS: i64 = 5;
+
+fn timestamp_from_epoch_secs(secs: f64) -> Option<Timestamp> {
+    let whole = secs.floor();
+    let nanos = ((secs - whole) * 1_000_000_000.0).round() as i64;
+    Timestamp::from_second(whole as i64)
+        .ok()?
+        .checked_add(jiff::SignedDuration::from_nanos(nanos))
+        .ok()
+}
+
+/// Local-clock deadline for a Nous JWT, or `None` without an in-range `exp`.
+///
+/// `exp` uses the issuer's clock; when the token carries `iat` (`exp > iat`) and arrival
+/// (`obtained_at`, within 5 s of now) is known, deadline is arrival plus issued lifetime.
+fn nous_jwt_deadline(claims: &Value, obtained_at: Option<&str>) -> Option<Timestamp> {
+    let exp_secs = claims.get("exp").and_then(Value::as_f64)?;
+    let exp = timestamp_from_epoch_secs(exp_secs)?;
+    let now = Timestamp::now();
+    let skewed = claims
+        .get("iat")
+        .and_then(Value::as_f64)
+        .filter(|&iat| exp_secs > iat)
+        .and_then(|iat| {
+            let received = obtained_at.and_then(parse_iso_timestamp_utc)?;
+            if received.duration_since(now).as_secs() > MAX_OBTAINED_AT_FUTURE_SKEW_SECONDS {
+                return None;
+            }
+            let lifetime = Duration::try_from_secs_f64(exp_secs - iat).ok()?;
+            let delta = jiff::SignedDuration::try_from(lifetime).ok()?;
+            received.checked_add(delta).ok()
+        });
+    Some(skewed.unwrap_or(exp))
+}
+
 fn nous_invoke_jwt_status(
     token: &str,
     scope: Option<&str>,
     expires_at: Option<&str>,
+    obtained_at: Option<&str>,
     min_ttl_seconds: i64,
 ) -> Option<&'static str> {
     let Some(claims) = decode_jwt_claims(token) else {
@@ -743,8 +780,8 @@ fn nous_invoke_jwt_status(
     }
 
     let skew = min_ttl_seconds.max(0);
-    if let Some(exp) = claims.get("exp").and_then(Value::as_f64) {
-        if exp <= (jiff::Timestamp::now().as_second() + skew) as f64 {
+    if let Some(deadline) = nous_jwt_deadline(&claims, obtained_at) {
+        if deadline.duration_since(Timestamp::now()).as_secs() <= skew {
             return Some("invoke_jwt_expiring");
         }
         return None;
@@ -760,21 +797,24 @@ fn nous_invoke_jwt_is_usable(
     token: &str,
     scope: Option<&str>,
     expires_at: Option<&str>,
+    obtained_at: Option<&str>,
     min_ttl_seconds: i64,
 ) -> bool {
     if token.trim().is_empty() {
         return false;
     }
-    nous_invoke_jwt_status(token, scope, expires_at, min_ttl_seconds).is_none()
+    nous_invoke_jwt_status(token, scope, expires_at, obtained_at, min_ttl_seconds).is_none()
 }
 
-fn nous_jwt_expires_at(token: &str, fallback_expires_at: Option<&str>) -> Option<String> {
-    if let Some(claims) = decode_jwt_claims(token) {
-        if let Some(exp) = claims.get("exp").and_then(Value::as_i64) {
-            if let Ok(dt) = Timestamp::from_second(exp) {
-                return Some(format!("{dt:.0}"));
-            }
-        }
+fn nous_jwt_expires_at(
+    token: &str,
+    fallback_expires_at: Option<&str>,
+    obtained_at: Option<&str>,
+) -> Option<String> {
+    if let Some(deadline) =
+        decode_jwt_claims(token).and_then(|claims| nous_jwt_deadline(&claims, obtained_at))
+    {
+        return Some(format!("{deadline:.0}"));
     }
     fallback_expires_at
         .map(str::trim)
@@ -787,19 +827,26 @@ fn set_nous_agent_key_from_invoke_jwt(state: &mut NousAuthState) {
     if access_token.is_empty() {
         return;
     }
-    let obtained_at = if state.agent_key.as_deref() == Some(access_token.as_str()) {
-        state
-            .agent_key_obtained_at
-            .as_deref()
-            .map(str::trim)
-            .filter(|v| !v.is_empty())
-            .map(str::to_string)
-    } else {
-        None
-    }
-    .unwrap_or_else(|| format!("{:.0}", jiff::Timestamp::now()));
+    let reused_obtained_at = (state.agent_key.as_deref() == Some(access_token.as_str()))
+        .then(|| {
+            state
+                .agent_key_obtained_at
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string)
+        })
+        .flatten();
+    let access_obtained = state.obtained_at.trim();
+    let obtained_at = reused_obtained_at
+        .or_else(|| (!access_obtained.is_empty()).then(|| access_obtained.to_string()))
+        .unwrap_or_else(|| format!("{:.0}", jiff::Timestamp::now()));
 
-    let expires_at = nous_jwt_expires_at(&access_token, state.expires_at.as_deref());
+    let expires_at = nous_jwt_expires_at(
+        &access_token,
+        state.expires_at.as_deref(),
+        (!access_obtained.is_empty()).then_some(access_obtained),
+    );
     let expires_in = expires_at
         .as_deref()
         .and_then(parse_iso_timestamp_utc)
@@ -877,6 +924,7 @@ fn assert_nous_invoke_jwt_usable(
             token,
             state.scope.as_deref(),
             state.expires_at.as_deref(),
+            Some(state.obtained_at.as_str()),
             min_ttl_seconds,
         )
     };
@@ -1006,6 +1054,7 @@ pub async fn resolve_nous_runtime_credentials(
         &state.access_token,
         state.scope.as_deref(),
         state.expires_at.as_deref(),
+        Some(state.obtained_at.as_str()),
         refresh_skew_seconds,
     );
     let should_refresh_access =
