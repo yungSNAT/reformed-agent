@@ -1215,22 +1215,22 @@ async fn process_readers_keep_output_and_report_a_read_error() {
     }
 
     let stream = || (&b"received data"[..]).chain(FailingReader);
-    let text = Arc::new(Mutex::new(ProcessOutput::default()));
+    let text = Arc::new(Mutex::new(String::new()));
     let bytes = Arc::new(Mutex::new(Vec::new()));
     LocalBackend::read_stream_to_buffer(stream(), text.clone(), 128).await;
     LocalBackend::read_stream_to_bytes(stream(), bytes.clone(), 128).await;
 
     let expected = "received data\n[stream read error: fixture read failed]";
-    assert_eq!(text.lock().unwrap().text, expected);
+    assert_eq!(*text.lock().unwrap(), expected);
     assert_eq!(LocalBackend::decode_output(&bytes), expected);
 }
 
 #[tokio::test]
 async fn background_output_keeps_the_tail_on_a_utf8_boundary() {
-    let output = Arc::new(Mutex::new(ProcessOutput::default()));
+    let output = Arc::new(Mutex::new(String::new()));
     LocalBackend::read_stream_to_buffer("dropé留".as_bytes(), output.clone(), 4).await;
 
-    assert_eq!(output.lock().unwrap().text, "留");
+    assert_eq!(*output.lock().unwrap(), "留");
 }
 
 /// A value no UTF-8 string can hold: a lone 0xFF byte on Unix, a lone
@@ -1889,81 +1889,12 @@ async fn test_write_file_refuses_leaf_symlink() {
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched");
 }
 
-#[test]
-fn strip_pty_eof_echo_removes_at_most_one_marker() {
-    assert_eq!(strip_pty_eof_echo("x=1\r\n".to_string()), "x=1\r\n");
-    assert_eq!(
-        strip_pty_eof_echo("^D\x08\x08x=1 shell=[/bin/sh]\r\n".to_string()),
-        "x=1 shell=[/bin/sh]\r\n"
-    );
-    assert_eq!(
-        strip_pty_eof_echo("\r\n^D\x08\x08x=1\r\n".to_string()),
-        "\r\nx=1\r\n"
-    );
-    assert_eq!(
-        strip_pty_eof_echo("^D\x08\x08mid^D\x08\x08".to_string()),
-        "mid^D\x08\x08"
-    );
-}
-
 #[tokio::test]
-async fn process_output_strips_only_one_eof_echo_after_stdin_closes() {
-    let mut out = ProcessOutput::default();
-    // Emitted while stdin is open: preserved verbatim.
-    out.append("open^D\x08\x08\n", 100);
-    assert_eq!(out.text, "open^D\x08\x08\n");
-
-    out.mark_pty_stdin_closed();
-    // Marker split across chunks after close, followed by a second legitimate one.
-    out.append("^D", 100);
-    out.append("\x08\x08post^D\x08\x08", 100);
-    assert_eq!(out.text, "open^D\x08\x08\npost^D\x08\x08");
-
-    // Head-trimming while pending keeps the shifted offset valid until one marker arrives.
-    let mut trimmed = ProcessOutput::default();
-    trimmed.append("0123456789", 20);
-    trimmed.mark_pty_stdin_closed();
-    trimmed.append("abcdefgh^D", 12);
-    trimmed.append("\x08\x08ok", 12);
-    assert_eq!(trimmed.text, "89abcdefghok");
-
-    // Missing handles complete cleanly without waiting, and lingering readers abort after timeout.
+async fn finish_or_abort_readers_handles_empty_and_lingering_handles() {
+    LocalBackend::await_reader(None).await;
     LocalBackend::finish_or_abort_readers(None, None).await;
     LocalBackend::finish_or_abort_readers(Some(tokio::spawn(std::future::pending::<()>())), None)
         .await;
-}
-
-#[test]
-fn process_output_shifts_eof_offset_across_multibyte_utf8_tail_trim() {
-    let mut out = ProcessOutput::default();
-    out.append("aa🦀🦀", 20);
-    out.mark_pty_stdin_closed();
-    // 16 bytes trimmed to 12 starts inside the first 4-byte emoji (byte 4),
-    // advancing to byte 6 so cut = 6 shifts offset 10 -> 4.
-    out.append("1234^D", 12);
-    out.append("\x08\x08ok", 12);
-    assert_eq!(out.text, "🦀1234ok");
-
-    // Pre-close marker trimmed across a multi-byte boundary saturates offset to 0.
-    let mut sat = ProcessOutput::default();
-    sat.append("a^D\x08\x08b🦀", 40);
-    sat.mark_pty_stdin_closed();
-    sat.append("123456^D", 10);
-    sat.append("\x08\x08ok", 20);
-    assert_eq!(sat.text, "123456ok");
-}
-
-#[test]
-fn finalize_pty_foreground_stdout_truncates_on_char_boundary_after_eof_strip() {
-    assert_eq!(
-        finalize_pty_foreground_stdout("^D\x08\x08abcde".to_string(), 5),
-        "abcde"
-    );
-    assert_eq!(
-        finalize_pty_foreground_stdout("^D\x08\x08ab🦀cd".to_string(), 5),
-        "ab"
-    );
-    assert_eq!(finalize_pty_foreground_stdout("ab🦀".to_string(), 5), "ab");
 }
 
 #[tokio::test]
@@ -1999,6 +1930,21 @@ async fn test_pty_cat_and_background_eof_have_no_eof_echo() {
     assert_eq!(fg_null.exit_code, 0, "{fg_null:?}");
     assert_eq!(fg_null.stdout, "", "{fg_null:?}");
 
+    let fg_null_literal = backend
+        .execute_command("printf '^D\\b\\bpre\\n'", Some(10), None, false, true)
+        .await
+        .unwrap();
+    assert_eq!(fg_null_literal.exit_code, 0, "{fg_null_literal:?}");
+    assert!(
+        fg_null_literal.stdout.contains("^D\x08\x08pre"),
+        "{fg_null_literal:?}"
+    );
+    assert_eq!(
+        fg_null_literal.stdout.matches("^D\x08\x08").count(),
+        1,
+        "{fg_null_literal:?}"
+    );
+
     let fg_stdin = backend
         .execute_command_with_stdin("cat", Some(10), None, false, true, Some("pty-fg-line\n"))
         .await
@@ -2006,6 +1952,32 @@ async fn test_pty_cat_and_background_eof_have_no_eof_echo() {
     assert_eq!(fg_stdin.exit_code, 0, "{fg_stdin:?}");
     assert!(fg_stdin.stdout.contains("pty-fg-line"), "{fg_stdin:?}");
     assert!(!fg_stdin.stdout.contains("^D\x08\x08"), "{fg_stdin:?}");
+
+    let fg_stdin_literal = backend
+        .execute_command_with_stdin(
+            "printf '^D\\b\\bpre\\n'; cat",
+            Some(10),
+            None,
+            false,
+            true,
+            Some("pty-fg-post\n"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fg_stdin_literal.exit_code, 0, "{fg_stdin_literal:?}");
+    assert!(
+        fg_stdin_literal.stdout.contains("^D\x08\x08pre"),
+        "{fg_stdin_literal:?}"
+    );
+    assert!(
+        fg_stdin_literal.stdout.contains("pty-fg-post"),
+        "{fg_stdin_literal:?}"
+    );
+    assert_eq!(
+        fg_stdin_literal.stdout.matches("^D\x08\x08").count(),
+        1,
+        "{fg_stdin_literal:?}"
+    );
 
     let started = backend
         .execute_command("printf '^D\\b\\bready\\n'; cat", Some(10), None, true, true)
@@ -2050,4 +2022,141 @@ async fn test_pty_cat_and_background_eof_have_no_eof_echo() {
     let output = waited["output"].as_str().unwrap_or_default();
     assert!(output.contains("pty-bg-line"), "{waited}");
     assert_eq!(output.matches("^D\x08\x08").count(), 1, "{waited}");
+
+    let bg_immediate = backend
+        .execute_command_with_stdin(
+            "printf '^D\\b\\bbuf-pre\\n'; cat",
+            Some(10),
+            None,
+            true,
+            true,
+            Some("pty-buf-in\n"),
+        )
+        .await
+        .unwrap();
+    let payload: Value = serde_json::from_str(&bg_immediate.stdout).expect("valid start payload");
+    let imm_id = payload["session_id"].as_str().expect("session_id");
+    let imm_wait = backend.wait_process(imm_id, Some(10)).await.unwrap();
+    assert_eq!(imm_wait["status"], "exited", "{imm_wait}");
+    assert_eq!(imm_wait["exit_code"], 0, "{imm_wait}");
+    let imm_out = imm_wait["output"].as_str().unwrap_or_default();
+    assert!(imm_out.contains("^D\x08\x08buf-pre"), "{imm_wait}");
+    assert!(imm_out.contains("pty-buf-in"), "{imm_wait}");
+    assert_eq!(imm_out.matches("^D\x08\x08").count(), 1, "{imm_wait}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn non_pty_background_descendant_keeps_output_after_parent_exits() {
+    let backend = LocalBackend::new_with_shell_init(10, 1_048_576, Vec::new(), false, Vec::new());
+    let started = backend
+        .execute_command(
+            "(sleep 0.35; echo late-after-300ms) &",
+            Some(10),
+            None,
+            true,
+            false,
+        )
+        .await
+        .unwrap();
+    let payload: Value = serde_json::from_str(&started.stdout).expect("valid start payload");
+    let session_id = payload["session_id"].as_str().expect("session_id");
+
+    let polled = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let poll = backend.poll_process(session_id).await.unwrap();
+            if poll["status"] == "exited" {
+                break poll;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("parent shell did not mark exited while descendant kept pipe open");
+    assert_eq!(polled["exit_code"], 0, "{polled}");
+
+    let immediate_wait = backend.wait_process(session_id, Some(0)).await.unwrap();
+    assert_eq!(immediate_wait["status"], "exited", "{immediate_wait}");
+    assert_eq!(immediate_wait["exit_code"], 0, "{immediate_wait}");
+
+    let late = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let log = backend
+                .read_process_log(session_id, None, None)
+                .await
+                .unwrap();
+            if log["output"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("late-after-300ms")
+            {
+                break log;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("background reader stopped before descendant output after 300 ms");
+    assert_eq!(late["status"], "exited", "{late}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn wait_process_deadline_overlapping_reader_drain_reports_exited() {
+    let backend = LocalBackend::new_with_shell_init(10, 1_048_576, Vec::new(), false, Vec::new());
+    let started = backend
+        .execute_command(
+            "({ sleep 1.4; echo drain-tail; } &); echo STARTED; exec sleep 0.88",
+            Some(10),
+            None,
+            true,
+            false,
+        )
+        .await
+        .unwrap();
+    let payload: Value = serde_json::from_str(&started.stdout).expect("valid start payload");
+    let session_id = payload["session_id"].as_str().expect("session_id");
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let log = backend
+                .read_process_log(session_id, None, None)
+                .await
+                .unwrap();
+            if log["output"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("STARTED")
+            {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("background shell did not print STARTED");
+
+    let waited = backend.wait_process(session_id, Some(1)).await.unwrap();
+    assert_eq!(waited["status"], "exited", "{waited}");
+    assert_eq!(waited["exit_code"], 0, "{waited}");
+
+    let drained = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let log = backend
+                .read_process_log(session_id, None, None)
+                .await
+                .unwrap();
+            if log["output"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("drain-tail")
+            {
+                break log;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("background reader lost descendant output during deadline wait");
+    assert_eq!(drained["status"], "exited", "{drained}");
 }

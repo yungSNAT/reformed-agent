@@ -8,7 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use hermes_core::TerminalBackend;
 use hermes_environments::LocalBackend;
 
-const PROBE: &str = r#"x=1; echo "x=$x shell=[$SHELL]"; exit 3"#;
+const PROBE: &str = r#"x=1; env_shell=$(printenv SHELL 2>/dev/null || printf '<unset>'); echo "x=$x shell=[$SHELL] env=[$env_shell]"; exit 3"#;
 
 fn probe_line(stdout: &str) -> &str {
     stdout
@@ -32,18 +32,22 @@ impl Drop for ShellGuard {
 #[tokio::test]
 async fn pty_commands_run_under_sh_and_keep_their_exit_status() {
     let dir = tempfile::tempdir().unwrap();
-    // Stands in for fish as the login shell, so the test needs no fish.
+    // Stand in for fish as the login shell, so the test needs no fish.
     let fish = dir.path().join("fish");
-    std::fs::write(
-        &fish,
-        "#!/bin/sh\necho \"fish: Unsupported use of '='\" >&2\nexit 127\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&fish, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let fish_quoted = dir.path().join("fish's");
+    for path in [&fish, &fish_quoted] {
+        std::fs::write(
+            path,
+            "#!/bin/sh\necho \"fish: Unsupported use of '='\" >&2\nexit 127\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
     let backend = LocalBackend::new_with_shell_init(120, 1_048_576, Vec::new(), false, Vec::new());
     let _restore_shell = ShellGuard(std::env::var_os("SHELL"));
 
-    for shell in [Some(fish.as_os_str()), None] {
+    let cases = [Some(fish.as_os_str()), Some(fish_quoted.as_os_str()), None];
+    for shell in cases {
         match shell {
             Some(shell) => std::env::set_var("SHELL", shell),
             None => std::env::remove_var("SHELL"),
@@ -53,7 +57,13 @@ async fn pty_commands_run_under_sh_and_keep_their_exit_status() {
             .await
             .unwrap();
         assert_eq!(standard.exit_code, 3, "{standard:?}");
-        let expected = probe_line(&standard.stdout);
+        let expected_standard = probe_line(&standard.stdout);
+        let expected_owned = shell.map(|value| {
+            let text = value.to_string_lossy();
+            format!("x=1 shell=[{text}] env=[{text}]")
+        });
+        let expected = expected_owned.as_deref().unwrap_or(expected_standard);
+        assert_eq!(expected_standard, expected, "SHELL={shell:?}");
 
         let pty = backend
             .execute_command(PROBE, Some(30), None, false, true)
