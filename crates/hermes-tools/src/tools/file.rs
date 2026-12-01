@@ -1662,6 +1662,7 @@ mod tests {
             &[
                 ("HOME", Some(&home)),
                 ("TERMINAL_CWD", Some(&cwd)),
+                ("TERMINAL_ENV", Some(Path::new("local"))),
                 ("HERMES_WRITE_SAFE_ROOT", None),
             ],
             || {
