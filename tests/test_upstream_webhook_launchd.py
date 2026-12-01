@@ -1,6 +1,11 @@
+import hmac
+import http.client
+import json
 import os
 import plistlib
+import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -294,6 +299,101 @@ class WebhookLaunchdTests(unittest.TestCase):
     "native launchd fixture requires an explicitly enabled macOS login session",
 )
 class NativeWebhookLaunchdTests(unittest.TestCase):
+    def test_rust_listener_restarts_and_queues_signed_deliveries(self):
+        from scripts.upstream_webhook_sync import SqliteQueue
+
+        with tempfile.TemporaryDirectory(prefix="hermes-rust-launchd-") as scratch:
+            root = Path(scratch).resolve()
+            secret = "synthetic-launchd-fixture"
+            repo = "fixture/upstream"
+            db = root / "fixture queue.sqlite"
+            queue = SqliteQueue(str(db))
+            with socket.socket() as available:
+                available.bind(("127.0.0.1", 0))
+                port = available.getsockname()[1]
+            settings = root / "webhook settings"
+            settings.write_text(
+                f"GITHUB_WEBHOOK_SECRET={secret}\n"
+                f"UPSTREAM_SYNC_PORT={port}\n"
+                f"UPSTREAM_SYNC_EXPECTED_REPO={repo}\n"
+                f"UPSTREAM_SYNC_SQLITE_PATH={shlex.quote(str(db))}\n",
+                encoding="utf-8",
+            )
+            prefix = f"test.hermes.rust.webhook.{uuid.uuid4().hex}"
+            label = f"{prefix}.upstream_webhook_listener"
+            domain = f"gui/{os.getuid()}"
+            target = f"{domain}/{label}"
+            agents = root / "launch agents"
+            logs = root / "logs"
+            plist = agents / f"{label}.plist"
+            env = {"HOME": str(root), "PATH": os.defpath, "UPSTREAM_SYNC_AUTO_GENERATE_SECRET": "0"}
+
+            def command(*args, check=True):
+                result = subprocess.run(args, env=env, capture_output=True, text=True, timeout=20)
+                if check:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                return result
+
+            def deliver(delivery):
+                body = json.dumps({
+                    "repository": {"full_name": repo}, "ref": "refs/heads/main",
+                    "after": "a" * 40, "test_delivery": delivery,
+                }).encode()
+                signature = hmac.digest(secret.encode(), body, "sha256").hex()
+                deadline = time.monotonic() + 65
+                while time.monotonic() < deadline:
+                    client = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+                    try:
+                        client.connect()
+                    except (ConnectionRefusedError, TimeoutError):
+                        client.close()
+                        time.sleep(0.2)
+                        continue
+                    try:
+                        client.request("POST", "/github/upstream-sync", body, {
+                            "X-GitHub-Delivery": delivery, "X-GitHub-Event": "push",
+                            "X-Hub-Signature-256": f"sha256={signature}",
+                        })
+                        response = client.getresponse()
+                        payload = response.read()
+                        self.assertEqual(response.status, 200, payload)
+                        self.assertTrue(json.loads(payload)["queued"])
+                        return
+                    finally:
+                        client.close()
+                error_log = logs / "upstream-webhook-listener.err.log"
+                detail = error_log.read_text(encoding="utf-8")[-2000:] if error_log.exists() else ""
+                self.fail(f"listener did not bind: {detail}")
+
+            def wait_for_stop():
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    try:
+                        with socket.create_connection(("127.0.0.1", port), timeout=2):
+                            time.sleep(0.2)
+                    except ConnectionRefusedError:
+                        return
+                self.fail("listener still accepts connections after bootout")
+
+            command("/bin/launchctl", "print", domain)
+            command(
+                "/bin/bash", str(SCRIPTS / "install-upstream-webhook-launchd.sh"),
+                "--repo-root", str(SCRIPTS.parent), "--label-prefix", prefix, "--no-load",
+                "--agents-dir", str(agents), "--env-file", str(settings), "--log-dir", str(logs),
+            )
+            try:
+                for delivery in ("fixture-first", "fixture-after-restart"):
+                    command("/bin/launchctl", "bootstrap", domain, str(plist))
+                    deliver(delivery)
+                    item = queue.claim_next()
+                    self.assertIsNotNone(item)
+                    self.assertEqual(item.event.delivery_id, delivery)
+                    command("/bin/launchctl", "bootout", target)
+                    wait_for_stop()
+                self.assertIsNone(queue.claim_next())
+            finally:
+                command("/bin/launchctl", "bootout", target, check=False)
+
     def test_installer_starts_restarts_and_stops_both_agents(self):
         with tempfile.TemporaryDirectory(prefix="hermes-native-launchd-") as scratch:
             root = Path(scratch).resolve()
