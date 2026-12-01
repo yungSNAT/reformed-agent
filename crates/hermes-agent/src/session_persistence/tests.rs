@@ -1,7 +1,8 @@
 use super::*;
 use hermes_core::time::rfc3339;
-use hermes_core::Message;
+use hermes_core::{FunctionCall, Message, ToolCall};
 use jiff::{SignedDuration, Timestamp};
+use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 use rusqlite::params;
 
 fn capture_storage_logs<T>(operation: impl FnOnce() -> T) -> (T, String) {
@@ -361,6 +362,67 @@ fn unrepairable_sessions_db_fails_safely_with_backup() {
 }
 
 #[test]
+fn ensure_db_reports_filesystem_obstructions() {
+    let home = tempfile::tempdir().unwrap();
+    let file = home.path().join("blocked-home");
+    std::fs::write(&file, "fixture").unwrap();
+    let blocked_home = SessionPersistence::new(&file);
+    assert!(matches!(
+        blocked_home.ensure_db(),
+        Err(AgentError::Io(message)) if message.starts_with("Failed to create db directory:")
+    ));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "fixture");
+
+    let blocked_db = SessionPersistence::new(home.path());
+    std::fs::create_dir(blocked_db.db_path()).unwrap();
+    assert!(matches!(
+        blocked_db.ensure_db(),
+        Err(AgentError::Io(message)) if message.starts_with("Failed to open sessions db:")
+    ));
+    assert!(blocked_db.db_path().is_dir());
+}
+
+#[test]
+fn session_schema_migrations_report_read_only_errors() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE sessions (id TEXT PRIMARY KEY);
+         INSERT INTO sessions VALUES ('fixture');
+         PRAGMA query_only = ON;",
+    )
+    .unwrap();
+
+    for (column, result) in [
+        (
+            "title",
+            SessionPersistence::ensure_text_column(&conn, "sessions", "title"),
+        ),
+        (
+            "spent_usd",
+            SessionPersistence::ensure_numeric_column(&conn, "sessions", "spent_usd", "REAL"),
+        ),
+    ] {
+        assert!(matches!(
+            result,
+            Err(AgentError::Io(message))
+                if message.starts_with(&format!("Failed to migrate sessions.{column}:"))
+        ));
+    }
+    let id: String = conn
+        .query_row("SELECT id FROM sessions", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(id, "fixture");
+    let columns: u32 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('sessions')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(columns, 1);
+}
+
+#[test]
 fn sessions_backup_keeps_the_database_and_readable_sidecar() {
     let tmp = tempfile::tempdir().unwrap();
     let sp = SessionPersistence::new(tmp.path());
@@ -535,17 +597,35 @@ fn test_save_session_log() {
     let tmp = tempfile::tempdir().unwrap();
     let sp = SessionPersistence::new(tmp.path());
 
-    let messages = vec![Message::user("What is 2+2?"), Message::assistant("4")];
+    let messages = [
+        Message::system("Use an arithmetic tool."),
+        Message::user("What is 2+2?"),
+        Message::assistant_with_tool_calls(
+            None,
+            vec![ToolCall {
+                id: "sum-1".into(),
+                function: FunctionCall {
+                    name: "sum".into(),
+                    arguments: r#"{"a":2,"b":2}"#.into(),
+                },
+                extra_content: None,
+            }],
+        ),
+        Message::tool_result("sum-1", "4"),
+    ];
 
     let path = sp
         .save_session_log("log-test", &messages, Some("gpt-4o"))
         .unwrap();
 
-    assert!(path.exists());
     let content = std::fs::read_to_string(&path).unwrap();
-    assert!(content.contains("What is 2+2?"));
-    assert!(content.contains("👤 User"));
-    assert!(content.contains("🤖 Assistant"));
+    assert!(content.starts_with("# Session: log-test\n\nModel: gpt-4o\n"));
+    assert!(content.contains("### 🔧 System\n\nUse an arithmetic tool."));
+    assert!(content.contains("### 👤 User\n\nWhat is 2+2?"));
+    assert!(content.contains(concat!(
+        "### 🤖 Assistant\n\n**Tool call:** ",
+        "`sum({\"a\":2,\"b\":2})`\n\n### 🔨 Tool\n\n4",
+    )));
 }
 
 #[test]
@@ -1587,6 +1667,49 @@ fn test_fts_unavailable_error_classifier_matches_missing_modules() {
 }
 
 #[test]
+fn named_fts_table_reports_unsupported_names_and_malformed_indexes() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    assert!(matches!(
+        SessionPersistence::named_fts_table_exists(&conn, "sessions"),
+        Err(AgentError::Config(message)) if message.contains("Unsupported FTS table name")
+    ));
+
+    conn.execute_batch("CREATE VIEW messages_fts AS SELECT missing_column;")
+        .unwrap();
+    assert!(matches!(
+        SessionPersistence::named_fts_table_exists(&conn, "messages_fts"),
+        Err(AgentError::Io(message)) if message.starts_with("Failed to inspect messages_fts")
+    ));
+}
+
+#[test]
+fn optimize_fts_reports_read_only_indexes_and_preserves_search() {
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE VIRTUAL TABLE messages_fts USING fts5(content);
+         INSERT INTO messages_fts VALUES ('fixture note');
+         PRAGMA query_only = ON;",
+    )
+    .unwrap();
+
+    let (optimized, logged) =
+        capture_storage_logs(|| SessionPersistence::optimize_fts_on_conn(&conn));
+    assert_eq!(optimized.unwrap(), 0);
+    assert!(
+        logged.contains("FTS optimize failed for messages_fts"),
+        "{logged}"
+    );
+    let content: String = conn
+        .query_row(
+            "SELECT content FROM messages_fts WHERE messages_fts MATCH 'fixture'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(content, "fixture note");
+}
+
+#[test]
 fn test_optimize_fts_returns_existing_index_count() {
     let tmp = tempfile::tempdir().unwrap();
     let sp = SessionPersistence::new(tmp.path());
@@ -2311,8 +2434,6 @@ fn a_repair_whose_commit_waits_on_a_reader_runs_once_the_reader_finishes() {
 
 #[test]
 fn a_failed_repair_of_a_store_missing_a_trigger_changes_none_of_its_triggers() {
-    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
-
     let tmp = tempfile::tempdir().unwrap();
     let sp = SessionPersistence::new(tmp.path());
     store_damaged_by_old_fts_triggers(&sp);
@@ -2343,6 +2464,65 @@ fn a_failed_repair_of_a_store_missing_a_trigger_changes_none_of_its_triggers() {
     assert_eq!(fts_delete_triggers(&conn).len(), 2);
 }
 
+#[test]
+fn fts_schema_reports_an_unreadable_trigger_inventory() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sp = SessionPersistence::new(tmp.path());
+    sp.ensure_db().unwrap();
+    let mut conn = open_db(&sp);
+    let triggers = fts_delete_triggers(&conn);
+    conn.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::Function {
+            function_name: "count",
+        } => Authorization::Deny,
+        _ => Authorization::Allow,
+    }))
+    .unwrap();
+
+    let error = SessionPersistence::ensure_fts_schema(&conn, &sp.db_path).unwrap_err();
+    assert!(matches!(
+        error,
+        AgentError::Io(message) if message.starts_with("Failed to inspect the sessions FTS triggers")
+    ));
+    conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+        .unwrap();
+    assert_eq!(fts_delete_triggers(&conn), triggers);
+    assert!(SessionPersistence::ensure_fts_schema(&conn, &sp.db_path).unwrap());
+}
+
+#[test]
+fn fts_schema_can_retry_after_index_creation_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sp = SessionPersistence::new(tmp.path());
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE messages (id INTEGER PRIMARY KEY, content TEXT, session_id TEXT, role TEXT);
+         INSERT INTO messages (content, session_id, role) VALUES ('cedar', 'archive', 'user');",
+    )
+    .unwrap();
+    SessionPersistence::rebuild_primary_fts_index(&conn).unwrap();
+    assert!(!SessionPersistence::fts_table_exists(&conn).unwrap());
+    conn.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::CreateVtable {
+            table_name: "messages_fts",
+            ..
+        } => Authorization::Deny,
+        _ => Authorization::Allow,
+    }))
+    .unwrap();
+
+    let error = SessionPersistence::ensure_fts_schema(&conn, &sp.db_path).unwrap_err();
+    assert!(matches!(
+        error,
+        AgentError::Io(message) if message.starts_with("Failed to create FTS schema for sessions db")
+    ));
+    assert!(!SessionPersistence::fts_table_exists(&conn).unwrap());
+    conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+        .unwrap();
+    assert!(SessionPersistence::ensure_fts_schema(&conn, &sp.db_path).unwrap());
+    assert_eq!(fts_hits(&conn, "cedar"), 1);
+}
+
 /// Messages saved whilst the insert trigger was missing are indexed once an open restores it.
 #[test]
 fn messages_saved_without_the_insert_trigger_are_indexed_when_it_returns() {
@@ -2357,7 +2537,7 @@ fn messages_saved_without_the_insert_trigger_are_indexed_when_it_returns() {
         None,
     )
     .unwrap();
-    let conn = open_db(&sp);
+    let mut conn = open_db(&sp);
     conn.execute_batch("DROP TRIGGER messages_ai").unwrap();
     // Written directly: each store call opens through the schema check, which restores it.
     conn.execute(
@@ -2391,5 +2571,31 @@ fn messages_saved_without_the_insert_trigger_are_indexed_when_it_returns() {
         "the missed message is not indexed"
     );
     assert_eq!(fts_hits(&conn, "kiwi"), 1);
+
+    // A later denied rebuild must leave the restored index readable.
+    conn.execute_batch("DROP TRIGGER messages_ai").unwrap();
+    conn.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::Insert {
+            table_name: "messages_fts",
+        } => Authorization::Deny,
+        _ => Authorization::Allow,
+    }))
+    .unwrap();
+    let error = SessionPersistence::ensure_fts_schema(&conn, &sp.db_path).unwrap_err();
+    assert!(matches!(
+        error,
+        AgentError::Io(message) if message.starts_with("Failed to restore the sessions FTS insert trigger")
+    ));
+    conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>)
+        .unwrap();
+    let trigger_present = conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'messages_ai')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )
+        .unwrap();
+    assert!(!trigger_present);
+    assert_eq!(fts_hits(&conn, "mango"), 1);
     fts_index_check(&conn).expect("the index matches messages");
 }

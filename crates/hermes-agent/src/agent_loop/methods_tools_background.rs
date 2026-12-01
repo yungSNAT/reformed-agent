@@ -18,6 +18,56 @@ impl AgentLoop {
         deduped
     }
 
+    fn prepare_turn_tool_calls(
+        &self,
+        requested_calls: &[ToolCall],
+        ctx: &mut ContextManager,
+        assistant_idx: usize,
+        repo_review_budget_state: &mut RepoReviewBudgetState,
+    ) -> Option<Vec<ToolCall>> {
+        let mut tool_calls = Self::deduplicate_tool_calls(requested_calls);
+        for tc in &mut tool_calls {
+            self.repair_tool_call(tc);
+            self.hydrate_session_search_args(tc);
+        }
+        if let Some(note) =
+            apply_repo_review_tool_profile_narrowing(&mut tool_calls, ctx.get_messages())
+        {
+            self.emit_status("lifecycle", "Applied repo-review tool profile narrowing.");
+            ctx.add_message(Message::system(note));
+        }
+        if let Some(note) = apply_repo_review_discovery_budget_policy(
+            &mut tool_calls,
+            ctx.get_messages(),
+            repo_review_budget_state,
+        ) {
+            self.emit_status("lifecycle", "Applied repo-review discovery budget policy.");
+            ctx.add_message(Message::system(note));
+        }
+        if let Some(note) =
+            google_workspace_auth_blocker_mutation_guard(ctx.get_messages(), &tool_calls)
+        {
+            self.emit_status(
+                "lifecycle",
+                "Blocked Google Workspace credential/setup mutation after auth blocker.",
+            );
+            ctx.add_message(Message::system(note));
+            ctx.add_message(Message::user(
+                "Stop setup/remediation. Final-answer the exact Google Workspace auth blocker now.",
+            ));
+            Self::sync_stored_tool_calls(ctx, assistant_idx, &[]);
+            return None;
+        }
+        Self::sync_stored_tool_calls(ctx, assistant_idx, &tool_calls);
+        if tool_calls.is_empty() {
+            ctx.add_message(Message::system(
+                "[SYSTEM] Tool profile/budget policy filtered this turn's calls. Propose refined, scoped code-inspection calls next.",
+            ));
+            return None;
+        }
+        Some(tool_calls)
+    }
+
     /// Make the stored assistant message at `idx` carry exactly `calls`, the
     /// calls this turn answers, so no call in the history lacks a result.
     /// Replayed Anthropic `tool_use` blocks follow the same list. A message
@@ -517,6 +567,11 @@ impl AgentLoop {
 
     const BUILTIN_DEGRADE_MODEL: &'static str = "openai:gpt-4o-mini";
 
+    /// The system message the turn limit adds before it asks for a summary; a caller finds it
+    /// in [`AgentResult::messages`] to tell that stop from the others.
+    pub const MAX_TURNS_NOTICE: &'static str = "[SYSTEM] Maximum conversation turns reached. \
+        Please provide a brief summary of what was accomplished and any remaining tasks.";
+
     /// Built-in cheap degrade target for the cost and reliability guards. It
     /// applies only when the active provider is OpenAI, so a guard never moves
     /// a turn, or its credential, to a provider the configuration did not
@@ -601,17 +656,30 @@ impl AgentLoop {
         out
     }
 
+    /// The reply that took the spend to the cap is paid for: keep its text, without the tool
+    /// calls that will not run (declared or written as text), so the caller can show and save it.
+    fn keep_capped_reply(ctx: &mut ContextManager, reply: &Message) {
+        let (mut reply, _, _) = Self::coerce_textual_tool_calls(reply.clone());
+        reply.tool_calls = None;
+        if reply
+            .content
+            .as_deref()
+            .is_some_and(|text| !text.trim().is_empty())
+        {
+            ctx.add_message(reply);
+        }
+    }
+
     /// Ask the LLM for a final summary when the turn budget is exhausted.
     async fn handle_max_iterations(
         &self,
         ctx: &mut ContextManager,
     ) -> Result<Option<Message>, AgentError> {
-        ctx.add_message(Message::system(
-            "[SYSTEM] Maximum conversation turns reached. Please provide a brief summary of \
-             what was accomplished and any remaining tasks.",
-        ));
+        ctx.add_message(Message::system(Self::MAX_TURNS_NOTICE));
         let (_, model_name) = self.extract_provider_and_model(self.config.model.as_str());
-        let response = self
+        // The turns already ran; a failed summary request returns the run without a summary
+        // rather than losing it.
+        match self
             .llm_provider
             .chat_completion(
                 ctx.get_messages(),
@@ -622,8 +690,13 @@ impl AgentLoop {
                 self.extra_body_for_api_mode(&self.config.api_mode).as_ref(),
             )
             .await
-            .map_err(|e| AgentError::LlmApi(e.to_string()))?;
-        Ok(Some(response.message))
+        {
+            Ok(response) => Ok(Some(response.message)),
+            Err(err) => {
+                tracing::warn!("Summary request after the turn limit failed: {err}");
+                Ok(None)
+            }
+        }
     }
 
     async fn handle_tool_loop_guard_summary(

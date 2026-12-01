@@ -309,6 +309,53 @@ async fn gateway_metadata_commands_are_scoped_to_the_addressed_session() {
 }
 
 #[tokio::test]
+async fn gateway_routes_version_and_keeps_budgets_in_the_addressed_session() {
+    let sessions = Arc::new(SessionManager::new(SessionConfig::default()));
+    let mut dm = DmManager::with_pair_behavior();
+    dm.authorize_user("user1");
+    let gateway = Gateway::new(sessions, dm, GatewayConfig::default());
+    let replies = Arc::new(Mutex::new(Vec::new()));
+    gateway
+        .register_adapter(
+            "test",
+            Arc::new(TestAdapter {
+                messages: replies.clone(),
+            }),
+        )
+        .await;
+
+    let version = hermes_core::version::version_label();
+    let cases = [
+        ("chat1", "/version", version.as_str()),
+        ("chat1", "/budget", "No usage budget set"),
+        ("chat1", "/budget 2.5", "Usage budget set to 2.5000"),
+        (
+            "chat1",
+            "/budget -1",
+            "amount must be a non-negative number",
+        ),
+        ("chat2", "/budget", "No usage budget set"),
+        ("chat1", "/budget", "Current usage budget: 2.5000"),
+    ];
+    for (chat_id, command, _) in cases {
+        gateway
+            .route_message(&IncomingMessage {
+                chat_id: chat_id.into(),
+                ..test_incoming(command)
+            })
+            .await
+            .unwrap();
+    }
+
+    let replies = replies.lock().unwrap();
+    assert_eq!(replies.len(), cases.len());
+    for ((chat_id, message), (expected_chat, command, expected_text)) in replies.iter().zip(cases) {
+        assert_eq!(chat_id, expected_chat, "{command}");
+        assert!(message.contains(expected_text), "{command}: {message}");
+    }
+}
+
+#[tokio::test]
 async fn gateway_model_switch_persists_default_and_applies_to_new_sessions() {
     let tmp = tempfile::tempdir().unwrap();
     let config_path = tmp.path().join("config.yaml");
@@ -367,6 +414,85 @@ async fn gateway_model_switch_persists_default_and_applies_to_new_sessions() {
     assert!(msgs
         .iter()
         .any(|(_, text)| text.contains("ctx model=Some(\"openrouter:zai/glm-5.2\")")));
+}
+
+async fn gateway_with_recorded_replies(config: GatewayConfig) -> (Gateway, Arc<TestAdapter>) {
+    let mut dm_manager = DmManager::with_pair_behavior();
+    dm_manager.authorize_user("user1");
+    let gateway = Gateway::new(
+        Arc::new(SessionManager::new(SessionConfig::default())),
+        dm_manager,
+        config,
+    );
+    let adapter = Arc::new(TestAdapter {
+        messages: Default::default(),
+    });
+    gateway.register_adapter("test", adapter.clone()).await;
+    (gateway, adapter)
+}
+
+#[tokio::test]
+async fn gateway_quick_alias_routes_to_builtin_command() {
+    let mut config = GatewayConfig::default();
+    config.quick_commands.insert(
+        "stat".into(),
+        QuickCommandConfig {
+            kind: "alias".into(),
+            target: Some("/status".into()),
+            ..Default::default()
+        },
+    );
+    let (gateway, adapter) = gateway_with_recorded_replies(config).await;
+
+    gateway
+        .route_message(&test_incoming("/stat"))
+        .await
+        .unwrap();
+
+    let replies = adapter.messages.lock().unwrap();
+    assert_eq!(replies.len(), 1);
+    assert_eq!(replies[0].0, "chat1");
+    assert!(replies[0].1.contains("Status information"));
+}
+
+#[tokio::test]
+async fn gateway_model_switch_remains_active_without_a_config_save() {
+    let tmp = tempfile::tempdir().unwrap();
+    let invalid_config = tmp.path().join("config.yaml");
+    let invalid_yaml = b"model: [\n";
+    std::fs::write(&invalid_config, invalid_yaml).unwrap();
+
+    for (config_path, notice) in [
+        (None, "no config path was configured"),
+        (
+            Some(invalid_config.to_string_lossy().into_owned()),
+            "Config save failed",
+        ),
+    ] {
+        let cfg = GatewayConfig {
+            model_switch_config_path: config_path,
+            model_switch_preflight_warning: false,
+            ..GatewayConfig::default()
+        };
+        let (gw, adapter) = gateway_with_recorded_replies(cfg).await;
+
+        gw.route_message(&test_incoming("/model fixture-model --refresh"))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            gw.default_model.read().await.as_deref(),
+            Some("fixture-model")
+        );
+        let sent = adapter.messages.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].1.contains(notice), "{:?}", sent[0].1);
+        assert!(sent[0].1.contains("Refresh flag accepted"));
+    }
+    assert_eq!(
+        std::fs::read(invalid_config).unwrap().as_slice(),
+        invalid_yaml
+    );
 }
 
 #[tokio::test]

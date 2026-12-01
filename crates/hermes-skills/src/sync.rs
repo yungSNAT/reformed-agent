@@ -885,8 +885,9 @@ mod tests {
     fn manifest_read_write_v1_v2_and_sorted() {
         let dir = tempdir().unwrap();
         let path = dir.path().join(".bundled_manifest");
-        fs::write(&path, "old-skill\nnew-skill:abc\n\n").unwrap();
+        fs::write(&path, "old-skill\n:ignored\nnew-skill:abc\n\n").unwrap();
         let data = read_manifest(&path);
+        assert_eq!(data.len(), 2);
         assert_eq!(data.get("old-skill").map(String::as_str), Some(""));
         assert_eq!(data.get("new-skill").map(String::as_str), Some("abc"));
         let mut entries = BTreeMap::new();
@@ -896,6 +897,36 @@ mod tests {
         assert!(fs::read_to_string(path)
             .unwrap()
             .starts_with("alpha:2\nzebra:1"));
+    }
+
+    #[test]
+    fn legacy_hub_lock_defaults_version_without_losing_install_records() {
+        let root = tempdir().unwrap();
+        let path = skills_hub_lock_path(root.path());
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(
+            path,
+            r#"{
+                "installed": [{
+                    "name": "review",
+                    "source": "official",
+                    "identifier": "official/utility/review",
+                    "trust_level": "builtin",
+                    "scan_verdict": "clean",
+                    "content_hash": "md5:d41d8cd98f00b204e9800998ecf8427e",
+                    "install_path": "utility/review",
+                    "installed_at": "2026-11-28T12:00:00Z",
+                    "updated_at": "2026-11-28T12:00:00Z"
+                }]
+            }"#,
+        )
+        .unwrap();
+
+        let lock = read_hub_lock(root.path());
+        assert_eq!(lock.version, 1);
+        assert_eq!(lock.installed.len(), 1);
+        assert_eq!(lock.installed[0].identifier, "official/utility/review");
+        assert_eq!(lock.installed[0].install_path, "utility/review");
     }
 
     #[test]
@@ -955,11 +986,12 @@ mod tests {
         let cfg = config(dir.path(), bundled);
         set_bundled_skills_opt_out(dir.path(), true).unwrap();
 
-        let result = sync_skills(&cfg, true).unwrap();
+        let result = sync_skills(&cfg, false).unwrap();
 
         assert!(result.skipped_opt_out);
         assert_eq!(result.total_bundled, 0);
         assert!(!cfg.skills_dir.join("category/new-skill/SKILL.md").exists());
+        assert!(!cfg.manifest_file.exists());
         assert!(is_bundled_skills_opt_out(dir.path()));
 
         let disabled = set_bundled_skills_opt_out(dir.path(), false).unwrap();
@@ -967,6 +999,53 @@ mod tests {
         assert!(!is_bundled_skills_opt_out(dir.path()));
         let synced = sync_skills(&cfg, true).unwrap();
         assert_eq!(synced.copied, vec!["new-skill", "old-skill"]);
+    }
+
+    #[test]
+    fn missing_bundled_catalogue_preserves_installed_skills() {
+        let root = tempdir().unwrap();
+        let bundled = root.path().join("bundled");
+        let cfg = config(root.path(), bundled.clone());
+        let installed = cfg.skills_dir.join("notes");
+        fs::create_dir_all(&installed).unwrap();
+        let skill = installed.join("SKILL.md");
+        fs::write(&skill, "# Notes").unwrap();
+        let manifest = BTreeMap::from([("notes".into(), dir_hash(&installed))]);
+        write_manifest(&cfg.manifest_file, &manifest).unwrap();
+
+        assert!(discover_bundled_skills(&bundled).is_empty());
+        let result = sync_skills(&cfg, true).unwrap();
+        assert_eq!(result.total_bundled, 0);
+        assert!(result.copied.is_empty());
+        assert_eq!(fs::read_to_string(skill).unwrap(), "# Notes");
+        assert_eq!(read_manifest(&cfg.manifest_file), manifest);
+
+        fs::write(&bundled, "Bundled catalogue fixture").unwrap();
+        assert!(discover_bundled_skills(&bundled).is_empty());
+    }
+
+    #[test]
+    fn opt_out_leaves_an_existing_directory_in_place() {
+        let root = tempdir().unwrap();
+        let marker = bundled_skills_opt_out_marker(root.path());
+        fs::create_dir(&marker).unwrap();
+
+        assert!(set_bundled_skills_opt_out(root.path(), true).is_err());
+        assert!(marker.is_dir());
+    }
+
+    #[test]
+    fn bundled_skill_hash_ignores_checkout_and_desktop_metadata() {
+        let root = tempdir().unwrap();
+        fs::write(root.path().join("SKILL.md"), "# Notes").unwrap();
+        let hash = dir_hash(root.path());
+
+        let git = root.path().join(".git");
+        fs::create_dir(&git).unwrap();
+        fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(root.path().join(".DS_Store"), b"fixture metadata").unwrap();
+
+        assert_eq!(dir_hash(root.path()), hash);
     }
 
     #[test]
@@ -1363,6 +1442,10 @@ mod tests {
             result.optional_provenance_backfilled,
             vec!["trl-fine-tuning"]
         );
+        assert!(sync_skills(&cfg, true)
+            .unwrap()
+            .optional_provenance_backfilled
+            .is_empty());
 
         let wrong = cfg.skills_dir.join("mlops/trl-fine-tuning");
         fs::create_dir_all(&wrong).unwrap();
@@ -1381,5 +1464,31 @@ mod tests {
         assert!(fs::read_to_string(active.join("SKILL.md"))
             .unwrap()
             .contains("official"));
+    }
+
+    #[test]
+    fn optional_restore_preserves_edits_when_the_archive_is_blocked() {
+        let official_text = "---\nname: outline\n---\n# Workshop outline\n";
+        let local_text = "---\nname: outline\n---\n# Local workshop outline\n";
+        for active_path in ["workshop/outline", "drafts/outline"] {
+            let root = tempdir().unwrap();
+            let cfg = config(root.path(), setup_bundled(root.path()));
+            let official = cfg.optional_dir.join("workshop/outline");
+            let active = cfg.skills_dir.join(active_path);
+            let archive = cfg.skills_dir.join(".archive");
+            fs::create_dir_all(&official).unwrap();
+            fs::create_dir_all(&active).unwrap();
+            fs::write(official.join("SKILL.md"), official_text).unwrap();
+            fs::write(active.join("SKILL.md"), local_text).unwrap();
+            fs::write(&archive, "Archive notes").unwrap();
+
+            let result = restore_official_optional_skill(&cfg, "outline", true);
+            assert!(matches!(result, Err(SkillError::Io(_))), "{active_path}");
+            assert_eq!(
+                fs::read_to_string(active.join("SKILL.md")).unwrap(),
+                local_text
+            );
+            assert_eq!(fs::read_to_string(&archive).unwrap(), "Archive notes");
+        }
     }
 }
