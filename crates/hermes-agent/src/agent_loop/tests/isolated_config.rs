@@ -77,12 +77,13 @@
         }
         let _concurrency = EnvVarGuard::set("HERMES_TOOL_CALL_MAX_CONCURRENCY", "6");
         let ctx = ContextManager::default_budget();
+        let budget = Some(1200);
         let config = AgentConfig {
-            max_tokens: Some(1200),
+            max_tokens: budget,
             ..AgentConfig::default()
         };
         let quiet = governor_for_turn(&config, &ctx, 0, None);
-        assert_eq!(quiet.max_tokens, Some(1200));
+        assert_eq!(quiet.max_tokens, budget);
         assert_eq!(quiet.tool_concurrency, 6);
 
         let runtime = GovernorRuntimeState {
