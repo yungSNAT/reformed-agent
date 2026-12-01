@@ -449,11 +449,8 @@ async fn interactive_setup_persists_only_a_successful_exchange() {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     if let Ok(case) = env::var(CHILD_CASE) {
-        let expected = match case.as_str() {
-            "accepted" => true,
-            "rejected" => false,
-            _ => unreachable!("only declared fixture cases are passed to the child"),
-        };
+        assert!(matches!(case.as_str(), "accepted" | "rejected"));
+        let expected = case == "accepted";
         assert_loopback_service();
         let (home, config) = isolated_paths();
         assert!(!home.exists(), "the fixture profile starts empty");
