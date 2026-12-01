@@ -117,6 +117,41 @@ fn refuses_to_start_when_the_secret_is_set_but_not_unicode() {
     assert_eq!(code, Some(2), "the listener started");
 }
 
+#[tokio::test]
+async fn reports_queue_and_bind_failures_during_startup() {
+    let blocked_queue = tempfile::tempdir().unwrap();
+    std::fs::create_dir(blocked_queue.path().join("q.db")).unwrap();
+    let working_queue = tempfile::tempdir().unwrap();
+    let occupied = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = occupied.local_addr().unwrap();
+
+    for (dir, diagnostic) in [
+        (blocked_queue.path(), "queue database error:".to_string()),
+        (
+            working_queue.path(),
+            format!("could not listen on {address}:"),
+        ),
+    ] {
+        let mut command = tokio::process::Command::from(listen(dir, address.port()));
+        command
+            .env_clear()
+            .env("GITHUB_WEBHOOK_SECRET", SECRET)
+            .envs(
+                ["LLVM_PROFILE_FILE", "SystemRoot"]
+                    .into_iter()
+                    .filter_map(|key| std::env::var_os(key).map(|value| (key, value))),
+            )
+            .kill_on_drop(true);
+        let output = tokio::time::timeout(Duration::from_secs(10), command.output())
+            .await
+            .expect("listener should exit during startup")
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&output.stderr).contains(&diagnostic));
+    }
+    assert!(working_queue.path().join("q.db").is_file());
+}
+
 fn post(port: u16, headers: &str, body: &str) -> String {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     write!(
@@ -175,23 +210,38 @@ fn no_secret_signature_or_body_reaches_the_log() {
         ),
         body,
     );
+    // Every leak check runs before an assertion that prints the text it checks.
+    assert!(!reply.contains(SECRET), "the reply carries the secret");
+    assert!(
+        !reply.contains(&signature),
+        "the reply carries the signature"
+    );
+    assert!(
+        !reply.contains("body-marker-77"),
+        "the reply carries the body"
+    );
     assert!(reply.starts_with("HTTP/1.1 401"), "{reply}");
-    for leaked in [SECRET, &signature, "body-marker-77"] {
-        assert!(!reply.contains(leaked), "reply carries {leaked}");
-    }
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream
         .write_all(b"POST /x?token=query-marker-91 HTTP/1.1\r\nHost: t\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
         .unwrap();
     let mut reply = String::new();
     stream.read_to_string(&mut reply).unwrap();
+    assert!(
+        !reply.contains("query-marker-91"),
+        "the reply carries the query"
+    );
     assert!(reply.starts_with("HTTP/1.1 404"), "{reply}");
     let log = listener.stop().expect("listener log thread completed");
+    assert!(!log.contains(SECRET), "the log carries the secret");
+    assert!(!log.contains(&signature), "the log carries the signature");
+    assert!(!log.contains("body-marker-77"), "the log carries the body");
+    assert!(
+        !log.contains("query-marker-91"),
+        "the log carries the query"
+    );
     assert!(
         log.contains("\" 401 -") && log.contains("\"POST /x HTTP/1.1\" 404 -"),
         "{log}"
     );
-    for leaked in [SECRET, &signature, "body-marker-77", "query-marker-91"] {
-        assert!(!log.contains(leaked), "log carries {leaked}: {log}");
-    }
 }

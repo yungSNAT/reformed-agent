@@ -313,20 +313,23 @@ fn workstream_report_counts_source_evidence_and_marks_deferred_work() {
         write(&format!("docs/parity/{name}.json"), r#"{"entries":[]}"#);
     }
 
-    let mut command = parity_tool(root, "generate-workstream-status");
-    isolate_git(&mut command, root);
-    assert_exit(
+    let workstream_report = |reference: &str, flags: &[&str]| {
+        let mut command = parity_tool(root, "generate-workstream-status");
+        isolate_git(&mut command, root);
         command
-            .args(["--no-fetch", "--upstream-ref", "HEAD^", "--upstream-url"])
+            .args(["--upstream-ref", reference, "--upstream-url"])
             .arg(root.join("unused-upstream"))
+            .args(flags)
             .output()
-            .unwrap(),
+            .unwrap()
+    };
+    assert_exit(
+        workstream_report("HEAD^", &["--no-fetch"]),
         0,
         "generate isolated workstream reports",
     );
-    let report: Value =
-        serde_json::from_slice(&fs::read(root.join("docs/parity/workstream-status.json")).unwrap())
-            .unwrap();
+    let report_path = root.join("docs/parity/workstream-status.json");
+    let report: Value = serde_json::from_slice(&fs::read(&report_path).unwrap()).unwrap();
     assert_eq!(report["head_sha"], local);
     assert_eq!(report["upstream_ref"], "HEAD^");
     assert_eq!(report["upstream_sha"], upstream);
@@ -357,6 +360,43 @@ fn workstream_report_counts_source_evidence_and_marks_deferred_work() {
     assert!(markdown.contains(&format!("- Upstream: `HEAD^` (`{upstream}`)")));
     assert!(markdown.contains("| `WS4` | Skills parity | **in_progress** |"));
     assert!(markdown.contains("rows are deferred or not rechecked"));
+
+    fixture_git(
+        root,
+        &["update-ref", "refs/remotes/upstream/cached", &upstream],
+    );
+    let cached = workstream_report("upstream/cached", &[]);
+    assert!(String::from_utf8_lossy(&cached.stderr)
+        .contains("scoped fetch for upstream/cached failed; using existing ref"));
+    assert_exit(cached, 0, "use the cached upstream when fetch fails");
+    let cached_bytes = fs::read(&report_path).unwrap();
+    let report: Value = serde_json::from_slice(&cached_bytes).unwrap();
+    assert_eq!(report["upstream_ref"], "upstream/cached");
+    assert_eq!(report["upstream_sha"], upstream);
+
+    let missing = workstream_report("upstream/missing", &[]);
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("git fetch upstream missing failed"));
+    assert_exit(missing, 1, "fail when the requested ref is not cached");
+    assert_eq!(fs::read(&report_path).unwrap(), cached_bytes);
+
+    fs::rename(root.join("skills"), root.join("previous-skills")).unwrap();
+    write("skills", "Synthetic skill entry");
+    write("docs/parity/intentional-divergence.json", "{}");
+    assert_exit(
+        workstream_report("HEAD^", &["--no-fetch"]),
+        0,
+        "count a regular file as a skill entry",
+    );
+    let report: Value = serde_json::from_slice(&fs::read(&report_path).unwrap()).unwrap();
+    let skills = report["workstreams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["workstream"] == "WS4")
+        .unwrap();
+    assert_eq!(skills["metrics"]["upstream_skill_files"], 2);
+    assert_eq!(skills["metrics"]["local_skill_files"], 2);
+    assert_eq!(skills["metrics"]["divergence_documented"], false);
 }
 
 #[test]
@@ -370,11 +410,11 @@ fn divergence_gate_reports_local_paths_and_distinguishes_warnings_from_errors() 
 
     let registry = root.join("registry.json");
     let report_path = root.join("reports/divergence.json");
-    let invoke = |flags: &[&str]| {
+    let invoke = |reference: &str, flags: &[&str]| {
         let mut command = parity_tool(root, "validate-intentional-divergence");
         isolate_git(&mut command, root);
         command
-            .args(["--no-fetch", "--upstream-ref", "HEAD", "--upstream-url"])
+            .args(["--upstream-ref", reference, "--upstream-url"])
             .arg(root)
             .args(["--divergence-file", "registry.json", "--output-json"])
             .arg(&report_path)
@@ -399,12 +439,10 @@ fn divergence_gate_reports_local_paths_and_distinguishes_warnings_from_errors() 
     overdue["review_date"] = json!("2000-01-01");
     overdue["path_prefixes"] = json!(["missing"]);
     fs::write(&registry, json!({"items": [reviewed, overdue]}).to_string()).unwrap();
-    assert_exit(invoke(&["--check"]), 1, "warnings fail strict check");
-    assert_exit(
-        invoke(&["--check", "--allow-warnings"]),
-        0,
-        "warning allowance",
-    );
+    let strict = ["--check", "--no-fetch"];
+    let allow_warnings = ["--check", "--no-fetch", "--allow-warnings"];
+    assert_exit(invoke("HEAD", &strict), 1, "warnings fail strict check");
+    assert_exit(invoke("HEAD", &allow_warnings), 0, "warning allowance");
     let report: Value = serde_json::from_slice(&fs::read(&report_path).unwrap()).unwrap();
     assert_eq!(report["divergence_file"], "registry.json");
     assert_eq!(
@@ -420,7 +458,7 @@ fn divergence_gate_reports_local_paths_and_distinguishes_warnings_from_errors() 
 
     fs::write(&registry, r#"{"items":[{"owner":""}]}"#).unwrap();
     assert_exit(
-        invoke(&["--check", "--allow-warnings"]),
+        invoke("HEAD", &allow_warnings),
         1,
         "warning allowance still rejects errors",
     );
@@ -436,11 +474,27 @@ fn divergence_gate_reports_local_paths_and_distinguishes_warnings_from_errors() 
         (r#"{"items":[null]}"#, "registry item is not an object"),
     ] {
         fs::write(&registry, input).unwrap();
-        let output = invoke(&["--check"]);
+        let output = invoke("HEAD", &strict);
         assert!(String::from_utf8_lossy(&output.stderr).contains(diagnostic));
         assert_exit(output, 1, diagnostic);
         assert_eq!(fs::read(&report_path).unwrap(), previous);
     }
+
+    fixture_git(root, &["branch", "upstream-fixture"]);
+    fs::write(root.join("local.rs"), "// local fixture").unwrap();
+    fixture_git(root, &["add", "--", "local.rs"]);
+    fixture_commit(root, "Fixture local change");
+    fs::write(&registry, "{}").unwrap();
+    assert_exit(
+        invoke("upstream/upstream-fixture", &["--check"]),
+        0,
+        "validate an empty registry against a local upstream",
+    );
+    let report: Value = serde_json::from_slice(&fs::read(&report_path).unwrap()).unwrap();
+    assert_eq!(report["divergence_file"], "registry.json");
+    assert_eq!(report["summary"]["items"], 0);
+    assert_eq!(report["summary"]["local_paths"], 2);
+    assert_eq!(report["summary"]["upstream_paths"], 1);
 }
 
 #[test]
@@ -476,8 +530,10 @@ fn test_intent_report_marks_mapped_and_missing_evidence_in_both_formats() {
     assert_eq!(report["summary"]["mapped_intents"], 1);
     assert_eq!(report["summary"]["unmapped_intents"], intents.len() - 1);
     let markdown = fs::read_to_string(root.join("report/mapping.md")).unwrap();
-    assert!(markdown.contains("| `gateway-platform-behavior` | yes |\n"));
-    assert!(markdown.contains("| `tool-runtime-behavior` | no |\n"));
+    // Reports are written in text mode, as Python's write_text: CRLF on Windows.
+    let newline = if cfg!(windows) { "\r\n" } else { "\n" };
+    assert!(markdown.contains(&format!("| `gateway-platform-behavior` | yes |{newline}")));
+    assert!(markdown.contains(&format!("| `tool-runtime-behavior` | no |{newline}")));
 }
 
 #[test]
@@ -731,6 +787,58 @@ fn case_proofs_reject_superior_cases_when_required_evidence_is_missing() {
             fs::remove_file(markdown).unwrap();
         }
     }
+}
+
+#[test]
+fn behavioral_proof_distinguishes_invalid_and_empty_manifests() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let manifest = root.join("cases.json");
+    let report = root.join("report.json");
+    let markdown = root.join("report.md");
+    let invocation = || {
+        let mut tool = parity_tool(root, "generate-behavioral-similarity-diff");
+        tool.args([
+            "--cases",
+            "cases.json",
+            "--out-json",
+            "report.json",
+            "--out-md",
+            "report.md",
+            "--min-superiority-cases",
+            "0",
+        ]);
+        tool
+    };
+
+    fs::write(&manifest, "[]").unwrap();
+    let invalid = invocation().output().unwrap();
+    assert!(
+        String::from_utf8_lossy(&invalid.stderr).contains("behavioral manifest must be an object")
+    );
+    assert_exit(invalid, 1, "reject a manifest with the wrong shape");
+    assert!(!report.exists() && !markdown.exists());
+
+    fs::write(manifest, r#"{"cases":[]}"#).unwrap();
+    assert_exit(
+        invocation().arg("--check").output().unwrap(),
+        1,
+        "reject an empty manifest in check mode",
+    );
+    assert!(!report.exists() && !markdown.exists());
+    assert_exit(invocation().output().unwrap(), 0, "write gate diagnostics");
+    let report: Value = serde_json::from_slice(&fs::read(report).unwrap()).unwrap();
+    assert_eq!(report["summary"]["total_cases"], 0);
+    assert_eq!(report["gate"]["pass"], false);
+    let failures = report["gate_failures"].as_array().unwrap();
+    assert_eq!(failures.len(), 2);
+    for kind in ["empty_cases", "similarity_ratio"] {
+        assert!(
+            failures.iter().any(|failure| failure["kind"] == kind),
+            "{kind}"
+        );
+    }
+    assert!(markdown.is_file());
 }
 
 #[test]

@@ -90,15 +90,18 @@ fn test_governor_reduces_budget_under_latency_degradation() {
         max_tokens: Some(1200),
         ..AgentConfig::default()
     };
-    let runtime = GovernorRuntimeState {
-        avg_llm_latency_ms: Some(7000.0),
-        avg_tool_error_rate: 0.0,
-        consecutive_error_turns: 0,
-    };
-    let gov = governor_for_turn(&config, &ctx, 6, Some(&runtime));
-    assert!(gov.latency_degraded);
-    assert!(gov.max_tokens.unwrap_or(1200) < 1200);
-    assert!(gov.tool_concurrency <= 2);
+    for (latency, token_budget, max_tools) in [(4000.0, 600, 4), (7000.0, 300, 2)] {
+        let runtime = GovernorRuntimeState {
+            avg_llm_latency_ms: Some(latency),
+            avg_tool_error_rate: 0.0,
+            consecutive_error_turns: 0,
+        };
+        let gov = governor_for_turn(&config, &ctx, 6, Some(&runtime));
+        assert!(gov.latency_degraded);
+        assert!(!gov.error_degraded);
+        assert_eq!(gov.max_tokens, Some(token_budget));
+        assert!((1..=max_tools).contains(&gov.tool_concurrency));
+    }
 }
 
 #[test]
@@ -108,15 +111,23 @@ fn test_governor_reduces_budget_under_error_degradation() {
         max_tokens: Some(1200),
         ..AgentConfig::default()
     };
-    let runtime = GovernorRuntimeState {
-        avg_llm_latency_ms: Some(1000.0),
-        avg_tool_error_rate: 0.55,
-        consecutive_error_turns: 3,
-    };
-    let gov = governor_for_turn(&config, &ctx, 10, Some(&runtime));
-    assert!(gov.error_degraded);
-    assert!(gov.max_tokens.unwrap_or(1200) < 1200);
-    assert!(gov.tool_concurrency <= 2);
+    for (error_rate, error_turns, token_budget, max_tools) in [
+        (0.25, 0, 600, 4),
+        (0.0, 1, 600, 4),
+        (0.55, 0, 300, 2),
+        (0.0, 3, 300, 2),
+    ] {
+        let runtime = GovernorRuntimeState {
+            avg_llm_latency_ms: Some(1000.0),
+            avg_tool_error_rate: error_rate,
+            consecutive_error_turns: error_turns,
+        };
+        let gov = governor_for_turn(&config, &ctx, 10, Some(&runtime));
+        assert!(gov.error_degraded);
+        assert!(!gov.latency_degraded);
+        assert_eq!(gov.max_tokens, Some(token_budget));
+        assert!((1..=max_tools).contains(&gov.tool_concurrency));
+    }
 }
 
 #[test]
@@ -1113,6 +1124,36 @@ fn test_deep_objective_retry_prompt_contains_audit_requirements() {
 fn test_deep_objective_scope_complete_rejects_non_complete_streams() {
     let text = "PATCH_VERIFIED:\n- path=/tmp/a.rs exists_now=true\n- path=/tmp/b.rs exists_now=true\nANALYTICS_VERIFIED:\n- objective_state=flat metric=+0.00 SOL\nDEEP_AUDIT_VERIFIED:\n- scope_complete=true\n- workstream=ingestion status=complete evidence(file=/tmp/a.rs cmd=rg -n ingest src)\n- workstream=strategy status=blocked evidence(file=/tmp/b.rs cmd=rg -n strategy src)\n- workstream=execution status=complete evidence(file=/tmp/c.rs cmd=cargo test)\n- file=/tmp/a.rs\n- file=/tmp/b.rs\n- file=/tmp/c.rs\n- file=/tmp/d.rs\n- file=/tmp/e.rs\n- cmd=rg -n objective src\n- cmd=sed -n 1,220p src/main.rs\n- cmd=cargo test -p hermes-agent objective_guard\n- unknowns=1\n- blockers=rpc unavailable";
     assert!(!objective_guard_satisfied(text, true, true));
+}
+
+#[test]
+fn incomplete_objective_audit_requires_distinct_evidence_and_terminal_statuses() {
+    let report = "\
+PATCH_VERIFIED:
+- path: guides/stock.md exists_now: true
+- path: guides/calendar.md exists_now: false
+ANALYTICS_VERIFIED:
+- objective_state: unproven
+DEEP_AUDIT_VERIFIED:
+- scope_complete: false
+- stream: stock status: done path: guides/stock.md
+- stream: calendar status: blocked command: check-calendar
+- stream: seednotes status: unproven command: read-seed-guide
+- file: guides/calendar.md
+- file: guides/soil.md
+- file: guides/water.md
+- file: guides/sun.md
+- command: list-stock
+- unknowns: 1
+- blockers: calendar missing";
+    assert!(objective_guard_satisfied(report, true, true));
+
+    let duplicate_file = report.replace("file: guides/sun.md", "file: guides/soil.md");
+    assert!(!objective_guard_satisfied(&duplicate_file, true, true));
+    let duplicate_command = report.replace("command: read-seed-guide", "command: check-calendar");
+    assert!(!objective_guard_satisfied(&duplicate_command, true, true));
+    let unfinished_stream = report.replace("status: blocked", "status: in progress");
+    assert!(!objective_guard_satisfied(&unfinished_stream, true, true));
 }
 
 #[test]
