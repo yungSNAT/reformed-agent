@@ -13,6 +13,90 @@ fn test_anthropic_convert_messages() {
 }
 
 #[test]
+fn test_anthropic_system_uses_text_or_explicit_cache_blocks() {
+    let mut messages = [
+        Message::system("Anticipate rain"),
+        Message::user("Check the forecast"),
+    ];
+    assert_eq!(
+        anthropic_system_param(&messages, "Anticipate rain", false),
+        serde_json::json!("Anticipate rain")
+    );
+
+    messages[0].cache_control = Some(hermes_core::CacheControl {
+        cache_type: hermes_core::CacheType::Ephemeral,
+    });
+    assert_eq!(
+        anthropic_system_param(&messages, "Anticipate rain", false),
+        serde_json::json!([{
+            "type": "text",
+            "text": "Anticipate rain",
+            "cache_control": {"type": "ephemeral"},
+        }])
+    );
+}
+
+#[test]
+fn test_anthropic_breakpoints_reserve_budget_for_explicit_markers() {
+    let messages = [
+        Message::system("Use Celsius"),
+        Message::user("Tomorrow's forecast"),
+        Message::assistant("Showers"),
+    ];
+    let marker = serde_json::json!({"type": "ephemeral"});
+    let mut body = serde_json::json!({
+        "system": [{"type": "text", "text": "Use Celsius", "cache_control": marker}],
+        "tools": [
+            {"name": "weather", "cache_control": marker},
+            {"name": "calendar", "cache_control": marker},
+        ],
+        "messages": [
+            {"role": "user", "content": [{"type": "text", "text": "Tomorrow's forecast"}]},
+            {"role": "assistant", "content": [
+                {"type": "text", "text": "Showers"},
+                {"type": "thinking", "thinking": "Consider the season"},
+            ]},
+        ]
+    });
+
+    add_anthropic_cache_breakpoints(&mut body, &messages, None);
+
+    assert_eq!(body["system"][0]["cache_control"], marker);
+    assert_eq!(body["messages"][1]["content"][0]["cache_control"], marker);
+    assert!(body["messages"][1]["content"][1]
+        .get("cache_control")
+        .is_none());
+    assert!(body["messages"][0]["content"][0]
+        .get("cache_control")
+        .is_none());
+}
+
+#[test]
+fn test_anthropic_preserves_cache_markers_in_caller_messages() {
+    let extra = serde_json::json!({
+        "prompt_cache_ttl": "1h",
+        "messages": [
+            {"role": "user", "content": [{
+                "type": "text",
+                "text": "Read the forecast",
+                "cache_control": {"type": "ephemeral"},
+            }]},
+            {"role": "assistant", "content": [{"type": "text", "text": "Showers"}]},
+        ],
+    });
+    let messages = [
+        Message::user("Read the forecast"),
+        Message::assistant("Showers"),
+    ];
+    let mut body = serde_json::json!({"messages": extra["messages"]});
+
+    add_anthropic_cache_breakpoints(&mut body, &messages, Some(&extra));
+    apply_anthropic_cache_ttl(&mut body, Some(&extra));
+
+    assert_eq!(body["messages"], extra["messages"]);
+}
+
+#[test]
 fn test_anthropic_convert_messages_decodes_acp_multimodal_user_parts() {
     let parts = serde_json::json!([
         {"type": "text", "text": "see attachment"},
@@ -237,15 +321,63 @@ fn test_anthropic_messages_url_adds_azure_api_version_query() {
 }
 
 #[tokio::test]
+async fn anthropic_probes_a_stale_connection_once_before_requests() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(503))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(ResponseTemplate::new(204))
+        .expect(2)
+        .mount(&server)
+        .await;
+
+    let provider = AnthropicProvider::new("fixture-only").with_base_url(server.uri());
+    *provider.client.lock().unwrap() = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    *provider.client_refreshed_at.lock().unwrap() = Instant::now() - Duration::from_secs(301);
+
+    let url = provider.messages_url();
+    let body = serde_json::json!({});
+    for _ in 0..2 {
+        let response = provider
+            .send_with_dead_connection_recovery(&url, "fixture-only", &body)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::NO_CONTENT);
+    }
+    let requests = server.received_requests().await.unwrap();
+    let methods: Vec<_> = requests
+        .iter()
+        .map(|request| request.method.as_str())
+        .collect();
+    assert_eq!(methods, ["GET", "POST", "POST"]);
+}
+
+#[tokio::test]
 async fn test_anthropic_invalid_endpoint_reports_request_error() {
     let provider = AnthropicProvider::new("fixture-key").with_base_url(" http://[ ");
     let url = provider.messages_url();
     assert_eq!(url, "http://[/v1/messages");
+    let stale = Instant::now() - Duration::from_secs(301);
+    *provider.client_refreshed_at.lock().unwrap() = stale;
+
     let error = provider
         .send_with_dead_connection_recovery(&url, "fixture-key", &serde_json::json!({}))
         .await
         .unwrap_err();
     assert!(matches!(error, AgentError::LlmApi(message) if message.starts_with("HTTP request failed:")));
+    assert!(*provider.client_refreshed_at.lock().unwrap() > stale);
 }
 
 #[test]
