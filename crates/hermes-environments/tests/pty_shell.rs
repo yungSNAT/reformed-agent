@@ -18,6 +18,17 @@ fn probe_line(stdout: &str) -> &str {
         .unwrap_or_else(|| panic!("no probe line in {stdout:?}"))
 }
 
+struct ShellGuard(Option<std::ffi::OsString>);
+
+impl Drop for ShellGuard {
+    fn drop(&mut self) {
+        match &self.0 {
+            Some(shell) => std::env::set_var("SHELL", shell),
+            None => std::env::remove_var("SHELL"),
+        }
+    }
+}
+
 #[tokio::test]
 async fn pty_commands_run_under_sh_and_keep_their_exit_status() {
     let dir = tempfile::tempdir().unwrap();
@@ -30,6 +41,7 @@ async fn pty_commands_run_under_sh_and_keep_their_exit_status() {
     .unwrap();
     std::fs::set_permissions(&fish, std::fs::Permissions::from_mode(0o755)).unwrap();
     let backend = LocalBackend::default();
+    let _restore_shell = ShellGuard(std::env::var_os("SHELL"));
 
     for shell in [Some(fish.as_os_str()), None] {
         match shell {

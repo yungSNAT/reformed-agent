@@ -1215,22 +1215,22 @@ async fn process_readers_keep_output_and_report_a_read_error() {
     }
 
     let stream = || (&b"received data"[..]).chain(FailingReader);
-    let text = Arc::new(Mutex::new(String::new()));
+    let text = Arc::new(Mutex::new(ProcessOutput::default()));
     let bytes = Arc::new(Mutex::new(Vec::new()));
     LocalBackend::read_stream_to_buffer(stream(), text.clone(), 128).await;
     LocalBackend::read_stream_to_bytes(stream(), bytes.clone(), 128).await;
 
     let expected = "received data\n[stream read error: fixture read failed]";
-    assert_eq!(*text.lock().unwrap(), expected);
+    assert_eq!(text.lock().unwrap().text, expected);
     assert_eq!(LocalBackend::decode_output(&bytes), expected);
 }
 
 #[tokio::test]
 async fn background_output_keeps_the_tail_on_a_utf8_boundary() {
-    let output = Arc::new(Mutex::new(String::new()));
+    let output = Arc::new(Mutex::new(ProcessOutput::default()));
     LocalBackend::read_stream_to_buffer("dropé留".as_bytes(), output.clone(), 4).await;
 
-    assert_eq!(*output.lock().unwrap(), "留");
+    assert_eq!(output.lock().unwrap().text, "留");
 }
 
 /// A value no UTF-8 string can hold: a lone 0xFF byte on Unix, a lone
@@ -1906,10 +1906,35 @@ fn strip_pty_eof_echo_removes_at_most_one_marker() {
     );
 }
 
+#[tokio::test]
+async fn process_output_strips_only_one_eof_echo_after_stdin_closes() {
+    let mut out = ProcessOutput::default();
+    // Emitted while stdin is open: preserved verbatim.
+    out.append("open^D\x08\x08\n", 100);
+    assert_eq!(out.text, "open^D\x08\x08\n");
+
+    out.mark_pty_stdin_closed();
+    // Marker split across chunks after close, followed by a second legitimate one.
+    out.append("^D", 100);
+    out.append("\x08\x08post^D\x08\x08", 100);
+    assert_eq!(out.text, "open^D\x08\x08\npost^D\x08\x08");
+
+    // Head-trimming while pending keeps the shifted offset valid until one marker arrives.
+    let mut trimmed = ProcessOutput::default();
+    trimmed.append("0123456789", 20);
+    trimmed.mark_pty_stdin_closed();
+    trimmed.append("abcdefgh^D", 12);
+    trimmed.append("\x08\x08ok", 12);
+    assert_eq!(trimmed.text, "89abcdefghok");
+
+    // Missing handles complete cleanly without waiting.
+    LocalBackend::finish_or_abort_readers(None, None).await;
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn test_pty_cat_and_background_eof_have_no_eof_echo() {
-    let backend = LocalBackend::new(10, 1_048_576);
+    let backend = LocalBackend::new_with_shell_init(10, 1_048_576, Vec::new(), false, Vec::new());
 
     let fg_null = backend
         .execute_command("cat", Some(10), None, false, true)
@@ -1927,20 +1952,46 @@ async fn test_pty_cat_and_background_eof_have_no_eof_echo() {
     assert!(!fg_stdin.stdout.contains("^D\x08\x08"), "{fg_stdin:?}");
 
     let started = backend
-        .execute_command("cat", Some(10), None, true, true)
+        .execute_command("printf '^D\\b\\bready\\n'; cat", Some(10), None, true, true)
         .await
         .unwrap();
     let payload: Value = serde_json::from_str(&started.stdout).expect("valid start payload");
     let session_id = payload["session_id"].as_str().expect("session_id");
-    backend
+    let live = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let log = backend
+                .read_process_log(session_id, None, None)
+                .await
+                .unwrap();
+            if log["output"].as_str().unwrap_or_default().contains("ready") {
+                break log;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("background PTY process did not emit pre-close marker");
+    assert!(
+        live["output"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("^D\x08\x08ready"),
+        "marker printed while stdin was open was stripped: {live}"
+    );
+
+    let write = backend
         .write_process_stdin(session_id, "pty-bg-line\n")
         .await
         .unwrap();
-    backend.close_process_stdin(session_id).await.unwrap();
+    assert_eq!(write["status"], "ok", "{write}");
+    let close = backend.close_process_stdin(session_id).await.unwrap();
+    assert_eq!(close["status"], "ok", "{close}");
+    assert_eq!(close["closed"], true, "{close}");
+
     let waited = backend.wait_process(session_id, Some(10)).await.unwrap();
     assert_eq!(waited["status"], "exited", "{waited}");
     assert_eq!(waited["exit_code"], 0, "{waited}");
     let output = waited["output"].as_str().unwrap_or_default();
     assert!(output.contains("pty-bg-line"), "{waited}");
-    assert!(!output.contains("^D\x08\x08"), "{waited}");
+    assert_eq!(output.matches("^D\x08\x08").count(), 1, "{waited}");
 }
