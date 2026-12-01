@@ -13,6 +13,7 @@ pub const SUBPROCESS_ENV_PASSTHROUGH_VAR: &str = "HERMES_SUBPROCESS_ENV_PASSTHRO
 /// through a passthrough list or a force override.
 pub const KANBAN_BINDING_ENV_PREFIX: &str = "HERMES_KANBAN_";
 
+/// Whether `key` names a kanban binding; on Windows, in any ASCII case (the fold is ASCII only).
 pub fn is_kanban_env_key(key: &str) -> bool {
     key.get(..KANBAN_BINDING_ENV_PREFIX.len())
         .is_some_and(|prefix| {
