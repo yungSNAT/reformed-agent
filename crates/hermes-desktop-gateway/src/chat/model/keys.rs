@@ -142,11 +142,6 @@ impl Keys {
         }
     }
 
-    /// Provider entry `name`'s `api_key` as `config.yaml` writes it, if it does.
-    pub(super) fn config_key(&self, name: &str) -> Option<&str> {
-        self.config_keys.get(name).map(String::as_str)
-    }
-
     fn names_from_file(&self) -> MutexGuard<'_, BTreeSet<String>> {
         self.from_file.lock().unwrap_or_else(|e| e.into_inner())
     }
