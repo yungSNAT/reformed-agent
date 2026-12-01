@@ -1217,9 +1217,7 @@ dependencies:
         if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
             child.env("LLVM_PROFILE_FILE", std::path::absolute(profile).unwrap());
         }
-        if let Some(system_root) = std::env::var_os("SystemRoot") {
-            child.env("SystemRoot", system_root);
-        }
+        child.envs(std::env::var_os("SystemRoot").map(|value| ("SystemRoot", value)));
         for (setting, enabled) in [
             (None, false),
             (Some("off"), false),

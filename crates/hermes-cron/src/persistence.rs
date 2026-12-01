@@ -745,7 +745,7 @@ mod tests {
         .unwrap();
         assert!(matches!(
             persistence.load_jobs().await,
-            Err(CronPersistenceError::Sqlite(message)) if message.contains("data")
+            Err(CronPersistenceError::Sqlite(message)) if message.contains("Invalid column type Blob")
         ));
 
         persistence.save_job(&job).await.unwrap();
