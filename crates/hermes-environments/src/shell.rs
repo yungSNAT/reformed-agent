@@ -324,25 +324,39 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn write_command_writes_in_place_when_it_cannot_make_a_temporary_file() {
-        use std::os::unix::fs::PermissionsExt;
-
+    async fn write_command_fails_and_keeps_the_file_when_it_cannot_stage() {
         let root = tempfile::tempdir().unwrap();
+        let refused = |output: Output| assert!(!output.status.success(), "{output:?}");
+
         // The staging directory's suffix takes this name past NAME_MAX (255 bytes).
         let long = "a".repeat(250);
         std::fs::write(root.path().join(&long), "old").unwrap();
-        assert_written(write_in(root.path(), None, &long, "new").await);
-        assert_eq!(std::fs::read(root.path().join(&long)).unwrap(), b"new");
+        refused(write_in(root.path(), None, &long, "new").await);
+        assert_eq!(std::fs::read(root.path().join(&long)).unwrap(), b"old");
 
-        // A writable file in a folder that is not (root ignores the mode).
-        let locked = root.path().join("locked");
-        std::fs::create_dir(&locked).unwrap();
-        std::fs::write(locked.join("f"), "old").unwrap();
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
-        let output = write_in(root.path(), None, "locked/f", "new").await;
-        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert_written(output);
-        assert_eq!(std::fs::read(locked.join("f")).unwrap(), b"new");
+        // This `mkdir` fails, as in a read-only folder; a missing file stays missing.
+        let no_dir = root.path().join("no-mkdir");
+        stand_in(&no_dir, "mkdir", "#!/bin/sh\nexit 1\n");
+        std::fs::write(root.path().join("f"), "old").unwrap();
+        refused(write_in(root.path(), Some(&no_dir), "f", "new").await);
+        assert_eq!(std::fs::read(root.path().join("f")).unwrap(), b"old");
+        refused(write_in(root.path(), Some(&no_dir), "g", "new").await);
+        assert!(!root.path().join("g").exists());
+        // A target that is not a regular file is still written in place.
+        assert_written(write_in(root.path(), Some(&no_dir), "/dev/null", "x").await);
+
+        // This `cp` fails, as on an unreadable file or a full disk.
+        let no_cp = root.path().join("no-cp");
+        stand_in(&no_cp, "cp", "#!/bin/sh\nexit 1\n");
+        refused(write_in(root.path(), Some(&no_cp), "f", "new").await);
+        assert_eq!(std::fs::read(root.path().join("f")).unwrap(), b"old");
+
+        let left: Vec<_> = std::fs::read_dir(root.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.contains(".hermes-tmp."))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
     }
 
     #[cfg(unix)]
