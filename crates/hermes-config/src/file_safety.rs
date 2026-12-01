@@ -241,9 +241,30 @@ fn install_homes(hermes_home: &Path) -> Vec<PathBuf> {
 }
 
 fn resolve(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| {
-        normalize_path_lexical(&std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()))
-    })
+    if let Ok(real) = std::fs::canonicalize(path) {
+        return real;
+    }
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut resolved = PathBuf::new();
+    for component in abs.components() {
+        match component {
+            Component::ParentDir => {
+                let _ = resolved.pop();
+            }
+            Component::Normal(seg) => {
+                resolved.push(seg);
+                if let Ok(real) = std::fs::canonicalize(&resolved) {
+                    resolved = real;
+                }
+            }
+            Component::Prefix(_) | Component::RootDir | Component::CurDir => {
+                if !matches!(component, Component::CurDir) {
+                    resolved.push(component.as_os_str());
+                }
+            }
+        }
+    }
+    resolved
 }
 
 fn is_device_path(path: &Path) -> bool {

@@ -135,6 +135,9 @@ fn credential_names_match_without_case_only_where_the_file_system_ignores_it() {
     let error = check(&fx, &path, true).expect("folded names match");
     assert!(error.contains("credential store"), "{error}");
     assert_eq!(check(&fx, &path, false), None);
+
+    let parent_dot = fx.home.join("missing").join("..").join("auth.json");
+    assert!(blocked(&fx, &parent_dot).contains("credential store"));
 }
 
 #[cfg(unix)]
@@ -145,6 +148,9 @@ fn refuses_a_credential_store_reached_through_a_link() {
     let link = fx.outside.join("home-link");
     std::os::unix::fs::symlink(&fx.home, &link).expect("symlink");
     assert!(blocked(&fx, &link.join("auth.json")).contains("credential store"));
+    assert!(
+        blocked(&fx, &link.join("mcp-tokens").join("missing.json")).contains("credential store")
+    );
 }
 
 #[test]
