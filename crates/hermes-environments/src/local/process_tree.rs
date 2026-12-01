@@ -7,8 +7,10 @@
 //! first holder started in is not told apart. A process started after the
 //! last scan that leaves its group by `setsid` before that group's kill is
 //! neither signalled nor seen, so `kill_process` can report it killed. Under
-//! `hidepid=2`, a member that stops being dumpable is not listed, so one that
-//! then leaves its group by `setsid` or `setpgid` is not seen either.
+//! `hidepid=2`, a member that stops being dumpable is not listed at all, so
+//! one that then leaves its group by `setsid` or `setpgid` is not seen, and
+//! `kill_process` can report `killed` whilst it runs. A member listed without
+//! a start time (`hidepid=1`) makes `kill_process` report an error instead.
 
 use std::io;
 
@@ -205,8 +207,9 @@ impl ProcessTree {
 
     /// [`Self::signal_sessions`] over the scan `procs`, None when it failed.
     /// A failure stays recorded: the session it missed may no longer be
-    /// findable once its leader's parent has gone. So does a remembered
-    /// member listed without a start time.
+    /// findable once its leader's parent has gone. So does a member listed
+    /// without a start time, remembered or not: it cannot be told from a
+    /// stranger given its pid, so it is never signalled on that alone.
     #[cfg(target_os = "linux")]
     fn signal_sessions_in(&self, procs: Option<Vec<ProcStat>>, signal: libc::c_int) {
         use std::sync::atomic::Ordering::Relaxed;
@@ -265,6 +268,14 @@ impl ProcessTree {
             }
         }
         sessions.retain(|&session| procs.iter().any(|p| p.live && p.session == session));
+        // A member listed without a start time cannot be remembered, so if it
+        // leaves by `setsid` or `setpgid` it is not seen again.
+        if procs
+            .iter()
+            .any(|p| p.start.is_none() && is_member(p, sessions))
+        {
+            self.scan_failed.store(true, Relaxed);
+        }
         let seen = procs
             .iter()
             .filter(|p| is_member(p, sessions))
