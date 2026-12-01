@@ -411,7 +411,7 @@ mod tests {
         );
         assert_written(write_in(root.path(), Some(&bin), "f", "new").await);
         let mode = std::fs::read_to_string(root.path().join("stage-mode")).unwrap();
-        assert!(mode.starts_with("drwx------ "), "{mode}");
+        assert!(mode.starts_with("drwx------"), "{mode}");
         assert_eq!(std::fs::read(root.path().join("f")).unwrap(), b"new");
     }
 
