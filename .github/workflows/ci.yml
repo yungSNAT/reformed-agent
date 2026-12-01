@@ -122,6 +122,8 @@ jobs:
       CARGO_INCREMENTAL: 0
       # Coverage comes from instrumentation, not DWARF; debuginfo is most of target/.
       CARGO_PROFILE_DEV_DEBUG: "0"
+      # Write one raw profile per process and build. Merge them after the tests finish.
+      LLVM_PROFILE_FILE_NAME: reformed-agent-%p-%b.profraw
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -147,26 +149,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Run the tests with line coverage
-        shell: bash
-        run: |
-          log="$RUNNER_TEMP/rust-coverage.log"
-          args=(--locked --workspace --no-fail-fast --lcov --output-path coverage-rust.lcov)
-          if cargo llvm-cov "${args[@]}" 2>&1 | tee "$log"; then
-            exit 0
-          else
-            statuses=("${PIPESTATUS[@]}")
-          fi
-          if (( statuses[1] != 0 )); then
-            exit "${statuses[1]}"
-          fi
-          if grep -Eq 'test result: FAILED|error: test failed' "$log" ||
-             ! grep -Fq 'invalid instrumentation profile data (file header is corrupt)' "$log" ||
-             ! grep -Fq 'error: failed to merge profile data:' "$log"; then
-            exit "${statuses[0]}"
-          fi
-          echo '::warning::LLVM rejected a corrupt raw profile. Retrying the full coverage measurement.'
-          cargo llvm-cov clean --profraw-only --locked
-          cargo llvm-cov "${args[@]}"
+        run: cargo llvm-cov --locked --workspace --no-fail-fast --lcov --output-path coverage-rust.lcov
       - name: Keep the coverage report for the Codecov upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
