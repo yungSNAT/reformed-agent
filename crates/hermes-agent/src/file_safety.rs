@@ -202,14 +202,18 @@ fn is_loopback_host(host: &str) -> bool {
 /// The active home, the install root and every profile home under it: a profile's
 /// credentials are as private as the root's (`--profile` and the gateway set
 /// `HERMES_HOME` to either). The root is the grandparent of a home inside `profiles`,
-/// read from the path as given (as `profile_home` does) so a profile folder that links
-/// elsewhere still finds it; each home is resolved afterwards.
+/// read from the path as given, made absolute and with `.` and `..` folded away
+/// without following links (so `profiles/work/../other` still shows `profiles`, and a
+/// profile folder that links elsewhere still finds it); each home is resolved afterwards.
 fn install_homes(hermes_home: &Path) -> Vec<PathBuf> {
-    let root = match hermes_home.parent() {
+    let spelt = normalize_path_lexical(
+        &std::path::absolute(hermes_home).unwrap_or_else(|_| hermes_home.to_path_buf()),
+    );
+    let root = match spelt.parent() {
         Some(parent) if parent.file_name() == Some("profiles".as_ref()) => {
             parent.parent().unwrap_or(parent)
         }
-        _ => hermes_home,
+        _ => &spelt,
     };
     let profiles = std::fs::read_dir(root.join("profiles"))
         .into_iter()
