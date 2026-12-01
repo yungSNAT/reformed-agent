@@ -421,6 +421,41 @@ fn test_render_mcp_runtime_status_includes_json_only_servers() {
     assert!(status.contains("json_only=[contextlattice]"));
 }
 
+#[tokio::test]
+async fn mcp_command_reads_scoped_configuration() {
+    let _guard = test_env_lock::lock_async().await;
+    let tmp = tempdir().expect("tempdir");
+    let _home_guard = TempHomeGuard::new(tmp.path());
+    let mut app = build_test_app_with_stream(tmp.path()).await;
+    let path = app.state_root.join("mcp_servers.json");
+    assert!(path.starts_with(tmp.path()));
+
+    handle_slash_command(&mut app, "/mcp", &[])
+        .await
+        .expect("show status without a server file");
+    let status = latest_ui_assistant_text(&app);
+    assert!(status.contains("No MCP servers configured"));
+    assert!(status.contains("mcp_servers.json: missing"));
+
+    std::fs::write(
+        &path,
+        r#"{"fixture-clock":{"command":"fixture-command","enabled":false}}"#,
+    )
+    .expect("write disabled server fixture");
+    handle_slash_command(&mut app, "/mcp", &[])
+        .await
+        .expect("show profile server");
+    let status = latest_ui_assistant_text(&app);
+    assert!(status.contains("mcp_servers.json entries: 1"));
+    assert!(status.contains("json_only=[fixture-clock]"));
+
+    std::fs::write(&path, "{").expect("write malformed server fixture");
+    let error = handle_slash_command(&mut app, "/mcp", &[])
+        .await
+        .expect_err("report malformed server configuration");
+    assert!(matches!(error, AgentError::Config(message) if message.contains("invalid MCP config")));
+}
+
 #[test]
 fn test_render_mcp_runtime_status_reports_drift_between_yaml_and_json() {
     let tmp = tempdir().expect("tempdir");
