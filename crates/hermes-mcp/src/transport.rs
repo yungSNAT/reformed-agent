@@ -1782,6 +1782,28 @@ impl McpTransport for HttpSseTransport {
 pub(super) mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn server_stdio_reports_closed_input_and_broken_output() {
+        let (output, reader) = tokio::io::duplex(64);
+        drop(reader);
+        let mut transport = ServerStdioTransport::with_io(tokio::io::empty(), output);
+        transport.start().await.unwrap();
+        let initialize = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"});
+        assert_eq!(transport.probe_modern_http(initialize).await.unwrap(), None);
+
+        assert!(matches!(
+            transport.receive().await,
+            Err(McpError::ConnectionClosed)
+        ));
+        let response = serde_json::json!({"jsonrpc": "2.0", "id": 1, "result": {}});
+        assert!(matches!(
+            transport.send(response).await,
+            Err(McpError::ConnectionError(message)) if message.contains("Write message failed")
+        ));
+        transport.close().await.unwrap();
+        transport.start().await.unwrap();
+    }
+
     #[tokio::test(start_paused = true)]
     async fn stdio_line_read_retains_partial_and_pipelined_messages() {
         let (mut writer, reader) = tokio::io::duplex(32);
@@ -2181,12 +2203,15 @@ pub(super) mod tests {
 
     #[test]
     fn test_parse_sandbox_profile() {
-        assert_eq!(parse_sandbox_profile("strict"), McpSandboxProfile::Strict);
-        assert_eq!(parse_sandbox_profile("relaxed"), McpSandboxProfile::Relaxed);
-        assert_eq!(
-            parse_sandbox_profile("something-else"),
-            McpSandboxProfile::Balanced
-        );
+        for (input, expected, label) in [
+            ("strict", McpSandboxProfile::Strict, "strict"),
+            ("relaxed", McpSandboxProfile::Relaxed, "relaxed"),
+            ("something-else", McpSandboxProfile::Balanced, "balanced"),
+        ] {
+            let profile = parse_sandbox_profile(input);
+            assert_eq!(profile, expected);
+            assert_eq!(profile.as_str(), label);
+        }
     }
 
     #[test]
@@ -2205,6 +2230,11 @@ pub(super) mod tests {
         assert!(command_allowed_by_profile(
             McpSandboxProfile::Relaxed,
             "/bin/sh",
+            &[]
+        ));
+        assert!(command_allowed_by_profile(
+            McpSandboxProfile::Relaxed,
+            "fixture-mcp",
             &[]
         ));
         assert!(!command_allowed_by_profile(
@@ -2346,6 +2376,16 @@ pub(super) mod tests {
         assert!(sanitized.contains_key("HOME"));
         assert!(sanitized.contains_key("MCP_ENDPOINT"));
         assert!(!sanitized.contains_key("CUSTOM_FLAG"));
+    }
+
+    #[test]
+    fn relaxed_child_environment_preserves_fixture_values() {
+        let env = HashMap::from([
+            ("LANG".to_string(), "C".to_string()),
+            ("MCP_REGION".to_string(), "fixture".to_string()),
+            ("CUSTOM_FLAG".to_string(), "1".to_string()),
+        ]);
+        assert_eq!(sanitize_child_env(&env, McpSandboxProfile::Relaxed), env);
     }
 
     #[test]
@@ -2558,6 +2598,136 @@ pub(super) mod tests {
         "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 
     #[tokio::test]
+    async fn legacy_retry_failure_keeps_early_notifications_available() {
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+        let first = serde_json::json!({"jsonrpc":"2.0","method":"notifications/message","params":{"data":"first"}});
+        let second = serde_json::json!({"jsonrpc":"2.0","method":"notifications/message","params":{"data":"second"}});
+        let event = format!(
+            "event: message\ndata: {}\n\n",
+            serde_json::json!([first, second])
+        );
+        let opening = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{event}",
+            event.len()
+        );
+        let stub = tokio::spawn(async move {
+            for (route, response) in [
+                ("post /mcp ", NOT_FOUND),
+                ("get /mcp/sse ", opening.as_str()),
+                (
+                    "post /mcp/message ",
+                    "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 11\r\nConnection: close\r\n\r\nunavailable",
+                ),
+            ] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let (head, _) = read_request(&mut stream).await;
+                assert!(head.starts_with(route), "{head}");
+                stream.write_all(response.as_bytes()).await.unwrap();
+            }
+        });
+        let mut transport = HttpSseTransport::new(&url, None);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let error = transport
+                .send(serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}))
+                .await
+                .unwrap_err();
+            assert!(matches!(
+                error,
+                McpError::NotConfigured(message) if message.contains("503") && message.ends_with("unavailable")
+            ));
+            assert_eq!(transport.receive().await.unwrap(), first);
+            assert_eq!(transport.receive().await.unwrap(), second);
+            assert!(matches!(
+                transport.receive().await,
+                Err(McpError::ConnectionError(message)) if message.contains("No pending response")
+            ));
+            stub.await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn invalid_http_reply_encoding_does_not_block_the_next_reply() {
+        use tokio::io::AsyncWriteExt;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+        let replies: [(&str, &[u8]); 3] = [
+            ("text/event-stream", b"data: \xff\n\n"),
+            ("application/json", b"{\"result\":\"\xff\"}"),
+            (
+                "application/json",
+                br#"{"jsonrpc":"2.0","id":3,"result":{"tools":[]}}"#,
+            ),
+        ];
+        let stub = tokio::spawn(async move {
+            for (index, (media_type, reply)) in replies.into_iter().enumerate() {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let (head, body) = read_request(&mut stream).await;
+                assert!(head.starts_with("post /mcp "), "{head}");
+                let request: Value = serde_json::from_str(&body).unwrap();
+                assert_eq!(request["id"], index + 1);
+                let headers = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {media_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    reply.len()
+                );
+                stream.write_all(headers.as_bytes()).await.unwrap();
+                stream.write_all(reply).await.unwrap();
+            }
+        });
+        let mut transport = HttpSseTransport::new(&url, None);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            for id in [1, 2] {
+                let error = transport
+                    .send(serde_json::json!({"jsonrpc":"2.0","id":id,"method":"tools/list"}))
+                    .await
+                    .unwrap_err();
+                assert!(matches!(
+                    error,
+                    McpError::Protocol { code: -32700, message }
+                        if message.starts_with("Invalid UTF-8 in response")
+                ));
+            }
+            transport
+                .send(serde_json::json!({"jsonrpc":"2.0","id":3,"method":"tools/list"}))
+                .await
+                .unwrap();
+            assert_eq!(
+                transport.receive().await.unwrap(),
+                serde_json::json!({"jsonrpc":"2.0","id":3,"result":{"tools":[]}})
+            );
+            stub.await.unwrap();
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn buffered_legacy_messages_report_encoding_and_json_errors() {
+        for (bytes, expected) in [
+            (
+                b"event: message\ndata: \xff\n\n".as_slice(),
+                "Invalid UTF-8 in event stream",
+            ),
+            (
+                b"event: message\ndata: {\n\n".as_slice(),
+                "Invalid JSON in event stream",
+            ),
+        ] {
+            let mut transport = HttpSseTransport::new("http://127.0.0.1:1/mcp", None);
+            transport.legacy_bytes.extend_from_slice(bytes);
+            assert!(matches!(
+                transport.receive().await,
+                Err(McpError::Protocol { code: -32700, message }) if message.starts_with(expected)
+            ));
+        }
+    }
+
+    #[tokio::test]
     async fn the_first_post_goes_to_the_url_even_where_sse_would_answer() {
         let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/mcp", server.local_addr().unwrap());
@@ -2622,6 +2792,48 @@ pub(super) mod tests {
             matches!(sent, Err(McpError::ResourceNotFound(message)) if message.contains("404"))
         );
         assert!(!transport.legacy_sse);
+    }
+
+    #[tokio::test]
+    async fn legacy_stream_delivers_an_initial_notification_and_reports_eof() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+        let mut transport = HttpSseTransport::new(&url, None);
+        let notification =
+            serde_json::json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"});
+        let events = format!("event: message\ndata: {notification}\n\n");
+        let script = async {
+            let first = answer_once(&listener, NOT_FOUND.to_string()).await;
+            let probe = answer_once(
+                &listener,
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{events}",
+                    events.len()
+                ),
+            )
+            .await;
+            let retry = answer_once(
+                &listener,
+                "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n".to_string(),
+            )
+            .await;
+            (first, probe, retry)
+        };
+        let initialize = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"});
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let (sent, (first, probe, retry)) = tokio::join!(transport.send(initialize), script);
+            sent.unwrap();
+            assert!(first.starts_with("post /mcp "), "{first}");
+            assert!(probe.starts_with("get /mcp/sse "), "{probe}");
+            assert!(retry.starts_with("post /mcp/message "), "{retry}");
+            assert_eq!(transport.receive().await.unwrap(), notification);
+            assert!(matches!(
+                transport.receive().await,
+                Err(McpError::ConnectionError(message)) if message.contains("No pending response")
+            ));
+        })
+        .await
+        .expect("the legacy stream delivers a notification and closes");
     }
 
     #[tokio::test]
@@ -2787,6 +2999,16 @@ pub(super) mod tests {
         // Not complete yet: nothing found.
         let partial = b"data: {\"jsonrpc\":\"2.0\",\"method\":\"p\"}\n\ndata: {\"id\":";
         assert_eq!(SseResponseFinder::default().find(partial).unwrap(), None);
+    }
+
+    #[test]
+    fn sse_response_reports_invalid_text_as_a_protocol_error() {
+        let response = b"data: \xff\n\n";
+        assert!(matches!(
+            SseResponseFinder::default().find(response),
+            Err(McpError::Protocol { code: -32700, message })
+                if message.contains("Invalid UTF-8 in response")
+        ));
     }
 
     #[tokio::test]
