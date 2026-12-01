@@ -319,3 +319,51 @@ fn refuses_every_profiles_stores_whilst_the_root_is_active() {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn refuses_the_roots_and_a_siblings_stores_whilst_the_active_profile_folder_links_elsewhere() {
+    let fx = fixture();
+    let elsewhere = fx.outside.join("work");
+    std::fs::create_dir_all(&elsewhere).expect("profile target");
+    std::fs::create_dir_all(fx.home.join("profiles")).expect("profiles");
+    let active = fx.home.join("profiles").join("work");
+    std::os::unix::fs::symlink(&elsewhere, &active).expect("symlink");
+    for relative in [
+        "auth.json",
+        "profiles/other/auth/tokens.json",
+        "profiles/other/auth.json",
+    ] {
+        let path = touch(&home_path(&fx.home, relative)).to_path_buf();
+        let error = check_in(&active, &path);
+        assert!(
+            error.is_some_and(|e| e.contains("credential store")),
+            "{relative}"
+        );
+    }
+}
+
+#[test]
+fn refuses_every_credential_name_in_each_home_whilst_a_profile_is_active() {
+    let fx = fixture();
+    let active = fx.home.join("profiles").join("work");
+    std::fs::create_dir_all(&active).expect("active profile");
+    let homes = [&active, &fx.home, &fx.home.join("profiles").join("other")];
+    let files = CREDENTIAL_FILES
+        .iter()
+        .map(|name| (*name, name.to_string()));
+    let trees = CREDENTIAL_DIRS
+        .iter()
+        .map(|name| (*name, format!("{name}/tokens.json")));
+    for (name, relative) in files.chain(trees) {
+        for home in homes {
+            let path = touch(&home_path(home, &relative)).to_path_buf();
+            let error = check_in(&active, &path);
+            assert!(
+                error.is_some_and(|e| e.contains("credential store")),
+                "{name} in {}",
+                home.display()
+            );
+        }
+    }
+}
