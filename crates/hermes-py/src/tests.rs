@@ -23,10 +23,14 @@ fn dumps_matches_python_indent_2() {
 
 #[test]
 fn strings_escape_as_python_ensure_ascii_does() {
-    // json.dumps("\x7f\x01\U0001F600\b\f\\")
+    // json.dumps("\x7f\x01\U0001F600\b\f\r\t\\")
     assert_eq!(
-        dumps(&Py::from("\u{7f}\u{1}\u{1F600}\u{8}\u{c}\\"), None, false),
-        "\"\\u007f\\u0001\\ud83d\\ude00\\b\\f\\\\\""
+        dumps(
+            &Py::from("\u{7f}\u{1}\u{1F600}\u{8}\u{c}\r\t\\"),
+            None,
+            false,
+        ),
+        "\"\\u007f\\u0001\\ud83d\\ude00\\b\\f\\r\\t\\\\\""
     );
 }
 
@@ -50,6 +54,11 @@ fn strings_repr_escapes_what_python_cannot_print() {
     );
     // ASCII controls, as before.
     assert_eq!(repr(&Py::from("\u{1}\u{7f}\t")), r"'\x01\x7f\t'");
+}
+
+#[test]
+fn strings_repr_escapes_quotes_and_standard_controls() {
+    assert_eq!(repr(&Py::from("\"'\\\n\r\t")), r#"'"\'\\\n\r\t'"#);
 }
 
 #[test]
@@ -101,12 +110,37 @@ fn loads_reads_documents_as_python_does() {
     );
     assert_eq!(loads("18446744073709551616").unwrap(), Py::Int(1 << 64));
     assert_eq!(loads("-0.5e1").unwrap(), Py::Float(-5.0));
+    assert_eq!(loads("-3E+2").unwrap(), Py::Float(-300.0));
     assert_eq!(
         loads(r#""a\u00e9\ud83d\ude00\n""#).unwrap(),
         Py::from("a\u{e9}\u{1f600}\n")
     );
+    assert_eq!(
+        loads(r#""\"\\\/\b\f\r\t""#).unwrap(),
+        Py::from("\"\\/\u{8}\u{c}\r\t")
+    );
     for bad in ["", "01", "1.", "[1,]", "{'a': 1}", r#""a"#, "tru", "[1] x"] {
         assert!(loads(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn loads_reports_invalid_tokens_at_character_offsets() {
+    let cases = [
+        (r#"{"x" 1}"#, "Expecting ':' delimiter: char 5"),
+        (r#"{"é":1 "y":2}"#, "Expecting ',' delimiter: char 7"),
+        ("[1 2]", "Expecting ',' delimiter: char 3"),
+        ("-", "Expecting value: char 1"),
+        ("1e+", "Extra data: char 1"),
+        (r#""\q""#, r"Invalid \escape: char 3"),
+        (r#""\u12G4""#, r"Invalid \uXXXX escape: char 3"),
+        (
+            r#""\ud83d\u0061""#,
+            r"Lone surrogate in \uXXXX escape: char 7",
+        ),
+    ];
+    for (input, expected) in cases {
+        assert_eq!(loads(input).unwrap_err(), expected, "{input}");
     }
 }
 
@@ -148,6 +182,10 @@ fn set_replaces_in_place_and_appends_new_keys() {
     value.set("a", Py::Int(3));
     value.set("c", Py::Int(4));
     assert_eq!(dumps(&value, None, false), "{\"a\": 3, \"b\": 2, \"c\": 4}");
+
+    let mut scalar = Py::Int(7);
+    scalar.set("a", Py::Int(5));
+    assert_eq!(scalar, Py::Int(7));
 }
 
 #[test]
@@ -158,6 +196,18 @@ fn resolve_keeps_a_missing_tail() {
     assert!(resolved.ends_with("not-yet/report.json"));
     assert!(resolved.is_absolute());
     assert!(!path_str(&resolved).starts_with(r"\\?\"));
+}
+
+#[test]
+fn strip_verbatim_unwraps_drive_paths_and_preserves_unc_paths() {
+    let drive = PathBuf::from(r"\\?\C:\guides\almanac.json");
+    let unc = PathBuf::from(r"\\?\UNC\fixture\guides\almanac.json");
+
+    assert_eq!(
+        strip_verbatim(drive),
+        PathBuf::from(r"C:\guides\almanac.json")
+    );
+    assert_eq!(strip_verbatim(unc.clone()), unc);
 }
 
 #[test]

@@ -623,7 +623,8 @@ async fn history_order_and_limit() {
 /// At most 8 turns run at once across the gateway; a ninth is refused until one ends.
 #[tokio::test]
 async fn turns_beyond_the_cap_are_refused() {
-    let started = start(vec!["slow"], Duration::from_millis(1500)).await;
+    let started = start(vec!["reply"], Duration::ZERO).await;
+    let held = started.gate.acquire_many(GATE_PERMITS).await.unwrap();
     let mut client = connect(started.addr).await;
     let mut sessions = Vec::new();
     for _ in 0..9 {
@@ -635,7 +636,8 @@ async fn turns_beyond_the_cap_are_refused() {
     }
     let reply = client.submit(30, &sessions[8], "hi").await;
     assert_eq!(reply["error"]["code"], 4090, "{reply}");
-    // A slot frees once one of the 8 turns ends (each takes about 1.5 s).
+    drop(held);
+    // A completed turn frees a slot.
     let mut reply = client.submit(31, &sessions[8], "hi").await;
     for id in 32..60 {
         if reply["result"]["status"] == "streaming" {
@@ -835,14 +837,17 @@ async fn a_slow_reader_is_closed_once_a_frame_has_waited_the_write_timeout() {
     let saved_replies = open_saved_reply_db(&started);
     let mut client = connect(started.addr).await;
     let session = client.create().await;
+    let submitted = tokio::time::Instant::now();
     let reply = client.submit(2, &session, "hi").await;
     assert_eq!(reply["result"]["status"], "streaming", "{reply}");
     // Every frame of the turn is queued once its reply is saved.
     wait_for_saved_reply(&saved_replies, &session).await;
 
+    // The frames were queued before the saved reply was seen, so on a slow runner the
+    // connection can close before the first delta is read. Each frame's deadline runs from its
+    // queueing, which follows the submit, so no close may come before the write timeout.
     tokio::time::sleep(pause).await;
-    while client.next_json().await["params"]["type"] != "message.delta" {}
-    tokio::time::sleep(pause).await;
+    let mut paused_again = false;
     loop {
         let frame = tokio::time::timeout(Duration::from_secs(20), client.socket.next())
             .await
@@ -854,8 +859,19 @@ async fn a_slow_reader_is_closed_once_a_frame_has_waited_the_write_timeout() {
                     frame["params"]["type"], "message.complete",
                     "the turn's last event reached a reader that paused twice for {pause:?}"
                 );
+                if !paused_again && frame["params"]["type"] == "message.delta" {
+                    paused_again = true;
+                    tokio::time::sleep(pause).await;
+                }
             }
-            Some(Ok(Message::Close(_)) | Err(_)) | None => break,
+            Some(Ok(Message::Close(_)) | Err(_)) | None => {
+                assert!(
+                    paused_again || submitted.elapsed() >= timeout,
+                    "closed {:?} after the submit, before the write timeout",
+                    submitted.elapsed()
+                );
+                break;
+            }
             Some(Ok(_)) => {}
         }
     }

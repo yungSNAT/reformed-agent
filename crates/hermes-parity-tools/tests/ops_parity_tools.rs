@@ -115,6 +115,44 @@ fn check_skills_index_validates_freshness_and_floors() {
 }
 
 #[test]
+fn check_skills_index_reports_input_errors_and_date_only_freshness() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let api = root.join("website/static/api");
+    fs::create_dir_all(&api).unwrap();
+    let index = api.join("skills-index.json");
+
+    for (contents, diagnostic) in [
+        ("{", "EOF while parsing"),
+        (r#"{"skills":{}}"#, "skills must be an array"),
+        (
+            r#"{"generated_at":false,"skills":[]}"#,
+            "generated_at is missing or invalid",
+        ),
+        (
+            r#"{"generated_at":"2000-01-01","skills":[]}"#,
+            "h old (limit 0.5h)",
+        ),
+    ] {
+        fs::write(&index, contents).unwrap();
+        let mut command = Command::new(bin());
+        command
+            .args(["check-skills-index", "--repo-root"])
+            .arg(root)
+            .env_clear()
+            .env("SKILLS_INDEX_MAX_AGE_HOURS", "0.5");
+        if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+            command.env("LLVM_PROFILE_FILE", profile);
+        }
+        let output = command.output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{contents}: {stderr}");
+        assert!(stderr.contains(diagnostic), "{contents}: {stderr}");
+        assert!(output.stdout.is_empty(), "{contents}: expected only stderr");
+    }
+}
+
+#[test]
 fn audit_background_queue_detects_and_repairs_jobs() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
@@ -1232,18 +1270,58 @@ cp "$FIXTURE_ARCHIVES/$version.crate" "$8"
 "#,
     );
     let fixture_path = path_with(&mock_bin);
-    let run = |args: &[&str]| {
-        Command::new(bin())
-            .args(["refresh-rustsec-patches", "--repo-root", "."])
-            .args(args)
+    let command = || {
+        let mut command = Command::new(bin());
+        command
+            .arg("refresh-rustsec-patches")
             .current_dir(root)
+            .env_clear()
+            .env("HOME", root)
             .env("PATH", &fixture_path)
             .env("TMPDIR", &scratch)
             .env("FIXTURE_ARCHIVES", &archives)
             .env("FIXTURE_DOWNLOADS", &downloads)
+            .env("GIT_CEILING_DIRECTORIES", root.parent().unwrap())
+            .env("GIT_CONFIG_NOSYSTEM", "1");
+        if let Some(profile_file) = std::env::var_os("LLVM_PROFILE_FILE") {
+            command.env("LLVM_PROFILE_FILE", profile_file);
+        }
+        command
+    };
+    let run = |args: &[&str]| {
+        command()
+            .args(["--repo-root", "."])
+            .args(args)
             .output()
             .expect("run patch refresh CLI")
     };
+
+    let outside_repo = command()
+        .args(["check", "all"])
+        .current_dir(&archives)
+        .output()
+        .expect("run check outside a Git repository");
+    assert_eq!(outside_repo.status.code(), Some(1), "{outside_repo:?}");
+    assert!(String::from_utf8_lossy(&outside_repo.stderr)
+        .contains("git rev-parse --show-toplevel failed"));
+    assert!(!downloads.exists());
+    let init = Command::new("git")
+        .args(["init", "--quiet", "--template="])
+        .current_dir(root)
+        .env_clear()
+        .env("HOME", root)
+        .env("PATH", &fixture_path)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .expect("initialise the fixture repository");
+    assert!(init.status.success(), "{init:?}");
+
+    let invalid = run(&["refresh", "tungstenite", "0.29.0+metadata."]);
+    assert_eq!(invalid.status.code(), Some(1), "{invalid:?}");
+    assert!(
+        String::from_utf8_lossy(&invalid.stderr).contains("invalid crate version build metadata")
+    );
+    assert!(!downloads.exists());
 
     let refresh = run(&["refresh", "tungstenite"]);
     assert!(refresh.status.success(), "{refresh:?}");
@@ -1256,7 +1334,11 @@ cp "$FIXTURE_ARCHIVES/$version.crate" "$8"
     for path in ["Cargo.lock", "examples", "src/snapshots", "stale.txt"] {
         assert!(!configured.join(path).exists(), "{path}");
     }
-    let check = run(&["check", "all"]);
+    let check = command()
+        .args(["check", "all"])
+        .current_dir(&archives)
+        .output()
+        .expect("run check from a repository subdirectory");
     assert!(check.status.success(), "{check:?}");
     assert_eq!(check.stdout, b"ok tungstenite 0.29.0\n");
 

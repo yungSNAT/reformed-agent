@@ -10,6 +10,11 @@ fn iso_dates_parse_as_cpython_fromisoformat_does() {
         ("2026111612", "2026-11-16"),
         ("2026-W46-1", "2026-11-09"),
         ("2026W461", "2026-11-09"),
+        ("2026-W46-2", "2026-11-10"),
+        ("2026W463", "2026-11-11"),
+        ("2026-W46-4", "2026-11-12"),
+        ("2026W465", "2026-11-13"),
+        ("2026-W46-6", "2026-11-14"),
         ("2026-W46", "2026-11-09"),
         ("2026W46", "2026-11-09"),
         ("2026W46123", "2026-11-09"),
@@ -27,6 +32,7 @@ fn iso_dates_parse_as_cpython_fromisoformat_does() {
         "2026-W4612",
         "2026-11",
         "0000-01-01",
+        "0000-W01-1",
         "2026-02-30",
         " 2026-11-16",
         "2026-11-1x",
@@ -147,6 +153,17 @@ fn a_past_review_date_is_overdue() {
         row.get("warnings"),
         Some(&Py::strs(["review_date is overdue"]))
     );
+}
+
+#[test]
+fn invalid_last_reviewed_date_is_an_error() {
+    let row = validate_item(
+        &item(json!({"last_reviewed": "2026-02-30"})),
+        &BTreeSet::new(),
+        today(),
+    );
+    assert!(py::dumps(row.get("errors").unwrap(), None, false)
+        .contains("last_reviewed must be ISO-8601 date (YYYY-MM-DD)"));
 }
 
 #[test]
