@@ -2410,7 +2410,7 @@ fn background_sessions_release_stdin_and_fds_on_exit() {
                         .lock()
                         .await
                         .is_none(),
-                    "session {session_id} retained stdin after exit"
+                    "background session retained stdin after exit"
                 );
                 let close = backend.close_process_stdin(&session_id).await.unwrap();
                 assert_eq!(close["status"], "ok", "{close}");
