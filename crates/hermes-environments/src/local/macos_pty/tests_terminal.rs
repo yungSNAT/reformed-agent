@@ -263,6 +263,63 @@ async fn macos_pty_kill_and_timeout_terminate_grandchild() {
     assert!(!fg_survived_file.exists());
 }
 
+async fn await_optional_blocking_probe(probe: Option<&mut tokio::task::JoinHandle<()>>) {
+    match probe {
+        Some(handle) => {
+            let _ = handle.await;
+        }
+        None => std::future::pending().await,
+    }
+}
+
+async fn run_foreground_timeout_with_worker_probe(
+    backend: &LocalBackend,
+    cmd: &str,
+    payload: &str,
+    ready_file: &std::path::Path,
+) -> Result<hermes_core::CommandOutput, AgentError> {
+    let early_cutoff = tokio::time::Instant::now() + std::time::Duration::from_millis(1800);
+    let mut exec_fut = Box::pin(backend.execute_command_with_stdin(
+        cmd,
+        Some(2),
+        None,
+        false,
+        true,
+        Some(payload),
+    ));
+    let mut probe: Option<tokio::task::JoinHandle<()>> = None;
+    let mut probe_finished_after_deadline = false;
+    let timed_out = loop {
+        tokio::select! {
+            res = &mut exec_fut => break res,
+            _ = tokio::time::sleep(std::time::Duration::from_millis(10)), if probe.is_none() && !probe_finished_after_deadline => {
+                if ready_file.exists() {
+                    probe = Some(tokio::task::spawn_blocking(|| {}));
+                }
+            }
+            _ = await_optional_blocking_probe(probe.as_mut()) => {
+                assert!(
+                    tokio::time::Instant::now() >= early_cutoff,
+                    "blocking worker became free before timeout — stdin write was not pending at timeout"
+                );
+                probe = None;
+                probe_finished_after_deadline = true;
+            }
+        }
+    };
+    assert!(
+        probe.is_some() || probe_finished_after_deadline,
+        "child never started before timeout"
+    );
+    if let Some(handle) = probe.take() {
+        tokio::time::timeout(std::time::Duration::from_secs(2), handle)
+            .await
+            .expect("saturated PTY stdin timeout leaked tokio blocking worker")
+            .unwrap();
+    }
+    timed_out
+}
+
 #[test]
 fn macos_pty_foreground_timeout_aborts_saturated_stdin_write() {
     let rt = tokio::runtime::Builder::new_current_thread()
@@ -282,11 +339,10 @@ fn macos_pty_foreground_timeout_aborts_saturated_stdin_write() {
             outer_pid_file.display(),
             sleeping_grandchild_cmd(&pid_file, &ready_file, &survived_file, "exec sleep 30")
         );
-        let payload = "x".repeat(128 * 1024);
+        let payload = "\n".repeat(128 * 1024);
         let start = std::time::Instant::now();
-        let timed_out = backend
-            .execute_command_with_stdin(&cmd, Some(2), None, false, true, Some(&payload))
-            .await;
+        let timed_out =
+            run_foreground_timeout_with_worker_probe(&backend, &cmd, &payload, &ready_file).await;
         let elapsed = start.elapsed();
 
         assert!(
@@ -294,7 +350,6 @@ fn macos_pty_foreground_timeout_aborts_saturated_stdin_write() {
             "{timed_out:?}"
         );
         assert!(elapsed < std::time::Duration::from_secs(10), "{elapsed:?}");
-        assert!(ready_file.exists(), "child never started before timeout");
         assert_pid_gone(
             read_pid_file(&outer_pid_file),
             "PTY foreground child survived saturated stdin timeout",
@@ -304,12 +359,5 @@ fn macos_pty_foreground_timeout_aborts_saturated_stdin_write() {
             "PTY grandchild survived saturated stdin timeout",
         );
         assert!(!survived_file.exists());
-        tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            tokio::task::spawn_blocking(|| {}),
-        )
-        .await
-        .expect("saturated PTY stdin timeout leaked tokio blocking worker")
-        .unwrap();
     });
 }

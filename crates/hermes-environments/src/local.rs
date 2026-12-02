@@ -524,28 +524,37 @@ impl LocalBackend {
         mut stdin_guard: tokio::sync::OwnedMutexGuard<Option<ProcessStdin>>,
         write_id: String,
         bytes: Vec<u8>,
+        cancel_rx: tokio::sync::oneshot::Receiver<()>,
     ) -> JoinHandle<Result<bool, AgentError>> {
         // Run the write transaction in a task that owns `stdin_guard` so
-        // caller cancellation cannot unlock `session.stdin` mid-write.
+        // caller cancellation signals `cancel_rx` without releasing `session.stdin` mid-write.
         tokio::spawn(async move {
             let Some(stdin) = stdin_guard.as_mut() else {
                 return Ok(false);
             };
             match stdin {
                 ProcessStdin::Pipe(stdin) => {
-                    Self::write_and_flush_pipe(
-                        stdin,
-                        &bytes,
-                        &format!("Failed writing stdin for {write_id}"),
-                        &format!("Failed flushing stdin for {write_id}"),
-                    )
-                    .await?;
+                    let write_prefix = format!("Failed writing stdin for {write_id}");
+                    let flush_prefix = format!("Failed flushing stdin for {write_id}");
+                    tokio::select! {
+                        biased;
+                        _ = cancel_rx => return Ok(false),
+                        res = Self::write_and_flush_pipe(
+                            stdin,
+                            &bytes,
+                            &write_prefix,
+                            &flush_prefix,
+                        ) => res?,
+                    }
                 }
                 #[cfg(target_os = "macos")]
                 ProcessStdin::Pty(stdin) => {
-                    stdin.write_all(&bytes).await.map_err(|e| {
-                        AgentError::Io(format!("Failed writing stdin for {write_id}: {e}"))
-                    })?;
+                    stdin
+                        .write_all_cancellable(&bytes, Some(cancel_rx))
+                        .await
+                        .map_err(|e| {
+                            AgentError::Io(format!("Failed writing stdin for {write_id}: {e}"))
+                        })?;
                 }
             }
             Ok(true)
@@ -555,23 +564,25 @@ impl LocalBackend {
     async fn await_stdin_write(
         session_id: &str,
         writing: JoinHandle<Result<bool, AgentError>>,
+        cancel_tx: tokio::sync::oneshot::Sender<()>,
     ) -> Result<bool, AgentError> {
-        writing
-            .await
-            .map_err(|e| AgentError::Io(format!("Failed writing stdin for {session_id}: {e}")))?
+        let res = writing.await;
+        drop(cancel_tx);
+        res.map_err(|e| AgentError::Io(format!("Failed writing stdin for {session_id}: {e}")))?
     }
 
+    #[cfg(target_os = "macos")]
     async fn await_stdin_close(
         session_id: &str,
         closing: JoinHandle<std::io::Result<bool>>,
+        cancel_tx: tokio::sync::oneshot::Sender<()>,
     ) -> Result<bool, AgentError> {
         let io_err = |err: &dyn std::fmt::Display| {
             AgentError::Io(format!("Failed to close stdin for {session_id}: {err}"))
         };
-        closing
-            .await
-            .map_err(|e| io_err(&e))?
-            .map_err(|e| io_err(&e))
+        let res = closing.await;
+        drop(cancel_tx);
+        res.map_err(|e| io_err(&e))?.map_err(|e| io_err(&e))
     }
 
     async fn deliver_foreground_stdin(
@@ -1220,8 +1231,10 @@ impl TerminalBackend for LocalBackend {
         let stdin_guard = Arc::clone(&session.stdin).lock_owned().await;
         let bytes = data.as_bytes().to_vec();
         let bytes_len = bytes.len();
-        let writing = Self::spawn_stdin_write(stdin_guard, session_id.to_string(), bytes);
-        let wrote = Self::await_stdin_write(session_id, writing).await?;
+        let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();
+        let writing =
+            Self::spawn_stdin_write(stdin_guard, session_id.to_string(), bytes, cancel_rx);
+        let wrote = Self::await_stdin_write(session_id, writing, cancel_tx).await?;
         if !wrote {
             return Ok(json!({
                 "status": "error",
@@ -1251,26 +1264,28 @@ impl TerminalBackend for LocalBackend {
             }));
         };
         let mut stdin_guard = Arc::clone(&session.stdin).lock_owned().await;
-        // Run the close transaction in a task that owns `stdin_guard` so
-        // caller cancellation cannot unlock `session.stdin` mid-close.
-        let closing = tokio::spawn(async move {
-            let Some(stdin) = stdin_guard.as_ref() else {
-                return Ok(false);
-            };
-            match stdin {
-                ProcessStdin::Pipe(_) => {
-                    *stdin_guard = None;
-                    Ok(true)
-                }
-                #[cfg(target_os = "macos")]
-                ProcessStdin::Pty(stdin) => {
-                    stdin.close().await?;
+        let closed = match stdin_guard.as_ref() {
+            None => false,
+            Some(ProcessStdin::Pipe(_)) => {
+                *stdin_guard = None;
+                true
+            }
+            #[cfg(target_os = "macos")]
+            Some(ProcessStdin::Pty(_)) => {
+                let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel::<()>();
+                // Run the close transaction in a task that owns `stdin_guard` so
+                // caller cancellation signals `cancel_rx` without releasing `session.stdin` mid-close.
+                let closing = tokio::spawn(async move {
+                    let Some(ProcessStdin::Pty(stdin)) = stdin_guard.as_ref() else {
+                        return Ok(false);
+                    };
+                    stdin.close_cancellable(Some(cancel_rx)).await?;
                     let _ = stdin_guard.take();
                     Ok(true)
-                }
+                });
+                Self::await_stdin_close(session_id, closing, cancel_tx).await?
             }
-        });
-        let closed = Self::await_stdin_close(session_id, closing).await?;
+        };
         Ok(json!({
             "status": "ok",
             "closed": closed

@@ -1198,16 +1198,21 @@ async fn test_background_process_not_found_contract() {
     assert_eq!(submit["status"], "not_found");
     let close = backend.close_process_stdin("proc_missing").await.unwrap();
     assert_eq!(close["status"], "not_found");
-    let panicked = tokio::spawn(async { panic!("injected close panic") });
-    assert!(matches!(
-        LocalBackend::await_stdin_close("proc_missing", panicked).await,
-        Err(AgentError::Io(_))
-    ));
-    let failed = tokio::spawn(async { Err(std::io::Error::other("injected close io")) });
-    assert!(matches!(
-        LocalBackend::await_stdin_close("proc_missing", failed).await,
-        Err(AgentError::Io(_))
-    ));
+    #[cfg(target_os = "macos")]
+    {
+        let (tx1, _rx1) = tokio::sync::oneshot::channel();
+        let panicked = tokio::spawn(async { panic!("injected close panic") });
+        assert!(matches!(
+            LocalBackend::await_stdin_close("proc_missing", panicked, tx1).await,
+            Err(AgentError::Io(_))
+        ));
+        let (tx2, _rx2) = tokio::sync::oneshot::channel();
+        let failed = tokio::spawn(async { Err(std::io::Error::other("injected close io")) });
+        assert!(matches!(
+            LocalBackend::await_stdin_close("proc_missing", failed, tx2).await,
+            Err(AgentError::Io(_))
+        ));
+    }
 }
 
 #[tokio::test]
@@ -2596,11 +2601,47 @@ async fn write_process_stdin_reports_epipe_when_child_closes_stdin() {
 async fn await_stdin_write_maps_aborted_task_error() {
     let handle = tokio::spawn(std::future::pending::<Result<bool, AgentError>>());
     handle.abort();
-    let err = LocalBackend::await_stdin_write("test", handle)
+    let (cancel_tx, _cancel_rx) = tokio::sync::oneshot::channel();
+    let err = LocalBackend::await_stdin_write("test", handle, cancel_tx)
         .await
         .unwrap_err();
     assert!(
         matches!(err, AgentError::Io(ref msg) if msg.contains("Failed writing stdin for test")),
         "{err:?}"
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cancelled_saturated_background_pipe_write_releases_stdin_mutex() {
+    let backend = clean_test_backend();
+    let started = backend
+        .execute_command("echo ready; exec sleep 30", Some(10), None, true, false)
+        .await
+        .unwrap();
+    let session_id = started_session_id(&started);
+    wait_for_process_log(&backend, &session_id, "ready", "sleep ready").await;
+
+    let payload = "x".repeat(256 * 1024);
+    let mut write_fut = Box::pin(backend.write_process_stdin(&session_id, &payload));
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(100), &mut write_fut)
+            .await
+            .is_err(),
+        "256 KiB pipe write unexpectedly finished with non-reading child"
+    );
+    drop(write_fut);
+
+    let close = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        backend.close_process_stdin(&session_id),
+    )
+    .await
+    .expect("close_process_stdin stalled after cancelling saturated pipe write")
+    .unwrap();
+    assert_eq!(close["status"], "ok", "{close}");
+    assert_eq!(close["closed"], true, "{close}");
+
+    let killed = backend.kill_process(&session_id).await.unwrap();
+    assert_eq!(killed["status"], "killed", "{killed}");
 }

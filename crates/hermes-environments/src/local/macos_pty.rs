@@ -26,16 +26,39 @@ impl CancelOnDrop {
     fn disarm(&mut self) {
         self.0.take();
     }
-}
 
-impl Drop for CancelOnDrop {
-    fn drop(&mut self) {
+    fn cancel(&mut self) {
         if let Some(tx) = self.0.take() {
             let byte = [1_u8; 1];
             // SAFETY: `tx` is an open pipe write-end; best-effort wake-up byte,
             // and closing `tx` on drop also signals `POLLHUP`.
             // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             let _ = unsafe { libc::write(tx.as_raw_fd(), byte.as_ptr().cast(), 1) };
+        }
+    }
+}
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+async fn await_blocking_cancellable<T>(
+    handle: &mut JoinHandle<T>,
+    cancel_guard: &mut CancelOnDrop,
+    cancel: Option<tokio::sync::oneshot::Receiver<()>>,
+) -> Result<T, tokio::task::JoinError> {
+    let Some(cancel) = cancel else {
+        return handle.await;
+    };
+    tokio::select! {
+        res = &mut *handle => res,
+        _ = cancel => {
+            // Signal the blocking worker via the cancel pipe, then await its
+            // exit so callers keep `session.stdin` locked until the worker stops.
+            cancel_guard.cancel();
+            handle.await
         }
     }
 }
@@ -64,6 +87,14 @@ impl MacosPtyStdin {
     }
 
     pub(super) async fn write_all(&mut self, data: &[u8]) -> io::Result<()> {
+        self.write_all_cancellable(data, None).await
+    }
+
+    pub(super) async fn write_all_cancellable(
+        &mut self,
+        data: &[u8],
+        cancel: Option<tokio::sync::oneshot::Receiver<()>>,
+    ) -> io::Result<()> {
         if data.is_empty() {
             return Ok(());
         }
@@ -74,7 +105,7 @@ impl MacosPtyStdin {
         let mut cancel_guard = CancelOnDrop(Some(cancel_tx));
         #[cfg(test)]
         let write_hook = self.write_hook.clone();
-        let result = tokio::task::spawn_blocking(move || {
+        let mut handle = tokio::task::spawn_blocking(move || {
             #[cfg(test)]
             if let Some(hook) = write_hook {
                 hook();
@@ -82,13 +113,20 @@ impl MacosPtyStdin {
             write_pty_cancellable(master.as_raw_fd(), &bytes, Some(&cancel_rx), |b| {
                 store_last_byte(&last_byte, b);
             })
-        })
-        .await;
+        });
+        let result = await_blocking_cancellable(&mut handle, &mut cancel_guard, cancel).await;
         cancel_guard.disarm();
         result.map_err(|err| io::Error::other(format!("PTY stdin write task failed: {err}")))?
     }
 
     pub(super) async fn close(&self) -> io::Result<()> {
+        self.close_cancellable(None).await
+    }
+
+    pub(super) async fn close_cancellable(
+        &self,
+        cancel: Option<tokio::sync::oneshot::Receiver<()>>,
+    ) -> io::Result<()> {
         let master = Arc::clone(&self.master);
         let slave_path = self.slave_path.clone();
         let last_byte = load_last_byte(&self.last_byte);
@@ -96,7 +134,7 @@ impl MacosPtyStdin {
         let mut cancel_guard = CancelOnDrop(Some(cancel_tx));
         #[cfg(test)]
         let close_hook = self.close_hook.clone();
-        let result = tokio::task::spawn_blocking(move || {
+        let mut handle = tokio::task::spawn_blocking(move || {
             if is_cancelled(Some(&cancel_rx))? {
                 return Err(cancelled_io_error());
             }
@@ -112,8 +150,8 @@ impl MacosPtyStdin {
                 Some(&cancel_rx),
                 || {},
             )
-        })
-        .await;
+        });
+        let result = await_blocking_cancellable(&mut handle, &mut cancel_guard, cancel).await;
         cancel_guard.disarm();
         result.map_err(|err| io::Error::other(format!("PTY stdin close task failed: {err}")))?
     }
