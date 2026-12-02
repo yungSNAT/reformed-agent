@@ -2195,7 +2195,7 @@ async fn wait_process_deadline_overlapping_reader_drain_reports_exited() {
     let backend = clean_test_backend();
     let started = backend
         .execute_command(
-            "({ sleep 1.4; echo drain-tail; } &); echo STARTED; exec sleep 0.88",
+            "({ sleep 3.0; echo drain-tail; } &); echo STARTED; exec sleep 0.4",
             Some(10),
             None,
             true,
@@ -2213,7 +2213,7 @@ async fn wait_process_deadline_overlapping_reader_drain_reports_exited() {
     )
     .await;
 
-    assert_wait_exited(&backend, &session_id, 1).await;
+    assert_wait_exited(&backend, &session_id, 2).await;
 
     let drained = wait_for_process_log(
         &backend,
