@@ -429,3 +429,68 @@ fn run_local_backend_read(vars: &[(&str, Option<&Path>)], path: &str) -> Result<
             .block_on(handler.execute(json!({ "path": path })))
     })
 }
+
+#[test]
+fn directory_listing_fails_closed_at_raw_scan_entry_cap() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    for i in 0..4 {
+        std::fs::write(tmp.path().join(format!("f{i}.txt")), "").expect("write");
+    }
+    let guard = CredentialGuard::new();
+    let safety = hermes_config::file_safety::ReadSafetyGuard::new();
+    let mut budget = hermes_config::file_safety::ReadChainBudget::new(64, 512);
+    let ok = collect_listing_entries(
+        std::fs::read_dir(tmp.path()).expect("read_dir"),
+        tmp.path(),
+        &guard,
+        &safety,
+        4,
+        &mut budget,
+    )
+    .expect("exact scan cap allowed");
+    assert_eq!(ok.1, 4);
+
+    std::fs::write(tmp.path().join("f4.txt"), "").expect("write 5th");
+    let err = collect_listing_entries(
+        std::fs::read_dir(tmp.path()).expect("read_dir"),
+        tmp.path(),
+        &guard,
+        &safety,
+        4,
+        &mut budget,
+    )
+    .expect_err("exceeding raw scan cap must fail closed");
+    assert!(
+        err.to_string().contains("exceeded scan limit of 4"),
+        "{err}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn directory_listing_shares_symlink_budget_and_fails_closed() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let target = tmp.path().join("public.txt");
+    std::fs::write(&target, "ok").expect("public");
+    let list_dir = tmp.path().join("listed");
+    std::fs::create_dir_all(&list_dir).expect("listed");
+    for chain_idx in 0..6 {
+        let dir = tmp.path().join(format!("chain_{chain_idx}"));
+        std::fs::create_dir_all(&dir).expect("chain dir");
+        let mut prev = target.clone();
+        for hop in 0..50 {
+            let link = dir.join(format!("h{hop:02}"));
+            std::os::unix::fs::symlink(&prev, &link).expect("hop link");
+            prev = link;
+        }
+        std::os::unix::fs::symlink(&prev, list_dir.join(format!("entry_{chain_idx}")))
+            .expect("listed entry");
+    }
+    let (res, calls) = run_read(&[("TERMINAL_ENV", None)], list_dir.to_str().expect("utf-8"));
+    assert_eq!(calls, 0);
+    let err = res.expect_err("aggregate symlink hop budget exhaustion must fail closed");
+    assert!(
+        err.to_string().contains("symlink resolution limit"),
+        "{err}"
+    );
+}

@@ -260,24 +260,31 @@ fn guard_construction_fails_closed_when_active_profile_home_is_unsafe() {
         .any(|p| p.ends_with("auth.json")));
 }
 
-struct HopChargingInstallFs {
+struct BudgetChargingInstallFs {
     inner: MockInstallFs,
     hop_costs: std::collections::HashMap<PathBuf, usize>,
+    probe_costs: std::collections::HashMap<PathBuf, usize>,
 }
 
-impl InstallFs for HopChargingInstallFs {
+impl InstallFs for BudgetChargingInstallFs {
     fn resolve_chain_budgeted(
         &mut self,
         path: &Path,
         windows: bool,
         budget: &mut ChainBudget,
     ) -> (Vec<PathBuf>, bool) {
-        let cost = self.hop_costs.get(path).copied().unwrap_or(0);
-        if cost > budget.hops_left {
+        let hop_cost = self.hop_costs.get(path).copied().unwrap_or(0);
+        if hop_cost > budget.hops_left {
             budget.hops_left = 0;
             return (vec![path.to_path_buf()], true);
         }
-        budget.hops_left -= cost;
+        budget.hops_left -= hop_cost;
+        let probe_cost = self.probe_costs.get(path).copied().unwrap_or(0);
+        if probe_cost > budget.probes_left {
+            budget.probes_left = 0;
+            return (vec![path.to_path_buf()], true);
+        }
+        budget.probes_left -= probe_cost;
         self.inner.resolve_chain_budgeted(path, windows, budget)
     }
 
@@ -290,10 +297,15 @@ impl InstallFs for HopChargingInstallFs {
     }
 }
 
-fn setup_shared_budget_drain_fs(fx: &Fixture, target_path: PathBuf) -> HopChargingInstallFs {
+fn setup_shared_budget_drain_fs(
+    fx: &Fixture,
+    target_path: PathBuf,
+    drain_probes: bool,
+) -> BudgetChargingInstallFs {
     let profiles_dir = fx.home.join("profiles");
     let mut inner = MockInstallFs::new();
     let mut hop_costs = std::collections::HashMap::new();
+    let mut probe_costs = std::collections::HashMap::new();
     let mut entries = Vec::new();
     inner
         .chains
@@ -305,26 +317,66 @@ fn setup_shared_budget_drain_fs(fx: &Fixture, target_path: PathBuf) -> HopChargi
         let dir = profiles_dir.join(format!("p{i}"));
         inner.chains.insert(dir.clone(), (vec![dir.clone()], false));
         inner.is_dirs.insert(dir.clone(), Ok(false));
-        hop_costs.insert(dir.clone(), 50);
-        entries.push(Ok((dir, Ok(ProfileEntryKind::Dir))));
+        entries.push(Ok((dir.clone(), Ok(ProfileEntryKind::Dir))));
+        if drain_probes {
+            probe_costs.insert(dir, (MAX_GUARD_PROBES - 20) / 5);
+        } else {
+            hop_costs.insert(dir, 50);
+        }
     }
     inner.dirs.insert(profiles_dir, Ok(entries));
-    hop_costs.insert(target_path, 10);
-    HopChargingInstallFs { inner, hop_costs }
+    if drain_probes {
+        probe_costs.insert(target_path, 30);
+    } else {
+        hop_costs.insert(target_path, 10);
+    }
+    BudgetChargingInstallFs {
+        inner,
+        hop_costs,
+        probe_costs,
+    }
 }
 
 #[test]
 fn guard_construction_shares_budget_across_protected_bases() {
-    for rel in ["skills/.hub", "auth.json"] {
-        let fx = fixture();
-        let mut fs = setup_shared_budget_drain_fs(&fx, home_path(&fx.home, rel));
-        let guard = ReadSafetyGuard::for_home_with(&fx.home, cfg!(windows), FOLD_CASE, &mut fs);
-        assert!(
-            guard
-                .read_block_error(&fx.outside.join("notes.txt"))
-                .is_some_and(|e| e.contains("incomplete") && e.contains("budget exceeded")),
-            "expected shared budget exhaustion on {rel}"
-        );
+    for drain_probes in [false, true] {
+        for rel in ["skills/.hub", "auth.json"] {
+            let fx = fixture();
+            let mut fs = setup_shared_budget_drain_fs(&fx, home_path(&fx.home, rel), drain_probes);
+            let guard = ReadSafetyGuard::for_home_with(&fx.home, cfg!(windows), FOLD_CASE, &mut fs);
+            assert!(
+                guard
+                    .read_block_error(&fx.outside.join("notes.txt"))
+                    .is_some_and(|e| e.contains("incomplete") && e.contains("budget exceeded")),
+                "expected shared budget exhaustion on {rel} (drain_probes={drain_probes})"
+            );
+        }
+    }
+}
+
+#[test]
+fn real_install_fs_allows_exact_max_profile_entries_and_protects_all_64() {
+    let fx = fixture();
+    let profiles_dir = fx.home.join("profiles");
+    std::fs::create_dir_all(&profiles_dir).expect("profiles");
+    for i in 0..MAX_PROFILE_ENTRIES {
+        let dir = profiles_dir.join(format!("p{i:02}"));
+        std::fs::create_dir_all(&dir).expect("profile dir");
+        if i == 0 || i == MAX_PROFILE_ENTRIES - 1 {
+            touch(&dir.join("auth.json"));
+        }
+    }
+    let exact = RealInstallFs
+        .read_dir(&profiles_dir, MAX_PROFILE_ENTRIES)
+        .expect("exact boundary read_dir");
+    assert_eq!(exact.len(), MAX_PROFILE_ENTRIES);
+
+    let guard = ReadSafetyGuard::for_home(&fx.home, cfg!(windows), FOLD_CASE);
+    assert_eq!(guard.read_block_error(&fx.outside.join("notes.txt")), None);
+    for idx in [0, MAX_PROFILE_ENTRIES - 1] {
+        assert!(guard
+            .read_block_error(&profiles_dir.join(format!("p{idx:02}")).join("auth.json"))
+            .is_some_and(|e| e.contains("credential store")));
     }
 }
 

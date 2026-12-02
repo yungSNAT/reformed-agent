@@ -411,9 +411,11 @@ fn read_file_propagates_listing_security_refusal_without_calling_backend() {
         tokio::runtime::Builder::new_current_thread()
             .build()
             .expect("runtime")
-            .block_on(handler.execute_with(json!({ "path": safe_str }), move |p| {
-                local_directory_listing_with(p, move |_| Ok(ssh_dir))
-            }))
+            .block_on(
+                handler.execute_with(json!({ "path": safe_str }), move |p, guard, safety| {
+                    local_directory_listing_with_guards(p, guard, safety, move |_| Ok(ssh_dir))
+                }),
+            )
     });
     let err = result.expect_err("listing security error must not fall back to backend");
     assert!(err.to_string().contains("Access denied"), "{err}");
@@ -421,7 +423,7 @@ fn read_file_propagates_listing_security_refusal_without_calling_backend() {
         tokio::runtime::Builder::new_current_thread()
             .build()
             .expect("runtime")
-            .block_on(handler.execute_with(json!({ "path": safe_str }), |_| panic!("boom")))
+            .block_on(handler.execute_with(json!({ "path": safe_str }), |_, _, _| panic!("boom")))
     });
     assert!(panic_res.is_err());
     assert_eq!(backend.0.load(Ordering::SeqCst), 0);

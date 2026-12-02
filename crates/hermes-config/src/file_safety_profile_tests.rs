@@ -202,13 +202,13 @@ fn install_homes_returns_remote_unc_home_without_probing() {
     let unc_home = Path::new(r"\\attacker\share\.hermes");
     let mut mock_unc_home = MockInstallFs::new();
     let (homes, incomplete) = install_homes_mock(unc_home, true, true, &mut mock_unc_home);
-    assert_eq!(homes, vec![unc_home.to_path_buf()]);
-    assert_eq!(incomplete, None);
+    assert!(homes.is_empty());
+    assert!(incomplete.is_some_and(|e| e.contains("incomplete") && e.contains("unsafe")));
     assert!(mock_unc_home.resolve_probes.is_empty());
 }
 
 #[test]
-fn install_homes_skips_remote_unc_and_hop_limited_profiles_without_probing() {
+fn guard_fails_closed_on_remote_unc_home_without_probing() {
     let unc_home = Path::new(r"\\attacker\share\.hermes");
     let mut mock_unc_home = MockInstallFs::new();
     let unc_guard = ReadSafetyGuard::for_home_with(unc_home, true, true, &mut mock_unc_home);
@@ -218,7 +218,14 @@ fn install_homes_skips_remote_unc_and_hop_limited_profiles_without_probing() {
     assert!(unc_guard
         .read_block_error(Path::new(r"\\attacker\share\.hermes\auth.json"))
         .is_some());
+    assert!(unc_guard
+        .read_block_error(Path::new(r"C:\safe\notes.txt"))
+        .is_some_and(|e| e.contains("incomplete") && e.contains("unsafe")));
+    assert!(unc_guard.is_resolved_entry_blocked(Path::new(r"C:\safe\notes.txt"), false));
+}
 
+#[test]
+fn install_homes_skips_remote_unc_and_hop_limited_profiles_without_probing() {
     let fx = fixture();
     let profiles_dir = fx.home.join("profiles");
     let mut mock_unc_profiles = MockInstallFs::new();

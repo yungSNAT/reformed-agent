@@ -181,6 +181,11 @@ pub fn content_looks_like_internal_read_status(content: &str) -> bool {
 
 /// Past this many entries a listing points to a glob search instead.
 const DIR_LISTING_MAX_ENTRIES: usize = 500;
+/// Raw directory scan cap before aborting to prevent unbounded `read_dir` work.
+const DIR_LISTING_MAX_SCAN_ENTRIES: usize = 4_096;
+/// Aggregate symlink hop/probe budgets shared across every symlink in one listing.
+const DIR_LISTING_MAX_HOPS: usize = 256;
+const DIR_LISTING_MAX_PROBES: usize = 2_048;
 
 fn escape_listing_text(text: &str) -> String {
     if text.chars().any(char::is_control) {
@@ -203,17 +208,23 @@ fn is_listing_entry_protected(
     file_type: std::fs::FileType,
     guard: &CredentialGuard,
     safety: &hermes_config::file_safety::ReadSafetyGuard,
-) -> bool {
+    budget: &mut hermes_config::file_safety::ReadChainBudget,
+) -> Result<bool, ToolError> {
     let entry_path = entry.path();
     if !file_type.is_symlink() {
         let resolved_entry = canonical_dir.join(entry.file_name());
-        return guard.is_protected_file(&entry_path)
+        return Ok(guard.is_protected_file(&entry_path)
             || guard.is_protected_file(&resolved_entry)
             || safety.is_resolved_entry_blocked(&entry_path, file_type.is_dir())
-            || safety.is_resolved_entry_blocked(&resolved_entry, file_type.is_dir());
+            || safety.is_resolved_entry_blocked(&resolved_entry, file_type.is_dir()));
     }
-    let (block_error, chain) = safety.check_read_chain(&entry_path);
-    block_error.is_some() || chain.iter().any(|hop| guard.is_protected_file(hop))
+    let (block_error, chain, hit_limit) = safety.check_read_chain_with_budget(&entry_path, budget);
+    if hit_limit {
+        return Err(ToolError::ExecutionFailed(
+            block_error.expect("limit exhaustion produces a block error"),
+        ));
+    }
+    Ok(block_error.is_some() || chain.iter().any(|hop| guard.is_protected_file(hop)))
 }
 
 fn format_listing_row(meta: &std::fs::Metadata, mut name: String, path: &Path) -> String {
@@ -248,28 +259,39 @@ fn collect_listing_entries(
     canonical_dir: &Path,
     guard: &CredentialGuard,
     safety: &hermes_config::file_safety::ReadSafetyGuard,
-) -> (BinaryHeap<ListingRank>, usize, usize) {
+    max_scan: usize,
+    budget: &mut hermes_config::file_safety::ReadChainBudget,
+) -> Result<(BinaryHeap<ListingRank>, usize, usize), ToolError> {
     let mut first: BinaryHeap<ListingRank> = BinaryHeap::with_capacity(DIR_LISTING_MAX_ENTRIES);
     let (mut total, mut dirs) = (0, 0);
-    for (entry, file_type) in entries
-        .flatten()
-        .filter_map(|e| e.file_type().ok().map(|ft| (e, ft)))
-    {
-        if is_listing_entry_protected(&entry, canonical_dir, file_type, guard, safety) {
-            continue;
+    for (idx, entry_res) in entries.enumerate() {
+        if idx >= max_scan {
+            return Err(ToolError::ExecutionFailed(format!(
+                "Directory listing aborted: exceeded scan limit of {max_scan} entries; \
+                 use search_files with target='files' and a glob to narrow it."
+            )));
         }
-        let is_dir = file_type.is_dir();
-        let file_name = entry.file_name();
-        let rank = (!is_dir, file_name.to_string_lossy().into_owned(), file_name);
-        total += 1;
-        dirs += usize::from(is_dir);
-        if first.len() < DIR_LISTING_MAX_ENTRIES {
-            first.push(rank);
-        } else if let Some(mut last) = first.peek_mut().filter(|last| rank < **last) {
-            *last = rank;
+        if let Some((entry, file_type)) = entry_res
+            .ok()
+            .and_then(|e| e.file_type().ok().map(|ft| (e, ft)))
+        {
+            if is_listing_entry_protected(&entry, canonical_dir, file_type, guard, safety, budget)?
+            {
+                continue;
+            }
+            let is_dir = file_type.is_dir();
+            let file_name = entry.file_name();
+            let rank = (!is_dir, file_name.to_string_lossy().into_owned(), file_name);
+            total += 1;
+            dirs += usize::from(is_dir);
+            if first.len() < DIR_LISTING_MAX_ENTRIES {
+                first.push(rank);
+            } else if let Some(mut last) = first.peek_mut().filter(|last| rank < **last) {
+                *last = rank;
+            }
         }
     }
-    (first, total, dirs)
+    Ok((first, total, dirs))
 }
 
 fn format_listing_body(
@@ -301,12 +323,56 @@ fn format_listing_body(
 /// `ls -la` for `path` when it is a directory on a local terminal (upstream
 /// `directory_listing`): directories first, then by name, capped at
 /// [`DIR_LISTING_MAX_ENTRIES`] and at the read budget in whole rows.
+#[cfg(test)]
 fn local_directory_listing(path: &str) -> Result<Option<String>, ToolError> {
     local_directory_listing_with(path, |p| std::fs::canonicalize(p))
 }
 
+fn local_directory_listing_for_guards(
+    path: &str,
+    guard: &CredentialGuard,
+    safety: &hermes_config::file_safety::ReadSafetyGuard,
+) -> Result<Option<String>, ToolError> {
+    local_directory_listing_with_guards(path, guard, safety, |p| std::fs::canonicalize(p))
+}
+
+#[cfg(test)]
 fn local_directory_listing_with(
     path: &str,
+    canonicalize: impl FnOnce(&Path) -> std::io::Result<PathBuf>,
+) -> Result<Option<String>, ToolError> {
+    let guard = CredentialGuard::new();
+    let safety = hermes_config::file_safety::ReadSafetyGuard::new();
+    local_directory_listing_with_guards(path, &guard, &safety, canonicalize)
+}
+
+fn format_collected_listing(
+    dir: &Path,
+    canonical_dir: &Path,
+    first: BinaryHeap<ListingRank>,
+    total: usize,
+    dirs: usize,
+) -> String {
+    let mut listing = format!(
+        "{}: {total} entries ({dirs} dirs, {} other). size  mtime  name",
+        escape_listing_text(&dir.display().to_string()),
+        total - dirs
+    );
+    let stated = first
+        .into_sorted_vec()
+        .into_iter()
+        .filter_map(|(_, name, file_name)| {
+            let path = canonical_dir.join(file_name);
+            Some((std::fs::symlink_metadata(&path).ok()?, name, path))
+        });
+    format_listing_body(&mut listing, stated, total);
+    listing
+}
+
+fn local_directory_listing_with_guards(
+    path: &str,
+    guard: &CredentialGuard,
+    safety: &hermes_config::file_safety::ReadSafetyGuard,
     canonicalize: impl FnOnce(&Path) -> std::io::Result<PathBuf>,
 ) -> Result<Option<String>, ToolError> {
     let local = crate::credential_guard::local_write_path(Path::new(path)).ok_or_else(|| {
@@ -315,9 +381,7 @@ fn local_directory_listing_with(
         ))
     })?;
     let dir = hermes_config::file_safety::canonical_local_io_path(&local);
-    let guard = CredentialGuard::new();
-    let safety = hermes_config::file_safety::ReadSafetyGuard::new();
-    check_read_target_chain(&dir, &guard, &safety, path)?;
+    check_read_target_chain(&dir, guard, safety, path)?;
     let Ok(canonical_dir) = canonicalize(&dir) else {
         return Ok(None);
     };
@@ -332,21 +396,25 @@ fn local_directory_listing_with(
     let Ok(entries) = std::fs::read_dir(&canonical_dir) else {
         return Ok(None);
     };
-    let (first, total, dirs) = collect_listing_entries(entries, &canonical_dir, &guard, &safety);
-    let mut listing = format!(
-        "{}: {total} entries ({dirs} dirs, {} other). size  mtime  name",
-        escape_listing_text(&dir.display().to_string()),
-        total - dirs
+    let mut budget = hermes_config::file_safety::ReadChainBudget::new(
+        DIR_LISTING_MAX_HOPS,
+        DIR_LISTING_MAX_PROBES,
     );
-    let stated = first
-        .into_sorted_vec()
-        .into_iter()
-        .filter_map(|(_, name, file_name)| {
-            let path = canonical_dir.join(file_name);
-            Some((std::fs::symlink_metadata(&path).ok()?, name, path))
-        });
-    format_listing_body(&mut listing, stated, total);
-    Ok(Some(listing))
+    let (first, total, dirs) = collect_listing_entries(
+        entries,
+        &canonical_dir,
+        guard,
+        safety,
+        DIR_LISTING_MAX_SCAN_ENTRIES,
+        &mut budget,
+    )?;
+    Ok(Some(format_collected_listing(
+        &dir,
+        &canonical_dir,
+        first,
+        total,
+        dirs,
+    )))
 }
 
 /// The window of at most `page` lines starting `n` lines from the end.
@@ -418,6 +486,7 @@ fn check_read_target_chain(
     Ok(())
 }
 
+#[cfg(test)]
 fn check_read_path_access(path: &str, is_local: bool) -> Result<String, ToolError> {
     check_read_path_access_for(path, is_local, cfg!(windows))
 }
@@ -456,6 +525,7 @@ fn resolve_local_read_path(
     Ok(resolved_io.to_string_lossy().into_owned())
 }
 
+#[cfg(test)]
 fn check_read_path_access_for(
     path: &str,
     is_local: bool,
@@ -463,13 +533,23 @@ fn check_read_path_access_for(
 ) -> Result<String, ToolError> {
     let guard = CredentialGuard::new();
     let safety = hermes_config::file_safety::ReadSafetyGuard::new();
+    check_read_path_access_with(path, is_local, windows, &guard, &safety)
+}
+
+fn check_read_path_access_with(
+    path: &str,
+    is_local: bool,
+    windows: bool,
+    guard: &CredentialGuard,
+    safety: &hermes_config::file_safety::ReadSafetyGuard,
+) -> Result<String, ToolError> {
     let raw = Path::new(path);
-    check_read_target_chain(raw, &guard, &safety, path)?;
+    check_read_target_chain(raw, guard, safety, path)?;
     if is_local {
-        return resolve_local_read_path(raw, path, windows, &guard, &safety);
+        return resolve_local_read_path(raw, path, windows, guard, safety);
     }
     if let Some(expanded) = expand_user_path(path) {
-        check_read_target_chain(&expanded, &guard, &safety, path)?;
+        check_read_target_chain(&expanded, guard, safety, path)?;
     }
     Ok(path.to_owned())
 }
@@ -483,6 +563,28 @@ struct TailSpec {
 // ---------------------------------------------------------------------------
 // ReadFileHandler
 // ---------------------------------------------------------------------------
+
+trait LocalDirLister:
+    FnOnce(
+        &str,
+        &CredentialGuard,
+        &hermes_config::file_safety::ReadSafetyGuard,
+    ) -> Result<Option<String>, ToolError>
+    + Send
+    + 'static
+{
+}
+
+impl<F> LocalDirLister for F where
+    F: FnOnce(
+            &str,
+            &CredentialGuard,
+            &hermes_config::file_safety::ReadSafetyGuard,
+        ) -> Result<Option<String>, ToolError>
+        + Send
+        + 'static
+{
+}
 
 /// Tool for reading file contents via the terminal backend.
 pub struct ReadFileHandler {
@@ -535,13 +637,16 @@ impl ReadFileHandler {
     async fn run_read_preflight(
         path: &str,
         is_local: bool,
-        lister: impl FnOnce(&str) -> Result<Option<String>, ToolError> + Send + 'static,
+        lister: impl LocalDirLister,
     ) -> Result<(String, Option<String>), ToolError> {
         let raw_path = path.to_owned();
         tokio::task::spawn_blocking(move || {
-            let effective_path = check_read_path_access(&raw_path, is_local)?;
+            let guard = CredentialGuard::new();
+            let safety = hermes_config::file_safety::ReadSafetyGuard::new();
+            let effective_path =
+                check_read_path_access_with(&raw_path, is_local, cfg!(windows), &guard, &safety)?;
             let listing = if is_local {
-                lister(&effective_path)?
+                lister(&effective_path, &guard, &safety)?
             } else {
                 None
             };
@@ -554,7 +659,7 @@ impl ReadFileHandler {
     async fn execute_with(
         &self,
         params: Value,
-        lister: impl FnOnce(&str) -> Result<Option<String>, ToolError> + Send + 'static,
+        lister: impl LocalDirLister,
     ) -> Result<String, ToolError> {
         let path = params
             .get("path")
@@ -601,7 +706,8 @@ impl ReadFileHandler {
 #[async_trait]
 impl ToolHandler for ReadFileHandler {
     async fn execute(&self, params: Value) -> Result<String, ToolError> {
-        self.execute_with(params, local_directory_listing).await
+        self.execute_with(params, local_directory_listing_for_guards)
+            .await
     }
 
     fn schema(&self) -> ToolSchema {

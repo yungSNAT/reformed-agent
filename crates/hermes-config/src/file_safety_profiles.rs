@@ -281,8 +281,12 @@ pub(super) fn install_homes_with(
 ) -> (Vec<PathBuf>, Option<String>) {
     let mut homes = Vec::new();
     if is_nt_namespace_or_remote_unc(&hermes_home.to_string_lossy(), windows) {
-        push_unique(&mut homes, hermes_home.to_path_buf());
-        return (homes, None);
+        return (
+            homes,
+            Some(incomplete_profiles_message(
+                "HERMES_HOME is an unsafe namespace or remote UNC path",
+            )),
+        );
     }
     let spelt = normalize_path_lexical(&abs_for(hermes_home, windows));
     let (root, parent_hit_limit) = discover_install_root(&spelt, windows, fold_case, budget, fs);

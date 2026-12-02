@@ -12,19 +12,18 @@ mod profiles;
 
 #[cfg(all(test, unix))]
 use path_guard::resolve_for;
+#[cfg(all(test, windows))]
+use path_guard::resolve_path_chain_for;
 pub use path_guard::{
     canonical_local_io_path, canonical_local_io_path_for, normalize_path_lexical,
     resolve_path_chain,
 };
 use path_guard::{
     is_nt_namespace_or_remote_unc, local_drive_spelling, nt_namespace_block_message,
-    resolve_path_chain_for, ChainBudget,
+    resolve_path_chain_budgeted_with, ChainBudget, RealChainFs, MAX_CHAIN_PROBES, MAX_SYMLINK_HOPS,
 };
 #[cfg(test)]
-use path_guard::{
-    resolve_chain_from, resolve_chain_with, resolve_chain_with_budget,
-    resolve_path_chain_budgeted_with, RealChainFs, MAX_CHAIN_PROBES, MAX_SYMLINK_HOPS,
-};
+use path_guard::{resolve_chain_from, resolve_chain_with, resolve_chain_with_budget};
 #[cfg(test)]
 use profiles::RealInstallFs;
 use profiles::{
@@ -127,6 +126,16 @@ const PROC_SUFFIXES: &[&str] = &[
     "/pagemap",
 ];
 
+/// Shared traversal budget for checking multiple paths within a single operation
+/// (such as bounding aggregate symlink work across a directory listing).
+pub struct ReadChainBudget(ChainBudget);
+
+impl ReadChainBudget {
+    pub fn new(hops_left: usize, probes_left: usize) -> Self {
+        Self(ChainBudget::new(hops_left, probes_left))
+    }
+}
+
 /// Precomputed read-safety policy for one Hermes installation.
 ///
 /// Building this once before listing a directory avoids re-scanning
@@ -156,23 +165,6 @@ impl ReadSafetyGuard {
 
     fn for_home(hermes_home: &Path, windows: bool, fold_case: bool) -> Self {
         Self::for_home_with(hermes_home, windows, fold_case, &mut DefaultInstallFs)
-    }
-
-    fn for_unsafe_home(hermes_home: &Path, windows: bool, fold_case: bool) -> Self {
-        let key = |path: &Path| deny_key(path, windows, fold_case);
-        let hub_bases = vec![key(&home_path(hermes_home, "skills/.hub"))];
-        let credential_bases = CREDENTIAL_DIRS
-            .iter()
-            .chain(CREDENTIAL_FILES.iter())
-            .map(|name| key(&home_path(hermes_home, name)))
-            .collect();
-        Self {
-            windows,
-            fold_case,
-            hub_bases,
-            credential_bases,
-            incomplete_profiles_error: None,
-        }
     }
 
     fn resolve_protected_bases(
@@ -205,10 +197,11 @@ impl ReadSafetyGuard {
         fs: &mut dyn profiles::InstallFs,
     ) -> Self {
         let raw = hermes_home.to_string_lossy();
-        if is_nt_namespace_or_remote_unc(&raw, windows) {
-            return Self::for_unsafe_home(hermes_home, windows, fold_case);
-        }
-        let normalized_home = local_drive_spelling(&raw, windows);
+        let normalized_home = if is_nt_namespace_or_remote_unc(&raw, windows) {
+            hermes_home.to_path_buf()
+        } else {
+            local_drive_spelling(&raw, windows)
+        };
         let mut budget = ChainBudget::new(MAX_GUARD_HOPS, MAX_GUARD_PROBES);
         let (homes, mut incomplete_profiles_error) =
             install_homes_with(&normalized_home, windows, fold_case, &mut budget, fs);
@@ -238,10 +231,11 @@ impl ReadSafetyGuard {
         }
     }
 
-    /// Validate `path` in one bounded `O(N)` resolution walk, returning
-    /// `(block_error, resolved_chain)` so callers can check additional patterns
-    /// across every hop without re-walking symlinks.
-    pub fn check_read_chain(&self, path: &Path) -> (Option<String>, Vec<PathBuf>) {
+    pub fn check_read_chain_with_budget(
+        &self,
+        path: &Path,
+        budget: &mut ReadChainBudget,
+    ) -> (Option<String>, Vec<PathBuf>, bool) {
         let raw = path.to_string_lossy();
         // The raw string, before any file system call: resolving `\\?\UNC\host\...`
         // or `\\host\share\...` already sends the user's credentials to that host.
@@ -249,11 +243,22 @@ impl ReadSafetyGuard {
             return (
                 Some(nt_namespace_block_message(&raw)),
                 vec![path.to_path_buf()],
+                false,
             );
         }
         let local = local_drive_spelling(&raw, self.windows);
-        let (candidates, hit_hop_limit) = resolve_path_chain_for(&local, self.windows);
-        let error = self.classify_read_block(&raw, &local, &candidates, hit_hop_limit);
+        let (candidates, hit_limit) =
+            resolve_path_chain_budgeted_with(&local, self.windows, &mut budget.0, &mut RealChainFs);
+        let error = self.classify_read_block(&raw, &local, &candidates, hit_limit);
+        (error, candidates, hit_limit)
+    }
+
+    /// Validate `path` in one bounded `O(N)` resolution walk, returning
+    /// `(block_error, resolved_chain)` so callers can check additional patterns
+    /// across every hop without re-walking symlinks.
+    pub fn check_read_chain(&self, path: &Path) -> (Option<String>, Vec<PathBuf>) {
+        let mut budget = ReadChainBudget::new(MAX_SYMLINK_HOPS, MAX_CHAIN_PROBES);
+        let (error, candidates, _) = self.check_read_chain_with_budget(path, &mut budget);
         (error, candidates)
     }
 
