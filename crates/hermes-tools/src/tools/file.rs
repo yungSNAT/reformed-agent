@@ -217,12 +217,67 @@ fn is_listing_entry_protected(
         let resolved_entry = canonical_dir.join(entry.file_name());
         return guard.is_protected_file(&entry_path)
             || guard.is_protected_file(&resolved_entry)
+            || safety.is_resolved_entry_blocked(&entry_path, file_type.is_dir())
             || safety.is_resolved_entry_blocked(&resolved_entry, file_type.is_dir());
     }
-    safety.read_block_error(&entry_path).is_some()
-        || hermes_config::file_safety::resolve_path_chain(&entry_path)
-            .iter()
-            .any(|hop| guard.is_protected_file(hop))
+    let (block_error, chain) = safety.check_read_chain(&entry_path);
+    block_error.is_some() || chain.iter().any(|hop| guard.is_protected_file(hop))
+}
+
+fn format_listing_row(meta: &std::fs::Metadata, mut name: String, path: &Path) -> String {
+    if meta.is_dir() {
+        name.push('/');
+    } else if meta.is_symlink() {
+        let target = std::fs::read_link(path);
+        let target = target.map_or_else(|_| "?".into(), |t| t.display().to_string());
+        name = format!("{name} -> {target}");
+    }
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| jiff::Timestamp::try_from(t).ok())
+        .map(|t| {
+            t.to_zoned(jiff::tz::TimeZone::system())
+                .strftime("%Y-%m-%d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_default();
+    format!(
+        "{:>10}  {mtime}  {}",
+        meta.len(),
+        escape_listing_text(&name)
+    )
+}
+
+type ListingRank = (bool, String, std::ffi::OsString);
+
+fn collect_listing_entries(
+    entries: std::fs::ReadDir,
+    canonical_dir: &Path,
+    guard: &CredentialGuard,
+    safety: &hermes_config::file_safety::ReadSafetyGuard,
+) -> (BinaryHeap<ListingRank>, usize, usize) {
+    let mut first: BinaryHeap<ListingRank> = BinaryHeap::with_capacity(DIR_LISTING_MAX_ENTRIES);
+    let (mut total, mut dirs) = (0, 0);
+    for (entry, file_type) in entries
+        .flatten()
+        .filter_map(|e| e.file_type().ok().map(|ft| (e, ft)))
+    {
+        if is_listing_entry_protected(&entry, canonical_dir, file_type, guard, safety) {
+            continue;
+        }
+        let is_dir = file_type.is_dir();
+        let file_name = entry.file_name();
+        let rank = (!is_dir, file_name.to_string_lossy().into_owned(), file_name);
+        total += 1;
+        dirs += usize::from(is_dir);
+        if first.len() < DIR_LISTING_MAX_ENTRIES {
+            first.push(rank);
+        } else if let Some(mut last) = first.peek_mut().filter(|last| rank < **last) {
+            *last = rank;
+        }
+    }
+    (first, total, dirs)
 }
 
 /// `ls -la` for `path` when it is a directory on a local terminal (upstream
@@ -242,26 +297,7 @@ fn local_directory_listing(path: &str) -> Option<String> {
     if is_read_protected_path(&canonical_dir, &guard, &safety) {
         return None;
     }
-    // Count the non-protected entries, keeping only the first page in display order.
-    let mut first = BinaryHeap::with_capacity(DIR_LISTING_MAX_ENTRIES);
-    let (mut total, mut dirs) = (0, 0);
-    let typed = entries.flatten().filter_map(|e| {
-        let file_type = e.file_type().ok()?;
-        if is_listing_entry_protected(&e, &canonical_dir, file_type, &guard, &safety) {
-            return None;
-        }
-        Some((file_type.is_dir(), e.file_name()))
-    });
-    for (is_dir, name) in typed {
-        let rank = (!is_dir, name.to_string_lossy().into_owned(), name);
-        total += 1;
-        dirs += usize::from(is_dir);
-        if first.len() < DIR_LISTING_MAX_ENTRIES {
-            first.push(rank);
-        } else if let Some(mut last) = first.peek_mut().filter(|last| rank < **last) {
-            *last = rank;
-        }
-    }
+    let (first, total, dirs) = collect_listing_entries(entries, &canonical_dir, &guard, &safety);
     let mut listing = format!(
         "{}: {total} entries ({dirs} dirs, {} other). size  mtime  name",
         escape_listing_text(&dir.display().to_string()),
@@ -275,29 +311,8 @@ fn local_directory_listing(path: &str) -> Option<String> {
             let path = dir.join(file_name);
             Some((std::fs::symlink_metadata(&path).ok()?, name, path))
         });
-    for (meta, mut name, path) in stated {
-        if meta.is_dir() {
-            name.push('/');
-        } else if meta.is_symlink() {
-            let target = std::fs::read_link(&path);
-            let target = target.map_or_else(|_| "?".into(), |t| t.display().to_string());
-            name = format!("{name} -> {target}");
-        }
-        let mtime = meta
-            .modified()
-            .ok()
-            .and_then(|t| jiff::Timestamp::try_from(t).ok())
-            .map(|t| {
-                t.to_zoned(jiff::tz::TimeZone::system())
-                    .strftime("%Y-%m-%d %H:%M")
-                    .to_string()
-            })
-            .unwrap_or_default();
-        let row = format!(
-            "{:>10}  {mtime}  {}",
-            meta.len(),
-            escape_listing_text(&name)
-        );
+    for (meta, name, path) in stated {
+        let row = format_listing_row(&meta, name, &path);
         let next_shown = shown + 1;
         let notice_len = if next_shown < total {
             listing_truncation_notice(next_shown, total).len()
@@ -356,10 +371,9 @@ fn tail_window<R: std::io::BufRead + std::io::Seek>(
     Ok(lines)
 }
 
-fn check_single_read_target(
+fn check_target_no_fs(
     target: &Path,
     guard: &CredentialGuard,
-    safety: &hermes_config::file_safety::ReadSafetyGuard,
     device_label: &str,
 ) -> Result<(), ToolError> {
     if is_blocked_device_path(target) {
@@ -367,29 +381,42 @@ fn check_single_read_target(
             "Refusing to read device file '{device_label}'"
         )));
     }
-    if let Some(error) = safety.read_block_error(target) {
+    guard.check_read_access(target)
+}
+
+fn check_read_target_chain(
+    target: &Path,
+    guard: &CredentialGuard,
+    safety: &hermes_config::file_safety::ReadSafetyGuard,
+    device_label: &str,
+) -> Result<(), ToolError> {
+    check_target_no_fs(target, guard, device_label)?;
+    let (block_error, chain) = safety.check_read_chain(target);
+    if let Some(error) = block_error {
         return Err(ToolError::ExecutionFailed(error));
     }
-    guard.check_read_access(target)
+    for hop in &chain {
+        check_target_no_fs(hop, guard, device_label)?;
+    }
+    Ok(())
 }
 
 fn check_read_path_access(path: &str, is_local: bool) -> Result<(), ToolError> {
     let guard = CredentialGuard::new();
     let safety = hermes_config::file_safety::ReadSafetyGuard::new();
     let raw = Path::new(path);
-    check_single_read_target(raw, &guard, &safety, path)?;
+    check_read_target_chain(raw, &guard, &safety, path)?;
     if is_local {
         let Some(resolved) = crate::credential_guard::local_write_path(raw) else {
             return Err(ToolError::ExecutionFailed(format!(
                 "Access denied: '{path}' cannot be verified across home directories"
             )));
         };
-        check_single_read_target(&resolved, &guard, &safety, path)?;
-        for hop in hermes_config::file_safety::resolve_path_chain(&resolved) {
-            check_single_read_target(&hop, &guard, &safety, path)?;
+        if resolved != raw {
+            check_read_target_chain(&resolved, &guard, &safety, path)?;
         }
     } else if let Some(expanded) = expand_user_path(path) {
-        check_single_read_target(&expanded, &guard, &safety, path)?;
+        check_read_target_chain(&expanded, &guard, &safety, path)?;
     }
     Ok(())
 }

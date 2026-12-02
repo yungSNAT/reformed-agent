@@ -512,3 +512,358 @@ fn prepared_guard_matches_resolved_directory_entries() {
         )]
     );
 }
+
+struct MockInstallFs {
+    chains: std::collections::HashMap<PathBuf, (Vec<PathBuf>, bool)>,
+    dirs: std::collections::HashMap<PathBuf, std::io::Result<Vec<ProfileDirEntry>>>,
+    is_dirs: std::collections::HashMap<PathBuf, std::io::Result<bool>>,
+    resolve_probes: Vec<PathBuf>,
+    read_dir_probes: Vec<PathBuf>,
+    is_dir_probes: Vec<PathBuf>,
+}
+
+impl MockInstallFs {
+    fn new() -> Self {
+        Self {
+            chains: std::collections::HashMap::new(),
+            dirs: std::collections::HashMap::new(),
+            is_dirs: std::collections::HashMap::new(),
+            resolve_probes: Vec::new(),
+            read_dir_probes: Vec::new(),
+            is_dir_probes: Vec::new(),
+        }
+    }
+}
+
+impl InstallFs for MockInstallFs {
+    fn resolve_chain(&mut self, path: &Path, windows: bool) -> (Vec<PathBuf>, bool) {
+        self.resolve_probes.push(path.to_path_buf());
+        self.chains
+            .get(path)
+            .cloned()
+            .unwrap_or_else(|| resolve_path_chain_for(path, windows))
+    }
+
+    fn read_dir(&mut self, dir: &Path) -> std::io::Result<Vec<ProfileDirEntry>> {
+        self.read_dir_probes.push(dir.to_path_buf());
+        match self.dirs.remove(dir) {
+            Some(Ok(entries)) => Ok(entries),
+            Some(Err(err)) => Err(err),
+            None => Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "not mocked",
+            )),
+        }
+    }
+
+    fn is_dir(&mut self, path: &Path) -> std::io::Result<bool> {
+        self.is_dir_probes.push(path.to_path_buf());
+        match self.is_dirs.remove(path) {
+            Some(Ok(v)) => Ok(v),
+            Some(Err(err)) => Err(err),
+            None => Ok(false),
+        }
+    }
+}
+
+#[test]
+fn install_homes_skips_remote_unc_and_hop_limited_profiles_without_probing() {
+    let unc_home = Path::new(r"\\attacker\share\.hermes");
+    let mut mock_unc_home = MockInstallFs::new();
+    let unc_guard = ReadSafetyGuard::for_home_with(unc_home, true, true, &mut mock_unc_home);
+    assert!(mock_unc_home.resolve_probes.is_empty());
+    assert!(mock_unc_home.read_dir_probes.is_empty());
+    assert!(mock_unc_home.is_dir_probes.is_empty());
+    assert!(unc_guard
+        .read_block_error(Path::new(r"\\attacker\share\.hermes\auth.json"))
+        .is_some());
+
+    let fx = fixture();
+    let profiles_dir = fx.home.join("profiles");
+    let mut mock_unc_profiles = MockInstallFs::new();
+    mock_unc_profiles.chains.insert(
+        profiles_dir.clone(),
+        (
+            vec![
+                profiles_dir.clone(),
+                PathBuf::from(r"\\attacker\share\profiles"),
+            ],
+            false,
+        ),
+    );
+    let _ = ReadSafetyGuard::for_home_with(&fx.home, true, true, &mut mock_unc_profiles);
+    assert!(mock_unc_profiles.read_dir_probes.is_empty());
+    assert!(mock_unc_profiles.is_dir_probes.is_empty());
+
+    let mut mock_hop_profiles = MockInstallFs::new();
+    mock_hop_profiles
+        .chains
+        .insert(profiles_dir.clone(), (vec![profiles_dir.clone()], true));
+    let hop_guard =
+        ReadSafetyGuard::for_home_with(&fx.home, cfg!(windows), FOLD_CASE, &mut mock_hop_profiles);
+    assert!(mock_hop_profiles.read_dir_probes.is_empty());
+    assert!(mock_hop_profiles.is_dir_probes.is_empty());
+    assert!(
+        hop_guard.is_resolved_entry_blocked(&profiles_dir.join("work").join("auth.json"), false)
+    );
+}
+
+#[test]
+fn unreadable_profile_errors_fail_closed_deterministically() {
+    let win_roots = vec![r"c:\win-root\profiles".to_string()];
+    for rel in [
+        r"c:\win-root\profiles\sibling\auth.json",
+        r"c:\win-root\profiles\sibling\mcp_auth.json",
+        r"c:\win-root\profiles\sibling\auth\tokens.json",
+        r"c:\win-root\profiles\sibling\weixin\accounts\bot.json",
+    ] {
+        assert!(
+            is_under_unreadable_profile_root(rel, &win_roots, true),
+            "{rel} must match unreadable Windows profile root"
+        );
+    }
+    for allowed in [
+        r"c:\win-root\profiles\sibling\notes.txt",
+        r"c:\win-root\profiles\sibling\auth-notes.md",
+        r"c:\win-root\profiles\sibling",
+        r"c:\win-root\profiles\\auth.json",
+        r"c:\win-root\profiles-other\auth.json",
+    ] {
+        assert!(
+            !is_under_unreadable_profile_root(allowed, &win_roots, true),
+            "{allowed} must stay allowed"
+        );
+    }
+
+    let fx = fixture();
+    let profiles = fx.home.join("profiles");
+    let child_entry = profiles.join("child");
+    let cases = [
+        Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "read_dir denied",
+        )),
+        Ok(vec![Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "entry iter err",
+        ))]),
+        Ok(vec![Ok((
+            child_entry.clone(),
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "lstat err",
+            )),
+        ))]),
+        Ok(vec![Ok((child_entry.clone(), Ok(ProfileEntryKind::Dir)))]),
+    ];
+    for dir_result in cases {
+        let is_dir_err = dir_result.as_ref().is_ok_and(|entries| {
+            entries.len() == 1 && entries[0].as_ref().is_ok_and(|(_, k)| k.is_ok())
+        });
+        let mut fs = MockInstallFs::new();
+        fs.chains
+            .insert(profiles.clone(), (vec![profiles.clone()], false));
+        fs.dirs.insert(profiles.clone(), dir_result);
+        if is_dir_err {
+            fs.chains
+                .insert(child_entry.clone(), (vec![child_entry.clone()], false));
+            fs.is_dirs.insert(
+                child_entry.clone(),
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "stat err",
+                )),
+            );
+        }
+        let guard = ReadSafetyGuard::for_home_with(&fx.home, cfg!(windows), FOLD_CASE, &mut fs);
+        for rel in [
+            "sibling/auth.json",
+            "sibling/mcp_auth.json",
+            "sibling/auth/tokens.json",
+        ] {
+            let err = guard
+                .read_block_error(&home_path(&profiles, rel))
+                .expect("unexpected enumeration failure must fail closed");
+            assert!(err.contains("credential store"), "{rel}: {err}");
+        }
+        assert_eq!(
+            guard.read_block_error(&profiles.join("sibling").join("notes.txt")),
+            None
+        );
+    }
+
+    let mut not_dir_fs = MockInstallFs::new();
+    not_dir_fs
+        .chains
+        .insert(profiles.clone(), (vec![profiles.clone()], false));
+    not_dir_fs.dirs.insert(
+        profiles.clone(),
+        Err(std::io::Error::new(
+            std::io::ErrorKind::NotADirectory,
+            "regular file",
+        )),
+    );
+    let not_dir_guard =
+        ReadSafetyGuard::for_home_with(&fx.home, cfg!(windows), FOLD_CASE, &mut not_dir_fs);
+    assert_eq!(
+        not_dir_guard.read_block_error(&profiles.join("sibling").join("auth.json")),
+        None
+    );
+}
+
+#[cfg(unix)]
+struct SpyInstallFs {
+    real: RealInstallFs,
+    probed_read_dir: Vec<PathBuf>,
+    probed_is_dir: Vec<PathBuf>,
+}
+
+#[cfg(unix)]
+impl InstallFs for SpyInstallFs {
+    fn resolve_chain(&mut self, path: &Path, windows: bool) -> (Vec<PathBuf>, bool) {
+        self.real.resolve_chain(path, windows)
+    }
+
+    fn read_dir(&mut self, dir: &Path) -> std::io::Result<Vec<ProfileDirEntry>> {
+        self.probed_read_dir.push(dir.to_path_buf());
+        self.real.read_dir(dir)
+    }
+
+    fn is_dir(&mut self, path: &Path) -> std::io::Result<bool> {
+        self.probed_is_dir.push(path.to_path_buf());
+        self.real.is_dir(path)
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn install_homes_never_probes_unc_or_nt_profiles_on_real_filesystem() {
+    let fx = fixture();
+    let link_root = fx.outside.join("unc-profiles-root");
+    std::fs::create_dir_all(&link_root).expect("link_root");
+    std::os::unix::fs::symlink(r"\\attacker\share\profiles", link_root.join("profiles"))
+        .expect("profiles symlink");
+    let mut spy_root = SpyInstallFs {
+        real: RealInstallFs,
+        probed_read_dir: Vec::new(),
+        probed_is_dir: Vec::new(),
+    };
+    let _ = ReadSafetyGuard::for_home_with(&link_root, true, true, &mut spy_root);
+    assert!(spy_root.probed_read_dir.is_empty());
+    assert!(spy_root.probed_is_dir.is_empty());
+
+    let profiles = fx.home.join("profiles");
+    let good = profiles.join("good");
+    touch(&good.join("auth.json"));
+    touch(&profiles.join("README.md"));
+    let notes = touch(&fx.outside.join("notes.txt")).to_path_buf();
+    std::os::unix::fs::symlink(&notes, profiles.join("file-link")).expect("file symlink");
+    std::os::unix::fs::symlink(fx.outside.join("missing-dir"), profiles.join("dangling"))
+        .expect("dangling symlink");
+    std::os::unix::fs::symlink(r"\\attacker\share\evil", profiles.join("evil-unc"))
+        .expect("unc symlink");
+    std::os::unix::fs::symlink(r"\??\C:\evil", profiles.join("evil-nt")).expect("nt symlink");
+    std::os::unix::fs::symlink(
+        r"\Device\Mup\attacker\share\evil",
+        profiles.join("evil-mup"),
+    )
+    .expect("mup symlink");
+
+    let mut spy = SpyInstallFs {
+        real: RealInstallFs,
+        probed_read_dir: Vec::new(),
+        probed_is_dir: Vec::new(),
+    };
+    let guard = ReadSafetyGuard::for_home_with(&fx.home, true, true, &mut spy);
+    let canonical_profiles = std::fs::canonicalize(&profiles).expect("canonical profiles");
+    assert_eq!(spy.probed_read_dir, vec![canonical_profiles]);
+    for probed in &spy.probed_is_dir {
+        let text = probed.to_string_lossy();
+        assert!(!text.contains("attacker"), "probed remote UNC: {text}");
+        assert!(!text.contains(r"\??\"), "probed NT prefix: {text}");
+        assert!(!text.contains("Mup"), "probed MUP prefix: {text}");
+        assert!(!text.ends_with("README.md"), "probed regular file: {text}");
+    }
+    assert!(guard
+        .read_block_error(&good.join("auth.json"))
+        .is_some_and(|e| e.contains("credential store")));
+    for evil in ["evil-unc", "evil-nt", "evil-mup"] {
+        assert!(guard
+            .read_block_error(&profiles.join(evil).join("auth.json"))
+            .is_some_and(|e| e.contains("NT or device namespace")));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn chmod_execute_only_and_unlistable_profiles_still_protect_sibling_credentials() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fx = fixture();
+    let profiles = fx.home.join("profiles");
+    let active = profiles.join("active");
+    let sibling = profiles.join("sibling");
+    let linked_target = fx.outside.join("linked-profile");
+    std::fs::create_dir_all(&active).expect("active");
+    for rel in [
+        "auth.json",
+        "mcp_auth.json",
+        "auth/tokens.json",
+        "notes.txt",
+    ] {
+        touch(&sibling.join(rel));
+        touch(&linked_target.join(rel));
+    }
+    std::os::unix::fs::symlink(&linked_target, profiles.join("sym-sibling")).expect("sym-sibling");
+    std::os::unix::fs::symlink(r"\??\C:\bad", profiles.join("nt-sibling")).expect("nt-sibling");
+    let mut hop = linked_target.clone();
+    for idx in 0..65 {
+        let next = fx.outside.join(format!("prof-hop-{idx}"));
+        std::os::unix::fs::symlink(&hop, &next).expect("hop");
+        hop = next;
+    }
+    std::os::unix::fs::symlink(&hop, profiles.join("hop-sibling")).expect("hop-sibling");
+
+    std::fs::set_permissions(&profiles, std::fs::Permissions::from_mode(0o111))
+        .expect("chmod 0111");
+    let execute_only_enforced = std::fs::read_dir(&profiles).is_err();
+    let guard_0111 = ReadSafetyGuard::for_home(&active, false, false);
+
+    std::fs::set_permissions(&profiles, std::fs::Permissions::from_mode(0o444))
+        .expect("chmod 0444");
+    let guard_0444 = ReadSafetyGuard::for_home(&active, false, false);
+
+    std::fs::set_permissions(&profiles, std::fs::Permissions::from_mode(0o755)).expect("restore");
+    if !execute_only_enforced {
+        return;
+    }
+
+    let canonical_profiles = std::fs::canonicalize(&profiles).expect("canonical profiles");
+    for guard in [&guard_0111, &guard_0444] {
+        for base in ["sibling", "sym-sibling"] {
+            for rel in ["auth.json", "mcp_auth.json", "auth/tokens.json"] {
+                let err = guard
+                    .read_block_error(&profiles.join(base).join(rel))
+                    .unwrap_or_else(|| panic!("{base}/{rel} must be denied"));
+                assert!(err.contains("credential store"), "{base}/{rel}: {err}");
+            }
+            assert_eq!(
+                guard.read_block_error(&profiles.join(base).join("notes.txt")),
+                None
+            );
+        }
+        assert!(guard
+            .read_block_error(&profiles.join("nt-sibling/auth.json"))
+            .is_some_and(|e| e.contains("NT or device namespace")));
+        assert!(guard
+            .read_block_error(&profiles.join("hop-sibling/auth.json"))
+            .is_some_and(|e| e.contains("symlink resolution limit")));
+        assert!(
+            guard.is_resolved_entry_blocked(&canonical_profiles.join("sibling/auth.json"), false)
+        );
+        assert!(
+            !guard.is_resolved_entry_blocked(&canonical_profiles.join("sibling/notes.txt"), false)
+        );
+        assert!(!guard.is_resolved_entry_blocked(&canonical_profiles.join("sibling"), true));
+    }
+}

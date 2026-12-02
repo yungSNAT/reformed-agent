@@ -182,6 +182,7 @@ fn refuses_computername_subdomain_spoofs_and_allows_exact_domain_and_loopback() 
             fold_case: true,
             hub_bases: vec![],
             credential_bases: vec![r"c:\users\me\auth.json".into()],
+            unreadable_profile_roots: vec![],
         };
         for admin in [
             r"\\127.0.0.1\C$\Users\me\auth.json",
@@ -251,6 +252,7 @@ fn refuses_loopback_unc_canonical_entries_and_remote_unc_paths() {
         fold_case: true,
         hub_bases: vec![r"c:\home\.hermes\skills\.hub".into()],
         credential_bases: vec![r"c:\home\.hermes\auth.json".into()],
+        unreadable_profile_roots: vec![],
     };
     assert!(
         guard.is_resolved_entry_blocked(Path::new(r"\\localhost\C$\home\.hermes\auth.json"), false)
@@ -280,6 +282,7 @@ fn refuses_loopback_unc_canonical_entries_and_remote_unc_paths() {
         fold_case: false,
         hub_bases: vec![],
         credential_bases: vec!["/home/.hermes/vault".into()],
+        unreadable_profile_roots: vec![],
     };
     assert!(
         unix_guard.is_resolved_entry_blocked(Path::new("/home/.hermes/vault/secret.txt"), false)
@@ -460,16 +463,90 @@ fn refuses_windows_symlinks_to_nt_namespace_unc_and_loopback_shares() {
     std::os::windows::fs::symlink_dir(&share_home, &loop_home_link).expect("loop home dir symlink");
 
     assert!(blocked(&fx, &unc_link).contains("NT or device namespace"));
-    assert!(blocked(&fx, &loop_auth_link).contains("credential store"));
-    assert!(blocked(&fx, &loop_hub_link).contains("skills hub cache"));
-    assert!(blocked(&fx, &loop_home_link.join("auth.json")).contains("credential store"));
-    assert!(blocked(
-        &fx,
-        &loop_home_link
+    for blocked_unc_link in [
+        loop_auth_link,
+        loop_hub_link,
+        loop_home_link.join("auth.json"),
+        loop_home_link
             .join("skills")
             .join(".hub")
-            .join("index.json")
+            .join("index.json"),
+        loop_home_link.join("skills"),
+    ] {
+        assert!(
+            blocked(&fx, &blocked_unc_link).contains("NT or device namespace"),
+            "{}",
+            blocked_unc_link.display()
+        );
+    }
+
+    let (unc_chain, unc_limit) =
+        resolve_path_chain_for(Path::new(&format!(r"{share_home}\auth.json")), true);
+    assert!(!unc_limit);
+    let stopped = unc_chain.last().expect("stopped unc hop");
+    assert!(
+        is_nt_namespace_or_remote_unc(&stopped.to_string_lossy(), true),
+        "{}",
+        stopped.display()
+    );
+    assert!(
+        !stopped.to_string_lossy().ends_with("auth.json"),
+        "must stop at first canonical \\\\?\\UNC component: {}",
+        stopped.display()
+    );
+
+    let drive_auth_link = fx.outside.join("drive-auth-link");
+    std::os::windows::fs::symlink_file(fx.home.join("auth.json"), &drive_auth_link)
+        .expect("drive auth symlink");
+    let drive_hub_link = fx.outside.join("drive-hub-link");
+    std::os::windows::fs::symlink_file(
+        fx.home.join("skills").join(".hub").join("index.json"),
+        &drive_hub_link,
     )
-    .contains("skills hub cache"));
-    assert!(blocked(&fx, &loop_home_link.join("skills")).contains("NT or device namespace"));
+    .expect("drive hub symlink");
+    assert!(blocked(&fx, &drive_auth_link).contains("credential store"));
+    assert!(blocked(&fx, &drive_hub_link).contains("skills hub cache"));
+}
+
+#[test]
+fn canonicalize_forbidden_unc_stops_before_probing_remaining_components() {
+    let mut read_link_probes = Vec::new();
+    let mut canonicalize_probes = Vec::new();
+    let input = PathBuf::from("//localhost/C$/mount/secret/auth.json");
+    let (chain, hit_limit) = resolve_chain_with(
+        input,
+        true,
+        &mut |path| {
+            read_link_probes.push(path.to_path_buf());
+            Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "not a link",
+            ))
+        },
+        &mut |path| {
+            canonicalize_probes.push(path.to_path_buf());
+            let text = path.to_string_lossy();
+            assert!(
+                !text.contains("secret") && !text.contains("auth.json"),
+                "probed component after canonical \\\\?\\UNC: {text}"
+            );
+            if text.ends_with("mount") {
+                Ok(PathBuf::from(r"\\?\UNC\localhost\C$\mount"))
+            } else {
+                Ok(path.to_path_buf())
+            }
+        },
+    );
+    assert!(!hit_limit);
+    assert_eq!(chain, vec![PathBuf::from(r"\\?\UNC\localhost\C$\mount")]);
+    assert!(
+        !read_link_probes
+            .iter()
+            .chain(canonicalize_probes.iter())
+            .any(|p| {
+                let s = p.to_string_lossy();
+                s.contains("secret") || s.contains("auth.json")
+            }),
+        "probes leaked past forbidden canonical prefix: rl={read_link_probes:?} canon={canonicalize_probes:?}"
+    );
 }

@@ -241,3 +241,98 @@ fn windows_read_guard_and_listings_refuse_loopback_unc_and_link_hops() {
         assert!(!listing.contains(hidden), "leaked {hidden} in:\n{listing}");
     }
 }
+
+#[cfg(unix)]
+fn run_local_backend_read(vars: &[(&str, Option<&Path>)], path: &str) -> Result<String, ToolError> {
+    let mut env = vars.to_vec();
+    if !env.iter().any(|(key, _)| *key == "TERMINAL_BACKEND") {
+        env.push(("TERMINAL_BACKEND", None));
+    }
+    crate::test_env::with_env(&env, || {
+        let backend = Arc::new(hermes_environments::LocalBackend::new_with_shell_init(
+            30,
+            100_000,
+            vec![],
+            false,
+            vec![],
+        ));
+        let handler = ReadFileHandler::new(backend);
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime")
+            .block_on(handler.execute(json!({ "path": path })))
+    })
+}
+
+#[cfg(unix)]
+#[test]
+fn local_backend_read_file_parity_allows_resolved_public_and_denies_escaped_credentials() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let home = tmp.path().join("home");
+    let hermes_home = home.join(".hermes-agent-ultra");
+    let cwd = tmp.path().join("cwd");
+    let outside = tmp.path().join("outside");
+    for dir in [
+        home.join("dir/sub"),
+        home.join("sub"),
+        home.join("real"),
+        cwd.clone(),
+        outside.join("nested"),
+    ] {
+        std::fs::create_dir_all(&dir).expect("mkdir");
+    }
+    std::fs::write(home.join("public.txt"), "home-public-ok\n").expect("home public");
+    std::fs::write(outside.join("public.txt"), "outside-public-ok\n").expect("outside public");
+    std::fs::create_dir_all(&hermes_home).expect("hermes_home");
+    std::fs::write(hermes_home.join("auth.json"), "SECRET-AUTH-TOKEN").expect("auth");
+    std::fs::write(outside.join(".env"), "SECRET-ENV-VALUE").expect("env");
+
+    std::os::unix::fs::symlink(outside.join("nested"), home.join("link_dir")).expect("link_dir");
+    std::os::unix::fs::symlink(outside.join("nested"), cwd.join("rel_link")).expect("rel_link");
+    std::os::unix::fs::symlink(home.join("sub"), home.join("link_to_sub")).expect("link_to_sub");
+
+    let mut hop = home.join("real");
+    for idx in 1..=65 {
+        let link = home.join(format!("dir{idx}"));
+        std::os::unix::fs::symlink(&hop, &link).expect("chain symlink");
+        hop = link;
+    }
+
+    let env = [
+        ("TERMINAL_ENV", None),
+        ("HOME", Some(home.as_path())),
+        ("USERPROFILE", Some(home.as_path())),
+        ("HERMES_HOME", Some(hermes_home.as_path())),
+        ("TERMINAL_CWD", Some(cwd.as_path())),
+    ];
+
+    assert_eq!(
+        run_local_backend_read(&env, "~/dir/sub/../../public.txt").expect("dotdot public"),
+        "home-public-ok\n"
+    );
+    assert_eq!(
+        run_local_backend_read(&env, "~/link_dir/../public.txt").expect("symlink-parent public"),
+        "outside-public-ok\n"
+    );
+    assert_eq!(
+        run_local_backend_read(&env, "rel_link/../public.txt").expect("cwd symlink-parent public"),
+        "outside-public-ok\n"
+    );
+
+    let auth_err = run_local_backend_read(&env, "~/link_to_sub/../.hermes-agent-ultra/auth.json")
+        .expect_err("escaped auth.json must be refused");
+    assert!(auth_err.to_string().contains("Access denied"), "{auth_err}");
+    assert!(!auth_err.to_string().contains("SECRET-AUTH-TOKEN"));
+
+    let env_err =
+        run_local_backend_read(&env, "rel_link/../.env").expect_err("escaped .env must be refused");
+    assert!(env_err.to_string().contains("Access denied"), "{env_err}");
+    assert!(!env_err.to_string().contains("SECRET-ENV-VALUE"));
+
+    let hop_err = run_local_backend_read(&env, "~/dir65/../public.txt")
+        .expect_err("over-64-hop path must be refused");
+    assert!(
+        hop_err.to_string().contains("symlink resolution limit"),
+        "{hop_err}"
+    );
+}

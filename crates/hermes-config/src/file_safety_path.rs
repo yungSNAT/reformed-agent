@@ -172,7 +172,18 @@ fn step_symlink(
     Ok(next)
 }
 
-pub(super) fn resolve_chain_from(mut current: PathBuf, windows: bool) -> (Vec<PathBuf>, bool) {
+pub(super) fn resolve_chain_from(current: PathBuf, windows: bool) -> (Vec<PathBuf>, bool) {
+    resolve_chain_with(current, windows, &mut |p| std::fs::read_link(p), &mut |p| {
+        std::fs::canonicalize(p)
+    })
+}
+
+pub(super) fn resolve_chain_with(
+    mut current: PathBuf,
+    windows: bool,
+    read_link: &mut dyn FnMut(&Path) -> std::io::Result<PathBuf>,
+    canonicalize: &mut dyn FnMut(&Path) -> std::io::Result<PathBuf>,
+) -> (Vec<PathBuf>, bool) {
     let (mut visited, mut seen, mut hops_left) = (
         Vec::new(),
         std::collections::HashSet::new(),
@@ -196,7 +207,7 @@ pub(super) fn resolve_chain_from(mut current: PathBuf, windows: bool) -> (Vec<Pa
                 }
                 Component::Normal(seg) => {
                     resolved.push(seg);
-                    if let Ok(target) = std::fs::read_link(&resolved) {
+                    if let Ok(target) = read_link(&resolved) {
                         match step_symlink(
                             &resolved,
                             target,
@@ -218,8 +229,12 @@ pub(super) fn resolve_chain_from(mut current: PathBuf, windows: bool) -> (Vec<Pa
                             }
                         }
                     }
-                    if let Ok(real) = std::fs::canonicalize(&resolved) {
+                    if let Ok(real) = canonicalize(&resolved) {
                         resolved = real;
+                        if is_nt_namespace_or_remote_unc(&resolved.to_string_lossy(), windows) {
+                            push_unique(&mut visited, resolved);
+                            return (visited, false);
+                        }
                     }
                 }
             }
