@@ -134,7 +134,82 @@ impl From<Refusal> for ApiError {
     }
 }
 
-/// Where paths may resolve, and the trees refused inside them. All canonical.
+pub(crate) const CASE_INSENSITIVE_FS: bool = cfg!(target_os = "macos");
+
+pub(crate) fn same_root_prefix(path: &Path, prefix: &Path, case_insensitive: bool) -> bool {
+    if !case_insensitive {
+        return path.starts_with(prefix);
+    }
+    let mut path_comps = path.components();
+    for pref_comp in prefix.components() {
+        let Some(path_comp) = path_comps.next() else {
+            return false;
+        };
+        let same = match (path_comp, pref_comp) {
+            (Component::Normal(a), Component::Normal(b)) => {
+                a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+            }
+            (a, b) => a == b,
+        };
+        if !same {
+            return false;
+        }
+    }
+    true
+}
+
+pub(crate) fn relative_under(path: &Path, root: &Path, case_insensitive: bool) -> Option<PathBuf> {
+    if !case_insensitive {
+        return path.strip_prefix(root).ok().map(Path::to_path_buf);
+    }
+    if !same_root_prefix(path, root, true) {
+        return None;
+    }
+    Some(path.components().skip(root.components().count()).collect())
+}
+
+pub(crate) fn is_refused(path: &Path, refused: &[PathBuf], case_insensitive: bool) -> bool {
+    refused
+        .iter()
+        .any(|r| same_root_prefix(path, r, case_insensitive))
+}
+
+pub(crate) fn blocked_with(path: &Path, refused: &[PathBuf], case_insensitive: bool) -> bool {
+    sensitive(path) || is_refused(path, refused, case_insensitive)
+}
+
+pub(crate) fn blocked(path: &Path, refused: &[PathBuf]) -> bool {
+    blocked_with(path, refused, CASE_INSENSITIVE_FS)
+}
+
+fn fold_dots(path: &Path) -> PathBuf {
+    let mut folded = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                folded.pop();
+            }
+            other => folded.push(other),
+        }
+    }
+    folded
+}
+
+fn normalize_refused(path: &Path) -> PathBuf {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return canon;
+    }
+    let folded = fold_dots(path);
+    if folded.is_absolute() {
+        if let Some(traced) = trace_path(&folded) {
+            return traced;
+        }
+    }
+    folded
+}
+
+/// Where paths may resolve, and the trees refused inside them.
 #[derive(Clone, Debug)]
 pub(crate) struct Roots {
     pub allowed: Vec<PathBuf>,
@@ -143,15 +218,12 @@ pub(crate) struct Roots {
 
 impl Roots {
     pub(crate) fn new(allowed: &[PathBuf], refused: &[PathBuf]) -> Self {
-        let canon = |paths: &[PathBuf]| -> Vec<PathBuf> {
-            paths
+        Roots {
+            allowed: allowed
                 .iter()
                 .filter_map(|p| std::fs::canonicalize(p).ok())
-                .collect()
-        };
-        Roots {
-            allowed: canon(allowed),
-            refused: canon(refused),
+                .collect(),
+            refused: refused.iter().map(|p| normalize_refused(p)).collect(),
         }
     }
 }
@@ -163,9 +235,7 @@ pub(crate) struct Resolved {
     pub(crate) path: PathBuf,
 }
 
-/// Expands `~`, requires an absolute path, canonicalises it and checks it against `roots` and
-/// the sensitive lists (requested and resolved spellings both).
-pub(crate) fn resolve(raw: &str, roots: &Roots, home: Option<&Path>) -> Result<Resolved, Refusal> {
+fn parse_requested(raw: &str, home: Option<&Path>) -> Result<PathBuf, Refusal> {
     if raw.contains('\0') {
         return Err(Refusal::BadPath("Invalid path"));
     }
@@ -174,7 +244,8 @@ pub(crate) fn resolve(raw: &str, roots: &Roots, home: Option<&Path>) -> Result<R
         home.ok_or(Refusal::BadPath("No home folder"))?
             .to_path_buf()
     } else if let Some(rest) = raw.strip_prefix("~/") {
-        home.ok_or(Refusal::BadPath("No home folder"))?.join(rest)
+        home.ok_or(Refusal::BadPath("No home folder"))?
+            .join(rest.trim_start_matches('/'))
     } else {
         PathBuf::from(raw)
     };
@@ -184,23 +255,46 @@ pub(crate) fn resolve(raw: &str, roots: &Roots, home: Option<&Path>) -> Result<R
     if sensitive(&requested) {
         return Err(Refusal::Sensitive);
     }
+    Ok(requested)
+}
+
+/// Expands `~`, requires an absolute path, canonicalises it and checks it against `roots` and
+/// the sensitive lists (requested and resolved spellings both).
+pub(crate) fn resolve(raw: &str, roots: &Roots, home: Option<&Path>) -> Result<Resolved, Refusal> {
+    resolve_with(raw, roots, home, CASE_INSENSITIVE_FS)
+}
+
+pub(crate) fn resolve_with(
+    raw: &str,
+    roots: &Roots,
+    home: Option<&Path>,
+    case_insensitive: bool,
+) -> Result<Resolved, Refusal> {
+    let requested = parse_requested(raw, home)?;
     let path = match std::fs::canonicalize(&requested) {
         Ok(path) => path,
         // A path that does not resolve answers as its nearest existing folder places it: outside
         // the roots, missing and unreadable answer as an existing path does, so nothing there is
         // revealed.
-        Err(err) => return Err(unresolved_refusal(&requested, roots, &err)),
+        Err(err) => {
+            return Err(unresolved_refusal_with(
+                &requested,
+                roots,
+                &err,
+                case_insensitive,
+            ))
+        }
     };
-    if roots.refused.iter().any(|r| path.starts_with(r)) {
+    if is_refused(&path, &roots.refused, case_insensitive) {
         return Err(Refusal::Sensitive);
     }
     let root = roots
         .allowed
         .iter()
-        .filter(|r| path.starts_with(r))
+        .filter(|r| same_root_prefix(&path, r, case_insensitive))
         .max_by_key(|r| r.as_os_str().len())
         .ok_or(Refusal::Outside)?;
-    if sensitive(&path) {
+    if blocked_with(&path, &roots.refused, case_insensitive) {
         return Err(Refusal::Sensitive);
     }
     Ok(Resolved {
@@ -213,9 +307,10 @@ const MAX_LINK_HOPS: usize = 40;
 
 /// Resolves `requested` component by component, following links via `read_link` even when their
 /// target does not exist, so a dangling link out of the roots or into a sensitive/refused tree
-/// yields its intended path rather than stopping at an innocent parent. Returns `None` on a link
-/// loop.
-fn trace_path(requested: &Path) -> Option<PathBuf> {
+/// yields its intended path rather than stopping at an innocent parent. Existing non-symlink
+/// components are canonicalised so case-insensitive parents resolve to their canonical spelling.
+/// Returns `None` on a link loop.
+pub(crate) fn trace_path(requested: &Path) -> Option<PathBuf> {
     let mut cur = PathBuf::from("/");
     let mut pending: Vec<std::ffi::OsString> = requested
         .components()
@@ -250,19 +345,30 @@ fn trace_path(requested: &Path) -> Option<PathBuf> {
                     .filter(|c| !matches!(c, Component::RootDir | Component::CurDir))
                     .map(|c| c.as_os_str().to_os_string()),
             );
+        } else if let Ok(real) = std::fs::canonicalize(&cur) {
+            cur = real;
         }
     }
     Some(cur)
 }
 
-fn unresolved_refusal(requested: &Path, roots: &Roots, err: &std::io::Error) -> Refusal {
+pub(crate) fn unresolved_refusal_with(
+    requested: &Path,
+    roots: &Roots,
+    err: &std::io::Error,
+    case_insensitive: bool,
+) -> Refusal {
     let Some(traced) = trace_path(requested) else {
         return Refusal::Outside;
     };
-    if roots.refused.iter().any(|r| traced.starts_with(r)) {
+    if is_refused(&traced, &roots.refused, case_insensitive) {
         Refusal::Sensitive
-    } else if roots.allowed.iter().any(|r| traced.starts_with(r)) {
-        if sensitive(&traced) {
+    } else if roots
+        .allowed
+        .iter()
+        .any(|r| same_root_prefix(&traced, r, case_insensitive))
+    {
+        if blocked_with(&traced, &roots.refused, case_insensitive) {
             Refusal::Sensitive
         } else {
             io_refusal(err)
@@ -279,6 +385,9 @@ pub(crate) fn io_refusal(err: &std::io::Error) -> Refusal {
         std::io::ErrorKind::NotADirectory => Refusal::NotADirectory,
         // `O_NOFOLLOW` meeting a link; std gives ELOOP no stable kind.
         _ if err.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error()) => Refusal::Outside,
+        _ if err.raw_os_error() == Some(rustix::io::Errno::NXIO.raw_os_error()) => {
+            Refusal::NotAFile
+        }
         _ => Refusal::NotFound,
     }
 }

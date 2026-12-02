@@ -280,46 +280,74 @@ async fn a_local_caller_reads_the_working_folder_but_not_the_hermes_home() {
     );
 }
 
-/// The answers a signed-in tab gets besides a plain read: a missing `path`, an unchanged file
-/// named by its ETag, a git route on a missing or outside folder, and a named or refused ref.
+async fn browser_get(
+    origin: &str,
+    token: &str,
+    route: &str,
+    extra: Option<(&str, &str)>,
+) -> reqwest::Response {
+    let mut headers = vec![("X-Hermes-Session-Token", token), ("Origin", origin)];
+    headers.extend(extra);
+    call(origin, "GET", route, &headers).send().await.unwrap()
+}
+
+/// The file routes answer a missing `path` with 400 and a matching ETag with 304.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_routes_answer_a_missing_path_an_unchanged_file_and_a_refused_ref() {
+async fn fs_routes_answer_missing_path_and_matching_etag() {
     let (_dir, base, home, _marker) = work_tree();
     let (_runtime, origin) = serving(&home);
     work_folder(&home, &base);
     let token = credential(&home, &origin).await;
-    let get = |route: String, extra: Option<(&'static str, String)>| {
-        let mut headers = vec![
-            ("X-Hermes-Session-Token", token.clone()),
-            ("Origin", origin.clone()),
-        ];
-        headers.extend(extra);
-        let headers: Vec<(&str, &str)> = headers.iter().map(|(n, v)| (*n, v.as_str())).collect();
-        call(&origin, "GET", &route, &headers).send()
-    };
 
-    let bare = get("/api/fs/list".into(), None).await.unwrap();
+    let bare = browser_get(&origin, &token, "/api/fs/list", None).await;
     assert_eq!(bare.status(), 400, "a listing without a path");
 
     let file = at("/api/fs/read-data-url", &base.join("proj/a.txt"));
-    let first = get(file.clone(), None).await.unwrap();
+    let first = browser_get(&origin, &token, &file, None).await;
     assert_eq!(first.status(), 200);
     let tag = first.headers()["etag"].to_str().unwrap().to_owned();
-    let again = get(file, Some(("If-None-Match", format!("W/{tag}, \"other\""))))
-        .await
-        .unwrap();
+    let header_val = format!("W/{tag}, \"other\"");
+    let again = browser_get(&origin, &token, &file, Some(("If-None-Match", &header_val))).await;
     assert_eq!(again.status(), 304, "a file unchanged since its ETag");
     assert_eq!(again.headers()["etag"].to_str().unwrap(), tag);
+}
 
-    let missing = get(at("/api/git/status", &base.join("gone")), None)
-        .await
-        .unwrap();
-    assert_eq!(missing.status(), 200, "status of a missing folder");
-    assert_eq!(missing.json::<Value>().await.unwrap(), Value::Null);
-    let outside = get(at("/api/git/status", Path::new("/")), None)
-        .await
-        .unwrap();
+/// `git/status` answers `null` on missing or non-folder paths, 400 on relative/malformed paths,
+/// and 403 outside the roots.
+#[tokio::test(flavor = "multi_thread")]
+async fn git_status_route_answers_null_bad_request_and_forbidden() {
+    let (_dir, base, home, _marker) = work_tree();
+    let (_runtime, origin) = serving(&home);
+    work_folder(&home, &base);
+    let token = credential(&home, &origin).await;
+
+    for (path, label) in [
+        (base.join("gone"), "missing"),
+        (base.join("proj/a.txt"), "file"),
+    ] {
+        let res = browser_get(&origin, &token, &at("/api/git/status", &path), None).await;
+        assert_eq!(res.status(), 200, "status of {label}");
+        assert_eq!(res.json::<Value>().await.unwrap(), Value::Null);
+    }
+    let bad = browser_get(&origin, &token, "/api/git/status?path=proj", None).await;
+    assert_eq!(bad.status(), 400, "status with a relative path");
+    let outside = browser_get(
+        &origin,
+        &token,
+        &at("/api/git/status", Path::new("/")),
+        None,
+    )
+    .await;
     assert_eq!(outside.status(), 403, "status outside the roots");
+}
+
+/// `rev-parse` resolves a named ref and refuses an option-like ref.
+#[tokio::test(flavor = "multi_thread")]
+async fn rev_parse_route_answers_sha_and_refuses_options() {
+    let (_dir, base, home, _marker) = work_tree();
+    let (_runtime, origin) = serving(&home);
+    work_folder(&home, &base);
+    let token = credential(&home, &origin).await;
 
     let rev = |r: &str| {
         format!(
@@ -327,13 +355,13 @@ async fn the_routes_answer_a_missing_path_an_unchanged_file_and_a_refused_ref() 
             at("/api/git/review/rev-parse", &base.join("proj"))
         )
     };
-    let named = get(rev("main"), None).await.unwrap();
+    let named = browser_get(&origin, &token, &rev("main"), None).await;
     assert_eq!(named.status(), 200, "a named ref");
     let body: Value = named.json().await.unwrap();
     assert!(
         body["sha"].as_str().is_some_and(|s| s.len() == 40),
         "{body}"
     );
-    let option = get(rev("-n"), None).await.unwrap();
+    let option = browser_get(&origin, &token, &rev("-n"), None).await;
     assert_eq!(option.status(), 400, "a ref that reads as an option");
 }

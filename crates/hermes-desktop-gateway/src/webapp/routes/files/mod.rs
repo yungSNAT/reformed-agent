@@ -48,7 +48,7 @@ mod git;
 mod roots;
 
 use fs::{etag, list_entries, mime_type, open_resolved, read_capped, Opened, DATA_URL_MAX_BYTES};
-use git::{open_repo, repo_dir, repo_status, rev_parse_args, valid_ref};
+use git::{open_repo, open_repo_dir, repo_dir, repo_status, rev_parse_args, valid_ref};
 use roots::{local_only, peer, resolve, roots_for, Refusal, Resolved, Roots};
 
 /// Each handler gets `served` from the route, not from the request; the requested path reaches
@@ -245,14 +245,10 @@ async fn git_status(
     let (roots, home) = admit(&served, &ctx, &ext, &q)?;
     let raw = path_param(&q)?;
     blocking(move || {
-        let dir = match repo_dir(&raw, &roots, home.as_deref()) {
+        let dir = match open_repo_dir(&raw, &roots, home.as_deref()) {
             Ok(dir) => dir,
-            Err(ApiError(status, _))
-                if status == StatusCode::NOT_FOUND || status == StatusCode::BAD_REQUEST =>
-            {
-                return Ok(Value::Null)
-            }
-            Err(err) => return Err(err),
+            Err(Refusal::NotFound | Refusal::NotADirectory) => return Ok(Value::Null),
+            Err(err) => return Err(err.into()),
         };
         Ok(repo_status(&dir, &roots.refused).unwrap_or(Value::Null))
     })

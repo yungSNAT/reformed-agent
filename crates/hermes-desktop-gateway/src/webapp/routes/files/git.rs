@@ -4,13 +4,16 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use rustix::fs::OFlags;
+use rustix::fs::{FileType, OFlags};
 use serde_json::{json, Value};
 
 use hermes_core::git::GitRead;
 
 use super::fs::{open_dir_walk, open_resolved, openat, read_capped, Opened};
-use super::roots::{resolve, sensitive, Refusal, Resolved, Roots, SENSITIVE_DIRS, SENSITIVE_FILES};
+use super::roots::{
+    blocked, blocked_with, relative_under, resolve, same_root_prefix, Refusal, Resolved, Roots,
+    CASE_INSENSITIVE_FS, SENSITIVE_DIRS, SENSITIVE_FILES,
+};
 use crate::webapp::api::ApiError;
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -103,19 +106,28 @@ fn fd_path(fd: &OwnedFd) -> Option<PathBuf> {
 
 /// Pathspecs excluding every refused tree under `top` and every sensitive file or folder name,
 /// passed after `--` so git neither reads nor reports sensitive or refused paths.
-pub(crate) fn git_pathspecs(top: &Path, refused: &[PathBuf]) -> Vec<String> {
+pub(crate) fn git_pathspecs_with(
+    top: &Path,
+    refused: &[PathBuf],
+    case_insensitive: bool,
+) -> Vec<String> {
     let mut specs = vec![
         ":(top)".to_owned(),
         ":(top,exclude,icase,glob)**/.env".to_owned(),
         ":(top,exclude,icase,glob)**/.env.*".to_owned(),
         ":(top,exclude,icase,glob)**/.envrc".to_owned(),
     ];
+    let literal = if case_insensitive {
+        "top,exclude,literal,icase"
+    } else {
+        "top,exclude,literal"
+    };
     for rel in refused
         .iter()
-        .filter_map(|r| r.strip_prefix(top).ok())
+        .filter_map(|r| relative_under(r, top, case_insensitive))
         .filter(|rel| !rel.as_os_str().is_empty())
     {
-        specs.push(format!(":(top,exclude,literal){}", rel.to_string_lossy()));
+        specs.push(format!(":({literal}){}", rel.to_string_lossy()));
     }
     for name in SENSITIVE_FILES {
         specs.push(format!(":(top,exclude,icase,glob)**/{name}"));
@@ -128,6 +140,10 @@ pub(crate) fn git_pathspecs(top: &Path, refused: &[PathBuf]) -> Vec<String> {
     specs
 }
 
+pub(crate) fn git_pathspecs(top: &Path, refused: &[PathBuf]) -> Vec<String> {
+    git_pathspecs_with(top, refused, CASE_INSENSITIVE_FS)
+}
+
 fn with_pathspecs(base: &[&str], specs: &[String]) -> Vec<String> {
     base.iter()
         .copied()
@@ -137,9 +153,17 @@ fn with_pathspecs(base: &[&str], specs: &[String]) -> Vec<String> {
         .collect()
 }
 
+pub(crate) fn hidden_repo_path_with(
+    top: &Path,
+    rel: &str,
+    refused: &[PathBuf],
+    case_insensitive: bool,
+) -> bool {
+    blocked_with(&top.join(rel), refused, case_insensitive)
+}
+
 fn hidden_repo_path(top: &Path, rel: &str, refused: &[PathBuf]) -> bool {
-    let full = top.join(rel);
-    sensitive(&full) || refused.iter().any(|r| full.starts_with(r))
+    hidden_repo_path_with(top, rel, refused, CASE_INSENSITIVE_FS)
 }
 
 /// `(tag, xy, path)` per changed file of porcelain v2 `-z` output (upstream `_walk_entries`).
@@ -193,13 +217,19 @@ pub(crate) fn classify(tag: char, xy: &str, path: &str) -> Value {
 /// The line count of the untracked file `rel` (a path git printed, relative to the repository's
 /// top `top`), walked from `root` without following a link; 0 when it leaves the root, is
 /// sensitive or refused, or is not a small text file.
-pub(crate) fn untracked_lines(root: &Path, top: &Path, rel: &str, refused: &[PathBuf]) -> u64 {
+pub(crate) fn untracked_lines_with(
+    root: &Path,
+    top: &Path,
+    rel: &str,
+    refused: &[PathBuf],
+    case_insensitive: bool,
+) -> u64 {
     let rel = Path::new(rel);
     if rel.is_absolute() || rel.components().any(|c| !matches!(c, Component::Normal(_))) {
         return 0;
     }
     let path = top.join(rel);
-    if sensitive(&path) || refused.iter().any(|r| path.starts_with(r)) {
+    if blocked_with(&path, refused, case_insensitive) {
         return 0;
     }
     let resolved = Resolved {
@@ -220,10 +250,27 @@ pub(crate) fn untracked_lines(root: &Path, top: &Path, rel: &str, refused: &[Pat
     };
     let lines = data.iter().filter(|&&b| b == b'\n').count() as u64;
     if !data.is_empty() && !data.ends_with(b"\n") {
-        lines + 1
+        lines.saturating_add(1)
     } else {
         lines
     }
+}
+
+pub(crate) fn untracked_lines(root: &Path, top: &Path, rel: &str, refused: &[PathBuf]) -> u64 {
+    untracked_lines_with(root, top, rel, refused, CASE_INSENSITIVE_FS)
+}
+
+fn read_commondir_target(fd: OwnedFd, git_real: &Path) -> Option<PathBuf> {
+    let st = rustix::fs::fstat(&fd).ok()?;
+    if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
+        return None;
+    }
+    let bytes = read_capped(std::fs::File::from(fd), 4096).ok()?;
+    let target = String::from_utf8(bytes).ok()?.trim().to_owned();
+    if target.is_empty() || target.contains(['\n', '\r']) {
+        return None;
+    }
+    std::fs::canonicalize(git_real.join(target)).ok()
 }
 
 /// A validated repository whose work tree, git folder and common folder are held as open
@@ -241,15 +288,15 @@ impl PinnedRepo {
         let git_real = std::fs::canonicalize(fd_path(&self.git_dir_fd)?).ok()?;
         let common_real = std::fs::canonicalize(fd_path(&self.common_dir_fd)?).ok()?;
         Some(
-            match openat(&self.git_dir_fd, OsStr::new("commondir"), OFlags::RDONLY) {
+            match openat(
+                &self.git_dir_fd,
+                OsStr::new("commondir"),
+                OFlags::RDONLY | OFlags::NONBLOCK,
+            ) {
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => common_real == git_real,
-                Ok(fd) => read_capped(std::fs::File::from(fd), 4096)
-                    .ok()
-                    .and_then(|b| String::from_utf8(b).ok())
-                    .map(|s| s.trim().to_owned())
-                    .filter(|s| !s.is_empty() && !s.contains(['\n', '\r']))
-                    .and_then(|s| std::fs::canonicalize(git_real.join(s)).ok())
-                    .is_some_and(|real| real == common_real),
+                Ok(fd) => {
+                    read_commondir_target(fd, &git_real).is_some_and(|real| real == common_real)
+                }
                 Err(_) => false,
             },
         )
@@ -286,14 +333,9 @@ impl PinnedRepo {
     }
 }
 
-/// Validates that `dir` sits inside a repository whose work tree, git folder and common folder
-/// stay inside the allowed root, outside `refused` and sensitive trees, and anchored to an
-/// ancestor of `dir` carrying its own `.git` entry, then pins descriptors for all 3.
-pub(crate) fn open_repo(dir: &RepoDir, refused: &[PathBuf]) -> Option<PinnedRepo> {
-    let run_in = dir.git_path()?;
-    let root = dir.resolved.root.as_path();
+fn rev_parse_repo_paths(run_in: &Path, root: &Path) -> Option<(PathBuf, PathBuf, PathBuf)> {
     let (_, out) = run_git(
-        git(&run_in, root, GitRead::RevParse)?,
+        git(run_in, root, GitRead::RevParse)?,
         &[
             "--path-format=absolute",
             "--show-toplevel",
@@ -308,23 +350,42 @@ pub(crate) fn open_repo(dir: &RepoDir, refused: &[PathBuf]) -> Option<PinnedRepo
     else {
         return None;
     };
-    let top = std::fs::canonicalize(top).ok()?;
-    let git_dir = std::fs::canonicalize(git_dir).ok()?;
-    let common_dir = std::fs::canonicalize(common_dir).ok()?;
-    let checked = std::fs::canonicalize(&run_in).ok()?;
-    let inside = |p: &Path| {
-        p.starts_with(root) && !refused.iter().any(|r| p.starts_with(r)) && !sensitive(p)
-    };
+    Some((
+        std::fs::canonicalize(top).ok()?,
+        std::fs::canonicalize(git_dir).ok()?,
+        std::fs::canonicalize(common_dir).ok()?,
+    ))
+}
+
+fn repo_contained(
+    root: &Path,
+    checked: &Path,
+    paths: &(PathBuf, PathBuf, PathBuf),
+    refused: &[PathBuf],
+) -> bool {
+    let (top, git_dir, common_dir) = paths;
+    let inside = |p: &Path| same_root_prefix(p, root, CASE_INSENSITIVE_FS) && !blocked(p, refused);
     let dot_git_file =
         std::fs::symlink_metadata(top.join(".git")).is_ok_and(|m| m.file_type().is_file());
-    if !(inside(&top)
-        && inside(&git_dir)
-        && inside(&common_dir)
-        && checked.starts_with(&top)
-        && (git_dir == top.join(".git") || dot_git_file))
-    {
+    inside(top)
+        && inside(git_dir)
+        && inside(common_dir)
+        && same_root_prefix(checked, top, CASE_INSENSITIVE_FS)
+        && (*git_dir == top.join(".git") || dot_git_file)
+}
+
+/// Validates that `dir` sits inside a repository whose work tree, git folder and common folder
+/// stay inside the allowed root, outside `refused` and sensitive trees, and anchored to an
+/// ancestor of `dir` carrying its own `.git` entry, then pins descriptors for all 3.
+pub(crate) fn open_repo(dir: &RepoDir, refused: &[PathBuf]) -> Option<PinnedRepo> {
+    let run_in = dir.git_path()?;
+    let root = dir.resolved.root.as_path();
+    let paths = rev_parse_repo_paths(&run_in, root)?;
+    let checked = std::fs::canonicalize(&run_in).ok()?;
+    if !repo_contained(root, &checked, &paths, refused) {
         return None;
     }
+    let (top, git_dir, common_dir) = paths;
     Some(PinnedRepo {
         root: dir.resolved.root.clone(),
         top_fd: open_dir_walk(&top).ok()?,
@@ -395,8 +456,8 @@ pub(crate) fn numstat_counts(numstat: &str, top: &Path, refused: &[PathBuf]) -> 
         if paths.iter().any(|p| hidden_repo_path(top, p, refused)) {
             continue;
         }
-        added += a.parse::<u64>().unwrap_or(0);
-        removed += r.parse::<u64>().unwrap_or(0);
+        added = added.saturating_add(a.parse::<u64>().unwrap_or(0));
+        removed = removed.saturating_add(r.parse::<u64>().unwrap_or(0));
     }
     (added, removed)
 }
@@ -423,12 +484,14 @@ pub(crate) fn repo_status_pinned(repo: &PinnedRepo, refused: &[PathBuf]) -> Opti
         .out(GitRead::Diff, &diff_args)
         .filter(|(ok, _)| *ok)
         .map_or((0, 0), |(_, out)| numstat_counts(&out, &repo.top, refused));
-    added += entries
+    let untracked_added = entries
         .iter()
         .filter(|(t, ..)| *t == '?')
         .take(UNTRACKED_SCAN_CAP)
-        .map(|(_, _, p)| untracked_lines(&repo.root, &repo.top, p, refused))
-        .sum::<u64>();
+        .fold(0u64, |acc, (_, _, p)| {
+            acc.saturating_add(untracked_lines(&repo.root, &repo.top, p, refused))
+        });
+    added = added.saturating_add(untracked_added);
     let count = |flag: &str| files.iter().filter(|f| f[flag] == true).count();
     Some(json!({
         "branch": branch,
@@ -467,10 +530,18 @@ impl RepoDir {
 }
 
 /// The repository folder a git route names: a folder inside a root, resolved as `fs/list` does.
-pub(crate) fn repo_dir(raw: &str, roots: &Roots, home: Option<&Path>) -> Result<RepoDir, ApiError> {
+pub(crate) fn open_repo_dir(
+    raw: &str,
+    roots: &Roots,
+    home: Option<&Path>,
+) -> Result<RepoDir, Refusal> {
     let resolved = resolve(raw, roots, home)?;
     match open_resolved(&resolved)? {
         Opened::Dir(fd) => Ok(RepoDir { resolved, fd }),
-        Opened::File(..) => Err(Refusal::NotADirectory.into()),
+        Opened::File(..) => Err(Refusal::NotADirectory),
     }
+}
+
+pub(crate) fn repo_dir(raw: &str, roots: &Roots, home: Option<&Path>) -> Result<RepoDir, ApiError> {
+    Ok(open_repo_dir(raw, roots, home)?)
 }

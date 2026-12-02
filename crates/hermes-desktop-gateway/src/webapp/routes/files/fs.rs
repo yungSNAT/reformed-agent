@@ -7,7 +7,7 @@ use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, Stat, CWD};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use super::roots::{io_refusal, sensitive, Refusal, Resolved};
+use super::roots::{blocked, io_refusal, Refusal, Resolved};
 
 /// The largest file `read-data-url` returns (upstream's `WEBAPP_ATTACHMENT_MAX_BYTES`).
 pub(crate) const DATA_URL_MAX_BYTES: u64 = 16 * 1024 * 1024;
@@ -95,7 +95,11 @@ pub(crate) fn open_resolved(resolved: &Resolved) -> Result<Opened, Refusal> {
     for part in folders {
         dir = openat_refusal(&dir, part, OFlags::RDONLY | OFlags::DIRECTORY)?;
     }
-    let fd = openat_refusal(&dir, last, OFlags::RDONLY | OFlags::NONBLOCK)?;
+    let fd = openat_refusal(
+        &dir,
+        last,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY,
+    )?;
     let st = rustix::fs::fstat(&fd).map_err(|e| io_refusal(&e.into()))?;
     match FileType::from_raw_mode(st.st_mode) {
         FileType::Directory => Ok(Opened::Dir(fd)),
@@ -132,10 +136,7 @@ where
         let os = OsStr::from_bytes(bytes);
         let text = os.to_string_lossy().into_owned();
         let entry_path = shown.join(os);
-        if LIST_HIDDEN.contains(&text.as_str())
-            || sensitive(&entry_path)
-            || refused.iter().any(|r| entry_path.starts_with(r))
-        {
+        if LIST_HIDDEN.contains(&text.as_str()) || blocked(&entry_path, refused) {
             continue;
         }
         if kept.len() == LIST_MAX_ENTRIES {
@@ -175,36 +176,43 @@ pub(crate) fn list_entries(
     collect_entries(&stat_fd, items, shown, refused)
 }
 
+const MIME_TYPES: &[(&str, &str)] = &[
+    ("png", "image/png"),
+    ("jpg", "image/jpeg"),
+    ("jpeg", "image/jpeg"),
+    ("gif", "image/gif"),
+    ("webp", "image/webp"),
+    ("svg", "image/svg+xml"),
+    ("bmp", "image/bmp"),
+    ("ico", "image/vnd.microsoft.icon"),
+    ("avif", "image/avif"),
+    ("heic", "image/heic"),
+    ("pdf", "application/pdf"),
+    ("json", "application/json"),
+    ("txt", "text/plain"),
+    ("log", "text/plain"),
+    ("md", "text/markdown"),
+    ("csv", "text/csv"),
+    ("html", "text/html"),
+    ("htm", "text/html"),
+    ("css", "text/css"),
+    ("js", "text/javascript"),
+    ("mjs", "text/javascript"),
+    ("mp3", "audio/mpeg"),
+    ("wav", "audio/wav"),
+    ("ogg", "audio/ogg"),
+    ("mp4", "video/mp4"),
+    ("webm", "video/webm"),
+];
+
 pub(crate) fn mime_type(path: &Path) -> &'static str {
-    let ext = path
-        .extension()
-        .and_then(OsStr::to_str)
-        .map(str::to_ascii_lowercase);
-    match ext.as_deref() {
-        Some("png") => "image/png",
-        Some("jpg" | "jpeg") => "image/jpeg",
-        Some("gif") => "image/gif",
-        Some("webp") => "image/webp",
-        Some("svg") => "image/svg+xml",
-        Some("bmp") => "image/bmp",
-        Some("ico") => "image/vnd.microsoft.icon",
-        Some("avif") => "image/avif",
-        Some("heic") => "image/heic",
-        Some("pdf") => "application/pdf",
-        Some("json") => "application/json",
-        Some("txt" | "log") => "text/plain",
-        Some("md") => "text/markdown",
-        Some("csv") => "text/csv",
-        Some("html" | "htm") => "text/html",
-        Some("css") => "text/css",
-        Some("js" | "mjs") => "text/javascript",
-        Some("mp3") => "audio/mpeg",
-        Some("wav") => "audio/wav",
-        Some("ogg") => "audio/ogg",
-        Some("mp4") => "video/mp4",
-        Some("webm") => "video/webm",
-        _ => "application/octet-stream",
-    }
+    let Some(ext) = path.extension().and_then(OsStr::to_str) else {
+        return "application/octet-stream";
+    };
+    MIME_TYPES
+        .iter()
+        .find(|(candidate, _)| candidate.eq_ignore_ascii_case(ext))
+        .map_or("application/octet-stream", |(_, mime)| *mime)
 }
 
 pub(crate) fn etag(path: &Path, st: &Stat) -> String {
@@ -222,7 +230,7 @@ pub(crate) fn etag(path: &Path, st: &Stat) -> String {
 pub(crate) fn read_capped(file: std::fs::File, max: u64) -> Result<Vec<u8>, Refusal> {
     use std::io::Read;
     let mut bytes = Vec::new();
-    file.take(max + 1)
+    file.take(max.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|e| io_refusal(&e))?;
     if bytes.len() as u64 > max {

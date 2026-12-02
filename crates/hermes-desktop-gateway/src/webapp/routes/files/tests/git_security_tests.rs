@@ -1,10 +1,11 @@
 use std::os::unix::fs::{symlink, PermissionsExt};
+use std::process::Command;
 
 use hermes_core::git::GitRead;
 
 use super::super::git::{
-    git_pathspecs, numstat_counts, open_repo, repo_dir, repo_status, repo_status_pinned,
-    rev_parse_args,
+    git, git_pathspecs, git_pathspecs_with, hidden_repo_path_with, numstat_counts, open_repo,
+    repo_dir, repo_status, repo_status_pinned, rev_parse_args, untracked_lines_with, STATUS_ARGS,
 };
 use super::super::roots::Roots;
 use super::{at, commit_all, roots, run, status_at, tree};
@@ -333,4 +334,84 @@ fn swapping_commondir_after_open_repo_is_refused() {
     std::fs::remove_file(wt_git.join("commondir")).unwrap();
     symlink(repo.join(".git"), wt_git.join("commondir")).unwrap();
     assert_eq!(repo_status_pinned(&pinned, &[]), None);
+}
+
+#[test]
+fn a_fifo_or_directory_commondir_is_refused_without_blocking() {
+    let t = tree();
+    let repo = t.root.join("proj");
+    run(&repo, &["init", "-q", "-b", "main"]);
+    commit_all(&repo);
+    let wt = t.root.join("wt");
+    run(
+        &repo,
+        &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()],
+    );
+    let dir = repo_dir(&at(&t, "wt"), &roots(&t), Some(&t.root)).unwrap();
+    let pinned = open_repo(&dir, std::slice::from_ref(&t.hermes)).unwrap();
+    let wt_git_text = std::fs::read_to_string(wt.join(".git")).unwrap();
+    let wt_git = std::path::PathBuf::from(wt_git_text.trim().strip_prefix("gitdir: ").unwrap());
+    let commondir = wt_git.join("commondir");
+    std::fs::remove_file(&commondir).unwrap();
+    assert!(Command::new("mkfifo")
+        .arg(&commondir)
+        .status()
+        .unwrap()
+        .success());
+    assert_eq!(repo_status_pinned(&pinned, &[]), None);
+    std::fs::remove_file(&commondir).unwrap();
+    std::fs::create_dir(&commondir).unwrap();
+    assert_eq!(repo_status_pinned(&pinned, &[]), None);
+}
+
+#[test]
+fn case_insensitive_git_filters_block_uppercase_refused_paths_under_ignorecase_false() {
+    let t = tree();
+    let proj = t.root.join("proj");
+    run(&proj, &["init", "-q", "-b", "main"]);
+    commit_all(&proj);
+    run(&proj, &["config", "core.ignorecase", "false"]);
+    let r = Roots::new(
+        std::slice::from_ref(&t.root),
+        std::slice::from_ref(&proj.join("hermes")),
+    );
+    std::fs::create_dir(proj.join("HERMES")).unwrap();
+    std::fs::write(proj.join("HERMES/notes.txt"), "secret\n").unwrap();
+    let specs = git_pathspecs_with(&proj, &r.refused, true);
+    assert!(specs
+        .iter()
+        .any(|s| s == ":(top,exclude,literal,icase)hermes"));
+    let out = git(&proj, &t.root, GitRead::Status)
+        .unwrap()
+        .args(STATUS_ARGS)
+        .arg("--")
+        .args(&specs)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        !text.contains("HERMES") && !text.contains("notes.txt"),
+        "{text}"
+    );
+    assert!(!hidden_repo_path_with(
+        &proj,
+        "HERMES/notes.txt",
+        &r.refused,
+        false
+    ));
+    assert!(hidden_repo_path_with(
+        &proj,
+        "HERMES/notes.txt",
+        &r.refused,
+        true
+    ));
+    assert_eq!(
+        untracked_lines_with(&t.root, &proj, "HERMES/notes.txt", &r.refused, false),
+        1
+    );
+    assert_eq!(
+        untracked_lines_with(&t.root, &proj, "HERMES/notes.txt", &r.refused, true),
+        0
+    );
 }

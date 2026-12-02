@@ -47,6 +47,15 @@ fn a_fifo_is_refused_without_blocking() {
 }
 
 #[test]
+fn a_unix_socket_is_refused_as_not_a_file() {
+    let t = tree();
+    let sock = t.root.join("sock");
+    let _listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    let resolved = resolve(&sock.to_string_lossy(), &roots(&t), Some(&t.root)).unwrap();
+    assert!(matches!(open_resolved(&resolved), Err(Refusal::NotAFile)));
+}
+
+#[test]
 fn a_listing_hides_build_and_credential_entries_and_lists_folders_first() {
     let t = tree();
     for d in ["node_modules", "Zeta", "alpha"] {
