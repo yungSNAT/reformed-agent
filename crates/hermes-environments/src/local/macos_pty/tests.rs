@@ -422,19 +422,25 @@ async fn write_process_stdin_cancellation_keeps_guard_until_write_finishes() {
 
 #[tokio::test]
 async fn macos_pty_stdin_write_all_tracks_last_byte_on_partial_error() {
-    let (master, slave, slave_path) = openpty_cloexec().unwrap();
-    let mut stdin = MacosPtyStdin::new(master, slave_path);
+    // Non-blocking pipe saturates deterministically past macOS's 64 KiB pipe
+    // capacity to exercise `write_pty_cancellable`'s partial-write + EPIPE path.
+    let (rx, tx) = pipe_cloexec().unwrap();
+    set_nonblocking(tx.as_raw_fd()).unwrap();
+    let mut stdin = MacosPtyStdin::new(Arc::new(tx), CString::new("/dev/null").unwrap());
     let last_byte = Arc::clone(&stdin.last_byte);
     let dropper = tokio::spawn(async move {
         wait_until_last_byte(&last_byte, b'b').await;
-        drop(slave);
+        drop(rx);
     });
-    let payload = vec![b'b'; 128 * 1024];
+    let payload = vec![b'b'; 512 * 1024];
     let result = tokio::time::timeout(std::time::Duration::from_secs(5), stdin.write_all(&payload))
         .await
-        .expect("partial PTY write timed out after slave close");
+        .expect("non-blocking write timed out after read-end close");
     dropper.await.unwrap();
-    assert!(result.is_err(), "expected write error after closing slave");
+    assert!(
+        result.is_err(),
+        "expected EPIPE error after closing read-end"
+    );
     assert_eq!(load_last_byte(&stdin.last_byte), Some(b'b'));
 }
 
@@ -446,13 +452,16 @@ fn macos_pty_stdin_write_all_cancellation_updates_last_byte_and_frees_pool() {
         .build()
         .unwrap();
     rt.block_on(async {
-        let (master, _slave, slave_path) = openpty_cloexec().unwrap();
-        let mut stdin = MacosPtyStdin::new(master, slave_path);
+        // Saturate a 64 KiB non-blocking pipe so `write_all` blocks in `poll(POLLOUT)`
+        // until dropped, verifying `CancelOnDrop` releases the blocking worker.
+        let (_rx, tx) = pipe_cloexec().unwrap();
+        set_nonblocking(tx.as_raw_fd()).unwrap();
+        let mut stdin = MacosPtyStdin::new(Arc::new(tx), CString::new("/dev/null").unwrap());
         let last_byte = Arc::clone(&stdin.last_byte);
-        let payload = vec![b'c'; 128 * 1024];
+        let payload = vec![b'c'; 512 * 1024];
         let mut write_fut = Box::pin(stdin.write_all(&payload));
         tokio::select! {
-            res = &mut write_fut => panic!("128 KiB PTY write finished with unread slave: {res:?}"),
+            res = &mut write_fut => panic!("512 KiB non-blocking write finished without reader: {res:?}"),
             _ = wait_until_last_byte(&last_byte, b'c') => {}
         }
         drop(write_fut);
@@ -462,7 +471,7 @@ fn macos_pty_stdin_write_all_cancellation_updates_last_byte_and_frees_pool() {
             tokio::task::spawn_blocking(|| {}),
         )
         .await
-        .expect("cancelled PTY write leaked tokio blocking worker")
+        .expect("cancelled write leaked tokio blocking worker")
         .unwrap();
     });
 }

@@ -552,6 +552,15 @@ impl LocalBackend {
         })
     }
 
+    async fn await_stdin_write(
+        session_id: &str,
+        writing: JoinHandle<Result<bool, AgentError>>,
+    ) -> Result<bool, AgentError> {
+        writing
+            .await
+            .map_err(|e| AgentError::Io(format!("Failed writing stdin for {session_id}: {e}")))?
+    }
+
     async fn await_stdin_close(
         session_id: &str,
         closing: JoinHandle<std::io::Result<bool>>,
@@ -1212,9 +1221,7 @@ impl TerminalBackend for LocalBackend {
         let bytes = data.as_bytes().to_vec();
         let bytes_len = bytes.len();
         let writing = Self::spawn_stdin_write(stdin_guard, session_id.to_string(), bytes);
-        let wrote = writing
-            .await
-            .map_err(|e| AgentError::Io(format!("Failed writing stdin for {session_id}: {e}")))??;
+        let wrote = Self::await_stdin_write(session_id, writing).await?;
         if !wrote {
             return Ok(json!({
                 "status": "error",

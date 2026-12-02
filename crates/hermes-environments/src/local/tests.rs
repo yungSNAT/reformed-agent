@@ -2561,3 +2561,46 @@ async fn test_foreground_stdin_write_error_terminates_child() {
         marker.display()
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn write_process_stdin_reports_epipe_when_child_closes_stdin() {
+    let backend = clean_test_backend();
+    let started = backend
+        .execute_command(
+            "exec 0<&-; echo closed; sleep 5",
+            Some(10),
+            None,
+            true,
+            false,
+        )
+        .await
+        .unwrap();
+    let session_id = started_session_id(&started);
+    wait_for_process_log(&backend, &session_id, "closed", "child closed stdin").await;
+
+    let payload = "x".repeat(256 * 1024);
+    let err = backend
+        .write_process_stdin(&session_id, &payload)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, AgentError::Io(ref msg) if msg.contains(&session_id)),
+        "{err:?}"
+    );
+    let killed = backend.kill_process(&session_id).await.unwrap();
+    assert_eq!(killed["status"], "killed", "{killed}");
+}
+
+#[tokio::test]
+async fn await_stdin_write_maps_aborted_task_error() {
+    let handle = tokio::spawn(std::future::pending::<Result<bool, AgentError>>());
+    handle.abort();
+    let err = LocalBackend::await_stdin_write("test", handle)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, AgentError::Io(ref msg) if msg.contains("Failed writing stdin for test")),
+        "{err:?}"
+    );
+}
