@@ -44,13 +44,26 @@ pub(super) struct ProcessTree {
     job: std::os::windows::io::OwnedHandle,
 }
 
-/// Spawns `cmd` as the root of a new process tree.
 #[cfg(unix)]
-pub(super) fn spawn(cmd: &mut Command) -> io::Result<(Child, ProcessTree)> {
-    use std::os::unix::process::CommandExt;
+static FD_CLOEXEC_SPAWN_LOCK: std::sync::RwLock<()> = std::sync::RwLock::new(());
 
-    cmd.as_std_mut().process_group(0);
-    let child = cmd.spawn()?;
+/// Holds the FD-allocation write lock so no `Command::spawn` on Unix forks
+/// between non-atomic descriptor creation and `fcntl(FD_CLOEXEC)`.
+#[cfg(all(unix, any(target_os = "macos", test)))]
+pub(super) fn lock_fd_allocation() -> std::sync::RwLockWriteGuard<'static, ()> {
+    FD_CLOEXEC_SPAWN_LOCK
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg(unix)]
+fn spawn_locked(cmd: &mut Command) -> io::Result<(Child, ProcessTree)> {
+    let child = {
+        let _spawn_guard = FD_CLOEXEC_SPAWN_LOCK
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        cmd.spawn()?
+    };
     let pid = child.id().expect("a child not yet waited on has a pid");
     Ok((
         child,
@@ -62,6 +75,22 @@ pub(super) fn spawn(cmd: &mut Command) -> io::Result<(Child, ProcessTree)> {
             scan_failed: Default::default(),
         },
     ))
+}
+
+/// Spawns `cmd` as the root of a new process tree.
+#[cfg(unix)]
+pub(super) fn spawn(cmd: &mut Command) -> io::Result<(Child, ProcessTree)> {
+    use std::os::unix::process::CommandExt;
+
+    cmd.as_std_mut().process_group(0);
+    spawn_locked(cmd)
+}
+
+/// Spawns a macOS PTY child whose fork hook establishes its own session and
+/// process group via `setsid()`.
+#[cfg(target_os = "macos")]
+pub(super) fn spawn_in_own_session(cmd: &mut Command) -> io::Result<(Child, ProcessTree)> {
+    spawn_locked(cmd)
 }
 
 /// Waits until the child `pid` has exited, without reaping it, so its

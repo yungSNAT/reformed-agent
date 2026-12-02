@@ -11,7 +11,7 @@ fn lock_env() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+pub(super) fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -1252,7 +1252,7 @@ fn not_utf8(prefix: &str) -> std::ffi::OsString {
     }
 }
 
-fn child_test_command(
+pub(super) fn child_test_command(
     test: &str,
     envs: &[(std::ffi::OsString, std::ffi::OsString)],
 ) -> std::process::Command {
@@ -1263,7 +1263,7 @@ fn child_test_command(
     cmd
 }
 
-fn child_passed(mut cmd: std::process::Command) -> bool {
+pub(super) fn child_passed(mut cmd: std::process::Command) -> bool {
     let output = cmd.output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     let ok = output.status.success() && stdout.contains("1 passed");
@@ -1897,11 +1897,11 @@ async fn finish_or_abort_readers_handles_empty_and_lingering_handles() {
         .await;
 }
 
-fn clean_test_backend() -> LocalBackend {
+pub(super) fn clean_test_backend() -> LocalBackend {
     LocalBackend::new_with_shell_init(10, 1_048_576, Vec::new(), false, Vec::new())
 }
 
-fn started_session_id(started: &CommandOutput) -> String {
+pub(super) fn started_session_id(started: &CommandOutput) -> String {
     let payload: Value = serde_json::from_str(&started.stdout).expect("valid start payload");
     payload["session_id"]
         .as_str()
@@ -1909,7 +1909,11 @@ fn started_session_id(started: &CommandOutput) -> String {
         .to_string()
 }
 
-async fn assert_wait_exited(backend: &LocalBackend, session_id: &str, timeout: u64) -> Value {
+pub(super) async fn assert_wait_exited(
+    backend: &LocalBackend,
+    session_id: &str,
+    timeout: u64,
+) -> Value {
     let waited = backend
         .wait_process(session_id, Some(timeout))
         .await
@@ -1920,7 +1924,7 @@ async fn assert_wait_exited(backend: &LocalBackend, session_id: &str, timeout: u
 }
 
 #[cfg(unix)]
-async fn wait_for_process_log(
+pub(super) async fn wait_for_process_log(
     backend: &LocalBackend,
     session_id: &str,
     needle: &str,
@@ -2192,10 +2196,10 @@ async fn non_pty_background_descendant_keeps_output_after_parent_exits() {
 #[cfg(unix)]
 #[tokio::test]
 async fn wait_process_deadline_overlapping_reader_drain_reports_exited() {
-    let backend = clean_test_backend();
+    let backend = Arc::new(clean_test_backend());
     let started = backend
         .execute_command(
-            "({ sleep 3.0; echo drain-tail; } &); echo STARTED; exec sleep 0.4",
+            "({ sleep 2.2; echo drain-tail; } </dev/null &); echo STARTED; read -r _",
             Some(10),
             None,
             true,
@@ -2213,7 +2217,26 @@ async fn wait_process_deadline_overlapping_reader_drain_reports_exited() {
     )
     .await;
 
-    assert_wait_exited(&backend, &session_id, 2).await;
+    let wait_start = std::time::Instant::now();
+    let trigger_backend = Arc::clone(&backend);
+    let trigger_id = session_id.clone();
+    let trigger = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(850)).await;
+        let wrote = trigger_backend
+            .write_process_stdin(&trigger_id, "go\n")
+            .await
+            .unwrap();
+        assert_eq!(wrote["status"], "ok", "{wrote}");
+    });
+
+    assert_wait_exited(&backend, &session_id, 1).await;
+    let elapsed = wait_start.elapsed();
+    trigger.await.unwrap();
+    assert!(
+        elapsed >= std::time::Duration::from_millis(950)
+            && elapsed < std::time::Duration::from_millis(1800),
+        "wait_process did not overlap deadline with drain window: {elapsed:?}"
+    );
 
     let drained = wait_for_process_log(
         &backend,
@@ -2223,4 +2246,193 @@ async fn wait_process_deadline_overlapping_reader_drain_reports_exited() {
     )
     .await;
     assert_eq!(drained["status"], "exited", "{drained}");
+}
+
+#[cfg(unix)]
+#[test]
+fn process_tree_spawn_respects_fd_allocation_cloexec_lock() {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    if std::env::var_os("REFORMED_TEST_CHILD").is_none() {
+        assert!(child_passed(child_test_command(
+            "local::tests::process_tree_spawn_respects_fd_allocation_cloexec_lock",
+            &[],
+        )));
+        return;
+    }
+
+    struct WorkerGuard {
+        stop: Arc<AtomicBool>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+    impl Drop for WorkerGuard {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    block_on(async {
+        let rt = tokio::runtime::Handle::current();
+        let stop = Arc::new(AtomicBool::new(false));
+        let spawned_count = Arc::new(AtomicUsize::new(0));
+        let worker_stop = Arc::clone(&stop);
+        let worker_count = Arc::clone(&spawned_count);
+        let mut guard = WorkerGuard {
+            stop: Arc::clone(&stop),
+            handle: Some(std::thread::spawn(move || {
+                let _enter = rt.enter();
+                let mut children = Vec::new();
+                while !worker_stop.load(Ordering::Relaxed) {
+                    let mut cmd = TokioCommand::new("sh");
+                    cmd.args(["-c", "sleep 0.35"])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null());
+                    if let Ok((child, tree)) = process_tree::spawn(&mut cmd) {
+                        worker_count.fetch_add(1, Ordering::Relaxed);
+                        children.push((child, tree));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                for (mut child, tree) in children {
+                    let _ = tree.kill();
+                    let _ = child.start_kill();
+                    for _ in 0..20 {
+                        if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                }
+            })),
+        };
+
+        while spawned_count.load(Ordering::Relaxed) == 0 {
+            std::thread::yield_now();
+        }
+
+        for _ in 0..20 {
+            let (rx, tx) = {
+                let _guard = process_tree::lock_fd_allocation();
+                let mut fds = [0 as libc::c_int; 2];
+                // SAFETY: `fds` holds two descriptors.
+                assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+                // SAFETY: `pipe` returned open descriptors.
+                let rx = unsafe { OwnedFd::from_raw_fd(fds[0]) };
+                // SAFETY: `pipe` returned open descriptors.
+                let tx = unsafe { OwnedFd::from_raw_fd(fds[1]) };
+                std::thread::sleep(std::time::Duration::from_millis(4));
+                for fd in [rx.as_raw_fd(), tx.as_raw_fd()] {
+                    // SAFETY: `fd` is open.
+                    assert_eq!(
+                        unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) },
+                        0
+                    );
+                    // SAFETY: `fd` is open.
+                    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+                    assert_ne!(flags & libc::FD_CLOEXEC, 0);
+                }
+                (rx, tx)
+            };
+            drop(tx);
+            let mut pfd = libc::pollfd {
+                fd: rx.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: single open `pollfd`.
+            let polled = unsafe { libc::poll(&mut pfd, 1, 200) };
+            assert_eq!(polled, 1, "concurrent child kept pipe write-end open");
+            assert_ne!(pfd.revents & libc::POLLHUP, 0);
+        }
+
+        guard.stop.store(true, Ordering::Relaxed);
+        if let Some(handle) = guard.handle.take() {
+            handle.join().unwrap();
+        }
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn background_sessions_release_stdin_and_fds_on_exit() {
+    fn open_fd_count() -> usize {
+        #[cfg(target_os = "macos")]
+        const FD_DIR: &str = "/dev/fd";
+        #[cfg(not(target_os = "macos"))]
+        const FD_DIR: &str = "/proc/self/fd";
+        std::fs::read_dir(FD_DIR)
+            .expect("fd dir")
+            .filter_map(Result::ok)
+            .count()
+    }
+
+    if std::env::var_os("REFORMED_TEST_CHILD").is_none() {
+        assert!(child_passed(child_test_command(
+            "local::tests::background_sessions_release_stdin_and_fds_on_exit",
+            &[],
+        )));
+        return;
+    }
+
+    block_on(async {
+        let backend = clean_test_backend();
+        for warm_pty in [false, true] {
+            let warm = backend
+                .execute_command("echo warm", Some(10), None, true, warm_pty)
+                .await
+                .unwrap();
+            let warm_id = started_session_id(&warm);
+            assert_wait_exited(&backend, &warm_id, 10).await;
+        }
+
+        let before = open_fd_count();
+        for pty in [false, true] {
+            for i in 0..15 {
+                let started = backend
+                    .execute_command(&format!("echo done-{pty}-{i}"), Some(10), None, true, pty)
+                    .await
+                    .unwrap();
+                let session_id = started_session_id(&started);
+                assert_wait_exited(&backend, &session_id, 10).await;
+
+                assert!(
+                    backend
+                        .get_session(&session_id)
+                        .unwrap()
+                        .stdin
+                        .lock()
+                        .await
+                        .is_none(),
+                    "session {session_id} retained stdin after exit"
+                );
+                let close = backend.close_process_stdin(&session_id).await.unwrap();
+                assert_eq!(close["status"], "ok", "{close}");
+                assert_eq!(close["closed"], false, "{close}");
+
+                let log = backend
+                    .read_process_log(&session_id, None, None)
+                    .await
+                    .unwrap();
+                assert_eq!(log["status"], "exited", "{log}");
+                assert!(
+                    log["output"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .contains(&format!("done-{pty}-{i}")),
+                    "{log}"
+                );
+            }
+        }
+
+        let after = open_fd_count();
+        assert!(
+            after <= before + 2,
+            "background sessions leaked descriptors: before={before}, after={after}"
+        );
+    });
 }

@@ -716,6 +716,7 @@ impl TerminalBackend for LocalBackend {
             let (exited_tx, exited_rx) = tokio::sync::watch::channel(false);
             let (readers_done_tx, readers_done) = tokio::sync::watch::channel(false);
             let stdin = Arc::new(AsyncMutex::new(stdin));
+            let stdin_ref = stdin.clone();
             let signal_lock = Arc::new(AsyncMutex::new(()));
             let session = ProcessSession {
                 id: session_id.clone(),
@@ -771,6 +772,7 @@ impl TerminalBackend for LocalBackend {
                     Self::await_reader(stdout_task),
                     Self::await_reader(stderr_task),
                 );
+                let _ = stdin_ref.lock().await.take();
                 let _ = readers_done_tx.send(true);
             });
 
@@ -1170,24 +1172,26 @@ impl TerminalBackend for LocalBackend {
             }));
         };
         let mut stdin_guard = session.stdin.lock().await;
-        if let Some(stdin) = stdin_guard.take() {
-            match stdin {
-                ProcessStdin::Pipe(stdin) => drop(stdin),
-                #[cfg(target_os = "macos")]
-                ProcessStdin::Pty(stdin) => {
-                    let _ = stdin.close().await;
-                }
-            }
-            Ok(json!({
-                "status": "ok",
-                "closed": true
-            }))
-        } else {
-            Ok(json!({
+        let Some(stdin) = stdin_guard.as_ref() else {
+            return Ok(json!({
                 "status": "ok",
                 "closed": false
-            }))
+            }));
+        };
+        match stdin {
+            ProcessStdin::Pipe(_) => {}
+            #[cfg(target_os = "macos")]
+            ProcessStdin::Pty(stdin) => {
+                stdin.close().await.map_err(|e| {
+                    AgentError::Io(format!("Failed to close stdin for {session_id}: {e}"))
+                })?;
+            }
         }
+        let _ = stdin_guard.take();
+        Ok(json!({
+            "status": "ok",
+            "closed": true
+        }))
     }
 }
 

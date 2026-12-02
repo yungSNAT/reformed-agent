@@ -28,9 +28,9 @@ impl MacosPtyStdin {
         Ok(())
     }
 
-    pub(super) async fn close(self) -> io::Result<()> {
+    pub(super) async fn close(&self) -> io::Result<()> {
         let master = Arc::clone(&self.master);
-        let slave_path = self.slave_path;
+        let slave_path = self.slave_path.clone();
         let last_byte = self.last_byte;
         tokio::task::spawn_blocking(move || {
             // SAFETY: `slave_path` is NUL-terminated; O_NOCTTY avoids acquiring
@@ -44,16 +44,15 @@ impl MacosPtyStdin {
                 )
             };
             if sfd < 0 {
-                return;
+                return Err(io::Error::last_os_error());
             }
             // SAFETY: `sfd` is a newly opened descriptor owned by this scope.
             // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             let slave = unsafe { OwnedFd::from_raw_fd(sfd) };
-            send_silent_pty_eof_fd(master.as_fd(), slave.as_raw_fd(), last_byte);
+            send_silent_pty_eof_fd(master.as_fd(), slave.as_raw_fd(), last_byte)
         })
         .await
-        .map_err(|err| io::Error::other(format!("PTY stdin close task failed: {err}")))?;
-        Ok(())
+        .map_err(|err| io::Error::other(format!("PTY stdin close task failed: {err}")))?
     }
 }
 
@@ -62,6 +61,143 @@ pub(super) fn spawn(
     piped_stdin: bool,
     mut on_chunk: impl FnMut(&[u8]) + Send + 'static,
 ) -> io::Result<(Child, ProcessTree, JoinHandle<()>, Option<MacosPtyStdin>)> {
+    use std::os::unix::process::CommandExt;
+
+    let (master, slave, slave_path) = openpty_cloexec()?;
+    let (cancel_rx, cancel_tx) = pipe_cloexec()?;
+    // Clone before spawning so an `EMFILE` failure cannot leak an unreaped
+    // child; `OwnedFd::try_clone` sets `FD_CLOEXEC`.
+    let reader_fd = master.try_clone()?;
+
+    let slave_keepalive = if !piped_stdin {
+        Some((slave.try_clone()?, master.try_clone()?))
+    } else {
+        None
+    };
+    cmd.stdin(Stdio::from(slave.try_clone()?))
+        .stdout(Stdio::from(slave.try_clone()?))
+        .stderr(Stdio::from(slave));
+
+    // Attach the PTY slave as the child's controlling terminal in a new
+    // session and foreground process group so `/dev/tty` opens cleanly.
+    // `spawn_in_own_session` skips `.process_group(0)` so `setsid()` will not
+    // fail with `EPERM` on an already group-leading child.
+    // SAFETY: `setsid`, `ioctl(TIOCSCTTY)` and `tcsetpgrp` are async-signal-safe
+    // on macOS and run between `fork` and `exec` after FD 0 is duped to `slave`.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    unsafe {
+        cmd.as_std_mut().pre_exec(|| {
+            let sid = libc::setsid();
+            if sid == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY, 0) == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::tcsetpgrp(libc::STDIN_FILENO, sid) == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+
+    let spawned = process_tree::spawn_in_own_session(cmd);
+    // Clear the parent's `Stdio::Fd(slave)` copies held on `cmd` so only the
+    // child keeps the slave open once `spawn` returns.
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let (mut child, tree) = spawned?;
+
+    let pty_stdin = if let Some((keepalive, eof_master)) = slave_keepalive {
+        if let Err(err) = send_silent_pty_eof_fd(eof_master.as_fd(), keepalive.as_raw_fd(), None) {
+            let _ = tree.kill();
+            let _ = child.start_kill();
+            return Err(err);
+        }
+        drop(keepalive);
+        None
+    } else {
+        Some(MacosPtyStdin {
+            master: Arc::clone(&master),
+            slave_path,
+            last_byte: None,
+        })
+    };
+
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+    let mut reader_file = std::fs::File::from(reader_fd);
+    if let Err(err) = std::thread::Builder::new()
+        .name("macos-pty-reader".into())
+        .spawn(move || {
+            read_pty_output(&mut reader_file, &cancel_rx, &mut on_chunk);
+            let _ = done_tx.send(());
+        })
+    {
+        let _ = tree.kill();
+        let _ = child.start_kill();
+        return Err(err);
+    }
+    let stdout_task = tokio::spawn(async move {
+        let _cancel = cancel_tx;
+        let _ = done_rx.await;
+    });
+
+    Ok((child, tree, stdout_task, pty_stdin))
+}
+
+fn read_pty_output(
+    reader_file: &mut std::fs::File,
+    cancel_rx: &OwnedFd,
+    on_chunk: &mut impl FnMut(&[u8]),
+) {
+    let mut buf = [0_u8; 4096];
+    loop {
+        let mut fds = [
+            libc::pollfd {
+                fd: reader_file.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: cancel_rx.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        // SAFETY: valid two-element `pollfd` array with open descriptors.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        let polled = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, -1) };
+        if polled < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            let note = format!("\n[stream read error: {err}]");
+            on_chunk(note.as_bytes());
+            break;
+        }
+        if fds[1].revents != 0 {
+            break;
+        }
+        if fds[0].revents != 0 {
+            match reader_file.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => on_chunk(&buf[..n]),
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) if err.raw_os_error() == Some(libc::EIO) => break,
+                Err(err) => {
+                    let note = format!("\n[stream read error: {err}]");
+                    on_chunk(note.as_bytes());
+                    break;
+                }
+            }
+        }
+    }
+}
+
+fn openpty_cloexec() -> io::Result<(Arc<OwnedFd>, OwnedFd, CString)> {
+    let _guard = process_tree::lock_fd_allocation();
     let mut master_raw: libc::c_int = -1;
     let mut slave_raw: libc::c_int = -1;
     let mut name_buf = [0 as libc::c_char; 128];
@@ -85,99 +221,13 @@ pub(super) fn spawn(
     // SAFETY: `slave_raw` is owned until dropped after child spawn.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let slave = unsafe { OwnedFd::from_raw_fd(slave_raw) };
+    set_cloexec(master.as_raw_fd())?;
+    set_cloexec(slave.as_raw_fd())?;
     name_buf[name_buf.len() - 1] = 0;
     // SAFETY: `name_buf` is NUL-terminated.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let slave_path = unsafe { CStr::from_ptr(name_buf.as_ptr()) }.to_owned();
-
-    set_cloexec(master.as_raw_fd())?;
-    set_cloexec(slave.as_raw_fd())?;
-    let (cancel_rx, cancel_tx) = pipe_cloexec()?;
-    // Clone before spawning so an `EMFILE` failure cannot leak an unreaped
-    // child; `OwnedFd::try_clone` sets `FD_CLOEXEC`.
-    let reader_fd = master.try_clone()?;
-
-    let slave_keepalive = if !piped_stdin {
-        Some(slave.try_clone()?)
-    } else {
-        None
-    };
-    cmd.stdin(Stdio::from(slave.try_clone()?))
-        .stdout(Stdio::from(slave.try_clone()?))
-        .stderr(Stdio::from(slave));
-
-    let spawned = process_tree::spawn(cmd);
-    // Clear the parent's `Stdio::Fd(slave)` copies held on `cmd` so only the
-    // child keeps the slave open once `spawn` returns.
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    let (child, tree) = spawned?;
-
-    let pty_stdin = if let Some(keepalive) = slave_keepalive {
-        send_silent_pty_eof_fd(master.as_fd(), keepalive.as_raw_fd(), None);
-        drop(keepalive);
-        None
-    } else {
-        Some(MacosPtyStdin {
-            master: Arc::clone(&master),
-            slave_path,
-            last_byte: None,
-        })
-    };
-
-    let mut reader_file = std::fs::File::from(reader_fd);
-    let blocking = tokio::task::spawn_blocking(move || {
-        let mut buf = [0_u8; 4096];
-        loop {
-            let mut fds = [
-                libc::pollfd {
-                    fd: reader_file.as_raw_fd(),
-                    events: libc::POLLIN,
-                    revents: 0,
-                },
-                libc::pollfd {
-                    fd: cancel_rx.as_raw_fd(),
-                    events: libc::POLLIN,
-                    revents: 0,
-                },
-            ];
-            // SAFETY: valid two-element `pollfd` array with open descriptors.
-            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-            let polled = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, -1) };
-            if polled < 0 {
-                let err = io::Error::last_os_error();
-                if err.kind() == io::ErrorKind::Interrupted {
-                    continue;
-                }
-                let note = format!("\n[stream read error: {err}]");
-                on_chunk(note.as_bytes());
-                break;
-            }
-            if fds[1].revents != 0 {
-                break;
-            }
-            if fds[0].revents != 0 {
-                match reader_file.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => on_chunk(&buf[..n]),
-                    Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(err) if err.raw_os_error() == Some(libc::EIO) => break,
-                    Err(err) => {
-                        let note = format!("\n[stream read error: {err}]");
-                        on_chunk(note.as_bytes());
-                        break;
-                    }
-                }
-            }
-        }
-    });
-    let stdout_task = tokio::spawn(async move {
-        let _cancel = cancel_tx;
-        let _ = blocking.await;
-    });
-
-    Ok((child, tree, stdout_task, pty_stdin))
+    Ok((master, slave, slave_path))
 }
 
 fn set_cloexec(fd: RawFd) -> io::Result<()> {
@@ -190,6 +240,7 @@ fn set_cloexec(fd: RawFd) -> io::Result<()> {
 }
 
 fn pipe_cloexec() -> io::Result<(OwnedFd, OwnedFd)> {
+    let _guard = process_tree::lock_fd_allocation();
     let mut fds = [0 as libc::c_int; 2];
     // SAFETY: `fds` has space for two `c_int` descriptors.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
@@ -207,42 +258,94 @@ fn pipe_cloexec() -> io::Result<(OwnedFd, OwnedFd)> {
     Ok((rx, tx))
 }
 
-fn send_silent_pty_eof_fd(master: BorrowedFd<'_>, slave_fd: RawFd, last_byte: Option<u8>) {
+fn get_termios(slave_fd: RawFd) -> io::Result<libc::termios> {
     // SAFETY: zeroed `termios` is immediately populated by `tcgetattr`.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let mut orig: libc::termios = unsafe { std::mem::zeroed() };
+    let mut attrs: libc::termios = unsafe { std::mem::zeroed() };
     // SAFETY: `slave_fd` is an open PTY slave descriptor.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    if unsafe { libc::tcgetattr(slave_fd, &mut orig) } != 0 {
-        return;
+    if unsafe { libc::tcgetattr(slave_fd, &mut attrs) } != 0 {
+        return Err(io::Error::last_os_error());
     }
+    Ok(attrs)
+}
+
+fn set_termios(slave_fd: RawFd, attrs: &libc::termios) -> io::Result<()> {
+    // SAFETY: `slave_fd` and `attrs` are valid; `TCSANOW` leaves queued bytes intact.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    if unsafe { libc::tcsetattr(slave_fd, libc::TCSANOW, attrs) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+fn restore_echo_preserving_child_termios(
+    slave_fd: RawFd,
+    orig: &libc::termios,
+    cleared_echo: libc::tcflag_t,
+) -> io::Result<()> {
+    let mut live = get_termios(slave_fd)?;
+    // Preserve child transitions out of canonical mode or changes to echo-control
+    // flags instead of re-enabling ECHO over live child settings.
+    let echo_related = libc::ECHOE | libc::ECHOK | libc::ECHOCTL | libc::ECHOKE;
+    if (live.c_lflag & libc::ICANON) == 0
+        || (live.c_lflag & echo_related) != (orig.c_lflag & echo_related)
+        || (live.c_lflag & cleared_echo) == cleared_echo
+    {
+        return Ok(());
+    }
+    live.c_lflag |= cleared_echo;
+    set_termios(slave_fd, &live)
+}
+
+fn send_silent_pty_eof_fd(
+    master: BorrowedFd<'_>,
+    slave_fd: RawFd,
+    last_byte: Option<u8>,
+) -> io::Result<()> {
+    send_silent_pty_eof_with_hook(master, slave_fd, last_byte, || {})
+}
+
+fn send_silent_pty_eof_with_hook(
+    master: BorrowedFd<'_>,
+    slave_fd: RawFd,
+    last_byte: Option<u8>,
+    between_eof_and_restore: impl FnOnce(),
+) -> io::Result<()> {
+    let orig = get_termios(slave_fd)?;
     let disabled = libc::_POSIX_VDISABLE as libc::cc_t;
     let veof = orig.c_cc[libc::VEOF];
     if (orig.c_lflag & libc::ICANON) == 0 || veof == disabled {
-        return;
+        return Ok(());
     }
     let echo_mask = libc::ECHO | libc::ECHONL;
-    let had_echo = (orig.c_lflag & echo_mask) != 0;
-    if had_echo {
+    let cleared_echo = orig.c_lflag & echo_mask;
+    if cleared_echo != 0 {
         let mut silent = orig;
         silent.c_lflag &= !echo_mask;
-        // SAFETY: `slave_fd` and `silent` are valid; `TCSANOW` leaves queued bytes intact.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let _ = unsafe { libc::tcsetattr(slave_fd, libc::TCSANOW, &silent) };
+        set_termios(slave_fd, &silent)?;
     }
-    if let Ok(cloned) = master.try_clone_to_owned() {
+    let write_result = (|| -> io::Result<()> {
+        let cloned = master.try_clone_to_owned()?;
         let mut master_file = std::fs::File::from(cloned);
         // Canonical mode treats one VEOF after a partial line as flush-only; send
         // a second VEOF when the last stdin byte did not terminate the line.
         let double_eof = last_byte.is_some_and(|b| !matches!(b, b'\n' | b'\r') && b != veof);
         let count = if double_eof { 2 } else { 1 };
         for _ in 0..count {
-            let _ = master_file.write_all(std::slice::from_ref(&veof));
+            master_file.write_all(std::slice::from_ref(&veof))?;
         }
-    }
-    if had_echo {
-        // SAFETY: restores original `termios` flags after `veof` was processed.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let _ = unsafe { libc::tcsetattr(slave_fd, libc::TCSANOW, &orig) };
-    }
+        Ok(())
+    })();
+    between_eof_and_restore();
+    let restore_result = if cleared_echo != 0 {
+        restore_echo_preserving_child_termios(slave_fd, &orig, cleared_echo)
+    } else {
+        Ok(())
+    };
+    write_result?;
+    restore_result
 }
+
+#[cfg(test)]
+mod tests;
