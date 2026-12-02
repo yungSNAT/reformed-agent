@@ -3,13 +3,15 @@ use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
+use std::time::{Duration, Instant};
 
-use rustix::fs::{FileType, Mode, OFlags};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags, CWD};
 
-use super::fs::{fd_real_path, stat_id};
+use super::fs::{fd_real_path, open_dir_walk, stat_id};
 use super::git::PinnedRepo;
 use super::git_mount::{mount_overlaps_refused, read_self_mountinfo, MountInfo};
 use super::git_sandbox::{apply_git_isolation, resolve_git_binary, syscall_ok, SandboxedGit};
+use super::git_walk::dir_clean_of_refused_files;
 use super::roots::{any_ancestor_refused_id, same_root_prefix, DevIno, RefusedEntry};
 use hermes_core::git::{GitRead, LazyFetchGuard};
 
@@ -77,6 +79,51 @@ fn runtime_path_overlaps_refused(
     })
 }
 
+pub(crate) fn hardlinked_refused_file_ids(refused: &[RefusedEntry]) -> Vec<DevIno> {
+    refused
+        .iter()
+        .filter(|r| r.is_file)
+        .filter_map(
+            |r| match rustix::fs::statat(CWD, &r.path, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(st) if st.st_nlink > 1 => Some(r.dev_ino.unwrap_or_else(|| stat_id(&st))),
+                Ok(_) => None,
+                Err(_) => r.dev_ino,
+            },
+        )
+        .collect()
+}
+
+fn dir_shares_device(
+    real: &Path,
+    dir_dev: i128,
+    hardlinks: &[DevIno],
+    mountinfo: Option<&[MountInfo]>,
+) -> bool {
+    hardlinks.iter().any(|(d, _)| *d == dir_dev)
+        || mountinfo.is_some_and(|mounts| {
+            mounts.iter().any(|m| {
+                same_root_prefix(&m.mount_point, real, false)
+                    && hardlinks.iter().any(|(d, _)| *d == i128::from(m.dev))
+            })
+        })
+}
+
+fn runtime_dir_clean(
+    real: &Path,
+    dir_dev: i128,
+    refused: &[RefusedEntry],
+    mountinfo: Option<&[MountInfo]>,
+) -> bool {
+    let hardlinks = hardlinked_refused_file_ids(refused);
+    if hardlinks.is_empty() || !dir_shares_device(real, dir_dev, &hardlinks, mountinfo) {
+        return true;
+    }
+    let Ok(dir_fd) = open_dir_walk(real) else {
+        return false;
+    };
+    dir_clean_of_refused_files(&dir_fd, &hardlinks, Instant::now() + Duration::from_secs(2))
+}
+
 pub(crate) fn allow_system_path_with(
     ruleset: &OwnedFd,
     path: &Path,
@@ -95,6 +142,7 @@ pub(crate) fn allow_system_path_with(
     let real = fd_real_path(&fd)?;
     if runtime_path_overlaps_refused(path, &real, stat_id(&st), is_dir, refused)
         || mount_overlaps_refused(&real, is_dir, refused, mountinfo)
+        || (is_dir && !runtime_dir_clean(&real, i128::from(st.st_dev), refused, mountinfo))
     {
         return None;
     }
@@ -114,16 +162,24 @@ pub(crate) fn allow_system_path(
     allow_system_path_with(ruleset, path, dir_acc, file_acc, refused, mounts.as_deref())
 }
 
-const SYSTEM_RUNTIME_PATHS: [&str; 8] = [
-    "/usr",
+const RUNTIME_BASE_PATHS: [&str; 8] = [
     "/lib",
     "/lib64",
-    "/bin",
-    "/sbin",
+    "/usr/lib/x86_64-linux-gnu",
+    "/usr/lib/aarch64-linux-gnu",
+    "/usr/lib64",
     "/etc/ld.so.cache",
     "/etc/ld.so.conf",
     "/etc/ld.so.conf.d",
 ];
+
+pub(crate) fn effective_runtime_paths(has_arch: bool) -> Vec<&'static str> {
+    let mut paths = RUNTIME_BASE_PATHS.to_vec();
+    if !has_arch {
+        paths.push("/usr/lib");
+    }
+    paths
+}
 
 fn allow_git_bin_paths(
     ruleset: &OwnedFd,
@@ -135,13 +191,15 @@ fn allow_git_bin_paths(
     let dir_acc = ACCESS_READ_EXEC_DIR & fs_mask;
     let file_acc = ACCESS_READ_EXEC_FILE & fs_mask;
     allow_system_path_with(ruleset, git_bin, dir_acc, file_acc, refused, mounts)?;
-    if let Some(core) = git_bin
-        .parent()
-        .and_then(Path::parent)
-        .map(|prefix| prefix.join("libexec/git-core"))
-        .filter(|dir| dir.is_dir())
-    {
-        allow_system_path_with(ruleset, &core, dir_acc, file_acc, refused, mounts)?;
+    for rel in ["libexec/git-core", "lib/git-core"] {
+        if let Some(core) = git_bin
+            .parent()
+            .and_then(Path::parent)
+            .map(|prefix| prefix.join(rel))
+            .filter(|dir| dir.is_dir())
+        {
+            allow_system_path_with(ruleset, &core, dir_acc, file_acc, refused, mounts)?;
+        }
     }
     Some(())
 }
@@ -204,10 +262,18 @@ fn allow_runtime_paths(
     fs_mask: u64,
     refused: &[RefusedEntry],
 ) -> Option<()> {
+    let has_arch = [
+        "/usr/lib/x86_64-linux-gnu",
+        "/usr/lib/aarch64-linux-gnu",
+        "/usr/lib64",
+    ]
+    .iter()
+    .any(|p| Path::new(p).is_dir());
+    let sys_paths = effective_runtime_paths(has_arch);
     allow_runtime_paths_masked(
         ruleset,
         git_bin,
-        &SYSTEM_RUNTIME_PATHS,
+        &sys_paths,
         Path::new("/dev/null"),
         Path::new("/dev/urandom"),
         fs_mask,

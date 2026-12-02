@@ -175,14 +175,20 @@ impl PinnedRepo {
     }
 
     pub(crate) fn verified_dirs(&self, refused: &[RefusedEntry]) -> Option<VerifiedRepoDirs> {
+        let mounts = super::git_validate::load_mount_snapshot(refused);
+        self.verified_dirs_with(refused, &mounts)
+    }
+
+    pub(crate) fn verified_dirs_with(
+        &self,
+        refused: &[RefusedEntry],
+        mounts: &super::git_validate::MountSnapshot,
+    ) -> Option<VerifiedRepoDirs> {
         let refused_ids: Vec<DevIno> = refused
             .iter()
             .chain(self.refused.iter())
             .filter_map(|r| r.dev_ino)
             .collect();
-        if !self.commondir_check(&refused_ids).unwrap_or(false) {
-            return None;
-        }
         let top_real = fd_real_path(&self.top_fd)?;
         let git_real = fd_real_path(&self.git_dir_fd)?;
         let common_real = fd_real_path(&self.common_dir_fd)?;
@@ -198,9 +204,13 @@ impl PinnedRepo {
                 || is_refused_dev_ino(id, &refused_ids)
                 || blocked_entry(real, refused, self.case_insensitive.then_some(true))
                 || any_ancestor_refused_id(real, None, refused)
+                || super::git_validate::path_overlaps_refused_mount(real, true, refused, mounts)
             {
                 return None;
             }
+        }
+        if !self.commondir_check(&refused_ids).unwrap_or(false) {
+            return None;
         }
         Some(VerifiedRepoDirs {
             top_id,
@@ -464,6 +474,15 @@ pub(crate) fn repo_status_pinned_until(
     refused: &[RefusedEntry],
     deadline: Instant,
 ) -> Option<Value> {
+    repo_status_pinned_until_with(repo, refused, deadline, || {})
+}
+
+pub(crate) fn repo_status_pinned_until_with(
+    repo: &PinnedRepo,
+    refused: &[RefusedEntry],
+    deadline: Instant,
+    after_default: impl FnOnce(),
+) -> Option<Value> {
     let specs = git_pathspecs_entries(&repo.top, repo.case_insensitive, refused);
     let status_args = with_pathspecs(&STATUS_ARGS, &specs);
     let (_, raw) = repo
@@ -477,10 +496,15 @@ pub(crate) fn repo_status_pinned_until(
         .collect();
     let (diff_added, removed) = diff_counts_if_head(repo, &specs, has_head, deadline, refused)?;
     let added = diff_added.saturating_add(sum_untracked_until(repo, &entries, refused, deadline)?);
+    let branch_default = default_branch(repo, deadline);
+    after_default();
+    if Instant::now() >= deadline {
+        return None;
+    }
     let count = |flag: &str| files.iter().filter(|f| f[flag] == true).count();
     Some(json!({
         "branch": branch,
-        "defaultBranch": default_branch(repo, deadline),
+        "defaultBranch": branch_default,
         "detached": detached,
         "ahead": ahead,
         "behind": behind,

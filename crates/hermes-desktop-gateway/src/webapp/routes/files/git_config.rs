@@ -1,14 +1,53 @@
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::os::fd::OwnedFd;
+use std::time::Instant;
 
-use rustix::fs::OFlags;
+use rustix::fs::{AtFlags, FileType, OFlags};
 
 use super::fs::openat;
 use super::git_validate::read_regular_fd;
+use super::git_walk::validate_head_with_refused;
 use super::roots::DevIno;
 
 pub(crate) const CONFIG_MAX_BYTES: u64 = 256 * 1024;
+
+fn has_dir(dir_fd: &OwnedFd, name: &str) -> bool {
+    rustix::fs::statat(dir_fd, name, AtFlags::SYMLINK_NOFOLLOW)
+        .is_ok_and(|st| FileType::from_raw_mode(st.st_mode) == FileType::Directory)
+}
+
+pub(crate) fn validate_git_dirs_ready(
+    git_dir_fd: &OwnedFd,
+    common_dir_fd: &OwnedFd,
+    has_no_lazy_fetch: bool,
+    refused_ids: &[DevIno],
+    deadline: Instant,
+) -> Option<BTreeSet<String>> {
+    if Instant::now() >= deadline
+        || !validate_head_with_refused(git_dir_fd, refused_ids)
+        || !has_dir(common_dir_fd, "objects")
+        || !(has_dir(common_dir_fd, "refs") || has_dir(common_dir_fd, "reftable"))
+    {
+        return None;
+    }
+    let mut drivers = BTreeSet::new();
+    validate_config_file(
+        common_dir_fd,
+        "config",
+        refused_ids,
+        has_no_lazy_fetch,
+        &mut drivers,
+    )?;
+    validate_config_file(
+        git_dir_fd,
+        "config.worktree",
+        refused_ids,
+        has_no_lazy_fetch,
+        &mut drivers,
+    )?;
+    (Instant::now() < deadline).then_some(drivers)
+}
 
 pub(crate) fn validate_config_file(
     dir_fd: &OwnedFd,

@@ -30,14 +30,18 @@ fn pre_read_refused_inode_blocks_gitfile_and_dot_git() {
     let repo = t.root.join("proj");
     init_repo(&repo);
     let secret = t.root.join("secret_meta.txt");
-    std::fs::write(&secret, "gitdir: ../.git\n").unwrap();
+    std::fs::write(&secret, "gitdir: ../proj/.git\n").unwrap();
 
     let wt = t.root.join("wt_gitfile");
     std::fs::create_dir_all(&wt).unwrap();
     std::fs::hard_link(&secret, wt.join(".git")).unwrap();
+    let r = roots(&t);
+    let wt_dir_clean = repo_dir(&at(&t, "wt_gitfile"), &r, Some(&t.root)).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    assert!(discover_repo_until(&wt_dir_clean, &r.refused, false, deadline).is_some());
+
     let r_secret = Roots::new(std::slice::from_ref(&t.root), std::slice::from_ref(&secret));
     let wt_dir = repo_dir(&at(&t, "wt_gitfile"), &r_secret, Some(&t.root)).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
     assert!(discover_repo_until(&wt_dir, &r_secret.refused, false, deadline).is_none());
 
     let r_dotgit = Roots::new(
@@ -56,6 +60,9 @@ fn pre_read_refused_inode_blocks_gitfile_and_dot_git() {
     assert!(discover_repo_until(&dir_clean, &blocked_by_path, false, deadline).is_none());
     let top_fd = open_dir_walk(&repo).unwrap();
     let wrong_st = rustix::fs::fstat(&top_fd).unwrap();
+    assert!(
+        open_dot_git_dir(&top_fd, &repo, &wrong_st, &dir_clean, &blocked_by_path, &[]).is_none()
+    );
     assert!(open_dot_git_dir(&top_fd, &repo, &wrong_st, &dir, &[], &[]).is_none());
 }
 
@@ -301,6 +308,8 @@ mod linux_mount_tests {
             is_file: false,
         }];
         let base_mounts = vec![MountInfo {
+            mount_id: 1,
+            parent_id: 0,
             dev: dev_main,
             root: PathBuf::from("/"),
             mount_point: PathBuf::from("/"),
@@ -332,11 +341,15 @@ mod linux_mount_tests {
 
         let other_root = vec![
             MountInfo {
+                mount_id: 1,
+                parent_id: 0,
                 dev: dev_main,
                 root: PathBuf::from("/"),
                 mount_point: PathBuf::from("/proj_only"),
             },
             MountInfo {
+                mount_id: 2,
+                parent_id: 1,
                 dev: dev_other,
                 root: PathBuf::from("/"),
                 mount_point: t.root.clone(),
@@ -356,6 +369,8 @@ mod linux_mount_tests {
         let (r, base_mounts, dev_main, _) = mount_fixture(&t);
 
         let alias_child = MountInfo {
+            mount_id: 2,
+            parent_id: 1,
             dev: dev_main,
             root: t.hermes.join("sub"),
             mount_point: PathBuf::from("/mnt/alias_child"),
@@ -367,6 +382,8 @@ mod linux_mount_tests {
             Some(&[base_mounts[0].clone(), alias_child]),
         ));
         let alias_parent = MountInfo {
+            mount_id: 3,
+            parent_id: 1,
             dev: dev_main,
             root: t.root.clone(),
             mount_point: PathBuf::from("/mnt/alias_parent"),
@@ -386,6 +403,8 @@ mod linux_mount_tests {
         let sub_path_overlap = vec![
             base_mounts[0].clone(),
             MountInfo {
+                mount_id: 2,
+                parent_id: 1,
                 dev: dev_other,
                 root: PathBuf::from("/"),
                 mount_point: t.root.join("proj/sub_vault"),
@@ -406,6 +425,8 @@ mod linux_mount_tests {
         let sub_missing = vec![
             base_mounts[0].clone(),
             MountInfo {
+                mount_id: 3,
+                parent_id: 1,
                 dev: dev_other,
                 root: PathBuf::from("/"),
                 mount_point: t.root.join("proj/vanished_sub"),
@@ -428,6 +449,8 @@ mod linux_mount_tests {
         let sub_clean = vec![
             base_mounts[0].clone(),
             MountInfo {
+                mount_id: 4,
+                parent_id: 1,
                 dev: dev_other,
                 root: PathBuf::from("/"),
                 mount_point: clean_sub,

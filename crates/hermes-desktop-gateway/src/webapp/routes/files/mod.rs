@@ -28,18 +28,22 @@
 //!   truncation, refusing nested, overlapping or `/proc/self/mountinfo`-aliased `refused` trees,
 //!   plus `/proc/self/fd/<fd>`; macOS Seatbelt `(deny network*)`, `(deny process-exec ...)` on
 //!   repo/refused trees, and `fchdir`), with cleared allowlisted environment, explicit `-c`
-//!   overrides, pre/post descriptor and metadata digest re-checks, and a single deadline +
-//!   process-group termination;
+//!   overrides, pre/post descriptor and metadata digest re-checks, and a single cooperative
+//!   deadline + process-group termination;
 //! - limitations: this gateway runs at the user's own UID for a single local desktop user; a
 //!   concurrent same-UID writer already owns `~/.hermes` directly and can `ptrace` the process, so
 //!   the security boundary protects against untrusted cloned repository contents and untrusted HTTP
-//!   request inputs. Pathname- and root-descriptor confinement cannot prevent access through a
-//!   pre-existing hardlink to an out-of-root regular file that is not listed in `refused`, nor (on
-//!   macOS, or where `/proc/self/mountinfo` visibility does not distinguish an external tree) an
-//!   external bind mount or mount alias not present under a refused `(st_dev, st_ino)`. Invoking
-//!   CLI `git` assumes no concurrent same-UID writer mutates repository metadata (`.git/config`,
-//!   `.git/HEAD`, `commondir`) or macOS pathnames within the short pre/post-checked window; direct
-//!   access to `.git` entries under an admitted root remains governed by normal root/refusal rules.
+//!   request inputs. Deadlines and timeouts are cooperative bounds around synchronous filesystem
+//!   and subprocess operations rather than hard kernel wall-clock timers. Linux
+//!   `/proc/self/mountinfo` mount-alias isolation applies to the Git routes (direct `/api/fs/*`
+//!   routes rely on root-descriptor walks and explicit refused paths and `(st_dev, st_ino)` checks).
+//!   Pathname- and root-descriptor confinement cannot prevent access through a pre-existing
+//!   hardlink to an out-of-root regular file that is not listed in `refused`, nor (on macOS, or
+//!   where `/proc/self/mountinfo` visibility does not distinguish an external tree) an external bind
+//!   mount or mount alias not present under a refused `(st_dev, st_ino)`. Invoking CLI `git`
+//!   assumes no concurrent same-UID writer mutates repository metadata (`.git/config`, `.git/HEAD`,
+//!   `commondir`) or macOS pathnames within the short pre/post-checked window; direct access to
+//!   `.git` entries under an admitted root remains governed by normal root/refusal rules.
 
 use std::collections::HashMap;
 use std::path::PathBuf;

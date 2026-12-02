@@ -10,7 +10,7 @@ use std::time::Instant;
 use rustix::fs::{AtFlags, Dir, FileType, OFlags};
 
 use super::fs::{fd_real_path, openat, stat_id};
-use super::git_config::validate_config_file;
+use super::git_config::validate_git_dirs_ready;
 use super::git_validate::{read_regular_fd, GITFILE_MAX_BYTES};
 use super::roots::{has_refused_ancestor_id, is_refused_dev_ino, sensitive, DevIno};
 
@@ -36,38 +36,6 @@ fn git_dirs_clean(
     Some(stat_id(&git_st) == stat_id(&common_st))
 }
 
-fn validate_git_dirs_ready(
-    git_dir_fd: &OwnedFd,
-    common_dir_fd: &OwnedFd,
-    has_no_lazy_fetch: bool,
-    refused_ids: &[DevIno],
-    deadline: Instant,
-) -> Option<BTreeSet<String>> {
-    if Instant::now() >= deadline
-        || !validate_head_with_refused(git_dir_fd, refused_ids)
-        || !has_dir(common_dir_fd, "objects")
-        || !(has_dir(common_dir_fd, "refs") || has_dir(common_dir_fd, "reftable"))
-    {
-        return None;
-    }
-    let mut drivers = BTreeSet::new();
-    validate_config_file(
-        common_dir_fd,
-        "config",
-        refused_ids,
-        has_no_lazy_fetch,
-        &mut drivers,
-    )?;
-    validate_config_file(
-        git_dir_fd,
-        "config.worktree",
-        refused_ids,
-        has_no_lazy_fetch,
-        &mut drivers,
-    )?;
-    (Instant::now() < deadline).then_some(drivers)
-}
-
 /// Validates `git_dir_fd` and `common_dir_fd` before spawning `git`: bounded traversal rejecting
 /// any symlink, special file, sensitive relative path, refused-inode file or directory,
 /// `objects/info/{alternates, http-alternates}`, validating `HEAD`, and parsing `config` /
@@ -88,6 +56,7 @@ pub(crate) fn validate_git_metadata_until(
         max_entries: MAX_GIT_META_ENTRIES,
         refused_ids,
         deadline,
+        skip_dot_git: false,
     };
     let mut rel_path = PathBuf::new();
     let mut git_ctx = WalkCtx {
@@ -189,6 +158,7 @@ struct WalkLimits<'a> {
     max_entries: usize,
     refused_ids: &'a [DevIno],
     deadline: Instant,
+    skip_dot_git: bool,
 }
 
 struct WalkCtx<'a> {
@@ -245,6 +215,7 @@ pub(crate) fn descend_git_subdir(
         max_entries,
         refused_ids: &[],
         deadline: Instant::now() + Duration::from_secs(10),
+        skip_dot_git: false,
     };
     let mut rel_path = PathBuf::new();
     let mut ctx = WalkCtx {
@@ -329,6 +300,7 @@ pub(crate) fn walk_git_tree_bounded(
         max_entries,
         refused_ids: &[],
         deadline: Instant::now() + Duration::from_secs(10),
+        skip_dot_git: false,
     };
     let mut rel_path = PathBuf::new();
     let mut ctx = WalkCtx {
@@ -383,7 +355,7 @@ fn worktree_entry_clean(
     limits: WalkLimits<'_>,
 ) -> Option<bool> {
     let bytes = entry.file_name().to_bytes();
-    if bytes == b"." || bytes == b".." || (depth == 0 && bytes == b".git") {
+    if bytes == b"." || bytes == b".." || (limits.skip_dot_git && depth == 0 && bytes == b".git") {
         return Some(true);
     }
     *visited += 1;
@@ -425,11 +397,10 @@ fn walk_worktree_bounded(
     true
 }
 
-/// Bounded `openat(..., O_NOFOLLOW)` traversal of `top_fd` (skipping `.git`) that rejects any
-/// hardlink or file/directory alias matching a regular-file refused inode in `refused_file_ids`.
-pub(crate) fn worktree_clean_of_refused_files(
-    top_fd: &OwnedFd,
+fn clean_of_refused_files(
+    dir_fd: &OwnedFd,
     refused_file_ids: &[DevIno],
+    skip_dot_git: bool,
     deadline: Instant,
 ) -> bool {
     if refused_file_ids.is_empty() {
@@ -440,8 +411,28 @@ pub(crate) fn worktree_clean_of_refused_files(
         max_entries: MAX_GIT_META_ENTRIES,
         refused_ids: refused_file_ids,
         deadline,
+        skip_dot_git,
     };
-    walk_worktree_bounded(top_fd.as_fd(), 0, &mut visited, limits)
+    walk_worktree_bounded(dir_fd.as_fd(), 0, &mut visited, limits)
+}
+
+/// Bounded `openat(..., O_NOFOLLOW)` traversal of `top_fd` (skipping `.git`) that rejects any
+/// hardlink or file/directory alias matching a regular-file refused inode in `refused_file_ids`.
+pub(crate) fn worktree_clean_of_refused_files(
+    top_fd: &OwnedFd,
+    refused_file_ids: &[DevIno],
+    deadline: Instant,
+) -> bool {
+    clean_of_refused_files(top_fd, refused_file_ids, true, deadline)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn dir_clean_of_refused_files(
+    dir_fd: &OwnedFd,
+    refused_file_ids: &[DevIno],
+    deadline: Instant,
+) -> bool {
+    clean_of_refused_files(dir_fd, refused_file_ids, false, deadline)
 }
 
 #[cfg(test)]
@@ -461,6 +452,7 @@ pub(crate) fn worktree_walk_for_test(
             max_entries,
             refused_ids: refused_file_ids,
             deadline,
+            skip_dot_git: true,
         },
     )
 }
@@ -482,13 +474,9 @@ pub(crate) fn descend_worktree_dir_for_test(
             max_entries: MAX_GIT_META_ENTRIES,
             refused_ids: refused_file_ids,
             deadline,
+            skip_dot_git: true,
         },
     )
-}
-
-fn has_dir(dir_fd: &OwnedFd, name: &str) -> bool {
-    rustix::fs::statat(dir_fd, name, AtFlags::SYMLINK_NOFOLLOW)
-        .is_ok_and(|st| FileType::from_raw_mode(st.st_mode) == FileType::Directory)
 }
 
 pub(crate) fn validate_head_with_refused(git_dir_fd: &OwnedFd, refused_ids: &[DevIno]) -> bool {

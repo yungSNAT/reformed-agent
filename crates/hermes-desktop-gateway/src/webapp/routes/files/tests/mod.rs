@@ -117,6 +117,7 @@ mod git_config_tests;
 mod git_sandbox_tests;
 mod git_security_extra_tests;
 mod git_security_r4_tests;
+mod git_security_r5_tests;
 mod git_security_tests;
 mod git_tests;
 mod roots_case_tests;

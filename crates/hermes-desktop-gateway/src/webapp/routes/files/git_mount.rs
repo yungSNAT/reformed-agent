@@ -11,6 +11,8 @@ use super::roots::{
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MountInfo {
+    pub(crate) mount_id: u64,
+    pub(crate) parent_id: u64,
     pub(crate) dev: u64,
     pub(crate) root: PathBuf,
     pub(crate) mount_point: PathBuf,
@@ -22,7 +24,9 @@ fn unescape_mount_field(raw: &[u8]) -> PathBuf {
     while i < raw.len() {
         if raw[i] == b'\\'
             && i + 3 < raw.len()
-            && raw[i + 1..i + 4].iter().all(|b| matches!(b, b'0'..=b'7'))
+            && matches!(raw[i + 1], b'0'..=b'3')
+            && matches!(raw[i + 2], b'0'..=b'7')
+            && matches!(raw[i + 3], b'0'..=b'7')
         {
             let v = (raw[i + 1] - b'0') * 64 + (raw[i + 2] - b'0') * 8 + (raw[i + 3] - b'0');
             out.push(v);
@@ -35,30 +39,38 @@ fn unescape_mount_field(raw: &[u8]) -> PathBuf {
     PathBuf::from(OsString::from_vec(out))
 }
 
-pub(crate) fn parse_mountinfo(bytes: &[u8]) -> Option<Vec<MountInfo>> {
-    let mut out = Vec::new();
-    for line in bytes.split(|&b| b == b'\n').filter(|l| !l.is_empty()) {
-        let mut cols = line.split(|&b| b == b' ');
-        let (_, _, dev_raw, root_raw, mp_raw) = (
-            cols.next()?,
-            cols.next()?,
-            cols.next()?,
-            cols.next()?,
-            cols.next()?,
-        );
-        if !cols.any(|f| f == b"-") {
-            return None;
-        }
-        let dev_str = std::str::from_utf8(dev_raw).ok()?;
-        let (maj_s, min_s) = dev_str.split_once(':')?;
-        let dev = rustix::fs::makedev(maj_s.parse().ok()?, min_s.parse().ok()?);
-        out.push(MountInfo {
-            dev,
-            root: unescape_mount_field(root_raw),
-            mount_point: unescape_mount_field(mp_raw),
-        });
+fn parse_mountinfo_line(line: &[u8]) -> Option<MountInfo> {
+    let mut cols = line.split(|&b| b == b' ');
+    let (id_raw, parent_raw, dev_raw, root_raw, mp_raw) = (
+        cols.next()?,
+        cols.next()?,
+        cols.next()?,
+        cols.next()?,
+        cols.next()?,
+    );
+    if !cols.any(|f| f == b"-") {
+        return None;
     }
-    Some(out)
+    let mount_id = std::str::from_utf8(id_raw).ok()?.parse().ok()?;
+    let parent_id = std::str::from_utf8(parent_raw).ok()?.parse().ok()?;
+    let dev_str = std::str::from_utf8(dev_raw).ok()?;
+    let (maj_s, min_s) = dev_str.split_once(':')?;
+    let dev = rustix::fs::makedev(maj_s.parse().ok()?, min_s.parse().ok()?);
+    Some(MountInfo {
+        mount_id,
+        parent_id,
+        dev,
+        root: unescape_mount_field(root_raw),
+        mount_point: unescape_mount_field(mp_raw),
+    })
+}
+
+pub(crate) fn parse_mountinfo(bytes: &[u8]) -> Option<Vec<MountInfo>> {
+    bytes
+        .split(|&b| b == b'\n')
+        .filter(|l| !l.is_empty())
+        .map(parse_mountinfo_line)
+        .collect()
 }
 
 pub(crate) fn read_self_mountinfo() -> Option<Vec<MountInfo>> {
@@ -72,10 +84,35 @@ fn longest_covering_mount<'a>(
     mounts: &'a [MountInfo],
     icase: bool,
 ) -> Option<&'a MountInfo> {
-    mounts
+    let max_len = mounts
         .iter()
         .filter(|m| same_root_prefix(path, &m.mount_point, icase))
-        .max_by_key(|m| m.mount_point.as_os_str().len())
+        .map(|m| m.mount_point.as_os_str().len())
+        .max()?;
+    let candidates: Vec<&MountInfo> = mounts
+        .iter()
+        .filter(|m| {
+            m.mount_point.as_os_str().len() == max_len
+                && same_root_prefix(path, &m.mount_point, icase)
+        })
+        .collect();
+    if candidates.len() == 1 {
+        return Some(candidates[0]);
+    }
+    let mut unshadowed = candidates
+        .iter()
+        .copied()
+        .filter(|m| !candidates.iter().any(|o| o.parent_id == m.mount_id));
+    let chosen = unshadowed.next()?;
+    if unshadowed.next().is_some() {
+        return None;
+    }
+    if rustix::fs::statat(CWD, &chosen.mount_point, AtFlags::SYMLINK_NOFOLLOW)
+        .is_ok_and(|st| i128::from(chosen.dev) != i128::from(st.st_dev))
+    {
+        return None;
+    }
+    Some(chosen)
 }
 
 fn fs_internal_path(path: &Path, mount: &MountInfo) -> PathBuf {
@@ -104,11 +141,19 @@ fn fs_subtree_overlaps(
         if r.dev_ino.is_some_and(|(d, _)| d == dev_i && rm.dev != dev) {
             return true;
         }
-        rm.dev == dev && {
+        let direct = rm.dev == dev && {
             let r_fs = fs_internal_path(&r.path, rm);
             same_root_prefix(fs_path, &r_fs, r.case_insensitive)
                 || (is_dir && same_root_prefix(&r_fs, fs_path, r.case_insensitive))
-        }
+        };
+        direct
+            || mounts.iter().any(|sub_r| {
+                sub_r.mount_point != r.path
+                    && same_root_prefix(&sub_r.mount_point, &r.path, r.case_insensitive)
+                    && sub_r.dev == dev
+                    && (same_root_prefix(fs_path, &sub_r.root, r.case_insensitive)
+                        || (is_dir && same_root_prefix(&sub_r.root, fs_path, r.case_insensitive)))
+            })
     })
 }
 

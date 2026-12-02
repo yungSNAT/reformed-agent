@@ -444,9 +444,10 @@ fn case_insensitive_git_filters_block_uppercase_refused_paths_under_ignorecase_f
     let want = OsStr::new(":(top,exclude,literal,icase)hermes");
     assert!(specs.iter().any(|s| s.as_os_str() == want));
     let dir = repo_dir(&at(&t, "proj"), &r, Some(&t.root)).unwrap();
-    let pinned = open_repo(&dir, &r.refused).unwrap();
     #[cfg(target_os = "linux")]
-    assert!(pinned.git(GitRead::Status).is_none());
+    assert!(open_repo(&dir, &r.refused).is_none());
+    #[cfg(not(target_os = "linux"))]
+    let _pinned = open_repo(&dir, &r.refused).unwrap();
     let mut cmd = Command::new("git");
     apply_git_isolation(
         &mut cmd,
@@ -461,7 +462,6 @@ fn case_insensitive_git_filters_block_uppercase_refused_paths_under_ignorecase_f
         .args(&specs)
         .output()
         .unwrap();
-    let _ = &pinned;
     assert!(out.status.success());
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(

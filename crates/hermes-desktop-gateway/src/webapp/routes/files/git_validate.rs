@@ -101,6 +101,41 @@ fn check_ancestor_dir(
     Some(cur_real)
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) type MountSnapshot = Option<Vec<super::git_mount::MountInfo>>;
+#[cfg(not(target_os = "linux"))]
+pub(crate) type MountSnapshot = ();
+
+pub(crate) fn load_mount_snapshot(refused: &[RefusedEntry]) -> MountSnapshot {
+    #[cfg(target_os = "linux")]
+    {
+        (!refused.is_empty())
+            .then(super::git_mount::read_self_mountinfo)
+            .flatten()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = refused;
+    }
+}
+
+pub(crate) fn path_overlaps_refused_mount(
+    path: &Path,
+    is_dir: bool,
+    refused: &[RefusedEntry],
+    mounts: &MountSnapshot,
+) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        super::git_mount::mount_overlaps_refused(path, is_dir, refused, mounts.as_deref())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (path, is_dir, refused, mounts);
+        false
+    }
+}
+
 /// Discovers and validates the enclosing repository in pure Rust without invoking `git`, walking
 /// upward from `dir` via `openat(..., O_NOFOLLOW)` and stopping at `dir.resolved.root`.
 #[cfg(test)]
@@ -122,6 +157,17 @@ pub(crate) fn discover_repo_until(
     refused: &[RefusedEntry],
     has_no_lazy_fetch: bool,
     deadline: Instant,
+) -> Option<DiscoveredRepo> {
+    let mounts = load_mount_snapshot(refused);
+    discover_repo_with_mounts(dir, refused, has_no_lazy_fetch, deadline, &mounts)
+}
+
+pub(crate) fn discover_repo_with_mounts(
+    dir: &RepoDir,
+    refused: &[RefusedEntry],
+    has_no_lazy_fetch: bool,
+    deadline: Instant,
+    mounts: &MountSnapshot,
 ) -> Option<DiscoveredRepo> {
     let root_id = stat_id(&rustix::fs::fstat(&*dir.resolved.root_fd).ok()?);
     let max_steps = dir.resolved.rel.components().count();
@@ -152,6 +198,7 @@ pub(crate) fn discover_repo_until(
                     refused,
                     has_no_lazy_fetch,
                     deadline,
+                    mounts,
                 );
             }
         }
@@ -210,6 +257,33 @@ fn open_dot_git_file(
     resolve_pinned_dir(top, target, dir, refused)
 }
 
+fn open_dot_git_entry(
+    top_fd: &OwnedFd,
+    top: &Path,
+    dot_git_st: &Stat,
+    dir: &RepoDir,
+    refused: &[RefusedEntry],
+    refused_ids: &[DevIno],
+    mounts: &MountSnapshot,
+) -> Option<(PathBuf, OwnedFd)> {
+    let dot_git_is_dir = match FileType::from_raw_mode(dot_git_st.st_mode) {
+        FileType::Directory => true,
+        FileType::RegularFile => false,
+        _ => return None,
+    };
+    if path_overlaps_refused_mount(top, true, refused, mounts)
+        || path_overlaps_refused_mount(&top.join(".git"), dot_git_is_dir, refused, mounts)
+    {
+        return None;
+    }
+    if dot_git_is_dir {
+        open_dot_git_dir(top_fd, top, dot_git_st, dir, refused, refused_ids)
+    } else {
+        open_dot_git_file(top_fd, top, dot_git_st, dir, refused, refused_ids)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn open_found_repo(
     top_fd: OwnedFd,
     top: PathBuf,
@@ -218,22 +292,30 @@ fn open_found_repo(
     refused: &[RefusedEntry],
     has_no_lazy_fetch: bool,
     deadline: Instant,
+    mounts: &MountSnapshot,
 ) -> Option<DiscoveredRepo> {
     let mut refused_ids: Vec<DevIno> = dir.resolved.refused_ids.iter().copied().collect();
     refused_ids.extend(refused.iter().filter_map(|r| r.dev_ino));
     if is_refused_dev_ino(stat_id(&dot_git_st), &refused_ids) {
         return None;
     }
-    let (git_dir, git_dir_fd) = match FileType::from_raw_mode(dot_git_st.st_mode) {
-        FileType::Directory => {
-            open_dot_git_dir(&top_fd, &top, &dot_git_st, dir, refused, &refused_ids)?
-        }
-        FileType::RegularFile => {
-            open_dot_git_file(&top_fd, &top, &dot_git_st, dir, refused, &refused_ids)?
-        }
-        _ => return None,
-    };
-    let common_dir_fd = resolve_commondir(&git_dir_fd, &git_dir, dir, refused, &refused_ids)?;
+    let (git_dir, git_dir_fd) = open_dot_git_entry(
+        &top_fd,
+        &top,
+        &dot_git_st,
+        dir,
+        refused,
+        &refused_ids,
+        mounts,
+    )?;
+    if path_overlaps_refused_mount(&git_dir, true, refused, mounts) {
+        return None;
+    }
+    let (common_dir, common_dir_fd) =
+        resolve_commondir(&git_dir_fd, &git_dir, dir, refused, &refused_ids)?;
+    if path_overlaps_refused_mount(&common_dir, true, refused, mounts) {
+        return None;
+    }
     validate_git_metadata_until(
         &git_dir_fd,
         &common_dir_fd,
@@ -301,7 +383,7 @@ fn resolve_commondir(
     dir: &RepoDir,
     refused: &[RefusedEntry],
     refused_ids: &[DevIno],
-) -> Option<OwnedFd> {
+) -> Option<(PathBuf, OwnedFd)> {
     match openat(
         git_dir_fd,
         OsStr::new("commondir"),
@@ -312,10 +394,11 @@ fn resolve_commondir(
             OsStr::new("."),
             OFlags::RDONLY | OFlags::DIRECTORY,
         )
-        .ok(),
+        .ok()
+        .map(|fd| (git_dir.to_path_buf(), fd)),
         Ok(fd) => {
             let target = read_commondir_bytes(fd, refused_ids)?;
-            resolve_pinned_dir(git_dir, &target, dir, refused).map(|(_, common_fd)| common_fd)
+            resolve_pinned_dir(git_dir, &target, dir, refused)
         }
         Err(_) => None,
     }
