@@ -379,16 +379,17 @@ pub(crate) fn unresolved_refusal_with(
 }
 
 pub(crate) fn io_refusal(err: &std::io::Error) -> Refusal {
+    use rustix::io::Errno;
     match err.kind() {
         std::io::ErrorKind::NotFound => Refusal::NotFound,
         std::io::ErrorKind::PermissionDenied => Refusal::Denied,
         std::io::ErrorKind::NotADirectory => Refusal::NotADirectory,
         // `O_NOFOLLOW` meeting a link; std gives ELOOP no stable kind.
-        _ if err.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error()) => Refusal::Outside,
-        _ if err.raw_os_error() == Some(rustix::io::Errno::NXIO.raw_os_error()) => {
-            Refusal::NotAFile
-        }
-        _ => Refusal::NotFound,
+        _ => match Errno::from_io_error(err) {
+            Some(Errno::LOOP) => Refusal::Outside,
+            Some(Errno::NXIO | Errno::OPNOTSUPP) => Refusal::NotAFile,
+            _ => Refusal::NotFound,
+        },
     }
 }
 

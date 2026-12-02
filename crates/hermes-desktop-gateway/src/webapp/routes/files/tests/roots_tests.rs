@@ -392,6 +392,7 @@ fn io_errors_map_to_refusals() {
         (Errno::NOTDIR.raw_os_error(), Refusal::NotADirectory),
         (Errno::LOOP.raw_os_error(), Refusal::Outside),
         (Errno::NXIO.raw_os_error(), Refusal::NotAFile),
+        (Errno::OPNOTSUPP.raw_os_error(), Refusal::NotAFile),
         (Errno::ISDIR.raw_os_error(), Refusal::NotFound),
     ] {
         let err = std::io::Error::from_raw_os_error(code);

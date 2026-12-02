@@ -247,7 +247,9 @@ async fn git_status(
     blocking(move || {
         let dir = match open_repo_dir(&raw, &roots, home.as_deref()) {
             Ok(dir) => dir,
-            Err(Refusal::NotFound | Refusal::NotADirectory) => return Ok(Value::Null),
+            Err(Refusal::NotFound | Refusal::NotADirectory | Refusal::NotAFile) => {
+                return Ok(Value::Null)
+            }
             Err(err) => return Err(err.into()),
         };
         Ok(repo_status(&dir, &roots.refused).unwrap_or(Value::Null))

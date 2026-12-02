@@ -291,7 +291,7 @@ impl PinnedRepo {
             match openat(
                 &self.git_dir_fd,
                 OsStr::new("commondir"),
-                OFlags::RDONLY | OFlags::NONBLOCK,
+                OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY,
             ) {
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => common_real == git_real,
                 Ok(fd) => {

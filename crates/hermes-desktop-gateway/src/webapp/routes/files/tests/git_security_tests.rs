@@ -240,20 +240,37 @@ fn tracked_sensitive_files_are_excluded_from_git_execution_and_output() {
 #[test]
 fn git_pathspecs_and_numstat_filter_sensitive_and_refused_paths() {
     let t = tree();
-    let specs = git_pathspecs(&t.root, std::slice::from_ref(&t.hermes));
+    let refused = std::slice::from_ref(&t.hermes);
+    let specs = git_pathspecs(&t.root, refused);
+    let hermes_spec = if cfg!(target_os = "macos") {
+        ":(top,exclude,literal,icase).hermes"
+    } else {
+        ":(top,exclude,literal).hermes"
+    };
     for want in [
-        ":(top,exclude,literal).hermes",
+        hermes_spec,
         ":(top,exclude,icase,glob)**/.env",
         ":(top,exclude,icase,glob)**/.aws/**",
         ":(top,exclude,icase,glob)**/id_ed25519",
     ] {
         assert!(specs.iter().any(|s| s == want), "{want} missing");
     }
+    for (icase, want) in [
+        (false, ":(top,exclude,literal).hermes"),
+        (true, ":(top,exclude,literal,icase).hermes"),
+    ] {
+        assert!(
+            git_pathspecs_with(&t.root, refused, icase)
+                .iter()
+                .any(|s| s == want),
+            "{want} missing"
+        );
+    }
     assert_eq!(
         numstat_counts(
             "5\t2\t.env\x003\t1\t.hermes/x\x001\t0\tsrc/main.rs\x00",
             &t.root,
-            std::slice::from_ref(&t.hermes),
+            refused,
         ),
         (1, 0)
     );
