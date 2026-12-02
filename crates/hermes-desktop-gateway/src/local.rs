@@ -182,13 +182,24 @@ fn check_home(home: &Path) -> Result<(), String> {
 
 /// Publishes the complete running state and returns its identity for shutdown.
 fn publish_state(home: &Path) -> std::io::Result<(u64, u64)> {
-    let mut staged = tempfile::NamedTempFile::new_in(home)?;
-    let state = json!({"gateway_state": "running", "pid": std::process::id()});
-    serde_json::to_writer(&mut staged, &state)?;
-    staged.as_file().sync_all()?;
-    let metadata = staged.as_file().metadata()?;
-    staged.persist(home.join(STATE))?;
-    Ok((metadata.dev(), metadata.ino()))
+    let staged = home.join(format!(".{STATE}.{}", uuid::Uuid::new_v4().simple()));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&staged)?;
+    let result = (|| {
+        let state = json!({"gateway_state": "running", "pid": std::process::id()});
+        serde_json::to_writer(&mut file, &state)?;
+        file.sync_all()?;
+        let metadata = file.metadata()?;
+        std::fs::rename(&staged, home.join(STATE))?;
+        Ok((metadata.dev(), metadata.ino()))
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&staged);
+    }
+    result
 }
 
 /// A non-blocking `flock` of `operation` (`LOCK_EX` or `LOCK_SH`) on `file`: true when taken,
@@ -1243,6 +1254,12 @@ mod tests {
         drop(runtime);
         assert!(state.is_dir());
         assert!(!home.path().join(super::SOCKET).exists());
+        let staged_prefix = format!(".{}.", super::STATE);
+        assert!(std::fs::read_dir(home.path()).unwrap().all(|entry| !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(&staged_prefix)));
     }
 
     #[test]
