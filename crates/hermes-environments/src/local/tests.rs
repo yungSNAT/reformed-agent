@@ -1897,18 +1897,80 @@ async fn finish_or_abort_readers_handles_empty_and_lingering_handles() {
         .await;
 }
 
+fn clean_test_backend() -> LocalBackend {
+    LocalBackend::new_with_shell_init(10, 1_048_576, Vec::new(), false, Vec::new())
+}
+
+fn started_session_id(started: &CommandOutput) -> String {
+    let payload: Value = serde_json::from_str(&started.stdout).expect("valid start payload");
+    payload["session_id"]
+        .as_str()
+        .expect("session_id")
+        .to_string()
+}
+
+async fn assert_wait_exited(backend: &LocalBackend, session_id: &str, timeout: u64) -> Value {
+    let waited = backend
+        .wait_process(session_id, Some(timeout))
+        .await
+        .unwrap();
+    assert_eq!(waited["status"], "exited", "{waited}");
+    assert_eq!(waited["exit_code"], 0, "{waited}");
+    waited
+}
+
+#[cfg(unix)]
+async fn wait_for_process_log(
+    backend: &LocalBackend,
+    session_id: &str,
+    needle: &str,
+    msg: &str,
+) -> Value {
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let log = backend
+                .read_process_log(session_id, None, None)
+                .await
+                .unwrap();
+            if log["output"].as_str().unwrap_or_default().contains(needle) {
+                break log;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect(msg)
+}
+
+#[tokio::test]
+async fn spawn_helpers_report_missing_binary_error() {
+    let fg_cmd = TokioCommand::new("/nonexistent-hermes-binary-for-test");
+    let err = LocalBackend::default()
+        .collect_foreground_child(fg_cmd, 5, None, false)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("Failed to spawn command"), "{err}");
+
+    let output = Arc::new(Mutex::new(String::new()));
+    let mut bg_cmd = TokioCommand::new("/nonexistent-hermes-binary-for-test");
+    let bg_err = LocalBackend::spawn_background_child(&mut bg_cmd, false, &output, 1024)
+        .err()
+        .expect("missing binary should fail background spawn");
+    assert!(
+        bg_err.to_string().contains("Failed to spawn command"),
+        "{bg_err}"
+    );
+}
+
 #[tokio::test]
 async fn test_execute_command_with_stdin_background() {
-    let backend = LocalBackend::new_with_shell_init(10, 1_048_576, Vec::new(), false, Vec::new());
+    let backend = clean_test_backend();
     let started = backend
         .execute_command_with_stdin("cat", Some(10), None, true, false, Some("bg-stdin\n"))
         .await
         .unwrap();
-    let payload: Value = serde_json::from_str(&started.stdout).expect("valid start payload");
-    let session_id = payload["session_id"].as_str().expect("session_id");
-    let waited = backend.wait_process(session_id, Some(10)).await.unwrap();
-    assert_eq!(waited["status"], "exited", "{waited}");
-    assert_eq!(waited["exit_code"], 0, "{waited}");
+    let session_id = started_session_id(&started);
+    let waited = assert_wait_exited(&backend, &session_id, 10).await;
     assert!(
         waited["output"]
             .as_str()
@@ -1921,7 +1983,7 @@ async fn test_execute_command_with_stdin_background() {
 #[cfg(unix)]
 #[tokio::test]
 async fn test_pty_cat_and_background_eof_have_no_eof_echo() {
-    let backend = LocalBackend::new_with_shell_init(10, 1_048_576, Vec::new(), false, Vec::new());
+    let backend = clean_test_backend();
 
     let fg_null = backend
         .execute_command("cat", Some(10), None, false, true)
@@ -1983,22 +2045,14 @@ async fn test_pty_cat_and_background_eof_have_no_eof_echo() {
         .execute_command("printf '^D\\b\\bready\\n'; cat", Some(10), None, true, true)
         .await
         .unwrap();
-    let payload: Value = serde_json::from_str(&started.stdout).expect("valid start payload");
-    let session_id = payload["session_id"].as_str().expect("session_id");
-    let live = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            let log = backend
-                .read_process_log(session_id, None, None)
-                .await
-                .unwrap();
-            if log["output"].as_str().unwrap_or_default().contains("ready") {
-                break log;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("background PTY process did not emit pre-close marker");
+    let session_id = started_session_id(&started);
+    let live = wait_for_process_log(
+        &backend,
+        &session_id,
+        "ready",
+        "background PTY process did not emit pre-close marker",
+    )
+    .await;
     assert!(
         live["output"]
             .as_str()
@@ -2008,17 +2062,15 @@ async fn test_pty_cat_and_background_eof_have_no_eof_echo() {
     );
 
     let write = backend
-        .write_process_stdin(session_id, "pty-bg-line\n")
+        .write_process_stdin(&session_id, "pty-bg-line\n")
         .await
         .unwrap();
     assert_eq!(write["status"], "ok", "{write}");
-    let close = backend.close_process_stdin(session_id).await.unwrap();
+    let close = backend.close_process_stdin(&session_id).await.unwrap();
     assert_eq!(close["status"], "ok", "{close}");
     assert_eq!(close["closed"], true, "{close}");
 
-    let waited = backend.wait_process(session_id, Some(10)).await.unwrap();
-    assert_eq!(waited["status"], "exited", "{waited}");
-    assert_eq!(waited["exit_code"], 0, "{waited}");
+    let waited = assert_wait_exited(&backend, &session_id, 10).await;
     let output = waited["output"].as_str().unwrap_or_default();
     assert!(output.contains("pty-bg-line"), "{waited}");
     assert_eq!(output.matches("^D\x08\x08").count(), 1, "{waited}");
@@ -2034,11 +2086,8 @@ async fn test_pty_cat_and_background_eof_have_no_eof_echo() {
         )
         .await
         .unwrap();
-    let payload: Value = serde_json::from_str(&bg_immediate.stdout).expect("valid start payload");
-    let imm_id = payload["session_id"].as_str().expect("session_id");
-    let imm_wait = backend.wait_process(imm_id, Some(10)).await.unwrap();
-    assert_eq!(imm_wait["status"], "exited", "{imm_wait}");
-    assert_eq!(imm_wait["exit_code"], 0, "{imm_wait}");
+    let imm_id = started_session_id(&bg_immediate);
+    let imm_wait = assert_wait_exited(&backend, &imm_id, 10).await;
     let imm_out = imm_wait["output"].as_str().unwrap_or_default();
     assert!(imm_out.contains("^D\x08\x08buf-pre"), "{imm_wait}");
     assert!(imm_out.contains("pty-buf-in"), "{imm_wait}");
@@ -2048,7 +2097,7 @@ async fn test_pty_cat_and_background_eof_have_no_eof_echo() {
 #[cfg(unix)]
 #[tokio::test]
 async fn non_pty_background_descendant_keeps_output_after_parent_exits() {
-    let backend = LocalBackend::new_with_shell_init(10, 1_048_576, Vec::new(), false, Vec::new());
+    let backend = clean_test_backend();
     let started = backend
         .execute_command(
             "(sleep 0.35; echo late-after-300ms) &",
@@ -2059,12 +2108,11 @@ async fn non_pty_background_descendant_keeps_output_after_parent_exits() {
         )
         .await
         .unwrap();
-    let payload: Value = serde_json::from_str(&started.stdout).expect("valid start payload");
-    let session_id = payload["session_id"].as_str().expect("session_id");
+    let session_id = started_session_id(&started);
 
     let polled = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            let poll = backend.poll_process(session_id).await.unwrap();
+            let poll = backend.poll_process(&session_id).await.unwrap();
             if poll["status"] == "exited" {
                 break poll;
             }
@@ -2075,35 +2123,22 @@ async fn non_pty_background_descendant_keeps_output_after_parent_exits() {
     .expect("parent shell did not mark exited while descendant kept pipe open");
     assert_eq!(polled["exit_code"], 0, "{polled}");
 
-    let immediate_wait = backend.wait_process(session_id, Some(0)).await.unwrap();
-    assert_eq!(immediate_wait["status"], "exited", "{immediate_wait}");
-    assert_eq!(immediate_wait["exit_code"], 0, "{immediate_wait}");
+    assert_wait_exited(&backend, &session_id, 0).await;
 
-    let late = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            let log = backend
-                .read_process_log(session_id, None, None)
-                .await
-                .unwrap();
-            if log["output"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("late-after-300ms")
-            {
-                break log;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .expect("background reader stopped before descendant output after 300 ms");
+    let late = wait_for_process_log(
+        &backend,
+        &session_id,
+        "late-after-300ms",
+        "background reader stopped before descendant output after 300 ms",
+    )
+    .await;
     assert_eq!(late["status"], "exited", "{late}");
 }
 
 #[cfg(unix)]
 #[tokio::test]
 async fn wait_process_deadline_overlapping_reader_drain_reports_exited() {
-    let backend = LocalBackend::new_with_shell_init(10, 1_048_576, Vec::new(), false, Vec::new());
+    let backend = clean_test_backend();
     let started = backend
         .execute_command(
             "({ sleep 1.4; echo drain-tail; } &); echo STARTED; exec sleep 0.88",
@@ -2114,49 +2149,24 @@ async fn wait_process_deadline_overlapping_reader_drain_reports_exited() {
         )
         .await
         .unwrap();
-    let payload: Value = serde_json::from_str(&started.stdout).expect("valid start payload");
-    let session_id = payload["session_id"].as_str().expect("session_id");
+    let session_id = started_session_id(&started);
 
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            let log = backend
-                .read_process_log(session_id, None, None)
-                .await
-                .unwrap();
-            if log["output"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("STARTED")
-            {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .expect("background shell did not print STARTED");
+    wait_for_process_log(
+        &backend,
+        &session_id,
+        "STARTED",
+        "background shell did not print STARTED",
+    )
+    .await;
 
-    let waited = backend.wait_process(session_id, Some(1)).await.unwrap();
-    assert_eq!(waited["status"], "exited", "{waited}");
-    assert_eq!(waited["exit_code"], 0, "{waited}");
+    assert_wait_exited(&backend, &session_id, 1).await;
 
-    let drained = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            let log = backend
-                .read_process_log(session_id, None, None)
-                .await
-                .unwrap();
-            if log["output"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("drain-tail")
-            {
-                break log;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .expect("background reader lost descendant output during deadline wait");
+    let drained = wait_for_process_log(
+        &backend,
+        &session_id,
+        "drain-tail",
+        "background reader lost descendant output during deadline wait",
+    )
+    .await;
     assert_eq!(drained["status"], "exited", "{drained}");
 }

@@ -64,6 +64,14 @@ enum ProcessStdin {
     Pty(macos_pty::MacosPtyStdin),
 }
 
+struct SpawnedChild {
+    child: tokio::process::Child,
+    tree: ProcessTree,
+    stdout_task: Option<JoinHandle<()>>,
+    stderr_task: Option<JoinHandle<()>>,
+    stdin: Option<ProcessStdin>,
+}
+
 #[derive(Clone)]
 struct ProcessSession {
     id: String,
@@ -342,18 +350,27 @@ impl LocalBackend {
         );
     }
 
-    fn prepare_command(
+    async fn prepare_command(
         &self,
-        command_with_profiles: &str,
+        command: &str,
         pty: bool,
-        workdir: Option<&Path>,
-        subprocess_home: Option<&PathBuf>,
-    ) -> Result<(TokioCommand, Option<tempfile::TempPath>, bool), AgentError> {
+        workdir: Option<&str>,
+    ) -> Result<(String, TokioCommand, Option<tempfile::TempPath>, bool), AgentError> {
+        let rewritten_command = rewrite_compound_background(command);
+        let workdir = guard_command(&rewritten_command, workdir).await?;
+        let subprocess_home = subprocess_home_for_mode(self.home_mode);
+        let command_with_profiles = with_login_profile_sources(
+            &rewritten_command,
+            &self.shell_init_files,
+            self.auto_source_bashrc,
+            &self.env_passthrough,
+            subprocess_home.as_deref(),
+        );
         #[cfg(unix)]
         let (mut cmd, script_file, effective_pty) = if pty {
-            (pty_command(command_with_profiles)?, None, true)
+            (pty_command(&command_with_profiles)?, None, true)
         } else {
-            let (cmd, script_file) = shell_command(command_with_profiles)?;
+            let (cmd, script_file) = shell_command(&command_with_profiles)?;
             (cmd, script_file, false)
         };
         #[cfg(not(unix))]
@@ -363,17 +380,17 @@ impl LocalBackend {
                     "PTY mode is not supported on this platform; using standard shell execution"
                 );
             }
-            let (cmd, script_file) = shell_command(command_with_profiles)?;
+            let (cmd, script_file) = shell_command(&command_with_profiles)?;
             (cmd, script_file, false)
         };
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         scrub_subprocess_env(&mut cmd, &self.env_passthrough);
-        apply_subprocess_home_policy(&mut cmd, subprocess_home);
+        apply_subprocess_home_policy(&mut cmd, subprocess_home.as_ref());
         if let Some(dir) = workdir {
             cmd.current_dir(dir);
         }
         cmd.suppress_windows_console();
-        Ok((cmd, script_file, effective_pty))
+        Ok((rewritten_command, cmd, script_file, effective_pty))
     }
 
     fn take_child_pipes(
@@ -400,6 +417,95 @@ impl LocalBackend {
             })
         });
         (stdout_task, stderr_task, pipe_stdin)
+    }
+
+    fn spawn_buffer_reader<R: AsyncRead + Unpin + Send + 'static>(
+        stream: Option<R>,
+        output: &Arc<Mutex<String>>,
+        max_output_chars: usize,
+    ) -> Option<JoinHandle<()>> {
+        stream.map(|stream| {
+            let output = output.clone();
+            tokio::spawn(async move {
+                Self::read_stream_to_buffer(stream, output, max_output_chars).await;
+            })
+        })
+    }
+
+    #[allow(unused_variables)]
+    fn spawn_foreground_child(
+        cmd: &mut TokioCommand,
+        pty: bool,
+        piped_stdin: bool,
+        stdout: &Arc<Mutex<Vec<u8>>>,
+        stderr: &Arc<Mutex<Vec<u8>>>,
+        max_bytes: usize,
+        spawn_label: &str,
+    ) -> Result<SpawnedChild, AgentError> {
+        #[cfg(target_os = "macos")]
+        if pty {
+            let stdout_sink = stdout.clone();
+            let (child, tree, stdout_task, pty_stdin) =
+                macos_pty::spawn(cmd, piped_stdin, move |chunk| {
+                    Self::append_bytes(&stdout_sink, chunk, max_bytes);
+                })
+                .map_err(|e| AgentError::Io(format!("Failed to spawn {spawn_label}: {e}")))?;
+            return Ok(SpawnedChild {
+                child,
+                tree,
+                stdout_task: Some(stdout_task),
+                stderr_task: None,
+                stdin: pty_stdin.map(ProcessStdin::Pty),
+            });
+        }
+        let (mut child, tree) = process_tree::spawn(cmd)
+            .map_err(|e| AgentError::Io(format!("Failed to spawn {spawn_label}: {e}")))?;
+        let (stdout_task, stderr_task, pipe_stdin) =
+            Self::take_child_pipes(&mut child, stdout, stderr, max_bytes);
+        Ok(SpawnedChild {
+            child,
+            tree,
+            stdout_task,
+            stderr_task,
+            stdin: pipe_stdin.map(ProcessStdin::Pipe),
+        })
+    }
+
+    #[allow(unused_variables)]
+    fn spawn_background_child(
+        cmd: &mut TokioCommand,
+        pty: bool,
+        output: &Arc<Mutex<String>>,
+        max_output_chars: usize,
+    ) -> Result<SpawnedChild, AgentError> {
+        #[cfg(target_os = "macos")]
+        if pty {
+            let output_sink = output.clone();
+            let (child, tree, stdout_task, pty_stdin) = macos_pty::spawn(cmd, true, move |chunk| {
+                let text = String::from_utf8_lossy(chunk);
+                Self::append_output(&output_sink, &text, max_output_chars);
+            })
+            .map_err(|e| AgentError::Io(format!("Failed to spawn command: {e}")))?;
+            return Ok(SpawnedChild {
+                child,
+                tree,
+                stdout_task: Some(stdout_task),
+                stderr_task: None,
+                stdin: pty_stdin.map(ProcessStdin::Pty),
+            });
+        }
+        let (mut child, tree) = process_tree::spawn(cmd)
+            .map_err(|e| AgentError::Io(format!("Failed to spawn command: {e}")))?;
+        let stdin = child.stdin.take().map(ProcessStdin::Pipe);
+        let stdout_task = Self::spawn_buffer_reader(child.stdout.take(), output, max_output_chars);
+        let stderr_task = Self::spawn_buffer_reader(child.stderr.take(), output, max_output_chars);
+        Ok(SpawnedChild {
+            child,
+            tree,
+            stdout_task,
+            stderr_task,
+            stdin,
+        })
     }
 
     async fn write_and_flush_pipe(
@@ -430,46 +536,18 @@ impl LocalBackend {
         let stderr = Arc::new(Mutex::new(Vec::new()));
         let max_bytes = self.max_output_size;
 
-        #[cfg(target_os = "macos")]
-        let (mut child_guard, stdout_task, stderr_task, foreground_stdin) = if pty {
-            let stdout_sink = stdout.clone();
-            let (child, tree, stdout_task, pty_stdin) =
-                macos_pty::spawn(&mut cmd, stdin_payload.is_some(), move |chunk| {
-                    Self::append_bytes(&stdout_sink, chunk, max_bytes);
-                })
-                .map_err(|e| AgentError::Io(format!("Failed to spawn {spawn_label}: {e}")))?;
-            (
-                ForegroundChildGuard::new(child, tree),
-                Some(stdout_task),
-                None,
-                pty_stdin.map(ProcessStdin::Pty),
-            )
-        } else {
-            let (mut child, tree) = process_tree::spawn(&mut cmd)
-                .map_err(|e| AgentError::Io(format!("Failed to spawn {spawn_label}: {e}")))?;
-            let (stdout_task, stderr_task, pipe_stdin) =
-                Self::take_child_pipes(&mut child, &stdout, &stderr, max_bytes);
-            (
-                ForegroundChildGuard::new(child, tree),
-                stdout_task,
-                stderr_task,
-                pipe_stdin.map(ProcessStdin::Pipe),
-            )
-        };
-        #[cfg(not(target_os = "macos"))]
-        let (mut child_guard, stdout_task, stderr_task, foreground_stdin) = {
-            let _ = pty;
-            let (mut child, tree) = process_tree::spawn(&mut cmd)
-                .map_err(|e| AgentError::Io(format!("Failed to spawn {spawn_label}: {e}")))?;
-            let (stdout_task, stderr_task, pipe_stdin) =
-                Self::take_child_pipes(&mut child, &stdout, &stderr, max_bytes);
-            (
-                ForegroundChildGuard::new(child, tree),
-                stdout_task,
-                stderr_task,
-                pipe_stdin.map(ProcessStdin::Pipe),
-            )
-        };
+        let spawned = Self::spawn_foreground_child(
+            &mut cmd,
+            pty,
+            stdin_payload.is_some(),
+            &stdout,
+            &stderr,
+            max_bytes,
+            spawn_label,
+        )?;
+        let mut child_guard = ForegroundChildGuard::new(spawned.child, spawned.tree);
+        let (stdout_task, stderr_task, foreground_stdin) =
+            (spawned.stdout_task, spawned.stderr_task, spawned.stdin);
 
         if let (Some(payload), Some(stdin)) = (stdin_payload, foreground_stdin) {
             match stdin {
@@ -602,23 +680,8 @@ impl TerminalBackend for LocalBackend {
         pty: bool,
     ) -> Result<CommandOutput, AgentError> {
         let timeout_secs = timeout.unwrap_or(self.default_timeout);
-        let rewritten_command = rewrite_compound_background(command);
-        let workdir = guard_command(&rewritten_command, workdir).await?;
-        let subprocess_home = subprocess_home_for_mode(self.home_mode);
-        let command_with_profiles = with_login_profile_sources(
-            &rewritten_command,
-            &self.shell_init_files,
-            self.auto_source_bashrc,
-            &self.env_passthrough,
-            subprocess_home.as_deref(),
-        );
-
-        let (mut cmd, script_file, effective_pty) = self.prepare_command(
-            &command_with_profiles,
-            pty,
-            workdir.as_deref(),
-            subprocess_home.as_ref(),
-        )?;
+        let (rewritten_command, mut cmd, script_file, effective_pty) =
+            self.prepare_command(command, pty, workdir).await?;
         cmd.stdin(if background {
             // In background mode, keep stdin pipe open for process(write/submit).
             Stdio::piped()
@@ -639,60 +702,13 @@ impl TerminalBackend for LocalBackend {
             let output = Arc::new(Mutex::new(String::new()));
             let max_output_chars = self.max_process_output_chars();
 
-            #[cfg(target_os = "macos")]
-            let (mut child, tree, stdout_task, stderr_task, stdin) = if effective_pty {
-                let output_sink = output.clone();
-                let (child, tree, stdout_task, pty_stdin) =
-                    macos_pty::spawn(&mut cmd, true, move |chunk| {
-                        let text = String::from_utf8_lossy(chunk);
-                        Self::append_output(&output_sink, &text, max_output_chars);
-                    })
-                    .map_err(|e| AgentError::Io(format!("Failed to spawn command: {}", e)))?;
-                (
-                    child,
-                    tree,
-                    Some(stdout_task),
-                    None,
-                    pty_stdin.map(ProcessStdin::Pty),
-                )
-            } else {
-                let (mut child, tree) = process_tree::spawn(&mut cmd)
-                    .map_err(|e| AgentError::Io(format!("Failed to spawn command: {}", e)))?;
-                let stdin = child.stdin.take().map(ProcessStdin::Pipe);
-                let stdout_task = child.stdout.take().map(|stdout| {
-                    let output = output.clone();
-                    tokio::spawn(async move {
-                        Self::read_stream_to_buffer(stdout, output, max_output_chars).await;
-                    })
-                });
-                let stderr_task = child.stderr.take().map(|stderr| {
-                    let output = output.clone();
-                    tokio::spawn(async move {
-                        Self::read_stream_to_buffer(stderr, output, max_output_chars).await;
-                    })
-                });
-                (child, tree, stdout_task, stderr_task, stdin)
-            };
-            #[cfg(not(target_os = "macos"))]
-            let (mut child, tree, stdout_task, stderr_task, stdin) = {
-                let _ = effective_pty;
-                let (mut child, tree) = process_tree::spawn(&mut cmd)
-                    .map_err(|e| AgentError::Io(format!("Failed to spawn command: {}", e)))?;
-                let stdin = child.stdin.take().map(ProcessStdin::Pipe);
-                let stdout_task = child.stdout.take().map(|stdout| {
-                    let output = output.clone();
-                    tokio::spawn(async move {
-                        Self::read_stream_to_buffer(stdout, output, max_output_chars).await;
-                    })
-                });
-                let stderr_task = child.stderr.take().map(|stderr| {
-                    let output = output.clone();
-                    tokio::spawn(async move {
-                        Self::read_stream_to_buffer(stderr, output, max_output_chars).await;
-                    })
-                });
-                (child, tree, stdout_task, stderr_task, stdin)
-            };
+            let SpawnedChild {
+                mut child,
+                tree,
+                stdout_task,
+                stderr_task,
+                stdin,
+            } = Self::spawn_background_child(&mut cmd, effective_pty, &output, max_output_chars)?;
 
             let session_id = Self::next_process_session_id();
             let pid = child.id();
@@ -815,24 +831,10 @@ impl TerminalBackend for LocalBackend {
             return Ok(started);
         }
 
-        let rewritten_command = rewrite_compound_background(command);
-        let workdir = guard_command(&rewritten_command, workdir).await?;
-        let subprocess_home = subprocess_home_for_mode(self.home_mode);
-        let command_with_profiles = with_login_profile_sources(
-            &rewritten_command,
-            &self.shell_init_files,
-            self.auto_source_bashrc,
-            &self.env_passthrough,
-            subprocess_home.as_deref(),
-        );
         let timeout_secs = timeout.unwrap_or(self.default_timeout);
         let stdin_owned = stdin_data.to_string();
-        let (mut cmd, _script_file, effective_pty) = self.prepare_command(
-            &command_with_profiles,
-            pty,
-            workdir.as_deref(),
-            subprocess_home.as_ref(),
-        )?;
+        let (_rewritten_command, mut cmd, _script_file, effective_pty) =
+            self.prepare_command(command, pty, workdir).await?;
         cmd.stdin(Stdio::piped());
 
         self.collect_foreground_child(
