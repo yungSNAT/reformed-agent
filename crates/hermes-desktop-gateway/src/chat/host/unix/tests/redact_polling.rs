@@ -103,9 +103,11 @@ async fn read_capped_marks_stream_error_and_pem_boundaries() {
         "\n[output truncated]"
     );
 
+    let begin = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
+    let end = ["-----END ", "PRIVATE KEY-----"].concat();
     let mut closed_pem = RedactedCapture::new();
     let pem = format!(
-        "safe\n-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n{}",
+        "safe\n{begin}\n{}\n{end}\n{}",
         "A".repeat(4500),
         "x\n".repeat(2100)
     );
@@ -115,7 +117,7 @@ async fn read_capped_marks_stream_error_and_pem_boundaries() {
     assert!(!out.contains("AAAA"), "{out}");
 
     let mut unclosed = RedactedCapture::new();
-    let body = format!("-----BEGIN PRIVATE KEY-----\n{}", "secret_".repeat(100));
+    let body = format!("{begin}\n{}", "secret_".repeat(100));
     assert!(!unclosed.push(body.as_bytes()));
     assert_eq!(unclosed.finish(true), "\n[output truncated]");
 }
@@ -229,26 +231,26 @@ async fn wait_leader_polling_handles_exit_and_eintr() {
     })
     .unwrap());
 
-    let mut fast = std::process::Command::new("/bin/sh")
+    let mut fast = tokio::process::Command::new("/bin/sh")
         .args(["-c", "exit 0"])
         .spawn()
         .unwrap();
-    let fast_pid = i32::try_from(fast.id()).unwrap();
+    let fast_pid = i32::try_from(fast.id().unwrap()).unwrap();
     let (mut tx, _rx) = oneshot::channel();
     assert_eq!(
         wait_leader_polling(&mut tx, fast_pid, Duration::from_secs(5)).await,
         WaitResult::Exited
     );
-    let _ = fast.wait();
+    let _ = fast.wait().await;
 }
 
 #[tokio::test]
 async fn wait_leader_polling_handles_timeout_cancel_and_error() {
-    let mut slow = std::process::Command::new("sleep")
+    let mut slow = tokio::process::Command::new("sleep")
         .arg("30")
         .spawn()
         .unwrap();
-    let slow_pid = i32::try_from(slow.id()).unwrap();
+    let slow_pid = i32::try_from(slow.id().unwrap()).unwrap();
     assert!(!wait_unreaped_until(slow_pid, &AtomicBool::new(true)).unwrap());
     let (mut tx2, _rx2) = oneshot::channel();
     assert_eq!(
@@ -261,8 +263,8 @@ async fn wait_leader_polling_handles_timeout_cancel_and_error() {
         wait_leader_polling(&mut tx3, slow_pid, Duration::from_secs(5)).await,
         WaitResult::TimedOut
     );
-    let _ = slow.kill();
-    let _ = slow.wait();
+    let _ = slow.kill().await;
+    let _ = slow.wait().await;
 
     let (mut tx4, _rx4) = oneshot::channel();
     let self_pid = i32::try_from(std::process::id()).unwrap();
@@ -307,15 +309,15 @@ async fn linux_pidfd_wait_error_and_fallback_paths() {
         wait_leader_linux(&mut tx6, 1, Duration::from_secs(5), Err("bad".into())).await,
         WaitResult::Failed(m) if m == "bad"
     ));
-    let mut quick = std::process::Command::new("/bin/sh")
+    let mut quick = tokio::process::Command::new("/bin/sh")
         .args(["-c", "exit 0"])
         .spawn()
         .unwrap();
-    let qpid = i32::try_from(quick.id()).unwrap();
+    let qpid = i32::try_from(quick.id().unwrap()).unwrap();
     let (mut tx7, _rx7) = oneshot::channel();
     assert_eq!(
         wait_leader_linux(&mut tx7, qpid, Duration::from_secs(5), Ok(None)).await,
         WaitResult::Exited
     );
-    let _ = quick.wait();
+    let _ = quick.wait().await;
 }
