@@ -368,3 +368,5 @@ fn send_silent_pty_eof_with_hook(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_terminal;

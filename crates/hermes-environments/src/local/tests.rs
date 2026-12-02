@@ -2358,7 +2358,7 @@ fn process_tree_spawn_respects_fd_allocation_cloexec_lock() {
                         worker_count.fetch_add(1, Ordering::Relaxed);
                         children.push((child, tree));
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
                 }
                 for (mut child, tree) in children {
                     let _ = tree.kill();
