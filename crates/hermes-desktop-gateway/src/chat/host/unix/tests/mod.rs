@@ -219,7 +219,7 @@ async fn a_dropped_request_kills_the_whole_group_and_frees_its_slot() {
         shell(&pidfile),
         dir.path().to_path_buf(),
         Duration::from_secs(300),
-        Slot::take(9003).unwrap(),
+        slot(9003).await,
     ));
     written(&pidfile).await;
     run.abort();
@@ -228,13 +228,13 @@ async fn a_dropped_request_kills_the_whole_group_and_frees_its_slot() {
         "a descendant outlived the request"
     );
     // The supervisor gave the slot back once the child was reaped.
-    for _ in 0..100 {
-        if Slot::take(9003).is_ok() && Slot::take(9003).is_ok() {
-            return;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while held(9003) != 0 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    panic!("the slot was never given back");
+    })
+    .await
+    .expect("the slot was never given back");
 }
 
 /// A shell that starts a background `perl` running `escape`, waits until it has escaped

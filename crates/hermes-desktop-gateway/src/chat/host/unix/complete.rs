@@ -55,30 +55,31 @@ fn item(text: String, meta: &str, display: String) -> Value {
     json!({"text": text, "display": display, "meta": meta})
 }
 
-/// Splits `query` into `(tag, folder parts, typed prefix)`, refusing paths outside `root`.
-fn parse_word(context: bool, query: &str) -> Option<(&str, Vec<&str>, &str)> {
+/// Splits `query` into `(tag, path)` for `@` context queries, refusing unknown tags.
+fn split_tag(context: bool, query: &str) -> Option<(&str, &str)> {
+    if !context {
+        return Some(("", query));
+    }
     let (tag, path) = match query.split_once(':') {
-        Some((tag @ ("file" | "folder"), path)) if context => (tag, path),
-        Some(_) if context => return None,
-        _ if context && matches!(query, "file" | "folder") => (query, ""),
-        _ => ("", query),
+        Some((tag @ ("file" | "folder"), path)) => (tag, path),
+        Some(_) => return None,
+        None if matches!(query, "file" | "folder") => (query, ""),
+        None => ("", query),
     };
     // `@/foo` means foo from here, as upstream reads it when no such absolute path exists.
-    let path = if context {
-        path.trim_start_matches('/')
-    } else {
-        path
-    };
+    Some((tag, path.trim_start_matches('/')))
+}
+
+/// Splits `query` into `(tag, folder parts, typed prefix)`, refusing paths outside `root`.
+fn parse_word(context: bool, query: &str) -> Option<(&str, Vec<&str>, &str)> {
+    let (tag, path) = split_tag(context, query)?;
     if path.starts_with(['/', '~', '\\'])
         || path.as_bytes().get(1) == Some(&b':')
         || path.contains('\\')
     {
         return None;
     }
-    let (folder, typed) = match path.rsplit_once('/') {
-        Some((folder, typed)) => (folder, typed),
-        None => ("", path),
-    };
+    let (folder, typed) = path.rsplit_once('/').unwrap_or(("", path));
     let mut parts = Vec::new();
     for part in folder.split('/') {
         match part {

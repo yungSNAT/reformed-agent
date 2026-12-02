@@ -91,7 +91,7 @@ fn shell_reply(ended: Ended) -> Result<Value, RpcError> {
 fn hardline(command: &str) -> Option<String> {
     let context = CommandGuardContext {
         approval_mode_off: true,
-        ..CommandGuardContext::from_env()
+        ..CommandGuardContext::default()
     };
     // With approval off the guard stops at the hardline policy and cannot fail; were it to,
     // the command is refused.

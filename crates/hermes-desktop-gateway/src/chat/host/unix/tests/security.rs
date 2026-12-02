@@ -49,6 +49,16 @@ impl Drop for ChildGuard {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn spawn_sleep() -> ChildGuard {
+    ChildGuard(
+        std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap(),
+    )
+}
+
 /// S3: pidfd-pinned sweeping never signals a process in another session or a PID whose original
 /// process has already been replaced.
 #[cfg(target_os = "linux")]
@@ -56,12 +66,7 @@ impl Drop for ChildGuard {
 fn a_pidfd_sweep_never_signals_a_replaced_or_foreign_session_process() {
     use super::super::supervise::{kill_pinned_if_in_session, open_pidfd};
 
-    let mut victim = ChildGuard(
-        std::process::Command::new("sleep")
-            .arg("60")
-            .spawn()
-            .unwrap(),
-    );
+    let mut victim = spawn_sleep();
     let victim_pid = i32::try_from(victim.0.id()).unwrap();
     // Pin the real process and re-read its real /proc/<pid>/stat against a non-matching session:
     // must refuse to signal and leave the victim running.
@@ -88,14 +93,10 @@ fn a_pidfd_sweep_never_signals_a_replaced_or_foreign_session_process() {
     // PID replacement after pinning: pin a child, kill and reap it, then feed a matching stat
     // line claiming a replacement process now occupies the same numeric PID. pidfd_send_signal
     // on the dead pidfd must return false (ESRCH) without signalling any live process.
-    let mut replaced = std::process::Command::new("sleep")
-        .arg("60")
-        .spawn()
-        .unwrap();
-    let rpid = i32::try_from(replaced.id()).unwrap();
+    let replaced = spawn_sleep();
+    let rpid = i32::try_from(replaced.0.id()).unwrap();
     let pinned = open_pidfd(rpid).expect("pin live child");
-    let _ = replaced.kill();
-    let _ = replaced.wait();
+    drop(replaced);
     let fake_stat = format!("{rpid} (sh) S 1 42 42");
     assert!(!kill_pinned_if_in_session(
         rpid,
