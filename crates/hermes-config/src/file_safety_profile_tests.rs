@@ -425,14 +425,14 @@ fn install_homes_handles_drive_root_leading_slash_and_unc_parent_hops() {
     );
     let (drive_homes, _) =
         install_homes_with(Path::new(r"C:\PROFIL~1\work"), true, true, &mut drive_fs);
-    assert!(drive_homes.contains(&PathBuf::from(r"C:\")));
+    assert!(drive_homes.contains(&PathBuf::from("C:\\")));
 
     assert_eq!(
         profiles::split_parent_and_name(Path::new(r"\work"), true),
-        Some((PathBuf::from(r"\"), "work".to_string()))
+        Some((PathBuf::from("\\"), "work".to_string()))
     );
     assert_eq!(profiles::split_parent_and_name(Path::new("/"), false), None);
-    let root_path = PathBuf::from(if cfg!(windows) { r"C:\" } else { "/" });
+    let root_path = PathBuf::from(if cfg!(windows) { "C:\\" } else { "/" });
     let mut root_fs = MockInstallFs::new();
     let (root_homes, _) =
         install_homes_with(&root_path, cfg!(windows), cfg!(windows), &mut root_fs);
@@ -454,4 +454,61 @@ fn install_homes_handles_drive_root_leading_slash_and_unc_parent_hops() {
         &mut unc_hop_fs,
     );
     assert!(!unc_homes.contains(&PathBuf::from(r"\\attacker\share")));
+}
+
+#[test]
+fn install_homes_handles_root_parent_without_profiles_match() {
+    let mut fs = MockInstallFs::new();
+    let drive_root = PathBuf::from("C:\\");
+    let work = PathBuf::from(r"C:\work");
+    fs.chains
+        .insert(drive_root.clone(), (vec![drive_root], false));
+    fs.chains.insert(work.clone(), (vec![work.clone()], false));
+    let (homes, _) = install_homes_with(&work, true, true, &mut fs);
+    assert!(homes.contains(&work));
+    assert!(!homes.contains(&PathBuf::from(r"C:\profiles\other")));
+}
+
+#[test]
+fn unreadable_profile_skips_unrelated_and_unsafe_traversed_links() {
+    struct LinkMapFs(std::collections::HashMap<PathBuf, PathBuf>);
+    impl ChainFs for LinkMapFs {
+        fn read_link(&mut self, path: &Path) -> std::io::Result<PathBuf> {
+            self.0
+                .get(path)
+                .cloned()
+                .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no link"))
+        }
+        fn canonicalize(&mut self, path: &Path) -> std::io::Result<PathBuf> {
+            Ok(path.to_path_buf())
+        }
+    }
+    let win = cfg!(windows);
+    let root = PathBuf::from(if win { r"C:\root" } else { "/root" });
+    let profiles = root.join("profiles");
+    let unrelated_link = root.join("other").join("sym");
+    let bad_nt_link = profiles.join("bad-nt");
+    let mut fs = LinkMapFs(std::collections::HashMap::from([(
+        bad_nt_link.clone(),
+        PathBuf::from(r"\??\C:\evil"),
+    )]));
+    let guard = ReadSafetyGuard {
+        windows: win,
+        fold_case: win,
+        hub_bases: vec![],
+        credential_bases: vec![],
+        unreadable_profile_roots: vec![deny_key(&profiles, win, win)],
+    };
+    let (mut hops_left, mut cache) = (MAX_SYMLINK_HOPS, std::collections::HashMap::new());
+    let mut budget = ResolveBudget {
+        hops_left: &mut hops_left,
+        link_cache: &mut cache,
+        fs: &mut fs,
+    };
+    let (matched, bases, hit_limit) = guard.matches_unreadable_profile_with(
+        &[root.join("other").join("notes.txt")],
+        &[unrelated_link, bad_nt_link],
+        &mut budget,
+    );
+    assert!(!matched && !hit_limit && bases.is_empty());
 }

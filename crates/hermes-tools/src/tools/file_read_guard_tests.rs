@@ -2,6 +2,8 @@ use super::*;
 use hermes_core::{AgentError, CommandOutput};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[path = "file_read_guard_unc_symlink_tests.rs"]
+mod unc_symlink_tests;
 #[path = "file_read_guard_unc_tests.rs"]
 mod unc_tests;
 
@@ -406,4 +408,25 @@ fn directory_listing_escapes_control_characters_in_header_path() {
         "{listing}"
     );
     assert!(rows[1].ends_with("  a.txt"), "{listing}");
+}
+
+fn run_local_backend_read(vars: &[(&str, Option<&Path>)], path: &str) -> Result<String, ToolError> {
+    let mut env = vars.to_vec();
+    if !env.iter().any(|(key, _)| *key == "TERMINAL_BACKEND") {
+        env.push(("TERMINAL_BACKEND", None));
+    }
+    crate::test_env::with_env(&env, || {
+        let backend = Arc::new(hermes_environments::LocalBackend::new_with_shell_init(
+            30,
+            100_000,
+            vec![],
+            false,
+            vec![],
+        ));
+        let handler = ReadFileHandler::new(backend);
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime")
+            .block_on(handler.execute(json!({ "path": path })))
+    })
 }
