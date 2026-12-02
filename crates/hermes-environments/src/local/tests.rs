@@ -2504,3 +2504,60 @@ fn background_sessions_release_stdin_and_fds_on_exit() {
         );
     });
 }
+
+#[tokio::test]
+async fn test_write_process_stdin_after_close_returns_error() {
+    let backend = clean_test_backend();
+    let started = backend
+        .execute_command("sleep 10", Some(10), None, true, false)
+        .await
+        .unwrap();
+    let session_id = started_session_id(&started);
+    let close = backend.close_process_stdin(&session_id).await.unwrap();
+    assert_eq!(close["status"], "ok", "{close}");
+    assert_eq!(close["closed"], true, "{close}");
+
+    let write = backend
+        .write_process_stdin(&session_id, "after-close\n")
+        .await
+        .unwrap();
+    assert_eq!(write["status"], "error", "{write}");
+    assert_eq!(
+        write["error"], "Process stdin not available (stdin closed)",
+        "{write}"
+    );
+    let killed = backend.kill_process(&session_id).await.unwrap();
+    assert_eq!(killed["status"], "killed", "{killed}");
+}
+
+#[tokio::test]
+async fn test_foreground_stdin_write_error_terminates_child() {
+    let dir = tempdir().unwrap();
+    let marker = dir.path().join("survivor");
+    let ready = marker.with_extension("ready");
+    let marker_slash = marker.to_string_lossy().replace('\\', "/");
+    let ready_slash = ready.to_string_lossy().replace('\\', "/");
+    let command = format!(
+        "sh -c 'trap \"\" TERM; : > \"{ready_slash}\"; sleep 2; echo survived > \"{marker_slash}\"' </dev/null >/dev/null 2>&1 & while [ ! -f \"{ready_slash}\" ]; do sleep 0.01; done; exit 0"
+    );
+    let backend = clean_test_backend();
+    let payload = "x".repeat(512 * 1024);
+    let started = std::time::Instant::now();
+    let result = backend
+        .execute_command_with_stdin(&command, Some(10), None, false, false, Some(&payload))
+        .await;
+    let elapsed = started.elapsed();
+
+    assert!(matches!(result, Err(AgentError::Io(_))), "{result:?}");
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "child survived early stdin write error: {elapsed:?}"
+    );
+    assert!(ready.exists(), "grandchild never started before shell exit");
+    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+    assert!(
+        !marker.exists(),
+        "descendant survived foreground stdin write error and wrote {}",
+        marker.display()
+    );
+}

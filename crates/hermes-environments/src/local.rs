@@ -524,12 +524,12 @@ impl LocalBackend {
         mut stdin_guard: tokio::sync::OwnedMutexGuard<Option<ProcessStdin>>,
         write_id: String,
         bytes: Vec<u8>,
-    ) -> JoinHandle<Result<(), AgentError>> {
+    ) -> JoinHandle<Result<bool, AgentError>> {
         // Run the write transaction in a task that owns `stdin_guard` so
         // caller cancellation cannot unlock `session.stdin` mid-write.
         tokio::spawn(async move {
             let Some(stdin) = stdin_guard.as_mut() else {
-                return Ok(());
+                return Ok(false);
             };
             match stdin {
                 ProcessStdin::Pipe(stdin) => {
@@ -539,13 +539,16 @@ impl LocalBackend {
                         &format!("Failed writing stdin for {write_id}"),
                         &format!("Failed flushing stdin for {write_id}"),
                     )
-                    .await
+                    .await?;
                 }
                 #[cfg(target_os = "macos")]
-                ProcessStdin::Pty(stdin) => stdin.write_all(&bytes).await.map_err(|e| {
-                    AgentError::Io(format!("Failed writing stdin for {write_id}: {e}"))
-                }),
+                ProcessStdin::Pty(stdin) => {
+                    stdin.write_all(&bytes).await.map_err(|e| {
+                        AgentError::Io(format!("Failed writing stdin for {write_id}: {e}"))
+                    })?;
+                }
             }
+            Ok(true)
         })
     }
 
@@ -619,23 +622,22 @@ impl LocalBackend {
         timeout_msg: String,
     ) -> Result<CommandOutput, AgentError> {
         let (stdout_task, stderr_task) = readers;
-        match wait_result {
+        let err = match wait_result {
             Ok(Ok(status)) => {
                 Self::finish_or_abort_readers(stdout_task, stderr_task).await;
                 child_guard.disarm();
-                Ok(CommandOutput {
+                return Ok(CommandOutput {
                     exit_code: status.code().unwrap_or(-1),
                     stdout: Self::decode_output(stdout),
                     stderr: Self::decode_output(stderr),
-                })
+                });
             }
-            Ok(Err(err)) => Err(err),
-            Err(_) => {
-                child_guard.terminate().await;
-                Self::finish_or_abort_readers(stdout_task, stderr_task).await;
-                Err(AgentError::Timeout(timeout_msg))
-            }
-        }
+            Ok(Err(err)) => err,
+            Err(_) => AgentError::Timeout(timeout_msg),
+        };
+        child_guard.terminate().await;
+        Self::finish_or_abort_readers(stdout_task, stderr_task).await;
+        Err(err)
     }
 
     async fn collect_foreground_child(
@@ -1207,18 +1209,18 @@ impl TerminalBackend for LocalBackend {
             }));
         }
         let stdin_guard = Arc::clone(&session.stdin).lock_owned().await;
-        if stdin_guard.is_none() {
+        let bytes = data.as_bytes().to_vec();
+        let bytes_len = bytes.len();
+        let writing = Self::spawn_stdin_write(stdin_guard, session_id.to_string(), bytes);
+        let wrote = writing
+            .await
+            .map_err(|e| AgentError::Io(format!("Failed writing stdin for {session_id}: {e}")))??;
+        if !wrote {
             return Ok(json!({
                 "status": "error",
                 "error": "Process stdin not available (stdin closed)"
             }));
         }
-        let bytes = data.as_bytes().to_vec();
-        let bytes_len = bytes.len();
-        let writing = Self::spawn_stdin_write(stdin_guard, session_id.to_string(), bytes);
-        writing
-            .await
-            .map_err(|e| AgentError::Io(format!("Failed writing stdin for {session_id}: {e}")))??;
         Ok(json!({
             "status": "ok",
             "bytes_written": bytes_len
