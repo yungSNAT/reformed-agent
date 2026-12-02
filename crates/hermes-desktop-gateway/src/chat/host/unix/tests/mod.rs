@@ -11,11 +11,12 @@ use tokio::process::Command;
 use super::complete::{items_in, open_root};
 use super::supervise::{kept_env, supervise, Ended, Slot, RUNNING};
 #[cfg(target_os = "linux")]
-use super::supervise::{kill_pidfd, open_pidfd};
+use super::sweep::{kill_pidfd, open_pidfd};
 use super::{allowed, run_cli};
 use crate::chat::Chat;
 
 mod edge;
+mod redact_polling;
 mod security;
 
 fn items(root: &Path, word: &str) -> Vec<Value> {
@@ -73,6 +74,8 @@ fn context_words_tag_files_and_folders_and_a_bare_at_gives_the_hints() {
     std::fs::write(root.join("dev.md"), "").unwrap();
     assert_eq!(texts(&items(root, "@"))[0], "@diff");
     assert_eq!(texts(&items(root, "@d")), ["@file:dev.md", "@folder:docs/"]);
+    assert_eq!(texts(&items(root, "@file")), ["@file:dev.md"]);
+    assert_eq!(texts(&items(root, "@folder")), ["@folder:docs/"]);
     assert_eq!(texts(&items(root, "@folder:")), ["@folder:docs/"]);
     assert_eq!(
         texts(&items(root, "@/d")),

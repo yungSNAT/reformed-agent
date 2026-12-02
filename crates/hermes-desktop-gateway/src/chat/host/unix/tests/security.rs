@@ -106,7 +106,7 @@ fn spawn_sleep() -> ChildGuard {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_pidfd_sweep_never_signals_a_replaced_or_foreign_session_process() {
-    use super::super::supervise::{
+    use super::super::sweep::{
         kill_pidfd, kill_pinned_if_in_session, open_pidfd, pid_live_in_session_at,
     };
 
@@ -159,7 +159,7 @@ fn a_pidfd_sweep_never_signals_a_replaced_or_foreign_session_process() {
 #[cfg(target_os = "linux")]
 #[test]
 fn non_utf8_comm_and_zombie_leader_with_live_thread_are_detected() {
-    use super::super::supervise::{pid_live_in_session_at, sweep_proc_dir};
+    use super::super::sweep::{pid_live_in_session_at, sweep_proc_dir};
 
     let proc_root = tempfile::tempdir().unwrap();
     std::fs::create_dir(proc_root.path().join("self")).unwrap();
@@ -208,7 +208,7 @@ fn non_utf8_comm_and_zombie_leader_with_live_thread_are_detected() {
 #[cfg(target_os = "linux")]
 #[test]
 fn cleanup_errors_distinguish_esrch_from_real_failures() {
-    use super::super::supervise::{
+    use super::super::sweep::{
         kill_pinned_if_in_session, open_pidfd, sweep_proc_dir, sweep_session_passes,
     };
     use std::io;
@@ -257,7 +257,7 @@ fn cleanup_errors_distinguish_esrch_from_real_failures() {
 #[cfg(target_os = "linux")]
 #[test]
 fn proc_edge_cases_are_handled() {
-    use super::super::supervise::{pid_live_in_session_at, sweep_proc_dir};
+    use super::super::sweep::{pid_live_in_session_at, sweep_proc_dir};
 
     let root = tempfile::tempdir().unwrap();
     let empty_pid = root.path().join("10");
@@ -299,7 +299,7 @@ fn proc_edge_cases_are_handled() {
 #[cfg(target_os = "linux")]
 #[test]
 fn pidfd_and_dir_entry_errors_are_surfaced() {
-    use super::super::supervise::{kill_pidfd, next_dir_entry, pidfd_open_result};
+    use super::super::sweep::{kill_pidfd, next_dir_entry, pidfd_open_result};
     use std::io;
     use std::os::unix::net::UnixStream;
 

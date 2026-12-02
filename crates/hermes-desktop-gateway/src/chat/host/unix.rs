@@ -13,7 +13,10 @@ use super::{text, RpcError, NOT_AVAILABLE};
 use crate::chat::{Chat, Request};
 
 mod complete;
+mod redact;
 mod supervise;
+#[cfg(target_os = "linux")]
+mod sweep;
 #[cfg(test)]
 mod tests;
 
