@@ -883,6 +883,20 @@
         .await;
         assert!(matches!(invalid, Err(AgentError::Config(message)) if message == "Invalid value 'many' (expected positive integer)."));
         assert_eq!(std::fs::read(&file).unwrap(), saved);
+
+        std::fs::create_dir(home.join(".git")).unwrap();
+        let project_dir = home.join(".hermes-ultra");
+        std::fs::write(&project_dir, b"existing file").unwrap();
+        let result = handle_slash_command(
+            &mut app,
+            "/compress",
+            &["rules", "set", "project", "assistant_lines", "200"],
+        )
+        .await;
+        assert!(matches!(result, Err(AgentError::Io(message))
+            if message.starts_with("Failed to create ") && message.contains(".hermes-ultra")));
+        assert_eq!(std::fs::read(&project_dir).unwrap(), b"existing file");
+        assert_eq!(std::fs::read(&file).unwrap(), saved);
     }
 
     #[tokio::test]
