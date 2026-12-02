@@ -236,7 +236,7 @@ where
 
 async fn finish_run_exited<K, W>(
     slot: Slot,
-    (stdout, stderr, stop): StreamHandles,
+    streams: StreamHandles,
     grace: Duration,
     kill_fut: K,
     wait_child: W,
@@ -245,6 +245,7 @@ where
     K: Future<Output = Result<(), String>> + Send + 'static,
     W: Future<Output = std::io::Result<ExitStatus>> + Send + 'static,
 {
+    let (stdout, stderr, stop) = streams;
     let (tx, rx) = oneshot::channel();
     tokio::spawn(async move {
         let kill_res = kill_fut.await;
@@ -279,7 +280,7 @@ async fn finish_run_aborted<K, W>(
     wait_res: WaitResult,
     waiter: WaitHandle,
     slot: Slot,
-    (stdout, stderr, stop): StreamHandles,
+    streams: StreamHandles,
     grace: Duration,
     kill_fut: K,
     wait_child: W,
@@ -288,6 +289,7 @@ where
     K: Future<Output = Result<(), String>> + Send + 'static,
     W: Future<Output = std::io::Result<ExitStatus>> + Send + 'static,
 {
+    let (stdout, stderr, stop) = streams;
     stdout.abort();
     stderr.abort();
     drop(stop);

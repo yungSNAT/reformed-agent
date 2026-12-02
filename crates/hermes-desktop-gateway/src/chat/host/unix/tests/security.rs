@@ -393,6 +393,50 @@ fn wait_for_zombie_leader(info_path: &std::path::Path) -> (i32, String) {
 }
 
 #[cfg(target_os = "linux")]
+const ZOMBIE_LEADER_C: &str = concat!(
+    "#define _GNU_SOURCE\n",
+    "#include <pthread.h>\n",
+    "#include <stdio.h>\n",
+    "#include <stdlib.h>\n",
+    "#include <string.h>\n",
+    "#include <sys/syscall.h>\n",
+    "#include <unistd.h>\n",
+    "static int pfd[2];\n",
+    "static void *worker(void *arg) {\n",
+    "    char ch = 1;\n",
+    "    (void)arg;\n",
+    "    if (write(pfd[1], &ch, 1) != 1) return NULL;\n",
+    "    sleep(30);\n",
+    "    return NULL;\n",
+    "}\n",
+    "int main(int argc, char **argv) {\n",
+    "    pthread_t th;\n",
+    "    char ch;\n",
+    "    size_t len;\n",
+    "    char *tmp;\n",
+    "    FILE *fp;\n",
+    "    if (argc < 2 || pipe(pfd) != 0) return 1;\n",
+    "    if (pthread_create(&th, NULL, worker, NULL) != 0) return 1;\n",
+    "    if (read(pfd[0], &ch, 1) != 1) return 1;\n",
+    "    len = strlen(argv[1]);\n",
+    "    tmp = malloc(len + 5);\n",
+    "    if (!tmp) return 1;\n",
+    "    memcpy(tmp, argv[1], len);\n",
+    "    memcpy(tmp + len, \".tmp\", 5);\n",
+    "    fp = fopen(tmp, \"w\");\n",
+    "    if (!fp) { free(tmp); return 1; }\n",
+    "    if (fprintf(fp, \"%d %d\\n\", (int)getpid(), (int)getsid(0)) < 0 || fclose(fp) != 0) {\n",
+    "        free(tmp);\n",
+    "        return 1;\n",
+    "    }\n",
+    "    if (rename(tmp, argv[1]) != 0) { free(tmp); return 1; }\n",
+    "    free(tmp);\n",
+    "    syscall(SYS_exit, 0);\n",
+    "    return 0;\n",
+    "}\n",
+);
+
+#[cfg(target_os = "linux")]
 #[test]
 fn real_multithreaded_zombie_leader_with_live_thread_is_detected() {
     use super::super::sweep::{kill_pidfd, open_pidfd, pid_live_in_session_at};
@@ -400,20 +444,17 @@ fn real_multithreaded_zombie_leader_with_live_thread_is_detected() {
 
     let dir = tempfile::tempdir().unwrap();
     let info_path = dir.path().join("leader");
-    let script = concat!(
-        "import ctypes, os, sys, threading, time\n",
-        "ready = threading.Event()\n",
-        "def worker():\n",
-        "    ready.set()\n",
-        "    time.sleep(30)\n",
-        "threading.Thread(target=worker).start()\n",
-        "ready.wait()\n",
-        "open(sys.argv[2] + '.tmp', 'w').write(f'{os.getpid()} {os.getsid(0)}')\n",
-        "os.replace(sys.argv[2] + '.tmp', sys.argv[2])\n",
-        "ctypes.CDLL(None).syscall(int(sys.argv[1]), 0)\n",
-    );
-    let child = std::process::Command::new("python3")
-        .args(["-c", script, &libc::SYS_exit.to_string()])
+    let src_path = dir.path().join("zombie_leader.c");
+    let bin_path = dir.path().join("zombie_leader");
+    std::fs::write(&src_path, ZOMBIE_LEADER_C).unwrap();
+    let status = std::process::Command::new("cc")
+        .args(["-Wall", "-Wextra", "-Werror", "-pthread", "-o"])
+        .arg(&bin_path)
+        .arg(&src_path)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let child = std::process::Command::new(&bin_path)
         .arg(&info_path)
         .spawn()
         .unwrap();
