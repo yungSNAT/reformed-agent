@@ -50,6 +50,15 @@ fn listed_profile_enforces_yaml_before_yml_without_fallback() {
     assert!(!allowed(home.path(), &del("dangle")));
     assert!(!allowed(home.path(), &del("folder")));
     assert!(allowed(home.path(), &del("only")));
+
+    // SAFETY: geteuid takes no arguments and touches no memory.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    if unsafe { libc::geteuid() != 0 } {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&profiles, std::fs::Permissions::from_mode(0o444)).unwrap();
+        assert!(!allowed(home.path(), &del("only")));
+        std::fs::set_permissions(&profiles, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
 }
 
 /// S2: renaming the root directory and replacing its pathname with a symlink must never list
@@ -153,6 +162,7 @@ fn non_utf8_comm_and_zombie_leader_with_live_thread_are_detected() {
     use super::super::supervise::{pid_live_in_session_at, sweep_proc_dir};
 
     let proc_root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(proc_root.path().join("self")).unwrap();
     let non_utf8 = proc_root.path().join("100");
     std::fs::create_dir(&non_utf8).unwrap();
     std::fs::write(
@@ -242,4 +252,67 @@ fn cleanup_errors_distinguish_esrch_from_real_failures() {
     .unwrap_err();
     assert_eq!(calls, 10);
     assert!(err.contains("10 passes"), "{err}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn proc_edge_cases_are_handled() {
+    use super::super::supervise::{pid_live_in_session_at, sweep_proc_dir};
+
+    let root = tempfile::tempdir().unwrap();
+    let empty_pid = root.path().join("10");
+    std::fs::create_dir(&empty_pid).unwrap();
+    assert!(!pid_live_in_session_at(&empty_pid, b"42").unwrap());
+
+    let dir_stat = root.path().join("11");
+    std::fs::create_dir_all(dir_stat.join("stat")).unwrap();
+    assert!(pid_live_in_session_at(&dir_stat, b"42").is_err());
+
+    let bad_stat = root.path().join("12");
+    std::fs::create_dir(&bad_stat).unwrap();
+    std::fs::write(bad_stat.join("stat"), b"12 bad").unwrap();
+    assert!(!pid_live_in_session_at(&bad_stat, b"42").unwrap());
+
+    let other_sess = root.path().join("13");
+    std::fs::create_dir(&other_sess).unwrap();
+    std::fs::write(other_sess.join("stat"), b"13 (x) S 1 1 99 0\n").unwrap();
+    assert!(!pid_live_in_session_at(&other_sess, b"42").unwrap());
+
+    let no_task = root.path().join("14");
+    std::fs::create_dir(&no_task).unwrap();
+    std::fs::write(no_task.join("stat"), b"14 (x) Z 1 1 42 0\n").unwrap();
+    assert!(!pid_live_in_session_at(&no_task, b"42").unwrap());
+
+    let file_task = root.path().join("15");
+    std::fs::create_dir(&file_task).unwrap();
+    std::fs::write(file_task.join("stat"), b"15 (x) Z 1 1 42 0\n").unwrap();
+    std::fs::write(file_task.join("task"), b"not-a-dir").unwrap();
+    assert!(pid_live_in_session_at(&file_task, b"42").is_err());
+
+    let missing_tstat = root.path().join("16");
+    std::fs::create_dir_all(missing_tstat.join("task/99")).unwrap();
+    std::fs::write(missing_tstat.join("stat"), b"16 (x) Z 1 1 42 0\n").unwrap();
+    assert!(!pid_live_in_session_at(&missing_tstat, b"42").unwrap());
+    assert_eq!(sweep_proc_dir(&empty_pid, 42, |_, _| Ok(false)).unwrap(), 0);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn pidfd_and_dir_entry_errors_are_surfaced() {
+    use super::super::supervise::{kill_pidfd, next_dir_entry, pidfd_open_result};
+    use std::io;
+    use std::os::unix::net::UnixStream;
+
+    let root = tempfile::tempdir().unwrap();
+    assert!(next_dir_entry(Err(io::Error::other("io")), root.path()).is_err());
+    assert!(
+        pidfd_open_result(-1, io::Error::from_raw_os_error(libc::ESRCH))
+            .unwrap()
+            .is_none()
+    );
+    assert!(pidfd_open_result(-1, io::Error::from_raw_os_error(libc::EPERM)).is_err());
+
+    let (sock, _) = UnixStream::pair().unwrap();
+    let non_pidfd: OwnedFd = sock.into();
+    assert!(kill_pidfd(&non_pidfd).is_err());
 }

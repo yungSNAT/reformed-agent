@@ -326,10 +326,6 @@ impl Escaped {
     fn track(&mut self, pid: i32) {
         self.0.push(pid);
     }
-
-    fn clear(&mut self) {
-        self.0.clear();
-    }
 }
 
 #[cfg(not(target_os = "linux"))]

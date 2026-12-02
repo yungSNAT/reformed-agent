@@ -170,6 +170,7 @@ fn parse_word(context: bool, query: &str) -> Option<(&str, Vec<&str>, &str)> {
 /// Upstream's listing (`_dir_listing_items`) confined to the pinned `root` descriptor: a word
 /// naming an absolute path, `~`, a drive or a `..` component lists nothing, and each folder on
 /// the way is opened from its parent's handle without following a link.
+#[cfg(test)]
 pub(super) fn items_in(root: BorrowedFd<'_>, word: &str) -> Vec<Value> {
     items_in_cancellable(root, word, &AtomicBool::new(false))
 }
@@ -210,9 +211,6 @@ pub(super) fn items_in_cancellable(
     let typed_lower = typed.to_lowercase();
     let mut items = Vec::new();
     for (name, is_dir) in entries {
-        if cancel.load(Ordering::Relaxed) {
-            return Vec::new();
-        }
         if !include_entry(&name, is_dir, typed, &typed_lower, context, tag) {
             continue;
         }
@@ -261,9 +259,6 @@ fn entry_item(
 /// `root` descriptor and opening each part with `O_NOFOLLOW`, so a link anywhere on the way
 /// lists nothing. A link inside the folder is listed as a plain entry and not followed.
 fn list(root: BorrowedFd<'_>, parts: &[&str], cancel: &AtomicBool) -> Option<Vec<(String, bool)>> {
-    if cancel.load(Ordering::Relaxed) {
-        return None;
-    }
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
     let mut dir = openat(root, ".", flags, Mode::empty()).ok()?;
     for part in parts {
@@ -283,9 +278,6 @@ pub(super) fn read_dir_entries(
     let mut entries = Vec::new();
     let reader = Dir::read_from(dir).ok()?;
     for entry in reader.take(MAX_ENTRIES) {
-        if cancel.load(Ordering::Relaxed) {
-            return None;
-        }
         on_entry();
         if cancel.load(Ordering::Relaxed) {
             return None;

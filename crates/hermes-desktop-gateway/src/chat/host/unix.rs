@@ -239,7 +239,11 @@ async fn run_cli(
     let mut child = Command::new(program);
     child.args(argv);
     child.env("HERMES_HOME", &chat.home);
-    match supervise(child, folder()?, limit, slot).await {
+    cli_reply(supervise(child, folder()?, limit, slot).await)
+}
+
+fn cli_reply(ended: Ended) -> Result<Value, RpcError> {
+    match ended {
         Ended::Exited {
             stdout,
             stderr,

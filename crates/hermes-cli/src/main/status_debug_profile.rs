@@ -879,25 +879,25 @@ fn resolve_regular_profile_filename(
 }
 
 #[cfg(unix)]
-async fn delete_profile_file(
+async fn delete_profile_file_with<F, Fut>(
     profiles_dir: &Path,
     requested: &str,
     resolved: &str,
-    yes: bool,
-) -> Result<Option<PathBuf>, AgentError> {
+    confirm: F,
+) -> Result<Option<PathBuf>, AgentError>
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = Result<bool, AgentError>>,
+{
     let dir = open_profiles_dir_nofollow(profiles_dir, requested, resolved)?;
     let filename = resolve_regular_profile_filename(&dir, profiles_dir, requested, resolved)?;
     let display_path = profiles_dir.join(&filename);
-    if !yes
-        && !prompt_yes_no(
-            &format!(
-                "Delete profile '{}' ({})?",
-                resolved,
-                display_path.display()
-            ),
-            false,
-        )
-        .await?
+    if !confirm(format!(
+        "Delete profile '{}' ({})?",
+        resolved,
+        display_path.display()
+    ))
+    .await?
     {
         println!("Aborted.");
         return Ok(None);
@@ -912,6 +912,23 @@ async fn delete_profile_file(
     rustix::fs::unlinkat(&dir, &verified, rustix::fs::AtFlags::empty())
         .map_err(|e| AgentError::Io(format!("remove {}: {}", display_path.display(), e)))?;
     Ok(Some(display_path))
+}
+
+#[cfg(unix)]
+async fn delete_profile_file(
+    profiles_dir: &Path,
+    requested: &str,
+    resolved: &str,
+    yes: bool,
+) -> Result<Option<PathBuf>, AgentError> {
+    delete_profile_file_with(profiles_dir, requested, resolved, |prompt| async move {
+        if yes {
+            Ok(true)
+        } else {
+            prompt_yes_no(&prompt, false).await
+        }
+    })
+    .await
 }
 
 #[cfg(not(unix))]

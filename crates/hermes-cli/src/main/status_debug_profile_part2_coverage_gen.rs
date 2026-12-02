@@ -134,6 +134,93 @@ async fn profile_delete_refuses_non_regular_target_and_allows_regular_yml() {
 }
 
 #[tokio::test]
+async fn profile_delete_rejects_invalid_name_and_aborts_without_yes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let err = config_err(
+        profile(
+            tmp.path(),
+            "delete",
+            ProfileArgs {
+                name: s("../evil"),
+                yes: true,
+                ..Default::default()
+            },
+        )
+        .await,
+    );
+    assert!(err.contains("Invalid profile name"), "{err}");
+
+    write_profile(tmp.path(), "stay", "name: stay\n");
+    let err = config_err(
+        profile(
+            tmp.path(),
+            "delete",
+            ProfileArgs {
+                name: s("ghost"),
+                yes: true,
+                ..Default::default()
+            },
+        )
+        .await,
+    );
+    assert!(err.contains("not found"), "{err}");
+    if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        profile(
+            tmp.path(),
+            "delete",
+            ProfileArgs {
+                name: s("stay"),
+                yes: false,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(pdir(tmp.path()).join("stay.yaml").exists());
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn profile_delete_surfaces_io_errors_and_prompt_swap_race() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(pdir(tmp.path())).unwrap();
+    let yml = pdir(tmp.path()).join("swap.yml");
+    std::fs::write(&yml, "name: swap\n").unwrap();
+
+    let err = delete_profile_file_with(&pdir(tmp.path()), "swap", "swap", |_| async {
+        std::fs::write(pdir(tmp.path()).join("swap.yaml"), "name: swap\n").unwrap();
+        Ok(true)
+    })
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("changed before deletion"), "{err}");
+
+    let aborted =
+        delete_profile_file_with(&pdir(tmp.path()), "swap", "swap", |_| async { Ok(false) })
+            .await
+            .unwrap();
+    assert_eq!(aborted, None);
+
+    // SAFETY: geteuid takes no arguments and touches no memory.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    if unsafe { libc::geteuid() == 0 } {
+        return;
+    }
+    let dir = pdir(tmp.path());
+    for (mode, needle) in [(0o555, "remove "), (0o444, "stat "), (0o000, "open ")] {
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        let err = delete_profile_file(&dir, "swap", "swap", true)
+            .await
+            .unwrap_err();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(err.to_string().contains(needle), "mode {mode:o}: {err}");
+    }
+}
+
+#[tokio::test]
 async fn profile_alias_paths() {
     let tmp = tempfile::tempdir().unwrap();
     let m = config_err(
