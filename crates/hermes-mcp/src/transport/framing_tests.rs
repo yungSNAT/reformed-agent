@@ -111,6 +111,64 @@ async fn a_json_line_under_header_framing_names_the_mode() {
 }
 
 #[tokio::test]
+async fn header_framing_reports_invalid_lengths_and_json() {
+    for (mut frame, expected) in [
+        (
+            b"Content-Length: unknown\r\n\r\n".as_slice(),
+            "Invalid Content-Length:",
+        ),
+        (
+            b"Content-Type: application/json\r\n\r\n".as_slice(),
+            "Missing Content-Length header",
+        ),
+        (
+            b"Content-Length: 1\r\n\r\n{".as_slice(),
+            "JSON parse error:",
+        ),
+    ] {
+        let error = read_content_length_message(&mut frame, 64)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&error, McpError::Protocol { code: -32700, message } if message.starts_with(expected)),
+            "expected {expected:?}, got {error}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn stdio_framing_reports_disconnects_during_a_message() {
+    let mut header = b"Content-Length: 8".as_slice();
+    assert!(matches!(
+        read_content_length_message(&mut header, 64).await,
+        Err(McpError::ConnectionClosed)
+    ));
+    let mut body = b"Content-Length: 8\r\n\r\n{".as_slice();
+    assert!(matches!(
+        read_content_length_message(&mut body, 64).await,
+        Err(McpError::ConnectionError(message)) if message.starts_with("Read body failed:")
+    ));
+    let mut line = br#"{"id":1}"#.as_slice();
+    assert!(matches!(
+        read_stdio_line(&mut line, &mut Vec::new(), 64).await,
+        Err(McpError::ConnectionClosed)
+    ));
+}
+
+#[tokio::test]
+async fn framing_detection_keeps_the_message_after_leading_whitespace() {
+    let mut reader = BufReader::with_capacity(2, b"  \r\n{\"id\":1}\n".as_slice());
+    assert_eq!(
+        sniff_content_length_framing(&mut reader).await.unwrap(),
+        Some(false)
+    );
+    let message = read_stdio_line(&mut reader, &mut Vec::new(), 64)
+        .await
+        .unwrap();
+    assert_eq!(message["id"], 1);
+}
+
+#[tokio::test]
 async fn header_framing_caps_a_header_line_and_the_header_count() {
     let (mut writer, reader) = duplex(1 << 16);
     let mut reader = BufReader::new(reader);
@@ -189,7 +247,6 @@ mod processes {
     use super::*;
     use crate::{McpClient, McpServerConfig};
     use hermes_core::mcp::McpStdioMode;
-    use std::os::unix::fs::PermissionsExt;
 
     /// Replies to initialize and tools/list, one JSON message per line; a line
     /// it cannot parse gets a parse error, as SDK servers answer.
@@ -235,10 +292,28 @@ while IFS= read -r header; do
 done
 "#;
 
+    /// Writes the script through a child `sh`, so this process never holds a
+    /// write handle to it. A handle held here is copied into any child another
+    /// test thread forks meanwhile, and running the script whilst that copy is
+    /// open fails with ETXTBSY ('Text file busy').
     fn script(dir: &tempfile::TempDir, name: &str, body: &str) -> String {
+        use std::io::Write;
         let path = dir.path().join(name);
-        std::fs::write(&path, body).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut child = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(r#"cat > "$1" && chmod 700 "$1""#)
+            .arg("sh")
+            .arg(&path)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(body.as_bytes())
+            .unwrap();
+        assert!(child.wait().unwrap().success());
         path.to_string_lossy().into_owned()
     }
 

@@ -3,6 +3,7 @@
 use async_trait::async_trait;
 use tokio::process::Command as TokioCommand;
 
+use crate::shell::{bounded, output_with_stdin, quote_path, read_command, write_command};
 use hermes_core::{subprocess::CommandNoWindowExt, AgentError, CommandOutput, TerminalBackend};
 
 /// A [`TerminalBackend`] that runs commands inside a Singularity (Apptainer) container.
@@ -90,7 +91,8 @@ impl SingularityBackend {
         }
     }
 
-    /// Build the common singularity exec arguments.
+    /// Build the common singularity exec arguments, up to and including the
+    /// image, followed by `sh -c <script>`.
     fn build_exec_args(&self, workdir: Option<&str>) -> Result<Vec<String>, AgentError> {
         let mut args = vec!["exec".to_string()];
 
@@ -106,10 +108,23 @@ impl SingularityBackend {
             args.push(dir.to_string());
         }
 
-        // Add the image
+        // Add the image; `--` keeps one that begins with `-` from being read as an option.
+        args.push("--".to_string());
         args.push(self.image_path()?.to_string());
 
         Ok(args)
+    }
+
+    /// The runtime running `script` with `sh -c` in the image, killed when
+    /// dropped, as a timeout drops it.
+    fn sh_command(&self, workdir: Option<&str>, script: &str) -> Result<TokioCommand, AgentError> {
+        let mut command = TokioCommand::new(self.binary());
+        command
+            .args(self.build_exec_args(workdir)?)
+            .args(["sh", "-c", script])
+            .kill_on_drop(true)
+            .suppress_windows_console();
+        Ok(command)
     }
 }
 
@@ -124,25 +139,12 @@ impl TerminalBackend for SingularityBackend {
         _pty: bool,
     ) -> Result<CommandOutput, AgentError> {
         let timeout_secs = timeout.unwrap_or(self.default_timeout);
+        let mut cmd = self.sh_command(workdir, command)?;
+        if background {
+            cmd.stdin(std::process::Stdio::null());
+        }
 
-        let mut args = self.build_exec_args(workdir)?;
-
-        // Add the command to execute
-        args.push("sh".to_string());
-        args.push("-c".to_string());
-        args.push(command.to_string());
-
-        let binary = self.binary().to_string();
-
-        let result = tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), async {
-            let mut cmd = TokioCommand::new(&binary);
-            cmd.args(&args);
-
-            if background {
-                cmd.stdin(std::process::Stdio::null());
-            }
-            cmd.suppress_windows_console();
-
+        bounded(timeout_secs, "Singularity command", async {
             let output = cmd.output().await.map_err(|e| {
                 AgentError::Io(format!("Failed to execute singularity command: {}", e))
             })?;
@@ -156,16 +158,7 @@ impl TerminalBackend for SingularityBackend {
                 stderr,
             })
         })
-        .await;
-
-        match result {
-            Ok(Ok(output)) => Ok(output),
-            Ok(Err(e)) => Err(e),
-            Err(_) => Err(AgentError::Timeout(format!(
-                "Singularity command timed out after {} seconds",
-                timeout_secs
-            ))),
-        }
+        .await
     }
 
     async fn read_file(
@@ -174,49 +167,12 @@ impl TerminalBackend for SingularityBackend {
         offset: Option<u64>,
         limit: Option<u64>,
     ) -> Result<String, AgentError> {
-        let image = self.image_path()?;
+        let mut command = self.sh_command(None, &read_command(path, offset, limit))?;
 
-        // Build a cat/sed command inside the container
-        let inner_cmd = if offset.is_some() || limit.is_some() {
-            let start = offset.unwrap_or(0) + 1; // sed is 1-indexed
-            if let Some(lim) = limit {
-                format!(
-                    "sed -n '{},{}p' {}",
-                    start,
-                    start + lim - 1,
-                    shlex_quote_singularity(path)
-                )
-            } else {
-                format!("sed -n '{},\\$p' {}", start, shlex_quote_singularity(path))
-            }
-        } else {
-            format!("cat {}", shlex_quote_singularity(path))
-        };
-
-        let mut args = vec!["exec".to_string()];
-
-        for bind in &self.bind_paths {
-            args.push("--bind".to_string());
-            args.push(bind.clone());
-        }
-
-        args.push(image.to_string());
-        args.push("sh".to_string());
-        args.push("-c".to_string());
-        args.push(inner_cmd);
-
-        let binary = self.binary().to_string();
-        let timeout_secs = self.default_timeout;
-
-        let result = tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), async {
-            let output = TokioCommand::new(&binary)
-                .args(&args)
-                .suppress_windows_console()
-                .output()
-                .await
-                .map_err(|e| {
-                    AgentError::Io(format!("Failed to read file via singularity: {}", e))
-                })?;
+        bounded(self.default_timeout, "Singularity read_file", async {
+            let output = command.output().await.map_err(|e| {
+                AgentError::Io(format!("Failed to read file via singularity: {}", e))
+            })?;
 
             if !output.status.success() {
                 let stderr = String::from_utf8_lossy(&output.stderr);
@@ -228,142 +184,107 @@ impl TerminalBackend for SingularityBackend {
 
             Ok(String::from_utf8_lossy(&output.stdout).to_string())
         })
-        .await;
-
-        match result {
-            Ok(Ok(content)) => Ok(content),
-            Ok(Err(e)) => Err(e),
-            Err(_) => Err(AgentError::Timeout(format!(
-                "Singularity read_file timed out after {} seconds",
-                timeout_secs
-            ))),
-        }
+        .await
     }
 
     async fn write_file(&self, path: &str, content: &str) -> Result<(), AgentError> {
-        let image = self.image_path()?;
-
         // Ensure parent directory exists inside the container
         let parent_dir = std::path::Path::new(path)
             .parent()
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_default();
+        let mut mkdir = (!parent_dir.is_empty())
+            .then(|| self.sh_command(None, &format!("mkdir -p {}", quote_path(&parent_dir))))
+            .transpose()?;
+        // Send the content on stdin, so the shell in the container never parses it.
+        let mut write = self.sh_command(None, &write_command(path, content.len()))?;
 
-        if !parent_dir.is_empty() {
-            let mkdir_cmd = format!("mkdir -p {}", shlex_quote_singularity(&parent_dir));
-            let mut mkdir_args = vec!["exec".to_string()];
-            for bind in &self.bind_paths {
-                mkdir_args.push("--bind".to_string());
-                mkdir_args.push(bind.clone());
-            }
-            mkdir_args.push(image.to_string());
-            mkdir_args.push("sh".to_string());
-            mkdir_args.push("-c".to_string());
-            mkdir_args.push(mkdir_cmd);
-
-            let binary = self.binary().to_string();
-            let mkdir_output = TokioCommand::new(&binary)
-                .args(&mkdir_args)
-                .suppress_windows_console()
-                .output()
-                .await
-                .map_err(|e| {
+        bounded(self.default_timeout, "Singularity write_file", async {
+            if let Some(mkdir) = mkdir.as_mut() {
+                let mkdir_output = mkdir.output().await.map_err(|e| {
                     AgentError::Io(format!(
                         "Failed to create parent dir via singularity: {}",
                         e
                     ))
                 })?;
 
-            if !mkdir_output.status.success() {
-                let stderr = String::from_utf8_lossy(&mkdir_output.stderr);
+                if !mkdir_output.status.success() {
+                    let stderr = String::from_utf8_lossy(&mkdir_output.stderr);
+                    return Err(AgentError::Io(format!(
+                        "Failed to create parent directory '{}': {}",
+                        parent_dir, stderr
+                    )));
+                }
+            }
+
+            let output = output_with_stdin(&mut write, content.as_bytes())
+                .await
+                .map_err(|e| {
+                    AgentError::Io(format!("Failed to write file via singularity: {}", e))
+                })?;
+
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
                 return Err(AgentError::Io(format!(
-                    "Failed to create parent directory '{}': {}",
-                    parent_dir, stderr
+                    "Failed to write file '{}': {}",
+                    path, stderr
                 )));
             }
-        }
 
-        // Write content using heredoc inside the container
-        let escaped_content = content.replace('\'', "'\\''");
-        let write_cmd = format!(
-            "cat > {} << 'HERMES_EOF'\n{}\nHERMES_EOF",
-            shlex_quote_singularity(path),
-            escaped_content
-        );
-
-        let mut args = vec!["exec".to_string()];
-        for bind in &self.bind_paths {
-            args.push("--bind".to_string());
-            args.push(bind.clone());
-        }
-        args.push(image.to_string());
-        args.push("sh".to_string());
-        args.push("-c".to_string());
-        args.push(write_cmd);
-
-        let binary = self.binary().to_string();
-        let output = TokioCommand::new(&binary)
-            .args(&args)
-            .suppress_windows_console()
-            .output()
-            .await
-            .map_err(|e| AgentError::Io(format!("Failed to write file via singularity: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(AgentError::Io(format!(
-                "Failed to write file '{}': {}",
-                path, stderr
-            )));
-        }
-
-        Ok(())
+            Ok(())
+        })
+        .await
     }
 
     async fn file_exists(&self, path: &str) -> Result<bool, AgentError> {
-        let image = self.image_path()?;
+        let mut command = self.sh_command(None, &format!("test -e {}", quote_path(path)))?;
 
-        let inner_cmd = format!("test -e {}", shlex_quote_singularity(path));
-
-        let mut args = vec!["exec".to_string()];
-        for bind in &self.bind_paths {
-            args.push("--bind".to_string());
-            args.push(bind.clone());
-        }
-        args.push(image.to_string());
-        args.push("sh".to_string());
-        args.push("-c".to_string());
-        args.push(inner_cmd);
-
-        let binary = self.binary().to_string();
-        let output = TokioCommand::new(&binary)
-            .args(&args)
-            .suppress_windows_console()
-            .output()
-            .await
-            .map_err(|e| AgentError::Io(format!("Failed to check file via singularity: {}", e)))?;
-
-        Ok(output.status.success())
-    }
-}
-
-/// Simple shell quoting for Singularity paths.
-fn shlex_quote_singularity(s: &str) -> String {
-    if s.is_empty() {
-        "''".to_string()
-    } else if !s
-        .chars()
-        .any(|c| c.is_whitespace() || c == '\'' || c == '"' || c == '\\' || c == '$' || c == '`')
-    {
-        s.to_string()
-    } else {
-        format!("'{}'", s.replace('\'', "'\\''"))
+        bounded(self.default_timeout, "Singularity file_exists", async {
+            let output = command.output().await.map_err(|e| {
+                AgentError::Io(format!("Failed to check file via singularity: {}", e))
+            })?;
+            Ok(output.status.success())
+        })
+        .await
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A backend whose runtime stand-in runs its last argument, the `sh -c`
+    /// command, with a real `/bin/sh` in the returned folder. Standard input
+    /// passes through, as with `singularity exec`.
+    #[cfg(unix)]
+    fn stand_in_backend() -> (tempfile::TempDir, SingularityBackend) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let runtime = root.path().join("runtime");
+        std::fs::write(
+            &runtime,
+            r#"#!/bin/sh
+for argument do command=$argument; done
+cd "${0%/*}" || exit 90
+case $command in
+    # Only the first 3 bytes arrive, as when the connection drops.
+    *cut-short.txt*) /usr/bin/head -c 3 | /bin/sh -c "$command"; exit ;;
+    *stalled*) /bin/sleep 2; : > survived; exit 0 ;;
+esac
+exec /bin/sh -c "$command"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let backend = SingularityBackend::new(
+            Some("image.sif".to_owned()),
+            Some(runtime.to_str().unwrap().to_owned()),
+            5,
+            1 << 20,
+        );
+        (root, backend)
+    }
 
     #[test]
     fn test_singularity_backend_default() {
@@ -385,15 +306,211 @@ mod tests {
         assert!(backend.use_apptainer);
         assert_eq!(backend.binary(), "apptainer");
         assert_eq!(backend.bind_paths.len(), 2);
+        // `--` keeps an image that begins with `-` from being read as an option.
+        assert_eq!(
+            backend.build_exec_args(Some("/w")).unwrap(),
+            [
+                "exec",
+                "--bind",
+                "/data:/data",
+                "--bind",
+                "/home:/home",
+                "--pwd",
+                "/w",
+                "--",
+                "ubuntu.sif"
+            ]
+        );
     }
 
-    #[test]
-    fn test_shlex_quote_singularity() {
-        assert_eq!(shlex_quote_singularity("simple"), "simple");
-        assert_eq!(shlex_quote_singularity(""), "''");
-        assert_eq!(
-            shlex_quote_singularity("/path/with spaces"),
-            "'/path/with spaces'"
+    #[tokio::test]
+    async fn a_missing_runtime_fails_each_operation_with_its_message() {
+        let backend = SingularityBackend::new(
+            Some("image.sif".to_owned()),
+            Some("/nonexistent/hermes-runtime".to_owned()),
+            5,
+            1 << 20,
         );
+        let (command, read, write, exists) = tokio::join!(
+            backend.execute_command("true", None, None, false, false),
+            backend.read_file("f", None, None),
+            backend.write_file("f", "x"),
+            backend.file_exists("f"),
+        );
+        for (prefix, result) in [
+            ("Failed to execute singularity command: ", command.map(drop)),
+            ("Failed to read file via singularity: ", read.map(drop)),
+            ("Failed to write file via singularity: ", write),
+            ("Failed to check file via singularity: ", exists.map(drop)),
+        ] {
+            assert!(
+                matches!(&result, Err(AgentError::Io(message)) if message.starts_with(prefix)),
+                "{prefix}{result:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cut_write_leaves_the_old_file_whole() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (root, backend) = stand_in_backend();
+        let cut = root.path().join("cut-short.txt");
+        std::fs::write(&cut, "old").unwrap();
+        let failure = backend
+            .write_file("cut-short.txt", "new content")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&failure, AgentError::Io(message) if message == "Failed to write file 'cut-short.txt': only part of the content arrived\n"),
+            "{failure}"
+        );
+        assert_eq!(std::fs::read(&cut).unwrap(), b"old");
+        let left: Vec<_> = std::fs::read_dir(root.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.contains(".hermes-tmp."))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+
+        // A replaced file keeps its mode.
+        let script = root.path().join("script.sh");
+        std::fs::write(&script, "old").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o751)).unwrap();
+        backend.write_file("script.sh", "new").await.unwrap();
+        assert_eq!(std::fs::read(&script).unwrap(), b"new");
+        let mode = std::fs::metadata(&script).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o751);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn each_operation_stops_at_the_timeout_and_kills_the_runtime() {
+        let (root, backend) = stand_in_backend();
+        let backend = SingularityBackend {
+            default_timeout: 1,
+            ..backend
+        };
+        let (command, read, write, write_in_folder, exists) = tokio::join!(
+            backend.execute_command("stalled", None, None, false, false),
+            backend.read_file("stalled.txt", None, None),
+            backend.write_file("stalled.txt", "x"),
+            backend.write_file("stalled/x.txt", "x"),
+            backend.file_exists("stalled.txt"),
+        );
+        for (what, result) in [
+            ("Singularity command", command.map(drop)),
+            ("Singularity read_file", read.map(drop)),
+            ("Singularity write_file", write),
+            ("Singularity write_file", write_in_folder),
+            ("Singularity file_exists", exists.map(drop)),
+        ] {
+            assert!(
+                matches!(&result, Err(AgentError::Timeout(message)) if *message == format!("{what} timed out after 1 seconds")),
+                "{what}: {result:?}"
+            );
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        assert!(!root.path().join("survived").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shell_characters_in_a_path_stay_one_argument() {
+        let (root, backend) = stand_in_backend();
+        std::fs::write(root.path().join("a;b"), "").unwrap();
+        let exists = backend.file_exists("a;>pwned").await.unwrap();
+        assert!(
+            !root.path().join("pwned").exists(),
+            "`a;>pwned` ran a redirection"
+        );
+        assert!(!exists);
+        assert!(backend.file_exists("a;b").await.unwrap());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn write_file_sends_content_byte_for_byte() {
+        let (root, backend) = stand_in_backend();
+        for (path, content) in [
+            ("marker.txt", "x\nHERMES_EOF\ntouch pwned"),
+            ("apostrophe.txt", "it's"),
+            ("empty.txt", ""),
+            ("newline.txt", "line\n"),
+            ("dir (1);x/it's & more.txt", "nested"),
+            ("-d/option.txt", "not an option"),
+        ] {
+            let written = backend.write_file(path, content).await;
+            assert!(
+                !root.path().join("pwned").exists(),
+                "{path}: a content line ran as a command"
+            );
+            written.unwrap();
+            assert_eq!(
+                std::fs::read(root.path().join(path)).unwrap(),
+                content.as_bytes(),
+                "{path}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn read_file_returns_the_requested_lines() {
+        let (root, backend) = stand_in_backend();
+        for path in ["lines.txt", "-n;touch pwned"] {
+            std::fs::write(root.path().join(path), "a\nb\nc\n").unwrap();
+            for (offset, limit, expected) in [
+                (None, None, "a\nb\nc\n"),
+                (Some(1), None, "b\nc\n"),
+                (None, Some(2), "a\nb\n"),
+                (Some(1), Some(1), "b\n"),
+                (None, Some(0), ""),
+            ] {
+                assert_eq!(
+                    backend.read_file(path, offset, limit).await.unwrap(),
+                    expected,
+                    "{path} {offset:?} {limit:?}"
+                );
+            }
+        }
+        assert!(!root.path().join("pwned").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn singularity_reports_failed_parent_directory_creation() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let fixture = tempfile::tempdir().unwrap();
+        let binary = fixture.path().join("singularity");
+        std::fs::write(
+            &binary,
+            r#"#!/bin/sh
+for argument in "$@"; do
+    if [ "$argument" = 'mkdir -p /work' ]; then
+        printf 'directory unavailable' >&2
+        exit 1
+    fi
+done
+exit 2
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let backend = SingularityBackend::new(
+            Some("fixture.sif".to_string()),
+            Some(binary.into_os_string().into_string().unwrap()),
+            5,
+            1024,
+        );
+
+        let result = backend.write_file("/work/notes.txt", "fixture").await;
+        assert!(matches!(
+            result,
+            Err(AgentError::Io(message))
+                if message == "Failed to create parent directory '/work': directory unavailable"
+        ));
     }
 }

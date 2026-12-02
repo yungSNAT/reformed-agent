@@ -524,6 +524,84 @@ mod tests {
     use super::*;
 
     #[test]
+    fn code_index_environment_normalizes_values_and_enforces_minimums() {
+        const CHILD: &str = "REFORMED_CODE_INDEX_LIMITS_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let config = CodeIndexConfig::from_env();
+            assert!(!config.enabled);
+            assert_eq!(config.max_indexed_files, 1);
+            assert_eq!(config.max_file_bytes, 4096);
+            assert_eq!(config.refresh_interval, Duration::from_secs(1));
+            assert_eq!(config.repo_map_max_files, 6);
+            assert_eq!(config.repo_map_max_symbols, 8);
+            return;
+        }
+
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap()); // nosemgrep: rust.lang.security.current-exe.current-exe
+        child
+            .args([
+                "--exact",
+                "code_index::tests::code_index_environment_normalizes_values_and_enforces_minimums",
+            ])
+            .env_clear()
+            .envs([
+                (CHILD, "1"),
+                ("HERMES_CODE_INDEX_ENABLED", " OFF "),
+                ("HERMES_CODE_INDEX_MAX_FILES", " 0 "),
+                ("HERMES_CODE_INDEX_MAX_FILE_BYTES", "1024"),
+                ("HERMES_CODE_INDEX_REFRESH_SECS", "0"),
+                ("HERMES_REPO_MAP_MAX_FILES", " 6 "),
+                ("HERMES_REPO_MAP_MAX_SYMBOLS", "2"),
+            ]);
+        for name in ["LLVM_PROFILE_FILE", "SystemRoot"] {
+            if let Some(value) = std::env::var_os(name) {
+                child.env(name, value);
+            }
+        }
+        let output = child.output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("1 passed;"),
+            "{stdout}\n{stderr}"
+        );
+    }
+
+    #[test]
+    fn repository_map_lists_java_kotlin_and_swift_without_symbols() {
+        let temp = tempfile::tempdir().unwrap();
+        let cases = [
+            ("Archive.java", "java", "class Archive {}"),
+            ("Archive.kt", "kotlin", "class Archive"),
+            ("Archive.swift", "swift", "struct Archive {}"),
+        ];
+        for (name, _, source) in cases {
+            fs::write(temp.path().join(name), source).unwrap();
+        }
+        let mut index = CodeIndex::new(temp.path(), CodeIndexConfig::default());
+        assert_eq!(
+            index.refresh_full(),
+            IndexStats {
+                files_scanned: 3,
+                files_indexed: 3,
+                symbols_indexed: 0,
+            }
+        );
+        let map = index.render_repo_map(None, None);
+        for (name, language, _) in cases {
+            let heading = format!("- {name} ({language})");
+            assert!(map.lines().any(|line| line == heading));
+        }
+        let mut paths: Vec<_> = index
+            .find_references("Archive", 3)
+            .into_iter()
+            .map(|hit| hit.path)
+            .collect();
+        paths.sort();
+        assert_eq!(paths, cases.map(|(name, _, _)| temp.path().join(name)));
+    }
+
+    #[test]
     fn rust_symbol_extracts_top_level_items() {
         let src = r#"
 pub struct AgentLoop {}
@@ -564,6 +642,61 @@ const VERSION: &str = "1";
         let refs = idx.find_references("run", 10);
         assert!(refs.iter().any(|r| r.line == 1));
         assert!(refs.iter().any(|r| r.line == 2));
+    }
+
+    #[test]
+    fn disabled_index_ignores_lazy_full_and_incremental_refreshes() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("catalog.rs");
+        fs::write(&path, "fn catalogue() {}\n").unwrap();
+        let mut index = CodeIndex::new(
+            temp.path(),
+            CodeIndexConfig {
+                enabled: false,
+                ..CodeIndexConfig::default()
+            },
+        );
+
+        assert_eq!(index.ensure_fresh(), IndexStats::default());
+        assert!(index.last_refresh.is_none());
+        assert_eq!(index.refresh_full(), IndexStats::default());
+        assert!(index.last_refresh.is_none());
+        index.refresh_paths([path.clone()]);
+        assert!(index.last_refresh.is_none());
+        assert!(index.list_file_symbols(&path, 1).is_empty());
+        assert!(index.render_repo_map(None, None).is_empty());
+    }
+
+    #[test]
+    fn repo_map_stops_at_the_symbol_budget_across_files() {
+        let temp = tempfile::tempdir().unwrap();
+        for (file, prefix, count) in [
+            ("a.rs", "alpha", 5),
+            ("b.rs", "beta", 5),
+            ("c.rs", "gamma", 1),
+        ] {
+            let source: String = (1..=count)
+                .map(|n| format!("fn {prefix}_{n}() {{}}\n"))
+                .collect();
+            fs::write(temp.path().join(file), source).unwrap();
+        }
+        let mut index = CodeIndex::new(temp.path(), CodeIndexConfig::default());
+        assert_eq!(index.refresh_full().files_indexed, 3);
+
+        let map = index.render_repo_map(Some(3), Some(8));
+        assert_eq!(
+            map.lines()
+                .filter(|line| line.starts_with("  - fn "))
+                .count(),
+            8
+        );
+        assert!(map.contains("fn alpha_5 (line 5)"));
+        assert!(map.contains("fn beta_3 (line 3)"));
+        assert!(!map.contains("fn beta_4"));
+        assert!(!map.contains("c.rs (rust)"));
+        assert!(index
+            .render_repo_map(Some(3), Some(20))
+            .contains("c.rs (rust)"));
     }
 
     #[test]

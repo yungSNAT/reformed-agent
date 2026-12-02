@@ -141,46 +141,61 @@
         assert!(config.prefill_messages.is_empty());
     }
 
+    fn record_stream_text() -> (Arc<Mutex<String>>, impl Fn(StreamChunk) + Send + Sync + 'static) {
+        let text = Arc::new(Mutex::new(String::new()));
+        let recorded = Arc::clone(&text);
+        (text, move |chunk: StreamChunk| {
+            if let Some(content) = chunk.delta.and_then(|delta| delta.content) {
+                recorded.lock().expect("stream text lock").push_str(&content);
+            }
+        })
+    }
+
+    #[derive(Default)]
+    struct CapturingProvider {
+        seen_messages: Mutex<Vec<Message>>,
+    }
+
+    #[async_trait::async_trait]
+    impl LlmProvider for CapturingProvider {
+        async fn chat_completion(
+            &self,
+            messages: &[Message],
+            _tools: &[ToolSchema],
+            _max_tokens: Option<u32>,
+            _temperature: Option<f64>,
+            _model: Option<&str>,
+            _extra_body: Option<&serde_json::Value>,
+        ) -> Result<LlmResponse, AgentError> {
+            *self.seen_messages.lock().expect("seen messages lock") = messages.to_vec();
+            Ok(LlmResponse {
+                message: Message::assistant("done"),
+                usage: None,
+                model: "test".to_string(),
+                finish_reason: Some("stop".to_string()),
+            })
+        }
+
+        fn chat_completion_stream(
+            &self,
+            messages: &[Message],
+            _tools: &[ToolSchema],
+            _max_tokens: Option<u32>,
+            _temperature: Option<f64>,
+            _model: Option<&str>,
+            _extra_body: Option<&serde_json::Value>,
+        ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
+            *self.seen_messages.lock().expect("seen messages lock") = messages.to_vec();
+            futures::stream::iter([
+                Ok(stream_chunk_content("done")),
+                Ok(stream_chunk_finish("stop")),
+            ])
+            .boxed()
+        }
+    }
+
     #[tokio::test]
     async fn prefill_messages_are_model_visible_but_not_returned_for_persistence() {
-        #[derive(Default)]
-        struct CapturingProvider {
-            seen_messages: Mutex<Vec<Message>>,
-        }
-
-        #[async_trait::async_trait]
-        impl LlmProvider for CapturingProvider {
-            async fn chat_completion(
-                &self,
-                messages: &[Message],
-                _tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&serde_json::Value>,
-            ) -> Result<LlmResponse, AgentError> {
-                *self.seen_messages.lock().expect("seen messages lock") = messages.to_vec();
-                Ok(LlmResponse {
-                    message: Message::assistant("done"),
-                    usage: None,
-                    model: "test".to_string(),
-                    finish_reason: Some("stop".to_string()),
-                })
-            }
-
-            fn chat_completion_stream(
-                &self,
-                _messages: &[Message],
-                _tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&serde_json::Value>,
-            ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
-                futures::stream::empty().boxed()
-            }
-        }
-
         let provider = std::sync::Arc::new(CapturingProvider::default());
         let mut config = AgentConfig {
             skip_memory: true,
@@ -234,80 +249,58 @@
 
     #[tokio::test]
     async fn ephemeral_system_prompt_is_model_visible_but_not_returned_for_persistence() {
-        #[derive(Default)]
-        struct CapturingProvider {
-            seen_messages: Mutex<Vec<Message>>,
-        }
-
-        #[async_trait::async_trait]
-        impl LlmProvider for CapturingProvider {
-            async fn chat_completion(
-                &self,
-                messages: &[Message],
-                _tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&serde_json::Value>,
-            ) -> Result<LlmResponse, AgentError> {
-                *self.seen_messages.lock().expect("seen messages lock") = messages.to_vec();
-                Ok(LlmResponse {
-                    message: Message::assistant("done"),
-                    usage: None,
-                    model: "test".to_string(),
-                    finish_reason: Some("stop".to_string()),
-                })
+        let prompt = "ephemeral test-only system prompt";
+        for streaming in [false, true] {
+            let provider = Arc::new(CapturingProvider::default());
+            let mut config = AgentConfig {
+                skip_memory: true,
+                skip_context_files: true,
+                ephemeral_system_prompt: Some(prompt.to_string()),
+                ..AgentConfig::default()
+            };
+            let _home = isolate_route_learning_home(&mut config);
+            let agent = AgentLoop::new(config, Arc::new(ToolRegistry::new()), provider.clone());
+            let messages = vec![Message::user("real question")];
+            let (stream_text, on_chunk) = record_stream_text();
+            let result = if streaming {
+                agent
+                    .run_stream(messages, Some(Vec::new()), Some(Box::new(on_chunk)))
+                    .await
+            } else {
+                agent.run(messages, Some(Vec::new())).await
             }
-
-            fn chat_completion_stream(
-                &self,
-                _messages: &[Message],
-                _tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&serde_json::Value>,
-            ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
-                futures::stream::empty().boxed()
-            }
-        }
-
-        let provider = std::sync::Arc::new(CapturingProvider::default());
-        let mut config = AgentConfig {
-            skip_memory: true,
-            skip_context_files: true,
-            ephemeral_system_prompt: Some("ephemeral test-only system prompt".to_string()),
-            ..AgentConfig::default()
-        };
-        let _home = isolate_route_learning_home(&mut config);
-        let agent = AgentLoop::new(
-            config,
-            std::sync::Arc::new(ToolRegistry::new()),
-            provider.clone(),
-        );
-
-        let result = agent
-            .run(vec![Message::user("real question")], Some(Vec::new()))
-            .await
             .expect("agent run");
+            assert_eq!(
+                stream_text.lock().expect("stream text lock").as_str(),
+                if streaming { "done" } else { "" }
+            );
 
-        let seen = provider.seen_messages.lock().expect("seen messages lock");
-        let question = seen.iter().position(|m| m.content.as_deref() == Some("real question"));
-        let extra = seen.iter().position(|m| m.content.as_deref() == Some("ephemeral test-only system prompt"));
-        assert!(question.expect("user question") < extra.expect("ephemeral system prompt"));
+            let seen = provider.seen_messages.lock().expect("seen messages lock");
+            let question = seen.iter().position(|message| {
+                message.role == MessageRole::User
+                    && message.content.as_deref() == Some("real question")
+            });
+            let extra = seen.iter().position(|message| {
+                message.role == MessageRole::System && message.content.as_deref() == Some(prompt)
+            });
+            assert!(
+                question.expect("user question") < extra.expect("ephemeral system prompt"),
+                "streaming={streaming}"
+            );
 
-        assert!(!result
-            .messages
-            .iter()
-            .any(|m| m.content.as_deref() == Some("ephemeral test-only system prompt")));
-        assert!(result
-            .messages
-            .iter()
-            .any(|m| m.content.as_deref() == Some("real question")));
-        assert!(result
-            .messages
-            .iter()
-            .any(|m| m.content.as_deref() == Some("done")));
+            assert!(!result
+                .messages
+                .iter()
+                .any(|m| m.content.as_deref() == Some(prompt)));
+            assert!(result
+                .messages
+                .iter()
+                .any(|m| m.content.as_deref() == Some("real question")));
+            assert!(result
+                .messages
+                .iter()
+                .any(|m| m.content.as_deref() == Some("done")));
+        }
     }
 
     #[test]
@@ -601,12 +594,57 @@
         assert!(is_tool_payload_validation_error(provider_generic));
         let no_choices_provider_shape = "No choices in response (status=400; message=This request is not valid. Check the model name and other parameters. Additional info: Provider returned error)";
         assert!(is_tool_payload_validation_error(no_choices_provider_shape));
+        assert!(is_tool_payload_validation_error(
+            "Empty choices array after sending tools"
+        ));
+        assert!(!is_tool_payload_validation_error("Empty choices array"));
         let unprocessable_payload =
             "API error 422 Unprocessable Entity: Check that you're sending a valid payload";
         assert!(is_tool_payload_validation_error(unprocessable_payload));
         assert!(!is_tool_payload_validation_error(
             "API error 400 Bad Request: max_tokens must be positive"
         ));
+    }
+
+    #[test]
+    fn stream_retry_distinguishes_transport_failures_from_terminal_errors() {
+        for (error, retry) in [
+            (AgentError::Timeout("no reply".into()), true),
+            (
+                AgentError::RateLimited {
+                    retry_after_secs: None,
+                },
+                true,
+            ),
+            (AgentError::LlmApi("RemoteProtocol read failed".into()), true),
+            (AgentError::LlmApi("model not available".into()), false),
+            (AgentError::Gateway("transport disconnected".into()), true),
+            (AgentError::Io("broken pipe".into()), true),
+            (AgentError::Io("read-only file system".into()), false),
+            (AgentError::ToolExecution("network error".into()), true),
+            (AgentError::Config("unsupported model".into()), false),
+            (AgentError::AuthFailed("access denied".into()), false),
+            (AgentError::InvalidToolCall("missing argument".into()), false),
+            (
+                AgentError::Interrupted {
+                    message: Some("network error".into()),
+                },
+                false,
+            ),
+            (AgentError::MaxTurnsExceeded, false),
+            (AgentError::ContextTooLong, false),
+        ] {
+            assert_eq!(is_transient_stream_error(&error), retry, "{error}");
+        }
+    }
+
+    #[test]
+    fn tool_result_status_distinguishes_failed_and_absent_output() {
+        assert!(looks_like_tool_error_output(r#"{"status":"FaIlEd"}"#));
+        assert!(!looks_like_tool_error_output(
+            r#"{"status":"complete","error":null}"#
+        ));
+        assert!(!looks_like_tool_error_output(" \n "));
     }
 
     #[test]
@@ -1253,28 +1291,34 @@
             }
         }
 
-        let mut config = AgentConfig {
-            skip_memory: true,
-            skip_context_files: true,
-            ..AgentConfig::default()
-        };
-        let _home = isolate_route_learning_home(&mut config);
-        let agent = AgentLoop::new(config, Arc::new(ToolRegistry::new()), Arc::new(DummyProvider));
-        let interruption = Arc::new(InterruptBeforeModel(agent.interrupt.clone()));
-        let mut plugins = PluginManager::new();
-        plugins.register(interruption.clone());
-        plugins.initialize_all().await.unwrap();
-        let agent = agent.with_plugins(Arc::new(Mutex::new(plugins)));
-        let user = Message::user("Summarise the field notes");
-        let result = agent.run(vec![user.clone()], None).await.unwrap();
-        interruption.shutdown().await.unwrap();
+        for on_chunk in [None, Some(Box::new(|_| {}) as Box<dyn Fn(StreamChunk) + Send + Sync>)] {
+            let mut config = AgentConfig {
+                skip_memory: true,
+                skip_context_files: true,
+                ..AgentConfig::default()
+            };
+            let _home = isolate_route_learning_home(&mut config);
+            let agent =
+                AgentLoop::new(config, Arc::new(ToolRegistry::new()), Arc::new(DummyProvider));
+            let interruption = Arc::new(InterruptBeforeModel(agent.interrupt.clone()));
+            let mut plugins = PluginManager::new();
+            plugins.register(interruption.clone());
+            plugins.initialize_all().await.unwrap();
+            let agent = agent.with_plugins(Arc::new(Mutex::new(plugins)));
+            let user = Message::user("Summarise the field notes");
+            let result = agent
+                .run_stream(vec![user.clone()], None, on_chunk)
+                .await
+                .unwrap();
+            interruption.shutdown().await.unwrap();
 
-        assert!(result.interrupted);
-        assert!(!result.finished_naturally);
-        assert!(result.messages.contains(&user));
-        assert!(!result.messages.iter().any(|message| {
-            matches!(message.role, MessageRole::Assistant | MessageRole::Tool)
-        }));
+            assert!(result.interrupted);
+            assert!(!result.finished_naturally);
+            assert!(result.messages.contains(&user));
+            assert!(!result.messages.iter().any(|message| {
+                matches!(message.role, MessageRole::Assistant | MessageRole::Tool)
+            }));
+        }
     }
 
     #[test]
@@ -1903,44 +1947,6 @@
 
     #[tokio::test]
     async fn code_index_scan_waits_for_run_not_the_constructor() {
-        #[derive(Default)]
-        struct CapturingProvider {
-            seen_messages: Mutex<Vec<Message>>,
-        }
-
-        #[async_trait::async_trait]
-        impl LlmProvider for CapturingProvider {
-            async fn chat_completion(
-                &self,
-                messages: &[Message],
-                _tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&serde_json::Value>,
-            ) -> Result<LlmResponse, AgentError> {
-                *self.seen_messages.lock().expect("seen messages lock") = messages.to_vec();
-                Ok(LlmResponse {
-                    message: Message::assistant("done"),
-                    usage: None,
-                    model: "test".to_string(),
-                    finish_reason: Some("stop".to_string()),
-                })
-            }
-
-            fn chat_completion_stream(
-                &self,
-                _messages: &[Message],
-                _tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&serde_json::Value>,
-            ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
-                futures::stream::empty().boxed()
-            }
-        }
-
         let workspace = tempfile::tempdir().expect("tempdir");
         let marker = workspace.path().join("marker.rs");
         std::fs::write(&marker, "pub fn repo_map_marker_fn() {}\n").expect("write marker");

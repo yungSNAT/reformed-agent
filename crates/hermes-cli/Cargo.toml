@@ -84,7 +84,7 @@ gateway-webhook = ["hermes-gateway/webhook"]
 
 [[bin]]
 name = "hermes"
-path = "src/bin/hermes.rs"
+path = "src/bin/hermes_wrapper.rs"
 
 [[bin]]
 name = "hermes-ultra"
@@ -169,6 +169,7 @@ wiremock = "0.6"
 jiff = { workspace = true }
 hermes-core = { workspace = true }
 hermes-cron = { workspace = true }
+tracing-subscriber = { workspace = true }
 
 # Doubles as the stdio MCP server it configures, so it supplies its own main.
 [[test]]

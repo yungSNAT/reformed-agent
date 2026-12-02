@@ -13,6 +13,54 @@ fn managed_scope_dir_ignores_missing_override() {
 }
 
 #[test]
+fn managed_env_serializes_scalar_lists_and_skips_unsupported_values() {
+    let values = serde_json::json!(["first", null, {"label": "ignored"}, 2, false]);
+    assert_eq!(
+        json_value_to_env_string(&values).as_deref(),
+        Some("first,2,false")
+    );
+    assert_eq!(json_value_to_env_string(&serde_json::json!([" ", null])), None);
+}
+
+#[test]
+fn managed_section_bridge_warns_when_section_cannot_be_serialized() {
+    let config = std::collections::BTreeMap::from([(("listen", "port"), 8080)]);
+    let overlay = serde_json::json!({"port": 9000});
+    let (_, warnings) = count_warnings(|| {
+        bridge_managed_section_to_env(
+            &config,
+            Some(&overlay),
+            &[("port", "HERMES_TEST_MANAGED_SECTION_PORT")],
+        );
+    });
+    assert_eq!(warnings, 1);
+}
+
+#[test]
+fn managed_prefill_bridge_keeps_the_existing_path_for_a_blank_override() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let name = "HERMES_PREFILL_MESSAGES_FILE";
+    let original = std::env::var_os(name);
+    set_test_env(name, "shell-prefill.json");
+
+    let values = ["managed-prefill.json", " \t"].map(|path| {
+        let config = GatewayConfig {
+            prefill_messages_file: Some(path.to_owned()),
+            ..GatewayConfig::default()
+        };
+        let overlay = serde_json::json!({"prefill_messages_file": path});
+        bridge_managed_overlay_to_env(&config, &overlay);
+        std::env::var(name)
+    });
+
+    match original {
+        Some(value) => set_test_env(name, value),
+        None => remove_test_env(name),
+    }
+    assert_eq!(values.map(Result::unwrap), ["managed-prefill.json"; 2]);
+}
+
+#[test]
 fn load_config_applies_managed_overlay_after_env_and_preserves_siblings() {
     use tempfile::tempdir;
 
@@ -257,6 +305,39 @@ fn effective_config_keeps_the_managed_overlay_when_user_yaml_is_unusable() {
 }
 
 #[test]
+fn effective_config_keeps_user_settings_when_the_managed_overlay_is_unusable() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_managed_scope_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let managed = tempfile::tempdir().unwrap();
+    let user_config = home.path().join("config.yaml");
+    let managed_config = managed.path().join("config.yaml");
+    std::fs::write(&user_config, "max_turns: 13\n").unwrap();
+    set_test_env("HERMES_MANAGED_DIR", managed.path());
+
+    let results = [
+        None,
+        Some(" \n"),
+        Some("- weekday\n"),
+        Some("? [weekday, weekend]\n: 3\n"),
+        Some("max_turns: [unclosed\n"),
+    ]
+    .map(|content| {
+        if let Some(content) = content {
+            std::fs::write(&managed_config, content).unwrap();
+        }
+        count_warnings(|| load_effective_config_yaml_value(&user_config))
+    });
+    clear_managed_scope_test_env();
+
+    let expected = Some(serde_json::json!({"max_turns": 13}));
+    assert_eq!(
+        results,
+        [1, 0, 1, 1, 1].map(|warnings| (expected.clone(), warnings))
+    );
+}
+
+#[test]
 fn load_effective_config_yaml_value_applies_managed_raw_overlay() {
     use tempfile::tempdir;
 
@@ -360,5 +441,42 @@ platforms:
 
     unsafe {
         std::env::remove_var("DISCORD_ALLOWED_USERS");
+    }
+}
+
+#[test]
+fn load_json_normalizes_discord_allow_from_alias() {
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.json");
+    let cases: [(serde_json::Value, &[&str]); 4] = [
+        (json!({"allow_from": 100}), &["100"]),
+        (
+            json!({"allow_from": [" 200, 201 ", {"unused": true}, 202]}),
+            &["200", "201", "202"],
+        ),
+        (
+            json!({
+                "allow_from": {"unused": true},
+                "extra": {"allow_from": " 310, , 311 "}
+            }),
+            &["310", "311"],
+        ),
+        (
+            json!({"allowed_users": ["400"], "allow_from": "401"}),
+            &["400"],
+        ),
+    ];
+
+    for (discord, expected) in cases {
+        let config = json!({"platforms": {"discord": discord}});
+        std::fs::write(&path, config.to_string()).unwrap();
+        let loaded = load_from_json(&path).expect("load Discord config");
+        assert_eq!(
+            loaded.platforms["discord"].allowed_users,
+            expected,
+            "{discord}"
+        );
     }
 }

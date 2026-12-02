@@ -98,6 +98,19 @@ async fn hash_edit_line_range_dry_run_then_apply() {
         .await
         .unwrap_err();
     assert!(matches!(err, ToolError::InvalidParams(_)), "{err}");
+
+    let err = hash_edit(json!({
+        "path": file,
+        "new_string": crate::tools::file::READ_DEDUP_STATUS_MESSAGE,
+        "start_line": 2,
+    }))
+    .await
+    .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("replacement appears to be internal status text"),
+        "{err}"
+    );
     assert_eq!(fs::read_to_string(&file).unwrap(), "a\nB\nc\n");
 }
 
@@ -207,6 +220,40 @@ async fn read_resource_plain_path_and_missing_file() {
     assert!(err.to_string().contains("read path resource"), "{err}");
     assert!(uri_to_local_path("https://example.invalid/x", &state).is_none());
     assert!(uri_to_local_path("relative/thing", &state).is_some());
+}
+
+#[tokio::test]
+async fn http_resources_can_be_paginated_and_searched() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let state = Arc::new(UltraFeatureState::new(tmp.path().join("state")));
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/survey"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_string("notes\nheron spotted\nno foxes\n"),
+        )
+        .expect(2)
+        .mount(&server)
+        .await;
+    let uri = format!("{}/survey", server.uri());
+
+    let page = UltraFeatureHandler::new(state.clone(), UltraFeatureKind::ReadResource)
+        .execute(json!({"uri": uri, "offset": 2, "limit": 1}))
+        .await
+        .unwrap();
+    assert_eq!(page, "heron spotted");
+
+    let matches = UltraFeatureHandler::new(state, UltraFeatureKind::SearchResource)
+        .execute(json!({"uri": uri, "pattern": "heron"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        parse(&matches),
+        json!({"matches": [{"line": 2, "snippet": "heron spotted"}], "truncated": false})
+    );
 }
 
 #[tokio::test]
@@ -1178,15 +1225,47 @@ async fn eval_kernel_javascript_runs_or_reports_missing_node() {
     let tmp = tempfile::tempdir().unwrap();
     let state = UltraFeatureState::new(tmp.path().join("state"));
     let result = eval_kernel(
-        json!({"session":"js1","language":"javascript","code":"console.log('js-ok')"}),
+        json!({
+            "session": "js1",
+            "language": "javascript",
+            "code": "const fixtureValue = 'js-ok'; console.log(fixtureValue);"
+        }),
         &state,
     )
     .await;
     if command_available("node").await {
         let out = parse(&result.unwrap());
         let inner = parse(out["output"].as_str().unwrap());
-        assert!(inner["stdout"].as_str().unwrap().contains("js-ok"));
+        assert_eq!(inner["exit_code"], 0);
+        assert_eq!(inner["stdout"], "js-ok\n");
         assert!(state.kernels_dir().join("js1.js").is_file());
+
+        let replay = parse(
+            &eval_kernel(
+                json!({"session":"js1","code":"console.log(fixtureValue.toUpperCase());"}),
+                &state,
+            )
+            .await
+            .unwrap(),
+        );
+        let inner = parse(replay["output"].as_str().unwrap());
+        assert_eq!(inner["exit_code"], 0);
+        assert_eq!(inner["stdout"], "js-ok\nJS-OK\n");
+
+        let blocked = state.kernels_dir().join("blocked.js");
+        fs::create_dir(&blocked).unwrap();
+        let error = eval_kernel(
+            json!({"session":"blocked","code":"console.log('unused fixture')"}),
+            &state,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("write js kernel script"),
+            "{error}"
+        );
+        assert!(blocked.is_dir());
+        assert!(!state.kernels_dir().join("blocked.json").exists());
     } else {
         let err = result.unwrap_err();
         assert!(err.to_string().contains("node is required"), "{err}");

@@ -575,6 +575,7 @@ mod tests {
             json!({"role":"tool","content":"old tool output"}),
             json!({"role":"user","content":"Next"}),
             json!({"role":"assistant","content":"old assistant reply"}),
+            json!({"role":"custom","content":"lower-priority note"}),
             json!({"role":"system","content":"Keep"}),
         ];
 
@@ -592,9 +593,8 @@ mod tests {
         assert!(compressed[0]["content"]
             .as_str()
             .unwrap()
-            .contains("2 of 4 messages retained"));
-        assert_eq!(compressed[1], messages[1]);
-        assert_eq!(compressed[2], messages[3]);
+            .contains("2 of 5 messages retained"));
+        assert_eq!(compressed[1..], [messages[1].clone(), messages[4].clone()]);
     }
 
     #[tokio::test]
@@ -723,6 +723,21 @@ mod tests {
     #[test]
     fn test_estimate_message_tokens() {
         let msg = json!({"role": "user", "content": "hello world"});
-        assert!(estimate_message_tokens(&msg) > 0);
+        assert_eq!(
+            estimate_message_tokens(&msg),
+            4 + estimate_tokens_rough("hello world")
+        );
+    }
+
+    #[test]
+    fn estimate_message_tokens_counts_tool_calls_without_text() {
+        let calls = json!([
+            {"id": "call_1", "function": {"name": "show_status", "arguments": "{}"}},
+            {"id": "call_2", "function": {"name": "list_labels", "arguments": "{}"}}
+        ]);
+        let first = estimate_tokens_rough(&calls[0].to_string());
+        let second = estimate_tokens_rough(&calls[1].to_string());
+        let msg = json!({"role": "assistant", "content": null, "tool_calls": calls});
+        assert_eq!(estimate_message_tokens(&msg), 4 + first + second);
     }
 }

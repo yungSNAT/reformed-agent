@@ -4,6 +4,7 @@
 
 use hermes_config::managed_gateway::resolve_openai_audio_api_key;
 use hermes_core::AgentError;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
@@ -204,6 +205,9 @@ fn gateway_transcription_response_format(provider: &str, model: &str) -> &'stati
 /// Voice mode manager.
 pub struct VoiceManager {
     config: VoiceConfig,
+    openai_speech_url: Cow<'static, str>,
+    deepgram_listen_url: Cow<'static, str>,
+    elevenlabs_speech_url: Cow<'static, str>,
     joined_channels: Mutex<HashMap<String, HashSet<String>>>,
     voice_mixers: Mutex<HashMap<String, VoiceMixer>>,
     ack_phrase_cursor: Mutex<usize>,
@@ -213,6 +217,9 @@ impl VoiceManager {
     pub fn new(config: VoiceConfig) -> Self {
         Self {
             config,
+            openai_speech_url: Cow::Borrowed("https://api.openai.com/v1/audio/speech"),
+            deepgram_listen_url: Cow::Borrowed("https://api.deepgram.com/v1/listen"),
+            elevenlabs_speech_url: Cow::Borrowed("https://api.elevenlabs.io/v1/text-to-speech"),
             joined_channels: Mutex::new(HashMap::new()),
             voice_mixers: Mutex::new(HashMap::new()),
             ack_phrase_cursor: Mutex::new(0),
@@ -770,7 +777,7 @@ impl VoiceManager {
                 "DEEPGRAM_MODEL must be alphanumeric (plus '-' or '_')".into(),
             ));
         }
-        let url = format!("https://api.deepgram.com/v1/listen?model={}", model);
+        let url = format!("{}?model={model}", self.deepgram_listen_url);
 
         let client = reqwest::Client::new();
         let resp = client
@@ -873,7 +880,7 @@ impl VoiceManager {
         });
 
         let resp = client
-            .post("https://api.openai.com/v1/audio/speech")
+            .post(self.openai_speech_url.as_ref())
             .header("Authorization", format!("Bearer {}", api_key))
             .json(&body)
             .send()
@@ -908,7 +915,7 @@ impl VoiceManager {
             ));
         }
 
-        let url = format!("https://api.elevenlabs.io/v1/text-to-speech/{}", voice_id);
+        let url = format!("{}/{voice_id}", self.elevenlabs_speech_url);
 
         let client = reqwest::Client::new();
         let model_id = std::env::var("ELEVENLABS_MODEL_ID")

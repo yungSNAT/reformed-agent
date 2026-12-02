@@ -529,6 +529,54 @@ async fn setup_discovers_a_local_model_and_preserves_existing_configuration() {
 }
 
 #[tokio::test]
+async fn setup_preserves_the_local_key_source_and_accepts_a_qualified_model() {
+    let catalogue = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "data": [{"id": "fixture-catalog-model"}]
+        })))
+        .expect(2)
+        .mount(&catalogue)
+        .await;
+    let catalogue_url = format!("{}/v1", catalogue.uri());
+    let model = "ollama-local:fixture-manual-model";
+
+    for (answers, expected_key) in [
+        ("\n", None),
+        ("fixture-manual-value\nn\n", Some("fixture-manual-value")),
+    ] {
+        let sandbox = tempfile::tempdir().expect("temporary CLI home");
+        let mut command = isolated_hermes::isolated_hermes(sandbox.path());
+        command
+            .env("OLLAMA_BASE_URL", &catalogue_url)
+            .env("OLLAMA_API_KEY", "fixture-environment-value")
+            .env("NO_PROXY", "127.0.0.1");
+
+        let stdout = run_authenticated_setup(
+            command,
+            "http://127.0.0.1:1",
+            "Ollama Local",
+            answers,
+            Some(model),
+        )
+        .await;
+        assert!(
+            stdout.contains("Ollama Local API key (optional"),
+            "{stdout}"
+        );
+        let config =
+            hermes_config::load_user_config_file(&sandbox.path().join("hermes/config.yaml"))
+                .expect("generated configuration");
+        assert_eq!(config.model.as_deref(), Some(model));
+        assert_eq!(
+            config.llm_providers["ollama-local"].api_key.as_deref(),
+            expected_key
+        );
+    }
+}
+
+#[tokio::test]
 async fn setup_saves_a_custom_model_when_the_local_catalogue_is_unavailable() {
     let catalogue = MockServer::start().await;
     Mock::given(method("GET"))
@@ -639,6 +687,142 @@ async fn vertex_setup_saves_custom_models_and_uses_or_replaces_project_defaults(
         assert_eq!(config.personality.as_deref(), Some("default"));
         assert_eq!(config.max_turns, 250);
     }
+}
+
+#[tokio::test]
+async fn full_setup_can_skip_all_preselected_optional_sections() {
+    let catalogue = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "data": [{"id": "fixture-catalog-model"}]
+        })))
+        .expect(1)
+        .mount(&catalogue)
+        .await;
+
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path().join("hermes");
+    let memories = home.join("memories");
+    std::fs::create_dir_all(&memories).unwrap();
+    std::fs::write(memories.join("MEMORY.md"), "Keep my working notes.\n").unwrap();
+    std::fs::write(memories.join("USER.md"), "Keep my preferences.\n").unwrap();
+    let config_path = home.join("config.yaml");
+    let original = "\
+platforms:
+  telegram:
+    enabled: true
+tools_config:
+  disabled: [todo]
+mcp_servers:
+  - name: Sentrux
+    url: http://127.0.0.1:1
+";
+    std::fs::write(&config_path, original).unwrap();
+
+    let result = run_setup(
+        sandbox.path(),
+        &format!("{}/v1", catalogue.uri()),
+        "Full setup",
+        "ollama-local:fixture-catalog-model",
+        "\nn\n\n1\n2\n3\n4\n\n",
+        None,
+    )
+    .await;
+
+    for label in [
+        "Messaging platforms",
+        "Tools (interactive",
+        "Memory backend setup",
+        "Sentrux MCP setup",
+    ] {
+        let first_row = result.lines().find(|line| line.contains(label)).unwrap();
+        assert!(first_row.contains("[✓]"), "{first_row}");
+    }
+    assert!(result.contains("none selected"), "{result}");
+    assert!(!result.contains("Opening "), "{result}");
+    assert_eq!(std::fs::read_to_string(config_path).unwrap(), original);
+    assert_eq!(
+        std::fs::read_to_string(memories.join("MEMORY.md")).unwrap(),
+        "Keep my working notes.\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(memories.join("USER.md")).unwrap(),
+        "Keep my preferences.\n"
+    );
+}
+
+#[tokio::test]
+async fn full_setup_keeps_disabled_tools_and_initialises_selected_backends() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path().join("hermes");
+    let memories = home.join("memories");
+    std::fs::create_dir_all(&memories).unwrap();
+    std::fs::write(memories.join("MEMORY.md"), "Keep these notes.\n").unwrap();
+    std::fs::write(home.join(".memory_disabled"), "").unwrap();
+    let config_path = home.join("config.yaml");
+    std::fs::write(
+        &config_path,
+        "tools_config:\n  disabled: [fixture_custom_disabled, todo]\n",
+    )
+    .unwrap();
+
+    let output = run_setup(
+        sandbox.path(),
+        "fixture-invalid-url",
+        "Full setup",
+        "Custom model ID",
+        "ollama-local:fixture-model\n\nn\n\n3\n4\n\n\n",
+        None,
+    )
+    .await;
+    for message in [
+        "Updated tools setup:",
+        "Initialized file memory backend.",
+        "Configured MCP server 'sentrux'",
+    ] {
+        assert!(output.contains(message), "{output}");
+    }
+    let config = hermes_config::load_user_config_file(&config_path).unwrap();
+    assert!(config
+        .tools_config
+        .enabled
+        .iter()
+        .any(|name| name == "terminal"));
+    assert!(!config
+        .tools_config
+        .enabled
+        .iter()
+        .any(|name| name == "todo"));
+    for name in ["fixture_custom_disabled", "todo"] {
+        assert!(config
+            .tools_config
+            .disabled
+            .iter()
+            .any(|disabled| disabled == name));
+    }
+    assert_eq!(
+        std::fs::read_to_string(memories.join("MEMORY.md")).unwrap(),
+        "Keep these notes.\n"
+    );
+    assert!(std::fs::read_to_string(memories.join("USER.md"))
+        .unwrap()
+        .starts_with("# Hermes USER\n"));
+    assert!(!home.join(".memory_disabled").exists());
+
+    let sentrux = config
+        .mcp_servers
+        .iter()
+        .find(|entry| entry.name == "sentrux")
+        .unwrap();
+    assert_eq!(sentrux.command.as_deref(), Some("sentrux --mcp"));
+    assert!(sentrux.supports_parallel_tool_calls);
+    let servers: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(home.join("mcp_servers.json")).unwrap()).unwrap();
+    assert_eq!(servers["sentrux"]["command"], "sentrux");
+    assert_eq!(servers["sentrux"]["args"], serde_json::json!(["--mcp"]));
+    assert_eq!(servers["sentrux"]["enabled"], true);
+    assert_eq!(servers["sentrux"]["supports_parallel_tool_calls"], true);
 }
 
 #[tokio::test]

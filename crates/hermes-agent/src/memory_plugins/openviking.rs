@@ -31,7 +31,6 @@ const RECALL_MIN_TIMEOUT: Duration = Duration::from_millis(50);
 const RECALL_TIMEOUT_FLOOR: Duration = Duration::from_millis(250);
 const RECALL_TIMEOUT_CAP: Duration = Duration::from_secs(60);
 const READ_BATCH_LIMIT: usize = 3;
-const READ_BATCH_FULL_LIMIT: usize = 2500;
 const REMOTE_RESOURCE_PREFIXES: &[&str] = &["http://", "https://", "git@", "ssh://", "git://"];
 const SYNC_TRACE_ENV: &str = "HERMES_OPENVIKING_SYNC_TRACE";
 const VIKING_SEARCH_TOOL: &str = "viking_search";
@@ -529,10 +528,15 @@ impl MemoryProviderPlugin for OpenVikingMemoryPlugin {
             return String::new();
         }
         let recall = self.recall.lock().unwrap().clone();
+        let session_id = match session_id.trim() {
+            "" => st.session_id.trim(),
+            session_id => session_id,
+        }
+        .to_string();
         let plugin = OpenVikingPrefetch {
             st,
             q: query,
-            session_id: session_id.trim().to_string(),
+            session_id,
             recall,
         };
         match plugin.run() {
@@ -600,13 +604,7 @@ impl MemoryProviderPlugin for OpenVikingMemoryPlugin {
             }
         }
 
-        let mut batch_messages = messages_to_openviking_batch(&turn_messages, Some(&stc.agent));
-        if batch_messages.is_empty() {
-            batch_messages = fallback_turn_batch(user_content, assistant_content, &stc.agent);
-        }
-        if batch_messages.is_empty() {
-            return;
-        }
+        let batch_messages = messages_to_openviking_batch(&turn_messages, Some(&stc.agent));
 
         if openviking_sync_trace_enabled() {
             tracing::info!(
@@ -624,18 +622,11 @@ impl MemoryProviderPlugin for OpenVikingMemoryPlugin {
             );
         }
 
-        let u = user_content.to_string();
-        let a = assistant_content.to_string();
+        let text_turn = fallback_turn_batch(user_content, assistant_content, &stc.agent);
         self.spawn_session_writer(sid, move || {
-            if let Err(batch_error) = post_openviking_batch(&stc, &batch_messages) {
-                tracing::warn!(
-                    "OpenViking structured sync failed; falling back to text sync: {}",
-                    batch_error
-                );
-                if let Err(text_error) = post_openviking_text_turn(&stc, &u, &a) {
-                    tracing::warn!("OpenViking text sync fallback failed: {}", text_error);
-                }
-            }
+            upload_turn(&batch_messages, &text_turn, |path, body| {
+                post_session(&stc, path, body)
+            });
         });
     }
 
@@ -981,3 +972,6 @@ mod coverage_gen;
 
 #[cfg(test)]
 mod message_sync_tests;
+
+#[cfg(test)]
+mod read_guard_tests;

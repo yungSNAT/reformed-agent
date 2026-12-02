@@ -338,6 +338,33 @@ fn api_boolish_fields_accept_quoted_false() {
 }
 
 #[test]
+fn api_boolish_fields_accept_numeric_and_null_values_and_reject_unknown_text() {
+    for (value, expected) in [
+        (serde_json::json!(null), false),
+        (serde_json::json!(0), false),
+        (serde_json::json!(2), true),
+        (serde_json::json!(" YeS "), true),
+    ] {
+        let response: ResponsesRequest = serde_json::from_value(serde_json::json!({
+            "input": "hello",
+            "stream": value,
+            "store": value,
+        }))
+        .unwrap();
+        assert_eq!((response.stream, response.store), (expected, expected));
+    }
+
+    let error = serde_json::from_value::<ResponsesRequest>(serde_json::json!({
+        "input": "hello",
+        "stream": "sometimes",
+    }))
+    .unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("invalid bool-like value \"sometimes\""));
+}
+
+#[test]
 fn chat_message_content_arrays_normalize_to_text() {
     let chat: ChatCompletionRequest = serde_json::from_value(serde_json::json!({
         "model": "hermes-agent",
@@ -348,13 +375,15 @@ fn chat_message_content_arrays_normalize_to_text() {
                 {"type": "image_url", "image_url": {"url": "https://example.com/img.png"}},
                 {"type": "input_text", "text": "second"},
                 42,
-                true
+                true,
+                null,
+                false
             ]
         }]
     }))
     .expect("content array should normalize");
 
-    assert_eq!(chat.messages[0].content, "first\nsecond\n42\nTrue");
+    assert_eq!(chat.messages[0].content, "first\nsecond\n42\nTrue\nFalse");
 }
 
 #[test]
@@ -377,6 +406,15 @@ fn chat_message_content_normalization_is_bounded() {
     }))
     .expect("huge string should normalize");
     assert_eq!(chat.messages[0].content.len(), MAX_CHAT_CONTENT_CHARS);
+
+    let at_limit = (1..MAX_CHAT_CONTENT_DEPTH).fold(serde_json::json!("edge"), |part, _| {
+        serde_json::json!([part])
+    });
+    let chat: ChatCompletionRequest = serde_json::from_value(serde_json::json!({
+        "messages": [{"role": "user", "content": [at_limit, [at_limit], "sibling"]}]
+    }))
+    .expect("deep content should normalize");
+    assert_eq!(chat.messages[0].content, "edge\nsibling");
 }
 
 #[test]
@@ -486,6 +524,60 @@ fn skill_discovery_skips_hidden_dirs() {
     collect_skill_entries(tmp.path(), tmp.path(), &mut seen, &mut entries);
 
     assert_eq!(entries, Vec::new());
+}
+
+#[test]
+fn skills_response_prefers_project_entries_and_sorts_the_catalog() {
+    const CHILD: &str = "HERMES_API_SKILLS_RESPONSE_TEST_CHILD";
+    const VERIFIED: &str = "validated the skills response";
+    if std::env::var_os(CHILD).is_some() {
+        assert_eq!(
+            skills_response_body(),
+            serde_json::json!({
+                "object": "list",
+                "data": [
+                    {"name": "alpha", "description": "Home skill.", "category": "general"},
+                    {"name": "shared", "description": "Project skill.", "category": "writing"},
+                    {"name": "zulu", "description": "Optional skill.", "category": "general"}
+                ]
+            })
+        );
+        println!("{VERIFIED}");
+        return;
+    }
+
+    let sandbox = tempfile::tempdir().expect("skill discovery sandbox");
+    for (path, description) in [
+        ("project/skills/writing/shared", "Project skill."),
+        ("project/optional-skills/shared", "Optional duplicate."),
+        ("project/optional-skills/zulu", "Optional skill."),
+        ("home/skills/alpha", "Home skill."),
+        ("home/skills/shared", "Home duplicate."),
+    ] {
+        let path = sandbox.path().join(path);
+        std::fs::create_dir_all(&path).expect("create skill fixture");
+        std::fs::write(path.join("SKILL.md"), format!("# Skill\n\n{description}\n"))
+            .expect("write skill fixture");
+    }
+
+    let (_, module) = module_path!().split_once("::").expect("libtest module");
+    let executable = std::env::current_exe().expect("locate libtest executable"); // nosemgrep: rust.lang.security.current-exe.current-exe
+    let output = std::process::Command::new(executable)
+        .args(["--exact", "--nocapture"])
+        .arg(format!(
+            "{module}::skills_response_prefers_project_entries_and_sorts_the_catalog"
+        ))
+        .current_dir(sandbox.path().join("project"))
+        .env("HERMES_HOME", sandbox.path().join("home"))
+        .env(CHILD, "1")
+        .output()
+        .expect("run isolated skill discovery");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains(VERIFIED),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]

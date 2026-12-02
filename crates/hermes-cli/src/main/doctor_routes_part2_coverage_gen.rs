@@ -334,7 +334,8 @@ async fn shallow_doctor_snapshots_check_results_and_can_write_a_bundle() {
     ) else {
         return;
     };
-    install_shell_fixture("which", r#"test "$#" -eq 1 && test "$1" = git"#);
+    install_shell_fixture("git", "exit 0");
+    install_shell_fixture("hermes-ultra", "exit 0");
 
     let home = PathBuf::from(std::env::var_os("HERMES_HOME").unwrap());
     let cwd = std::env::current_dir().unwrap();
@@ -380,6 +381,13 @@ async fn shallow_doctor_snapshots_check_results_and_can_write_a_bundle() {
         assert_eq!(snapshot_check(&first, name)["ok"], ok, "{name}");
     }
     assert_eq!(snapshot_check(&first, "bin_node")["optional"], true);
+    // The test binary is not on the fixture PATH, so the copy there would run instead.
+    let install = snapshot_check(&first, "install");
+    assert_eq!(install["ok"], false);
+    assert_eq!(
+        install["on_path"],
+        json!([{"path": cwd.join("bin").join("hermes-ultra").display().to_string(), "shadows": true}])
+    );
     for spec in hermes_provider_runtime::local_backend_specs() {
         let backend = snapshot_check(&first, &format!("local_backend_{}", spec.provider));
         assert_eq!(backend["optional"], true);
@@ -398,7 +406,7 @@ async fn shallow_doctor_snapshots_check_results_and_can_write_a_bundle() {
     .unwrap();
     fs::write(home.join(".env"), "OPENAI_API_KEY=home-fixture\n").unwrap();
     fs::write(home.join("SOUL.md"), "Fixture persona\n").unwrap();
-    write_fixture(&cwd.join("scripts/run-elite-sync-gate.py"), b"# fixture\n");
+    install_shell_fixture("fixture-gate", "exit 0");
     let cli = doctor_cli(&home);
     let health = route_health_state_path_for_cli(&cli);
     write_fixture(&health, br#"{"summary":{"overall":"fixture-healthy"}}"#);
@@ -481,5 +489,515 @@ async fn shallow_doctor_snapshots_check_results_and_can_write_a_bundle() {
     assert_eq!(
         bundle_entries(&bundle)["doctor/snapshot.json"],
         fs::read(second_path).unwrap()
+    );
+}
+
+fn write_executable_fixture(path: &Path, bytes: impl AsRef<[u8]>) {
+    write_fixture(path, bytes);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+}
+
+#[test]
+fn elite_gate_override_availability_handles_quotes_env_prefixes_and_pathext() {
+    let Some(cli) = isolated_cli(
+        "elite_gate_override_availability_handles_quotes_env_prefixes_and_pathext",
+        &[
+            (
+                "HERMES_ELITE_GATE_CMD",
+                "FOO_1=bar BAR='with space' cargo run --locked -q -p hermes-parity-tools -- run-elite-sync-gate",
+            ),
+            ("PATHEXT", ".com;.exe;.bat;.cmd"),
+        ],
+    ) else {
+        return;
+    };
+    let cwd = std::env::current_dir().unwrap();
+    let bin = cwd.join("bin");
+
+    // Malformed shell quoting and env-assignment-only commands are unavailable.
+    assert!(!elite_gate_override_available("\"unterminated"));
+    assert!(!elite_gate_override_available("FOO=1 BAR=2"));
+
+    // Quoted executable path with spaces and `=` in a path segment (not an env assignment).
+    let spaced = cwd.join("my tools/v=1/custom gate");
+    let quoted_spaced = shlex::try_quote(spaced.to_str().unwrap()).unwrap();
+    let spaced_cmd = format!("FOO=1 {quoted_spaced} --json");
+    assert!(!elite_gate_override_available(&spaced_cmd));
+    #[cfg(unix)]
+    {
+        write_fixture(&spaced, b"#!/bin/sh\nexit 0\n");
+        assert!(!elite_gate_override_available(&spaced_cmd));
+    }
+    write_executable_fixture(&spaced, b"#!/bin/sh\nexit 0\n");
+    assert!(elite_gate_override_available(&spaced_cmd));
+
+    // Explicit path without extension resolves via PATHEXT only on Windows.
+    let explicit_stem = cwd.join("gates/win-gate");
+    let quoted_stem = shlex::try_quote(explicit_stem.to_str().unwrap()).unwrap();
+    let explicit_cmd = format!("{quoted_stem} --json");
+    assert!(!elite_gate_override_available(&explicit_cmd));
+    write_executable_fixture(&cwd.join("gates/win-gate.cmd"), b"@echo off\r\n");
+    assert_eq!(elite_gate_override_available(&explicit_cmd), cfg!(windows));
+
+    // Bare command with leading env assignments resolves via PATH (and PATHEXT on Windows).
+    let missing_cargo = build_elite_doctor_diagnostics(&cli);
+    assert_eq!(missing_cargo["elite_gate"]["runner"], "shell_override");
+    assert_eq!(missing_cargo["elite_gate"]["script_available"], false);
+
+    write_executable_fixture(&bin.join("cargo.exe"), b"#!/bin/sh\nexit 0\n");
+    let with_cargo_exe = build_elite_doctor_diagnostics(&cli);
+    assert_eq!(
+        with_cargo_exe["elite_gate"]["script_available"],
+        cfg!(windows)
+    );
+
+    write_executable_fixture(&bin.join("cargo"), b"#!/bin/sh\nexit 0\n");
+    let with_cargo = build_elite_doctor_diagnostics(&cli);
+    assert_eq!(with_cargo["elite_gate"]["script_available"], true);
+}
+
+#[test]
+fn elite_gate_override_availability_without_pathext_env_uses_platform_default() {
+    let Some(_cli) = isolated_cli(
+        "elite_gate_override_availability_without_pathext_env_uses_platform_default",
+        &[],
+    ) else {
+        return;
+    };
+    let bin = std::env::current_dir().unwrap().join("bin");
+    write_executable_fixture(&bin.join("cargo.exe"), b"#!/bin/sh\nexit 0\n");
+    let cmd = "cargo run --locked -q -p hermes-parity-tools -- run-elite-sync-gate";
+    assert_eq!(elite_gate_override_available(cmd), cfg!(windows));
+    assert_eq!(
+        elite_gate_override_available(&format!("PATHEXT=.exe {cmd}")),
+        cfg!(windows)
+    );
+}
+
+#[test]
+fn elite_gate_override_availability_honours_leading_path_and_pathext_assignments() {
+    let Some(_cli) = isolated_cli(
+        "elite_gate_override_availability_honours_leading_path_and_pathext_assignments",
+        &[("PATHEXT", ".com;.exe;.bat;.cmd")],
+    ) else {
+        return;
+    };
+    let cwd = std::env::current_dir().unwrap();
+    let orig_bin = cwd.join("bin");
+    let alt_bin = cwd.join("alt bin");
+    let empty_bin = cwd.join("empty bin");
+    fs::create_dir_all(&alt_bin).unwrap();
+    fs::create_dir_all(&empty_bin).unwrap();
+
+    write_executable_fixture(&orig_bin.join("orig-only"), b"#!/bin/sh\nexit 0\n");
+    write_executable_fixture(&alt_bin.join("alt-only"), b"#!/bin/sh\nexit 0\n");
+    write_executable_fixture(&alt_bin.join("win-only.cmd"), b"@echo off\r\n");
+
+    let q_alt = shlex::try_quote(alt_bin.to_str().unwrap()).unwrap();
+    let q_empty = shlex::try_quote(empty_bin.to_str().unwrap()).unwrap();
+
+    // Without PATH override: orig-only is found, alt-only is not.
+    assert!(elite_gate_override_available("orig-only --json"));
+    assert!(!elite_gate_override_available("alt-only --json"));
+
+    // Leading PATH override: alt-only resolves, orig-only no longer resolves, last PATH wins.
+    assert!(elite_gate_override_available(&format!(
+        "PATH={q_empty} PATH={q_alt} alt-only --json"
+    )));
+    assert!(!elite_gate_override_available(&format!(
+        "PATH={q_alt} orig-only --json"
+    )));
+    assert!(!elite_gate_override_available("PATH= orig-only --json"));
+
+    // Leading PATHEXT overrides apply only on Windows; Unix bash ignores PATHEXT.
+    assert!(!elite_gate_override_available(&format!(
+        "PATH={q_alt} PATHEXT=.exe win-only --json"
+    )));
+    assert_eq!(
+        elite_gate_override_available(&format!(
+            "PATH={q_alt} PATHEXT=.exe PATHEXT=.cmd win-only --json"
+        )),
+        cfg!(windows)
+    );
+    assert!(!elite_gate_override_available(&format!(
+        "PATH={q_alt} PATHEXT= win-only --json"
+    )));
+
+    // Inline shell variable names are case-sensitive in `bash -lc`, even on Windows.
+    assert!(elite_gate_override_available(&format!(
+        "Path={q_empty} orig-only --json"
+    )));
+    assert!(!elite_gate_override_available(&format!(
+        "Path={q_alt} alt-only --json"
+    )));
+    assert_eq!(
+        elite_gate_override_available(&format!("PATH={q_alt} Pathext= win-only --json")),
+        cfg!(windows)
+    );
+    assert!(elite_gate_override_available("orig-only PATH= PATHEXT="));
+}
+
+#[test]
+fn elite_gate_override_availability_pathext_on_explicit_paths_is_windows_only() {
+    let Some(_cli) = isolated_cli(
+        "elite_gate_override_availability_pathext_on_explicit_paths_is_windows_only",
+        &[("PATHEXT", ".com;.exe;.bat;.cmd")],
+    ) else {
+        return;
+    };
+    let alt_bin = std::env::current_dir().unwrap().join("alt bin");
+    fs::create_dir_all(&alt_bin).unwrap();
+    write_executable_fixture(&alt_bin.join("win-only.cmd"), b"@echo off\r\n");
+    let explicit_win = alt_bin.join("win-only");
+    let q_explicit = shlex::try_quote(explicit_win.to_str().unwrap()).unwrap();
+    assert_eq!(
+        elite_gate_override_available(&format!("PATHEXT=.cmd {q_explicit} --json")),
+        cfg!(windows)
+    );
+    assert!(!elite_gate_override_available(&format!(
+        "PATHEXT= {q_explicit} --json"
+    )));
+}
+
+#[cfg(windows)]
+const TEST_PATH_SEP: char = ';';
+#[cfg(not(windows))]
+const TEST_PATH_SEP: char = ':';
+#[cfg(windows)]
+const TEST_BIN_SUB: &str = r"\\bin";
+#[cfg(not(windows))]
+const TEST_BIN_SUB: &str = "/bin";
+#[cfg(windows)]
+const TEST_HOME_CMD: &str = r"\\bin\\home-only";
+#[cfg(not(windows))]
+const TEST_HOME_CMD: &str = "/bin/home-only";
+#[cfg(windows)]
+const TEST_ORIG_SUB: &str = r"\\orig-only";
+#[cfg(not(windows))]
+const TEST_ORIG_SUB: &str = "/orig-only";
+#[cfg(windows)]
+const TEST_ALT_SUB: &str = r"\\alt-only";
+#[cfg(not(windows))]
+const TEST_ALT_SUB: &str = "/alt-only";
+
+#[test]
+fn elite_gate_override_availability_expands_shell_vars_in_env_prefixes() {
+    let Some(_cli) = isolated_cli(
+        "elite_gate_override_availability_expands_shell_vars_in_env_prefixes",
+        &[],
+    ) else {
+        return;
+    };
+    let cwd = std::env::current_dir().unwrap();
+    let home_bin = cwd.join("user").join("bin");
+    let alt_bin = cwd.join("alt bin");
+    let empty_bin = cwd.join("empty bin");
+    fs::create_dir_all(&home_bin).unwrap();
+    fs::create_dir_all(&alt_bin).unwrap();
+    fs::create_dir_all(&empty_bin).unwrap();
+
+    write_executable_fixture(&cwd.join("bin/orig-only"), b"#!/bin/sh\nexit 0\n");
+    write_executable_fixture(&home_bin.join("home-only"), b"#!/bin/sh\nexit 0\n");
+    write_executable_fixture(&alt_bin.join("alt-only"), b"#!/bin/sh\nexit 0\n");
+
+    let q_alt = shlex::try_quote(alt_bin.to_str().unwrap()).unwrap();
+    let q_empty = shlex::try_quote(empty_bin.to_str().unwrap()).unwrap();
+
+    for ok_cmd in [
+        "PATH=\"$PATH\" orig-only --json".to_string(),
+        format!("PATH=$HOME{TEST_BIN_SUB}{TEST_PATH_SEP}$PATH home-only --json"),
+        format!("PATH=${{HOME}}{TEST_BIN_SUB}{TEST_PATH_SEP}${{PATH}} home-only --json"),
+        format!("PATH=\"$HOME{TEST_BIN_SUB}{TEST_PATH_SEP}$PATH\" orig-only --json"),
+        format!("_CUSTOM_DIR={q_alt} PATH=\"$_CUSTOM_DIR{TEST_PATH_SEP}$PATH\" alt-only --json"),
+        format!(
+            "PATH={q_empty} CUSTOM_DIR={q_alt} PATH=\"$PATH{TEST_PATH_SEP}$CUSTOM_DIR\" alt-only --json"
+        ),
+        format!("\"$HOME{TEST_HOME_CMD}\" --json"),
+        format!("PATH={q_empty} \"$PATH{TEST_ORIG_SUB}\" --json"),
+        "PATH=\"$1$PATH\" orig-only --json".to_string(),
+        "PATH=\"${123}$PATH\" orig-only --json".to_string(),
+        "FOO=\"$/literal\" orig-only \"$CUSTOM_DIR\"".to_string(),
+    ] {
+        assert!(
+            elite_gate_override_available(&ok_cmd),
+            "expected available: {ok_cmd}"
+        );
+    }
+    assert!(!elite_gate_override_available(&format!(
+        "CUSTOM_DIR={q_alt} \"$CUSTOM_DIR{TEST_ALT_SUB}\" --json"
+    )));
+}
+
+#[test]
+fn elite_gate_override_availability_handles_shell_quoting_and_invalid_expansions() {
+    let Some(_cli) = isolated_cli(
+        "elite_gate_override_availability_handles_shell_quoting_and_invalid_expansions",
+        &[],
+    ) else {
+        return;
+    };
+    let bin = std::env::current_dir().unwrap().join("bin");
+    write_executable_fixture(&bin.join("orig-only"), b"#!/bin/sh\nexit 0\n");
+
+    assert!(elite_gate_override_available(
+        r#"orig-only "a\nb" "a\"b" a\ b café"#
+    ));
+    for bad in [
+        "PATH='$PATH' orig-only --json",
+        r#"PATH="\$PATH" orig-only --json"#,
+        r"PATH=\$PATH orig-only --json",
+        "PATH=\"$UNSET_VAR\" orig-only --json",
+        "FOO=\"${UNCLOSED\" orig-only --json",
+        "FOO=\"${UNCLOSED\" orig-only \"}\"",
+        "PATH=\"${UNCLOSED:$PATH\" orig-only --json",
+        "orig-only \"${UNCLOSED\"",
+        "FOO=\"${}\" orig-only --json",
+        "orig-only \"${}\"",
+        "FOO=\"${123abc}\" orig-only --json",
+        "'FOO=bar' orig-only --json",
+        "\"FOO\"=bar orig-only --json",
+        "FOO-BAR=1 orig-only --json",
+        "\"\" --json",
+        r"orig-only \",
+        "orig-only \"unterminated",
+        "",
+        "   ",
+    ] {
+        assert!(
+            !elite_gate_override_available(bad),
+            "expected unavailable: {bad}"
+        );
+    }
+}
+
+#[test]
+fn elite_gate_override_availability_with_windows_pathext_resolves_and_overrides() {
+    let Some(_cli) = isolated_cli(
+        "elite_gate_override_availability_with_windows_pathext_resolves_and_overrides",
+        &[("PATHEXT", ".com;.exe;.bat;.cmd")],
+    ) else {
+        return;
+    };
+    let cwd = std::env::current_dir().unwrap();
+    let alt_bin = cwd.join("alt bin");
+    fs::create_dir_all(&alt_bin).unwrap();
+    write_executable_fixture(&alt_bin.join("win-only.cmd"), b"@echo off\r\n");
+
+    let q_alt = shlex::try_quote(alt_bin.to_str().unwrap()).unwrap();
+    let explicit_win = alt_bin.join("win-only");
+    let q_explicit = shlex::try_quote(explicit_win.to_str().unwrap()).unwrap();
+    let path_env = std::env::var_os("PATH");
+    let env_lookup = |name: &str| std::env::var(name).ok();
+    let win_check = |cmd: &str| {
+        elite_gate_override_available_with(
+            cmd,
+            path_env.as_deref(),
+            Some(".com;.exe;.bat;.cmd"),
+            true,
+            &env_lookup,
+        )
+    };
+
+    assert!(win_check(&format!("PATH={q_alt} win-only --json")));
+    assert!(win_check(&format!(
+        "PATH={q_alt} PATHEXT=\"$PATHEXT\" win-only --json"
+    )));
+    assert!(!win_check(&format!(
+        "PATH={q_alt} PATHEXT=cmd win-only --json"
+    )));
+    assert!(!win_check(&format!(
+        "PATH={q_alt} PATHEXT=.exe win-only --json"
+    )));
+    assert!(win_check(&format!(
+        "PATH={q_alt} PATHEXT=.exe PATHEXT=.cmd win-only --json"
+    )));
+    assert!(!win_check(&format!(
+        "PATH={q_alt} PATHEXT= win-only --json"
+    )));
+    assert!(win_check(&format!("PATH={q_alt} Pathext= win-only --json")));
+    assert!(win_check(&format!("PATHEXT=.cmd {q_explicit} --json")));
+    assert!(!win_check(&format!("PATHEXT= {q_explicit} --json")));
+}
+
+#[test]
+fn install_check_names_earlier_copies_and_tolerates_odd_path_entries() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let dir = |name: &str| sandbox.path().join(name);
+    write_executable_fixture(&dir("early").join("hermes-ultra"), "");
+    write_executable_fixture(&dir("run").join("hermes-agent-ultra"), "");
+    write_executable_fixture(&dir("later").join("hermes-ultra"), "");
+    let running = dir("run")
+        .join("hermes-agent-ultra")
+        .canonicalize()
+        .unwrap();
+    let path = std::env::join_paths([
+        PathBuf::new(),
+        dir("early"),
+        dir("missing"),
+        dir("run"),
+        dir("early"),
+        dir("run").join("..").join("early"),
+        dir("later"),
+    ])
+    .unwrap();
+
+    assert_eq!(
+        cli_binaries_on_path(&path, None, &running),
+        vec![
+            (dir("early").join("hermes-ultra"), true),
+            (dir("run").join("hermes-agent-ultra"), false),
+            (dir("later").join("hermes-ultra"), false),
+        ]
+    );
+    // Off PATH, every copy on it runs instead when the name is typed.
+    let elsewhere = cli_binaries_on_path(&path, None, &dir("elsewhere"));
+    assert!(elsewhere.iter().all(|(_, shadows)| *shadows));
+    assert!(cli_binaries_on_path(std::ffi::OsStr::new(""), None, &running).is_empty());
+    // Run under a legacy alias, the copies beside it are the same install.
+    write_executable_fixture(&dir("alias").join("hermes"), "");
+    write_executable_fixture(&dir("alias").join("hermes-ultra"), "");
+    let alias = dir("alias").join("hermes").canonicalize().unwrap();
+    assert_eq!(
+        cli_binaries_on_path(dir("alias").as_os_str(), None, &alias),
+        vec![(dir("alias").join("hermes-ultra"), false)]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn install_check_reads_an_empty_path_entry_as_the_working_directory() {
+    if isolated_cli(
+        "install_check_reads_an_empty_path_entry_as_the_working_directory",
+        &[],
+    )
+    .is_none()
+    {
+        return;
+    }
+    write_executable_fixture(&std::env::current_dir().unwrap().join("hermes-ultra"), "");
+    assert_eq!(
+        cli_binaries_on_path(std::ffi::OsStr::new(":"), None, Path::new("/elsewhere")),
+        vec![(PathBuf::from("./hermes-ultra"), true)]
+    );
+}
+
+#[test]
+fn install_check_tries_each_pathext_extension() {
+    let sandbox = tempfile::tempdir().unwrap();
+    write_executable_fixture(&sandbox.path().join("hermes-ultra.EXE"), "");
+    write_executable_fixture(&sandbox.path().join("hermes-agent-ultra"), "");
+    // `bad` lacks a leading dot, so it is not an extension.
+    write_executable_fixture(&sandbox.path().join("hermes-ultrabad"), "");
+    assert_eq!(
+        cli_binaries_on_path(
+            sandbox.path().as_os_str(),
+            Some(".COM; .EXE;bad"),
+            // Off PATH: a running binary in the PATH directory would vouch for its siblings.
+            &sandbox.path().join("elsewhere").join("hermes-ultra"),
+        ),
+        vec![(sandbox.path().join("hermes-ultra.EXE"), true)]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn install_check_does_not_flag_a_symlink_to_the_running_binary() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let real = sandbox.path().join("real").join("hermes-agent-ultra");
+    write_executable_fixture(&real, "");
+    let link_dir = sandbox.path().join("link");
+    fs::create_dir(&link_dir).unwrap();
+    std::os::unix::fs::symlink(&real, link_dir.join("hermes-ultra")).unwrap();
+    let path = std::env::join_paths([&link_dir, &real.parent().unwrap().to_path_buf()]).unwrap();
+
+    let found = cli_binaries_on_path(&path, None, &real.canonicalize().unwrap());
+    assert_eq!(found.len(), 2);
+    assert!(found.iter().all(|(_, shadows)| !shadows));
+}
+
+#[test]
+fn install_route_reads_the_binary_location() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let root = sandbox.path().canonicalize().unwrap();
+    let home = root.join("home");
+    let exe = |dir: PathBuf| dir.join("hermes-ultra");
+    write_fixture(&root.join("checkout").join("Cargo.toml"), "");
+    // A manifest above every row: only a build under `<checkout>/target` counts.
+    write_fixture(&root.join("Cargo.toml"), "");
+
+    for (path, cargo_home, route) in [
+        (
+            exe(root.join("Cellar/hermes-agent-ultra/1/bin")),
+            None,
+            "homebrew",
+        ),
+        (exe(home.join(".cargo/bin")), None, "cargo install"),
+        (
+            exe(root.join("cargo/bin")),
+            Some(root.join("cargo")),
+            "cargo install",
+        ),
+        (
+            exe(root.join("checkout/target/release")),
+            None,
+            "source checkout",
+        ),
+        (exe(home.join(".local/bin")), None, "release installer"),
+        (
+            exe(root.join("Programs/ReformedAgent")),
+            None,
+            "release installer",
+        ),
+        (
+            exe(PathBuf::from("/usr/local/bin")),
+            None,
+            "release installer",
+        ),
+        (exe(root.join("other")), None, "unknown"),
+    ] {
+        // The path rides in the comparison so a failure names it.
+        let got = install_route(&path, Some(&home), cargo_home.as_deref());
+        assert_eq!((&path, got), (&path, route));
+    }
+    for bare in ["", "hermes-ultra"] {
+        assert_eq!(install_route(Path::new(bare), None, None), "unknown");
+    }
+}
+
+#[test]
+fn install_route_matches_a_home_spelt_another_way() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let real = sandbox.path().join("real");
+    for dir in [".cargo", ".local", "cargo"] {
+        fs::create_dir_all(real.join(dir).join("bin")).unwrap();
+    }
+    // Unix reaches home through a symlink; on Windows the canonical path gains `\\?\`.
+    #[cfg(unix)]
+    let home = {
+        let link = sandbox.path().join("home");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        link
+    };
+    #[cfg(not(unix))]
+    let home = real.clone();
+    let canonical = real.canonicalize().unwrap();
+    assert_ne!(home, canonical);
+    let exe = |dir: &str| canonical.join(dir).join("bin").join("hermes-ultra");
+
+    assert_eq!(
+        install_route(&exe(".cargo"), Some(&home), None),
+        "cargo install"
+    );
+    assert_eq!(
+        install_route(&exe("cargo"), Some(&home), Some(&home.join("cargo"))),
+        "cargo install"
+    );
+    assert_eq!(
+        install_route(&exe(".local"), Some(&home), None),
+        "release installer"
     );
 }

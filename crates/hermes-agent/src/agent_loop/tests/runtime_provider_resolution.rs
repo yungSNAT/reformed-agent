@@ -1,3 +1,61 @@
+    #[test]
+    fn runtime_provider_model_selection_trims_explicit_parts_and_prefers_them() {
+        assert_eq!(
+            AgentLoop::provider_and_model(Some("fixture-provider"), " source : model-id "),
+            ("source".to_string(), "model-id")
+        );
+        assert_eq!(
+            AgentLoop::provider_and_model(Some(" fixture-provider "), "model-id"),
+            ("fixture-provider".to_string(), "model-id")
+        );
+        assert_eq!(
+            AgentLoop::provider_and_model(Some(" "), "model-id"),
+            ("openai".to_string(), "model-id")
+        );
+    }
+
+    #[test]
+    fn runtime_provider_reads_an_equivalent_profile_alias() {
+        if run_isolated_agent_test(
+            "agent_loop::tests::runtime_provider_reads_an_equivalent_profile_alias",
+        ) {
+            return;
+        }
+        let configured_url = "https://configured.example.test/v1";
+        let route_url = "https://route.example.test/v1";
+        let config = AgentConfig {
+            runtime_providers: HashMap::from([(
+                "or".to_string(),
+                RuntimeProviderConfig {
+                    base_url: Some(configured_url.to_string()),
+                    request_timeout_seconds: Some(12.5),
+                    ..RuntimeProviderConfig::default()
+                },
+            )]),
+            ..AgentConfig::default()
+        };
+        let agent = AgentLoop::new(
+            config,
+            Arc::new(ToolRegistry::new()),
+            Arc::new(DummyProvider),
+        );
+
+        assert!(agent.runtime_provider_config("  ").is_none());
+        assert_eq!(
+            agent.resolve_runtime_request_timeout_seconds("openrouter"),
+            Some(12.5)
+        );
+        assert_eq!(
+            agent.resolve_runtime_base_url("openrouter", Some(" ")).as_deref(),
+            Some(configured_url)
+        );
+        assert!(agent.has_explicit_runtime_base_url("openrouter", None));
+        assert_eq!(
+            agent.resolve_runtime_base_url("openrouter", Some(route_url)).as_deref(),
+            Some(route_url)
+        );
+    }
+
     /// Smoke test: config-centre OAuth metadata wins over env fallback, and
     /// env is used when config is empty. Mirrors the Python behaviour of
     /// `resolve_runtime_provider_credentials` where provider config takes
@@ -5,40 +63,6 @@
     #[test]
     fn test_oauth_refresh_config_prefers_provider_config_over_env() {
         let _env_lock = env_test_lock();
-        use futures::stream::BoxStream;
-
-        struct DummyProvider;
-        #[async_trait::async_trait]
-        impl LlmProvider for DummyProvider {
-            async fn chat_completion(
-                &self,
-                _messages: &[Message],
-                _tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&serde_json::Value>,
-            ) -> Result<hermes_core::LlmResponse, AgentError> {
-                Ok(hermes_core::LlmResponse {
-                    message: Message::assistant("dummy"),
-                    usage: None,
-                    model: "dummy".into(),
-                    finish_reason: Some("stop".into()),
-                })
-            }
-            fn chat_completion_stream(
-                &self,
-                _messages: &[Message],
-                _tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&serde_json::Value>,
-            ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
-                futures::stream::empty().boxed()
-            }
-        }
-
         let mut runtime_providers = HashMap::new();
         runtime_providers.insert(
             "qwen-oauth".to_string(),
@@ -101,40 +125,6 @@
     #[test]
     fn test_runtime_provider_api_key_env_is_resolved() {
         let _env_lock = env_test_lock();
-        use futures::stream::BoxStream;
-
-        struct DummyProvider;
-        #[async_trait::async_trait]
-        impl LlmProvider for DummyProvider {
-            async fn chat_completion(
-                &self,
-                _messages: &[Message],
-                _tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&serde_json::Value>,
-            ) -> Result<hermes_core::LlmResponse, AgentError> {
-                Ok(hermes_core::LlmResponse {
-                    message: Message::assistant("dummy"),
-                    usage: None,
-                    model: "dummy".into(),
-                    finish_reason: Some("stop".into()),
-                })
-            }
-            fn chat_completion_stream(
-                &self,
-                _messages: &[Message],
-                _tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&serde_json::Value>,
-            ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
-                futures::stream::empty().boxed()
-            }
-        }
-
         let mut runtime_providers = HashMap::new();
         runtime_providers.insert(
             "custom".to_string(),
@@ -200,40 +190,6 @@
     #[test]
     fn test_runtime_provider_api_key_env_supports_anthropic_aliases_and_gemini_oauth() {
         let _env_lock = env_test_lock();
-        use futures::stream::BoxStream;
-
-        struct DummyProvider;
-        #[async_trait::async_trait]
-        impl LlmProvider for DummyProvider {
-            async fn chat_completion(
-                &self,
-                _messages: &[Message],
-                _tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&serde_json::Value>,
-            ) -> Result<hermes_core::LlmResponse, AgentError> {
-                Ok(hermes_core::LlmResponse {
-                    message: Message::assistant("dummy"),
-                    usage: None,
-                    model: "dummy".into(),
-                    finish_reason: Some("stop".into()),
-                })
-            }
-            fn chat_completion_stream(
-                &self,
-                _messages: &[Message],
-                _tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&serde_json::Value>,
-            ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
-                futures::stream::empty().boxed()
-            }
-        }
-
         let agent = AgentLoop::new(
             AgentConfig::default(),
             Arc::new(ToolRegistry::new()),
@@ -264,40 +220,6 @@
     #[test]
     fn test_oauth_refresh_config_anthropic_defaults_available() {
         let _env_lock = env_test_lock();
-        use futures::stream::BoxStream;
-
-        struct DummyProvider;
-        #[async_trait::async_trait]
-        impl LlmProvider for DummyProvider {
-            async fn chat_completion(
-                &self,
-                _messages: &[Message],
-                _tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&serde_json::Value>,
-            ) -> Result<hermes_core::LlmResponse, AgentError> {
-                Ok(hermes_core::LlmResponse {
-                    message: Message::assistant("dummy"),
-                    usage: None,
-                    model: "dummy".into(),
-                    finish_reason: Some("stop".into()),
-                })
-            }
-            fn chat_completion_stream(
-                &self,
-                _messages: &[Message],
-                _tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&serde_json::Value>,
-            ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
-                futures::stream::empty().boxed()
-            }
-        }
-
         std::env::remove_var("HERMES_ANTHROPIC_OAUTH_TOKEN_URL");
         std::env::remove_var("HERMES_ANTHROPIC_OAUTH_CLIENT_ID");
         let agent = AgentLoop::new(
@@ -313,40 +235,6 @@
     #[test]
     fn test_oauth_refresh_config_openai_defaults_available() {
         let _env_lock = env_test_lock();
-        use futures::stream::BoxStream;
-
-        struct DummyProvider;
-        #[async_trait::async_trait]
-        impl LlmProvider for DummyProvider {
-            async fn chat_completion(
-                &self,
-                _messages: &[Message],
-                _tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&serde_json::Value>,
-            ) -> Result<hermes_core::LlmResponse, AgentError> {
-                Ok(hermes_core::LlmResponse {
-                    message: Message::assistant("dummy"),
-                    usage: None,
-                    model: "dummy".into(),
-                    finish_reason: Some("stop".into()),
-                })
-            }
-            fn chat_completion_stream(
-                &self,
-                _messages: &[Message],
-                _tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&serde_json::Value>,
-            ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
-                futures::stream::empty().boxed()
-            }
-        }
-
         std::env::remove_var("HERMES_OPENAI_OAUTH_TOKEN_URL");
         std::env::remove_var("HERMES_OPENAI_OAUTH_CLIENT_ID");
         std::env::remove_var("HERMES_OPENAI_CODEX_OAUTH_TOKEN_URL");
@@ -364,40 +252,6 @@
     #[test]
     fn test_oauth_refresh_config_nous_defaults_available() {
         let _env_lock = env_test_lock();
-        use futures::stream::BoxStream;
-
-        struct DummyProvider;
-        #[async_trait::async_trait]
-        impl LlmProvider for DummyProvider {
-            async fn chat_completion(
-                &self,
-                _messages: &[Message],
-                _tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&serde_json::Value>,
-            ) -> Result<hermes_core::LlmResponse, AgentError> {
-                Ok(hermes_core::LlmResponse {
-                    message: Message::assistant("dummy"),
-                    usage: None,
-                    model: "dummy".into(),
-                    finish_reason: Some("stop".into()),
-                })
-            }
-            fn chat_completion_stream(
-                &self,
-                _messages: &[Message],
-                _tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&serde_json::Value>,
-            ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
-                futures::stream::empty().boxed()
-            }
-        }
-
         std::env::remove_var("HERMES_NOUS_OAUTH_TOKEN_URL");
         std::env::remove_var("HERMES_NOUS_OAUTH_CLIENT_ID");
         std::env::remove_var("NOUS_PORTAL_BASE_URL");
@@ -414,40 +268,7 @@
 
     #[test]
     fn test_runtime_provider_stepfun_env_key_and_base_url_defaults() {
-        use futures::stream::BoxStream;
         let _guard = env_test_lock();
-
-        struct DummyProvider;
-        #[async_trait::async_trait]
-        impl LlmProvider for DummyProvider {
-            async fn chat_completion(
-                &self,
-                _messages: &[Message],
-                _tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&serde_json::Value>,
-            ) -> Result<hermes_core::LlmResponse, AgentError> {
-                Ok(hermes_core::LlmResponse {
-                    message: Message::assistant("dummy"),
-                    usage: None,
-                    model: "dummy".into(),
-                    finish_reason: Some("stop".into()),
-                })
-            }
-            fn chat_completion_stream(
-                &self,
-                _messages: &[Message],
-                _tools: &[ToolSchema],
-                _max_tokens: Option<u32>,
-                _temperature: Option<f64>,
-                _model: Option<&str>,
-                _extra_body: Option<&serde_json::Value>,
-            ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
-                futures::stream::empty().boxed()
-            }
-        }
 
         let config = AgentConfig::default();
         let agent = AgentLoop::new(

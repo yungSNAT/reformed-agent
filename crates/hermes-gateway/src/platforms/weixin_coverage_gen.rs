@@ -1,5 +1,5 @@
 use super::*;
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{body_partial_json, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn test_config(base: &str) -> WeixinConfig {
@@ -36,10 +36,19 @@ async fn bodies_for(server: &MockServer, p: &str) -> Vec<Value> {
 }
 
 async fn deliver(config: WeixinConfig, msg: Value) -> Option<IncomingMessage> {
+    let dir = tempfile::tempdir().expect("temporary cache");
+    deliver_with_cache(config, msg, dir.path()).await
+}
+
+async fn deliver_with_cache(
+    config: WeixinConfig,
+    msg: Value,
+    cache_dir: &Path,
+) -> Option<IncomingMessage> {
     let a = WeChatAdapter::new(config).expect("adapter");
     let (tx, mut rx) = mpsc::channel(4);
     a.set_inbound_sender(tx).await;
-    WeChatAdapter::process_inbound(a.inner.clone(), msg).await;
+    WeChatAdapter::process_inbound(a.inner.clone(), msg, cache_dir).await;
     drop(a);
     tokio::time::timeout(Duration::from_secs(5), rx.recv())
         .await
@@ -272,6 +281,7 @@ fn image_aes_key_and_media_map() {
 #[tokio::test]
 async fn media_line_for_item_failure_paths_return_none() {
     let a = make_adapter("https://ilink.invalid");
+    let dir = tempfile::tempdir().expect("temporary cache");
     let items = [
         serde_json::json!({ "type": 2, "image_item": { "media": {} } }),
         serde_json::json!({ "type": 2 }),
@@ -283,18 +293,160 @@ async fn media_line_for_item_failure_paths_return_none() {
         serde_json::json!({ "no_type": true }),
     ];
     for item in &items {
-        assert!(WeChatAdapter::media_line_for_item(&a.inner, item)
-            .await
-            .is_none());
+        assert!(
+            WeChatAdapter::media_line_for_item(&a.inner, item, dir.path())
+                .await
+                .is_none()
+        );
     }
     let list = vec![serde_json::json!({
         "type": 2,
         "image_item": { "media": {} },
         "ref_msg": { "message_item": { "type": 5, "video_item": { "media": {} } } }
     })];
-    assert!(WeChatAdapter::collect_media_lines(&a.inner, &list)
-        .await
-        .is_empty());
+    assert!(
+        WeChatAdapter::collect_media_lines(&a.inner, &list, dir.path())
+            .await
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn inbound_files_deliver_text_and_cached_attachments() {
+    let server = MockServer::start().await;
+    let key: [u8; 16] = rand::random();
+    let plaintext = b"Library survey notes";
+    Mock::given(method("GET"))
+        .and(path("/download"))
+        .and(query_param("encrypted_query_param", "notes"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_bytes(aes128_ecb_encrypt(plaintext, &key)),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let quoted = b"Referenced appendix";
+    Mock::given(method("GET"))
+        .and(path("/appendix"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(quoted.to_vec()))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let dir = tempfile::tempdir().expect("temporary cache");
+    let cache_dir = dir.path().join("media");
+    let message = deliver_with_cache(
+        test_config(&server.uri()),
+        json!({
+            "from_user_id": "u1",
+            "item_list": [
+                { "type": 1, "text_item": { "text": "Survey" } },
+                {
+                    "type": 4,
+                    "file_item": {
+                        "file_name": "croft-manor-notes.txt",
+                        "media": {
+                            "encrypt_query_param": "notes",
+                            "aes_key": base64::engine::general_purpose::STANDARD.encode(key)
+                        }
+                    },
+                    "ref_msg": {
+                        "message_item": {
+                            "type": 4,
+                            "file_item": {
+                                "file_name": "appendix",
+                                "media": { "full_url": format!("{}/appendix", server.uri()) }
+                            }
+                        }
+                    }
+                }
+            ]
+        }),
+        &cache_dir,
+    )
+    .await
+    .expect("message delivered");
+
+    let files: Vec<_> = std::fs::read_dir(&cache_dir)
+        .expect("cache directory")
+        .map(|entry| entry.expect("cache entry").path())
+        .collect();
+    assert_eq!(files.len(), 2);
+    let attachment = files
+        .iter()
+        .find(|p| p.extension().is_some_and(|e| e == "txt"))
+        .unwrap();
+    let quoted_attachment = files
+        .iter()
+        .find(|p| p.extension().is_some_and(|e| e == "bin"))
+        .unwrap();
+    assert_eq!(std::fs::read(attachment).unwrap(), plaintext);
+    assert_eq!(std::fs::read(quoted_attachment).unwrap(), quoted);
+    assert_eq!(
+        message.text,
+        format!(
+            "Survey\n[文件 croft-manor-notes.txt: {}]\n[文件 appendix: {}]",
+            attachment.to_string_lossy(),
+            quoted_attachment.to_string_lossy()
+        )
+    );
+}
+
+#[tokio::test]
+async fn inbound_media_preserves_downloaded_bytes_and_skips_an_unavailable_cache() {
+    let server = MockServer::start().await;
+    let bytes = b"opaque media bytes";
+    Mock::given(method("GET"))
+        .and(path("/media"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(bytes.to_vec()))
+        .expect(4)
+        .mount(&server)
+        .await;
+    let adapter = make_adapter(&server.uri());
+    let full_url = format!("{}/media", server.uri());
+    let dir = tempfile::tempdir().expect("temporary cache");
+
+    for (item_type, item_field, extension, label) in [
+        (2, "image_item", "jpg", "图片"),
+        (5, "video_item", "mp4", "视频"),
+        (3, "voice_item", "silk", "语音"),
+    ] {
+        let item = json!({
+            "type": item_type,
+            (item_field): { "media": { "full_url": full_url } }
+        });
+        let cache = dir.path().join(extension);
+        let line = WeChatAdapter::media_line_for_item(&adapter.inner, &item, &cache)
+            .await
+            .expect("attachment line");
+        let entries = std::fs::read_dir(cache).expect("cache directory");
+        let files: Vec<_> = entries
+            .map(|entry| entry.expect("cache entry").path())
+            .collect();
+        assert_eq!(files.len(), 1);
+        let file = &files[0];
+        assert_eq!(file.extension().unwrap(), extension);
+        assert_eq!(std::fs::read(file).unwrap(), bytes);
+        assert_eq!(line, format!("[{label}: {}]", file.to_string_lossy()));
+    }
+
+    let unavailable = dir.path().join("occupied");
+    std::fs::write(&unavailable, b"original").unwrap();
+    let message = deliver_with_cache(
+        test_config(&server.uri()),
+        json!({
+             "from_user_id": "u1",
+             "item_list": [
+                 { "type": 1, "text_item": { "text": "Survey" } },
+                 { "type": 2, "image_item": { "media": { "full_url": full_url } } }
+             ]
+        }),
+        &unavailable,
+    )
+    .await
+    .expect("text delivered despite cache failure");
+    assert_eq!(message.text, "Survey");
+    assert_eq!(std::fs::read(unavailable).unwrap(), b"original");
 }
 
 #[tokio::test]
@@ -372,6 +524,126 @@ async fn get_updates_ok_and_invalid_json() {
         .await
         .unwrap_err();
     assert!(matches!(err, GatewayError::ConnectionFailed(ref m) if m.contains("weixin JSON")));
+}
+
+#[tokio::test]
+async fn polling_reuses_the_cursor_after_failed_updates() {
+    const FIXTURE: &str = "REFORMED_WEIXIN_POLL_FIXTURE";
+    if std::env::var_os(FIXTURE).is_none() {
+        let home = tempfile::tempdir().unwrap();
+        let test = concat!(
+            module_path!(),
+            "::polling_reuses_the_cursor_after_failed_updates"
+        )
+        .split_once("::")
+        .unwrap()
+        .1;
+        let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .env_clear()
+            .env(FIXTURE, "1")
+            .env("HERMES_HOME", home.path())
+            .envs(Some("SystemRoot").zip(std::env::var_os("SystemRoot")))
+            .envs(Some("LLVM_PROFILE_FILE").zip(std::env::var_os("LLVM_PROFILE_FILE")))
+            .current_dir(home.path())
+            .kill_on_drop(true)
+            .args(["--exact", test]);
+        let child = tokio::time::timeout(Duration::from_secs(20), child.output())
+            .await
+            .expect("isolated polling fixture timed out")
+            .expect("run polling fixture in an isolated home");
+        assert!(child.status.success(), "{child:?}");
+        assert!(String::from_utf8_lossy(&child.stdout).contains("1 passed"));
+        return;
+    }
+
+    let server = MockServer::start().await;
+    let adapter = make_adapter(&server.uri());
+    let account = &adapter.config().account_id;
+    WeChatAdapter::save_sync_buf(account, "fixture-before");
+    let stored_cursors = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let message = |text: &str| {
+        json!({
+            "from_user_id": "fixture-sender",
+            "item_list": text_items(text),
+        })
+    };
+    for (priority, response) in [
+        (
+            1,
+            ResponseTemplate::new(503).set_body_string("fixture unavailable"),
+        ),
+        (
+            2,
+            ResponseTemplate::new(200).set_body_json(json!({
+                "ret": -1,
+                "get_updates_buf": "fixture-discarded",
+                "msgs": [message("discard this update")],
+            })),
+        ),
+        (
+            3,
+            ResponseTemplate::new(200).set_body_json(json!({
+                "ret": 0,
+                "get_updates_buf": "fixture-after",
+                "longpolling_timeout_ms": 5000,
+                "msgs": [message("resumed update")],
+            })),
+        ),
+    ] {
+        let stored_cursors = stored_cursors.clone();
+        let account = account.clone();
+        Mock::given(method("POST"))
+            .and(path("/ilink/bot/getupdates"))
+            .and(body_partial_json(
+                json!({"get_updates_buf": "fixture-before"}),
+            ))
+            .respond_with(move |_: &wiremock::Request| {
+                stored_cursors
+                    .lock()
+                    .unwrap()
+                    .push(WeChatAdapter::load_sync_buf(&account));
+                response.clone()
+            })
+            .with_priority(priority)
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+
+    let resumed = Arc::new(Notify::new());
+    let observed = resumed.clone();
+    Mock::given(method("POST"))
+        .and(path("/ilink/bot/getupdates"))
+        .and(body_partial_json(
+            json!({"get_updates_buf": "fixture-after"}),
+        ))
+        .respond_with(move |_: &wiremock::Request| {
+            observed.notify_one();
+            ResponseTemplate::new(200).set_delay(Duration::from_secs(3))
+        })
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let (sender, mut inbound) = mpsc::channel(4);
+    adapter.set_inbound_sender(sender).await;
+    adapter.start().await.unwrap();
+    let delivered = tokio::time::timeout(Duration::from_secs(12), async {
+        let incoming = inbound.recv().await.expect("receive resumed update");
+        resumed.notified().await;
+        incoming
+    })
+    .await;
+    adapter.stop().await.unwrap();
+    let incoming = delivered.expect("poller recovers and sends the updated cursor");
+    assert_eq!(incoming.user_id, "fixture-sender");
+    assert_eq!(incoming.text, "resumed update");
+    assert!(inbound.try_recv().is_err());
+    assert_eq!(*stored_cursors.lock().unwrap(), ["fixture-before"; 3]);
+    assert_eq!(WeChatAdapter::load_sync_buf(account), "fixture-after");
+    assert_eq!(bodies_for(&server, "/ilink/bot/getupdates").await.len(), 4);
 }
 
 include!("weixin_part2_coverage_gen.rs");

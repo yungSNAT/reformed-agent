@@ -35,9 +35,6 @@ fn render_completions_popup(
     let popup_min_width = 36u16.min(popup_max_width);
     let popup_width = (max_item_width as u16 + 8).clamp(popup_min_width, popup_max_width);
     let popup_height = (end.saturating_sub(start) as u16 + 2).max(3);
-    if popup_width == 0 || popup_height == 0 {
-        return;
-    }
     let right_bound = messages_area.x + messages_area.width.saturating_sub(1);
     let mut x = input_area.x.saturating_add(1);
     if x + popup_width > right_bound {
@@ -155,9 +152,6 @@ fn render_picker_modal(
         .border_style(Style::default().fg(colors.status_bar_strong));
     let inner = block.inner(popup);
     frame.render_widget(block, popup);
-    if inner.width == 0 || inner.height == 0 {
-        return;
-    }
 
     let footer_height = 2u16;
     let query_height = 1u16;
@@ -579,9 +573,6 @@ fn fit_status_line(text: &str, width: usize) -> String {
 
 fn hard_wrap_segments(text: &str, max_chars: usize) -> Vec<String> {
     let width = max_chars.max(1);
-    if text.is_empty() {
-        return vec![String::new()];
-    }
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return vec![String::new()];
@@ -634,9 +625,6 @@ fn hard_wrap_segments(text: &str, max_chars: usize) -> Vec<String> {
     }
     if !current.is_empty() {
         segments.push(current);
-    }
-    if segments.is_empty() {
-        segments.push(String::new());
     }
     segments
 }

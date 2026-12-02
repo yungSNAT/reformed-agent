@@ -623,7 +623,8 @@ async fn history_order_and_limit() {
 /// At most 8 turns run at once across the gateway; a ninth is refused until one ends.
 #[tokio::test]
 async fn turns_beyond_the_cap_are_refused() {
-    let started = start(vec!["slow"], Duration::from_millis(1500)).await;
+    let started = start(vec!["reply"], Duration::ZERO).await;
+    let held = started.gate.acquire_many(GATE_PERMITS).await.unwrap();
     let mut client = connect(started.addr).await;
     let mut sessions = Vec::new();
     for _ in 0..9 {
@@ -635,7 +636,8 @@ async fn turns_beyond_the_cap_are_refused() {
     }
     let reply = client.submit(30, &sessions[8], "hi").await;
     assert_eq!(reply["error"]["code"], 4090, "{reply}");
-    // A slot frees once one of the 8 turns ends (each takes about 1.5 s).
+    drop(held);
+    // A completed turn frees a slot.
     let mut reply = client.submit(31, &sessions[8], "hi").await;
     for id in 32..60 {
         if reply["result"]["status"] == "streaming" {
@@ -742,6 +744,39 @@ async fn stalled_turn(addr: SocketAddr) -> (PlainSocket, String) {
     (ws, session)
 }
 
+fn open_saved_reply_db(started: &Started) -> rusqlite::Connection {
+    let store = hermes_agent::SessionPersistence::new(started.home.path());
+    store.ensure_db().expect("initialise test session database");
+    rusqlite::Connection::open_with_flags(
+        store.db_path(),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .expect("open test session database for reading")
+}
+
+async fn wait_for_saved_reply(db: &rusqlite::Connection, session: &str) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+    // Only the presence of a reply matters here. Reading the full HTTP history
+    // also checks the schema and serialises previously saved messages.
+    let mut saved = db
+        .prepare(
+            "SELECT EXISTS(
+                SELECT 1 FROM messages WHERE session_id = ?1 AND active = 1 AND role = 'assistant'
+            )",
+        )
+        .expect("prepare saved reply check");
+    while !saved
+        .query_row([session], |row| row.get::<_, bool>(0))
+        .expect("check for saved reply")
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "turn {session} did not finish"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 /// A finished turn keeps its slot until its events are written, so readers that stop reading
 /// cannot pile up finished replies past the turn cap; a write that waits past the timeout
 /// closes the connection and frees the slot.
@@ -758,20 +793,14 @@ async fn a_stalled_reader_holds_its_turn_slot_until_it_is_closed() {
     // 30 seconds allowed only about 4 seconds a save of 8 MiB on a slow runner; 90 allows 12.
     let timeout = Duration::from_secs(90);
     let started = start_with(vec![piece; 4], Duration::ZERO, Some(timeout), "").await;
+    let saved_replies = open_saved_reply_db(&started);
     let mut stalled = Vec::new();
     for _ in 0..8 {
         stalled.push(stalled_turn(started.addr).await);
     }
     // Each turn has finished once its reply is saved.
     for (_, session) in &stalled {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-        while history(started.addr, session).await.len() < 2 {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "turn {session} did not finish"
-            );
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
+        wait_for_saved_reply(&saved_replies, session).await;
     }
     tokio::time::sleep(Duration::from_millis(200)).await;
 
@@ -805,23 +834,20 @@ async fn a_slow_reader_is_closed_once_a_frame_has_waited_the_write_timeout() {
     let timeout = Duration::from_secs(6);
     let pause = Duration::from_secs(4);
     let started = start_with(vec![piece; 8], Duration::ZERO, Some(timeout), "").await;
+    let saved_replies = open_saved_reply_db(&started);
     let mut client = connect(started.addr).await;
     let session = client.create().await;
+    let submitted = tokio::time::Instant::now();
     let reply = client.submit(2, &session, "hi").await;
     assert_eq!(reply["result"]["status"], "streaming", "{reply}");
     // Every frame of the turn is queued once its reply is saved.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
-    while history(started.addr, &session).await.len() < 2 {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the turn did not finish"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
+    wait_for_saved_reply(&saved_replies, &session).await;
 
+    // The frames were queued before the saved reply was seen, so on a slow runner the
+    // connection can close before the first delta is read. Each frame's deadline runs from its
+    // queueing, which follows the submit, so no close may come before the write timeout.
     tokio::time::sleep(pause).await;
-    while client.next_json().await["params"]["type"] != "message.delta" {}
-    tokio::time::sleep(pause).await;
+    let mut paused_again = false;
     loop {
         let frame = tokio::time::timeout(Duration::from_secs(20), client.socket.next())
             .await
@@ -833,8 +859,19 @@ async fn a_slow_reader_is_closed_once_a_frame_has_waited_the_write_timeout() {
                     frame["params"]["type"], "message.complete",
                     "the turn's last event reached a reader that paused twice for {pause:?}"
                 );
+                if !paused_again && frame["params"]["type"] == "message.delta" {
+                    paused_again = true;
+                    tokio::time::sleep(pause).await;
+                }
             }
-            Some(Ok(Message::Close(_)) | Err(_)) | None => break,
+            Some(Ok(Message::Close(_)) | Err(_)) | None => {
+                assert!(
+                    paused_again || submitted.elapsed() >= timeout,
+                    "closed {:?} after the submit, before the write timeout",
+                    submitted.elapsed()
+                );
+                break;
+            }
             Some(Ok(_)) => {}
         }
     }

@@ -2,17 +2,20 @@ use super::*;
 use crate::test_env_lock;
 use serde_json::json;
 
-fn nous_test_jwt(seconds: i64, scope: Value) -> String {
+fn encode_nous_test_jwt(claims: Value) -> String {
     let header = serde_json::json!({ "alg": "none", "typ": "JWT" });
-    let claims = serde_json::json!({
-        "exp": jiff::Timestamp::now().as_second() + seconds,
-        "scope": scope,
-    });
     format!(
         "{}.{}.sig",
         BASE64_URL_SAFE_NO_PAD.encode(serde_json::to_vec(&header).expect("header json")),
         BASE64_URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).expect("claims json"))
     )
+}
+
+fn nous_test_jwt(seconds: i64, scope: Value) -> String {
+    encode_nous_test_jwt(serde_json::json!({
+        "exp": jiff::Timestamp::now().as_second() + seconds,
+        "scope": scope,
+    }))
 }
 
 fn nous_test_state(access_token: String) -> NousAuthState {
@@ -25,6 +28,7 @@ fn nous_test_state(access_token: String) -> NousAuthState {
         access_token,
         refresh_token: Some("refresh".to_string()),
         obtained_at: hermes_core::time::now_rfc3339(),
+        obtained_at_trusted: true,
         expires_at: None,
         expires_in: None,
         agent_key: None,
@@ -47,6 +51,7 @@ fn nous_runtime_api_key_prefers_agent_key() {
         access_token: "portal-access".to_string(),
         refresh_token: Some("refresh".to_string()),
         obtained_at: hermes_core::time::now_rfc3339(),
+        obtained_at_trusted: true,
         expires_at: None,
         expires_in: None,
         agent_key: Some("agent-key".to_string()),
@@ -85,11 +90,13 @@ fn nous_invoke_jwt_usable_uses_invoke_scope_and_jwt_expiry() {
         &token,
         Some(DEFAULT_NOUS_SCOPE),
         None,
+        None,
         NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
     ));
     assert_eq!(
         nous_invoke_jwt_status(
             &nous_test_jwt(900, Value::String("profile".to_string())),
+            None,
             None,
             None,
             NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
@@ -99,6 +106,7 @@ fn nous_invoke_jwt_usable_uses_invoke_scope_and_jwt_expiry() {
     assert_eq!(
         nous_invoke_jwt_status(
             &nous_test_jwt(30, Value::String(NOUS_INFERENCE_INVOKE_SCOPE.to_string())),
+            None,
             None,
             None,
             NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
@@ -129,6 +137,491 @@ fn nous_invoke_jwt_selection_mirrors_access_token_to_agent_key_fields() {
         .expect("jwt expiry mirrored");
     assert!(mirrored_expiry > Timestamp::now() + jiff::SignedDuration::from_secs(600));
     assert_eq!(state.expires_at, state.agent_key_expires_at);
+}
+
+#[tokio::test]
+async fn test_fresh_invoke_jwt_is_usable_when_the_local_clock_runs_ahead() {
+    let _guard = test_env_lock::lock_async().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let _env = ScopedNousEnv::new(&tmp.path().join("auth.json"), None);
+
+    let now = Timestamp::now().as_second();
+    let issuer_now = now - 20 * 60;
+    let token = encode_nous_test_jwt(json!({
+        "sub": "u",
+        "scope": NOUS_INFERENCE_INVOKE_SCOPE,
+        "iat": issuer_now,
+        "exp": issuer_now + 900,
+    }));
+    let received_ts = Timestamp::from_second(now - 5).unwrap();
+    let received = format!("{received_ts:.0}");
+    let long_ago = format!("{:.0}", Timestamp::from_second(now - 900).unwrap());
+    let future_received = format!("{:.0}", Timestamp::from_second(now + 3600).unwrap());
+
+    assert_eq!(
+        nous_invoke_jwt_status(
+            &token,
+            None,
+            None,
+            Some(&received),
+            NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
+        ),
+        None
+    );
+    for bad_received in [
+        None,
+        Some("not-a-date"),
+        Some(long_ago.as_str()),
+        Some(future_received.as_str()),
+    ] {
+        assert_eq!(
+            nous_invoke_jwt_status(
+                &token,
+                None,
+                None,
+                bad_received,
+                NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
+            ),
+            Some("invoke_jwt_expiring"),
+            "{bad_received:?}"
+        );
+    }
+
+    let non_positive_lifetime = encode_nous_test_jwt(json!({
+        "scope": NOUS_INFERENCE_INVOKE_SCOPE,
+        "iat": issuer_now,
+        "exp": issuer_now,
+    }));
+    assert_eq!(
+        nous_invoke_jwt_status(
+            &non_positive_lifetime,
+            None,
+            None,
+            Some(&received),
+            NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
+        ),
+        Some("invoke_jwt_expiring")
+    );
+
+    let overflow_lifetime = encode_nous_test_jwt(json!({
+        "scope": NOUS_INFERENCE_INVOKE_SCOPE,
+        "iat": -300_000_000_000_i64,
+        "exp": issuer_now + 900,
+    }));
+    assert_eq!(
+        nous_invoke_jwt_status(
+            &overflow_lifetime,
+            None,
+            None,
+            Some(&received),
+            NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
+        ),
+        Some("invoke_jwt_expiring")
+    );
+
+    let mut state = nous_test_state(token.clone());
+    state.refresh_token = None;
+    state.obtained_at = received.clone();
+    save_nous_auth_state(&state).expect("save nous state");
+
+    assert!(read_valid_nous_auth_state()
+        .expect("read valid nous state")
+        .is_some());
+    let resolved = resolve_nous_runtime_credentials(
+        false,
+        true,
+        NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
+        DEFAULT_NOUS_AGENT_KEY_MIN_TTL_SECONDS,
+    )
+    .await
+    .expect("fresh skewed-clock token must resolve");
+    assert_eq!(resolved.api_key, token);
+    let stored = read_nous_auth_state()
+        .expect("read stored state")
+        .expect("stored state");
+    assert_eq!(
+        stored.agent_key_obtained_at.as_deref(),
+        Some(received.as_str())
+    );
+    let stored_expiry = stored
+        .agent_key_expires_at
+        .as_deref()
+        .and_then(parse_iso_timestamp_utc)
+        .expect("stored local-clock deadline");
+    let expected_deadline = received_ts + jiff::SignedDuration::from_secs(900);
+    assert_eq!(stored_expiry, expected_deadline);
+    assert_eq!(
+        stored.expires_at.as_deref(),
+        stored.agent_key_expires_at.as_deref()
+    );
+    assert_eq!(
+        resolved
+            .expires_at
+            .as_deref()
+            .and_then(parse_iso_timestamp_utc),
+        Some(expected_deadline)
+    );
+
+    // Reusing an existing agent key keeps its own arrival timestamp; blank `obtained_at` falls back cleanly.
+    let mut reused = stored.clone();
+    reused.agent_key_obtained_at = Some(long_ago.clone());
+    set_nous_agent_key_from_invoke_jwt(&mut reused);
+    assert_eq!(
+        reused.agent_key_obtained_at.as_deref(),
+        Some(long_ago.as_str())
+    );
+
+    let mut blank_obtained = nous_test_state(token.clone());
+    blank_obtained.obtained_at.clear();
+    set_nous_agent_key_from_invoke_jwt(&mut blank_obtained);
+    assert!(blank_obtained.agent_key_obtained_at.is_some());
+
+    // Once its issued lifetime elapses, runtime viability and credential resolution reject it.
+    let mut expired = nous_test_state(token);
+    expired.refresh_token = None;
+    expired.obtained_at = long_ago;
+    save_nous_auth_state(&expired).expect("save expired skewed state");
+    assert!(read_valid_nous_auth_state()
+        .expect("read expired state")
+        .is_none());
+    let err = resolve_nous_runtime_credentials(
+        false,
+        true,
+        NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
+        DEFAULT_NOUS_AGENT_KEY_MIN_TTL_SECONDS,
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("invoke_jwt_expiring"), "{err}");
+}
+
+#[test]
+fn nous_runtime_token_rejects_expired_jwt_and_past_stored_expiry() {
+    let now = Timestamp::now().as_second();
+
+    let expired_jwt = encode_nous_test_jwt(json!({
+        "scope": NOUS_INFERENCE_INVOKE_SCOPE,
+        "iat": now - 2000,
+        "exp": now - 1100,
+    }));
+    for fallback in [None, Some("2099-01-01T00:00:00Z".to_string())] {
+        let err = nous_auth_state_from_runtime_token(&expired_jwt, None, None, None, fallback)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("invoke_jwt_expiring"), "{err}");
+    }
+
+    let future_jwt = encode_nous_test_jwt(json!({
+        "scope": NOUS_INFERENCE_INVOKE_SCOPE,
+        "iat": now + 1200,
+        "exp": now + 2100,
+    }));
+    let err = nous_auth_state_from_runtime_token(
+        &future_jwt,
+        None,
+        None,
+        None,
+        Some("2020-01-01T00:00:00Z".to_string()),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("invoke_jwt_expiring"), "{err}");
+
+    let valid = nous_auth_state_from_runtime_token(&future_jwt, None, None, None, None)
+        .expect("fresh runtime token accepted");
+    assert!(valid.obtained_at.is_empty());
+    assert!(!valid.obtained_at_trusted);
+    assert!(valid
+        .expires_at
+        .as_deref()
+        .and_then(parse_iso_timestamp_utc)
+        .is_some_and(|exp| exp > Timestamp::now() + jiff::SignedDuration::from_secs(1800)));
+}
+
+#[test]
+fn nous_jwt_deadline_handles_non_positive_oob_subsec_skew_and_behind_clock() {
+    let now = Timestamp::now().as_second();
+    let now_str = format!("{:.0}", Timestamp::from_second(now).unwrap());
+    let long_ago = format!("{:.0}", Timestamp::from_second(now - 900).unwrap());
+
+    for (iat, exp) in [(now + 3600, now + 900), (now + 900, now + 900)] {
+        let token = encode_nous_test_jwt(json!({
+            "scope": NOUS_INFERENCE_INVOKE_SCOPE,
+            "iat": iat,
+            "exp": exp,
+        }));
+        assert_eq!(
+            nous_invoke_jwt_status(
+                &token,
+                None,
+                Some("2099-01-01T00:00:00Z"),
+                Some(&now_str),
+                NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
+            ),
+            Some("invoke_jwt_expiring")
+        );
+        assert_eq!(
+            nous_jwt_expires_at(&token, Some("2099-01-01T00:00:00Z"), Some(&now_str)),
+            None
+        );
+    }
+
+    let negative_oob = encode_nous_test_jwt(json!({
+        "scope": NOUS_INFERENCE_INVOKE_SCOPE,
+        "exp": -400_000_000_000_i64,
+    }));
+    assert_eq!(
+        nous_invoke_jwt_status(
+            &negative_oob,
+            None,
+            Some("2099-01-01T00:00:00Z"),
+            None,
+            NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
+        ),
+        Some("invoke_jwt_expiring")
+    );
+    assert_eq!(
+        nous_jwt_expires_at(&negative_oob, Some("2099-01-01T00:00:00Z"), None),
+        None
+    );
+
+    let max_oob = encode_nous_test_jwt(json!({
+        "scope": NOUS_INFERENCE_INVOKE_SCOPE,
+        "exp": i64::MAX,
+    }));
+    assert_eq!(
+        nous_invoke_jwt_status(
+            &max_oob,
+            None,
+            Some("2099-01-01T00:00:00Z"),
+            None,
+            NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
+        ),
+        None
+    );
+
+    let ahead_token = encode_nous_test_jwt(json!({
+        "scope": NOUS_INFERENCE_INVOKE_SCOPE,
+        "iat": now - 1200,
+        "exp": now - 300,
+    }));
+    let subsec_over_skew =
+        hermes_core::time::rfc3339(Timestamp::now() + jiff::SignedDuration::from_millis(5500));
+    assert_eq!(
+        nous_invoke_jwt_status(
+            &ahead_token,
+            None,
+            None,
+            Some(&subsec_over_skew),
+            NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
+        ),
+        Some("invoke_jwt_expiring")
+    );
+
+    let behind_token = encode_nous_test_jwt(json!({
+        "scope": NOUS_INFERENCE_INVOKE_SCOPE,
+        "iat": now + 1200,
+        "exp": now + 2100,
+    }));
+    assert_eq!(
+        nous_invoke_jwt_status(
+            &behind_token,
+            None,
+            None,
+            Some(&now_str),
+            NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
+        ),
+        None
+    );
+    let deadline = nous_jwt_expires_at(&behind_token, None, Some(&now_str))
+        .as_deref()
+        .and_then(parse_iso_timestamp_utc)
+        .expect("behind-skewed local deadline");
+    assert_eq!(deadline, Timestamp::from_second(now + 900).unwrap());
+    assert_eq!(
+        nous_invoke_jwt_status(
+            &behind_token,
+            None,
+            None,
+            Some(&long_ago),
+            NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
+        ),
+        Some("invoke_jwt_expiring")
+    );
+}
+
+#[tokio::test]
+async fn legacy_auth_json_synthetic_obtained_at_does_not_extend_expired_jwt() {
+    let _guard = test_env_lock::lock_async().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let auth_path = tmp.path().join("auth.json");
+    let _env = ScopedNousEnv::new(&auth_path, None);
+
+    let now = Timestamp::now().as_second();
+    let expired_jwt = encode_nous_test_jwt(json!({
+        "sub": "u",
+        "scope": NOUS_INFERENCE_INVOKE_SCOPE,
+        "iat": now - 1000,
+        "exp": now - 100,
+    }));
+    let synthetic_obtained = format!("{:.0}", Timestamp::from_second(now - 400).unwrap());
+    let legacy_store = json!({
+        "version": 1,
+        "active_provider": "nous",
+        "providers": {
+            "nous": {
+                "portal_base_url": DEFAULT_NOUS_PORTAL_URL,
+                "inference_base_url": DEFAULT_NOUS_INFERENCE_URL,
+                "client_id": DEFAULT_NOUS_CLIENT_ID,
+                "scope": DEFAULT_NOUS_SCOPE,
+                "token_type": "Bearer",
+                "access_token": expired_jwt,
+                "obtained_at": synthetic_obtained,
+            }
+        }
+    });
+    std::fs::write(
+        &auth_path,
+        serde_json::to_string_pretty(&legacy_store).expect("serialize legacy store"),
+    )
+    .expect("write legacy auth.json");
+
+    let loaded = read_nous_auth_state()
+        .expect("read legacy state")
+        .expect("legacy state present");
+    assert!(!loaded.obtained_at_trusted);
+    assert!(loaded.trusted_obtained_at().is_none());
+    assert!(read_valid_nous_auth_state()
+        .expect("read valid legacy state")
+        .is_none());
+    let err = resolve_nous_runtime_credentials(
+        false,
+        true,
+        NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
+        DEFAULT_NOUS_AGENT_KEY_MIN_TTL_SECONDS,
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("invoke_jwt_expiring"), "{err}");
+}
+
+#[tokio::test]
+async fn runtime_token_import_preserves_earlier_stored_expiry_across_persistence_and_resolution() {
+    let _guard = test_env_lock::lock_async().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let auth_path = tmp.path().join("auth.json");
+    let _env = ScopedNousEnv::new(&auth_path, None);
+
+    let now = Timestamp::now().as_second();
+    let vault_expiry_ts = Timestamp::from_second(now + 300).unwrap();
+    let vault_expiry = format!("{vault_expiry_ts:.0}");
+    let past_expiry = format!("{:.0}", Timestamp::from_second(now - 60).unwrap());
+    let token = encode_nous_test_jwt(json!({
+        "sub": "u",
+        "scope": NOUS_INFERENCE_INVOKE_SCOPE,
+        "iat": now + 1200,
+        "exp": now + 2100,
+    }));
+
+    assert_eq!(
+        nous_invoke_jwt_status(
+            &token,
+            None,
+            Some(&vault_expiry),
+            None,
+            NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
+        ),
+        None
+    );
+    assert_eq!(
+        nous_invoke_jwt_status(&token, None, Some(&vault_expiry), None, 300),
+        Some("invoke_jwt_expiring")
+    );
+    assert_eq!(
+        nous_jwt_expires_at(&token, Some(&vault_expiry), None).as_deref(),
+        Some(vault_expiry.as_str())
+    );
+    assert_eq!(
+        nous_invoke_jwt_status(
+            &token,
+            None,
+            Some(&past_expiry),
+            None,
+            NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
+        ),
+        Some("invoke_jwt_expiring")
+    );
+    assert_eq!(
+        nous_jwt_expires_at(&token, Some(&past_expiry), None).as_deref(),
+        Some(past_expiry.as_str())
+    );
+    assert_eq!(
+        nous_invoke_jwt_status(
+            &token,
+            None,
+            Some("not-a-date"),
+            None,
+            NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
+        ),
+        Some("invoke_jwt_expiring")
+    );
+    assert_eq!(nous_jwt_expires_at(&token, Some("not-a-date"), None), None);
+
+    let imported = nous_auth_state_from_runtime_token(
+        &token,
+        None,
+        Some("Bearer"),
+        None,
+        Some(vault_expiry.clone()),
+    )
+    .expect("import vault token with tighter expiry");
+    assert!(!imported.obtained_at_trusted);
+    assert_eq!(imported.expires_at.as_deref(), Some(vault_expiry.as_str()));
+    assert_eq!(
+        imported.agent_key_expires_at.as_deref(),
+        Some(vault_expiry.as_str())
+    );
+
+    save_nous_auth_state(&imported).expect("save imported state");
+    assert!(read_valid_nous_auth_state()
+        .expect("read valid imported state")
+        .is_some());
+
+    let resolved = resolve_nous_runtime_credentials(
+        false,
+        true,
+        NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
+        DEFAULT_NOUS_AGENT_KEY_MIN_TTL_SECONDS,
+    )
+    .await
+    .expect("resolve imported credentials within tighter bound");
+    assert_eq!(resolved.expires_at.as_deref(), Some(vault_expiry.as_str()));
+    assert!(
+        resolved
+            .expires_in
+            .is_some_and(|secs| secs > 250 && secs <= 300),
+        "expected ~300s bound, got {:?}",
+        resolved.expires_in
+    );
+
+    let persisted = read_nous_auth_state()
+        .expect("reload persisted state")
+        .expect("persisted state");
+    assert!(!persisted.obtained_at_trusted);
+    assert_eq!(persisted.expires_at.as_deref(), Some(vault_expiry.as_str()));
+    assert_eq!(
+        persisted.agent_key_expires_at.as_deref(),
+        Some(vault_expiry.as_str())
+    );
+
+    let err =
+        resolve_nous_runtime_credentials(false, true, 300, DEFAULT_NOUS_AGENT_KEY_MIN_TTL_SECONDS)
+            .await
+            .unwrap_err()
+            .to_string();
+    assert!(err.contains("invoke_jwt_expiring"), "{err}");
 }
 
 #[cfg(unix)]
@@ -213,6 +706,7 @@ async fn nous_device_login_polls_until_approved_and_keeps_the_requested_inferenc
     assert_eq!(state.runtime_api_key().as_deref(), Some(jwt.as_str()));
     assert_eq!(state.expires_at, state.agent_key_expires_at);
     assert!(state.expires_at.is_some());
+    assert!(state.obtained_at_trusted);
     assert_eq!(portal.received_requests().await.unwrap().len(), 4);
 }
 
@@ -1511,6 +2005,10 @@ async fn nous_refresh_refuses_portal_inference_url_outside_allowlist() {
         saved.get("inference_base_url").and_then(Value::as_str),
         Some(DEFAULT_NOUS_INFERENCE_URL)
     );
+    assert_eq!(
+        saved.get("obtained_at_trusted").and_then(Value::as_bool),
+        Some(true)
+    );
 }
 
 #[tokio::test]
@@ -1602,4 +2100,301 @@ fn owner_only_credential_write_refuses_a_link_whose_target_folder_is_missing() {
 
     assert!(write_owner_only_atomic(&link, "{}\n").is_err());
     assert!(!missing.exists(), "the link's target folder was created");
+}
+
+// Fixture tokens are built at run time, so no source line looks like a
+// credential to a secret scanner. Each test's values carry a prefix no other
+// test uses, as the registry they land in is shared by the whole binary.
+
+#[test]
+fn auth_and_oauth_files_register_their_tokens_for_masking() {
+    let dir = tempfile::tempdir().unwrap();
+    let access = format!("auth-store-access-{}", "1".repeat(12));
+    let refresh = format!("nous-file-refresh-{}", "2".repeat(12));
+    let codex = format!("auth-store-codex-{}", "3".repeat(12));
+    let keychain = format!("keychain-payload-{}", "4".repeat(12));
+    let store = dir.path().join("auth.json");
+    std::fs::write(
+        &store,
+        json!({"providers": {"nous": {"access_token": access}}}).to_string(),
+    )
+    .unwrap();
+    // A store read only as a source of imports, never through load_auth_store.
+    let import = dir.path().join("import.json");
+    std::fs::write(
+        &import,
+        json!({"providers": {"openai-codex": {"tokens": {"access_token": codex}}}}).to_string(),
+    )
+    .unwrap();
+    let nous = dir.path().join("nous.json");
+    std::fs::write(&nous, json!({"refresh_token": refresh}).to_string()).unwrap();
+
+    load_auth_store(&store).unwrap();
+    let _ = load_nous_oauth_import_from_path(&nous);
+    let _ = read_provider_auth_state_from_store_path(&import, "openai-codex");
+    let _ = load_anthropic_oauth_import_from_keychain_payload(
+        &json!({"claudeAiOauth": {"accessToken": keychain}}).to_string(),
+    );
+
+    for token in [&access, &refresh, &codex, &keychain] {
+        assert!(
+            hermes_core::secret_values::find(token).is_some(),
+            "{token} is not masked"
+        );
+    }
+}
+
+#[test]
+fn a_token_never_shows_in_an_auth_file_parse_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("auth.json");
+    let token = format!("auth-store-unparsed-{}", "5".repeat(12));
+    // A credential where the version number belongs: serde's own message
+    // would quote it, and under that key it is not registered for masking.
+    std::fs::write(&store, json!({"version": token}).to_string()).unwrap();
+
+    let err = load_auth_store(&store).unwrap_err().to_string();
+
+    assert!(!err.contains(&token), "{err}");
+    assert!(err.contains("line 1"), "{err}");
+}
+
+#[test]
+fn token_type_scope_and_times_are_not_registered_as_secrets() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("auth.json");
+    let access = format!("auth-store-plain-{}", "6".repeat(12));
+    let plain = [
+        "unmasked-type-value",
+        "unmasked:scope-value",
+        "2031-07-04T05:06:07+00:00",
+        "2031-07-04T05:06:08+00:00",
+    ];
+    std::fs::write(
+        &store,
+        json!({"providers": {"nous": {
+            "access_token": access,
+            "token_type": plain[0],
+            "scope": plain[1],
+            "agent_key_expires_at": plain[2],
+            "agent_key_obtained_at": plain[3]
+        }}})
+        .to_string(),
+    )
+    .unwrap();
+
+    load_auth_store(&store).unwrap();
+
+    assert!(hermes_core::secret_values::find(&access).is_some());
+    for value in plain {
+        assert!(
+            hermes_core::secret_values::find(value).is_none(),
+            "{value} was registered"
+        );
+    }
+}
+
+#[test]
+fn gemini_oauth_file_tokens_are_registered_for_masking() {
+    let _guard = test_env_lock::lock();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let auth_path = tmp.path().join("google_oauth.json");
+    std::env::set_var("HERMES_GEMINI_OAUTH_FILE", &auth_path);
+    let access = format!("gemini-file-access-{}", "1".repeat(12));
+    let refresh = format!("gemini-file-refresh-{}", "2".repeat(12));
+    let packed = format!("gemini-packed-refresh-{}", "3".repeat(12));
+    // The keys this program writes, whose names say nothing of a credential,
+    // then a packed `refresh_token`: the bare token sits before the first `|`.
+    let files = [
+        (
+            json!({"access": access, "refresh": format!("{refresh}|proj|managed"), "expires": 1}),
+            vec![&access, &refresh],
+        ),
+        (
+            json!({"refresh_token": format!("{packed}|proj|managed")}),
+            vec![&packed],
+        ),
+    ];
+
+    for (file, tokens) in files {
+        std::fs::write(&auth_path, file.to_string()).expect("write");
+        read_gemini_cli_state().expect("read");
+        for token in tokens {
+            assert!(
+                hermes_core::secret_values::find(token).is_some(),
+                "{token} is not masked"
+            );
+        }
+    }
+    std::env::remove_var("HERMES_GEMINI_OAUTH_FILE");
+}
+
+#[test]
+fn auth_file_tokens_under_keys_the_store_drops_are_registered() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("auth.json");
+    let access = format!("auth-store-dropped-access-{}", "1".repeat(12));
+    let refresh = format!("auth-store-dropped-refresh-{}", "2".repeat(12));
+    // An upstream store's pool, which `AuthStore` does not keep.
+    std::fs::write(
+        &store,
+        json!({"providers": {}, "credential_pool": {"nous": [
+            {"access_token": access, "refresh_token": refresh}
+        ]}})
+        .to_string(),
+    )
+    .unwrap();
+
+    load_auth_store(&store).unwrap();
+
+    for token in [&access, &refresh] {
+        assert!(
+            hermes_core::secret_values::find(token).is_some(),
+            "{token} is not masked"
+        );
+    }
+}
+
+#[test]
+fn a_credential_file_token_that_starts_like_a_path_is_registered() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("auth.json");
+    // Standard base64 may start with `/`; a credential file holds no paths.
+    let slash = format!("/auth-store-slash-{}", "3".repeat(12));
+    let tilde = format!("~auth-store-tilde-{}", "4".repeat(12));
+    std::fs::write(
+        &store,
+        json!({"providers": {"nous": {"access_token": slash, "refresh_token": tilde}}}).to_string(),
+    )
+    .unwrap();
+
+    load_auth_store(&store).unwrap();
+
+    for token in [&slash, &tilde] {
+        assert!(
+            hermes_core::secret_values::find(token).is_some(),
+            "{token} is not masked"
+        );
+    }
+}
+
+#[test]
+fn saving_the_auth_file_registers_the_tokens_it_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.json");
+    let access = format!("auth-store-saved-{}", "5".repeat(12));
+    let store: AuthStore =
+        serde_json::from_value(json!({"providers": {"nous": {"access_token": access}}})).unwrap();
+
+    save_auth_store(&path, &store).unwrap();
+
+    assert!(hermes_core::secret_values::find(&access).is_some());
+}
+
+#[test]
+fn saving_the_qwen_file_registers_the_tokens_it_writes() {
+    let _guard = test_env_lock::lock();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    std::env::set_var(
+        "HERMES_QWEN_CLI_AUTH_FILE",
+        tmp.path().join("oauth_creds.json"),
+    );
+    let access = format!("qwen-saved-access-{}", "6".repeat(12));
+    let refresh = format!("qwen-saved-refresh-{}", "7".repeat(12));
+
+    save_qwen_cli_tokens(&QwenCliTokens {
+        access_token: access.clone(), // nosemgrep: codacy.yaml.security.hard-coded-tokens
+        refresh_token: Some(refresh.clone()), // nosemgrep: codacy.yaml.security.hard-coded-tokens
+        token_type: "Bearer".to_string(),
+        resource_url: "portal.qwen.ai".to_string(),
+        expiry_date: None,
+    })
+    .expect("save");
+
+    std::env::remove_var("HERMES_QWEN_CLI_AUTH_FILE");
+    for token in [&access, &refresh] {
+        assert!(
+            hermes_core::secret_values::find(token).is_some(),
+            "{token} is not masked"
+        );
+    }
+}
+
+#[test]
+fn saving_the_gemini_file_registers_the_tokens_it_writes() {
+    let _guard = test_env_lock::lock();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    std::env::set_var(
+        "HERMES_GEMINI_OAUTH_FILE",
+        tmp.path().join("google_oauth.json"),
+    );
+    let access = format!("gemini-saved-access-{}", "8".repeat(12));
+    let refresh = format!("gemini-saved-refresh-{}", "9".repeat(12));
+
+    save_gemini_cli_state(&GeminiOAuthFileState {
+        refresh: Some(format!("{refresh}|proj")),
+        access: Some(access.clone()),
+        expires: None,
+        email: None,
+        project_id: None,
+        managed_project_id: None,
+    })
+    .expect("save");
+
+    std::env::remove_var("HERMES_GEMINI_OAUTH_FILE");
+    for token in [&access, &refresh] {
+        assert!(
+            hermes_core::secret_values::find(token).is_some(),
+            "{token} is not masked"
+        );
+    }
+}
+
+#[test]
+fn codex_claude_and_qwen_files_register_their_tokens_for_masking() {
+    let _guard = test_env_lock::lock();
+    let dir = tempfile::tempdir().unwrap();
+    let codex = format!("codex-file-access-{}", "1".repeat(12));
+    let claude = format!("claude-file-access-{}", "2".repeat(12));
+    let claude_flat = format!("claude-flat-access-{}", "3".repeat(12));
+    let qwen = format!("qwen-file-access-{}", "4".repeat(12));
+    let codex_path = dir.path().join("codex.json");
+    std::fs::write(
+        &codex_path,
+        json!({"tokens": {"access_token": codex}}).to_string(),
+    )
+    .unwrap();
+    let claude_path = dir.path().join("claude.json");
+    std::fs::write(
+        &claude_path,
+        json!({"claudeAiOauth": {"accessToken": claude}}).to_string(),
+    )
+    .unwrap();
+    // The flat form read when the file holds no `claudeAiOauth` entry.
+    let claude_flat_path = dir.path().join("claude-flat.json");
+    std::fs::write(
+        &claude_flat_path,
+        json!({"access_token": claude_flat}).to_string(),
+    )
+    .unwrap();
+    let qwen_path = dir.path().join("qwen.json");
+    std::fs::write(&qwen_path, json!({"access_token": qwen}).to_string()).unwrap();
+    std::env::set_var("HERMES_QWEN_CLI_AUTH_FILE", &qwen_path);
+
+    let codex_import = load_openai_oauth_import_from_path(&codex_path, DEFAULT_CODEX_BASE_URL);
+    let claude_import = load_anthropic_oauth_import_from_path(&claude_path);
+    let flat_import = load_anthropic_oauth_import_from_path(&claude_flat_path);
+    let qwen_read = read_qwen_cli_tokens();
+    std::env::remove_var("HERMES_QWEN_CLI_AUTH_FILE");
+
+    assert_eq!(codex_import.unwrap().state.tokens.access_token, codex);
+    assert_eq!(claude_import.unwrap().state.access_token, claude);
+    assert_eq!(flat_import.unwrap().state.access_token, claude_flat);
+    assert_eq!(qwen_read.unwrap().access_token, qwen);
+    for token in [&codex, &claude, &claude_flat, &qwen] {
+        assert!(
+            hermes_core::secret_values::find(token).is_some(),
+            "{token} is not masked"
+        );
+    }
 }

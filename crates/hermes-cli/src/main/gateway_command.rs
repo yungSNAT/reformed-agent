@@ -108,19 +108,23 @@ async fn run_gateway(
                 return Ok(());
             }
             let pid_path = gateway_pid_path_for_cli(&cli);
-            if let Some(pid) = read_gateway_pid(&pid_path) {
-                if gateway_pid_is_alive(pid) {
-                    let _ = gateway_pid_terminate(pid);
-                    cleanup_stale_gateway_metadata(&pid_path);
-                    println!("Stopped existing gateway process {}.", pid);
-                }
+            let home = hermes_state_root(&cli);
+            let signalled =
+                read_gateway_pid(&pid_path).filter(|&pid| gateway_pid_owns_home(&home, pid));
+            if let Some(pid) = signalled {
+                let _ = gateway_pid_terminate(pid);
+                cleanup_stale_gateway_metadata(&pid_path);
+                println!("Stopped existing gateway process {}.", pid);
             }
-            // The old owner holds the home until it has shut down; give it time to finish.
+            // The old owner holds the home until it has shut down, and a run without the lock
+            // lives until then; give it time to finish. A lock that cannot be used is not waited
+            // on for its own sake: the run names the refusal.
             #[cfg(unix)]
             {
-                let home = hermes_state_root(&cli);
+                use hermes_desktop_gateway::local::{lock_holder, LockHolder};
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-                while hermes_desktop_gateway::local::lock_held(&home)
+                while (matches!(lock_holder(&home), Ok(LockHolder::Held(_)))
+                    || signalled.is_some_and(gateway_pid_is_alive))
                     && std::time::Instant::now() < deadline
                 {
                     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -213,7 +217,7 @@ async fn run_gateway(
 
             let pid_path = gateway_pid_path_for_cli(&cli);
             if let Some(pid) = read_gateway_pid(&pid_path) {
-                if gateway_pid_is_alive(pid) {
+                if gateway_pid_owns_home(&hermes_state_root(&cli), pid) {
                     println!(
                         "Gateway already appears to be running (PID {}, file {}). Stop it first or remove a stale PID file.",
                         pid,
@@ -358,44 +362,9 @@ async fn run_gateway(
                                 }),
                             )
                             .await;
-                        let platform_for_review = ctx.platform.clone();
-                        let chat_for_review = ctx.chat_id.clone();
-                        let thread_for_review = ctx.thread_id.clone();
-                        let deferred_queue = ctx.deferred_post_delivery_messages.clone();
-                        let deferred_released = ctx.deferred_post_delivery_released.clone();
-                        let gateway_for_review_cb = gateway_for_review.clone();
-                        let review_cb: Arc<dyn Fn(&str) + Send + Sync> =
-                            Arc::new(move |text: &str| {
-                                if let (Some(queue), Some(released)) =
-                                    (deferred_queue.as_ref(), deferred_released.as_ref())
-                                {
-                                    if !released.load(Ordering::Acquire) {
-                                        if let Ok(mut guard) = queue.lock() {
-                                            guard.push(text.to_string());
-                                            return;
-                                        }
-                                    }
-                                }
-                                let gw = gateway_for_review_cb.clone();
-                                let platform = platform_for_review.clone();
-                                let chat_id = chat_for_review.clone();
-                                let thread_id = thread_for_review.clone();
-                                let msg = text.to_string();
-                                tokio::spawn(async move {
-                                    let _ = gw
-                                        .send_notify_message_threaded(
-                                            &platform,
-                                            &chat_id,
-                                            &msg,
-                                            None,
-                                            thread_id.as_deref(),
-                                        )
-                                        .await;
-                                });
-                            });
                         let background_review_callback =
                             gateway_memory_notifications_enabled(config.as_ref())
-                                .then_some(review_cb);
+                                .then_some(gateway_for_review.post_delivery_notify_callback(&ctx));
                         let gateway_for_status = gateway_for_review.clone();
                         let gateway_for_status_hook = gateway_for_review.clone();
                         let platform_for_status = ctx.platform.clone();
@@ -643,44 +612,9 @@ async fn run_gateway(
                                 }),
                             )
                             .await;
-                        let platform_for_review = ctx.platform.clone();
-                        let chat_for_review = ctx.chat_id.clone();
-                        let thread_for_review = ctx.thread_id.clone();
-                        let deferred_queue = ctx.deferred_post_delivery_messages.clone();
-                        let deferred_released = ctx.deferred_post_delivery_released.clone();
-                        let gateway_for_review_cb = gateway_for_review.clone();
-                        let review_cb: Arc<dyn Fn(&str) + Send + Sync> =
-                            Arc::new(move |text: &str| {
-                                if let (Some(queue), Some(released)) =
-                                    (deferred_queue.as_ref(), deferred_released.as_ref())
-                                {
-                                    if !released.load(Ordering::Acquire) {
-                                        if let Ok(mut guard) = queue.lock() {
-                                            guard.push(text.to_string());
-                                            return;
-                                        }
-                                    }
-                                }
-                                let gw = gateway_for_review_cb.clone();
-                                let platform = platform_for_review.clone();
-                                let chat_id = chat_for_review.clone();
-                                let thread_id = thread_for_review.clone();
-                                let msg = text.to_string();
-                                tokio::spawn(async move {
-                                    let _ = gw
-                                        .send_notify_message_threaded(
-                                            &platform,
-                                            &chat_id,
-                                            &msg,
-                                            None,
-                                            thread_id.as_deref(),
-                                        )
-                                        .await;
-                                });
-                            });
                         let background_review_callback =
                             gateway_memory_notifications_enabled(config.as_ref())
-                                .then_some(review_cb);
+                                .then_some(gateway_for_review.post_delivery_notify_callback(&ctx));
                         let gateway_for_status = gateway_for_review.clone();
                         let gateway_for_status_hook = gateway_for_review.clone();
                         let platform_for_status = ctx.platform.clone();
@@ -1123,10 +1057,10 @@ async fn run_gateway(
                 );
                 return Ok(());
             };
-            if !gateway_pid_is_alive(pid) {
+            if !gateway_pid_owns_home(&hermes_state_root(&cli), pid) {
                 cleanup_stale_gateway_metadata(&pid_path);
                 println!(
-                    "Gateway stop: process {} not running; removed the stale PID file {}.",
+                    "Gateway stop: process {} is not this home's gateway (not running, or its pid was reused); removed the stale PID file {}.",
                     pid,
                     pid_path.display()
                 );
