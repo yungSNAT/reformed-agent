@@ -2275,86 +2275,88 @@ fn process_tree_spawn_respects_fd_allocation_cloexec_lock() {
         }
     }
 
-    block_on(async {
-        let rt = tokio::runtime::Handle::current();
-        let stop = Arc::new(AtomicBool::new(false));
-        let spawned_count = Arc::new(AtomicUsize::new(0));
-        let worker_stop = Arc::clone(&stop);
-        let worker_count = Arc::clone(&spawned_count);
-        let mut guard = WorkerGuard {
-            stop: Arc::clone(&stop),
-            handle: Some(std::thread::spawn(move || {
-                let _enter = rt.enter();
-                let mut children = Vec::new();
-                while !worker_stop.load(Ordering::Relaxed) {
-                    let mut cmd = TokioCommand::new("sh");
-                    cmd.args(["-c", "sleep 0.35"])
-                        .stdin(Stdio::null())
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null());
-                    if let Ok((child, tree)) = process_tree::spawn(&mut cmd) {
-                        worker_count.fetch_add(1, Ordering::Relaxed);
-                        children.push((child, tree));
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(2));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+    let worker_rt = rt.handle().clone();
+    let stop = Arc::new(AtomicBool::new(false));
+    let spawned_count = Arc::new(AtomicUsize::new(0));
+    let worker_stop = Arc::clone(&stop);
+    let worker_count = Arc::clone(&spawned_count);
+    let mut guard = WorkerGuard {
+        stop: Arc::clone(&stop),
+        handle: Some(std::thread::spawn(move || {
+            let _enter = worker_rt.enter();
+            let mut children = Vec::new();
+            while !worker_stop.load(Ordering::Relaxed) {
+                let mut cmd = TokioCommand::new("sh");
+                cmd.args(["-c", "sleep 0.35"])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null());
+                if let Ok((child, tree)) = process_tree::spawn(&mut cmd) {
+                    worker_count.fetch_add(1, Ordering::Relaxed);
+                    children.push((child, tree));
                 }
-                for (mut child, tree) in children {
-                    let _ = tree.kill();
-                    let _ = child.start_kill();
-                    for _ in 0..20 {
-                        if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
-                            break;
-                        }
-                        std::thread::sleep(std::time::Duration::from_millis(5));
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            for (mut child, tree) in children {
+                let _ = tree.kill();
+                let _ = child.start_kill();
+                for _ in 0..20 {
+                    if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
+                        break;
                     }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
                 }
-            })),
+            }
+        })),
+    };
+
+    while spawned_count.load(Ordering::Relaxed) == 0 {
+        std::thread::yield_now();
+    }
+
+    for _ in 0..20 {
+        let (rx, tx) = {
+            let _guard = process_tree::lock_fd_allocation();
+            let mut fds = [0 as libc::c_int; 2];
+            // SAFETY: `fds` holds two descriptors.
+            assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+            // SAFETY: `pipe` returned open descriptors.
+            let rx = unsafe { OwnedFd::from_raw_fd(fds[0]) };
+            // SAFETY: `pipe` returned open descriptors.
+            let tx = unsafe { OwnedFd::from_raw_fd(fds[1]) };
+            std::thread::sleep(std::time::Duration::from_millis(4));
+            for fd in [rx.as_raw_fd(), tx.as_raw_fd()] {
+                // SAFETY: `fd` is open.
+                assert_eq!(
+                    unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) },
+                    0
+                );
+                // SAFETY: `fd` is open.
+                let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+                assert_ne!(flags & libc::FD_CLOEXEC, 0);
+            }
+            (rx, tx)
         };
+        drop(tx);
+        let mut pfd = libc::pollfd {
+            fd: rx.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: single open `pollfd`.
+        let polled = unsafe { libc::poll(&mut pfd, 1, 200) };
+        assert_eq!(polled, 1, "concurrent child kept pipe write-end open");
+        assert_ne!(pfd.revents & libc::POLLHUP, 0);
+    }
 
-        while spawned_count.load(Ordering::Relaxed) == 0 {
-            std::thread::yield_now();
-        }
-
-        for _ in 0..20 {
-            let (rx, tx) = {
-                let _guard = process_tree::lock_fd_allocation();
-                let mut fds = [0 as libc::c_int; 2];
-                // SAFETY: `fds` holds two descriptors.
-                assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
-                // SAFETY: `pipe` returned open descriptors.
-                let rx = unsafe { OwnedFd::from_raw_fd(fds[0]) };
-                // SAFETY: `pipe` returned open descriptors.
-                let tx = unsafe { OwnedFd::from_raw_fd(fds[1]) };
-                std::thread::sleep(std::time::Duration::from_millis(4));
-                for fd in [rx.as_raw_fd(), tx.as_raw_fd()] {
-                    // SAFETY: `fd` is open.
-                    assert_eq!(
-                        unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) },
-                        0
-                    );
-                    // SAFETY: `fd` is open.
-                    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
-                    assert_ne!(flags & libc::FD_CLOEXEC, 0);
-                }
-                (rx, tx)
-            };
-            drop(tx);
-            let mut pfd = libc::pollfd {
-                fd: rx.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            // SAFETY: single open `pollfd`.
-            let polled = unsafe { libc::poll(&mut pfd, 1, 200) };
-            assert_eq!(polled, 1, "concurrent child kept pipe write-end open");
-            assert_ne!(pfd.revents & libc::POLLHUP, 0);
-        }
-
-        guard.stop.store(true, Ordering::Relaxed);
-        if let Some(handle) = guard.handle.take() {
-            handle.join().unwrap();
-        }
-    });
+    guard.stop.store(true, Ordering::Relaxed);
+    if let Some(handle) = guard.handle.take() {
+        handle.join().unwrap();
+    }
 }
 
 #[cfg(unix)]

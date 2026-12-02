@@ -70,7 +70,7 @@ pub(super) fn spawn(
     let reader_fd = master.try_clone()?;
 
     let slave_keepalive = if !piped_stdin {
-        Some((slave.try_clone()?, master.try_clone()?))
+        Some(slave.try_clone()?)
     } else {
         None
     };
@@ -91,7 +91,7 @@ pub(super) fn spawn(
             if sid == -1 {
                 return Err(io::Error::last_os_error());
             }
-            if libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY, 0) == -1 {
+            if libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY as libc::c_ulong, 0) == -1 {
                 return Err(io::Error::last_os_error());
             }
             if libc::tcsetpgrp(libc::STDIN_FILENO, sid) == -1 {
@@ -109,8 +109,8 @@ pub(super) fn spawn(
         .stderr(Stdio::null());
     let (mut child, tree) = spawned?;
 
-    let pty_stdin = if let Some((keepalive, eof_master)) = slave_keepalive {
-        if let Err(err) = send_silent_pty_eof_fd(eof_master.as_fd(), keepalive.as_raw_fd(), None) {
+    let pty_stdin = if let Some(keepalive) = slave_keepalive {
+        if let Err(err) = send_silent_pty_eof_fd(master.as_fd(), keepalive.as_raw_fd(), None) {
             let _ = tree.kill();
             let _ = child.start_kill();
             return Err(err);
@@ -131,6 +131,8 @@ pub(super) fn spawn(
         .name("macos-pty-reader".into())
         .spawn(move || {
             read_pty_output(&mut reader_file, &cancel_rx, &mut on_chunk);
+            drop(reader_file);
+            drop(cancel_rx);
             let _ = done_tx.send(());
         })
     {

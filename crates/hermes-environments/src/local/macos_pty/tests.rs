@@ -261,7 +261,7 @@ fn spawn_stty_sync_child(slave: OwnedFd, script: &str) -> std::process::Child {
         cmd.pre_exec(|| {
             let sid = libc::setsid();
             if sid == -1
-                || libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY, 0) == -1
+                || libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY as libc::c_ulong, 0) == -1
                 || libc::tcsetpgrp(libc::STDIN_FILENO, sid) == -1
             {
                 return Err(io::Error::last_os_error());
