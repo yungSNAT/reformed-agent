@@ -221,22 +221,20 @@ mod sampling_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    struct UnusedVision;
+
+    #[async_trait]
+    impl VisionBackend for UnusedVision {
+        async fn analyze(&self, _image_url: &str, _question: &str) -> Result<String, ToolError> {
+            panic!("source validation must finish before vision analysis");
+        }
+    }
 
     #[tokio::test]
     async fn video_source_validation_accepts_supported_files_and_reports_invalid_paths() {
-        struct UnusedVision;
-
-        #[async_trait]
-        impl VisionBackend for UnusedVision {
-            async fn analyze(
-                &self,
-                _image_url: &str,
-                _question: &str,
-            ) -> Result<String, ToolError> {
-                panic!("source validation must finish before vision analysis");
-            }
-        }
-
         let work_dir = tempfile::tempdir().unwrap();
         let backend = VisionFrameSamplingVideoBackend::new(Arc::new(UnusedVision));
         let local = work_dir.path().join("fixture.MP4");
@@ -259,6 +257,52 @@ mod tests {
                 .analyze_video(source.to_str().unwrap(), "Fixture question", 1)
                 .await
                 .unwrap_err();
+            assert!(error.to_string().contains(message), "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn remote_video_source_writes_bytes_and_reports_download_errors() {
+        let server = MockServer::start().await;
+        let bytes = [0_u8, 1, 2, 3];
+        Mock::given(method("GET"))
+            .and(path("/clip.mp4"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(bytes.to_vec()))
+            .expect(2)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/missing.mp4"))
+            .respond_with(ResponseTemplate::new(404))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let work_dir = tempfile::tempdir().unwrap();
+        let backend = VisionFrameSamplingVideoBackend::new(Arc::new(UnusedVision));
+        let clip = format!("{}/clip.mp4", server.uri());
+        let materialized = backend
+            .materialize_source(&clip, work_dir.path())
+            .await
+            .unwrap();
+        assert_eq!(materialized, work_dir.path().join("input_video.bin"));
+        assert_eq!(std::fs::read(materialized).unwrap(), bytes);
+
+        let missing = format!("{}/missing.mp4", server.uri());
+        for (source, dir, message) in [
+            (missing.as_str(), work_dir.path().to_path_buf(), "404"),
+            (
+                "http://",
+                work_dir.path().to_path_buf(),
+                "video download failed",
+            ),
+            (
+                clip.as_str(),
+                work_dir.path().join("absent"),
+                "failed to persist downloaded video",
+            ),
+        ] {
+            let error = backend.materialize_source(source, &dir).await.unwrap_err();
             assert!(error.to_string().contains(message), "{error}");
         }
     }
