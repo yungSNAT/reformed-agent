@@ -193,46 +193,61 @@ async fn macos_pty_establishes_controlling_terminal_dev_tty_and_pgid() {
     );
 }
 
+fn read_pid_file(path: &std::path::Path) -> libc::pid_t {
+    std::fs::read_to_string(path)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap()
+}
+
+fn sleeping_grandchild_cmd(
+    pid_file: &std::path::Path,
+    ready_file: &std::path::Path,
+    survived_file: &std::path::Path,
+    tail: &str,
+) -> String {
+    format!(
+        "sh -c 'trap \"\" TERM HUP; echo $$ > \"{}\"; : > \"{}\"; sleep 30; echo survived > \"{}\"' </dev/null >/dev/null 2>&1 & {tail}",
+        pid_file.display(),
+        ready_file.display(),
+        survived_file.display()
+    )
+}
+
 #[tokio::test]
 async fn macos_pty_kill_and_timeout_terminate_grandchild() {
     let dir = tempdir().unwrap();
     let backend = clean_test_backend();
 
-    let pid_file = dir.path().join("bg.pid");
-    let ready_file = dir.path().join("bg.ready");
-    let survived_file = dir.path().join("bg.survived");
-    let bg_cmd = format!(
-        "sh -c 'trap \"\" TERM HUP; echo $$ > \"{}\"; : > \"{}\"; sleep 30; echo survived > \"{}\"' </dev/null >/dev/null 2>&1 & echo bg-started; sleep 30",
-        pid_file.display(),
-        ready_file.display(),
-        survived_file.display()
+    let bg_pid_file = dir.path().join("bg.pid");
+    let bg_ready_file = dir.path().join("bg.ready");
+    let bg_survived_file = dir.path().join("bg.survived");
+    let bg_cmd = sleeping_grandchild_cmd(
+        &bg_pid_file,
+        &bg_ready_file,
+        &bg_survived_file,
+        "echo bg-started; sleep 30",
     );
     let started = backend
         .execute_command(&bg_cmd, Some(10), None, true, true)
         .await
         .unwrap();
     let session_id = started_session_id(&started);
-    wait_for_file(&ready_file);
-    let bg_pid: libc::pid_t = std::fs::read_to_string(&pid_file)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-
+    wait_for_file(&bg_ready_file);
     let killed = backend.kill_process(&session_id).await.unwrap();
     assert_eq!(killed["status"], "killed", "{killed}");
-    assert_pid_gone(bg_pid, "PTY grandchild survived kill_process");
-    assert!(!survived_file.exists());
+    assert_pid_gone(
+        read_pid_file(&bg_pid_file),
+        "PTY grandchild survived kill_process",
+    );
+    assert!(!bg_survived_file.exists());
 
     let fg_pid_file = dir.path().join("fg.pid");
     let fg_ready_file = dir.path().join("fg.ready");
     let fg_survived_file = dir.path().join("fg.survived");
-    let fg_cmd = format!(
-        "sh -c 'trap \"\" TERM HUP; echo $$ > \"{}\"; : > \"{}\"; sleep 30; echo survived > \"{}\"' </dev/null >/dev/null 2>&1 & sleep 30",
-        fg_pid_file.display(),
-        fg_ready_file.display(),
-        fg_survived_file.display()
-    );
+    let fg_cmd =
+        sleeping_grandchild_cmd(&fg_pid_file, &fg_ready_file, &fg_survived_file, "sleep 30");
     let timed_out = backend
         .execute_command(&fg_cmd, Some(2), None, false, true)
         .await;
@@ -241,11 +256,60 @@ async fn macos_pty_kill_and_timeout_terminate_grandchild() {
         "{timed_out:?}"
     );
     assert!(fg_ready_file.exists());
-    let fg_pid: libc::pid_t = std::fs::read_to_string(&fg_pid_file)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    assert_pid_gone(fg_pid, "PTY grandchild survived timeout");
+    assert_pid_gone(
+        read_pid_file(&fg_pid_file),
+        "PTY grandchild survived timeout",
+    );
     assert!(!fg_survived_file.exists());
+}
+
+#[test]
+fn macos_pty_foreground_timeout_aborts_saturated_stdin_write() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let dir = tempdir().unwrap();
+        let backend = clean_test_backend();
+        let outer_pid_file = dir.path().join("fg_outer.pid");
+        let pid_file = dir.path().join("fg_stdin.pid");
+        let ready_file = dir.path().join("fg_stdin.ready");
+        let survived_file = dir.path().join("fg_stdin.survived");
+        let cmd = format!(
+            "echo $$ > \"{}\"; {}",
+            outer_pid_file.display(),
+            sleeping_grandchild_cmd(&pid_file, &ready_file, &survived_file, "exec sleep 30")
+        );
+        let payload = "x".repeat(128 * 1024);
+        let start = std::time::Instant::now();
+        let timed_out = backend
+            .execute_command_with_stdin(&cmd, Some(2), None, false, true, Some(&payload))
+            .await;
+        let elapsed = start.elapsed();
+
+        assert!(
+            matches!(timed_out, Err(AgentError::Timeout(_))),
+            "{timed_out:?}"
+        );
+        assert!(elapsed < std::time::Duration::from_secs(10), "{elapsed:?}");
+        assert!(ready_file.exists(), "child never started before timeout");
+        assert_pid_gone(
+            read_pid_file(&outer_pid_file),
+            "PTY foreground child survived saturated stdin timeout",
+        );
+        assert_pid_gone(
+            read_pid_file(&pid_file),
+            "PTY grandchild survived saturated stdin timeout",
+        );
+        assert!(!survived_file.exists());
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            tokio::task::spawn_blocking(|| {}),
+        )
+        .await
+        .expect("saturated PTY stdin timeout leaked tokio blocking worker")
+        .unwrap();
+    });
 }

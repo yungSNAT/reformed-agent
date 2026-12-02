@@ -2259,13 +2259,60 @@ async fn wait_process_deadline_overlapping_reader_drain_reports_exited() {
 }
 
 #[cfg(unix)]
+fn assert_cloexec_pipe_round() {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    let (rx, tx) = {
+        let _guard = process_tree::lock_fd_allocation();
+        let mut fds = [0 as libc::c_int; 2];
+        // SAFETY: `fds` holds two descriptors.
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        // SAFETY: `pipe` returned two new open descriptors.
+        let (rx, tx) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+        std::thread::sleep(std::time::Duration::from_millis(4));
+        for fd in [rx.as_raw_fd(), tx.as_raw_fd()] {
+            // SAFETY: `fd` is open.
+            unsafe {
+                assert_eq!(libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC), 0);
+                assert_ne!(libc::fcntl(fd, libc::F_GETFD) & libc::FD_CLOEXEC, 0);
+            }
+        }
+        (rx, tx)
+    };
+    drop(tx);
+    let mut pfd = libc::pollfd {
+        fd: rx.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: single open `pollfd`.
+    assert_eq!(
+        unsafe { libc::poll(&mut pfd, 1, 200) },
+        1,
+        "concurrent child kept pipe write-end open"
+    );
+    assert_ne!(pfd.revents & libc::POLLHUP, 0);
+}
+
+#[cfg(unix)]
+fn await_worker_start(spawned_count: &std::sync::atomic::AtomicUsize) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while spawned_count.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "spawn worker failed to start within 5s"
+        );
+        std::thread::yield_now();
+    }
+}
+
+#[cfg(unix)]
 fn assert_pipe_cloexec_not_inherited_while_spawning(
     test_name: &str,
     spawn_worker: impl FnOnce(Arc<std::sync::atomic::AtomicBool>, Arc<std::sync::atomic::AtomicUsize>)
         + Send
         + 'static,
 ) {
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     if std::env::var_os("REFORMED_TEST_CHILD").is_none() {
@@ -2294,44 +2341,10 @@ fn assert_pipe_cloexec_not_inherited_while_spawning(
             spawn_worker(worker_stop, worker_count)
         })),
     );
-
-    while spawned_count.load(Ordering::Relaxed) == 0 {
-        std::thread::yield_now();
-    }
-
+    await_worker_start(&spawned_count);
     for _ in 0..20 {
-        let (rx, tx) = {
-            let _guard = process_tree::lock_fd_allocation();
-            let mut fds = [0 as libc::c_int; 2];
-            // SAFETY: `fds` holds two descriptors.
-            assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
-            // SAFETY: `pipe` returned two new open descriptors.
-            let (rx, tx) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
-            std::thread::sleep(std::time::Duration::from_millis(4));
-            for fd in [rx.as_raw_fd(), tx.as_raw_fd()] {
-                // SAFETY: `fd` is open.
-                unsafe {
-                    assert_eq!(libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC), 0);
-                    assert_ne!(libc::fcntl(fd, libc::F_GETFD) & libc::FD_CLOEXEC, 0);
-                }
-            }
-            (rx, tx)
-        };
-        drop(tx);
-        let mut pfd = libc::pollfd {
-            fd: rx.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: single open `pollfd`.
-        assert_eq!(
-            unsafe { libc::poll(&mut pfd, 1, 200) },
-            1,
-            "concurrent child kept pipe write-end open"
-        );
-        assert_ne!(pfd.revents & libc::POLLHUP, 0);
+        assert_cloexec_pipe_round();
     }
-
     guard.0.store(true, Ordering::Relaxed);
     if let Some(handle) = guard.1.take() {
         handle.join().unwrap();

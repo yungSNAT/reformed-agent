@@ -520,6 +520,35 @@ impl LocalBackend {
         stdin.flush().await.map_err(flush_err)
     }
 
+    fn spawn_stdin_write(
+        mut stdin_guard: tokio::sync::OwnedMutexGuard<Option<ProcessStdin>>,
+        write_id: String,
+        bytes: Vec<u8>,
+    ) -> JoinHandle<Result<(), AgentError>> {
+        // Run the write transaction in a task that owns `stdin_guard` so
+        // caller cancellation cannot unlock `session.stdin` mid-write.
+        tokio::spawn(async move {
+            let Some(stdin) = stdin_guard.as_mut() else {
+                return Ok(());
+            };
+            match stdin {
+                ProcessStdin::Pipe(stdin) => {
+                    Self::write_and_flush_pipe(
+                        stdin,
+                        &bytes,
+                        &format!("Failed writing stdin for {write_id}"),
+                        &format!("Failed flushing stdin for {write_id}"),
+                    )
+                    .await
+                }
+                #[cfg(target_os = "macos")]
+                ProcessStdin::Pty(stdin) => stdin.write_all(&bytes).await.map_err(|e| {
+                    AgentError::Io(format!("Failed writing stdin for {write_id}: {e}"))
+                }),
+            }
+        })
+    }
+
     async fn await_stdin_close(
         session_id: &str,
         closing: JoinHandle<std::io::Result<bool>>,
@@ -531,6 +560,82 @@ impl LocalBackend {
             .await
             .map_err(|e| io_err(&e))?
             .map_err(|e| io_err(&e))
+    }
+
+    async fn deliver_foreground_stdin(
+        stdin_payload: Option<Vec<u8>>,
+        foreground_stdin: Option<ProcessStdin>,
+    ) -> Result<(), AgentError> {
+        let Some((payload, stdin)) = stdin_payload.zip(foreground_stdin) else {
+            return Ok(());
+        };
+        match stdin {
+            ProcessStdin::Pipe(mut stdin) => {
+                Self::write_and_flush_pipe(
+                    &mut stdin,
+                    &payload,
+                    "Failed to write stdin",
+                    "Failed to flush stdin",
+                )
+                .await
+            }
+            #[cfg(target_os = "macos")]
+            ProcessStdin::Pty(mut stdin) => {
+                stdin
+                    .write_all(&payload)
+                    .await
+                    .map_err(|e| AgentError::Io(format!("Failed to write stdin: {e}")))?;
+                stdin
+                    .close()
+                    .await
+                    .map_err(|e| AgentError::Io(format!("Failed to flush stdin: {e}")))
+            }
+        }
+    }
+
+    async fn run_foreground_to_exit(
+        child_guard: &mut ForegroundChildGuard,
+        stdin_payload: Option<Vec<u8>>,
+        foreground_stdin: Option<ProcessStdin>,
+        spawn_label: &str,
+    ) -> Result<std::process::ExitStatus, AgentError> {
+        Self::deliver_foreground_stdin(stdin_payload, foreground_stdin).await?;
+        child_guard
+            .child_mut()
+            .wait()
+            .await
+            .map_err(|e| AgentError::Io(format!("Failed to wait for {spawn_label}: {e}")))
+    }
+
+    async fn finish_foreground_outcome(
+        wait_result: Result<
+            Result<std::process::ExitStatus, AgentError>,
+            tokio::time::error::Elapsed,
+        >,
+        mut child_guard: ForegroundChildGuard,
+        stdout: &Arc<Mutex<Vec<u8>>>,
+        stderr: &Arc<Mutex<Vec<u8>>>,
+        readers: (Option<JoinHandle<()>>, Option<JoinHandle<()>>),
+        timeout_msg: String,
+    ) -> Result<CommandOutput, AgentError> {
+        let (stdout_task, stderr_task) = readers;
+        match wait_result {
+            Ok(Ok(status)) => {
+                Self::finish_or_abort_readers(stdout_task, stderr_task).await;
+                child_guard.disarm();
+                Ok(CommandOutput {
+                    exit_code: status.code().unwrap_or(-1),
+                    stdout: Self::decode_output(stdout),
+                    stderr: Self::decode_output(stderr),
+                })
+            }
+            Ok(Err(err)) => Err(err),
+            Err(_) => {
+                child_guard.terminate().await;
+                Self::finish_or_abort_readers(stdout_task, stderr_task).await;
+                Err(AgentError::Timeout(timeout_msg))
+            }
+        }
     }
 
     async fn collect_foreground_child(
@@ -547,73 +652,36 @@ impl LocalBackend {
         };
         let stdout = Arc::new(Mutex::new(Vec::new()));
         let stderr = Arc::new(Mutex::new(Vec::new()));
-        let max_bytes = self.max_output_size;
-
         let spawned = Self::spawn_foreground_child(
             &mut cmd,
             pty,
             stdin_payload.is_some(),
             &stdout,
             &stderr,
-            max_bytes,
+            self.max_output_size,
             spawn_label,
         )?;
         let mut child_guard = ForegroundChildGuard::new(spawned.child, spawned.tree);
-        let (stdout_task, stderr_task, foreground_stdin) =
-            (spawned.stdout_task, spawned.stderr_task, spawned.stdin);
-
-        if let (Some(payload), Some(stdin)) = (stdin_payload, foreground_stdin) {
-            match stdin {
-                ProcessStdin::Pipe(mut stdin) => {
-                    Self::write_and_flush_pipe(
-                        &mut stdin,
-                        &payload,
-                        "Failed to write stdin",
-                        "Failed to flush stdin",
-                    )
-                    .await?
-                }
-                #[cfg(target_os = "macos")]
-                ProcessStdin::Pty(mut stdin) => {
-                    stdin
-                        .write_all(&payload)
-                        .await
-                        .map_err(|e| AgentError::Io(format!("Failed to write stdin: {e}")))?;
-                    stdin
-                        .close()
-                        .await
-                        .map_err(|e| AgentError::Io(format!("Failed to flush stdin: {e}")))?;
-                }
-            }
-        }
-
-        let wait_result = tokio::time::timeout(
-            std::time::Duration::from_secs(timeout_secs),
-            child_guard.child_mut().wait(),
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+        let wait_result = tokio::time::timeout_at(
+            deadline,
+            Self::run_foreground_to_exit(
+                &mut child_guard,
+                stdin_payload,
+                spawned.stdin,
+                spawn_label,
+            ),
         )
         .await;
-
-        match wait_result {
-            Ok(Ok(status)) => {
-                Self::finish_or_abort_readers(stdout_task, stderr_task).await;
-                child_guard.disarm();
-                Ok(CommandOutput {
-                    exit_code: status.code().unwrap_or(-1),
-                    stdout: Self::decode_output(&stdout),
-                    stderr: Self::decode_output(&stderr),
-                })
-            }
-            Ok(Err(e)) => Err(AgentError::Io(format!(
-                "Failed to wait for {spawn_label}: {e}"
-            ))),
-            Err(_) => {
-                child_guard.terminate().await;
-                Self::finish_or_abort_readers(stdout_task, stderr_task).await;
-                Err(AgentError::Timeout(format!(
-                    "{timeout_label} timed out after {timeout_secs} seconds"
-                )))
-            }
-        }
+        Self::finish_foreground_outcome(
+            wait_result,
+            child_guard,
+            &stdout,
+            &stderr,
+            (spawned.stdout_task, spawned.stderr_task),
+            format!("{timeout_label} timed out after {timeout_secs} seconds"),
+        )
+        .await
     }
 }
 
@@ -1138,33 +1206,22 @@ impl TerminalBackend for LocalBackend {
                 "error": "Process has already finished"
             }));
         }
-        let mut stdin_guard = session.stdin.lock().await;
-        let Some(stdin) = stdin_guard.as_mut() else {
+        let stdin_guard = Arc::clone(&session.stdin).lock_owned().await;
+        if stdin_guard.is_none() {
             return Ok(json!({
                 "status": "error",
                 "error": "Process stdin not available (stdin closed)"
             }));
-        };
-        match stdin {
-            ProcessStdin::Pipe(stdin) => {
-                Self::write_and_flush_pipe(
-                    stdin,
-                    data.as_bytes(),
-                    &format!("Failed writing stdin for {session_id}"),
-                    &format!("Failed flushing stdin for {session_id}"),
-                )
-                .await?;
-            }
-            #[cfg(target_os = "macos")]
-            ProcessStdin::Pty(stdin) => {
-                stdin.write_all(data.as_bytes()).await.map_err(|e| {
-                    AgentError::Io(format!("Failed writing stdin for {session_id}: {e}"))
-                })?;
-            }
         }
+        let bytes = data.as_bytes().to_vec();
+        let bytes_len = bytes.len();
+        let writing = Self::spawn_stdin_write(stdin_guard, session_id.to_string(), bytes);
+        writing
+            .await
+            .map_err(|e| AgentError::Io(format!("Failed writing stdin for {session_id}: {e}")))??;
         Ok(json!({
             "status": "ok",
-            "bytes_written": data.len()
+            "bytes_written": bytes_len
         }))
     }
 

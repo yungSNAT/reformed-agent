@@ -80,7 +80,12 @@ fn openpty_and_pipe_set_cloexec_under_concurrent_spawn() {
             })),
         };
 
+        let start_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while spawned_count.load(Ordering::Relaxed) == 0 {
+            assert!(
+                std::time::Instant::now() < start_deadline,
+                "PTY spawn worker failed to start within 5s"
+            );
             tokio::task::yield_now().await;
         }
 
@@ -126,12 +131,10 @@ async fn send_silent_pty_eof_and_close_propagate_errors() {
         "ECHO was left disabled after write failure"
     );
 
-    let bad_stdin = MacosPtyStdin {
+    let bad_stdin = MacosPtyStdin::new(
         master,
-        slave_path: CString::new("/nonexistent/hermes/pty-slave").unwrap(),
-        last_byte: None,
-        close_hook: None,
-    };
+        CString::new("/nonexistent/hermes/pty-slave").unwrap(),
+    );
     assert!(bad_stdin.close().await.is_err());
 }
 
@@ -202,91 +205,265 @@ fn close_process_stdin_propagates_emfile_error() {
     )));
 }
 
-#[tokio::test]
-async fn close_process_stdin_cancellation_keeps_guard_until_close_finishes() {
-    let backend = Arc::new(clean_test_backend());
+struct HookReleaseGuard(Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>);
+
+impl HookReleaseGuard {
+    fn release(&self) {
+        let (lock, cv) = &*self.0;
+        *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        cv.notify_all();
+    }
+}
+
+impl Drop for HookReleaseGuard {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+struct BlockingHook {
+    calls: Arc<AtomicUsize>,
+    entered: Arc<tokio::sync::Semaphore>,
+    gate: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+}
+
+impl BlockingHook {
+    fn new() -> (Self, HookReleaseGuard) {
+        let gate = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let guard = HookReleaseGuard(Arc::clone(&gate));
+        let hook = Self {
+            calls: Arc::new(AtomicUsize::new(0)),
+            entered: Arc::new(tokio::sync::Semaphore::new(0)),
+            gate,
+        };
+        (hook, guard)
+    }
+
+    fn hook_fn(&self) -> Arc<dyn Fn() + Send + Sync> {
+        let calls = Arc::clone(&self.calls);
+        let entered = Arc::clone(&self.entered);
+        let gate = Arc::clone(&self.gate);
+        Arc::new(move || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            entered.add_permits(1);
+            let (lock, cv) = &*gate;
+            let mut ready = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !*ready {
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                let (next, waited) = cv
+                    .wait_timeout(ready, remaining)
+                    .unwrap_or_else(|e| e.into_inner());
+                ready = next;
+                if waited.timed_out() && !*ready {
+                    break;
+                }
+            }
+        })
+    }
+}
+
+async fn wait_until_last_byte(slot: &AtomicU16, expected: u8) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+    while load_last_byte(slot) != Some(expected) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for PTY stdin last_byte {expected:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+}
+
+async fn start_ready_pty_session(backend: &LocalBackend, cmd: &str) -> String {
     let started = backend
-        .execute_command("echo ready; cat", Some(10), None, true, true)
+        .execute_command(cmd, Some(10), None, true, true)
         .await
         .unwrap();
     let session_id = started_session_id(&started);
-    wait_for_process_log(&backend, &session_id, "ready", "cat ready").await;
+    wait_for_process_log(backend, &session_id, "ready", "pty ready").await;
+    session_id
+}
 
+async fn install_pty_hook(
+    backend: &LocalBackend,
+    session_id: &str,
+    write: bool,
+    hook: Arc<dyn Fn() + Send + Sync>,
+) {
+    let session = backend.get_session(session_id).unwrap();
+    let mut guard = session.stdin.lock().await;
+    let Some(crate::local::ProcessStdin::Pty(pty)) = guard.as_mut() else {
+        panic!("expected PTY stdin on background PTY session");
+    };
+    if write {
+        pty.write_hook = Some(hook);
+    } else {
+        pty.close_hook = Some(hook);
+    }
+}
+
+async fn cancel_on_hook<F: std::future::Future>(fut: F, hook: &BlockingHook) {
+    let mut pinned = Box::pin(fut);
+    tokio::select! {
+        _ = &mut pinned => panic!("operation finished before hook entered"),
+        permit = tokio::time::timeout(std::time::Duration::from_secs(5), hook.entered.acquire()) => {
+            permit.expect("hook did not enter in time").unwrap().forget();
+        }
+    }
+    drop(pinned);
+}
+
+fn spawn_close_op(
+    backend: &Arc<LocalBackend>,
+    session_id: &str,
+) -> tokio::task::JoinHandle<Result<serde_json::Value, AgentError>> {
+    let (backend, id) = (Arc::clone(backend), session_id.to_string());
+    tokio::spawn(async move { backend.close_process_stdin(&id).await })
+}
+
+async fn await_op_5s(
+    handle: tokio::task::JoinHandle<Result<serde_json::Value, AgentError>>,
+) -> serde_json::Value {
+    tokio::time::timeout(std::time::Duration::from_secs(5), handle)
+        .await
+        .expect("serialized stdin op timed out")
+        .unwrap()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn close_process_stdin_cancellation_keeps_guard_until_close_finishes() {
+    let backend = Arc::new(clean_test_backend());
+    let session_id = start_ready_pty_session(&backend, "echo ready; cat").await;
     let write = backend
         .write_process_stdin(&session_id, "before-cancel\n")
         .await
         .unwrap();
     assert_eq!(write["status"], "ok", "{write}");
 
-    let calls = Arc::new(AtomicUsize::new(0));
-    let entered = Arc::new(tokio::sync::Semaphore::new(0));
-    let release = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
-    {
-        let session = backend.get_session(&session_id).unwrap();
-        let mut guard = session.stdin.lock().await;
-        let Some(crate::local::ProcessStdin::Pty(pty)) = guard.as_mut() else {
-            panic!("expected PTY stdin on background PTY session");
-        };
-        let calls_hook = Arc::clone(&calls);
-        let entered_hook = Arc::clone(&entered);
-        let release_hook = Arc::clone(&release);
-        pty.close_hook = Some(Arc::new(move || {
-            calls_hook.fetch_add(1, Ordering::SeqCst);
-            entered_hook.add_permits(1);
-            let (lock, cv) = &*release_hook;
-            let mut ready = lock.lock().unwrap();
-            while !*ready {
-                ready = cv.wait(ready).unwrap();
-            }
-        }));
-    }
+    let (hook, release_guard) = BlockingHook::new();
+    install_pty_hook(&backend, &session_id, false, hook.hook_fn()).await;
+    cancel_on_hook(backend.close_process_stdin(&session_id), &hook).await;
 
-    let mut close_fut = Box::pin(backend.close_process_stdin(&session_id));
-    tokio::select! {
-        res = &mut close_fut => panic!("close_process_stdin finished before hook entered: {res:?}"),
-        _ = entered.acquire() => {}
-    }
-    drop(close_fut);
-
-    let mut second_close = tokio::spawn({
-        let backend = Arc::clone(&backend);
-        let session_id = session_id.clone();
-        async move { backend.close_process_stdin(&session_id).await }
-    });
+    let mut second_close = spawn_close_op(&backend, &session_id);
     let mut concurrent_write = tokio::spawn({
-        let backend = Arc::clone(&backend);
-        let session_id = session_id.clone();
-        async move { backend.write_process_stdin(&session_id, "raced\n").await }
+        let (backend, id) = (Arc::clone(&backend), session_id.clone());
+        async move { backend.write_process_stdin(&id, "raced\n").await }
     });
-    assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(80), &mut second_close)
-            .await
-            .is_err(),
-        "concurrent close bypassed active close transaction"
-    );
-    assert!(
-        tokio::time::timeout(std::time::Duration::from_millis(80), &mut concurrent_write)
-            .await
-            .is_err(),
-        "concurrent write bypassed active close transaction"
-    );
+    let ms80 = std::time::Duration::from_millis(80);
+    assert!(tokio::time::timeout(ms80, &mut second_close).await.is_err());
+    assert!(tokio::time::timeout(ms80, &mut concurrent_write)
+        .await
+        .is_err());
 
-    {
-        let (lock, cv) = &*release;
-        *lock.lock().unwrap() = true;
-        cv.notify_all();
-    }
-    let second = second_close.await.unwrap().unwrap();
-    assert_eq!(second["status"], "ok", "{second}");
+    release_guard.release();
+    let second = await_op_5s(second_close).await;
+    let raced = await_op_5s(concurrent_write).await;
     assert_eq!(second["closed"], false, "{second}");
-    let raced = concurrent_write.await.unwrap().unwrap();
     assert_eq!(raced["status"], "error", "{raced}");
-    assert_eq!(calls.load(Ordering::SeqCst), 1, "stdin close ran twice");
+    assert_eq!(
+        hook.calls.load(Ordering::SeqCst),
+        1,
+        "stdin close ran twice"
+    );
 
     let waited = assert_wait_exited(&backend, &session_id, 10).await;
     let out = waited["output"].as_str().unwrap_or_default();
-    assert!(out.contains("before-cancel"), "{waited}");
-    assert!(!out.contains("raced"), "{waited}");
+    assert!(
+        out.contains("before-cancel") && !out.contains("raced"),
+        "{waited}"
+    );
+}
+
+#[tokio::test]
+async fn write_process_stdin_cancellation_keeps_guard_until_write_finishes() {
+    let backend = Arc::new(clean_test_backend());
+    let session_id = start_ready_pty_session(&backend, "echo ready; tr a-z A-Z").await;
+
+    let (hook, release_guard) = BlockingHook::new();
+    install_pty_hook(&backend, &session_id, true, hook.hook_fn()).await;
+    cancel_on_hook(
+        backend.write_process_stdin(&session_id, "after-cancel"),
+        &hook,
+    )
+    .await;
+
+    let mut serialized_close = spawn_close_op(&backend, &session_id);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(80), &mut serialized_close)
+            .await
+            .is_err(),
+        "concurrent close bypassed active write transaction"
+    );
+
+    release_guard.release();
+    let closed = await_op_5s(serialized_close).await;
+    assert_eq!(closed["status"], "ok", "{closed}");
+    assert_eq!(closed["closed"], true, "{closed}");
+    assert_eq!(
+        hook.calls.load(Ordering::SeqCst),
+        1,
+        "stdin write ran twice"
+    );
+
+    let waited = assert_wait_exited(&backend, &session_id, 10).await;
+    assert!(
+        waited["output"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("AFTER-CANCEL"),
+        "{waited}"
+    );
+}
+
+#[tokio::test]
+async fn macos_pty_stdin_write_all_tracks_last_byte_on_partial_error() {
+    let (master, slave, slave_path) = openpty_cloexec().unwrap();
+    let mut stdin = MacosPtyStdin::new(master, slave_path);
+    let last_byte = Arc::clone(&stdin.last_byte);
+    let dropper = tokio::spawn(async move {
+        wait_until_last_byte(&last_byte, b'b').await;
+        drop(slave);
+    });
+    let payload = vec![b'b'; 128 * 1024];
+    let result = tokio::time::timeout(std::time::Duration::from_secs(5), stdin.write_all(&payload))
+        .await
+        .expect("partial PTY write timed out after slave close");
+    dropper.await.unwrap();
+    assert!(result.is_err(), "expected write error after closing slave");
+    assert_eq!(load_last_byte(&stdin.last_byte), Some(b'b'));
+}
+
+#[test]
+fn macos_pty_stdin_write_all_cancellation_updates_last_byte_and_frees_pool() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let (master, _slave, slave_path) = openpty_cloexec().unwrap();
+        let mut stdin = MacosPtyStdin::new(master, slave_path);
+        let last_byte = Arc::clone(&stdin.last_byte);
+        let payload = vec![b'c'; 128 * 1024];
+        let mut write_fut = Box::pin(stdin.write_all(&payload));
+        tokio::select! {
+            res = &mut write_fut => panic!("128 KiB PTY write finished with unread slave: {res:?}"),
+            _ = wait_until_last_byte(&last_byte, b'c') => {}
+        }
+        drop(write_fut);
+        assert_eq!(load_last_byte(&stdin.last_byte), Some(b'c'));
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            tokio::task::spawn_blocking(|| {}),
+        )
+        .await
+        .expect("cancelled PTY write leaked tokio blocking worker")
+        .unwrap();
+    });
 }
 
 #[test]
