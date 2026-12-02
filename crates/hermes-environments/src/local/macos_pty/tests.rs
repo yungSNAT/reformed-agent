@@ -3,6 +3,7 @@ use crate::local::tests::{
     assert_wait_exited, block_on, child_passed, child_test_command, clean_test_backend,
     started_session_id, wait_for_process_log,
 };
+use crate::local::LocalBackend;
 use hermes_core::{AgentError, TerminalBackend};
 use std::os::fd::FromRawFd;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
