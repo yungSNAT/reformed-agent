@@ -203,6 +203,16 @@ pub(super) struct RedactedCapture {
     escaped: bool,
 }
 
+fn trailing_token_redacted(raw: &str, redacted: &str) -> bool {
+    let raw_tail = raw
+        .rfind(|c: char| c.is_ascii_whitespace())
+        .map_or(0, |i| i + 1);
+    let red_tail = redacted
+        .rfind(|c: char| c.is_ascii_whitespace())
+        .map_or(0, |i| i + 1);
+    raw_tail < raw.len() && raw[raw_tail..] != redacted[red_tail..]
+}
+
 impl RedactedCapture {
     pub(super) fn new() -> Self {
         Self::with_cap(READ_CAP)
@@ -220,7 +230,10 @@ impl RedactedCapture {
     }
 
     pub(super) fn push(&mut self, bytes: &[u8]) -> bool {
-        let room = self.cap.saturating_sub(self.raw_len).min(bytes.len());
+        if self.raw_len >= self.cap {
+            return true;
+        }
+        let room = (self.cap - self.raw_len).min(bytes.len());
         self.raw_len += room;
         self.pending.extend_from_slice(&bytes[..room]);
         self.flush_ready();
@@ -269,17 +282,18 @@ impl RedactedCapture {
     }
 
     fn force_flush_normal(&mut self) -> bool {
-        if let Some(pem_start) = unclosed_pem_start(&self.pending) {
-            if is_private_key_pem(&self.pending[pem_start..]) {
-                if pem_start > 0 {
-                    self.emit_prefix(pem_start);
-                }
-                self.out.push_str("[REDACTED PRIVATE KEY]");
-                self.state = CaptureState::InPem;
-                return self.step_in_pem();
+        let pem =
+            unclosed_pem_start(&self.pending).filter(|&s| is_private_key_pem(&self.pending[s..]));
+        let quoted = unclosed_quoted_secret(&self.pending);
+        if let Some(pem_start) = pem.filter(|&p| quoted.is_none_or(|(k, _, _)| p <= k)) {
+            if pem_start > 0 {
+                self.emit_prefix(pem_start);
             }
+            self.out.push_str("[REDACTED PRIVATE KEY]");
+            self.state = CaptureState::InPem;
+            return self.step_in_pem();
         }
-        if let Some((key_start, mut open_quote, q)) = unclosed_quoted_secret(&self.pending) {
+        if let Some((key_start, mut open_quote, q)) = quoted {
             if key_start > 0 {
                 self.emit_prefix(key_start);
                 open_quote -= key_start;
@@ -294,12 +308,7 @@ impl RedactedCapture {
         }
         let raw = String::from_utf8_lossy(&self.pending);
         let redacted = redact_sensitive_text(raw.as_ref());
-        if redacted != raw
-            && self
-                .pending
-                .last()
-                .is_some_and(|b| !b.is_ascii_whitespace())
-        {
+        if trailing_token_redacted(raw.as_ref(), redacted.as_ref()) {
             self.out.push_str(&redacted);
             self.pending.clear();
             self.state = CaptureState::SuppressToken;

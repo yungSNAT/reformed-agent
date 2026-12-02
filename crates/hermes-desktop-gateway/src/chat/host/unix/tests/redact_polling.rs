@@ -5,12 +5,15 @@ use std::time::Duration;
 use tokio::sync::{oneshot, watch};
 
 use super::super::supervise::{
-    deferred_failure_count, finish_exited_run, finish_run_with, kill_group, kill_group_with,
-    kill_run_with, resolve_cleanup_outcome, try_wait_unreaped_with, wait_leader_polling,
-    wait_unreaped_until, Ended, ReapOutcome, WaitResult,
+    deferred_failure_count, finish_exited_run, finish_run_with, resolve_cleanup_outcome, Ended,
+    ReapOutcome, WaitResult,
+};
+use super::super::supervise_wait::{
+    kill_group, kill_group_with, kill_run_with, try_wait_unreaped_with, wait_leader_polling,
+    wait_unreaped_until,
 };
 #[cfg(target_os = "linux")]
-use super::super::supervise::{
+use super::super::supervise_wait::{
     open_pidfd_for_wait_with, wait_leader_linux, wait_leader_linux_with, wait_pidfd_exit,
     wait_pidfd_exit_with,
 };

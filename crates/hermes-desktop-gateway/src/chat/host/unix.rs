@@ -15,6 +15,7 @@ use crate::chat::{Chat, Request};
 mod complete;
 mod redact;
 mod supervise;
+mod supervise_wait;
 #[cfg(target_os = "linux")]
 mod sweep;
 #[cfg(test)]

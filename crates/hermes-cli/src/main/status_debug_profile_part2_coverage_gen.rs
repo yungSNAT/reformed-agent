@@ -546,3 +546,79 @@ async fn profile_dir_lock_handles_contention_special_paths_and_errors() {
         assert!(err.to_string().contains("open "), "{err}");
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn profile_delete_action_surfaces_missing_and_invalid_dirs() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = pdir(tmp.path());
+    let aliases_path = profile_aliases_path(&dir);
+    let mut empty = std::collections::BTreeMap::new();
+
+    let err = delete_profile_action(&dir, &aliases_path, &mut empty, None, true)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("Missing profile name"), "{err}");
+
+    let err = delete_profile_action(&dir, &aliases_path, &mut empty, Some("ghost"), true)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("not found"), "{err}");
+
+    let link_root = tempfile::tempdir().unwrap();
+    let link_dir = link_root.path().join("profiles_link");
+    std::os::unix::fs::symlink(tmp.path(), &link_dir).unwrap();
+    let err = delete_profile_action(&link_dir, &aliases_path, &mut empty, Some("ghost"), true)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("not a real directory"), "{err}");
+
+    // SAFETY: geteuid takes no arguments and touches no memory.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    if unsafe { libc::geteuid() != 0 } {
+        std::fs::create_dir_all(&dir).unwrap();
+        write_profile(tmp.path(), "locked", "name: locked\n");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let err = delete_profile_action(&dir, &aliases_path, &mut empty, Some("locked"), true)
+            .await
+            .unwrap_err();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(err.to_string().contains("open "), "{err}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn profile_delete_action_resolves_aliases_under_lock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = pdir(tmp.path());
+    let aliases_path = profile_aliases_path(&dir);
+    write_profile(tmp.path(), "stale", "name: stale\n");
+    let fresh = write_profile(tmp.path(), "fresh", "name: fresh\n");
+    write_active_profile_name(&dir, "fresh").unwrap();
+    write_aliases(tmp.path(), &[("work", "stale"), ("keep", "stale")]);
+    let mut stale_aliases = load_profile_aliases(&aliases_path).unwrap();
+
+    let lock = lock_profiles_dir_if_exists(&dir).await.unwrap().unwrap();
+    let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+    let (dir_clone, aliases_clone) = (dir.clone(), aliases_path.clone());
+    let task = tokio::spawn(async move {
+        ready_rx.await.unwrap();
+        delete_profile_action(&dir_clone, &aliases_clone, &mut stale_aliases, Some("work"), true)
+            .await
+            .map(|()| stale_aliases)
+    });
+    let _ = ready_tx.send(());
+    tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    write_aliases(tmp.path(), &[("work", "fresh"), ("keep", "stale")]);
+    drop(lock);
+
+    let final_aliases = task.await.unwrap().unwrap();
+    assert!(!fresh.exists());
+    assert!(dir.join("stale.yaml").exists());
+    assert!(!final_aliases.contains_key("work"));
+    assert_eq!(final_aliases.get("keep").map(String::as_str), Some("stale"));
+    assert_eq!(read_active_profile_name(&dir), None);
+}

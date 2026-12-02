@@ -14,9 +14,9 @@ use super::super::complete::{
 };
 use super::super::redact::read_capped;
 use super::super::supervise::{
-    deferred_failure_count, kill_run, new_session, reap_with_grace, wait_unreaped_until, Ended,
-    ReapOutcome, Slot,
+    deferred_failure_count, new_session, reap_with_grace, Ended, ReapOutcome, Slot,
 };
+use super::super::supervise_wait::{kill_run, wait_unreaped_until};
 use super::super::{
     cli_exec_beside, cli_reply, run_cli, shell_exec, shell_reply, BAD_ARGV, BLOCKED, BUSY,
     CLEANUP_FAILED, CLI_FAILED, CLI_TIMED_OUT, NOT_STARTED, TIMED_OUT, WAIT_FAILED,

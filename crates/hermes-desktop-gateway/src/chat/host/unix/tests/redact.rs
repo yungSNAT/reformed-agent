@@ -219,3 +219,31 @@ fn redacted_capture_handles_long_unquoted_tokens_and_utf8_floor() {
     assert_eq!(utf8_floor("a€".as_bytes(), 2), 1);
     assert_eq!(utf8_floor(&[0x80; 6], 4), 1);
 }
+
+#[test]
+fn redacted_capture_prefers_earlier_quoted_and_keeps_harmless_long_suffixes() {
+    let begin = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
+    let mut quoted_first = RedactedCapture::new();
+    let head = format!("MY_TOKEN=\"part1 part2\n{begin}\n");
+    assert!(!quoted_first.push(head.as_bytes()));
+    for _ in 0..9 {
+        assert!(!quoted_first.push(format!("{} ", "Q".repeat(4000)).as_bytes()));
+    }
+    assert!(!quoted_first.push(b"\", after=ok\n"));
+    let out = quoted_first.finish(false);
+    assert_eq!(out, "MY_TOKEN=\"[REDACTED]\", after=ok\n");
+
+    let mut ipv4_then_plain = RedactedCapture::new();
+    let long_plain = format!("1.2.3.4 {}", "a".repeat(33_000));
+    assert!(!ipv4_then_plain.push(long_plain.as_bytes()));
+    assert!(!ipv4_then_plain.push(b"after_long\n"));
+    let out = ipv4_then_plain.finish(false);
+    assert!(out.starts_with("[REDACTED_IP] "), "{out}");
+    assert!(out.ends_with("after_long\n"), "{out}");
+
+    let mut cap = RedactedCapture::with_cap(8);
+    assert!(!cap.push(b"abcdef"));
+    assert!(cap.push(b"ghijk"));
+    assert!(cap.push(b"extra"));
+    assert_eq!(cap.finish(true), "\n[output truncated]");
+}

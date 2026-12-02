@@ -877,13 +877,18 @@ async fn acquire_dir_lock(dir: std::os::fd::OwnedFd) -> Result<ProfileDirLock, A
 }
 
 #[cfg(unix)]
+fn open_profiles_dir_fd(profiles_dir: &Path) -> Result<std::os::fd::OwnedFd, rustix::io::Errno> {
+    use rustix::fs::{openat, Mode, OFlags, CWD};
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+    openat(CWD, profiles_dir, flags, Mode::empty())
+}
+
+#[cfg(unix)]
 async fn lock_profiles_dir_if_exists(
     profiles_dir: &Path,
 ) -> Result<Option<ProfileDirLock>, AgentError> {
-    use rustix::fs::{openat, Mode, OFlags, CWD};
     use rustix::io::Errno;
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
-    match openat(CWD, profiles_dir, flags, Mode::empty()) {
+    match open_profiles_dir_fd(profiles_dir) {
         Ok(fd) => Ok(Some(acquire_dir_lock(fd).await?)),
         Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP | Errno::MLINK) => Ok(None),
         Err(e) => Err(AgentError::Io(format!(
@@ -905,30 +910,34 @@ async fn lock_profiles_dir_if_exists(
 }
 
 #[cfg(unix)]
+fn profiles_dir_open_error(
+    profiles_dir: &Path,
+    requested: &str,
+    resolved: &str,
+    err: rustix::io::Errno,
+) -> AgentError {
+    use rustix::io::Errno;
+    match err {
+        Errno::NOENT => AgentError::Config(format!(
+            "Profile '{}' not found (resolved to '{}')",
+            requested, resolved
+        )),
+        Errno::LOOP | Errno::MLINK | Errno::NOTDIR => AgentError::Config(format!(
+            "Refusing to delete profile: '{}' is not a real directory",
+            profiles_dir.display()
+        )),
+        e => AgentError::Io(format!("open {}: {}", profiles_dir.display(), e)),
+    }
+}
+
+#[cfg(unix)]
 fn open_profiles_dir_nofollow(
     profiles_dir: &Path,
     requested: &str,
     resolved: &str,
 ) -> Result<std::os::fd::OwnedFd, AgentError> {
-    use rustix::fs::{openat, Mode, OFlags, CWD};
-    use rustix::io::Errno;
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
-    match openat(CWD, profiles_dir, flags, Mode::empty()) {
-        Ok(fd) => Ok(fd),
-        Err(Errno::NOENT) => Err(AgentError::Config(format!(
-            "Profile '{}' not found (resolved to '{}')",
-            requested, resolved
-        ))),
-        Err(Errno::LOOP | Errno::MLINK | Errno::NOTDIR) => Err(AgentError::Config(format!(
-            "Refusing to delete profile: '{}' is not a real directory",
-            profiles_dir.display()
-        ))),
-        Err(e) => Err(AgentError::Io(format!(
-            "open {}: {}",
-            profiles_dir.display(),
-            e
-        ))),
-    }
+    open_profiles_dir_fd(profiles_dir)
+        .map_err(|e| profiles_dir_open_error(profiles_dir, requested, resolved, e))
 }
 
 #[cfg(unix)]
@@ -975,10 +984,11 @@ fn resolve_regular_profile_target(
 }
 
 #[cfg(unix)]
-async fn delete_profile_locked_with<F, Fut, G>(
+async fn confirm_and_delete_target_locked_with<F, Fut, G>(
     profiles_dir: &Path,
     requested: &str,
     resolved: &str,
+    target: ProfileTarget,
     confirm: F,
     after_unlink: G,
 ) -> Result<Option<PathBuf>, AgentError>
@@ -987,11 +997,6 @@ where
     Fut: std::future::Future<Output = Result<bool, AgentError>>,
     G: FnOnce(&std::os::fd::OwnedFd) -> Result<(), AgentError>,
 {
-    let target = {
-        let dir = open_profiles_dir_nofollow(profiles_dir, requested, resolved)?;
-        let lock = acquire_dir_lock(dir).await?;
-        resolve_regular_profile_target(&lock.0, profiles_dir, requested, resolved)?
-    };
     let display_path = profiles_dir.join(&target.filename);
     if !confirm(format!(
         "Delete profile '{}' ({})?",
@@ -1016,6 +1021,35 @@ where
         .map_err(|e| AgentError::Io(format!("remove {}: {}", display_path.display(), e)))?;
     after_unlink(&lock.0)?;
     Ok(Some(display_path))
+}
+
+#[cfg(all(unix, test))]
+async fn delete_profile_locked_with<F, Fut, G>(
+    profiles_dir: &Path,
+    requested: &str,
+    resolved: &str,
+    confirm: F,
+    after_unlink: G,
+) -> Result<Option<PathBuf>, AgentError>
+where
+    F: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = Result<bool, AgentError>>,
+    G: FnOnce(&std::os::fd::OwnedFd) -> Result<(), AgentError>,
+{
+    let target = {
+        let dir = open_profiles_dir_nofollow(profiles_dir, requested, resolved)?;
+        let lock = acquire_dir_lock(dir).await?;
+        resolve_regular_profile_target(&lock.0, profiles_dir, requested, resolved)?
+    };
+    confirm_and_delete_target_locked_with(
+        profiles_dir,
+        requested,
+        resolved,
+        target,
+        confirm,
+        after_unlink,
+    )
+    .await
 }
 
 async fn confirm_profile_delete(prompt: String, yes: bool) -> Result<bool, AgentError> {
@@ -1071,13 +1105,8 @@ async fn delete_profile_file(
             requested, resolved
         ))
     })?;
-    if !yes
-        && !prompt_yes_no(
-            &format!("Delete profile '{}' ({})?", resolved, path.display()),
-            false,
-        )
-        .await?
-    {
+    let prompt = format!("Delete profile '{}' ({})?", resolved, path.display());
+    if !confirm_profile_delete(prompt, yes).await? {
         println!("Aborted.");
         return Ok(None);
     }
@@ -1119,6 +1148,25 @@ fn retain_aliases_on_delete(
 }
 
 #[cfg(unix)]
+async fn resolve_delete_profile_under_lock(
+    profiles_dir: &Path,
+    aliases_path: &Path,
+    aliases: &mut std::collections::BTreeMap<String, String>,
+    requested: &str,
+) -> Result<(String, ProfileTarget), AgentError> {
+    let lock = match open_profiles_dir_fd(profiles_dir) {
+        Ok(fd) => Ok(acquire_dir_lock(fd).await?),
+        Err(err) => Err(err),
+    };
+    *aliases = load_profile_aliases(aliases_path)?;
+    let resolved = resolve_profile_name(requested, aliases);
+    validate_delete_profile_component(&resolved)?;
+    let lock = lock.map_err(|e| profiles_dir_open_error(profiles_dir, requested, &resolved, e))?;
+    let target = resolve_regular_profile_target(&lock.0, profiles_dir, requested, &resolved)?;
+    Ok((resolved, target))
+}
+
+#[cfg(unix)]
 async fn delete_profile_action(
     profiles_dir: &Path,
     aliases_path: &Path,
@@ -1129,12 +1177,13 @@ async fn delete_profile_action(
     let requested = name.ok_or_else(|| {
         AgentError::Config("Missing profile name. Usage: hermes profile delete <name>".into())
     })?;
-    let resolved = resolve_profile_name(requested, aliases);
-    validate_delete_profile_component(&resolved)?;
-    let Some(display_path) = delete_profile_locked_with(
+    let (resolved, target) =
+        resolve_delete_profile_under_lock(profiles_dir, aliases_path, aliases, requested).await?;
+    let Some(display_path) = confirm_and_delete_target_locked_with(
         profiles_dir,
         requested,
         &resolved,
+        target,
         |prompt| confirm_profile_delete(prompt, yes),
         |dir| {
             retain_aliases_on_delete(aliases_path, aliases, requested, &resolved)?;
@@ -1167,6 +1216,8 @@ async fn delete_profile_action(
     let requested = name.ok_or_else(|| {
         AgentError::Config("Missing profile name. Usage: hermes profile delete <name>".into())
     })?;
+    let _lock = lock_profiles_dir_if_exists(profiles_dir).await?;
+    *aliases = load_profile_aliases(aliases_path)?;
     let resolved = resolve_profile_name(requested, aliases);
     validate_delete_profile_component(&resolved)?;
     let Some(display_path) = delete_profile_file(profiles_dir, requested, &resolved, yes).await?
