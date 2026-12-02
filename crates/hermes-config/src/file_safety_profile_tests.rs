@@ -1,0 +1,340 @@
+//! Profile home discovery and unreadable `profiles/` boundary tests for `file_safety`.
+
+use super::*;
+
+#[test]
+fn refuses_the_roots_and_a_siblings_stores_whilst_a_profile_is_active() {
+    let fx = fixture();
+    let active = fx.home.join("profiles").join("work");
+    std::fs::create_dir_all(&active).expect("active profile");
+    for relative in [
+        "auth.json",
+        "profiles/other/auth.json",
+        "profiles/other/auth/tokens.json",
+    ] {
+        let path = touch(&home_path(&fx.home, relative)).to_path_buf();
+        let error = check_in(&active, &path);
+        assert!(
+            error.is_some_and(|e| e.contains("credential store")),
+            "{relative}"
+        );
+    }
+    let notes = touch(&fx.home.join("profiles").join("other").join("SOUL.md")).to_path_buf();
+    assert_eq!(check_in(&active, &notes), None);
+}
+
+#[test]
+fn refuses_every_profiles_stores_whilst_the_root_is_active() {
+    let fx = fixture();
+    for relative in [
+        "profiles/work/auth.json",
+        "profiles/other/mcp_auth.json",
+        "profiles/other/weixin/accounts/fixture.json",
+    ] {
+        let path = touch(&home_path(&fx.home, relative)).to_path_buf();
+        let error = check_in(&fx.home, &path);
+        assert!(
+            error.is_some_and(|e| e.contains("credential store")),
+            "{relative}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_the_roots_and_a_siblings_stores_whilst_the_active_profile_folder_links_elsewhere() {
+    let fx = fixture();
+    let elsewhere = fx.outside.join("work");
+    std::fs::create_dir_all(&elsewhere).expect("profile target");
+    std::fs::create_dir_all(fx.home.join("profiles")).expect("profiles");
+    let active = fx.home.join("profiles").join("work");
+    std::os::unix::fs::symlink(&elsewhere, &active).expect("symlink");
+    for relative in [
+        "auth.json",
+        "profiles/other/auth/tokens.json",
+        "profiles/other/auth.json",
+    ] {
+        let path = touch(&home_path(&fx.home, relative)).to_path_buf();
+        let error = check_in(&active, &path);
+        assert!(
+            error.is_some_and(|e| e.contains("credential store")),
+            "{relative}"
+        );
+    }
+}
+
+#[test]
+fn refuses_the_roots_and_a_siblings_stores_whilst_the_home_is_spelt_through_a_dot_dot() {
+    let fx = fixture();
+    let work = fx.home.join("profiles").join("work");
+    std::fs::create_dir_all(&work).expect("work profile");
+    std::fs::create_dir_all(fx.home.join("profiles").join("other")).expect("other profile");
+    let spelt = work.join("..").join("other");
+    for relative in [
+        "auth.json",
+        "profiles/work/auth.json",
+        "profiles/other/auth.json",
+    ] {
+        let path = touch(&home_path(&fx.home, relative)).to_path_buf();
+        let error = check_in(&spelt, &path);
+        assert!(
+            error.is_some_and(|e| e.contains("credential store")),
+            "{relative}"
+        );
+    }
+    let notes = touch(&fx.home.join("profiles").join("other").join("SOUL.md")).to_path_buf();
+    assert_eq!(check_in(&spelt, &notes), None);
+}
+
+#[test]
+fn refuses_every_credential_name_in_each_home_whilst_a_profile_is_active() {
+    let fx = fixture();
+    let active = fx.home.join("profiles").join("work");
+    std::fs::create_dir_all(&active).expect("active profile");
+    let homes = [&active, &fx.home, &fx.home.join("profiles").join("other")];
+    let files = CREDENTIAL_FILES
+        .iter()
+        .map(|name| (*name, name.to_string()));
+    let trees = CREDENTIAL_DIRS
+        .iter()
+        .map(|name| (*name, format!("{name}/tokens.json")));
+    for (name, relative) in files.chain(trees) {
+        for home in homes {
+            let path = touch(&home_path(home, &relative)).to_path_buf();
+            let error = check_in(&active, &path);
+            assert!(
+                error.is_some_and(|e| e.contains("credential store")),
+                "{name} in {}",
+                home.display()
+            );
+        }
+    }
+}
+
+#[test]
+fn install_homes_folds_profiles_directory_name_only_when_case_insensitive() {
+    let fx = fixture();
+    let root = fx.outside.join("root");
+    let active = root.join("Profiles").join("work");
+    std::fs::create_dir_all(&active).expect("Profiles/work");
+    let root_auth = touch(&root.join("auth.json")).to_path_buf();
+
+    let folded = read_block_error_in(&root_auth, &active, false, true);
+    assert!(
+        folded.is_some_and(|e| e.contains("credential store")),
+        "Profiles must fold when fold_case is true"
+    );
+    assert_eq!(read_block_error_in(&root_auth, &active, false, false), None);
+}
+
+struct MockInstallFs {
+    chains: std::collections::HashMap<PathBuf, (Vec<PathBuf>, bool)>,
+    dirs: std::collections::HashMap<PathBuf, std::io::Result<Vec<ProfileDirEntry>>>,
+    is_dirs: std::collections::HashMap<PathBuf, std::io::Result<bool>>,
+    resolve_probes: Vec<PathBuf>,
+    read_dir_probes: Vec<PathBuf>,
+    is_dir_probes: Vec<PathBuf>,
+}
+
+impl MockInstallFs {
+    fn new() -> Self {
+        Self {
+            chains: std::collections::HashMap::new(),
+            dirs: std::collections::HashMap::new(),
+            is_dirs: std::collections::HashMap::new(),
+            resolve_probes: Vec::new(),
+            read_dir_probes: Vec::new(),
+            is_dir_probes: Vec::new(),
+        }
+    }
+}
+
+impl InstallFs for MockInstallFs {
+    fn resolve_chain(&mut self, path: &Path, windows: bool) -> (Vec<PathBuf>, bool) {
+        self.resolve_probes.push(path.to_path_buf());
+        self.chains
+            .get(path)
+            .cloned()
+            .unwrap_or_else(|| resolve_path_chain_for(path, windows))
+    }
+
+    fn read_dir(&mut self, dir: &Path) -> std::io::Result<Vec<ProfileDirEntry>> {
+        self.read_dir_probes.push(dir.to_path_buf());
+        match self.dirs.remove(dir) {
+            Some(Ok(entries)) => Ok(entries),
+            Some(Err(err)) => Err(err),
+            None => Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "not mocked",
+            )),
+        }
+    }
+
+    fn is_dir(&mut self, path: &Path) -> std::io::Result<bool> {
+        self.is_dir_probes.push(path.to_path_buf());
+        match self.is_dirs.remove(path) {
+            Some(Ok(v)) => Ok(v),
+            Some(Err(err)) => Err(err),
+            None => Ok(false),
+        }
+    }
+}
+
+#[test]
+fn install_homes_skips_remote_unc_and_hop_limited_profiles_without_probing() {
+    let unc_home = Path::new(r"\\attacker\share\.hermes");
+    let mut mock_unc_home = MockInstallFs::new();
+    let unc_guard = ReadSafetyGuard::for_home_with(unc_home, true, true, &mut mock_unc_home);
+    assert!(mock_unc_home.resolve_probes.is_empty());
+    assert!(mock_unc_home.read_dir_probes.is_empty());
+    assert!(mock_unc_home.is_dir_probes.is_empty());
+    assert!(unc_guard
+        .read_block_error(Path::new(r"\\attacker\share\.hermes\auth.json"))
+        .is_some());
+
+    let fx = fixture();
+    let profiles_dir = fx.home.join("profiles");
+    let mut mock_unc_profiles = MockInstallFs::new();
+    mock_unc_profiles.chains.insert(
+        profiles_dir.clone(),
+        (
+            vec![
+                profiles_dir.clone(),
+                PathBuf::from(r"\\attacker\share\profiles"),
+            ],
+            false,
+        ),
+    );
+    let _ = ReadSafetyGuard::for_home_with(&fx.home, true, true, &mut mock_unc_profiles);
+    assert!(mock_unc_profiles.read_dir_probes.is_empty());
+    assert!(mock_unc_profiles.is_dir_probes.is_empty());
+
+    let mut mock_hop_profiles = MockInstallFs::new();
+    mock_hop_profiles
+        .chains
+        .insert(profiles_dir.clone(), (vec![profiles_dir.clone()], true));
+    let hop_guard =
+        ReadSafetyGuard::for_home_with(&fx.home, cfg!(windows), FOLD_CASE, &mut mock_hop_profiles);
+    assert!(mock_hop_profiles.read_dir_probes.is_empty());
+    assert!(mock_hop_profiles.is_dir_probes.is_empty());
+    assert!(
+        hop_guard.is_resolved_entry_blocked(&profiles_dir.join("work").join("auth.json"), false)
+    );
+    let canonical_home = std::fs::canonicalize(&fx.home).expect("canonical home");
+    assert!(
+        hop_guard.is_resolved_entry_blocked(&canonical_home.join("profiles/work/auth.json"), false)
+    );
+}
+
+#[test]
+fn unreadable_profile_root_matching() {
+    let win_roots = vec![r"c:\win-root\profiles".to_string()];
+    for rel in [
+        r"c:\win-root\profiles\sibling\auth.json",
+        r"c:\win-root\profiles\sibling\mcp_auth.json",
+        r"c:\win-root\profiles\sibling\auth\tokens.json",
+        r"c:\win-root\profiles\sibling\weixin\accounts\bot.json",
+    ] {
+        assert!(
+            is_under_unreadable_profile_root(rel, &win_roots, true),
+            "{rel} must match unreadable Windows profile root"
+        );
+    }
+    for allowed in [
+        r"c:\win-root\profiles\sibling\notes.txt",
+        r"c:\win-root\profiles\sibling\auth-notes.md",
+        r"c:\win-root\profiles\sibling",
+        r"c:\win-root\profiles\\auth.json",
+        r"c:\win-root\profiles-other\auth.json",
+    ] {
+        assert!(
+            !is_under_unreadable_profile_root(allowed, &win_roots, true),
+            "{allowed} must stay allowed"
+        );
+    }
+}
+
+fn assert_unreadable_profile_fail_closed(
+    home: &Path,
+    profiles: &Path,
+    child_entry: &Path,
+    dir_result: std::io::Result<Vec<ProfileDirEntry>>,
+) {
+    let is_dir_err = dir_result.as_ref().is_ok_and(|entries| {
+        entries.len() == 1 && entries[0].as_ref().is_ok_and(|(_, k)| k.is_ok())
+    });
+    let mut fs = MockInstallFs::new();
+    fs.chains.insert(
+        profiles.to_path_buf(),
+        (vec![profiles.to_path_buf()], false),
+    );
+    fs.dirs.insert(profiles.to_path_buf(), dir_result);
+    if is_dir_err {
+        fs.chains.insert(
+            child_entry.to_path_buf(),
+            (vec![child_entry.to_path_buf()], false),
+        );
+        fs.is_dirs.insert(
+            child_entry.to_path_buf(),
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "stat err",
+            )),
+        );
+    }
+    let guard = ReadSafetyGuard::for_home_with(home, cfg!(windows), FOLD_CASE, &mut fs);
+    let canonical_profiles = std::fs::canonicalize(home)
+        .expect("canonical home")
+        .join("profiles");
+    for rel in [
+        "sibling/auth.json",
+        "sibling/mcp_auth.json",
+        "sibling/auth/tokens.json",
+    ] {
+        let err = guard
+            .read_block_error(&home_path(profiles, rel))
+            .expect("unexpected enumeration failure must fail closed");
+        assert!(err.contains("credential store"), "{rel}: {err}");
+        assert!(guard.is_resolved_entry_blocked(&home_path(profiles, rel), false));
+        assert!(guard.is_resolved_entry_blocked(&home_path(&canonical_profiles, rel), false));
+    }
+    assert_eq!(
+        guard.read_block_error(&profiles.join("sibling").join("notes.txt")),
+        None
+    );
+}
+
+#[test]
+fn unreadable_profile_errors_fail_closed_deterministically() {
+    let fx = fixture();
+    let profiles = fx.home.join("profiles");
+    let child_entry = profiles.join("child");
+    let denied = || std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied");
+    let cases = [
+        Err(denied()),
+        Ok(vec![Err(denied())]),
+        Ok(vec![Ok((child_entry.clone(), Err(denied())))]),
+        Ok(vec![Ok((child_entry.clone(), Ok(ProfileEntryKind::Dir)))]),
+    ];
+    for dir_result in cases {
+        assert_unreadable_profile_fail_closed(&fx.home, &profiles, &child_entry, dir_result);
+    }
+
+    let mut not_dir_fs = MockInstallFs::new();
+    not_dir_fs
+        .chains
+        .insert(profiles.clone(), (vec![profiles.clone()], false));
+    not_dir_fs.dirs.insert(
+        profiles.clone(),
+        Err(std::io::Error::new(
+            std::io::ErrorKind::NotADirectory,
+            "regular file",
+        )),
+    );
+    let not_dir_guard =
+        ReadSafetyGuard::for_home_with(&fx.home, cfg!(windows), FOLD_CASE, &mut not_dir_fs);
+    assert_eq!(
+        not_dir_guard.read_block_error(&profiles.join("sibling").join("auth.json")),
+        None
+    );
+}

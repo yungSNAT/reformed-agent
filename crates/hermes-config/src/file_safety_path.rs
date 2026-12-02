@@ -143,52 +143,103 @@ pub(super) fn resolve_path_chain_for(path: &Path, windows: bool) -> (Vec<PathBuf
     (chain.candidates, chain.hit_hop_limit)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn step_symlink(
-    resolved: &Path,
-    target: PathBuf,
-    tail: &[Component<'_>],
+struct ChainWalk<'a> {
     windows: bool,
-    hops_left: &mut usize,
-    visited: &mut Vec<PathBuf>,
-    traversed_symlinks: &mut Vec<PathBuf>,
-    seen: &mut std::collections::HashSet<(PathBuf, Vec<std::ffi::OsString>)>,
-) -> Result<PathBuf, bool> {
-    push_unique(traversed_symlinks, resolved.to_path_buf());
-    if !matches!(
-        tail.iter().find(|c| !matches!(c, Component::CurDir)),
-        Some(Component::ParentDir)
-    ) {
-        push_unique(visited, resolved.to_path_buf());
-    }
-    let untrusted = is_nt_namespace_or_remote_unc(&target.to_string_lossy(), windows);
-    let next = if untrusted {
-        target
-    } else {
-        let mut joined = resolved
-            .parent()
-            .expect("pushed segment has a parent")
-            .join(target);
-        for rem in tail {
-            joined.push(rem.as_os_str());
+    hops_left: usize,
+    visited: Vec<PathBuf>,
+    traversed_symlinks: Vec<PathBuf>,
+    seen: std::collections::HashSet<(PathBuf, Vec<std::ffi::OsString>)>,
+    read_link: &'a mut dyn FnMut(&Path) -> std::io::Result<PathBuf>,
+    canonicalize: &'a mut dyn FnMut(&Path) -> std::io::Result<PathBuf>,
+}
+
+impl ChainWalk<'_> {
+    fn finish(self, hit_hop_limit: bool) -> ResolvedPathChain {
+        ResolvedPathChain {
+            candidates: self.visited,
+            traversed_symlinks: self.traversed_symlinks,
+            hit_hop_limit,
         }
-        joined
-    };
-    if *hops_left == 0 {
-        if untrusted {
-            push_unique(visited, next);
+    }
+
+    fn step_symlink(
+        &mut self,
+        resolved: &Path,
+        target: PathBuf,
+        tail: &[Component<'_>],
+    ) -> Result<PathBuf, bool> {
+        push_unique(&mut self.traversed_symlinks, resolved.to_path_buf());
+        if !matches!(
+            tail.iter().find(|c| !matches!(c, Component::CurDir)),
+            Some(Component::ParentDir)
+        ) {
+            push_unique(&mut self.visited, resolved.to_path_buf());
         }
-        return Err(true);
+        let untrusted = is_nt_namespace_or_remote_unc(&target.to_string_lossy(), self.windows);
+        let next = if untrusted {
+            target
+        } else {
+            let mut joined = resolved
+                .parent()
+                .expect("pushed segment has a parent")
+                .join(target);
+            for rem in tail {
+                joined.push(rem.as_os_str());
+            }
+            joined
+        };
+        if self.hops_left == 0 {
+            if untrusted {
+                push_unique(&mut self.visited, next);
+            }
+            return Err(true);
+        }
+        let key = (
+            resolved.to_path_buf(),
+            tail.iter().map(|c| c.as_os_str().to_os_string()).collect(),
+        );
+        if !self.seen.insert(key) {
+            return Err(false);
+        }
+        self.hops_left -= 1;
+        Ok(next)
     }
-    let key = (
-        resolved.to_path_buf(),
-        tail.iter().map(|c| c.as_os_str().to_os_string()).collect(),
-    );
-    if !seen.insert(key) {
-        return Err(false);
+
+    fn walk_once(&mut self, current: &Path) -> Result<PathBuf, bool> {
+        let components: Vec<Component<'_>> = current.components().collect();
+        let mut resolved = PathBuf::new();
+        for (idx, component) in components.iter().enumerate() {
+            match component {
+                Component::Prefix(_) | Component::RootDir => resolved.push(component.as_os_str()),
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    let _ = resolved.pop();
+                }
+                Component::Normal(seg) => {
+                    resolved.push(seg);
+                    if let Ok(target) = (self.read_link)(&resolved) {
+                        return self
+                            .step_symlink(&resolved, target, &components[idx + 1..])
+                            .inspect_err(|_| {
+                                if self.visited.is_empty() {
+                                    self.visited.push(current.to_path_buf());
+                                }
+                            });
+                    }
+                    if let Ok(real) = (self.canonicalize)(&resolved) {
+                        resolved = real;
+                        if is_nt_namespace_or_remote_unc(&resolved.to_string_lossy(), self.windows)
+                        {
+                            push_unique(&mut self.visited, resolved);
+                            return Err(false);
+                        }
+                    }
+                }
+            }
+        }
+        push_unique(&mut self.visited, resolved);
+        Err(false)
     }
-    *hops_left -= 1;
-    Ok(next)
 }
 
 pub(super) fn resolve_chain_detailed_from(current: PathBuf, windows: bool) -> ResolvedPathChain {
@@ -220,81 +271,26 @@ pub(super) fn resolve_chain_detailed_with(
     read_link: &mut dyn FnMut(&Path) -> std::io::Result<PathBuf>,
     canonicalize: &mut dyn FnMut(&Path) -> std::io::Result<PathBuf>,
 ) -> ResolvedPathChain {
-    let (mut visited, mut traversed_symlinks, mut seen, mut hops_left) = (
-        Vec::new(),
-        Vec::new(),
-        std::collections::HashSet::new(),
-        MAX_SYMLINK_HOPS,
-    );
-    'outer: loop {
+    let mut walk = ChainWalk {
+        windows,
+        hops_left: MAX_SYMLINK_HOPS,
+        visited: Vec::new(),
+        traversed_symlinks: Vec::new(),
+        seen: std::collections::HashSet::new(),
+        read_link,
+        canonicalize,
+    };
+    loop {
         // Stop before calling `read_link` or `canonicalize` on an NT-namespace
         // or remote UNC target so SMB/NTLM or device handles are never opened.
-        if is_nt_namespace_or_remote_unc(&current.to_string_lossy(), windows) {
-            push_unique(&mut visited, current);
-            return ResolvedPathChain {
-                candidates: visited,
-                traversed_symlinks,
-                hit_hop_limit: false,
-            };
+        if is_nt_namespace_or_remote_unc(&current.to_string_lossy(), walk.windows) {
+            push_unique(&mut walk.visited, current);
+            return walk.finish(false);
         }
-        let components: Vec<Component<'_>> = current.components().collect();
-        let mut resolved = PathBuf::new();
-        for (idx, component) in components.iter().enumerate() {
-            match component {
-                Component::Prefix(_) | Component::RootDir => resolved.push(component.as_os_str()),
-                Component::CurDir => {}
-                Component::ParentDir => {
-                    let _ = resolved.pop();
-                }
-                Component::Normal(seg) => {
-                    resolved.push(seg);
-                    if let Ok(target) = read_link(&resolved) {
-                        match step_symlink(
-                            &resolved,
-                            target,
-                            &components[idx + 1..],
-                            windows,
-                            &mut hops_left,
-                            &mut visited,
-                            &mut traversed_symlinks,
-                            &mut seen,
-                        ) {
-                            Ok(next) => {
-                                current = next;
-                                continue 'outer;
-                            }
-                            Err(hit_limit) => {
-                                if visited.is_empty() {
-                                    visited.push(current);
-                                }
-                                return ResolvedPathChain {
-                                    candidates: visited,
-                                    traversed_symlinks,
-                                    hit_hop_limit: hit_limit,
-                                };
-                            }
-                        }
-                    }
-                    if let Ok(real) = canonicalize(&resolved) {
-                        resolved = real;
-                        if is_nt_namespace_or_remote_unc(&resolved.to_string_lossy(), windows) {
-                            push_unique(&mut visited, resolved);
-                            return ResolvedPathChain {
-                                candidates: visited,
-                                traversed_symlinks,
-                                hit_hop_limit: false,
-                            };
-                        }
-                    }
-                }
-            }
+        match walk.walk_once(&current) {
+            Ok(next) => current = next,
+            Err(hit_hop_limit) => return walk.finish(hit_hop_limit),
         }
-        push_unique(&mut visited, resolved);
-        return ResolvedPathChain {
-            candidates: visited,
-            traversed_symlinks,
-            hit_hop_limit: false,
-        };
     }
 }
 
