@@ -30,7 +30,6 @@ serde_json = { workspace = true }
 serde_yaml = { workspace = true }
 sha2 = "0.10"
 subtle = "2.6"
-tempfile = "3"
 tokio = { workspace = true }
 tokio-tungstenite = { workspace = true }
 tracing = { workspace = true }
@@ -40,6 +39,7 @@ uuid = { workspace = true }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 rustix = { version = "1", features = ["fs"] }
+tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
@@ -51,4 +51,5 @@ windows-sys = { version = "0.61", features = [
 
 [dev-dependencies]
 rusqlite = { workspace = true }
+tempfile = "3"
 tokio = { workspace = true, features = ["test-util"] }
