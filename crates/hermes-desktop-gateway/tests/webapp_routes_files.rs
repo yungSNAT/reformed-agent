@@ -44,20 +44,25 @@ fn git(dir: &Path, args: &[&str]) {
 
 /// A private folder `base` that the served Hermes home `base/hermes` sits in and that the home's
 /// `terminal.cwd` names, so `base` is a readable root and the home a refused tree inside it.
-/// `base/proj` is a repository whose own config names a marker-writing program as its fsmonitor
-/// and external diff. Returns `(guard, base, home, marker)`.
+/// `base/proj` is a clean repository and `base/proj_hostile` has a marker-writing program as its
+/// fsmonitor and external diff. Returns `(guard, base, home, marker)`.
 fn work_tree() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
     let (dir, base) = private_home();
     let home = base.join("hermes");
     std::fs::create_dir(&home).unwrap();
     std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let proj = base.join("proj");
-    std::fs::create_dir(&proj).unwrap();
-    git(&proj, &["init", "-q", "-b", "main"]);
-    std::fs::write(proj.join("a.txt"), "one\n").unwrap();
-    git(&proj, &["add", "a.txt"]);
-    git(&proj, &["commit", "-q", "-m", "one"]);
-    std::fs::write(proj.join("a.txt"), "two\n").unwrap();
+    let init_repo = |name: &str| {
+        let proj = base.join(name);
+        std::fs::create_dir(&proj).unwrap();
+        git(&proj, &["init", "-q", "-b", "main"]);
+        std::fs::write(proj.join("a.txt"), "one\n").unwrap();
+        git(&proj, &["add", "a.txt"]);
+        git(&proj, &["commit", "-q", "-m", "one"]);
+        std::fs::write(proj.join("a.txt"), "two\n").unwrap();
+        proj
+    };
+    init_repo("proj");
+    let hostile = init_repo("proj_hostile");
     let marker = base.join("ran");
     let program = base.join("program.sh");
     std::fs::write(
@@ -67,8 +72,8 @@ fn work_tree() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
     .unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
     let program = program.to_str().unwrap();
-    git(&proj, &["config", "core.fsmonitor", program]);
-    git(&proj, &["config", "diff.external", program]);
+    git(&hostile, &["config", "core.fsmonitor", program]);
+    git(&hostile, &["config", "diff.external", program]);
     (dir, base, home, marker)
 }
 
@@ -258,6 +263,17 @@ async fn assert_git_access(who: &str, base: &Path, home: &Path, origin: &str, to
         body["sha"].as_str().is_some_and(|s| s.len() == 40),
         "{who}: {body}"
     );
+
+    let hostile = send_as(
+        who,
+        home,
+        origin,
+        token,
+        &at("/api/git/status", &base.join("proj_hostile")),
+    )
+    .await;
+    assert_eq!(hostile.status(), 200, "{who} refuses hostile repo status");
+    assert_eq!(hostile.json::<Value>().await.unwrap(), Value::Null);
 }
 
 /// A signed-in tab and a native client each read the working folder and its repository, never

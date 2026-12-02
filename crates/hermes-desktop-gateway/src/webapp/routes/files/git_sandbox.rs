@@ -105,6 +105,49 @@ fn apply_git_env(cmd: &mut Command, drivers: &BTreeSet<String>) {
     cmd.env("GIT_CONFIG_COUNT", idx.to_string());
 }
 
+const ISOLATED_CONFIG_ARGS: &[&str] = &[
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "protocol.allow=never",
+    "-c",
+    "core.attributesfile=/dev/null",
+    "-c",
+    "core.excludesfile=/dev/null",
+    "-c",
+    "core.pager=cat",
+    "-c",
+    "diff.external=",
+    "-c",
+    "diff.orderFile=/dev/null",
+    "-c",
+    "mailmap.file=",
+    "-c",
+    "core.commentFile=",
+    "-c",
+    "blame.ignoreRevsFile=",
+    "-c",
+    "commit.template=",
+    "-c",
+    "core.sshCommand=false",
+    "-c",
+    "credential.helper=",
+    "-c",
+    "log.showSignature=false",
+    "-c",
+    "status.submoduleSummary=false",
+    "-c",
+    "diff.submodule=short",
+    "-c",
+    "submodule.recurse=false",
+    "-c",
+    "status.relativePaths=false",
+    "-c",
+    "diff.relative=false",
+];
+
 pub(crate) fn apply_git_isolation(
     cmd: &mut Command,
     guard: LazyFetchGuard,
@@ -116,42 +159,11 @@ pub(crate) fn apply_git_isolation(
     if guard == LazyFetchGuard::Flag {
         cmd.arg("--no-lazy-fetch");
     }
-    cmd.args([
-        "-c",
-        "core.hooksPath=/dev/null",
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "protocol.allow=never",
-        "-c",
-        "core.attributesfile=/dev/null",
-        "-c",
-        "core.excludesfile=/dev/null",
-        "-c",
-        "core.pager=cat",
-        "-c",
-        "diff.external=",
-        "-c",
-        "core.sshCommand=false",
-        "-c",
-        "credential.helper=",
-        "-c",
-        "log.showSignature=false",
-        "-c",
-        "status.submoduleSummary=false",
-        "-c",
-        "diff.submodule=short",
-        "-c",
-        "submodule.recurse=false",
-        "-c",
-        "status.relativePaths=false",
-        "-c",
-        "diff.relative=false",
-    ])
-    .arg(read.name())
-    .args(read_guards(read))
-    .stdin(Stdio::null())
-    .suppress_windows_console();
+    cmd.args(ISOLATED_CONFIG_ARGS)
+        .arg(read.name())
+        .args(read_guards(read))
+        .stdin(Stdio::null())
+        .suppress_windows_console();
 }
 
 #[cfg(target_os = "linux")]
@@ -189,12 +201,22 @@ impl ChildGroup {
         }
     }
 
+    fn kill_group(&mut self) -> bool {
+        let pgid = std::mem::replace(&mut self.pgid, 0);
+        std::num::NonZeroI32::new(pgid).is_some_and(|pid| {
+            // SAFETY: `pid` is the child's dedicated process group from `setpgid(0, 0)`.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+            unsafe { libc::killpg(pid.get(), libc::SIGKILL) == 0 }
+        })
+    }
+
     fn wait_until(&mut self, deadline: Instant) -> Option<std::process::ExitStatus> {
         let child = self.child.as_mut()?;
         loop {
             match child.try_wait() {
                 Ok(Some(status)) => {
                     self.child = None;
+                    self.kill_group();
                     return Some(status);
                 }
                 Ok(None) if Instant::now() < deadline => {
@@ -209,11 +231,7 @@ impl ChildGroup {
     }
 
     pub(crate) fn kill_and_reap(&mut self) {
-        let killed_pgid = std::num::NonZeroI32::new(self.pgid).is_some_and(|pid| {
-            // SAFETY: `pid` is the child's dedicated process group from `setpgid(0, 0)`.
-            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-            unsafe { libc::killpg(pid.get(), libc::SIGKILL) == 0 }
-        });
+        let killed_pgid = self.kill_group();
         if let Some(mut child) = self.child.take() {
             if !killed_pgid {
                 let _ = child.kill();
@@ -225,9 +243,7 @@ impl ChildGroup {
 
 impl Drop for ChildGroup {
     fn drop(&mut self) {
-        if self.child.is_some() {
-            self.kill_and_reap();
-        }
+        self.kill_and_reap();
     }
 }
 
@@ -279,12 +295,10 @@ pub(crate) fn run_git_capped<S: AsRef<OsStr>>(
     });
     let deadline = Instant::now() + timeout;
     let status = group.wait_until(deadline)?;
-    let Ok(Ok(stdout)) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) else {
-        group.kill_and_reap();
-        return None;
-    };
+    let rem = deadline.checked_duration_since(Instant::now())?;
+    let stdout = rx.recv_timeout(rem).ok()?.ok()?;
+    group.kill_and_reap();
     if stdout.len() > GIT_OUTPUT_MAX_BYTES {
-        group.kill_and_reap();
         return None;
     }
     Some((status.success(), stdout))

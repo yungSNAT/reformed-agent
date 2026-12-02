@@ -9,13 +9,15 @@ use hermes_core::git::GitRead;
 use super::super::fs::{open_dir_walk, stat_id};
 use super::super::git::{
     open_repo, open_repo_until, repo_dir, repo_status, repo_status_pinned, rev_parse_args,
-    sum_untracked_until, RepoDir, STATUS_ARGS,
+    sum_untracked_until, untracked_lines_pinned_until, RepoDir, STATUS_ARGS,
 };
+use super::super::git_sandbox::apply_git_isolation;
 use super::super::git_validate::{
-    discover_repo, resolve_pinned_dir, snapshot_metadata_files, GITFILE_MAX_BYTES,
+    discover_repo, discover_repo_until, resolve_pinned_dir, snapshot_metadata_files,
+    snapshot_metadata_until, GITFILE_MAX_BYTES,
 };
-use super::super::git_walk::validate_git_metadata_with_refused;
-use super::super::roots::{Resolved, Roots};
+use super::super::git_walk::{validate_git_metadata_until, validate_git_metadata_with_refused};
+use super::super::roots::{RefusedEntry, Resolved, Roots};
 use super::{at, commit_all, roots, run, status_at, tree};
 
 #[test]
@@ -218,6 +220,7 @@ fn discover_repo_accepts_relative_gitdir_and_rejects_refused_dot_git() {
             rel: PathBuf::from("proj"),
             path: real_repo.clone(),
             case_insensitive: false,
+            refused: Arc::new(Vec::new()),
             refused_ids: Arc::new(vec![git_id]),
         },
         fd: open_dir_walk(&real_repo).unwrap(),
@@ -242,6 +245,7 @@ fn discover_repo_rejects_refused_ancestor_and_moved_root() {
             rel: PathBuf::from("blocked_anc/sub"),
             path: blocked_anc.clone(),
             case_insensitive: false,
+            refused: Arc::new(Vec::new()),
             refused_ids: Arc::new(vec![anc_id]),
         },
         fd: open_dir_walk(&blocked_anc).unwrap(),
@@ -327,7 +331,7 @@ fn tracked_and_modified_env_directory_descendants_stay_hidden_from_git() {
 }
 
 #[test]
-fn failing_helpers_do_not_execute_and_mid_run_metadata_mutation_fails_closed() {
+fn hostile_config_helpers_fail_closed_without_executing() {
     let t = tree();
     let repo = t.root.join("proj");
     run(&repo, &["init", "-q", "-b", "main"]);
@@ -350,30 +354,44 @@ fn failing_helpers_do_not_execute_and_mid_run_metadata_mutation_fails_closed() {
     std::fs::write(repo.join("src/main.rs"), "fn main() {}\n// ok\n").unwrap();
     let r = roots(&t);
     let dir = repo_dir(&at(&t, "proj"), &r, Some(&t.root)).unwrap();
-    let status = repo_status(&dir, &r.refused).expect("helpers never ran");
-    assert_eq!(status["changed"], 1);
+    assert!(repo_status(&dir, &r.refused).is_none());
+}
 
-    let pinned = open_repo(&dir, &r.refused).unwrap();
-    let past = Instant::now() + Duration::from_secs(5);
+#[test]
+fn mid_run_metadata_mutation_fails_closed() {
+    let t = tree();
+    let r = roots(&t);
+    let clean = t.root.join("proj_mut");
+    std::fs::create_dir_all(&clean).unwrap();
+    std::fs::write(clean.join("a.txt"), "one\n").unwrap();
+    run(&clean, &["init", "-q", "-b", "main"]);
+    commit_all(&clean);
+    std::fs::write(clean.join("a.txt"), "two\n").unwrap();
+    let clean_dir = repo_dir(&at(&t, "proj_mut"), &r, Some(&t.root)).unwrap();
+    let clean_status = repo_status(&clean_dir, &r.refused).expect("clean status");
+    assert_eq!(clean_status["changed"], 1);
+
+    let pinned = open_repo(&clean_dir, &r.refused).unwrap();
+    let future = Instant::now() + Duration::from_secs(5);
     assert!(pinned
-        .out_until_with(GitRead::Status, &STATUS_ARGS, past, &r.refused, || {
-            std::fs::write(repo.join(".git/config"), "[core]\n\tbare = false\n").unwrap();
+        .out_until_with(GitRead::Status, &STATUS_ARGS, future, &r.refused, || {
+            std::fs::write(clean.join(".git/config"), "[core]\n\tbare = false\n").unwrap();
         })
         .is_none());
     assert!(pinned
-        .out_until_with(GitRead::Status, &STATUS_ARGS, past, &r.refused, || {
-            std::fs::rename(&repo, t.root.join("renamed_proj")).unwrap();
+        .out_until_with(GitRead::Status, &STATUS_ARGS, future, &r.refused, || {
+            std::fs::rename(&clean, t.root.join("renamed_proj")).unwrap();
         })
         .is_none());
-    std::fs::rename(t.root.join("renamed_proj"), &repo).unwrap();
+    std::fs::rename(t.root.join("renamed_proj"), &clean).unwrap();
     assert!(pinned
-        .out_until_with(GitRead::Status, &STATUS_ARGS, past, &r.refused, || {
-            std::fs::rename(&repo, t.outside.join("relocated_proj")).unwrap();
+        .out_until_with(GitRead::Status, &STATUS_ARGS, future, &r.refused, || {
+            std::fs::rename(&clean, t.outside.join("relocated_proj")).unwrap();
         })
         .is_none());
-    std::fs::rename(t.outside.join("relocated_proj"), &repo).unwrap();
-    std::fs::remove_file(repo.join(".git/HEAD")).unwrap();
-    symlink(t.outside.join("fake_head"), repo.join(".git/HEAD")).unwrap();
+    std::fs::rename(t.outside.join("relocated_proj"), &clean).unwrap();
+    std::fs::remove_file(clean.join(".git/HEAD")).unwrap();
+    symlink(t.outside.join("fake_head"), clean.join(".git/HEAD")).unwrap();
     assert!(snapshot_metadata_files(&pinned.git_dir_fd, &pinned.common_dir_fd).is_none());
     assert_eq!(repo_status_pinned(&pinned, &r.refused), None);
 }
@@ -430,4 +448,88 @@ fn repo_status_uses_refreshed_refused_entries() {
         assert_eq!(s["changed"], 0);
         assert_eq!(s["added"], 0);
     }
+}
+
+#[test]
+fn validate_git_metadata_rejects_refused_regular_file_ancestor_and_expired_deadline() {
+    let t = tree();
+    let repo = t.root.join("proj");
+    run(&repo, &["init", "-q", "-b", "main"]);
+    commit_all(&repo);
+    std::fs::write(repo.join("extra.txt"), "hello\n").unwrap();
+    let desc_path = repo.join(".git/description");
+    std::fs::write(&desc_path, "desc\n").unwrap();
+    let desc_id = RefusedEntry::from_existing(desc_path).dev_ino.unwrap();
+    let proj_id = RefusedEntry::from_existing(repo.clone()).dev_ino.unwrap();
+    let git_fd = open_dir_walk(&repo.join(".git")).unwrap();
+    assert!(validate_git_metadata_with_refused(&git_fd, &git_fd, true, &[desc_id]).is_none());
+    assert!(validate_git_metadata_with_refused(&git_fd, &git_fd, true, &[proj_id]).is_none());
+
+    let r = roots(&t);
+    let dir = repo_dir(&at(&t, "proj"), &r, Some(&t.root)).unwrap();
+    let pinned = open_repo(&dir, &r.refused).unwrap();
+    let expired = Instant::now() - Duration::from_secs(1);
+    assert!(validate_git_metadata_until(&git_fd, &git_fd, true, &[], expired).is_none());
+    assert!(snapshot_metadata_until(&git_fd, &git_fd, expired).is_none());
+    assert!(discover_repo_until(&dir, &r.refused, false, expired).is_none());
+    assert!(untracked_lines_pinned_until(&pinned, "extra.txt", &r.refused, expired).is_none());
+    assert!(pinned.snapshot_and_verify(&r.refused, expired).is_none());
+    assert!(pinned
+        .out_until_with(
+            GitRead::RevParse,
+            &["--verify", "HEAD"],
+            Instant::now() + Duration::from_millis(25),
+            &r.refused,
+            || std::thread::sleep(Duration::from_millis(35)),
+        )
+        .is_none());
+}
+
+#[test]
+fn pinned_repo_verified_dirs_rejects_sibling_mixed_case_dir() {
+    let t = tree();
+    let cap_root = t.root.join("Root");
+    let low_root = t.root.join("root");
+    let repo = cap_root.join("proj");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::create_dir_all(&low_root).unwrap();
+    std::fs::write(repo.join("a.txt"), "ok\n").unwrap();
+    run(&repo, &["init", "-q", "-b", "main"]);
+    commit_all(&repo);
+
+    let custom = Roots::new(std::slice::from_ref(&cap_root), &[]);
+    let dir = repo_dir(&repo.to_string_lossy(), &custom, None).unwrap();
+    let mut pinned = open_repo(&dir, &custom.refused).unwrap();
+    pinned.case_insensitive = true;
+    assert!(pinned.verified_dirs(&custom.refused).is_some());
+    std::fs::rename(&repo, low_root.join("proj")).unwrap();
+    assert!(pinned.verified_dirs(&custom.refused).is_none());
+}
+
+#[test]
+fn diff_orderfile_pointing_at_env_backup_is_blocked() {
+    let t = tree();
+    let repo = t.root.join("proj");
+    run(&repo, &["init", "-q", "-b", "main"]);
+    commit_all(&repo);
+    std::fs::write(repo.join(".env_backup"), "SECRET=1\n").unwrap();
+    std::fs::write(repo.join("src/main.rs"), "fn main() {}\n// x\n").unwrap();
+    run(&repo, &["config", "diff.orderFile", ".env_backup"]);
+    let r = roots(&t);
+    let dir = repo_dir(&at(&t, "proj"), &r, Some(&t.root)).unwrap();
+    assert!(repo_status(&dir, &r.refused).is_none());
+
+    let mut cmd = Command::new("git");
+    apply_git_isolation(
+        &mut cmd,
+        hermes_core::git::LazyFetchGuard::NoPromisorRemote,
+        GitRead::Diff,
+        &Default::default(),
+    );
+    let out = cmd
+        .current_dir(&repo)
+        .args(["--numstat", "HEAD"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
 }

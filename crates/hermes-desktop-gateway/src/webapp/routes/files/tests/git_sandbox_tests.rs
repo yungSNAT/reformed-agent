@@ -73,6 +73,11 @@ fn apply_git_isolation_uses_env_clear_and_hardening_flags() {
             "core.attributesfile=/dev/null",
             "core.excludesfile=/dev/null",
             "core.pager=cat",
+            "diff.orderFile=/dev/null",
+            "mailmap.file=",
+            "core.commentFile=",
+            "blame.ignoreRevsFile=",
+            "commit.template=",
         ] {
             assert!(cmd.get_args().any(|a| a == flag), "missing {flag}");
         }
@@ -146,10 +151,18 @@ fn run_git_capped_and_child_group_terminate_descendants() {
     assert_eq!(
         run_git_capped(
             wrap_cmd(OsStr::new("sh")),
-            &["-c", "sleep 30 &"],
+            &["-c", "sleep 30"],
             Duration::from_millis(60),
         ),
         None
+    );
+    assert_eq!(
+        run_git_capped(
+            wrap_cmd(OsStr::new("sh")),
+            &["-c", "sleep 30 &"],
+            Duration::from_millis(500),
+        ),
+        Some((true, Vec::new()))
     );
     let mut cmd = Command::new("sleep");
     cmd.arg("30");
@@ -173,6 +186,35 @@ fn run_git_capped_and_child_group_terminate_descendants() {
         pgid: 0,
     };
     empty.kill_and_reap();
+    assert!(empty.pgid == 0);
+}
+
+#[test]
+fn run_git_capped_kills_grandchild_when_leader_exits_zero() {
+    let t = tree();
+    let pid_file = t.root.join("gc.pid");
+    let script = format!(
+        "sleep 30 </dev/null >/dev/null 2>&1 & printf '%s\\n' \"$!\" > \"{}\"; echo ok",
+        pid_file.display()
+    );
+    let out = run_git_capped(
+        wrap_cmd(OsStr::new("sh")),
+        &["-c", &script],
+        Duration::from_secs(2),
+    );
+    assert_eq!(out, Some((true, b"ok\n".to_vec())));
+    let pid: libc::pid_t = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    // SAFETY: `kill(pid, 0)` only checks whether the recorded grandchild PID still exists.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    while unsafe { libc::kill(pid, 0) } == 0 {
+        assert!(std::time::Instant::now() < deadline, "grandchild survived");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -194,7 +236,7 @@ fn linux_landlock_ruleset_handles_invalid_access_libexec_and_worktrees() {
     // `handled_access_fs = 0` triggers landlock_create_ruleset(-EINVAL) cleanly; test ABI specs.
     assert!(create_ruleset_with_access(Path::new("/usr/bin/git"), &pinned, 0).is_none());
     assert!(ruleset_spec_for_abi(0).is_none());
-    assert!(create_ruleset_for_abi(Path::new("/usr/bin/git"), &pinned, 0).is_none());
+    assert!(create_ruleset_for_abi(Path::new("/usr/bin/git"), &pinned, 0, &r.refused).is_none());
 
     let fake_prefix = t.root.join("git_prefix");
     let fake_bin = fake_prefix.join("bin/git");
@@ -203,20 +245,26 @@ fn linux_landlock_ruleset_handles_invalid_access_libexec_and_worktrees() {
     std::fs::write(&fake_bin, "#!/bin/sh\n").unwrap();
     for abi in 1..=landlock_abi().min(4) {
         assert!(
-            create_ruleset_for_abi(&fake_bin, &pinned, abi).is_some(),
+            create_ruleset_for_abi(&fake_bin, &pinned, abi, &r.refused).is_some(),
             "abi {abi}"
         );
     }
+    let nested_refused = [RefusedEntry::from_existing(
+        fake_prefix.join("libexec/git-core/secret"),
+    )];
+    assert!(create_ruleset_for_abi(&fake_bin, &pinned, landlock_abi(), &nested_refused).is_none());
     let ruleset = create_ruleset_with_access(&fake_bin, &pinned, LANDLOCK_HANDLED_FS_V1)
         .expect("landlock v1 available or kernel skipped");
-    assert!(allow_system_path(&ruleset, &t.root.join("missing"), 1, 1).is_some());
-    assert!(allow_system_path(&ruleset, &fake_bin.join("child"), 1, 1).is_some());
-    assert!(allow_system_path(&ruleset, Path::new("bad\0path"), 1, 1).is_none());
+    assert!(allow_system_path(&ruleset, &t.root.join("missing"), 1, 1, &r.refused).is_some());
+    assert!(allow_system_path(&ruleset, &fake_bin.join("child"), 1, 1, &r.refused).is_some());
+    assert!(allow_system_path(&ruleset, Path::new("bad\0path"), 1, 1, &r.refused).is_none());
+    let ancestor_refused = [RefusedEntry::from_existing(fake_prefix.clone())];
+    assert!(allow_system_path(&ruleset, &fake_bin, 1, 1, &ancestor_refused).is_none());
 }
 
 #[cfg(target_os = "linux")]
 #[test]
-fn linux_allow_runtime_paths_and_syscall_ok_cover_errors() {
+fn linux_allow_runtime_paths_covers_errors() {
     let t = tree();
     let repo = t.root.join("proj");
     run(&repo, &["init", "-q", "-b", "main"]);
@@ -229,30 +277,47 @@ fn linux_allow_runtime_paths_and_syscall_ok_cover_errors() {
     let ruleset = create_ruleset_with_access(&fake_bin, &pinned, LANDLOCK_HANDLED_FS_V1)
         .expect("landlock v1");
     let dev_null_fd: std::os::fd::OwnedFd = std::fs::File::open("/dev/null").unwrap().into();
-    assert!(allow_runtime_paths_with(
-        &dev_null_fd,
-        &fake_bin,
-        &["/usr"],
-        Path::new("/dev/null"),
-        Path::new("/dev/urandom"),
-    )
-    .is_none());
-    assert!(allow_runtime_paths_with(
-        &ruleset,
-        Path::new("bad\0git"),
-        &[],
-        Path::new("/dev/null"),
-        Path::new("/dev/urandom"),
-    )
-    .is_none());
-    assert!(allow_runtime_paths_with(
-        &ruleset,
-        &fake_bin,
-        &[],
-        Path::new("bad\0null"),
-        Path::new("/dev/urandom"),
-    )
-    .is_none());
+    let (nul, urand) = (Path::new("/dev/null"), Path::new("/dev/urandom"));
+    let bin_refused = [RefusedEntry::from_existing(fake_bin.clone())];
+    let cases = [
+        (
+            &dev_null_fd,
+            fake_bin.as_path(),
+            &["/usr"] as &[&str],
+            nul,
+            r.refused.as_slice(),
+        ),
+        (
+            &ruleset,
+            Path::new("bad\0git"),
+            &[],
+            nul,
+            r.refused.as_slice(),
+        ),
+        (
+            &ruleset,
+            fake_bin.as_path(),
+            &[],
+            Path::new("bad\0null"),
+            r.refused.as_slice(),
+        ),
+        (
+            &ruleset,
+            fake_bin.as_path(),
+            &[],
+            nul,
+            bin_refused.as_slice(),
+        ),
+    ];
+    for (fd, git, sys, dev_null, refused) in cases {
+        assert!(allow_runtime_paths_with(fd, git, sys, dev_null, urand, refused).is_none());
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_syscall_ok_and_child_fds_cover_errors() {
+    let dev_null_fd: std::os::fd::OwnedFd = std::fs::File::open("/dev/null").unwrap().into();
     assert!(syscall_ok(true).is_ok());
     assert!(syscall_ok(false).is_err());
     assert!(apply_landlock_child_fds(-1, -1, -1, -1).is_err());
@@ -304,13 +369,14 @@ fn linux_landlock_child_subprocess_exercises_apply_landlock_child_fds() {
     let dir = repo_dir(&at(&t, "proj"), &r, Some(&t.root)).unwrap();
     let pinned = open_repo(&dir, &r.refused).unwrap();
     let abi = landlock_abi();
-    let (ruleset, fs_mask) = create_ruleset_for_abi(Path::new("/usr/bin/git"), &pinned, abi)
-        .expect("landlock available");
+    let (ruleset, fs_mask) =
+        create_ruleset_for_abi(Path::new("/usr/bin/git"), &pinned, abi, &r.refused)
+            .expect("landlock available");
     if let Some(prof_dir) = std::env::var_os("LLVM_PROFILE_FILE")
         .as_deref()
         .and_then(|p| Path::new(p).parent().filter(|d| d.is_dir()))
     {
-        let _ = allow_system_path(&ruleset, prof_dir, fs_mask, fs_mask);
+        let _ = allow_system_path(&ruleset, prof_dir, fs_mask, fs_mask, &[]);
     }
     let (top, git, common) = (
         pinned.top_fd.as_raw_fd(),

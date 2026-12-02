@@ -167,17 +167,17 @@ pub(crate) enum NormalizedRefused {
     RefuseAll,
 }
 
-pub(crate) fn normalize_refused_with(path: &Path, cwd: Option<&Path>) -> NormalizedRefused {
-    if let Ok(canon) = std::fs::canonicalize(path) {
-        return NormalizedRefused::Entry(RefusedEntry::from_existing(canon));
-    }
-    let abs = if path.is_absolute() {
-        path.to_path_buf()
+fn anchor_refused_path(path: &Path, cwd: Option<&Path>) -> Option<PathBuf> {
+    if path.is_absolute() {
+        Some(path.to_path_buf())
     } else {
-        let Some(base) = cwd.filter(|c| c.is_absolute()) else {
-            return NormalizedRefused::RefuseAll;
-        };
-        base.join(path)
+        cwd.filter(|c| c.is_absolute()).map(|base| base.join(path))
+    }
+}
+
+pub(crate) fn normalize_refused_with(path: &Path, cwd: Option<&Path>) -> NormalizedRefused {
+    let Some(abs) = anchor_refused_path(path, cwd) else {
+        return NormalizedRefused::RefuseAll;
     };
     if let Ok(canon) = std::fs::canonicalize(&abs) {
         return NormalizedRefused::Entry(RefusedEntry::from_existing(canon));
@@ -196,29 +196,46 @@ pub(crate) fn normalize_refused_with(path: &Path, cwd: Option<&Path>) -> Normali
     }
 }
 
-pub(crate) fn normalize_refused(path: &Path) -> NormalizedRefused {
+pub(crate) fn normalize_refused_entries_with(
+    path: &Path,
+    cwd: Option<&Path>,
+) -> Option<Vec<RefusedEntry>> {
+    let abs = anchor_refused_path(path, cwd)?;
+    let resolved = match normalize_refused_with(&abs, Some(&abs)) {
+        NormalizedRefused::Entry(e) => e,
+        NormalizedRefused::RefuseAll => return None,
+    };
+    let mut entries = Vec::new();
+    if abs != resolved.path {
+        entries.push(RefusedEntry {
+            path: abs,
+            dev_ino: None,
+            case_insensitive: true,
+        });
+    }
+    entries.push(resolved);
+    Some(entries)
+}
+
+pub(crate) fn normalize_refused_entries(path: &Path) -> Option<Vec<RefusedEntry>> {
     let cwd = std::env::current_dir().ok();
-    normalize_refused_with(path, cwd.as_deref())
+    normalize_refused_entries_with(path, cwd.as_deref())
+}
+
+fn push_unique_refused(out: &mut Vec<RefusedEntry>, entry: RefusedEntry) {
+    if !out.contains(&entry) {
+        out.push(entry);
+    }
 }
 
 pub(crate) fn refresh_refused(
     refused: &[RefusedEntry],
 ) -> Option<std::borrow::Cow<'_, [RefusedEntry]>> {
-    if refused.iter().all(|r| r.dev_ino.is_some()) {
-        return Some(std::borrow::Cow::Borrowed(refused));
-    }
     let mut out = Vec::with_capacity(refused.len());
     for entry in refused {
-        out.push(entry.clone());
-        if entry.dev_ino.is_none() {
-            match normalize_refused(&entry.path) {
-                NormalizedRefused::Entry(updated) => {
-                    if updated != *entry {
-                        out.push(updated);
-                    }
-                }
-                NormalizedRefused::RefuseAll => return None,
-            }
+        push_unique_refused(&mut out, entry.clone());
+        for updated in normalize_refused_entries(&entry.path)? {
+            push_unique_refused(&mut out, updated);
         }
     }
     Some(std::borrow::Cow::Owned(out))

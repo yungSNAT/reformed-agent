@@ -115,12 +115,10 @@ fn verify_macos_dirs(
     let in_place_standard =
         dot_git_ok && dirs.git_id == dirs.common_id && dirs.git_real == dirs.top_real.join(".git");
     // Always re-verify `top_fd`, `git_dir_fd`, and `common_dir_fd` right before spawn; macOS
-    // Seatbelt takes paths rather than `/proc/self/fd`, assuming no concurrent same-UID path swap.
+    // Seatbelt takes paths rather than `/proc/self/fd`.
     verify_dir_reopen(repo, &repo.top_fd, &dirs.top_real, refused)?;
-    if !in_place_standard {
-        verify_dir_reopen(repo, &repo.git_dir_fd, &dirs.git_real, refused)?;
-        verify_dir_reopen(repo, &repo.common_dir_fd, &dirs.common_real, refused)?;
-    }
+    verify_dir_reopen(repo, &repo.git_dir_fd, &dirs.git_real, refused)?;
+    verify_dir_reopen(repo, &repo.common_dir_fd, &dirs.common_real, refused)?;
     Some((
         dirs.top_real,
         dirs.git_real,

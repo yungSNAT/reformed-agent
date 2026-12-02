@@ -6,10 +6,10 @@ use std::process::Command;
 
 use rustix::fs::{FileType, Mode, OFlags};
 
-use super::fs::stat_id;
+use super::fs::{fd_real_path, stat_id};
 use super::git::PinnedRepo;
 use super::git_sandbox::{apply_git_isolation, resolve_git_binary, syscall_ok, SandboxedGit};
-use super::roots::{same_root_prefix, RefusedEntry};
+use super::roots::{any_ancestor_refused_id, same_root_prefix, DevIno, RefusedEntry};
 use hermes_core::git::{GitRead, LazyFetchGuard};
 
 const LANDLOCK_CREATE_RULESET_VERSION: libc::c_uint = 1 << 0;
@@ -56,11 +56,32 @@ fn add_landlock_fd(ruleset: &OwnedFd, fd: impl AsFd, access: u64) -> Option<()> 
     (rc == 0).then_some(())
 }
 
+fn runtime_path_overlaps_refused(
+    path: &Path,
+    real: &Path,
+    id: DevIno,
+    is_dir: bool,
+    refused: &[RefusedEntry],
+) -> bool {
+    if any_ancestor_refused_id(real, None, refused) {
+        return true;
+    }
+    refused.iter().any(|r| {
+        r.dev_ino == Some(id)
+            || same_root_prefix(real, &r.path, r.case_insensitive)
+            || same_root_prefix(path, &r.path, r.case_insensitive)
+            || (is_dir
+                && (same_root_prefix(&r.path, real, r.case_insensitive)
+                    || same_root_prefix(&r.path, path, r.case_insensitive)))
+    })
+}
+
 pub(crate) fn allow_system_path(
     ruleset: &OwnedFd,
     path: &Path,
     dir_acc: u64,
     file_acc: u64,
+    refused: &[RefusedEntry],
 ) -> Option<()> {
     let fd = match rustix::fs::open(path, OFlags::PATH | OFlags::CLOEXEC, Mode::empty()) {
         Ok(fd) => fd,
@@ -68,11 +89,12 @@ pub(crate) fn allow_system_path(
         Err(_) => return None,
     };
     let st = rustix::fs::fstat(&fd).ok()?;
-    let access = if FileType::from_raw_mode(st.st_mode) == FileType::Directory {
-        dir_acc
-    } else {
-        file_acc
-    };
+    let is_dir = FileType::from_raw_mode(st.st_mode) == FileType::Directory;
+    let real = fd_real_path(&fd)?;
+    if runtime_path_overlaps_refused(path, &real, stat_id(&st), is_dir, refused) {
+        return None;
+    }
+    let access = if is_dir { dir_acc } else { file_acc };
     add_landlock_fd(ruleset, &fd, access)
 }
 
@@ -94,6 +116,7 @@ pub(crate) fn allow_runtime_paths_masked(
     dev_null: &Path,
     dev_urandom: &Path,
     fs_mask: u64,
+    refused: &[RefusedEntry],
 ) -> Option<()> {
     for sys in sys_paths {
         allow_system_path(
@@ -101,6 +124,7 @@ pub(crate) fn allow_runtime_paths_masked(
             Path::new(sys),
             ACCESS_READ_EXEC_DIR & fs_mask,
             ACCESS_READ_EXEC_FILE & fs_mask,
+            refused,
         )?;
     }
     allow_system_path(
@@ -108,6 +132,7 @@ pub(crate) fn allow_runtime_paths_masked(
         git_bin,
         ACCESS_READ_EXEC_DIR & fs_mask,
         ACCESS_READ_EXEC_FILE & fs_mask,
+        refused,
     )?;
     if let Some(core) = git_bin
         .parent()
@@ -119,13 +144,13 @@ pub(crate) fn allow_runtime_paths_masked(
             ACCESS_READ_EXEC_DIR & fs_mask,
             ACCESS_READ_EXEC_FILE & fs_mask,
         );
-        allow_system_path(ruleset, &core, dir_acc, file_acc)?;
+        allow_system_path(ruleset, &core, dir_acc, file_acc, refused)?;
     }
     for (dev, access) in [
         (dev_null, ACCESS_DEV_NULL & fs_mask),
         (dev_urandom, ACCESS_READ_FILE & fs_mask),
     ] {
-        allow_system_path(ruleset, dev, access, access)?;
+        allow_system_path(ruleset, dev, access, access, refused)?;
     }
     Some(())
 }
@@ -137,6 +162,7 @@ pub(crate) fn allow_runtime_paths_with(
     sys_paths: &[&str],
     dev_null: &Path,
     dev_urandom: &Path,
+    refused: &[RefusedEntry],
 ) -> Option<()> {
     allow_runtime_paths_masked(
         ruleset,
@@ -145,10 +171,16 @@ pub(crate) fn allow_runtime_paths_with(
         dev_null,
         dev_urandom,
         LANDLOCK_HANDLED_FS_V1,
+        refused,
     )
 }
 
-fn allow_runtime_paths(ruleset: &OwnedFd, git_bin: &Path, fs_mask: u64) -> Option<()> {
+fn allow_runtime_paths(
+    ruleset: &OwnedFd,
+    git_bin: &Path,
+    fs_mask: u64,
+    refused: &[RefusedEntry],
+) -> Option<()> {
     allow_runtime_paths_masked(
         ruleset,
         git_bin,
@@ -156,6 +188,7 @@ fn allow_runtime_paths(ruleset: &OwnedFd, git_bin: &Path, fs_mask: u64) -> Optio
         Path::new("/dev/null"),
         Path::new("/dev/urandom"),
         fs_mask,
+        refused,
     )
 }
 
@@ -192,6 +225,7 @@ pub(crate) fn create_ruleset_with_spec(
     handled_access_fs: u64,
     handled_access_net: u64,
     attr_size: usize,
+    refused: &[RefusedEntry],
 ) -> Option<OwnedFd> {
     let attr = LandlockRulesetAttr {
         handled_access_fs,
@@ -213,7 +247,7 @@ pub(crate) fn create_ruleset_with_spec(
     // SAFETY: `raw` is a newly created descriptor from `landlock_create_ruleset`.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let ruleset = unsafe { OwnedFd::from_raw_fd(raw as libc::c_int) };
-    allow_runtime_paths(&ruleset, git_bin, handled_access_fs)?;
+    allow_runtime_paths(&ruleset, git_bin, handled_access_fs, refused)?;
     add_landlock_fd(&ruleset, &repo.top_fd, ACCESS_REPO_DIR)?;
     add_landlock_fd(&ruleset, &repo.git_dir_fd, ACCESS_REPO_DIR)?;
     let git_st = rustix::fs::fstat(&repo.git_dir_fd).ok()?;
@@ -236,6 +270,7 @@ pub(crate) fn create_ruleset_with_access(
         handled_access_fs,
         0,
         std::mem::size_of::<u64>(),
+        &[],
     )
 }
 
@@ -243,13 +278,14 @@ pub(crate) fn create_ruleset_for_abi(
     git_bin: &Path,
     repo: &PinnedRepo,
     max_abi: i64,
+    refused: &[RefusedEntry],
 ) -> Option<(OwnedFd, u64)> {
     [4, 3, 2, 1]
         .into_iter()
         .filter(|&v| v <= max_abi)
         .filter_map(ruleset_spec_for_abi)
         .find_map(|(fs, net, sz)| {
-            create_ruleset_with_spec(git_bin, repo, fs, net, sz).map(|fd| (fd, fs))
+            create_ruleset_with_spec(git_bin, repo, fs, net, sz, refused).map(|fd| (fd, fs))
         })
 }
 
@@ -325,7 +361,7 @@ pub(crate) fn build_sandboxed_command(
 ) -> Option<SandboxedGit> {
     check_repo_sandbox_isolation(repo, refused)?;
     let git_bin = resolve_git_binary()?;
-    let (ruleset, _) = create_ruleset_for_abi(&git_bin, repo, landlock_abi())?;
+    let (ruleset, _) = create_ruleset_for_abi(&git_bin, repo, landlock_abi(), refused)?;
     let top_raw = repo.top_fd.as_raw_fd();
     let git_raw = repo.git_dir_fd.as_raw_fd();
     let common_raw = repo.common_dir_fd.as_raw_fd();

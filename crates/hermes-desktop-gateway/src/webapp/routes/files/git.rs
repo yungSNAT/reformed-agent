@@ -24,14 +24,14 @@ pub(crate) use super::git_parse::{
 use super::git_sandbox::SandboxedGit;
 use super::git_sandbox::{build_sandboxed_command, lazy_fetch_mode, run_git_capped};
 use super::git_validate::{
-    discover_repo, read_commondir_bytes, snapshot_metadata_files, MetaDigest,
+    discover_repo_until, read_commondir_bytes, snapshot_metadata_until, MetaDigest,
 };
-use super::git_walk::validate_git_metadata_with_refused;
+pub(crate) use super::git_validate::{open_repo_dir, repo_dir, RepoDir};
+use super::git_walk::validate_git_metadata_until;
 use super::roots::{
-    any_ancestor_refused_id, blocked_entry, refresh_refused, relative_under, resolve,
-    same_root_prefix, DevIno, Refusal, RefusedEntry, Resolved, Roots,
+    any_ancestor_refused_id, blocked_entry, refresh_refused, relative_under, relative_under_pinned,
+    DevIno, RefusedEntry, Resolved,
 };
-use crate::webapp::api::ApiError;
 
 #[cfg(test)]
 use super::fs::open_dir_walk;
@@ -99,35 +99,49 @@ fn count_file_lines(resolved: &Resolved) -> u64 {
     }
 }
 
-pub(crate) fn untracked_lines_pinned(
+pub(crate) fn untracked_lines_pinned_until(
     repo: &PinnedRepo,
     rel: &str,
     refused: &[RefusedEntry],
-) -> u64 {
+    deadline: Instant,
+) -> Option<u64> {
+    if Instant::now() >= deadline {
+        return None;
+    }
     let rel_path = Path::new(rel);
     if rel_path.is_absolute()
         || rel_path
             .components()
             .any(|c| !matches!(c, Component::Normal(_)))
     {
-        return 0;
+        return Some(0);
     }
     let path = repo.top.join(rel_path);
     if blocked_entry(&path, refused, repo.case_insensitive.then_some(true)) {
-        return 0;
+        return Some(0);
     }
     let Some(full_rel) = relative_under(&path, &repo.root, repo.case_insensitive) else {
-        return 0;
+        return Some(0);
     };
     let refused_ids = Arc::new(refused.iter().filter_map(|r| r.dev_ino).collect());
-    count_file_lines(&Resolved {
+    Some(count_file_lines(&Resolved {
         root: repo.root.clone(),
         root_fd: Arc::clone(&repo.root_fd),
         rel: full_rel,
         path,
         case_insensitive: repo.case_insensitive,
+        refused: Arc::new(refused.to_vec()),
         refused_ids,
-    })
+    }))
+}
+
+#[cfg(test)]
+pub(crate) fn untracked_lines_pinned(
+    repo: &PinnedRepo,
+    rel: &str,
+    refused: &[RefusedEntry],
+) -> u64 {
+    untracked_lines_pinned_until(repo, rel, refused, Instant::now() + GIT_TIMEOUT).unwrap_or(0)
 }
 
 /// The line count of the untracked file `rel` (a path git printed, relative to the repository's
@@ -165,6 +179,7 @@ pub(crate) fn untracked_lines_with<P: AsRef<Path>>(
         rel: full_rel,
         path,
         case_insensitive,
+        refused: Arc::new(Vec::new()),
         refused_ids: Arc::new(Vec::new()),
     })
 }
@@ -203,7 +218,7 @@ pub(crate) struct VerifiedRepoDirs {
     pub(crate) common_real: PathBuf,
 }
 
-struct RepoSnapshot {
+pub(crate) struct RepoSnapshot {
     dirs: VerifiedRepoDirs,
     digests: [MetaDigest; 4],
     drivers: BTreeSet<String>,
@@ -241,7 +256,7 @@ impl PinnedRepo {
         let git_id = stat_id(&rustix::fs::fstat(&self.git_dir_fd).ok()?);
         let common_id = stat_id(&rustix::fs::fstat(&self.common_dir_fd).ok()?);
         for real in [&top_real, &git_real, &common_real] {
-            if !same_root_prefix(real, &self.root, self.case_insensitive)
+            if relative_under_pinned(real, &self.root, &*self.root_fd).is_none()
                 || blocked_entry(real, refused, self.case_insensitive.then_some(true))
                 || any_ancestor_refused_id(real, None, refused)
             {
@@ -258,17 +273,25 @@ impl PinnedRepo {
         })
     }
 
-    fn snapshot_and_verify(&self, refused: &[RefusedEntry]) -> Option<RepoSnapshot> {
+    pub(crate) fn snapshot_and_verify(
+        &self,
+        refused: &[RefusedEntry],
+        deadline: Instant,
+    ) -> Option<RepoSnapshot> {
+        if Instant::now() >= deadline {
+            return None;
+        }
         let dirs = self.verified_dirs(refused)?;
         let refused_ids: Vec<DevIno> = refused.iter().filter_map(|r| r.dev_ino).collect();
         let has_flag = self.guard == LazyFetchGuard::Flag;
-        let drivers = validate_git_metadata_with_refused(
+        let drivers = validate_git_metadata_until(
             &self.git_dir_fd,
             &self.common_dir_fd,
             has_flag,
             &refused_ids,
+            deadline,
         )?;
-        let digests = snapshot_metadata_files(&self.git_dir_fd, &self.common_dir_fd)?;
+        let digests = snapshot_metadata_until(&self.git_dir_fd, &self.common_dir_fd, deadline)?;
         Some(RepoSnapshot {
             dirs,
             digests,
@@ -276,19 +299,27 @@ impl PinnedRepo {
         })
     }
 
-    fn verify_unchanged(&self, pre: &RepoSnapshot, refused: &[RefusedEntry]) -> bool {
+    fn verify_unchanged(
+        &self,
+        pre: &RepoSnapshot,
+        refused: &[RefusedEntry],
+        deadline: Instant,
+    ) -> bool {
+        if Instant::now() >= deadline {
+            return false;
+        }
         let Some(dirs) = self.verified_dirs(refused) else {
             return false;
         };
         dirs == pre.dirs
-            && snapshot_metadata_files(&self.git_dir_fd, &self.common_dir_fd).as_ref()
+            && snapshot_metadata_until(&self.git_dir_fd, &self.common_dir_fd, deadline).as_ref()
                 == Some(&pre.digests)
     }
 
     #[cfg(test)]
     pub(crate) fn git(&self, read: GitRead) -> Option<SandboxedGit> {
         let live_refused = refresh_refused(&self.refused)?;
-        let snap = self.snapshot_and_verify(&live_refused)?;
+        let snap = self.snapshot_and_verify(&live_refused, Instant::now() + GIT_TIMEOUT)?;
         build_sandboxed_command(self.guard, read, &snap.drivers, self, &live_refused)
     }
 
@@ -322,13 +353,14 @@ impl PinnedRepo {
         refused: &[RefusedEntry],
         after_run: impl FnOnce(),
     ) -> Option<(bool, Vec<u8>)> {
+        deadline.checked_duration_since(Instant::now())?;
         let live_refused = refresh_refused(refused)?;
-        let pre = self.snapshot_and_verify(&live_refused)?;
+        let pre = self.snapshot_and_verify(&live_refused, deadline)?;
         let cmd = build_sandboxed_command(self.guard, read, &pre.drivers, self, &live_refused)?;
         let rem = deadline.checked_duration_since(Instant::now())?;
         let res = run_git_capped(cmd, args, rem.min(GIT_TIMEOUT))?;
         after_run();
-        if !self.verify_unchanged(&pre, &live_refused) {
+        if !self.verify_unchanged(&pre, &live_refused, deadline) {
             return None;
         }
         Some(res)
@@ -359,8 +391,8 @@ pub(crate) fn open_repo_until(
     deadline.checked_duration_since(Instant::now())?;
     let live_refused = refresh_refused(refused)?;
     let guard = lazy_fetch_mode()?;
-    let disc = discover_repo(dir, &live_refused, guard == LazyFetchGuard::Flag)?;
-    Some(PinnedRepo {
+    let disc = discover_repo_until(dir, &live_refused, guard == LazyFetchGuard::Flag, deadline)?;
+    (Instant::now() < deadline).then_some(PinnedRepo {
         root: dir.resolved.root.clone(),
         root_fd: Arc::clone(&dir.resolved.root_fd),
         case_insensitive: dir.resolved.case_insensitive,
@@ -448,7 +480,7 @@ pub(crate) fn sum_untracked_until(
         if Instant::now() >= deadline {
             return None;
         }
-        total = total.saturating_add(untracked_lines_pinned(repo, p, refused));
+        total = total.saturating_add(untracked_lines_pinned_until(repo, p, refused, deadline)?);
     }
     Some(total)
 }
@@ -502,27 +534,4 @@ pub(crate) fn repo_status(dir: &RepoDir, refused: &[RefusedEntry]) -> Option<Val
     let deadline = Instant::now() + GIT_STATUS_BUDGET;
     let repo = open_repo_until(dir, refused, deadline)?;
     repo_status_pinned_until(&repo, &repo.refused, deadline)
-}
-
-/// A repository folder a git route names: checked as `fs/list` checks a folder and held open.
-pub(crate) struct RepoDir {
-    pub(crate) resolved: Resolved,
-    pub(crate) fd: OwnedFd,
-}
-
-/// The repository folder a git route names: a folder inside a root, resolved as `fs/list` does.
-pub(crate) fn open_repo_dir(
-    raw: &str,
-    roots: &Roots,
-    home: Option<&Path>,
-) -> Result<RepoDir, Refusal> {
-    let resolved = resolve(raw, roots, home)?;
-    match open_resolved(&resolved)? {
-        Opened::Dir(fd) => Ok(RepoDir { resolved, fd }),
-        Opened::File(..) => Err(Refusal::NotADirectory),
-    }
-}
-
-pub(crate) fn repo_dir(raw: &str, roots: &Roots, home: Option<&Path>) -> Result<RepoDir, ApiError> {
-    Ok(open_repo_dir(raw, roots, home)?)
 }

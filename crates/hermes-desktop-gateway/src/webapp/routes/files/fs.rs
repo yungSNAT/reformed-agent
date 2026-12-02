@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 
 use super::roots::{
     blocked_entry, has_refused_ancestor_id, io_refusal, is_refused_dev_ino, relative_under,
-    same_root_prefix, sensitive, DevIno, Refusal, RefusedEntry, Resolved,
+    relative_under_pinned, DevIno, Refusal, RefusedEntry, Resolved,
 };
 
 pub(crate) fn stat_id(st: &Stat) -> DevIno {
@@ -136,6 +136,27 @@ pub(crate) fn open_dir_walk_under(
     open_dir_walk_under_inner(root_fd, root_path, case_insensitive, target, refused, || {})
 }
 
+fn walked_dir_valid(
+    fd: &OwnedFd,
+    root_fd: impl AsFd,
+    root_path: &Path,
+    target: &Path,
+    case_insensitive: bool,
+    refused: &[RefusedEntry],
+) -> Option<()> {
+    let real = fd_real_path(fd)?;
+    let fd_st = rustix::fs::fstat(fd).ok()?;
+    let target_st = rustix::fs::statat(CWD, target, AtFlags::SYMLINK_NOFOLLOW).ok()?;
+    let refused_ids: Vec<DevIno> = refused.iter().filter_map(|r| r.dev_ino).collect();
+    (relative_under_pinned(&real, root_path, &root_fd).is_some()
+        && stat_id(&target_st) == stat_id(&fd_st)
+        && FileType::from_raw_mode(target_st.st_mode) == FileType::Directory
+        && std::fs::canonicalize(target).ok().as_ref() == Some(&real)
+        && !blocked_entry(&real, refused, case_insensitive.then_some(true))
+        && !has_refused_ancestor_id(&real, Some(root_path), &refused_ids))
+    .then_some(())
+}
+
 fn open_dir_walk_under_inner(
     root_fd: impl AsFd,
     root_path: &Path,
@@ -161,18 +182,15 @@ fn open_dir_walk_under_inner(
     }
     let fd = match owned {
         Some(fd) => fd,
-        None => openat(root_fd, OsStr::new("."), OFlags::RDONLY | OFlags::DIRECTORY).ok()?,
+        None => openat(
+            &root_fd,
+            OsStr::new("."),
+            OFlags::RDONLY | OFlags::DIRECTORY,
+        )
+        .ok()?,
     };
     after_walk();
-    let real = fd_real_path(&fd)?;
-    if !same_root_prefix(&real, root_path, case_insensitive)
-        || !same_root_prefix(&real, target, case_insensitive)
-        || !same_root_prefix(target, &real, case_insensitive)
-        || blocked_entry(&real, refused, case_insensitive.then_some(true))
-        || has_refused_ancestor_id(&real, Some(root_path), &refused_ids)
-    {
-        return None;
-    }
+    walked_dir_valid(&fd, &root_fd, root_path, target, case_insensitive, refused)?;
     Some(fd)
 }
 
@@ -218,24 +236,39 @@ fn open_validated_leaf(
     open_validated_leaf_with(dir, last, refused_ids, || {})
 }
 
-fn verify_opened_containment(opened: &Opened, resolved: &Resolved) -> Result<(), Refusal> {
-    if fd_real_path(&resolved.root_fd).as_deref() != Some(&resolved.root) {
+pub(crate) fn verify_dir_containment(
+    dir: impl AsFd,
+    resolved: &Resolved,
+    live_refused: &[RefusedEntry],
+) -> Result<(), Refusal> {
+    let real = fd_real_path(&dir).ok_or(Refusal::Outside)?;
+    if relative_under_pinned(&real, &resolved.root, &*resolved.root_fd).is_none() {
         return Err(Refusal::Outside);
     }
-    let real = match opened {
-        Opened::Dir(fd) => fd_real_path(fd),
-        Opened::File(file, _) => fd_real_path(file),
-    }
-    .ok_or(Refusal::Outside)?;
-    if !same_root_prefix(&real, &resolved.root, resolved.case_insensitive) {
-        return Err(Refusal::Outside);
-    }
-    if sensitive(&real)
+    let st = rustix::fs::fstat(&dir).map_err(|e| io_refusal(&e.into()))?;
+    let id = stat_id(&st);
+    let live_ids: Vec<DevIno> = live_refused.iter().filter_map(|r| r.dev_ino).collect();
+    let icase = resolved.case_insensitive.then_some(true);
+    if blocked_entry(&real, live_refused, icase)
+        || blocked_entry(&real, &resolved.refused, icase)
+        || is_refused_dev_ino(id, &live_ids)
+        || is_refused_dev_ino(id, &resolved.refused_ids)
+        || has_refused_ancestor_id(&real, None, &live_ids)
         || has_refused_ancestor_id(&real, Some(&resolved.root), &resolved.refused_ids)
     {
         return Err(Refusal::Sensitive);
     }
     Ok(())
+}
+
+pub(crate) fn verify_opened_containment(
+    opened: &Opened,
+    resolved: &Resolved,
+) -> Result<(), Refusal> {
+    match opened {
+        Opened::Dir(fd) => verify_dir_containment(fd, resolved, &[]),
+        Opened::File(file, _) => verify_dir_containment(file, resolved, &[]),
+    }
 }
 
 /// Opens `resolved` by walking `resolved.rel` directly from its already-pinned `root_fd` without
@@ -312,7 +345,7 @@ fn entry_is_dir(
             FileType::from_raw_mode(st.st_mode) == FileType::Directory,
         ));
     }
-    if kind == FileType::Directory && !refused_ids.is_empty() {
+    if matches!(kind, FileType::Directory | FileType::RegularFile) && !refused_ids.is_empty() {
         if let Ok(st) = stat_entry(dir, name) {
             if is_refused_dev_ino(stat_id(&st), refused_ids) {
                 return Ok(None);
@@ -480,7 +513,7 @@ pub(crate) fn etag(path: &Path, st: &Stat) -> String {
 }
 
 /// A regular file's bytes, read through its descriptor and capped by what is read.
-pub(crate) fn read_capped(file: std::fs::File, max: u64) -> Result<Vec<u8>, Refusal> {
+pub(crate) fn read_capped(file: impl std::io::Read, max: u64) -> Result<Vec<u8>, Refusal> {
     use std::io::Read;
     let mut bytes = Vec::new();
     file.take(max.saturating_add(1))

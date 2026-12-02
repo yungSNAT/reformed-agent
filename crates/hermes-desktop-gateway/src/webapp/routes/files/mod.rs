@@ -28,12 +28,15 @@
 //!   network*)`, `(deny process-exec ...)` on repo/refused trees, and `fchdir`), with cleared
 //!   allowlisted environment, explicit `-c` overrides, pre/post descriptor and metadata digest
 //!   re-checks, and a single deadline + process-group termination;
-//! - limitations: pathname- and root-descriptor confinement cannot prevent access through a
+//! - limitations: this gateway runs at the user's own UID for a single local desktop user; a
+//!   concurrent same-UID writer already owns `~/.hermes` directly and can `ptrace` the process, so
+//!   the security boundary protects against untrusted cloned repository contents and untrusted HTTP
+//!   request inputs. Pathname- and root-descriptor confinement cannot prevent access through a
 //!   pre-existing in-root hardlink to an out-of-root regular file, nor through an external bind
 //!   mount or mount alias not present under a refused `(st_dev, st_ino)`. Invoking CLI `git`
-//!   also assumes no concurrent same-UID writer mutates repository metadata (`.git/config`,
-//!   `.git/HEAD`, `commondir`) or macOS pathnames within the short pre/post-checked window; direct
-//!   access to `.git` entries under an admitted root remains governed by normal root/refusal rules.
+//!   assumes no concurrent same-UID writer mutates repository metadata (`.git/config`, `.git/HEAD`,
+//!   `commondir`) or macOS pathnames within the short pre/post-checked window; direct access to
+//!   `.git` entries under an admitted root remains governed by normal root/refusal rules.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -68,7 +71,10 @@ mod roots;
 mod roots_case;
 mod roots_refused;
 
-use fs::{etag, list_entries, mime_type, open_resolved, read_capped, Opened, DATA_URL_MAX_BYTES};
+use fs::{
+    etag, list_entries, mime_type, open_resolved, read_capped, verify_dir_containment,
+    verify_opened_containment, Opened, DATA_URL_MAX_BYTES,
+};
 use git::{open_repo, open_repo_dir, repo_dir, repo_status, rev_parse_args, valid_ref};
 use roots::{
     local_only, peer, refresh_refused, resolve, roots_for, Refusal, RefusedEntry, Resolved, Roots,
@@ -179,18 +185,21 @@ pub(crate) fn listing(
         return Err(Refusal::Sensitive.into());
     };
     match opened {
-        Ok((resolved, Opened::Dir(dir))) => Ok(
-            match list_entries(
-                dir,
-                &resolved.path,
-                resolved.case_insensitive,
-                &live_refused,
-            ) {
-                Ok((entries, false)) => json!({"entries": entries}),
-                Ok((entries, true)) => json!({"entries": entries, "truncated": true}),
-                Err(_) => json!({"entries": [], "error": "read-error"}),
-            },
-        ),
+        Ok((resolved, Opened::Dir(dir))) => {
+            verify_dir_containment(&dir, &resolved, &live_refused)?;
+            Ok(
+                match list_entries(
+                    dir,
+                    &resolved.path,
+                    resolved.case_insensitive,
+                    &live_refused,
+                ) {
+                    Ok((entries, false)) => json!({"entries": entries}),
+                    Ok((entries, true)) => json!({"entries": entries, "truncated": true}),
+                    Err(_) => json!({"entries": [], "error": "read-error"}),
+                },
+            )
+        }
         Ok((_, Opened::File(..))) | Err(Refusal::NotADirectory | Refusal::NotAFile) => {
             error("ENOTDIR")
         }
@@ -202,9 +211,26 @@ pub(crate) fn listing(
 
 /// `read-data-url`'s answer for a checked path: the file's ETag, and its data URL unless `wanted`
 /// holds that ETag. A file over the limit is refused before it is read.
+#[cfg(test)]
+pub(crate) fn data_url_with(
+    resolved: &Resolved,
+    wanted: &[String],
+    after_read: impl FnOnce(),
+) -> Result<(String, Option<String>), ApiError> {
+    data_url_inner(resolved, wanted, after_read)
+}
+
 pub(crate) fn data_url(
     resolved: &Resolved,
     wanted: &[String],
+) -> Result<(String, Option<String>), ApiError> {
+    data_url_inner(resolved, wanted, || {})
+}
+
+fn data_url_inner(
+    resolved: &Resolved,
+    wanted: &[String],
+    after_read: impl FnOnce(),
 ) -> Result<(String, Option<String>), ApiError> {
     let (file, st) = match open_resolved(resolved)? {
         Opened::File(file, st) => (file, st),
@@ -221,7 +247,9 @@ pub(crate) fn data_url(
     {
         return Ok((tag, None));
     }
-    let bytes = read_capped(file, DATA_URL_MAX_BYTES)?;
+    let bytes = read_capped(&file, DATA_URL_MAX_BYTES)?;
+    after_read();
+    verify_opened_containment(&Opened::File(file, st), resolved)?;
     let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
     Ok((
         tag,

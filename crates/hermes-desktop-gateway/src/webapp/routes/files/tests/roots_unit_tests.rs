@@ -262,3 +262,49 @@ fn env_descendants_and_directories_are_sensitive_except_leaf_example() {
     assert!(!sensitive(&example));
     assert!(resolve(&at(&t, "proj/.env.example"), &r, Some(&t.root)).is_ok());
 }
+
+#[test]
+fn retargeted_existing_and_dangling_symlinks_preserve_and_refresh_refusals() {
+    let t = tree();
+    let v1 = t.root.join("vault_v1");
+    let v2 = t.root.join("vault_v2");
+    let v3 = t.root.join("vault_v3");
+    for d in [&v1, &v2, &v3] {
+        std::fs::create_dir(d).unwrap();
+        std::fs::write(d.join("secret.txt"), "top").unwrap();
+    }
+    let sym_live = t.root.join("sym_live");
+    let sym_dangling = t.root.join("sym_dangling");
+    symlink(&v1, &sym_live).unwrap();
+    symlink(t.root.join("missing_v0"), &sym_dangling).unwrap();
+
+    let r = Roots::new(
+        std::slice::from_ref(&t.root),
+        &[sym_live.clone(), sym_dangling.clone()],
+    );
+    assert!(r.refused.iter().any(|e| e.path == sym_live));
+    assert!(r.refused.iter().any(|e| e.path == sym_dangling));
+    assert_eq!(
+        resolve(&at(&t, "vault_v1/secret.txt"), &r, Some(&t.root)).unwrap_err(),
+        Refusal::Sensitive
+    );
+
+    std::fs::remove_file(&sym_live).unwrap();
+    std::fs::remove_file(&sym_dangling).unwrap();
+    symlink(&v2, &sym_live).unwrap();
+    symlink(&v3, &sym_dangling).unwrap();
+
+    for p in [
+        "vault_v1/secret.txt",
+        "vault_v2/secret.txt",
+        "vault_v3/secret.txt",
+        "sym_live/secret.txt",
+        "sym_dangling/secret.txt",
+    ] {
+        assert_eq!(
+            resolve(&at(&t, p), &r, Some(&t.root)).unwrap_err(),
+            Refusal::Sensitive,
+            "{p}"
+        );
+    }
+}

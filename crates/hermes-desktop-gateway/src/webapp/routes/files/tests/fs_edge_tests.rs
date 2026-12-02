@@ -141,6 +141,7 @@ fn open_resolved_rejects_refused_root_and_ancestor_ids() {
         rel: PathBuf::from(".hermes/auth.json"),
         path: t.hermes.join("auth.json"),
         case_insensitive: false,
+        refused: Arc::new(Vec::new()),
         refused_ids: Arc::new(vec![hermes_id]),
     };
     assert_eq!(open_resolved(&forced).err(), Some(Refusal::Sensitive));
@@ -152,6 +153,7 @@ fn open_resolved_rejects_refused_root_and_ancestor_ids() {
         rel: PathBuf::new(),
         path: t.root.clone(),
         case_insensitive: false,
+        refused: Arc::new(Vec::new()),
         refused_ids: Arc::new(vec![root_id]),
     };
     assert_eq!(open_resolved(&refused_root).err(), Some(Refusal::Sensitive));
@@ -331,4 +333,103 @@ fn listing_refreshes_refused_entries_and_fails_closed() {
         case_insensitive: true,
     }];
     assert!(super::super::listing(Err(Refusal::NotFound), &ambiguous).is_err());
+}
+
+#[test]
+fn post_walk_containment_rejects_sibling_case_directory_even_when_case_insensitive() {
+    let t = super::tree();
+    let cap_root = t.root.join("Root");
+    let low_root = t.root.join("root");
+    std::fs::create_dir_all(cap_root.join("sub")).unwrap();
+    std::fs::create_dir_all(low_root.join("sub")).unwrap();
+    std::fs::write(cap_root.join("sub/f.txt"), "ok\n").unwrap();
+    let custom = super::super::roots::Roots::new(std::slice::from_ref(&cap_root), &[]);
+    let res = super::super::roots::resolve_with(
+        &cap_root.join("sub/f.txt").to_string_lossy(),
+        &custom,
+        None,
+        true,
+    )
+    .unwrap();
+    std::fs::remove_dir(low_root.join("sub")).unwrap();
+    assert_eq!(
+        open_resolved_with(&res, || {
+            std::fs::rename(cap_root.join("sub"), low_root.join("sub")).unwrap();
+        })
+        .err(),
+        Some(Refusal::Outside)
+    );
+    assert!(open_dir_walk_under(&custom.allowed[0].fd, &cap_root, true, &low_root, &[]).is_none());
+}
+
+#[test]
+fn listing_hides_regular_file_refused_aliases_and_revalidates_open_dir() {
+    let t = super::tree();
+    let secret_reg = t.root.join("secret_reg.txt");
+    std::fs::write(&secret_reg, "k").unwrap();
+    let proj = t.root.join("proj");
+    std::fs::hard_link(&secret_reg, proj.join("alias.txt")).unwrap();
+    std::fs::write(proj.join("shown.txt"), "ok").unwrap();
+    let r = super::super::roots::Roots::new(
+        std::slice::from_ref(&t.root),
+        std::slice::from_ref(&secret_reg),
+    );
+    let res = resolve(&super::at(&t, "proj"), &r, None).unwrap();
+    let opened = open_resolved(&res).unwrap();
+    let body = super::super::listing(Ok((res, opened)), &r.refused).unwrap();
+    let names: Vec<&str> = body["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["name"].as_str())
+        .collect();
+    assert!(names.contains(&"shown.txt"));
+    assert!(!names.contains(&"alias.txt"));
+
+    let vault_dir = proj.join("vault_dir");
+    let other_dir = proj.join("other_dir");
+    std::fs::create_dir_all(&vault_dir).unwrap();
+    std::fs::create_dir_all(&other_dir).unwrap();
+    let sym = t.root.join("sym_vault");
+    std::os::unix::fs::symlink(&other_dir, &sym).unwrap();
+    let r_sym =
+        super::super::roots::Roots::new(std::slice::from_ref(&t.root), std::slice::from_ref(&sym));
+    let res_v = resolve(&super::at(&t, "proj/vault_dir"), &r_sym, None).unwrap();
+    let opened_v = open_resolved(&res_v).unwrap();
+    std::fs::remove_file(&sym).unwrap();
+    std::os::unix::fs::symlink(&vault_dir, &sym).unwrap();
+    assert!(super::super::listing(Ok((res_v, opened_v)), &r_sym.refused).is_err());
+}
+
+#[test]
+fn verify_opened_containment_and_data_url_enforce_prefixes_and_post_read_moves() {
+    let t = super::tree();
+    let proj = t.root.join("proj");
+    let future_vault = t.root.join("future_vault");
+    let sub_mv = proj.join("sub_mv");
+    std::fs::create_dir(&sub_mv).unwrap();
+    std::fs::write(sub_mv.join("mv.txt"), "secret\n").unwrap();
+    let r = super::super::roots::Roots::new(
+        std::slice::from_ref(&t.root),
+        std::slice::from_ref(&future_vault),
+    );
+    let res_mv = resolve(&super::at(&t, "proj/sub_mv/mv.txt"), &r, None).unwrap();
+    assert_eq!(
+        open_resolved_with(&res_mv, || {
+            std::fs::create_dir(&future_vault).unwrap();
+            std::fs::rename(&sub_mv, future_vault.join("sub_mv")).unwrap();
+        })
+        .err(),
+        Some(Refusal::Sensitive)
+    );
+
+    let note = proj.join("note.txt");
+    std::fs::write(&note, "hello").unwrap();
+    let r2 = super::roots(&t);
+    let res_ok = resolve(&super::at(&t, "proj/note.txt"), &r2, None).unwrap();
+    assert!(super::super::data_url(&res_ok, &[]).unwrap().1.is_some());
+    assert!(super::super::data_url_with(&res_ok, &[], || {
+        std::fs::rename(&note, t.outside.join("escaped.txt")).unwrap();
+    })
+    .is_err());
 }

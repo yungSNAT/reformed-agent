@@ -150,6 +150,7 @@ fn a_walk_opens_only_what_its_root_holds() {
             rel,
             path,
             case_insensitive: false,
+            refused: Arc::new(Vec::new()),
             refused_ids: Arc::new(Vec::new()),
         })
         .err()

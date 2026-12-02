@@ -8,7 +8,6 @@ use super::fs::openat;
 use super::git_validate::read_regular_fd;
 
 pub(crate) const CONFIG_MAX_BYTES: u64 = 256 * 1024;
-pub(crate) const MAX_FILTER_DRIVERS: usize = 64;
 
 pub(crate) fn validate_config_file(
     dir_fd: &OwnedFd,
@@ -300,39 +299,44 @@ fn reject_tilde_user(value: Option<&[u8]>) -> bool {
     path.len() > 1 && path[0] == b'~' && path[1] != b'/'
 }
 
-fn record_filter_driver(subsection: Option<&[u8]>, drivers: &mut BTreeSet<String>) -> Option<()> {
-    let driver = std::str::from_utf8(subsection?).ok()?;
-    let prefix = format!("filter.{driver}");
-    if !drivers.contains(&prefix) && drivers.len() >= MAX_FILTER_DRIVERS {
-        return None;
-    }
-    drivers.insert(prefix);
-    Some(())
-}
-
 pub(crate) fn check_config_entry(
     section: &[u8],
-    subsection: Option<&[u8]>,
+    _subsection: Option<&[u8]>,
     key: &[u8],
     value: Option<&[u8]>,
     has_no_lazy_fetch: bool,
-    drivers: &mut BTreeSet<String>,
+    _drivers: &mut BTreeSet<String>,
 ) -> Option<()> {
     if reject_tilde_user(value) {
         return None;
     }
     match (section, key) {
-        (b"include" | b"includeif", _) => None,
-        (b"core", b"worktree" | b"excludesfile" | b"attributesfile" | b"alternaterefscommand") => {
-            None
-        }
+        (
+            b"include" | b"includeif" | b"filter" | b"credential" | b"notes" | b"gpg" | b"protocol"
+            | b"extensions" | b"alias",
+            _,
+        ) => None,
+        (
+            b"core",
+            b"worktree"
+            | b"excludesfile"
+            | b"attributesfile"
+            | b"alternaterefscommand"
+            | b"commentfile"
+            | b"hookspath"
+            | b"fsmonitor"
+            | b"pager"
+            | b"editor"
+            | b"sshcommand"
+            | b"askpass",
+        ) => None,
+        (b"diff", b"orderfile" | b"external" | b"textconv" | b"command")
+        | (b"commit", b"template")
+        | (b"blame", b"ignorerevsfile")
+        | (b"mailmap", b"file" | b"blob")
+        | (b"merge", b"driver") => None,
         (b"core", b"bare") => (parse_git_bool(value) == Some(false)).then_some(()),
-        (b"remote", b"promisor" | b"partialclonefilter") | (b"extensions", b"partialclone") => {
-            has_no_lazy_fetch.then_some(())
-        }
-        (b"filter", b"clean" | b"smudge" | b"process" | b"required") => {
-            record_filter_driver(subsection, drivers)
-        }
+        (b"remote", b"promisor" | b"partialclonefilter") => has_no_lazy_fetch.then_some(()),
         _ => Some(()),
     }
 }

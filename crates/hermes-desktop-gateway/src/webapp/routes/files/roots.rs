@@ -15,12 +15,11 @@ pub(crate) use super::roots_case::{
 };
 pub(crate) use super::roots_refused::{
     any_ancestor_refused_id, blocked_entry, has_refused_ancestor_id, is_refused_dev_ino,
-    is_refused_entry, normalize_refused, refresh_refused, unresolved_refusal_mode,
-    NormalizedRefused,
+    is_refused_entry, normalize_refused_entries, refresh_refused, unresolved_refusal_mode,
 };
 #[cfg(test)]
 pub(crate) use super::roots_refused::{
-    blocked_with, normalize_refused_with, trace_path, unresolved_refusal_with,
+    blocked_with, normalize_refused_with, trace_path, unresolved_refusal_with, NormalizedRefused,
 };
 use crate::webapp::api::{ApiError, Caller};
 
@@ -263,9 +262,15 @@ impl Roots {
         let mut entries = Vec::new();
         let mut refuse_all = false;
         for r in refused {
-            match normalize_refused(r) {
-                NormalizedRefused::Entry(e) => entries.push(e),
-                NormalizedRefused::RefuseAll => refuse_all = true,
+            match normalize_refused_entries(r) {
+                Some(list) => {
+                    for entry in list {
+                        if !entries.contains(&entry) {
+                            entries.push(entry);
+                        }
+                    }
+                }
+                None => refuse_all = true,
             }
         }
         Roots {
@@ -286,7 +291,7 @@ impl Roots {
 }
 
 /// A path resolved and checked: its pinned root descriptor, relative path, canonical path, mount
-/// case sensitivity and refused directory `(st_dev, st_ino)` list.
+/// case sensitivity, refused entries and refused `(st_dev, st_ino)` list.
 #[derive(Debug)]
 pub(crate) struct Resolved {
     pub(crate) root: PathBuf,
@@ -294,6 +299,7 @@ pub(crate) struct Resolved {
     pub(crate) rel: PathBuf,
     pub(crate) path: PathBuf,
     pub(crate) case_insensitive: bool,
+    pub(crate) refused: Arc<Vec<RefusedEntry>>,
     pub(crate) refused_ids: Arc<Vec<DevIno>>,
 }
 
@@ -383,13 +389,15 @@ fn resolve_with_mode(
     {
         return Err(Refusal::Sensitive);
     }
+    let refused_ids = Arc::new(live_refused.iter().filter_map(|r| r.dev_ino).collect());
     Ok(Resolved {
         root: root.path.clone(),
         root_fd: Arc::clone(&root.fd),
         rel,
         path,
         case_insensitive: icase,
-        refused_ids: Arc::new(live_refused.iter().filter_map(|r| r.dev_ino).collect()),
+        refused: Arc::new(live_refused.into_owned()),
+        refused_ids,
     })
 }
 

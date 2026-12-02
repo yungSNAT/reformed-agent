@@ -9,7 +9,7 @@ use rustix::fs::FileType;
 use super::super::fs::open_dir_walk;
 use super::super::git_config::{
     check_config_entry, parse_git_bool, validate_config_bytes, validate_config_file,
-    CONFIG_MAX_BYTES, MAX_FILTER_DRIVERS,
+    CONFIG_MAX_BYTES,
 };
 use super::super::git_validate::GITFILE_MAX_BYTES;
 use super::super::git_walk::{
@@ -21,13 +21,13 @@ use super::tree;
 #[test]
 fn git_config_parser_handles_syntax_escapes_and_guards() {
     let mut drivers = BTreeSet::new();
-    // Valid escapes, continuations, CRLF, comments, inline quotes and implicit filter drivers.
-    let valid = b"[core]\n\tbare = false\r\n[section.Sub] # ok\n\tflag ; implicit\n\tstr \\\n\t= \"a\\n\\t\\b\\\"\\\\\" # trailing\n\tcont \\\r\n\t= one\\\r\n\ttwo   \n[remote \"or\\\"ig\\\\in\"]\n\turl = ~/repo\n\tls = :(optional)~/other\n[filter \"fmt\"]\n\tclean = cat\n";
+    // Valid escapes, continuations, CRLF, comments and inline quotes.
+    let valid = b"[core]\n\tbare = false\r\n[section.Sub] # ok\n\tflag ; implicit\n\tstr \\\n\t= \"a\\n\\t\\b\\\"\\\\\" # trailing\n\tcont \\\r\n\t= one\\\r\n\ttwo   \n[remote \"or\\\"ig\\\\in\"]\n\turl = ~/repo\n\tls = :(optional)~/other\n";
     assert!(validate_config_bytes(valid, false, &mut drivers).is_some());
-    assert!(drivers.contains("filter.fmt"));
+    assert!(drivers.is_empty());
 
-    // Promisor / partialclone keys allowed only when `--no-lazy-fetch` flag is supported.
-    let partial = b"[remote \"origin\"]\n\tpromisor = true\n\tpartialclonefilter = blob:none\n[extensions]\n\tpartialClone = origin\n";
+    // Promisor / partialclonefilter keys allowed only when `--no-lazy-fetch` flag is supported.
+    let partial = b"[remote \"origin\"]\n\tpromisor = true\n\tpartialclonefilter = blob:none\n";
     assert!(validate_config_bytes(partial, false, &mut BTreeSet::new()).is_none());
     assert!(validate_config_bytes(partial, true, &mut BTreeSet::new()).is_some());
 }
@@ -56,7 +56,7 @@ fn git_config_parser_rejects_malformed_headers_escapes_and_caps() {
         b"[core]\n\tq = \"unterminated_eof",
         b"[core]\n\tbare\n",
         b"[core]\n\tbare = maybe\n",
-        b"[mailmap]\n\tfile = :(optional)~alice/x\n",
+        b"[remote \"origin\"]\n\turl = :(optional)~alice/x\n",
     ] {
         assert!(
             validate_config_bytes(bad, true, &mut BTreeSet::new()).is_none(),
@@ -67,38 +67,44 @@ fn git_config_parser_rejects_malformed_headers_escapes_and_caps() {
 }
 
 #[test]
-fn git_config_parser_enforces_filter_driver_cap_and_bool_variants() {
-    for (sec, sub, val) in [
-        (b"include" as &[u8], None, Some(b"/etc/passwd" as &[u8])),
-        (b"filter", None, None),
-        (b"filter", Some(b"bad\xff" as &[u8]), None),
+fn git_config_parser_rejects_auxiliary_keys_and_checks_bool_variants() {
+    for cfg in [
+        "[include]\n\tpath = /etc/passwd\n",
+        "[includeIf \"gitdir:/\"]\n\tpath = /etc/passwd\n",
+        "[diff]\n\torderFile = .env_backup\n",
+        "[diff \"drv\"]\n\ttextconv = cat\n",
+        "[diff]\n\texternal = /bin/sh\n",
+        "[commit]\n\ttemplate = .env\n",
+        "[blame]\n\tignoreRevsFile = .env\n",
+        "[mailmap]\n\tfile = .env\n",
+        "[mailmap]\n\tblob = HEAD:.env\n",
+        "[core]\n\tcommentFile = .env\n",
+        "[core]\n\texcludesFile = .env\n",
+        "[core]\n\tattributesFile = .env\n",
+        "[core]\n\thooksPath = .git/hooks\n",
+        "[core]\n\tfsmonitor = true\n",
+        "[core]\n\tpager = less\n",
+        "[core]\n\teditor = vi\n",
+        "[core]\n\tsshCommand = ssh\n",
+        "[core]\n\taskpass = false\n",
+        "[core]\n\tworktree = /tmp\n",
+        "[filter \"fmt\"]\n\tclean = cat\n",
+        "[credential]\n\thelper = store\n",
+        "[merge \"m\"]\n\tdriver = false\n",
+        "[notes]\n\trewriteRef = refs/notes/commits\n",
+        "[gpg]\n\tprogram = gpg\n",
+        "[protocol]\n\tallow = always\n",
+        "[extensions]\n\tpartialClone = origin\n",
+        "[alias]\n\tco = checkout\n",
     ] {
-        assert!(check_config_entry(sec, sub, b"clean", val, true, &mut BTreeSet::new()).is_none());
+        assert!(
+            validate_config_bytes(cfg.as_bytes(), true, &mut BTreeSet::new()).is_none(),
+            "{cfg}"
+        );
     }
-
-    let mut capped = BTreeSet::new();
-    for i in 0..MAX_FILTER_DRIVERS {
-        let sec = format!("d{i}");
-        assert!(check_config_entry(
-            b"filter",
-            Some(sec.as_bytes()),
-            b"clean",
-            Some(b"cat"),
-            true,
-            &mut capped,
-        )
-        .is_some());
-    }
-    assert!(check_config_entry(
-        b"filter",
-        Some(b"overflow"),
-        b"clean",
-        Some(b"cat"),
-        true,
-        &mut capped,
-    )
-    .is_none());
-
+    assert!(
+        check_config_entry(b"include", None, b"path", None, true, &mut BTreeSet::new()).is_none()
+    );
     assert_eq!(parse_git_bool(None), Some(true));
     assert_eq!(parse_git_bool(Some(b"ON")), Some(true));
     assert_eq!(parse_git_bool(Some(b"off")), Some(false));

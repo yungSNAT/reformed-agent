@@ -305,12 +305,12 @@ fn swapping_dot_git_after_open_repo_cannot_redirect_status_or_rev_parse() {
     commit_all(&repo);
     let marker = t.outside.join("PWNED");
     let clean = format!("sh -c 'touch {}; cat'", marker.display());
-    run(&repo, &["config", "filter.evil.clean", &clean]);
     std::fs::write(repo.join(".gitattributes"), "* filter=evil\n").unwrap();
 
     let ext = t.outside.join("ext");
     std::fs::create_dir(&ext).unwrap();
     run(&ext, &["init", "-q", "-b", "ext-branch"]);
+    run(&ext, &["config", "filter.evil.clean", &clean]);
     std::fs::write(ext.join("s.txt"), "x\n").unwrap();
     commit_all(&ext);
 

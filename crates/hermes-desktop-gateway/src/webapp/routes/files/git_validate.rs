@@ -2,17 +2,48 @@ use std::ffi::OsStr;
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::time::Duration;
+use std::time::Instant;
 
 use rustix::fs::{AtFlags, FileType, OFlags, Stat};
 use sha2::{Digest, Sha256};
 
-use super::fs::{fd_real_path, open_dir_walk_under, openat, read_capped, stat_id};
-use super::git::RepoDir;
+use super::fs::{
+    fd_real_path, open_dir_walk_under, open_resolved, openat, read_capped, stat_id, Opened,
+};
 use super::git_config::CONFIG_MAX_BYTES;
-pub(crate) use super::git_walk::validate_git_metadata_with_refused;
-use super::roots::{blocked_entry, is_refused_dev_ino, same_root_prefix, DevIno, RefusedEntry};
+use super::git_walk::validate_git_metadata_until;
+use super::roots::{
+    blocked_entry, is_refused_dev_ino, relative_under_pinned, resolve, DevIno, Refusal,
+    RefusedEntry, Resolved, Roots,
+};
+use crate::webapp::api::ApiError;
 
 pub(crate) const GITFILE_MAX_BYTES: u64 = 4096;
+
+/// A repository folder a git route names: checked as `fs/list` checks a folder and held open.
+pub(crate) struct RepoDir {
+    pub(crate) resolved: Resolved,
+    pub(crate) fd: OwnedFd,
+}
+
+/// The repository folder a git route names: a folder inside a root, resolved as `fs/list` does.
+pub(crate) fn open_repo_dir(
+    raw: &str,
+    roots: &Roots,
+    home: Option<&Path>,
+) -> Result<RepoDir, Refusal> {
+    let resolved = resolve(raw, roots, home)?;
+    match open_resolved(&resolved)? {
+        Opened::Dir(fd) => Ok(RepoDir { resolved, fd }),
+        Opened::File(..) => Err(Refusal::NotADirectory),
+    }
+}
+
+pub(crate) fn repo_dir(raw: &str, roots: &Roots, home: Option<&Path>) -> Result<RepoDir, ApiError> {
+    Ok(open_repo_dir(raw, roots, home)?)
+}
 
 pub(crate) struct DiscoveredRepo {
     pub(crate) top: PathBuf,
@@ -47,7 +78,7 @@ fn check_ancestor_dir(
     let cur_st = rustix::fs::fstat(cur_fd).ok()?;
     let icase = dir.resolved.case_insensitive;
     if cur_st.st_nlink == 0
-        || !same_root_prefix(&cur_real, &dir.resolved.root, icase)
+        || relative_under_pinned(&cur_real, &dir.resolved.root, &*dir.resolved.root_fd).is_none()
         || blocked_entry(&cur_real, refused, icase.then_some(true))
         || is_refused_dev_ino(stat_id(&cur_st), &dir.resolved.refused_ids)
     {
@@ -61,16 +92,34 @@ fn check_ancestor_dir(
 
 /// Discovers and validates the enclosing repository in pure Rust without invoking `git`, walking
 /// upward from `dir` via `openat(..., O_NOFOLLOW)` and stopping at `dir.resolved.root`.
+#[cfg(test)]
 pub(crate) fn discover_repo(
     dir: &RepoDir,
     refused: &[RefusedEntry],
     has_no_lazy_fetch: bool,
+) -> Option<DiscoveredRepo> {
+    discover_repo_until(
+        dir,
+        refused,
+        has_no_lazy_fetch,
+        Instant::now() + Duration::from_secs(10),
+    )
+}
+
+pub(crate) fn discover_repo_until(
+    dir: &RepoDir,
+    refused: &[RefusedEntry],
+    has_no_lazy_fetch: bool,
+    deadline: Instant,
 ) -> Option<DiscoveredRepo> {
     let root_id = stat_id(&rustix::fs::fstat(&*dir.resolved.root_fd).ok()?);
     let max_steps = dir.resolved.rel.components().count();
     let mut cur_fd = openat(&dir.fd, OsStr::new("."), OFlags::RDONLY | OFlags::DIRECTORY).ok()?;
     let mut step = 0usize;
     loop {
+        if Instant::now() >= deadline {
+            return None;
+        }
         let cur_real = check_ancestor_dir(&cur_fd, dir, root_id, step == max_steps, refused)?;
         match rustix::fs::statat(&cur_fd, ".git", AtFlags::SYMLINK_NOFOLLOW) {
             Err(rustix::io::Errno::NOENT) if step < max_steps => {
@@ -91,6 +140,7 @@ pub(crate) fn discover_repo(
                     dir,
                     refused,
                     has_no_lazy_fetch,
+                    deadline,
                 );
             }
         }
@@ -153,6 +203,7 @@ fn open_found_repo(
     dir: &RepoDir,
     refused: &[RefusedEntry],
     has_no_lazy_fetch: bool,
+    deadline: Instant,
 ) -> Option<DiscoveredRepo> {
     let (git_dir, git_dir_fd) = match FileType::from_raw_mode(dot_git_st.st_mode) {
         FileType::Directory => open_dot_git_dir(&top_fd, &top, &dot_git_st, dir, refused)?,
@@ -163,11 +214,12 @@ fn open_found_repo(
     let mut refused_ids: Vec<super::roots::DevIno> =
         dir.resolved.refused_ids.iter().copied().collect();
     refused_ids.extend(refused.iter().filter_map(|r| r.dev_ino));
-    validate_git_metadata_with_refused(
+    validate_git_metadata_until(
         &git_dir_fd,
         &common_dir_fd,
         has_no_lazy_fetch,
         &refused_ids,
+        deadline,
     )?;
     Some(DiscoveredRepo {
         top,
@@ -204,7 +256,7 @@ pub(crate) fn resolve_pinned_dir(
         PathBuf::from(target_os)
     };
     let canon = std::fs::canonicalize(&candidate).ok()?;
-    if !same_root_prefix(&canon, &dir.resolved.root, dir.resolved.case_insensitive)
+    if relative_under_pinned(&canon, &dir.resolved.root, &*dir.resolved.root_fd).is_none()
         || blocked_entry(
             &canon,
             refused,
@@ -270,14 +322,31 @@ fn hash_metadata_file(dir_fd: &OwnedFd, name: &str, max_bytes: u64) -> Option<Me
     Some(Some((stat_id(&st), Sha256::digest(&bytes).into())))
 }
 
-pub(crate) fn snapshot_metadata_files(
+pub(crate) fn snapshot_metadata_until(
     git_dir_fd: &OwnedFd,
     common_dir_fd: &OwnedFd,
+    deadline: Instant,
 ) -> Option<[MetaDigest; 4]> {
-    Some([
+    if Instant::now() >= deadline {
+        return None;
+    }
+    let out = [
         hash_metadata_file(git_dir_fd, "HEAD", GITFILE_MAX_BYTES)?,
         hash_metadata_file(git_dir_fd, "commondir", GITFILE_MAX_BYTES)?,
         hash_metadata_file(common_dir_fd, "config", CONFIG_MAX_BYTES)?,
         hash_metadata_file(git_dir_fd, "config.worktree", CONFIG_MAX_BYTES)?,
-    ])
+    ];
+    (Instant::now() < deadline).then_some(out)
+}
+
+#[cfg(test)]
+pub(crate) fn snapshot_metadata_files(
+    git_dir_fd: &OwnedFd,
+    common_dir_fd: &OwnedFd,
+) -> Option<[MetaDigest; 4]> {
+    snapshot_metadata_until(
+        git_dir_fd,
+        common_dir_fd,
+        Instant::now() + Duration::from_secs(10),
+    )
 }

@@ -72,10 +72,7 @@ fn status_runs_no_program_a_hostile_repository_names() {
     std::fs::write(repo.join("fresh.txt"), "a\nb\n").unwrap();
     let status = status_at(&t, "proj");
     assert!(!marker.exists(), "a configured program ran");
-    let status = status.expect("a status (git 2.39.1 or newer)");
-    assert_eq!(status["branch"], "main");
-    assert_eq!(status["untracked"], 2);
-    assert!(status["added"].as_u64().unwrap() >= 2);
+    assert!(status.is_none(), "hostile repo config must fail closed");
 }
 
 #[test]
@@ -205,6 +202,11 @@ fn assert_isolated_git_args(args: &[String]) {
         "core.sshCommand=false",
         "credential.helper=",
         "diff.external=",
+        "diff.orderFile=/dev/null",
+        "mailmap.file=",
+        "core.commentFile=",
+        "blame.ignoreRevsFile=",
+        "commit.template=",
         "log.showSignature=false",
         "status.relativePaths=false",
         "diff.relative=false",
