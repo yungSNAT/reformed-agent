@@ -47,8 +47,9 @@ pub(super) struct ProcessTree {
 #[cfg(unix)]
 static FD_CLOEXEC_SPAWN_LOCK: std::sync::RwLock<()> = std::sync::RwLock::new(());
 
-/// Holds the FD-allocation write lock so no `Command::spawn` on Unix forks
-/// between non-atomic descriptor creation and `fcntl(FD_CLOEXEC)`.
+/// Holds the FD-allocation write lock so no `hermes-environments` child spawn
+/// on Unix (`process_tree` and `shell::output_with_stdin`) forks between
+/// non-atomic descriptor creation and `fcntl(FD_CLOEXEC)`.
 #[cfg(all(unix, any(target_os = "macos", test)))]
 pub(super) fn lock_fd_allocation() -> std::sync::RwLockWriteGuard<'static, ()> {
     FD_CLOEXEC_SPAWN_LOCK
@@ -56,12 +57,20 @@ pub(super) fn lock_fd_allocation() -> std::sync::RwLockWriteGuard<'static, ()> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// Holds the FD-allocation read lock across a `hermes-environments` Unix
+/// `Command::spawn` (`process_tree` and `shell::output_with_stdin`) so child
+/// creation waits for any in-flight descriptor + `FD_CLOEXEC` allocation.
+#[cfg(unix)]
+pub(crate) fn read_fd_allocation_guard() -> std::sync::RwLockReadGuard<'static, ()> {
+    FD_CLOEXEC_SPAWN_LOCK
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 #[cfg(unix)]
 fn spawn_locked(cmd: &mut Command) -> io::Result<(Child, ProcessTree)> {
     let child = {
-        let _spawn_guard = FD_CLOEXEC_SPAWN_LOCK
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _spawn_guard = read_fd_allocation_guard();
         cmd.spawn()?
     };
     let pid = child.id().expect("a child not yet waited on has a pid");

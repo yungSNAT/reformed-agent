@@ -20,7 +20,7 @@ use hermes_core::{subprocess::CommandNoWindowExt, AgentError, CommandOutput, Ter
 
 #[cfg(target_os = "macos")]
 mod macos_pty;
-mod process_tree;
+pub(crate) mod process_tree;
 use process_tree::ProcessTree;
 
 const PROCESS_OUTPUT_WINDOW_CHARS: usize = 200_000;
@@ -518,6 +518,19 @@ impl LocalBackend {
         let flush_err = |e| AgentError::Io(format!("{flush_prefix}: {e}"));
         stdin.write_all(bytes).await.map_err(write_err)?;
         stdin.flush().await.map_err(flush_err)
+    }
+
+    async fn await_stdin_close(
+        session_id: &str,
+        closing: JoinHandle<std::io::Result<bool>>,
+    ) -> Result<bool, AgentError> {
+        let io_err = |err: &dyn std::fmt::Display| {
+            AgentError::Io(format!("Failed to close stdin for {session_id}: {err}"))
+        };
+        closing
+            .await
+            .map_err(|e| io_err(&e))?
+            .map_err(|e| io_err(&e))
     }
 
     async fn collect_foreground_child(
@@ -1171,26 +1184,30 @@ impl TerminalBackend for LocalBackend {
                 "error": format!("No process with ID {session_id}")
             }));
         };
-        let mut stdin_guard = session.stdin.lock().await;
-        let Some(stdin) = stdin_guard.as_ref() else {
-            return Ok(json!({
-                "status": "ok",
-                "closed": false
-            }));
-        };
-        match stdin {
-            ProcessStdin::Pipe(_) => {}
-            #[cfg(target_os = "macos")]
-            ProcessStdin::Pty(stdin) => {
-                stdin.close().await.map_err(|e| {
-                    AgentError::Io(format!("Failed to close stdin for {session_id}: {e}"))
-                })?;
+        let mut stdin_guard = Arc::clone(&session.stdin).lock_owned().await;
+        // Run the close transaction in a task that owns `stdin_guard` so
+        // caller cancellation cannot unlock `session.stdin` mid-close.
+        let closing = tokio::spawn(async move {
+            let Some(stdin) = stdin_guard.as_ref() else {
+                return Ok(false);
+            };
+            match stdin {
+                ProcessStdin::Pipe(_) => {
+                    *stdin_guard = None;
+                    Ok(true)
+                }
+                #[cfg(target_os = "macos")]
+                ProcessStdin::Pty(stdin) => {
+                    stdin.close().await?;
+                    let _ = stdin_guard.take();
+                    Ok(true)
+                }
             }
-        }
-        let _ = stdin_guard.take();
+        });
+        let closed = Self::await_stdin_close(session_id, closing).await?;
         Ok(json!({
             "status": "ok",
-            "closed": true
+            "closed": closed
         }))
     }
 }

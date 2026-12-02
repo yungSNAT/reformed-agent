@@ -131,6 +131,7 @@ async fn send_silent_pty_eof_and_close_propagate_errors() {
         master,
         slave_path: CString::new("/nonexistent/hermes/pty-slave").unwrap(),
         last_byte: None,
+        close_hook: None,
     };
     assert!(bad_stdin.close().await.is_err());
 }
@@ -182,12 +183,16 @@ fn close_process_stdin_propagates_emfile_error() {
             drop(fillers);
             // SAFETY: restores original soft FD limit.
             let _ = unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &orig_limit) };
-            backend.kill_process(&session_id).await.unwrap();
 
             assert!(
                 matches!(err, Err(AgentError::Io(_))),
                 "close_process_stdin did not return Io error under EMFILE: {err:?}"
             );
+
+            let retried = backend.close_process_stdin(&session_id).await.unwrap();
+            assert_eq!(retried["status"], "ok", "{retried}");
+            assert_eq!(retried["closed"], true, "{retried}");
+            assert_wait_exited(&backend, &session_id, 10).await;
         });
         return;
     }
@@ -196,6 +201,93 @@ fn close_process_stdin_propagates_emfile_error() {
         "local::macos_pty::tests::close_process_stdin_propagates_emfile_error",
         &[],
     )));
+}
+
+#[tokio::test]
+async fn close_process_stdin_cancellation_keeps_guard_until_close_finishes() {
+    let backend = Arc::new(clean_test_backend());
+    let started = backend
+        .execute_command("echo ready; cat", Some(10), None, true, true)
+        .await
+        .unwrap();
+    let session_id = started_session_id(&started);
+    wait_for_process_log(&backend, &session_id, "ready", "cat ready").await;
+
+    let write = backend
+        .write_process_stdin(&session_id, "before-cancel\n")
+        .await
+        .unwrap();
+    assert_eq!(write["status"], "ok", "{write}");
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let entered = Arc::new(tokio::sync::Semaphore::new(0));
+    let release = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+    {
+        let session = backend.get_session(&session_id).unwrap();
+        let mut guard = session.stdin.lock().await;
+        let Some(crate::local::ProcessStdin::Pty(pty)) = guard.as_mut() else {
+            panic!("expected PTY stdin on background PTY session");
+        };
+        let calls_hook = Arc::clone(&calls);
+        let entered_hook = Arc::clone(&entered);
+        let release_hook = Arc::clone(&release);
+        pty.close_hook = Some(Arc::new(move || {
+            calls_hook.fetch_add(1, Ordering::SeqCst);
+            entered_hook.add_permits(1);
+            let (lock, cv) = &*release_hook;
+            let mut ready = lock.lock().unwrap();
+            while !*ready {
+                ready = cv.wait(ready).unwrap();
+            }
+        }));
+    }
+
+    let mut close_fut = Box::pin(backend.close_process_stdin(&session_id));
+    tokio::select! {
+        res = &mut close_fut => panic!("close_process_stdin finished before hook entered: {res:?}"),
+        _ = entered.acquire() => {}
+    }
+    drop(close_fut);
+
+    let mut second_close = tokio::spawn({
+        let backend = Arc::clone(&backend);
+        let session_id = session_id.clone();
+        async move { backend.close_process_stdin(&session_id).await }
+    });
+    let mut concurrent_write = tokio::spawn({
+        let backend = Arc::clone(&backend);
+        let session_id = session_id.clone();
+        async move { backend.write_process_stdin(&session_id, "raced\n").await }
+    });
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(80), &mut second_close)
+            .await
+            .is_err(),
+        "concurrent close bypassed active close transaction"
+    );
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(80), &mut concurrent_write)
+            .await
+            .is_err(),
+        "concurrent write bypassed active close transaction"
+    );
+
+    {
+        let (lock, cv) = &*release;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    let second = second_close.await.unwrap().unwrap();
+    assert_eq!(second["status"], "ok", "{second}");
+    assert_eq!(second["closed"], false, "{second}");
+    let raced = concurrent_write.await.unwrap().unwrap();
+    assert_eq!(raced["status"], "error", "{raced}");
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "stdin close ran twice");
+
+    let waited = assert_wait_exited(&backend, &session_id, 10).await;
+    let out = waited["output"].as_str().unwrap_or_default();
+    assert!(out.contains("before-cancel"), "{waited}");
+    assert!(!out.contains("raced"), "{waited}");
 }
 
 #[test]
@@ -301,55 +393,53 @@ fn assert_pid_gone(pid: libc::pid_t, context: &str) {
     }
 }
 
+fn run_sync_stty_case(dir: &std::path::Path, suffix: &str, stty_args: &str) -> libc::termios {
+    let (master, slave, _) = openpty_cloexec().unwrap();
+    let mut initial = get_termios(slave.as_raw_fd()).unwrap();
+    initial.c_lflag |= libc::ICANON | libc::ECHO | libc::ECHOE;
+    set_termios(slave.as_raw_fd(), &initial).unwrap();
+    let marker_a = dir.join(format!("stty_done_{suffix}"));
+    let marker_b = dir.join(format!("release_{suffix}"));
+    let script = format!(
+        "cat >/dev/null; stty {stty_args}; : > '{}'; while [ ! -f '{}' ]; do sleep 0.01; done",
+        marker_a.display(),
+        marker_b.display()
+    );
+    let mut child = spawn_stty_sync_child(slave.try_clone().unwrap(), &script);
+    send_silent_pty_eof_with_hook(master.as_fd(), slave.as_raw_fd(), None, || {
+        wait_for_file(&marker_a);
+    })
+    .unwrap();
+    let after = get_termios(slave.as_raw_fd()).unwrap();
+    std::fs::write(&marker_b, b"go").unwrap();
+    assert!(child.wait().unwrap().success());
+    after
+}
+
 #[test]
 fn send_silent_pty_eof_preserves_synchronized_child_termios_edits() {
     let dir = tempdir().unwrap();
 
     // Case 1: canonical non-echo attribute changes between VEOF and restore.
-    let (master, slave, _) = openpty_cloexec().unwrap();
-    let marker_a = dir.path().join("stty_done_1");
-    let marker_b = dir.path().join("release_1");
-    let script1 = format!(
-        "cat >/dev/null; stty intr ^G -opost -isig; : > '{}'; while [ ! -f '{}' ]; do sleep 0.01; done",
-        marker_a.display(),
-        marker_b.display()
-    );
-    let mut child1 = spawn_stty_sync_child(slave.try_clone().unwrap(), &script1);
-    send_silent_pty_eof_with_hook(master.as_fd(), slave.as_raw_fd(), None, || {
-        wait_for_file(&marker_a);
-    })
-    .unwrap();
-    let after1 = get_termios(slave.as_raw_fd()).unwrap();
-    std::fs::write(&marker_b, b"go").unwrap();
-    assert!(child1.wait().unwrap().success());
+    let after1 = run_sync_stty_case(dir.path(), "1", "intr ^G -opost -isig");
     assert_eq!(after1.c_cc[libc::VINTR], 7, "VINTR ^G was overwritten");
     assert_eq!(after1.c_oflag & libc::OPOST, 0, "OPOST was overwritten");
     assert_eq!(after1.c_lflag & libc::ISIG, 0, "ISIG was overwritten");
     assert_ne!(after1.c_lflag & libc::ECHO, 0, "ECHO was not restored");
 
     // Case 2: child leaves canonical mode (`stty -icanon -echo`) between VEOF and restore.
-    let (master2, slave2, _) = openpty_cloexec().unwrap();
-    let marker_a2 = dir.path().join("stty_done_2");
-    let marker_b2 = dir.path().join("release_2");
-    let script2 = format!(
-        "cat >/dev/null; stty -icanon -echo; : > '{}'; while [ ! -f '{}' ]; do sleep 0.01; done",
-        marker_a2.display(),
-        marker_b2.display()
-    );
-    let mut child2 = spawn_stty_sync_child(slave2.try_clone().unwrap(), &script2);
-    send_silent_pty_eof_with_hook(master2.as_fd(), slave2.as_raw_fd(), None, || {
-        wait_for_file(&marker_a2);
-    })
-    .unwrap();
-    let after2 = get_termios(slave2.as_raw_fd()).unwrap();
-    std::fs::write(&marker_b2, b"go").unwrap();
-    assert!(child2.wait().unwrap().success());
+    let after2 = run_sync_stty_case(dir.path(), "2", "-icanon -echo");
     assert_eq!(after2.c_lflag & libc::ICANON, 0, "ICANON was overwritten");
     assert_eq!(
         after2.c_lflag & libc::ECHO,
         0,
         "ECHO was forced on raw child"
     );
+
+    // Case 3 (S9): canonical `stty -echoe` keeps ECHOE disabled whilst restoring ECHO.
+    let after3 = run_sync_stty_case(dir.path(), "3", "-echoe");
+    assert_ne!(after3.c_lflag & libc::ECHO, 0, "ECHO was not restored");
+    assert_eq!(after3.c_lflag & libc::ECHOE, 0, "ECHOE was overwritten");
 }
 
 #[tokio::test]

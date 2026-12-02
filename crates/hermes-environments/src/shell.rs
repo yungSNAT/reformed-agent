@@ -4,6 +4,7 @@
 //! The quoted form is read the same way by a POSIX shell, which is what these
 //! backends assume, and by zsh and fish.
 
+#[cfg(any(feature = "docker", feature = "ssh", feature = "singularity"))]
 use hermes_core::AgentError;
 use std::process::{Output, Stdio};
 use tokio::io::AsyncWriteExt;
@@ -112,6 +113,7 @@ fi"#
 
 /// Runs `operation`, or fails with a timeout after `secs` seconds. Dropping
 /// the operation kills its child only if the caller made it `kill_on_drop`.
+#[cfg(any(feature = "docker", feature = "ssh", feature = "singularity"))]
 pub(crate) async fn bounded<T>(
     secs: u64,
     what: &str,
@@ -138,7 +140,11 @@ pub(crate) async fn output_with_stdin(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let mut child = command.spawn()?;
+    let mut child = {
+        #[cfg(unix)]
+        let _spawn_guard = crate::local::process_tree::read_fd_allocation_guard();
+        command.spawn()?
+    };
     let mut stdin = child.stdin.take().expect("stdin is piped");
     let (written, output) = tokio::join!(
         // Dropping stdin after the write sends end of input.

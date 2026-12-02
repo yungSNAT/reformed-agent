@@ -1198,6 +1198,16 @@ async fn test_background_process_not_found_contract() {
     assert_eq!(submit["status"], "not_found");
     let close = backend.close_process_stdin("proc_missing").await.unwrap();
     assert_eq!(close["status"], "not_found");
+    let panicked = tokio::spawn(async { panic!("injected close panic") });
+    assert!(matches!(
+        LocalBackend::await_stdin_close("proc_missing", panicked).await,
+        Err(AgentError::Io(_))
+    ));
+    let failed = tokio::spawn(async { Err(std::io::Error::other("injected close io")) });
+    assert!(matches!(
+        LocalBackend::await_stdin_close("proc_missing", failed).await,
+        Err(AgentError::Io(_))
+    ));
 }
 
 #[tokio::test]
@@ -2249,70 +2259,41 @@ async fn wait_process_deadline_overlapping_reader_drain_reports_exited() {
 }
 
 #[cfg(unix)]
-#[test]
-fn process_tree_spawn_respects_fd_allocation_cloexec_lock() {
+fn assert_pipe_cloexec_not_inherited_while_spawning(
+    test_name: &str,
+    spawn_worker: impl FnOnce(Arc<std::sync::atomic::AtomicBool>, Arc<std::sync::atomic::AtomicUsize>)
+        + Send
+        + 'static,
+) {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     if std::env::var_os("REFORMED_TEST_CHILD").is_none() {
-        assert!(child_passed(child_test_command(
-            "local::tests::process_tree_spawn_respects_fd_allocation_cloexec_lock",
-            &[],
-        )));
+        assert!(child_passed(child_test_command(test_name, &[])));
         return;
     }
 
-    struct WorkerGuard {
-        stop: Arc<AtomicBool>,
-        handle: Option<std::thread::JoinHandle<()>>,
-    }
+    struct WorkerGuard(Arc<AtomicBool>, Option<std::thread::JoinHandle<()>>);
     impl Drop for WorkerGuard {
         fn drop(&mut self) {
-            self.stop.store(true, Ordering::Relaxed);
-            if let Some(handle) = self.handle.take() {
+            self.0.store(true, Ordering::Relaxed);
+            if let Some(handle) = self.1.take() {
                 let _ = handle.join();
             }
         }
     }
 
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("test runtime");
-    let worker_rt = rt.handle().clone();
-    let stop = Arc::new(AtomicBool::new(false));
-    let spawned_count = Arc::new(AtomicUsize::new(0));
-    let worker_stop = Arc::clone(&stop);
-    let worker_count = Arc::clone(&spawned_count);
-    let mut guard = WorkerGuard {
-        stop: Arc::clone(&stop),
-        handle: Some(std::thread::spawn(move || {
-            let _enter = worker_rt.enter();
-            let mut children = Vec::new();
-            while !worker_stop.load(Ordering::Relaxed) {
-                let mut cmd = TokioCommand::new("sh");
-                cmd.args(["-c", "sleep 0.35"])
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null());
-                if let Ok((child, tree)) = process_tree::spawn(&mut cmd) {
-                    worker_count.fetch_add(1, Ordering::Relaxed);
-                    children.push((child, tree));
-                }
-                std::thread::sleep(std::time::Duration::from_millis(2));
-            }
-            for (mut child, tree) in children {
-                let _ = tree.kill();
-                let _ = child.start_kill();
-                for _ in 0..20 {
-                    if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-            }
+    let (stop, spawned_count) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicUsize::new(0)),
+    );
+    let (worker_stop, worker_count) = (Arc::clone(&stop), Arc::clone(&spawned_count));
+    let mut guard = WorkerGuard(
+        stop,
+        Some(std::thread::spawn(move || {
+            spawn_worker(worker_stop, worker_count)
         })),
-    };
+    );
 
     while spawned_count.load(Ordering::Relaxed) == 0 {
         std::thread::yield_now();
@@ -2324,20 +2305,15 @@ fn process_tree_spawn_respects_fd_allocation_cloexec_lock() {
             let mut fds = [0 as libc::c_int; 2];
             // SAFETY: `fds` holds two descriptors.
             assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
-            // SAFETY: `pipe` returned open descriptors.
-            let rx = unsafe { OwnedFd::from_raw_fd(fds[0]) };
-            // SAFETY: `pipe` returned open descriptors.
-            let tx = unsafe { OwnedFd::from_raw_fd(fds[1]) };
+            // SAFETY: `pipe` returned two new open descriptors.
+            let (rx, tx) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
             std::thread::sleep(std::time::Duration::from_millis(4));
             for fd in [rx.as_raw_fd(), tx.as_raw_fd()] {
                 // SAFETY: `fd` is open.
-                assert_eq!(
-                    unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) },
-                    0
-                );
-                // SAFETY: `fd` is open.
-                let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
-                assert_ne!(flags & libc::FD_CLOEXEC, 0);
+                unsafe {
+                    assert_eq!(libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC), 0);
+                    assert_ne!(libc::fcntl(fd, libc::F_GETFD) & libc::FD_CLOEXEC, 0);
+                }
             }
             (rx, tx)
         };
@@ -2348,15 +2324,92 @@ fn process_tree_spawn_respects_fd_allocation_cloexec_lock() {
             revents: 0,
         };
         // SAFETY: single open `pollfd`.
-        let polled = unsafe { libc::poll(&mut pfd, 1, 200) };
-        assert_eq!(polled, 1, "concurrent child kept pipe write-end open");
+        assert_eq!(
+            unsafe { libc::poll(&mut pfd, 1, 200) },
+            1,
+            "concurrent child kept pipe write-end open"
+        );
         assert_ne!(pfd.revents & libc::POLLHUP, 0);
     }
 
-    guard.stop.store(true, Ordering::Relaxed);
-    if let Some(handle) = guard.handle.take() {
+    guard.0.store(true, Ordering::Relaxed);
+    if let Some(handle) = guard.1.take() {
         handle.join().unwrap();
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn process_tree_spawn_respects_fd_allocation_cloexec_lock() {
+    use std::sync::atomic::Ordering;
+
+    assert_pipe_cloexec_not_inherited_while_spawning(
+        "local::tests::process_tree_spawn_respects_fd_allocation_cloexec_lock",
+        move |worker_stop, worker_count| {
+            block_on(async {
+                let mut children = Vec::new();
+                while !worker_stop.load(Ordering::Relaxed) {
+                    let mut cmd = TokioCommand::new("sh");
+                    cmd.args(["-c", "sleep 0.35"])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null());
+                    if let Ok((child, tree)) = process_tree::spawn(&mut cmd) {
+                        worker_count.fetch_add(1, Ordering::Relaxed);
+                        children.push((child, tree));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+                for (mut child, tree) in children {
+                    let _ = tree.kill();
+                    let _ = child.start_kill();
+                    let _ = child.wait().await;
+                }
+            });
+        },
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn shell_output_with_stdin_respects_fd_allocation_cloexec_lock() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let errors = Arc::new(AtomicUsize::new(0));
+    let worker_errors = Arc::clone(&errors);
+    assert_pipe_cloexec_not_inherited_while_spawning(
+        "local::tests::shell_output_with_stdin_respects_fd_allocation_cloexec_lock",
+        move |worker_stop, worker_count| {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .expect("shell worker runtime");
+            let mut tasks = Vec::new();
+            while !worker_stop.load(Ordering::Relaxed) {
+                let count = Arc::clone(&worker_count);
+                let errs = Arc::clone(&worker_errors);
+                tasks.push(rt.spawn(async move {
+                    let mut cmd = TokioCommand::new("sh");
+                    cmd.args(["-c", "sleep 0.35"]);
+                    count.fetch_add(1, Ordering::Relaxed);
+                    if !matches!(
+                        crate::shell::output_with_stdin(&mut cmd, b"").await,
+                        Ok(out) if out.status.success()
+                    ) {
+                        errs.fetch_add(1, Ordering::Relaxed);
+                    }
+                }));
+                std::thread::sleep(std::time::Duration::from_millis(3));
+            }
+            rt.block_on(async {
+                for task in tasks {
+                    let _ = task.await;
+                }
+            });
+        },
+    );
+    assert_eq!(errors.load(Ordering::Relaxed), 0);
 }
 
 #[cfg(unix)]

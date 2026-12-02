@@ -13,6 +13,8 @@ pub(super) struct MacosPtyStdin {
     master: Arc<OwnedFd>,
     slave_path: CString,
     last_byte: Option<u8>,
+    #[cfg(test)]
+    close_hook: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl MacosPtyStdin {
@@ -32,6 +34,8 @@ impl MacosPtyStdin {
         let master = Arc::clone(&self.master);
         let slave_path = self.slave_path.clone();
         let last_byte = self.last_byte;
+        #[cfg(test)]
+        let close_hook = self.close_hook.clone();
         tokio::task::spawn_blocking(move || {
             // SAFETY: `slave_path` is NUL-terminated; O_NOCTTY avoids acquiring
             // a controlling terminal, O_NONBLOCK avoids blocking if closed and
@@ -49,6 +53,10 @@ impl MacosPtyStdin {
             // SAFETY: `sfd` is a newly opened descriptor owned by this scope.
             // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             let slave = unsafe { OwnedFd::from_raw_fd(sfd) };
+            #[cfg(test)]
+            if let Some(hook) = close_hook {
+                hook();
+            }
             send_silent_pty_eof_fd(master.as_fd(), slave.as_raw_fd(), last_byte)
         })
         .await
@@ -122,6 +130,8 @@ pub(super) fn spawn(
             master: Arc::clone(&master),
             slave_path,
             last_byte: None,
+            #[cfg(test)]
+            close_hook: None,
         })
     };
 
@@ -281,25 +291,32 @@ fn set_termios(slave_fd: RawFd, attrs: &libc::termios) -> io::Result<()> {
     Ok(())
 }
 
+/// Restores `cleared_echo` (`ECHO` / `ECHONL`) onto the live slave termios
+/// after writing `VEOF`, preserving transitions out of canonical mode (`stty
+/// -icanon -echo`) and non-`ECHO` child edits (`stty -echoe`, `VINTR`,
+/// `OPOST`, `ISIG`).
+///
+/// Best-effort POSIX `termios` contract: because `ECHO | ECHONL` must be
+/// cleared briefly across the microsecond `VEOF` write window on the shared
+/// canonical PTY slave (`[ -t 0 ]`) to avoid echoing `^D\x08\x08`, `tcgetattr`
+/// cannot distinguish `ECHO` still being suppressed by us from a concurrent
+/// canonical `stty -echo` inside that EOF write window.
 fn restore_echo_preserving_child_termios(
     slave_fd: RawFd,
-    orig: &libc::termios,
     cleared_echo: libc::tcflag_t,
 ) -> io::Result<()> {
     let mut live = get_termios(slave_fd)?;
-    // Preserve child transitions out of canonical mode or changes to echo-control
-    // flags instead of re-enabling ECHO over live child settings.
-    let echo_related = libc::ECHOE | libc::ECHOK | libc::ECHOCTL | libc::ECHOKE;
-    if (live.c_lflag & libc::ICANON) == 0
-        || (live.c_lflag & echo_related) != (orig.c_lflag & echo_related)
-        || (live.c_lflag & cleared_echo) == cleared_echo
-    {
+    if (live.c_lflag & libc::ICANON) == 0 || (live.c_lflag & cleared_echo) == cleared_echo {
         return Ok(());
     }
     live.c_lflag |= cleared_echo;
     set_termios(slave_fd, &live)
 }
 
+/// Sends canonical `VEOF` to `master` whilst briefly suppressing `ECHO | ECHONL`
+/// on `slave_fd` so `^D\x08\x08` is not echoed, then restores echo under the
+/// best-effort POSIX `termios` contract in
+/// [`restore_echo_preserving_child_termios`].
 fn send_silent_pty_eof_fd(
     master: BorrowedFd<'_>,
     slave_fd: RawFd,
@@ -341,7 +358,7 @@ fn send_silent_pty_eof_with_hook(
     })();
     between_eof_and_restore();
     let restore_result = if cleared_echo != 0 {
-        restore_echo_preserving_child_termios(slave_fd, &orig, cleared_echo)
+        restore_echo_preserving_child_termios(slave_fd, cleared_echo)
     } else {
         Ok(())
     };
