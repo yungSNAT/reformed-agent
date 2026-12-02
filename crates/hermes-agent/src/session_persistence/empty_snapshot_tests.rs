@@ -41,6 +41,54 @@ fn deleting_empty_sessions_keeps_unrecognised_snapshots_and_nonempty_transcripts
     assert!(!store.delete_session_if_empty(" ").unwrap());
 }
 
+#[cfg(unix)]
+#[test]
+fn deleting_empty_sessions_reports_unwritable_snapshot_and_transcript_paths() {
+    let home = tempfile::tempdir().unwrap();
+    let sessions = home.path().join("sessions");
+    let store = SessionPersistence::new(home.path());
+    std::fs::create_dir(&sessions).unwrap();
+    for id in ["snapshot", "transcript"] {
+        store
+            .persist_session(id, &[], None, None, None, None)
+            .unwrap();
+    }
+
+    let snapshot = sessions.join("snapshot.json");
+    let snapshot_data = r#"{"session_info":{"session_id":"snapshot"},"messages":[]}"#;
+    std::fs::write(&snapshot, snapshot_data).unwrap();
+    let transcript = sessions.join("transcript.jsonl");
+    std::fs::write(&transcript, "").unwrap();
+
+    let original = std::fs::metadata(&sessions).unwrap().permissions();
+    let mut read_only = original.clone();
+    read_only.set_readonly(true);
+    std::fs::set_permissions(&sessions, read_only).unwrap();
+    if std::fs::write(sessions.join("probe"), "").is_ok() {
+        std::fs::set_permissions(&sessions, original).unwrap();
+        return;
+    }
+
+    let snapshot_result = store.delete_session_if_empty("snapshot");
+    let transcript_result = store.delete_session_if_empty("transcript");
+    std::fs::set_permissions(&sessions, original).unwrap();
+
+    assert!(matches!(
+        snapshot_result,
+        Err(AgentError::Io(message))
+            if message.starts_with("Failed to remove empty session snapshot")
+                && message.contains(&snapshot.display().to_string())
+    ));
+    assert!(matches!(
+        transcript_result,
+        Err(AgentError::Io(message))
+            if message.starts_with("Failed to remove empty session transcript")
+                && message.contains(&transcript.display().to_string())
+    ));
+    assert_eq!(std::fs::read_to_string(snapshot).unwrap(), snapshot_data);
+    assert!(std::fs::read(transcript).unwrap().is_empty());
+}
+
 #[test]
 fn delete_session_reports_an_unwritable_transcript_path() {
     let home = tempfile::tempdir().unwrap();
@@ -62,6 +110,60 @@ fn delete_session_reports_an_unwritable_transcript_path() {
         b"keep the fixture directory"
     );
     assert!(!store.db_path().exists());
+}
+
+#[test]
+fn refused_session_delete_preserves_messages_child_link_and_transcript() {
+    let home = tempfile::tempdir().unwrap();
+    let store = SessionPersistence::new(home.path());
+    store
+        .persist_session(
+            "parent",
+            &[Message::user("Park survey")],
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    store
+        .persist_session("child", &[], None, None, None, None)
+        .unwrap();
+    let database = rusqlite::Connection::open(store.db_path()).unwrap();
+    database
+        .execute_batch(
+            "UPDATE sessions SET parent_session_id = 'parent' WHERE id = 'child';
+             CREATE TRIGGER refuse_parent_delete BEFORE DELETE ON sessions
+             WHEN OLD.id = 'parent' BEGIN SELECT RAISE(ABORT, 'fixture refused deletion'); END;",
+        )
+        .unwrap();
+    let sessions = home.path().join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let transcript = sessions.join("parent.jsonl");
+    let contents = b"{\"role\":\"user\",\"content\":\"Park survey\"}\n";
+    std::fs::write(&transcript, contents).unwrap();
+
+    assert!(matches!(
+        store.delete_session("parent"),
+        Err(AgentError::Io(message)) if message.contains("fixture refused deletion")
+    ));
+    let message: String = database
+        .query_row(
+            "SELECT content FROM messages WHERE session_id = 'parent'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(message, "Park survey");
+    let parent: String = database
+        .query_row(
+            "SELECT parent_session_id FROM sessions WHERE id = 'child'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(parent, "parent");
+    assert_eq!(std::fs::read(&transcript).unwrap(), contents);
 }
 
 #[test]
