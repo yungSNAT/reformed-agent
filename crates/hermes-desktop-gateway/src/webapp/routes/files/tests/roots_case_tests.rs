@@ -96,7 +96,10 @@ fn macos_apfs_refuses_wrong_case_hermes_and_admits_wrong_case_root() {
 #[test]
 fn tilde_with_extra_leading_slashes_stays_inside_home() {
     let t = tree();
-    let r = Roots::new(&[t.root.clone(), t.outside.clone()], &[t.hermes.clone()]);
+    let r = Roots::new(
+        &[t.root.clone(), t.outside.clone()],
+        std::slice::from_ref(&t.hermes),
+    );
     let via_tilde = resolve("~//proj/src/main.rs", &r, Some(&t.root)).unwrap();
     assert_eq!(via_tilde.path, t.root.join("proj/src/main.rs"));
     assert_eq!(resolve("~///", &r, Some(&t.root)).unwrap().path, t.root);
