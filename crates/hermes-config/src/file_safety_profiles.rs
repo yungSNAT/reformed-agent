@@ -34,16 +34,6 @@ pub(super) trait InstallFs {
 
 pub(super) struct RealInstallFs;
 
-#[cfg(windows)]
-fn is_link_or_reparse(ft: std::fs::FileType) -> bool {
-    !ft.is_file()
-}
-
-#[cfg(not(windows))]
-fn is_link_or_reparse(ft: std::fs::FileType) -> bool {
-    ft.is_symlink()
-}
-
 impl InstallFs for RealInstallFs {
     fn resolve_chain(&mut self, path: &Path, windows: bool) -> (Vec<PathBuf>, bool) {
         resolve_path_chain_for(path, windows)
@@ -57,7 +47,7 @@ impl InstallFs for RealInstallFs {
                     let kind = entry.file_type().map(|ft| {
                         if ft.is_dir() {
                             ProfileEntryKind::Dir
-                        } else if is_link_or_reparse(ft) {
+                        } else if ft.is_symlink() || (cfg!(windows) && !ft.is_file()) {
                             ProfileEntryKind::LinkOrReparse
                         } else {
                             ProfileEntryKind::Other
