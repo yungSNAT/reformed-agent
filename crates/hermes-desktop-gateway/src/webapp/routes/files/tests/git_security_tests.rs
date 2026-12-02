@@ -6,7 +6,7 @@ use hermes_core::git::GitRead;
 
 use super::super::git::{
     git_pathspecs, git_pathspecs_with, hidden_repo_path_with, numstat_counts, open_repo, repo_dir,
-    repo_status_pinned, rev_parse_args, untracked_lines_with, STATUS_ARGS,
+    repo_status, repo_status_pinned, rev_parse_args, untracked_lines_with, STATUS_ARGS,
 };
 use super::super::roots::{detect_refused_case_sensitivity, Roots};
 use super::{at, commit_all, roots, run, status_at, tree};

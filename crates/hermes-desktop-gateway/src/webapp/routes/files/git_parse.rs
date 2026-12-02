@@ -1,6 +1,8 @@
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 
 use serde_json::{json, Value};
 
@@ -157,7 +159,9 @@ fn field_token(rec: &[u8], n: usize) -> String {
 }
 
 /// `(tag, xy, path, orig_path)` per changed file of porcelain v2 `-z` output.
-pub(crate) fn walk_entries(raw: &[u8]) -> Vec<(char, String, Vec<u8>, Option<Vec<u8>>)> {
+pub(crate) type StatusEntry = (char, String, Vec<u8>, Option<Vec<u8>>);
+
+pub(crate) fn walk_entries(raw: &[u8]) -> Vec<StatusEntry> {
     let mut out = Vec::new();
     let mut records = raw.split(|&b| b == b'\0');
     while let Some(rec) = records.next() {

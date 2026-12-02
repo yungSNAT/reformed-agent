@@ -3,7 +3,9 @@ use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
+#[cfg(any(target_os = "linux", test))]
 use super::fs::open_dir_walk;
+#[cfg(target_os = "linux")]
 use super::roots::{stat_id, DevIno};
 
 #[cfg(target_os = "linux")]

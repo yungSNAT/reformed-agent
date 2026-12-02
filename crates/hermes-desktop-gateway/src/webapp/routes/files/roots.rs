@@ -13,10 +13,10 @@ pub(crate) use super::roots_case::detect_refused_case_sensitivity;
 pub(crate) use super::roots_case::{detect_case_sensitivity, relative_under, same_root_prefix};
 pub(crate) use super::roots_refused::{
     any_ancestor_refused_id, blocked_entry, is_refused_dev_ino, is_refused_entry,
-    normalize_refused, trace_path, unresolved_refusal_mode, NormalizedRefused,
+    normalize_refused, unresolved_refusal_mode, NormalizedRefused,
 };
 #[cfg(test)]
-pub(crate) use super::roots_refused::{blocked_with, unresolved_refusal_with};
+pub(crate) use super::roots_refused::{blocked_with, trace_path, unresolved_refusal_with};
 use crate::webapp::api::{ApiError, Caller};
 
 pub(crate) type DevIno = (i128, i128);
@@ -310,7 +310,7 @@ pub(crate) fn resolve_with(
     resolve_with_mode(raw, roots, home, Some(case_insensitive))
 }
 
-fn select_allowed_root<'a>(
+pub(crate) fn select_allowed_root<'a>(
     path: &Path,
     roots: &'a Roots,
     case_override: Option<bool>,
@@ -350,7 +350,8 @@ fn resolve_with_mode(
     }
     let root = select_allowed_root(&path, roots, case_override).ok_or(Refusal::Outside)?;
     let icase = case_override.unwrap_or(root.case_insensitive);
-    if blocked_entry(&path, &roots.refused, case_override)
+    let refused_case = case_override.or_else(|| icase.then_some(true));
+    if blocked_entry(&path, &roots.refused, refused_case)
         || any_ancestor_refused_id(&path, Some(&root.path), &roots.refused)
     {
         return Err(Refusal::Sensitive);

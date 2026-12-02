@@ -3,7 +3,9 @@ use std::path::{Component, Path, PathBuf};
 
 use rustix::fs::{AtFlags, CWD};
 
-use super::roots::{io_refusal, sensitive, stat_id, DevIno, Refusal, RefusedEntry, Roots};
+use super::roots::{
+    io_refusal, select_allowed_root, sensitive, stat_id, DevIno, Refusal, RefusedEntry, Roots,
+};
 use super::roots_case::same_root_prefix;
 
 const MAX_LINK_HOPS: usize = 40;
@@ -260,14 +262,10 @@ pub(crate) fn unresolved_refusal_mode(
         || any_ancestor_refused_id(&traced, None, &roots.refused)
     {
         Refusal::Sensitive
-    } else if roots.allowed.iter().any(|r| {
-        same_root_prefix(
-            &traced,
-            &r.path,
-            case_override.unwrap_or(r.case_insensitive),
-        )
-    }) {
-        if blocked_entry(&traced, &roots.refused, case_override) {
+    } else if let Some(root) = select_allowed_root(&traced, roots, case_override) {
+        let icase = case_override.unwrap_or(root.case_insensitive);
+        let refused_case = case_override.or_else(|| icase.then_some(true));
+        if blocked_entry(&traced, &roots.refused, refused_case) {
             Refusal::Sensitive
         } else {
             io_refusal(err)

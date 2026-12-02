@@ -137,7 +137,7 @@ fn swapping_a_root_to_slash_during_or_after_validation_cannot_escape() {
         resolve("/etc/passwd", &r, Some(&t.root)).unwrap_err(),
         Refusal::Outside
     );
-    assert_eq!(open_resolved(&before).unwrap_err(), Refusal::Outside);
+    assert_eq!(open_resolved(&before).err(), Some(Refusal::Outside));
 }
 
 #[test]

@@ -10,14 +10,14 @@ use rustix::fs::OFlags;
 use serde_json::{json, Value};
 
 use super::fs::{fd_real_path, open_resolved, openat, read_capped, Opened};
+pub(crate) use super::git_parse::classify;
 use super::git_parse::{
-    classify, filter_status_entries, git_pathspecs_entries, numstat_counts_bytes,
-    parse_branch_headers, with_pathspecs,
+    filter_status_entries, git_pathspecs_entries, numstat_counts_bytes, parse_branch_headers,
+    with_pathspecs,
 };
 #[cfg(test)]
 pub(crate) use super::git_parse::{
-    classify, git_pathspecs, git_pathspecs_with, hidden_repo_path_with, numstat_counts,
-    walk_entries,
+    git_pathspecs, git_pathspecs_with, hidden_repo_path_with, numstat_counts, walk_entries,
 };
 use super::git_sandbox::{build_sandboxed_command, lazy_fetch_mode, run_git_capped, SandboxedGit};
 use super::git_validate::{discover_repo, read_commondir_bytes, validate_git_metadata};
@@ -180,9 +180,7 @@ pub(crate) struct PinnedRepo {
     pub(crate) case_insensitive: bool,
     pub(crate) top: PathBuf,
     pub(crate) top_fd: OwnedFd,
-    pub(crate) git_dir: PathBuf,
     pub(crate) git_dir_fd: OwnedFd,
-    pub(crate) common_dir: PathBuf,
     pub(crate) common_dir_fd: OwnedFd,
     guard: LazyFetchGuard,
     refused: Vec<RefusedEntry>,
@@ -264,9 +262,7 @@ pub(crate) fn open_repo(dir: &RepoDir, refused: &[RefusedEntry]) -> Option<Pinne
         case_insensitive: dir.resolved.case_insensitive,
         top: disc.top,
         top_fd: disc.top_fd,
-        git_dir: disc.git_dir,
         git_dir_fd: disc.git_dir_fd,
-        common_dir: disc.common_dir,
         common_dir_fd: disc.common_dir_fd,
         guard,
         refused: refused.to_vec(),

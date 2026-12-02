@@ -15,9 +15,7 @@ pub(crate) const GITFILE_MAX_BYTES: u64 = 4096;
 pub(crate) struct DiscoveredRepo {
     pub(crate) top: PathBuf,
     pub(crate) top_fd: OwnedFd,
-    pub(crate) git_dir: PathBuf,
     pub(crate) git_dir_fd: OwnedFd,
-    pub(crate) common_dir: PathBuf,
     pub(crate) common_dir_fd: OwnedFd,
 }
 
@@ -159,14 +157,12 @@ fn open_found_repo(
         FileType::RegularFile => open_dot_git_file(&top_fd, &top, &dot_git_st, dir, refused)?,
         _ => return None,
     };
-    let (common_dir, common_dir_fd) = resolve_commondir(&git_dir_fd, &git_dir, dir, refused)?;
+    let common_dir_fd = resolve_commondir(&git_dir_fd, &git_dir, dir, refused)?;
     validate_git_metadata(&git_dir_fd, &common_dir_fd, has_no_lazy_fetch)?;
     Some(DiscoveredRepo {
         top,
         top_fd,
-        git_dir,
         git_dir_fd,
-        common_dir,
         common_dir_fd,
     })
 }
@@ -225,24 +221,21 @@ fn resolve_commondir(
     git_dir: &Path,
     dir: &RepoDir,
     refused: &[RefusedEntry],
-) -> Option<(PathBuf, OwnedFd)> {
+) -> Option<OwnedFd> {
     match openat(
         git_dir_fd,
         OsStr::new("commondir"),
         OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY,
     ) {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            let fd = openat(
-                git_dir_fd,
-                OsStr::new("."),
-                OFlags::RDONLY | OFlags::DIRECTORY,
-            )
-            .ok()?;
-            Some((git_dir.to_path_buf(), fd))
-        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => openat(
+            git_dir_fd,
+            OsStr::new("."),
+            OFlags::RDONLY | OFlags::DIRECTORY,
+        )
+        .ok(),
         Ok(fd) => {
             let target = read_commondir_bytes(fd)?;
-            resolve_pinned_dir(git_dir, &target, dir, refused)
+            resolve_pinned_dir(git_dir, &target, dir, refused).map(|(_, common_fd)| common_fd)
         }
         Err(_) => None,
     }
