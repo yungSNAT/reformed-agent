@@ -1,14 +1,21 @@
 //! Profile home discovery and fail-closed matching for unreadable `profiles/` directories.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::path_guard::{
-    is_nt_namespace_or_remote_unc, normalize_path_lexical, push_unique, resolve_for,
-    resolve_path_chain_for,
+    abs_for, is_nt_namespace_or_remote_unc, normalize_path_lexical, push_unique,
+    resolve_path_chain_budgeted_with, resolve_path_chain_for, ChainIo,
 };
 use super::{
     deny_key, fold, home_path, matches_any_base, ReadSafetyGuard, CREDENTIAL_DIRS, CREDENTIAL_FILES,
 };
+
+pub(super) struct ResolveBudget<'a, 'b> {
+    pub hops_left: &'a mut usize,
+    pub link_cache: &'a mut HashMap<PathBuf, PathBuf>,
+    pub io: &'a mut ChainIo<'b>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ProfileEntryKind {
@@ -72,17 +79,39 @@ impl ReadSafetyGuard {
         &self,
         candidates: &[PathBuf],
         traversed_symlinks: &[PathBuf],
-    ) -> (bool, Vec<String>) {
+        hops_left: &mut usize,
+        link_cache: &mut HashMap<PathBuf, PathBuf>,
+    ) -> (bool, Vec<String>, bool) {
+        let mut io = ChainIo::Real;
+        let mut budget = ResolveBudget {
+            hops_left,
+            link_cache,
+            io: &mut io,
+        };
+        self.matches_unreadable_profile_with(candidates, traversed_symlinks, &mut budget)
+    }
+
+    pub(super) fn matches_unreadable_profile_with(
+        &self,
+        candidates: &[PathBuf],
+        traversed_symlinks: &[PathBuf],
+        budget: &mut ResolveBudget<'_, '_>,
+    ) -> (bool, Vec<String>, bool) {
         if self.unreadable_profile_roots.is_empty() {
-            return (false, Vec::new());
+            return (false, Vec::new(), false);
         }
         if candidates.iter().any(|candidate| {
             let key = deny_key(candidate, self.windows, self.fold_case);
             is_under_unreadable_profile_root(&key, &self.unreadable_profile_roots, self.windows)
+                || matches_any_credential_store_path(&key, self.windows)
         }) {
-            return (true, Vec::new());
+            return (true, Vec::new(), false);
         }
-        let bases = self.collect_unreadable_profile_bases(traversed_symlinks);
+        let (bases, hit_limit) =
+            self.collect_unreadable_profile_bases_with(traversed_symlinks, budget);
+        if hit_limit {
+            return (false, Vec::new(), true);
+        }
         let matched = !bases.is_empty()
             && candidates.iter().any(|candidate| {
                 matches_any_base(
@@ -91,39 +120,64 @@ impl ReadSafetyGuard {
                     self.windows,
                 )
             });
-        (matched, bases)
+        (matched, bases, false)
     }
 
-    fn collect_unreadable_profile_bases(&self, traversed_symlinks: &[PathBuf]) -> Vec<String> {
+    fn collect_unreadable_profile_bases_with(
+        &self,
+        traversed_symlinks: &[PathBuf],
+        budget: &mut ResolveBudget<'_, '_>,
+    ) -> (Vec<String>, bool) {
         if self.unreadable_profile_roots.is_empty() || traversed_symlinks.is_empty() {
-            return Vec::new();
+            return (Vec::new(), false);
         }
         let mut bases = Vec::new();
+        let mut seen = HashSet::new();
         for link in traversed_symlinks {
+            if !seen.insert(link) {
+                continue;
+            }
             let key = deny_key(link, self.windows, self.fold_case);
             let Some(rest) =
                 unreadable_profile_rel(&key, &self.unreadable_profile_roots, self.windows)
             else {
                 continue;
             };
-            let (chain, hit_limit) = resolve_path_chain_for(link, self.windows);
-            if chain_has_unsafe_target(&chain, hit_limit, self.windows) {
+            let (chain, _, hit_limit) = resolve_path_chain_budgeted_with(
+                link,
+                self.windows,
+                budget.hops_left,
+                budget.link_cache,
+                budget.io,
+            );
+            if hit_limit {
+                return (Vec::new(), true);
+            }
+            if chain_has_unsafe_target(&chain, false, self.windows) {
                 continue;
             }
             let target = chain
                 .last()
-                .expect("resolve_path_chain_for returns at least one path");
-            self.push_profile_link_bases(rest, target, &mut bases);
+                .expect("resolve_path_chain_budgeted_with returns at least one path");
+            if self.push_profile_link_bases_with(rest, target, &mut bases, budget) {
+                return (Vec::new(), true);
+            }
         }
-        bases
+        (bases, false)
     }
 
-    fn push_profile_link_bases(&self, rest: &str, target: &Path, bases: &mut Vec<String>) {
+    fn push_profile_link_bases_with(
+        &self,
+        rest: &str,
+        target: &Path,
+        bases: &mut Vec<String>,
+        budget: &mut ResolveBudget<'_, '_>,
+    ) -> bool {
         let sep = if self.windows { '\\' } else { '/' };
         let prefix = if let Some((_, rel)) = rest.split_once(sep) {
             if matches_credential_rel(rel, sep) {
                 bases.push(deny_key(target, self.windows, self.fold_case));
-                return;
+                return false;
             }
             Some(rel)
         } else {
@@ -136,9 +190,21 @@ impl ReadSafetyGuard {
             }) else {
                 continue;
             };
-            let resolved = resolve_for(&home_path(target, rel), self.windows);
-            bases.push(deny_key(&resolved, self.windows, self.fold_case));
+            let candidate = home_path(target, rel);
+            let (chain, _, hit_limit) = resolve_path_chain_budgeted_with(
+                &candidate,
+                self.windows,
+                budget.hops_left,
+                budget.link_cache,
+                budget.io,
+            );
+            if hit_limit {
+                return true;
+            }
+            let resolved = chain.last().unwrap_or(&candidate);
+            bases.push(deny_key(resolved, self.windows, self.fold_case));
         }
+        false
     }
 }
 
@@ -184,6 +250,39 @@ fn credential_suffix<'a>(name: &'a str, prefix: &str, sep: char) -> Option<&'a s
     Some(rem)
 }
 
+fn slash_pattern_len(pat: &str) -> usize {
+    pat.bytes().filter(|&b| b == b'/').count() + 1
+}
+
+/// Check whether `key` (already normalized and case-folded per `ReadSafetyGuard`)
+/// names a Hermes credential file (as trailing path component(s)) or falls under
+/// a Hermes credential directory (as a segment sequence at or above the path).
+pub(super) fn matches_any_credential_store_path(key: &str, windows: bool) -> bool {
+    let segments: Vec<&str> = key
+        .split(|c| c == '/' || (windows && c == '\\'))
+        .filter(|s| !s.is_empty())
+        .collect();
+    if segments.is_empty() {
+        return false;
+    }
+    if CREDENTIAL_FILES.iter().any(|entry| {
+        let n = slash_pattern_len(entry);
+        segments.len() >= n
+            && segments[segments.len() - n..]
+                .iter()
+                .copied()
+                .eq(entry.split('/'))
+    }) {
+        return true;
+    }
+    CREDENTIAL_DIRS.iter().any(|entry| {
+        let n = slash_pattern_len(entry);
+        segments
+            .windows(n)
+            .any(|window| window.iter().copied().eq(entry.split('/')))
+    })
+}
+
 pub(super) fn is_under_unreadable_profile_root(
     target: &str,
     unreadable_roots: &[String],
@@ -204,22 +303,72 @@ fn chain_has_unsafe_target(chain: &[PathBuf], hit_hop_limit: bool, windows: bool
             .any(|hop| is_nt_namespace_or_remote_unc(&hop.to_string_lossy(), windows))
 }
 
-fn install_root_for(spelt: &Path, fold_case: bool) -> &Path {
-    match spelt.parent() {
-        Some(parent)
-            if parent.file_name().is_some_and(|name| {
-                let name = name.to_string_lossy();
-                if fold_case {
-                    fold(&name) == "profiles"
-                } else {
-                    name == "profiles"
-                }
-            }) =>
-        {
-            parent.parent().unwrap_or(parent)
-        }
-        _ => spelt,
+fn is_profiles_dir_name(name: &str, fold_case: bool) -> bool {
+    if fold_case {
+        fold(name) == "profiles"
+    } else {
+        name == "profiles"
     }
+}
+
+fn split_parent_and_name(path: &Path, windows: bool) -> Option<(PathBuf, String)> {
+    let text = path.to_string_lossy();
+    if !windows || !text.contains('\\') {
+        let parent = path.parent()?.to_path_buf();
+        let name = path.file_name()?.to_string_lossy().into_owned();
+        return Some((parent, name));
+    }
+    let trimmed = text.trim_end_matches(['\\', '/']);
+    let (parent, name) = trimmed.rsplit_once(['\\', '/'])?;
+    if name.is_empty() {
+        return None;
+    }
+    let parent = if parent.ends_with(':') {
+        format!("{parent}\\")
+    } else if parent.is_empty() {
+        "\\".to_string()
+    } else {
+        parent.to_string()
+    };
+    Some((PathBuf::from(parent), name.to_string()))
+}
+
+fn join_child(base: &Path, child: &str, windows: bool) -> PathBuf {
+    let text = base.to_string_lossy();
+    if windows && text.contains('\\') {
+        let trimmed = text.trim_end_matches(['\\', '/']);
+        PathBuf::from(format!("{trimmed}\\{child}"))
+    } else {
+        base.join(child)
+    }
+}
+
+fn discover_install_root(
+    spelt: &Path,
+    windows: bool,
+    fold_case: bool,
+    fs: &mut dyn InstallFs,
+) -> PathBuf {
+    let Some((parent, _)) = split_parent_and_name(spelt, windows) else {
+        return spelt.to_path_buf();
+    };
+    if let Some((grandparent, parent_name)) = split_parent_and_name(&parent, windows) {
+        if is_profiles_dir_name(&parent_name, fold_case) {
+            return grandparent;
+        }
+    }
+    let (parent_chain, _) = fs.resolve_chain(&parent, windows);
+    for hop in &parent_chain {
+        if is_nt_namespace_or_remote_unc(&hop.to_string_lossy(), windows) {
+            break;
+        }
+        if let Some((root, name)) = split_parent_and_name(hop, windows) {
+            if is_profiles_dir_name(&name, fold_case) {
+                return root;
+            }
+        }
+    }
+    spelt.to_path_buf()
 }
 
 fn record_unreadable_profiles(
@@ -280,8 +429,8 @@ fn scan_profiles_dir(
     fs: &mut dyn InstallFs,
     homes: &mut Vec<PathBuf>,
 ) -> Vec<PathBuf> {
-    let profiles_dir = root.join("profiles");
-    let resolved_profiles_dir = resolved_root.join("profiles");
+    let profiles_dir = join_child(root, "profiles", windows);
+    let resolved_profiles_dir = join_child(resolved_root, "profiles", windows);
     let mut unreadable_roots = Vec::new();
     let (profiles_chain, profiles_hit_limit) = fs.resolve_chain(&profiles_dir, windows);
     if chain_has_unsafe_target(&profiles_chain, profiles_hit_limit, windows) {
@@ -339,13 +488,17 @@ pub(super) fn install_homes_with(
         push_unique(&mut homes, hermes_home.to_path_buf());
         return (homes, Vec::new());
     }
-    let spelt = normalize_path_lexical(
-        &std::path::absolute(hermes_home).unwrap_or_else(|_| hermes_home.to_path_buf()),
-    );
-    let root = install_root_for(&spelt, fold_case);
-    let resolved_root = resolve_for(root, windows);
-    push_unique(&mut homes, resolve_for(hermes_home, windows));
+    let spelt = normalize_path_lexical(&abs_for(hermes_home, windows));
+    let root = discover_install_root(&spelt, windows, fold_case, fs);
+    let (root_chain, _) = fs.resolve_chain(&root, windows);
+    let resolved_root = root_chain.last().cloned().unwrap_or_else(|| root.clone());
+    let (home_chain, _) = fs.resolve_chain(hermes_home, windows);
+    let resolved_home = home_chain
+        .last()
+        .cloned()
+        .unwrap_or_else(|| hermes_home.to_path_buf());
+    push_unique(&mut homes, resolved_home);
     push_unique(&mut homes, resolved_root.clone());
-    let unreadable_roots = scan_profiles_dir(root, &resolved_root, windows, fs, &mut homes);
+    let unreadable_roots = scan_profiles_dir(&root, &resolved_root, windows, fs, &mut homes);
     (homes, unreadable_roots)
 }

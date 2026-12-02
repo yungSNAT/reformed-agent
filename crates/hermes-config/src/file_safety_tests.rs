@@ -2,6 +2,8 @@
 
 use super::*;
 
+#[path = "file_safety_profile_budget_tests.rs"]
+mod profile_budget_tests;
 #[path = "file_safety_profile_perm_tests.rs"]
 mod profile_perm_tests;
 #[path = "file_safety_profile_tests.rs"]

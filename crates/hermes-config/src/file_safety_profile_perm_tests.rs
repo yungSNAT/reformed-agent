@@ -151,103 +151,195 @@ fn chmod_execute_only_and_unlistable_profiles_still_protect_sibling_credentials(
     }
 
     let canonical_profiles = std::fs::canonicalize(&profiles).expect("canonical profiles");
+    let canonical_linked = std::fs::canonicalize(&linked_target).expect("canonical linked");
     for guard in [&guard_0111, &guard_0444] {
-        for base in ["sibling", "sym-sibling"] {
-            for rel in ["auth.json", "mcp_auth.json", "auth/tokens.json"] {
-                let err = guard
-                    .read_block_error(&profiles.join(base).join(rel))
-                    .unwrap_or_else(|| panic!("{base}/{rel} must be denied"));
-                assert!(err.contains("credential store"), "{base}/{rel}: {err}");
-            }
-            assert_eq!(
-                guard.read_block_error(&profiles.join(base).join("notes.txt")),
-                None
-            );
-        }
-        for rel in [
-            "auth.json",
-            "mcp_auth.json",
-            "hub_token",
-            "vault/secret.txt",
-            "auth/tokens.json",
-        ] {
-            for escaped in [
-                profiles.join("sym-sibling/../linked-profile").join(rel),
-                profiles.join("sym-sibling/./../linked-profile").join(rel),
-            ] {
-                let err = guard
-                    .read_block_error(&escaped)
-                    .unwrap_or_else(|| panic!("{} must be denied", escaped.display()));
-                assert!(
-                    err.contains("credential store"),
-                    "{}: {err}",
-                    escaped.display()
-                );
-            }
-        }
-        for allowed in [
-            profiles.join("sym-sibling/../linked-profile/notes.txt"),
-            profiles.join("sym-sibling/../unrelated/public.txt"),
-            profiles.join("sym-sibling/../unrelated/auth.json"),
-            nested_sibling.join("platforms/../sibling-platforms-target/notes.txt"),
-            nested_sibling.join("notes-link/../sibling-notes-target/ok.txt"),
-            nested_sibling.join("vault/../unrelated/public.txt"),
-        ] {
-            assert_eq!(
-                guard.read_block_error(&allowed),
-                None,
-                "{} must stay readable",
-                allowed.display()
-            );
-        }
-        for escaped_nested in [
-            nested_sibling.join("vault/../sibling-vault-target/secret.txt"),
-            nested_sibling.join("platforms/../sibling-platforms-target/pairing/secret.txt"),
-        ] {
-            let err = guard
-                .read_block_error(&escaped_nested)
-                .unwrap_or_else(|| panic!("{} must be denied", escaped_nested.display()));
-            assert!(err.contains("credential store"), "{err}");
-        }
-        assert!(guard
-            .read_block_error(&profiles.join("nt-sibling/../public.txt"))
-            .is_some_and(|e| e.contains("NT or device namespace")));
-        assert!(guard
-            .read_block_error(&profiles.join("hop-sibling/../linked-profile/auth.json"))
-            .is_some_and(|e| e.contains("symlink resolution limit")));
-        let (dir_err, _, empty_bases) = guard.check_read_dir(&profiles.join("sym-sibling/vault"));
-        assert!(dir_err.is_some_and(|e| e.contains("credential store")));
-        assert!(empty_bases.is_empty());
-        let (sym_dir_err, _, sym_bases) = guard.check_read_dir(&profiles.join("sym-sibling/."));
-        assert_eq!(sym_dir_err, None);
-        let canonical_linked = std::fs::canonicalize(&linked_target).expect("canonical linked");
-        assert!(guard.is_resolved_entry_blocked_with(
-            &canonical_linked.join("mcp_auth.json"),
-            false,
-            &sym_bases
-        ));
-        assert!(guard.is_resolved_entry_blocked_with(
-            &canonical_linked.join("vault"),
-            true,
-            &sym_bases
-        ));
-        assert!(!guard.is_resolved_entry_blocked_with(
-            &canonical_linked.join("notes.txt"),
-            false,
-            &sym_bases
-        ));
-        assert!(guard
-            .read_block_error(&profiles.join("nt-sibling/auth.json"))
-            .is_some_and(|e| e.contains("NT or device namespace")));
-        assert!(guard
-            .read_block_error(&profiles.join("hop-sibling/auth.json"))
-            .is_some_and(|e| e.contains("symlink resolution limit")));
-        assert!(
-            guard.is_resolved_entry_blocked(&canonical_profiles.join("sibling/auth.json"), false)
+        assert_unreadable_profile_traversal_and_direct_access(
+            guard,
+            &profiles,
+            &nested_sibling,
+            &linked_target,
+            &unrelated,
+            &canonical_profiles,
+            &canonical_linked,
         );
-        assert!(
-            !guard.is_resolved_entry_blocked(&canonical_profiles.join("sibling/notes.txt"), false)
-        );
-        assert!(!guard.is_resolved_entry_blocked(&canonical_profiles.join("sibling"), true));
     }
+}
+
+#[cfg(unix)]
+fn assert_perm_denied(guard: &ReadSafetyGuard, path: &Path, expected: &str) {
+    let err = guard
+        .read_block_error(path)
+        .unwrap_or_else(|| panic!("{} must be denied", path.display()));
+    assert!(err.contains(expected), "{}: {err}", path.display());
+}
+
+#[cfg(unix)]
+fn assert_unreadable_profile_reads(
+    guard: &ReadSafetyGuard,
+    profiles: &Path,
+    nested_sibling: &Path,
+    linked_target: &Path,
+    unrelated: &Path,
+) {
+    for base in ["sibling", "sym-sibling"] {
+        for rel in ["auth.json", "mcp_auth.json", "auth/tokens.json"] {
+            assert_perm_denied(guard, &profiles.join(base).join(rel), "credential store");
+        }
+        assert_eq!(
+            guard.read_block_error(&profiles.join(base).join("notes.txt")),
+            None
+        );
+    }
+    for rel in [
+        "auth.json",
+        "mcp_auth.json",
+        "hub_token",
+        "vault/secret.txt",
+        "vault",
+        "auth/tokens.json",
+    ] {
+        assert_perm_denied(guard, &linked_target.join(rel), "credential store");
+        if rel != "vault" {
+            for escaped in [
+                "sym-sibling/../linked-profile",
+                "sym-sibling/./../linked-profile",
+            ] {
+                assert_perm_denied(guard, &profiles.join(escaped).join(rel), "credential store");
+            }
+        }
+    }
+    // Fail-closed: unreadable profiles/ hides any external symlink target, so
+    // credential names anywhere on disk stay denied whilst notes stay readable.
+    assert_perm_denied(
+        guard,
+        &profiles.join("sym-sibling/../unrelated/auth.json"),
+        "credential store",
+    );
+    assert_perm_denied(guard, &unrelated.join("auth.json"), "credential store");
+    for allowed in [
+        linked_target.join("notes.txt"),
+        unrelated.join("public.txt"),
+        profiles.join("sym-sibling/../linked-profile/notes.txt"),
+        profiles.join("sym-sibling/../unrelated/public.txt"),
+        nested_sibling.join("platforms/../sibling-platforms-target/notes.txt"),
+        nested_sibling.join("notes-link/../sibling-notes-target/ok.txt"),
+        nested_sibling.join("vault/../unrelated/public.txt"),
+    ] {
+        assert_eq!(
+            guard.read_block_error(&allowed),
+            None,
+            "{} must stay readable",
+            allowed.display()
+        );
+    }
+}
+
+#[cfg(unix)]
+fn assert_unreadable_profile_traversal_and_direct_access(
+    guard: &ReadSafetyGuard,
+    profiles: &Path,
+    nested_sibling: &Path,
+    linked_target: &Path,
+    unrelated: &Path,
+    canonical_profiles: &Path,
+    canonical_linked: &Path,
+) {
+    assert_unreadable_profile_reads(guard, profiles, nested_sibling, linked_target, unrelated);
+    for (path, expected) in [
+        (
+            nested_sibling.join("vault/../sibling-vault-target/secret.txt"),
+            "credential store",
+        ),
+        (
+            nested_sibling.join("platforms/../sibling-platforms-target/pairing/secret.txt"),
+            "credential store",
+        ),
+        (
+            profiles.join("nt-sibling/../public.txt"),
+            "NT or device namespace",
+        ),
+        (
+            profiles.join("nt-sibling/auth.json"),
+            "NT or device namespace",
+        ),
+        (
+            profiles.join("hop-sibling/../linked-profile/auth.json"),
+            "symlink resolution limit",
+        ),
+        (
+            profiles.join("hop-sibling/auth.json"),
+            "symlink resolution limit",
+        ),
+    ] {
+        assert_perm_denied(guard, &path, expected);
+    }
+    let (dir_err, _, empty_bases) = guard.check_read_dir(&profiles.join("sym-sibling/vault"));
+    assert!(dir_err.is_some_and(|e| e.contains("credential store")));
+    assert!(empty_bases.is_empty());
+    let (sym_dir_err, _, sym_bases) = guard.check_read_dir(&profiles.join("sym-sibling/."));
+    assert_eq!(sym_dir_err, None);
+    for (entry, is_dir) in [
+        (canonical_linked.join("auth.json"), false),
+        (canonical_linked.join("mcp_auth.json"), false),
+        (canonical_linked.join("hub_token"), false),
+        (canonical_linked.join("vault/secret.txt"), false),
+        (canonical_linked.join("vault"), true),
+        (canonical_profiles.join("sibling/auth.json"), false),
+    ] {
+        assert!(guard.is_resolved_entry_blocked_with(&entry, is_dir, &sym_bases));
+        assert!(guard.is_resolved_entry_blocked(&entry, is_dir));
+    }
+    assert!(!guard.is_resolved_entry_blocked_with(
+        &canonical_linked.join("notes.txt"),
+        false,
+        &sym_bases
+    ));
+    assert!(!guard.is_resolved_entry_blocked(&canonical_linked.join("notes.txt"), false));
+    assert!(!guard.is_resolved_entry_blocked(&canonical_profiles.join("sibling/notes.txt"), false));
+    assert!(!guard.is_resolved_entry_blocked(&canonical_profiles.join("sibling"), true));
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_profile_shared_hop_budget_allows_40_and_blocks_over_64() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fx = fixture();
+    let profiles = fx.home.join("profiles");
+    let active = profiles.join("active");
+    let linked = fx.outside.join("linked");
+    let real_vault = fx.outside.join("real-vault");
+    std::fs::create_dir_all(&active).expect("active");
+    std::fs::create_dir_all(&linked).expect("linked");
+    std::fs::create_dir_all(&real_vault).expect("real_vault");
+    touch(&linked.join("notes.txt"));
+
+    let mut hop = linked.clone();
+    for idx in 0..40 {
+        let next = profiles.join(format!("chain-{idx}"));
+        std::os::unix::fs::symlink(&hop, &next).expect("profile chain");
+        hop = next;
+    }
+
+    std::fs::set_permissions(&profiles, std::fs::Permissions::from_mode(0o111))
+        .expect("chmod 0111");
+    let unlistable = std::fs::read_dir(&profiles).is_err();
+    let guard = ReadSafetyGuard::for_home(&active, false, false);
+    std::fs::set_permissions(&profiles, std::fs::Permissions::from_mode(0o755)).expect("restore");
+    if !unlistable {
+        return;
+    }
+    assert_eq!(guard.read_block_error(&hop.join("notes.txt")), None);
+
+    let mut vault_hop = real_vault;
+    for idx in 0..30 {
+        let next = fx.outside.join(format!("vault-hop-{idx}"));
+        std::os::unix::fs::symlink(&vault_hop, &next).expect("vault chain");
+        vault_hop = next;
+    }
+    std::os::unix::fs::symlink(&vault_hop, linked.join("vault")).expect("linked vault");
+    let err = guard
+        .read_block_error(&hop.join("notes.txt"))
+        .expect("40 + 30 symlinks across request must hit 64-hop limit");
+    assert!(err.contains("symlink resolution limit"), "{err}");
 }

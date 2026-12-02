@@ -127,17 +127,17 @@ fn install_homes_folds_profiles_directory_name_only_when_case_insensitive() {
     assert_eq!(read_block_error_in(&root_auth, &active, false, false), None);
 }
 
-struct MockInstallFs {
-    chains: std::collections::HashMap<PathBuf, (Vec<PathBuf>, bool)>,
-    dirs: std::collections::HashMap<PathBuf, std::io::Result<Vec<ProfileDirEntry>>>,
-    is_dirs: std::collections::HashMap<PathBuf, std::io::Result<bool>>,
-    resolve_probes: Vec<PathBuf>,
-    read_dir_probes: Vec<PathBuf>,
-    is_dir_probes: Vec<PathBuf>,
+pub(super) struct MockInstallFs {
+    pub(super) chains: std::collections::HashMap<PathBuf, (Vec<PathBuf>, bool)>,
+    pub(super) dirs: std::collections::HashMap<PathBuf, std::io::Result<Vec<ProfileDirEntry>>>,
+    pub(super) is_dirs: std::collections::HashMap<PathBuf, std::io::Result<bool>>,
+    pub(super) resolve_probes: Vec<PathBuf>,
+    pub(super) read_dir_probes: Vec<PathBuf>,
+    pub(super) is_dir_probes: Vec<PathBuf>,
 }
 
 impl MockInstallFs {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             chains: std::collections::HashMap::new(),
             dirs: std::collections::HashMap::new(),
@@ -337,4 +337,80 @@ fn unreadable_profile_errors_fail_closed_deterministically() {
         not_dir_guard.read_block_error(&profiles.join("sibling").join("auth.json")),
         None
     );
+}
+
+fn mock_short_profiles_fs() -> MockInstallFs {
+    let short_profiles = PathBuf::from(r"C:\install\PROFIL~1");
+    let profiles = PathBuf::from(r"C:\install\profiles");
+    let home = PathBuf::from(r"C:\install\PROFIL~1\work");
+    let ext_work = PathBuf::from(r"D:\ext\work");
+    let other = PathBuf::from(r"C:\install\profiles\other");
+    let mut fs = MockInstallFs::new();
+    fs.chains.insert(
+        short_profiles.clone(),
+        (vec![short_profiles, profiles.clone()], false),
+    );
+    fs.chains
+        .insert(home.clone(), (vec![home, ext_work], false));
+    fs.chains.insert(
+        PathBuf::from(r"C:\install"),
+        (vec![PathBuf::from(r"C:\install")], false),
+    );
+    fs.chains
+        .insert(profiles.clone(), (vec![profiles.clone()], false));
+    fs.chains
+        .insert(other.clone(), (vec![other.clone()], false));
+    fs.dirs.insert(
+        profiles,
+        Ok(vec![Ok((other.clone(), Ok(ProfileEntryKind::Dir)))]),
+    );
+    fs.is_dirs.insert(other, Ok(true));
+    fs
+}
+
+#[test]
+fn install_homes_discovers_windows_short_profile_root_keeping_symlink_leaf_provenance() {
+    let hermes_home = Path::new(r"C:\install\PROFIL~1\work");
+    let mut fs = mock_short_profiles_fs();
+    let (homes, unreadable) = install_homes_with(hermes_home, true, true, &mut fs);
+    assert!(unreadable.is_empty());
+    assert!(homes.contains(&PathBuf::from(r"C:\install")));
+    assert!(homes.contains(&PathBuf::from(r"D:\ext\work")));
+    assert!(homes.contains(&PathBuf::from(r"C:\install\profiles\other")));
+    assert!(fs
+        .resolve_probes
+        .contains(&PathBuf::from(r"C:\install\PROFIL~1")));
+
+    let mut guard_fs = mock_short_profiles_fs();
+    let guard = ReadSafetyGuard::for_home_with(hermes_home, true, true, &mut guard_fs);
+    for denied in [
+        r"C:\install\auth.json",
+        r"D:\ext\work\AUTH.JSON",
+        r"C:\install\profiles\other\mcp_auth.json",
+    ] {
+        assert!(
+            guard
+                .read_block_error(Path::new(denied))
+                .is_some_and(|e| e.contains("credential store")),
+            "{denied}"
+        );
+    }
+    assert_eq!(
+        guard.read_block_error(Path::new(r"C:\install\profiles\other\README.md")),
+        None
+    );
+
+    let mut sensitive_fs = MockInstallFs::new();
+    let short = PathBuf::from("/install/PROFIL~1");
+    sensitive_fs.chains.insert(
+        short.clone(),
+        (vec![short, PathBuf::from("/install/Profiles")], false),
+    );
+    let (case_homes, _) = install_homes_with(
+        Path::new("/install/PROFIL~1/work"),
+        false,
+        false,
+        &mut sensitive_fs,
+    );
+    assert!(!case_homes.contains(&PathBuf::from("/install")));
 }

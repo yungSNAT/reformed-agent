@@ -129,12 +129,174 @@ fn read_file_refuses_over_limit_dotdot_symlinks_via_tilde_and_terminal_cwd() {
 fn loopback_share_paths(path: &Path) -> (String, String) {
     let canonical = std::fs::canonicalize(path).expect("canonical path");
     let plain = canonical.to_string_lossy();
-    let plain = plain.strip_prefix(r"\\?\").unwrap_or(&plain);
+    let plain = plain.strip_prefix("\\\\?\\").unwrap_or(&plain);
     let (drive, rest) = plain.split_once(':').expect("drive path");
     (
         format!(r"\\localhost\{drive}${rest}"),
         format!(r"\\?\UNC\localhost\{drive}${rest}"),
     )
+}
+
+#[cfg(windows)]
+fn assert_windows_loopback_blocked(
+    env: &[(&str, Option<&Path>)],
+    blocked: &[&str],
+    share_hermes: &str,
+    share_skills: &str,
+    share_public: &str,
+) {
+    crate::test_env::with_env(env, || {
+        for candidate in blocked {
+            let err = check_read_path_access(candidate, true)
+                .expect_err(&format!("{candidate} must be blocked"));
+            assert!(
+                err.to_string().contains("Access denied"),
+                "{candidate}: {err}"
+            );
+            assert_eq!(local_directory_listing(candidate), None, "{candidate}");
+        }
+        for allowed_dir in [share_hermes, share_skills] {
+            let effective = check_read_path_access(allowed_dir, true).expect("loopback dir ok");
+            assert_eq!(
+                PathBuf::from(&effective),
+                hermes_config::file_safety::canonical_local_io_path(Path::new(allowed_dir))
+            );
+            let listing = local_directory_listing(&effective).expect("loopback dir listing");
+            for secret in ["auth.json", "vault", ".hub"] {
+                assert!(!listing.contains(secret), "leaked {secret} in:\n{listing}");
+            }
+        }
+        let effective_pub = check_read_path_access(share_public, true).expect("public loopback");
+        assert_eq!(
+            PathBuf::from(&effective_pub),
+            hermes_config::file_safety::canonical_local_io_path(Path::new(share_public))
+        );
+    });
+}
+
+#[cfg(windows)]
+struct RecordingBackend(std::sync::Mutex<Vec<String>>);
+
+#[cfg(windows)]
+#[async_trait]
+impl TerminalBackend for RecordingBackend {
+    async fn execute_command(
+        &self,
+        _: &str,
+        _: Option<u64>,
+        _: Option<&str>,
+        _: bool,
+        _: bool,
+    ) -> Result<CommandOutput, AgentError> {
+        unreachable!()
+    }
+    async fn read_file(
+        &self,
+        path: &str,
+        _: Option<u64>,
+        _: Option<u64>,
+    ) -> Result<String, AgentError> {
+        self.0.lock().unwrap().push(path.to_owned());
+        Ok(format!("read:{path}"))
+    }
+    async fn write_file(&self, _: &str, _: &str) -> Result<(), AgentError> {
+        unreachable!()
+    }
+    async fn file_exists(&self, _: &str) -> Result<bool, AgentError> {
+        Ok(true)
+    }
+}
+
+#[cfg(windows)]
+fn assert_windows_loopback_io_parity(
+    env: &[(&str, Option<&Path>)],
+    blocked: &[&str],
+    share_public: &str,
+) {
+    for candidate in blocked {
+        let (result, calls) = run_read(env, candidate);
+        let err = result.expect_err(&format!("{candidate} must be refused"));
+        assert!(
+            err.to_string().contains("Access denied"),
+            "{candidate}: {err}"
+        );
+        assert_eq!(calls, 0, "{candidate} touched backend");
+        let local_err =
+            run_local_backend_read(env, candidate).expect_err(&format!("{candidate} local err"));
+        assert!(
+            local_err.to_string().contains("Access denied"),
+            "{local_err}"
+        );
+    }
+
+    let expected_io = hermes_config::file_safety::canonical_local_io_path(Path::new(share_public))
+        .to_string_lossy()
+        .into_owned();
+    crate::test_env::with_env(env, || {
+        let backend = Arc::new(RecordingBackend(std::sync::Mutex::new(Vec::new())));
+        let handler = ReadFileHandler::new(backend.clone());
+        let res = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime")
+            .block_on(handler.execute(json!({ "path": share_public })))
+            .expect("recording backend read");
+        assert_eq!(res, format!("read:{expected_io}"));
+        assert_eq!(*backend.0.lock().unwrap(), vec![expected_io]);
+    });
+    assert_eq!(
+        run_local_backend_read(env, share_public).expect("local backend public loopback"),
+        "fixture\n"
+    );
+}
+
+#[cfg(windows)]
+fn assert_windows_links_and_junctions_hidden(
+    env: &[(&str, Option<&Path>)],
+    hermes_home: &Path,
+    outside: &Path,
+    share_auth: &str,
+    share_hub: &str,
+) {
+    let vault_junc = outside.join("vault-junc");
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&vault_junc)
+        .arg(hermes_home.join("vault"))
+        .stdout(std::process::Stdio::null())
+        .status()
+        .expect("mklink /J");
+    assert!(made.success(), "mklink /J");
+    let (res, calls) = run_read(env, vault_junc.join("secret.txt").to_str().expect("utf-8"));
+    assert!(res.is_err());
+    assert_eq!(calls, 0);
+
+    let mut hidden_names = vec!["vault-junc"];
+    let unc_link = outside.join("unc-link");
+    if let Err(err) = std::os::windows::fs::symlink_file(r"\\?\UNC\attacker\share\file", &unc_link)
+    {
+        assert!(std::env::var_os("CI").is_none(), "symlink_file: {err}");
+    } else {
+        let dev_link = outside.join("dev-link");
+        std::os::windows::fs::symlink_file(r"\\.\PhysicalDrive0", &dev_link).expect("dev link");
+        let loop_auth_link = outside.join("loop-auth-link");
+        std::os::windows::fs::symlink_file(share_auth, &loop_auth_link).expect("loop auth link");
+        let loop_hub_link = outside.join("loop-hub-link");
+        std::os::windows::fs::symlink_file(share_hub, &loop_hub_link).expect("loop hub link");
+        for link in [&unc_link, &dev_link, &loop_auth_link, &loop_hub_link] {
+            let (result, calls) = run_read(env, link.to_str().expect("utf-8"));
+            let err = result.expect_err(&format!("{} must be refused", link.display()));
+            assert!(err.to_string().contains("Access denied"), "{err}");
+            assert_eq!(calls, 0);
+        }
+        hidden_names.extend(["unc-link", "dev-link", "loop-auth-link", "loop-hub-link"]);
+    }
+    let (listing_res, calls) = run_read(env, outside.to_str().expect("utf-8"));
+    let listing = listing_res.expect("outside listing");
+    assert_eq!(calls, 0);
+    assert!(listing.contains("public.md"), "{listing}");
+    for hidden in hidden_names {
+        assert!(!listing.contains(hidden), "leaked {hidden} in:\n{listing}");
+    }
 }
 
 #[cfg(windows)]
@@ -151,98 +313,40 @@ fn windows_read_guard_and_listings_refuse_loopback_unc_and_link_hops() {
     touch(&outside.join("public.md"));
 
     let (share_hermes, unc_hermes) = loopback_share_paths(&hermes_home);
+    let (share_outside, _) = loopback_share_paths(&outside);
     let share_skills = format!(r"{share_hermes}\skills");
     let share_auth = format!(r"{share_hermes}\auth.json");
+    let share_vault = format!(r"{share_hermes}\vault");
+    let share_vault_secret = format!(r"{share_hermes}\vault\secret.txt");
     let share_hub = format!(r"{share_hermes}\skills\.hub\index.json");
+    let share_public = format!(r"{share_outside}\public.md");
     let unc_skills = format!(r"{unc_hermes}\skills");
-
     let env = [
         ("TERMINAL_ENV", None),
         ("HOME", Some(home.as_path())),
         ("USERPROFILE", Some(home.as_path())),
         ("HERMES_HOME", Some(hermes_home.as_path())),
     ];
-
-    crate::test_env::with_env(&env, || {
-        for candidate in [
-            share_hermes.as_str(),
-            share_skills.as_str(),
-            share_auth.as_str(),
-            share_hub.as_str(),
-            unc_hermes.as_str(),
-            unc_skills.as_str(),
-            r"\\attacker\share\dir",
-        ] {
-            let err = check_read_path_access(candidate, true)
-                .expect_err(&format!("{candidate} must be blocked"));
-            assert!(
-                err.to_string().contains("Access denied"),
-                "{candidate}: {err}"
-            );
-            assert_eq!(local_directory_listing(candidate), None, "{candidate}");
-        }
-    });
-
-    for candidate in [
-        share_hermes.as_str(),
-        share_skills.as_str(),
+    let blocked = [
         share_auth.as_str(),
+        share_vault.as_str(),
+        share_vault_secret.as_str(),
+        share_hub.as_str(),
         unc_hermes.as_str(),
         unc_skills.as_str(),
-    ] {
-        let (result, calls) = run_read(&env, candidate);
-        let err = result.expect_err(&format!("{candidate} must be refused"));
-        assert!(
-            err.to_string().contains("Access denied"),
-            "{candidate}: {err}"
-        );
-        assert_eq!(calls, 0, "{candidate} touched backend");
-    }
-
-    let vault_junc = outside.join("vault-junc");
-    let made = std::process::Command::new("cmd")
-        .args(["/C", "mklink", "/J"])
-        .arg(&vault_junc)
-        .arg(hermes_home.join("vault"))
-        .stdout(std::process::Stdio::null())
-        .status()
-        .expect("mklink /J");
-    assert!(made.success(), "mklink /J");
-    let (res, calls) = run_read(&env, vault_junc.join("secret.txt").to_str().expect("utf-8"));
-    assert!(res.is_err());
-    assert_eq!(calls, 0);
-
-    let mut hidden_names = vec!["vault-junc"];
-    let unc_link = outside.join("unc-link");
-    if let Err(err) = std::os::windows::fs::symlink_file(r"\\?\UNC\attacker\share\file", &unc_link)
-    {
-        assert!(std::env::var_os("CI").is_none(), "symlink_file: {err}");
-    } else {
-        let dev_link = outside.join("dev-link");
-        std::os::windows::fs::symlink_file(r"\\.\PhysicalDrive0", &dev_link).expect("dev link");
-        let loop_auth_link = outside.join("loop-auth-link");
-        std::os::windows::fs::symlink_file(&share_auth, &loop_auth_link).expect("loop auth link");
-        let loop_hub_link = outside.join("loop-hub-link");
-        std::os::windows::fs::symlink_file(&share_hub, &loop_hub_link).expect("loop hub link");
-        for link in [&unc_link, &dev_link, &loop_auth_link, &loop_hub_link] {
-            let (result, calls) = run_read(&env, link.to_str().expect("utf-8"));
-            let err = result.expect_err(&format!("{} must be refused", link.display()));
-            assert!(err.to_string().contains("Access denied"), "{err}");
-            assert_eq!(calls, 0);
-        }
-        hidden_names.extend(["unc-link", "dev-link", "loop-auth-link", "loop-hub-link"]);
-    }
-
-    let (listing_res, calls) = run_read(&env, outside.to_str().expect("utf-8"));
-    let listing = listing_res.expect("outside listing");
-    assert_eq!(calls, 0);
-    assert!(listing.contains("public.md"), "{listing}");
-    for hidden in hidden_names {
-        assert!(!listing.contains(hidden), "leaked {hidden} in:\n{listing}");
-    }
+        r"\\attacker\share\dir",
+    ];
+    assert_windows_loopback_blocked(&env, &blocked, &share_hermes, &share_skills, &share_public);
+    assert_windows_loopback_io_parity(&env, &blocked[..6], &share_public);
+    assert_windows_links_and_junctions_hidden(
+        &env,
+        &hermes_home,
+        &outside,
+        &share_auth,
+        &share_hub,
+    );
 }
 
-#[cfg(unix)]
 fn run_local_backend_read(vars: &[(&str, Option<&Path>)], path: &str) -> Result<String, ToolError> {
     let mut env = vars.to_vec();
     if !env.iter().any(|(key, _)| *key == "TERMINAL_BACKEND") {
@@ -338,25 +442,110 @@ fn local_backend_read_file_parity_allows_resolved_public_and_denies_escaped_cred
 }
 
 #[cfg(unix)]
-#[test]
-fn unreadable_profiles_block_dotdot_symlink_escapes_and_dot_listings_on_local_backend() {
-    use std::os::unix::fs::PermissionsExt;
-
-    struct RestoreDirMode(PathBuf);
-    impl Drop for RestoreDirMode {
-        fn drop(&mut self) {
-            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+fn assert_unreadable_profile_files(
+    env: &[(&str, Option<&Path>)],
+    profiles: &Path,
+    linked_profile: &Path,
+    unrelated: &Path,
+) {
+    for rel in [
+        "auth.json",
+        "mcp_auth.json",
+        "hub_token",
+        "vault/secret.txt",
+        "vault",
+    ] {
+        for candidate in [
+            profiles.join("sym-sibling/../linked-profile").join(rel),
+            linked_profile.join(rel),
+        ] {
+            let err = run_local_backend_read(env, candidate.to_str().expect("utf-8"))
+                .expect_err(&format!("{} must be refused", candidate.display()));
+            assert!(err.to_string().contains("Access denied"), "{err}");
         }
     }
+    for (readable, expected) in [
+        (
+            profiles.join("sym-sibling/../linked-profile/notes.txt"),
+            "profile-notes-ok\n",
+        ),
+        (linked_profile.join("notes.txt"), "profile-notes-ok\n"),
+        (
+            profiles.join("sym-sibling/../unrelated/notes.txt"),
+            "unrelated-notes-ok\n",
+        ),
+        (unrelated.join("notes.txt"), "unrelated-notes-ok\n"),
+    ] {
+        assert_eq!(
+            run_local_backend_read(env, readable.to_str().expect("utf-8")).expect("readable"),
+            expected
+        );
+    }
+}
 
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let home = tmp.path().join("home");
+#[cfg(unix)]
+fn assert_clean_profile_listing(source: &str, text: &str) {
+    assert!(text.contains("notes.txt"), "{source}:\n{text}");
+    for blocked_entry in ["auth.json", "mcp_auth.json", "hub_token", "vault"] {
+        assert!(
+            !text.contains(blocked_entry),
+            "{source} leaked {blocked_entry}:\n{text}"
+        );
+    }
+}
+
+#[cfg(unix)]
+fn assert_unreadable_profile_listings(
+    env: &[(&str, Option<&Path>)],
+    profiles: &Path,
+    linked_profile: &Path,
+) {
+    for listing_dir in [
+        profiles.join("sym-sibling/."),
+        profiles.join("sym-sibling/sub/.."),
+        profiles.join("sym-sibling/../linked-profile"),
+        linked_profile.to_path_buf(),
+        profiles.join("sibling/."),
+        profiles.join("sibling/sub/.."),
+    ] {
+        let dir_str = listing_dir.to_str().expect("utf-8");
+        crate::test_env::with_env(env, || {
+            let listing = local_directory_listing(dir_str)
+                .unwrap_or_else(|| panic!("{dir_str} listing must succeed"));
+            assert_clean_profile_listing(dir_str, &listing);
+        });
+        let backend_listing = run_local_backend_read(env, dir_str).expect("local backend listing");
+        assert_clean_profile_listing(&format!("backend {dir_str}"), &backend_listing);
+    }
+    let unrelated = profiles.join("sym-sibling/../unrelated");
+    let unrelated_listing =
+        run_local_backend_read(env, unrelated.to_str().expect("utf-8")).expect("unrelated");
+    assert!(
+        unrelated_listing.contains("notes.txt"),
+        "{unrelated_listing}"
+    );
+    for secret_dir in [
+        profiles.join("sym-sibling/vault/."),
+        profiles.join("sym-sibling/vault/sub/.."),
+        linked_profile.join("vault"),
+    ] {
+        let dir_str = secret_dir.to_str().expect("utf-8");
+        crate::test_env::with_env(env, || {
+            assert_eq!(local_directory_listing(dir_str), None, "{dir_str}");
+        });
+        assert!(run_local_backend_read(env, dir_str).is_err(), "{dir_str}");
+    }
+}
+
+#[cfg(unix)]
+fn setup_unreadable_profiles_tree(tmp: &Path) -> (PathBuf, PathBuf, PathBuf, PathBuf, PathBuf) {
+    let home = tmp.join("home");
     let hermes_home = home.join(".hermes-agent-ultra");
     let profiles = hermes_home.join("profiles");
     let active = profiles.join("active");
     let sibling = profiles.join("sibling");
-    let linked_profile = tmp.path().join("outside").join("linked-profile");
-    let unrelated = tmp.path().join("outside").join("unrelated");
+    let linked_profile = tmp.join("outside").join("linked-profile");
+    let unrelated = tmp.join("outside").join("unrelated");
     for dir in [
         active.clone(),
         sibling.join("sub"),
@@ -376,7 +565,24 @@ fn unreadable_profiles_block_dotdot_symlink_escapes_and_dot_listings_on_local_ba
     }
     std::fs::write(unrelated.join("notes.txt"), "unrelated-notes-ok\n").expect("unrelated notes");
     std::os::unix::fs::symlink(&linked_profile, profiles.join("sym-sibling")).expect("sym-sibling");
+    (home, profiles, active, linked_profile, unrelated)
+}
 
+#[cfg(unix)]
+#[test]
+fn unreadable_profiles_block_dotdot_symlink_escapes_and_dot_listings_on_local_backend() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct RestoreDirMode(PathBuf);
+    impl Drop for RestoreDirMode {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (home, profiles, active, linked_profile, unrelated) =
+        setup_unreadable_profiles_tree(tmp.path());
     std::fs::set_permissions(&profiles, std::fs::Permissions::from_mode(0o111))
         .expect("chmod 0111");
     let _restore = RestoreDirMode(profiles.clone());
@@ -390,90 +596,41 @@ fn unreadable_profiles_block_dotdot_symlink_escapes_and_dot_listings_on_local_ba
         ("USERPROFILE", Some(home.as_path())),
         ("HERMES_HOME", Some(active.as_path())),
     ];
+    assert_unreadable_profile_files(&env, &profiles, &linked_profile, &unrelated);
+    assert_unreadable_profile_listings(&env, &profiles, &linked_profile);
+}
 
-    for rel in [
-        "auth.json",
-        "mcp_auth.json",
-        "hub_token",
-        "vault/secret.txt",
-        "vault",
-    ] {
-        let escaped = profiles.join("sym-sibling/../linked-profile").join(rel);
-        let err = run_local_backend_read(&env, escaped.to_str().expect("utf-8"))
-            .expect_err(&format!("{} must be refused", escaped.display()));
-        assert!(err.to_string().contains("Access denied"), "{err}");
-    }
-
-    assert_eq!(
-        run_local_backend_read(
-            &env,
-            profiles
-                .join("sym-sibling/../linked-profile/notes.txt")
-                .to_str()
-                .expect("utf-8")
-        )
-        .expect("linked profile notes"),
-        "profile-notes-ok\n"
-    );
-    assert_eq!(
-        run_local_backend_read(
-            &env,
-            profiles
-                .join("sym-sibling/../unrelated/notes.txt")
-                .to_str()
-                .expect("utf-8")
-        )
-        .expect("unrelated notes"),
-        "unrelated-notes-ok\n"
-    );
-
-    let assert_clean_listing = |source: &str, text: &str| {
-        assert!(text.contains("notes.txt"), "{source}:\n{text}");
-        for blocked_entry in ["auth.json", "mcp_auth.json", "hub_token", "vault"] {
-            assert!(
-                !text.contains(blocked_entry),
-                "{source} leaked {blocked_entry}:\n{text}"
-            );
+#[test]
+fn check_read_path_access_rejects_nt_and_remote_unc_before_mapping_and_maps_loopback() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let home = tmp.path().join("home");
+    let hermes_home = home.join(".hermes-agent-ultra");
+    std::fs::create_dir_all(&hermes_home).expect("hermes_home");
+    let env = [
+        ("TERMINAL_ENV", None),
+        ("HOME", Some(home.as_path())),
+        ("USERPROFILE", Some(home.as_path())),
+        ("HERMES_HOME", Some(hermes_home.as_path())),
+    ];
+    crate::test_env::with_env(&env, || {
+        for bad in [
+            r"\??\C:\notes.md",
+            r"\\?\UNC\localhost\C$\notes.md",
+            r"\\attacker\share\notes.md",
+        ] {
+            let err = check_read_path_access(bad, true).expect_err(bad);
+            assert!(err.to_string().contains("NT or device namespace"), "{err}");
         }
-    };
-    for listing_dir in [
-        profiles.join("sym-sibling/."),
-        profiles.join("sym-sibling/sub/.."),
-        profiles.join("sym-sibling/../linked-profile"),
-        profiles.join("sibling/."),
-        profiles.join("sibling/sub/.."),
-    ] {
-        let dir_str = listing_dir.to_str().expect("utf-8");
-        crate::test_env::with_env(&env, || {
-            let listing = local_directory_listing(dir_str)
-                .unwrap_or_else(|| panic!("{dir_str} listing must succeed"));
-            assert_clean_listing(dir_str, &listing);
-        });
-        let backend_listing = run_local_backend_read(&env, dir_str).expect("local backend listing");
-        assert_clean_listing(&format!("backend {dir_str}"), &backend_listing);
-    }
-
-    let unrelated_listing = run_local_backend_read(
-        &env,
-        profiles
-            .join("sym-sibling/../unrelated")
-            .to_str()
-            .expect("utf-8"),
-    )
-    .expect("unrelated listing");
-    assert!(
-        unrelated_listing.contains("notes.txt"),
-        "{unrelated_listing}"
-    );
-
-    for secret_dir in [
-        profiles.join("sym-sibling/vault/."),
-        profiles.join("sym-sibling/vault/sub/.."),
-    ] {
-        let dir_str = secret_dir.to_str().expect("utf-8");
-        crate::test_env::with_env(&env, || {
-            assert_eq!(local_directory_listing(dir_str), None, "{dir_str}");
-        });
-        assert!(run_local_backend_read(&env, dir_str).is_err(), "{dir_str}");
-    }
+        let loopback = r"\\localhost\C$\fixture\notes.md";
+        let effective = check_read_path_access(loopback, true).expect("loopback local ok");
+        if cfg!(windows) {
+            assert_eq!(effective, r"C:\fixture\notes.md");
+        } else {
+            assert_eq!(effective, loopback);
+        }
+        assert_eq!(
+            check_read_path_access(loopback, false).expect("non-local unmapped"),
+            loopback
+        );
+    });
 }

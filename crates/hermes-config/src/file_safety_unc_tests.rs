@@ -304,3 +304,29 @@ fn refuses_loopback_unc_canonical_entries_and_remote_unc_paths() {
         assert!(err.contains("NT or device namespace"), "{raw}: {err}");
     }
 }
+
+#[test]
+fn canonical_local_io_path_maps_loopback_shares_only_on_windows() {
+    let loopback = Path::new(r"\\localhost\C$\outside\notes.txt");
+    let ip_loopback = Path::new(r"\\127.0.0.1\D$\public\readme.md");
+    let verbatim_drive = Path::new(r"\\?\C:\fixture\notes.md");
+    let remote = Path::new(r"\\attacker\share\file");
+    let unix_path = Path::new("/tmp/notes.txt");
+
+    if cfg!(windows) {
+        assert_eq!(
+            canonical_local_io_path(loopback),
+            PathBuf::from(r"C:\outside\notes.txt")
+        );
+        assert_eq!(
+            canonical_local_io_path(ip_loopback),
+            PathBuf::from(r"D:\public\readme.md")
+        );
+    } else {
+        assert_eq!(canonical_local_io_path(loopback), loopback);
+        assert_eq!(canonical_local_io_path(ip_loopback), ip_loopback);
+    }
+    assert_eq!(canonical_local_io_path(verbatim_drive), verbatim_drive);
+    assert_eq!(canonical_local_io_path(remote), remote);
+    assert_eq!(canonical_local_io_path(unix_path), unix_path);
+}

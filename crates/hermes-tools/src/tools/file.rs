@@ -279,37 +279,12 @@ fn collect_listing_entries(
     (first, total, dirs)
 }
 
-/// `ls -la` for `path` when it is a directory on a local terminal (upstream
-/// `directory_listing`): directories first, then by name, capped at
-/// [`DIR_LISTING_MAX_ENTRIES`] and at the read budget in whole rows.
-fn local_directory_listing(path: &str) -> Option<String> {
-    let dir = crate::credential_guard::local_write_path(Path::new(path))?;
-    let guard = CredentialGuard::new();
-    let safety = hermes_config::file_safety::ReadSafetyGuard::new();
-    let (block_error, dir_chain, extra_bases) = safety.check_read_dir(&dir);
-    if block_error.is_some()
-        || guard.is_protected_file(&dir)
-        || dir_chain.iter().any(|hop| guard.is_protected_file(hop))
-    {
-        return None;
-    }
-    let entries = std::fs::read_dir(&dir).ok()?;
-    let canonical_dir = std::fs::canonicalize(&dir).ok()?;
-    let (first, total, dirs) =
-        collect_listing_entries(entries, &canonical_dir, &extra_bases, &guard, &safety);
-    let mut listing = format!(
-        "{}: {total} entries ({dirs} dirs, {} other). size  mtime  name",
-        escape_listing_text(&dir.display().to_string()),
-        total - dirs
-    );
+fn format_listing_body(
+    listing: &mut String,
+    stated: impl Iterator<Item = (std::fs::Metadata, String, PathBuf)>,
+    total: usize,
+) {
     let mut shown = 0;
-    let stated = first
-        .into_sorted_vec()
-        .into_iter()
-        .filter_map(|(_, name, file_name)| {
-            let path = dir.join(file_name);
-            Some((std::fs::symlink_metadata(&path).ok()?, name, path))
-        });
     for (meta, name, path) in stated {
         let row = format_listing_row(&meta, name, &path);
         let next_shown = shown + 1;
@@ -328,6 +303,46 @@ fn local_directory_listing(path: &str) -> Option<String> {
     if shown < total {
         listing.push_str(&listing_truncation_notice(shown, total));
     }
+}
+
+/// `ls -la` for `path` when it is a directory on a local terminal (upstream
+/// `directory_listing`): directories first, then by name, capped at
+/// [`DIR_LISTING_MAX_ENTRIES`] and at the read budget in whole rows.
+fn local_directory_listing(path: &str) -> Option<String> {
+    let dir = hermes_config::file_safety::canonical_local_io_path(
+        &crate::credential_guard::local_write_path(Path::new(path))?,
+    );
+    let guard = CredentialGuard::new();
+    let safety = hermes_config::file_safety::ReadSafetyGuard::new();
+    let (block_error, dir_chain, extra_bases) = safety.check_read_dir(&dir);
+    if block_error.is_some()
+        || guard.is_protected_file(&dir)
+        || dir_chain.iter().any(|hop| guard.is_protected_file(hop))
+    {
+        return None;
+    }
+    let canonical_dir = std::fs::canonicalize(&dir).ok()?;
+    if guard.is_protected_file(&canonical_dir)
+        || safety.is_resolved_entry_blocked_with(&canonical_dir, true, &extra_bases)
+    {
+        return None;
+    }
+    let entries = std::fs::read_dir(&canonical_dir).ok()?;
+    let (first, total, dirs) =
+        collect_listing_entries(entries, &canonical_dir, &extra_bases, &guard, &safety);
+    let mut listing = format!(
+        "{}: {total} entries ({dirs} dirs, {} other). size  mtime  name",
+        escape_listing_text(&dir.display().to_string()),
+        total - dirs
+    );
+    let stated = first
+        .into_sorted_vec()
+        .into_iter()
+        .filter_map(|(_, name, file_name)| {
+            let path = canonical_dir.join(file_name);
+            Some((std::fs::symlink_metadata(&path).ok()?, name, path))
+        });
+    format_listing_body(&mut listing, stated, total);
     Some(listing)
 }
 
@@ -400,24 +415,45 @@ fn check_read_target_chain(
     Ok(())
 }
 
-fn check_read_path_access(path: &str, is_local: bool) -> Result<(), ToolError> {
+fn check_read_path_access(path: &str, is_local: bool) -> Result<String, ToolError> {
     let guard = CredentialGuard::new();
     let safety = hermes_config::file_safety::ReadSafetyGuard::new();
     let raw = Path::new(path);
     check_read_target_chain(raw, &guard, &safety, path)?;
     if is_local {
-        let Some(resolved) = crate::credential_guard::local_write_path(raw) else {
+        let mapped = hermes_config::file_safety::canonical_local_io_path(raw);
+        if mapped != raw {
+            check_read_target_chain(&mapped, &guard, &safety, path)?;
+        }
+        let Some(resolved) = crate::credential_guard::local_write_path(&mapped) else {
             return Err(ToolError::ExecutionFailed(format!(
                 "Access denied: '{path}' cannot be verified across home directories"
             )));
         };
-        if resolved != raw {
+        let resolved_io = hermes_config::file_safety::canonical_local_io_path(&resolved);
+        if resolved != mapped && resolved != resolved_io {
             check_read_target_chain(&resolved, &guard, &safety, path)?;
         }
-    } else if let Some(expanded) = expand_user_path(path) {
+        if resolved_io != mapped {
+            check_read_target_chain(&resolved_io, &guard, &safety, path)?;
+        }
+        let effective = if resolved_io != resolved {
+            &resolved_io
+        } else {
+            &mapped
+        };
+        return Ok(effective.to_string_lossy().into_owned());
+    }
+    if let Some(expanded) = expand_user_path(path) {
         check_read_target_chain(&expanded, &guard, &safety, path)?;
     }
-    Ok(())
+    Ok(path.to_owned())
+}
+
+struct TailSpec {
+    n: u64,
+    page: u64,
+    max_chars: Option<usize>,
 }
 
 // ---------------------------------------------------------------------------
@@ -433,6 +469,45 @@ impl ReadFileHandler {
     pub fn new(backend: Arc<dyn TerminalBackend>) -> Self {
         Self { backend }
     }
+
+    async fn read_tail_content(
+        &self,
+        effective_path: &str,
+        raw_path: &str,
+        is_local: bool,
+        spec: TailSpec,
+    ) -> Result<String, ToolError> {
+        let local = is_local
+            .then(|| crate::credential_guard::local_write_path(Path::new(effective_path)))
+            .flatten();
+        let window = if let Some(file) = local {
+            // Read a local file from disk in blocks, off the async workers.
+            tokio::task::spawn_blocking(move || {
+                let reader = std::io::BufReader::new(std::fs::File::open(&file)?);
+                tail_window(reader, spec.n, spec.page, spec.max_chars)
+            })
+            .await
+            .map_err(std::io::Error::other)
+            .and_then(|window| window)
+        } else {
+            // Other backends can only return the whole file.
+            let whole = self
+                .backend
+                .read_file(effective_path, None, None)
+                .await
+                .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?;
+            tail_window(
+                std::io::Cursor::new(whole),
+                spec.n,
+                spec.page,
+                spec.max_chars,
+            )
+        };
+        let lines = window.map_err(|e| {
+            ToolError::ExecutionFailed(format!("Failed to read file '{raw_path}': {e}"))
+        })?;
+        Ok(lines.join("\n"))
+    }
 }
 
 #[async_trait]
@@ -442,70 +517,43 @@ impl ToolHandler for ReadFileHandler {
             .get("path")
             .and_then(|v| v.as_str())
             .ok_or_else(|| ToolError::InvalidParams("Missing 'path' parameter".into()))?;
-
         let is_local = crate::terminal_requirements::non_local_terminal_backend().is_none();
-        check_read_path_access(path, is_local)?;
-
+        let effective_path = check_read_path_access(path, is_local)?;
         if is_local {
-            let local_path = path.to_owned();
-            let listing = tokio::task::spawn_blocking(move || local_directory_listing(&local_path));
-            // The listing is best effort: if it cannot finish, the backend read answers.
-            if let Ok(Some(listing)) = listing.await {
+            let local_path = effective_path.clone();
+            if let Ok(Some(listing)) =
+                tokio::task::spawn_blocking(move || local_directory_listing(&local_path)).await
+            {
                 return Ok(listing);
             }
         }
-
         let unbounded = params.get("limit").is_none();
         let (offset, limit) = normalize_read_pagination(params.get("offset"), params.get("limit"));
         // A negative offset asks for the last N lines; limit still bounds the page.
         let tail = Some(parse_int_param(params.get("offset"), DEFAULT_READ_OFFSET))
             .filter(|n| *n < 0)
             .map(i64::unsigned_abs);
-
         let content = if let Some(n) = tail {
-            let page = n.min(limit.unwrap_or(u64::MAX));
-            let max_chars = unbounded.then_some(DEFAULT_MAX_READ_CHARS);
-            let local = is_local
-                .then(|| crate::credential_guard::local_write_path(Path::new(path)))
-                .flatten();
-            let window = if let Some(file) = local {
-                // Read a local file from disk in blocks, off the async workers.
-                tokio::task::spawn_blocking(move || {
-                    let reader = std::io::BufReader::new(std::fs::File::open(&file)?);
-                    tail_window(reader, n, page, max_chars)
-                })
-                .await
-                .map_err(std::io::Error::other)
-                .and_then(|window| window)
-            } else {
-                // Other backends can only return the whole file.
-                let whole = self
-                    .backend
-                    .read_file(path, None, None)
-                    .await
-                    .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?;
-                tail_window(std::io::Cursor::new(whole), n, page, max_chars)
+            let spec = TailSpec {
+                n,
+                page: n.min(limit.unwrap_or(u64::MAX)),
+                max_chars: unbounded.then_some(DEFAULT_MAX_READ_CHARS),
             };
-            let lines = window.map_err(|e| {
-                ToolError::ExecutionFailed(format!("Failed to read file '{path}': {e}"))
-            })?;
-            lines.join("\n")
+            self.read_tail_content(&effective_path, path, is_local, spec)
+                .await?
         } else {
             self.backend
-                .read_file(path, offset, limit)
+                .read_file(&effective_path, offset, limit)
                 .await
                 .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?
         };
-
         if unbounded && content.chars().count() > DEFAULT_MAX_READ_CHARS {
             return Err(ToolError::ExecutionFailed(format!(
-                "Read safety limit exceeded for '{}'; use offset and limit to read smaller chunks",
-                path
+                "Read safety limit exceeded for '{path}'; use offset and limit to read smaller chunks"
             )));
         }
-
         // A tail earns no read credit: checking its view would load the whole file.
-        if let (None, Some(file)) = (tail, crate::file_state::tracked_file(path).await) {
+        if let (None, Some(file)) = (tail, crate::file_state::tracked_file(&effective_path).await) {
             crate::file_state::note_read(&params, &file, offset, limit, &content).await;
         }
         Ok(content)

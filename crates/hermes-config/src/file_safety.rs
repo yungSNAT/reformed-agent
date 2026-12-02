@@ -10,21 +10,25 @@ mod path_guard;
 #[path = "file_safety_profiles.rs"]
 mod profiles;
 
+pub use path_guard::{canonical_local_io_path, normalize_path_lexical, resolve_path_chain};
 use path_guard::{
     is_nt_namespace_or_remote_unc, local_drive_spelling, nt_namespace_block_message, resolve_for,
-    resolve_path_chain_detailed_for,
+    resolve_path_chain_detailed_for, ResolvedPathChain,
 };
-pub use path_guard::{normalize_path_lexical, resolve_path_chain};
 #[cfg(test)]
-use path_guard::{resolve_chain_from, resolve_chain_with, resolve_path_chain_for};
+use path_guard::{
+    resolve_chain_from, resolve_chain_with, resolve_path_chain_for, ChainIo, MAX_SYMLINK_HOPS,
+};
 #[cfg(all(test, unix))]
 use profiles::RealInstallFs;
 use profiles::{
     install_homes_with, is_under_unreadable_profile_root as under_unreadable_root,
-    RealInstallFs as DefaultInstallFs,
+    matches_any_credential_store_path, RealInstallFs as DefaultInstallFs,
 };
 #[cfg(test)]
-use profiles::{is_under_unreadable_profile_root, InstallFs, ProfileDirEntry, ProfileEntryKind};
+use profiles::{
+    is_under_unreadable_profile_root, InstallFs, ProfileDirEntry, ProfileEntryKind, ResolveBudget,
+};
 
 /// Project env files, refused anywhere on disk; `.env.example` stays readable.
 const PROJECT_ENV_NAMES: &[&str] = &[
@@ -204,14 +208,8 @@ impl ReadSafetyGuard {
             );
         }
         let local = local_drive_spelling(&raw, self.windows);
-        let chain = resolve_path_chain_detailed_for(&local, self.windows);
-        let (error, extra_bases) = self.classify_read_block(
-            &raw,
-            &local,
-            &chain.candidates,
-            &chain.traversed_symlinks,
-            chain.hit_hop_limit,
-        );
+        let mut chain = resolve_path_chain_detailed_for(&local, self.windows);
+        let (error, extra_bases) = self.classify_read_block(&raw, &local, &mut chain);
         (error, chain.candidates, extra_bases)
     }
 
@@ -234,14 +232,39 @@ impl ReadSafetyGuard {
         self.check_read_chain(path).0
     }
 
+    fn classify_unreadable_or_env(
+        &self,
+        chain: &mut ResolvedPathChain,
+    ) -> Result<Vec<String>, String> {
+        let (matched, extra_bases, hit_limit) = self.matches_unreadable_profile(
+            &chain.candidates,
+            &chain.traversed_symlinks,
+            &mut chain.hops_left,
+            &mut chain.link_cache,
+        );
+        if hit_limit {
+            return Err("exceeds the symlink resolution limit.".into());
+        }
+        if matched {
+            return Err("is a Hermes credential store and cannot be read directly.".into());
+        }
+        if chain
+            .candidates
+            .iter()
+            .any(|candidate| !candidate.is_dir() && is_project_env_name(candidate))
+        {
+            return Err("is a secret-bearing environment file; read .env.example instead.".into());
+        }
+        Ok(extra_bases)
+    }
+
     fn classify_read_block(
         &self,
         raw: &str,
         local: &Path,
-        candidates: &[PathBuf],
-        traversed_symlinks: &[PathBuf],
-        hit_hop_limit: bool,
+        chain: &mut ResolvedPathChain,
     ) -> (Option<String>, Vec<String>) {
+        let candidates = &chain.candidates;
         let matches_bases = |bases: &[String]| {
             candidates.iter().any(|candidate| {
                 matches_any_base(
@@ -251,32 +274,25 @@ impl ReadSafetyGuard {
                 )
             })
         };
-        let extra_bases;
         let reason = if is_device_path(&normalize_path_lexical(local))
             || candidates.iter().any(|candidate| is_device_path(candidate))
         {
-            "is a device or process file: reading it can hang or leak process state."
+            "is a device or process file: reading it can hang or leak process state.".into()
         } else if matches_bases(&self.hub_bases) {
-            "is an internal skills hub cache file; use skills_list or skill_view instead."
-        } else if matches_bases(&self.credential_bases) || {
-            let (matched, bases) = self.matches_unreadable_profile(candidates, traversed_symlinks);
-            extra_bases = bases;
-            matched
-        } {
-            "is a Hermes credential store and cannot be read directly."
+            "is an internal skills hub cache file; use skills_list or skill_view instead.".into()
+        } else if matches_bases(&self.credential_bases) {
+            "is a Hermes credential store and cannot be read directly.".into()
         } else if candidates.iter().any(|candidate| {
             is_nt_namespace_or_remote_unc(&candidate.to_string_lossy(), self.windows)
         }) {
             return (Some(nt_namespace_block_message(raw)), Vec::new());
-        } else if hit_hop_limit {
-            "exceeds the symlink resolution limit."
-        } else if candidates
-            .iter()
-            .any(|candidate| !candidate.is_dir() && is_project_env_name(candidate))
-        {
-            "is a secret-bearing environment file; read .env.example instead."
+        } else if chain.hit_hop_limit {
+            "exceeds the symlink resolution limit.".into()
         } else {
-            return (None, extra_bases);
+            match self.classify_unreadable_or_env(chain) {
+                Ok(extra_bases) => return (None, extra_bases),
+                Err(reason) => reason,
+            }
         };
         (Some(format!("Access denied: {raw} {reason}")), Vec::new())
     }
@@ -302,7 +318,9 @@ impl ReadSafetyGuard {
         matches_any_base(&target, &self.hub_bases, self.windows)
             || matches_any_base(&target, &self.credential_bases, self.windows)
             || matches_any_base(&target, extra_bases, self.windows)
-            || under_unreadable_root(&target, &self.unreadable_profile_roots, self.windows)
+            || (!self.unreadable_profile_roots.is_empty()
+                && (under_unreadable_root(&target, &self.unreadable_profile_roots, self.windows)
+                    || matches_any_credential_store_path(&target, self.windows)))
             || (!is_dir && is_project_env_name(resolved_entry))
             || is_nt_namespace_or_remote_unc(&resolved_entry.to_string_lossy(), self.windows)
     }
