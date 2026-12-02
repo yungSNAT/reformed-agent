@@ -70,7 +70,9 @@ mod roots_refused;
 
 use fs::{etag, list_entries, mime_type, open_resolved, read_capped, Opened, DATA_URL_MAX_BYTES};
 use git::{open_repo, open_repo_dir, repo_dir, repo_status, rev_parse_args, valid_ref};
-use roots::{local_only, peer, resolve, roots_for, Refusal, RefusedEntry, Resolved, Roots};
+use roots::{
+    local_only, peer, refresh_refused, resolve, roots_for, Refusal, RefusedEntry, Resolved, Roots,
+};
 
 static GIT_SEMAPHORE: Semaphore = Semaphore::const_new(8);
 
@@ -173,9 +175,17 @@ pub(crate) fn listing(
     refused: &[RefusedEntry],
 ) -> Result<Value, ApiError> {
     let error = |code: &str| Ok(json!({"entries": [], "error": code}));
+    let Some(live_refused) = refresh_refused(refused) else {
+        return Err(Refusal::Sensitive.into());
+    };
     match opened {
         Ok((resolved, Opened::Dir(dir))) => Ok(
-            match list_entries(dir, &resolved.path, resolved.case_insensitive, refused) {
+            match list_entries(
+                dir,
+                &resolved.path,
+                resolved.case_insensitive,
+                &live_refused,
+            ) {
                 Ok((entries, false)) => json!({"entries": entries}),
                 Ok((entries, true)) => json!({"entries": entries, "truncated": true}),
                 Err(_) => json!({"entries": [], "error": "read-error"}),

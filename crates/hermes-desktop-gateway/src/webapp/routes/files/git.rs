@@ -9,10 +9,8 @@ use std::time::{Duration, Instant};
 use hermes_core::git::{GitRead, LazyFetchGuard};
 use rustix::fs::OFlags;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 
 use super::fs::{fd_real_path, open_resolved, openat, read_capped, stat_id, Opened};
-use super::git_config::CONFIG_MAX_BYTES;
 pub(crate) use super::git_parse::classify;
 use super::git_parse::{
     filter_status_entries, git_pathspecs_entries, numstat_counts_bytes, parse_branch_headers,
@@ -26,7 +24,7 @@ pub(crate) use super::git_parse::{
 use super::git_sandbox::SandboxedGit;
 use super::git_sandbox::{build_sandboxed_command, lazy_fetch_mode, run_git_capped};
 use super::git_validate::{
-    discover_repo, read_commondir_bytes, read_regular_fd, GITFILE_MAX_BYTES,
+    discover_repo, read_commondir_bytes, snapshot_metadata_files, MetaDigest,
 };
 use super::git_walk::validate_git_metadata_with_refused;
 use super::roots::{
@@ -195,44 +193,20 @@ pub(crate) struct PinnedRepo {
     refused: Vec<RefusedEntry>,
 }
 
-pub(crate) type MetaDigest = Option<(DevIno, [u8; 32])>;
+#[derive(PartialEq, Eq)]
+pub(crate) struct VerifiedRepoDirs {
+    pub(crate) top_id: DevIno,
+    pub(crate) top_real: PathBuf,
+    pub(crate) git_id: DevIno,
+    pub(crate) git_real: PathBuf,
+    pub(crate) common_id: DevIno,
+    pub(crate) common_real: PathBuf,
+}
 
 struct RepoSnapshot {
-    top_id: DevIno,
-    top_real: PathBuf,
-    git_id: DevIno,
-    git_real: PathBuf,
-    common_id: DevIno,
-    common_real: PathBuf,
+    dirs: VerifiedRepoDirs,
     digests: [MetaDigest; 4],
     drivers: BTreeSet<String>,
-}
-
-fn hash_metadata_file(dir_fd: &OwnedFd, name: &str, max_bytes: u64) -> Option<MetaDigest> {
-    let fd = match openat(
-        dir_fd,
-        OsStr::new(name),
-        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY,
-    ) {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Some(None),
-        Ok(fd) => fd,
-        Err(_) => return None,
-    };
-    let st = rustix::fs::fstat(&fd).ok()?;
-    let bytes = read_regular_fd(fd, Some(&st), max_bytes)?;
-    Some(Some((stat_id(&st), Sha256::digest(&bytes).into())))
-}
-
-pub(crate) fn snapshot_metadata_files(
-    git_dir_fd: &OwnedFd,
-    common_dir_fd: &OwnedFd,
-) -> Option<[MetaDigest; 4]> {
-    Some([
-        hash_metadata_file(git_dir_fd, "HEAD", GITFILE_MAX_BYTES)?,
-        hash_metadata_file(git_dir_fd, "commondir", GITFILE_MAX_BYTES)?,
-        hash_metadata_file(common_dir_fd, "config", CONFIG_MAX_BYTES)?,
-        hash_metadata_file(git_dir_fd, "config.worktree", CONFIG_MAX_BYTES)?,
-    ])
 }
 
 impl PinnedRepo {
@@ -256,10 +230,7 @@ impl PinnedRepo {
         )
     }
 
-    fn verify_dirs(
-        &self,
-        refused: &[RefusedEntry],
-    ) -> Option<(DevIno, PathBuf, DevIno, PathBuf, DevIno, PathBuf)> {
+    pub(crate) fn verified_dirs(&self, refused: &[RefusedEntry]) -> Option<VerifiedRepoDirs> {
         if !self.commondir_check().unwrap_or(false) {
             return None;
         }
@@ -277,12 +248,18 @@ impl PinnedRepo {
                 return None;
             }
         }
-        Some((top_id, top_real, git_id, git_real, common_id, common_real))
+        Some(VerifiedRepoDirs {
+            top_id,
+            top_real,
+            git_id,
+            git_real,
+            common_id,
+            common_real,
+        })
     }
 
     fn snapshot_and_verify(&self, refused: &[RefusedEntry]) -> Option<RepoSnapshot> {
-        let (top_id, top_real, git_id, git_real, common_id, common_real) =
-            self.verify_dirs(refused)?;
+        let dirs = self.verified_dirs(refused)?;
         let refused_ids: Vec<DevIno> = refused.iter().filter_map(|r| r.dev_ino).collect();
         let has_flag = self.guard == LazyFetchGuard::Flag;
         let drivers = validate_git_metadata_with_refused(
@@ -293,42 +270,19 @@ impl PinnedRepo {
         )?;
         let digests = snapshot_metadata_files(&self.git_dir_fd, &self.common_dir_fd)?;
         Some(RepoSnapshot {
-            top_id,
-            top_real,
-            git_id,
-            git_real,
-            common_id,
-            common_real,
+            dirs,
             digests,
             drivers,
         })
     }
 
     fn verify_unchanged(&self, pre: &RepoSnapshot, refused: &[RefusedEntry]) -> bool {
-        let Some((top_id, top_real, git_id, git_real, common_id, common_real)) =
-            self.verify_dirs(refused)
-        else {
+        let Some(dirs) = self.verified_dirs(refused) else {
             return false;
         };
-        if (
-            top_id,
-            &top_real,
-            git_id,
-            &git_real,
-            common_id,
-            &common_real,
-        ) != (
-            pre.top_id,
-            &pre.top_real,
-            pre.git_id,
-            &pre.git_real,
-            pre.common_id,
-            &pre.common_real,
-        ) {
-            return false;
-        }
-        snapshot_metadata_files(&self.git_dir_fd, &self.common_dir_fd).as_ref()
-            == Some(&pre.digests)
+        dirs == pre.dirs
+            && snapshot_metadata_files(&self.git_dir_fd, &self.common_dir_fd).as_ref()
+                == Some(&pre.digests)
     }
 
     #[cfg(test)]
@@ -547,7 +501,7 @@ pub(crate) fn repo_status_pinned(repo: &PinnedRepo, refused: &[RefusedEntry]) ->
 pub(crate) fn repo_status(dir: &RepoDir, refused: &[RefusedEntry]) -> Option<Value> {
     let deadline = Instant::now() + GIT_STATUS_BUDGET;
     let repo = open_repo_until(dir, refused, deadline)?;
-    repo_status_pinned_until(&repo, refused, deadline)
+    repo_status_pinned_until(&repo, &repo.refused, deadline)
 }
 
 /// A repository folder a git route names: checked as `fs/list` checks a folder and held open.

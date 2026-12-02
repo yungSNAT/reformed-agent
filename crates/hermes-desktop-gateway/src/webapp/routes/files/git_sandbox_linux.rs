@@ -6,10 +6,10 @@ use std::process::Command;
 
 use rustix::fs::{FileType, Mode, OFlags};
 
-use super::fs::{fd_real_path, stat_id};
+use super::fs::stat_id;
 use super::git::PinnedRepo;
 use super::git_sandbox::{apply_git_isolation, resolve_git_binary, syscall_ok, SandboxedGit};
-use super::roots::{any_ancestor_refused_id, blocked_entry, same_root_prefix, RefusedEntry};
+use super::roots::{same_root_prefix, RefusedEntry};
 use hermes_core::git::{GitRead, LazyFetchGuard};
 
 const LANDLOCK_CREATE_RULESET_VERSION: libc::c_uint = 1 << 0;
@@ -259,27 +259,18 @@ pub(crate) fn check_repo_sandbox_isolation(
     repo: &PinnedRepo,
     refused: &[RefusedEntry],
 ) -> Option<()> {
-    let top_real = fd_real_path(&repo.top_fd)?;
-    let git_real = fd_real_path(&repo.git_dir_fd)?;
-    let common_real = fd_real_path(&repo.common_dir_fd)?;
-    let top_id = stat_id(&rustix::fs::fstat(&repo.top_fd).ok()?);
-    let git_id = stat_id(&rustix::fs::fstat(&repo.git_dir_fd).ok()?);
-    let common_id = stat_id(&rustix::fs::fstat(&repo.common_dir_fd).ok()?);
+    let dirs = repo.verified_dirs(refused)?;
     for (real, id) in [
-        (&top_real, top_id),
-        (&git_real, git_id),
-        (&common_real, common_id),
+        (&dirs.top_real, dirs.top_id),
+        (&dirs.git_real, dirs.git_id),
+        (&dirs.common_real, dirs.common_id),
     ] {
-        if !same_root_prefix(real, &repo.root, repo.case_insensitive)
-            || blocked_entry(real, refused, repo.case_insensitive.then_some(true))
-            || any_ancestor_refused_id(real, None, refused)
-            || refused.iter().any(|r| {
-                let icase = repo.case_insensitive || r.case_insensitive;
-                r.dev_ino == Some(id)
-                    || same_root_prefix(&r.path, real, icase)
-                    || same_root_prefix(real, &r.path, icase)
-            })
-        {
+        if refused.iter().any(|r| {
+            let icase = repo.case_insensitive || r.case_insensitive;
+            r.dev_ino == Some(id)
+                || same_root_prefix(&r.path, real, icase)
+                || same_root_prefix(real, &r.path, icase)
+        }) {
             return None;
         }
     }

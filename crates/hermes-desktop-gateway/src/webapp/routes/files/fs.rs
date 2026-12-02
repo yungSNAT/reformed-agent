@@ -107,12 +107,42 @@ pub(crate) fn open_dir_walk(path: &Path) -> Result<OwnedFd, Refusal> {
 
 /// Opens a canonical folder `target` under an already-pinned root descriptor without following
 /// links, verifying every intermediate directory against `refused` `(st_dev, st_ino)` identities.
+#[cfg(test)]
+pub(crate) fn open_dir_walk_under_with(
+    root_fd: impl AsFd,
+    root_path: &Path,
+    case_insensitive: bool,
+    target: &Path,
+    refused: &[RefusedEntry],
+    after_walk: impl FnOnce(),
+) -> Option<OwnedFd> {
+    open_dir_walk_under_inner(
+        root_fd,
+        root_path,
+        case_insensitive,
+        target,
+        refused,
+        after_walk,
+    )
+}
+
 pub(crate) fn open_dir_walk_under(
     root_fd: impl AsFd,
     root_path: &Path,
     case_insensitive: bool,
     target: &Path,
     refused: &[RefusedEntry],
+) -> Option<OwnedFd> {
+    open_dir_walk_under_inner(root_fd, root_path, case_insensitive, target, refused, || {})
+}
+
+fn open_dir_walk_under_inner(
+    root_fd: impl AsFd,
+    root_path: &Path,
+    case_insensitive: bool,
+    target: &Path,
+    refused: &[RefusedEntry],
+    after_walk: impl FnOnce(),
 ) -> Option<OwnedFd> {
     let rel = relative_under(target, root_path, case_insensitive)?;
     let refused_ids: Vec<DevIno> = refused.iter().filter_map(|r| r.dev_ino).collect();
@@ -133,9 +163,11 @@ pub(crate) fn open_dir_walk_under(
         Some(fd) => fd,
         None => openat(root_fd, OsStr::new("."), OFlags::RDONLY | OFlags::DIRECTORY).ok()?,
     };
+    after_walk();
     let real = fd_real_path(&fd)?;
     if !same_root_prefix(&real, root_path, case_insensitive)
         || !same_root_prefix(&real, target, case_insensitive)
+        || !same_root_prefix(target, &real, case_insensitive)
         || blocked_entry(&real, refused, case_insensitive.then_some(true))
         || has_refused_ancestor_id(&real, Some(root_path), &refused_ids)
     {

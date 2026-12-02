@@ -9,9 +9,11 @@ use hermes_core::git::GitRead;
 use super::super::fs::{open_dir_walk, stat_id};
 use super::super::git::{
     open_repo, open_repo_until, repo_dir, repo_status, repo_status_pinned, rev_parse_args,
-    snapshot_metadata_files, sum_untracked_until, RepoDir, STATUS_ARGS,
+    sum_untracked_until, RepoDir, STATUS_ARGS,
 };
-use super::super::git_validate::{discover_repo, resolve_pinned_dir, GITFILE_MAX_BYTES};
+use super::super::git_validate::{
+    discover_repo, resolve_pinned_dir, snapshot_metadata_files, GITFILE_MAX_BYTES,
+};
 use super::super::git_walk::validate_git_metadata_with_refused;
 use super::super::roots::{Resolved, Roots};
 use super::{at, commit_all, roots, run, status_at, tree};
@@ -400,4 +402,32 @@ fn git_metadata_refused_ids_and_overall_deadlines_fail_closed() {
         sum_untracked_until(&pinned, &entries, &r.refused, expired),
         None
     );
+}
+
+#[test]
+fn repo_status_uses_refreshed_refused_entries() {
+    let t = tree();
+    let repo = t.root.join("proj");
+    run(&repo, &["init", "-q", "-b", "main"]);
+    commit_all(&repo);
+    let secret = repo.join("secret");
+    std::fs::create_dir(&secret).unwrap();
+    std::fs::write(secret.join("k.txt"), "top\n").unwrap();
+    let vault = t.root.join("future_vault");
+    std::os::unix::fs::symlink(&secret, &vault).unwrap();
+    let stale = [super::super::roots::RefusedEntry {
+        path: vault,
+        dev_ino: None,
+        case_insensitive: true,
+    }];
+    let r = roots(&t);
+    let dir = repo_dir(&at(&t, "proj"), &r, Some(&t.root)).unwrap();
+    let status = repo_status(&dir, &stale);
+    #[cfg(target_os = "linux")]
+    assert!(status.is_none());
+    #[cfg(not(target_os = "linux"))]
+    if let Some(s) = status {
+        assert_eq!(s["changed"], 0);
+        assert_eq!(s["added"], 0);
+    }
 }

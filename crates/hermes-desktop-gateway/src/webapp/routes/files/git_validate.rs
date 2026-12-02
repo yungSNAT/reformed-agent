@@ -4,11 +4,13 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use rustix::fs::{AtFlags, FileType, OFlags, Stat};
+use sha2::{Digest, Sha256};
 
 use super::fs::{fd_real_path, open_dir_walk_under, openat, read_capped, stat_id};
 use super::git::RepoDir;
+use super::git_config::CONFIG_MAX_BYTES;
 pub(crate) use super::git_walk::validate_git_metadata_with_refused;
-use super::roots::{blocked_entry, is_refused_dev_ino, same_root_prefix, RefusedEntry};
+use super::roots::{blocked_entry, is_refused_dev_ino, same_root_prefix, DevIno, RefusedEntry};
 
 pub(crate) const GITFILE_MAX_BYTES: u64 = 4096;
 
@@ -249,4 +251,33 @@ fn resolve_commondir(
 pub(crate) fn read_commondir_bytes(fd: OwnedFd) -> Option<Vec<u8>> {
     let bytes = read_regular_fd(fd, None, GITFILE_MAX_BYTES)?;
     parse_single_line_target(&bytes).map(<[u8]>::to_vec)
+}
+
+pub(crate) type MetaDigest = Option<(DevIno, [u8; 32])>;
+
+fn hash_metadata_file(dir_fd: &OwnedFd, name: &str, max_bytes: u64) -> Option<MetaDigest> {
+    let fd = match openat(
+        dir_fd,
+        OsStr::new(name),
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY,
+    ) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Some(None),
+        Ok(fd) => fd,
+        Err(_) => return None,
+    };
+    let st = rustix::fs::fstat(&fd).ok()?;
+    let bytes = read_regular_fd(fd, Some(&st), max_bytes)?;
+    Some(Some((stat_id(&st), Sha256::digest(&bytes).into())))
+}
+
+pub(crate) fn snapshot_metadata_files(
+    git_dir_fd: &OwnedFd,
+    common_dir_fd: &OwnedFd,
+) -> Option<[MetaDigest; 4]> {
+    Some([
+        hash_metadata_file(git_dir_fd, "HEAD", GITFILE_MAX_BYTES)?,
+        hash_metadata_file(git_dir_fd, "commondir", GITFILE_MAX_BYTES)?,
+        hash_metadata_file(common_dir_fd, "config", CONFIG_MAX_BYTES)?,
+        hash_metadata_file(git_dir_fd, "config.worktree", CONFIG_MAX_BYTES)?,
+    ])
 }

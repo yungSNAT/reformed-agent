@@ -209,14 +209,15 @@ impl ChildGroup {
     }
 
     pub(crate) fn kill_and_reap(&mut self) {
-        if let Some(pid) = std::num::NonZeroI32::new(self.pgid) {
+        let killed_pgid = std::num::NonZeroI32::new(self.pgid).is_some_and(|pid| {
             // SAFETY: `pid` is the child's dedicated process group from `setpgid(0, 0)`.
             // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-            unsafe {
-                let _ = libc::killpg(pid.get(), libc::SIGKILL);
-            }
-        }
+            unsafe { libc::killpg(pid.get(), libc::SIGKILL) == 0 }
+        });
         if let Some(mut child) = self.child.take() {
+            if !killed_pgid {
+                let _ = child.kill();
+            }
             let _ = child.wait();
         }
     }

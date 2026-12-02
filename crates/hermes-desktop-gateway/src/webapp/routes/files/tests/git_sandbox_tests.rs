@@ -140,6 +140,9 @@ fn run_git_capped_handles_timeout_oversize_and_exit_status() {
 
 #[test]
 fn run_git_capped_and_child_group_terminate_descendants() {
+    use std::os::unix::process::CommandExt as _;
+    assert!(syscall_ok(true).is_ok());
+    assert!(syscall_ok(false).is_err());
     assert_eq!(
         run_git_capped(
             wrap_cmd(OsStr::new("sh")),
@@ -148,8 +151,22 @@ fn run_git_capped_and_child_group_terminate_descendants() {
         ),
         None
     );
-    let sleeper = Command::new("sleep").arg("30").spawn().unwrap();
-    drop(ChildGroup::new(sleeper));
+    let mut cmd = Command::new("sleep");
+    cmd.arg("30");
+    // SAFETY: pre_exec only invokes async-signal-safe setpgid(0, 0).
+    unsafe {
+        cmd.pre_exec(init_child_process_group);
+    }
+    let start = std::time::Instant::now();
+    drop(ChildGroup::new(cmd.spawn().unwrap()));
+    assert!(start.elapsed() < Duration::from_secs(2));
+    let fallback = Command::new("sleep").arg("5").spawn().unwrap();
+    let fb_start = std::time::Instant::now();
+    drop(ChildGroup {
+        child: Some(fallback),
+        pgid: -1,
+    });
+    assert!(fb_start.elapsed() < Duration::from_secs(2));
     let mut empty = ChildGroup {
         child: None,
         pgid: 0,

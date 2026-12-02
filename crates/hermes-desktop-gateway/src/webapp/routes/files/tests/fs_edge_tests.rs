@@ -6,8 +6,9 @@ use std::sync::Arc;
 use rustix::fs::FileType;
 
 use super::super::fs::{
-    collect_entries, list_entries_with, open_dir_walk, open_dir_walk_under, open_resolved,
-    open_resolved_with, open_validated_leaf_with, stat_id, Opened, LIST_MAX_INSPECTED,
+    collect_entries, list_entries_with, open_dir_walk, open_dir_walk_under,
+    open_dir_walk_under_with, open_resolved, open_resolved_with, open_validated_leaf_with, stat_id,
+    Opened, LIST_MAX_INSPECTED,
 };
 use super::super::roots::{resolve, Refusal, RefusedEntry, Resolved};
 use super::{at, roots, tree};
@@ -277,4 +278,57 @@ fn list_entries_and_walk_under_reject_mid_walk_moves_and_sensitive_dirs() {
         .err(),
         Some(Refusal::Outside)
     );
+}
+
+#[test]
+fn open_dir_walk_under_rejects_child_swap_below_target() {
+    let t = super::tree();
+    let r = super::roots(&t);
+    let swap_a = t.root.join("proj/swap_a");
+    let tmp_a = t.root.join("proj/tmp_a");
+    std::fs::create_dir(&swap_a).unwrap();
+    let root_fd = open_dir_walk(&t.root).unwrap();
+    assert!(
+        open_dir_walk_under_with(&root_fd, &t.root, false, &swap_a, &r.refused, || {
+            std::fs::rename(&swap_a, &tmp_a).unwrap();
+            std::fs::create_dir(&swap_a).unwrap();
+            std::fs::rename(&tmp_a, swap_a.join("child")).unwrap();
+        },)
+        .is_none()
+    );
+}
+
+#[test]
+fn listing_refreshes_refused_entries_and_fails_closed() {
+    let t = super::tree();
+    let r = super::roots(&t);
+    let proj = t.root.join("proj");
+    let real_vault = proj.join("real_vault");
+    std::fs::create_dir(&real_vault).unwrap();
+    std::fs::write(proj.join("visible.txt"), "ok\n").unwrap();
+    let vault = t.root.join("future_vault");
+    std::os::unix::fs::symlink(&real_vault, &vault).unwrap();
+    let stale = [RefusedEntry {
+        path: vault,
+        dev_ino: None,
+        case_insensitive: true,
+    }];
+    let res = resolve(&super::at(&t, "proj"), &r, None).unwrap();
+    let opened = open_resolved(&res).unwrap();
+    let body = super::super::listing(Ok((res, opened)), &stale).unwrap();
+    let names: Vec<&str> = body["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["name"].as_str())
+        .collect();
+    assert!(names.contains(&"visible.txt"));
+    assert!(!names.contains(&"real_vault"));
+
+    let ambiguous = [RefusedEntry {
+        path: std::path::PathBuf::from("/nonexistent-415/../bad"),
+        dev_ino: None,
+        case_insensitive: true,
+    }];
+    assert!(super::super::listing(Err(Refusal::NotFound), &ambiguous).is_err());
 }

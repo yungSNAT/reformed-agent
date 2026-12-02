@@ -6,10 +6,10 @@ use std::process::Command;
 
 use rustix::fs::AtFlags;
 
-use super::fs::{fd_real_path, open_dir_walk_under, stat_id};
+use super::fs::{open_dir_walk_under, stat_id};
 use super::git::PinnedRepo;
 use super::git_sandbox::{apply_git_isolation, resolve_git_binary, SandboxedGit};
-use super::roots::{blocked_entry, same_root_prefix, RefusedEntry};
+use super::roots::{same_root_prefix, RefusedEntry};
 use hermes_core::git::{GitRead, LazyFetchGuard};
 
 // `/usr/bin/git` on macOS is an `xcselect` shim that forks and execs Xcode/CommandLineTools `git`,
@@ -109,30 +109,24 @@ fn verify_macos_dirs(
     repo: &PinnedRepo,
     refused: &[RefusedEntry],
 ) -> Option<(PathBuf, PathBuf, PathBuf, bool)> {
-    let top_real = fd_real_path(&repo.top_fd)?;
-    let git_real = fd_real_path(&repo.git_dir_fd)?;
-    let common_real = fd_real_path(&repo.common_dir_fd)?;
-    for p in [&top_real, &git_real, &common_real] {
-        if !same_root_prefix(p, &repo.root, repo.case_insensitive)
-            || blocked_entry(p, refused, repo.case_insensitive.then_some(true))
-        {
-            return None;
-        }
-    }
-    let git_st = rustix::fs::fstat(&repo.git_dir_fd).ok()?;
-    let common_st = rustix::fs::fstat(&repo.common_dir_fd).ok()?;
+    let dirs = repo.verified_dirs(refused)?;
     let dot_git_ok = rustix::fs::statat(&repo.top_fd, ".git", AtFlags::SYMLINK_NOFOLLOW)
-        .is_ok_and(|s| stat_id(&s) == stat_id(&git_st));
+        .is_ok_and(|s| stat_id(&s) == dirs.git_id);
     let in_place_standard =
-        dot_git_ok && stat_id(&git_st) == stat_id(&common_st) && git_real == top_real.join(".git");
+        dot_git_ok && dirs.git_id == dirs.common_id && dirs.git_real == dirs.top_real.join(".git");
     // Always re-verify `top_fd`, `git_dir_fd`, and `common_dir_fd` right before spawn; macOS
     // Seatbelt takes paths rather than `/proc/self/fd`, assuming no concurrent same-UID path swap.
-    verify_dir_reopen(repo, &repo.top_fd, &top_real, refused)?;
+    verify_dir_reopen(repo, &repo.top_fd, &dirs.top_real, refused)?;
     if !in_place_standard {
-        verify_dir_reopen(repo, &repo.git_dir_fd, &git_real, refused)?;
-        verify_dir_reopen(repo, &repo.common_dir_fd, &common_real, refused)?;
+        verify_dir_reopen(repo, &repo.git_dir_fd, &dirs.git_real, refused)?;
+        verify_dir_reopen(repo, &repo.common_dir_fd, &dirs.common_real, refused)?;
     }
-    Some((top_real, git_real, common_real, in_place_standard))
+    Some((
+        dirs.top_real,
+        dirs.git_real,
+        dirs.common_real,
+        in_place_standard,
+    ))
 }
 
 pub(crate) fn build_sandboxed_command(
