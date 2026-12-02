@@ -193,7 +193,8 @@ fn chmod_execute_only_and_unlistable_profiles_still_protect_sibling_credentials(
     for guard in [&guard_0111, &guard_0444] {
         assert_unreadable_direct_and_escaped_denied(guard, &tree);
         assert_unreadable_non_credential_allowed(guard, &tree);
-        assert_unreadable_nested_and_dir_checks(guard, &tree);
+        assert_unreadable_nested_checks(guard, &tree);
+        assert_unreadable_dir_and_entry_checks(guard, &tree);
     }
 }
 
@@ -274,7 +275,7 @@ fn assert_unreadable_non_credential_allowed(guard: &ReadSafetyGuard, tree: &Perm
 }
 
 #[cfg(unix)]
-fn assert_unreadable_nested_and_dir_checks(guard: &ReadSafetyGuard, tree: &PermTree) {
+fn assert_unreadable_nested_checks(guard: &ReadSafetyGuard, tree: &PermTree) {
     for (path, expected) in [
         (
             tree.nested_sibling
@@ -306,6 +307,10 @@ fn assert_unreadable_nested_and_dir_checks(guard: &ReadSafetyGuard, tree: &PermT
     ] {
         assert_perm_denied(guard, &path, expected);
     }
+}
+
+#[cfg(unix)]
+fn assert_unreadable_dir_and_entry_checks(guard: &ReadSafetyGuard, tree: &PermTree) {
     let (dir_err, _, empty_bases) = guard.check_read_dir(&tree.profiles.join("sym-sibling/vault"));
     assert!(dir_err.is_some_and(|e| e.contains("credential store")));
     assert!(empty_bases.is_empty());
