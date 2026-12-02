@@ -107,6 +107,7 @@ fn nous_fixture(token: &str) -> NousAuthState {
         access_token: token.to_owned(), // nosemgrep: codacy.yaml.security.hard-coded-tokens
         refresh_token: None,            // nosemgrep: codacy.yaml.security.hard-coded-tokens
         obtained_at: "2020-01-01T00:00:00Z".to_owned(),
+        obtained_at_trusted: false,
         expires_at: None,
         expires_in: None,
         agent_key: Some(token.to_owned()),
