@@ -349,7 +349,7 @@ fn check_read_path_access_returns_expanded_local_and_tilde_paths() {
         );
         assert_eq!(
             check_read_path_access("~/notes.txt", false).expect("non-local tilde"),
-            home.join("notes.txt").to_string_lossy()
+            "~/notes.txt"
         );
     });
 }

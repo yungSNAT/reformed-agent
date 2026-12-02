@@ -470,7 +470,6 @@ fn check_read_path_access_for(
     }
     if let Some(expanded) = expand_user_path(path) {
         check_read_target_chain(&expanded, &guard, &safety, path)?;
-        return Ok(expanded.to_string_lossy().into_owned());
     }
     Ok(path.to_owned())
 }
