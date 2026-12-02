@@ -224,19 +224,27 @@ mod tests {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    struct UnusedVision;
+    fn source_validation_backend() -> VisionFrameSamplingVideoBackend {
+        struct UnusedVision;
 
-    #[async_trait]
-    impl VisionBackend for UnusedVision {
-        async fn analyze(&self, _image_url: &str, _question: &str) -> Result<String, ToolError> {
-            panic!("source validation must finish before vision analysis");
+        #[async_trait]
+        impl VisionBackend for UnusedVision {
+            async fn analyze(
+                &self,
+                _image_url: &str,
+                _question: &str,
+            ) -> Result<String, ToolError> {
+                panic!("source validation must finish before vision analysis");
+            }
         }
+
+        VisionFrameSamplingVideoBackend::new(Arc::new(UnusedVision))
     }
 
     #[tokio::test]
     async fn video_source_validation_accepts_supported_files_and_reports_invalid_paths() {
         let work_dir = tempfile::tempdir().unwrap();
-        let backend = VisionFrameSamplingVideoBackend::new(Arc::new(UnusedVision));
+        let backend = source_validation_backend();
         let local = work_dir.path().join("fixture.MP4");
         let unsupported = work_dir.path().join("fixture.txt");
         let missing = work_dir.path().join("missing.mp4");
@@ -279,7 +287,7 @@ mod tests {
             .await;
 
         let work_dir = tempfile::tempdir().unwrap();
-        let backend = VisionFrameSamplingVideoBackend::new(Arc::new(UnusedVision));
+        let backend = source_validation_backend();
         let clip = format!("{}/clip.mp4", server.uri());
         let materialized = backend
             .materialize_source(&clip, work_dir.path())
@@ -330,7 +338,7 @@ mod tests {
                 .unwrap();
         };
         let work_dir = tempfile::tempdir().unwrap();
-        let backend = VisionFrameSamplingVideoBackend::new(Arc::new(UnusedVision));
+        let backend = source_validation_backend();
         let ((), result) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
             tokio::join!(serve, backend.materialize_source(&url, work_dir.path()))
         })
