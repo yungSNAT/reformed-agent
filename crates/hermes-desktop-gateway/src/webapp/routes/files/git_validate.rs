@@ -7,7 +7,7 @@ use rustix::fs::{AtFlags, FileType, OFlags, Stat};
 
 use super::fs::{fd_real_path, open_dir_walk_under, openat, read_capped, stat_id};
 use super::git::RepoDir;
-pub(crate) use super::git_walk::validate_git_metadata;
+pub(crate) use super::git_walk::validate_git_metadata_with_refused;
 use super::roots::{blocked_entry, is_refused_dev_ino, same_root_prefix, RefusedEntry};
 
 pub(crate) const GITFILE_MAX_BYTES: u64 = 4096;
@@ -158,7 +158,15 @@ fn open_found_repo(
         _ => return None,
     };
     let common_dir_fd = resolve_commondir(&git_dir_fd, &git_dir, dir, refused)?;
-    validate_git_metadata(&git_dir_fd, &common_dir_fd, has_no_lazy_fetch)?;
+    let mut refused_ids: Vec<super::roots::DevIno> =
+        dir.resolved.refused_ids.iter().copied().collect();
+    refused_ids.extend(refused.iter().filter_map(|r| r.dev_ino));
+    validate_git_metadata_with_refused(
+        &git_dir_fd,
+        &common_dir_fd,
+        has_no_lazy_fetch,
+        &refused_ids,
+    )?;
     Some(DiscoveredRepo {
         top,
         top_fd,
@@ -210,9 +218,6 @@ pub(crate) fn resolve_pinned_dir(
         &canon,
         refused,
     )?;
-    if fd_real_path(&fd).as_deref() != Some(&canon) {
-        return None;
-    }
     Some((canon, fd))
 }
 

@@ -17,18 +17,20 @@ use super::super::git_parse::{
     filter_status_entries, git_pathspecs_with, numstat_counts_bytes, parse_branch_headers,
 };
 use super::super::git_sandbox::{
-    apply_git_isolation, resolve_git_binary_in, run_git_capped, SandboxedGit,
+    apply_git_isolation, init_child_process_group, resolve_git_binary_in, run_git_capped,
+    syscall_ok, ChildGroup, SandboxedGit,
 };
 #[cfg(target_os = "linux")]
 use super::super::git_sandbox_linux::{
     allow_runtime_paths_with, allow_system_path, apply_landlock_child_fds,
-    create_ruleset_with_access, syscall_ok, LANDLOCK_HANDLED_FS_V1,
+    check_repo_sandbox_isolation, create_ruleset_for_abi, create_ruleset_with_access, landlock_abi,
+    ruleset_spec_for_abi, LANDLOCK_HANDLED_FS_V1, LANDLOCK_HANDLED_FS_V3,
 };
 use super::super::roots::RefusedEntry;
 use super::{at, commit_all, roots, run, tree};
 
 #[test]
-fn resolve_git_binary_and_apply_git_isolation_edges() {
+fn resolve_git_binary_in_checks_executable_files() {
     let t = tree();
     let dir_named_git = t.root.join("dir_bin");
     std::fs::create_dir_all(dir_named_git.join("git")).unwrap();
@@ -44,8 +46,11 @@ fn resolve_git_binary_and_apply_git_isolation_edges() {
     );
     std::fs::set_permissions(&fake_git, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert_eq!(resolve_git_binary_in(bin_dir.as_os_str()), Some(fake_git));
+}
 
-    // Exercise both LazyFetchGuard variants and all read_guards arms.
+#[test]
+fn apply_git_isolation_uses_env_clear_and_hardening_flags() {
+    std::env::set_var("HERMES_POISON_TEST_VAR", "secret");
     let drivers = BTreeSet::from(["filter.evil".to_owned()]);
     for (guard, read) in [
         (LazyFetchGuard::Flag, GitRead::Status),
@@ -57,35 +62,51 @@ fn resolve_git_binary_and_apply_git_isolation_edges() {
         assert!(cmd
             .get_envs()
             .any(|(k, v)| k == "GIT_CONFIG_COUNT" && v == Some(OsStr::new("4"))));
+        assert!(cmd
+            .get_envs()
+            .any(|(k, v)| k == "GIT_NO_LAZY_FETCH" && v == Some(OsStr::new("1"))));
+        assert!(!cmd.get_envs().any(|(k, _)| k == "HERMES_POISON_TEST_VAR"));
+        for flag in [
+            "core.hooksPath=/dev/null",
+            "core.fsmonitor=false",
+            "protocol.allow=never",
+            "core.attributesfile=/dev/null",
+            "core.excludesfile=/dev/null",
+            "core.pager=cat",
+        ] {
+            assert!(cmd.get_args().any(|a| a == flag), "missing {flag}");
+        }
         if guard == LazyFetchGuard::Flag {
             assert!(cmd.get_args().any(|a| a == "--no-lazy-fetch"));
-        } else {
-            assert!(cmd
-                .get_envs()
-                .any(|(k, v)| k == "GIT_NO_LAZY_FETCH" && v == Some(OsStr::new("1"))));
         }
     }
+    std::env::remove_var("HERMES_POISON_TEST_VAR");
+}
+
+fn wrap_cmd(bin: &OsStr) -> SandboxedGit {
+    let mut s = SandboxedGit {
+        cmd: Command::new(bin),
+        _guard: None,
+    };
+    let _ = s.get_program();
+    s.stdin(std::process::Stdio::null());
+    s
 }
 
 #[test]
 fn run_git_capped_handles_timeout_oversize_and_exit_status() {
     let t = tree();
-    let wrap = |bin: &OsStr| {
-        let mut s = SandboxedGit {
-            cmd: Command::new(bin),
-            _guard: None,
-        };
-        let _ = s.get_program();
-        s.stdin(std::process::Stdio::null());
-        s
-    };
     assert_eq!(
-        run_git_capped(wrap(OsStr::new("false")), &[] as &[&str], Duration::ZERO),
+        run_git_capped(
+            wrap_cmd(OsStr::new("false")),
+            &[] as &[&str],
+            Duration::ZERO
+        ),
         None
     );
     assert_eq!(
         run_git_capped(
-            wrap(OsStr::new("false")),
+            wrap_cmd(OsStr::new("false")),
             &[] as &[&str],
             Duration::from_secs(2)
         ),
@@ -93,24 +114,47 @@ fn run_git_capped_handles_timeout_oversize_and_exit_status() {
     );
     assert_eq!(
         run_git_capped(
-            wrap(t.root.join("missing-bin-xyz").as_os_str()),
+            wrap_cmd(t.root.join("missing-bin-xyz").as_os_str()),
             &[] as &[&str],
             Duration::from_secs(1)
         ),
         None
     );
     assert_eq!(
-        run_git_capped(wrap(OsStr::new("sleep")), &["5"], Duration::from_millis(40)),
+        run_git_capped(
+            wrap_cmd(OsStr::new("sleep")),
+            &["5"],
+            Duration::from_millis(40)
+        ),
         None
     );
     assert_eq!(
         run_git_capped(
-            wrap(OsStr::new("dd")),
+            wrap_cmd(OsStr::new("dd")),
             &["if=/dev/zero", "bs=65536", "count=65"],
             Duration::from_secs(5),
         ),
         None
     );
+}
+
+#[test]
+fn run_git_capped_and_child_group_terminate_descendants() {
+    assert_eq!(
+        run_git_capped(
+            wrap_cmd(OsStr::new("sh")),
+            &["-c", "sleep 30 &"],
+            Duration::from_millis(60),
+        ),
+        None
+    );
+    let sleeper = Command::new("sleep").arg("30").spawn().unwrap();
+    drop(ChildGroup::new(sleeper));
+    let mut empty = ChildGroup {
+        child: None,
+        pgid: 0,
+    };
+    empty.kill_and_reap();
 }
 
 #[cfg(target_os = "linux")]
@@ -129,14 +173,22 @@ fn linux_landlock_ruleset_handles_invalid_access_libexec_and_worktrees() {
     let dir = repo_dir(&at(&t, "wt"), &r, Some(&t.root)).unwrap();
     let pinned = open_repo(&dir, &r.refused).unwrap();
 
-    // `handled_access_fs = 0` triggers landlock_create_ruleset(-EINVAL) cleanly.
-    assert!(create_ruleset_with_access(std::path::Path::new("/usr/bin/git"), &pinned, 0).is_none());
+    // `handled_access_fs = 0` triggers landlock_create_ruleset(-EINVAL) cleanly; test ABI specs.
+    assert!(create_ruleset_with_access(Path::new("/usr/bin/git"), &pinned, 0).is_none());
+    assert!(ruleset_spec_for_abi(0).is_none());
+    assert!(create_ruleset_for_abi(Path::new("/usr/bin/git"), &pinned, 0).is_none());
 
     let fake_prefix = t.root.join("git_prefix");
     let fake_bin = fake_prefix.join("bin/git");
     std::fs::create_dir_all(fake_prefix.join("bin")).unwrap();
     std::fs::create_dir_all(fake_prefix.join("libexec/git-core")).unwrap();
     std::fs::write(&fake_bin, "#!/bin/sh\n").unwrap();
+    for abi in 1..=landlock_abi().min(4) {
+        assert!(
+            create_ruleset_for_abi(&fake_bin, &pinned, abi).is_some(),
+            "abi {abi}"
+        );
+    }
     let ruleset = create_ruleset_with_access(&fake_bin, &pinned, LANDLOCK_HANDLED_FS_V1)
         .expect("landlock v1 available or kernel skipped");
     assert!(allow_system_path(&ruleset, &t.root.join("missing"), 1, 1).is_some());
@@ -190,6 +242,27 @@ fn linux_allow_runtime_paths_and_syscall_ok_cover_errors() {
 }
 
 #[cfg(target_os = "linux")]
+fn assert_landlock_sandbox_blocks_truncate_and_net(repo: &Path, fs_mask: u64, abi: i64) {
+    assert!(std::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open("/dev/null")
+        .is_ok());
+    if fs_mask == LANDLOCK_HANDLED_FS_V3 {
+        let err = std::fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(repo.join("src/main.rs"))
+            .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+    if abi >= 4 {
+        let err = std::net::TcpListener::bind("127.0.0.1:0").unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 fn linux_landlock_child_subprocess_exercises_apply_landlock_child_fds() {
     if std::env::var_os("HERMES_TEST_LANDLOCK_CHILD").is_none() {
@@ -212,27 +285,47 @@ fn linux_landlock_child_subprocess_exercises_apply_landlock_child_fds() {
     let r = roots(&t);
     let dir = repo_dir(&at(&t, "proj"), &r, Some(&t.root)).unwrap();
     let pinned = open_repo(&dir, &r.refused).unwrap();
-    let ruleset =
-        create_ruleset_with_access(Path::new("/usr/bin/git"), &pinned, LANDLOCK_HANDLED_FS_V1)
-            .expect("landlock v1");
+    let abi = landlock_abi();
+    let (ruleset, fs_mask) = create_ruleset_for_abi(Path::new("/usr/bin/git"), &pinned, abi)
+        .expect("landlock available");
     if let Some(prof_dir) = std::env::var_os("LLVM_PROFILE_FILE")
         .as_deref()
         .and_then(|p| Path::new(p).parent().filter(|d| d.is_dir()))
     {
-        let _ = allow_system_path(
-            &ruleset,
-            prof_dir,
-            LANDLOCK_HANDLED_FS_V1,
-            LANDLOCK_HANDLED_FS_V1,
-        );
+        let _ = allow_system_path(&ruleset, prof_dir, fs_mask, fs_mask);
     }
     let (top, git, common) = (
         pinned.top_fd.as_raw_fd(),
         pinned.git_dir_fd.as_raw_fd(),
         pinned.common_dir_fd.as_raw_fd(),
     );
+    assert!(init_child_process_group().is_ok());
     assert!(apply_landlock_child_fds(top, git, common, -1).is_err());
     assert!(apply_landlock_child_fds(top, git, common, ruleset.into_raw_fd()).is_ok());
+    assert_landlock_sandbox_blocks_truncate_and_net(&repo, fs_mask, abi);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_sandbox_rejects_overlapping_or_escaped_refused_trees() {
+    let t = tree();
+    let repo = t.root.join("proj");
+    run(&repo, &["init", "-q", "-b", "main"]);
+    commit_all(&repo);
+    let r = roots(&t);
+    let dir = repo_dir(&at(&t, "proj"), &r, Some(&t.root)).unwrap();
+    let pinned = open_repo(&dir, &r.refused).unwrap();
+    assert!(check_repo_sandbox_isolation(&pinned, &r.refused).is_some());
+
+    let nested = [RefusedEntry::from_existing(repo.join("src"))];
+    let outer = [RefusedEntry::from_existing(t.root.clone())];
+    let git_entry = [RefusedEntry::from_existing(repo.join(".git"))];
+    assert!(check_repo_sandbox_isolation(&pinned, &nested).is_none());
+    assert!(check_repo_sandbox_isolation(&pinned, &outer).is_none());
+    assert!(check_repo_sandbox_isolation(&pinned, &git_entry).is_none());
+
+    std::fs::rename(&repo, t.outside.join("escaped_repo")).unwrap();
+    assert!(check_repo_sandbox_isolation(&pinned, &r.refused).is_none());
 }
 
 #[test]

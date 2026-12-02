@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 use super::super::fs::open_dir_walk;
 use super::super::roots::{
     blocked_entry, blocked_with, detect_case_sensitivity, detect_refused_case_sensitivity,
-    extra_root_allowed, pin_and_validate_root_with, relative_under, resolve, resolve_with,
-    same_root_prefix, trace_path, unresolved_refusal_with, Refusal, RefusedEntry, Roots,
+    extra_root_allowed, pin_and_validate_root_with, relative_under, relative_under_pinned, resolve,
+    resolve_with, same_root_prefix, trace_path, unresolved_refusal_with, PinnedRoot, Refusal,
+    RefusedEntry, Roots,
 };
 use super::super::roots_case::eq_os_icase;
 #[cfg(target_os = "linux")]
@@ -135,6 +136,7 @@ fn uncanonicalisable_refused_paths_are_normalized_and_enforced() {
     symlink(&loop_b, &loop_a).unwrap();
     symlink(&loop_a, &loop_b).unwrap();
     let rel_refused = PathBuf::from("rel/../.rel_refused");
+    let cwd = std::fs::canonicalize(std::env::current_dir().unwrap()).unwrap();
     let r = Roots::new(
         std::slice::from_ref(&t.root),
         &[future.clone(), dot_future, loop_a.clone(), rel_refused],
@@ -154,7 +156,7 @@ fn uncanonicalisable_refused_paths_are_normalized_and_enforced() {
         Refusal::Sensitive
     );
     assert!(blocked_entry(&loop_a.join("x"), &r.refused, None));
-    assert!(blocked_entry(Path::new(".rel_refused/x"), &r.refused, None,));
+    assert!(blocked_entry(&cwd.join(".rel_refused/x"), &r.refused, None));
 }
 
 #[test]
@@ -192,6 +194,11 @@ fn normalize_refused_traces_symlinks_before_dots_and_fails_closed_on_ambiguous_a
     assert!(top_ambig.refused.is_empty());
     assert_eq!(
         resolve(&at(&t, "proj/src/main.rs"), &top_ambig, Some(&t.root)).unwrap_err(),
+        Refusal::Sensitive
+    );
+    let err = std::io::Error::from_raw_os_error(rustix::io::Errno::NOENT.raw_os_error());
+    assert_eq!(
+        unresolved_refusal_with(&t.root.join("proj/missing"), &top_ambig, &err, false),
         Refusal::Sensitive
     );
 }
@@ -373,4 +380,54 @@ fn linux_case_probes_handle_sibling_case_pair_and_unsearchable_parent() {
     let parent_err = probe_parent_case(&pair.join("Foo"), super::super::roots::stat_id(&foo_st));
     std::fs::set_permissions(&pair, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(parent_err, None);
+}
+
+#[test]
+fn pinned_root_selection_verifies_inode_instead_of_folding_unrelated_sibling_prefix() {
+    let t = tree();
+    let cap = t.root.join("App");
+    let low = t.root.join("app");
+    std::fs::create_dir(&cap).unwrap();
+    std::fs::create_dir(&low).unwrap();
+    std::fs::write(cap.join("ok.txt"), "ok").unwrap();
+    std::fs::write(low.join("secret.txt"), "no").unwrap();
+
+    let cap_fd = std::sync::Arc::new(open_dir_walk(&cap).unwrap());
+    let mixed = Roots {
+        allowed: vec![PinnedRoot {
+            path: cap.clone(),
+            fd: std::sync::Arc::clone(&cap_fd),
+            case_insensitive: true,
+        }],
+        refused: Vec::new(),
+        refuse_all: false,
+    };
+    assert!(resolve(&cap.join("ok.txt").to_string_lossy(), &mixed, None).is_ok());
+    assert_eq!(
+        resolve(&low.join("secret.txt").to_string_lossy(), &mixed, None).unwrap_err(),
+        Refusal::Outside
+    );
+    assert_eq!(
+        resolve(&low.join("missing.txt").to_string_lossy(), &mixed, None).unwrap_err(),
+        Refusal::Outside
+    );
+    assert_eq!(
+        relative_under_pinned(&cap.join("ok.txt"), &t.root, &*cap_fd),
+        None
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_detect_case_sensitivity_probes_child_directory_before_unsearchable_parent() {
+    let t = tree();
+    let parent = t.root.join("locked_parent");
+    let child = parent.join("Sub");
+    std::fs::create_dir_all(&child).unwrap();
+    std::fs::write(child.join("Marker"), "x").unwrap();
+    let child_fd = open_dir_walk(&child).unwrap();
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o400)).unwrap();
+    let detected = detect_case_sensitivity(&child_fd, &child);
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(detected, Some(false));
 }

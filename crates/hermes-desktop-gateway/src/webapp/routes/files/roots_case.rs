@@ -51,6 +51,30 @@ pub(crate) fn relative_under(path: &Path, root: &Path, case_insensitive: bool) -
     Some(path.components().skip(root.components().count()).collect())
 }
 
+pub(crate) fn relative_under_pinned(
+    path: &Path,
+    root_path: &Path,
+    root_fd: impl AsFd,
+) -> Option<PathBuf> {
+    let root_st = rustix::fs::fstat(&root_fd).ok()?;
+    let root_id = super::roots::stat_id(&root_st);
+    let root_real = super::fs::fd_real_path(&root_fd)?;
+    if root_real != root_path {
+        return None;
+    }
+    for anc in path.ancestors() {
+        let Ok(st) =
+            rustix::fs::statat(rustix::fs::CWD, anc, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
+        else {
+            continue;
+        };
+        if super::roots::stat_id(&st) == root_id && anc == root_real {
+            return path.strip_prefix(anc).ok().map(Path::to_path_buf);
+        }
+    }
+    None
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) fn toggle_ascii_case(name: &OsStr) -> Option<OsString> {
     let mut changed = false;
@@ -140,7 +164,7 @@ pub(crate) fn detect_case_sensitivity(fd: impl AsFd, path: &Path) -> Option<bool
     {
         let st = rustix::fs::fstat(fd.as_fd()).ok()?;
         let self_id = stat_id(&st);
-        probe_parent_case(path, self_id).or_else(|| probe_child_case(fd.as_fd(), self_id))
+        probe_child_case(fd.as_fd(), self_id).or_else(|| probe_parent_case(path, self_id))
     }
     #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
     {

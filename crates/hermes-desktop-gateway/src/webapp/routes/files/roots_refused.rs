@@ -44,18 +44,13 @@ pub(crate) fn blocked_entry(
     sensitive(path) || is_refused_entry(path, refused, case_override)
 }
 
-pub(crate) fn any_ancestor_refused_id(
-    path: &Path,
-    stop_at: Option<&Path>,
-    refused: &[RefusedEntry],
-) -> bool {
-    let ids: Vec<DevIno> = refused.iter().filter_map(|r| r.dev_ino).collect();
+pub(crate) fn has_refused_ancestor_id(path: &Path, stop_at: Option<&Path>, ids: &[DevIno]) -> bool {
     if ids.is_empty() {
         return false;
     }
     for anc in path.ancestors() {
         if let Ok(st) = rustix::fs::statat(CWD, anc, AtFlags::SYMLINK_NOFOLLOW) {
-            if is_refused_dev_ino(stat_id(&st), &ids) {
+            if is_refused_dev_ino(stat_id(&st), ids) {
                 return true;
             }
         }
@@ -66,18 +61,13 @@ pub(crate) fn any_ancestor_refused_id(
     false
 }
 
-fn fold_dots(path: &Path) -> PathBuf {
-    let mut folded = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                folded.pop();
-            }
-            other => folded.push(other),
-        }
-    }
-    folded
+pub(crate) fn any_ancestor_refused_id(
+    path: &Path,
+    stop_at: Option<&Path>,
+    refused: &[RefusedEntry],
+) -> bool {
+    let ids: Vec<DevIno> = refused.iter().filter_map(|r| r.dev_ino).collect();
+    has_refused_ancestor_id(path, stop_at, &ids)
 }
 
 fn push_reversed_components(pending: &mut Vec<OsString>, path: &Path) {
@@ -177,29 +167,61 @@ pub(crate) enum NormalizedRefused {
     RefuseAll,
 }
 
-pub(crate) fn normalize_refused(path: &Path) -> NormalizedRefused {
+pub(crate) fn normalize_refused_with(path: &Path, cwd: Option<&Path>) -> NormalizedRefused {
     if let Ok(canon) = std::fs::canonicalize(path) {
         return NormalizedRefused::Entry(RefusedEntry::from_existing(canon));
     }
-    if path.is_absolute() {
-        return match trace_components(path) {
-            TraceOutcome::Exact(traced) => {
-                NormalizedRefused::Entry(RefusedEntry::from_existing(traced))
-            }
-            TraceOutcome::Ambiguous(ancestor) => {
-                if ancestor.parent().is_some() {
-                    NormalizedRefused::Entry(RefusedEntry::from_existing(ancestor))
-                } else {
-                    NormalizedRefused::RefuseAll
-                }
-            }
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        let Some(base) = cwd.filter(|c| c.is_absolute()) else {
+            return NormalizedRefused::RefuseAll;
         };
+        base.join(path)
+    };
+    if let Ok(canon) = std::fs::canonicalize(&abs) {
+        return NormalizedRefused::Entry(RefusedEntry::from_existing(canon));
     }
-    NormalizedRefused::Entry(RefusedEntry {
-        path: fold_dots(path),
-        dev_ino: None,
-        case_insensitive: true,
-    })
+    match trace_components(&abs) {
+        TraceOutcome::Exact(traced) => {
+            NormalizedRefused::Entry(RefusedEntry::from_existing(traced))
+        }
+        TraceOutcome::Ambiguous(ancestor) => {
+            if ancestor.parent().is_some() {
+                NormalizedRefused::Entry(RefusedEntry::from_existing(ancestor))
+            } else {
+                NormalizedRefused::RefuseAll
+            }
+        }
+    }
+}
+
+pub(crate) fn normalize_refused(path: &Path) -> NormalizedRefused {
+    let cwd = std::env::current_dir().ok();
+    normalize_refused_with(path, cwd.as_deref())
+}
+
+pub(crate) fn refresh_refused(
+    refused: &[RefusedEntry],
+) -> Option<std::borrow::Cow<'_, [RefusedEntry]>> {
+    if refused.iter().all(|r| r.dev_ino.is_some()) {
+        return Some(std::borrow::Cow::Borrowed(refused));
+    }
+    let mut out = Vec::with_capacity(refused.len());
+    for entry in refused {
+        out.push(entry.clone());
+        if entry.dev_ino.is_none() {
+            match normalize_refused(&entry.path) {
+                NormalizedRefused::Entry(updated) => {
+                    if updated != *entry {
+                        out.push(updated);
+                    }
+                }
+                NormalizedRefused::RefuseAll => return None,
+            }
+        }
+    }
+    Some(std::borrow::Cow::Owned(out))
 }
 
 /// Resolves `requested` component by component, following links via `read_link` even when their
@@ -255,17 +277,23 @@ pub(crate) fn unresolved_refusal_mode(
     err: &std::io::Error,
     case_override: Option<bool>,
 ) -> Refusal {
+    if roots.refuse_all {
+        return Refusal::Sensitive;
+    }
+    let Some(live_refused) = refresh_refused(&roots.refused) else {
+        return Refusal::Sensitive;
+    };
     let Some(traced) = trace_path(requested) else {
         return Refusal::Outside;
     };
-    if is_refused_entry(&traced, &roots.refused, case_override)
-        || any_ancestor_refused_id(&traced, None, &roots.refused)
+    if is_refused_entry(&traced, &live_refused, case_override)
+        || any_ancestor_refused_id(&traced, None, &live_refused)
     {
         Refusal::Sensitive
     } else if let Some(root) = select_allowed_root(&traced, roots, case_override) {
         let icase = case_override.unwrap_or(root.case_insensitive);
         let refused_case = case_override.or_else(|| icase.then_some(true));
-        if blocked_entry(&traced, &roots.refused, refused_case) {
+        if blocked_entry(&traced, &live_refused, refused_case) {
             Refusal::Sensitive
         } else {
             io_refusal(err)

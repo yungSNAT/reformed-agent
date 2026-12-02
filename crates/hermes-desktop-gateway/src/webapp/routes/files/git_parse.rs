@@ -59,6 +59,7 @@ fn build_pathspecs(top: &Path, top_icase: bool, refused: &[(&Path, bool)]) -> Ve
     let mut specs = vec![
         OsString::from(":(top)"),
         OsString::from(":(top,exclude,icase,glob)**/.env*"),
+        OsString::from(":(top,exclude,icase,glob)**/.env*/**"),
     ];
     push_refused_pathspecs(&mut specs, top, refused, top_icase);
     push_sensitive_pathspecs(&mut specs);

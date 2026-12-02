@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 
 use super::super::fs::{open_resolved, Opened};
 use super::super::roots::{
-    blocked_entry, extra_root_allowed, pin_and_validate_root_with, resolve, roots_for, Refusal,
-    Roots,
+    blocked_entry, extra_root_allowed, normalize_refused_with, pin_and_validate_root_with, resolve,
+    roots_for, sensitive, unresolved_refusal_with, NormalizedRefused, Refusal, RefusedEntry, Roots,
 };
 use super::{at, roots, tree};
 
@@ -84,22 +84,27 @@ fn dangling_inside_link_loop_and_parent_traversal_are_classified_consistently() 
 }
 
 #[test]
-fn curdir_prefixed_nonexistent_refused_path_folds_leading_dot() {
+fn curdir_prefixed_nonexistent_refused_path_anchors_to_cwd_and_fails_without_cwd() {
+    let cwd = std::fs::canonicalize(std::env::current_dir().unwrap()).unwrap();
     let r = Roots::new(&[], &[PathBuf::from("./nonexistent-curdir-test/secret")]);
     assert_eq!(r.refused.len(), 1);
     assert_eq!(
         r.refused[0].path,
-        PathBuf::from("nonexistent-curdir-test/secret")
+        cwd.join("nonexistent-curdir-test/secret")
     );
     assert!(blocked_entry(
-        Path::new("nonexistent-curdir-test/secret/file"),
+        &cwd.join("nonexistent-curdir-test/secret/file"),
         &r.refused,
         None,
     ));
     assert!(!blocked_entry(
-        Path::new("nonexistent-curdir-test/other"),
+        &cwd.join("nonexistent-curdir-test/other"),
         &r.refused,
         None,
+    ));
+    assert!(matches!(
+        normalize_refused_with(Path::new("rel/secret"), None),
+        NormalizedRefused::RefuseAll
     ));
 }
 
@@ -172,4 +177,88 @@ fn pin_and_validate_root_with_rejects_second_check_failure() {
         },
     );
     assert!(res.is_none());
+}
+
+#[test]
+fn refused_symlink_created_after_startup_is_revalidated_at_resolve_time() {
+    let t = tree();
+    let future = t.root.join("future_vault");
+    let r = Roots::new(std::slice::from_ref(&t.root), std::slice::from_ref(&future));
+    assert_eq!(r.refused[0].dev_ino, None);
+
+    let real_vault = t.root.join("real_vault");
+    std::fs::create_dir(&real_vault).unwrap();
+    std::fs::write(real_vault.join("token.txt"), "secret").unwrap();
+    symlink(&real_vault, &future).unwrap();
+
+    for p in [
+        "future_vault/token.txt",
+        "real_vault/token.txt",
+        "real_vault/missing",
+    ] {
+        assert_eq!(
+            resolve(&at(&t, p), &r, Some(&t.root)).unwrap_err(),
+            Refusal::Sensitive,
+            "{p}"
+        );
+    }
+    let reg_refused = t.root.join("proj/single_secret.txt");
+    std::fs::write(&reg_refused, "k").unwrap();
+    assert!(RefusedEntry::from_existing(reg_refused).dev_ino.is_some());
+    let sym_refused = t.root.join("proj/sym_refused");
+    symlink(&t.outside, &sym_refused).unwrap();
+    assert_eq!(RefusedEntry::from_existing(sym_refused).dev_ino, None);
+}
+
+#[test]
+fn live_refused_revalidation_and_existing_relative_anchor() {
+    let t = tree();
+    let r = roots(&t);
+    assert!(matches!(
+        normalize_refused_with(Path::new("proj/src/main.rs"), Some(&t.root)),
+        NormalizedRefused::Entry(_)
+    ));
+    let ambig_live = Roots {
+        allowed: r.allowed.clone(),
+        refused: vec![RefusedEntry {
+            path: PathBuf::from("/nonexistent-top-415/../bad"),
+            dev_ino: None,
+            case_insensitive: true,
+        }],
+        refuse_all: false,
+    };
+    assert_eq!(
+        resolve(&at(&t, "proj/src/main.rs"), &ambig_live, Some(&t.root)).unwrap_err(),
+        Refusal::Sensitive
+    );
+    let err = std::io::Error::from_raw_os_error(rustix::io::Errno::NOENT.raw_os_error());
+    assert_eq!(
+        unresolved_refusal_with(&t.root.join("proj/missing_x"), &ambig_live, &err, false),
+        Refusal::Sensitive
+    );
+}
+
+#[test]
+fn env_descendants_and_directories_are_sensitive_except_leaf_example() {
+    let t = tree();
+    let r = roots(&t);
+    for blocked in [
+        "/h/.env_backup/secret.txt",
+        "/h/sub/.ENV_PROD/deep/file",
+        "/h/.env.example/nested.txt",
+        "/h/.env/sub",
+    ] {
+        assert!(sensitive(Path::new(blocked)), "{blocked}");
+    }
+    let backup = t.root.join("proj/.env_backup");
+    std::fs::create_dir(&backup).unwrap();
+    std::fs::write(backup.join("key.txt"), "secret").unwrap();
+    assert_eq!(
+        resolve(&at(&t, "proj/.env_backup/key.txt"), &r, Some(&t.root)).unwrap_err(),
+        Refusal::Sensitive
+    );
+    let example = t.root.join("proj/.env.example");
+    std::fs::write(&example, "PORT=3000\n").unwrap();
+    assert!(!sensitive(&example));
+    assert!(resolve(&at(&t, "proj/.env.example"), &r, Some(&t.root)).is_ok());
 }

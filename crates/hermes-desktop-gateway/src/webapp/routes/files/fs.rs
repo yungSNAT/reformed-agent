@@ -8,8 +8,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use super::roots::{
-    blocked_entry, io_refusal, is_refused_dev_ino, relative_under, DevIno, Refusal, RefusedEntry,
-    Resolved,
+    blocked_entry, has_refused_ancestor_id, io_refusal, is_refused_dev_ino, relative_under,
+    same_root_prefix, sensitive, DevIno, Refusal, RefusedEntry, Resolved,
 };
 
 pub(crate) fn stat_id(st: &Stat) -> DevIno {
@@ -129,10 +129,19 @@ pub(crate) fn open_dir_walk_under(
         }
         owned = Some(next);
     }
-    match owned {
-        Some(fd) => Some(fd),
-        None => openat(root_fd, OsStr::new("."), OFlags::RDONLY | OFlags::DIRECTORY).ok(),
+    let fd = match owned {
+        Some(fd) => fd,
+        None => openat(root_fd, OsStr::new("."), OFlags::RDONLY | OFlags::DIRECTORY).ok()?,
+    };
+    let real = fd_real_path(&fd)?;
+    if !same_root_prefix(&real, root_path, case_insensitive)
+        || !same_root_prefix(&real, target, case_insensitive)
+        || blocked_entry(&real, refused, case_insensitive.then_some(true))
+        || has_refused_ancestor_id(&real, Some(root_path), &refused_ids)
+    {
+        return None;
     }
+    Some(fd)
 }
 
 pub(crate) fn open_validated_leaf_with(
@@ -177,10 +186,43 @@ fn open_validated_leaf(
     open_validated_leaf_with(dir, last, refused_ids, || {})
 }
 
+fn verify_opened_containment(opened: &Opened, resolved: &Resolved) -> Result<(), Refusal> {
+    if fd_real_path(&resolved.root_fd).as_deref() != Some(&resolved.root) {
+        return Err(Refusal::Outside);
+    }
+    let real = match opened {
+        Opened::Dir(fd) => fd_real_path(fd),
+        Opened::File(file, _) => fd_real_path(file),
+    }
+    .ok_or(Refusal::Outside)?;
+    if !same_root_prefix(&real, &resolved.root, resolved.case_insensitive) {
+        return Err(Refusal::Outside);
+    }
+    if sensitive(&real)
+        || has_refused_ancestor_id(&real, Some(&resolved.root), &resolved.refused_ids)
+    {
+        return Err(Refusal::Sensitive);
+    }
+    Ok(())
+}
+
 /// Opens `resolved` by walking `resolved.rel` directly from its already-pinned `root_fd` without
-/// following links, after confirming the pinned root still sits at `resolved.root`. Only a folder
-/// or regular file opens; non-regular entries are refused before opening.
+/// following links, after confirming the pinned root still sits at `resolved.root` and rechecking
+/// opened descriptor containment afterwards. Only a folder or regular file opens; non-regular
+/// entries are refused before opening.
+#[cfg(test)]
+pub(crate) fn open_resolved_with(
+    resolved: &Resolved,
+    after_walk: impl FnOnce(),
+) -> Result<Opened, Refusal> {
+    open_resolved_inner(resolved, after_walk)
+}
+
 pub(crate) fn open_resolved(resolved: &Resolved) -> Result<Opened, Refusal> {
+    open_resolved_inner(resolved, || {})
+}
+
+fn open_resolved_inner(resolved: &Resolved, after_walk: impl FnOnce()) -> Result<Opened, Refusal> {
     if fd_real_path(&resolved.root_fd).as_deref() != Some(&resolved.root) {
         return Err(Refusal::Outside);
     }
@@ -197,7 +239,10 @@ pub(crate) fn open_resolved(resolved: &Resolved) -> Result<Opened, Refusal> {
         })
         .collect::<Result<_, _>>()?;
     let Some((last, folders)) = parts.split_last() else {
-        return open_validated_leaf(&*resolved.root_fd, OsStr::new("."), &resolved.refused_ids);
+        let opened =
+            open_validated_leaf(&*resolved.root_fd, OsStr::new("."), &resolved.refused_ids)?;
+        verify_opened_containment(&opened, resolved)?;
+        return Ok(opened);
     };
     let mut owned: Option<OwnedFd> = None;
     for part in folders {
@@ -209,8 +254,11 @@ pub(crate) fn open_resolved(resolved: &Resolved) -> Result<Opened, Refusal> {
         }
         owned = Some(next);
     }
+    after_walk();
     let parent = owned.as_ref().map_or(resolved.root_fd.as_fd(), AsFd::as_fd);
-    open_validated_leaf(parent, last, &resolved.refused_ids)
+    let opened = open_validated_leaf(parent, last, &resolved.refused_ids)?;
+    verify_opened_containment(&opened, resolved)?;
+    Ok(opened)
 }
 
 fn stat_entry(dir: impl AsFd, name: &CStr) -> std::io::Result<Stat> {
@@ -305,11 +353,32 @@ where
 
 /// The entries of an opened folder, as upstream lists them: folders first, then by name;
 /// build folders, sensitive entries and refused trees left out; links listed by their own type.
+#[cfg(test)]
+pub(crate) fn list_entries_with(
+    dir: OwnedFd,
+    shown: &Path,
+    case_insensitive: bool,
+    refused: &[RefusedEntry],
+    after_read: impl FnOnce(),
+) -> std::io::Result<(Vec<Value>, bool)> {
+    list_entries_inner(dir, shown, case_insensitive, refused, after_read)
+}
+
 pub(crate) fn list_entries(
     dir: OwnedFd,
     shown: &Path,
     case_insensitive: bool,
     refused: &[RefusedEntry],
+) -> std::io::Result<(Vec<Value>, bool)> {
+    list_entries_inner(dir, shown, case_insensitive, refused, || {})
+}
+
+fn list_entries_inner(
+    dir: OwnedFd,
+    shown: &Path,
+    case_insensitive: bool,
+    refused: &[RefusedEntry],
+    after_read: impl FnOnce(),
 ) -> std::io::Result<(Vec<Value>, bool)> {
     let stat_fd = dir.try_clone()?;
     let stream = Dir::new(dir)?;
@@ -317,7 +386,15 @@ pub(crate) fn list_entries(
         let entry = res?;
         Ok((entry.file_name().to_owned(), entry.file_type()))
     });
-    collect_entries(&stat_fd, items, shown, case_insensitive, refused)
+    let res = collect_entries(&stat_fd, items, shown, case_insensitive, refused)?;
+    after_read();
+    if fd_real_path(&stat_fd).as_deref() != Some(shown) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "directory relocated",
+        ));
+    }
+    Ok(res)
 }
 
 const MIME_TYPES: &[(&str, &str)] = &[

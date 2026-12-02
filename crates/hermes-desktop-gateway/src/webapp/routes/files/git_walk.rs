@@ -8,27 +8,34 @@ use rustix::fs::{AtFlags, Dir, FileType, OFlags};
 use super::fs::{openat, stat_id};
 use super::git_config::validate_config_file;
 use super::git_validate::{read_regular_fd, GITFILE_MAX_BYTES};
+use super::roots::{is_refused_dev_ino, DevIno};
 
 pub(crate) const MAX_GIT_META_ENTRIES: usize = 10_000;
 pub(crate) const MAX_GIT_META_DEPTH: usize = 32;
 
 /// Validates `git_dir_fd` and `common_dir_fd` before spawning `git`: bounded traversal rejecting
-/// any symlink or special file, rejecting `objects/info/{alternates,http-alternates}`, validating
-/// `HEAD`, and parsing `config` / `config.worktree` in pure Rust. Returns discovered `filter.*`
-/// driver prefixes to disable at `git` execution.
-pub(crate) fn validate_git_metadata(
+/// any symlink, special file, or refused-inode directory, rejecting `objects/info/{alternates,
+/// http-alternates}`, validating `HEAD`, and parsing `config` / `config.worktree` in pure Rust.
+/// Returns discovered `filter.*` driver prefixes to disable at `git` execution.
+pub(crate) fn validate_git_metadata_with_refused(
     git_dir_fd: &OwnedFd,
     common_dir_fd: &OwnedFd,
     has_no_lazy_fetch: bool,
+    refused_ids: &[DevIno],
 ) -> Option<BTreeSet<String>> {
     let mut visited = 0usize;
-    if !walk_git_tree(git_dir_fd.as_fd(), 0, &mut visited, 0) {
+    if !walk_git_tree_with(git_dir_fd.as_fd(), 0, &mut visited, 0, refused_ids) {
         return None;
     }
     let git_st = rustix::fs::fstat(git_dir_fd).ok()?;
     let common_st = rustix::fs::fstat(common_dir_fd).ok()?;
+    if is_refused_dev_ino(stat_id(&git_st), refused_ids)
+        || is_refused_dev_ino(stat_id(&common_st), refused_ids)
+    {
+        return None;
+    }
     if stat_id(&git_st) != stat_id(&common_st)
-        && !walk_git_tree(common_dir_fd.as_fd(), 0, &mut visited, 0)
+        && !walk_git_tree_with(common_dir_fd.as_fd(), 0, &mut visited, 0, refused_ids)
     {
         return None;
     }
@@ -47,6 +54,15 @@ pub(crate) fn validate_git_metadata(
         &mut drivers,
     )?;
     Some(drivers)
+}
+
+#[cfg(test)]
+pub(crate) fn validate_git_metadata(
+    git_dir_fd: &OwnedFd,
+    common_dir_fd: &OwnedFd,
+    has_no_lazy_fetch: bool,
+) -> Option<BTreeSet<String>> {
+    validate_git_metadata_with_refused(git_dir_fd, common_dir_fd, has_no_lazy_fetch, &[])
 }
 
 pub(crate) fn entry_kind_checked(
@@ -72,13 +88,14 @@ pub(crate) fn entry_kind_checked(
     Some(kind)
 }
 
-pub(crate) fn descend_git_subdir(
+fn descend_git_subdir_with(
     dir_fd: BorrowedFd<'_>,
     bytes: &[u8],
     depth: usize,
     visited: &mut usize,
     alt_stage: u8,
     max_entries: usize,
+    refused_ids: &[DevIno],
 ) -> bool {
     let next_stage = match alt_stage {
         0 if depth == 0 && bytes.eq_ignore_ascii_case(b"objects") => 1,
@@ -92,15 +109,42 @@ pub(crate) fn descend_git_subdir(
     ) else {
         return false;
     };
-    walk_git_tree_bounded(sub.as_fd(), depth + 1, visited, next_stage, max_entries)
+    if !refused_ids.is_empty()
+        && rustix::fs::fstat(&sub)
+            .ok()
+            .is_none_or(|st| is_refused_dev_ino(stat_id(&st), refused_ids))
+    {
+        return false;
+    }
+    walk_git_tree_bounded_with(
+        sub.as_fd(),
+        depth + 1,
+        visited,
+        next_stage,
+        max_entries,
+        refused_ids,
+    )
 }
 
-pub(crate) fn walk_git_tree_bounded(
+#[cfg(test)]
+pub(crate) fn descend_git_subdir(
+    dir_fd: BorrowedFd<'_>,
+    bytes: &[u8],
+    depth: usize,
+    visited: &mut usize,
+    alt_stage: u8,
+    max_entries: usize,
+) -> bool {
+    descend_git_subdir_with(dir_fd, bytes, depth, visited, alt_stage, max_entries, &[])
+}
+
+fn walk_git_tree_bounded_with(
     dir_fd: BorrowedFd<'_>,
     depth: usize,
     visited: &mut usize,
     alt_stage: u8,
     max_entries: usize,
+    refused_ids: &[DevIno],
 ) -> bool {
     if depth > MAX_GIT_META_DEPTH {
         return false;
@@ -127,19 +171,48 @@ pub(crate) fn walk_git_tree_bounded(
         };
         match kind {
             FileType::RegularFile => {}
-            FileType::Directory => {
-                if !descend_git_subdir(dir_fd, bytes, depth, visited, alt_stage, max_entries) {
-                    return false;
-                }
-            }
+            FileType::Directory
+                if descend_git_subdir_with(
+                    dir_fd,
+                    bytes,
+                    depth,
+                    visited,
+                    alt_stage,
+                    max_entries,
+                    refused_ids,
+                ) => {}
             _ => return false,
         }
     }
     true
 }
 
-fn walk_git_tree(dir_fd: BorrowedFd<'_>, depth: usize, visited: &mut usize, alt_stage: u8) -> bool {
-    walk_git_tree_bounded(dir_fd, depth, visited, alt_stage, MAX_GIT_META_ENTRIES)
+#[cfg(test)]
+pub(crate) fn walk_git_tree_bounded(
+    dir_fd: BorrowedFd<'_>,
+    depth: usize,
+    visited: &mut usize,
+    alt_stage: u8,
+    max_entries: usize,
+) -> bool {
+    walk_git_tree_bounded_with(dir_fd, depth, visited, alt_stage, max_entries, &[])
+}
+
+fn walk_git_tree_with(
+    dir_fd: BorrowedFd<'_>,
+    depth: usize,
+    visited: &mut usize,
+    alt_stage: u8,
+    refused_ids: &[DevIno],
+) -> bool {
+    walk_git_tree_bounded_with(
+        dir_fd,
+        depth,
+        visited,
+        alt_stage,
+        MAX_GIT_META_ENTRIES,
+        refused_ids,
+    )
 }
 
 fn has_dir(dir_fd: &OwnedFd, name: &str) -> bool {

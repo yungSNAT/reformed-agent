@@ -2,12 +2,13 @@ use std::ffi::OsStr;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::process::Command;
 
-use hermes_core::git::GitRead;
+use hermes_core::git::{GitRead, LazyFetchGuard};
 
 use super::super::git::{
     git_pathspecs, git_pathspecs_with, hidden_repo_path_with, numstat_counts, open_repo, repo_dir,
     repo_status, repo_status_pinned, rev_parse_args, untracked_lines_with, STATUS_ARGS,
 };
+use super::super::git_sandbox::apply_git_isolation;
 use super::super::roots::{detect_refused_case_sensitivity, Roots};
 use super::{at, commit_all, roots, run, status_at, tree};
 
@@ -130,6 +131,16 @@ fn a_newline_in_a_directory_name_cannot_spoof_repo_top() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_repository_at_the_root_fails_closed_under_linux_landlock() {
+    let t = tree();
+    run(&t.root, &["init", "-q", "-b", "main"]);
+    commit_all(&t.root);
+    assert_eq!(status_at(&t, "proj"), None);
+}
+
+#[cfg(target_vendor = "apple")]
 #[test]
 fn a_repository_at_the_root_omits_refused_entries_and_numstat_counts() {
     let t = tree();
@@ -434,13 +445,23 @@ fn case_insensitive_git_filters_block_uppercase_refused_paths_under_ignorecase_f
     assert!(specs.iter().any(|s| s.as_os_str() == want));
     let dir = repo_dir(&at(&t, "proj"), &r, Some(&t.root)).unwrap();
     let pinned = open_repo(&dir, &r.refused).unwrap();
-    let mut cmd = pinned.git(GitRead::Status).unwrap();
+    #[cfg(target_os = "linux")]
+    assert!(pinned.git(GitRead::Status).is_none());
+    let mut cmd = Command::new("git");
+    apply_git_isolation(
+        &mut cmd,
+        LazyFetchGuard::NoPromisorRemote,
+        GitRead::Status,
+        &Default::default(),
+    );
     let out = cmd
+        .current_dir(&proj)
         .args(STATUS_ARGS)
         .arg("--")
         .args(&specs)
         .output()
         .unwrap();
+    let _ = &pinned;
     assert!(out.status.success());
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(

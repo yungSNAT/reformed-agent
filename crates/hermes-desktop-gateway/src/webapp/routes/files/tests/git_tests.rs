@@ -166,12 +166,7 @@ fn assert_isolated_git_env(cmd: &std::process::Command) {
     assert!(
         !cmd.get_envs()
             .any(|(k, v)| k == "GIT_CEILING_DIRECTORIES" && v.is_some()),
-        "GIT_CEILING_DIRECTORIES must not be relied upon"
-    );
-    assert!(
-        cmd.get_envs()
-            .any(|(k, v)| k == "GIT_CEILING_DIRECTORIES" && v.is_none()),
-        "GIT_CEILING_DIRECTORIES must be explicitly removed"
+        "GIT_CEILING_DIRECTORIES must not be present"
     );
     for (var, want) in [
         ("GIT_CONFIG_NOSYSTEM", "1"),
@@ -179,6 +174,7 @@ fn assert_isolated_git_env(cmd: &std::process::Command) {
         ("GIT_TERMINAL_PROMPT", "0"),
         ("GIT_NO_REPLACE_OBJECTS", "1"),
         ("GIT_ALTERNATE_OBJECT_DIRECTORIES", ""),
+        ("GIT_NO_LAZY_FETCH", "1"),
     ] {
         assert!(
             cmd.get_envs()
@@ -200,11 +196,15 @@ fn assert_isolated_git_args(args: &[String]) {
     );
     for want in [
         "--no-optional-locks",
-        "core.fsmonitor=",
+        "core.fsmonitor=false",
         "core.hooksPath=/dev/null",
+        "protocol.allow=never",
+        "core.attributesfile=/dev/null",
+        "core.excludesfile=/dev/null",
+        "core.pager=cat",
+        "core.sshCommand=false",
+        "credential.helper=",
         "diff.external=",
-        "core.excludesFile=",
-        "core.attributesFile=",
         "log.showSignature=false",
         "status.relativePaths=false",
         "diff.relative=false",

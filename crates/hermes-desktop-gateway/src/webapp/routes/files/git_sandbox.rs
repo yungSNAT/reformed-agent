@@ -1,15 +1,20 @@
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::ops::{Deref, DerefMut};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use hermes_core::git::{lazy_fetch_guard, GitRead, LazyFetchGuard};
 use hermes_core::subprocess::CommandNoWindowExt;
+
+const ALLOWED_ENV: [&str; 8] = [
+    "PATH", "HOME", "USER", "LOGNAME", "LANG", "TERM", "SHELL", "TMPDIR",
+];
 
 pub(crate) const GIT_OUTPUT_MAX_BYTES: usize = 4 * 1024 * 1024;
 
@@ -61,7 +66,15 @@ fn read_guards(read: GitRead) -> &'static [&'static str] {
     }
 }
 
-fn apply_git_env(cmd: &mut Command, guard: LazyFetchGuard, drivers: &BTreeSet<String>) {
+fn apply_git_env(cmd: &mut Command, drivers: &BTreeSet<String>) {
+    let preserved: Vec<(OsString, OsString)> = std::env::vars_os()
+        .filter(|(k, _)| {
+            k.to_str()
+                .is_some_and(|s| ALLOWED_ENV.contains(&s) || s.starts_with("LC_"))
+        })
+        .collect();
+    cmd.env_clear();
+    cmd.envs(preserved);
     cmd.env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -72,17 +85,7 @@ fn apply_git_env(cmd: &mut Command, guard: LazyFetchGuard, drivers: &BTreeSet<St
         .env("SSH_ASKPASS", "")
         .env("GIT_SSH_COMMAND", "false")
         .env("GIT_EXTERNAL_DIFF", "")
-        .env_remove("GIT_CONFIG")
-        .env_remove("GIT_CONFIG_SYSTEM")
-        .env_remove("GIT_CONFIG_PARAMETERS")
-        .env_remove("GIT_INDEX_FILE")
-        .env_remove("GIT_OBJECT_DIRECTORY")
-        .env_remove("GIT_CEILING_DIRECTORIES")
-        .env_remove("GIT_EXEC_PATH")
-        .env_remove("GIT_TEMPLATE_DIR");
-    if guard == LazyFetchGuard::NoPromisorRemote {
-        cmd.env("GIT_NO_LAZY_FETCH", "1");
-    }
+        .env("GIT_NO_LAZY_FETCH", "1");
     let mut idx = 0usize;
     for driver in drivers {
         for (setting, val) in [
@@ -108,18 +111,30 @@ pub(crate) fn apply_git_isolation(
     read: GitRead,
     drivers: &BTreeSet<String>,
 ) {
-    apply_git_env(cmd, guard, drivers);
+    apply_git_env(cmd, drivers);
     cmd.arg("--no-optional-locks");
     if guard == LazyFetchGuard::Flag {
         cmd.arg("--no-lazy-fetch");
     }
     cmd.args([
         "-c",
-        "core.fsmonitor=",
-        "-c",
         "core.hooksPath=/dev/null",
         "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "protocol.allow=never",
+        "-c",
+        "core.attributesfile=/dev/null",
+        "-c",
+        "core.excludesfile=/dev/null",
+        "-c",
+        "core.pager=cat",
+        "-c",
         "diff.external=",
+        "-c",
+        "core.sshCommand=false",
+        "-c",
+        "credential.helper=",
         "-c",
         "log.showSignature=false",
         "-c",
@@ -128,10 +143,6 @@ pub(crate) fn apply_git_isolation(
         "diff.submodule=short",
         "-c",
         "submodule.recurse=false",
-        "-c",
-        "core.excludesFile=",
-        "-c",
-        "core.attributesFile=",
         "-c",
         "status.relativePaths=false",
         "-c",
@@ -164,27 +175,77 @@ pub(crate) fn lazy_fetch_mode() -> Option<LazyFetchGuard> {
     lazy_fetch_guard()
 }
 
-fn wait_within_deadline(
-    mut child: std::process::Child,
-    deadline: Instant,
-) -> Option<std::process::ExitStatus> {
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Some(status),
-            Ok(None) if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(10));
+pub(crate) struct ChildGroup {
+    pub(crate) child: Option<Child>,
+    pub(crate) pgid: libc::pid_t,
+}
+
+impl ChildGroup {
+    pub(crate) fn new(child: Child) -> Self {
+        let pgid = child.id() as libc::pid_t;
+        Self {
+            child: Some(child),
+            pgid,
+        }
+    }
+
+    fn wait_until(&mut self, deadline: Instant) -> Option<std::process::ExitStatus> {
+        let child = self.child.as_mut()?;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    self.child = None;
+                    return Some(status);
+                }
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                _ => {
+                    self.kill_and_reap();
+                    return None;
+                }
             }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
+        }
+    }
+
+    pub(crate) fn kill_and_reap(&mut self) {
+        if let Some(pid) = std::num::NonZeroI32::new(self.pgid) {
+            // SAFETY: `pid` is the child's dedicated process group from `setpgid(0, 0)`.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+            unsafe {
+                let _ = libc::killpg(pid.get(), libc::SIGKILL);
             }
+        }
+        if let Some(mut child) = self.child.take() {
+            let _ = child.wait();
         }
     }
 }
 
-/// Runs `cmd` with a hard `timeout` and a `GIT_OUTPUT_MAX_BYTES` stdout cap, returning `None` if
-/// spawning fails, the deadline expires, or stdout exceeds the cap.
+impl Drop for ChildGroup {
+    fn drop(&mut self) {
+        if self.child.is_some() {
+            self.kill_and_reap();
+        }
+    }
+}
+
+pub(crate) fn syscall_ok(ok: bool) -> std::io::Result<()> {
+    if ok {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+pub(crate) fn init_child_process_group() -> std::io::Result<()> {
+    // SAFETY: `setpgid(0, 0)` is async-signal-safe and isolates child descendants into their own group.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    syscall_ok(unsafe { libc::setpgid(0, 0) } == 0)
+}
+
+/// Runs `cmd` in its own process group with a hard `timeout` and `GIT_OUTPUT_MAX_BYTES` stdout
+/// cap, terminating the process group on timeout, oversized output, or early drop.
 pub(crate) fn run_git_capped<S: AsRef<OsStr>>(
     mut cmd: SandboxedGit,
     args: &[S],
@@ -194,12 +255,18 @@ pub(crate) fn run_git_capped<S: AsRef<OsStr>>(
         return None;
     }
     cmd.args(args);
+    // SAFETY: runs post-fork before exec; `init_child_process_group` executes async-signal-safe `setpgid`.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    unsafe {
+        cmd.pre_exec(init_child_process_group);
+    }
     let mut child = cmd
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
     let stdout = child.stdout.take()?;
+    let mut group = ChildGroup::new(child);
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut buf = Vec::new();
@@ -210,12 +277,13 @@ pub(crate) fn run_git_capped<S: AsRef<OsStr>>(
         let _ = tx.send(res);
     });
     let deadline = Instant::now() + timeout;
-    let status = wait_within_deadline(child, deadline)?;
-    let stdout = rx
-        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        .ok()?
-        .ok()?;
+    let status = group.wait_until(deadline)?;
+    let Ok(Ok(stdout)) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) else {
+        group.kill_and_reap();
+        return None;
+    };
     if stdout.len() > GIT_OUTPUT_MAX_BYTES {
+        group.kill_and_reap();
         return None;
     }
     Some((status.success(), stdout))

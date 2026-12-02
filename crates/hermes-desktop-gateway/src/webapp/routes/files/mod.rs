@@ -23,10 +23,17 @@
 //! - git discovery and metadata inspection run in pure Rust before spawning `git`: no discovery
 //!   above the root, no symlinked `.git`, no symlinks or unsafe entries inside `.git`, no object
 //!   alternates, no config includes or unsafe config keys; `git` then runs under an OS sandbox
-//!   (Linux Landlock + `/proc/self/fd/<fd>`, macOS `sandbox-exec` + `fchdir`);
+//!   (Linux highest supported Landlock ABI v4->v1 denying TCP net + truncation and refusing any
+//!   nested or overlapping `refused` tree, plus `/proc/self/fd/<fd>`; macOS Seatbelt `(deny
+//!   network*)`, `(deny process-exec ...)` on repo/refused trees, and `fchdir`), with cleared
+//!   allowlisted environment, explicit `-c` overrides, pre/post descriptor and metadata digest
+//!   re-checks, and a single deadline + process-group termination;
 //! - limitations: pathname- and root-descriptor confinement cannot prevent access through a
 //!   pre-existing in-root hardlink to an out-of-root regular file, nor through an external bind
-//!   mount or mount alias not present under a refused `(st_dev, st_ino)`.
+//!   mount or mount alias not present under a refused `(st_dev, st_ino)`. Invoking CLI `git`
+//!   also assumes no concurrent same-UID writer mutates repository metadata (`.git/config`,
+//!   `.git/HEAD`, `commondir`) or macOS pathnames within the short pre/post-checked window; direct
+//!   access to `.git` entries under an admitted root remains governed by normal root/refusal rules.
 
 use std::collections::HashMap;
 use std::path::PathBuf;

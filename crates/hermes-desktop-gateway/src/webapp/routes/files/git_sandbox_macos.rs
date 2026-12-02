@@ -13,9 +13,11 @@ use super::roots::{blocked_entry, same_root_prefix, RefusedEntry};
 use hermes_core::git::{GitRead, LazyFetchGuard};
 
 // `/usr/bin/git` on macOS is an `xcselect` shim that forks and execs Xcode/CommandLineTools `git`,
-// which may also invoke built-in `git` subcommands; Seatbelt retains fork/exec under read-only
-// executable paths whilst blocking writes everywhere except `/dev/null`.
-const SEATBELT_PROLOGUE: &str = "(version 1)\n(deny default)\n(allow process-exec process-fork)\n(allow sysctl-read)\n(allow mach-lookup)\n(allow file-read-metadata)\n";
+// which may also invoke built-in `git` subcommands; Seatbelt retains fork/exec strictly under read-only
+// toolchain prefixes while denying `network*`, all writes except `/dev/null`, and any `process-exec`
+// under repository or refused trees. Pre- and post-execution descriptor checks narrow concurrent
+// same-UID pathname swaps (an inherent CLI `git` same-UID boundary limitation).
+const SEATBELT_PROLOGUE: &str = "(version 1)\n(deny default)\n(deny network*)\n(allow process-fork)\n(allow sysctl-read)\n(allow mach-lookup)\n(allow file-read-metadata)\n";
 
 fn seatbelt_quote(path: &Path) -> Option<String> {
     let s = path.to_str()?;
@@ -54,7 +56,9 @@ fn append_seatbelt_denies(
             }
             continue;
         };
-        profile.push_str(&format!("(deny file-read* (subpath {q}))\n"));
+        profile.push_str(&format!(
+            "(deny file-read* (subpath {q}))\n(deny process-exec (subpath {q}))\n"
+        ));
     }
     Some(())
 }
@@ -72,7 +76,7 @@ fn build_seatbelt_profile(
     let git_q = seatbelt_quote(git_real)?;
     let common_q = seatbelt_quote(common_real)?;
     let mut profile = format!(
-        "{SEATBELT_PROLOGUE}(allow file-map-executable (subpath \"/usr\") (subpath \"/bin\") (subpath \"/sbin\") (subpath \"/System\") (subpath \"/Library\") (subpath \"/opt/homebrew\") (subpath \"/usr/local\") (subpath \"/Applications/Xcode.app\") (subpath {git_bin_dir}))\n(allow file-read* (subpath \"/usr\") (subpath \"/bin\") (subpath \"/sbin\") (subpath \"/System\") (subpath \"/Library\") (subpath \"/opt/homebrew\") (subpath \"/usr/local\") (subpath \"/Applications/Xcode.app\") (subpath \"/private/var/db\") (literal \"/dev/null\") (literal \"/dev/urandom\") (subpath {git_bin_dir}) (subpath {top_q}) (subpath {git_q}) (subpath {common_q}))\n(allow file-write* (literal \"/dev/null\"))\n"
+        "{SEATBELT_PROLOGUE}(allow process-exec (subpath \"/usr\") (subpath \"/bin\") (subpath \"/sbin\") (subpath \"/System\") (subpath \"/Library\") (subpath \"/opt/homebrew\") (subpath \"/usr/local\") (subpath \"/Applications/Xcode.app\") (subpath {git_bin_dir}))\n(allow file-map-executable (subpath \"/usr\") (subpath \"/bin\") (subpath \"/sbin\") (subpath \"/System\") (subpath \"/Library\") (subpath \"/opt/homebrew\") (subpath \"/usr/local\") (subpath \"/Applications/Xcode.app\") (subpath {git_bin_dir}))\n(allow file-read* (subpath \"/usr\") (subpath \"/bin\") (subpath \"/sbin\") (subpath \"/System\") (subpath \"/Library\") (subpath \"/opt/homebrew\") (subpath \"/usr/local\") (subpath \"/Applications/Xcode.app\") (subpath \"/private/var/db\") (literal \"/dev/null\") (literal \"/dev/urandom\") (subpath {git_bin_dir}) (subpath {top_q}) (subpath {git_q}) (subpath {common_q}))\n(allow file-write* (literal \"/dev/null\"))\n(deny process-exec (subpath {top_q}) (subpath {git_q}) (subpath {common_q}))\n"
     );
     append_seatbelt_denies(
         &mut profile,
@@ -121,8 +125,9 @@ fn verify_macos_dirs(
         .is_ok_and(|s| stat_id(&s) == stat_id(&git_st));
     let in_place_standard =
         dot_git_ok && stat_id(&git_st) == stat_id(&common_st) && git_real == top_real.join(".git");
-    // For linked worktrees or `.git` pointer files, re-verify paths right before spawn; macOS
+    // Always re-verify `top_fd`, `git_dir_fd`, and `common_dir_fd` right before spawn; macOS
     // Seatbelt takes paths rather than `/proc/self/fd`, assuming no concurrent same-UID path swap.
+    verify_dir_reopen(repo, &repo.top_fd, &top_real, refused)?;
     if !in_place_standard {
         verify_dir_reopen(repo, &repo.git_dir_fd, &git_real, refused)?;
         verify_dir_reopen(repo, &repo.common_dir_fd, &common_real, refused)?;

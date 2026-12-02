@@ -2,12 +2,17 @@ use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use hermes_core::git::GitRead;
 
 use super::super::fs::{open_dir_walk, stat_id};
-use super::super::git::{open_repo, repo_dir, repo_status_pinned, rev_parse_args, RepoDir};
+use super::super::git::{
+    open_repo, open_repo_until, repo_dir, repo_status, repo_status_pinned, rev_parse_args,
+    snapshot_metadata_files, sum_untracked_until, RepoDir, STATUS_ARGS,
+};
 use super::super::git_validate::{discover_repo, resolve_pinned_dir, GITFILE_MAX_BYTES};
+use super::super::git_walk::validate_git_metadata_with_refused;
 use super::super::roots::{Resolved, Roots};
 use super::{at, commit_all, roots, run, status_at, tree};
 
@@ -287,4 +292,112 @@ fn discover_repo_rejects_file_gitdir_symlink_commondir_and_swapped_pinned_dir() 
     std::fs::rename(&swap_root, t.root.join("swap_pinned_moved")).unwrap();
     std::fs::create_dir_all(swap_root.join("g")).unwrap();
     assert!(resolve_pinned_dir(&swap_root, b"g", &sdir, &[]).is_none());
+}
+
+#[test]
+fn tracked_and_modified_env_directory_descendants_stay_hidden_from_git() {
+    let t = tree();
+    let repo = t.root.join("proj");
+    run(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::create_dir_all(repo.join(".env_backup/deep")).unwrap();
+    std::fs::create_dir_all(repo.join("sub/.ENVdir")).unwrap();
+    std::fs::write(repo.join(".env_backup/a.txt"), "s1\n").unwrap();
+    std::fs::write(repo.join(".env_backup/deep/b.txt"), "s2\n").unwrap();
+    std::fs::write(repo.join("sub/.ENVdir/k.txt"), "s3\n").unwrap();
+    commit_all(&repo);
+
+    std::fs::write(repo.join("src/main.rs"), "fn main() {}\n// edit\n").unwrap();
+    std::fs::write(repo.join(".env_backup/a.txt"), "s1\nmore\n").unwrap();
+    std::fs::write(repo.join(".env_backup/deep/b.txt"), "s2\nmore\n").unwrap();
+    std::fs::write(repo.join("sub/.ENVdir/k.txt"), "s3\nmore\n").unwrap();
+
+    let status = status_at(&t, "proj").expect("status");
+    let paths: Vec<&str> = status["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["path"].as_str())
+        .collect();
+    assert_eq!(paths, ["src/main.rs"]);
+    assert_eq!(status["changed"], 1);
+    assert_eq!(status["added"], 1);
+    assert_eq!(status["removed"], 0);
+}
+
+#[test]
+fn failing_helpers_do_not_execute_and_mid_run_metadata_mutation_fails_closed() {
+    let t = tree();
+    let repo = t.root.join("proj");
+    run(&repo, &["init", "-q", "-b", "main"]);
+    commit_all(&repo);
+    std::fs::write(repo.join(".gitattributes"), "* filter=fail\n").unwrap();
+    commit_all(&repo);
+    for (k, v) in [
+        ("core.fsmonitor", "/bin/false"),
+        ("core.hooksPath", "/bin/false"),
+        ("diff.external", "/bin/false"),
+        ("core.pager", "/bin/false"),
+        ("core.sshCommand", "/bin/false"),
+        ("credential.helper", "/bin/false"),
+        ("filter.fail.clean", "/bin/false"),
+        ("filter.fail.smudge", "/bin/false"),
+        ("filter.fail.required", "true"),
+    ] {
+        run(&repo, &["config", k, v]);
+    }
+    std::fs::write(repo.join("src/main.rs"), "fn main() {}\n// ok\n").unwrap();
+    let r = roots(&t);
+    let dir = repo_dir(&at(&t, "proj"), &r, Some(&t.root)).unwrap();
+    let status = repo_status(&dir, &r.refused).expect("helpers never ran");
+    assert_eq!(status["changed"], 1);
+
+    let pinned = open_repo(&dir, &r.refused).unwrap();
+    let past = Instant::now() + Duration::from_secs(5);
+    assert!(pinned
+        .out_until_with(GitRead::Status, &STATUS_ARGS, past, &r.refused, || {
+            std::fs::write(repo.join(".git/config"), "[core]\n\tbare = false\n").unwrap();
+        })
+        .is_none());
+    assert!(pinned
+        .out_until_with(GitRead::Status, &STATUS_ARGS, past, &r.refused, || {
+            std::fs::rename(&repo, t.root.join("renamed_proj")).unwrap();
+        })
+        .is_none());
+    std::fs::rename(t.root.join("renamed_proj"), &repo).unwrap();
+    assert!(pinned
+        .out_until_with(GitRead::Status, &STATUS_ARGS, past, &r.refused, || {
+            std::fs::rename(&repo, t.outside.join("relocated_proj")).unwrap();
+        })
+        .is_none());
+    std::fs::rename(t.outside.join("relocated_proj"), &repo).unwrap();
+    std::fs::remove_file(repo.join(".git/HEAD")).unwrap();
+    symlink(t.outside.join("fake_head"), repo.join(".git/HEAD")).unwrap();
+    assert!(snapshot_metadata_files(&pinned.git_dir_fd, &pinned.common_dir_fd).is_none());
+    assert_eq!(repo_status_pinned(&pinned, &r.refused), None);
+}
+
+#[test]
+fn git_metadata_refused_ids_and_overall_deadlines_fail_closed() {
+    let t = tree();
+    let repo = t.root.join("proj");
+    run(&repo, &["init", "-q", "-b", "main"]);
+    commit_all(&repo);
+    std::fs::write(repo.join("extra.txt"), "hello\n").unwrap();
+    let obj_fd = open_dir_walk(&repo.join(".git/objects")).unwrap();
+    let obj_id = stat_id(&rustix::fs::fstat(&obj_fd).unwrap());
+    let git_fd = open_dir_walk(&repo.join(".git")).unwrap();
+    let git_id = stat_id(&rustix::fs::fstat(&git_fd).unwrap());
+    assert!(validate_git_metadata_with_refused(&git_fd, &git_fd, true, &[obj_id]).is_none());
+    assert!(validate_git_metadata_with_refused(&git_fd, &git_fd, true, &[git_id]).is_none());
+
+    let r = roots(&t);
+    let dir = repo_dir(&at(&t, "proj"), &r, Some(&t.root)).unwrap();
+    let expired = Instant::now() - Duration::from_secs(1);
+    assert!(open_repo_until(&dir, &r.refused, expired).is_none());
+    let pinned = open_repo(&dir, &r.refused).unwrap();
+    let entries = vec![('?', "??".to_owned(), "extra.txt".to_owned())];
+    assert_eq!(
+        sum_untracked_until(&pinned, &entries, &r.refused, expired),
+        None
+    );
 }

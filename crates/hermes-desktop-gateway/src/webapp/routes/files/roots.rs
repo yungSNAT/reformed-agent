@@ -5,18 +5,23 @@ use std::sync::Arc;
 
 use axum::extract::ConnectInfo;
 use axum::http::{Extensions, StatusCode};
-use rustix::fs::Stat;
+use rustix::fs::{AtFlags, FileType, Stat, CWD};
 
 use super::fs::{fd_real_path, open_dir_walk};
 #[cfg(test)]
 pub(crate) use super::roots_case::detect_refused_case_sensitivity;
-pub(crate) use super::roots_case::{detect_case_sensitivity, relative_under, same_root_prefix};
+pub(crate) use super::roots_case::{
+    detect_case_sensitivity, relative_under, relative_under_pinned, same_root_prefix,
+};
 pub(crate) use super::roots_refused::{
-    any_ancestor_refused_id, blocked_entry, is_refused_dev_ino, is_refused_entry,
-    normalize_refused, unresolved_refusal_mode, NormalizedRefused,
+    any_ancestor_refused_id, blocked_entry, has_refused_ancestor_id, is_refused_dev_ino,
+    is_refused_entry, normalize_refused, refresh_refused, unresolved_refusal_mode,
+    NormalizedRefused,
 };
 #[cfg(test)]
-pub(crate) use super::roots_refused::{blocked_with, trace_path, unresolved_refusal_with};
+pub(crate) use super::roots_refused::{
+    blocked_with, normalize_refused_with, trace_path, unresolved_refusal_with,
+};
 use crate::webapp::api::{ApiError, Caller};
 
 pub(crate) type DevIno = (i128, i128);
@@ -105,7 +110,10 @@ pub(crate) fn sensitive(path: &Path) -> bool {
     let Some(name) = parts.last() else {
         return false;
     };
-    if name.starts_with(".env") || SENSITIVE_FILES.contains(&name.as_str()) {
+    let env_sensitive = parts.iter().enumerate().any(|(idx, part)| {
+        part.starts_with(".env") && !(idx + 1 == parts.len() && part == ".env.example")
+    });
+    if env_sensitive || SENSITIVE_FILES.contains(&name.as_str()) {
         return true;
     }
     SENSITIVE_DIRS.iter().any(|seq| {
@@ -168,20 +176,37 @@ pub(crate) struct RefusedEntry {
 
 impl RefusedEntry {
     pub(crate) fn from_existing(path: PathBuf) -> Self {
-        let probed = open_dir_walk(&path)
+        if let Some((fd, st)) = open_dir_walk(&path)
             .ok()
-            .and_then(|fd| rustix::fs::fstat(&fd).ok().map(|st| (fd, st)));
-        match probed {
-            Some((fd, st)) => RefusedEntry {
+            .and_then(|fd| rustix::fs::fstat(&fd).ok().map(|st| (fd, st)))
+        {
+            return RefusedEntry {
                 case_insensitive: detect_case_sensitivity(&fd, &path).unwrap_or(true),
                 dev_ino: Some(stat_id(&st)),
                 path,
-            },
-            None => RefusedEntry {
-                path,
-                dev_ino: None,
-                case_insensitive: true,
-            },
+            };
+        }
+        if let Ok(st) = rustix::fs::statat(CWD, &path, AtFlags::SYMLINK_NOFOLLOW) {
+            if FileType::from_raw_mode(st.st_mode) == FileType::RegularFile {
+                let case_insensitive = path
+                    .parent()
+                    .and_then(|p| {
+                        open_dir_walk(p)
+                            .ok()
+                            .and_then(|pfd| detect_case_sensitivity(&pfd, p))
+                    })
+                    .unwrap_or(true);
+                return RefusedEntry {
+                    case_insensitive,
+                    dev_ino: Some(stat_id(&st)),
+                    path,
+                };
+            }
+        }
+        RefusedEntry {
+            path,
+            dev_ino: None,
+            case_insensitive: true,
         }
     }
 }
@@ -318,7 +343,10 @@ pub(crate) fn select_allowed_root<'a>(
     roots
         .allowed
         .iter()
-        .filter(|r| same_root_prefix(path, &r.path, case_override.unwrap_or(r.case_insensitive)))
+        .filter(|r| {
+            relative_under_pinned(path, &r.path, &*r.fd).is_some()
+                || (case_override == Some(true) && same_root_prefix(path, &r.path, true))
+        })
         .max_by_key(|r| r.path.as_os_str().len())
 }
 
@@ -331,40 +359,37 @@ fn resolve_with_mode(
     if roots.refuse_all {
         return Err(Refusal::Sensitive);
     }
-    let requested = parse_requested(raw, home)?;
-    let path = match std::fs::canonicalize(&requested) {
-        Ok(path) => path,
-        Err(err) => {
-            return Err(unresolved_refusal_mode(
-                &requested,
-                roots,
-                &err,
-                case_override,
-            ))
-        }
+    let Some(live_refused) = refresh_refused(&roots.refused) else {
+        return Err(Refusal::Sensitive);
     };
-    if is_refused_entry(&path, &roots.refused, case_override)
-        || any_ancestor_refused_id(&path, None, &roots.refused)
+    let requested = parse_requested(raw, home)?;
+    let path = std::fs::canonicalize(&requested)
+        .map_err(|err| unresolved_refusal_mode(&requested, roots, &err, case_override))?;
+    if is_refused_entry(&path, &live_refused, case_override)
+        || any_ancestor_refused_id(&path, None, &live_refused)
     {
         return Err(Refusal::Sensitive);
     }
-    let root = select_allowed_root(&path, roots, case_override).ok_or(Refusal::Outside)?;
+    let (root, rel) = roots
+        .allowed
+        .iter()
+        .filter_map(|r| relative_under_pinned(&path, &r.path, &*r.fd).map(|rel| (r, rel)))
+        .max_by_key(|(r, _)| r.path.as_os_str().len())
+        .ok_or(Refusal::Outside)?;
     let icase = case_override.unwrap_or(root.case_insensitive);
     let refused_case = case_override.or_else(|| icase.then_some(true));
-    if blocked_entry(&path, &roots.refused, refused_case)
-        || any_ancestor_refused_id(&path, Some(&root.path), &roots.refused)
+    if blocked_entry(&path, &live_refused, refused_case)
+        || any_ancestor_refused_id(&path, Some(&root.path), &live_refused)
     {
         return Err(Refusal::Sensitive);
     }
-    let rel = relative_under(&path, &root.path, icase).ok_or(Refusal::Outside)?;
-    let refused_ids = Arc::new(roots.refused.iter().filter_map(|r| r.dev_ino).collect());
     Ok(Resolved {
         root: root.path.clone(),
         root_fd: Arc::clone(&root.fd),
         rel,
         path,
         case_insensitive: icase,
-        refused_ids,
+        refused_ids: Arc::new(live_refused.iter().filter_map(|r| r.dev_ino).collect()),
     })
 }
 

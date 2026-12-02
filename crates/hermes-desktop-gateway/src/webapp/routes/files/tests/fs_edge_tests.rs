@@ -6,8 +6,8 @@ use std::sync::Arc;
 use rustix::fs::FileType;
 
 use super::super::fs::{
-    collect_entries, open_dir_walk, open_dir_walk_under, open_resolved, open_validated_leaf_with,
-    stat_id, Opened, LIST_MAX_INSPECTED,
+    collect_entries, list_entries_with, open_dir_walk, open_dir_walk_under, open_resolved,
+    open_resolved_with, open_validated_leaf_with, stat_id, Opened, LIST_MAX_INSPECTED,
 };
 use super::super::roots::{resolve, Refusal, RefusedEntry, Resolved};
 use super::{at, roots, tree};
@@ -192,4 +192,89 @@ fn open_validated_leaf_with_blocks_symlinks_refused_ids_and_toctou_swaps() {
     });
     assert_eq!(res.err(), Some(Refusal::Outside));
     drop(r);
+}
+
+#[test]
+fn post_walk_containment_rejects_relocated_directories() {
+    let t = tree();
+    let r = roots(&t);
+    let moved_src = t.root.join("proj/moved_sub");
+    std::fs::create_dir(&moved_src).unwrap();
+    std::fs::write(moved_src.join("file.txt"), "ok").unwrap();
+
+    let res_out =
+        super::super::roots::resolve(&at(&t, "proj/moved_sub/file.txt"), &r, Some(&t.root))
+            .unwrap();
+    let outside_dst = t.outside.join("relocated_sub");
+    assert_eq!(
+        open_resolved_with(&res_out, || {
+            std::fs::rename(&moved_src, &outside_dst).unwrap();
+        })
+        .err(),
+        Some(Refusal::Outside)
+    );
+
+    let aws_dir = t.root.join(".aws");
+    std::fs::create_dir(&aws_dir).unwrap();
+    std::fs::rename(&outside_dst, &moved_src).unwrap();
+    let res_aws =
+        super::super::roots::resolve(&at(&t, "proj/moved_sub/file.txt"), &r, Some(&t.root))
+            .unwrap();
+    assert_eq!(
+        open_resolved_with(&res_aws, || {
+            std::fs::rename(&moved_src, aws_dir.join("sub")).unwrap();
+        })
+        .err(),
+        Some(Refusal::Sensitive)
+    );
+
+    std::fs::rename(aws_dir.join("sub"), &moved_src).unwrap();
+    let res_hermes =
+        super::super::roots::resolve(&at(&t, "proj/moved_sub/file.txt"), &r, Some(&t.root))
+            .unwrap();
+    assert_eq!(
+        open_resolved_with(&res_hermes, || {
+            std::fs::rename(&moved_src, t.hermes.join("sub")).unwrap();
+        })
+        .err(),
+        Some(Refusal::Sensitive)
+    );
+}
+
+#[test]
+fn list_entries_and_walk_under_reject_mid_walk_moves_and_sensitive_dirs() {
+    let t = tree();
+    let r = roots(&t);
+    let listed = t.root.join("proj/listed_sub");
+    std::fs::create_dir(&listed).unwrap();
+    let dir_fd = open_dir_walk(&listed).unwrap();
+    let moved_listed = t.outside.join("moved_listed");
+    let err = list_entries_with(dir_fd, &listed, false, &r.refused, || {
+        std::fs::rename(&listed, &moved_listed).unwrap();
+    })
+    .unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    assert!(open_dir_walk_under(
+        &r.allowed[0].fd,
+        &t.root,
+        false,
+        &t.root.join("proj/.aws"),
+        &r.refused
+    )
+    .is_none());
+
+    let root_move_dir = t.root.join("movable_root");
+    let root_sub = root_move_dir.join("sub");
+    std::fs::create_dir_all(&root_sub).unwrap();
+    std::fs::write(root_sub.join("f.txt"), "ok").unwrap();
+    let mr = super::super::roots::Roots::new(std::slice::from_ref(&root_move_dir), &[]);
+    let res_root =
+        super::super::roots::resolve(&root_sub.join("f.txt").to_string_lossy(), &mr, None).unwrap();
+    assert_eq!(
+        open_resolved_with(&res_root, || {
+            std::fs::rename(&root_move_dir, t.root.join("movable_root.old")).unwrap();
+        })
+        .err(),
+        Some(Refusal::Outside)
+    );
 }
