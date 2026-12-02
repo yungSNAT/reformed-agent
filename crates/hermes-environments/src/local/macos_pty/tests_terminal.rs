@@ -2,6 +2,7 @@ use super::*;
 use crate::local::tests::{
     assert_wait_exited, clean_test_backend, started_session_id, wait_for_process_log,
 };
+use crate::LocalBackend;
 use hermes_core::{AgentError, TerminalBackend};
 use tempfile::tempdir;
 
