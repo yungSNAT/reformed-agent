@@ -119,61 +119,137 @@ pub fn normalize_path_lexical(path: &Path) -> PathBuf {
     }
 }
 
+const MAX_SYMLINK_HOPS: usize = 40;
+
+/// Precomputed read-safety policy for one Hermes installation.
+///
+/// Building this once before listing a directory avoids re-scanning
+/// `profiles/` and re-resolving credential bases for every entry.
+pub struct ReadSafetyGuard {
+    windows: bool,
+    fold_case: bool,
+    hub_bases: Vec<String>,
+    credential_bases: Vec<String>,
+}
+
+impl Default for ReadSafetyGuard {
+    fn default() -> Self {
+        Self::for_home(
+            &crate::paths::hermes_home(),
+            cfg!(windows),
+            cfg!(any(windows, target_os = "macos")),
+        )
+    }
+}
+
+impl ReadSafetyGuard {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn for_home(hermes_home: &Path, windows: bool, fold_case: bool) -> Self {
+        let active = resolve(hermes_home);
+        let homes = install_homes(hermes_home, fold_case);
+        let hub_bases = vec![deny_key(
+            &resolve(&home_path(&active, "skills/.hub")),
+            fold_case,
+        )];
+        let credential_bases = homes
+            .iter()
+            .flat_map(|home| {
+                CREDENTIAL_DIRS
+                    .iter()
+                    .chain(CREDENTIAL_FILES.iter())
+                    .map(|name| deny_key(&resolve(&home_path(home, name)), fold_case))
+            })
+            .collect();
+        Self {
+            windows,
+            fold_case,
+            hub_bases,
+            credential_bases,
+        }
+    }
+
+    pub fn read_block_error(&self, path: &Path) -> Option<String> {
+        let raw = path.to_string_lossy();
+        // The raw string, before any file system call: resolving `\\?\UNC\host\...`
+        // already sends the user's credentials to that host.
+        if is_nt_namespace_path(&raw) {
+            return Some(format!(
+                "Access denied: {raw} uses a Windows NT or device namespace prefix \
+                 (\\??\\, \\\\.\\ or \\\\?\\ other than a drive); use a normal absolute path."
+            ));
+        }
+        let local = local_drive_spelling(&raw, self.windows);
+        let candidates = resolve_path_chain(&local);
+        let matches_bases = |bases: &[String]| {
+            candidates
+                .iter()
+                .any(|candidate| matches_any_base(&deny_key(candidate, self.fold_case), bases))
+        };
+        let reason = if is_device_path(&normalize_path_lexical(&local))
+            || candidates.iter().any(|candidate| is_device_path(candidate))
+        {
+            "is a device or process file: reading it can hang or leak process state."
+        } else if matches_bases(&self.hub_bases) {
+            "is an internal skills hub cache file; use skills_list or skill_view instead."
+        } else if matches_bases(&self.credential_bases) {
+            "is a Hermes credential store and cannot be read directly."
+        } else if candidates
+            .iter()
+            .any(|candidate| !candidate.is_dir() && is_project_env_name(candidate))
+        {
+            "is a secret-bearing environment file; read .env.example instead."
+        } else {
+            return None;
+        };
+        Some(format!("Access denied: {raw} {reason}"))
+    }
+
+    /// Fast read-safety check for a single pre-resolved directory entry (such
+    /// as a non-symlink entry inside a directory whose canonical path is known).
+    pub fn is_resolved_entry_blocked(&self, resolved_entry: &Path, is_dir: bool) -> bool {
+        if is_device_path(resolved_entry) {
+            return true;
+        }
+        let target = deny_key(resolved_entry, self.fold_case);
+        matches_any_base(&target, &self.hub_bases)
+            || matches_any_base(&target, &self.credential_bases)
+            || (!is_dir && is_project_env_name(resolved_entry))
+    }
+}
+
 /// `Some("Access denied: ...")` when reading `path` could hang or expose a process
 /// file, a Hermes credential store, the skills hub cache or a project `.env` file.
 pub fn read_block_error(path: &Path) -> Option<String> {
-    let fold_case = cfg!(any(windows, target_os = "macos"));
-    read_block_error_in(path, &crate::paths::hermes_home(), cfg!(windows), fold_case)
+    ReadSafetyGuard::new().read_block_error(path)
 }
 
 /// `fold_case`: the default file system ignores case (Windows and macOS), so
 /// `~/.SSH` opens `~/.ssh` and credential names must match without it.
+#[cfg(test)]
 fn read_block_error_in(
     path: &Path,
     hermes_home: &Path,
     windows: bool,
     fold_case: bool,
 ) -> Option<String> {
-    let raw = path.to_string_lossy();
-    // The raw string, before any file system call: resolving `\\?\UNC\host\...`
-    // already sends the user's credentials to that host.
-    if is_nt_namespace_path(&raw) {
-        return Some(format!(
-            "Access denied: {raw} uses a Windows NT or device namespace prefix \
-             (\\??\\, \\\\.\\ or \\\\?\\ other than a drive); use a normal absolute path."
-        ));
-    }
-    let local = local_drive_spelling(&raw, windows);
-    let resolved = resolve(&local);
-    let active = resolve(hermes_home);
-    let homes = install_homes(hermes_home);
-    let key = |path: &Path| deny_key(path, fold_case);
-    let target = key(&resolved);
-    // Resolved, so a store folder that links elsewhere is denied where it points.
-    let under = |homes: &[PathBuf], names: &[&str]| {
-        homes.iter().any(|home| {
-            names.iter().any(|name| {
-                let base = key(&resolve(&home_path(home, name)));
-                target == base || target.starts_with(format!("{base}{MAIN_SEPARATOR}").as_str())
-            })
-        })
-    };
-    let reason = if is_device_path(&normalize_path_lexical(&local)) || is_device_path(&resolved) {
-        "is a device or process file: reading it can hang or leak process state."
-    } else if under(&[active], &["skills/.hub"]) {
-        "is an internal skills hub cache file; use skills_list or skill_view instead."
-    } else if under(&homes, CREDENTIAL_DIRS) || under(&homes, CREDENTIAL_FILES) {
-        "is a Hermes credential store and cannot be read directly."
-    } else if !resolved.is_dir()
-        && resolved
-            .file_name()
-            .is_some_and(|name| PROJECT_ENV_NAMES.contains(&fold(&name.to_string_lossy()).as_str()))
-    {
-        "is a secret-bearing environment file; read .env.example instead."
-    } else {
-        return None;
-    };
-    Some(format!("Access denied: {raw} {reason}"))
+    ReadSafetyGuard::for_home(hermes_home, windows, fold_case).read_block_error(path)
+}
+
+fn matches_any_base(target: &str, bases: &[String]) -> bool {
+    bases.iter().any(|base| {
+        target == base
+            || target
+                .strip_prefix(base.as_str())
+                .is_some_and(|rest| rest.starts_with(MAIN_SEPARATOR))
+    })
+}
+
+fn is_project_env_name(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|name| PROJECT_ENV_NAMES.contains(&fold(&name.to_string_lossy()).as_str()))
 }
 
 /// Every `\\?\` form but a drive (`\\?\C:\`) can reach the NT object namespace:
@@ -218,12 +294,21 @@ fn is_loopback_host(host: &str) -> bool {
 /// read from the path as given, made absolute and with `.` and `..` folded away
 /// without following links (so `profiles/work/../other` still shows `profiles`, and a
 /// profile folder that links elsewhere still finds it); each home is resolved afterwards.
-fn install_homes(hermes_home: &Path) -> Vec<PathBuf> {
+fn install_homes(hermes_home: &Path, fold_case: bool) -> Vec<PathBuf> {
     let spelt = normalize_path_lexical(
         &std::path::absolute(hermes_home).unwrap_or_else(|_| hermes_home.to_path_buf()),
     );
     let root = match spelt.parent() {
-        Some(parent) if parent.file_name() == Some("profiles".as_ref()) => {
+        Some(parent)
+            if parent.file_name().is_some_and(|name| {
+                let name = name.to_string_lossy();
+                if fold_case {
+                    fold(&name) == "profiles"
+                } else {
+                    name == "profiles"
+                }
+            }) =>
+        {
             parent.parent().unwrap_or(parent)
         }
         _ => &spelt,
@@ -233,38 +318,83 @@ fn install_homes(hermes_home: &Path) -> Vec<PathBuf> {
         .flatten()
         .flatten()
         .map(|entry| entry.path());
-    [hermes_home.to_path_buf(), root.to_path_buf()]
+    let mut homes = Vec::new();
+    for home in [hermes_home.to_path_buf(), root.to_path_buf()]
         .into_iter()
         .chain(profiles.filter(|path| path.is_dir()))
-        .map(|home| resolve(&home))
-        .collect()
+    {
+        push_unique(&mut homes, resolve(&home));
+    }
+    homes
 }
 
-fn resolve(path: &Path) -> PathBuf {
-    if let Ok(real) = std::fs::canonicalize(path) {
-        return real;
+fn push_unique(paths: &mut Vec<PathBuf>, path: PathBuf) {
+    if !paths.contains(&path) {
+        paths.push(path);
     }
-    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-    let mut resolved = PathBuf::new();
-    for component in abs.components() {
-        match component {
-            Component::ParentDir => {
-                let _ = resolved.pop();
-            }
-            Component::Normal(seg) => {
-                resolved.push(seg);
-                if let Ok(real) = std::fs::canonicalize(&resolved) {
-                    resolved = real;
-                }
-            }
-            Component::Prefix(_) | Component::RootDir | Component::CurDir => {
-                if !matches!(component, Component::CurDir) {
+}
+
+/// Follow up to [`MAX_SYMLINK_HOPS`] symlinks (including dangling links and
+/// symlinked directory components), returning every intermediate and final
+/// resolved path so guards never skip an intermediate hop such as `/dev/stdin`.
+pub fn resolve_path_chain(path: &Path) -> Vec<PathBuf> {
+    resolve_chain_from(std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()))
+}
+
+fn resolve_chain_from(mut current: PathBuf) -> Vec<PathBuf> {
+    let mut visited = Vec::new();
+    let mut hops_left = MAX_SYMLINK_HOPS;
+
+    'outer: loop {
+        let components: Vec<Component<'_>> = current.components().collect();
+        let mut resolved = PathBuf::new();
+        for (idx, component) in components.iter().enumerate() {
+            match component {
+                Component::Prefix(_) | Component::RootDir => {
                     resolved.push(component.as_os_str());
+                }
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    let _ = resolved.pop();
+                }
+                Component::Normal(seg) => {
+                    resolved.push(seg);
+                    let tail = &components[idx + 1..];
+                    if hops_left > 0 {
+                        if let Ok(target) = std::fs::read_link(&resolved) {
+                            if !matches!(
+                                tail.iter().find(|c| !matches!(c, Component::CurDir)),
+                                Some(Component::ParentDir)
+                            ) {
+                                push_unique(&mut visited, resolved.clone());
+                            }
+                            hops_left -= 1;
+                            let mut next = resolved
+                                .parent()
+                                .expect("pushed segment has a parent")
+                                .join(target);
+                            for rem in tail {
+                                next.push(rem.as_os_str());
+                            }
+                            current = next;
+                            continue 'outer;
+                        }
+                    }
+                    if let Ok(real) = std::fs::canonicalize(&resolved) {
+                        resolved = real;
+                    }
                 }
             }
         }
+        push_unique(&mut visited, resolved);
+        return visited;
     }
-    resolved
+}
+
+fn resolve(path: &Path) -> PathBuf {
+    resolve_path_chain(path)
+        .pop()
+        .expect("resolve_path_chain returns at least one path")
 }
 
 fn is_device_path(path: &Path) -> bool {

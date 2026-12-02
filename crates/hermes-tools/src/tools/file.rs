@@ -137,16 +137,18 @@ impl RegexLikeProcFd {
 }
 
 fn expand_user_path(path: &str) -> Option<PathBuf> {
-    let home = || {
-        std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .map(PathBuf::from)
-    };
     if path == "~" {
-        return home();
+        return Some(hermes_config::paths::user_home_dir());
     }
-    path.strip_prefix("~/")
-        .and_then(|rest| home().map(|h| h.join(rest)))
+    path.strip_prefix("~/").map(|rest| {
+        let rest = rest.trim_start_matches('/');
+        let home = hermes_config::paths::user_home_dir();
+        if rest.is_empty() {
+            home
+        } else {
+            home.join(rest)
+        }
+    })
 }
 
 /// Resolve file-tool paths the same way the Python tool facade did:
@@ -195,22 +197,32 @@ fn listing_truncation_notice(shown: usize, total: usize) -> String {
     )
 }
 
-fn is_read_protected_path(path: &Path, guard: &CredentialGuard) -> bool {
-    guard.is_protected_file(path) || hermes_config::file_safety::read_block_error(path).is_some()
+fn is_read_protected_path(
+    path: &Path,
+    guard: &CredentialGuard,
+    safety: &hermes_config::file_safety::ReadSafetyGuard,
+) -> bool {
+    guard.is_protected_file(path) || safety.read_block_error(path).is_some()
 }
 
 fn is_listing_entry_protected(
-    dir: &Path,
-    entry_path: &Path,
-    is_symlink: bool,
+    entry: &std::fs::DirEntry,
+    canonical_dir: &Path,
+    file_type: std::fs::FileType,
     guard: &CredentialGuard,
+    safety: &hermes_config::file_safety::ReadSafetyGuard,
 ) -> bool {
-    is_read_protected_path(entry_path, guard)
-        || (is_symlink
-            && (std::fs::read_link(entry_path)
-                .is_ok_and(|target| is_read_protected_path(&dir.join(target), guard))
-                || std::fs::canonicalize(entry_path)
-                    .is_ok_and(|canonical| is_read_protected_path(&canonical, guard))))
+    let entry_path = entry.path();
+    if !file_type.is_symlink() {
+        let resolved_entry = canonical_dir.join(entry.file_name());
+        return guard.is_protected_file(&entry_path)
+            || guard.is_protected_file(&resolved_entry)
+            || safety.is_resolved_entry_blocked(&resolved_entry, file_type.is_dir());
+    }
+    safety.read_block_error(&entry_path).is_some()
+        || hermes_config::file_safety::resolve_path_chain(&entry_path)
+            .iter()
+            .any(|hop| guard.is_protected_file(hop))
 }
 
 /// `ls -la` for `path` when it is a directory on a local terminal (upstream
@@ -220,9 +232,13 @@ fn local_directory_listing(path: &str) -> Option<String> {
     let dir = crate::credential_guard::local_write_path(Path::new(path))?;
     let entries = std::fs::read_dir(&dir).ok()?;
     let guard = CredentialGuard::new();
+    let safety = hermes_config::file_safety::ReadSafetyGuard::new();
     // The caller's guard judged the path as written; `.` or a link can lead into
     // a protected folder, which is then left to the backend's read to refuse.
-    if is_read_protected_path(&std::fs::canonicalize(&dir).ok()?, &guard) {
+    let canonical_dir = std::fs::canonicalize(&dir).ok()?;
+    if is_read_protected_path(&dir, &guard, &safety)
+        || is_read_protected_path(&canonical_dir, &guard, &safety)
+    {
         return None;
     }
     // Count the non-protected entries, keeping only the first page in display order.
@@ -230,7 +246,7 @@ fn local_directory_listing(path: &str) -> Option<String> {
     let (mut total, mut dirs) = (0, 0);
     let typed = entries.flatten().filter_map(|e| {
         let file_type = e.file_type().ok()?;
-        if is_listing_entry_protected(&dir, &e.path(), file_type.is_symlink(), &guard) {
+        if is_listing_entry_protected(&e, &canonical_dir, file_type, &guard, &safety) {
             return None;
         }
         Some((file_type.is_dir(), e.file_name()))
@@ -342,6 +358,7 @@ fn tail_window<R: std::io::BufRead + std::io::Seek>(
 fn check_single_read_target(
     target: &Path,
     guard: &CredentialGuard,
+    safety: &hermes_config::file_safety::ReadSafetyGuard,
     device_label: &str,
 ) -> Result<(), ToolError> {
     if is_blocked_device_path(target) {
@@ -349,7 +366,7 @@ fn check_single_read_target(
             "Refusing to read device file '{device_label}'"
         )));
     }
-    if let Some(error) = hermes_config::file_safety::read_block_error(target) {
+    if let Some(error) = safety.read_block_error(target) {
         return Err(ToolError::ExecutionFailed(error));
     }
     guard.check_read_access(target)
@@ -357,20 +374,20 @@ fn check_single_read_target(
 
 fn check_read_path_access(path: &str, is_local: bool) -> Result<(), ToolError> {
     let guard = CredentialGuard::new();
+    let safety = hermes_config::file_safety::ReadSafetyGuard::new();
     let raw = Path::new(path);
-    check_single_read_target(raw, &guard, path)?;
+    check_single_read_target(raw, &guard, &safety, path)?;
     if is_local {
         let Some(resolved) = crate::credential_guard::local_write_path(raw) else {
             return Err(ToolError::ExecutionFailed(format!(
                 "Access denied: '{path}' cannot be verified across home directories"
             )));
         };
-        check_single_read_target(&resolved, &guard, path)?;
-        if let Ok(canonical) = std::fs::canonicalize(&resolved) {
-            check_single_read_target(&canonical, &guard, path)?;
+        for hop in hermes_config::file_safety::resolve_path_chain(&resolved) {
+            check_single_read_target(&hop, &guard, &safety, path)?;
         }
     } else if let Some(expanded) = expand_user_path(path) {
-        check_single_read_target(&expanded, &guard, path)?;
+        check_single_read_target(&expanded, &guard, &safety, path)?;
     }
     Ok(())
 }
@@ -1617,87 +1634,116 @@ mod tests {
 
     /// A patch that read the file before a parallel write must not put the
     /// old content back over the write.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn write_file_racing_a_patch_is_not_lost() {
+    #[test]
+    fn write_file_racing_a_patch_is_not_lost() {
         const FILES: usize = 48;
         let tmp = tempfile::tempdir().unwrap();
         let write = Arc::new(WriteFileHandler::new(Arc::new(DiskBackend)));
         let patch = Arc::new(PatchHandler::new(Arc::new(
             crate::backends::file::LocalPatchBackend::new(),
         )));
-        let mut calls = tokio::task::JoinSet::new();
-        for i in 0..FILES {
-            let path = tmp.path().join(format!("{i}.txt"));
-            std::fs::write(&path, "old line;\nkeep A\n").unwrap();
-            let path = path.to_str().unwrap().to_owned();
-            read_whole(Arc::new(DiskBackend), &path).await;
-            let params = json!({"path": path, "old_string": "old line;", "new_string": "patched;"});
-            let patch = patch.clone();
-            calls.spawn(async move {
-                patch.execute(params).await.unwrap();
-                None
-            });
-            // The write keeps the patched line, so a write that lands first
-            // keeps its second line under the patch; one the patch beats is
-            // refused as stale, leaving the patched file.
-            let params = json!({"path": path, "content": "old line;\nkeep B\n"});
-            let write = write.clone();
-            calls.spawn(async move {
-                match write.execute(params).await {
-                    Ok(_) => Some((i, true)),
-                    Err(e) => {
-                        assert!(e.to_string().contains("Refusing to overwrite"), "{e}");
-                        Some((i, false))
-                    }
-                }
-            });
-        }
-        let mut landed = std::collections::HashMap::new();
-        while let Some(result) = calls.join_next().await {
-            if let Some((i, wrote)) = result.unwrap() {
-                landed.insert(i, wrote);
-            }
-        }
+        let lost: Vec<usize> = crate::test_env::with_env(
+            &[("TERMINAL_ENV", None), ("TERMINAL_BACKEND", None)],
+            || {
+                tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(4)
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(async {
+                        let mut calls = tokio::task::JoinSet::new();
+                        for i in 0..FILES {
+                            let path = tmp.path().join(format!("{i}.txt"));
+                            std::fs::write(&path, "old line;\nkeep A\n").unwrap();
+                            let path = path.to_str().unwrap().to_owned();
+                            read_whole(Arc::new(DiskBackend), &path).await;
+                            let params = json!({"path": path, "old_string": "old line;", "new_string": "patched;"});
+                            let patch = patch.clone();
+                            calls.spawn(async move {
+                                patch.execute(params).await.unwrap();
+                                None
+                            });
+                            // The write keeps the patched line, so a write that lands first
+                            // keeps its second line under the patch; one the patch beats is
+                            // refused as stale, leaving the patched file.
+                            let params = json!({"path": path, "content": "old line;\nkeep B\n"});
+                            let write = write.clone();
+                            calls.spawn(async move {
+                                match write.execute(params).await {
+                                    Ok(_) => Some((i, true)),
+                                    Err(e) => {
+                                        assert!(
+                                            e.to_string().contains("Refusing to overwrite"),
+                                            "{e}"
+                                        );
+                                        Some((i, false))
+                                    }
+                                }
+                            });
+                        }
+                        let mut landed = std::collections::HashMap::new();
+                        while let Some(result) = calls.join_next().await {
+                            if let Some((i, wrote)) = result.unwrap() {
+                                landed.insert(i, wrote);
+                            }
+                        }
 
-        let lost: Vec<usize> = (0..FILES)
-            .filter(|i| {
-                let text = std::fs::read_to_string(tmp.path().join(format!("{i}.txt"))).unwrap();
-                let expected = if landed[i] {
-                    "patched;\nkeep B\n"
-                } else {
-                    "patched;\nkeep A\n"
-                };
-                text != expected
-            })
-            .collect();
+                        (0..FILES)
+                            .filter(|i| {
+                                let text = std::fs::read_to_string(
+                                    tmp.path().join(format!("{i}.txt")),
+                                )
+                                .unwrap();
+                                let expected = if landed[i] {
+                                    "patched;\nkeep B\n"
+                                } else {
+                                    "patched;\nkeep A\n"
+                                };
+                                text != expected
+                            })
+                            .collect()
+                    })
+            },
+        );
         assert!(lost.is_empty(), "writes lost to a parallel patch: {lost:?}");
     }
 
     /// write_file waits whilst another edit holds the file, so it cannot land
     /// between a patch's read and write.
-    #[tokio::test]
-    async fn write_file_waits_for_the_files_edit_lock() {
+    #[test]
+    fn write_file_waits_for_the_files_edit_lock() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("f.txt");
         std::fs::write(&path, "before\n").unwrap();
         let write = WriteFileHandler::new(Arc::new(DiskBackend));
-        read_whole(Arc::new(DiskBackend), path.to_str().unwrap()).await;
         let params = json!({"path": path.to_str().unwrap(), "content": "after\n"});
-        let edit_lock = file_edit_lock(&path).await;
-        let turn = edit_lock.lock().await;
-        let waited = tokio::time::timeout(
-            std::time::Duration::from_millis(200),
-            write.execute(params.clone()),
-        )
-        .await;
-        assert!(
-            waited.is_err(),
-            "write_file ran whilst an edit held the file"
+        crate::test_env::with_env(
+            &[("TERMINAL_ENV", None), ("TERMINAL_BACKEND", None)],
+            || {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap()
+                    .block_on(async {
+                        read_whole(Arc::new(DiskBackend), path.to_str().unwrap()).await;
+                        let edit_lock = file_edit_lock(&path).await;
+                        let turn = edit_lock.lock().await;
+                        let waited = tokio::time::timeout(
+                            std::time::Duration::from_millis(200),
+                            write.execute(params.clone()),
+                        )
+                        .await;
+                        assert!(
+                            waited.is_err(),
+                            "write_file ran whilst an edit held the file"
+                        );
+                        assert_eq!(std::fs::read_to_string(&path).unwrap(), "before\n");
+                        drop(turn);
+                        write.execute(params).await.unwrap();
+                        assert_eq!(std::fs::read_to_string(&path).unwrap(), "after\n");
+                    });
+            },
         );
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "before\n");
-        drop(turn);
-        write.execute(params).await.unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "after\n");
     }
 
     #[test]

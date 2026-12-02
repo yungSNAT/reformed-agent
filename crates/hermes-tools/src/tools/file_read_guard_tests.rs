@@ -37,7 +37,11 @@ impl TerminalBackend for CountingBackend {
 }
 
 fn run_read(vars: &[(&str, Option<&Path>)], path: &str) -> (Result<String, ToolError>, usize) {
-    crate::test_env::with_env(vars, || {
+    let mut env = vars.to_vec();
+    if !env.iter().any(|(key, _)| *key == "TERMINAL_BACKEND") {
+        env.push(("TERMINAL_BACKEND", None));
+    }
+    crate::test_env::with_env(&env, || {
         let backend = Arc::new(CountingBackend(AtomicUsize::new(0)));
         let handler = ReadFileHandler::new(backend.clone());
         let result = tokio::runtime::Builder::new_current_thread()
@@ -167,10 +171,31 @@ fn read_file_refuses_non_local_tilde_and_proc_paths_before_backend_io() {
 
     crate::test_env::with_env(&env, || {
         assert_eq!(expand_user_path("~"), Some(home.clone()));
+        assert_eq!(expand_user_path("~/"), Some(home.clone()));
+        assert_eq!(expand_user_path("~//"), Some(home.clone()));
+        assert_eq!(
+            expand_user_path("~//.hermes-agent-ultra/auth.json"),
+            Some(hermes_home.join("auth.json"))
+        );
+    });
+
+    let empty_home = [
+        ("TERMINAL_ENV", Some(docker)),
+        ("HOME", Some(Path::new(""))),
+        ("USERPROFILE", Some(home.as_path())),
+        ("HERMES_HOME", Some(hermes_home.as_path())),
+    ];
+    crate::test_env::with_env(&empty_home, || {
+        assert_eq!(expand_user_path("~"), Some(home.clone()));
+        assert_eq!(
+            expand_user_path("~//.hermes-agent-ultra/auth.json"),
+            Some(hermes_home.join("auth.json"))
+        );
     });
 
     for candidate in [
         "~/.hermes-agent-ultra/auth.json",
+        "~//.hermes-agent-ultra/auth.json",
         "/proc/self/environ",
         r"\\?\UNC\fixture-host\share\notes.md",
     ] {
@@ -182,6 +207,18 @@ fn read_file_refuses_non_local_tilde_and_proc_paths_before_backend_io() {
         );
         assert_eq!(calls, 0, "{candidate} touched backend");
     }
+
+    let alias_env = [
+        ("TERMINAL_ENV", None),
+        ("TERMINAL_BACKEND", Some(docker)),
+        ("HOME", Some(home.as_path())),
+        ("USERPROFILE", Some(home.as_path())),
+        ("HERMES_HOME", Some(hermes_home.as_path())),
+    ];
+    let (result, calls) = run_read(&alias_env, "~//.hermes-agent-ultra/auth.json");
+    let err = result.expect_err("TERMINAL_BACKEND=docker must refuse ~// secret");
+    assert!(err.to_string().contains("Access denied"), "{err}");
+    assert_eq!(calls, 0);
 }
 
 #[cfg(unix)]
@@ -196,11 +233,22 @@ fn read_file_refuses_symlinks_into_protected_or_hermes_stores_and_tilde_user() {
     touch(&hermes_home.join("vault/secret.txt"));
     touch(&home.join(".ssh/id_rsa"));
 
+    let stdin_link = outside.join("stdin-link");
     let links = [
         ("auth-alias.txt", hermes_home.join("auth.json")),
         ("vault-alias", hermes_home.join("vault")),
         ("key-alias.txt", home.join(".ssh/id_rsa")),
+        (
+            "missing-key-alias.txt",
+            tmp.path().join("missing-home/.ssh/id_rsa"),
+        ),
+        (
+            "missing-token-alias.txt",
+            hermes_home.join("mcp-tokens/missing.json"),
+        ),
         ("proc-alias.txt", PathBuf::from("/proc/self/environ")),
+        ("stdin-link", PathBuf::from("/dev/stdin")),
+        ("stdin-hop-link", stdin_link),
     ];
     for (name, target) in &links {
         std::os::unix::fs::symlink(target, outside.join(name)).expect("symlink");
@@ -244,6 +292,22 @@ fn directory_listing_hides_protected_children_and_link_targets() {
         .expect("nested link");
     std::os::unix::fs::symlink(outside.join("nested-secret"), hermes_home.join("hop-link"))
         .expect("hop link");
+    std::os::unix::fs::symlink(
+        tmp.path().join("missing-home/.ssh/id_rsa"),
+        outside.join("dangling-nested"),
+    )
+    .expect("dangling nested");
+    std::os::unix::fs::symlink(
+        outside.join("dangling-nested"),
+        hermes_home.join("dangling-hop-link"),
+    )
+    .expect("dangling hop link");
+    std::os::unix::fs::symlink(
+        hermes_home.join("mcp-tokens/missing.json"),
+        hermes_home.join("dangling-store-link"),
+    )
+    .expect("dangling store link");
+    std::os::unix::fs::symlink("/dev/stdin", hermes_home.join("stdin-link")).expect("stdin link");
     std::os::unix::fs::symlink("public.md", hermes_home.join("safe-link")).expect("safe link");
     std::os::unix::fs::symlink("auth.json", hermes_home.join("secret-link")).expect("secret link");
     std::os::unix::fs::symlink(home.join(".ssh/id_rsa"), hermes_home.join("ssh-link"))
@@ -264,6 +328,9 @@ fn directory_listing_hides_protected_children_and_link_targets() {
         "vault",
         "secret-link",
         "hop-link",
+        "dangling-hop-link",
+        "dangling-store-link",
+        "stdin-link",
         "nested-secret",
         "ssh-link",
         ".ssh",

@@ -423,3 +423,91 @@ fn refuses_every_credential_name_in_each_home_whilst_a_profile_is_active() {
         }
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn refuses_dangling_protected_symlinks_and_intermediate_device_hops() {
+    let fx = fixture();
+    let missing_token_link = fx.outside.join("missing-token");
+    std::os::unix::fs::symlink(
+        fx.home.join("mcp-tokens").join("missing.json"),
+        &missing_token_link,
+    )
+    .expect("dangling store link");
+    assert!(blocked(&fx, &missing_token_link).contains("credential store"));
+
+    let dangling_dir_link = fx.outside.join("missing-tokens-dir");
+    std::os::unix::fs::symlink(fx.home.join("mcp-tokens"), &dangling_dir_link)
+        .expect("dangling dir link");
+    assert!(blocked(&fx, &dangling_dir_link.join("missing.json")).contains("credential store"));
+
+    let rel_dot_link = fx.outside.join("rel-dot-auth");
+    std::os::unix::fs::symlink("./../home/auth.json", &rel_dot_link).expect("rel dot link");
+    assert!(blocked(&fx, &rel_dot_link).contains("credential store"));
+
+    let stdin_link = fx.outside.join("stdin-link");
+    std::os::unix::fs::symlink("/dev/stdin", &stdin_link).expect("stdin link");
+    let hop_stdin = fx.outside.join("hop-stdin");
+    std::os::unix::fs::symlink(&stdin_link, &hop_stdin).expect("hop stdin link");
+    for candidate in [&stdin_link, &hop_stdin] {
+        assert!(
+            blocked(&fx, candidate).contains("device or process file"),
+            "{}",
+            candidate.display()
+        );
+    }
+
+    let proc_link = fx.outside.join("proc-environ");
+    std::os::unix::fs::symlink("/proc/self/environ", &proc_link).expect("proc link");
+    assert!(blocked(&fx, &proc_link).contains("device or process file"));
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_loops_and_parent_escapes_from_protected_links_terminate_cleanly() {
+    let fx = fixture();
+    let loop_a = fx.outside.join("loop-a");
+    let loop_b = fx.outside.join("loop-b");
+    std::os::unix::fs::symlink(&loop_b, &loop_a).expect("loop a");
+    std::os::unix::fs::symlink(&loop_a, &loop_b).expect("loop b");
+    allowed(&fx, &loop_a);
+
+    std::fs::create_dir_all(fx.home.join("vault")).expect("vault");
+    touch(&fx.home.join("vault-notes.md"));
+    let vault_link = fx.outside.join("vault-link");
+    std::os::unix::fs::symlink(fx.home.join("vault"), &vault_link).expect("vault link");
+    allowed(&fx, &vault_link.join("..").join("vault-notes.md"));
+    allowed(&fx, &vault_link.join(".").join("..").join("vault-notes.md"));
+    assert!(blocked(&fx, &vault_link.join("secret.txt")).contains("credential store"));
+}
+
+#[test]
+fn install_homes_folds_profiles_directory_name_only_when_case_insensitive() {
+    let fx = fixture();
+    let root = fx.outside.join("root");
+    let active = root.join("Profiles").join("work");
+    std::fs::create_dir_all(&active).expect("Profiles/work");
+    let root_auth = touch(&root.join("auth.json")).to_path_buf();
+
+    let folded = read_block_error_in(&root_auth, &active, false, true);
+    assert!(
+        folded.is_some_and(|e| e.contains("credential store")),
+        "Profiles must fold when fold_case is true"
+    );
+    assert_eq!(read_block_error_in(&root_auth, &active, false, false), None);
+}
+
+#[test]
+fn prepared_guard_matches_resolved_directory_entries() {
+    let fx = fixture();
+    let guard = ReadSafetyGuard::for_home(&fx.home, cfg!(windows), FOLD_CASE);
+    assert!(guard.is_resolved_entry_blocked(&fx.home.join("auth.json"), false));
+    assert!(guard.is_resolved_entry_blocked(&fx.outside.join(".env"), false));
+    assert!(!guard.is_resolved_entry_blocked(&fx.outside.join(".env"), true));
+    assert!(guard.is_resolved_entry_blocked(Path::new("/dev/stdin"), false));
+    assert!(!guard.is_resolved_entry_blocked(&fx.outside.join("notes.md"), false));
+    assert_eq!(
+        resolve_chain_from(PathBuf::from("./auth.json")),
+        vec![PathBuf::from("auth.json")]
+    );
+}
