@@ -2,17 +2,20 @@ use super::*;
 use crate::test_env_lock;
 use serde_json::json;
 
-fn nous_test_jwt(seconds: i64, scope: Value) -> String {
+fn encode_nous_test_jwt(claims: Value) -> String {
     let header = serde_json::json!({ "alg": "none", "typ": "JWT" });
-    let claims = serde_json::json!({
-        "exp": jiff::Timestamp::now().as_second() + seconds,
-        "scope": scope,
-    });
     format!(
         "{}.{}.sig",
         BASE64_URL_SAFE_NO_PAD.encode(serde_json::to_vec(&header).expect("header json")),
         BASE64_URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).expect("claims json"))
     )
+}
+
+fn nous_test_jwt(seconds: i64, scope: Value) -> String {
+    encode_nous_test_jwt(serde_json::json!({
+        "exp": jiff::Timestamp::now().as_second() + seconds,
+        "scope": scope,
+    }))
 }
 
 fn nous_test_state(access_token: String) -> NousAuthState {
@@ -142,12 +145,7 @@ async fn test_fresh_invoke_jwt_is_usable_when_the_local_clock_runs_ahead() {
 
     let now = Timestamp::now().as_second();
     let issuer_now = now - 20 * 60;
-    let encode_jwt = |claims: Value| {
-        let header = BASE64_URL_SAFE_NO_PAD.encode(br#"{"alg":"none","typ":"JWT"}"#);
-        let payload = BASE64_URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap());
-        format!("{header}.{payload}.sig")
-    };
-    let token = encode_jwt(json!({
+    let token = encode_nous_test_jwt(json!({
         "sub": "u",
         "scope": NOUS_INFERENCE_INVOKE_SCOPE,
         "iat": issuer_now,
@@ -186,7 +184,7 @@ async fn test_fresh_invoke_jwt_is_usable_when_the_local_clock_runs_ahead() {
         );
     }
 
-    let non_positive_lifetime = encode_jwt(json!({
+    let non_positive_lifetime = encode_nous_test_jwt(json!({
         "scope": NOUS_INFERENCE_INVOKE_SCOPE,
         "iat": issuer_now,
         "exp": issuer_now,
@@ -202,7 +200,7 @@ async fn test_fresh_invoke_jwt_is_usable_when_the_local_clock_runs_ahead() {
         Some("invoke_jwt_expiring")
     );
 
-    let overflow_lifetime = encode_jwt(json!({
+    let overflow_lifetime = encode_nous_test_jwt(json!({
         "scope": NOUS_INFERENCE_INVOKE_SCOPE,
         "iat": -300_000_000_000_i64,
         "exp": issuer_now + 900,
@@ -281,6 +279,164 @@ async fn test_fresh_invoke_jwt_is_usable_when_the_local_clock_runs_ahead() {
     .unwrap_err()
     .to_string();
     assert!(err.contains("invoke_jwt_expiring"), "{err}");
+}
+
+#[test]
+fn nous_runtime_token_rejects_expired_jwt_and_past_stored_expiry() {
+    let now = Timestamp::now().as_second();
+
+    let expired_jwt = encode_nous_test_jwt(json!({
+        "scope": NOUS_INFERENCE_INVOKE_SCOPE,
+        "iat": now - 2000,
+        "exp": now - 1100,
+    }));
+    for fallback in [None, Some("2099-01-01T00:00:00Z".to_string())] {
+        let err = nous_auth_state_from_runtime_token(&expired_jwt, None, None, None, fallback)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("invoke_jwt_expiring"), "{err}");
+    }
+
+    let future_jwt = encode_nous_test_jwt(json!({
+        "scope": NOUS_INFERENCE_INVOKE_SCOPE,
+        "iat": now + 1200,
+        "exp": now + 2100,
+    }));
+    let err = nous_auth_state_from_runtime_token(
+        &future_jwt,
+        None,
+        None,
+        None,
+        Some("2020-01-01T00:00:00Z".to_string()),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("invoke_jwt_expiring"), "{err}");
+
+    let valid = nous_auth_state_from_runtime_token(&future_jwt, None, None, None, None)
+        .expect("fresh runtime token accepted");
+    assert!(valid.obtained_at.is_empty());
+    assert!(valid
+        .expires_at
+        .as_deref()
+        .and_then(parse_iso_timestamp_utc)
+        .is_some_and(|exp| exp > Timestamp::now() + jiff::SignedDuration::from_secs(1800)));
+}
+
+#[test]
+fn nous_jwt_deadline_handles_non_positive_oob_subsec_skew_and_behind_clock() {
+    let now = Timestamp::now().as_second();
+    let now_str = format!("{:.0}", Timestamp::from_second(now).unwrap());
+    let long_ago = format!("{:.0}", Timestamp::from_second(now - 900).unwrap());
+
+    for (iat, exp) in [(now + 3600, now + 900), (now + 900, now + 900)] {
+        let token = encode_nous_test_jwt(json!({
+            "scope": NOUS_INFERENCE_INVOKE_SCOPE,
+            "iat": iat,
+            "exp": exp,
+        }));
+        assert_eq!(
+            nous_invoke_jwt_status(
+                &token,
+                None,
+                Some("2099-01-01T00:00:00Z"),
+                Some(&now_str),
+                NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
+            ),
+            Some("invoke_jwt_expiring")
+        );
+        assert_eq!(
+            nous_jwt_expires_at(&token, Some("2099-01-01T00:00:00Z"), Some(&now_str)),
+            None
+        );
+    }
+
+    let negative_oob = encode_nous_test_jwt(json!({
+        "scope": NOUS_INFERENCE_INVOKE_SCOPE,
+        "exp": -400_000_000_000_i64,
+    }));
+    assert_eq!(
+        nous_invoke_jwt_status(
+            &negative_oob,
+            None,
+            Some("2099-01-01T00:00:00Z"),
+            None,
+            NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
+        ),
+        Some("invoke_jwt_expiring")
+    );
+    assert_eq!(
+        nous_jwt_expires_at(&negative_oob, Some("2099-01-01T00:00:00Z"), None),
+        None
+    );
+
+    let max_oob = encode_nous_test_jwt(json!({
+        "scope": NOUS_INFERENCE_INVOKE_SCOPE,
+        "exp": i64::MAX,
+    }));
+    assert_eq!(
+        nous_invoke_jwt_status(
+            &max_oob,
+            None,
+            Some("2099-01-01T00:00:00Z"),
+            None,
+            NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
+        ),
+        None
+    );
+
+    let ahead_token = encode_nous_test_jwt(json!({
+        "scope": NOUS_INFERENCE_INVOKE_SCOPE,
+        "iat": now - 1200,
+        "exp": now - 300,
+    }));
+    let subsec_over_skew =
+        hermes_core::time::rfc3339(Timestamp::now() + jiff::SignedDuration::from_millis(5500));
+    assert_eq!(
+        nous_invoke_jwt_status(
+            &ahead_token,
+            None,
+            None,
+            Some(&subsec_over_skew),
+            NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
+        ),
+        Some("invoke_jwt_expiring")
+    );
+
+    let behind_token = encode_nous_test_jwt(json!({
+        "scope": NOUS_INFERENCE_INVOKE_SCOPE,
+        "iat": now + 1200,
+        "exp": now + 2100,
+    }));
+    assert_eq!(
+        nous_invoke_jwt_status(
+            &behind_token,
+            None,
+            None,
+            Some(&now_str),
+            NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
+        ),
+        None
+    );
+    let deadline = nous_jwt_expires_at(&behind_token, None, Some(&now_str))
+        .as_deref()
+        .and_then(parse_iso_timestamp_utc)
+        .expect("behind-skewed local deadline");
+    assert!(
+        deadline >= Timestamp::from_second(now + 880).unwrap()
+            && deadline <= Timestamp::from_second(now + 920).unwrap(),
+        "expected deadline ~now+900, got {deadline}"
+    );
+    assert_eq!(
+        nous_invoke_jwt_status(
+            &behind_token,
+            None,
+            None,
+            Some(&long_ago),
+            NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
+        ),
+        Some("invoke_jwt_expiring")
+    );
 }
 
 #[cfg(unix)]
