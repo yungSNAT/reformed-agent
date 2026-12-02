@@ -199,6 +199,12 @@ fn chmod_execute_only_and_unlistable_profiles_still_protect_sibling_credentials(
         assert_unreadable_direct_and_escaped_denied(guard, &tree);
         assert_unreadable_nested_and_entry_checks(guard, &tree);
     }
+    let unsafe_guard = ReadSafetyGuard::for_home(&tree.active, false, false);
+    assert!(unsafe_guard
+        .read_block_error(&tree.unrelated.join("public.txt"))
+        .is_some_and(|e| e.contains("incomplete")));
+    std::fs::remove_file(tree.profiles.join("nt-sibling")).expect("remove nt-sibling");
+    std::fs::remove_file(tree.profiles.join("hop-sibling")).expect("remove hop-sibling");
     let clean_guard = ReadSafetyGuard::for_home(&tree.active, false, false);
     assert_eq!(
         clean_guard.read_block_error(&tree.unrelated.join("public.txt")),
