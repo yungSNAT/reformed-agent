@@ -7,12 +7,22 @@ use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, Stat, CWD};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use super::roots::{blocked, io_refusal, Refusal, Resolved};
+use super::roots::{
+    blocked_entry, io_refusal, is_refused_dev_ino, relative_under, DevIno, Refusal, RefusedEntry,
+    Resolved,
+};
+
+pub(crate) fn stat_id(st: &Stat) -> DevIno {
+    super::roots::stat_id(st)
+}
 
 /// The largest file `read-data-url` returns (upstream's `WEBAPP_ATTACHMENT_MAX_BYTES`).
 pub(crate) const DATA_URL_MAX_BYTES: u64 = 16 * 1024 * 1024;
 /// The most entries one listing returns; past it the answer says `truncated`.
 pub(crate) const LIST_MAX_ENTRIES: usize = 10_000;
+/// The most raw entries one listing inspects before truncating, preventing CPU exhaustion on huge
+/// directories filled with hidden or blocked names.
+pub(crate) const LIST_MAX_INSPECTED: usize = 50_000;
 
 /// Folder names a listing leaves out (upstream's `_FS_READDIR_HIDDEN`).
 const LIST_HIDDEN: [&str; 13] = [
@@ -50,6 +60,28 @@ fn openat_refusal(dir: impl AsFd, name: &OsStr, flags: OFlags) -> Result<OwnedFd
     openat(dir, name, flags).map_err(|e| io_refusal(&e))
 }
 
+/// Real canonical path of an already-open descriptor (`/proc/self/fd/<fd>` on Linux,
+/// `fcntl(F_GETPATH)` on Apple), failing closed elsewhere.
+pub(crate) fn fd_real_path(fd: impl AsFd) -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let link = format!("/proc/self/fd/{}", fd.as_fd().as_raw_fd());
+        let raw = rustix::fs::readlink(&link, Vec::new()).ok()?;
+        Some(PathBuf::from(OsStr::from_bytes(raw.as_bytes())))
+    }
+    #[cfg(target_vendor = "apple")]
+    {
+        let raw = rustix::fs::getpath(fd).ok()?;
+        Some(PathBuf::from(OsStr::from_bytes(raw.as_bytes())))
+    }
+    #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+    {
+        let _ = fd;
+        None
+    }
+}
+
 /// Opens an absolute canonical folder by walking every component from `/` without following any
 /// link, so a swapped ancestor above a working root cannot redirect the open.
 pub(crate) fn open_dir_walk(path: &Path) -> Result<OwnedFd, Refusal> {
@@ -73,16 +105,81 @@ pub(crate) fn open_dir_walk(path: &Path) -> Result<OwnedFd, Refusal> {
     Ok(dir)
 }
 
-/// Opens `resolved` by walking every component from `/` through its root and relative path
-/// without following a link, so what opens is what was checked. Only a folder or a regular file
-/// opens; a FIFO or device is refused without blocking.
+/// Opens a canonical folder `target` under an already-pinned root descriptor without following
+/// links, verifying every intermediate directory against `refused` `(st_dev, st_ino)` identities.
+pub(crate) fn open_dir_walk_under(
+    root_fd: impl AsFd,
+    root_path: &Path,
+    case_insensitive: bool,
+    target: &Path,
+    refused: &[RefusedEntry],
+) -> Option<OwnedFd> {
+    let rel = relative_under(target, root_path, case_insensitive)?;
+    let refused_ids: Vec<DevIno> = refused.iter().filter_map(|r| r.dev_ino).collect();
+    let mut owned: Option<OwnedFd> = None;
+    for part in rel.components() {
+        let Component::Normal(name) = part else {
+            return None;
+        };
+        let base = owned.as_ref().map_or(root_fd.as_fd(), AsFd::as_fd);
+        let next = openat(base, name, OFlags::RDONLY | OFlags::DIRECTORY).ok()?;
+        let st = rustix::fs::fstat(&next).ok()?;
+        if is_refused_dev_ino(stat_id(&st), &refused_ids) {
+            return None;
+        }
+        owned = Some(next);
+    }
+    match owned {
+        Some(fd) => Some(fd),
+        None => openat(root_fd, OsStr::new("."), OFlags::RDONLY | OFlags::DIRECTORY).ok(),
+    }
+}
+
+fn open_validated_leaf(
+    dir: impl AsFd,
+    last: &OsStr,
+    refused_ids: &[DevIno],
+) -> Result<Opened, Refusal> {
+    let pre = rustix::fs::statat(&dir, last, AtFlags::SYMLINK_NOFOLLOW)
+        .map_err(|e| io_refusal(&e.into()))?;
+    let pre_type = FileType::from_raw_mode(pre.st_mode);
+    if pre_type == FileType::Symlink {
+        return Err(Refusal::Outside);
+    }
+    let pre_id = stat_id(&pre);
+    if is_refused_dev_ino(pre_id, refused_ids) {
+        return Err(Refusal::Sensitive);
+    }
+    let flags = match pre_type {
+        FileType::Directory => OFlags::RDONLY | OFlags::DIRECTORY,
+        FileType::RegularFile => OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY,
+        _ => return Err(Refusal::NotAFile),
+    };
+    let fd = openat_refusal(&dir, last, flags)?;
+    let st = rustix::fs::fstat(&fd).map_err(|e| io_refusal(&e.into()))?;
+    if stat_id(&st) != pre_id || FileType::from_raw_mode(st.st_mode) != pre_type {
+        return Err(Refusal::Outside);
+    }
+    if pre_type == FileType::Directory {
+        Ok(Opened::Dir(fd))
+    } else {
+        Ok(Opened::File(std::fs::File::from(fd), st))
+    }
+}
+
+/// Opens `resolved` by walking `resolved.rel` directly from its already-pinned `root_fd` without
+/// following links, after confirming the pinned root still sits at `resolved.root`. Only a folder
+/// or regular file opens; non-regular entries are refused before opening.
 pub(crate) fn open_resolved(resolved: &Resolved) -> Result<Opened, Refusal> {
-    let rel = resolved
-        .path
-        .strip_prefix(&resolved.root)
-        .map_err(|_| Refusal::Outside)?;
-    let mut dir = open_dir_walk(&resolved.root)?;
-    let parts: Vec<&OsStr> = rel
+    if fd_real_path(&resolved.root_fd).as_deref() != Some(&resolved.root) {
+        return Err(Refusal::Outside);
+    }
+    let root_st = rustix::fs::fstat(&*resolved.root_fd).map_err(|e| io_refusal(&e.into()))?;
+    if is_refused_dev_ino(stat_id(&root_st), &resolved.refused_ids) {
+        return Err(Refusal::Sensitive);
+    }
+    let parts: Vec<&OsStr> = resolved
+        .rel
         .components()
         .map(|c| match c {
             Component::Normal(n) => Ok(n),
@@ -90,74 +187,108 @@ pub(crate) fn open_resolved(resolved: &Resolved) -> Result<Opened, Refusal> {
         })
         .collect::<Result<_, _>>()?;
     let Some((last, folders)) = parts.split_last() else {
-        return Ok(Opened::Dir(dir));
+        return open_validated_leaf(&*resolved.root_fd, OsStr::new("."), &resolved.refused_ids);
     };
+    let mut owned: Option<OwnedFd> = None;
     for part in folders {
-        dir = openat_refusal(&dir, part, OFlags::RDONLY | OFlags::DIRECTORY)?;
+        let base = owned.as_ref().map_or(resolved.root_fd.as_fd(), AsFd::as_fd);
+        let next = openat_refusal(base, part, OFlags::RDONLY | OFlags::DIRECTORY)?;
+        let st = rustix::fs::fstat(&next).map_err(|e| io_refusal(&e.into()))?;
+        if is_refused_dev_ino(stat_id(&st), &resolved.refused_ids) {
+            return Err(Refusal::Sensitive);
+        }
+        owned = Some(next);
     }
-    let fd = openat_refusal(
-        &dir,
-        last,
-        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY,
-    )?;
-    let st = rustix::fs::fstat(&fd).map_err(|e| io_refusal(&e.into()))?;
-    match FileType::from_raw_mode(st.st_mode) {
-        FileType::Directory => Ok(Opened::Dir(fd)),
-        FileType::RegularFile => Ok(Opened::File(std::fs::File::from(fd), st)),
-        _ => Err(Refusal::NotAFile),
-    }
+    let parent = owned.as_ref().map_or(resolved.root_fd.as_fd(), AsFd::as_fd);
+    open_validated_leaf(parent, last, &resolved.refused_ids)
 }
 
-fn stat_entry_type(dir: impl AsFd, name: &CStr) -> std::io::Result<FileType> {
-    let st = rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
-    Ok(FileType::from_raw_mode(st.st_mode))
+fn stat_entry(dir: impl AsFd, name: &CStr) -> std::io::Result<Stat> {
+    Ok(rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?)
+}
+
+fn entry_is_dir(
+    dir: impl AsFd,
+    name: &CStr,
+    kind: FileType,
+    refused_ids: &[DevIno],
+) -> std::io::Result<Option<bool>> {
+    if kind == FileType::Unknown {
+        let st = stat_entry(dir, name)?;
+        if is_refused_dev_ino(stat_id(&st), refused_ids) {
+            return Ok(None);
+        }
+        return Ok(Some(
+            FileType::from_raw_mode(st.st_mode) == FileType::Directory,
+        ));
+    }
+    if kind == FileType::Directory && !refused_ids.is_empty() {
+        if let Ok(st) = stat_entry(dir, name) {
+            if is_refused_dev_ino(stat_id(&st), refused_ids) {
+                return Ok(None);
+            }
+        }
+    }
+    Ok(Some(kind == FileType::Directory))
+}
+
+fn format_sorted_entries(mut kept: Vec<(bool, String, String)>, shown: &Path) -> Vec<Value> {
+    kept.sort_by(|a, b| (!a.0, &a.1, &a.2).cmp(&(!b.0, &b.1, &b.2)));
+    kept.into_iter()
+        .filter_map(|(is_dir, _, name)| {
+            let full = shown.join(&name);
+            let path = full.to_str()?;
+            Some(json!({"name": name, "path": path, "isDirectory": is_dir}))
+        })
+        .collect()
 }
 
 /// Collects, filters and sorts entries for `dir`, propagating every iteration or classification
-/// error so a mid-read failure never yields a partial listing. Uses `d_type` when supplied and
-/// falls back to `statat` (propagating errors) only on `FileType::Unknown`.
+/// error so a mid-read failure never yields a partial listing. Skips non-UTF-8 entries cleanly and
+/// caps both inspected and returned entry counts.
 pub(crate) fn collect_entries<I>(
     dir: impl AsFd,
     entries: I,
     shown: &Path,
-    refused: &[PathBuf],
+    refused: &[RefusedEntry],
 ) -> std::io::Result<(Vec<Value>, bool)>
 where
     I: IntoIterator<Item = std::io::Result<(CString, FileType)>>,
 {
+    let refused_ids: Vec<DevIno> = refused.iter().filter_map(|r| r.dev_ino).collect();
     let mut kept: Vec<(bool, String, String)> = Vec::new();
     let mut truncated = false;
+    let mut inspected = 0usize;
     for entry in entries {
         let (name, kind) = entry?;
         let bytes = name.as_bytes();
         if bytes == b"." || bytes == b".." {
             continue;
         }
+        if inspected == LIST_MAX_INSPECTED {
+            truncated = true;
+            break;
+        }
+        inspected += 1;
         let os = OsStr::from_bytes(bytes);
-        let text = os.to_string_lossy().into_owned();
-        let entry_path = shown.join(os);
-        if LIST_HIDDEN.contains(&text.as_str()) || blocked(&entry_path, refused) {
+        if LIST_HIDDEN.iter().any(|h| h.as_bytes() == bytes)
+            || blocked_entry(&shown.join(os), refused, None)
+        {
             continue;
         }
+        let Some(text) = os.to_str() else {
+            continue;
+        };
+        let Some(is_dir) = entry_is_dir(&dir, &name, kind, &refused_ids)? else {
+            continue;
+        };
         if kept.len() == LIST_MAX_ENTRIES {
             truncated = true;
             break;
         }
-        let is_dir = match kind {
-            FileType::Directory => true,
-            FileType::Unknown => stat_entry_type(&dir, &name)? == FileType::Directory,
-            _ => false,
-        };
-        kept.push((is_dir, text.to_lowercase(), text));
+        kept.push((is_dir, text.to_lowercase(), text.to_owned()));
     }
-    kept.sort_by(|a, b| (!a.0, &a.1, &a.2).cmp(&(!b.0, &b.1, &b.2)));
-    let list = kept
-        .into_iter()
-        .map(|(is_dir, _, name)| {
-            json!({"name": name, "path": shown.join(&name).to_string_lossy(), "isDirectory": is_dir})
-        })
-        .collect();
-    Ok((list, truncated))
+    Ok((format_sorted_entries(kept, shown), truncated))
 }
 
 /// The entries of an opened folder, as upstream lists them: folders first, then by name;
@@ -165,7 +296,7 @@ where
 pub(crate) fn list_entries(
     dir: OwnedFd,
     shown: &Path,
-    refused: &[PathBuf],
+    refused: &[RefusedEntry],
 ) -> std::io::Result<(Vec<Value>, bool)> {
     let stat_fd = dir.try_clone()?;
     let stream = Dir::new(dir)?;
@@ -223,7 +354,7 @@ pub(crate) fn etag(path: &Path, st: &Stat) -> String {
         st.st_dev, st.st_ino, st.st_size, st.st_mtime, st.st_mtime_nsec
     ));
     let hex: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    format!("\"{}\"", &hex[..32])
+    format!("W/\"{}\"", &hex[..32])
 }
 
 /// A regular file's bytes, read through its descriptor and capped by what is read.

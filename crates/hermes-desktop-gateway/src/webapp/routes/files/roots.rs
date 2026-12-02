@@ -1,10 +1,22 @@
+use std::ffi::{OsStr, OsString};
 use std::net::SocketAddr;
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use axum::extract::ConnectInfo;
 use axum::http::{Extensions, StatusCode};
+use rustix::fs::{AtFlags, FileType, Stat, CWD};
 
+use super::fs::{fd_real_path, open_dir_walk};
 use crate::webapp::api::{ApiError, Caller};
+
+pub(crate) type DevIno = (i128, i128);
+
+pub(crate) fn stat_id(st: &Stat) -> DevIno {
+    (i128::from(st.st_dev), i128::from(st.st_ino))
+}
 
 /// Credential file names, matched case-insensitively wherever they sit (upstream's managed-file
 /// list and home credential files, plus this gateway's own secret stores).
@@ -86,11 +98,7 @@ pub(crate) fn sensitive(path: &Path) -> bool {
     let Some(name) = parts.last() else {
         return false;
     };
-    if name == ".env"
-        || name.starts_with(".env.")
-        || name == ".envrc"
-        || SENSITIVE_FILES.contains(&name.as_str())
-    {
+    if name.starts_with(".env") || SENSITIVE_FILES.contains(&name.as_str()) {
         return true;
     }
     SENSITIVE_DIRS.iter().any(|seq| {
@@ -134,7 +142,13 @@ impl From<Refusal> for ApiError {
     }
 }
 
-pub(crate) const CASE_INSENSITIVE_FS: bool = cfg!(target_os = "macos");
+fn eq_os_icase(a: &OsStr, b: &OsStr) -> bool {
+    match (a.to_str(), b.to_str()) {
+        (Some(a), Some(b)) if a.is_ascii() && b.is_ascii() => a.eq_ignore_ascii_case(b),
+        (Some(a), Some(b)) => a.to_lowercase() == b.to_lowercase(),
+        _ => a.as_bytes().eq_ignore_ascii_case(b.as_bytes()),
+    }
+}
 
 pub(crate) fn same_root_prefix(path: &Path, prefix: &Path, case_insensitive: bool) -> bool {
     if !case_insensitive {
@@ -146,9 +160,7 @@ pub(crate) fn same_root_prefix(path: &Path, prefix: &Path, case_insensitive: boo
             return false;
         };
         let same = match (path_comp, pref_comp) {
-            (Component::Normal(a), Component::Normal(b)) => {
-                a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
-            }
+            (Component::Normal(a), Component::Normal(b)) => eq_os_icase(a, b),
             (a, b) => a == b,
         };
         if !same {
@@ -168,18 +180,198 @@ pub(crate) fn relative_under(path: &Path, root: &Path, case_insensitive: bool) -
     Some(path.components().skip(root.components().count()).collect())
 }
 
-pub(crate) fn is_refused(path: &Path, refused: &[PathBuf], case_insensitive: bool) -> bool {
+#[cfg(target_os = "linux")]
+fn toggle_ascii_case(name: &OsStr) -> Option<OsString> {
+    let mut changed = false;
+    let toggled: Vec<u8> = name
+        .as_bytes()
+        .iter()
+        .map(|&b| {
+            if b.is_ascii_lowercase() {
+                changed = true;
+                b.to_ascii_uppercase()
+            } else if b.is_ascii_uppercase() {
+                changed = true;
+                b.to_ascii_lowercase()
+            } else {
+                b
+            }
+        })
+        .collect();
+    changed.then(|| OsStr::from_bytes(&toggled).to_os_string())
+}
+
+#[cfg(target_os = "linux")]
+fn probe_parent_case(path: &Path, self_id: DevIno) -> Option<bool> {
+    let parent = path.parent()?;
+    let alt = toggle_ascii_case(path.file_name()?)?;
+    let parent_fd = open_dir_walk(parent).ok()?;
+    let parent_st = rustix::fs::fstat(&parent_fd).ok()?;
+    if i128::from(parent_st.st_dev) != self_id.0 {
+        return None;
+    }
+    match rustix::fs::statat(&parent_fd, &alt, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(st_alt) => Some(stat_id(&st_alt) == self_id),
+        Err(rustix::io::Errno::NOENT) => Some(false),
+        Err(_) => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn probe_child_case(fd: std::os::fd::BorrowedFd<'_>, self_id: DevIno) -> Option<bool> {
+    use rustix::fs::{Dir, OFlags};
+    let iter_fd =
+        super::fs::openat(fd, OsStr::new("."), OFlags::RDONLY | OFlags::DIRECTORY).ok()?;
+    let mut dir = Dir::new(iter_fd).ok()?;
+    for entry in (&mut dir).take(256) {
+        let Ok(entry) = entry else { return None };
+        let bytes = entry.file_name().to_bytes();
+        if bytes == b"." || bytes == b".." {
+            continue;
+        }
+        let orig = OsStr::from_bytes(bytes);
+        let Some(alt) = toggle_ascii_case(orig) else {
+            continue;
+        };
+        let orig_st = rustix::fs::statat(fd, orig, AtFlags::SYMLINK_NOFOLLOW).ok()?;
+        if i128::from(orig_st.st_dev) != self_id.0 {
+            continue;
+        }
+        return match rustix::fs::statat(fd, &alt, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(alt_st) => Some(stat_id(&alt_st) == stat_id(&orig_st)),
+            Err(rustix::io::Errno::NOENT) => Some(false),
+            Err(_) => None,
+        };
+    }
+    None
+}
+
+/// Detects whether `fd`'s mount is case-insensitive (`Some(true)`), case-sensitive (`Some(false)`),
+/// or indeterminate (`None`, where callers choose the fail-closed conservative side).
+pub(crate) fn detect_case_sensitivity(fd: impl AsFd, path: &Path) -> Option<bool> {
+    #[cfg(target_vendor = "apple")]
+    {
+        use std::os::fd::AsRawFd;
+        let _ = path;
+        // SAFETY: `fd` is an open file descriptor and `_PC_CASE_SENSITIVE` is a valid query.
+        match unsafe { libc::fpathconf(fd.as_fd().as_raw_fd(), libc::_PC_CASE_SENSITIVE) } {
+            0 => Some(true),
+            1 => Some(false),
+            _ => None,
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let st = rustix::fs::fstat(fd.as_fd()).ok()?;
+        let self_id = stat_id(&st);
+        probe_parent_case(path, self_id).or_else(|| probe_child_case(fd.as_fd(), self_id))
+    }
+    #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+    {
+        let _ = (fd, path);
+        None
+    }
+}
+
+pub(crate) fn detect_refused_case_sensitivity(path: &Path) -> bool {
+    let Ok(fd) = open_dir_walk(path) else {
+        return true;
+    };
+    detect_case_sensitivity(&fd, path).unwrap_or(true)
+}
+
+/// An approved root directory, validated once and held open by descriptor.
+#[derive(Clone, Debug)]
+pub(crate) struct PinnedRoot {
+    pub(crate) path: PathBuf,
+    pub(crate) fd: Arc<OwnedFd>,
+    pub(crate) case_insensitive: bool,
+}
+
+/// A refused directory or prefix: normalized path, optional `(st_dev, st_ino)` for existing
+/// directories, and mount-level case sensitivity (defaulting to `true` when indeterminate).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RefusedEntry {
+    pub(crate) path: PathBuf,
+    pub(crate) dev_ino: Option<DevIno>,
+    pub(crate) case_insensitive: bool,
+}
+
+impl RefusedEntry {
+    pub(crate) fn from_existing(path: PathBuf) -> Self {
+        if let Ok(fd) = open_dir_walk(&path) {
+            if let Ok(st) = rustix::fs::fstat(&fd) {
+                let case_insensitive = detect_case_sensitivity(&fd, &path).unwrap_or(true);
+                return RefusedEntry {
+                    path,
+                    dev_ino: Some(stat_id(&st)),
+                    case_insensitive,
+                };
+            }
+        }
+        RefusedEntry {
+            path,
+            dev_ino: None,
+            case_insensitive: true,
+        }
+    }
+}
+
+impl AsRef<Path> for RefusedEntry {
+    fn as_ref(&self) -> &Path {
+        &self.path
+    }
+}
+
+pub(crate) fn is_refused_dev_ino(id: DevIno, refused_ids: &[DevIno]) -> bool {
+    refused_ids.contains(&id)
+}
+
+pub(crate) fn is_refused_entry(
+    path: &Path,
+    refused: &[RefusedEntry],
+    case_override: Option<bool>,
+) -> bool {
     refused
         .iter()
-        .any(|r| same_root_prefix(path, r, case_insensitive))
+        .any(|r| same_root_prefix(path, &r.path, case_override.unwrap_or(r.case_insensitive)))
 }
 
-pub(crate) fn blocked_with(path: &Path, refused: &[PathBuf], case_insensitive: bool) -> bool {
-    sensitive(path) || is_refused(path, refused, case_insensitive)
+pub(crate) fn blocked_with<P: AsRef<Path>>(
+    path: &Path,
+    refused: &[P],
+    case_insensitive: bool,
+) -> bool {
+    sensitive(path)
+        || refused
+            .iter()
+            .any(|r| same_root_prefix(path, r.as_ref(), case_insensitive))
 }
 
-pub(crate) fn blocked(path: &Path, refused: &[PathBuf]) -> bool {
-    blocked_with(path, refused, CASE_INSENSITIVE_FS)
+pub(crate) fn blocked_entry(
+    path: &Path,
+    refused: &[RefusedEntry],
+    case_override: Option<bool>,
+) -> bool {
+    sensitive(path) || is_refused_entry(path, refused, case_override)
+}
+
+fn any_ancestor_refused_id(path: &Path, stop_at: Option<&Path>, refused: &[RefusedEntry]) -> bool {
+    let ids: Vec<DevIno> = refused.iter().filter_map(|r| r.dev_ino).collect();
+    if ids.is_empty() {
+        return false;
+    }
+    for anc in path.ancestors() {
+        if let Ok(st) = rustix::fs::statat(CWD, anc, AtFlags::SYMLINK_NOFOLLOW) {
+            if is_refused_dev_ino(stat_id(&st), &ids) {
+                return true;
+            }
+        }
+        if stop_at.is_some_and(|stop| anc == stop) {
+            break;
+        }
+    }
+    false
 }
 
 fn fold_dots(path: &Path) -> PathBuf {
@@ -196,50 +388,207 @@ fn fold_dots(path: &Path) -> PathBuf {
     folded
 }
 
-fn normalize_refused(path: &Path) -> PathBuf {
-    if let Ok(canon) = std::fs::canonicalize(path) {
-        return canon;
+fn push_reversed_components(pending: &mut Vec<OsString>, path: &Path) {
+    pending.extend(
+        path.components()
+            .rev()
+            .filter(|c| !matches!(c, Component::RootDir | Component::CurDir))
+            .map(|c| c.as_os_str().to_os_string()),
+    );
+}
+
+enum TraceOutcome {
+    Exact(PathBuf),
+    Ambiguous(PathBuf),
+}
+
+fn follow_trace_link(
+    cur: &mut PathBuf,
+    last_existing_dir: &mut PathBuf,
+    saw_missing: &mut bool,
+    pending: &mut Vec<OsString>,
+    hops: &mut usize,
+    target: &Path,
+) -> bool {
+    *hops += 1;
+    if *hops > MAX_LINK_HOPS {
+        return false;
     }
-    let folded = fold_dots(path);
-    if folded.is_absolute() {
-        if let Some(traced) = trace_path(&folded) {
-            return traced;
+    if target.is_absolute() {
+        *cur = PathBuf::from("/");
+        *last_existing_dir = PathBuf::from("/");
+        *saw_missing = false;
+    } else {
+        cur.pop();
+    }
+    push_reversed_components(pending, target);
+    true
+}
+
+fn trace_components(requested: &Path) -> TraceOutcome {
+    let mut cur = PathBuf::from("/");
+    let mut last_existing_dir = PathBuf::from("/");
+    let mut saw_missing = false;
+    let mut pending = Vec::new();
+    push_reversed_components(&mut pending, requested);
+    let mut hops = 0usize;
+    while let Some(part) = pending.pop() {
+        if part.as_os_str() == ".." {
+            if !std::fs::symlink_metadata(&cur).is_ok_and(|m| m.is_dir()) {
+                return TraceOutcome::Ambiguous(last_existing_dir);
+            }
+            cur.pop();
+            if !saw_missing {
+                last_existing_dir = cur.clone();
+            }
+            continue;
+        }
+        cur.push(&part);
+        if let Ok(target) = std::fs::read_link(&cur) {
+            if !follow_trace_link(
+                &mut cur,
+                &mut last_existing_dir,
+                &mut saw_missing,
+                &mut pending,
+                &mut hops,
+                &target,
+            ) {
+                return TraceOutcome::Ambiguous(last_existing_dir);
+            }
+        } else if !saw_missing {
+            match std::fs::canonicalize(&cur) {
+                Ok(real) => {
+                    cur = real;
+                    if std::fs::symlink_metadata(&cur).is_ok_and(|m| m.is_dir()) {
+                        last_existing_dir = cur.clone();
+                    } else {
+                        saw_missing = true;
+                    }
+                }
+                Err(_) => saw_missing = true,
+            }
         }
     }
-    folded
+    TraceOutcome::Exact(cur)
+}
+
+enum NormalizedRefused {
+    Entry(RefusedEntry),
+    RefuseAll,
+}
+
+fn normalize_refused(path: &Path) -> NormalizedRefused {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return NormalizedRefused::Entry(RefusedEntry::from_existing(canon));
+    }
+    if path.is_absolute() {
+        return match trace_components(path) {
+            TraceOutcome::Exact(traced) => {
+                NormalizedRefused::Entry(RefusedEntry::from_existing(traced))
+            }
+            TraceOutcome::Ambiguous(ancestor) => {
+                if ancestor.parent().is_some() {
+                    NormalizedRefused::Entry(RefusedEntry::from_existing(ancestor))
+                } else {
+                    NormalizedRefused::RefuseAll
+                }
+            }
+        };
+    }
+    NormalizedRefused::Entry(RefusedEntry {
+        path: fold_dots(path),
+        dev_ino: None,
+        case_insensitive: true,
+    })
+}
+
+/// Canonicalizes `raw` once, validates `check(&canon)`, opens it without following links, verifies
+/// the open descriptor's real path matches `canon` and passes `check`, and detects mount case
+/// sensitivity.
+pub(crate) fn pin_and_validate_root(
+    raw: &Path,
+    check: impl Fn(&Path) -> bool,
+) -> Option<PinnedRoot> {
+    pin_and_validate_root_with(raw, check, || {})
+}
+
+pub(crate) fn pin_and_validate_root_with(
+    raw: &Path,
+    check: impl Fn(&Path) -> bool,
+    after_check: impl FnOnce(),
+) -> Option<PinnedRoot> {
+    let canon = std::fs::canonicalize(raw).ok()?;
+    if !check(&canon) {
+        return None;
+    }
+    after_check();
+    let fd = open_dir_walk(&canon).ok()?;
+    let st = rustix::fs::fstat(&fd).ok()?;
+    if FileType::from_raw_mode(st.st_mode) != FileType::Directory {
+        return None;
+    }
+    let fd_real = fd_real_path(&fd)?;
+    if fd_real != canon || !check(&fd_real) {
+        return None;
+    }
+    let case_insensitive = detect_case_sensitivity(&fd, &canon).unwrap_or(false);
+    Some(PinnedRoot {
+        path: canon,
+        fd: Arc::new(fd),
+        case_insensitive,
+    })
 }
 
 /// Where paths may resolve, and the trees refused inside them.
 #[derive(Clone, Debug)]
 pub(crate) struct Roots {
-    pub allowed: Vec<PathBuf>,
-    pub refused: Vec<PathBuf>,
+    pub allowed: Vec<PinnedRoot>,
+    pub refused: Vec<RefusedEntry>,
+    pub refuse_all: bool,
 }
 
 impl Roots {
-    pub(crate) fn new(allowed: &[PathBuf], refused: &[PathBuf]) -> Self {
-        Roots {
-            allowed: allowed
-                .iter()
-                .filter_map(|p| std::fs::canonicalize(p).ok())
-                .collect(),
-            refused: refused.iter().map(|p| normalize_refused(p)).collect(),
+    pub(crate) fn from_validated(allowed: Vec<PinnedRoot>, refused: &[PathBuf]) -> Self {
+        let mut entries = Vec::new();
+        let mut refuse_all = false;
+        for r in refused {
+            match normalize_refused(r) {
+                NormalizedRefused::Entry(e) => entries.push(e),
+                NormalizedRefused::RefuseAll => refuse_all = true,
+            }
         }
+        Roots {
+            allowed,
+            refused: entries,
+            refuse_all,
+        }
+    }
+
+    pub(crate) fn new(allowed: &[PathBuf], refused: &[PathBuf]) -> Self {
+        let pinned = allowed
+            .iter()
+            .filter_map(|p| pin_and_validate_root(p, |_| true))
+            .collect();
+        Self::from_validated(pinned, refused)
     }
 }
 
-/// A path resolved and checked: its root and the canonical path under it.
+/// A path resolved and checked: its pinned root descriptor, relative path, canonical path, mount
+/// case sensitivity and refused directory `(st_dev, st_ino)` list.
 #[derive(Debug)]
 pub(crate) struct Resolved {
     pub(crate) root: PathBuf,
+    pub(crate) root_fd: Arc<OwnedFd>,
+    pub(crate) rel: PathBuf,
     pub(crate) path: PathBuf,
+    pub(crate) case_insensitive: bool,
+    pub(crate) refused_ids: Arc<Vec<DevIno>>,
 }
 
 fn parse_requested(raw: &str, home: Option<&Path>) -> Result<PathBuf, Refusal> {
     if raw.contains('\0') {
         return Err(Refusal::BadPath("Invalid path"));
     }
-    let raw = raw.trim();
     let requested = if raw == "~" {
         home.ok_or(Refusal::BadPath("No home folder"))?
             .to_path_buf()
@@ -261,7 +610,7 @@ fn parse_requested(raw: &str, home: Option<&Path>) -> Result<PathBuf, Refusal> {
 /// Expands `~`, requires an absolute path, canonicalises it and checks it against `roots` and
 /// the sensitive lists (requested and resolved spellings both).
 pub(crate) fn resolve(raw: &str, roots: &Roots, home: Option<&Path>) -> Result<Resolved, Refusal> {
-    resolve_with(raw, roots, home, CASE_INSENSITIVE_FS)
+    resolve_with_mode(raw, roots, home, None)
 }
 
 pub(crate) fn resolve_with(
@@ -270,36 +619,63 @@ pub(crate) fn resolve_with(
     home: Option<&Path>,
     case_insensitive: bool,
 ) -> Result<Resolved, Refusal> {
+    resolve_with_mode(raw, roots, home, Some(case_insensitive))
+}
+
+fn select_allowed_root<'a>(
+    path: &Path,
+    roots: &'a Roots,
+    case_override: Option<bool>,
+) -> Option<&'a PinnedRoot> {
+    roots
+        .allowed
+        .iter()
+        .filter(|r| same_root_prefix(path, &r.path, case_override.unwrap_or(r.case_insensitive)))
+        .max_by_key(|r| r.path.as_os_str().len())
+}
+
+fn resolve_with_mode(
+    raw: &str,
+    roots: &Roots,
+    home: Option<&Path>,
+    case_override: Option<bool>,
+) -> Result<Resolved, Refusal> {
+    if roots.refuse_all {
+        return Err(Refusal::Sensitive);
+    }
     let requested = parse_requested(raw, home)?;
     let path = match std::fs::canonicalize(&requested) {
         Ok(path) => path,
-        // A path that does not resolve answers as its nearest existing folder places it: outside
-        // the roots, missing and unreadable answer as an existing path does, so nothing there is
-        // revealed.
         Err(err) => {
-            return Err(unresolved_refusal_with(
+            return Err(unresolved_refusal_mode(
                 &requested,
                 roots,
                 &err,
-                case_insensitive,
+                case_override,
             ))
         }
     };
-    if is_refused(&path, &roots.refused, case_insensitive) {
+    if is_refused_entry(&path, &roots.refused, case_override)
+        || any_ancestor_refused_id(&path, None, &roots.refused)
+    {
         return Err(Refusal::Sensitive);
     }
-    let root = roots
-        .allowed
-        .iter()
-        .filter(|r| same_root_prefix(&path, r, case_insensitive))
-        .max_by_key(|r| r.as_os_str().len())
-        .ok_or(Refusal::Outside)?;
-    if blocked_with(&path, &roots.refused, case_insensitive) {
+    let root = select_allowed_root(&path, roots, case_override).ok_or(Refusal::Outside)?;
+    let icase = case_override.unwrap_or(root.case_insensitive);
+    if blocked_entry(&path, &roots.refused, case_override)
+        || any_ancestor_refused_id(&path, Some(&root.path), &roots.refused)
+    {
         return Err(Refusal::Sensitive);
     }
+    let rel = relative_under(&path, &root.path, icase).ok_or(Refusal::Outside)?;
+    let refused_ids = Arc::new(roots.refused.iter().filter_map(|r| r.dev_ino).collect());
     Ok(Resolved {
-        root: root.clone(),
+        root: root.path.clone(),
+        root_fd: Arc::clone(&root.fd),
+        rel,
         path,
+        case_insensitive: icase,
+        refused_ids,
     })
 }
 
@@ -312,12 +688,8 @@ const MAX_LINK_HOPS: usize = 40;
 /// Returns `None` on a link loop.
 pub(crate) fn trace_path(requested: &Path) -> Option<PathBuf> {
     let mut cur = PathBuf::from("/");
-    let mut pending: Vec<std::ffi::OsString> = requested
-        .components()
-        .rev()
-        .filter(|c| !matches!(c, Component::RootDir | Component::CurDir))
-        .map(|c| c.as_os_str().to_os_string())
-        .collect();
+    let mut pending = Vec::new();
+    push_reversed_components(&mut pending, requested);
     let mut hops = 0usize;
     while let Some(part) = pending.pop() {
         if part.as_os_str() == ".." {
@@ -338,13 +710,7 @@ pub(crate) fn trace_path(requested: &Path) -> Option<PathBuf> {
             } else {
                 cur.pop();
             }
-            pending.extend(
-                target
-                    .components()
-                    .rev()
-                    .filter(|c| !matches!(c, Component::RootDir | Component::CurDir))
-                    .map(|c| c.as_os_str().to_os_string()),
-            );
+            push_reversed_components(&mut pending, &target);
         } else if let Ok(real) = std::fs::canonicalize(&cur) {
             cur = real;
         }
@@ -358,17 +724,30 @@ pub(crate) fn unresolved_refusal_with(
     err: &std::io::Error,
     case_insensitive: bool,
 ) -> Refusal {
+    unresolved_refusal_mode(requested, roots, err, Some(case_insensitive))
+}
+
+fn unresolved_refusal_mode(
+    requested: &Path,
+    roots: &Roots,
+    err: &std::io::Error,
+    case_override: Option<bool>,
+) -> Refusal {
     let Some(traced) = trace_path(requested) else {
         return Refusal::Outside;
     };
-    if is_refused(&traced, &roots.refused, case_insensitive) {
-        Refusal::Sensitive
-    } else if roots
-        .allowed
-        .iter()
-        .any(|r| same_root_prefix(&traced, r, case_insensitive))
+    if is_refused_entry(&traced, &roots.refused, case_override)
+        || any_ancestor_refused_id(&traced, None, &roots.refused)
     {
-        if blocked_with(&traced, &roots.refused, case_insensitive) {
+        Refusal::Sensitive
+    } else if roots.allowed.iter().any(|r| {
+        same_root_prefix(
+            &traced,
+            &r.path,
+            case_override.unwrap_or(r.case_insensitive),
+        )
+    }) {
+        if blocked_entry(&traced, &roots.refused, case_override) {
             Refusal::Sensitive
         } else {
             io_refusal(err)
@@ -485,16 +864,13 @@ pub(crate) fn home_root_allowed(dir: &Path) -> bool {
 }
 
 /// The roots `admit` builds from `$HOME`, the profile's working folder and the refused trees:
-/// both `$HOME` and the working folder must pass the root checks.
+/// both `$HOME` and the working folder are pinned and validated once without re-canonicalization.
 pub(crate) fn roots_for(user_home: Option<&Path>, cwd: &Path, refused: &[PathBuf]) -> Roots {
-    let real_home = user_home
-        .and_then(|h| std::fs::canonicalize(h).ok())
-        .filter(|h| home_root_allowed(h));
-    let mut allowed: Vec<PathBuf> = real_home.iter().cloned().collect();
-    allowed.extend(
-        std::fs::canonicalize(cwd)
-            .ok()
-            .filter(|cwd| extra_root_allowed(cwd, real_home.as_deref())),
-    );
-    Roots::new(&allowed, refused)
+    let real_home = user_home.and_then(|h| pin_and_validate_root(h, home_root_allowed));
+    let home_path = real_home.as_ref().map(|h| h.path.clone());
+    let mut allowed: Vec<PinnedRoot> = real_home.into_iter().collect();
+    allowed.extend(pin_and_validate_root(cwd, |d| {
+        extra_root_allowed(d, home_path.as_deref())
+    }));
+    Roots::from_validated(allowed, refused)
 }

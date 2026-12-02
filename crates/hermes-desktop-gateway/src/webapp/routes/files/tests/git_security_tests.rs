@@ -1,11 +1,12 @@
+use std::ffi::OsStr;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::process::Command;
 
 use hermes_core::git::GitRead;
 
 use super::super::git::{
-    git, git_pathspecs, git_pathspecs_with, hidden_repo_path_with, numstat_counts, open_repo,
-    repo_dir, repo_status, repo_status_pinned, rev_parse_args, untracked_lines_with, STATUS_ARGS,
+    git_pathspecs, git_pathspecs_with, hidden_repo_path_with, numstat_counts, open_repo, repo_dir,
+    repo_status_pinned, rev_parse_args, untracked_lines_with, STATUS_ARGS,
 };
 use super::super::roots::Roots;
 use super::{at, commit_all, roots, run, status_at, tree};
@@ -249,11 +250,14 @@ fn git_pathspecs_and_numstat_filter_sensitive_and_refused_paths() {
     };
     for want in [
         hermes_spec,
-        ":(top,exclude,icase,glob)**/.env",
+        ":(top,exclude,icase,glob)**/.env*",
         ":(top,exclude,icase,glob)**/.aws/**",
         ":(top,exclude,icase,glob)**/id_ed25519",
     ] {
-        assert!(specs.iter().any(|s| s == want), "{want} missing");
+        assert!(
+            specs.iter().any(|s| s.as_os_str() == OsStr::new(want)),
+            "{want} missing"
+        );
     }
     for (icase, want) in [
         (false, ":(top,exclude,literal).hermes"),
@@ -262,13 +266,19 @@ fn git_pathspecs_and_numstat_filter_sensitive_and_refused_paths() {
         assert!(
             git_pathspecs_with(&t.root, refused, icase)
                 .iter()
-                .any(|s| s == want),
+                .any(|s| s.as_os_str() == OsStr::new(want)),
             "{want} missing"
+        );
+    }
+    for env_name in [".env", ".env_backup", ".env-production", ".ENV_BACKUP"] {
+        assert!(
+            hidden_repo_path_with(&t.root, env_name, refused, false),
+            "{env_name}"
         );
     }
     assert_eq!(
         numstat_counts(
-            "5\t2\t.env\x003\t1\t.hermes/x\x001\t0\tsrc/main.rs\x00",
+            "5\t2\t.env\x004\t1\t.env_backup\x002\t1\t.env-production\x003\t1\t.hermes/x\x001\t0\tsrc/main.rs\x00",
             &t.root,
             refused,
         ),
@@ -293,8 +303,9 @@ fn swapping_dot_git_after_open_repo_cannot_redirect_status_or_rev_parse() {
     std::fs::write(ext.join("s.txt"), "x\n").unwrap();
     commit_all(&ext);
 
-    let dir = repo_dir(&at(&t, "proj"), &roots(&t), Some(&t.root)).unwrap();
-    let pinned = open_repo(&dir, std::slice::from_ref(&t.hermes)).unwrap();
+    let r = roots(&t);
+    let dir = repo_dir(&at(&t, "proj"), &r, Some(&t.root)).unwrap();
+    let pinned = open_repo(&dir, &r.refused).unwrap();
     let before = pinned
         .line(GitRead::RevParse, &rev_parse_args("HEAD"))
         .unwrap();
@@ -306,8 +317,7 @@ fn swapping_dot_git_after_open_repo_cannot_redirect_status_or_rev_parse() {
     .unwrap();
     std::fs::write(repo.join("src/main.rs"), "fn main() { changed(); }\n").unwrap();
 
-    let status = repo_status_pinned(&pinned, std::slice::from_ref(&t.hermes))
-        .expect("pinned status after .git swap");
+    let status = repo_status_pinned(&pinned, &r.refused).expect("pinned status after .git swap");
     assert!(!marker.exists(), "filter ran after .git swap");
     assert_eq!(status["branch"], "main", "status followed swapped .git");
     let after = pinned
@@ -333,8 +343,9 @@ fn swapping_commondir_after_open_repo_is_refused() {
     std::fs::write(ext.join("s.txt"), "x\n").unwrap();
     commit_all(&ext);
 
-    let dir = repo_dir(&at(&t, "wt"), &roots(&t), Some(&t.root)).unwrap();
-    let pinned = open_repo(&dir, std::slice::from_ref(&t.hermes)).unwrap();
+    let r = roots(&t);
+    let dir = repo_dir(&at(&t, "wt"), &r, Some(&t.root)).unwrap();
+    let pinned = open_repo(&dir, &r.refused).unwrap();
     let wt_git_text = std::fs::read_to_string(wt.join(".git")).unwrap();
     let wt_git = std::path::PathBuf::from(wt_git_text.trim().strip_prefix("gitdir: ").unwrap());
     std::fs::write(
@@ -364,8 +375,9 @@ fn a_fifo_or_directory_commondir_is_refused_without_blocking() {
         &repo,
         &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()],
     );
-    let dir = repo_dir(&at(&t, "wt"), &roots(&t), Some(&t.root)).unwrap();
-    let pinned = open_repo(&dir, std::slice::from_ref(&t.hermes)).unwrap();
+    let r = roots(&t);
+    let dir = repo_dir(&at(&t, "wt"), &r, Some(&t.root)).unwrap();
+    let pinned = open_repo(&dir, &r.refused).unwrap();
     let wt_git_text = std::fs::read_to_string(wt.join(".git")).unwrap();
     let wt_git = std::path::PathBuf::from(wt_git_text.trim().strip_prefix("gitdir: ").unwrap());
     let commondir = wt_git.join("commondir");
@@ -379,6 +391,29 @@ fn a_fifo_or_directory_commondir_is_refused_without_blocking() {
     std::fs::remove_file(&commondir).unwrap();
     std::fs::create_dir(&commondir).unwrap();
     assert_eq!(repo_status_pinned(&pinned, &[]), None);
+}
+
+fn assert_case_variant_filters(root: &std::path::Path, proj: &std::path::Path, r: &Roots) {
+    assert!(!hidden_repo_path_with(
+        proj,
+        "HERMES/notes.txt",
+        &r.refused,
+        false
+    ));
+    assert!(hidden_repo_path_with(
+        proj,
+        "HERMES/notes.txt",
+        &r.refused,
+        true
+    ));
+    assert_eq!(
+        untracked_lines_with(root, proj, "HERMES/notes.txt", &r.refused, false),
+        1
+    );
+    assert_eq!(
+        untracked_lines_with(root, proj, "HERMES/notes.txt", &r.refused, true),
+        0
+    );
 }
 
 #[test]
@@ -395,11 +430,12 @@ fn case_insensitive_git_filters_block_uppercase_refused_paths_under_ignorecase_f
     std::fs::create_dir(proj.join("HERMES")).unwrap();
     std::fs::write(proj.join("HERMES/notes.txt"), "secret\n").unwrap();
     let specs = git_pathspecs_with(&proj, &r.refused, true);
-    assert!(specs
-        .iter()
-        .any(|s| s == ":(top,exclude,literal,icase)hermes"));
-    let out = git(&proj, &t.root, GitRead::Status)
-        .unwrap()
+    let want = OsStr::new(":(top,exclude,literal,icase)hermes");
+    assert!(specs.iter().any(|s| s.as_os_str() == want));
+    let dir = repo_dir(&at(&t, "proj"), &r, Some(&t.root)).unwrap();
+    let pinned = open_repo(&dir, &r.refused).unwrap();
+    let mut cmd = pinned.git(GitRead::Status).unwrap();
+    let out = cmd
         .args(STATUS_ARGS)
         .arg("--")
         .args(&specs)
@@ -411,26 +447,7 @@ fn case_insensitive_git_filters_block_uppercase_refused_paths_under_ignorecase_f
         !text.contains("HERMES") && !text.contains("notes.txt"),
         "{text}"
     );
-    assert!(!hidden_repo_path_with(
-        &proj,
-        "HERMES/notes.txt",
-        &r.refused,
-        false
-    ));
-    assert!(hidden_repo_path_with(
-        &proj,
-        "HERMES/notes.txt",
-        &r.refused,
-        true
-    ));
-    assert_eq!(
-        untracked_lines_with(&t.root, &proj, "HERMES/notes.txt", &r.refused, false),
-        1
-    );
-    assert_eq!(
-        untracked_lines_with(&t.root, &proj, "HERMES/notes.txt", &r.refused, true),
-        0
-    );
+    assert_case_variant_filters(&t.root, &proj, &r);
 }
 
 #[test]
@@ -444,8 +461,9 @@ fn empty_or_multiline_commondir_is_refused() {
         &repo,
         &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()],
     );
-    let dir = repo_dir(&at(&t, "wt"), &roots(&t), Some(&t.root)).unwrap();
-    let pinned = open_repo(&dir, std::slice::from_ref(&t.hermes)).unwrap();
+    let r = roots(&t);
+    let dir = repo_dir(&at(&t, "wt"), &r, Some(&t.root)).unwrap();
+    let pinned = open_repo(&dir, &r.refused).unwrap();
     let wt_git_text = std::fs::read_to_string(wt.join(".git")).unwrap();
     let wt_git = std::path::PathBuf::from(wt_git_text.trim().strip_prefix("gitdir: ").unwrap());
     let commondir = wt_git.join("commondir");
@@ -459,4 +477,106 @@ fn empty_or_multiline_commondir_is_refused() {
         std::fs::write(&commondir, bad.as_bytes()).unwrap();
         assert_eq!(repo_status_pinned(&pinned, &[]), None, "{bad:?}");
     }
+}
+
+#[test]
+fn external_symlinked_ref_inside_dot_git_is_refused() {
+    let t = tree();
+    let ext = t.outside.join("ext");
+    std::fs::create_dir(&ext).unwrap();
+    run(&ext, &["init", "-q", "-b", "secret-branch"]);
+    std::fs::write(ext.join("s.txt"), "s\n").unwrap();
+    commit_all(&ext);
+
+    let repo = t.root.join("proj");
+    run(&repo, &["init", "-q", "-b", "main"]);
+    commit_all(&repo);
+    let sym_ref = repo.join(".git/refs/heads/leaked");
+    symlink(ext.join(".git/refs/heads/secret-branch"), &sym_ref).unwrap();
+    assert_eq!(status_at(&t, "proj"), None, "symlinked ref inside .git");
+    std::fs::remove_file(&sym_ref).unwrap();
+
+    let r = roots(&t);
+    let dir = repo_dir(&at(&t, "proj"), &r, Some(&t.root)).unwrap();
+    let pinned = open_repo(&dir, &r.refused).unwrap();
+    symlink(ext.join(".git/refs/heads/secret-branch"), &sym_ref).unwrap();
+    assert_eq!(repo_status_pinned(&pinned, &r.refused), None);
+    assert_eq!(
+        pinned.line(GitRead::RevParse, &rev_parse_args("leaked")),
+        None
+    );
+}
+
+#[test]
+fn objects_info_alternates_and_http_alternates_are_refused() {
+    let t = tree();
+    let repo = t.root.join("proj");
+    run(&repo, &["init", "-q", "-b", "main"]);
+    commit_all(&repo);
+    let info_dir = repo.join(".git/objects/info");
+    std::fs::create_dir_all(&info_dir).unwrap();
+    let alt = info_dir.join("alternates");
+    std::fs::write(&alt, format!("{}\n", t.outside.display())).unwrap();
+    assert_eq!(status_at(&t, "proj"), None, "objects/info/alternates");
+    std::fs::remove_file(&alt).unwrap();
+    let http_alt = info_dir.join("http-alternates");
+    std::fs::write(&http_alt, "https://example.invalid/objects\n").unwrap();
+    assert_eq!(status_at(&t, "proj"), None, "objects/info/http-alternates");
+}
+
+#[test]
+fn git_config_includes_and_unsafe_keys_are_refused() {
+    let t = tree();
+    let base_cfg = "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n";
+    let unsafe_snippets = [
+        "[include]\n\tpath = /etc/passwd\n",
+        "[INCLUDE]\n\tpath = /etc/passwd\n",
+        "[includeIf \"gitdir:/\"]\n\tpath = /etc/passwd\n",
+        "[includeIf.gitdir:/.path]\n",
+        "[core]\n\texcludesFile = /etc/passwd\n",
+        "[core]\n\tattributesFile = /etc/passwd\n",
+        "[core]\n\talternateRefsCommand = echo /etc\n",
+        "[core]\n\tbare = true\n",
+        "[mailmap]\n\tfile = ~nobody/x\n",
+    ];
+    for (idx, snippet) in unsafe_snippets.iter().enumerate() {
+        let repo = t.root.join(format!("badcfg_{idx}"));
+        std::fs::create_dir(&repo).unwrap();
+        run(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join(".git/config"), format!("{base_cfg}{snippet}")).unwrap();
+        assert_eq!(status_at(&t, &format!("badcfg_{idx}")), None, "{snippet}");
+    }
+
+    let ok_repo = t.root.join("commented_cfg");
+    std::fs::create_dir(&ok_repo).unwrap();
+    run(&ok_repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(
+        ok_repo.join(".git/config"),
+        format!("{base_cfg}# [include]\n; path = /etc/passwd\n"),
+    )
+    .unwrap();
+    assert!(status_at(&t, "commented_cfg").is_some());
+}
+
+#[test]
+fn env_variants_and_trailing_space_filenames_are_handled_in_repo_status() {
+    let t = tree();
+    let repo = t.root.join("proj");
+    run(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join(".env_backup"), "S=1\n").unwrap();
+    std::fs::write(repo.join(".env-production"), "S=2\n").unwrap();
+    std::fs::write(repo.join("spaced "), "one\n").unwrap();
+    commit_all(&repo);
+    std::fs::write(repo.join(".env_backup"), "S=1\nS=3\n").unwrap();
+    std::fs::write(repo.join(".env-production"), "S=2\nS=4\n").unwrap();
+    std::fs::write(repo.join("spaced "), "one\ntwo\n").unwrap();
+    let status = status_at(&t, "proj").expect("status");
+    let paths: Vec<&str> = status["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["path"].as_str())
+        .collect();
+    assert_eq!(paths, ["spaced "]);
+    assert_eq!(status["added"], 1);
 }

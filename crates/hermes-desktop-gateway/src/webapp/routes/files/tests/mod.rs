@@ -87,17 +87,19 @@ pub(super) fn commit_all(dir: &Path) {
 
 /// The status `git/status` answers for `rel` under the tree's root.
 pub(super) fn status_at(t: &Tree, rel: &str) -> Option<Value> {
-    let dir = repo_dir(&at(t, rel), &roots(t), Some(&t.root)).ok()?;
-    repo_status(&dir, std::slice::from_ref(&t.hermes))
+    let r = roots(t);
+    let dir = repo_dir(&at(t, rel), &r, Some(&t.root)).ok()?;
+    repo_status(&dir, &r.refused)
 }
 
 pub(super) fn list(t: &Tree, raw: &str) -> Result<Value, ApiError> {
+    let r = roots(t);
     listing(
-        resolve(raw, &roots(t), None).and_then(|r| {
-            let opened = open_resolved(&r)?;
-            Ok((r, opened))
+        resolve(raw, &r, None).and_then(|res| {
+            let opened = open_resolved(&res)?;
+            Ok((res, opened))
         }),
-        std::slice::from_ref(&t.hermes),
+        &r.refused,
     )
 }
 

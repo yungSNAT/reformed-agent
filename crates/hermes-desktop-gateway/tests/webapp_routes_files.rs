@@ -306,7 +306,8 @@ async fn fs_routes_answer_missing_path_and_matching_etag() {
     let first = browser_get(&origin, &token, &file, None).await;
     assert_eq!(first.status(), 200);
     let tag = first.headers()["etag"].to_str().unwrap().to_owned();
-    let header_val = format!("W/{tag}, \"other\"");
+    assert!(tag.starts_with("W/\""), "expected weak ETag, got {tag}");
+    let header_val = format!("{tag}, \"other\"");
     let again = browser_get(&origin, &token, &file, Some(("If-None-Match", &header_val))).await;
     assert_eq!(again.status(), 304, "a file unchanged since its ETag");
     assert_eq!(again.headers()["etag"].to_str().unwrap(), tag);

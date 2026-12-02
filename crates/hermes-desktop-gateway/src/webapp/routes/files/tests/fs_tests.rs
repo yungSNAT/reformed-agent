@@ -3,6 +3,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 
 use axum::http::StatusCode;
 use rustix::fs::{FileType, OFlags, CWD};
@@ -11,7 +12,7 @@ use serde_json::json;
 
 use super::super::fs::{
     collect_entries, list_entries, mime_type, open_dir_walk, open_resolved, openat, read_capped,
-    Opened, DATA_URL_MAX_BYTES, LIST_MAX_ENTRIES,
+    stat_id, Opened, DATA_URL_MAX_BYTES, LIST_MAX_ENTRIES, LIST_MAX_INSPECTED,
 };
 use super::super::git::repo_dir;
 use super::super::roots::{resolve, Refusal, Resolved, Roots};
@@ -62,14 +63,16 @@ fn a_listing_hides_build_and_credential_entries_and_lists_folders_first() {
         std::fs::create_dir(t.root.join("proj").join(d)).unwrap();
     }
     std::fs::write(t.root.join("proj/.env"), "K=V").unwrap();
+    std::fs::write(t.root.join("proj/.env_backup"), "K=V").unwrap();
+    std::fs::write(t.root.join("proj/.env-production"), "K=V").unwrap();
     std::fs::write(t.root.join("proj/b.txt"), "").unwrap();
     symlink(&t.outside, t.root.join("proj/link")).unwrap();
-    let resolved = resolve(&at(&t, "proj"), &roots(&t), Some(&t.root)).unwrap();
+    let r = roots(&t);
+    let resolved = resolve(&at(&t, "proj"), &r, Some(&t.root)).unwrap();
     let Ok(Opened::Dir(dir)) = open_resolved(&resolved) else {
         panic!("not a folder")
     };
-    let (entries, truncated) =
-        list_entries(dir, &resolved.path, std::slice::from_ref(&t.hermes)).unwrap();
+    let (entries, truncated) = list_entries(dir, &resolved.path, &r.refused).unwrap();
     let names: Vec<(&str, bool)> = entries
         .iter()
         .map(|e| {
@@ -125,6 +128,7 @@ fn a_file_over_the_attachment_limit_answers_413_and_one_at_it_is_read() {
     );
     file.set_len(DATA_URL_MAX_BYTES).unwrap();
     let (tag, body) = data_url(&resolved, &[]).unwrap();
+    assert!(tag.starts_with("W/\""), "expected weak ETag: {tag}");
     assert!(body.unwrap().starts_with("data:"));
     let (_, unchanged) = data_url(&resolved, std::slice::from_ref(&tag)).unwrap();
     assert!(unchanged.is_none(), "a matching ETag read the file again");
@@ -133,10 +137,19 @@ fn a_file_over_the_attachment_limit_answers_413_and_one_at_it_is_read() {
 #[test]
 fn a_walk_opens_only_what_its_root_holds() {
     let t = tree();
-    let walk = |root: &Path, path: PathBuf| {
+    let walk = |root: &Path, path: PathBuf| -> Option<Refusal> {
+        let root_fd = match open_dir_walk(root) {
+            Ok(fd) => Arc::new(fd),
+            Err(err) => return Some(err),
+        };
+        let rel = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
         open_resolved(&Resolved {
             root: root.to_path_buf(),
+            root_fd,
+            rel,
             path,
+            case_insensitive: false,
+            refused_ids: Arc::new(Vec::new()),
         })
         .err()
     };
@@ -358,4 +371,52 @@ fn a_data_url_names_the_type_upstream_gives_each_extension() {
     ] {
         assert_eq!(mime_type(Path::new(name)), want, "{name}");
     }
+}
+
+#[test]
+fn collect_entries_skips_non_utf8_names_and_caps_inspected_entries() {
+    let t = tree();
+    let proj = resolve(&at(&t, "proj"), &roots(&t), None).unwrap();
+    let Ok(Opened::Dir(dir)) = open_resolved(&proj) else {
+        panic!("not a folder")
+    };
+    let non_utf8 = CString::new(b"bad_\xff.txt".to_vec()).unwrap();
+    let valid = CString::new("good.txt").unwrap();
+    let (entries, truncated) = collect_entries(
+        &dir,
+        [
+            Ok((non_utf8, FileType::RegularFile)),
+            Ok((valid, FileType::RegularFile)),
+        ],
+        &proj.path,
+        &[],
+    )
+    .unwrap();
+    assert!(!truncated);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["name"], "good.txt");
+
+    let hidden_spam =
+        (0..=LIST_MAX_INSPECTED).map(|_| Ok((CString::new(".git").unwrap(), FileType::Directory)));
+    let (spam_entries, spam_truncated) =
+        collect_entries(&dir, hidden_spam, &proj.path, &[]).unwrap();
+    assert!(spam_entries.is_empty());
+    assert!(spam_truncated);
+}
+
+#[test]
+fn open_resolved_rejects_refused_directory_by_dev_ino_identity() {
+    let t = tree();
+    let r = roots(&t);
+    let hermes_fd = open_dir_walk(&t.hermes).unwrap();
+    let hermes_id = stat_id(&rustix::fs::fstat(&hermes_fd).unwrap());
+    let forced = Resolved {
+        root: t.root.clone(),
+        root_fd: Arc::clone(&r.allowed[0].fd),
+        rel: PathBuf::from(".hermes/auth.json"),
+        path: t.hermes.join("auth.json"),
+        case_insensitive: false,
+        refused_ids: Arc::new(vec![hermes_id]),
+    };
+    assert_eq!(open_resolved(&forced).err(), Some(Refusal::Sensitive));
 }

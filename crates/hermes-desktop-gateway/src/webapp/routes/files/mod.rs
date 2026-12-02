@@ -10,21 +10,23 @@
 //!   a home or working folder that is `/`, holds a system folder, or sits in `/proc`, `/sys`,
 //!   `/dev`, `/run`, `/etc`, `/root` or `/var` (bar a home under `/var/home/<user>`) is not a
 //!   root;
+//! - approved roots are validated and pinned once by open descriptor (without a second
+//!   canonicalization) and traversed from the pinned descriptor via `openat(..., O_NOFOLLOW)`;
 //! - credential files and folders are refused anywhere, browser profiles, cookie and password
-//!   stores and keyrings included;
-//! - paths are absolute or `~`; the resolved path is opened by walking every component from `/`
-//!   without following links, so a link swapped into any ancestor or target after the check is
-//!   refused;
+//!   stores and keyrings included; existing refused directories are also matched by `(st_dev, st_ino)`;
+//! - paths are absolute or `~`, preserving exact path bytes without trimming; non-UTF-8 entries
+//!   are skipped cleanly rather than lossily rewritten;
 //! - a path outside the roots answers 403 whether or not it exists or is readable, including
 //!   dangling symlinks;
 //! - only a loopback peer reaches these routes, and never the remote-mode token caller;
 //! - `rev-parse` takes a ref of plain ref characters only, after `--end-of-options`;
-//! - git never searches above the root, never enters a submodule, excludes refused and sensitive
-//!   paths at git execution as well as output filtering, runs no hook, external diff or configured
-//!   program, and refuses any repository whose work tree, git folder or common folder leaves the
-//!   root, enters a refused or sensitive tree, or points away from the checked folder; on Linux
-//!   and macOS it binds the checked folder and the validated work tree, git folder and common
-//!   folder by open descriptor and checks `commondir` before each run.
+//! - git discovery and metadata inspection run in pure Rust before spawning `git`: no discovery
+//!   above the root, no symlinked `.git`, no symlinks or unsafe entries inside `.git`, no object
+//!   alternates, no config includes or unsafe config keys; `git` then runs under an OS sandbox
+//!   (Linux Landlock + `/proc/self/fd/<fd>`, macOS `sandbox-exec` + `fchdir`);
+//! - limitations: pathname- and root-descriptor confinement cannot prevent access through a
+//!   pre-existing in-root hardlink to an out-of-root regular file, nor through an external bind
+//!   mount or mount alias not present under a refused `(st_dev, st_ino)`.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -36,6 +38,7 @@ use axum::routing::get;
 use axum::{Json, Router};
 use base64::Engine as _;
 use serde_json::{json, Value};
+use tokio::sync::Semaphore;
 
 use hermes_core::git::GitRead;
 
@@ -45,11 +48,15 @@ use crate::webapp::api::{served_profile, ApiError, ApiResult, Ctx};
 
 mod fs;
 mod git;
+mod git_sandbox;
+mod git_validate;
 mod roots;
 
 use fs::{etag, list_entries, mime_type, open_resolved, read_capped, Opened, DATA_URL_MAX_BYTES};
 use git::{open_repo, open_repo_dir, repo_dir, repo_status, rev_parse_args, valid_ref};
-use roots::{local_only, peer, resolve, roots_for, Refusal, Resolved, Roots};
+use roots::{local_only, peer, resolve, roots_for, Refusal, RefusedEntry, Resolved, Roots};
+
+static GIT_SEMAPHORE: Semaphore = Semaphore::const_new(8);
 
 /// Each handler gets `served` from the route, not from the request; the requested path reaches
 /// the file system only through [`resolve`].
@@ -117,7 +124,7 @@ fn admit(
 
 fn path_param(q: &HashMap<String, String>) -> Result<String, ApiError> {
     q.get("path")
-        .filter(|p| !p.trim().is_empty())
+        .filter(|p| !p.is_empty())
         .cloned()
         .ok_or_else(|| ApiError(StatusCode::BAD_REQUEST, "path is required".into()))
 }
@@ -147,7 +154,7 @@ async fn fs_list(
 /// answers as upstream's does, in the body; any other refusal is the request's error.
 pub(crate) fn listing(
     opened: Result<(Resolved, Opened), Refusal>,
-    refused: &[PathBuf],
+    refused: &[RefusedEntry],
 ) -> Result<Value, ApiError> {
     let error = |code: &str| Ok(json!({"entries": [], "error": code}));
     match opened {
@@ -179,7 +186,11 @@ pub(crate) fn data_url(
         return Err(Refusal::TooLarge.into());
     }
     let tag = etag(&resolved.path, &st);
-    if wanted.iter().any(|w| *w == tag || w == "*") {
+    let opaque = tag.strip_prefix("W/").unwrap_or(&tag);
+    if wanted
+        .iter()
+        .any(|w| w.strip_prefix("W/").unwrap_or(w) == opaque || w == "*")
+    {
         return Ok((tag, None));
     }
     let bytes = read_capped(file, DATA_URL_MAX_BYTES)?;
@@ -244,6 +255,7 @@ async fn git_status(
 ) -> ApiResult {
     let (roots, home) = admit(&served, &ctx, &ext, &q)?;
     let raw = path_param(&q)?;
+    let _permit = GIT_SEMAPHORE.acquire().await.ok();
     blocking(move || {
         let dir = match open_repo_dir(&raw, &roots, home.as_deref()) {
             Ok(dir) => dir,
@@ -274,6 +286,7 @@ async fn rev_parse(
     if !valid_ref(&wanted) {
         return Err(ApiError(StatusCode::BAD_REQUEST, "Not a ref".into()));
     }
+    let _permit = GIT_SEMAPHORE.acquire().await.ok();
     blocking(move || {
         let dir = repo_dir(&raw, &roots, home.as_deref())?;
         let sha = open_repo(&dir, &roots.refused)

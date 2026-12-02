@@ -8,8 +8,8 @@ use rustix::io::Errno;
 
 use super::super::fs::{open_resolved, Opened};
 use super::super::roots::{
-    blocked, extra_root_allowed, home_root_allowed, io_refusal, local_only, peer, resolve,
-    roots_for, sensitive, Refusal, Roots,
+    blocked_entry, extra_root_allowed, home_root_allowed, io_refusal, local_only, peer,
+    pin_and_validate_root_with, resolve, roots_for, sensitive, Refusal, Roots,
 };
 use super::{at, roots, tree};
 use crate::webapp::api::{ApiError, Caller};
@@ -19,6 +19,9 @@ fn credential_names_and_folders_are_sensitive_anywhere() {
     for p in [
         "/h/.env",
         "/h/.env.local",
+        "/h/.env_backup",
+        "/h/.env-production",
+        "/h/.ENV_BACKUP",
         "/h/x/.envrc",
         "/h/.ssh",
         "/h/.ssh/id_rsa",
@@ -495,13 +498,76 @@ fn dangling_inside_link_loop_and_parent_traversal_are_classified_consistently() 
 #[test]
 fn curdir_prefixed_nonexistent_refused_path_folds_leading_dot() {
     let r = Roots::new(&[], &[PathBuf::from("./nonexistent-curdir-test/secret")]);
-    assert_eq!(r.refused, [PathBuf::from("nonexistent-curdir-test/secret")]);
-    assert!(blocked(
+    assert_eq!(r.refused.len(), 1);
+    assert_eq!(
+        r.refused[0].path,
+        PathBuf::from("nonexistent-curdir-test/secret")
+    );
+    assert!(blocked_entry(
         Path::new("nonexistent-curdir-test/secret/file"),
-        &r.refused
+        &r.refused,
+        None,
     ));
-    assert!(!blocked(
+    assert!(!blocked_entry(
         Path::new("nonexistent-curdir-test/other"),
-        &r.refused
+        &r.refused,
+        None,
     ));
+}
+
+#[test]
+fn swapping_a_root_to_slash_during_or_after_validation_cannot_escape() {
+    let t = tree();
+    let cwd = t.root.join("cwd");
+    std::fs::create_dir(&cwd).unwrap();
+    std::fs::write(cwd.join("ok.txt"), "ok").unwrap();
+
+    let swapped = t.root.join("swapped");
+    std::fs::create_dir(&swapped).unwrap();
+    let pinned = pin_and_validate_root_with(
+        &swapped,
+        |d| extra_root_allowed(d, Some(&t.root)),
+        || {
+            std::fs::rename(&swapped, t.root.join("swapped.old")).unwrap();
+            symlink("/", &swapped).unwrap();
+        },
+    );
+    assert!(
+        pinned.is_none(),
+        "swapping root to `/` before pin succeeded"
+    );
+
+    let r = roots_for(Some(&t.root), &cwd, std::slice::from_ref(&t.hermes));
+    let before = resolve(&cwd.join("ok.txt").to_string_lossy(), &r, Some(&t.root)).unwrap();
+    std::fs::rename(&cwd, t.root.join("cwd.old")).unwrap();
+    symlink("/", &cwd).unwrap();
+    assert_eq!(
+        resolve(&cwd.join("etc/passwd").to_string_lossy(), &r, Some(&t.root)).unwrap_err(),
+        Refusal::Outside
+    );
+    assert_eq!(
+        resolve("/etc/passwd", &r, Some(&t.root)).unwrap_err(),
+        Refusal::Outside
+    );
+    assert_eq!(open_resolved(&before).unwrap_err(), Refusal::Outside);
+}
+
+#[test]
+fn requested_paths_preserve_trailing_spaces_without_trimming() {
+    let t = tree();
+    let r = roots(&t);
+    let spaced = t.root.join("proj/space ");
+    std::fs::write(&spaced, "spaced").unwrap();
+    let resolved = resolve(&spaced.to_string_lossy(), &r, Some(&t.root)).unwrap();
+    assert_eq!(resolved.path, spaced);
+    assert!(matches!(open_resolved(&resolved), Ok(Opened::File(..))));
+    let via_tilde = resolve("~/proj/space ", &r, Some(&t.root)).unwrap();
+    assert_eq!(via_tilde.path, spaced);
+    for bad in ["   ", " /etc/passwd ", "\t~/proj"] {
+        assert_eq!(
+            resolve(bad, &r, Some(&t.root)).unwrap_err(),
+            Refusal::BadPath("Path must be absolute"),
+            "{bad:?}"
+        );
+    }
 }

@@ -1,9 +1,10 @@
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
+use super::super::fs::open_dir_walk;
 use super::super::roots::{
-    blocked, blocked_with, relative_under, resolve, resolve_with, same_root_prefix, trace_path,
-    unresolved_refusal_with, Refusal, Roots,
+    blocked_entry, blocked_with, detect_case_sensitivity, relative_under, resolve, resolve_with,
+    same_root_prefix, trace_path, unresolved_refusal_with, Refusal, RefusedEntry, Roots,
 };
 use super::{at, roots, tree};
 
@@ -142,6 +143,79 @@ fn uncanonicalisable_refused_paths_are_normalized_and_enforced() {
         resolve(&at(&t, ".future-hermes/notes.txt"), &r, Some(&t.root)).unwrap_err(),
         Refusal::Sensitive
     );
-    assert!(blocked(&loop_a.join("x"), &r.refused));
-    assert!(blocked(Path::new(".rel_refused/x"), &r.refused));
+    assert!(blocked_entry(&loop_a.join("x"), &r.refused, None));
+    assert!(blocked_entry(Path::new(".rel_refused/x"), &r.refused, None,));
+}
+
+#[test]
+fn normalize_refused_traces_symlinks_before_dots_and_fails_closed_on_ambiguous_ancestors() {
+    let t = tree();
+    let nested_dir = t.root.join("nested/dir");
+    std::fs::create_dir_all(&nested_dir).unwrap();
+    symlink(&nested_dir, t.root.join("sub")).unwrap();
+    let sym_refused = t.root.join("sub/../.hermes-alt");
+
+    let sub_real = t.root.join("sub_real");
+    std::fs::create_dir(&sub_real).unwrap();
+    let ambig_refused = sub_real.join("missing/../.hermes-alt");
+
+    let r = Roots::new(std::slice::from_ref(&t.root), &[sym_refused, ambig_refused]);
+    assert_eq!(
+        resolve(&at(&t, "nested/.hermes-alt/x"), &r, Some(&t.root)).unwrap_err(),
+        Refusal::Sensitive
+    );
+    assert_eq!(
+        resolve(&at(&t, ".hermes-alt/x"), &r, Some(&t.root)).unwrap_err(),
+        Refusal::NotFound
+    );
+    assert_eq!(
+        resolve(&at(&t, "sub_real/ok.txt"), &r, Some(&t.root)).unwrap_err(),
+        Refusal::Sensitive
+    );
+    assert!(resolve(&at(&t, "proj/src/main.rs"), &r, Some(&t.root)).is_ok());
+
+    let top_ambig = Roots::new(
+        std::slice::from_ref(&t.root),
+        &[PathBuf::from("/nonexistent-top-415/../.hermes-alt")],
+    );
+    assert!(top_ambig.refuse_all);
+    assert!(top_ambig.refused.is_empty());
+    assert_eq!(
+        resolve(&at(&t, "proj/src/main.rs"), &top_ambig, Some(&t.root)).unwrap_err(),
+        Refusal::Sensitive
+    );
+}
+
+#[test]
+fn refused_directory_dev_ino_identity_blocks_case_and_alias_paths_and_non_utf8_never_collides() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let t = tree();
+    let r = roots(&t);
+    let root_fd = open_dir_walk(&t.root).unwrap();
+    if let Some(val) = detect_case_sensitivity(&root_fd, &t.root) {
+        assert_eq!(val, r.allowed[0].case_insensitive);
+    }
+
+    // Synthesize a RefusedEntry whose path uses a different spelling whilst carrying `.hermes`'s
+    // real `(st_dev, st_ino)` so identity enforcement rejects `t.hermes` regardless of path.
+    let real_entry = RefusedEntry::from_existing(t.hermes.clone());
+    assert!(real_entry.dev_ino.is_some());
+    let alias_only = Roots {
+        allowed: r.allowed.clone(),
+        refused: vec![RefusedEntry {
+            path: t.root.join("nonexistent-alias-name"),
+            dev_ino: real_entry.dev_ino,
+            case_insensitive: false,
+        }],
+        refuse_all: false,
+    };
+    assert_eq!(
+        resolve(&at(&t, ".hermes/auth.json"), &alias_only, Some(&t.root)).unwrap_err(),
+        Refusal::Sensitive
+    );
+
+    let a = Path::new(OsStr::from_bytes(b"/tmp/dir_\xff"));
+    let b = Path::new(OsStr::from_bytes(b"/tmp/dir_\xfe/file"));
+    assert!(!same_root_prefix(b, a, true));
 }

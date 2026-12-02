@@ -1,17 +1,16 @@
+use std::os::unix::ffi::OsStrExt;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::os::unix::fs::symlink;
 
 use hermes_core::git::GitRead;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use super::super::git::repo_status;
 use super::super::git::{
-    classify, git, rev_parse_args, untracked_lines, valid_ref, walk_entries, DIFF_ARGS,
-    STATUS_ARGS, UNTRACKED_LINE_MAX_BYTES,
+    classify, open_repo, repo_dir, repo_status_pinned, rev_parse_args, untracked_lines, valid_ref,
+    walk_entries, DIFF_ARGS, STATUS_ARGS, UNTRACKED_LINE_MAX_BYTES,
 };
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-use super::super::git::{repo_dir, repo_status};
-#[cfg(any(target_os = "linux", target_os = "macos"))]
-use super::{at, roots};
-use super::{commit_all, run, status_at, tree};
+use super::{at, commit_all, roots, run, status_at, tree};
 
 #[test]
 fn only_plain_refs_reach_rev_parse() {
@@ -41,9 +40,12 @@ fn only_plain_refs_reach_rev_parse() {
 
 #[test]
 fn porcelain_entries_parse_as_upstream() {
-    let raw = "# branch.head main\0# branch.ab +2 -1\x001 .M N... 100644 100644 100644 a b src/a b.rs\x002 R. N... 100644 100644 100644 a b R100 new.rs\0old.rs\0u UU N... 1 2 3 4 a b c both.rs\0? new file.txt\0";
+    let raw = b"# branch.head main\0# branch.ab +2 -1\x001 .M N... 100644 100644 100644 a b src/a b.rs\x002 R. N... 100644 100644 100644 a b R100 new.rs\0old.rs\0u UU N... 1 2 3 4 a b c both.rs\0? new file.txt\0";
     let entries = walk_entries(raw);
-    let paths: Vec<&str> = entries.iter().map(|(_, _, p)| p.as_str()).collect();
+    let paths: Vec<&str> = entries
+        .iter()
+        .map(|(_, _, p, _)| std::str::from_utf8(p).unwrap())
+        .collect();
     assert_eq!(paths, ["src/a b.rs", "new.rs", "both.rs", "new file.txt"]);
     assert_eq!(classify('1', ".M", "x")["unstaged"], true);
     assert_eq!(classify('2', "R.", "x")["staged"], true);
@@ -160,23 +162,27 @@ fn untracked_lines_are_counted_from_the_repository_top() {
     assert_eq!(status["added"], 5);
 }
 
-#[test]
-fn every_git_call_carries_the_overrides_no_behaviour_test_can_see() {
-    // Status runs no hook, and diff already passes --no-ext-diff, so these keys cannot fail a
-    // behaviour test; this test fails if one is dropped.
-    let t = tree();
-    let mut cmd = git(&t.root, &t.root, GitRead::Status).expect("git 2.39.1 or later");
+fn assert_isolated_git_env(cmd: &std::process::Command) {
     assert!(
-        cmd.get_envs().any(|(k, v)| {
-            k == "GIT_CEILING_DIRECTORIES" && v == Some(t.root.parent().unwrap().as_os_str())
-        }),
-        "GIT_CEILING_DIRECTORIES missing"
+        !cmd.get_envs().any(|(k, _)| k == "GIT_CEILING_DIRECTORIES"),
+        "GIT_CEILING_DIRECTORIES must not be relied upon"
     );
-    cmd.args(STATUS_ARGS);
-    let args: Vec<String> = cmd
-        .get_args()
-        .map(|a| a.to_string_lossy().into_owned())
-        .collect();
+    for (var, want) in [
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+        ("GIT_CONFIG_GLOBAL", "/dev/null"),
+        ("GIT_TERMINAL_PROMPT", "0"),
+        ("GIT_NO_REPLACE_OBJECTS", "1"),
+        ("GIT_ALTERNATE_OBJECT_DIRECTORIES", ""),
+    ] {
+        assert!(
+            cmd.get_envs()
+                .any(|(k, v)| k == var && v == Some(std::ffi::OsStr::new(want))),
+            "{var}={want} missing"
+        );
+    }
+}
+
+fn assert_isolated_git_args(args: &[String]) {
     let submodules: Vec<&String> = args
         .iter()
         .filter(|a| a.starts_with("--ignore-submodules="))
@@ -187,15 +193,42 @@ fn every_git_call_carries_the_overrides_no_behaviour_test_can_see() {
         "status's own `=all` must come last and outrank the guard: {args:?}"
     );
     for want in [
+        "--no-optional-locks",
+        "core.fsmonitor=",
         "core.hooksPath=/dev/null",
         "diff.external=",
+        "core.excludesFile=",
+        "core.attributesFile=",
+        "log.showSignature=false",
         "status.relativePaths=false",
         "diff.relative=false",
         "diff.submodule=short",
         "status.submoduleSummary=false",
+        "submodule.recurse=false",
     ] {
         assert!(args.iter().any(|a| a == want), "{want} missing: {args:?}");
     }
+}
+
+#[test]
+fn every_git_call_carries_the_overrides_no_behaviour_test_can_see() {
+    // Status runs no hook, and diff already passes --no-ext-diff, so these keys cannot fail a
+    // behaviour test; this test fails if one is dropped.
+    let t = tree();
+    let repo = t.root.join("proj");
+    run(&repo, &["init", "-q", "-b", "main"]);
+    commit_all(&repo);
+    let r = roots(&t);
+    let dir = repo_dir(&at(&t, "proj"), &r, Some(&t.root)).unwrap();
+    let pinned = open_repo(&dir, &r.refused).expect("git 2.39.1 or later");
+    let mut cmd = pinned.git(GitRead::Status).expect("sandboxed command");
+    assert_isolated_git_env(&cmd);
+    cmd.args(STATUS_ARGS);
+    let args: Vec<String> = cmd
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert_isolated_git_args(&args);
     assert!(STATUS_ARGS.contains(&"--ignore-submodules=all"));
     for want in [
         "--no-ext-diff",
@@ -296,4 +329,64 @@ fn status_of_a_repository_without_a_commit_counts_its_untracked_lines() {
     // `a.txt` and the folder `src/`, whose lines are not counted.
     assert_eq!(status["untracked"], 2);
     assert_eq!(status["added"], 1);
+}
+
+#[test]
+fn walk_entries_preserves_raw_bytes_and_repo_status_skips_non_utf8_paths() {
+    let entries = walk_entries(b"1 .M N... 100644 100644 100644 a b bad_\xff.txt\0? ok.txt\0");
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].2, b"bad_\xff.txt");
+    assert_eq!(entries[1].2, b"ok.txt");
+
+    let t = tree();
+    let repo = t.root.join("proj");
+    run(&repo, &["init", "-q", "-b", "main"]);
+    commit_all(&repo);
+    std::fs::write(
+        repo.join(std::ffi::OsStr::from_bytes(b"raw_\xff.txt")),
+        "x\n",
+    )
+    .unwrap();
+    std::fs::write(repo.join("good.txt"), "ok\n").unwrap();
+    let status = status_at(&t, "proj").expect("status with non-utf8 entry skipped");
+    let paths: Vec<&str> = status["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["path"].as_str())
+        .collect();
+    assert_eq!(paths, ["good.txt"]);
+}
+
+#[test]
+fn repo_status_pinned_fails_closed_when_git_diff_fails() {
+    let t = tree();
+    let repo = t.root.join("proj");
+    run(&repo, &["init", "-q", "-b", "main"]);
+    commit_all(&repo);
+    let oid_out = std::process::Command::new("git")
+        .current_dir(&repo)
+        .args(["rev-parse", "HEAD:src/main.rs"])
+        .output()
+        .unwrap();
+    assert!(oid_out.status.success());
+    let oid = String::from_utf8(oid_out.stdout).unwrap().trim().to_owned();
+    let obj_dir = repo.join(".git/objects").join(&oid[..2]);
+    let obj_path = obj_dir.join(&oid[2..]);
+    std::fs::set_permissions(
+        &obj_dir,
+        std::os::unix::fs::PermissionsExt::from_mode(0o700),
+    )
+    .unwrap();
+    std::fs::remove_file(&obj_path).unwrap();
+    std::fs::write(repo.join("src/main.rs"), "fn main() { changed(); }\n").unwrap();
+
+    let r = roots(&t);
+    let dir = repo_dir(&at(&t, "proj"), &r, Some(&t.root)).unwrap();
+    let pinned = open_repo(&dir, &r.refused).unwrap();
+    assert_eq!(
+        repo_status_pinned(&pinned, &r.refused),
+        None,
+        "failed git diff silently returned zero counts"
+    );
 }
