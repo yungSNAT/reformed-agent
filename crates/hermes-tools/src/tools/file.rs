@@ -230,15 +230,16 @@ fn is_listing_entry_protected(
 /// [`DIR_LISTING_MAX_ENTRIES`] and at the read budget in whole rows.
 fn local_directory_listing(path: &str) -> Option<String> {
     let dir = crate::credential_guard::local_write_path(Path::new(path))?;
-    let entries = std::fs::read_dir(&dir).ok()?;
     let guard = CredentialGuard::new();
     let safety = hermes_config::file_safety::ReadSafetyGuard::new();
+    if is_read_protected_path(&dir, &guard, &safety) {
+        return None;
+    }
+    let entries = std::fs::read_dir(&dir).ok()?;
     // The caller's guard judged the path as written; `.` or a link can lead into
     // a protected folder, which is then left to the backend's read to refuse.
     let canonical_dir = std::fs::canonicalize(&dir).ok()?;
-    if is_read_protected_path(&dir, &guard, &safety)
-        || is_read_protected_path(&canonical_dir, &guard, &safety)
-    {
+    if is_read_protected_path(&canonical_dir, &guard, &safety) {
         return None;
     }
     // Count the non-protected entries, keeping only the first page in display order.

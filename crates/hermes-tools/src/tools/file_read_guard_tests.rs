@@ -253,6 +253,10 @@ fn read_file_refuses_symlinks_into_protected_or_hermes_stores_and_tilde_user() {
     for (name, target) in &links {
         std::os::unix::fs::symlink(target, outside.join(name)).expect("symlink");
     }
+    std::os::unix::fs::symlink(r"\\?\UNC\attacker\share\file", outside.join("unc-alias"))
+        .expect("unc symlink");
+    std::os::unix::fs::symlink(r"\\.\PhysicalDrive0", outside.join("dev-alias"))
+        .expect("dev symlink");
 
     let env = [
         ("TERMINAL_ENV", None),
@@ -266,6 +270,16 @@ fn read_file_refuses_symlinks_into_protected_or_hermes_stores_and_tilde_user() {
         let (result, calls) = run_read(&env, link.to_str().expect("utf-8"));
         let err = result.expect_err(&format!("{name} symlink must be refused"));
         assert!(err.to_string().contains("Access denied"), "{name}: {err}");
+        assert_eq!(calls, 0, "{name} touched backend");
+    }
+    for name in ["unc-alias", "dev-alias"] {
+        let link = outside.join(name);
+        let (result, calls) = run_read(&env, link.to_str().expect("utf-8"));
+        let err = result.expect_err(&format!("{name} symlink must be refused"));
+        assert!(
+            err.to_string().contains("NT or device namespace"),
+            "{name}: {err}"
+        );
         assert_eq!(calls, 0, "{name} touched backend");
     }
 
@@ -312,6 +326,12 @@ fn directory_listing_hides_protected_children_and_link_targets() {
     std::os::unix::fs::symlink("auth.json", hermes_home.join("secret-link")).expect("secret link");
     std::os::unix::fs::symlink(home.join(".ssh/id_rsa"), hermes_home.join("ssh-link"))
         .expect("ssh link");
+    std::os::unix::fs::symlink(home.join(".ssh"), outside.join("ssh-dir-link"))
+        .expect("ssh dir link");
+    std::os::unix::fs::symlink(r"\\?\UNC\attacker\share\file", hermes_home.join("unc-link"))
+        .expect("unc link");
+    std::os::unix::fs::symlink(r"\\.\PhysicalDrive0", hermes_home.join("dev-link"))
+        .expect("dev link");
 
     let env = [
         ("TERMINAL_ENV", None),
@@ -331,6 +351,8 @@ fn directory_listing_hides_protected_children_and_link_targets() {
         "dangling-hop-link",
         "dangling-store-link",
         "stdin-link",
+        "unc-link",
+        "dev-link",
         "nested-secret",
         "ssh-link",
         ".ssh",
@@ -346,6 +368,10 @@ fn directory_listing_hides_protected_children_and_link_targets() {
     crate::test_env::with_env(&env, || {
         assert_eq!(
             local_directory_listing(hermes_home.join("vault").to_str().expect("utf-8")),
+            None
+        );
+        assert_eq!(
+            local_directory_listing(outside.join("ssh-dir-link").to_str().expect("utf-8")),
             None
         );
     });
@@ -400,4 +426,121 @@ fn directory_listing_escapes_control_characters_in_header_path() {
         "{listing}"
     );
     assert!(rows[1].ends_with("  a.txt"), "{listing}");
+}
+
+#[cfg(windows)]
+fn loopback_share_paths(path: &Path) -> (String, String) {
+    let canonical = std::fs::canonicalize(path).expect("canonical path");
+    let plain = canonical.to_string_lossy();
+    let plain = plain.strip_prefix(r"\\?\").unwrap_or(&plain);
+    let (drive, rest) = plain.split_once(':').expect("drive path");
+    (
+        format!(r"\\localhost\{drive}${rest}"),
+        format!(r"\\?\UNC\localhost\{drive}${rest}"),
+    )
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_read_guard_and_listings_refuse_loopback_unc_and_link_hops() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let home = tmp.path().join("home");
+    let hermes_home = home.join(".hermes-agent-ultra");
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir_all(&outside).expect("outside");
+    touch(&hermes_home.join("auth.json"));
+    touch(&hermes_home.join("vault").join("secret.txt"));
+    touch(&hermes_home.join("skills").join(".hub").join("index.json"));
+    touch(&outside.join("public.md"));
+
+    let (share_hermes, unc_hermes) = loopback_share_paths(&hermes_home);
+    let share_skills = format!(r"{share_hermes}\skills");
+    let share_auth = format!(r"{share_hermes}\auth.json");
+    let share_hub = format!(r"{share_hermes}\skills\.hub\index.json");
+    let unc_skills = format!(r"{unc_hermes}\skills");
+
+    let env = [
+        ("TERMINAL_ENV", None),
+        ("HOME", Some(home.as_path())),
+        ("USERPROFILE", Some(home.as_path())),
+        ("HERMES_HOME", Some(hermes_home.as_path())),
+    ];
+
+    crate::test_env::with_env(&env, || {
+        for candidate in [
+            share_hermes.as_str(),
+            share_skills.as_str(),
+            share_auth.as_str(),
+            share_hub.as_str(),
+            unc_hermes.as_str(),
+            unc_skills.as_str(),
+            r"\\attacker\share\dir",
+        ] {
+            let err = check_read_path_access(candidate, true)
+                .expect_err(&format!("{candidate} must be blocked"));
+            assert!(
+                err.to_string().contains("Access denied"),
+                "{candidate}: {err}"
+            );
+            assert_eq!(local_directory_listing(candidate), None, "{candidate}");
+        }
+    });
+
+    for candidate in [
+        share_hermes.as_str(),
+        share_skills.as_str(),
+        share_auth.as_str(),
+        unc_hermes.as_str(),
+        unc_skills.as_str(),
+    ] {
+        let (result, calls) = run_read(&env, candidate);
+        let err = result.expect_err(&format!("{candidate} must be refused"));
+        assert!(
+            err.to_string().contains("Access denied"),
+            "{candidate}: {err}"
+        );
+        assert_eq!(calls, 0, "{candidate} touched backend");
+    }
+
+    let vault_junc = outside.join("vault-junc");
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&vault_junc)
+        .arg(hermes_home.join("vault"))
+        .stdout(std::process::Stdio::null())
+        .status()
+        .expect("mklink /J");
+    assert!(made.success(), "mklink /J");
+    let (res, calls) = run_read(&env, vault_junc.join("secret.txt").to_str().expect("utf-8"));
+    assert!(res.is_err());
+    assert_eq!(calls, 0);
+
+    let mut hidden_names = vec!["vault-junc"];
+    let unc_link = outside.join("unc-link");
+    if let Err(err) = std::os::windows::fs::symlink_file(r"\\?\UNC\attacker\share\file", &unc_link)
+    {
+        assert!(std::env::var_os("CI").is_none(), "symlink_file: {err}");
+    } else {
+        let dev_link = outside.join("dev-link");
+        std::os::windows::fs::symlink_file(r"\\.\PhysicalDrive0", &dev_link).expect("dev link");
+        let loop_auth_link = outside.join("loop-auth-link");
+        std::os::windows::fs::symlink_file(&share_auth, &loop_auth_link).expect("loop auth link");
+        let loop_hub_link = outside.join("loop-hub-link");
+        std::os::windows::fs::symlink_file(&share_hub, &loop_hub_link).expect("loop hub link");
+        for link in [&unc_link, &dev_link, &loop_auth_link, &loop_hub_link] {
+            let (result, calls) = run_read(&env, link.to_str().expect("utf-8"));
+            let err = result.expect_err(&format!("{} must be refused", link.display()));
+            assert!(err.to_string().contains("Access denied"), "{err}");
+            assert_eq!(calls, 0);
+        }
+        hidden_names.extend(["unc-link", "dev-link", "loop-auth-link", "loop-hub-link"]);
+    }
+
+    let (listing_res, calls) = run_read(&env, outside.to_str().expect("utf-8"));
+    let listing = listing_res.expect("outside listing");
+    assert_eq!(calls, 0);
+    assert!(listing.contains("public.md"), "{listing}");
+    for hidden in hidden_names {
+        assert!(!listing.contains(hidden), "leaked {hidden} in:\n{listing}");
+    }
 }

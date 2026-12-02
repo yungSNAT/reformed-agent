@@ -285,11 +285,39 @@ fn normalize_path_lexical_handles_dots_and_empty_paths() {
 #[test]
 fn deny_key_strips_windows_long_drive_prefix_and_folds_case_when_requested() {
     assert_eq!(
-        deny_key(Path::new(r"\\?\C:\Users\Me\Auth.json"), true),
+        deny_key(Path::new(r"\\?\C:\Users\Me\Auth.json"), true, true),
         r"c:\users\me\auth.json"
     );
     assert_eq!(
-        deny_key(Path::new("/tmp/Auth.json"), false),
+        deny_key(
+            Path::new(r"\\?\UNC\localhost\C$\Users\Me\Auth.json"),
+            true,
+            true
+        ),
+        r"c:\users\me\auth.json"
+    );
+    assert_eq!(
+        deny_key(
+            Path::new(r"\\?\unc\127.0.0.1\c$\Users\Me\Auth.json"),
+            true,
+            true
+        ),
+        r"c:\users\me\auth.json"
+    );
+    assert_eq!(
+        deny_key(
+            Path::new(r"\\?\UNC\[::1]\C$\Users\Me\Auth.json"),
+            true,
+            true
+        ),
+        r"c:\users\me\auth.json"
+    );
+    assert_eq!(
+        deny_key(Path::new(r"\\?\UNC\fileserver\share\Auth.json"), true, true),
+        r"\\fileserver\share\auth.json"
+    );
+    assert_eq!(
+        deny_key(Path::new("/tmp/Auth.json"), false, false),
         "/tmp/Auth.json"
     );
 }
@@ -500,14 +528,221 @@ fn install_homes_folds_profiles_directory_name_only_when_case_insensitive() {
 #[test]
 fn prepared_guard_matches_resolved_directory_entries() {
     let fx = fixture();
+    let canonical_home = std::fs::canonicalize(&fx.home).expect("canonical home");
+    let canonical_outside = std::fs::canonicalize(&fx.outside).expect("canonical outside");
     let guard = ReadSafetyGuard::for_home(&fx.home, cfg!(windows), FOLD_CASE);
-    assert!(guard.is_resolved_entry_blocked(&fx.home.join("auth.json"), false));
-    assert!(guard.is_resolved_entry_blocked(&fx.outside.join(".env"), false));
-    assert!(!guard.is_resolved_entry_blocked(&fx.outside.join(".env"), true));
+    assert!(guard.is_resolved_entry_blocked(&canonical_home.join("auth.json"), false));
+    assert!(guard.is_resolved_entry_blocked(&canonical_outside.join(".env"), false));
+    assert!(!guard.is_resolved_entry_blocked(&canonical_outside.join(".env"), true));
     assert!(guard.is_resolved_entry_blocked(Path::new("/dev/stdin"), false));
-    assert!(!guard.is_resolved_entry_blocked(&fx.outside.join("notes.md"), false));
+    assert!(guard.is_resolved_entry_blocked(Path::new(r"\\?\UNC\attacker\share\file"), false));
+    assert!(!guard.is_resolved_entry_blocked(&canonical_outside.join("notes.md"), false));
     assert_eq!(
-        resolve_chain_from(PathBuf::from("./auth.json")),
-        vec![PathBuf::from("auth.json")]
+        resolve_chain_from(fx.outside.join("./auth.json")),
+        vec![canonical_outside.join("auth.json")]
     );
+    assert_eq!(
+        resolve_chain_from(PathBuf::from(
+            "./hermes-nonexistent-read-safety-fixture/auth.json"
+        )),
+        vec![PathBuf::from(
+            "hermes-nonexistent-read-safety-fixture/auth.json"
+        )]
+    );
+}
+
+#[test]
+fn refuses_loopback_unc_canonical_entries_and_remote_unc_paths() {
+    let fx = fixture();
+    let guard = ReadSafetyGuard {
+        windows: true,
+        fold_case: true,
+        hub_bases: vec![r"c:\home\.hermes\skills\.hub".into()],
+        credential_bases: vec![r"c:\home\.hermes\auth.json".into()],
+    };
+    assert!(
+        guard.is_resolved_entry_blocked(Path::new(r"\\localhost\C$\home\.hermes\auth.json"), false)
+    );
+    assert!(guard.is_resolved_entry_blocked(
+        Path::new(r"\\?\UNC\localhost\C$\home\.hermes\auth.json"),
+        false
+    ));
+    assert!(guard.is_resolved_entry_blocked(
+        Path::new(r"\\?\UNC\127.0.0.1\C$\home\.hermes\skills\.hub\index.json"),
+        false
+    ));
+    assert!(
+        !guard.is_resolved_entry_blocked(Path::new(r"\\localhost\C$\home\.hermes\SOUL.md"), false)
+    );
+    assert!(!guard.is_resolved_entry_blocked(Path::new(r"\\?\C:\home\.hermes\SOUL.md"), false));
+    assert!(guard.is_resolved_entry_blocked(
+        Path::new(r"\\?\UNC\localhost\C$\home\.hermes\SOUL.md"),
+        false
+    ));
+
+    for raw in [
+        r"\\?\UNC\attacker\share\file",
+        r"\\.\PhysicalDrive0",
+        r"\\attacker\share\file",
+    ] {
+        assert_eq!(resolve_path_chain(Path::new(raw)), vec![PathBuf::from(raw)]);
+    }
+    for raw in [r"\\attacker\share\file", "//attacker/share/file"] {
+        let err = read_block_error_in(Path::new(raw), &fx.home, true, true)
+            .expect("remote UNC must be blocked");
+        assert!(err.contains("NT or device namespace"), "{raw}: {err}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn refuses_symlinks_targeting_nt_namespace_and_remote_unc_without_resolving() {
+    let fx = fixture();
+    for (name, target) in [
+        ("unc-link", r"\\?\UNC\attacker\share\file"),
+        ("dev-link", r"\\.\PhysicalDrive0"),
+        ("smb-link", r"\\attacker\share\file"),
+    ] {
+        let link = fx.outside.join(name);
+        std::os::unix::fs::symlink(target, &link).expect("symlink");
+        let chain = resolve_path_chain(&link);
+        assert_eq!(
+            chain,
+            vec![
+                std::fs::canonicalize(&fx.outside)
+                    .expect("canonical outside")
+                    .join(name),
+                PathBuf::from(target),
+            ]
+        );
+        let err = blocked(&fx, &link);
+        assert!(err.contains("NT or device namespace"), "{name}: {err}");
+    }
+
+    let dir_link = fx.outside.join("unc-dir-link");
+    std::os::unix::fs::symlink(r"\\?\UNC\attacker\share", &dir_link).expect("dir symlink");
+    let err = blocked(&fx, &dir_link.join("secret.txt"));
+    assert!(err.contains("NT or device namespace"), "{err}");
+}
+
+#[cfg(windows)]
+fn loopback_share_parts(path: &Path) -> (String, String, String) {
+    let canonical = std::fs::canonicalize(path).expect("canonical path");
+    let plain = canonical.to_string_lossy();
+    let plain = plain.strip_prefix(r"\\?\").unwrap_or(&plain);
+    let (drive, rest) = plain.split_once(':').expect("drive path");
+    (
+        format!(r"\\localhost\{drive}${rest}"),
+        format!(r"\\127.0.0.1\{drive}${rest}"),
+        format!(r"\\?\UNC\localhost\{drive}${rest}"),
+    )
+}
+
+#[cfg(windows)]
+#[test]
+fn refuses_loopback_admin_share_homes_canonical_unc_entries_and_junctions() {
+    let fx = fixture();
+    let canonical_home = std::fs::canonicalize(&fx.home).expect("canonical home");
+    touch(&fx.home.join("auth.json"));
+    touch(&fx.home.join("skills").join(".hub").join("index.json"));
+    touch(&fx.home.join("SOUL.md"));
+    let (share_home, ip_home, verbatim_unc_home) = loopback_share_parts(&fx.home);
+
+    assert!(
+        blocked(&fx, &PathBuf::from(&share_home).join("auth.json")).contains("credential store")
+    );
+    assert!(blocked(&fx, &PathBuf::from(&ip_home).join("auth.json")).contains("credential store"));
+    assert!(blocked(
+        &fx,
+        &PathBuf::from(&share_home)
+            .join("skills")
+            .join(".hub")
+            .join("index.json")
+    )
+    .contains("skills hub cache"));
+    assert!(blocked(&fx, Path::new(&verbatim_unc_home)).contains("NT or device namespace"));
+    assert!(
+        blocked(&fx, &PathBuf::from(&verbatim_unc_home).join("skills"))
+            .contains("NT or device namespace")
+    );
+
+    let share_guard = ReadSafetyGuard::for_home(Path::new(&share_home), true, true);
+    assert!(share_guard.is_resolved_entry_blocked(&canonical_home.join("auth.json"), false));
+    assert!(share_guard.is_resolved_entry_blocked(
+        &canonical_home
+            .join("skills")
+            .join(".hub")
+            .join("index.json"),
+        false
+    ));
+
+    let local_guard = ReadSafetyGuard::for_home(&fx.home, true, true);
+    assert!(local_guard
+        .is_resolved_entry_blocked(&PathBuf::from(&verbatim_unc_home).join("auth.json"), false));
+    assert!(local_guard.is_resolved_entry_blocked(
+        &PathBuf::from(&verbatim_unc_home)
+            .join("skills")
+            .join(".hub")
+            .join("index.json"),
+        false
+    ));
+
+    let junc = fx.outside.join("home-junction");
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&junc)
+        .arg(&fx.home)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .expect("mklink /J");
+    assert!(made.success(), "mklink /J");
+    assert!(blocked(&fx, &junc.join("auth.json")).contains("credential store"));
+    assert!(
+        blocked(&fx, &junc.join("skills").join(".hub").join("index.json"))
+            .contains("skills hub cache")
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn refuses_windows_symlinks_to_nt_namespace_unc_and_loopback_shares() {
+    let fx = fixture();
+    touch(&fx.home.join("auth.json"));
+    touch(&fx.home.join("skills").join(".hub").join("index.json"));
+    let (share_home, _, _) = loopback_share_parts(&fx.home);
+
+    let unc_link = fx.outside.join("unc-link");
+    if let Err(err) = std::os::windows::fs::symlink_file(r"\\?\UNC\attacker\share\file", &unc_link)
+    {
+        assert!(std::env::var_os("CI").is_none(), "symlink_file: {err}");
+        return;
+    }
+    let dev_link = fx.outside.join("dev-link");
+    std::os::windows::fs::symlink_file(r"\\.\PhysicalDrive0", &dev_link).expect("dev symlink");
+    let loop_auth_link = fx.outside.join("loop-auth-link");
+    std::os::windows::fs::symlink_file(format!(r"{share_home}\auth.json"), &loop_auth_link)
+        .expect("loop auth symlink");
+    let loop_hub_link = fx.outside.join("loop-hub-link");
+    std::os::windows::fs::symlink_file(
+        format!(r"{share_home}\skills\.hub\index.json"),
+        &loop_hub_link,
+    )
+    .expect("loop hub symlink");
+    let loop_home_link = fx.outside.join("loop-home-link");
+    std::os::windows::fs::symlink_dir(&share_home, &loop_home_link).expect("loop home dir symlink");
+
+    assert!(blocked(&fx, &unc_link).contains("NT or device namespace"));
+    assert!(blocked(&fx, &dev_link).contains("NT or device namespace"));
+    assert!(blocked(&fx, &loop_auth_link).contains("credential store"));
+    assert!(blocked(&fx, &loop_hub_link).contains("skills hub cache"));
+    assert!(blocked(&fx, &loop_home_link.join("auth.json")).contains("credential store"));
+    assert!(blocked(
+        &fx,
+        &loop_home_link
+            .join("skills")
+            .join(".hub")
+            .join("index.json")
+    )
+    .contains("skills hub cache"));
+    assert!(blocked(&fx, &loop_home_link.join("skills")).contains("NT or device namespace"));
 }

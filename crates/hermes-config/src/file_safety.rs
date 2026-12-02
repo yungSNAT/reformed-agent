@@ -152,6 +152,7 @@ impl ReadSafetyGuard {
         let homes = install_homes(hermes_home, fold_case);
         let hub_bases = vec![deny_key(
             &resolve(&home_path(&active, "skills/.hub")),
+            windows,
             fold_case,
         )];
         let credential_bases = homes
@@ -160,7 +161,7 @@ impl ReadSafetyGuard {
                 CREDENTIAL_DIRS
                     .iter()
                     .chain(CREDENTIAL_FILES.iter())
-                    .map(|name| deny_key(&resolve(&home_path(home, name)), fold_case))
+                    .map(|name| deny_key(&resolve(&home_path(home, name)), windows, fold_case))
             })
             .collect();
         Self {
@@ -174,19 +175,16 @@ impl ReadSafetyGuard {
     pub fn read_block_error(&self, path: &Path) -> Option<String> {
         let raw = path.to_string_lossy();
         // The raw string, before any file system call: resolving `\\?\UNC\host\...`
-        // already sends the user's credentials to that host.
-        if is_nt_namespace_path(&raw) {
-            return Some(format!(
-                "Access denied: {raw} uses a Windows NT or device namespace prefix \
-                 (\\??\\, \\\\.\\ or \\\\?\\ other than a drive); use a normal absolute path."
-            ));
+        // or `\\host\share\...` already sends the user's credentials to that host.
+        if is_nt_namespace_or_remote_unc(&raw, self.windows) {
+            return Some(nt_namespace_block_message(&raw));
         }
         let local = local_drive_spelling(&raw, self.windows);
         let candidates = resolve_path_chain(&local);
         let matches_bases = |bases: &[String]| {
-            candidates
-                .iter()
-                .any(|candidate| matches_any_base(&deny_key(candidate, self.fold_case), bases))
+            candidates.iter().any(|candidate| {
+                matches_any_base(&deny_key(candidate, self.windows, self.fold_case), bases)
+            })
         };
         let reason = if is_device_path(&normalize_path_lexical(&local))
             || candidates.iter().any(|candidate| is_device_path(candidate))
@@ -196,6 +194,10 @@ impl ReadSafetyGuard {
             "is an internal skills hub cache file; use skills_list or skill_view instead."
         } else if matches_bases(&self.credential_bases) {
             "is a Hermes credential store and cannot be read directly."
+        } else if candidates.iter().any(|candidate| {
+            is_nt_namespace_or_remote_unc(&candidate.to_string_lossy(), self.windows)
+        }) {
+            return Some(nt_namespace_block_message(&raw));
         } else if candidates
             .iter()
             .any(|candidate| !candidate.is_dir() && is_project_env_name(candidate))
@@ -213,10 +215,11 @@ impl ReadSafetyGuard {
         if is_device_path(resolved_entry) {
             return true;
         }
-        let target = deny_key(resolved_entry, self.fold_case);
+        let target = deny_key(resolved_entry, self.windows, self.fold_case);
         matches_any_base(&target, &self.hub_bases)
             || matches_any_base(&target, &self.credential_bases)
             || (!is_dir && is_project_env_name(resolved_entry))
+            || is_nt_namespace_or_remote_unc(&resolved_entry.to_string_lossy(), self.windows)
     }
 }
 
@@ -252,6 +255,30 @@ fn is_project_env_name(path: &Path) -> bool {
         .is_some_and(|name| PROJECT_ENV_NAMES.contains(&fold(&name.to_string_lossy()).as_str()))
 }
 
+fn is_nt_namespace_or_remote_unc(raw: &str, windows: bool) -> bool {
+    is_nt_namespace_path(raw) || is_remote_unc_path(raw, windows)
+}
+
+fn nt_namespace_block_message(raw: &str) -> String {
+    format!(
+        "Access denied: {raw} uses a Windows NT or device namespace prefix \
+         (\\??\\, \\\\.\\ or \\\\?\\ other than a drive); use a normal absolute path."
+    )
+}
+
+fn is_remote_unc_path(raw: &str, windows: bool) -> bool {
+    let starts_unc = raw.starts_with(r"\\") || (windows && raw.starts_with("//"));
+    if !starts_unc {
+        return false;
+    }
+    let s = raw.replace('/', "\\");
+    !s.starts_with(r"\\?\")
+        && !s.starts_with(r"\\.\")
+        && s.strip_prefix(r"\\")
+            .and_then(|rest| rest.split_once('\\'))
+            .is_some_and(|(host, _)| !host.is_empty() && !is_loopback_host(host))
+}
+
 /// Every `\\?\` form but a drive (`\\?\C:\`) can reach the NT object namespace:
 /// `UNC\`, `GLOBAL\UNC\` and `GLOBALROOT\` a remote host, `PIPE\` a named pipe.
 fn is_nt_namespace_path(raw: &str) -> bool {
@@ -285,7 +312,9 @@ fn is_loopback_host(host: &str) -> bool {
         "localhost" | "[::1]" | "0--1.ipv6-literal.net"
     ) || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
         || std::env::var("COMPUTERNAME")
-            .is_ok_and(|name| host.split('.').next() == Some(&*name.to_ascii_lowercase()))
+            .ok()
+            .filter(|name| !name.is_empty())
+            .is_some_and(|name| host.split('.').next() == Some(&*name.to_ascii_lowercase()))
 }
 
 /// The active home, the install root and every profile home under it: a profile's
@@ -338,6 +367,9 @@ fn push_unique(paths: &mut Vec<PathBuf>, path: PathBuf) {
 /// symlinked directory components), returning every intermediate and final
 /// resolved path so guards never skip an intermediate hop such as `/dev/stdin`.
 pub fn resolve_path_chain(path: &Path) -> Vec<PathBuf> {
+    if is_nt_namespace_or_remote_unc(&path.to_string_lossy(), cfg!(windows)) {
+        return vec![path.to_path_buf()];
+    }
     resolve_chain_from(std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()))
 }
 
@@ -346,6 +378,12 @@ fn resolve_chain_from(mut current: PathBuf) -> Vec<PathBuf> {
     let mut hops_left = MAX_SYMLINK_HOPS;
 
     'outer: loop {
+        // Stop before calling `read_link` or `canonicalize` on an NT-namespace
+        // or remote UNC target so SMB/NTLM or device handles are never opened.
+        if is_nt_namespace_or_remote_unc(&current.to_string_lossy(), cfg!(windows)) {
+            push_unique(&mut visited, current);
+            return visited;
+        }
         let components: Vec<Component<'_>> = current.components().collect();
         let mut resolved = PathBuf::new();
         for (idx, component) in components.iter().enumerate() {
@@ -369,10 +407,17 @@ fn resolve_chain_from(mut current: PathBuf) -> Vec<PathBuf> {
                                 push_unique(&mut visited, resolved.clone());
                             }
                             hops_left -= 1;
-                            let mut next = resolved
-                                .parent()
-                                .expect("pushed segment has a parent")
-                                .join(target);
+                            let mut next = if is_nt_namespace_or_remote_unc(
+                                &target.to_string_lossy(),
+                                cfg!(windows),
+                            ) {
+                                target
+                            } else {
+                                resolved
+                                    .parent()
+                                    .expect("pushed segment has a parent")
+                                    .join(target)
+                            };
                             for rem in tail {
                                 next.push(rem.as_os_str());
                             }
@@ -409,18 +454,33 @@ fn home_path(home: &Path, relative: &str) -> PathBuf {
         .fold(home.to_path_buf(), |path, part| path.join(part))
 }
 
-/// A path as compared for a deny: without the `\\?\` that Windows' canonical form
-/// adds before a drive, and folded for case where the file system ignores it.
-fn deny_key(path: &Path, fold_case: bool) -> String {
+/// A path as compared for a deny: without the `\\?\` or `\\?\UNC\` that Windows'
+/// canonical form adds, mapped from loopback admin shares to their drive spelling
+/// on Windows, and folded for case where the file system ignores it.
+fn deny_key(path: &Path, windows: bool, fold_case: bool) -> String {
     let text = path.to_string_lossy();
-    let text = text
-        .strip_prefix(r"\\?\")
-        .filter(|rest| rest.as_bytes().get(1) == Some(&b':'))
-        .unwrap_or(&text);
+    let unprefixed = match text.strip_prefix(r"\\?\") {
+        Some(rest)
+            if matches!(rest.as_bytes(), [letter, b':', tail @ ..]
+                if letter.is_ascii_alphabetic() && matches!(tail.first(), None | Some(b'\\'))) =>
+        {
+            std::borrow::Cow::Borrowed(rest)
+        }
+        Some(rest)
+            if rest
+                .get(..4)
+                .is_some_and(|p| p.eq_ignore_ascii_case(r"UNC\")) =>
+        {
+            std::borrow::Cow::Owned(format!(r"\\{}", &rest[4..]))
+        }
+        _ => std::borrow::Cow::Borrowed(text.as_ref()),
+    };
+    let local = local_drive_spelling(&unprefixed, windows);
+    let text = local.to_string_lossy();
     if fold_case {
-        fold(text)
+        fold(&text)
     } else {
-        text.into()
+        text.into_owned()
     }
 }
 
