@@ -135,10 +135,11 @@ pub(crate) fn open_dir_walk_under(
     }
 }
 
-fn open_validated_leaf(
+pub(crate) fn open_validated_leaf_with(
     dir: impl AsFd,
     last: &OsStr,
     refused_ids: &[DevIno],
+    after_statat: impl FnOnce(),
 ) -> Result<Opened, Refusal> {
     let pre = rustix::fs::statat(&dir, last, AtFlags::SYMLINK_NOFOLLOW)
         .map_err(|e| io_refusal(&e.into()))?;
@@ -155,6 +156,7 @@ fn open_validated_leaf(
         FileType::RegularFile => OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY,
         _ => return Err(Refusal::NotAFile),
     };
+    after_statat();
     let fd = openat_refusal(&dir, last, flags)?;
     let st = rustix::fs::fstat(&fd).map_err(|e| io_refusal(&e.into()))?;
     if stat_id(&st) != pre_id || FileType::from_raw_mode(st.st_mode) != pre_type {
@@ -165,6 +167,14 @@ fn open_validated_leaf(
     } else {
         Ok(Opened::File(std::fs::File::from(fd), st))
     }
+}
+
+fn open_validated_leaf(
+    dir: impl AsFd,
+    last: &OsStr,
+    refused_ids: &[DevIno],
+) -> Result<Opened, Refusal> {
+    open_validated_leaf_with(dir, last, refused_ids, || {})
 }
 
 /// Opens `resolved` by walking `resolved.rel` directly from its already-pinned `root_fd` without
@@ -250,6 +260,7 @@ pub(crate) fn collect_entries<I>(
     dir: impl AsFd,
     entries: I,
     shown: &Path,
+    case_insensitive: bool,
     refused: &[RefusedEntry],
 ) -> std::io::Result<(Vec<Value>, bool)>
 where
@@ -259,6 +270,7 @@ where
     let mut kept: Vec<(bool, String, String)> = Vec::new();
     let mut truncated = false;
     let mut inspected = 0usize;
+    let case_override = case_insensitive.then_some(true);
     for entry in entries {
         let (name, kind) = entry?;
         let bytes = name.as_bytes();
@@ -272,7 +284,7 @@ where
         inspected += 1;
         let os = OsStr::from_bytes(bytes);
         if LIST_HIDDEN.iter().any(|h| h.as_bytes() == bytes)
-            || blocked_entry(&shown.join(os), refused, None)
+            || blocked_entry(&shown.join(os), refused, case_override)
         {
             continue;
         }
@@ -296,6 +308,7 @@ where
 pub(crate) fn list_entries(
     dir: OwnedFd,
     shown: &Path,
+    case_insensitive: bool,
     refused: &[RefusedEntry],
 ) -> std::io::Result<(Vec<Value>, bool)> {
     let stat_fd = dir.try_clone()?;
@@ -304,7 +317,7 @@ pub(crate) fn list_entries(
         let entry = res?;
         Ok((entry.file_name().to_owned(), entry.file_type()))
     });
-    collect_entries(&stat_fd, items, shown, refused)
+    collect_entries(&stat_fd, items, shown, case_insensitive, refused)
 }
 
 const MIME_TYPES: &[(&str, &str)] = &[

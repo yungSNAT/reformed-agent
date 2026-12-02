@@ -1,11 +1,17 @@
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use super::super::fs::open_dir_walk;
 use super::super::roots::{
-    blocked_entry, blocked_with, detect_case_sensitivity, relative_under, resolve, resolve_with,
+    blocked_entry, blocked_with, detect_case_sensitivity, detect_refused_case_sensitivity,
+    extra_root_allowed, pin_and_validate_root_with, relative_under, resolve, resolve_with,
     same_root_prefix, trace_path, unresolved_refusal_with, Refusal, RefusedEntry, Roots,
 };
+use super::super::roots_case::eq_os_icase;
+#[cfg(target_os = "linux")]
+use super::super::roots_case::{probe_child_case, probe_parent_case, toggle_ascii_case};
 use super::{at, roots, tree};
 
 #[test]
@@ -44,7 +50,7 @@ fn case_insensitive_trace_path_and_refusals_avoid_existence_oracles() {
     let upper_root = PathBuf::from(t.root.to_string_lossy().to_uppercase());
     let upper_hermes = t.root.join(".HERMES/missing");
     let traced = trace_path(&t.root.join("proj/../.HERMES/missing")).unwrap();
-    let expected_traced = if cfg!(target_os = "macos") {
+    let expected_traced = if r.allowed[0].case_insensitive {
         t.hermes.join("missing")
     } else {
         upper_hermes.clone()
@@ -70,11 +76,13 @@ fn case_insensitive_trace_path_and_refusals_avoid_existence_oracles() {
     );
 }
 
-#[cfg(target_os = "macos")]
 #[test]
-fn macos_apfs_refuses_wrong_case_hermes_and_admits_wrong_case_root() {
+fn case_insensitive_mount_refuses_wrong_case_hermes_and_admits_wrong_case_root() {
     let t = tree();
     let r = roots(&t);
+    if !r.allowed[0].case_insensitive {
+        return;
+    }
     let upper_root = PathBuf::from(t.root.to_string_lossy().to_uppercase());
     std::fs::write(t.hermes.join("MEMORY.md"), "secret").unwrap();
     for rel in [".HERMES/missing", ".HERMES/MEMORY.md"] {
@@ -218,4 +226,88 @@ fn refused_directory_dev_ino_identity_blocks_case_and_alias_paths_and_non_utf8_n
     let a = Path::new(OsStr::from_bytes(b"/tmp/dir_\xff"));
     let b = Path::new(OsStr::from_bytes(b"/tmp/dir_\xfe/file"));
     assert!(!same_root_prefix(b, a, true));
+}
+
+#[test]
+fn roots_case_icase_pin_and_trace_non_dir_edges() {
+    assert!(eq_os_icase(OsStr::new("äöü"), OsStr::new("ÄÖÜ")));
+    assert!(!eq_os_icase(OsStr::new("ä"), OsStr::new("b")));
+    assert!(eq_os_icase(
+        OsStr::from_bytes(b"AbC_\xff"),
+        OsStr::from_bytes(b"aBc_\xff")
+    ));
+    assert!(!eq_os_icase(
+        OsStr::from_bytes(b"abc_\xff"),
+        OsStr::from_bytes(b"abd_\xff")
+    ));
+
+    let t = tree();
+    assert!(detect_refused_case_sensitivity(
+        &t.root.join("does-not-exist")
+    ));
+    assert!(
+        pin_and_validate_root_with(&t.root.join("proj/src/main.rs"), |_| true, || {}).is_none()
+    );
+    assert!(pin_and_validate_root_with(&t.root, |d| extra_root_allowed(d, None), || {}).is_some());
+    assert!(pin_and_validate_root_with(&t.root, |_| false, || {}).is_none());
+
+    std::fs::create_dir(t.root.join("sub_rel")).unwrap();
+    symlink("../.hermes_rel_secret", t.root.join("sub_rel/link")).unwrap();
+    let reg = t.root.join("reg_file");
+    std::fs::write(&reg, "x").unwrap();
+    let r = Roots::new(
+        std::slice::from_ref(&t.root),
+        &[
+            t.root.join("sub_rel/link/inner"),
+            reg.join("../escaped_through_file"),
+            reg.join("child/missing"),
+        ],
+    );
+    assert!(blocked_entry(
+        &t.root.join(".hermes_rel_secret/inner/k"),
+        &r.refused,
+        None
+    ));
+    assert!(blocked_entry(&reg, &r.refused, None));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_case_probes_cover_parent_child_and_ascii_toggle() {
+    let t = tree();
+    assert_eq!(toggle_ascii_case(OsStr::new("12345")), None);
+    assert_eq!(
+        toggle_ascii_case(OsStr::new("aB9")),
+        Some(std::ffi::OsString::from("Ab9"))
+    );
+    assert_eq!(probe_parent_case(Path::new("/"), (0, 0)), None);
+    assert_eq!(probe_parent_case(Path::new("/123"), (0, 0)), None);
+    assert_eq!(probe_parent_case(Path::new("/proc"), (999999, 1)), None);
+    assert_eq!(probe_parent_case(&t.root.join("no_such_dir"), (0, 0)), None);
+
+    let num_only = t.root.join("num_only");
+    std::fs::create_dir(&num_only).unwrap();
+    std::fs::write(num_only.join("12345"), "x").unwrap();
+    let num_fd = open_dir_walk(&num_only).unwrap();
+    let num_st = rustix::fs::fstat(&num_fd).unwrap();
+    assert_eq!(
+        probe_child_case(
+            std::os::fd::AsFd::as_fd(&num_fd),
+            super::super::roots::stat_id(&num_st)
+        ),
+        None
+    );
+
+    let with_ascii = t.root.join("with_ascii");
+    std::fs::create_dir(&with_ascii).unwrap();
+    std::fs::write(with_ascii.join("Alpha"), "x").unwrap();
+    let ascii_fd = open_dir_walk(&with_ascii).unwrap();
+    let ascii_st = rustix::fs::fstat(&ascii_fd).unwrap();
+    assert_eq!(
+        probe_child_case(
+            std::os::fd::AsFd::as_fd(&ascii_fd),
+            super::super::roots::stat_id(&ascii_st)
+        ),
+        Some(false)
+    );
 }

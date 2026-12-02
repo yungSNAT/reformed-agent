@@ -1,0 +1,195 @@
+use std::ffi::{CString, OsStr};
+use std::os::unix::fs::symlink;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use rustix::fs::FileType;
+
+use super::super::fs::{
+    collect_entries, open_dir_walk, open_dir_walk_under, open_resolved, open_validated_leaf_with,
+    stat_id, Opened, LIST_MAX_INSPECTED,
+};
+use super::super::roots::{resolve, Refusal, RefusedEntry, Resolved};
+use super::{at, roots, tree};
+
+#[test]
+fn collect_entries_skips_non_utf8_and_caps_inspected() {
+    let t = tree();
+    let r = roots(&t);
+    let proj = resolve(&at(&t, "proj"), &r, None).unwrap();
+    let Ok(Opened::Dir(dir)) = open_resolved(&proj) else {
+        panic!("not a folder")
+    };
+    let non_utf8 = CString::new(b"bad_\xff.txt".to_vec()).unwrap();
+    let valid = CString::new("good.txt").unwrap();
+    let (entries, truncated) = collect_entries(
+        &dir,
+        [
+            Ok((non_utf8, FileType::RegularFile)),
+            Ok((valid, FileType::RegularFile)),
+        ],
+        &proj.path,
+        proj.case_insensitive,
+        &[],
+    )
+    .unwrap();
+    assert!(!truncated);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["name"], "good.txt");
+
+    let hidden_spam =
+        (0..=LIST_MAX_INSPECTED).map(|_| Ok((CString::new(".git").unwrap(), FileType::Directory)));
+    let (spam_entries, spam_truncated) =
+        collect_entries(&dir, hidden_spam, &proj.path, proj.case_insensitive, &[]).unwrap();
+    assert!(spam_entries.is_empty());
+    assert!(spam_truncated);
+}
+
+#[test]
+fn collect_entries_drops_unknown_and_dir_entries_matching_refused_ids() {
+    let t = tree();
+    let r = roots(&t);
+    let proj = resolve(&at(&t, "proj"), &r, None).unwrap();
+    let Ok(Opened::Dir(dir)) = open_resolved(&proj) else {
+        panic!("not a folder")
+    };
+    let src_fd = open_dir_walk(&t.root.join("proj/src")).unwrap();
+    let src_id = stat_id(&rustix::fs::fstat(&src_fd).unwrap());
+    let refused_by_id = [RefusedEntry {
+        path: t.root.join("other-alias"),
+        dev_ino: Some(src_id),
+        case_insensitive: false,
+    }];
+    let (filtered, _) = collect_entries(
+        &dir,
+        [
+            Ok((CString::new("src").unwrap(), FileType::Unknown)),
+            Ok((CString::new("src").unwrap(), FileType::Directory)),
+        ],
+        &proj.path,
+        false,
+        &refused_by_id,
+    )
+    .unwrap();
+    assert!(filtered.is_empty());
+}
+
+#[test]
+fn collect_entries_uses_resolved_case_sensitivity_for_refused_names() {
+    let t = tree();
+    let r = roots(&t);
+    let root_dir = resolve(&at(&t, ""), &r, None).unwrap();
+    let Ok(Opened::Dir(dir)) = open_resolved(&root_dir) else {
+        panic!("not a folder")
+    };
+    let (filtered, _) = collect_entries(
+        &dir,
+        [Ok((CString::new(".HERMES").unwrap(), FileType::Directory))],
+        &root_dir.path,
+        true,
+        &r.refused,
+    )
+    .unwrap();
+    assert!(filtered.is_empty());
+}
+
+#[test]
+fn open_dir_walk_and_walk_under_reject_non_dirs_and_refused_ids() {
+    let t = tree();
+    let r = roots(&t);
+    assert_eq!(
+        open_dir_walk(&t.root.join("proj/src/main.rs")).err(),
+        Some(Refusal::Outside)
+    );
+    assert!(open_dir_walk_under(&r.allowed[0].fd, &t.root, false, &t.root, &r.refused).is_some());
+    assert!(open_dir_walk_under(
+        &r.allowed[0].fd,
+        &t.root,
+        false,
+        &t.root.join("../outside"),
+        &r.refused
+    )
+    .is_none());
+
+    let proj_fd = open_dir_walk(&t.root.join("proj")).unwrap();
+    let proj_id = stat_id(&rustix::fs::fstat(&proj_fd).unwrap());
+    let proj_refused = [RefusedEntry {
+        path: t.root.join("alias-proj"),
+        dev_ino: Some(proj_id),
+        case_insensitive: false,
+    }];
+    assert!(open_dir_walk_under(
+        &r.allowed[0].fd,
+        &t.root,
+        false,
+        &t.root.join("proj/src"),
+        &proj_refused
+    )
+    .is_none());
+}
+
+#[test]
+fn open_resolved_rejects_refused_root_and_ancestor_ids() {
+    let t = tree();
+    let r = roots(&t);
+    let hermes_fd = open_dir_walk(&t.hermes).unwrap();
+    let hermes_id = stat_id(&rustix::fs::fstat(&hermes_fd).unwrap());
+    let forced = Resolved {
+        root: t.root.clone(),
+        root_fd: Arc::clone(&r.allowed[0].fd),
+        rel: PathBuf::from(".hermes/auth.json"),
+        path: t.hermes.join("auth.json"),
+        case_insensitive: false,
+        refused_ids: Arc::new(vec![hermes_id]),
+    };
+    assert_eq!(open_resolved(&forced).err(), Some(Refusal::Sensitive));
+
+    let root_id = stat_id(&rustix::fs::fstat(&r.allowed[0].fd).unwrap());
+    let refused_root = Resolved {
+        root: t.root.clone(),
+        root_fd: Arc::clone(&r.allowed[0].fd),
+        rel: PathBuf::new(),
+        path: t.root.clone(),
+        case_insensitive: false,
+        refused_ids: Arc::new(vec![root_id]),
+    };
+    assert_eq!(open_resolved(&refused_root).err(), Some(Refusal::Sensitive));
+}
+
+#[test]
+fn open_validated_leaf_with_blocks_symlinks_refused_ids_and_toctou_swaps() {
+    let t = tree();
+    let r = roots(&t);
+    let sym = t.root.join("proj/sym_leaf");
+    symlink(t.root.join("proj/src/main.rs"), &sym).unwrap();
+    let proj_fd = open_dir_walk(&t.root.join("proj")).unwrap();
+    assert_eq!(
+        open_validated_leaf_with(&proj_fd, OsStr::new("sym_leaf"), &[], || {}).err(),
+        Some(Refusal::Outside)
+    );
+
+    let secret = t.root.join("proj/secret.txt");
+    std::fs::write(&secret, "s").unwrap();
+    let secret_id = stat_id(
+        &rustix::fs::statat(
+            &proj_fd,
+            "secret.txt",
+            rustix::fs::AtFlags::SYMLINK_NOFOLLOW,
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        open_validated_leaf_with(&proj_fd, OsStr::new("secret.txt"), &[secret_id], || {}).err(),
+        Some(Refusal::Sensitive)
+    );
+
+    let victim = t.root.join("proj/victim.txt");
+    let repl = t.root.join("proj/replacement.txt");
+    std::fs::write(&victim, "before").unwrap();
+    std::fs::write(&repl, "after").unwrap();
+    let res = open_validated_leaf_with(&proj_fd, OsStr::new("victim.txt"), &[], || {
+        std::fs::rename(&repl, &victim).unwrap();
+    });
+    assert_eq!(res.err(), Some(Refusal::Outside));
+    drop(r);
+}

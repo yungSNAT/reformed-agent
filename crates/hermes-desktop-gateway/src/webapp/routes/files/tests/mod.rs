@@ -103,8 +103,13 @@ pub(super) fn list(t: &Tree, raw: &str) -> Result<Value, ApiError> {
     )
 }
 
+mod fs_edge_tests;
 mod fs_tests;
+mod git_config_tests;
+mod git_sandbox_tests;
+mod git_security_extra_tests;
 mod git_security_tests;
 mod git_tests;
 mod roots_case_tests;
 mod roots_tests;
+mod roots_unit_tests;

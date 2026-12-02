@@ -48,9 +48,18 @@ use crate::webapp::api::{served_profile, ApiError, ApiResult, Ctx};
 
 mod fs;
 mod git;
+mod git_config;
+mod git_parse;
 mod git_sandbox;
+#[cfg(target_os = "linux")]
+mod git_sandbox_linux;
+#[cfg(target_vendor = "apple")]
+mod git_sandbox_macos;
 mod git_validate;
+mod git_walk;
 mod roots;
+mod roots_case;
+mod roots_refused;
 
 use fs::{etag, list_entries, mime_type, open_resolved, read_capped, Opened, DATA_URL_MAX_BYTES};
 use git::{open_repo, open_repo_dir, repo_dir, repo_status, rev_parse_args, valid_ref};
@@ -158,11 +167,13 @@ pub(crate) fn listing(
 ) -> Result<Value, ApiError> {
     let error = |code: &str| Ok(json!({"entries": [], "error": code}));
     match opened {
-        Ok((resolved, Opened::Dir(dir))) => Ok(match list_entries(dir, &resolved.path, refused) {
-            Ok((entries, false)) => json!({"entries": entries}),
-            Ok((entries, true)) => json!({"entries": entries, "truncated": true}),
-            Err(_) => json!({"entries": [], "error": "read-error"}),
-        }),
+        Ok((resolved, Opened::Dir(dir))) => Ok(
+            match list_entries(dir, &resolved.path, resolved.case_insensitive, refused) {
+                Ok((entries, false)) => json!({"entries": entries}),
+                Ok((entries, true)) => json!({"entries": entries, "truncated": true}),
+                Err(_) => json!({"entries": [], "error": "read-error"}),
+            },
+        ),
         Ok((_, Opened::File(..))) | Err(Refusal::NotADirectory | Refusal::NotAFile) => {
             error("ENOTDIR")
         }

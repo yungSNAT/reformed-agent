@@ -1,0 +1,219 @@
+use std::os::unix::fs::symlink;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::Arc;
+
+use hermes_core::git::GitRead;
+
+use super::super::fs::{open_dir_walk, stat_id};
+use super::super::git::{open_repo, repo_dir, repo_status_pinned, rev_parse_args, RepoDir};
+use super::super::git_validate::{discover_repo, GITFILE_MAX_BYTES};
+use super::super::roots::{Resolved, Roots};
+use super::{at, commit_all, roots, run, status_at, tree};
+
+#[test]
+fn empty_or_multiline_commondir_is_refused() {
+    let t = tree();
+    let repo = t.root.join("proj");
+    run(&repo, &["init", "-q", "-b", "main"]);
+    commit_all(&repo);
+    let wt = t.root.join("wt");
+    run(
+        &repo,
+        &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()],
+    );
+    let r = roots(&t);
+    let dir = repo_dir(&at(&t, "wt"), &r, Some(&t.root)).unwrap();
+    let pinned = open_repo(&dir, &r.refused).unwrap();
+    let wt_git_text = std::fs::read_to_string(wt.join(".git")).unwrap();
+    let wt_git = PathBuf::from(wt_git_text.trim().strip_prefix("gitdir: ").unwrap());
+    let commondir = wt_git.join("commondir");
+    let real = repo.join(".git");
+    for bad in [
+        String::new(),
+        " \n".to_owned(),
+        format!("{}\n{}", real.display(), real.display()),
+        format!("{}\r{}", real.display(), real.display()),
+    ] {
+        std::fs::write(&commondir, bad.as_bytes()).unwrap();
+        assert_eq!(repo_status_pinned(&pinned, &[]), None, "{bad:?}");
+    }
+}
+
+#[test]
+fn external_symlinked_ref_inside_dot_git_is_refused() {
+    let t = tree();
+    let ext = t.outside.join("ext");
+    std::fs::create_dir(&ext).unwrap();
+    run(&ext, &["init", "-q", "-b", "secret-branch"]);
+    std::fs::write(ext.join("s.txt"), "s\n").unwrap();
+    commit_all(&ext);
+
+    let repo = t.root.join("proj");
+    run(&repo, &["init", "-q", "-b", "main"]);
+    commit_all(&repo);
+    let sym_ref = repo.join(".git/refs/heads/leaked");
+    symlink(ext.join(".git/refs/heads/secret-branch"), &sym_ref).unwrap();
+    assert_eq!(status_at(&t, "proj"), None, "symlinked ref inside .git");
+    std::fs::remove_file(&sym_ref).unwrap();
+
+    let r = roots(&t);
+    let dir = repo_dir(&at(&t, "proj"), &r, Some(&t.root)).unwrap();
+    let pinned = open_repo(&dir, &r.refused).unwrap();
+    symlink(ext.join(".git/refs/heads/secret-branch"), &sym_ref).unwrap();
+    assert_eq!(repo_status_pinned(&pinned, &r.refused), None);
+    assert_eq!(
+        pinned.line(GitRead::RevParse, &rev_parse_args("leaked")),
+        None
+    );
+}
+
+#[test]
+fn objects_info_alternates_and_http_alternates_are_refused() {
+    let t = tree();
+    let repo = t.root.join("proj");
+    run(&repo, &["init", "-q", "-b", "main"]);
+    commit_all(&repo);
+    let info_dir = repo.join(".git/objects/info");
+    std::fs::create_dir_all(&info_dir).unwrap();
+    let alt = info_dir.join("alternates");
+    std::fs::write(&alt, format!("{}\n", t.outside.display())).unwrap();
+    assert_eq!(status_at(&t, "proj"), None, "objects/info/alternates");
+    std::fs::remove_file(&alt).unwrap();
+    let http_alt = info_dir.join("http-alternates");
+    std::fs::write(&http_alt, "https://example.invalid/objects\n").unwrap();
+    assert_eq!(status_at(&t, "proj"), None, "objects/info/http-alternates");
+}
+
+#[test]
+fn git_config_includes_and_unsafe_keys_are_refused() {
+    let t = tree();
+    let base_cfg = "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n";
+    let unsafe_snippets = [
+        "[include]\n\tpath = /etc/passwd\n",
+        "[INCLUDE]\n\tpath = /etc/passwd\n",
+        "[includeIf \"gitdir:/\"]\n\tpath = /etc/passwd\n",
+        "[includeIf.gitdir:/.path]\n",
+        "[core]\n\texcludesFile = /etc/passwd\n",
+        "[core]\n\tattributesFile = /etc/passwd\n",
+        "[core]\n\talternateRefsCommand = echo /etc\n",
+        "[core]\n\tbare = true\n",
+        "[mailmap]\n\tfile = ~nobody/x\n",
+    ];
+    for (idx, snippet) in unsafe_snippets.iter().enumerate() {
+        let repo = t.root.join(format!("badcfg_{idx}"));
+        std::fs::create_dir(&repo).unwrap();
+        run(&repo, &["init", "-q", "-b", "main"]);
+        std::fs::write(repo.join(".git/config"), format!("{base_cfg}{snippet}")).unwrap();
+        assert_eq!(status_at(&t, &format!("badcfg_{idx}")), None, "{snippet}");
+    }
+
+    let ok_repo = t.root.join("commented_cfg");
+    std::fs::create_dir(&ok_repo).unwrap();
+    run(&ok_repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(
+        ok_repo.join(".git/config"),
+        format!("{base_cfg}# [include]\n; path = /etc/passwd\n"),
+    )
+    .unwrap();
+    assert!(status_at(&t, "commented_cfg").is_some());
+}
+
+#[test]
+fn env_variants_and_trailing_space_filenames_are_handled_in_repo_status() {
+    let t = tree();
+    let repo = t.root.join("proj");
+    run(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join(".env_backup"), "S=1\n").unwrap();
+    std::fs::write(repo.join(".env-production"), "S=2\n").unwrap();
+    std::fs::write(repo.join("spaced "), "one\n").unwrap();
+    commit_all(&repo);
+    std::fs::write(repo.join(".env_backup"), "S=1\nS=3\n").unwrap();
+    std::fs::write(repo.join(".env-production"), "S=2\nS=4\n").unwrap();
+    std::fs::write(repo.join("spaced "), "one\ntwo\n").unwrap();
+    let status = status_at(&t, "proj").expect("status");
+    let paths: Vec<&str> = status["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["path"].as_str())
+        .collect();
+    assert_eq!(paths, ["spaced "]);
+    assert_eq!(status["added"], 1);
+}
+
+#[test]
+fn discover_repo_rejects_symlink_fifo_and_bad_gitfiles() {
+    let t = tree();
+    let r = roots(&t);
+
+    let sym_repo = t.root.join("sym_repo");
+    std::fs::create_dir(&sym_repo).unwrap();
+    symlink(t.outside, sym_repo.join(".git")).unwrap();
+    let sym_dir = repo_dir(&sym_repo.to_string_lossy(), &r, Some(&t.root)).unwrap();
+    assert!(discover_repo(&sym_dir, &r.refused, false).is_none());
+
+    let fifo_repo = t.root.join("fifo_repo");
+    std::fs::create_dir(&fifo_repo).unwrap();
+    assert!(Command::new("mkfifo")
+        .arg(fifo_repo.join(".git"))
+        .status()
+        .unwrap()
+        .success());
+    let fifo_dir = repo_dir(&fifo_repo.to_string_lossy(), &r, Some(&t.root)).unwrap();
+    assert!(discover_repo(&fifo_dir, &r.refused, false).is_none());
+
+    let bad_gitfile = t.root.join("bad_gitfile");
+    std::fs::create_dir(&bad_gitfile).unwrap();
+    let dir = repo_dir(&bad_gitfile.to_string_lossy(), &r, Some(&t.root)).unwrap();
+    for content in [
+        vec![b'x'; GITFILE_MAX_BYTES as usize + 1],
+        b"notgitdir: /tmp\n".to_vec(),
+        b"gitdir: \n".to_vec(),
+        b"gitdir:   \r\n".to_vec(),
+        b"gitdir: a\0b".to_vec(),
+        b"gitdir: ../.hermes\n".to_vec(),
+        format!("gitdir: {}\n", t.hermes.display()).into_bytes(),
+        b"gitdir: ./missing_target\n".to_vec(),
+    ] {
+        std::fs::write(bad_gitfile.join(".git"), &content).unwrap();
+        assert!(discover_repo(&dir, &r.refused, false).is_none());
+    }
+}
+
+#[test]
+fn discover_repo_accepts_relative_gitdir_and_rejects_refused_dot_git() {
+    let t = tree();
+    let r = roots(&t);
+    let real_repo = t.root.join("proj");
+    run(&real_repo, &["init", "-q", "-b", "main"]);
+    commit_all(&real_repo);
+
+    let gitfile_repo = t.root.join("gitfile_repo");
+    std::fs::create_dir(&gitfile_repo).unwrap();
+    std::fs::write(gitfile_repo.join(".git"), "gitdir: ../proj/.git\n").unwrap();
+    let dir = repo_dir(&gitfile_repo.to_string_lossy(), &r, Some(&t.root)).unwrap();
+    assert!(discover_repo(&dir, &r.refused, false).is_some());
+
+    let refused_dot_git = Roots::new(
+        std::slice::from_ref(&t.root),
+        std::slice::from_ref(&real_repo.join(".git")),
+    );
+    let proj_dir = repo_dir(&at(&t, "proj"), &refused_dot_git, Some(&t.root)).unwrap();
+    assert!(discover_repo(&proj_dir, &refused_dot_git.refused, false).is_none());
+
+    let git_fd = open_dir_walk(&real_repo.join(".git")).unwrap();
+    let git_id = stat_id(&rustix::fs::fstat(&git_fd).unwrap());
+    let repo_dir_by_id = RepoDir {
+        resolved: Resolved {
+            root: t.root.clone(),
+            root_fd: Arc::clone(&r.allowed[0].fd),
+            rel: PathBuf::from("proj"),
+            path: real_repo.clone(),
+            case_insensitive: false,
+            refused_ids: Arc::new(vec![git_id]),
+        },
+        fd: open_dir_walk(&real_repo).unwrap(),
+    };
+    assert!(discover_repo(&repo_dir_by_id, &[], false).is_none());
+}

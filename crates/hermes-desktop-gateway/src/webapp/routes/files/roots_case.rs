@@ -1,0 +1,150 @@
+use std::ffi::OsStr;
+use std::os::fd::AsFd;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Component, Path, PathBuf};
+
+use super::fs::open_dir_walk;
+use super::roots::{stat_id, DevIno};
+
+#[cfg(target_os = "linux")]
+use rustix::fs::{AtFlags, Dir, OFlags};
+#[cfg(target_os = "linux")]
+use std::ffi::OsString;
+
+pub(crate) fn eq_os_icase(a: &OsStr, b: &OsStr) -> bool {
+    match (a.to_str(), b.to_str()) {
+        (Some(a), Some(b)) if a.is_ascii() && b.is_ascii() => a.eq_ignore_ascii_case(b),
+        (Some(a), Some(b)) => a.to_lowercase() == b.to_lowercase(),
+        _ => a.as_bytes().eq_ignore_ascii_case(b.as_bytes()),
+    }
+}
+
+pub(crate) fn same_root_prefix(path: &Path, prefix: &Path, case_insensitive: bool) -> bool {
+    if !case_insensitive {
+        return path.starts_with(prefix);
+    }
+    let mut path_comps = path.components();
+    for pref_comp in prefix.components() {
+        let Some(path_comp) = path_comps.next() else {
+            return false;
+        };
+        let same = match (path_comp, pref_comp) {
+            (Component::Normal(a), Component::Normal(b)) => eq_os_icase(a, b),
+            (a, b) => a == b,
+        };
+        if !same {
+            return false;
+        }
+    }
+    true
+}
+
+pub(crate) fn relative_under(path: &Path, root: &Path, case_insensitive: bool) -> Option<PathBuf> {
+    if !case_insensitive {
+        return path.strip_prefix(root).ok().map(Path::to_path_buf);
+    }
+    if !same_root_prefix(path, root, true) {
+        return None;
+    }
+    Some(path.components().skip(root.components().count()).collect())
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn toggle_ascii_case(name: &OsStr) -> Option<OsString> {
+    let mut changed = false;
+    let toggled: Vec<u8> = name
+        .as_bytes()
+        .iter()
+        .map(|&b| {
+            if b.is_ascii_lowercase() {
+                changed = true;
+                b.to_ascii_uppercase()
+            } else if b.is_ascii_uppercase() {
+                changed = true;
+                b.to_ascii_lowercase()
+            } else {
+                b
+            }
+        })
+        .collect();
+    changed.then(|| OsStr::from_bytes(&toggled).to_os_string())
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn probe_parent_case(path: &Path, self_id: DevIno) -> Option<bool> {
+    let parent = path.parent()?;
+    let alt = toggle_ascii_case(path.file_name()?)?;
+    let parent_fd = open_dir_walk(parent).ok()?;
+    let parent_st = rustix::fs::fstat(&parent_fd).ok()?;
+    if i128::from(parent_st.st_dev) != self_id.0 {
+        return None;
+    }
+    match rustix::fs::statat(&parent_fd, &alt, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(st_alt) => Some(stat_id(&st_alt) == self_id),
+        Err(rustix::io::Errno::NOENT) => Some(false),
+        Err(_) => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn probe_child_case(fd: std::os::fd::BorrowedFd<'_>, self_id: DevIno) -> Option<bool> {
+    let iter_fd =
+        super::fs::openat(fd, OsStr::new("."), OFlags::RDONLY | OFlags::DIRECTORY).ok()?;
+    let mut dir = Dir::new(iter_fd).ok()?;
+    for entry in (&mut dir).take(256) {
+        let Ok(entry) = entry else { return None };
+        let bytes = entry.file_name().to_bytes();
+        if bytes == b"." || bytes == b".." {
+            continue;
+        }
+        let orig = OsStr::from_bytes(bytes);
+        let Some(alt) = toggle_ascii_case(orig) else {
+            continue;
+        };
+        let orig_st = rustix::fs::statat(fd, orig, AtFlags::SYMLINK_NOFOLLOW).ok()?;
+        if i128::from(orig_st.st_dev) != self_id.0 {
+            continue;
+        }
+        return match rustix::fs::statat(fd, &alt, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(alt_st) => Some(stat_id(&alt_st) == stat_id(&orig_st)),
+            Err(rustix::io::Errno::NOENT) => Some(false),
+            Err(_) => None,
+        };
+    }
+    None
+}
+
+/// Detects whether `fd`'s mount is case-insensitive (`Some(true)`), case-sensitive (`Some(false)`),
+/// or indeterminate (`None`, where callers choose the fail-closed conservative side).
+pub(crate) fn detect_case_sensitivity(fd: impl AsFd, path: &Path) -> Option<bool> {
+    #[cfg(target_vendor = "apple")]
+    {
+        use std::os::fd::AsRawFd;
+        let _ = path;
+        // SAFETY: `fd` is an open file descriptor and `_PC_CASE_SENSITIVE` is a valid query.
+        match unsafe { libc::fpathconf(fd.as_fd().as_raw_fd(), libc::_PC_CASE_SENSITIVE) } {
+            0 => Some(true),
+            1 => Some(false),
+            _ => None,
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let st = rustix::fs::fstat(fd.as_fd()).ok()?;
+        let self_id = stat_id(&st);
+        probe_parent_case(path, self_id).or_else(|| probe_child_case(fd.as_fd(), self_id))
+    }
+    #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+    {
+        let _ = (fd, path);
+        None
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn detect_refused_case_sensitivity(path: &Path) -> bool {
+    let Ok(fd) = open_dir_walk(path) else {
+        return true;
+    };
+    detect_case_sensitivity(&fd, path).unwrap_or(true)
+}

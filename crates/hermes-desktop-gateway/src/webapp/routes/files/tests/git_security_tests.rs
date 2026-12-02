@@ -8,7 +8,7 @@ use super::super::git::{
     git_pathspecs, git_pathspecs_with, hidden_repo_path_with, numstat_counts, open_repo, repo_dir,
     repo_status_pinned, rev_parse_args, untracked_lines_with, STATUS_ARGS,
 };
-use super::super::roots::Roots;
+use super::super::roots::{detect_refused_case_sensitivity, Roots};
 use super::{at, commit_all, roots, run, status_at, tree};
 
 #[test]
@@ -243,7 +243,7 @@ fn git_pathspecs_and_numstat_filter_sensitive_and_refused_paths() {
     let t = tree();
     let refused = std::slice::from_ref(&t.hermes);
     let specs = git_pathspecs(&t.root, refused);
-    let hermes_spec = if cfg!(target_os = "macos") {
+    let hermes_spec = if detect_refused_case_sensitivity(&t.hermes) {
         ":(top,exclude,literal,icase).hermes"
     } else {
         ":(top,exclude,literal).hermes"
@@ -448,135 +448,4 @@ fn case_insensitive_git_filters_block_uppercase_refused_paths_under_ignorecase_f
         "{text}"
     );
     assert_case_variant_filters(&t.root, &proj, &r);
-}
-
-#[test]
-fn empty_or_multiline_commondir_is_refused() {
-    let t = tree();
-    let repo = t.root.join("proj");
-    run(&repo, &["init", "-q", "-b", "main"]);
-    commit_all(&repo);
-    let wt = t.root.join("wt");
-    run(
-        &repo,
-        &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()],
-    );
-    let r = roots(&t);
-    let dir = repo_dir(&at(&t, "wt"), &r, Some(&t.root)).unwrap();
-    let pinned = open_repo(&dir, &r.refused).unwrap();
-    let wt_git_text = std::fs::read_to_string(wt.join(".git")).unwrap();
-    let wt_git = std::path::PathBuf::from(wt_git_text.trim().strip_prefix("gitdir: ").unwrap());
-    let commondir = wt_git.join("commondir");
-    let real = repo.join(".git");
-    for bad in [
-        String::new(),
-        " \n".to_owned(),
-        format!("{}\n{}", real.display(), real.display()),
-        format!("{}\r{}", real.display(), real.display()),
-    ] {
-        std::fs::write(&commondir, bad.as_bytes()).unwrap();
-        assert_eq!(repo_status_pinned(&pinned, &[]), None, "{bad:?}");
-    }
-}
-
-#[test]
-fn external_symlinked_ref_inside_dot_git_is_refused() {
-    let t = tree();
-    let ext = t.outside.join("ext");
-    std::fs::create_dir(&ext).unwrap();
-    run(&ext, &["init", "-q", "-b", "secret-branch"]);
-    std::fs::write(ext.join("s.txt"), "s\n").unwrap();
-    commit_all(&ext);
-
-    let repo = t.root.join("proj");
-    run(&repo, &["init", "-q", "-b", "main"]);
-    commit_all(&repo);
-    let sym_ref = repo.join(".git/refs/heads/leaked");
-    symlink(ext.join(".git/refs/heads/secret-branch"), &sym_ref).unwrap();
-    assert_eq!(status_at(&t, "proj"), None, "symlinked ref inside .git");
-    std::fs::remove_file(&sym_ref).unwrap();
-
-    let r = roots(&t);
-    let dir = repo_dir(&at(&t, "proj"), &r, Some(&t.root)).unwrap();
-    let pinned = open_repo(&dir, &r.refused).unwrap();
-    symlink(ext.join(".git/refs/heads/secret-branch"), &sym_ref).unwrap();
-    assert_eq!(repo_status_pinned(&pinned, &r.refused), None);
-    assert_eq!(
-        pinned.line(GitRead::RevParse, &rev_parse_args("leaked")),
-        None
-    );
-}
-
-#[test]
-fn objects_info_alternates_and_http_alternates_are_refused() {
-    let t = tree();
-    let repo = t.root.join("proj");
-    run(&repo, &["init", "-q", "-b", "main"]);
-    commit_all(&repo);
-    let info_dir = repo.join(".git/objects/info");
-    std::fs::create_dir_all(&info_dir).unwrap();
-    let alt = info_dir.join("alternates");
-    std::fs::write(&alt, format!("{}\n", t.outside.display())).unwrap();
-    assert_eq!(status_at(&t, "proj"), None, "objects/info/alternates");
-    std::fs::remove_file(&alt).unwrap();
-    let http_alt = info_dir.join("http-alternates");
-    std::fs::write(&http_alt, "https://example.invalid/objects\n").unwrap();
-    assert_eq!(status_at(&t, "proj"), None, "objects/info/http-alternates");
-}
-
-#[test]
-fn git_config_includes_and_unsafe_keys_are_refused() {
-    let t = tree();
-    let base_cfg = "[core]\n\trepositoryformatversion = 0\n\tfilemode = true\n\tbare = false\n";
-    let unsafe_snippets = [
-        "[include]\n\tpath = /etc/passwd\n",
-        "[INCLUDE]\n\tpath = /etc/passwd\n",
-        "[includeIf \"gitdir:/\"]\n\tpath = /etc/passwd\n",
-        "[includeIf.gitdir:/.path]\n",
-        "[core]\n\texcludesFile = /etc/passwd\n",
-        "[core]\n\tattributesFile = /etc/passwd\n",
-        "[core]\n\talternateRefsCommand = echo /etc\n",
-        "[core]\n\tbare = true\n",
-        "[mailmap]\n\tfile = ~nobody/x\n",
-    ];
-    for (idx, snippet) in unsafe_snippets.iter().enumerate() {
-        let repo = t.root.join(format!("badcfg_{idx}"));
-        std::fs::create_dir(&repo).unwrap();
-        run(&repo, &["init", "-q", "-b", "main"]);
-        std::fs::write(repo.join(".git/config"), format!("{base_cfg}{snippet}")).unwrap();
-        assert_eq!(status_at(&t, &format!("badcfg_{idx}")), None, "{snippet}");
-    }
-
-    let ok_repo = t.root.join("commented_cfg");
-    std::fs::create_dir(&ok_repo).unwrap();
-    run(&ok_repo, &["init", "-q", "-b", "main"]);
-    std::fs::write(
-        ok_repo.join(".git/config"),
-        format!("{base_cfg}# [include]\n; path = /etc/passwd\n"),
-    )
-    .unwrap();
-    assert!(status_at(&t, "commented_cfg").is_some());
-}
-
-#[test]
-fn env_variants_and_trailing_space_filenames_are_handled_in_repo_status() {
-    let t = tree();
-    let repo = t.root.join("proj");
-    run(&repo, &["init", "-q", "-b", "main"]);
-    std::fs::write(repo.join(".env_backup"), "S=1\n").unwrap();
-    std::fs::write(repo.join(".env-production"), "S=2\n").unwrap();
-    std::fs::write(repo.join("spaced "), "one\n").unwrap();
-    commit_all(&repo);
-    std::fs::write(repo.join(".env_backup"), "S=1\nS=3\n").unwrap();
-    std::fs::write(repo.join(".env-production"), "S=2\nS=4\n").unwrap();
-    std::fs::write(repo.join("spaced "), "one\ntwo\n").unwrap();
-    let status = status_at(&t, "proj").expect("status");
-    let paths: Vec<&str> = status["files"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|f| f["path"].as_str())
-        .collect();
-    assert_eq!(paths, ["spaced "]);
-    assert_eq!(status["added"], 1);
 }
