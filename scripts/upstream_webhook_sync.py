@@ -1229,7 +1229,7 @@ def serve_webhook(args: argparse.Namespace) -> int:
     cargo_path = pathlib.Path(cargo).absolute()
     cargo_bin = str(cargo_path.parent)
     search_path = os.get_exec_path(env)
-    if cargo_bin not in search_path:
+    if search_path[0] != cargo_bin:
         env["PATH"] = os.pathsep.join([cargo_bin, *search_path])
     sqlite_path = args.sqlite_path
     if sqlite_path not in ("", ":memory:"):

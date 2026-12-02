@@ -86,7 +86,7 @@ if [[ ! -x "${CARGO_COMMAND}" ]]; then
   exit 127
 fi
 CARGO_BIN_DIR="$(dirname "${CARGO_COMMAND}")"
-if [[ "${CARGO_COMMAND}" == /* && ":${PATH}:" != *":${CARGO_BIN_DIR}:"* ]]; then
-  export PATH="${CARGO_BIN_DIR}:${PATH}"
+if [[ "${CARGO_COMMAND}" == /* && "${PATH%%:*}" != "${CARGO_BIN_DIR}" ]]; then
+  export PATH="${CARGO_BIN_DIR}${PATH:+:${PATH}}"
 fi
 exec "${CARGO_COMMAND}" run --locked -q -p hermes-upstream-sync -- "${ARGS[@]}"

@@ -59,6 +59,20 @@ class WebhookQueueTests(unittest.TestCase):
                 self.assertFalse(any(argument.startswith("fixture-") for argument in command))
                 self.assertEqual(env["GITHUB_WEBHOOK_SECRET"], supplied or inherited)
 
+    def test_legacy_listener_prioritises_the_selected_cargo_directory(self):
+        cargo = Path("/fixture/cargo").absolute()
+        earlier_bin = str(cargo.parent.with_name("earlier toolchain"))
+        path = os.pathsep.join((earlier_bin, str(cargo.parent)))
+        with (
+            patch.dict(os.environ, {"PATH": path}, clear=True),
+            patch("scripts.upstream_webhook_sync.shutil.which", return_value=str(cargo)),
+            patch("scripts.upstream_webhook_sync.os.chdir"),
+            patch("scripts.upstream_webhook_sync.os.execve") as replace,
+        ):
+            serve_webhook(build_parser().parse_args(["listen"]))
+        _, _, env = replace.call_args.args
+        self.assertEqual(os.get_exec_path(env)[:2], [str(cargo.parent), earlier_bin])
+
     def test_sqlite_persists_delivery_and_stops_after_retry_limit(self):
         first = push_event("first")
         second = push_event("second")

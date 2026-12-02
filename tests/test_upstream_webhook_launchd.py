@@ -57,10 +57,12 @@ class WebhookLaunchdTests(unittest.TestCase):
             rustc = cargo.with_name("rustc")
             rustc.write_text('#!/bin/sh\n[ "$#" = 1 ] && [ "$1" = "-vV" ]\n')
             rustc.chmod(0o700)
+            earlier_rustc = root / "rustc"
+            earlier_rustc.write_text("#!/bin/sh\nexit 19\n")
+            earlier_rustc.chmod(0o700)
             for name in ("dirname", "hostname"):
                 (root / name).symlink_to(shutil.which(name))
             env = {
-                "PATH": str(root),
                 "CARGO_HOME": str(cargo_home),
                 "UPSTREAM_SYNC_CARGO": str(root / "superseded cargo"),
                 "REPO_ROOT": str(root),
@@ -68,10 +70,11 @@ class WebhookLaunchdTests(unittest.TestCase):
                 "UPSTREAM_SYNC_SQLITE_PATH": str(root / "queue with spaces.sqlite"),
             }
             wrapper = SCRIPTS / "run-upstream-webhook-listener.sh"
-            for secret in ("", "fixture-secret"):
-                with self.subTest(signed=bool(secret)):
+            shared_path = os.pathsep.join((str(root), str(cargo.parent)))
+            for secret, path in (("", str(root)), ("fixture-secret", str(root)), ("fixture-secret", shared_path)):
+                with self.subTest(signed=bool(secret), cargo_on_path=path == shared_path):
                     result = subprocess.run(
-                        [shutil.which("bash"), str(wrapper)], env={**env, "GITHUB_WEBHOOK_SECRET": secret},
+                        [shutil.which("bash"), str(wrapper)], env={**env, "PATH": path, "GITHUB_WEBHOOK_SECRET": secret},
                         capture_output=True, text=True, timeout=15, check=False,
                     )
                     self.assertEqual(result.returncode, 37, result.stderr)
