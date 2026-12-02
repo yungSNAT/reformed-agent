@@ -52,8 +52,11 @@ class WebhookLaunchdTests(unittest.TestCase):
             cargo_home = root / "fixture cargo home"
             cargo = cargo_home / "bin" / "cargo"
             cargo.parent.mkdir(parents=True)
-            cargo.write_text('#!/bin/sh\nprintf "%s\\n" "$PWD" "$@"\nexit 37\n')
+            cargo.write_text('#!/bin/sh\nrustc -vV || exit "$?"\nprintf "%s\\n" "$PWD" "$@"\nexit 37\n')
             cargo.chmod(0o700)
+            rustc = cargo.with_name("rustc")
+            rustc.write_text('#!/bin/sh\n[ "$#" = 1 ] && [ "$1" = "-vV" ]\n')
+            rustc.chmod(0o700)
             for name in ("dirname", "hostname"):
                 (root / name).symlink_to(shutil.which(name))
             env = {

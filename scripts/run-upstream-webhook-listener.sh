@@ -85,4 +85,8 @@ if [[ ! -x "${CARGO_COMMAND}" ]]; then
   echo "Cargo is unavailable at '${CARGO_COMMAND}'. Install Rust and rerun the launchd setup." >&2
   exit 127
 fi
+CARGO_BIN_DIR="$(dirname "${CARGO_COMMAND}")"
+if [[ "${CARGO_COMMAND}" == /* && ":${PATH}:" != *":${CARGO_BIN_DIR}:"* ]]; then
+  export PATH="${CARGO_BIN_DIR}:${PATH}"
+fi
 exec "${CARGO_COMMAND}" run --locked -q -p hermes-upstream-sync -- "${ARGS[@]}"
