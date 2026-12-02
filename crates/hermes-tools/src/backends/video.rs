@@ -307,6 +307,41 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn interrupted_video_download_reports_read_error_before_writing() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .unwrap();
+        let url = format!("http://{}/clip.mp4", listener.local_addr().unwrap());
+        let serve = async {
+            let (socket, _) = listener.accept().await.unwrap();
+            let (reader, mut writer) = socket.into_split();
+            let mut lines = BufReader::new(reader).lines();
+            assert_eq!(
+                lines.next_line().await.unwrap().unwrap(),
+                "GET /clip.mp4 HTTP/1.1"
+            );
+            while !lines.next_line().await.unwrap().unwrap().is_empty() {}
+            writer
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nab")
+                .await
+                .unwrap();
+        };
+        let work_dir = tempfile::tempdir().unwrap();
+        let backend = VisionFrameSamplingVideoBackend::new(Arc::new(UnusedVision));
+        let ((), result) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(serve, backend.materialize_source(&url, work_dir.path()))
+        })
+        .await
+        .expect("loopback video transfer finishes");
+        assert!(
+            matches!(result, Err(ToolError::ExecutionFailed(message)) if message.starts_with("video download read failed:"))
+        );
+        assert!(!work_dir.path().join("input_video.bin").exists());
+    }
+
     #[test]
     fn detect_video_mime_type_matches_upstream_extension_table() {
         assert_eq!(
