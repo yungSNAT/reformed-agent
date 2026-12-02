@@ -154,6 +154,7 @@ fn run_git_capped_and_child_group_terminate_descendants() {
     let mut cmd = Command::new("sleep");
     cmd.arg("30");
     // SAFETY: pre_exec only invokes async-signal-safe setpgid(0, 0).
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe {
         cmd.pre_exec(init_child_process_group);
     }
