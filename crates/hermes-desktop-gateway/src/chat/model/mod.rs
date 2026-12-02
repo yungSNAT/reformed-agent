@@ -8,7 +8,10 @@
 //! changed after start-up is kept in [`Keys`], never set in the process environment, which other
 //! threads and C libraries read whilst turns run. The key methods serve only clients on this
 //! machine. The picker lists what the configuration names and which keys are set; it fetches
-//! no live model catalogue, prices or usage.
+//! no live model catalogue, prices or usage. A provider's key is changed where it is set, never
+//! here, when the managed `.env` pins any of its key variables or `config.yaml` sets it.
+//! `model.disconnect` removes `.env` keys only, not a stored OAuth grant (upstream clears that
+//! too).
 
 mod keys;
 mod options;
@@ -22,6 +25,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
 
+use hermes_agent::provider_profiles::canonical_provider_profile_id;
 use hermes_config::loader::{
     dotenv_values_in, env_name_key, env_name_writable, env_value_round_trips, set_env_file_value,
 };
@@ -30,8 +34,11 @@ use hermes_core::providers::{canonical_provider_id, provider_api_key_env_vars, K
 use serde_json::{json, Map, Value};
 
 pub(super) use keys::Keys;
-use keys::{env_file_values, env_write, home_env_names, PROJECT};
-use options::{key_vars, literal_source, option_rows, parse_switch, row};
+use keys::{
+    config_keys, env_file_values, env_value, env_write, home_env_names, managed_config_keys,
+    PROJECT,
+};
+use options::{key_vars, literal_source, option_rows, parse_switch, reference, row, sets_key};
 
 use super::{ready, Chat, Handler, Origin, Reply, Request, RpcError, SESSION_NOT_FOUND};
 
@@ -83,6 +90,25 @@ fn text(params: &Map<String, Value>, key: &str) -> String {
         .to_string()
 }
 
+/// Sets provider entry `name`'s key in `config`, adding the entry if it is missing.
+fn set_key(config: &mut GatewayConfig, name: String, key: String) {
+    let slot = config.llm_providers.entry(name).or_insert_with(|| {
+        serde_json::from_value(json!({})).expect("every provider field has a default")
+    });
+    slot.api_key = Some(key);
+}
+
+/// Drops `route` from `config`'s fallbacks, or the cheap model when `route` is `None`.
+fn drop_route(config: &mut GatewayConfig, route: Option<&String>) {
+    match route {
+        Some(route) => {
+            config.fallback_models.retain(|m| m != route);
+            config.fallback_model.take_if(|m| m == route);
+        }
+        None => config.smart_model_routing.cheap_model = None,
+    }
+}
+
 fn flag(params: &Map<String, Value>, key: &str) -> bool {
     params.get(key).and_then(Value::as_bool).unwrap_or(false)
 }
@@ -121,7 +147,7 @@ impl Chat {
             )
             .chain(self.config.llm_providers.values().filter_map(|provider| {
                 let literal = provider.api_key.as_deref()?.trim();
-                literal_source(literal, &[]).map(str::to_string)
+                literal_source(literal, None, &[]).map(str::to_string)
             }))
             .collect();
         vars.sort();
@@ -129,49 +155,210 @@ impl Chat {
         vars
     }
 
-    /// The configuration a turn on `model` runs with: the gateway's, with the provider's key
-    /// from a change since start-up; an error when that change removed the key it had.
+    /// The configuration a turn on `model` runs with: the gateway's, with the key changed since
+    /// start-up of the turn's provider and of each other route the agent loop may take (a
+    /// `provider:model` fallback, the cheap model); an error when a change removed the key the
+    /// turn's provider had. A route whose provider's key was removed is dropped: the agent loop
+    /// would send that key from the process environment. So is every route to a provider whose
+    /// entry, added here, was taken out again because it would move a model with no provider
+    /// part or become the entry the turn's build reads, unless the agent loop can find for it
+    /// only the turn's entry or, finding none, sends the process environment's key and that is
+    /// the one set here; and a cheap model whose own `api_key_env`, still named, holds here a
+    /// value the process environment does not. A route that reads an entry whose key is
+    /// already set here, the turn provider's first, leaves that key, and is dropped when its
+    /// own key differs; a later route to an entry taken out follows the first route to it. One
+    /// turn reads one copy of the keys.
     pub(super) fn turn_config(&self, model: &str) -> Result<Cow<'_, GatewayConfig>, String> {
-        let (provider, _) =
-            hermes_provider_runtime::resolve_provider_and_model(&self.config, model);
-        let entry = self.slug_entry(&provider);
+        let keys = self.keys.snapshot();
+        let resolve = |config: &GatewayConfig| {
+            hermes_provider_runtime::resolve_provider_and_model(config, model)
+        };
+        let (provider, _) = resolve(&self.config);
+        let runtime = hermes_provider_runtime::normalize_runtime_provider_name(&provider);
+        // The entry the turn's build reads.
+        let turn_entry = |config: &GatewayConfig| {
+            hermes_provider_runtime::active_llm_provider_entry(config, &provider, &runtime)
+                .map(|(name, _)| name.clone())
+        };
+        let mut config = Cow::Borrowed(&self.config);
+        // The entries whose key is set here, the turn provider's first. A route that reads one
+        // (`minimax-cn` reads `minimax`'s) leaves it: its variables, in another order, may give
+        // another region's key, and then the route is dropped.
+        let mut taken = vec![self
+            .slug_entry(&provider)
+            .map_or_else(|| provider.clone(), |(name, _)| name.clone())];
+        if let Some((name, key)) = self.changed_key(&keys, &provider)? {
+            set_key(config.to_mut(), name, key);
+        }
+        // A route with no provider part goes to the turn's provider.
+        let routes = self
+            .config
+            .fallback_models
+            .iter()
+            .chain(&self.config.fallback_model);
+        let routes = routes.filter_map(|route| {
+            let (named, named_model) = route.split_once(':')?;
+            let both = !named.trim().is_empty() && !named_model.trim().is_empty();
+            both.then_some((Some(route), named))
+        });
+        let cheap = self.config.smart_model_routing.cheap_model.as_ref();
+        let cheap = cheap
+            .and_then(|cheap| cheap.provider.as_deref())
+            .map(|p| (None, p));
+        // The entries whose routes were dropped: a later route to one has no entry either.
+        let mut dropped: Vec<String> = Vec::new();
+        // The entries taken out whose routes the turn's entry alone serves, with that entry.
+        let mut served: Vec<(String, String)> = Vec::new();
+        for (route, route_provider) in routes.chain(cheap) {
+            match self.changed_key(&keys, route_provider.trim()) {
+                Ok(None) => {}
+                // An entry added for a route must not move a model with no provider part, nor
+                // become the entry the turn's build reads (`kimi` for `kimi-coding-cn`, whose own
+                // entry is named in another case).
+                Ok(Some((name, key))) => {
+                    if dropped.contains(&name) {
+                        drop_route(config.to_mut(), route);
+                    } else if !taken.contains(&name) {
+                        let added = !config.llm_providers.contains_key(&name);
+                        set_key(config.to_mut(), name.clone(), key.clone());
+                        let moves = resolve(config.as_ref()).0 != provider;
+                        let read = turn_entry(config.as_ref()).as_ref() == Some(&name);
+                        if added && (moves || read) {
+                            config.to_mut().llm_providers.remove(&name);
+                            // The agent loop sends the key of an entry sharing the route's
+                            // canonical or profile id, or with none the process environment's
+                            // first. Another entry (`kimi-coding` for `kimi`) may hold a key
+                            // replaced since start-up; the turn's own (`google` for `gemini`)
+                            // holds the key this turn reads.
+                            let slug = route_provider.trim();
+                            let canonical = canonical_provider_id(slug);
+                            let profile = canonical_provider_profile_id(slug);
+                            let serving: Vec<&String> = config
+                                .llm_providers
+                                .keys()
+                                .filter(|n| {
+                                    canonical_provider_id(n) == canonical
+                                        || profile.is_some()
+                                            && canonical_provider_profile_id(n) == profile
+                                })
+                                .collect();
+                            let keep = match serving.as_slice() {
+                                [] => {
+                                    key_vars(slug).into_iter().flatten().find_map(env_value)
+                                        == Some(key)
+                                }
+                                [only] => {
+                                    let turns = turn_entry(config.as_ref()).as_ref() == Some(*only);
+                                    if turns {
+                                        served.push((name.clone(), (*only).clone()));
+                                    }
+                                    turns
+                                }
+                                _ => false,
+                            };
+                            if !keep {
+                                drop_route(config.to_mut(), route);
+                                dropped.push(name.clone());
+                            }
+                        }
+                        taken.push(name.clone());
+                    } else if config
+                        .llm_providers
+                        .get(&name)
+                        .is_some_and(|c| c.api_key.as_deref() != Some(key.as_str()))
+                    {
+                        // The route's entry holds a key set here first: with another key
+                        // (`minimax`'s for a `minimax-cn` route), the route would send that one.
+                        // A route whose entry was taken out follows the first route to it.
+                        drop_route(config.to_mut(), route);
+                    }
+                    if route.is_none() {
+                        let reads = served.iter().find(|(added, _)| *added == name);
+                        let reads = reads.map_or(&name, |(_, entry)| entry);
+                        Self::cheap_reads_entry(&keys, &mut config, reads);
+                    }
+                }
+                Err(_) => drop_route(config.to_mut(), route),
+            }
+        }
+        // A cheap model's own `api_key_env`, still named, whose value here is not the process
+        // environment's: the agent loop would send the environment's, or a removed key.
+        let cheap = config.smart_model_routing.cheap_model.as_ref();
+        let stale = cheap
+            .and_then(|cheap| cheap.api_key_env.as_deref())
+            .map(str::trim)
+            .is_some_and(|var| keys.value(var) != env_value(var));
+        if stale {
+            config.to_mut().smart_model_routing.cheap_model = None;
+        }
+        Ok(config)
+    }
+
+    /// Clears the cheap model's own `api_key_env`, which the agent loop reads from the process
+    /// environment before the entry, when it names a variable changed since start-up whose key
+    /// the entry `name` it reads now holds.
+    fn cheap_reads_entry(keys: &Keys, config: &mut Cow<'_, GatewayConfig>, name: &str) {
+        let cheap = config.smart_model_routing.cheap_model.as_ref();
+        let var = cheap
+            .and_then(|c| c.api_key_env.as_deref())
+            .map_or("", str::trim);
+        let held = config
+            .llm_providers
+            .get(name)
+            .and_then(|c| c.api_key.as_deref());
+        let clear = keys.changed(var)
+            && keys
+                .value(var)
+                .is_some_and(|key| held == Some(key.as_str()));
+        if clear {
+            if let Some(cheap) = config.to_mut().smart_model_routing.cheap_model.as_mut() {
+                cheap.api_key_env = None;
+            }
+        }
+    }
+
+    /// A change since start-up to `provider`'s key: the entry a turn's build reads and the key
+    /// now, `None` when no change applies, or an error when the change removed the key it had.
+    fn changed_key(&self, keys: &Keys, provider: &str) -> Result<Option<(String, String)>, String> {
+        let entry = self.slug_entry(provider);
         let mut vars: Vec<&str> = entry
             .and_then(|(_, c)| c.api_key_env.as_deref())
             .map(str::trim)
             .filter(|var| !var.is_empty())
             .into_iter()
-            .chain(key_vars(&provider).unwrap_or_default().iter().copied())
+            .chain(key_vars(provider).into_iter().flatten())
             .collect();
         // A key in `config.yaml` that start-up took from a variable follows that variable;
-        // one written out comes first, as the provider build reads it.
+        // one written out comes first, as the provider build reads it. The build reads a whole
+        // `${VAR}` at each turn and, with `VAR` unset, the other variables.
         let literal = entry
             .and_then(|(_, c)| c.api_key.as_deref())
             .map(str::trim)
             .unwrap_or("");
         if !literal.is_empty() {
-            match literal_source(literal, &vars) {
+            match literal_source(
+                literal,
+                entry.and_then(|(name, _)| keys.config_key(name)),
+                &vars,
+            ) {
+                Some(var) if reference(literal).is_some() => vars.insert(0, var),
                 Some(var) => vars = vec![var],
-                None => return Ok(Cow::Borrowed(&self.config)),
+                None => return Ok(None),
             }
         }
-        if !vars.iter().any(|var| self.keys.changed(var)) {
-            return Ok(Cow::Borrowed(&self.config));
+        if !vars.iter().any(|var| keys.changed(var)) {
+            return Ok(None);
         }
-        let Some(key) = vars.iter().find_map(|var| self.keys.value(var)) else {
+        let Some(key) = vars.iter().find_map(|var| keys.value(var)) else {
             if vars.iter().any(|var| std::env::var_os(var).is_some()) {
                 return Err(format!(
                     "No API key for provider '{provider}': it was disconnected."
                 ));
             }
-            return Ok(Cow::Borrowed(&self.config));
+            return Ok(None);
         };
-        let mut config = self.config.clone();
-        let name = entry.map_or_else(|| provider.clone(), |(name, _)| name.clone());
-        let slot = config.llm_providers.entry(name).or_insert_with(|| {
-            serde_json::from_value(json!({})).expect("every provider field has a default")
-        });
-        slot.api_key = Some(key);
-        Ok(Cow::Owned(config))
+        let name = entry.map_or_else(|| provider.to_string(), |(name, _)| name.clone());
+        Ok(Some((name, key)))
     }
 
     /// `model.options`: `{providers, model, provider}`.
@@ -197,25 +384,29 @@ impl Chat {
         )
     }
 
-    /// A known provider's key variables, first to last: the `${VAR}` its configured `api_key`
-    /// still holds, the `key_env` it is configured with, then its own; `None` for a provider
-    /// this gateway does not know.
+    /// A known provider's key variables, first to last: the variable its configured `api_key`
+    /// comes from ([`literal_source`]), the `key_env` it is configured with, then its own;
+    /// `None` for a provider this gateway does not know.
     fn slug_key_vars(&self, slug: &str) -> Option<Vec<&str>> {
         let known = key_vars(slug)?;
-        let configured = self.slug_entry(slug).into_iter().flat_map(|(_, c)| {
-            let reference = c
-                .api_key
-                .as_deref()
-                .and_then(|literal| literal_source(literal.trim(), &[]));
-            // An empty `${}` stays, to be refused as no variable name.
-            reference.into_iter().chain(
-                c.api_key_env
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|var| !var.is_empty()),
-            )
+        let entry = self.slug_entry(slug);
+        let mut vars: Vec<&str> = entry
+            .and_then(|(_, c)| c.api_key_env.as_deref())
+            .map(str::trim)
+            .filter(|var| !var.is_empty())
+            .into_iter()
+            .chain(known)
+            .collect();
+        // A key that expanded to nothing comes from the provider's own variables, as a turn
+        // reads it. An empty `${}` stays, to be refused as no variable name.
+        let source = entry.and_then(|(name, c)| {
+            let literal = c.api_key.as_deref().map(str::trim);
+            let literal = literal.filter(|literal| !literal.is_empty())?;
+            literal_source(literal, self.keys.config_key(name), &vars)
         });
-        let mut vars: Vec<&str> = configured.chain(known.iter().copied()).collect();
+        if let Some(var) = source {
+            vars.insert(0, var);
+        }
         let mut seen = std::collections::HashSet::new();
         vars.retain(|var| seen.insert(*var));
         Some(vars)
@@ -238,20 +429,83 @@ impl Chat {
                 ),
             ));
         }
-        let written_out = self.slug_entry(slug).into_iter().any(|(_, c)| {
-            let literal = c.api_key.as_deref().map_or("", str::trim);
-            !literal.is_empty() && literal_source(literal, &vars) != Some(var)
-        });
-        if written_out {
+        // A pin on any of the provider's variables refuses a save, as it refuses a disconnect.
+        self.refuse_overridden(slug, &vars)?;
+        Ok(var)
+    }
+
+    /// Refuses a change to `slug`'s key variables `vars` when the administrator pinned any of
+    /// them in the managed `.env`, which start-up reads last, or when the key is set outside
+    /// them: written out in `config.yaml` or taken from another variable.
+    fn refuse_overridden(&self, slug: &str, vars: &[&str]) -> Result<(), RpcError> {
+        // Missing, it pins nothing. Present but unreadable (no permission, not UTF-8, a folder),
+        // what it pins is unknown: refuse rather than risk a change it would override. Likewise a
+        // managed `config.yaml` naming a provider that start-up skipped, whose key is back once it
+        // is repaired. Each key is compared as the file writes it, so a written-out value equal to
+        // a variable's is not read as that variable.
+        let managed = hermes_config::managed_scope_dir();
+        let (managed_keys, texts) = match &managed {
+            Some(dir) => (
+                managed_config_keys(dir, self.keys.managed_config_skipped).ok_or((
+                    CONFIGURED_IN_FILE,
+                    "the administrator's managed config.yaml cannot be loaded or was not loaded \
+                     at start-up: keys cannot be changed here"
+                        .to_string(),
+                ))?,
+                config_keys(dir),
+            ),
+            None => Default::default(),
+        };
+        // The managed `config.yaml` as it now stands, not as start-up applied it: a key it has
+        // gained since takes over at the next restart. Any entry a turn may pick for `slug` counts.
+        let trimmed = slug.trim();
+        let runtime = hermes_provider_runtime::normalize_runtime_provider_name(trimmed);
+        if managed_keys.iter().any(|(name, key, env)| {
+            (name.eq_ignore_ascii_case(trimmed) || name.eq_ignore_ascii_case(&runtime))
+                && (sets_key(key, texts.get(name).map(String::as_str), vars)
+                    || env.as_deref().is_some_and(|env| !vars.contains(&env)))
+        }) {
             return Err((
                 CONFIGURED_IN_FILE,
                 format!(
-                    "config.yaml sets the key for {slug} (written out or from another variable): \
-                     change it there"
+                    "the administrator's managed config.yaml sets the key for {slug}: it cannot be \
+                     changed here"
                 ),
             ));
         }
-        Ok(var)
+        let pinned = managed
+            .map(|dir| {
+                env_file_values(&dir).ok_or((
+                    CONFIGURED_IN_FILE,
+                    "the administrator's managed .env cannot be read: keys cannot be changed here"
+                        .to_string(),
+                ))
+            })
+            .transpose()?
+            .unwrap_or_default();
+        if let Some(var) = vars
+            .iter()
+            .find(|var| pinned.contains_key(&env_name_key(var)))
+        {
+            return Err((
+                CONFIGURED_IN_FILE,
+                format!("the administrator's managed .env sets {var}: it cannot be changed here"),
+            ));
+        }
+        let overridden = self.slug_entry(slug).into_iter().any(|(name, c)| {
+            let literal = c.api_key.as_deref().map_or("", str::trim);
+            sets_key(literal, self.keys.config_key(name), vars)
+        });
+        if overridden {
+            return Err((
+                CONFIGURED_IN_FILE,
+                format!(
+                    "the key for {slug} is set outside this profile's .env (config.yaml, a \
+                     managed file or another environment variable)"
+                ),
+            ));
+        }
+        Ok(())
     }
 
     /// The picker's row of the entry a save wrote to, else of the slug sent, as upstream answers;
@@ -277,8 +531,8 @@ impl Chat {
     /// `model.save_key {slug, api_key}`: the key goes into this home's `.env` and the next
     /// turns; answers the provider's refreshed row. Refused before anything is written: a key
     /// that a `.env` file would not read back as itself, a key variable from `config.yaml` that
-    /// is not a variable name, and a provider whose key `config.yaml` writes out (it would win
-    /// over the saved one).
+    /// is not a variable name, a provider any of whose key variables the managed `.env` pins,
+    /// and a key set outside them (in `config.yaml` or another variable, which would win).
     fn save_key(&self, slug: &str, key: &str) -> Result<Value, RpcError> {
         if slug.is_empty() || key.is_empty() {
             return Err((REQUIRED, "slug and api_key are required".into()));
@@ -306,21 +560,24 @@ impl Chat {
     }
 
     /// `model.disconnect {slug}`: removes every key variable of the provider from this home's
-    /// `.env` and from the next turns.
+    /// `.env` and from the next turns. Refused before anything is written when the managed
+    /// `.env` pins one or `config.yaml` sets the key, which would keep the provider live.
     fn disconnect_provider(&self, slug: &str) -> Result<Value, RpcError> {
         if slug.is_empty() {
             return Err((REQUIRED, "slug is required".into()));
         }
-        let path = self.home.join(".env");
-        let mut cleared = false;
-        let _write = env_write();
         // A name the writer refuses was never saved.
-        for var in self
+        let vars: Vec<&str> = self
             .slug_key_vars(slug)
             .unwrap_or_default()
             .into_iter()
             .filter(|var| env_name_writable(var))
-        {
+            .collect();
+        self.refuse_overridden(slug, &vars)?;
+        let path = self.home.join(".env");
+        let mut cleared = false;
+        let _write = env_write();
+        for var in vars {
             let in_file = set_env_file_value(&path, var, None).map_err(|_| {
                 (
                     DISCONNECT_FAILED,

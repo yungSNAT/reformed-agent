@@ -335,13 +335,6 @@
     {
       "classification": "intentional_divergence",
       "owner": "sheawinkler",
-      "path": "plugins/dashboard_auth/self_hosted/__init__.py",
-      "rationale": "Self-hosted dashboard OIDC remains a Python dashboard-auth plugin reference in this Rust-first repo; the shipped Rust runtime does not load Python dashboard auth providers, and existing Rust auth surfaces are CLI/MCP/HTTP/gateway credential and bearer-token paths.",
-      "ticket": 25
-    },
-    {
-      "classification": "intentional_divergence",
-      "owner": "sheawinkler",
       "path": "plugins/disk-cleanup",
       "rationale": "Ultra supersedes the upstream Python disk-cleanup plugin with Rust-native cleanup in crates/hermes-tools/src/tools/disk_cleanup.rs, including safe path scope, cron/output-only cleanup categorization, tracked.json persistence, quick/dry-run/status handling, registry post-tool auto-tracking, TUI session-end quick cleanup, and the /disk-cleanup command.",
       "ticket": 25
@@ -667,27 +660,6 @@
     {
       "classification": "intentional_divergence",
       "owner": "sheawinkler",
-      "path": "plugins/memory/hindsight/README.md",
-      "rationale": "Hindsight is implemented as a Rust MemoryProviderPlugin with retain, recall, reflect, config loading, auto-recall, auto-retain, session switching, and focused Rust tests; local docs intentionally describe Ultra's Rust local-external/cloud contract instead of Python embedded daemon management.",
-      "ticket": 25
-    },
-    {
-      "classification": "intentional_divergence",
-      "owner": "sheawinkler",
-      "path": "plugins/memory/hindsight/__init__.py",
-      "rationale": "Ultra keeps stdlib asyncio/getpass fallbacks so Hindsight remains importable in the Rust-first tree without upstream-only agent.async_utils or hermes_cli.secret_prompt source modules.",
-      "ticket": 304
-    },
-    {
-      "classification": "intentional_divergence",
-      "owner": "sheawinkler",
-      "path": "plugins/memory/hindsight/plugin.yaml",
-      "rationale": "Hindsight plugin metadata is reference catalog material; Rust Hindsight MemoryProviderPlugin implements config, auto-recall, auto-retain, session switching, retention, reflection, and focused provider tests.",
-      "ticket": 25
-    },
-    {
-      "classification": "intentional_divergence",
-      "owner": "sheawinkler",
       "path": "plugins/memory/holographic/__init__.py",
       "rationale": "Holographic memory behavior is owned by the Rust memory provider implementation and tests; the Python module remains reference-only in the Rust-only runtime.",
       "ticket": 25
@@ -831,6 +803,13 @@
       "path": "plugins/model-providers",
       "rationale": "Model-provider plugin differences affect runtime provider compatibility.",
       "ticket": 25
+    },
+    {
+      "classification": "policy_only",
+      "owner": "yungSNAT",
+      "path": "plugins/model-providers/README.md",
+      "rationale": "Documentation for writing Python model-provider plugins; upstream updated the example path from plugins/model-providers/gemini/__init__.py to plugins/model-providers/google/api_key.py. The Rust runtime does not load Python model-provider plugins.",
+      "ticket": 3524
     },
     {
       "classification": "policy_only",

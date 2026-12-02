@@ -9,7 +9,7 @@
 
 <div align="center">
 
-[![CI](https://github.com/yungSNAT/reformed-agent/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yungSNAT/reformed-agent/actions/workflows/ci.yml?query=branch%3Amain) [![Codecov](https://codecov.io/gh/yungSNAT/reformed-agent/branch/main/graph/badge.svg)](https://app.codecov.io/gh/yungSNAT/reformed-agent/tree/main) [![Audit](https://github.com/yungSNAT/reformed-agent/actions/workflows/audit.yml/badge.svg?branch=main)](https://github.com/yungSNAT/reformed-agent/actions/workflows/audit.yml?query=branch%3Amain) [![SonarCloud](https://sonarcloud.io/api/project_badges/measure?project=yungSNAT_reformed-agent&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=yungSNAT_reformed-agent)<br>
+[![CI](https://github.com/yungSNAT/reformed-agent/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/yungSNAT/reformed-agent/actions/workflows/ci.yml?query=branch%3Amain) [![Codecov](https://codecov.io/gh/yungSNAT/reformed-agent/branch/main/graph/badge.svg)](https://app.codecov.io/gh/yungSNAT/reformed-agent/tree/main) [![Audit](https://github.com/yungSNAT/reformed-agent/actions/workflows/audit.yml/badge.svg?branch=main)](https://github.com/yungSNAT/reformed-agent/actions/workflows/audit.yml?query=branch%3Amain) [![SonarCloud](https://sonarcloud.io/api/project_badges/measure?project=yungSNAT_reformed-agent&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=yungSNAT_reformed-agent)<br> [![VirusTotal lookup](.github/assets/badges/virustotal.svg)](https://www.virustotal.com/gui/home/search)
 [![rust: 1.99.1](.github/assets/badges/rust.svg)](rust-toolchain.toml) [![licence: MIT (fork contributions)](.github/assets/badges/licence.svg)](#licence) [![fork of: hermes-agent-ultra](.github/assets/badges/fork-of.svg)](https://github.com/sheawinkler/hermes-agent-ultra)
 
 [![CodeQL](https://github.com/yungSNAT/reformed-agent/actions/workflows/github-code-scanning/codeql/badge.svg?branch=main)](https://github.com/yungSNAT/reformed-agent/actions/workflows/github-code-scanning/codeql) [![OpenSSF Scorecard](https://img.shields.io/ossf-scorecard/github.com/yungSNAT/reformed-agent?label=Scorecard&labelColor=000000&style=flat)](https://scorecard.dev/viewer/?uri=github.com/yungSNAT/reformed-agent)
@@ -109,13 +109,28 @@ One-shot query:
 hermes-ultra chat --query "summarize this repository"
 ```
 
+A one-shot run (`-z "<prompt>"` or `chat --query`) can be capped for that run alone. `--max-turns <N>` overrides `max_turns`, `HERMES_MAX_TURNS` and `HERMES_MAX_TURNS_UNLIMITED`; `--max-cost <USD>` overrides `agent.max_session_cost_usd` and must be 0 or a positive number. 0 lifts either limit for the run (config takes 0 for the cost cap, not for `max_turns`). A command run without a query and slash commands such as `-z "/init"` refuse the flags. When a flag's limit stops the run, the reply so far is still printed and stderr names the limit:
+
+```bash
+hermes-ultra -z "fix the failing test" --max-turns 20 --max-cost 0.50
+```
+
+| Exit code | One-shot outcome |
+| --- | --- |
+| 0 | Finished, or stopped by a limit set only in config (a cost stop prints the guard's note on stderr) |
+| 1 | Error; the flags outside a query run, on a slash command or on a `-z` run under `HERMES_ONESHOT_APP_RUNTIME` or `HERMES_QUORUM_AUTO_ARM`, which they do not cover; or `--max-cost` on a run whose estimated spend stayed $0 (no usage or price reported, or a $0 price), which it could not stop, even when `--max-turns` also stopped it (an interrupted run excepted) |
+| 2 | Usage error, such as `--max-cost NaN` |
+| 3 | Stopped by `--max-turns` or `--max-cost`, also when the reply that crossed the cost cap was the complete final answer |
+
+The cost cap is an estimate from each reply's reported usage and the model's listed price. It is checked after each reply, so spend can pass it by up to one reply; the reply that crosses it is kept and its text, if any, is printed, and the exit code is 3 even when that reply was the complete final answer (stdout then holds the whole answer). A reply with no usage or no listed price counts as $0, so a run that moves to such a model part way can pass the cap. At 80% of the cap the run switches to the first fallback model (`fallback_model`, `fallback_models` or `HERMES_FALLBACK_MODELS`), or to `openai:gpt-4o-mini` on OpenAI when none is set. A `--max-turns` stop asks the model for a summary in one more request, which the cost cap does not count. The summary request after a tool-loop guard stop (tool calls failing turn after turn) is not counted either; it cannot follow a cost stop, so spend still passes the cap by at most one reply. A query run the flags accept starts no sub-agent: `delegate_task` returns a pending request and spends nothing. Either flag also turns off, for that run, the end-of-run memory and skill review and the running of cron jobs (due jobs and the `cronjob` tool's `run`, which is refused), as each runs its own loop, which the limits would not count. A slash command (such as `/init` or a skill command) and a `-z` run under `HERMES_ONESHOT_APP_RUNTIME` or `HERMES_QUORUM_AUTO_ARM` run in the app runtime, which can start one, so the flags refuse both. Requests a tool makes itself (`vision_analyze`, `video_analyze`, `browser_vision`, `image_generate`, `video_generate`, `text_to_speech`, `tts_premium`, `web_search`, `web_extract`, `web_crawl`, `session_search` summaries and `mixture_of_agents`) are not counted by either flag.
+
 Gateway mode, in the foreground. Without chat platforms the gateway serves only cron jobs and HTTP webhooks; `hermes-ultra gateway setup` enables platforms:
 
 ```bash
 hermes-ultra gateway run
 ```
 
-On Linux and macOS, `gateway run` also serves [Hermes Desktop](https://github.com/NousResearch/hermes-agent/tree/v0.23.2/apps/desktop)'s local mode: the desktop starts and finds the local gateway, then chats over its session protocol (`hermes-gateway-v1`): new sessions, prompts with streamed replies and reopening a saved session. Turns run without tools, and a prompt sent whilst a turn runs is refused rather than queued. `gateway run` holds `gateway.lock` in the Hermes home, so a second `gateway run` for the same home exits at start-up. It listens on one 127.0.0.1 port, answers the desktop on `gateway.sock` (mode 0600) and writes `gateway_state.json`. SIGTERM stops it as Ctrl+C does. The desktop starts it with `hermes gateway ensure --json`. Local mode is off, with a warning, in a home too deep for a socket path or where `gateway.lock` cannot be locked safely (some network file systems). Creating, renaming and deleting profiles from the desktop is not served yet.
+On Linux and macOS, `gateway run` also serves [Hermes Desktop](https://github.com/NousResearch/hermes-agent/tree/v0.23.5/apps/desktop)'s local mode: the desktop starts and finds the local gateway, then chats over its session protocol (`hermes-gateway-v1`): new sessions, prompts with streamed replies and reopening a saved session. Turns run without tools, and a prompt sent whilst a turn runs is refused rather than queued. `gateway run` holds `gateway.lock` in the Hermes home, so a second `gateway run` for the same home exits at start-up. It listens on one 127.0.0.1 port, answers the desktop on `gateway.sock` (mode 0600) and writes `gateway_state.json`. SIGTERM stops it as Ctrl+C does. The desktop starts it with `hermes gateway ensure --json`. Local mode is off, with a warning, in a home too deep for a socket path or where `gateway.lock` cannot be locked safely (some network file systems). Creating, renaming and deleting profiles from the desktop is not served yet.
 
 Deep diagnostics bundle:
 
@@ -188,7 +203,7 @@ What Reformed has against [Hermes Agent v0.23.1](https://github.com/NousResearch
 | Documentation | This README and the guides under [Documentation](#documentation), in the repository; no published site | A site at [hermes-agent.nousresearch.com/docs](https://hermes-agent.nousresearch.com/docs/) |
 | Licence | MIT for the fork's contributions ([LICENSE](./LICENSE)) | MIT ([LICENSE](https://github.com/NousResearch/hermes-agent/blob/v0.23.1/LICENSE)) |
 
-Slash-command and surface parity is measured against upstream v0.23.2, the pinned revision; see [Status](#status).
+Slash-command and surface parity is measured against upstream v0.23.5, the pinned revision; see [Status](#status).
 
 ## Against OpenClaw
 
