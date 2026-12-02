@@ -86,6 +86,45 @@ fn read_file_refuses_nt_reparse_and_over_limit_symlinks_before_backend_io() {
     assert_eq!(calls, 0);
 }
 
+#[cfg(unix)]
+#[test]
+fn read_file_refuses_over_limit_dotdot_symlinks_via_tilde_and_terminal_cwd() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let home = tmp.path().join("home");
+    let cwd = tmp.path().join("cwd");
+    for base in [&home, &cwd] {
+        std::fs::create_dir_all(base.join("real")).expect("real dir");
+        touch(&base.join("public.txt"));
+    }
+
+    let make_chain = |base: &Path, prefix: &str| {
+        let mut next = base.join("real");
+        for idx in 1..=65 {
+            let link = base.join(format!("{prefix}{idx}"));
+            std::os::unix::fs::symlink(&next, &link).expect("chain symlink");
+            next = link;
+        }
+    };
+    make_chain(&home, "dir");
+    make_chain(&cwd, "rel");
+
+    let env = [
+        ("TERMINAL_ENV", None),
+        ("HOME", Some(home.as_path())),
+        ("USERPROFILE", Some(home.as_path())),
+        ("TERMINAL_CWD", Some(cwd.as_path())),
+    ];
+    for candidate in ["~/dir65/../public.txt", "rel65/../public.txt"] {
+        let (result, calls) = run_read(&env, candidate);
+        let err = result.expect_err(&format!("{candidate} must be refused"));
+        assert!(
+            err.to_string().contains("symlink resolution limit"),
+            "{candidate}: {err}"
+        );
+        assert_eq!(calls, 0, "{candidate} touched backend");
+    }
+}
+
 #[cfg(windows)]
 fn loopback_share_paths(path: &Path) -> (String, String) {
     let canonical = std::fs::canonicalize(path).expect("canonical path");

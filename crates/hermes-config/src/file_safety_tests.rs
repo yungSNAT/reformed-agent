@@ -408,6 +408,12 @@ fn symlink_loops_and_parent_escapes_from_protected_links_terminate_cleanly() {
     std::os::unix::fs::symlink(&loop_b, &loop_a).expect("loop a");
     std::os::unix::fs::symlink(&loop_a, &loop_b).expect("loop b");
     allowed(&fx, &loop_a);
+    let loop_home = loop_a.join("..").join("hermes");
+    assert!(!resolve_for(&loop_home, false).as_os_str().is_empty());
+    let loop_guard = ReadSafetyGuard::for_home(&loop_home, false, false);
+    assert!(loop_guard
+        .read_block_error(&loop_home.join("auth.json"))
+        .is_some());
 
     std::fs::create_dir_all(fx.home.join("vault")).expect("vault");
     touch(&fx.home.join("vault-notes.md"));
@@ -454,6 +460,13 @@ fn refuses_symlink_chains_at_and_beyond_64_hops_without_canonicalize() {
         Some(&PathBuf::from(r"\Device\Mup\attacker\share\file"))
     );
     assert!(blocked(&fx, &over_mup).contains("NT or device namespace"));
+
+    let dot_home = build_chain("dot65", 65, &fx.outside)
+        .join("..")
+        .join("hermes");
+    assert!(!resolve_for(&dot_home, false).as_os_str().is_empty());
+    let dot_guard = ReadSafetyGuard::for_home(&dot_home, false, false);
+    assert!(dot_guard.read_block_error(&dot_home).is_some());
 }
 
 #[test]

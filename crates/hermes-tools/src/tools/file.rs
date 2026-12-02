@@ -384,6 +384,7 @@ fn check_read_path_access(path: &str, is_local: bool) -> Result<(), ToolError> {
                 "Access denied: '{path}' cannot be verified across home directories"
             )));
         };
+        check_single_read_target(&resolved, &guard, &safety, path)?;
         for hop in hermes_config::file_safety::resolve_path_chain(&resolved) {
             check_single_read_target(&hop, &guard, &safety, path)?;
         }

@@ -3,7 +3,7 @@
 //! `raise_if_read_blocked` wraps. It checks paths only, so it is defence in depth:
 //! the terminal tool can still read these files.
 
-use std::path::{Path, PathBuf, MAIN_SEPARATOR};
+use std::path::{Path, PathBuf};
 
 #[path = "file_safety_path.rs"]
 mod path_guard;
@@ -168,7 +168,11 @@ impl ReadSafetyGuard {
         let (candidates, hit_hop_limit) = resolve_path_chain_for(&local, self.windows);
         let matches_bases = |bases: &[String]| {
             candidates.iter().any(|candidate| {
-                matches_any_base(&deny_key(candidate, self.windows, self.fold_case), bases)
+                matches_any_base(
+                    &deny_key(candidate, self.windows, self.fold_case),
+                    bases,
+                    self.windows,
+                )
             })
         };
         let reason = if is_device_path(&normalize_path_lexical(&local))
@@ -203,8 +207,8 @@ impl ReadSafetyGuard {
             return true;
         }
         let target = deny_key(resolved_entry, self.windows, self.fold_case);
-        matches_any_base(&target, &self.hub_bases)
-            || matches_any_base(&target, &self.credential_bases)
+        matches_any_base(&target, &self.hub_bases, self.windows)
+            || matches_any_base(&target, &self.credential_bases, self.windows)
             || (!is_dir && is_project_env_name(resolved_entry))
             || is_nt_namespace_or_remote_unc(&resolved_entry.to_string_lossy(), self.windows)
     }
@@ -228,12 +232,13 @@ fn read_block_error_in(
     ReadSafetyGuard::for_home(hermes_home, windows, fold_case).read_block_error(path)
 }
 
-fn matches_any_base(target: &str, bases: &[String]) -> bool {
+fn matches_any_base(target: &str, bases: &[String], windows: bool) -> bool {
+    let sep = if windows { '\\' } else { '/' };
     bases.iter().any(|base| {
         target == base
             || target
                 .strip_prefix(base.as_str())
-                .is_some_and(|rest| rest.starts_with(MAIN_SEPARATOR))
+                .is_some_and(|rest| rest.starts_with(sep))
     })
 }
 

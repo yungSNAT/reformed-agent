@@ -210,7 +210,12 @@ pub(super) fn resolve_chain_from(mut current: PathBuf, windows: bool) -> (Vec<Pa
                                 current = next;
                                 continue 'outer;
                             }
-                            Err(hit_limit) => return (visited, hit_limit),
+                            Err(hit_limit) => {
+                                if visited.is_empty() {
+                                    visited.push(current);
+                                }
+                                return (visited, hit_limit);
+                            }
                         }
                     }
                     if let Ok(real) = std::fs::canonicalize(&resolved) {

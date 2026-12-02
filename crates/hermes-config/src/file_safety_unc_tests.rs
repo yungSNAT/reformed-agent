@@ -271,6 +271,20 @@ fn refuses_loopback_unc_canonical_entries_and_remote_unc_paths() {
         Path::new(r"\\?\UNC\localhost\C$\home\.hermes\SOUL.md"),
         false
     ));
+    assert!(
+        !guard.is_resolved_entry_blocked(Path::new(r"c:\home\.hermes\skills\.hub-other"), false)
+    );
+
+    let unix_guard = ReadSafetyGuard {
+        windows: false,
+        fold_case: false,
+        hub_bases: vec![],
+        credential_bases: vec!["/home/.hermes/vault".into()],
+    };
+    assert!(
+        unix_guard.is_resolved_entry_blocked(Path::new("/home/.hermes/vault/secret.txt"), false)
+    );
+    assert!(!unix_guard.is_resolved_entry_blocked(Path::new("/home/.hermes/vault-notes.md"), false));
 
     for raw in [
         r"\\?\UNC\attacker\share\file",
