@@ -103,15 +103,15 @@ pub(in crate::chat::host) async fn complete_path(req: Request) -> Result<Value, 
     }
     tokio::task::yield_now().await;
     let permit = COMPLETE_GATE.try_acquire(req.conn.id)?;
-    let root = open_cwd()?;
     let cancel = Arc::new(AtomicBool::new(false));
     let _guard = CancelOnDrop(Arc::clone(&cancel));
-    let items = tokio::task::spawn_blocking(move || {
+    let items = tokio::task::spawn_blocking(move || -> Result<Vec<Value>, RpcError> {
         let _permit = permit;
-        items_in_cancellable(root.as_fd(), &word, &cancel)
+        let root = open_cwd()?;
+        Ok(items_in_cancellable(root.as_fd(), &word, &cancel))
     })
     .await
-    .unwrap_or_default();
+    .unwrap_or(Ok(Vec::new()))?;
     Ok(json!({"items": items}))
 }
 

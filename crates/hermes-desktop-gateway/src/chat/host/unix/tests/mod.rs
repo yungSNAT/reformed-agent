@@ -16,6 +16,7 @@ use super::{allowed, run_cli};
 use crate::chat::Chat;
 
 mod edge;
+mod redact;
 mod redact_polling;
 mod security;
 

@@ -1,0 +1,221 @@
+use std::pin::Pin;
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use tokio::io::{AsyncRead, AsyncWriteExt, ReadBuf};
+use tokio::sync::watch;
+
+use super::super::redact::{read_capped, utf8_floor, RedactedCapture};
+
+struct ErrReader;
+
+impl AsyncRead for ErrReader {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        _buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Err(std::io::Error::other("broken pipe")))
+    }
+}
+
+#[tokio::test]
+async fn redacted_capture_masks_secret_spanning_8kib_chunk_boundary() {
+    let (mut writer, reader) = tokio::io::duplex(4096);
+    let (_stop, stopped) = watch::channel(());
+    let task = tokio::spawn(read_capped(Some(reader), stopped));
+    let prefix = format!("{} ", "safe ".repeat(1636));
+    writer.write_all(prefix.as_bytes()).await.unwrap();
+    writer.write_all(b"sk-proj-abc123").await.unwrap();
+    writer.write_all(b"def456ghi789jkl012 ok\n").await.unwrap();
+    drop(writer);
+    let out = task.await.unwrap();
+    assert!(!out.contains("abc123def456"), "{out}");
+    assert!(out.contains("sk-pro"), "{out}");
+    assert!(!out.contains("[output truncated]"), "{out}");
+}
+
+#[tokio::test]
+async fn redacted_capture_drops_partial_secret_at_read_cap_truncation() {
+    let (mut writer, reader) = tokio::io::duplex(16 * 1024);
+    let (_stop, stopped) = watch::channel(());
+    let task = tokio::spawn(read_capped(Some(reader), stopped));
+    let line = b"safe output line\n";
+    let pad = ((1 << 20) - 24) / line.len();
+    for _ in 0..pad {
+        writer.write_all(line).await.unwrap();
+    }
+    let rem = ((1 << 20) - 24) - pad * line.len();
+    writer.write_all(&vec![b' '; rem]).await.unwrap();
+    writer
+        .write_all(b"https://user:supersecret@example.com/path\n")
+        .await
+        .unwrap();
+    drop(writer);
+    let out = task.await.unwrap();
+    assert!(!out.contains("supersecret"), "{out}");
+    assert!(out.contains("safe output line"), "{out}");
+    assert!(out.ends_with("\n[output truncated]"), "{out}");
+}
+
+#[tokio::test]
+async fn redacted_capture_drops_partial_secret_at_drain_cutoff() {
+    let (mut writer, reader) = tokio::io::duplex(4096);
+    let (stop, stopped) = watch::channel(());
+    let task = tokio::spawn(read_capped(Some(reader), stopped));
+    for _ in 0..64 {
+        writer.write_all(b"safe output line\n").await.unwrap();
+    }
+    writer.write_all(b"password=mytopsecret").await.unwrap();
+    writer.flush().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    drop(stop);
+    let out = task.await.unwrap();
+    assert!(!out.contains("mytopsecret"), "{out}");
+    assert!(out.contains("safe output line"), "{out}");
+    assert!(out.ends_with("\n[output truncated]"), "{out}");
+}
+
+#[test]
+fn redacted_capture_drops_overlap_and_unsafe_truncation_fragments() {
+    let mut cap = RedactedCapture::with_cap(1000);
+    assert!(cap.push(&vec![b'a'; 1100]));
+    let out = cap.finish(true);
+    assert!(out.starts_with(&"a".repeat(488)));
+    assert!(out.ends_with("\n[output truncated]"));
+    assert!(out.len() < 600);
+
+    let mut unsafe_only = RedactedCapture::with_cap(600);
+    let mut payload = b"password = ".to_vec();
+    payload.extend_from_slice(&vec![b'z'; 700]);
+    assert!(unsafe_only.push(&payload));
+    assert_eq!(unsafe_only.finish(true), "\n[output truncated]");
+}
+
+#[tokio::test]
+async fn read_capped_marks_stream_error_and_small_pem_boundaries() {
+    let (_stop, stopped) = watch::channel(());
+    assert_eq!(
+        read_capped(Some(ErrReader), stopped).await,
+        "\n[output truncated]"
+    );
+
+    let begin = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
+    let end = ["-----END ", "PRIVATE KEY-----"].concat();
+    let mut closed_pem = RedactedCapture::new();
+    let pem = format!(
+        "safe\n{begin}\n{}\n{end}\n{}",
+        "A".repeat(4500),
+        "x\n".repeat(2100)
+    );
+    assert!(!closed_pem.push(pem.as_bytes()));
+    let out = closed_pem.finish(false);
+    assert!(out.contains("[REDACTED PRIVATE KEY]"), "{out}");
+    assert!(!out.contains("AAAA"), "{out}");
+
+    let mut unclosed = RedactedCapture::new();
+    let body = format!("{begin}\n{}", "secret_".repeat(100));
+    assert!(!unclosed.push(body.as_bytes()));
+    assert_eq!(unclosed.finish(true), "\n[output truncated]");
+}
+
+#[test]
+fn redacted_capture_handles_multi_chunk_pem_crossing_32kib() {
+    let begin = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
+    let end_open = ["-----END ", "PRI"].concat();
+    let end_close = "VATE KEY-----";
+    let mut cap = RedactedCapture::new();
+    assert!(!cap.push(format!("before {begin}\n").as_bytes()));
+    for _ in 0..10 {
+        assert!(!cap.push(format!("{}\n", "M".repeat(4000)).as_bytes()));
+    }
+    assert!(!cap.push(end_open.as_bytes()));
+    assert!(!cap.push(format!("{end_close}\nafter\n").as_bytes()));
+    let out = cap.finish(false);
+    assert_eq!(out, "before [REDACTED PRIVATE KEY]\nafter\n");
+
+    let mut unclosed = RedactedCapture::new();
+    assert!(!unclosed.push(format!("{begin}\n{}", "K".repeat(34_000)).as_bytes()));
+    let trunc = unclosed.finish(true);
+    assert_eq!(trunc, "[REDACTED PRIVATE KEY]\n[output truncated]");
+
+    let end = format!("{end_open}{end_close}");
+    let mut no_ws_prefix = RedactedCapture::new();
+    assert!(!no_ws_prefix.push(format!("id={begin}\n{}", "M".repeat(34_000)).as_bytes()));
+    assert!(!no_ws_prefix.push(format!("\n{end}\nafter\n").as_bytes()));
+    assert_eq!(
+        no_ws_prefix.finish(false),
+        "id=[REDACTED PRIVATE KEY]\nafter\n"
+    );
+
+    let cert_head = format!("-----BEGIN CERTIFICATE-----\n{}", "C".repeat(33_000));
+    let cert_tail = "\n-----END CERTIFICATE-----\n";
+    let mut cert_cap = RedactedCapture::new();
+    assert!(!cert_cap.push(cert_head.as_bytes()));
+    assert!(!cert_cap.push(cert_tail.as_bytes()));
+    assert_eq!(cert_cap.finish(false), format!("{cert_head}{cert_tail}"));
+}
+
+#[test]
+fn redacted_capture_handles_long_quoted_and_newline_credentials() {
+    let begin = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
+    let mut quoted = RedactedCapture::new();
+    let head = "=\"x\" \"token\": \"ok\" \"secret\": \"part1\\\"\npart2 ";
+    assert!(!quoted.push(head.as_bytes()));
+    for _ in 0..9 {
+        assert!(!quoted.push(format!("{} ", "Q".repeat(4000)).as_bytes()));
+    }
+    assert!(!quoted.push(b"\", \"after\": 1\n"));
+    let out = quoted.finish(false);
+    assert!(out.contains("\"secret\": \"[REDACTED]\""), "{out}");
+    assert!(out.contains("\"after\": 1"), "{out}");
+    assert!(!out.contains("QQQQ"), "{out}");
+
+    let mut mixed = RedactedCapture::new();
+    assert!(!mixed.push(format!("ok MY_TOKEN=\"ab\n{begin}\n{}", "Z".repeat(700)).as_bytes()));
+    assert_eq!(mixed.finish(true), "ok \n[output truncated]");
+
+    let mut trunc_q = RedactedCapture::new();
+    assert!(!trunc_q.push(format!("MY_PASSWORD='{}", "P".repeat(34_000)).as_bytes()));
+    assert_eq!(
+        trunc_q.finish(true),
+        "MY_PASSWORD='[REDACTED]\n[output truncated]"
+    );
+
+    let mut nl_auth = RedactedCapture::new();
+    let pad = "safe ".repeat(820);
+    assert!(!nl_auth.push(format!("{pad}authorization:\nbearer\n").as_bytes()));
+    assert!(!nl_auth.push(b"topsecret1234567890abcdef\nok\n"));
+    let out = nl_auth.finish(false);
+    assert!(!out.contains("topsecret123456"), "{out}");
+    assert!(out.contains("topsec...cdef"), "{out}");
+}
+
+#[test]
+fn redacted_capture_handles_long_unquoted_tokens_and_utf8_floor() {
+    let mut cap = RedactedCapture::new();
+    assert!(!cap.push(b"authorization: bearer "));
+    for _ in 0..9 {
+        assert!(!cap.push(&vec![b's'; 4000]));
+    }
+    assert!(!cap.push(&[b's'; 200]));
+    assert!(!cap.push(b"\ntail\n"));
+    let out = cap.finish(false);
+    assert!(!out.contains(&"s".repeat(20)), "{out}");
+    assert!(out.ends_with("\ntail\n"), "{out}");
+
+    let mut plain = RedactedCapture::new();
+    assert!(!plain.push(&vec![b'a'; 33_000]));
+    assert_eq!(plain.finish(false).len(), 33_000);
+
+    let pad = "x ".repeat(16_122);
+    let mut assign = RedactedCapture::new();
+    let line = format!("{pad}password = mysecret1234567890 {}", "z".repeat(500));
+    assert!(!assign.push(line.as_bytes()));
+    let out = assign.finish(false);
+    assert!(!out.contains("mysecret1234567890"), "{out}");
+    assert!(out.contains("[REDACTED_PASSWORD]"), "{out}");
+
+    assert_eq!(utf8_floor("a€".as_bytes(), 2), 1);
+    assert_eq!(utf8_floor(&[0x80; 6], 4), 1);
+}

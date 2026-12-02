@@ -453,3 +453,96 @@ async fn profile_export_paths() {
     .unwrap();
     assert!(out2.exists());
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn profile_delete_blocks_same_name_replacement_and_reloads_metadata_under_lock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let yaml = write_profile(tmp.path(), "swap", "name: orig\n");
+    let _pin = std::fs::File::open(&yaml).unwrap();
+    let err = delete_profile_file_with(&pdir(tmp.path()), "swap", "swap", |_| async {
+        std::fs::remove_file(&yaml).unwrap();
+        std::fs::write(&yaml, "name: replacement\n").unwrap();
+        Ok(true)
+    })
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("changed before deletion"), "{err}");
+    assert_eq!(std::fs::read_to_string(&yaml).unwrap(), "name: replacement\n");
+
+    write_profile(tmp.path(), "other", "name: other\n");
+    write_active_profile_name(&pdir(tmp.path()), "swap").unwrap();
+    let aliases_path = profile_aliases_path(&pdir(tmp.path()));
+    let mut stale = std::collections::BTreeMap::new();
+    stale.insert("s".to_string(), "swap".to_string());
+    delete_profile_locked_with(
+        &pdir(tmp.path()),
+        "swap",
+        "swap",
+        |_| async {
+            write_aliases(tmp.path(), &[("s", "swap"), ("fresh", "other")]);
+            Ok(true)
+        },
+        |dir| {
+            retain_aliases_on_delete(&aliases_path, &mut stale, "swap", "swap")?;
+            clear_active_profile_on_delete_in_dir(dir, "swap");
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!yaml.exists());
+    assert_eq!(stale.get("fresh").map(String::as_str), Some("other"));
+    assert_eq!(read_active_profile_name(&pdir(tmp.path())), None);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn profile_dir_lock_handles_contention_special_paths_and_errors() {
+    use std::os::unix::fs::PermissionsExt;
+
+    assert!(classify_flock_result(Ok(())).unwrap());
+    assert!(!classify_flock_result(Err(rustix::io::Errno::WOULDBLOCK)).unwrap());
+    assert!(classify_flock_result(Err(rustix::io::Errno::INVAL)).is_err());
+
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(lock_profiles_dir_if_exists(&pdir(tmp.path())).await.unwrap().is_none());
+    let file_dir = tmp.path().join("as_file");
+    std::fs::write(&file_dir, "x").unwrap();
+    assert!(lock_profiles_dir_if_exists(&file_dir).await.unwrap().is_none());
+
+    let dir = pdir(tmp.path());
+    std::fs::create_dir_all(&dir).unwrap();
+    write_profile(tmp.path(), "lockee", "name: lockee\n");
+    let fd = open_profiles_dir_nofollow(&dir, "lockee", "lockee").unwrap();
+    let mut attempts = 0;
+    let _held = acquire_dir_lock_with(fd, |_| {
+        attempts += 1;
+        Ok(attempts > 1)
+    })
+    .await
+    .unwrap();
+    assert_eq!(attempts, 2);
+
+    let err_fd = open_profiles_dir_nofollow(&dir, "lockee", "lockee").unwrap();
+    let err = acquire_dir_lock_with(err_fd, |_| Err(rustix::io::Errno::INVAL))
+        .await
+        .err()
+        .unwrap();
+    assert!(err.to_string().contains("lock profiles dir"), "{err}");
+
+    let waiter_dir = dir.clone();
+    let waiter = tokio::spawn(async move { lock_profiles_dir_if_exists(&waiter_dir).await });
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    drop(_held);
+    assert!(waiter.await.unwrap().unwrap().is_some());
+
+    // SAFETY: geteuid takes no arguments and touches no memory.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    if unsafe { libc::geteuid() != 0 } {
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let err = lock_profiles_dir_if_exists(&dir).await.err().unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(err.to_string().contains("open "), "{err}");
+    }
+}

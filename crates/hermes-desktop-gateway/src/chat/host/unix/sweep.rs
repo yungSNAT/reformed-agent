@@ -25,6 +25,29 @@ pub(super) fn next_dir_entry(
     entry.map_err(|err| format!("read {}: {err}", dir.display()))
 }
 
+fn sweep_entry(
+    entry: std::io::Result<std::fs::DirEntry>,
+    proc_root: &Path,
+    leader: i32,
+    session: &[u8],
+    kill_pid: &mut impl FnMut(i32, &[u8]) -> Result<bool, String>,
+) -> Result<bool, String> {
+    let entry = next_dir_entry(entry, proc_root)?;
+    let Some(pid) = entry
+        .file_name()
+        .to_str()
+        .and_then(|n| n.parse::<i32>().ok())
+        .filter(|pid| *pid > 1 && *pid != leader)
+    else {
+        return Ok(false);
+    };
+    if pid_live_in_session_at(&entry.path(), session)? {
+        kill_pid(pid, session)
+    } else {
+        Ok(false)
+    }
+}
+
 pub(super) fn sweep_proc_dir(
     proc_root: &Path,
     leader: i32,
@@ -35,21 +58,19 @@ pub(super) fn sweep_proc_dir(
     let entries = std::fs::read_dir(proc_root)
         .map_err(|err| format!("read {}: {err}", proc_root.display()))?;
     let mut killed = 0;
+    let mut errors = Vec::new();
     for entry in entries {
-        let entry = next_dir_entry(entry, proc_root)?;
-        let Some(pid) = entry
-            .file_name()
-            .to_str()
-            .and_then(|n| n.parse::<i32>().ok())
-            .filter(|pid| *pid > 1 && *pid != leader)
-        else {
-            continue;
-        };
-        if pid_live_in_session_at(&entry.path(), session)? && kill_pid(pid, session)? {
-            killed += 1;
+        match sweep_entry(entry, proc_root, leader, session, &mut kill_pid) {
+            Ok(true) => killed += 1,
+            Ok(false) => {}
+            Err(err) => errors.push(err),
         }
     }
-    Ok(killed)
+    if errors.is_empty() {
+        Ok(killed)
+    } else {
+        Err(errors.join("; "))
+    }
 }
 
 fn stat_fields(stat: &[u8]) -> Option<(&[u8], &[u8])> {
@@ -97,22 +118,37 @@ pub(super) fn pid_live_in_session_at(proc_pid_dir: &Path, session: &[u8]) -> Res
     any_live_task_in_session(&proc_pid_dir.join("task"), session)
 }
 
+fn task_live_in_session(
+    entry: std::io::Result<std::fs::DirEntry>,
+    task_dir: &Path,
+    session: &[u8],
+) -> Result<bool, String> {
+    let entry = next_dir_entry(entry, task_dir)?;
+    let Some(stat) = read_proc_optional(&entry.path().join("stat"))? else {
+        return Ok(false);
+    };
+    Ok(in_session(&stat, session))
+}
+
 fn any_live_task_in_session(task_dir: &Path, session: &[u8]) -> Result<bool, String> {
     let entries = match std::fs::read_dir(task_dir) {
         Ok(entries) => entries,
         Err(err) if is_proc_gone(&err) => return Ok(false),
         Err(err) => return Err(format!("read {}: {err}", task_dir.display())),
     };
+    let mut errors = Vec::new();
     for entry in entries {
-        let entry = next_dir_entry(entry, task_dir)?;
-        let Some(stat) = read_proc_optional(&entry.path().join("stat"))? else {
-            continue;
-        };
-        if in_session(&stat, session) {
-            return Ok(true);
+        match task_live_in_session(entry, task_dir, session) {
+            Ok(true) => return Ok(true),
+            Ok(false) => {}
+            Err(err) => errors.push(err),
         }
     }
-    Ok(false)
+    if errors.is_empty() {
+        Ok(false)
+    } else {
+        Err(errors.join("; "))
+    }
 }
 
 /// Pins `pid` with a Linux pidfd (`OwnedFd`), or `Ok(None)` if it exited (`ESRCH`).

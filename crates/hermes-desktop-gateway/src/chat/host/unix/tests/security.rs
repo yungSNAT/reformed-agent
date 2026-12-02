@@ -316,3 +316,113 @@ fn pidfd_and_dir_entry_errors_are_surfaced() {
     let non_pidfd: OwnedFd = sock.into();
     assert!(kill_pidfd(&non_pidfd).is_err());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn sweep_aggregates_errors_while_continuing_remaining_entries() {
+    use super::super::sweep::{pid_live_in_session_at, sweep_proc_dir};
+
+    let proc_root = tempfile::tempdir().unwrap();
+    let bad_dir = proc_root.path().join("101");
+    std::fs::create_dir_all(bad_dir.join("stat")).unwrap();
+    let err_kill = proc_root.path().join("102");
+    std::fs::create_dir(&err_kill).unwrap();
+    std::fs::write(err_kill.join("stat"), b"102 (x) S 1 1 42 0\n").unwrap();
+    let ok_kill = proc_root.path().join("103");
+    std::fs::create_dir(&ok_kill).unwrap();
+    std::fs::write(ok_kill.join("stat"), b"103 (x) S 1 1 42 0\n").unwrap();
+
+    let mut signalled = Vec::new();
+    let err = sweep_proc_dir(proc_root.path(), 42, |pid, _| {
+        if pid == 102 {
+            return Err("eperm on 102".into());
+        }
+        signalled.push(pid);
+        Ok(true)
+    })
+    .unwrap_err();
+    assert_eq!(signalled, [103]);
+    assert!(
+        err.contains("101/stat") && err.contains("eperm on 102"),
+        "{err}"
+    );
+
+    let task_err = proc_root.path().join("104");
+    std::fs::create_dir_all(task_err.join("task/104")).unwrap();
+    std::fs::create_dir_all(task_err.join("task/105")).unwrap();
+    std::fs::write(task_err.join("stat"), b"104 (main) Z 1 1 42 0\n").unwrap();
+    std::fs::create_dir_all(task_err.join("task/104/stat")).unwrap();
+    std::fs::write(task_err.join("task/105/stat"), b"105 (bg) S 1 1 42 0\n").unwrap();
+    assert!(pid_live_in_session_at(&task_err, b"42").unwrap());
+
+    let task_only_err = proc_root.path().join("106");
+    std::fs::create_dir_all(task_only_err.join("task/106/stat")).unwrap();
+    std::fs::write(task_only_err.join("stat"), b"106 (main) Z 1 1 42 0\n").unwrap();
+    assert!(pid_live_in_session_at(&task_only_err, b"42").is_err());
+}
+
+#[cfg(target_os = "linux")]
+fn wait_for_zombie_leader(info_path: &std::path::Path) -> (i32, String) {
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let (pid, sid) = loop {
+        if let Ok(text) = std::fs::read_to_string(info_path) {
+            if let Some((p, s)) = text.trim().split_once(' ') {
+                break (p.parse::<i32>().unwrap(), s.to_string());
+            }
+        }
+        assert!(Instant::now() < deadline, "child info never arrived");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let stat_path = Path::new("/proc").join(pid.to_string()).join("stat");
+    while Instant::now() < deadline {
+        if let Ok(bytes) = std::fs::read(&stat_path) {
+            if bytes
+                .iter()
+                .rposition(|&b| b == b')')
+                .is_some_and(|c| bytes[c + 1..].trim_ascii_start().starts_with(b"Z"))
+            {
+                return (pid, sid);
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("leader {pid} never entered zombie state");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn real_multithreaded_zombie_leader_with_live_thread_is_detected() {
+    use super::super::sweep::{kill_pidfd, open_pidfd, pid_live_in_session_at};
+    use std::path::Path;
+
+    let dir = tempfile::tempdir().unwrap();
+    let info_path = dir.path().join("leader");
+    let script = concat!(
+        "import ctypes, os, sys, threading, time\n",
+        "ready = threading.Event()\n",
+        "def worker():\n",
+        "    ready.set()\n",
+        "    time.sleep(30)\n",
+        "threading.Thread(target=worker).start()\n",
+        "ready.wait()\n",
+        "open(sys.argv[2] + '.tmp', 'w').write(f'{os.getpid()} {os.getsid(0)}')\n",
+        "os.replace(sys.argv[2] + '.tmp', sys.argv[2])\n",
+        "ctypes.CDLL(None).syscall(int(sys.argv[1]), 0)\n",
+    );
+    let child = std::process::Command::new("python3")
+        .args(["-c", script, &libc::SYS_exit.to_string()])
+        .arg(&info_path)
+        .spawn()
+        .unwrap();
+    let guard = ChildGuard(child);
+    let (pid, sid) = wait_for_zombie_leader(&info_path);
+    assert!(
+        pid_live_in_session_at(&Path::new("/proc").join(pid.to_string()), sid.as_bytes()).unwrap()
+    );
+    let fd = open_pidfd(pid).unwrap().expect("live zombie leader pidfd");
+    assert!(kill_pidfd(&fd).unwrap());
+    drop(guard);
+}

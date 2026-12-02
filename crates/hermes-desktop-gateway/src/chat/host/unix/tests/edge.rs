@@ -14,7 +14,8 @@ use super::super::complete::{
 };
 use super::super::redact::read_capped;
 use super::super::supervise::{
-    kill_run, new_session, reap_with_grace, wait_unreaped_until, Ended, Slot,
+    deferred_failure_count, kill_run, new_session, reap_with_grace, wait_unreaped_until, Ended,
+    ReapOutcome, Slot,
 };
 use super::super::{
     cli_exec_beside, cli_reply, run_cli, shell_exec, shell_reply, BAD_ARGV, BLOCKED, BUSY,
@@ -395,26 +396,30 @@ fn complete_cancellation_stops_in_subdir_traversal() {
 #[tokio::test]
 async fn reap_with_grace_holds_slot_until_slow_wait_finishes() {
     let fast_slot = slot(9032).await;
-    reap_with_grace(
+    let out = reap_with_grace(
         std::future::ready(Ok(std::process::ExitStatus::default())),
         fast_slot,
         Duration::from_millis(50),
     )
     .await
     .unwrap();
+    assert_eq!(out, ReapOutcome::Reaped);
     assert_eq!(held(9032), 0);
 
     let slow_slot = slot(9032).await;
     let (tx, rx) = tokio::sync::oneshot::channel();
-    reap_with_grace(
+    let deferred = reap_with_grace(
         async move { rx.await.unwrap() },
         slow_slot,
         Duration::from_millis(40),
     )
     .await
     .unwrap();
+    assert_eq!(deferred, ReapOutcome::Deferred);
     assert_eq!(held(9032), 1);
-    tx.send(Ok(std::process::ExitStatus::default())).unwrap();
+    let failures_before = deferred_failure_count();
+    tx.send(Err(std::io::Error::from_raw_os_error(libc::ECHILD)))
+        .unwrap();
     tokio::time::timeout(Duration::from_secs(2), async {
         while held(9032) != 0 {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -422,6 +427,7 @@ async fn reap_with_grace_holds_slot_until_slow_wait_finishes() {
     })
     .await
     .expect("background reap never freed slot");
+    assert!(deferred_failure_count() > failures_before);
 
     let err_slot = slot(9032).await;
     let err = reap_with_grace(
