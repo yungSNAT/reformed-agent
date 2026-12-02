@@ -1226,12 +1226,16 @@ def serve_webhook(args: argparse.Namespace) -> int:
         return 127
     if env.get("CARGO_HOME"):
         env["CARGO_HOME"] = str(cargo_home)
-    cargo = str(pathlib.Path(cargo).absolute())
+    cargo_path = pathlib.Path(cargo).absolute()
+    cargo_bin = str(cargo_path.parent)
+    search_path = os.get_exec_path(env)
+    if cargo_bin not in search_path:
+        env["PATH"] = os.pathsep.join([cargo_bin, *search_path])
     sqlite_path = args.sqlite_path
     if sqlite_path not in ("", ":memory:"):
         sqlite_path = str(pathlib.Path(sqlite_path).absolute())
     command = [
-        cargo, "run", "--locked", "-q", "-p", "hermes-upstream-sync", "--",
+        str(cargo_path), "run", "--locked", "-q", "-p", "hermes-upstream-sync", "--",
         f"--log-level={args.log_level}", "listen",
         f"--host={args.host}", f"--port={args.port}", f"--path={args.path}",
         f"--expected-repo={args.expected_repo}", f"--expected-ref={args.expected_ref}",
@@ -1240,7 +1244,10 @@ def serve_webhook(args: argparse.Namespace) -> int:
     if not env.get("GITHUB_WEBHOOK_SECRET"):
         command.append("--allow-unsigned")
     os.chdir(repo)
-    os.execvpe(cargo, command, env)
+    # Use the resolved Cargo executable and preserve the listener PID for signals.
+    # Listener options follow Cargo's "--" as separate arguments.
+    # nosemgrep: dangerous-os-exec-tainted-env-args, dangerous-os-exec-audit, python_exec_rule-start-process-with-no-shell
+    os.execve(cargo_path, command, env)  # nosec B606
 
 
 def worker_loop(args: argparse.Namespace) -> int:

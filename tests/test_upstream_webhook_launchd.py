@@ -315,6 +315,28 @@ class WebhookLaunchdTests(unittest.TestCase):
     "native launchd fixture requires an explicitly enabled macOS login session",
 )
 class NativeWebhookLaunchdTests(unittest.TestCase):
+    def assert_delivery_queued(self, port, body, headers, error_log):
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            client = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+            try:
+                client.connect()
+            except (ConnectionRefusedError, TimeoutError):
+                client.close()
+                time.sleep(0.2)
+                continue
+            try:
+                client.request("POST", "/github/upstream-sync", body, headers)
+                response = client.getresponse()
+                payload = response.read()
+                self.assertEqual(response.status, 200, payload)
+                self.assertTrue(json.loads(payload)["queued"])
+                return
+            finally:
+                client.close()
+        detail = error_log.read_text(encoding="utf-8")[-2000:] if error_log.exists() else ""
+        self.fail(f"listener did not bind: {detail}")
+
     def test_rust_listener_restarts_and_queues_signed_deliveries(self):
         from scripts.upstream_webhook_sync import SqliteQueue
 
@@ -358,37 +380,6 @@ class NativeWebhookLaunchdTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                 return result
 
-            def deliver(delivery):
-                body = json.dumps({
-                    "repository": {"full_name": repo}, "ref": "refs/heads/main",
-                    "after": "a" * 40, "test_delivery": delivery,
-                }).encode()
-                signature = hmac.digest(secret.encode(), body, "sha256").hex()
-                deadline = time.monotonic() + 30
-                while time.monotonic() < deadline:
-                    client = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
-                    try:
-                        client.connect()
-                    except (ConnectionRefusedError, TimeoutError):
-                        client.close()
-                        time.sleep(0.2)
-                        continue
-                    try:
-                        client.request("POST", "/github/upstream-sync", body, {
-                            "X-GitHub-Delivery": delivery, "X-GitHub-Event": "push",
-                            "X-Hub-Signature-256": f"sha256={signature}",
-                        })
-                        response = client.getresponse()
-                        payload = response.read()
-                        self.assertEqual(response.status, 200, payload)
-                        self.assertTrue(json.loads(payload)["queued"])
-                        return
-                    finally:
-                        client.close()
-                error_log = logs / "upstream-webhook-listener.err.log"
-                detail = error_log.read_text(encoding="utf-8")[-2000:] if error_log.exists() else ""
-                self.fail(f"listener did not bind: {detail}")
-
             def wait_for_stop():
                 deadline = time.monotonic() + 10
                 while time.monotonic() < deadline:
@@ -406,10 +397,20 @@ class NativeWebhookLaunchdTests(unittest.TestCase):
                 "--repo-root", str(SCRIPTS.parent), "--label-prefix", prefix, "--no-load",
                 "--agents-dir", str(agents), "--env-file", str(settings), "--log-dir", str(logs),
             )
+            error_log = logs / "upstream-webhook-listener.err.log"
             try:
                 for delivery in ("fixture-first", "fixture-after-restart"):
                     command("/bin/launchctl", "bootstrap", domain, str(plist))
-                    deliver(delivery)
+                    body = json.dumps({
+                        "repository": {"full_name": repo}, "ref": "refs/heads/main",
+                        "after": "a" * 40, "test_delivery": delivery,
+                    }).encode()
+                    signature = hmac.digest(secret.encode(), body, "sha256").hex()
+                    headers = {
+                        "X-GitHub-Delivery": delivery, "X-GitHub-Event": "push",
+                        "X-Hub-Signature-256": f"sha256={signature}",
+                    }
+                    self.assert_delivery_queued(port, body, headers, error_log)
                     item = queue.claim_next()
                     self.assertIsNotNone(item)
                     self.assertEqual(item.event.delivery_id, delivery)

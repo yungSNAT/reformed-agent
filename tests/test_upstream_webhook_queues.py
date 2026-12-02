@@ -43,11 +43,12 @@ class WebhookQueueTests(unittest.TestCase):
                     patch.dict(os.environ, {"GITHUB_WEBHOOK_SECRET": inherited, "CARGO_HOME": "fixture home"}, clear=True),
                     patch("scripts.upstream_webhook_sync.shutil.which", side_effect=[None, "/fixture/cargo"]) as find,
                     patch("scripts.upstream_webhook_sync.os.chdir") as move,
-                    patch("scripts.upstream_webhook_sync.os.execvpe") as replace,
+                    patch("scripts.upstream_webhook_sync.os.execve") as replace,
                 ):
                     serve_webhook(options)
                 cargo, command, env = replace.call_args.args
-                self.assertEqual(cargo, str(Path("/fixture/cargo").absolute()))
+                self.assertEqual(cargo, Path("/fixture/cargo").absolute())
+                self.assertEqual(os.get_exec_path(env)[0], str(cargo.parent))
                 find.assert_called_with("cargo", path=str(Path("fixture home/bin").absolute()))
                 move.assert_called_once_with(Path(__file__).resolve().parents[1])
                 self.assertEqual(command[1:9], [
