@@ -494,3 +494,39 @@ fn directory_listing_shares_symlink_budget_and_fails_closed() {
         "{err}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn directory_listing_hides_over_limit_single_symlink_without_aborting_listing() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let target = tmp.path().join("public.txt");
+    std::fs::write(&target, "ok").expect("public");
+    let chain_dir = tmp.path().join("chain");
+    std::fs::create_dir_all(&chain_dir).expect("chain");
+    let mut prev = target;
+    for hop in 0..65 {
+        let link = chain_dir.join(format!("h{hop:02}"));
+        std::os::unix::fs::symlink(&prev, &link).expect("hop link");
+        prev = link;
+    }
+    let list_dir = tmp.path().join("listed");
+    std::fs::create_dir_all(&list_dir).expect("listed");
+    std::fs::write(list_dir.join("safe.txt"), "hi").expect("safe");
+    let deep = list_dir.join("deep");
+    std::os::unix::fs::symlink(&prev, &deep).expect("deep link");
+
+    let (res, calls) = run_read(&[("TERMINAL_ENV", None)], list_dir.to_str().expect("utf-8"));
+    assert_eq!(calls, 0);
+    let listing = res.expect("single >64-hop entry should be hidden cleanly");
+    assert!(listing.contains("safe.txt"), "{listing}");
+    assert!(!listing.contains("deep"), "{listing}");
+
+    let (direct_res, direct_calls) =
+        run_read(&[("TERMINAL_ENV", None)], deep.to_str().expect("utf-8"));
+    assert_eq!(direct_calls, 0);
+    let direct_err = direct_res.expect_err("direct read of >64-hop entry must fail");
+    assert!(
+        direct_err.to_string().contains("symlink resolution limit"),
+        "{direct_err}"
+    );
+}

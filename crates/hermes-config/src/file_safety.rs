@@ -231,6 +231,8 @@ impl ReadSafetyGuard {
         }
     }
 
+    /// Validate `path` using a shared traversal `budget` bounded per-path to
+    /// `MAX_SYMLINK_HOPS`/`MAX_CHAIN_PROBES`. Returns `(block_error, resolved_chain, shared_exhausted)`.
     pub fn check_read_chain_with_budget(
         &self,
         path: &Path,
@@ -247,10 +249,19 @@ impl ReadSafetyGuard {
             );
         }
         let local = local_drive_spelling(&raw, self.windows);
+        let orig_hops = budget.0.hops_left;
+        let orig_probes = budget.0.probes_left;
+        let hop_cap = orig_hops.min(MAX_SYMLINK_HOPS);
+        let probe_cap = orig_probes.min(MAX_CHAIN_PROBES);
+        budget.0.hops_left = hop_cap;
+        budget.0.probes_left = probe_cap;
         let (candidates, hit_limit) =
             resolve_path_chain_budgeted_with(&local, self.windows, &mut budget.0, &mut RealChainFs);
+        budget.0.hops_left = orig_hops - (hop_cap - budget.0.hops_left);
+        budget.0.probes_left = orig_probes - (probe_cap - budget.0.probes_left);
+        let shared_exhausted = hit_limit && (budget.0.hops_left == 0 || budget.0.probes_left == 0);
         let error = self.classify_read_block(&raw, &local, &candidates, hit_limit);
-        (error, candidates, hit_limit)
+        (error, candidates, shared_exhausted)
     }
 
     /// Validate `path` in one bounded `O(N)` resolution walk, returning

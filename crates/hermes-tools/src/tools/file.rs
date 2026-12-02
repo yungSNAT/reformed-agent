@@ -218,8 +218,9 @@ fn is_listing_entry_protected(
             || safety.is_resolved_entry_blocked(&entry_path, file_type.is_dir())
             || safety.is_resolved_entry_blocked(&resolved_entry, file_type.is_dir()));
     }
-    let (block_error, chain, hit_limit) = safety.check_read_chain_with_budget(&entry_path, budget);
-    if hit_limit {
+    let (block_error, chain, shared_exhausted) =
+        safety.check_read_chain_with_budget(&entry_path, budget);
+    if shared_exhausted {
         return Err(ToolError::ExecutionFailed(
             block_error.expect("limit exhaustion produces a block error"),
         ));

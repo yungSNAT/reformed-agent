@@ -275,12 +275,14 @@ impl InstallFs for BudgetChargingInstallFs {
     ) -> (Vec<PathBuf>, bool) {
         let hop_cost = self.hop_costs.get(path).copied().unwrap_or(0);
         if hop_cost > budget.hops_left {
+            self.inner.resolve_probes.push(path.to_path_buf());
             budget.hops_left = 0;
             return (vec![path.to_path_buf()], true);
         }
         budget.hops_left -= hop_cost;
         let probe_cost = self.probe_costs.get(path).copied().unwrap_or(0);
         if probe_cost > budget.probes_left {
+            self.inner.resolve_probes.push(path.to_path_buf());
             budget.probes_left = 0;
             return (vec![path.to_path_buf()], true);
         }
@@ -319,14 +321,14 @@ fn setup_shared_budget_drain_fs(
         inner.is_dirs.insert(dir.clone(), Ok(false));
         entries.push(Ok((dir.clone(), Ok(ProfileEntryKind::Dir))));
         if drain_probes {
-            probe_costs.insert(dir, (MAX_GUARD_PROBES - 20) / 5);
+            probe_costs.insert(dir, (MAX_GUARD_PROBES - 250) / 5);
         } else {
             hop_costs.insert(dir, 50);
         }
     }
     inner.dirs.insert(profiles_dir, Ok(entries));
     if drain_probes {
-        probe_costs.insert(target_path, 30);
+        probe_costs.insert(target_path, 300);
     } else {
         hop_costs.insert(target_path, 10);
     }
@@ -342,8 +344,14 @@ fn guard_construction_shares_budget_across_protected_bases() {
     for drain_probes in [false, true] {
         for rel in ["skills/.hub", "auth.json"] {
             let fx = fixture();
-            let mut fs = setup_shared_budget_drain_fs(&fx, home_path(&fx.home, rel), drain_probes);
+            let expected_target = home_path(&fx.home, rel);
+            let mut fs = setup_shared_budget_drain_fs(&fx, expected_target.clone(), drain_probes);
             let guard = ReadSafetyGuard::for_home_with(&fx.home, cfg!(windows), FOLD_CASE, &mut fs);
+            assert_eq!(
+                fs.inner.resolve_probes.last(),
+                Some(&expected_target),
+                "expected exhaustion at {rel} (drain_probes={drain_probes})"
+            );
             assert!(
                 guard
                     .read_block_error(&fx.outside.join("notes.txt"))
@@ -362,9 +370,7 @@ fn real_install_fs_allows_exact_max_profile_entries_and_protects_all_64() {
     for i in 0..MAX_PROFILE_ENTRIES {
         let dir = profiles_dir.join(format!("p{i:02}"));
         std::fs::create_dir_all(&dir).expect("profile dir");
-        if i == 0 || i == MAX_PROFILE_ENTRIES - 1 {
-            touch(&dir.join("auth.json"));
-        }
+        touch(&dir.join("auth.json"));
     }
     let exact = RealInstallFs
         .read_dir(&profiles_dir, MAX_PROFILE_ENTRIES)
@@ -373,7 +379,7 @@ fn real_install_fs_allows_exact_max_profile_entries_and_protects_all_64() {
 
     let guard = ReadSafetyGuard::for_home(&fx.home, cfg!(windows), FOLD_CASE);
     assert_eq!(guard.read_block_error(&fx.outside.join("notes.txt")), None);
-    for idx in [0, MAX_PROFILE_ENTRIES - 1] {
+    for idx in 0..MAX_PROFILE_ENTRIES {
         assert!(guard
             .read_block_error(&profiles_dir.join(format!("p{idx:02}")).join("auth.json"))
             .is_some_and(|e| e.contains("credential store")));
