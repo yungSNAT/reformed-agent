@@ -2645,3 +2645,15 @@ async fn cancelled_saturated_background_pipe_write_releases_stdin_mutex() {
     let killed = backend.kill_process(&session_id).await.unwrap();
     assert_eq!(killed["status"], "killed", "{killed}");
 }
+
+#[cfg(not(unix))]
+#[tokio::test]
+async fn non_unix_pty_request_falls_back_to_standard_shell() {
+    let backend = clean_test_backend();
+    let out = backend
+        .execute_command("echo pty-fallback", Some(10), None, false, true)
+        .await
+        .unwrap();
+    assert_eq!(out.exit_code, 0, "{out:?}");
+    assert!(out.stdout.contains("pty-fallback"), "{out:?}");
+}
