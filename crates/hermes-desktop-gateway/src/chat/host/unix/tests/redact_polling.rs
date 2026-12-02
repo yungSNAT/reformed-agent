@@ -9,7 +9,7 @@ use tokio::sync::{oneshot, watch};
 
 use super::super::redact::{read_capped, utf8_floor, RedactedCapture};
 use super::super::supervise::{
-    finish_exited_run, kill_group_with, kill_run_with, resolve_cleanup_outcome,
+    finish_exited_run, kill_group, kill_group_with, kill_run_with, resolve_cleanup_outcome,
     try_wait_unreaped_with, wait_leader_polling, wait_unreaped_until, Ended, WaitResult,
 };
 #[cfg(target_os = "linux")]
@@ -320,4 +320,17 @@ async fn linux_pidfd_wait_error_and_fallback_paths() {
         WaitResult::Exited
     );
     let _ = quick.wait().await;
+}
+
+#[test]
+fn kill_group_ignores_esrch_for_reaped_group() {
+    use std::os::unix::process::CommandExt;
+
+    let mut child = std::process::Command::new("/bin/sh");
+    child.args(["-c", "exit 0"]);
+    child.process_group(0);
+    let mut spawned = child.spawn().unwrap();
+    let pgid = i32::try_from(spawned.id()).unwrap();
+    assert!(spawned.wait().unwrap().success());
+    assert!(kill_group(pgid).is_ok());
 }

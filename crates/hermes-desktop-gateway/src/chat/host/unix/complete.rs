@@ -59,9 +59,9 @@ pub(super) struct Permit<'a> {
 impl Drop for Permit<'_> {
     fn drop(&mut self) {
         let mut counts = self.gate.per_conn.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(count) = counts.get_mut(&self.conn) {
-            *count -= 1;
-            if *count == 0 {
+        match counts.get_mut(&self.conn) {
+            Some(count) if *count > 1 => *count -= 1,
+            _ => {
                 counts.remove(&self.conn);
             }
         }

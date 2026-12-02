@@ -69,9 +69,9 @@ impl Slot {
 impl Drop for Slot {
     fn drop(&mut self) {
         let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(count) = running.get_mut(&self.0) {
-            *count -= 1;
-            if *count == 0 {
+        match running.get_mut(&self.0) {
+            Some(count) if *count > 1 => *count -= 1,
+            _ => {
                 running.remove(&self.0);
             }
         }
@@ -426,7 +426,7 @@ pub(super) fn wait_unreaped_until(pid: i32, cancel: &AtomicBool) -> Result<bool,
     Ok(false)
 }
 
-fn kill_group(leader: i32) -> Result<(), String> {
+pub(super) fn kill_group(leader: i32) -> Result<(), String> {
     kill_group_with(leader, |pgid| {
         // SAFETY: killpg takes plain integers and touches no memory of ours.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage

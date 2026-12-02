@@ -206,17 +206,16 @@ async fn profile_delete_surfaces_io_errors_and_prompt_swap_race() {
 
     // SAFETY: geteuid takes no arguments and touches no memory.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    if unsafe { libc::geteuid() == 0 } {
-        return;
-    }
-    let dir = pdir(tmp.path());
-    for (mode, needle) in [(0o555, "remove "), (0o444, "stat "), (0o000, "open ")] {
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
-        let err = delete_profile_file(&dir, "swap", "swap", true)
-            .await
-            .unwrap_err();
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(err.to_string().contains(needle), "mode {mode:o}: {err}");
+    if unsafe { libc::geteuid() != 0 } {
+        let dir = pdir(tmp.path());
+        for (mode, needle) in [(0o555, "remove "), (0o444, "stat "), (0o000, "open ")] {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+            let err = delete_profile_file(&dir, "swap", "swap", true)
+                .await
+                .unwrap_err();
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert!(err.to_string().contains(needle), "mode {mode:o}: {err}");
+        }
     }
 }
 

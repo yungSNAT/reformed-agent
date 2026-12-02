@@ -1338,14 +1338,8 @@ async fn run_profile(
             );
         }
         "delete" => {
-            delete_profile_action(
-                &profiles_dir,
-                &aliases_path,
-                &mut aliases,
-                name.as_deref(),
-                yes,
-            )
-            .await?;
+            let target = name.as_deref();
+            delete_profile_action(&profiles_dir, &aliases_path, &mut aliases, target, yes).await?;
         }
         "alias" => {
             if remove {
