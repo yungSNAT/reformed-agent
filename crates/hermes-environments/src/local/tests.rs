@@ -2094,6 +2094,60 @@ async fn test_pty_cat_and_background_eof_have_no_eof_echo() {
     assert_eq!(imm_out.matches("^D\x08\x08").count(), 1, "{imm_wait}");
 }
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn test_macos_pty_stdin_without_trailing_newline() {
+    let backend = clean_test_backend();
+
+    let fg = backend
+        .execute_command_with_stdin(
+            "tr a-z A-Z",
+            Some(10),
+            None,
+            false,
+            true,
+            Some("pty-fg-no-nl"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fg.exit_code, 0, "{fg:?}");
+    assert!(fg.stdout.contains("PTY-FG-NO-NL"), "{fg:?}");
+    assert!(!fg.stdout.contains("^D\x08\x08"), "{fg:?}");
+
+    let started = backend
+        .execute_command(
+            "printf '^D\\b\\bready\\n'; tr a-z A-Z",
+            Some(10),
+            None,
+            true,
+            true,
+        )
+        .await
+        .unwrap();
+    let session_id = started_session_id(&started);
+    wait_for_process_log(
+        &backend,
+        &session_id,
+        "ready",
+        "background PTY process did not emit pre-close marker",
+    )
+    .await;
+
+    let write = backend
+        .write_process_stdin(&session_id, "pty-bg-no-nl")
+        .await
+        .unwrap();
+    assert_eq!(write["status"], "ok", "{write}");
+    let close = backend.close_process_stdin(&session_id).await.unwrap();
+    assert_eq!(close["status"], "ok", "{close}");
+    assert_eq!(close["closed"], true, "{close}");
+
+    let waited = assert_wait_exited(&backend, &session_id, 10).await;
+    let output = waited["output"].as_str().unwrap_or_default();
+    assert!(output.contains("PTY-BG-NO-NL"), "{waited}");
+    assert_eq!(output.matches("^D\x08\x08").count(), 1, "{waited}");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn non_pty_background_descendant_keeps_output_after_parent_exits() {

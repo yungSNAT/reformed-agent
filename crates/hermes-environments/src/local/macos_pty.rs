@@ -34,12 +34,13 @@ impl MacosPtyStdin {
         let last_byte = self.last_byte;
         tokio::task::spawn_blocking(move || {
             // SAFETY: `slave_path` is NUL-terminated; O_NOCTTY avoids acquiring
-            // a controlling terminal and O_NONBLOCK avoids blocking if closed.
+            // a controlling terminal, O_NONBLOCK avoids blocking if closed and
+            // O_CLOEXEC prevents concurrent `fork`+`exec` children inheriting `sfd`.
             // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             let sfd = unsafe {
                 libc::open(
                     slave_path.as_ptr(),
-                    libc::O_RDWR | libc::O_NOCTTY | libc::O_NONBLOCK,
+                    libc::O_RDWR | libc::O_NOCTTY | libc::O_NONBLOCK | libc::O_CLOEXEC,
                 )
             };
             if sfd < 0 {
@@ -92,6 +93,9 @@ pub(super) fn spawn(
     set_cloexec(master.as_raw_fd())?;
     set_cloexec(slave.as_raw_fd())?;
     let (cancel_rx, cancel_tx) = pipe_cloexec()?;
+    // Clone before spawning so an `EMFILE` failure cannot leak an unreaped
+    // child; `OwnedFd::try_clone` sets `FD_CLOEXEC`.
+    let reader_fd = master.try_clone()?;
 
     let slave_keepalive = if !piped_stdin {
         Some(slave.try_clone()?)
@@ -122,7 +126,7 @@ pub(super) fn spawn(
         })
     };
 
-    let mut reader_file = std::fs::File::from(master.try_clone()?);
+    let mut reader_file = std::fs::File::from(reader_fd);
     let blocking = tokio::task::spawn_blocking(move || {
         let mut buf = [0_u8; 4096];
         loop {
