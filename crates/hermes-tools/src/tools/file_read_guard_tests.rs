@@ -2,6 +2,7 @@ use super::*;
 use hermes_core::{AgentError, CommandOutput};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[cfg(unix)]
 #[path = "file_read_guard_unc_symlink_tests.rs"]
 mod unc_symlink_tests;
 #[path = "file_read_guard_unc_tests.rs"]
