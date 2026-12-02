@@ -70,17 +70,25 @@ pub(crate) fn allow_system_path(
     add_landlock_fd(ruleset, &fd, access)
 }
 
-fn allow_runtime_paths(ruleset: &OwnedFd, git_bin: &Path) -> Option<()> {
-    for sys in [
-        "/usr",
-        "/lib",
-        "/lib64",
-        "/bin",
-        "/sbin",
-        "/etc/ld.so.cache",
-        "/etc/ld.so.conf",
-        "/etc/ld.so.conf.d",
-    ] {
+const SYSTEM_RUNTIME_PATHS: [&str; 8] = [
+    "/usr",
+    "/lib",
+    "/lib64",
+    "/bin",
+    "/sbin",
+    "/etc/ld.so.cache",
+    "/etc/ld.so.conf",
+    "/etc/ld.so.conf.d",
+];
+
+pub(crate) fn allow_runtime_paths_with(
+    ruleset: &OwnedFd,
+    git_bin: &Path,
+    sys_paths: &[&str],
+    dev_null: &Path,
+    dev_urandom: &Path,
+) -> Option<()> {
+    for sys in sys_paths {
         allow_system_path(
             ruleset,
             Path::new(sys),
@@ -102,17 +110,19 @@ fn allow_runtime_paths(ruleset: &OwnedFd, git_bin: &Path) -> Option<()> {
     {
         allow_system_path(ruleset, &core, ACCESS_READ_EXEC_DIR, ACCESS_READ_EXEC_FILE)?;
     }
-    allow_system_path(
+    for (dev, access) in [(dev_null, ACCESS_DEV_NULL), (dev_urandom, ACCESS_READ_FILE)] {
+        allow_system_path(ruleset, dev, access, access)?;
+    }
+    Some(())
+}
+
+fn allow_runtime_paths(ruleset: &OwnedFd, git_bin: &Path) -> Option<()> {
+    allow_runtime_paths_with(
         ruleset,
+        git_bin,
+        &SYSTEM_RUNTIME_PATHS,
         Path::new("/dev/null"),
-        ACCESS_DEV_NULL,
-        ACCESS_DEV_NULL,
-    )?;
-    allow_system_path(
-        ruleset,
         Path::new("/dev/urandom"),
-        ACCESS_READ_FILE,
-        ACCESS_READ_FILE,
     )
 }
 
@@ -149,12 +159,37 @@ pub(crate) fn create_ruleset_with_access(
     Some(ruleset)
 }
 
-fn syscall_ok(ok: bool) -> std::io::Result<()> {
+pub(crate) fn syscall_ok(ok: bool) -> std::io::Result<()> {
     if ok {
         Ok(())
     } else {
         Err(std::io::Error::last_os_error())
     }
+}
+
+pub(crate) fn apply_landlock_child_fds(
+    top_raw: libc::c_int,
+    git_raw: libc::c_int,
+    common_raw: libc::c_int,
+    ruleset_raw: libc::c_int,
+) -> std::io::Result<()> {
+    // SAFETY: performs only async-signal-safe syscalls on integer descriptors passed to child.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    unsafe {
+        for fd in [top_raw, git_raw, common_raw] {
+            syscall_ok(libc::fcntl(fd, libc::F_SETFD, 0 as libc::c_int) != -1)?;
+        }
+        syscall_ok(libc::fchdir(top_raw) != -1)?;
+        syscall_ok(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0)?;
+        let rc = libc::syscall(
+            libc::SYS_landlock_restrict_self,
+            ruleset_raw as libc::c_long,
+            0 as libc::c_uint,
+        );
+        syscall_ok(rc == 0)?;
+        let _ = libc::close(ruleset_raw);
+    }
+    Ok(())
 }
 
 fn attach_linux_pre_exec(
@@ -164,24 +199,10 @@ fn attach_linux_pre_exec(
     common_raw: libc::c_int,
     ruleset_raw: libc::c_int,
 ) {
-    // SAFETY: runs post-fork before exec; performs only async-signal-safe syscalls.
+    // SAFETY: runs post-fork before exec; `apply_landlock_child_fds` runs async-signal-safe syscalls.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe {
-        cmd.pre_exec(move || {
-            for fd in [top_raw, git_raw, common_raw] {
-                syscall_ok(libc::fcntl(fd, libc::F_SETFD, 0 as libc::c_int) != -1)?;
-            }
-            syscall_ok(libc::fchdir(top_raw) != -1)?;
-            syscall_ok(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0)?;
-            let rc = libc::syscall(
-                libc::SYS_landlock_restrict_self,
-                ruleset_raw as libc::c_long,
-                0 as libc::c_uint,
-            );
-            syscall_ok(rc == 0)?;
-            let _ = libc::close(ruleset_raw);
-            Ok(())
-        });
+        cmd.pre_exec(move || apply_landlock_child_fds(top_raw, git_raw, common_raw, ruleset_raw));
     }
 }
 

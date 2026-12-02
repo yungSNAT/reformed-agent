@@ -1,6 +1,8 @@
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use super::super::fs::open_dir_walk;
@@ -229,6 +231,34 @@ fn refused_directory_dev_ino_identity_blocks_case_and_alias_paths_and_non_utf8_n
 }
 
 #[test]
+fn any_ancestor_refused_id_matches_non_sensitive_child_by_dev_ino() {
+    let t = tree();
+    let r = roots(&t);
+    let hidden_alias = t.root.join("alias_secret_dir");
+    std::fs::create_dir(&hidden_alias).unwrap();
+    std::fs::write(hidden_alias.join("notes.txt"), "secret").unwrap();
+    let hidden_entry = RefusedEntry::from_existing(hidden_alias);
+    let ancestor_only = Roots {
+        allowed: r.allowed.clone(),
+        refused: vec![RefusedEntry {
+            path: t.root.join("other-alias-dir"),
+            dev_ino: hidden_entry.dev_ino,
+            case_insensitive: false,
+        }],
+        refuse_all: false,
+    };
+    assert_eq!(
+        resolve(
+            &at(&t, "alias_secret_dir/notes.txt"),
+            &ancestor_only,
+            Some(&t.root)
+        )
+        .unwrap_err(),
+        Refusal::Sensitive
+    );
+}
+
+#[test]
 fn roots_case_icase_pin_and_trace_non_dir_edges() {
     assert!(eq_os_icase(OsStr::new("äöü"), OsStr::new("ÄÖÜ")));
     assert!(!eq_os_icase(OsStr::new("ä"), OsStr::new("b")));
@@ -310,4 +340,37 @@ fn linux_case_probes_cover_parent_child_and_ascii_toggle() {
         ),
         Some(false)
     );
+    assert_eq!(
+        probe_child_case(std::os::fd::AsFd::as_fd(&ascii_fd), (999_999_999, 1)),
+        None
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_case_probes_handle_sibling_case_pair_and_unsearchable_parent() {
+    let t = tree();
+    let pair = t.root.join("case_pair");
+    std::fs::create_dir_all(pair.join("Foo")).unwrap();
+    std::fs::create_dir_all(pair.join("fOO")).unwrap();
+    let foo_fd = open_dir_walk(&pair.join("Foo")).unwrap();
+    let foo_st = rustix::fs::fstat(&foo_fd).unwrap();
+    assert_eq!(
+        probe_parent_case(&pair.join("Foo"), super::super::roots::stat_id(&foo_st)),
+        Some(false)
+    );
+    let child_pair = open_dir_walk(&pair).unwrap();
+    let child_pair_st = rustix::fs::fstat(&child_pair).unwrap();
+    assert_eq!(
+        probe_child_case(
+            std::os::fd::AsFd::as_fd(&child_pair),
+            super::super::roots::stat_id(&child_pair_st)
+        ),
+        Some(false)
+    );
+
+    std::fs::set_permissions(&pair, std::fs::Permissions::from_mode(0o400)).unwrap();
+    let parent_err = probe_parent_case(&pair.join("Foo"), super::super::roots::stat_id(&foo_st));
+    std::fs::set_permissions(&pair, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(parent_err, None);
 }

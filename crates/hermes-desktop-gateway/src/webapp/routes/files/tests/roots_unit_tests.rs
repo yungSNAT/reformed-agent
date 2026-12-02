@@ -159,3 +159,17 @@ fn requested_paths_preserve_trailing_spaces_without_trimming() {
         );
     }
 }
+
+#[test]
+fn pin_and_validate_root_with_rejects_second_check_failure() {
+    let t = tree();
+    let allow = std::cell::Cell::new(true);
+    let res = pin_and_validate_root_with(
+        &t.root,
+        |_| allow.get(),
+        || {
+            allow.set(false);
+        },
+    );
+    assert!(res.is_none());
+}

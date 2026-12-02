@@ -181,7 +181,7 @@ fn parse_single_line_target(raw: &[u8]) -> Option<&[u8]> {
     Some(trimmed)
 }
 
-fn resolve_pinned_dir(
+pub(crate) fn resolve_pinned_dir(
     base_dir: &Path,
     raw_target: &[u8],
     dir: &RepoDir,

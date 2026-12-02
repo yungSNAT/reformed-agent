@@ -73,6 +73,19 @@ pub(crate) fn toggle_ascii_case(name: &OsStr) -> Option<OsString> {
 }
 
 #[cfg(target_os = "linux")]
+fn stat_matches_id(
+    dir_fd: std::os::fd::BorrowedFd<'_>,
+    name: &OsStr,
+    expected_id: DevIno,
+) -> Option<bool> {
+    match rustix::fs::statat(dir_fd, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(st) => Some(stat_id(&st) == expected_id),
+        Err(rustix::io::Errno::NOENT) => Some(false),
+        Err(_) => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
 pub(crate) fn probe_parent_case(path: &Path, self_id: DevIno) -> Option<bool> {
     let parent = path.parent()?;
     let alt = toggle_ascii_case(path.file_name()?)?;
@@ -81,11 +94,7 @@ pub(crate) fn probe_parent_case(path: &Path, self_id: DevIno) -> Option<bool> {
     if i128::from(parent_st.st_dev) != self_id.0 {
         return None;
     }
-    match rustix::fs::statat(&parent_fd, &alt, AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(st_alt) => Some(stat_id(&st_alt) == self_id),
-        Err(rustix::io::Errno::NOENT) => Some(false),
-        Err(_) => None,
-    }
+    stat_matches_id(std::os::fd::AsFd::as_fd(&parent_fd), &alt, self_id)
 }
 
 #[cfg(target_os = "linux")]
@@ -107,11 +116,7 @@ pub(crate) fn probe_child_case(fd: std::os::fd::BorrowedFd<'_>, self_id: DevIno)
         if i128::from(orig_st.st_dev) != self_id.0 {
             continue;
         }
-        return match rustix::fs::statat(fd, &alt, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(alt_st) => Some(stat_id(&alt_st) == stat_id(&orig_st)),
-            Err(rustix::io::Errno::NOENT) => Some(false),
-            Err(_) => None,
-        };
+        return stat_matches_id(fd, &alt, stat_id(&orig_st));
     }
     None
 }

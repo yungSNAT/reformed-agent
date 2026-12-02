@@ -7,7 +7,7 @@ use hermes_core::git::GitRead;
 
 use super::super::fs::{open_dir_walk, stat_id};
 use super::super::git::{open_repo, repo_dir, repo_status_pinned, rev_parse_args, RepoDir};
-use super::super::git_validate::{discover_repo, GITFILE_MAX_BYTES};
+use super::super::git_validate::{discover_repo, resolve_pinned_dir, GITFILE_MAX_BYTES};
 use super::super::roots::{Resolved, Roots};
 use super::{at, commit_all, roots, run, status_at, tree};
 
@@ -216,4 +216,75 @@ fn discover_repo_accepts_relative_gitdir_and_rejects_refused_dot_git() {
         fd: open_dir_walk(&real_repo).unwrap(),
     };
     assert!(discover_repo(&repo_dir_by_id, &[], false).is_none());
+}
+
+#[test]
+fn discover_repo_rejects_refused_ancestor_and_moved_root() {
+    let t = tree();
+    let r = roots(&t);
+
+    // Intermediate ancestor matched by `refused_ids` stops discovery in `check_ancestor_dir`.
+    let blocked_anc = t.root.join("blocked_anc/sub");
+    std::fs::create_dir_all(&blocked_anc).unwrap();
+    let anc_fd = open_dir_walk(t.root.join("blocked_anc").as_path()).unwrap();
+    let anc_id = stat_id(&rustix::fs::fstat(&anc_fd).unwrap());
+    let blocked_dir = RepoDir {
+        resolved: Resolved {
+            root: t.root.clone(),
+            root_fd: Arc::clone(&r.allowed[0].fd),
+            rel: PathBuf::from("blocked_anc/sub"),
+            path: blocked_anc.clone(),
+            case_insensitive: false,
+            refused_ids: Arc::new(vec![anc_id]),
+        },
+        fd: open_dir_walk(&blocked_anc).unwrap(),
+    };
+    assert!(discover_repo(&blocked_dir, &r.refused, false).is_none());
+
+    // Moving checked subdir under a nested folder makes `at_root` mismatch `dir.resolved.root`.
+    let mv_root = t.root.join("mv_root");
+    let mv_sub = mv_root.join("sub");
+    std::fs::create_dir_all(&mv_sub).unwrap();
+    std::fs::create_dir_all(mv_root.join("extra")).unwrap();
+    let mv_roots = Roots::new(std::slice::from_ref(&mv_root), &[]);
+    let mv_dir = repo_dir(&mv_sub.to_string_lossy(), &mv_roots, None).unwrap();
+    std::fs::rename(&mv_sub, mv_root.join("extra/sub")).unwrap();
+    assert!(discover_repo(&mv_dir, &[], false).is_none());
+}
+
+#[test]
+fn discover_repo_rejects_file_gitdir_symlink_commondir_and_swapped_pinned_dir() {
+    let t = tree();
+    let r = roots(&t);
+
+    let wt_holder = t.root.join("wt_holder");
+    std::fs::create_dir(&wt_holder).unwrap();
+    let reg_target = t.root.join("not_a_dir_target");
+    std::fs::write(&reg_target, "x").unwrap();
+    std::fs::write(
+        wt_holder.join(".git"),
+        format!("gitdir: {}\n", reg_target.display()),
+    )
+    .unwrap();
+    let wt_dir = repo_dir(&wt_holder.to_string_lossy(), &r, Some(&t.root)).unwrap();
+    assert!(discover_repo(&wt_dir, &r.refused, false).is_none());
+
+    let fake_git = t.root.join("sym_common_git");
+    std::fs::create_dir(&fake_git).unwrap();
+    symlink(&t.outside, fake_git.join("commondir")).unwrap();
+    std::fs::write(
+        wt_holder.join(".git"),
+        format!("gitdir: {}\n", fake_git.display()),
+    )
+    .unwrap();
+    assert!(discover_repo(&wt_dir, &r.refused, false).is_none());
+
+    // Pinning a root and renaming it triggers `fd_real_path(&fd) != Some(&canon)` in `resolve_pinned_dir`.
+    let swap_root = t.root.join("swap_pinned");
+    std::fs::create_dir_all(swap_root.join("g")).unwrap();
+    let sr = Roots::new(std::slice::from_ref(&swap_root), &[]);
+    let sdir = repo_dir(&swap_root.to_string_lossy(), &sr, None).unwrap();
+    std::fs::rename(&swap_root, t.root.join("swap_pinned_moved")).unwrap();
+    std::fs::create_dir_all(swap_root.join("g")).unwrap();
+    assert!(resolve_pinned_dir(&swap_root, b"g", &sdir, &[]).is_none());
 }

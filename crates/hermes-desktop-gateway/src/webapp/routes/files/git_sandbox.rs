@@ -35,18 +35,13 @@ impl DerefMut for SandboxedGit {
 }
 
 pub(crate) fn resolve_git_binary_in(path_env: &OsStr) -> Option<PathBuf> {
-    for dir in std::env::split_paths(path_env) {
-        let cand = dir.join("git");
-        let Ok(meta) = std::fs::metadata(&cand) else {
-            continue;
-        };
-        if meta.is_file() && (meta.permissions().mode() & 0o111 != 0) {
-            if let Ok(real) = std::fs::canonicalize(&cand) {
-                return Some(real);
-            }
-        }
-    }
-    None
+    std::env::split_paths(path_env)
+        .map(|dir| dir.join("git"))
+        .filter(|cand| {
+            std::fs::metadata(cand)
+                .is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111 != 0))
+        })
+        .find_map(|cand| std::fs::canonicalize(cand).ok())
 }
 
 pub(crate) fn resolve_git_binary() -> Option<PathBuf> {

@@ -168,20 +168,20 @@ pub(crate) struct RefusedEntry {
 
 impl RefusedEntry {
     pub(crate) fn from_existing(path: PathBuf) -> Self {
-        if let Ok(fd) = open_dir_walk(&path) {
-            if let Ok(st) = rustix::fs::fstat(&fd) {
-                let case_insensitive = detect_case_sensitivity(&fd, &path).unwrap_or(true);
-                return RefusedEntry {
-                    path,
-                    dev_ino: Some(stat_id(&st)),
-                    case_insensitive,
-                };
-            }
-        }
-        RefusedEntry {
-            path,
-            dev_ino: None,
-            case_insensitive: true,
+        let probed = open_dir_walk(&path)
+            .ok()
+            .and_then(|fd| rustix::fs::fstat(&fd).ok().map(|st| (fd, st)));
+        match probed {
+            Some((fd, st)) => RefusedEntry {
+                case_insensitive: detect_case_sensitivity(&fd, &path).unwrap_or(true),
+                dev_ino: Some(stat_id(&st)),
+                path,
+            },
+            None => RefusedEntry {
+                path,
+                dev_ino: None,
+                case_insensitive: true,
+            },
         }
     }
 }

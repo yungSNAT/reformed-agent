@@ -8,8 +8,10 @@ use rustix::fs::FileType;
 
 use super::super::fs::open_dir_walk;
 use super::super::git_config::{
-    check_config_entry, parse_git_bool, validate_config_bytes, CONFIG_MAX_BYTES, MAX_FILTER_DRIVERS,
+    check_config_entry, parse_git_bool, validate_config_bytes, validate_config_file,
+    CONFIG_MAX_BYTES, MAX_FILTER_DRIVERS,
 };
+use super::super::git_validate::GITFILE_MAX_BYTES;
 use super::super::git_walk::{
     descend_git_subdir, entry_kind_checked, validate_git_metadata, validate_head,
     walk_git_tree_bounded, MAX_GIT_META_DEPTH,
@@ -215,4 +217,50 @@ fn walk_git_tree_bounded_and_entry_kind_reject_unsafe_metadata() {
             None
         );
     }
+}
+
+#[test]
+fn git_config_and_walk_cover_eof_subsection_lf_escape_worktree_and_non_dir() {
+    let t = tree();
+    let gdir = t.root.join("gextra");
+    std::fs::create_dir_all(gdir.join("objects/info")).unwrap();
+    std::fs::create_dir_all(gdir.join("refs")).unwrap();
+    std::fs::write(gdir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    let gfd = open_dir_walk(&gdir).unwrap();
+
+    // Unterminated quoted subsection at EOF and LF continuation escape inside value.
+    assert!(validate_config_bytes(b"[core \"unterminated", true, &mut BTreeSet::new()).is_none());
+    let mut drivers = BTreeSet::new();
+    assert!(validate_config_bytes(b"[core]\n\tlfcont = a\\\n\tb\n", true, &mut drivers).is_some());
+
+    // Symlinked config fails `openat` (`ELOOP`) cleanly in `validate_config_file`.
+    let sym_cfg = gdir.join("sym_cfg");
+    symlink("/etc/passwd", &sym_cfg).unwrap();
+    assert!(validate_config_file(&gfd, "sym_cfg", true, &mut drivers).is_none());
+    std::fs::remove_file(&sym_cfg).unwrap();
+
+    // Bad `config.worktree` fails `validate_git_metadata`, and oversized `HEAD` fails `validate_head`.
+    std::fs::write(
+        gdir.join("config.worktree"),
+        "[include]\n\tpath = /etc/passwd\n",
+    )
+    .unwrap();
+    assert!(validate_git_metadata(&gfd, &gfd, true).is_none());
+    std::fs::write(
+        gdir.join("HEAD"),
+        vec![b'a'; GITFILE_MAX_BYTES as usize + 1],
+    )
+    .unwrap();
+    assert!(!validate_head(&gfd));
+
+    // Regular-file fd fails `openat(dir_fd, ".")` (`ENOTDIR`) in `walk_git_tree_bounded`.
+    let file_fd = std::fs::File::open(gdir.join("HEAD")).unwrap();
+    let mut visited = 0usize;
+    assert!(!walk_git_tree_bounded(
+        file_fd.as_fd(),
+        0,
+        &mut visited,
+        0,
+        10
+    ));
 }
