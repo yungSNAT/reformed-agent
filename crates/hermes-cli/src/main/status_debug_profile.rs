@@ -828,11 +828,147 @@ fn validate_delete_profile_component(resolved: &str) -> Result<(), AgentError> {
 }
 
 #[cfg(unix)]
-#[derive(Clone, Debug, PartialEq, Eq)]
+fn stat_dev_ino(stat: &rustix::fs::Stat) -> (u64, u64) {
+    #[allow(clippy::unnecessary_cast, reason = "st_dev width differs on Unix")]
+    let dev = stat.st_dev as u64;
+    #[allow(clippy::unnecessary_cast, reason = "st_ino width differs on Unix")]
+    let ino = stat.st_ino as u64;
+    (dev, ino)
+}
+
+#[cfg(unix)]
+fn ensure_regular_stat(
+    stat: &rustix::fs::Stat,
+    display_path: &Path,
+    action: &str,
+) -> Result<(u64, u64), AgentError> {
+    #[allow(clippy::unnecessary_cast, reason = "st_mode is u16 on macOS")]
+    let ft = rustix::fs::FileType::from_raw_mode(stat.st_mode as rustix::fs::RawMode);
+    if ft != rustix::fs::FileType::RegularFile {
+        return Err(AgentError::Config(format!(
+            "Refusing to {action} '{}'",
+            display_path.display()
+        )));
+    }
+    Ok(stat_dev_ino(stat))
+}
+
+#[cfg(unix)]
+fn open_and_fstat_regular(
+    dir: &std::os::fd::OwnedFd,
+    filename: &str,
+) -> Result<(rustix::fs::Stat, std::os::fd::OwnedFd), rustix::io::Errno> {
+    use rustix::fs::{fstat, openat, Mode, OFlags};
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    let pin = openat(dir, filename, flags, Mode::empty())?;
+    let stat = fstat(&pin)?;
+    Ok((stat, pin))
+}
+
+#[cfg(unix)]
+fn check_same_identity(same: bool, resolved: &str) -> Result<(), AgentError> {
+    if !same {
+        return Err(AgentError::Config(format!(
+            "Profile '{}' changed before deletion; aborting",
+            resolved
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn load_profile_aliases_in_dir(
+    dir: &std::os::fd::OwnedFd,
+    profiles_dir: &Path,
+) -> Result<std::collections::BTreeMap<String, String>, AgentError> {
+    use rustix::io::Errno;
+    use std::io::Read;
+    let path = profile_aliases_path(profiles_dir);
+    let (stat, fd) = match open_and_fstat_regular(dir, "aliases.json") {
+        Ok(ok) => ok,
+        Err(Errno::NOENT) => return Ok(std::collections::BTreeMap::new()),
+        Err(Errno::LOOP | Errno::MLINK) => {
+            return Err(AgentError::Config(format!(
+                "Refusing to use symlinked aliases file '{}'",
+                path.display()
+            )));
+        }
+        Err(e) => return Err(AgentError::Io(format!("read {}: {}", path.display(), e))),
+    };
+    let _ = ensure_regular_stat(&stat, &path, "use non-regular aliases file")?;
+    let mut raw = String::new();
+    std::fs::File::from(fd)
+        .read_to_string(&mut raw)
+        .map_err(|e| AgentError::Io(format!("read {}: {}", path.display(), e)))?;
+    serde_json::from_str(&raw)
+        .map_err(|e| AgentError::Config(format!("parse {}: {}", path.display(), e)))
+}
+
+#[cfg(unix)]
+static ALIASES_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(unix)]
+fn ensure_aliases_target_writable(
+    dir: &std::os::fd::OwnedFd,
+    path: &Path,
+) -> Result<(), AgentError> {
+    use rustix::fs::{statat, AtFlags};
+    use rustix::io::Errno;
+    match statat(dir, "aliases.json", AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => {
+            let _ = ensure_regular_stat(&stat, path, "overwrite non-regular aliases file")?;
+            Ok(())
+        }
+        Err(Errno::NOENT) => Ok(()),
+        Err(e) => Err(AgentError::Io(format!("stat {}: {}", path.display(), e))),
+    }
+}
+
+#[cfg(unix)]
+fn save_profile_aliases_in_dir(
+    dir: &std::os::fd::OwnedFd,
+    profiles_dir: &Path,
+    aliases: &std::collections::BTreeMap<String, String>,
+) -> Result<(), AgentError> {
+    use rustix::fs::{openat, renameat, unlinkat, AtFlags, Mode, OFlags};
+    use std::io::Write;
+    let path = profile_aliases_path(profiles_dir);
+    let raw =
+        serde_json::to_string_pretty(aliases).map_err(|e| AgentError::Config(e.to_string()))?;
+    let seq = ALIASES_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = format!(".aliases.json.tmp.{}.{}", std::process::id(), seq);
+    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+    let fd = openat(dir, &tmp, flags, Mode::from_raw_mode(0o600))
+        .map_err(|e| AgentError::Io(format!("write {}: {}", path.display(), e)))?;
+    let res = (|| -> Result<(), AgentError> {
+        let mut file = std::fs::File::from(fd);
+        file.write_all(raw.as_bytes())
+            .and_then(|()| file.sync_all())
+            .map_err(|e| AgentError::Io(format!("write {}: {}", path.display(), e)))?;
+        ensure_aliases_target_writable(dir, &path)?;
+        renameat(dir, &tmp, dir, "aliases.json")
+            .map_err(|e| AgentError::Io(format!("write {}: {}", path.display(), e)))
+    })();
+    if res.is_err() {
+        let _ = unlinkat(dir, &tmp, AtFlags::empty());
+    }
+    res
+}
+
+#[cfg(unix)]
+#[derive(Debug)]
 struct ProfileTarget {
     filename: String,
     dev: u64,
     ino: u64,
+    _pin: std::os::fd::OwnedFd,
+}
+
+#[cfg(unix)]
+impl ProfileTarget {
+    fn same_identity(&self, other: &Self) -> bool {
+        self.filename == other.filename && self.dev == other.dev && self.ino == other.ino
+    }
 }
 
 #[cfg(unix)]
@@ -947,33 +1083,30 @@ fn resolve_regular_profile_target(
     requested: &str,
     resolved: &str,
 ) -> Result<ProfileTarget, AgentError> {
-    use rustix::fs::{statat, AtFlags, FileType};
+    use rustix::fs::{statat, AtFlags};
     use rustix::io::Errno;
     for ext in ["yaml", "yml"] {
         let filename = format!("{resolved}.{ext}");
+        let path = profiles_dir.join(&filename);
         match statat(dir, &filename, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(stat) => {
-                #[allow(clippy::unnecessary_cast, reason = "st_mode is u16 on macOS")]
-                let ft = FileType::from_raw_mode(stat.st_mode as rustix::fs::RawMode);
-                if ft == FileType::RegularFile {
-                    #[allow(clippy::unnecessary_cast, reason = "st_dev width differs on Unix")]
-                    let dev = stat.st_dev as u64;
-                    #[allow(clippy::unnecessary_cast, reason = "st_ino width differs on Unix")]
-                    let ino = stat.st_ino as u64;
-                    return Ok(ProfileTarget { filename, dev, ino });
-                }
-                return Err(AgentError::Config(format!(
-                    "Refusing to delete non-regular profile entry '{}'",
-                    profiles_dir.join(&filename).display()
-                )));
+                let (dev, ino) =
+                    ensure_regular_stat(&stat, &path, "delete non-regular profile entry")?;
+                let (fstat, pin) = open_and_fstat_regular(dir, &filename)
+                    .map_err(|e| AgentError::Io(format!("open {}: {}", path.display(), e)))?;
+                let (fdev, fino) =
+                    ensure_regular_stat(&fstat, &path, "delete non-regular profile entry")?;
+                check_same_identity((fdev, fino) == (dev, ino), resolved)?;
+                return Ok(ProfileTarget {
+                    filename,
+                    dev,
+                    ino,
+                    _pin: pin,
+                });
             }
             Err(Errno::NOENT) => continue,
             Err(e) => {
-                return Err(AgentError::Io(format!(
-                    "stat {}: {}",
-                    profiles_dir.join(&filename).display(),
-                    e
-                )));
+                return Err(AgentError::Io(format!("stat {}: {}", path.display(), e)));
             }
         }
     }
@@ -983,6 +1116,8 @@ fn resolve_regular_profile_target(
     )))
 }
 
+/// Locks, confirms, and unlinks a pinned profile target. Advisory `flock` serializes
+/// cooperating CLI processes and does not isolate non-cooperating external writers.
 #[cfg(unix)]
 async fn confirm_and_delete_target_locked_with<F, Fut, G>(
     profiles_dir: &Path,
@@ -1011,12 +1146,7 @@ where
     let dir = open_profiles_dir_nofollow(profiles_dir, requested, resolved)?;
     let lock = acquire_dir_lock(dir).await?;
     let verified = resolve_regular_profile_target(&lock.0, profiles_dir, requested, resolved)?;
-    if verified != target {
-        return Err(AgentError::Config(format!(
-            "Profile '{}' changed before deletion; aborting",
-            resolved
-        )));
-    }
+    check_same_identity(verified.same_identity(&target), resolved)?;
     rustix::fs::unlinkat(&lock.0, &verified.filename, rustix::fs::AtFlags::empty())
         .map_err(|e| AgentError::Io(format!("remove {}: {}", display_path.display(), e)))?;
     after_unlink(&lock.0)?;
@@ -1134,14 +1264,28 @@ fn clear_active_profile_on_delete_in_dir(dir: &std::os::fd::OwnedFd, resolved: &
     }
 }
 
+#[cfg(unix)]
+fn retain_aliases_on_delete_in_dir(
+    dir: &std::os::fd::OwnedFd,
+    profiles_dir: &Path,
+    aliases: &mut std::collections::BTreeMap<String, String>,
+    resolved: &str,
+) -> Result<(), AgentError> {
+    let mut current = load_profile_aliases_in_dir(dir, profiles_dir)?;
+    current.retain(|_, target| target != resolved);
+    save_profile_aliases_in_dir(dir, profiles_dir, &current)?;
+    *aliases = current;
+    Ok(())
+}
+
+#[cfg(not(unix))]
 fn retain_aliases_on_delete(
     aliases_path: &Path,
     aliases: &mut std::collections::BTreeMap<String, String>,
-    requested: &str,
     resolved: &str,
 ) -> Result<(), AgentError> {
     let mut current = load_profile_aliases(aliases_path)?;
-    current.retain(|alias, target| alias != requested && target != resolved);
+    current.retain(|_, target| target != resolved);
     save_profile_aliases(aliases_path, &current)?;
     *aliases = current;
     Ok(())
@@ -1150,18 +1294,20 @@ fn retain_aliases_on_delete(
 #[cfg(unix)]
 async fn resolve_delete_profile_under_lock(
     profiles_dir: &Path,
-    aliases_path: &Path,
     aliases: &mut std::collections::BTreeMap<String, String>,
     requested: &str,
 ) -> Result<(String, ProfileTarget), AgentError> {
-    let lock = match open_profiles_dir_fd(profiles_dir) {
-        Ok(fd) => Ok(acquire_dir_lock(fd).await?),
-        Err(err) => Err(err),
+    let dir = match open_profiles_dir_fd(profiles_dir) {
+        Ok(fd) => fd,
+        Err(err) => {
+            validate_delete_profile_component(requested)?;
+            return Err(profiles_dir_open_error(profiles_dir, requested, requested, err));
+        }
     };
-    *aliases = load_profile_aliases(aliases_path)?;
+    let lock = acquire_dir_lock(dir).await?;
+    *aliases = load_profile_aliases_in_dir(&lock.0, profiles_dir)?;
     let resolved = resolve_profile_name(requested, aliases);
     validate_delete_profile_component(&resolved)?;
-    let lock = lock.map_err(|e| profiles_dir_open_error(profiles_dir, requested, &resolved, e))?;
     let target = resolve_regular_profile_target(&lock.0, profiles_dir, requested, &resolved)?;
     Ok((resolved, target))
 }
@@ -1169,7 +1315,7 @@ async fn resolve_delete_profile_under_lock(
 #[cfg(unix)]
 async fn delete_profile_action(
     profiles_dir: &Path,
-    aliases_path: &Path,
+    _aliases_path: &Path,
     aliases: &mut std::collections::BTreeMap<String, String>,
     name: Option<&str>,
     yes: bool,
@@ -1178,7 +1324,7 @@ async fn delete_profile_action(
         AgentError::Config("Missing profile name. Usage: hermes profile delete <name>".into())
     })?;
     let (resolved, target) =
-        resolve_delete_profile_under_lock(profiles_dir, aliases_path, aliases, requested).await?;
+        resolve_delete_profile_under_lock(profiles_dir, aliases, requested).await?;
     let Some(display_path) = confirm_and_delete_target_locked_with(
         profiles_dir,
         requested,
@@ -1186,7 +1332,7 @@ async fn delete_profile_action(
         target,
         |prompt| confirm_profile_delete(prompt, yes),
         |dir| {
-            retain_aliases_on_delete(aliases_path, aliases, requested, &resolved)?;
+            retain_aliases_on_delete_in_dir(dir, profiles_dir, aliases, &resolved)?;
             clear_active_profile_on_delete_in_dir(dir, &resolved);
             Ok(())
         },
@@ -1224,7 +1370,7 @@ async fn delete_profile_action(
     else {
         return Ok(());
     };
-    retain_aliases_on_delete(aliases_path, aliases, requested, &resolved)?;
+    retain_aliases_on_delete(aliases_path, aliases, &resolved)?;
     if read_active_profile_name(profiles_dir).as_deref() == Some(resolved.as_str()) {
         let _ = tokio::fs::remove_file(active_profile_marker_path(profiles_dir)).await;
     }

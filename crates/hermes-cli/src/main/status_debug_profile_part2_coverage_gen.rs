@@ -459,7 +459,6 @@ async fn profile_export_paths() {
 async fn profile_delete_blocks_same_name_replacement_and_reloads_metadata_under_lock() {
     let tmp = tempfile::tempdir().unwrap();
     let yaml = write_profile(tmp.path(), "swap", "name: orig\n");
-    let _pin = std::fs::File::open(&yaml).unwrap();
     let err = delete_profile_file_with(&pdir(tmp.path()), "swap", "swap", |_| async {
         std::fs::remove_file(&yaml).unwrap();
         std::fs::write(&yaml, "name: replacement\n").unwrap();
@@ -472,7 +471,6 @@ async fn profile_delete_blocks_same_name_replacement_and_reloads_metadata_under_
 
     write_profile(tmp.path(), "other", "name: other\n");
     write_active_profile_name(&pdir(tmp.path()), "swap").unwrap();
-    let aliases_path = profile_aliases_path(&pdir(tmp.path()));
     let mut stale = std::collections::BTreeMap::new();
     stale.insert("s".to_string(), "swap".to_string());
     delete_profile_locked_with(
@@ -484,7 +482,7 @@ async fn profile_delete_blocks_same_name_replacement_and_reloads_metadata_under_
             Ok(true)
         },
         |dir| {
-            retain_aliases_on_delete(&aliases_path, &mut stale, "swap", "swap")?;
+            retain_aliases_on_delete_in_dir(dir, &pdir(tmp.path()), &mut stale, "swap")?;
             clear_active_profile_on_delete_in_dir(dir, "swap");
             Ok(())
         },
@@ -621,4 +619,106 @@ async fn profile_delete_action_resolves_aliases_under_lock() {
     assert!(!final_aliases.contains_key("work"));
     assert_eq!(final_aliases.get("keep").map(String::as_str), Some("stale"));
     assert_eq!(read_active_profile_name(&dir), None);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn profile_delete_preserves_reassigned_alias_under_lock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = pdir(tmp.path());
+    write_profile(tmp.path(), "old", "name: old\n");
+    write_profile(tmp.path(), "other", "name: other\n");
+    write_aliases(tmp.path(), &[("work", "old"), ("gone", "old")]);
+    let mut aliases = std::collections::BTreeMap::new();
+    let (resolved, target) = resolve_delete_profile_under_lock(&dir, &mut aliases, "work")
+        .await
+        .unwrap();
+    assert_eq!(resolved, "old");
+
+    let tmp_root = tmp.path().to_path_buf();
+    confirm_and_delete_target_locked_with(
+        &dir,
+        "work",
+        &resolved,
+        target,
+        move |_| async move {
+            write_aliases(&tmp_root, &[("work", "other"), ("gone", "old")]);
+            Ok(true)
+        },
+        |locked_dir| retain_aliases_on_delete_in_dir(locked_dir, &dir, &mut aliases, &resolved),
+    )
+    .await
+    .unwrap();
+
+    assert!(!dir.join("old.yaml").exists());
+    let disk = load_profile_aliases(&profile_aliases_path(&dir)).unwrap();
+    assert_eq!(disk.get("work").map(String::as_str), Some("other"));
+    assert!(!disk.contains_key("gone"));
+}
+
+#[cfg(unix)]
+#[test]
+fn profile_aliases_dir_fd_guards_and_temp_cleanup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = pdir(tmp.path());
+    std::fs::create_dir_all(&dir).unwrap();
+    let fd = open_profiles_dir_fd(&dir).unwrap();
+    assert!(load_profile_aliases_in_dir(&fd, &dir).unwrap().is_empty());
+
+    let outside = tmp.path().join("outside.json");
+    std::fs::write(&outside, "{}").unwrap();
+    let aliases_path = profile_aliases_path(&dir);
+    std::os::unix::fs::symlink(&outside, &aliases_path).unwrap();
+    assert!(load_profile_aliases_in_dir(&fd, &dir).is_err());
+    let mut map = std::collections::BTreeMap::from([("a".into(), "b".into())]);
+    assert!(save_profile_aliases_in_dir(&fd, &dir, &map).is_err());
+    assert!(!std::fs::read_dir(&dir).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with(".aliases.json.tmp")));
+
+    std::fs::remove_file(&aliases_path).unwrap();
+    std::fs::create_dir_all(&aliases_path).unwrap();
+    assert!(load_profile_aliases_in_dir(&fd, &dir).is_err());
+    assert!(save_profile_aliases_in_dir(&fd, &dir, &map).is_err());
+
+    std::fs::remove_dir(&aliases_path).unwrap();
+    std::fs::write(&aliases_path, "not json").unwrap();
+    assert!(load_profile_aliases_in_dir(&fd, &dir).is_err());
+    save_profile_aliases_in_dir(&fd, &dir, &map).unwrap();
+    map = load_profile_aliases_in_dir(&fd, &dir).unwrap();
+    assert_eq!(map.get("a").map(String::as_str), Some("b"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn profile_aliases_and_target_pin_surface_permission_errors() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = pdir(tmp.path());
+    let missing_err = delete_profile_action(&dir, &profile_aliases_path(&dir), &mut Default::default(), Some("../bad"), true)
+        .await
+        .unwrap_err();
+    assert!(missing_err.to_string().contains("Invalid profile name"), "{missing_err}");
+
+    // SAFETY: geteuid takes no arguments and touches no memory.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    if unsafe { libc::geteuid() != 0 } {
+        std::fs::create_dir_all(&dir).unwrap();
+        let locked_yaml = write_profile(tmp.path(), "locked", "name: locked\n");
+        std::fs::set_permissions(&locked_yaml, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let fd = open_profiles_dir_fd(&dir).unwrap();
+        assert!(resolve_regular_profile_target(&fd, &dir, "locked", "locked").is_err());
+        std::fs::set_permissions(&locked_yaml, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let aliases_path = profile_aliases_path(&dir);
+        std::fs::write(&aliases_path, "{}").unwrap();
+        std::fs::set_permissions(&aliases_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(load_profile_aliases_in_dir(&fd, &dir).is_err());
+        std::fs::set_permissions(&aliases_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let map = std::collections::BTreeMap::from([("x".into(), "y".into())]);
+        assert!(save_profile_aliases_in_dir(&fd, &dir, &map).is_err());
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(ensure_aliases_target_writable(&fd, &aliases_path).is_err());
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
 }

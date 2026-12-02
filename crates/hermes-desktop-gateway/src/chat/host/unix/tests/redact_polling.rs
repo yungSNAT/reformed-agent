@@ -300,3 +300,168 @@ async fn linux_pidfd_falls_back_to_polling_on_einval() {
     assert!(w_fb.is_none());
     let _ = quick.wait().await;
 }
+
+#[tokio::test]
+async fn deferred_kill_and_waiter_failure_recorded_before_waiter_exits() {
+    let (stop, _rx) = watch::channel(());
+    let (unblock_tx, unblock_rx) = std::sync::mpsc::channel::<()>();
+    let waiter = tokio::task::spawn_blocking(move || {
+        let _ = unblock_rx.recv();
+        Err("waiter stalled fail".to_string())
+    });
+    let before = deferred_failure_count();
+    let ended = finish_run_with(
+        (WaitResult::TimedOut, Some(waiter)),
+        slot(9037).await,
+        (
+            tokio::spawn(async { String::new() }),
+            tokio::spawn(async { String::new() }),
+            stop,
+        ),
+        Duration::from_millis(25),
+        std::future::ready(Err("fast kill fail".into())),
+        std::future::ready(Ok(ExitStatus::default())),
+    )
+    .await;
+    assert_eq!(ended, Ended::TimedOut);
+    assert_eq!(held(9037), 1);
+    tokio::time::timeout(Duration::from_millis(200), async {
+        while deferred_failure_count() == before {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("deferred kill was not recorded immediately when tx closed");
+
+    let after_kill = deferred_failure_count();
+    unblock_tx.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while held(9037) != 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("slot stayed leaked");
+    assert!(deferred_failure_count() > after_kill);
+}
+
+#[tokio::test]
+async fn deferred_waiter_panic_is_recorded_and_frees_slot() {
+    let (stop, _rx) = watch::channel(());
+    let panic_waiter = tokio::task::spawn_blocking(|| -> Result<bool, String> { panic!("boom") });
+    let before = deferred_failure_count();
+    let ended = finish_run_with(
+        (WaitResult::TimedOut, Some(panic_waiter)),
+        slot(9038).await,
+        (
+            tokio::spawn(async { String::new() }),
+            tokio::spawn(async { String::new() }),
+            stop,
+        ),
+        Duration::from_millis(20),
+        std::future::ready(Ok(())),
+        std::future::ready(Ok(ExitStatus::default())),
+    )
+    .await;
+    assert_eq!(ended, Ended::TimedOut);
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while held(9038) != 0 || deferred_failure_count() <= before {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn finish_run_exited_grace_boundary_delivery_and_wait_error() {
+    let (stop, _rx) = watch::channel(());
+    let wait_err = finish_run_with(
+        (WaitResult::Exited, None),
+        slot(9039).await,
+        (
+            tokio::spawn(async { String::new() }),
+            tokio::spawn(async { String::new() }),
+            stop,
+        ),
+        Duration::from_millis(100),
+        std::future::ready(Ok(())),
+        std::future::ready(Err(std::io::Error::from_raw_os_error(libc::ECHILD))),
+    )
+    .await;
+    assert!(
+        matches!(wait_err, Ended::WaitFailed(ref m) if m.contains("wait child")),
+        "{wait_err:?}"
+    );
+    assert_eq!(held(9039), 0);
+}
+
+#[tokio::test]
+async fn finish_run_exited_completes_near_grace_boundary() {
+    let (stop2, stopped2) = watch::channel(());
+    let fast_ok = finish_run_with(
+        (WaitResult::Exited, None),
+        slot(9040).await,
+        (
+            tokio::spawn(async move {
+                drop(stopped2);
+                "ok".into()
+            }),
+            tokio::spawn(async { String::new() }),
+            stop2,
+        ),
+        Duration::from_millis(150),
+        async {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+            Ok(())
+        },
+        std::future::ready(Ok(ExitStatus::default())),
+    )
+    .await;
+    assert_eq!(
+        fast_ok,
+        Ended::Exited {
+            stdout: "ok".into(),
+            stderr: String::new(),
+            code: Some(0),
+        }
+    );
+    assert_eq!(held(9040), 0);
+}
+
+#[tokio::test]
+async fn finish_run_exited_records_kill_immediately_when_wait_child_stalls() {
+    let (stop3, _rx3) = watch::channel(());
+    let (w_tx, w_rx) = oneshot::channel::<std::io::Result<ExitStatus>>();
+    let before = deferred_failure_count();
+    let timed = finish_run_with(
+        (WaitResult::Exited, None),
+        slot(9041).await,
+        (
+            tokio::spawn(async { String::new() }),
+            tokio::spawn(async { String::new() }),
+            stop3,
+        ),
+        Duration::from_millis(25),
+        std::future::ready(Err("fast kill fail".into())),
+        async move { w_rx.await.unwrap() },
+    )
+    .await;
+    assert_eq!(timed, Ended::CleanupIncomplete("cleanup timed out".into()));
+    tokio::time::timeout(Duration::from_millis(200), async {
+        while deferred_failure_count() == before {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("deferred kill not recorded on stalled wait_child");
+    w_tx.send(Err(std::io::Error::from_raw_os_error(libc::ECHILD)))
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while held(9041) != 0 || deferred_failure_count() < before + 2 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+}

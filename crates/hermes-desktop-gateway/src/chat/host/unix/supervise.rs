@@ -234,6 +234,57 @@ where
     finish_run_aborted(wait_res, waiter, slot, streams, grace, kill_fut, wait_child).await
 }
 
+fn abort_streams(
+    stdout: tokio::task::JoinHandle<String>,
+    stderr: tokio::task::JoinHandle<String>,
+    stop: watch::Sender<()>,
+) {
+    stdout.abort();
+    stderr.abort();
+    drop(stop);
+}
+
+fn flush_deferred_kill(pending_kill: &mut Option<String>) {
+    if let Some(err) = pending_kill.take() {
+        record_deferred_failure("kill", &err);
+    }
+}
+
+async fn await_or_report_deferred<T, F>(
+    tx: &mut oneshot::Sender<T>,
+    fut: F,
+    pending_kill: &mut Option<String>,
+) -> F::Output
+where
+    F: Future,
+{
+    tokio::pin!(fut);
+    if tx.is_closed() {
+        flush_deferred_kill(pending_kill);
+        return fut.await;
+    }
+    tokio::select! {
+        biased;
+        out = &mut fut => out,
+        () = tx.closed() => {
+            flush_deferred_kill(pending_kill);
+            fut.await
+        }
+    }
+}
+
+fn record_waiter_failure(out: Result<Result<bool, String>, tokio::task::JoinError>) {
+    match out {
+        Ok(Ok(_)) => {}
+        Ok(Err(err)) => record_deferred_failure("waiter", &err),
+        Err(err) => {
+            if !err.is_cancelled() {
+                record_deferred_failure("waiter", &err.to_string());
+            }
+        }
+    }
+}
+
 async fn finish_run_exited<K, W>(
     slot: Slot,
     streams: StreamHandles,
@@ -245,35 +296,34 @@ where
     K: Future<Output = Result<(), String>> + Send + 'static,
     W: Future<Output = std::io::Result<ExitStatus>> + Send + 'static,
 {
-    let (stdout, stderr, stop) = streams;
-    let (tx, rx) = oneshot::channel();
+    let (mut tx, rx) = oneshot::channel::<(Result<(), String>, std::io::Result<ExitStatus>)>();
     tokio::spawn(async move {
         let kill_res = kill_fut.await;
-        if let Err((kill_res, wait_child, slot)) = tx.send((kill_res, wait_child, slot)) {
-            if let Err(err) = kill_res {
-                record_deferred_failure("kill", &err);
-            }
-            if let Err(err) = wait_child.await {
+        let mut pending_kill = kill_res.as_ref().err().cloned();
+        let status_res = await_or_report_deferred(&mut tx, wait_child, &mut pending_kill).await;
+        drop(slot);
+        if let Err((_, status_res)) = tx.send((kill_res, status_res)) {
+            flush_deferred_kill(&mut pending_kill);
+            if let Err(err) = status_res {
                 record_deferred_failure("reap", &err.to_string());
             }
-            drop(slot);
         }
     });
-    let Ok(Ok((kill_res, wait_child, slot))) = tokio::time::timeout(grace, rx).await else {
-        stdout.abort();
-        stderr.abort();
-        drop(stop);
-        return Ended::CleanupIncomplete("cleanup timed out".into());
-    };
-    if kill_res.is_ok() {
-        let status = wait_child.await;
-        return finish_exited_run(status, stdout, stderr, stop, slot).await;
+    let (stdout, stderr, stop) = streams;
+    match tokio::time::timeout(grace, rx).await {
+        Ok(Ok((Ok(()), Ok(status)))) => collect_exited(stdout, stderr, status, stop).await,
+        Ok(Ok((kill_res, status_res))) => {
+            abort_streams(stdout, stderr, stop);
+            let reap_res = status_res
+                .map(|_| ReapOutcome::Reaped)
+                .map_err(|err| format!("wait child: {err}"));
+            resolve_cleanup_outcome(kill_res, WaitResult::Exited, reap_res)
+        }
+        Ok(Err(_)) | Err(_) => {
+            abort_streams(stdout, stderr, stop);
+            Ended::CleanupIncomplete("cleanup timed out".into())
+        }
     }
-    stdout.abort();
-    stderr.abort();
-    drop(stop);
-    let reap_res = reap_with_grace(wait_child, slot, grace).await;
-    resolve_cleanup_outcome(kill_res, WaitResult::Exited, reap_res)
 }
 
 async fn finish_run_aborted<K, W>(
@@ -290,24 +340,22 @@ where
     W: Future<Output = std::io::Result<ExitStatus>> + Send + 'static,
 {
     let (stdout, stderr, stop) = streams;
-    stdout.abort();
-    stderr.abort();
-    drop(stop);
-    let (tx, rx) = oneshot::channel();
+    abort_streams(stdout, stderr, stop);
+    let (mut tx, rx) = oneshot::channel();
     tokio::spawn(async move {
         let kill_res = kill_fut.await;
-        let reap_res = wait_child
-            .await
+        let mut pending_kill = kill_res.as_ref().err().cloned();
+        let wait_out = await_or_report_deferred(&mut tx, wait_child, &mut pending_kill).await;
+        let reap_res = wait_out
             .map(|_| ReapOutcome::Reaped)
             .map_err(|err| format!("wait child: {err}"));
         if let Some(waiter) = waiter {
-            let _ = waiter.await;
+            let waiter_out = await_or_report_deferred(&mut tx, waiter, &mut pending_kill).await;
+            record_waiter_failure(waiter_out);
         }
         drop(slot);
-        if let Err((kill_res, reap_res)) = tx.send((kill_res, reap_res)) {
-            if let Err(err) = kill_res {
-                record_deferred_failure("kill", &err);
-            }
+        if let Err((_, reap_res)) = tx.send((kill_res, reap_res)) {
+            flush_deferred_kill(&mut pending_kill);
             if let Err(err) = reap_res {
                 record_deferred_failure("reap", &err);
             }
@@ -321,6 +369,7 @@ where
     resolve_cleanup_outcome(kill_res, wait_res, reap_res)
 }
 
+#[cfg(test)]
 pub(super) async fn finish_exited_run(
     status: std::io::Result<ExitStatus>,
     stdout: tokio::task::JoinHandle<String>,
@@ -335,9 +384,7 @@ pub(super) async fn finish_exited_run(
             ended
         }
         Err(err) => {
-            stdout.abort();
-            stderr.abort();
-            drop(stop);
+            abort_streams(stdout, stderr, stop);
             drop(slot);
             Ended::WaitFailed(format!("wait child: {err}"))
         }
@@ -360,6 +407,7 @@ pub(super) fn resolve_cleanup_outcome(
     }
 }
 
+#[cfg(test)]
 pub(super) async fn reap_with_grace<F>(
     wait_fut: F,
     slot: Slot,

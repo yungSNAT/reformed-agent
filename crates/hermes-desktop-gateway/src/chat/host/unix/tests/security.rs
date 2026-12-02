@@ -392,6 +392,7 @@ fn wait_for_zombie_leader(info_path: &std::path::Path) -> (i32, String) {
     panic!("leader {pid} never entered zombie state");
 }
 
+/// Linux-only C helper compiled at runtime with `cc` to leave a multithreaded zombie leader.
 #[cfg(target_os = "linux")]
 const ZOMBIE_LEADER_C: &str = concat!(
     "#define _GNU_SOURCE\n",

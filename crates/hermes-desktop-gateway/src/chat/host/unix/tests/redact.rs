@@ -247,3 +247,79 @@ fn redacted_capture_prefers_earlier_quoted_and_keeps_harmless_long_suffixes() {
     assert!(cap.push(b"extra"));
     assert_eq!(cap.finish(true), "\n[output truncated]");
 }
+
+#[test]
+fn redacted_capture_protects_completed_multiline_credentials_and_truncation_tails() {
+    let begin = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
+    let end = ["-----END ", "PRIVATE KEY-----"].concat();
+
+    let mut completed_quoted = RedactedCapture::new();
+    let q_payload = format!("pre MY_TOKEN=\"first\nsecond\"\n{}", "x\n".repeat(2600));
+    assert!(!completed_quoted.push(q_payload.as_bytes()));
+    let q_out = completed_quoted.finish(false);
+    assert!(
+        q_out.starts_with("pre MY_TOKEN=\"[REDACTED]\"\n"),
+        "{q_out}"
+    );
+    assert!(!q_out.contains("second"), "{q_out}");
+
+    let mut completed_pem = RedactedCapture::new();
+    let pem_payload = format!("hdr\n{begin}\nline1\nline2\n{end}\n{}", "y\n".repeat(2600));
+    assert!(!completed_pem.push(pem_payload.as_bytes()));
+    let pem_out = completed_pem.finish(false);
+    assert!(
+        pem_out.starts_with("hdr\n[REDACTED PRIVATE KEY]\n"),
+        "{pem_out}"
+    );
+    assert!(!pem_out.contains("line1"), "{pem_out}");
+    assert!(!pem_out.contains("line2"), "{pem_out}");
+
+    let mut merged_spans = RedactedCapture::new();
+    let m_payload = format!(
+        "MY_TOKEN=\"in\n{begin}\ninner\n{end}\nendq\" MY_SECRET=\"s1\ns2\"\n{}",
+        "z\n".repeat(2600)
+    );
+    assert!(!merged_spans.push(m_payload.as_bytes()));
+    let m_out = merged_spans.finish(false);
+    assert!(!m_out.contains("inner"), "{m_out}");
+    assert!(!m_out.contains("s2"), "{m_out}");
+}
+
+#[test]
+fn redacted_capture_drops_truncation_tails_inside_protected_spans() {
+    let begin = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
+    let end = ["-----END ", "PRIVATE KEY-----"].concat();
+    let mut trunc_q = RedactedCapture::with_cap(600);
+    let tq_payload = format!(
+        "{},MY_TOKEN=\"secret123\"{}",
+        "a".repeat(84),
+        "b".repeat(520)
+    );
+    assert!(trunc_q.push(tq_payload.as_bytes()));
+    assert_eq!(
+        trunc_q.finish(true),
+        format!("{},\n[output truncated]", "a".repeat(84))
+    );
+
+    let mut trunc_pem = RedactedCapture::with_cap(600);
+    let tp_payload = format!(
+        "{}{begin}\n{}\n{end}\n{}",
+        "c".repeat(84),
+        "d".repeat(30),
+        "e".repeat(500)
+    );
+    assert!(trunc_pem.push(tp_payload.as_bytes()));
+    assert_eq!(
+        trunc_pem.finish(true),
+        format!("{}\n[output truncated]", "c".repeat(84))
+    );
+
+    let mut completed_before_cut = RedactedCapture::with_cap(600);
+    let cb_payload = format!("MY_TOKEN=\"first second\"{}", "f".repeat(580));
+    assert!(completed_before_cut.push(cb_payload.as_bytes()));
+    let cb_out = completed_before_cut.finish(true);
+    assert!(cb_out.starts_with("MY_TOKEN=\"[REDACTED]\""), "{cb_out}");
+    assert!(cb_out.ends_with("\n[output truncated]"), "{cb_out}");
+    assert!(!cb_out.contains("first"), "{cb_out}");
+    assert!(!cb_out.contains("second"), "{cb_out}");
+}
