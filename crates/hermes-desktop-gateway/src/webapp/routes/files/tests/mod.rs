@@ -103,11 +103,20 @@ pub(super) fn list(t: &Tree, raw: &str) -> Result<Value, ApiError> {
     )
 }
 
+pub(super) fn distinct_case_siblings(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(a)
+        .ok()
+        .zip(std::fs::symlink_metadata(b).ok())
+        .is_some_and(|(sa, sb)| (sa.dev(), sa.ino()) != (sb.dev(), sb.ino()))
+}
+
 mod fs_edge_tests;
 mod fs_tests;
 mod git_config_tests;
 mod git_sandbox_tests;
 mod git_security_extra_tests;
+mod git_security_r4_tests;
 mod git_security_tests;
 mod git_tests;
 mod roots_case_tests;

@@ -171,6 +171,7 @@ pub(crate) struct RefusedEntry {
     pub(crate) path: PathBuf,
     pub(crate) dev_ino: Option<DevIno>,
     pub(crate) case_insensitive: bool,
+    pub(crate) is_file: bool,
 }
 
 impl RefusedEntry {
@@ -182,6 +183,7 @@ impl RefusedEntry {
             return RefusedEntry {
                 case_insensitive: detect_case_sensitivity(&fd, &path).unwrap_or(true),
                 dev_ino: Some(stat_id(&st)),
+                is_file: false,
                 path,
             };
         }
@@ -198,6 +200,7 @@ impl RefusedEntry {
                 return RefusedEntry {
                     case_insensitive,
                     dev_ino: Some(stat_id(&st)),
+                    is_file: true,
                     path,
                 };
             }
@@ -206,6 +209,7 @@ impl RefusedEntry {
             path,
             dev_ino: None,
             case_insensitive: true,
+            is_file: false,
         }
     }
 }

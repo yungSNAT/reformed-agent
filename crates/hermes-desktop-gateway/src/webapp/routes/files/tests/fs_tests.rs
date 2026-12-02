@@ -247,12 +247,11 @@ fn a_non_searchable_folder_classifies_entries_without_statat() {
     std::fs::create_dir_all(noexec.join("sub")).unwrap();
     std::fs::write(noexec.join("file.txt"), "x").unwrap();
     std::fs::set_permissions(&noexec, std::fs::Permissions::from_mode(0o400)).unwrap();
-    let body = list(&t, &at(&t, "noexec"));
+    let entries = list_entries(open_dir_walk(&noexec).unwrap(), &noexec, false, &[]);
     std::fs::set_permissions(&noexec, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let body = body.unwrap();
-    let names: Vec<(&str, bool)> = body["entries"]
-        .as_array()
-        .unwrap()
+    let (items, truncated) = entries.unwrap();
+    assert!(!truncated);
+    let names: Vec<(&str, bool)> = items
         .iter()
         .map(|e| {
             (
@@ -262,6 +261,24 @@ fn a_non_searchable_folder_classifies_entries_without_statat() {
         })
         .collect();
     assert_eq!(names, [("sub", true), ("file.txt", false)]);
+
+    let r = roots(&t);
+    let proj = resolve(&at(&t, "proj"), &r, None).unwrap();
+    let Opened::Dir(dir) = open_resolved(&proj).unwrap() else {
+        panic!("not a folder")
+    };
+    let (suppressed, _) = collect_entries(
+        &dir,
+        [Ok((
+            CString::new("vanished.txt").unwrap(),
+            FileType::RegularFile,
+        ))],
+        &proj.path,
+        proj.case_insensitive,
+        &r.refused,
+    )
+    .unwrap();
+    assert!(suppressed.is_empty());
 }
 
 #[test]

@@ -242,7 +242,7 @@ fn git_config_and_walk_cover_eof_subsection_lf_escape_worktree_and_non_dir() {
     // Symlinked config fails `openat` (`ELOOP`) cleanly in `validate_config_file`.
     let sym_cfg = gdir.join("sym_cfg");
     symlink("/etc/passwd", &sym_cfg).unwrap();
-    assert!(validate_config_file(&gfd, "sym_cfg", true, &mut drivers).is_none());
+    assert!(validate_config_file(&gfd, "sym_cfg", &[], true, &mut drivers).is_none());
     std::fs::remove_file(&sym_cfg).unwrap();
 
     // Bad `config.worktree` fails `validate_git_metadata`, and oversized `HEAD` fails `validate_head`.

@@ -101,19 +101,16 @@ fn wrap_cmd(bin: &OsStr) -> SandboxedGit {
 #[test]
 fn run_git_capped_handles_timeout_oversize_and_exit_status() {
     let t = tree();
+    let now = std::time::Instant::now;
     assert_eq!(
-        run_git_capped(
-            wrap_cmd(OsStr::new("false")),
-            &[] as &[&str],
-            Duration::ZERO
-        ),
+        run_git_capped(wrap_cmd(OsStr::new("false")), &[] as &[&str], now()),
         None
     );
     assert_eq!(
         run_git_capped(
             wrap_cmd(OsStr::new("false")),
             &[] as &[&str],
-            Duration::from_secs(2)
+            now() + Duration::from_secs(2)
         ),
         Some((false, Vec::new()))
     );
@@ -121,7 +118,7 @@ fn run_git_capped_handles_timeout_oversize_and_exit_status() {
         run_git_capped(
             wrap_cmd(t.root.join("missing-bin-xyz").as_os_str()),
             &[] as &[&str],
-            Duration::from_secs(1)
+            now() + Duration::from_secs(1)
         ),
         None
     );
@@ -129,7 +126,7 @@ fn run_git_capped_handles_timeout_oversize_and_exit_status() {
         run_git_capped(
             wrap_cmd(OsStr::new("sleep")),
             &["5"],
-            Duration::from_millis(40)
+            now() + Duration::from_millis(40)
         ),
         None
     );
@@ -137,7 +134,7 @@ fn run_git_capped_handles_timeout_oversize_and_exit_status() {
         run_git_capped(
             wrap_cmd(OsStr::new("dd")),
             &["if=/dev/zero", "bs=65536", "count=65"],
-            Duration::from_secs(5),
+            now() + Duration::from_secs(5),
         ),
         None
     );
@@ -146,13 +143,14 @@ fn run_git_capped_handles_timeout_oversize_and_exit_status() {
 #[test]
 fn run_git_capped_and_child_group_terminate_descendants() {
     use std::os::unix::process::CommandExt as _;
+    let now = std::time::Instant::now;
     assert!(syscall_ok(true).is_ok());
     assert!(syscall_ok(false).is_err());
     assert_eq!(
         run_git_capped(
             wrap_cmd(OsStr::new("sh")),
             &["-c", "sleep 30"],
-            Duration::from_millis(60),
+            now() + Duration::from_millis(60),
         ),
         None
     );
@@ -160,7 +158,7 @@ fn run_git_capped_and_child_group_terminate_descendants() {
         run_git_capped(
             wrap_cmd(OsStr::new("sh")),
             &["-c", "sleep 30 &"],
-            Duration::from_millis(500),
+            now() + Duration::from_millis(500),
         ),
         Some((true, Vec::new()))
     );
@@ -200,7 +198,7 @@ fn run_git_capped_kills_grandchild_when_leader_exits_zero() {
     let out = run_git_capped(
         wrap_cmd(OsStr::new("sh")),
         &["-c", &script],
-        Duration::from_secs(2),
+        std::time::Instant::now() + Duration::from_secs(2),
     );
     assert_eq!(out, Some((true, b"ok\n".to_vec())));
     let pid: libc::pid_t = std::fs::read_to_string(&pid_file)

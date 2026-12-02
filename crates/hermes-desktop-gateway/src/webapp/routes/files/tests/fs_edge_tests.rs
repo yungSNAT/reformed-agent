@@ -60,6 +60,7 @@ fn collect_entries_drops_unknown_and_dir_entries_matching_refused_ids() {
         path: t.root.join("other-alias"),
         dev_ino: Some(src_id),
         case_insensitive: false,
+        is_file: false,
     }];
     let (filtered, _) = collect_entries(
         &dir,
@@ -118,6 +119,7 @@ fn open_dir_walk_and_walk_under_reject_non_dirs_and_refused_ids() {
         path: t.root.join("alias-proj"),
         dev_ino: Some(proj_id),
         case_insensitive: false,
+        is_file: false,
     }];
     assert!(open_dir_walk_under(
         &r.allowed[0].fd,
@@ -314,6 +316,7 @@ fn listing_refreshes_refused_entries_and_fails_closed() {
         path: vault,
         dev_ino: None,
         case_insensitive: true,
+        is_file: false,
     }];
     let res = resolve(&super::at(&t, "proj"), &r, None).unwrap();
     let opened = open_resolved(&res).unwrap();
@@ -331,6 +334,7 @@ fn listing_refreshes_refused_entries_and_fails_closed() {
         path: std::path::PathBuf::from("/nonexistent-415/../bad"),
         dev_ino: None,
         case_insensitive: true,
+        is_file: false,
     }];
     assert!(super::super::listing(Err(Refusal::NotFound), &ambiguous).is_err());
 }
@@ -340,26 +344,32 @@ fn post_walk_containment_rejects_sibling_case_directory_even_when_case_insensiti
     let t = super::tree();
     let cap_root = t.root.join("Root");
     let low_root = t.root.join("root");
-    std::fs::create_dir_all(cap_root.join("sub")).unwrap();
-    std::fs::create_dir_all(low_root.join("sub")).unwrap();
-    std::fs::write(cap_root.join("sub/f.txt"), "ok\n").unwrap();
-    let custom = super::super::roots::Roots::new(std::slice::from_ref(&cap_root), &[]);
-    let res = super::super::roots::resolve_with(
-        &cap_root.join("sub/f.txt").to_string_lossy(),
-        &custom,
-        None,
-        true,
-    )
-    .unwrap();
-    std::fs::remove_dir(low_root.join("sub")).unwrap();
-    assert_eq!(
-        open_resolved_with(&res, || {
-            std::fs::rename(cap_root.join("sub"), low_root.join("sub")).unwrap();
-        })
-        .err(),
-        Some(Refusal::Outside)
-    );
-    assert!(open_dir_walk_under(&custom.allowed[0].fd, &cap_root, true, &low_root, &[]).is_none());
+    std::fs::create_dir_all(&cap_root).unwrap();
+    std::fs::create_dir_all(&low_root).unwrap();
+    if super::distinct_case_siblings(&cap_root, &low_root) {
+        std::fs::create_dir_all(cap_root.join("sub")).unwrap();
+        std::fs::create_dir_all(low_root.join("sub")).unwrap();
+        std::fs::write(cap_root.join("sub/f.txt"), "ok\n").unwrap();
+        let custom = super::super::roots::Roots::new(std::slice::from_ref(&cap_root), &[]);
+        let res = super::super::roots::resolve_with(
+            &cap_root.join("sub/f.txt").to_string_lossy(),
+            &custom,
+            None,
+            true,
+        )
+        .unwrap();
+        std::fs::remove_dir(low_root.join("sub")).unwrap();
+        assert_eq!(
+            open_resolved_with(&res, || {
+                std::fs::rename(cap_root.join("sub"), low_root.join("sub")).unwrap();
+            })
+            .err(),
+            Some(Refusal::Outside)
+        );
+        assert!(
+            open_dir_walk_under(&custom.allowed[0].fd, &cap_root, true, &low_root, &[]).is_none()
+        );
+    }
 }
 
 #[test]

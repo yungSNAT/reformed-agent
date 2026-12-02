@@ -1,7 +1,11 @@
 use std::ffi::OsStr;
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
+#[cfg(test)]
+use std::path::Component;
 use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::sync::Arc;
 #[cfg(test)]
 use std::time::Duration;
 use std::time::Instant;
@@ -9,6 +13,8 @@ use std::time::Instant;
 use rustix::fs::{AtFlags, FileType, OFlags, Stat};
 use sha2::{Digest, Sha256};
 
+#[cfg(test)]
+use super::fs::open_dir_walk;
 use super::fs::{
     fd_real_path, open_dir_walk_under, open_resolved, openat, read_capped, stat_id, Opened,
 };
@@ -18,9 +24,12 @@ use super::roots::{
     blocked_entry, is_refused_dev_ino, relative_under_pinned, resolve, DevIno, Refusal,
     RefusedEntry, Resolved, Roots,
 };
+#[cfg(test)]
+use super::roots::{blocked_with, relative_under};
 use crate::webapp::api::ApiError;
 
 pub(crate) const GITFILE_MAX_BYTES: u64 = 4096;
+pub(crate) const UNTRACKED_LINE_MAX_BYTES: u64 = 1024 * 1024;
 
 /// A repository folder a git route names: checked as `fs/list` checks a folder and held open.
 pub(crate) struct RepoDir {
@@ -55,11 +64,13 @@ pub(crate) struct DiscoveredRepo {
 pub(crate) fn read_regular_fd(
     fd: OwnedFd,
     expected_st: Option<&Stat>,
+    refused_ids: &[DevIno],
     max_bytes: u64,
 ) -> Option<Vec<u8>> {
     let st = rustix::fs::fstat(&fd).ok()?;
     if expected_st.is_some_and(|exp| stat_id(&st) != stat_id(exp))
         || FileType::from_raw_mode(st.st_mode) != FileType::RegularFile
+        || is_refused_dev_ino(stat_id(&st), refused_ids)
         || st.st_size as u64 > max_bytes
     {
         return None;
@@ -147,12 +158,14 @@ pub(crate) fn discover_repo_until(
     }
 }
 
-fn open_dot_git_dir(
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn open_dot_git_dir(
     top_fd: &OwnedFd,
     top: &Path,
     dot_git_st: &Stat,
     dir: &RepoDir,
     refused: &[RefusedEntry],
+    refused_ids: &[DevIno],
 ) -> Option<(PathBuf, OwnedFd)> {
     let candidate = top.join(".git");
     if blocked_entry(
@@ -170,7 +183,7 @@ fn open_dot_git_dir(
     .ok()?;
     let st = rustix::fs::fstat(&fd).ok()?;
     if stat_id(&st) != stat_id(dot_git_st)
-        || is_refused_dev_ino(stat_id(&st), &dir.resolved.refused_ids)
+        || is_refused_dev_ino(stat_id(&st), refused_ids)
         || fd_real_path(&fd).as_deref() != Some(&candidate)
     {
         return None;
@@ -184,6 +197,7 @@ fn open_dot_git_file(
     dot_git_st: &Stat,
     dir: &RepoDir,
     refused: &[RefusedEntry],
+    refused_ids: &[DevIno],
 ) -> Option<(PathBuf, OwnedFd)> {
     let fd = openat(
         top_fd,
@@ -191,7 +205,7 @@ fn open_dot_git_file(
         OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOCTTY,
     )
     .ok()?;
-    let bytes = read_regular_fd(fd, Some(dot_git_st), GITFILE_MAX_BYTES)?;
+    let bytes = read_regular_fd(fd, Some(dot_git_st), refused_ids, GITFILE_MAX_BYTES)?;
     let target = parse_single_line_target(bytes.strip_prefix(b"gitdir: ")?)?;
     resolve_pinned_dir(top, target, dir, refused)
 }
@@ -205,15 +219,21 @@ fn open_found_repo(
     has_no_lazy_fetch: bool,
     deadline: Instant,
 ) -> Option<DiscoveredRepo> {
+    let mut refused_ids: Vec<DevIno> = dir.resolved.refused_ids.iter().copied().collect();
+    refused_ids.extend(refused.iter().filter_map(|r| r.dev_ino));
+    if is_refused_dev_ino(stat_id(&dot_git_st), &refused_ids) {
+        return None;
+    }
     let (git_dir, git_dir_fd) = match FileType::from_raw_mode(dot_git_st.st_mode) {
-        FileType::Directory => open_dot_git_dir(&top_fd, &top, &dot_git_st, dir, refused)?,
-        FileType::RegularFile => open_dot_git_file(&top_fd, &top, &dot_git_st, dir, refused)?,
+        FileType::Directory => {
+            open_dot_git_dir(&top_fd, &top, &dot_git_st, dir, refused, &refused_ids)?
+        }
+        FileType::RegularFile => {
+            open_dot_git_file(&top_fd, &top, &dot_git_st, dir, refused, &refused_ids)?
+        }
         _ => return None,
     };
-    let common_dir_fd = resolve_commondir(&git_dir_fd, &git_dir, dir, refused)?;
-    let mut refused_ids: Vec<super::roots::DevIno> =
-        dir.resolved.refused_ids.iter().copied().collect();
-    refused_ids.extend(refused.iter().filter_map(|r| r.dev_ino));
+    let common_dir_fd = resolve_commondir(&git_dir_fd, &git_dir, dir, refused, &refused_ids)?;
     validate_git_metadata_until(
         &git_dir_fd,
         &common_dir_fd,
@@ -280,6 +300,7 @@ fn resolve_commondir(
     git_dir: &Path,
     dir: &RepoDir,
     refused: &[RefusedEntry],
+    refused_ids: &[DevIno],
 ) -> Option<OwnedFd> {
     match openat(
         git_dir_fd,
@@ -293,21 +314,26 @@ fn resolve_commondir(
         )
         .ok(),
         Ok(fd) => {
-            let target = read_commondir_bytes(fd)?;
+            let target = read_commondir_bytes(fd, refused_ids)?;
             resolve_pinned_dir(git_dir, &target, dir, refused).map(|(_, common_fd)| common_fd)
         }
         Err(_) => None,
     }
 }
 
-pub(crate) fn read_commondir_bytes(fd: OwnedFd) -> Option<Vec<u8>> {
-    let bytes = read_regular_fd(fd, None, GITFILE_MAX_BYTES)?;
+pub(crate) fn read_commondir_bytes(fd: OwnedFd, refused_ids: &[DevIno]) -> Option<Vec<u8>> {
+    let bytes = read_regular_fd(fd, None, refused_ids, GITFILE_MAX_BYTES)?;
     parse_single_line_target(&bytes).map(<[u8]>::to_vec)
 }
 
 pub(crate) type MetaDigest = Option<(DevIno, [u8; 32])>;
 
-fn hash_metadata_file(dir_fd: &OwnedFd, name: &str, max_bytes: u64) -> Option<MetaDigest> {
+fn hash_metadata_file(
+    dir_fd: &OwnedFd,
+    name: &str,
+    refused_ids: &[DevIno],
+    max_bytes: u64,
+) -> Option<MetaDigest> {
     let fd = match openat(
         dir_fd,
         OsStr::new(name),
@@ -318,23 +344,24 @@ fn hash_metadata_file(dir_fd: &OwnedFd, name: &str, max_bytes: u64) -> Option<Me
         Err(_) => return None,
     };
     let st = rustix::fs::fstat(&fd).ok()?;
-    let bytes = read_regular_fd(fd, Some(&st), max_bytes)?;
+    let bytes = read_regular_fd(fd, Some(&st), refused_ids, max_bytes)?;
     Some(Some((stat_id(&st), Sha256::digest(&bytes).into())))
 }
 
 pub(crate) fn snapshot_metadata_until(
     git_dir_fd: &OwnedFd,
     common_dir_fd: &OwnedFd,
+    refused_ids: &[DevIno],
     deadline: Instant,
 ) -> Option<[MetaDigest; 4]> {
     if Instant::now() >= deadline {
         return None;
     }
     let out = [
-        hash_metadata_file(git_dir_fd, "HEAD", GITFILE_MAX_BYTES)?,
-        hash_metadata_file(git_dir_fd, "commondir", GITFILE_MAX_BYTES)?,
-        hash_metadata_file(common_dir_fd, "config", CONFIG_MAX_BYTES)?,
-        hash_metadata_file(git_dir_fd, "config.worktree", CONFIG_MAX_BYTES)?,
+        hash_metadata_file(git_dir_fd, "HEAD", refused_ids, GITFILE_MAX_BYTES)?,
+        hash_metadata_file(git_dir_fd, "commondir", refused_ids, GITFILE_MAX_BYTES)?,
+        hash_metadata_file(common_dir_fd, "config", refused_ids, CONFIG_MAX_BYTES)?,
+        hash_metadata_file(git_dir_fd, "config.worktree", refused_ids, CONFIG_MAX_BYTES)?,
     ];
     (Instant::now() < deadline).then_some(out)
 }
@@ -347,6 +374,78 @@ pub(crate) fn snapshot_metadata_files(
     snapshot_metadata_until(
         git_dir_fd,
         common_dir_fd,
+        &[],
         Instant::now() + Duration::from_secs(10),
     )
+}
+
+pub(crate) fn count_file_lines(resolved: &Resolved) -> u64 {
+    let Ok(Opened::File(file, st)) = open_resolved(resolved) else {
+        return 0;
+    };
+    if st.st_size as u64 > UNTRACKED_LINE_MAX_BYTES {
+        return 0;
+    }
+    let Some(data) = read_capped(file, UNTRACKED_LINE_MAX_BYTES)
+        .ok()
+        .filter(|data| !data.contains(&0))
+    else {
+        return 0;
+    };
+    let lines = data.iter().filter(|&&b| b == b'\n').count() as u64;
+    if !data.is_empty() && !data.ends_with(b"\n") {
+        lines.saturating_add(1)
+    } else {
+        lines
+    }
+}
+
+/// The line count of the untracked file `rel` (a path git printed, relative to the repository's
+/// top `top`), walked from `root` without following a link; 0 when it leaves the root, is
+/// sensitive or refused, or is not a small text file.
+#[cfg(test)]
+pub(crate) fn untracked_lines_with<P: AsRef<Path>>(
+    root: &Path,
+    top: &Path,
+    rel: &str,
+    refused: &[P],
+    case_insensitive: bool,
+) -> u64 {
+    let rel_path = Path::new(rel);
+    if rel_path.is_absolute()
+        || rel_path
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_)))
+    {
+        return 0;
+    }
+    let path = top.join(rel_path);
+    if blocked_with(&path, refused, case_insensitive) {
+        return 0;
+    }
+    let Some(full_rel) = relative_under(&path, root, case_insensitive) else {
+        return 0;
+    };
+    let Ok(root_fd) = open_dir_walk(root) else {
+        return 0;
+    };
+    count_file_lines(&Resolved {
+        root: root.to_path_buf(),
+        root_fd: Arc::new(root_fd),
+        rel: full_rel,
+        path,
+        case_insensitive,
+        refused: Arc::new(Vec::new()),
+        refused_ids: Arc::new(Vec::new()),
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn untracked_lines<P: AsRef<Path>>(
+    root: &Path,
+    top: &Path,
+    rel: &str,
+    refused: &[P],
+) -> u64 {
+    untracked_lines_with(root, top, rel, refused, false)
 }

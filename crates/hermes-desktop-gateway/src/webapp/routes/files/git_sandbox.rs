@@ -261,14 +261,14 @@ pub(crate) fn init_child_process_group() -> std::io::Result<()> {
     syscall_ok(unsafe { libc::setpgid(0, 0) } == 0)
 }
 
-/// Runs `cmd` in its own process group with a hard `timeout` and `GIT_OUTPUT_MAX_BYTES` stdout
+/// Runs `cmd` in its own process group up to `deadline` and `GIT_OUTPUT_MAX_BYTES` stdout
 /// cap, terminating the process group on timeout, oversized output, or early drop.
 pub(crate) fn run_git_capped<S: AsRef<OsStr>>(
     mut cmd: SandboxedGit,
     args: &[S],
-    timeout: Duration,
+    deadline: Instant,
 ) -> Option<(bool, Vec<u8>)> {
-    if timeout.is_zero() {
+    if Instant::now() >= deadline {
         return None;
     }
     cmd.args(args);
@@ -293,7 +293,6 @@ pub(crate) fn run_git_capped<S: AsRef<OsStr>>(
             .map(|_| buf);
         let _ = tx.send(res);
     });
-    let deadline = Instant::now() + timeout;
     let status = group.wait_until(deadline)?;
     let rem = deadline.checked_duration_since(Instant::now())?;
     let stdout = rx.recv_timeout(rem).ok()?.ok()?;

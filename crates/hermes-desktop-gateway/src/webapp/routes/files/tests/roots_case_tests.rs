@@ -224,6 +224,7 @@ fn refused_directory_dev_ino_identity_blocks_case_and_alias_paths_and_non_utf8_n
             path: t.root.join("nonexistent-alias-name"),
             dev_ino: real_entry.dev_ino,
             case_insensitive: false,
+            is_file: false,
         }],
         refuse_all: false,
     };
@@ -251,6 +252,7 @@ fn any_ancestor_refused_id_matches_non_sensitive_child_by_dev_ino() {
             path: t.root.join("other-alias-dir"),
             dev_ino: hidden_entry.dev_ino,
             case_insensitive: false,
+            is_file: false,
         }],
         refuse_all: false,
     };

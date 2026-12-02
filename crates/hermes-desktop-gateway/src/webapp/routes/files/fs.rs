@@ -346,10 +346,11 @@ fn entry_is_dir(
         ));
     }
     if matches!(kind, FileType::Directory | FileType::RegularFile) && !refused_ids.is_empty() {
-        if let Ok(st) = stat_entry(dir, name) {
-            if is_refused_dev_ino(stat_id(&st), refused_ids) {
-                return Ok(None);
-            }
+        let Ok(st) = stat_entry(dir, name) else {
+            return Ok(None);
+        };
+        if is_refused_dev_ino(stat_id(&st), refused_ids) {
+            return Ok(None);
         }
     }
     Ok(Some(kind == FileType::Directory))

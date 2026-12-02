@@ -8,6 +8,7 @@ use rustix::fs::{FileType, Mode, OFlags};
 
 use super::fs::{fd_real_path, stat_id};
 use super::git::PinnedRepo;
+use super::git_mount::{mount_overlaps_refused, read_self_mountinfo, MountInfo};
 use super::git_sandbox::{apply_git_isolation, resolve_git_binary, syscall_ok, SandboxedGit};
 use super::roots::{any_ancestor_refused_id, same_root_prefix, DevIno, RefusedEntry};
 use hermes_core::git::{GitRead, LazyFetchGuard};
@@ -76,12 +77,13 @@ fn runtime_path_overlaps_refused(
     })
 }
 
-pub(crate) fn allow_system_path(
+pub(crate) fn allow_system_path_with(
     ruleset: &OwnedFd,
     path: &Path,
     dir_acc: u64,
     file_acc: u64,
     refused: &[RefusedEntry],
+    mountinfo: Option<&[MountInfo]>,
 ) -> Option<()> {
     let fd = match rustix::fs::open(path, OFlags::PATH | OFlags::CLOEXEC, Mode::empty()) {
         Ok(fd) => fd,
@@ -91,11 +93,25 @@ pub(crate) fn allow_system_path(
     let st = rustix::fs::fstat(&fd).ok()?;
     let is_dir = FileType::from_raw_mode(st.st_mode) == FileType::Directory;
     let real = fd_real_path(&fd)?;
-    if runtime_path_overlaps_refused(path, &real, stat_id(&st), is_dir, refused) {
+    if runtime_path_overlaps_refused(path, &real, stat_id(&st), is_dir, refused)
+        || mount_overlaps_refused(&real, is_dir, refused, mountinfo)
+    {
         return None;
     }
     let access = if is_dir { dir_acc } else { file_acc };
     add_landlock_fd(ruleset, &fd, access)
+}
+
+#[cfg(test)]
+pub(crate) fn allow_system_path(
+    ruleset: &OwnedFd,
+    path: &Path,
+    dir_acc: u64,
+    file_acc: u64,
+    refused: &[RefusedEntry],
+) -> Option<()> {
+    let mounts = (!refused.is_empty()).then(read_self_mountinfo).flatten();
+    allow_system_path_with(ruleset, path, dir_acc, file_acc, refused, mounts.as_deref())
 }
 
 const SYSTEM_RUNTIME_PATHS: [&str; 8] = [
@@ -109,6 +125,27 @@ const SYSTEM_RUNTIME_PATHS: [&str; 8] = [
     "/etc/ld.so.conf.d",
 ];
 
+fn allow_git_bin_paths(
+    ruleset: &OwnedFd,
+    git_bin: &Path,
+    fs_mask: u64,
+    refused: &[RefusedEntry],
+    mounts: Option<&[MountInfo]>,
+) -> Option<()> {
+    let dir_acc = ACCESS_READ_EXEC_DIR & fs_mask;
+    let file_acc = ACCESS_READ_EXEC_FILE & fs_mask;
+    allow_system_path_with(ruleset, git_bin, dir_acc, file_acc, refused, mounts)?;
+    if let Some(core) = git_bin
+        .parent()
+        .and_then(Path::parent)
+        .map(|prefix| prefix.join("libexec/git-core"))
+        .filter(|dir| dir.is_dir())
+    {
+        allow_system_path_with(ruleset, &core, dir_acc, file_acc, refused, mounts)?;
+    }
+    Some(())
+}
+
 pub(crate) fn allow_runtime_paths_masked(
     ruleset: &OwnedFd,
     git_bin: &Path,
@@ -118,39 +155,25 @@ pub(crate) fn allow_runtime_paths_masked(
     fs_mask: u64,
     refused: &[RefusedEntry],
 ) -> Option<()> {
+    let mounts = (!refused.is_empty()).then(read_self_mountinfo).flatten();
+    let dir_acc = ACCESS_READ_EXEC_DIR & fs_mask;
+    let file_acc = ACCESS_READ_EXEC_FILE & fs_mask;
     for sys in sys_paths {
-        allow_system_path(
+        allow_system_path_with(
             ruleset,
             Path::new(sys),
-            ACCESS_READ_EXEC_DIR & fs_mask,
-            ACCESS_READ_EXEC_FILE & fs_mask,
+            dir_acc,
+            file_acc,
             refused,
+            mounts.as_deref(),
         )?;
     }
-    allow_system_path(
-        ruleset,
-        git_bin,
-        ACCESS_READ_EXEC_DIR & fs_mask,
-        ACCESS_READ_EXEC_FILE & fs_mask,
-        refused,
-    )?;
-    if let Some(core) = git_bin
-        .parent()
-        .and_then(Path::parent)
-        .map(|prefix| prefix.join("libexec/git-core"))
-        .filter(|dir| dir.is_dir())
-    {
-        let (dir_acc, file_acc) = (
-            ACCESS_READ_EXEC_DIR & fs_mask,
-            ACCESS_READ_EXEC_FILE & fs_mask,
-        );
-        allow_system_path(ruleset, &core, dir_acc, file_acc, refused)?;
-    }
+    allow_git_bin_paths(ruleset, git_bin, fs_mask, refused, mounts.as_deref())?;
     for (dev, access) in [
         (dev_null, ACCESS_DEV_NULL & fs_mask),
         (dev_urandom, ACCESS_READ_FILE & fs_mask),
     ] {
-        allow_system_path(ruleset, dev, access, access, refused)?;
+        allow_system_path_with(ruleset, dev, access, access, refused, mounts.as_deref())?;
     }
     Some(())
 }
@@ -289,11 +312,10 @@ pub(crate) fn create_ruleset_for_abi(
         })
 }
 
-/// Fails closed whenever any refused path or inode overlaps `top_fd`, `git_dir_fd`, or
-/// `common_dir_fd` (since Landlock cannot carve nested denied subtrees out of an allowed dir).
-pub(crate) fn check_repo_sandbox_isolation(
+pub(crate) fn check_repo_sandbox_isolation_with(
     repo: &PinnedRepo,
     refused: &[RefusedEntry],
+    mountinfo: Option<&[MountInfo]>,
 ) -> Option<()> {
     let dirs = repo.verified_dirs(refused)?;
     for (real, id) in [
@@ -306,11 +328,22 @@ pub(crate) fn check_repo_sandbox_isolation(
             r.dev_ino == Some(id)
                 || same_root_prefix(&r.path, real, icase)
                 || same_root_prefix(real, &r.path, icase)
-        }) {
+        }) || mount_overlaps_refused(real, true, refused, mountinfo)
+        {
             return None;
         }
     }
     Some(())
+}
+
+/// Fails closed whenever any refused path, inode, or mount alias overlaps `top_fd`,
+/// `git_dir_fd`, or `common_dir_fd` (since Landlock cannot carve nested denied subtrees out).
+pub(crate) fn check_repo_sandbox_isolation(
+    repo: &PinnedRepo,
+    refused: &[RefusedEntry],
+) -> Option<()> {
+    let mounts = (!refused.is_empty()).then(read_self_mountinfo).flatten();
+    check_repo_sandbox_isolation_with(repo, refused, mounts.as_deref())
 }
 
 pub(crate) fn apply_landlock_child_fds(

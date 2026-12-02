@@ -224,6 +224,7 @@ fn live_refused_revalidation_and_existing_relative_anchor() {
             path: PathBuf::from("/nonexistent-top-415/../bad"),
             dev_ino: None,
             case_insensitive: true,
+            is_file: false,
         }],
         refuse_all: false,
     };

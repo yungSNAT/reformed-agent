@@ -437,6 +437,7 @@ fn repo_status_uses_refreshed_refused_entries() {
         path: vault,
         dev_ino: None,
         case_insensitive: true,
+        is_file: false,
     }];
     let r = roots(&t);
     let dir = repo_dir(&at(&t, "proj"), &r, Some(&t.root)).unwrap();
@@ -470,7 +471,7 @@ fn validate_git_metadata_rejects_refused_regular_file_ancestor_and_expired_deadl
     let pinned = open_repo(&dir, &r.refused).unwrap();
     let expired = Instant::now() - Duration::from_secs(1);
     assert!(validate_git_metadata_until(&git_fd, &git_fd, true, &[], expired).is_none());
-    assert!(snapshot_metadata_until(&git_fd, &git_fd, expired).is_none());
+    assert!(snapshot_metadata_until(&git_fd, &git_fd, &[], expired).is_none());
     assert!(discover_repo_until(&dir, &r.refused, false, expired).is_none());
     assert!(untracked_lines_pinned_until(&pinned, "extra.txt", &r.refused, expired).is_none());
     assert!(pinned.snapshot_and_verify(&r.refused, expired).is_none());
@@ -490,20 +491,23 @@ fn pinned_repo_verified_dirs_rejects_sibling_mixed_case_dir() {
     let t = tree();
     let cap_root = t.root.join("Root");
     let low_root = t.root.join("root");
-    let repo = cap_root.join("proj");
-    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::create_dir_all(&cap_root).unwrap();
     std::fs::create_dir_all(&low_root).unwrap();
-    std::fs::write(repo.join("a.txt"), "ok\n").unwrap();
-    run(&repo, &["init", "-q", "-b", "main"]);
-    commit_all(&repo);
+    if super::distinct_case_siblings(&cap_root, &low_root) {
+        let repo = cap_root.join("proj");
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(repo.join("a.txt"), "ok\n").unwrap();
+        run(&repo, &["init", "-q", "-b", "main"]);
+        commit_all(&repo);
 
-    let custom = Roots::new(std::slice::from_ref(&cap_root), &[]);
-    let dir = repo_dir(&repo.to_string_lossy(), &custom, None).unwrap();
-    let mut pinned = open_repo(&dir, &custom.refused).unwrap();
-    pinned.case_insensitive = true;
-    assert!(pinned.verified_dirs(&custom.refused).is_some());
-    std::fs::rename(&repo, low_root.join("proj")).unwrap();
-    assert!(pinned.verified_dirs(&custom.refused).is_none());
+        let custom = Roots::new(std::slice::from_ref(&cap_root), &[]);
+        let dir = repo_dir(&repo.to_string_lossy(), &custom, None).unwrap();
+        let mut pinned = open_repo(&dir, &custom.refused).unwrap();
+        pinned.case_insensitive = true;
+        assert!(pinned.verified_dirs(&custom.refused).is_some());
+        std::fs::rename(&repo, low_root.join("proj")).unwrap();
+        assert!(pinned.verified_dirs(&custom.refused).is_none());
+    }
 }
 
 #[test]

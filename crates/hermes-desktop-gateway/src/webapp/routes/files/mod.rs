@@ -21,22 +21,25 @@
 //! - only a loopback peer reaches these routes, and never the remote-mode token caller;
 //! - `rev-parse` takes a ref of plain ref characters only, after `--end-of-options`;
 //! - git discovery and metadata inspection run in pure Rust before spawning `git`: no discovery
-//!   above the root, no symlinked `.git`, no symlinks or unsafe entries inside `.git`, no object
-//!   alternates, no config includes or unsafe config keys; `git` then runs under an OS sandbox
-//!   (Linux highest supported Landlock ABI v4->v1 denying TCP net + truncation and refusing any
-//!   nested or overlapping `refused` tree, plus `/proc/self/fd/<fd>`; macOS Seatbelt `(deny
-//!   network*)`, `(deny process-exec ...)` on repo/refused trees, and `fchdir`), with cleared
-//!   allowlisted environment, explicit `-c` overrides, pre/post descriptor and metadata digest
-//!   re-checks, and a single deadline + process-group termination;
+//!   above the root, no symlinked `.git`, no symlinks, sensitive paths or unsafe entries inside
+//!   `.git`, no object alternates, no config includes or unsafe config keys, and bounded
+//!   `openat(..., O_NOFOLLOW)` worktree verification when regular-file refused inodes exist; `git`
+//!   then runs under an OS sandbox (Linux highest supported Landlock ABI v4->v1 denying TCP net +
+//!   truncation, refusing nested, overlapping or `/proc/self/mountinfo`-aliased `refused` trees,
+//!   plus `/proc/self/fd/<fd>`; macOS Seatbelt `(deny network*)`, `(deny process-exec ...)` on
+//!   repo/refused trees, and `fchdir`), with cleared allowlisted environment, explicit `-c`
+//!   overrides, pre/post descriptor and metadata digest re-checks, and a single deadline +
+//!   process-group termination;
 //! - limitations: this gateway runs at the user's own UID for a single local desktop user; a
 //!   concurrent same-UID writer already owns `~/.hermes` directly and can `ptrace` the process, so
 //!   the security boundary protects against untrusted cloned repository contents and untrusted HTTP
 //!   request inputs. Pathname- and root-descriptor confinement cannot prevent access through a
-//!   pre-existing in-root hardlink to an out-of-root regular file, nor through an external bind
-//!   mount or mount alias not present under a refused `(st_dev, st_ino)`. Invoking CLI `git`
-//!   assumes no concurrent same-UID writer mutates repository metadata (`.git/config`, `.git/HEAD`,
-//!   `commondir`) or macOS pathnames within the short pre/post-checked window; direct access to
-//!   `.git` entries under an admitted root remains governed by normal root/refusal rules.
+//!   pre-existing hardlink to an out-of-root regular file that is not listed in `refused`, nor (on
+//!   macOS, or where `/proc/self/mountinfo` visibility does not distinguish an external tree) an
+//!   external bind mount or mount alias not present under a refused `(st_dev, st_ino)`. Invoking
+//!   CLI `git` assumes no concurrent same-UID writer mutates repository metadata (`.git/config`,
+//!   `.git/HEAD`, `commondir`) or macOS pathnames within the short pre/post-checked window; direct
+//!   access to `.git` entries under an admitted root remains governed by normal root/refusal rules.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -50,8 +53,6 @@ use base64::Engine as _;
 use serde_json::{json, Value};
 use tokio::sync::Semaphore;
 
-use hermes_core::git::GitRead;
-
 use super::startup::default_cwd_for;
 use super::store::{blocking, Served};
 use crate::webapp::api::{served_profile, ApiError, ApiResult, Ctx};
@@ -59,6 +60,8 @@ use crate::webapp::api::{served_profile, ApiError, ApiResult, Ctx};
 mod fs;
 mod git;
 mod git_config;
+#[cfg(target_os = "linux")]
+mod git_mount;
 mod git_parse;
 mod git_sandbox;
 #[cfg(target_os = "linux")]
@@ -75,7 +78,7 @@ use fs::{
     etag, list_entries, mime_type, open_resolved, read_capped, verify_dir_containment,
     verify_opened_containment, Opened, DATA_URL_MAX_BYTES,
 };
-use git::{open_repo, open_repo_dir, repo_dir, repo_status, rev_parse_args, valid_ref};
+use git::{open_repo_dir, repo_dir, repo_status, rev_parse_ref, valid_ref};
 use roots::{
     local_only, peer, refresh_refused, resolve, roots_for, Refusal, RefusedEntry, Resolved, Roots,
 };
@@ -345,8 +348,7 @@ async fn rev_parse(
     let _permit = GIT_SEMAPHORE.acquire().await.ok();
     blocking(move || {
         let dir = repo_dir(&raw, &roots, home.as_deref())?;
-        let sha = open_repo(&dir, &roots.refused)
-            .and_then(|repo| repo.line(GitRead::RevParse, &rev_parse_args(&wanted)));
+        let sha = rev_parse_ref(&dir, &roots.refused, &wanted);
         Ok(json!({"sha": sha}))
     })
     .await

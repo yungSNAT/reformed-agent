@@ -211,6 +211,7 @@ pub(crate) fn normalize_refused_entries_with(
             path: abs,
             dev_ino: None,
             case_insensitive: true,
+            is_file: false,
         });
     }
     entries.push(resolved);

@@ -6,12 +6,14 @@ use rustix::fs::OFlags;
 
 use super::fs::openat;
 use super::git_validate::read_regular_fd;
+use super::roots::DevIno;
 
 pub(crate) const CONFIG_MAX_BYTES: u64 = 256 * 1024;
 
 pub(crate) fn validate_config_file(
     dir_fd: &OwnedFd,
     name: &str,
+    refused_ids: &[DevIno],
     has_no_lazy_fetch: bool,
     drivers: &mut BTreeSet<String>,
 ) -> Option<()> {
@@ -24,7 +26,7 @@ pub(crate) fn validate_config_file(
         Ok(fd) => fd,
         Err(_) => return None,
     };
-    let bytes = read_regular_fd(fd, None, CONFIG_MAX_BYTES)?;
+    let bytes = read_regular_fd(fd, None, refused_ids, CONFIG_MAX_BYTES)?;
     validate_config_bytes(&bytes, has_no_lazy_fetch, drivers)
 }
 
