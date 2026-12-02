@@ -8,8 +8,8 @@ use rustix::io::Errno;
 
 use super::super::fs::{open_resolved, Opened};
 use super::super::roots::{
-    extra_root_allowed, home_root_allowed, io_refusal, local_only, peer, resolve, roots_for,
-    sensitive, Refusal,
+    blocked, extra_root_allowed, home_root_allowed, io_refusal, local_only, peer, resolve,
+    roots_for, sensitive, Refusal, Roots,
 };
 use super::{at, roots, tree};
 use crate::webapp::api::{ApiError, Caller};
@@ -490,4 +490,18 @@ fn dangling_inside_link_loop_and_parent_traversal_are_classified_consistently() 
         resolve(&at(&t, "loop_a"), &r, Some(&t.root)).unwrap_err(),
         Refusal::Outside
     );
+}
+
+#[test]
+fn curdir_prefixed_nonexistent_refused_path_folds_leading_dot() {
+    let r = Roots::new(&[], &[PathBuf::from("./nonexistent-curdir-test/secret")]);
+    assert_eq!(r.refused, [PathBuf::from("nonexistent-curdir-test/secret")]);
+    assert!(blocked(
+        Path::new("nonexistent-curdir-test/secret/file"),
+        &r.refused
+    ));
+    assert!(!blocked(
+        Path::new("nonexistent-curdir-test/other"),
+        &r.refused
+    ));
 }

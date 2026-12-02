@@ -432,3 +432,31 @@ fn case_insensitive_git_filters_block_uppercase_refused_paths_under_ignorecase_f
         0
     );
 }
+
+#[test]
+fn empty_or_multiline_commondir_is_refused() {
+    let t = tree();
+    let repo = t.root.join("proj");
+    run(&repo, &["init", "-q", "-b", "main"]);
+    commit_all(&repo);
+    let wt = t.root.join("wt");
+    run(
+        &repo,
+        &["worktree", "add", "-q", "-b", "feat", wt.to_str().unwrap()],
+    );
+    let dir = repo_dir(&at(&t, "wt"), &roots(&t), Some(&t.root)).unwrap();
+    let pinned = open_repo(&dir, std::slice::from_ref(&t.hermes)).unwrap();
+    let wt_git_text = std::fs::read_to_string(wt.join(".git")).unwrap();
+    let wt_git = std::path::PathBuf::from(wt_git_text.trim().strip_prefix("gitdir: ").unwrap());
+    let commondir = wt_git.join("commondir");
+    let real = repo.join(".git");
+    for bad in [
+        String::new(),
+        " \n".to_owned(),
+        format!("{}\n{}", real.display(), real.display()),
+        format!("{}\r{}", real.display(), real.display()),
+    ] {
+        std::fs::write(&commondir, bad.as_bytes()).unwrap();
+        assert_eq!(repo_status_pinned(&pinned, &[]), None, "{bad:?}");
+    }
+}
