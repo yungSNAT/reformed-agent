@@ -21,9 +21,9 @@ impl InstallFs for SpyInstallFs {
         self.real.resolve_chain_budgeted(path, windows, budget)
     }
 
-    fn read_dir(&mut self, dir: &Path) -> std::io::Result<Vec<ProfileDirEntry>> {
+    fn read_dir(&mut self, dir: &Path, limit: usize) -> std::io::Result<Vec<ProfileDirEntry>> {
         self.probed_read_dir.push(dir.to_path_buf());
-        self.real.read_dir(dir)
+        self.real.read_dir(dir, limit)
     }
 
     fn is_dir(&mut self, path: &Path) -> std::io::Result<bool> {
@@ -83,7 +83,7 @@ fn install_homes_never_probes_unc_or_nt_profiles_on_real_filesystem() {
     }
     assert!(guard
         .read_block_error(&good.join("auth.json"))
-        .is_some_and(|e| e.contains("credential store")));
+        .is_some_and(|e| e.contains("incomplete") && e.contains("unsafe")));
     for evil in ["evil-unc", "evil-nt", "evil-mup"] {
         assert!(guard
             .read_block_error(&profiles.join(evil).join("auth.json"))
@@ -228,7 +228,7 @@ fn assert_incomplete_denied(guard: &ReadSafetyGuard, path: &Path) {
 
 #[cfg(unix)]
 fn assert_unreadable_direct_and_escaped_denied(guard: &ReadSafetyGuard, tree: &PermTree) {
-    assert_perm_denied(guard, &tree.active.join("auth.json"), "credential store");
+    assert_incomplete_denied(guard, &tree.active.join("auth.json"));
     for base in ["sibling", "sym-sibling"] {
         for rel in [
             "auth.json",

@@ -165,10 +165,10 @@ impl InstallFs for MockInstallFs {
         })
     }
 
-    fn read_dir(&mut self, dir: &Path) -> std::io::Result<Vec<ProfileDirEntry>> {
+    fn read_dir(&mut self, dir: &Path, limit: usize) -> std::io::Result<Vec<ProfileDirEntry>> {
         self.read_dir_probes.push(dir.to_path_buf());
         match self.dirs.remove(dir) {
-            Some(Ok(entries)) => Ok(entries),
+            Some(Ok(entries)) => Ok(entries.into_iter().take(limit.saturating_add(1)).collect()),
             Some(Err(err)) => Err(err),
             None => Err(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
@@ -195,6 +195,16 @@ pub(super) fn install_homes_mock(
 ) -> (Vec<PathBuf>, Option<String>) {
     let mut budget = ChainBudget::new(MAX_GUARD_HOPS, MAX_GUARD_PROBES);
     install_homes_with(home, windows, fold_case, &mut budget, fs)
+}
+
+#[test]
+fn install_homes_returns_remote_unc_home_without_probing() {
+    let unc_home = Path::new(r"\\attacker\share\.hermes");
+    let mut mock_unc_home = MockInstallFs::new();
+    let (homes, incomplete) = install_homes_mock(unc_home, true, true, &mut mock_unc_home);
+    assert_eq!(homes, vec![unc_home.to_path_buf()]);
+    assert_eq!(incomplete, None);
+    assert!(mock_unc_home.resolve_probes.is_empty());
 }
 
 #[test]
@@ -226,10 +236,13 @@ fn install_homes_skips_remote_unc_and_hop_limited_profiles_without_probing() {
         ReadSafetyGuard::for_home_with(&fx.home, true, true, &mut mock_unc_profiles);
     assert!(mock_unc_profiles.read_dir_probes.is_empty());
     assert!(mock_unc_profiles.is_dir_probes.is_empty());
-    assert_eq!(
-        unc_profiles_guard.read_block_error(&fx.outside.join("notes.txt")),
-        None
-    );
+    assert!(unc_profiles_guard
+        .read_block_error(&fx.outside.join("notes.txt"))
+        .is_some_and(|e| e.contains("incomplete") && e.contains("unsafe")));
+    assert!(!mock_unc_profiles
+        .resolve_probes
+        .iter()
+        .any(|p| p.ends_with("auth.json")));
 
     let mut mock_hop_profiles = MockInstallFs::new();
     mock_hop_profiles

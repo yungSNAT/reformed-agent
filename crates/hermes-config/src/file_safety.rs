@@ -10,12 +10,14 @@ mod path_guard;
 #[path = "file_safety_profiles.rs"]
 mod profiles;
 
+#[cfg(all(test, unix))]
+use path_guard::resolve_for;
 pub use path_guard::{
     canonical_local_io_path, canonical_local_io_path_for, normalize_path_lexical,
     resolve_path_chain,
 };
 use path_guard::{
-    is_nt_namespace_or_remote_unc, local_drive_spelling, nt_namespace_block_message, resolve_for,
+    is_nt_namespace_or_remote_unc, local_drive_spelling, nt_namespace_block_message,
     resolve_path_chain_for, ChainBudget,
 };
 #[cfg(test)]
@@ -23,10 +25,11 @@ use path_guard::{
     resolve_chain_from, resolve_chain_with, resolve_chain_with_budget,
     resolve_path_chain_budgeted_with, RealChainFs, MAX_CHAIN_PROBES, MAX_SYMLINK_HOPS,
 };
-#[cfg(all(test, unix))]
+#[cfg(test)]
 use profiles::RealInstallFs;
 use profiles::{
-    install_homes_with, RealInstallFs as DefaultInstallFs, MAX_GUARD_HOPS, MAX_GUARD_PROBES,
+    install_homes_with, resolve_checked_chain, RealInstallFs as DefaultInstallFs, MAX_GUARD_HOPS,
+    MAX_GUARD_PROBES,
 };
 #[cfg(test)]
 use profiles::{InstallFs, ProfileDirEntry, ProfileEntryKind, MAX_PROFILE_ENTRIES};
@@ -155,6 +158,46 @@ impl ReadSafetyGuard {
         Self::for_home_with(hermes_home, windows, fold_case, &mut DefaultInstallFs)
     }
 
+    fn for_unsafe_home(hermes_home: &Path, windows: bool, fold_case: bool) -> Self {
+        let key = |path: &Path| deny_key(path, windows, fold_case);
+        let hub_bases = vec![key(&home_path(hermes_home, "skills/.hub"))];
+        let credential_bases = CREDENTIAL_DIRS
+            .iter()
+            .chain(CREDENTIAL_FILES.iter())
+            .map(|name| key(&home_path(hermes_home, name)))
+            .collect();
+        Self {
+            windows,
+            fold_case,
+            hub_bases,
+            credential_bases,
+            incomplete_profiles_error: None,
+        }
+    }
+
+    fn resolve_protected_bases(
+        homes: &[PathBuf],
+        active: &Path,
+        windows: bool,
+        fold_case: bool,
+        budget: &mut ChainBudget,
+        fs: &mut dyn profiles::InstallFs,
+    ) -> Result<(Vec<String>, Vec<String>), String> {
+        let mut resolve_key = |path: &Path| {
+            resolve_checked_chain(path, windows, budget, fs, "protected base")
+                .map(|resolved| deny_key(&resolved, windows, fold_case))
+        };
+        let hub_bases = vec![resolve_key(&home_path(active, "skills/.hub"))?];
+        let mut credential_bases =
+            Vec::with_capacity(homes.len() * (CREDENTIAL_DIRS.len() + CREDENTIAL_FILES.len()));
+        for home in homes {
+            for name in CREDENTIAL_DIRS.iter().chain(CREDENTIAL_FILES.iter()) {
+                credential_bases.push(resolve_key(&home_path(home, name))?);
+            }
+        }
+        Ok((hub_bases, credential_bases))
+    }
+
     fn for_home_with(
         hermes_home: &Path,
         windows: bool,
@@ -162,26 +205,30 @@ impl ReadSafetyGuard {
         fs: &mut dyn profiles::InstallFs,
     ) -> Self {
         let raw = hermes_home.to_string_lossy();
-        let normalized_home = if is_nt_namespace_or_remote_unc(&raw, windows) {
-            hermes_home.to_path_buf()
-        } else {
-            local_drive_spelling(&raw, windows)
-        };
-        let active = resolve_for(&normalized_home, windows);
+        if is_nt_namespace_or_remote_unc(&raw, windows) {
+            return Self::for_unsafe_home(hermes_home, windows, fold_case);
+        }
+        let normalized_home = local_drive_spelling(&raw, windows);
         let mut budget = ChainBudget::new(MAX_GUARD_HOPS, MAX_GUARD_PROBES);
-        let (homes, incomplete_profiles_error) =
+        let (homes, mut incomplete_profiles_error) =
             install_homes_with(&normalized_home, windows, fold_case, &mut budget, fs);
-        let key = |path: &Path| deny_key(&resolve_for(path, windows), windows, fold_case);
-        let hub_bases = vec![key(&home_path(&active, "skills/.hub"))];
-        let credential_bases = homes
-            .iter()
-            .flat_map(|home| {
-                CREDENTIAL_DIRS
-                    .iter()
-                    .chain(CREDENTIAL_FILES.iter())
-                    .map(|name| key(&home_path(home, name)))
-            })
-            .collect();
+        let (mut hub_bases, mut credential_bases) = (Vec::new(), Vec::new());
+        if incomplete_profiles_error.is_none() {
+            match Self::resolve_protected_bases(
+                &homes,
+                &homes[0],
+                windows,
+                fold_case,
+                &mut budget,
+                fs,
+            ) {
+                Ok((hubs, creds)) => {
+                    hub_bases = hubs;
+                    credential_bases = creds;
+                }
+                Err(err) => incomplete_profiles_error = Some(err),
+            }
+        }
         Self {
             windows,
             fold_case,

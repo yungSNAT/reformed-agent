@@ -168,35 +168,183 @@ fn guard_construction_probe_exhaustion_fails_at_discovery() {
 }
 
 #[test]
-fn guard_construction_skips_other_files_unsafe_links_and_non_dir_targets() {
+fn guard_construction_skips_other_files_and_non_dir_targets() {
     let fx = fixture();
     let profiles_dir = fx.home.join("profiles");
     let file_link = profiles_dir.join("file-link");
-    let unc_link = profiles_dir.join("unc-link");
     let mut clean_fs = MockInstallFs::new();
     for path in [&profiles_dir, &file_link] {
         clean_fs
             .chains
             .insert(path.clone(), (vec![path.clone()], false));
     }
-    clean_fs.chains.insert(
-        unc_link.clone(),
-        (
-            vec![unc_link.clone(), PathBuf::from(r"\\attacker\share\evil")],
-            false,
-        ),
-    );
     clean_fs.dirs.insert(
         profiles_dir.clone(),
         Ok(vec![
             Ok((profiles_dir.join("README.md"), Ok(ProfileEntryKind::Other))),
-            Ok((unc_link, Ok(ProfileEntryKind::LinkOrReparse))),
             Ok((file_link.clone(), Ok(ProfileEntryKind::LinkOrReparse))),
         ]),
     );
     clean_fs.is_dirs.insert(file_link, Ok(false));
     let guard = ReadSafetyGuard::for_home_with(&fx.home, true, true, &mut clean_fs);
     assert_eq!(guard.read_block_error(&fx.outside.join("notes.txt")), None);
+}
+
+#[test]
+fn guard_construction_fails_closed_on_unsafe_targets() {
+    let fx = fixture();
+    let profiles_dir = fx.home.join("profiles");
+    let unc_link = profiles_dir.join("unc-link");
+    let mut fs = MockInstallFs::new();
+    fs.chains
+        .insert(profiles_dir.clone(), (vec![profiles_dir.clone()], false));
+    fs.chains.insert(
+        unc_link.clone(),
+        (
+            vec![unc_link.clone(), PathBuf::from(r"\\attacker\share\evil")],
+            false,
+        ),
+    );
+    fs.dirs.insert(
+        profiles_dir.clone(),
+        Ok(vec![Ok((unc_link, Ok(ProfileEntryKind::LinkOrReparse)))]),
+    );
+    let guard = ReadSafetyGuard::for_home_with(&fx.home, true, true, &mut fs);
+    assert!(guard
+        .read_block_error(&fx.outside.join("notes.txt"))
+        .is_some_and(|e| e.contains("incomplete") && e.contains("unsafe")));
+    assert!(!fs.resolve_probes.iter().any(|p| p.ends_with("auth.json")));
+
+    let mut base_fs = MockInstallFs::new();
+    base_fs
+        .chains
+        .insert(fx.home.clone(), (vec![fx.home.clone()], false));
+    let hub_path = home_path(&fx.home, "skills/.hub");
+    base_fs.chains.insert(
+        hub_path.clone(),
+        (
+            vec![hub_path, PathBuf::from(r"\\attacker\share\hub")],
+            false,
+        ),
+    );
+    let base_guard = ReadSafetyGuard::for_home_with(&fx.home, true, true, &mut base_fs);
+    assert!(base_guard
+        .read_block_error(&fx.outside.join("notes.txt"))
+        .is_some_and(|e| e.contains("incomplete") && e.contains("unsafe")));
+    assert!(!base_fs
+        .resolve_probes
+        .iter()
+        .any(|p| p.ends_with("auth.json")));
+}
+
+#[test]
+fn guard_construction_fails_closed_when_active_profile_home_is_unsafe() {
+    let fx = fixture();
+    let profiles_dir = fx.home.join("profiles");
+    let bad_home = profiles_dir.join("bad-home");
+    let mut home_fs = MockInstallFs::new();
+    home_fs.chains.insert(
+        bad_home.clone(),
+        (
+            vec![bad_home.clone(), PathBuf::from(r"\\attacker\share\home")],
+            false,
+        ),
+    );
+    let home_guard = ReadSafetyGuard::for_home_with(&bad_home, true, true, &mut home_fs);
+    assert!(home_guard
+        .read_block_error(&fx.outside.join("notes.txt"))
+        .is_some_and(|e| e.contains("incomplete") && e.contains("unsafe")));
+    assert!(!home_fs
+        .resolve_probes
+        .iter()
+        .any(|p| p.ends_with("auth.json")));
+}
+
+struct HopChargingInstallFs {
+    inner: MockInstallFs,
+    hop_costs: std::collections::HashMap<PathBuf, usize>,
+}
+
+impl InstallFs for HopChargingInstallFs {
+    fn resolve_chain_budgeted(
+        &mut self,
+        path: &Path,
+        windows: bool,
+        budget: &mut ChainBudget,
+    ) -> (Vec<PathBuf>, bool) {
+        let cost = self.hop_costs.get(path).copied().unwrap_or(0);
+        if cost > budget.hops_left {
+            budget.hops_left = 0;
+            return (vec![path.to_path_buf()], true);
+        }
+        budget.hops_left -= cost;
+        self.inner.resolve_chain_budgeted(path, windows, budget)
+    }
+
+    fn read_dir(&mut self, dir: &Path, limit: usize) -> std::io::Result<Vec<ProfileDirEntry>> {
+        self.inner.read_dir(dir, limit)
+    }
+
+    fn is_dir(&mut self, path: &Path) -> std::io::Result<bool> {
+        self.inner.is_dir(path)
+    }
+}
+
+fn setup_shared_budget_drain_fs(fx: &Fixture, target_path: PathBuf) -> HopChargingInstallFs {
+    let profiles_dir = fx.home.join("profiles");
+    let mut inner = MockInstallFs::new();
+    let mut hop_costs = std::collections::HashMap::new();
+    let mut entries = Vec::new();
+    inner
+        .chains
+        .insert(fx.home.clone(), (vec![fx.home.clone()], false));
+    inner
+        .chains
+        .insert(profiles_dir.clone(), (vec![profiles_dir.clone()], false));
+    for i in 0..5 {
+        let dir = profiles_dir.join(format!("p{i}"));
+        inner.chains.insert(dir.clone(), (vec![dir.clone()], false));
+        inner.is_dirs.insert(dir.clone(), Ok(false));
+        hop_costs.insert(dir.clone(), 50);
+        entries.push(Ok((dir, Ok(ProfileEntryKind::Dir))));
+    }
+    inner.dirs.insert(profiles_dir, Ok(entries));
+    hop_costs.insert(target_path, 10);
+    HopChargingInstallFs { inner, hop_costs }
+}
+
+#[test]
+fn guard_construction_shares_budget_across_protected_bases() {
+    for rel in ["skills/.hub", "auth.json"] {
+        let fx = fixture();
+        let mut fs = setup_shared_budget_drain_fs(&fx, home_path(&fx.home, rel));
+        let guard = ReadSafetyGuard::for_home_with(&fx.home, cfg!(windows), FOLD_CASE, &mut fs);
+        assert!(
+            guard
+                .read_block_error(&fx.outside.join("notes.txt"))
+                .is_some_and(|e| e.contains("incomplete") && e.contains("budget exceeded")),
+            "expected shared budget exhaustion on {rel}"
+        );
+    }
+}
+
+#[test]
+fn real_install_fs_read_dir_bounds_entries_and_fails_closed() {
+    let fx = fixture();
+    let profiles_dir = fx.home.join("profiles");
+    std::fs::create_dir_all(&profiles_dir).expect("profiles");
+    for i in 0..(MAX_PROFILE_ENTRIES + 8) {
+        std::fs::create_dir_all(profiles_dir.join(format!("p{i:02}"))).expect("profile dir");
+    }
+    let limited = RealInstallFs
+        .read_dir(&profiles_dir, MAX_PROFILE_ENTRIES)
+        .expect("bounded read_dir");
+    assert_eq!(limited.len(), MAX_PROFILE_ENTRIES + 1);
+
+    let guard = ReadSafetyGuard::for_home(&fx.home, cfg!(windows), FOLD_CASE);
+    assert!(guard
+        .read_block_error(&fx.outside.join("notes.txt"))
+        .is_some_and(|e| e.contains("profile entry cap exceeded")));
 }
 
 #[test]

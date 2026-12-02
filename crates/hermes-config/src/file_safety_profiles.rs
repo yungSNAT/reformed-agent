@@ -9,7 +9,9 @@ use super::path_guard::{
 };
 
 pub(super) const MAX_GUARD_HOPS: usize = 256;
-pub(super) const MAX_GUARD_PROBES: usize = 2048;
+// Shared across root discovery, profile enumeration and protected-base resolution
+// (up to 64 profiles + root + active ≈ 66 homes × ~46 credential/hub paths).
+pub(super) const MAX_GUARD_PROBES: usize = 16_384;
 pub(super) const MAX_PROFILE_ENTRIES: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,7 +30,7 @@ pub(super) trait InstallFs {
         windows: bool,
         budget: &mut ChainBudget,
     ) -> (Vec<PathBuf>, bool);
-    fn read_dir(&mut self, dir: &Path) -> std::io::Result<Vec<ProfileDirEntry>>;
+    fn read_dir(&mut self, dir: &Path, limit: usize) -> std::io::Result<Vec<ProfileDirEntry>>;
     fn is_dir(&mut self, path: &Path) -> std::io::Result<bool>;
 }
 
@@ -44,9 +46,10 @@ impl InstallFs for RealInstallFs {
         resolve_path_chain_budgeted_with(path, windows, budget, &mut RealChainFs)
     }
 
-    fn read_dir(&mut self, dir: &Path) -> std::io::Result<Vec<ProfileDirEntry>> {
+    fn read_dir(&mut self, dir: &Path, limit: usize) -> std::io::Result<Vec<ProfileDirEntry>> {
         let entries = std::fs::read_dir(dir)?;
         Ok(entries
+            .take(limit.saturating_add(1))
             .map(|res| {
                 res.map(|entry| {
                     let kind = entry.file_type().map(|ft| {
@@ -180,22 +183,16 @@ fn inspect_profile_entry(
     if kind == ProfileEntryKind::Other {
         return None;
     }
-    let (entry_chain, hit_limit) = fs.resolve_chain_budgeted(&entry_path, windows, budget);
-    if hit_limit {
-        return Some(incomplete_profiles_message(
-            "entry resolution budget exceeded",
-        ));
-    }
-    if chain_has_unsafe_target(&entry_chain, windows) {
-        return None;
-    }
+    let target = match resolve_checked_chain(&entry_path, windows, budget, fs, "profile entry") {
+        Ok(path) => path,
+        Err(err) => return Some(err),
+    };
     if !budget.take_probe() {
         return Some(incomplete_profiles_message("profile probe budget exceeded"));
     }
-    let target = entry_chain.last().unwrap_or(&entry_path);
-    match fs.is_dir(target) {
+    match fs.is_dir(&target) {
         Ok(true) => {
-            push_unique(homes, target.to_path_buf());
+            push_unique(homes, target);
             None
         }
         Ok(false) => None,
@@ -207,6 +204,29 @@ fn inspect_profile_entry(
     }
 }
 
+pub(super) fn resolve_checked_chain(
+    path: &Path,
+    windows: bool,
+    budget: &mut ChainBudget,
+    fs: &mut dyn InstallFs,
+    phase: &str,
+) -> Result<PathBuf, String> {
+    let (mut chain, hit_limit) = fs.resolve_chain_budgeted(path, windows, budget);
+    if hit_limit {
+        return Err(incomplete_profiles_message(&format!(
+            "{phase} resolution budget exceeded"
+        )));
+    }
+    if chain_has_unsafe_target(&chain, windows) {
+        return Err(incomplete_profiles_message(&format!(
+            "{phase} resolved to an unsafe namespace or remote UNC target"
+        )));
+    }
+    Ok(chain
+        .pop()
+        .expect("resolve_chain_budgeted returns at least one path"))
+}
+
 fn scan_profiles_dir(
     root: &Path,
     windows: bool,
@@ -215,22 +235,17 @@ fn scan_profiles_dir(
     homes: &mut Vec<PathBuf>,
 ) -> Option<String> {
     let profiles_dir = join_child(root, "profiles", windows);
-    let (profiles_chain, hit_limit) = fs.resolve_chain_budgeted(&profiles_dir, windows, budget);
-    if hit_limit {
-        return Some(incomplete_profiles_message(
-            "profiles directory resolution budget exceeded",
-        ));
-    }
-    if chain_has_unsafe_target(&profiles_chain, windows) {
-        return None;
-    }
+    let resolved_profiles =
+        match resolve_checked_chain(&profiles_dir, windows, budget, fs, "profiles directory") {
+            Ok(path) => path,
+            Err(err) => return Some(err),
+        };
     if !budget.take_probe() {
         return Some(incomplete_profiles_message(
             "probe budget exceeded before reading profiles",
         ));
     }
-    let resolved_profiles = profiles_chain.last().unwrap_or(&profiles_dir);
-    let entries = match fs.read_dir(resolved_profiles) {
+    let entries = match fs.read_dir(&resolved_profiles, MAX_PROFILE_ENTRIES) {
         Ok(entries) => entries,
         Err(err) if is_missing_or_not_dir(&err) => return None,
         Err(err) => {
@@ -279,23 +294,16 @@ pub(super) fn install_homes_with(
             )),
         );
     }
-    let (root_chain, root_hit_limit) = fs.resolve_chain_budgeted(&root, windows, budget);
-    let (home_chain, home_hit_limit) = fs.resolve_chain_budgeted(hermes_home, windows, budget);
-    let resolved_root = root_chain.last().cloned().unwrap_or_else(|| root.clone());
-    let resolved_home = home_chain
-        .last()
-        .cloned()
-        .unwrap_or_else(|| hermes_home.to_path_buf());
+    let resolved_root = match resolve_checked_chain(&root, windows, budget, fs, "install root") {
+        Ok(path) => path,
+        Err(err) => return (homes, Some(err)),
+    };
+    let resolved_home = match resolve_checked_chain(hermes_home, windows, budget, fs, "home") {
+        Ok(path) => path,
+        Err(err) => return (homes, Some(err)),
+    };
     push_unique(&mut homes, resolved_home);
     push_unique(&mut homes, resolved_root);
-    if root_hit_limit || home_hit_limit {
-        return (
-            homes,
-            Some(incomplete_profiles_message(
-                "home resolution budget exceeded",
-            )),
-        );
-    }
     let incomplete = scan_profiles_dir(&root, windows, budget, fs, &mut homes);
     (homes, incomplete)
 }

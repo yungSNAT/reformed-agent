@@ -396,6 +396,7 @@ pub(super) fn resolve_chain_budgeted_with(
     }
 }
 
+#[cfg(all(test, unix))]
 pub(super) fn resolve_for(path: &Path, windows: bool) -> PathBuf {
     resolve_path_chain_for(path, windows)
         .0

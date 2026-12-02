@@ -532,14 +532,23 @@ impl ReadFileHandler {
         })?;
         Ok(lines.join("\n"))
     }
-    async fn run_local_listing(
-        effective_path: &str,
+    async fn run_read_preflight(
+        path: &str,
+        is_local: bool,
         lister: impl FnOnce(&str) -> Result<Option<String>, ToolError> + Send + 'static,
-    ) -> Result<Option<String>, ToolError> {
-        let local_path = effective_path.to_owned();
-        tokio::task::spawn_blocking(move || lister(&local_path))
-            .await
-            .unwrap_or_else(|e| Err(ToolError::ExecutionFailed(e.to_string())))
+    ) -> Result<(String, Option<String>), ToolError> {
+        let raw_path = path.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let effective_path = check_read_path_access(&raw_path, is_local)?;
+            let listing = if is_local {
+                lister(&effective_path)?
+            } else {
+                None
+            };
+            Ok((effective_path, listing))
+        })
+        .await
+        .unwrap_or_else(|e| Err(ToolError::ExecutionFailed(e.to_string())))
     }
 
     async fn execute_with(
@@ -552,11 +561,9 @@ impl ReadFileHandler {
             .and_then(|v| v.as_str())
             .ok_or_else(|| ToolError::InvalidParams("Missing 'path' parameter".into()))?;
         let is_local = crate::terminal_requirements::non_local_terminal_backend().is_none();
-        let effective_path = check_read_path_access(path, is_local)?;
-        if is_local {
-            if let Some(listing) = Self::run_local_listing(&effective_path, lister).await? {
-                return Ok(listing);
-            }
+        let (effective_path, listing) = Self::run_read_preflight(path, is_local, lister).await?;
+        if let Some(listing) = listing {
+            return Ok(listing);
         }
         let unbounded = params.get("limit").is_none();
         let (offset, limit) = normalize_read_pagination(params.get("offset"), params.get("limit"));
