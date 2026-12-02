@@ -1241,18 +1241,51 @@ mod tests {
             lexical_normalize(Path::new("../one/../two")),
             PathBuf::from("../two")
         );
+        assert_eq!(
+            lexical_normalize(Path::new("/../repo")),
+            PathBuf::from("/repo")
+        );
         assert_eq!(lexical_parent(Path::new("config")), PathBuf::new());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_git_link_does_not_hide_a_bare_repository() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path().join("bare");
+        let nested = repo.join("nested");
+        std::fs::create_dir_all(repo.join("objects")).unwrap();
+        std::fs::create_dir(repo.join("refs")).unwrap();
+        std::fs::write(repo.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::create_dir(&nested).unwrap();
+        symlink("missing", repo.join(".git")).unwrap();
+        symlink("missing", nested.join(".git")).unwrap();
+
+        let dirs = find_git_dirs(&nested).unwrap().unwrap();
+        let repo = std::fs::canonicalize(repo).unwrap();
+        assert_eq!(dirs.git_dir, repo);
+        assert_eq!(dirs.common_dir, repo);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unresolvable_common_directory_is_rejected() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        symlink("commondir", root.path().join("commondir")).unwrap();
+        assert_eq!(resolve_commondir(root.path()), None);
     }
 
     /// A `git` that never answers `git version` must not hold up the caller.
     #[cfg(unix)]
     #[test]
     fn a_stalled_git_version_probe_gives_no_guard_in_bounded_time() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let git = dir.path().join("git");
-        std::fs::write(&git, "#!/bin/sh\nexec sleep 60\n").unwrap();
-        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_script(&git, "#!/bin/sh\nexec sleep 60\n");
         let started = Instant::now();
         assert_eq!(probe_lazy_fetch_guard(git.as_os_str()), None);
         assert!(started.elapsed() < 2 * GIT_SNAPSHOT_TIMEOUT + Duration::from_secs(5));
@@ -1428,21 +1461,42 @@ mod tests {
         assert!(workspace_git(&repo, LazyFetchGuard::NoPromisorRemote).is_some());
     }
 
+    /// Writes an executable script through a child `sh`, so this process never
+    /// holds a write handle to it. A handle held here is copied into any child
+    /// another test thread forks meanwhile, and running the script whilst that
+    /// copy is open fails with ETXTBSY ('Text file busy').
+    #[cfg(unix)]
+    fn write_script(path: &Path, body: &str) {
+        use std::io::Write;
+        let mut child = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(r#"cat > "$1" && chmod 755 "$1""#)
+            .arg("sh")
+            .arg(path)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(body.as_bytes())
+            .unwrap();
+        assert!(child.wait().unwrap().success());
+    }
+
     /// A `git` that records each call's arguments and runs the real one.
     #[cfg(unix)]
     fn recording_git(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
         let log = dir.join("calls.log");
         let spy = dir.join("git");
-        std::fs::write(
+        write_script(
             &spy,
-            format!(
+            &format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec git \"$@\"\n",
                 log.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&spy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         (spy, log)
     }
 
@@ -1492,14 +1546,10 @@ mod tests {
         std::fs::write(repo.join("a.config"), "[include]\n\tpath = b.config\n").unwrap();
         std::fs::write(repo.join("b.config"), "[core]\n\texcludesFile = ~/x\n").unwrap();
         git(&repo, &["config", "include.path", "../a.config"]);
-        let (spy, _log) = recording_git(tmp.path());
         let nested = repo.join("src");
         std::fs::create_dir_all(&nested).unwrap();
 
-        assert!(
-            workspace_git_with(spy.as_os_str(), &nested, LazyFetchGuard::NoPromisorRemote)
-                .is_some()
-        );
+        assert!(workspace_git(&nested, LazyFetchGuard::NoPromisorRemote).is_some());
     }
 
     /// Each included file is listed once, however often it is included, so
@@ -1554,7 +1604,6 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     fn preloaded_git(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
-        use std::os::unix::fs::PermissionsExt;
         let c_path = dir.join("pwprobe.c");
         let so_path = dir.join("libpwprobe.so");
         let pw_log = dir.join("pw.log");
@@ -1608,17 +1657,15 @@ int getpwnam_r(const char *name, struct passwd *pwd, char *buf, size_t buflen, s
             .output()
             .unwrap();
         assert!(compiled.status.success(), "cc failed: {compiled:?}");
-        std::fs::write(
+        write_script(
             &spy,
-            format!(
+            &format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nPWPROBE_LOG='{}' LD_PRELOAD='{}' exec git \"$@\"\n",
                 calls_log.display(),
                 pw_log.display(),
                 so_path.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&spy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         (spy, calls_log, pw_log)
     }
 

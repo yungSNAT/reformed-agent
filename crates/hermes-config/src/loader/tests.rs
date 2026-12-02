@@ -5,6 +5,16 @@ use crate::managed_gateway::test_lock::ENV_LOCK;
 
 mod terminal_bridge_contract;
 
+#[test]
+fn yaml_expansion_preserves_invalid_and_unclosed_references() {
+    let mut value: serde_yaml::Value =
+        serde_yaml::from_str("note: '${lowercase} ${} ${BAD-NAME} ${UNFINISHED'")
+            .expect("YAML string with literal references");
+    let expected = value.clone();
+    expand_env_vars_in_yaml(&mut value);
+    assert_eq!(value, expected);
+}
+
 fn clear_terminal_env_bridge_vars() {
     for (_, env_key) in terminal_config_env_bridge_pairs() {
         // SAFETY: tests serialize env mutation with ENV_LOCK.
@@ -240,11 +250,13 @@ fn atomic_json_writes_roundtrip_and_clean_temporary_files() {
         serde_json::from_str::<serde_json::Value>(&contents).unwrap(),
         replacement
     );
-    assert!(!std::fs::read_dir(dir.path()).unwrap().any(|entry| entry
-        .unwrap()
-        .file_name()
-        .to_string_lossy()
-        .contains(".tmp.")));
+    assert!(!std::fs::read_dir(dir.path()).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .contains(".tmp.")
+    }));
 }
 
 #[test]
@@ -819,6 +831,106 @@ fn atomic_write_to_a_file_held_open_fails_and_keeps_the_old_content() {
     assert_eq!(names, [".env"], "the temp file was left behind");
 }
 
+#[test]
+fn owner_only_write_refuses_a_file_with_another_hard_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.json");
+    let other = dir.path().join("auth-backup.json");
+    std::fs::write(&path, "old").unwrap();
+    // Not owner-only whatever the umask, or Unix would write it anyway.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    std::fs::hard_link(&path, &other).unwrap();
+
+    let err = atomic_write_owner_only(&path, b"new").unwrap_err();
+
+    assert!(err.to_string().contains("2 hard links"), "{err}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+    assert_eq!(std::fs::read_to_string(&other).unwrap(), "old");
+}
+
+/// Another account can hard-link a Unix file it cannot read; that must not
+/// stop the owner's writes when the file is owner-only already.
+#[cfg(unix)]
+#[test]
+fn owner_only_write_replaces_an_owner_only_file_with_another_hard_link() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.json");
+    let other = dir.path().join("elsewhere.json");
+    std::fs::write(&path, "old").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::hard_link(&path, &other).unwrap();
+
+    atomic_write_owner_only(&path, b"new").unwrap();
+
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+    let mode = std::fs::metadata(&other).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[cfg(windows)]
+fn grant_guests_read(path: &Path) {
+    let status = std::process::Command::new("icacls")
+        .arg(path)
+        .args(["/grant", "*S-1-5-32-546:(R)"])
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success(), "icacls /grant");
+    assert!(crate::owner_only::sddl_of(path).contains(";;;BG)"));
+}
+
+#[test]
+fn owner_only_write_creates_an_owner_only_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.json");
+
+    atomic_write_owner_only(&path, b"{\"token\":\"fake\"}").unwrap();
+
+    assert_eq!(std::fs::read(&path).unwrap(), b"{\"token\":\"fake\"}");
+    crate::owner_only::assert_owner_only(&path);
+}
+
+#[cfg(windows)]
+#[test]
+fn owner_only_write_narrows_a_file_others_can_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("auth.json");
+    std::fs::write(&path, "{}").unwrap();
+    grant_guests_read(&path);
+
+    atomic_write_owner_only(&path, b"{\"token\":\"fake\"}").unwrap();
+
+    assert_eq!(std::fs::read(&path).unwrap(), b"{\"token\":\"fake\"}");
+    crate::owner_only::assert_owner_only(&path);
+}
+
+#[cfg(windows)]
+#[test]
+fn owner_only_write_through_a_link_narrows_its_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("dotfiles").join("honcho.json");
+    std::fs::create_dir_all(real.parent().unwrap()).unwrap();
+    std::fs::write(&real, "{}").unwrap();
+    grant_guests_read(&real);
+    let link = dir.path().join("honcho.json");
+    // A file link needs Developer Mode or an elevated run; hosted CI has both.
+    if let Err(err) = std::os::windows::fs::symlink_file(&real, &link) {
+        assert!(std::env::var_os("CI").is_none(), "symlink_file: {err}");
+        return;
+    }
+
+    atomic_write_owner_only(&link, b"{\"api_key\":\"fake\"}").unwrap();
+
+    assert!(link.is_symlink(), "the link was replaced");
+    assert_eq!(std::fs::read(&real).unwrap(), b"{\"api_key\":\"fake\"}");
+    crate::owner_only::assert_owner_only(&real);
+}
+
 include!("tests/runtime_bridges.rs");
 include!("tests/managed_overlays.rs");
 include!("tests/platform_toolsets.rs");
@@ -998,6 +1110,51 @@ fn write_no_follow_refuses_a_file_recreated_after_the_read() {
     let err = atomic_write_bytes_no_follow(&path, b"stale", Some(read)).unwrap_err();
     assert!(err.to_string().contains("changed concurrently"), "{err}");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "swapped");
+}
+
+#[test]
+fn no_follow_read_and_write_refuse_a_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let Err(read_error) = read_regular_file_no_follow(path) else {
+        panic!("a directory must not be read as a config file");
+    };
+    let write_error = atomic_write_bytes_no_follow(path, b"replacement", None).unwrap_err();
+    for error in [read_error, write_error] {
+        assert!(
+            error.to_string().contains("refusing non-regular file"),
+            "{error}"
+        );
+    }
+    assert!(path.is_dir());
+    assert_eq!(std::fs::read_dir(path).unwrap().count(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn final_config_open_checks_the_file_it_actually_opens() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("settings.yaml");
+    let link = dir.path().join("settings-link.yaml");
+    std::fs::write(&target, "keep: true\n").unwrap();
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+
+    let error = open_regular_file_no_follow(&link, &link).unwrap_err();
+    assert!(
+        error.to_string().contains("refusing to follow symlink"),
+        "{error}"
+    );
+    let error = open_regular_file_no_follow(dir.path(), dir.path()).unwrap_err();
+    assert!(
+        error.to_string().contains("refusing non-regular file"),
+        "{error}"
+    );
+
+    let missing = dir.path().join("missing.yaml");
+    let expected = std::fs::File::open(&missing).unwrap_err().to_string();
+    let error = open_regular_file_no_follow(&missing, &missing).unwrap_err();
+    assert!(matches!(error, ConfigError::ParseError(message) if message == expected));
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep: true\n");
 }
 
 #[cfg(unix)]

@@ -1,6 +1,9 @@
 /// Handle `hermes doctor`.
 use hermes_core::subprocess::CommandNoWindowExt;
 
+include!("doctor_routes/elite_gate_lookup.rs");
+include!("doctor_routes/install_paths.rs");
+
 fn build_elite_doctor_diagnostics(cli: &Cli) -> serde_json::Value {
     let provenance_path = provenance_key_path_for_cli(cli);
     let provenance_exists = provenance_path.exists();
@@ -48,14 +51,9 @@ fn build_elite_doctor_diagnostics(cli: &Cli) -> serde_json::Value {
     let elite_gate_command = elite_gate_override
         .as_deref()
         .unwrap_or("native rust elite sync gate");
-    let gate_available = if elite_gate_override.is_some() {
-        let script_path = std::env::current_dir()
-            .ok()
-            .map(|cwd| cwd.join("scripts").join("run-elite-sync-gate.py"));
-        script_path.as_ref().map(|p| p.exists()).unwrap_or(false)
-    } else {
-        true
-    };
+    let gate_available = elite_gate_override
+        .as_deref()
+        .is_none_or(elite_gate_override_available);
 
     serde_json::json!({
         "provenance": {
@@ -238,31 +236,60 @@ async fn run_doctor(
 
     for (cmd, name, optional) in &tool_checks {
         print!("  {}... ", name);
-        let ok = match tokio::process::Command::new("which")
-            .arg(cmd)
-            .suppress_windows_console()
-            .output()
-            .await
-        {
-            Ok(output) if output.status.success() => {
-                println!("✓");
-                true
+        // Searched in-process: Windows has no `which`.
+        let found = resolve_program_candidate(
+            cmd,
+            std::env::var_os("PATH").as_deref(),
+            process_pathext().as_deref(),
+        );
+        println!(
+            "{}",
+            match (found, *optional) {
+                (true, _) => "✓",
+                (false, true) => "(optional, not found)",
+                (false, false) => "✗ (not found)",
             }
-            _ if *optional => {
-                println!("(optional, not found)");
-                true
-            }
-            _ => {
-                println!("✗ (not found)");
-                false
-            }
-        };
+        );
+        let ok = found || *optional;
         checks.push(serde_json::json!({
             "name": format!("bin_{cmd}"),
             "ok": ok,
             "optional": optional
         }));
     }
+
+    println!("\nInstall:");
+    // Only reported and compared with PATH entries; nothing is trusted or run from it.
+    let running = std::env::current_exe().unwrap_or_default(); // nosemgrep: rust.lang.security.current-exe.current-exe
+    let canonical = running.canonicalize().unwrap_or_else(|_| running.clone());
+    let route = install_route(
+        &canonical,
+        dirs::home_dir().as_deref(),
+        std::env::var_os("CARGO_HOME").map(PathBuf::from).as_deref(),
+    );
+    println!("  {} ({route})", running.display());
+    let on_path = cli_binaries_on_path(
+        &std::env::var_os("PATH").unwrap_or_default(),
+        process_pathext().as_deref(),
+        &canonical,
+    );
+    for (path, shadows) in &on_path {
+        let note = shadows.then_some(" ✗ runs instead of this binary");
+        println!("  {}{}", path.display(), note.unwrap_or(""));
+    }
+    checks.push(serde_json::json!({
+        "name": "install",
+        "ok": !on_path.iter().any(|(_, shadows)| *shadows),
+        "running": running.display().to_string(),
+        "route": route,
+        "on_path": on_path
+            .iter()
+            .map(|(path, shadows)| serde_json::json!({
+                "path": path.display().to_string(),
+                "shadows": shadows,
+            }))
+            .collect::<Vec<_>>(),
+    }));
 
     let mut config_summary = serde_json::json!({
         "loaded": false

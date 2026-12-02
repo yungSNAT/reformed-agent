@@ -165,10 +165,84 @@ pub fn build_initialized_memory_manager(
     Some(Arc::new(Mutex::new(manager)))
 }
 
+/// The coverage variables a test's child process needs after `env_clear`
+/// and a change of working directory, from this process's own.
+#[cfg(test)]
+pub(crate) fn child_coverage_environment() -> Vec<(&'static str, std::path::PathBuf)> {
+    std::env::var_os("LLVM_PROFILE_FILE")
+        .map(|profile| coverage_environment(profile.into(), std::env::var_os("TMPDIR")))
+        .unwrap_or_default()
+}
+
+/// `LLVM_PROFILE_FILE` made absolute, with `%p` added when it has neither
+/// `%p` nor `%m` so the child does not write over the parent's profile. A
+/// `%t` pattern stays as it is and takes an absolute `TMPDIR` with it.
+#[cfg(test)]
+fn coverage_environment(
+    mut profile: std::path::PathBuf,
+    temp: Option<std::ffi::OsString>,
+) -> Vec<(&'static str, std::path::PathBuf)> {
+    let shared = {
+        let template = profile.to_string_lossy();
+        !template.contains("%p") && !template.contains("%m")
+    };
+    if shared {
+        profile.as_mut_os_string().push(".%p.profraw");
+    }
+    let temp_relative = profile.starts_with("%t");
+    let temp = temp
+        .filter(|path| temp_relative && !path.is_empty())
+        .map(|path| std::path::absolute(path).expect("absolute temporary directory"));
+    let profile = if temp_relative {
+        profile
+    } else {
+        std::path::absolute(profile).expect("absolute LLVM profile path")
+    };
+    std::iter::once(("LLVM_PROFILE_FILE", profile))
+        .chain(temp.map(|path| ("TMPDIR", path)))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsString;
+    use std::path::PathBuf;
     use std::process::Command;
+
+    #[test]
+    fn child_coverage_environment_preserves_paths_across_directories() {
+        let cwd = std::env::current_dir().unwrap();
+        let relative = PathBuf::from("coverage/%p.profraw");
+        let absolute = cwd.join(&relative);
+        let temp_pattern = PathBuf::from("%t/%p.profraw");
+        let shared = PathBuf::from("coverage/shared.profraw");
+        let cases = [
+            (shared, None),
+            (relative, Some("tmp".into())),
+            (absolute.clone(), Some("tmp".into())),
+            (temp_pattern.clone(), Some("tmp".into())),
+            (temp_pattern.clone(), None),
+            (temp_pattern.clone(), Some(OsString::new())),
+        ];
+        let environments = cases.map(|(profile, temp)| coverage_environment(profile, temp));
+        let expected = [
+            // Without %p or %m the child would write over the parent's profile.
+            vec![(
+                "LLVM_PROFILE_FILE",
+                cwd.join("coverage/shared.profraw.%p.profraw"),
+            )],
+            vec![("LLVM_PROFILE_FILE", absolute.clone())],
+            vec![("LLVM_PROFILE_FILE", absolute)],
+            vec![
+                ("LLVM_PROFILE_FILE", temp_pattern.clone()),
+                ("TMPDIR", cwd.join("tmp")),
+            ],
+            vec![("LLVM_PROFILE_FILE", temp_pattern.clone())],
+            vec![("LLVM_PROFILE_FILE", temp_pattern)],
+        ];
+        assert_eq!(environments, expected);
+    }
 
     #[test]
     fn contextlattice_is_discovered_initialized_and_ordered() {
@@ -213,6 +287,7 @@ mod tests {
                 .env("HERMES_HOME", home.path())
                 .env("PATH", home.path())
                 .current_dir(home.path())
+                .envs(child_coverage_environment())
                 .args(["--exact", &test]);
             #[cfg(windows)]
             if let Some(system_root) = std::env::var_os("SystemRoot") {

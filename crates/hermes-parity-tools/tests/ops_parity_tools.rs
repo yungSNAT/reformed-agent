@@ -115,6 +115,44 @@ fn check_skills_index_validates_freshness_and_floors() {
 }
 
 #[test]
+fn check_skills_index_reports_input_errors_and_date_only_freshness() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let api = root.join("website/static/api");
+    fs::create_dir_all(&api).unwrap();
+    let index = api.join("skills-index.json");
+
+    for (contents, diagnostic) in [
+        ("{", "EOF while parsing"),
+        (r#"{"skills":{}}"#, "skills must be an array"),
+        (
+            r#"{"generated_at":false,"skills":[]}"#,
+            "generated_at is missing or invalid",
+        ),
+        (
+            r#"{"generated_at":"2000-01-01","skills":[]}"#,
+            "h old (limit 0.5h)",
+        ),
+    ] {
+        fs::write(&index, contents).unwrap();
+        let mut command = Command::new(bin());
+        command
+            .args(["check-skills-index", "--repo-root"])
+            .arg(root)
+            .env_clear()
+            .env("SKILLS_INDEX_MAX_AGE_HOURS", "0.5");
+        if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
+            command.env("LLVM_PROFILE_FILE", profile);
+        }
+        let output = command.output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{contents}: {stderr}");
+        assert!(stderr.contains(diagnostic), "{contents}: {stderr}");
+        assert!(output.stdout.is_empty(), "{contents}: expected only stderr");
+    }
+}
+
+#[test]
 fn audit_background_queue_detects_and_repairs_jobs() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
@@ -925,6 +963,10 @@ fn self_evolution_loop_combines_gate_reports_and_honours_skip_flags() {
     assert_eq!(recommendations.len(), 2);
     assert_eq!(recommendations[0]["id"], "PARITY_DRIFT");
     assert_eq!(recommendations[1]["id"], "ELITE_GATE_FAIL");
+    assert_eq!(
+        recommendations[1]["command"],
+        "cargo run --locked -q -p hermes-parity-tools -- run-elite-sync-gate --json"
+    );
     assert!(recommendations[0]["reason"]
         .as_str()
         .unwrap()
@@ -956,6 +998,59 @@ fn self_evolution_loop_combines_gate_reports_and_honours_skip_flags() {
     assert_eq!(saved["sections"], serde_json::json!({}));
     assert_eq!(saved["summary"]["intelligence_index"], 100.0);
     assert_eq!(saved["recommendations"][0]["id"], "PROMOTE_BASELINE");
+}
+
+#[test]
+fn self_evolution_loop_default_elite_cmd_runs_parity_tools() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let home = root.join("home");
+    let mock_bin = root.join("bin");
+    fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&mock_bin).unwrap();
+    let args_log = root.join("cargo-args.txt");
+    let profile = format!("export PATH='{}':\"$PATH\"\n", mock_bin.display());
+    fs::write(home.join(".bash_profile"), &profile).unwrap();
+    fs::write(home.join(".profile"), &profile).unwrap();
+    fs::write(
+        root.join("elite.json"),
+        r#"{"ok":true,"summary":{"passed_sections":8,"total_sections":8}}"#,
+    )
+    .unwrap();
+    write_executable(
+        &mock_bin.join("cargo"),
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" > '{}'\nprintf '[elite-sync-gate] Report: elite.json\\n'\n",
+            args_log.display()
+        ),
+    );
+
+    let out = Command::new(bin())
+        .args([
+            "run-self-evolution-loop",
+            "--skip-golden",
+            "--skip-eval",
+            "--report-path",
+            "loop.json",
+            "--json",
+        ])
+        .current_dir(root)
+        .env("HOME", &home)
+        .env("PATH", path_with(&mock_bin))
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(
+        fs::read_to_string(&args_log).unwrap().trim(),
+        "run --locked -q -p hermes-parity-tools -- run-elite-sync-gate --json"
+    );
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["ok"], true);
+    assert_eq!(
+        report["sections"]["elite_sync"]["command"],
+        "cargo run --locked -q -p hermes-parity-tools -- run-elite-sync-gate --json"
+    );
+    assert_eq!(report["sections"]["elite_sync"]["report_ok"], true);
 }
 
 #[test]
@@ -1126,8 +1221,9 @@ fn rustsec_refresh_prunes_the_local_archive_and_check_reports_drift() {
         fs::create_dir_all(patches.join(dir)).expect("create patch directory");
     }
     fs::write(configured.join("stale.txt"), "previous vendored contents").unwrap();
+    let patch = patches.join("patches/tungstenite-0.29.0-use-getrandom.patch");
     fs::write(
-        patches.join("patches/tungstenite-0.29.0-use-getrandom.patch"),
+        &patch,
         "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-pub const FIXTURE: u8 = 1;\n+pub const FIXTURE: u8 = 2;\n",
     )
     .unwrap();
@@ -1171,22 +1267,86 @@ case "$6" in
   *) exit 2 ;;
 esac
 printf '%s\n' "$version" >> "$FIXTURE_DOWNLOADS"
-cp "$FIXTURE_ARCHIVES/$version.crate" "$8"
+case "${FIXTURE_RUSTSEC_FETCH_MODE:-archive}" in
+  archive) cp "$FIXTURE_ARCHIVES/$version.crate" "$8" ;;
+  unavailable) printf '%s\n' 'fixture download unavailable' >&2; exit 17 ;;
+  invalid-archive) printf '%s\n' 'invalid fixture archive' > "$8" ;;
+  *) exit 71 ;;
+esac
 "#,
     );
     let fixture_path = path_with(&mock_bin);
-    let run = |args: &[&str]| {
-        Command::new(bin())
-            .args(["refresh-rustsec-patches", "--repo-root", "."])
-            .args(args)
+    let command = || {
+        let mut command = Command::new(bin());
+        command
+            .arg("refresh-rustsec-patches")
             .current_dir(root)
+            .env_clear()
+            .env("HOME", root)
             .env("PATH", &fixture_path)
             .env("TMPDIR", &scratch)
             .env("FIXTURE_ARCHIVES", &archives)
             .env("FIXTURE_DOWNLOADS", &downloads)
+            .env("GIT_CEILING_DIRECTORIES", root.parent().unwrap())
+            .env("GIT_CONFIG_NOSYSTEM", "1");
+        if let Some(profile_file) = std::env::var_os("LLVM_PROFILE_FILE") {
+            command.env("LLVM_PROFILE_FILE", profile_file);
+        }
+        command
+    };
+    let run = |args: &[&str]| {
+        command()
+            .args(["--repo-root", "."])
+            .args(args)
             .output()
             .expect("run patch refresh CLI")
     };
+
+    let help = run(&["help"]);
+    assert!(help.status.success(), "{help:?}");
+    assert!(String::from_utf8_lossy(&help.stdout).contains("refresh-rustsec-patches"));
+    for (args, message) in [
+        (&["refresh"][..], "refresh-rustsec-patches"),
+        (
+            &["refresh", "unknown-crate"][..],
+            "unknown crate: unknown-crate",
+        ),
+        (&["unknown-action"][..], "unknown command: unknown-action"),
+    ] {
+        let usage = run(args);
+        assert_eq!(usage.status.code(), Some(2), "{usage:?}");
+        assert!(
+            String::from_utf8_lossy(&usage.stderr).contains(message),
+            "{usage:?}"
+        );
+    }
+
+    let outside_repo = command()
+        .args(["check", "all"])
+        .current_dir(&archives)
+        .output()
+        .expect("run check outside a Git repository");
+    assert_eq!(outside_repo.status.code(), Some(1), "{outside_repo:?}");
+    assert!(String::from_utf8_lossy(&outside_repo.stderr)
+        .contains("git rev-parse --show-toplevel failed"));
+    assert!(!downloads.exists());
+    let init = Command::new("git")
+        .args(["init", "--quiet", "--template="])
+        .current_dir(root)
+        .env_clear()
+        .env("HOME", root)
+        .env("PATH", &fixture_path)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .expect("initialise the fixture repository");
+    assert!(init.status.success(), "{init:?}");
+
+    let invalid = run(&["refresh", "tungstenite", "0.29.0+metadata."]);
+    assert_eq!(invalid.status.code(), Some(1), "{invalid:?}");
+    assert!(
+        String::from_utf8_lossy(&invalid.stderr).contains("invalid crate version build metadata")
+    );
+    assert!(!downloads.exists());
 
     let refresh = run(&["refresh", "tungstenite"]);
     assert!(refresh.status.success(), "{refresh:?}");
@@ -1199,7 +1359,11 @@ cp "$FIXTURE_ARCHIVES/$version.crate" "$8"
     for path in ["Cargo.lock", "examples", "src/snapshots", "stale.txt"] {
         assert!(!configured.join(path).exists(), "{path}");
     }
-    let check = run(&["check", "all"]);
+    let check = command()
+        .args(["check", "all"])
+        .current_dir(&archives)
+        .output()
+        .expect("run check from a repository subdirectory");
     assert!(check.status.success(), "{check:?}");
     assert_eq!(check.stdout, b"ok tungstenite 0.29.0\n");
 
@@ -1220,10 +1384,37 @@ cp "$FIXTURE_ARCHIVES/$version.crate" "$8"
     );
     assert_eq!(fs::read_to_string(&drifted).unwrap(), "local drift\n");
     assert_eq!(
-        fs::read_to_string(downloads).unwrap(),
+        fs::read_to_string(&downloads).unwrap(),
         "0.29.0\n0.29.0\n0.29.0\n0.30.0\n"
     );
-    assert!(fs::read_dir(scratch).unwrap().next().is_none());
+    assert!(fs::read_dir(&scratch).unwrap().next().is_none());
+
+    fs::write(
+        &patch,
+        "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-pub const FIXTURE: u8 = 3;\n+pub const FIXTURE: u8 = 4;\n",
+    )
+    .unwrap();
+    for (mode, error) in [
+        (
+            "unavailable",
+            "curl failed (17): fixture download unavailable",
+        ),
+        ("invalid-archive", "tar failed ("),
+        ("archive", "patch failed:"),
+    ] {
+        let failed = command()
+            .env("FIXTURE_RUSTSEC_FETCH_MODE", mode)
+            .args(["--repo-root", ".", "refresh", "tungstenite"])
+            .output()
+            .expect("run fixture refresh failure");
+        assert_eq!(failed.status.code(), Some(1), "{mode}: {failed:?}");
+        assert!(
+            String::from_utf8_lossy(&failed.stderr).contains(error),
+            "{mode}: {failed:?}"
+        );
+        assert_eq!(fs::read_to_string(&drifted).unwrap(), "local drift\n");
+        assert!(fs::read_dir(&scratch).unwrap().next().is_none(), "{mode}");
+    }
 }
 
 #[test]

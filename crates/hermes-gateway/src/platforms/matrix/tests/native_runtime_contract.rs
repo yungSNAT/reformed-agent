@@ -286,9 +286,53 @@ async fn native_http_distinguishes_request_errors_from_truncated_responses() {
 }
 
 #[tokio::test]
+async fn native_http_preserves_status_bodies_and_repeated_headers() {
+    let server = MockServer::start().await;
+    let adapter = adapter_for_matrix_fixture(&server);
+    Mock::given(method("PATCH"))
+        .and(path("/fixture"))
+        .respond_with(
+            ResponseTemplate::new(202)
+                .append_header("x-fixture", "first")
+                .append_header("x-fixture", "second")
+                .set_body_bytes(b"matrix response".to_vec()),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let request = http::Request::builder()
+        .method(http::Method::PATCH)
+        .uri(format!("{}/fixture", server.uri()))
+        .header("x-fixture", "first")
+        .header("x-fixture", "second")
+        .body(b"matrix request".to_vec())
+        .unwrap();
+    let response = adapter
+        .execute_ruma_request(request, "fixture")
+        .await
+        .unwrap();
+    assert_eq!(response.status(), http::StatusCode::ACCEPTED);
+    assert_eq!(response.body().as_slice(), b"matrix response");
+
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].body.as_slice(), b"matrix request");
+    for headers in [&requests[0].headers, response.headers()] {
+        let values: Vec<_> = headers
+            .get_all("x-fixture")
+            .iter()
+            .map(|value| value.to_str().unwrap())
+            .collect();
+        assert_eq!(values, ["first", "second"]);
+    }
+}
+
+#[tokio::test]
 async fn native_runtime_reuses_whoami_device_and_reconciles_generated_keys() {
     let server = MockServer::start().await;
     let adapter = adapter_for_matrix_fixture(&server);
+    assert_eq!(adapter.config().homeserver_url, server.uri());
     Mock::given(method("GET"))
         .and(path("/_matrix/client/v3/account/whoami"))
         .and(header("Authorization", "Bearer matrix-fixture"))
@@ -296,7 +340,7 @@ async fn native_runtime_reuses_whoami_device_and_reconciles_generated_keys() {
             "user_id": "@alias:test",
             "device_id": "FIXTUREDEVICE",
         })))
-        .expect(1)
+        .expect(1..=2)
         .mount(&server)
         .await;
     let uploaded_device = Arc::new(std::sync::Mutex::new(None));
@@ -334,11 +378,21 @@ async fn native_runtime_reuses_whoami_device_and_reconciles_generated_keys() {
         .mount(&server)
         .await;
 
-    let runtime = adapter.ensure_native_runtime().await.unwrap().unwrap();
+    let (first, second) = tokio::join!(
+        adapter.ensure_native_runtime(),
+        adapter.ensure_native_runtime()
+    );
+    let runtime = first.unwrap().unwrap();
+    assert!(Arc::ptr_eq(&runtime, &second.unwrap().unwrap()));
     assert_eq!(runtime.machine.user_id().as_str(), "@fixture:test");
     assert_eq!(runtime.machine.device_id().as_str(), "FIXTUREDEVICE");
+    let initial_requests = server.received_requests().await.unwrap().len();
     let reused = adapter.ensure_native_runtime().await.unwrap().unwrap();
     assert!(Arc::ptr_eq(&runtime, &reused));
+    assert_eq!(
+        server.received_requests().await.unwrap().len(),
+        initial_requests
+    );
     for _ in 0..2 {
         tokio::time::timeout(
             Duration::from_secs(10),
@@ -348,6 +402,84 @@ async fn native_runtime_reuses_whoami_device_and_reconciles_generated_keys() {
         .expect("generated Matrix requests must drain")
         .unwrap();
     }
+}
+
+#[tokio::test]
+async fn native_outgoing_dispatch_sends_keys_and_room_requests() {
+    use matrix_sdk_crypto::types::requests::RoomMessageRequest;
+    use ruma::events::room::message::RoomMessageEventContent;
+
+    let server = MockServer::start().await;
+    let mut adapter = adapter_for_matrix_fixture(&server);
+    adapter.native_decrypt = Some(MatrixNativeDecryptConfig {
+        device_id_override: Some("FIXTUREDEVICE".into()),
+    });
+    let runtime = adapter.ensure_native_runtime().await.unwrap().unwrap();
+    let peer_keys = BTreeMap::from([(
+        ruma::user_id!("@peer:test").to_owned(),
+        BTreeMap::from([(
+            ruma::device_id!("PEERDEVICE").to_owned(),
+            OneTimeKeyAlgorithm::SignedCurve25519,
+        )]),
+    )]);
+    let signature_payload = json!({
+        "@fixture:test": {
+            "FIXTUREDEVICE": {
+                "user_id": "@fixture:test",
+                "device_id": "FIXTUREDEVICE",
+                "algorithms": ["m.olm.v1.curve25519-aes-sha2"],
+                "keys": {"ed25519:FIXTUREDEVICE": "fixturePublicKey"},
+                "signatures": {"@fixture:test": {"ed25519:FIXTUREDEVICE": "fixtureSignature"}}
+            }
+        }
+    });
+    let transaction = ruma::TransactionId::new();
+    let content = RoomMessageEventContent::text_plain("Working notes");
+    let requests = [
+        (
+            AnyOutgoingRequest::from(claim_keys::v3::Request::new(peer_keys)),
+            Mock::given(method("POST"))
+                .and(path("/_matrix/client/v3/keys/claim"))
+                .and(body_partial_json(json!({
+                    "one_time_keys": {"@peer:test": {"PEERDEVICE": "signed_curve25519"}},
+                }))),
+            json!({"one_time_keys": {}}),
+        ),
+        (
+            AnyOutgoingRequest::from(upload_signatures::v3::Request::new(
+                serde_json::from_value(signature_payload.clone()).unwrap(),
+            )),
+            Mock::given(method("POST"))
+                .and(path("/_matrix/client/v3/keys/signatures/upload"))
+                .and(body_json(signature_payload)),
+            json!({"failures": {}}),
+        ),
+        (
+            AnyOutgoingRequest::from(RoomMessageRequest {
+                room_id: ruma::room_id!("!room:test").to_owned(),
+                txn_id: transaction.clone(),
+                content: Box::new(content.into()),
+            }),
+            Mock::given(method("PUT"))
+                .and(path_regex(format!(
+                    r"^/_matrix/client/v3/rooms/(?:!|%21)room(?::|%3[Aa])test/send/m\.room\.message/{transaction}$"
+                )))
+                .and(body_json(json!({"msgtype": "m.text", "body": "Working notes"}))),
+            json!({"event_id": "$fixture"}),
+        ),
+    ];
+    for (request, mock, response) in requests {
+        mock.and(header("Authorization", "Bearer matrix-fixture"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(response))
+            .expect(1)
+            .mount(&server)
+            .await;
+        adapter
+            .send_native_outgoing_request(&runtime, &transaction, &request)
+            .await
+            .unwrap();
+    }
+    server.verify().await;
 }
 
 #[tokio::test]
@@ -486,6 +618,76 @@ async fn matrix_sync_validates_each_crypto_field_and_uses_device_override_offlin
             Err(GatewayError::ConnectionFailed(error)) if error.contains(&expected)
         ));
     }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn matrix_timeline_distinguishes_decryption_from_metadata_fallback() {
+    use matrix_sdk_crypto::EncryptionSettings;
+    use ruma::events::room::message::RoomMessageEventContent;
+
+    let server = MockServer::start().await;
+    let mut adapter = adapter_for_matrix_fixture(&server);
+    adapter.native_decrypt = Some(MatrixNativeDecryptConfig {
+        device_id_override: Some("FIXTUREDEVICE".into()),
+    });
+    let runtime = adapter.ensure_native_runtime().await.unwrap().unwrap();
+    let room = ruma::room_id!("!fixture:test");
+    let requests = runtime
+        .machine
+        .share_room_key(room, std::iter::empty(), EncryptionSettings::default())
+        .await
+        .unwrap();
+    assert!(requests.is_empty(), "the fixture has no other devices");
+    let body = "Keep the working notes in this room.";
+    let encrypted = runtime
+        .machine
+        .encrypt_room_event(room, RoomMessageEventContent::text_plain(body))
+        .await
+        .unwrap();
+    let event = json!({
+        "type": "m.room.encrypted",
+        "event_id": "$fixture-message",
+        "sender": "@fixture:test",
+        "origin_server_ts": 1000,
+        "content": encrypted.content,
+    });
+    let sync = json!({
+        "rooms": {"join": {
+            room.as_str(): {"timeline": {"events": [&event]}}
+        }}
+    });
+
+    let mut reader = adapter_for_matrix_fixture(&server);
+    reader.native_decrypt = Some(MatrixNativeDecryptConfig {
+        device_id_override: Some("READERDEVICE".into()),
+    });
+    assert!(reader
+        .try_native_decrypt_event(room.as_str(), &event)
+        .await
+        .unwrap()
+        .is_none());
+    let fallback = reader.parse_sync_events(&sync).await;
+    assert_eq!(fallback.len(), 1);
+    assert_eq!(fallback[0].event_id, "$fixture-message");
+    assert_eq!(fallback[0].event_type, "m.room.encrypted");
+    let session_id = event["content"]["session_id"].as_str().unwrap();
+    assert!(fallback[0]
+        .body
+        .contains(&format!("session_id={session_id}")));
+    assert!(!fallback[0].body.contains(body));
+
+    let messages = adapter.parse_sync_events(&sync).await;
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    let message = &messages[0];
+    assert_eq!(message.body, body);
+    assert_eq!(message.event_type, "m.room.message");
+    assert_eq!(message.event_id, "$fixture-message");
+    assert_eq!(message.sender, "@fixture:test");
+    assert_eq!(message.room_id, room.as_str());
+    assert!(!message.is_edit);
+    assert!(message.relates_to.is_none());
+    assert!(adapter.e2ee.is_room_marked_encrypted(room.as_str()));
     assert!(server.received_requests().await.unwrap().is_empty());
 }
 

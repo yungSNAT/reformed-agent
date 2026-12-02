@@ -3,6 +3,114 @@ use hermes_core::AgentError;
 use rusqlite::Connection;
 
 #[test]
+fn database_health_reports_only_the_first_three_integrity_errors() {
+    let directory = tempfile::tempdir().unwrap();
+    let persistence = SessionPersistence::new(directory.path());
+    let database = Connection::open(persistence.db_path()).unwrap();
+    database
+        .execute_batch(
+            "CREATE TABLE sessions (title TEXT CHECK (title <> ''));
+             PRAGMA ignore_check_constraints = ON;
+             INSERT INTO sessions VALUES (''), (''), (''), ('');
+             PRAGMA ignore_check_constraints = OFF;",
+        )
+        .unwrap();
+
+    let error = persistence.db_health_error().expect("invalid session rows");
+    assert_eq!(
+        error.split("; ").collect::<Vec<_>>(),
+        ["CHECK constraint failed in sessions"; 3]
+    );
+}
+
+#[test]
+fn compression_lookup_terminates_on_cycles_without_changing_the_starting_session() {
+    let directory = tempfile::tempdir().unwrap();
+    let persistence = SessionPersistence::new(directory.path());
+    let links = [
+        ("cedar", "pine"),
+        ("elm", "cedar"),
+        ("pine", "elm"),
+        ("self", "self"),
+    ];
+    for (session, _) in links {
+        persistence
+            .persist_session(session, &[], None, None, None, None)
+            .unwrap();
+    }
+    let database = Connection::open(persistence.db_path()).unwrap();
+    for (session, parent) in links {
+        database
+            .execute(
+                "UPDATE sessions SET parent_session_id = ?2, end_reason = 'compression' WHERE id = ?1",
+                [session, parent],
+            )
+            .unwrap();
+    }
+
+    for (session, _) in links {
+        assert_eq!(
+            persistence.resolve_resume_session_id(session).unwrap(),
+            session
+        );
+    }
+}
+
+#[test]
+fn compression_lookup_reports_unreadable_database_content() {
+    let directory = tempfile::tempdir().unwrap();
+    let persistence = SessionPersistence::new(directory.path());
+    let contents = b"Legacy session export with no SQLite header";
+    std::fs::write(persistence.db_path(), contents).unwrap();
+
+    assert!(matches!(
+        persistence.resolve_resume_session_id("session"),
+        Err(AgentError::Io(message)) if message.starts_with("Failed to prepare compression-tip query:")
+    ));
+    assert_eq!(std::fs::read(persistence.db_path()).unwrap(), contents);
+}
+
+#[test]
+fn compression_lookup_preserves_an_unreadable_legacy_candidate() {
+    let directory = tempfile::tempdir().unwrap();
+    let persistence = SessionPersistence::new(directory.path());
+    for id in ["original", "continuation"] {
+        persistence
+            .persist_session(id, &[], None, None, None, None)
+            .unwrap();
+    }
+    let database = Connection::open(persistence.db_path()).unwrap();
+    database
+        .execute(
+            "UPDATE sessions SET end_reason = 'compression' WHERE id = 'original'",
+            [],
+        )
+        .unwrap();
+    let metadata = b"legacy model metadata";
+    database
+        .execute(
+            "UPDATE sessions SET parent_session_id = 'original', model_config = ?1
+             WHERE id = 'continuation'",
+            [metadata.as_slice()],
+        )
+        .unwrap();
+
+    let result = persistence.resolve_resume_session_id("original");
+    assert!(matches!(
+        result,
+        Err(AgentError::Io(message)) if message.starts_with("Failed to read compression-tip candidate:")
+    ));
+    let stored: Vec<u8> = database
+        .query_row(
+            "SELECT model_config FROM sessions WHERE id = 'continuation'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(stored.as_slice(), metadata.as_slice());
+}
+
+#[test]
 fn absent_session_database_is_not_created_by_metadata_queries_or_updates() {
     let directory = tempfile::tempdir().unwrap();
     let persistence = SessionPersistence::new(directory.path());
@@ -18,6 +126,11 @@ fn absent_session_database_is_not_created_by_metadata_queries_or_updates() {
         persistence.get_compression_tip("  session  ").unwrap(),
         "session"
     );
+    assert!(persistence
+        .list_recent_user_messages("session", 1)
+        .unwrap()
+        .is_empty());
+    assert_eq!(persistence.restore_rewound_since("session", 1).unwrap(), 0);
     assert!(!persistence.db_path().exists());
 }
 

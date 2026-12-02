@@ -90,12 +90,6 @@ impl MatrixAdapter {
         operation: &str,
     ) -> Result<http::Response<Vec<u8>>, GatewayError> {
         let (parts, body) = request.into_parts();
-        let method =
-            reqwest::Method::from_bytes(parts.method.as_str().as_bytes()).map_err(|e| {
-                GatewayError::ConnectionFailed(format!(
-                    "Matrix native decrypt {operation} invalid HTTP method: {e}"
-                ))
-            })?;
         let uri = parts.uri.to_string();
         let url = reqwest::Url::parse(&uri).map_err(|e| {
             GatewayError::ConnectionFailed(format!(
@@ -103,10 +97,7 @@ impl MatrixAdapter {
             ))
         })?;
 
-        let mut req = self.client.request(method, url);
-        for (name, value) in &parts.headers {
-            req = req.header(name, value);
-        }
+        let mut req = self.client.request(parts.method, url).headers(parts.headers);
         if !body.is_empty() {
             req = req.body(body);
         }
@@ -125,15 +116,10 @@ impl MatrixAdapter {
             ))
         })?;
 
-        let mut response_builder = http::Response::builder().status(status.as_u16());
-        for (name, value) in &headers {
-            response_builder = response_builder.header(name, value);
-        }
-        response_builder.body(bytes.to_vec()).map_err(|e| {
-            GatewayError::ConnectionFailed(format!(
-                "Matrix native decrypt {operation} build response failed: {e}"
-            ))
-        })
+        let mut response = http::Response::new(bytes.to_vec());
+        *response.status_mut() = status;
+        *response.headers_mut() = headers;
+        Ok(response)
     }
 
     fn parse_ruma_response<R>(
@@ -251,7 +237,8 @@ impl MatrixAdapter {
             }
 
             for request in requests {
-                self.send_native_outgoing_request(runtime, request).await?;
+                self.send_native_outgoing_request(runtime, request.request_id(), request.request())
+                    .await?;
             }
         }
         Ok(())
@@ -260,10 +247,10 @@ impl MatrixAdapter {
     async fn send_native_outgoing_request(
         &self,
         runtime: &Arc<MatrixNativeDecryptRuntime>,
-        request: matrix_sdk_crypto::types::requests::OutgoingRequest,
+        request_id: &ruma::TransactionId,
+        request: &AnyOutgoingRequest,
     ) -> Result<(), GatewayError> {
-        let request_id = request.request_id();
-        match request.request() {
+        match request {
             AnyOutgoingRequest::KeysUpload(req) => {
                 let request = self.build_ruma_request(req.clone(), "keys/upload")?;
                 let response = self.execute_ruma_request(request, "keys/upload").await?;

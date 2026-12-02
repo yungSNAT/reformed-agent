@@ -76,6 +76,22 @@ fn extract_scenario_runs(stdout: &str) -> Vec<Py> {
     Vec::new()
 }
 
+/// Python `entry.get("actual", {})`, whose `.get` fails on any value that is
+/// not an object.
+fn actual(entry: &Py) -> Result<Option<&Py>, String> {
+    let name = match entry.get("actual") {
+        None => return Ok(None),
+        Some(value @ Py::Dict(_)) => return Ok(Some(value)),
+        Some(Py::Null) => "NoneType",
+        Some(Py::Bool(_)) => "bool",
+        Some(Py::Int(_)) => "int",
+        Some(Py::Float(_)) => "float",
+        Some(Py::Str(_)) => "str",
+        Some(Py::List(_)) => "list",
+    };
+    Err(format!("'{name}' object has no attribute 'get'"))
+}
+
 pub fn run_harness(args: RunAdapterChaosArgs) -> Result<i32, String> {
     let repo_root = resolve_repo_root(&args.repo_root)?;
     let output_path = resolve_report_path(&repo_root, &args.output, "adapter-chaos")?;
@@ -102,21 +118,18 @@ pub fn run_harness(args: RunAdapterChaosArgs) -> Result<i32, String> {
     ];
 
     if !runs.is_empty() {
-        let max_attempts = runs
+        let actuals = runs.iter().map(actual).collect::<Result<Vec<_>, _>>()?;
+        let max_of = |key: &str| {
+            actuals.iter().try_fold(i128::MIN, |max, a| {
+                py_int(a.and_then(|a| a.get(key)), 0).map(|v| max.max(v))
+            })
+        };
+        let max_attempts = max_of("attempts")?;
+        let max_fallback_calls = max_of("fallback_calls")?;
+        let error_outcomes = actuals
             .iter()
-            .map(|e| py_int(e.get("actual").and_then(|a| a.get("attempts")), 0))
-            .max()
-            .unwrap_or(0);
-        let max_fallback_calls = runs
-            .iter()
-            .map(|e| py_int(e.get("actual").and_then(|a| a.get("fallback_calls")), 0))
-            .max()
-            .unwrap_or(0);
-        let error_outcomes = runs
-            .iter()
-            .filter(|e| {
-                let outcome = e
-                    .get("actual")
+            .filter(|a| {
+                let outcome = a
                     .and_then(|a| a.get("outcome"))
                     .map(py::str_of)
                     .unwrap_or_default();
@@ -242,8 +255,8 @@ pub fn run_compare(args: CompareAdapterChaosArgs) -> Result<i32, String> {
         let base_actual = dict_or_empty(base.get("actual"));
         let cur_actual = dict_or_empty(cur.get("actual"));
 
-        let base_attempts = py_int(base_actual.get("attempts"), 0);
-        let cur_attempts = py_int(cur_actual.get("attempts"), 0);
+        let base_attempts = py_int(base_actual.get("attempts"), 0)?;
+        let cur_attempts = py_int(cur_actual.get("attempts"), 0)?;
         if cur_attempts > base_attempts {
             regressions.push(Py::dict([
                 ("type", Py::from("attempts_regression")),
@@ -253,8 +266,8 @@ pub fn run_compare(args: CompareAdapterChaosArgs) -> Result<i32, String> {
             ]));
         }
 
-        let base_fallback = py_int(base_actual.get("fallback_calls"), 0);
-        let cur_fallback = py_int(cur_actual.get("fallback_calls"), 0);
+        let base_fallback = py_int(base_actual.get("fallback_calls"), 0)?;
+        let cur_fallback = py_int(cur_actual.get("fallback_calls"), 0)?;
         if cur_fallback > base_fallback {
             regressions.push(Py::dict([
                 ("type", Py::from("fallback_regression")),

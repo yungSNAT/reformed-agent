@@ -17,9 +17,9 @@ that needs manual coding.
 
 ## Components
 
-- `scripts/upstream_webhook_sync.py listen`
+- `hermes-upstream-sync listen`
   - Receives GitHub webhook `push` events
-  - Verifies `X-Hub-Signature-256` if `GITHUB_WEBHOOK_SECRET` is set
+  - Verifies `X-Hub-Signature-256` with `GITHUB_WEBHOOK_SECRET`. Unsigned requests are allowed only in loopback mode.
   - Filters by expected upstream repo/ref
   - Publishes to queue backend
 - `scripts/upstream_webhook_sync.py worker`
@@ -44,20 +44,15 @@ that needs manual coding.
     - `conflict`: merge/cherry-pick conflict
     - `dead`: repeated transient failures exhausted retries
 
-## Queue Backends
+## Queue
 
-Backends are selectable with `--backend`:
-
-- `sqlite` (default)
-  - No external dependency
-  - Durable local queue in `.sync-queue/upstream-events.db`
-  - Good default for single-host deployment
-- `sqs` (optional)
-  - Requires `boto3`
-  - Uses SQS queue URL
-- `kafka` (optional)
-  - Requires `kafka-python`
-  - Uses topic and consumer group
+The listener and worker use a durable local SQLite queue in
+`.sync-queue/upstream-events.db`. Existing `--backend sqlite` and
+`UPSTREAM_SYNC_BACKEND=sqlite` settings still work. SQS and Kafka settings
+are rejected at startup. If an older configuration used SQS or Kafka, pause
+new intake and use the previous release to finish or account for every pending
+delivery before upgrading. Set the backend to SQLite before restarting either
+service.
 
 ## End-to-End Flow
 
@@ -122,10 +117,10 @@ request, and must time out slow clients itself. One that streams bodies
 through lets a single client that sends its body slowly make deliveries
 fail.
 
-Start listener:
+Start the listener with `GITHUB_WEBHOOK_SECRET` set. The launchd wrapper uses the same native listener.
 
 ```bash
-python3 scripts/upstream_webhook_sync.py listen \
+cargo run --locked -q -p hermes-upstream-sync -- listen \
   --backend sqlite \
   --sqlite-path .sync-queue/upstream-events.db \
   --host 127.0.0.1 \
@@ -134,6 +129,10 @@ python3 scripts/upstream_webhook_sync.py listen \
   --expected-repo NousResearch/hermes-agent \
   --expected-ref refs/heads/main
 ```
+
+For unsigned local testing, add `--allow-unsigned` and keep a loopback host. The launchd
+wrapper and legacy Python `listen` command select that mode if the secret is unset.
+The listener writes to the SQLite queue used by the worker below.
 
 Start worker:
 
@@ -148,7 +147,7 @@ python3 scripts/upstream_webhook_sync.py worker \
   --pr-labels upstream-sync,parity-sync \
   --redteam-cmd "cargo run --locked -q -p hermes-parity-tools -- run-redteam-gate" \
   --elite-gate \
-  --elite-cmd "python3 scripts/run-elite-sync-gate.py" \
+  --elite-cmd "cargo run --locked -q -p hermes-parity-tools -- run-elite-sync-gate" \
   --elite-rollback-cmd "git reset --hard origin/main"
 ```
 
@@ -201,6 +200,8 @@ python3 scripts/upstream_webhook_sync.py worker \
 ```
 
 ## launchd Deployment (Recommended on macOS)
+
+Install the pinned Rust toolchain before setup. For an existing installation, rerun setup after pulling this change. Setup records Cargo's absolute path and its toolchain directories in the listener's plist, which launchd starts with a restricted environment.
 
 Single-command guided setup (recommended):
 
@@ -269,7 +270,8 @@ Relevant env keys in `~/.hermes-agent-ultra/upstream-webhook-sync.env`:
 
 - `UPSTREAM_SYNC_DISABLE_PARITY_DRIFT_CHECK=0|1`
 - `UPSTREAM_SYNC_ELITE_GATE=0|1`
-- `UPSTREAM_SYNC_ELITE_CMD=python3 scripts/run-elite-sync-gate.py`
+- `UPSTREAM_SYNC_ELITE_CMD="cargo run --locked -q -p hermes-parity-tools -- run-elite-sync-gate"`
+  - An env file installed when the gate was `python3 scripts/run-elite-sync-gate.py` (since removed) keeps that value, and with `UPSTREAM_SYNC_ELITE_GATE=1` every sync then fails at the gate: rerun the installer, which replaces only that exact value, or edit the key.
 - `UPSTREAM_SYNC_ELITE_ROLLBACK_CMD=<optional rollback command>`
 - `UPSTREAM_SYNC_PARITY_UPSTREAM_REF=upstream/main`
 - `UPSTREAM_SYNC_PARITY_PARENT_ISSUE=13`
@@ -299,5 +301,4 @@ Summary publishing behavior:
 
 - Keep strict risk gate enabled for unattended runs.
 - Do not auto-bypass risk gates in production.
-- For high throughput, use SQS/Kafka and scale workers horizontally.
 - Keep retry count modest (`--max-attempts`) to avoid repeated unsafe retries.

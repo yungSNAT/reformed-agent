@@ -402,6 +402,46 @@ impl Gateway {
             .filter(|id| !id.is_empty())
     }
 
+    /// Make a callback that defers notifications whilst the turn has a pending reply.
+    pub fn post_delivery_notify_callback(
+        self: &Arc<Self>,
+        context: &GatewayRuntimeContext,
+    ) -> Arc<dyn Fn(&str) + Send + Sync> {
+        let queue = context.deferred_post_delivery_messages.clone();
+        let released = context.deferred_post_delivery_released.clone();
+        let platform = context.platform.clone();
+        let chat_id = context.chat_id.clone();
+        let thread_id = context.thread_id.clone();
+        let gateway = self.clone();
+        Arc::new(move |text| {
+            if let (Some(queue), Some(released)) = (&queue, &released) {
+                if let Ok(mut pending) = queue.lock() {
+                    // Check before enqueueing under the same lock the reply drain takes.
+                    if !released.load(Ordering::Acquire) {
+                        pending.push(text.to_string());
+                        return;
+                    }
+                }
+            }
+            let gateway = gateway.clone();
+            let platform = platform.clone();
+            let chat_id = chat_id.clone();
+            let thread_id = thread_id.clone();
+            let text = text.to_string();
+            tokio::spawn(async move {
+                let _ = gateway
+                    .send_notify_message_threaded(
+                        &platform,
+                        &chat_id,
+                        &text,
+                        None,
+                        thread_id.as_deref(),
+                    )
+                    .await;
+            });
+        })
+    }
+
     async fn flush_post_delivery_messages(
         &self,
         platform: &str,
@@ -678,6 +718,18 @@ impl Gateway {
             return Ok(true);
         }
 
+        let legacy_handler = self.message_handler.read().await.as_ref().cloned();
+        let context_handler = self
+            .message_handler_with_context
+            .read()
+            .await
+            .as_ref()
+            .cloned();
+        if context_handler.is_none() && legacy_handler.is_none() {
+            return Err(GatewayError::Platform(
+                "No message handler configured".into(),
+            ));
+        }
         let task_id = if isolated_context {
             Self::python_async_task_id("btw")
         } else {
@@ -697,20 +749,10 @@ impl Gateway {
             )
         };
         self.send_message(&incoming.platform, &incoming.chat_id, &ack, None)
-            .await?;
-
-        let legacy_handler = self.message_handler.read().await.as_ref().cloned();
-        let context_handler = self
-            .message_handler_with_context
-            .read()
             .await
-            .as_ref()
-            .cloned();
-        if context_handler.is_none() && legacy_handler.is_none() {
-            return Err(GatewayError::Platform(
-                "No message handler configured".into(),
-            ));
-        }
+            .inspect_err(|_| {
+                self.background_tasks.cancel(&task_id);
+            })?;
         let manager = self.background_tasks.clone();
         let task_id_for_task = task_id.clone();
         let adapters = self.adapters.read().await.clone();
@@ -735,19 +777,15 @@ impl Gateway {
         } else {
             vec![Message::user(trimmed)]
         };
-        let legacy_messages = original_messages.clone();
         let runtime_context = self
             .build_runtime_context(incoming, session_key, browser, generation)
             .await;
         tokio::spawn(async move {
             let result = if let Some(handler) = context_handler {
                 handler(original_messages, runtime_context).await
-            } else if let Some(handler) = legacy_handler {
-                handler(legacy_messages).await
             } else {
-                Err(GatewayError::Platform(
-                    "No message handler configured".into(),
-                ))
+                let handler = legacy_handler.expect("message handler checked before submission");
+                handler(original_messages).await
             };
 
             match result {
@@ -837,15 +875,11 @@ impl Gateway {
     }
 
     fn extract_command_name(text: &str) -> Option<String> {
-        let trimmed = text.trim_start();
-        if !trimmed.starts_with('/') {
-            return None;
-        }
-        let token = trimmed[1..].split_whitespace().next()?.trim();
-        if token.is_empty() {
-            return None;
-        }
-        Some(token.to_ascii_lowercase())
+        text.trim_start()
+            .strip_prefix('/')?
+            .split_whitespace()
+            .next()
+            .map(str::to_ascii_lowercase)
     }
 
     // -----------------------------------------------------------------------

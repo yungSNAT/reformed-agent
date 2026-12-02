@@ -119,6 +119,40 @@ fn without_a_checkout_prints_the_checkpoint_cases_and_a_note() {
 }
 
 #[test]
+fn recorder_binary_preserves_streams_and_reports_output_failure() {
+    let dir = Scratch::new("recorder-binary");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let py_root = python_checkout_beside(&root);
+    let missing_python = dir.path().join("missing-test-interpreter");
+    let expected = record(&py_root, missing_python.to_str().unwrap());
+    let command = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_record_fixtures"));
+        command
+            .env_clear()
+            .env("PARITY_PYTHON", &missing_python)
+            .current_dir(dir.path());
+        for key in ["LLVM_PROFILE_FILE", "SystemRoot"] {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+        command
+    };
+
+    let output = command().output().unwrap();
+    assert_eq!(output.status.code(), Some(expected.code));
+    assert_eq!(output.stdout, expected.stdout);
+    assert_eq!(output.stderr, expected.stderr);
+
+    assert!(!expected.stderr.is_empty());
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let output = command().stderr(writer).output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stdout, expected.stdout);
+}
+
+#[test]
 fn with_a_checkout_records_the_adapter_cases_from_python() {
     let dir = checkout("fake", FAKE_ADAPTER);
     let py_root = dir.path().join("hermes-agent");
@@ -255,6 +289,29 @@ fn a_failing_adapter_import_fails_the_run_with_python_s_error() {
         stderr.contains("ImportError: adapter needs its dependencies"),
         "{stderr}"
     );
+}
+
+#[test]
+fn a_successful_exit_without_complete_results_fails_the_recording() {
+    let python = python();
+    for (name, adapter, diagnostic) in [
+        (
+            "missing-results",
+            "raise SystemExit(0)\n",
+            format!("unreadable output from {python}: no results\n"),
+        ),
+        (
+            "short-results",
+            "import sys\nsys.stdout.write('\\0hermes-record-results\\0[null]')\nraise SystemExit(0)\n",
+            format!("{python} returned 1 results, expected 9\n"),
+        ),
+    ] {
+        let dir = checkout(name, adapter);
+        let recorded = record(&dir.path().join("hermes-agent"), &python);
+        assert_eq!(recorded.code, 1, "{name}");
+        assert!(recorded.stdout.is_empty(), "{name}");
+        assert_eq!(recorded.stderr, native(&diagnostic), "{name}");
+    }
 }
 
 #[test]

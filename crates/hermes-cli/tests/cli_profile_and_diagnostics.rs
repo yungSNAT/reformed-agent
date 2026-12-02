@@ -56,6 +56,30 @@ async fn profile_rename_preserves_active_selection_alias_and_exported_content() 
         "name: survey-template\nmodel: offline:survey\npersonality: quiet\nmax_turns: 7\n",
     )
     .unwrap();
+
+    let blocked = profiles.join("blocked.yaml");
+    fs::create_dir_all(&blocked).unwrap();
+    fs::write(blocked.join("notes.txt"), "Field notes").unwrap();
+    let refused = command(
+        root,
+        &[
+            "profile",
+            "import",
+            "survey.yaml",
+            "--import-name",
+            "blocked",
+            "--yes",
+        ],
+        1,
+    )
+    .await;
+    assert!(refused.contains("target path is a directory"), "{refused}");
+    assert_eq!(fs::read_dir(&blocked).unwrap().count(), 1);
+    assert_eq!(
+        fs::read_to_string(blocked.join("notes.txt")).unwrap(),
+        "Field notes"
+    );
+
     assert!(command(
         root,
         &["profile", "import", "survey.yaml", "--name", "field"],
@@ -72,6 +96,21 @@ async fn profile_rename_preserves_active_selection_alias_and_exported_content() 
 
     command(root, &["profile", "use", "field"], 0).await;
     assert_eq!(fs::read_to_string(&marker).unwrap().trim(), "survey");
+    command(
+        root,
+        &["profile", "alias", "survey", "--name", "catalogue"],
+        0,
+    )
+    .await;
+    let current = command(root, &["profile", "show"], 0).await;
+    assert!(
+        current
+            .lines()
+            .any(|line| line.split_once(':').is_some_and(|(label, value)| {
+                label.trim() == "Aliases" && value.trim() == "catalogue, field"
+            })),
+        "{current}"
+    );
     let config: serde_yaml::Value =
         serde_yaml::from_str(&fs::read_to_string(home.join("config.yaml")).unwrap()).unwrap();
     assert_eq!(config["model"].as_str(), Some("offline:survey"));
@@ -139,6 +178,29 @@ async fn profile_rename_preserves_active_selection_alias_and_exported_content() 
         serde_json::from_str(&fs::read_to_string(aliases).unwrap()).unwrap();
     assert_eq!(aliases, serde_json::json!({}));
     assert_eq!(fs::read(&archive).unwrap(), archived);
+}
+
+#[tokio::test]
+async fn renaming_an_aliased_profile_preserves_unreadable_yaml() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let root = sandbox.path();
+    let profiles = root.join("hermes").join("profiles");
+    fs::create_dir_all(&profiles).unwrap();
+    let old_profile = profiles.join("field.yml");
+    let original = b"name: [";
+    fs::write(&old_profile, original).unwrap();
+    let aliases = profiles.join("aliases.json");
+    fs::write(&aliases, br#"{"legacy":"field","other":"spare"}"#).unwrap();
+
+    command(root, &["profile", "rename", "legacy", "notebook"], 0).await;
+
+    assert!(!old_profile.exists());
+    assert_eq!(fs::read(profiles.join("notebook.yaml")).unwrap(), original);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(aliases).unwrap()).unwrap(),
+        json!({"notebook": "notebook", "other": "spare"})
+    );
+    assert!(!profiles.join(".active_profile").exists());
 }
 
 #[tokio::test]

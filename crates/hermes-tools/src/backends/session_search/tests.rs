@@ -202,6 +202,36 @@ mod tests {
         assert!(out.contains(" at "));
     }
 
+    #[test]
+    fn out_of_range_epoch_stays_visible_without_becoming_a_session_timestamp() {
+        let raw = " 1700000000000 ";
+        assert!(SqliteSessionSearchBackend::parse_timestamp_utc(Some(raw)).is_none());
+        assert_eq!(
+            SqliteSessionSearchBackend::format_timestamp(Some(raw)),
+            "1700000000000"
+        );
+    }
+
+    #[test]
+    fn transcript_keeps_assistant_text_when_tool_metadata_is_not_an_array() {
+        let messages = [
+            (
+                "assistant".into(),
+                "Recorded description".into(),
+                Some(r#"{"name":"legacy-note"}"#.into()),
+            ),
+            (
+                "assistant".into(),
+                "Reported result".into(),
+                Some(r#"[{"function":{"name":"report"}}]"#.into()),
+            ),
+        ];
+        assert_eq!(
+            SqliteSessionSearchBackend::format_conversation(&messages),
+            "[ASSISTANT]: Recorded description\n\n[ASSISTANT]: [Called: report]\n\n[ASSISTANT]: Reported result"
+        );
+    }
+
     #[tokio::test]
     async fn recent_mode_keeps_marked_branch_visible_after_parent_reended() {
         let (tmp, backend) = backend_with_db();
@@ -404,6 +434,93 @@ mod tests {
         let ids = result_ids(&output);
 
         assert_eq!(ids, vec!["colon-search-session".to_string()], "{output}");
+    }
+
+    #[tokio::test]
+    async fn empty_model_summaries_keep_raw_session_previews() {
+        use std::net::SocketAddr;
+        use std::time::Duration;
+        use wiremock::matchers::{body_string_contains, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        const CHILD: &str = "REFORMED_SESSION_SUMMARY_FIXTURE_CHILD";
+        const SHORT_NOTE: &str = "fixturetopic retains a short note";
+        const LONG_ENDING: &str = "ending-outside-preview";
+        let Ok(address) = std::env::var(CHILD) else {
+            let server = MockServer::start().await;
+            let empty = ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "choices": [{"message": {"content": "  "}}]
+            }));
+            for content in [SHORT_NOTE, LONG_ENDING] {
+                Mock::given(method("POST"))
+                    .and(path("/chat/completions"))
+                    .and(body_string_contains(content))
+                    .respond_with(empty.clone())
+                    .expect(3)
+                    .mount(&server)
+                    .await;
+            }
+
+            let (_, module) = module_path!().split_once("::").unwrap();
+            let test = format!("{module}::empty_model_summaries_keep_raw_session_previews");
+            let executable = std::env::current_exe().unwrap(); // nosemgrep: rust.lang.security.current-exe.current-exe
+            let mut child = tokio::process::Command::new(executable);
+            child
+                .env_clear()
+                .env(CHILD, server.address().to_string())
+                .env("NO_PROXY", "127.0.0.1,::1")
+                .env("HERMES_SESSION_SEARCH_SUMMARY_BASE_URL", server.uri())
+                .env("HERMES_SESSION_SEARCH_SUMMARY_API_KEY", "fixture-only")
+                .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|mut file| {
+                    let pattern = file.to_string_lossy();
+                    if !pattern.contains("%p") && !pattern.contains("%m") {
+                        file.push(".%p.profraw");
+                    }
+                    ("LLVM_PROFILE_FILE", file)
+                }))
+                .envs(["TMPDIR", "TEMP", "TMP", "SystemRoot"].into_iter().filter_map(|name| {
+                    std::env::var_os(name).map(|value| (name, value))
+                }))
+                .kill_on_drop(true)
+                .args(["--exact", &test, "--color", "never"]);
+            let output = tokio::time::timeout(Duration::from_secs(20), child.output())
+                .await
+                .expect("session search fixture deadline")
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains(&format!("test {test} ... ok")),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        };
+        let address: SocketAddr = address.parse().expect("summary fixture socket address");
+        assert!(address.ip().is_loopback());
+        assert!(std::env::var("HERMES_SESSION_SEARCH_SUMMARY_BASE_URL")
+            .is_ok_and(|url| url == format!("http://{address}")));
+
+        let (tmp, backend) = backend_with_db();
+        let conn = db_conn(&tmp);
+        let long = format!("fixturetopic {}{LONG_ENDING}", "notes ".repeat(100));
+        for (id, text) in [("short-fixture", SHORT_NOTE), ("long-fixture", long.as_str())] {
+            insert_session(&conn, id, None, None, None, None, "2026-01-01T00:00:00Z");
+            insert_message(&conn, id, "user", text);
+        }
+        let output = backend.search(Some("fixturetopic"), None, 5, None).await.unwrap();
+        let response: Value = serde_json::from_str(&output).unwrap();
+        let results = response["results"].as_array().unwrap();
+        assert_eq!(results.len(), 2);
+        let preview = |id: &str| {
+            let row = results.iter().find(|row| row["session_id"] == id).unwrap();
+            let summary = row["summary"].as_str().unwrap();
+            summary.strip_prefix("[Raw preview — summarization unavailable]\n").unwrap()
+        };
+        assert!(preview("short-fixture").contains(SHORT_NOTE));
+        let truncated = preview("long-fixture");
+        assert!(truncated.starts_with("[USER]: fixturetopic"));
+        assert!(truncated.ends_with("…[truncated]"));
+        assert!(!truncated.contains(LONG_ENDING));
     }
 
     #[tokio::test]
@@ -801,5 +918,68 @@ mod tests {
         let ids = result_ids(&output);
 
         assert_eq!(ids, vec!["literal%id".to_string()], "{output}");
+    }
+
+    fn fts_hits(tmp: &TempDir, word: &str) -> i64 {
+        db_conn(tmp)
+            .query_row(
+                "SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH ?1",
+                [word],
+                |row| row.get(0),
+            )
+            .expect("fts count")
+    }
+
+    fn reopen(tmp: &TempDir) -> Result<SqliteSessionSearchBackend, hermes_core::ToolError> {
+        SqliteSessionSearchBackend::new(tmp.path().join("sessions.db").to_str().expect("utf8"))
+    }
+
+    /// An index made by search over a store that already holds messages, such as one whose
+    /// index was never made because FTS5 was missing, holds those messages.
+    #[test]
+    fn messages_saved_before_the_index_existed_are_indexed_when_search_makes_it() {
+        let (tmp, backend) = backend_with_db();
+        drop(backend);
+        let conn = db_conn(&tmp);
+        conn.execute_batch(
+            "DROP TRIGGER messages_ai; DROP TRIGGER messages_ad; DROP TRIGGER messages_au;
+             DROP TABLE messages_fts;",
+        )
+        .expect("drop index");
+        insert_session(&conn, "kept", None, None, None, None, "2026-01-01T00:00:00Z");
+        insert_message(&conn, "kept", "user", "foxtrot grape");
+        reopen(&tmp).expect("backend");
+        assert_eq!(fts_hits(&tmp, "foxtrot"), 1);
+    }
+
+    /// Search restores a missing insert trigger only together with the rebuild that indexes
+    /// the messages saved without it; the store would otherwise never see the gap.
+    #[test]
+    fn search_restores_the_insert_trigger_only_with_a_rebuild() {
+        let (tmp, backend) = backend_with_db();
+        drop(backend);
+        let conn = db_conn(&tmp);
+        conn.execute_batch("DROP TRIGGER messages_ai")
+            .expect("drop trigger");
+        insert_session(&conn, "kept", None, None, None, None, "2026-01-01T00:00:00Z");
+        insert_message(&conn, "kept", "user", "golf melon");
+        reopen(&tmp).expect("backend");
+        assert_eq!(fts_hits(&tmp, "golf"), 1);
+    }
+
+    /// Opening search waits on another process's commit for longer than rusqlite's default 5 s.
+    #[test]
+    fn search_opens_whilst_another_connection_writes() {
+        let (tmp, backend) = backend_with_db();
+        drop(backend);
+        let writer = db_conn(&tmp);
+        writer.execute_batch("BEGIN EXCLUSIVE").expect("lock");
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(6));
+            writer.execute_batch("COMMIT").expect("unlock");
+        });
+        let opened = reopen(&tmp);
+        release.join().expect("writer");
+        assert!(opened.is_ok(), "an open during another write fails at once");
     }
 }

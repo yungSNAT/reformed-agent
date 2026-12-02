@@ -18,7 +18,7 @@ mod tests {
         };
         assert!(matches!(
             tui_event(key(KeyEventKind::Press)),
-            Some(Event::Key(_))
+            Some(TerminalEvent::Key(_))
         ));
         assert!(tui_event(key(KeyEventKind::Release)).is_none());
     }
@@ -64,6 +64,86 @@ mod tests {
         assert_eq!(InputMode::Normal.to_string(), "NORMAL");
         assert_eq!(InputMode::Insert.to_string(), "INSERT");
         assert_eq!(InputMode::Command.to_string(), "COMMAND");
+    }
+
+    #[test]
+    fn normal_mode_keys_scroll_history_and_control_input() {
+        use crossterm::event::{KeyCode, KeyModifiers};
+
+        if !crate::isolated_test_profile::enter(
+            "tui::tests::normal_mode_keys_scroll_history_and_control_input",
+        ) {
+            return;
+        }
+        let mut app = build_test_app(&hermes_config::hermes_home());
+        let mut state = TuiState {
+            mode: InputMode::Normal,
+            ..TuiState::default()
+        };
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        for (code, offset, follow) in [
+            (KeyCode::PageUp, 8, false),
+            (KeyCode::PageUp, 16, false),
+            (KeyCode::PageDown, 8, false),
+            (KeyCode::PageDown, 0, true),
+            (KeyCode::Home, usize::MAX, false),
+            (KeyCode::End, 0, true),
+            (KeyCode::F(2), 0, true),
+        ] {
+            assert!(!state.handle_key(key(code), &mut app), "{code:?}");
+            assert_eq!(state.scroll_offset, offset, "{code:?}");
+            assert_eq!(state.auto_follow_transcript, follow, "{code:?}");
+            assert_eq!(state.mode, InputMode::Normal, "{code:?}");
+        }
+
+        assert!(!state.handle_key(key(KeyCode::Char('i')), &mut app));
+        assert_eq!(state.mode, InputMode::Insert);
+        state.input = "draft".into();
+        state.cursor_position = state.input.len();
+        for (code, modifiers, offset) in [
+            (KeyCode::Up, KeyModifiers::CONTROL, 1),
+            (KeyCode::Up, KeyModifiers::ALT, 2),
+            (KeyCode::Down, KeyModifiers::CONTROL, 1),
+            (KeyCode::Down, KeyModifiers::SHIFT, 0),
+            (KeyCode::Home, KeyModifiers::NONE, usize::MAX),
+            (KeyCode::End, KeyModifiers::CONTROL, 0),
+            (KeyCode::Up, KeyModifiers::SHIFT, 1),
+        ] {
+            assert!(!state.handle_key(KeyEvent::new(code, modifiers), &mut app));
+            assert_eq!(state.scroll_offset, offset, "{code:?} {modifiers:?}");
+            assert_eq!(state.auto_follow_transcript, offset == 0);
+        }
+
+        app.messages = vec![
+            Message::user("earlier prompt"),
+            Message::user("  current prompt  "),
+            Message::assistant("reply"),
+        ];
+        state.refresh_sticky_prompt(&app);
+        assert_eq!(state.sticky_prompt, "current prompt");
+        state.transcript_cache.lines.push(Line::raw("cached line"));
+        let refresh = KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL);
+        assert!(!state.handle_key(refresh, &mut app));
+        assert!(state.auto_follow_transcript);
+        assert_eq!(state.scroll_offset, 0);
+        assert!(state.transcript_cache.lines.is_empty());
+        state.refresh_sticky_prompt(&app);
+        assert!(state.sticky_prompt.is_empty());
+        assert_eq!(state.mode, InputMode::Insert);
+        assert_eq!(state.input, "draft");
+        assert_eq!(state.cursor_position, "draft".len());
+
+        state.mode = InputMode::Normal;
+        assert!(!state.handle_key(key(KeyCode::Char(':')), &mut app));
+        assert_eq!(state.mode, InputMode::Command);
+        assert!(state.input.is_empty());
+        assert_eq!(state.cursor_position, 0);
+        assert!(!state.handle_key(key(KeyCode::Esc), &mut app));
+        assert_eq!(state.mode, InputMode::Insert);
+
+        state.mode = InputMode::Normal;
+        assert!(state.handle_key(key(KeyCode::Char('q')), &mut app));
+        assert!(state.handle_key(key(KeyCode::Esc), &mut app));
     }
 
     #[test]
@@ -143,6 +223,14 @@ mod tests {
         ));
         assert!(state.modal.as_ref().unwrap().filtered_indices.len() > 1);
 
+        for code in [KeyCode::Char('z'), KeyCode::End] {
+            assert!(matches!(
+                state.handle_modal_key(key(code)),
+                ModalAction::None
+            ));
+            assert!(state.modal.as_ref().unwrap().selected_item().is_none());
+        }
+
         let clear = KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL);
         assert!(matches!(state.handle_modal_key(clear), ModalAction::None));
         let reset = state.modal.as_ref().unwrap();
@@ -196,6 +284,32 @@ mod tests {
             .iter()
             .map(|cell| cell.symbol())
             .collect()
+    }
+
+    #[test]
+    fn completions_popup_stays_inside_history_at_the_right_edge() {
+        let width = 80;
+        let messages = Rect::new(10, 0, 60, 17);
+        let input = Rect::new(66, 17, 4, 3);
+        let rendered = rendered_frame(width, 20, |frame, colors| {
+            render_completions_popup(
+                frame,
+                &["/fixture-status".to_string()],
+                Some(0),
+                messages,
+                input,
+                colors,
+            );
+        });
+        assert!(rendered.contains("Slash Commands"));
+        assert!(rendered.contains("/fixture-status"));
+        let cells: Vec<_> = rendered.chars().collect();
+        for row in cells.chunks_exact(usize::from(width)) {
+            assert!(row[..usize::from(messages.x)].iter().all(|&c| c == ' '));
+            assert!(row[usize::from(messages.right())..]
+                .iter()
+                .all(|&c| c == ' '));
+        }
     }
 
     #[test]
@@ -1171,18 +1285,74 @@ mod tests {
     }
 
     #[test]
-    fn test_pet_frame_token_returns_species_specific_frame() {
-        let settings = crate::app::PetSettings {
+    fn test_pet_frame_token_cycles_each_species_and_mood() {
+        let cases = [
+            ("boba", "sleepy", ["(-_- )z", "(-_- )Z"]),
+            ("boba", "working", ["(>_< )", "(<_< )"]),
+            ("boba", "hyped", ["(o_o)!", "(!o_o)"]),
+            ("boba", "chill", ["(u_u )", "(u_U )"]),
+            ("boba", "ready", ["(o_o )", "(O_O )"]),
+            ("bytecat", "sleepy", ["= -.-=z", "= -.-=Z"]),
+            ("bytecat", "working", ["=^x^=", "=^_^="]),
+            ("bytecat", "hyped", ["=^o^=!", "=^O^=!"]),
+            ("bytecat", "chill", ["=^.^=~", "=^.-=~"]),
+            ("bytecat", "ready", ["=^.^=", "=^o^="]),
+            ("otter", "sleepy", ["(>< )z", "(>< )Z"]),
+            ("otter", "working", ["(>> )~", "(<< )~"]),
+            ("otter", "hyped", ["(OO )~", "(oo )~"]),
+            ("otter", "chill", ["(~~ )~", "(~_ )~"]),
+            ("otter", "ready", ["(>< )~", "(~>< )"]),
+            ("fox", "sleepy", ["{-- }z", "{-- }Z"]),
+            ("fox", "working", ["{^x }", "{x^ }"]),
+            ("fox", "hyped", ["{^^ }!", "{oo }!"]),
+            ("fox", "chill", ["{.. }", "{._ }"]),
+            ("fox", "ready", ["{^.^}", "{^o^}"]),
+            ("owl", "sleepy", ["(v_v)z", "(v_v)Z"]),
+            ("owl", "working", ["(O_O)", "(0_0)"]),
+            ("owl", "hyped", ["(O0O)!", "(0O0)!"]),
+            ("owl", "chill", ["(o_o)", "(o_O)"]),
+            ("owl", "ready", ["(OvO)", "(oVo)"]),
+            ("capy", "sleepy", ["(._.)z", "(._.)Z"]),
+            ("capy", "working", ["(>_.)", "(._<)"]),
+            ("capy", "hyped", ["(o_.)!", "(._o)!"]),
+            ("capy", "chill", ["(._.)~", "(.._)~"]),
+            ("capy", "ready", ["(._.)", "(o_.)"]),
+            ("unknown", "ready", ["(o_o )", "(O_O )"]),
+        ];
+        for (species, mood, frames) in cases {
+            let settings = crate::app::PetSettings {
+                enabled: true,
+                species: species.to_string(),
+                mood: mood.to_string(),
+                ..crate::app::PetSettings::default()
+            };
+            for (frame, expected) in [(0, frames[0]), (1, frames[1]), (2, frames[0])] {
+                assert_eq!(
+                    pet_frame_token(&settings, frame, false).as_deref(),
+                    Some(expected),
+                    "{species} in {mood} mood, frame {frame}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_pet_frame_token_keeps_sleepy_mood_during_processing() {
+        let mut settings = crate::app::PetSettings {
             enabled: true,
             species: "fox".to_string(),
-            mood: "ready".to_string(),
-            dock: crate::app::PetDock::Right,
-            tick_ms: 400,
+            mood: "chill".to_string(),
+            ..crate::app::PetSettings::default()
         };
-        let frame0 = pet_frame_token(&settings, 0, false).expect("frame");
-        let frame1 = pet_frame_token(&settings, 1, false).expect("frame");
-        assert_ne!(frame0, frame1);
-        assert!(frame0.contains('{'));
+        assert_eq!(
+            pet_frame_token(&settings, 0, true).as_deref(),
+            Some("{^x }")
+        );
+        settings.mood = "sleepy".to_string();
+        assert_eq!(
+            pet_frame_token(&settings, 1, true).as_deref(),
+            Some("{-- }Z")
+        );
     }
 
     #[test]
@@ -1208,6 +1378,44 @@ mod tests {
         assert!(rendered_text.contains("REFORMED"));
         assert!(rendered_text.contains("reply with 1"));
         assert!(rendered_text.contains("1"));
+    }
+
+    #[test]
+    fn transcript_keeps_its_anchor_when_resized_with_new_messages() {
+        let _guard = env_test_lock();
+        let home = tempfile::tempdir().unwrap();
+        let mut app = build_test_app(home.path());
+        app.messages = vec![Message::user("earlier\nvisible anchor\nmiddle\nlast")];
+        let styles = Theme::default_theme().resolved_styles();
+        let draw = |width, height, app: &App, state: &mut TuiState| {
+            let area = Rect::new(0, 0, width, height);
+            rendered_frame(width, height, |frame, colors| {
+                render_messages(frame, app, state, area, &styles, colors);
+            })
+        };
+        let mut state = TuiState {
+            view_density: ViewDensity::Compact,
+            auto_follow_transcript: false,
+            scroll_offset: 1,
+            ..TuiState::default()
+        };
+
+        let _ = draw(2, 2, &app, &mut state);
+        assert!(state.transcript_cache.lines.is_empty());
+        assert_eq!(state.scroll_offset, 1);
+        let before = draw(48, 4, &app, &mut state);
+        assert!(before.contains("visible anchor"), "{before}");
+
+        app.push_ui_user("new arrival");
+        let resized = draw(32, 4, &app, &mut state);
+        assert!(resized.contains("visible anchor"), "{resized}");
+        assert!(!resized.contains("new arrival"), "{resized}");
+        assert_eq!(state.scroll_offset, 3);
+
+        state.auto_follow_transcript = true;
+        let latest = draw(32, 4, &app, &mut state);
+        assert!(latest.contains("new arrival"), "{latest}");
+        assert_eq!(state.scroll_offset, 0);
     }
 
     #[test]

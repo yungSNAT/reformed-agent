@@ -78,7 +78,7 @@ impl FileSkillStore {
     }
 
     /// Validate a skill path segment (`name` / `category`) to prevent path traversal.
-    fn validate_segment(value: &str, field: &str) -> Result<String, SkillError> {
+    fn validate_segment(value: &str, field: &str, new_folder: bool) -> Result<String, SkillError> {
         let trimmed = value.trim();
         if trimmed.is_empty() {
             return Err(SkillError::GuardViolation(format!(
@@ -120,9 +120,29 @@ impl FileSkillStore {
                 "Invalid skill {field}: use lowercase letters, digits, '-', '_' or '.'"
             )));
         }
-        if segment.chars().any(|c| c.is_control()) {
+        // Windows drops trailing dots. Elsewhere, retain exact lookup of old folders.
+        if (new_folder || cfg!(windows)) && segment.ends_with('.') {
             return Err(SkillError::GuardViolation(format!(
-                "Invalid skill {field}: control characters are not allowed"
+                "Invalid skill {field}: trailing '.' is not allowed"
+            )));
+        }
+        Ok(segment)
+    }
+
+    /// Validate a segment for a new skill folder. Beyond `validate_segment`, it
+    /// refuses names Windows opens as a device. Lookups keep `validate_segment`,
+    /// so a skill saved under such a name before this check still loads and
+    /// deletes.
+    fn validate_new_segment(value: &str, field: &str) -> Result<String, SkillError> {
+        let segment = Self::validate_segment(value, field, true)?;
+        let base = segment.split('.').next().unwrap_or_default();
+        if matches!(base, "con" | "prn" | "aux" | "nul")
+            || (base.len() == 4
+                && (base.starts_with("com") || base.starts_with("lpt"))
+                && base.as_bytes()[3].is_ascii_digit())
+        {
+            return Err(SkillError::GuardViolation(format!(
+                "Invalid skill {field}: {base} is a reserved Windows device name"
             )));
         }
         Ok(segment)
@@ -134,9 +154,9 @@ impl FileSkillStore {
 
     /// Compute the directory path for a given skill name and optional category.
     fn skill_dir(&self, name: &str, category: Option<&str>) -> Result<PathBuf, SkillError> {
-        let safe_name = Self::validate_segment(name, "name")?;
+        let safe_name = Self::validate_new_segment(name, "name")?;
         let safe_category = category
-            .map(|c| Self::validate_segment(c, "category"))
+            .map(|c| Self::validate_new_segment(c, "category"))
             .transpose()?;
         Ok(match safe_category {
             Some(cat) => self.skills_dir.join(cat).join(safe_name),
@@ -368,7 +388,7 @@ impl FileSkillStore {
     /// Build a list of candidate directories where a skill named `name`
     /// might live (root + any category subdirectory).
     async fn candidate_dirs(&self, name: &str) -> Result<Vec<PathBuf>, SkillError> {
-        let safe_name = Self::validate_segment(name, "name")?;
+        let safe_name = Self::validate_segment(name, "name", false)?;
         let root = self.canonical_root().await?;
         let mut dirs = vec![self.skills_dir.join(&safe_name)];
 
@@ -625,6 +645,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unreadable_skill_content_reports_an_io_error() {
+        let dir = tempdir().unwrap();
+        let store = FileSkillStore::new(dir.path().to_path_buf());
+        let skill_dir = dir.path().join("garden-plan");
+        fs::create_dir(&skill_dir).await.unwrap();
+        fs::write(skill_dir.join("SKILL.md"), [0xff]).await.unwrap();
+
+        assert!(matches!(
+            store.load("garden-plan").await,
+            Err(SkillError::Io(_))
+        ));
+        assert!(matches!(store.list().await, Err(SkillError::Io(_))));
+    }
+
+    #[tokio::test]
+    async fn save_reports_a_directory_in_place_of_the_skill_file() {
+        let dir = tempdir().unwrap();
+        let store = FileSkillStore::new(dir.path().to_path_buf());
+        let obstruction = dir.path().join("garden-plan").join("SKILL.md");
+        fs::create_dir_all(&obstruction).await.unwrap();
+        let skill = Skill {
+            name: "garden-plan".into(),
+            content: "# Seasonal plan".into(),
+            category: None,
+            description: None,
+        };
+        assert!(matches!(store.save(&skill).await, Err(SkillError::Io(_))));
+        assert!(obstruction.is_dir());
+    }
+
+    #[tokio::test]
     async fn test_load_nonexistent() {
         let dir = tempdir().unwrap();
         let store = FileSkillStore::new(dir.path().to_path_buf());
@@ -662,7 +713,15 @@ mod tests {
             assert!(store.save(&skill).await.is_err(), "{name} should fail");
         }
 
-        for name in ["my-skill", "skill123", "my_skill.v2", "a"] {
+        for name in [
+            "my-skill",
+            "skill123",
+            "my_skill.v2",
+            "a",
+            "console",
+            "com10",
+            "nul-check",
+        ] {
             let skill = Skill {
                 name: name.to_string(),
                 content: "Body".to_string(),
@@ -671,6 +730,90 @@ mod tests {
             };
             assert!(store.save(&skill).await.is_ok(), "{name} should pass");
         }
+    }
+
+    #[test]
+    fn skill_name_validation_reports_which_constraint_failed() {
+        let overlong = "a".repeat(MAX_SKILL_NAME_LENGTH + 1);
+        for (name, expected) in [
+            (" ", "value must be non-empty"),
+            (".hidden", "hidden path segments are not allowed"),
+            ("name\u{0007}", "use lowercase letters"),
+            (overlong.as_str(), "value exceeds"),
+            ("skill.", "trailing '.' is not allowed"),
+        ] {
+            let result = FileSkillStore::validate_segment(name, "name", true);
+            assert!(
+                matches!(result, Err(SkillError::GuardViolation(message)) if message.contains(expected)),
+                "expected {expected:?} for {name:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn save_refuses_windows_device_names_and_a_trailing_dot() {
+        let dir = tempdir().unwrap();
+        let store = FileSkillStore::new(dir.path().to_path_buf());
+        let device = "reserved Windows device name";
+        for (name, category, expected) in [
+            ("con", None, device),
+            ("prn", None, device),
+            ("nul", None, device),
+            ("com0", None, device),
+            ("com1", None, device),
+            ("lpt0", None, device),
+            ("lpt9", None, device),
+            ("aux.md", None, device),
+            ("con.txt", None, device),
+            ("skill.", None, "trailing '.' is not allowed"),
+            ("demo", Some("aux"), device),
+            ("demo", Some("ops."), "trailing '.' is not allowed"),
+        ] {
+            let skill = Skill {
+                name: name.to_string(),
+                content: "Body".to_string(),
+                category: category.map(str::to_string),
+                description: None,
+            };
+            let result = store.save(&skill).await;
+            assert!(
+                matches!(result, Err(SkillError::GuardViolation(message)) if message.contains(expected)),
+                "expected {expected:?} for {name:?} in {category:?}"
+            );
+        }
+    }
+
+    // Previously accepted names remain available where the filesystem distinguishes them.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn existing_skills_with_windows_unsafe_names_still_load_and_delete() {
+        let dir = tempdir().unwrap();
+        let store = FileSkillStore::new(dir.path().to_path_buf());
+        write_skill(&dir.path().join("croft"), "croft").await;
+        for name in ["con", "croft."] {
+            write_skill(&dir.path().join(name), name).await;
+            assert_eq!(store.load(name).await.unwrap().unwrap().name, name);
+            store.delete(name).await.unwrap();
+            assert!(store.load(name).await.unwrap().is_none());
+        }
+        assert!(store.load("croft").await.unwrap().is_some());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn lookup_and_delete_refuse_trailing_dot_aliases() {
+        let dir = tempdir().unwrap();
+        let store = FileSkillStore::new(dir.path().to_path_buf());
+        write_skill(&dir.path().join("croft"), "croft").await;
+        assert!(matches!(
+            store.load("croft.").await,
+            Err(SkillError::GuardViolation(_))
+        ));
+        assert!(matches!(
+            store.delete("croft.").await,
+            Err(SkillError::GuardViolation(_))
+        ));
+        assert!(store.load("croft").await.unwrap().is_some());
     }
 
     #[tokio::test]
@@ -712,10 +855,14 @@ mod tests {
         fs::write(hidden_skill_dir.join("SKILL.md"), hidden_content)
             .await
             .unwrap();
+        fs::write(dir.path().join("README.txt"), "Local notes")
+            .await
+            .unwrap();
 
         let metas = store.list().await.unwrap();
         assert_eq!(metas.len(), 1);
         assert_eq!(metas[0].name, "visible");
+        assert!(store.load("secret-skill").await.unwrap().is_none());
     }
 
     #[cfg(unix)]
@@ -965,5 +1112,25 @@ mod tests {
             Err(SkillError::Io(_))
         ));
         assert_eq!(fs::read_to_string(&path).await.unwrap(), "Local notes");
+    }
+
+    #[tokio::test]
+    async fn blocked_skill_category_keeps_its_contents() {
+        let root = tempdir().unwrap();
+        let category = root.path().join("workshop");
+        fs::write(&category, "Workshop notes").await.unwrap();
+        let store = FileSkillStore::new(root.path().to_path_buf());
+        let skill = Skill {
+            name: "outline".into(),
+            content: "Plan a workshop".into(),
+            description: None,
+            category: Some("workshop".into()),
+        };
+
+        assert!(matches!(store.save(&skill).await, Err(SkillError::Io(_))));
+        assert_eq!(
+            fs::read_to_string(category).await.unwrap(),
+            "Workshop notes"
+        );
     }
 }

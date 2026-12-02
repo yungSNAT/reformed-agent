@@ -50,6 +50,87 @@ fn docs_paths_follow_catalogue_nesting() {
     ] {
         assert_eq!(docs_page_path(path, source), expected, "{path}");
     }
+    assert_eq!(rel_posix(Path::new("skills"), Path::new("skills")), ".");
+}
+
+#[test]
+fn yaml_metadata_normalises_scalar_mapping_keys() {
+    let yaml = load_yaml("true: enabled\nnull: unset\n42: group").unwrap();
+    for (key, value) in [("true", "enabled"), ("null", "unset"), ("42", "group")] {
+        assert_eq!(as_str(get(&yaml, key).unwrap()), value);
+    }
+}
+
+#[test]
+fn skill_catalogue_reads_bundled_entries_without_an_optional_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let notes = root.path().join("skills").join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    std::fs::write(
+        notes.join("SKILL.md"),
+        "---\nname: notes\ndescription: Record meeting notes\n---\nCapture the next action.",
+    )
+    .unwrap();
+
+    let skills = extract_local_skills(root.path()).unwrap();
+    assert_eq!(skills.len(), 1);
+    let skill = &skills[0];
+    assert_eq!(as_str(get(skill, "name").unwrap()), "notes");
+    assert_eq!(as_str(get(skill, "source").unwrap()), "built-in");
+    assert_eq!(
+        as_str(get(skill, "overview").unwrap()),
+        "Capture the next action."
+    );
+}
+
+#[test]
+fn legacy_catalogue_classifies_entries_with_non_string_tags() {
+    let root = tempfile::tempdir().unwrap();
+    let cache = root.path().join("skills/index-cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(
+        cache.join("fixture.json"),
+        r#"{"agents":[
+            {"identifier":"notes","meta":{"tags":[42]}},
+            {"identifier":"maps","meta":{"tags":true}}
+        ]}"#,
+    )
+    .unwrap();
+
+    let entries = extract_cached_index_skills(root.path());
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].get("name"), Some(&"notes".into()));
+    assert_eq!(
+        entries[0].get("categoryLabel"),
+        Some(&"Uncategorized".into())
+    );
+    assert_eq!(entries[1].get("name"), Some(&"maps".into()));
+    assert_eq!(entries[1].get("category"), Some(&"uncategorized".into()));
+}
+
+#[test]
+fn unified_catalogue_uses_install_placeholder_for_a_numeric_name() {
+    let root = tempfile::tempdir().unwrap();
+    let api = root.path().join("website/static/api");
+    std::fs::create_dir_all(&api).unwrap();
+    std::fs::write(api.join("skills-index.json"), r#"{"skills":[{"name":42}]}"#).unwrap();
+
+    let (entries, _) = extract_unified_index_skills(root.path()).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].get("name"), Some(&Py::Int(42)));
+    assert_eq!(
+        entries[0].get("installCmd"),
+        Some(&"hermes skills install <skill>".into())
+    );
+}
+
+#[test]
+fn yaml_metadata_keeps_owned_strings_and_rejects_unknown_tags() {
+    let text = "Record wombat tracks";
+    let value = serde_yaml::Value::String(text.to_string());
+    let metadata = serde_yaml::from_value::<YamlPy>(value).unwrap();
+    assert_eq!(metadata.0, text.into());
+    assert!(load_yaml("description: !fixture notes").is_none());
 }
 
 #[test]

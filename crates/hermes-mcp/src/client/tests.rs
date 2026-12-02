@@ -1097,6 +1097,38 @@ async fn finish_connects_keeps_a_server_another_caller_added_meanwhile() {
     assert!(registry.get_tool("mcp_srv_second").is_none());
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn finish_connects_keeps_a_cached_server_when_another_task_is_cancelled() {
+    let registry = Arc::new(hermes_tools::ToolRegistry::new());
+    let mut manager = McpManager::new(Arc::clone(&registry));
+    let ready = connected("ready", client_with_tool("status").await);
+    assert!(manager.finish_connects(ready).await[0].connected);
+
+    let mut pending = manager.start_connects(vec![
+        ("cancelled".into(), McpServerConfig::stdio("", Vec::new())),
+        ("ready".into(), McpServerConfig::stdio("", Vec::new())),
+    ]);
+    pending.tasks.abort_all();
+    pending.wait().await;
+
+    let reports = manager.finish_connects(pending).await;
+    let [ready, failed] = reports.as_slice() else {
+        panic!("expected a cached server and a cancelled discovery task");
+    };
+    assert_eq!(ready.name, "ready");
+    assert!(ready.connected);
+    assert_eq!(ready.tool_count, 1);
+    assert!(ready.error.is_none());
+    assert_eq!(failed.name, "mcp-discovery-task");
+    assert!(!failed.connected);
+    assert_eq!(failed.tool_count, 0);
+    assert!(failed.error.as_deref().is_some_and(|error| error
+        .starts_with("discovery task failed:")
+        && error.contains("cancelled")));
+    assert!(registry.get_tool("mcp_ready_status").is_some());
+    assert!(!manager.is_connected("cancelled"));
+}
+
 #[tokio::test]
 async fn manager_registers_discovered_mcp_tools_as_callable_registry_tools() {
     let registry = Arc::new(hermes_tools::ToolRegistry::new());
@@ -1401,28 +1433,60 @@ async fn send_request_replies_to_sampling_request_then_continues_waiting() {
     assert!(client.is_connected());
 }
 
+const FIXTURE_PNG: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNQT+wHAAHKARj0Pn3tAAAAAElFTkSuQmCC";
+
 #[test]
-fn cache_mcp_image_block_writes_media_file() {
-    let td = TempDir::new().expect("tempdir");
-    let old_home = std::env::var("HERMES_HOME").ok();
-    std::env::set_var("HERMES_HOME", td.path().display().to_string());
-    // 1x1 PNG.
-    let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO5Xn8cAAAAASUVORK5CYII=";
-    let item = json!({
-        "type": "image",
-        "mimeType": "image/png",
-        "data": png_b64
-    });
-    let media = cache_mcp_image_block(&item).expect("expected media tag");
-    assert!(media.starts_with("MEDIA:"));
-    let path = media.trim_start_matches("MEDIA:");
-    assert!(
-        std::path::Path::new(path).exists(),
-        "cached media path should exist"
-    );
-    if let Some(prev) = old_home {
-        std::env::set_var("HERMES_HOME", prev);
-    } else {
-        std::env::remove_var("HERMES_HOME");
+fn cache_mcp_image_block_writes_original_bytes_in_the_requested_format() {
+    use base64::Engine as _;
+    use std::ffi::OsStr;
+
+    let home = TempDir::new().unwrap();
+    let cache = home.path().join("images");
+    let gif = "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAkQBADs=";
+    for (kind, mime_key, mime, data, extension) in [
+        ("image", "mimeType", "image/png", FIXTURE_PNG, "png"),
+        (
+            "image_content",
+            "mime_type",
+            " Image/GIF; charset=binary ",
+            gif,
+            "gif",
+        ),
+    ] {
+        let item = json!({"type": kind, (mime_key): mime, "data": data});
+        let media = cache_mcp_image_block(&item, &cache).expect("expected media tag");
+        let path = std::fs::read_dir(&cache)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.extension() == Some(OsStr::new(extension)))
+            .expect("cached image of the requested format");
+        assert_eq!(media, format!("MEDIA:{}", path.display()));
+        assert_eq!(
+            std::fs::read(path).unwrap(),
+            base64::engine::general_purpose::STANDARD
+                .decode(data)
+                .unwrap()
+        );
     }
+}
+
+#[test]
+fn cache_mcp_image_block_rejects_unusable_payloads_and_an_unavailable_cache() {
+    let home = TempDir::new().unwrap();
+    let cache = home.path().join("images");
+    for item in [
+        json!({"type": "image"}),
+        json!({"type": "image", "mimeType": "text/plain", "data": FIXTURE_PNG}),
+        json!({"type": "image", "data": "invalid base64"}),
+        json!({"type": "image", "data": "SGVsbG8="}),
+    ] {
+        assert!(cache_mcp_image_block(&item, &cache).is_none());
+    }
+    assert!(!cache.exists());
+
+    std::fs::write(&cache, b"Existing notes").unwrap();
+    let item = json!({"type": "image", "data": FIXTURE_PNG});
+    assert!(cache_mcp_image_block(&item, &cache).is_none());
+    assert_eq!(std::fs::read(&cache).unwrap(), b"Existing notes");
 }

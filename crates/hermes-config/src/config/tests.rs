@@ -298,6 +298,20 @@ llm_providers:
             .stale_auxiliary_assignments_for_main_provider("nous")
             .iter()
             .any(|entry| entry.task == "curator"));
+        assert!(cfg
+            .stale_auxiliary_assignments_for_main_provider("  ")
+            .is_empty());
+    }
+
+    #[test]
+    fn auxiliary_provider_and_model_reject_structured_values() {
+        for (yaml, message) in [
+            ("provider: [auto]", "expected provider string or null"),
+            ("model: {name: fixture}", "expected string or null"),
+        ] {
+            let error = serde_yaml::from_str::<AuxiliaryTaskConfig>(yaml).unwrap_err();
+            assert!(error.to_string().contains(message), "{error}");
+        }
     }
 
     #[test]
@@ -432,10 +446,12 @@ agent:
             r#"
 display:
   tool_progress_command: "false"
+  busy_input_mode: legacy
 "#,
         )
         .expect("quoted false");
         assert!(!disabled.display.tool_progress_command_enabled());
+        assert_eq!(disabled.display.normalized_busy_input_mode(), "interrupt");
         assert!(disabled.display.friendly_tool_labels_enabled());
         assert!(DisplayConfig::default().friendly_tool_labels_enabled());
     }
@@ -468,9 +484,22 @@ display:
         ] {
             let config: LlmProviderConfig = serde_yaml::from_str(source).unwrap();
             assert_eq!(config.models, ["fixture-a", "fixture-b"], "{source}");
+            let value = serde_yaml::from_str::<serde_yaml::Value>(source).unwrap();
+            let owned: LlmProviderConfig = serde_yaml::from_value(value).unwrap();
+            assert_eq!(owned.models, config.models, "{source}");
         }
         let invalid = serde_yaml::from_str::<LlmProviderConfig>("models: 42").unwrap_err();
         assert!(invalid.to_string().contains("or map of model ids"));
+    }
+
+    #[test]
+    fn terminal_list_reports_the_supported_shapes_for_non_list_values() {
+        let source = "docker_volumes: 42";
+        let error = serde_yaml::from_str::<TerminalConfig>(source).unwrap_err();
+        assert!(error.to_string().contains("docker_volumes"));
+        assert!(error
+            .to_string()
+            .contains("a string, comma-separated string, or list of strings"));
     }
 
     #[test]
@@ -572,6 +601,8 @@ terminal:
             TerminalHomeMode::from_env_name("real"),
             Some(TerminalHomeMode::Real)
         );
+        assert_eq!(TerminalHomeMode::Auto.as_env_name(), "auto");
+        assert_eq!(TerminalHomeMode::Real.as_env_name(), "real");
     }
 
     #[test]
@@ -650,6 +681,7 @@ prompt_caching:
 
         let cfg: GatewayConfig =
             serde_yaml::from_str("prompt_caching:\n  cache_ttl: \"5m\"\n").expect("5m");
+        assert_eq!(cfg.prompt_caching.cache_ttl.seconds(), 300);
         assert_eq!(cfg.prompt_caching.keep_alive.max_idle_seconds(), 60 * 60);
         assert!(serde_yaml::from_str::<GatewayConfig>("prompt_caching:\n  cache_ttl: 2h\n").is_err());
         let saved = |cfg: &GatewayConfig| serde_yaml::to_string(cfg).expect("serialize");

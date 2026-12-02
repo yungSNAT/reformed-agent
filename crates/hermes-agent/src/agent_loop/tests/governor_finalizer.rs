@@ -90,15 +90,18 @@ fn test_governor_reduces_budget_under_latency_degradation() {
         max_tokens: Some(1200),
         ..AgentConfig::default()
     };
-    let runtime = GovernorRuntimeState {
-        avg_llm_latency_ms: Some(7000.0),
-        avg_tool_error_rate: 0.0,
-        consecutive_error_turns: 0,
-    };
-    let gov = governor_for_turn(&config, &ctx, 6, Some(&runtime));
-    assert!(gov.latency_degraded);
-    assert!(gov.max_tokens.unwrap_or(1200) < 1200);
-    assert!(gov.tool_concurrency <= 2);
+    for (latency, token_budget, max_tools) in [(4000.0, 600, 4), (7000.0, 300, 2)] {
+        let runtime = GovernorRuntimeState {
+            avg_llm_latency_ms: Some(latency),
+            avg_tool_error_rate: 0.0,
+            consecutive_error_turns: 0,
+        };
+        let gov = governor_for_turn(&config, &ctx, 6, Some(&runtime));
+        assert!(gov.latency_degraded);
+        assert!(!gov.error_degraded);
+        assert_eq!(gov.max_tokens, Some(token_budget));
+        assert!((1..=max_tools).contains(&gov.tool_concurrency));
+    }
 }
 
 #[test]
@@ -108,15 +111,23 @@ fn test_governor_reduces_budget_under_error_degradation() {
         max_tokens: Some(1200),
         ..AgentConfig::default()
     };
-    let runtime = GovernorRuntimeState {
-        avg_llm_latency_ms: Some(1000.0),
-        avg_tool_error_rate: 0.55,
-        consecutive_error_turns: 3,
-    };
-    let gov = governor_for_turn(&config, &ctx, 10, Some(&runtime));
-    assert!(gov.error_degraded);
-    assert!(gov.max_tokens.unwrap_or(1200) < 1200);
-    assert!(gov.tool_concurrency <= 2);
+    for (error_rate, error_turns, token_budget, max_tools) in [
+        (0.25, 0, 600, 4),
+        (0.0, 1, 600, 4),
+        (0.55, 0, 300, 2),
+        (0.0, 3, 300, 2),
+    ] {
+        let runtime = GovernorRuntimeState {
+            avg_llm_latency_ms: Some(1000.0),
+            avg_tool_error_rate: error_rate,
+            consecutive_error_turns: error_turns,
+        };
+        let gov = governor_for_turn(&config, &ctx, 10, Some(&runtime));
+        assert!(gov.error_degraded);
+        assert!(!gov.latency_degraded);
+        assert_eq!(gov.max_tokens, Some(token_budget));
+        assert!((1..=max_tools).contains(&gov.tool_concurrency));
+    }
 }
 
 #[test]
@@ -377,6 +388,134 @@ fn test_repo_review_tool_profile_keeps_todo_filters_messaging() {
 }
 
 #[test]
+fn turn_tool_preparation_keeps_only_calls_the_history_can_use() {
+    let _guard = env_test_lock();
+    let _profile = EnvVarGuard::set("HERMES_REPO_REVIEW_TOOL_PROFILE_MODE", "balanced");
+    let _budget = EnvVarGuard::set("HERMES_REPO_REVIEW_DISCOVERY_BUDGET_MODE", "enforce");
+    let _threshold = EnvVarGuard::set("HERMES_REPO_REVIEW_LOW_SIGNAL_STREAK_THRESHOLD", "2");
+    let _keep = EnvVarGuard::set("HERMES_REPO_REVIEW_KEEP_LIMIT_LOW_SIGNAL", "1");
+    let agent = AgentLoop::new(
+        AgentConfig::default(),
+        Arc::new(ToolRegistry::new()),
+        Arc::new(FinalizerReplyProvider {
+            calls: Default::default(),
+            first_reply: None,
+            reply: String::new(),
+            retry_contract: None,
+        }),
+    );
+    let call = |id: &str, name: &str, arguments: serde_json::Value| ToolCall {
+        id: id.into(),
+        function: hermes_core::FunctionCall {
+            name: name.into(),
+            arguments: arguments.to_string(),
+        },
+        extra_content: None,
+    };
+    let mut budget = RepoReviewBudgetState {
+        low_signal_streak: 2,
+        ..Default::default()
+    };
+    let mut review = ContextManager::new(100_000);
+    review.add_message(Message::user("Review repo at /tmp/app and diagnose issue"));
+    let unrelated = call("filter", "telegram_send", json!({"text": "status"}));
+    let calls = [
+        call("keep", "read_file", json!({"path": "src/lib.rs"})),
+        call("trim", "read_file", json!({"path": "src/main.rs"})),
+        unrelated.clone(),
+    ];
+    let assistant_idx = review.get_messages().len();
+    review.add_message(Message::assistant_with_tool_calls(None, calls.to_vec()));
+    let prepared = agent
+        .prepare_turn_tool_calls(&calls, &mut review, assistant_idx, &mut budget)
+        .unwrap();
+    assert_eq!(prepared.len(), 1);
+    assert_eq!(prepared[0].id, "keep");
+    let stored = review.get_messages()[assistant_idx]
+        .tool_calls
+        .as_ref()
+        .unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].id, "keep");
+    assert!(review.get_messages().iter().any(|message| {
+        message
+            .content
+            .as_deref()
+            .is_some_and(|text| text.contains("Discovery budget policy engaged"))
+    }));
+
+    let unrelated = [unrelated];
+    let assistant_idx = review.get_messages().len();
+    review.add_message(Message::assistant_with_tool_calls(None, unrelated.to_vec()));
+    assert!(agent
+        .prepare_turn_tool_calls(&unrelated, &mut review, assistant_idx, &mut budget)
+        .is_none());
+    assert!(review.get_messages()[assistant_idx..]
+        .iter()
+        .all(|message| message.tool_calls.is_none()));
+    let retry = review.get_messages().last().unwrap();
+    assert_eq!(retry.role, MessageRole::System);
+    assert!(retry
+        .content
+        .as_deref()
+        .is_some_and(|text| text.contains("policy filtered this turn")));
+
+    let mut mail = ContextManager::new(100_000);
+    mail.add_message(Message::user("Summarise recent Gmail messages."));
+    mail.add_message(Message::tool_result_with_name(
+        "probe",
+        "terminal",
+        "NOT_AUTHENTICATED: No token",
+    ));
+    let mutation = [call("blocked", "write_file", json!({"path": "fixture.json"}))];
+    let assistant_idx = mail.get_messages().len();
+    mail.add_message(Message::assistant_with_tool_calls(None, mutation.to_vec()));
+    assert!(agent
+        .prepare_turn_tool_calls(&mutation, &mut mail, assistant_idx, &mut budget)
+        .is_none());
+    let redirect = &mail.get_messages()[assistant_idx..];
+    assert_eq!(redirect.len(), 2);
+    assert!(redirect.iter().all(|message| message.tool_calls.is_none()));
+    assert_eq!(redirect[0].role, MessageRole::System);
+    assert!(redirect[0]
+        .content
+        .as_deref()
+        .is_some_and(|text| text.contains("Google Workspace auth blocker already observed")));
+    assert_eq!(redirect[1].role, MessageRole::User);
+    assert!(redirect[1]
+        .content
+        .as_deref()
+        .is_some_and(|text| text.contains("Final-answer the exact Google Workspace auth blocker")));
+}
+
+#[test]
+fn test_repo_review_focus_keeps_review_tools_and_skips_unrelated_calls() {
+    let _guard = env_test_lock();
+    let _mode = EnvVarGuard::set("HERMES_REPO_REVIEW_TOOL_PROFILE_MODE", "focus");
+    let messages = [Message::user("review repo at /tmp/app and diagnose issue")];
+    let mut calls = ["read_file", "apply_patch", "todo", "weather", "render_chart"]
+        .into_iter()
+        .map(|name| ToolCall {
+            id: name.to_string(),
+            function: hermes_core::FunctionCall {
+                name: name.to_string(),
+                arguments: "{}".to_string(),
+            },
+            extra_content: None,
+        })
+        .collect::<Vec<_>>();
+
+    let note = apply_repo_review_tool_profile_narrowing(&mut calls, &messages).unwrap();
+    let retained = calls
+        .iter()
+        .map(|call| call.function.name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(retained, ["read_file", "apply_patch", "todo"]);
+    assert!(note.contains("non-repo=1, focus=1"), "{note}");
+    assert!(apply_repo_review_tool_profile_narrowing(&mut calls, &messages).is_none());
+}
+
+#[test]
 fn test_repo_review_tool_profile_escape_hatch_disables_filtering() {
     let _guard = env_test_lock();
     let _env = EnvVarGuard::set("HERMES_REPO_REVIEW_TOOL_PROFILE_MODE", "focus");
@@ -587,6 +726,39 @@ fn test_tool_result_signal_score_rewards_workstream_evidence() {
         false,
     );
     assert!(score > 0.75, "score={score}");
+}
+
+#[test]
+fn test_tool_result_signal_score_discounts_missing_and_failed_evidence() {
+    let report = format!(
+        "file=Cargo.toml path=crates source_quality=high\n{}",
+        "detail ".repeat(24)
+    );
+    let score = tool_result_signal_score(&report, false);
+    let missing = tool_result_signal_score(&format!("{report}\nNo such file"), false);
+    assert!(score > 0.6, "score={score}");
+    assert!(missing < score, "missing={missing}, score={score}");
+    assert_eq!(tool_result_signal_score(&report, true), 0.0);
+}
+
+#[test]
+fn test_repo_review_budget_resets_the_streak_after_useful_results() {
+    let _guard = env_test_lock();
+    let _minimum = EnvVarGuard::set("HERMES_REPO_REVIEW_MIN_SIGNAL_SCORE", "0.5");
+    let messages = [Message::user("inspect repo /tmp/app and review codebase deeply")];
+    let mut state = RepoReviewBudgetState::default();
+
+    update_repo_review_budget_state_from_results(&mut state, &messages, &[]);
+    assert_eq!(state.low_signal_streak, 1);
+    assert_eq!(state.last_signal_score, 0.0);
+
+    let results = [hermes_core::ToolResult::ok(
+        "read",
+        "file=Cargo.toml path=crates cmd=cargo test",
+    )];
+    update_repo_review_budget_state_from_results(&mut state, &messages, &results);
+    assert_eq!(state.low_signal_streak, 0);
+    assert!(state.last_signal_score >= 0.5);
 }
 
 #[test]
@@ -952,6 +1124,36 @@ fn test_deep_objective_retry_prompt_contains_audit_requirements() {
 fn test_deep_objective_scope_complete_rejects_non_complete_streams() {
     let text = "PATCH_VERIFIED:\n- path=/tmp/a.rs exists_now=true\n- path=/tmp/b.rs exists_now=true\nANALYTICS_VERIFIED:\n- objective_state=flat metric=+0.00 SOL\nDEEP_AUDIT_VERIFIED:\n- scope_complete=true\n- workstream=ingestion status=complete evidence(file=/tmp/a.rs cmd=rg -n ingest src)\n- workstream=strategy status=blocked evidence(file=/tmp/b.rs cmd=rg -n strategy src)\n- workstream=execution status=complete evidence(file=/tmp/c.rs cmd=cargo test)\n- file=/tmp/a.rs\n- file=/tmp/b.rs\n- file=/tmp/c.rs\n- file=/tmp/d.rs\n- file=/tmp/e.rs\n- cmd=rg -n objective src\n- cmd=sed -n 1,220p src/main.rs\n- cmd=cargo test -p hermes-agent objective_guard\n- unknowns=1\n- blockers=rpc unavailable";
     assert!(!objective_guard_satisfied(text, true, true));
+}
+
+#[test]
+fn incomplete_objective_audit_requires_distinct_evidence_and_terminal_statuses() {
+    let report = "\
+PATCH_VERIFIED:
+- path: guides/stock.md exists_now: true
+- path: guides/calendar.md exists_now: false
+ANALYTICS_VERIFIED:
+- objective_state: unproven
+DEEP_AUDIT_VERIFIED:
+- scope_complete: false
+- stream: stock status: done path: guides/stock.md
+- stream: calendar status: blocked command: check-calendar
+- stream: seednotes status: unproven command: read-seed-guide
+- file: guides/calendar.md
+- file: guides/soil.md
+- file: guides/water.md
+- file: guides/sun.md
+- command: list-stock
+- unknowns: 1
+- blockers: calendar missing";
+    assert!(objective_guard_satisfied(report, true, true));
+
+    let duplicate_file = report.replace("file: guides/sun.md", "file: guides/soil.md");
+    assert!(!objective_guard_satisfied(&duplicate_file, true, true));
+    let duplicate_command = report.replace("command: read-seed-guide", "command: check-calendar");
+    assert!(!objective_guard_satisfied(&duplicate_command, true, true));
+    let unfinished_stream = report.replace("status: blocked", "status: in progress");
+    assert!(!objective_guard_satisfied(&unfinished_stream, true, true));
 }
 
 #[test]

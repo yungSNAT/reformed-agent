@@ -19,6 +19,18 @@ fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
         .block_on(future)
 }
 
+#[cfg(windows)]
+#[test]
+fn a_long_windows_command_goes_to_an_owner_only_script() {
+    let script = format!("echo {}", "x".repeat(WINDOWS_INLINE_SCRIPT_MAX_UTF16));
+
+    let (_cmd, file) = shell_command(&script).unwrap();
+
+    let file = file.expect("a script file");
+    assert_eq!(std::fs::read_to_string(&*file).unwrap(), script);
+    hermes_config::owner_only::assert_owner_only(&file);
+}
+
 #[cfg(unix)]
 fn pids_for_marker(marker: &str) -> Vec<u32> {
     let output = std::process::Command::new("ps")
@@ -949,6 +961,46 @@ fn test_execute_command_force_prefix_reinjects_blocked_var() {
 
     assert_eq!(output.exit_code, 0);
     assert_eq!(output.stdout, "sk-explicit|");
+}
+
+/// A kanban worker's binding stays its own process's: `_HERMES_FORCE_` cannot
+/// hand it to a terminal child, nor exempt it from the in-shell clean-up.
+#[test]
+fn force_prefix_never_reinjects_a_kanban_binding() {
+    let _lock = lock_env();
+    let (task, scope, force_task, force_scope) = if cfg!(windows) {
+        (
+            "Hermes_Kanban_Task",
+            "Hermes_Kanban_Worker_Scope",
+            "_HERMES_FORCE_Hermes_Kanban_Task",
+            "_HERMES_FORCE_Hermes_Kanban_Worker_Scope",
+        )
+    } else {
+        assert!(!should_strip_subprocess_env("Hermes_Kanban_Task"));
+        (
+            "HERMES_KANBAN_TASK",
+            "HERMES_KANBAN_WORKER_SCOPE",
+            "_HERMES_FORCE_HERMES_KANBAN_TASK",
+            "_HERMES_FORCE_HERMES_KANBAN_WORKER_SCOPE",
+        )
+    };
+    let _bound = EnvGuard::set(task, "K-0001");
+    let _scope = EnvGuard::set(scope, "main/K-0001");
+    let _forced = EnvGuard::set(force_task, "K-0002");
+    let _forced_scope = EnvGuard::set(force_scope, "main/K-0002");
+    let mut cmd = TokioCommand::new("true");
+    scrub_subprocess_env(&mut cmd, &[task.to_owned(), scope.to_owned()]);
+    let env = |name: &str| {
+        cmd.as_std()
+            .get_envs()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| value.map(|value| value.to_string_lossy().into_owned()))
+    };
+    assert_eq!(env(task), Some(None));
+    assert_eq!(env(scope), None, "scope must stay inherited");
+    assert_eq!(env(force_task), Some(None));
+    assert_eq!(env(force_scope), Some(None));
+    assert_eq!(env("HERMES_SUBPROCESS_FORCE_TARGETS"), Some(None));
 }
 
 // Shell init files are sourced only on Unix; see `with_login_profile_sources`.

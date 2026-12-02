@@ -1,6 +1,155 @@
 use super::*;
 
 #[tokio::test]
+async fn quick_aliases_send_the_expected_reply_and_preserve_arguments() {
+    let cases = [
+        (
+            "later",
+            " /queue ",
+            "review the notes",
+            "🧵 Queued follow-up for the active session: review the notes",
+        ),
+        (
+            "guide",
+            "/steer",
+            "use the draft",
+            "🧭 Steering instruction accepted: use the draft",
+        ),
+        (
+            "modelpick",
+            "/model",
+            "fixture-model",
+            "🔀 Model switch alias parsed: fixture-model",
+        ),
+        (
+            "label",
+            "/title",
+            "Review notes",
+            "🏷 Session title set to: Review notes",
+        ),
+        (
+            "showlabel",
+            "/title",
+            "",
+            "Quick command `showlabel` routed to `/title`.",
+        ),
+        (
+            "empty",
+            " ",
+            "",
+            "Quick command `empty` has no target defined.",
+        ),
+    ];
+    let mut config = GatewayConfig::default();
+    for (name, target, _, _) in cases {
+        config.quick_commands.insert(
+            name.to_owned(),
+            QuickCommandConfig {
+                kind: "alias".to_owned(),
+                target: Some(target.to_owned()),
+                ..Default::default()
+            },
+        );
+    }
+    let sessions = Arc::new(SessionManager::new(SessionConfig::default()));
+    let gateway = Gateway::with_defaults(sessions, config);
+    let messages = Arc::new(Mutex::new(Vec::new()));
+    gateway
+        .register_adapter(
+            "test",
+            Arc::new(TestAdapter {
+                messages: messages.clone(),
+            }),
+        )
+        .await;
+
+    for (index, (name, _, arguments, expected)) in cases.into_iter().enumerate() {
+        let command = format!("/{name} {arguments}");
+        let command = command.trim_end();
+        let incoming = test_incoming(command);
+        let outcome = gateway
+            .execute_slash_command(
+                &incoming,
+                "fixture-session",
+                command,
+                handle_command(command),
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert!(matches!(outcome, SlashCommandOutcome::Handled), "{command}");
+        let messages = messages.lock().unwrap();
+        assert_eq!(messages.len(), index + 1, "{command}");
+        assert_eq!(messages[index].0, incoming.chat_id, "{command}");
+        assert_eq!(messages[index].1, expected, "{command}");
+    }
+}
+
+#[tokio::test]
+async fn slash_dispatch_forwards_learning_prompts_and_replies_with_insights() {
+    let gateway = Gateway::with_defaults(
+        Arc::new(SessionManager::new(SessionConfig::default())),
+        GatewayConfig::default(),
+    );
+    let messages = Arc::new(Mutex::new(Vec::new()));
+    gateway
+        .register_adapter(
+            "test",
+            Arc::new(TestAdapter {
+                messages: messages.clone(),
+            }),
+        )
+        .await;
+
+    let lesson = "Keep completed tasks in the notes.";
+    let command = format!("/learn {lesson}");
+    let result = handle_command(&command);
+    let GatewayCommandResult::ForwardPrompt { prompt } = &result else {
+        panic!("the learn command must produce a prompt");
+    };
+    let expected_prompt = prompt.clone();
+    assert!(expected_prompt.contains(lesson));
+    let outcome = gateway
+        .execute_slash_command(
+            &test_incoming(&command),
+            "fixture-session",
+            &command,
+            result,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(outcome, SlashCommandOutcome::ForwardToAgent { message }
+        if message == expected_prompt)
+    );
+    assert!(messages.lock().unwrap().is_empty());
+
+    let command = "/insights";
+    let outcome = gateway
+        .execute_slash_command(
+            &test_incoming(command),
+            "fixture-session",
+            command,
+            handle_command(command),
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(outcome, SlashCommandOutcome::Handled));
+    assert_eq!(
+        *messages.lock().unwrap(),
+        [(
+            "chat1".to_owned(),
+            "📌 Conversation insights will be shown here.".to_owned(),
+        )]
+    );
+}
+
+#[tokio::test]
 async fn smart_routing_keeps_an_explicit_session_model_and_uses_defaults_for_new_sessions() {
     let sessions = Arc::new(SessionManager::new(SessionConfig::default()));
     let gateway = Gateway::new(
@@ -68,6 +217,56 @@ async fn smart_routing_keeps_an_explicit_session_model_and_uses_defaults_for_new
             .as_deref(),
         Some("fixture:new-default")
     );
+}
+
+#[tokio::test]
+async fn background_start_does_not_leave_a_running_task_on_error() {
+    let messages = Arc::new(Mutex::new(Vec::new()));
+    let mut dm_manager = DmManager::with_pair_behavior();
+    dm_manager.authorize_user("user1");
+    let gateway = Gateway::new(
+        Arc::new(SessionManager::new(SessionConfig::default())),
+        dm_manager,
+        GatewayConfig::default(),
+    );
+    gateway
+        .register_adapter(
+            "test",
+            Arc::new(TestAdapter {
+                messages: messages.clone(),
+            }),
+        )
+        .await;
+    let input = test_incoming("/background prepare timetable");
+
+    let error = gateway.route_message(&input).await.unwrap_err();
+    assert!(
+        matches!(error, GatewayError::Platform(message) if message == "No message handler configured")
+    );
+    assert!(gateway.background_tasks.list_tasks().is_empty());
+    assert!(messages.lock().unwrap().is_empty());
+
+    gateway
+        .set_message_handler(Arc::new(|_| {
+            Box::pin(async { Ok("fixture result".into()) })
+        }))
+        .await;
+    gateway
+        .register_adapter(
+            "test",
+            Arc::new(FailingSendAdapter {
+                messages: messages.clone(),
+                error: "fixture acknowledgement failed",
+            }),
+        )
+        .await;
+    let error = gateway.route_message(&input).await.unwrap_err();
+    assert!(error.to_string().contains("fixture acknowledgement failed"));
+    let tasks = gateway.background_tasks.list_tasks();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].1, TaskStatus::Cancelled);
+    assert_eq!(tasks[0].2, "prepare timetable");
+    assert!(!messages.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

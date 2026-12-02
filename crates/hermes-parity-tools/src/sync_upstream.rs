@@ -49,7 +49,7 @@ Options:
   --redteam-cmd <command>   Red-team gate command (default: cargo run --locked -q -p hermes-parity-tools -- run-redteam-gate)
   --elite-gate              Run consolidated elite sync gate (optional)
   --no-elite-gate           Skip consolidated elite sync gate (default)
-  --elite-cmd <command>     Elite gate command (default: python3 scripts/run-elite-sync-gate.py)
+  --elite-cmd <command>     Elite gate command (default: cargo run --locked -q -p hermes-parity-tools -- run-elite-sync-gate)
   --elite-rollback-cmd <c>  Optional rollback command executed by elite gate on failure
   --no-doc-refresh          Skip generated parity/readme doc refresh
   --doc-refresh-cmd <cmd>   Override generated docs refresh command
@@ -202,7 +202,7 @@ fn strip_newlines(text: &str) -> String {
 fn bash_capture(command: &str) -> (bool, String) {
     let run = || -> std::io::Result<(ExitStatus, Vec<u8>)> {
         let (mut reader, writer) = std::io::pipe()?;
-        let mut cmd = Command::new("bash");
+        let mut cmd = Command::new(crate::script_helpers::bash());
         cmd.arg("-lc")
             .arg(command)
             .stdout(writer.try_clone()?)
@@ -558,7 +558,10 @@ fn parse(args: &[String]) -> Parsed {
             "cargo run --locked -q -p hermes-parity-tools -- run-redteam-gate",
         ),
         run_elite_gate: env_or("RUN_ELITE_GATE", "0"),
-        elite_cmd: env_or("ELITE_CMD", "python3 scripts/run-elite-sync-gate.py"),
+        elite_cmd: env_or(
+            "ELITE_CMD",
+            "cargo run --locked -q -p hermes-parity-tools -- run-elite-sync-gate",
+        ),
         elite_rollback_cmd: env_or("ELITE_ROLLBACK_CMD", ""),
         run_doc_refresh: env_or("RUN_DOC_REFRESH", "1"),
         doc_refresh_cmd: env_or(
@@ -1185,7 +1188,7 @@ impl Sync {
         let c = &self.c;
         if c.run_tests {
             log(&format!("Running verification: {}", c.test_cmd));
-            status_of("bash", &["-lc", &c.test_cmd])?;
+            status_of(&crate::script_helpers::bash(), &["-lc", &c.test_cmd])?;
             log("Verifying fork carry contracts");
             if status_of("cargo", &FORK_CARRY).is_err() {
                 self.report.line("status: fork-carry-failed")?;

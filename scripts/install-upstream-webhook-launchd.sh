@@ -26,7 +26,9 @@ ENV_FILE="${HOME}/.hermes-agent-ultra/upstream-webhook-sync.env"
 LOG_DIR="${HOME}/.hermes-agent-ultra/logs"
 LOAD_SERVICES="1"
 DEFAULT_HOSTNAME="$(hostname -s 2>/dev/null || hostname)"
-DEFAULT_ELITE_CMD="python3 scripts/run-elite-sync-gate.py"
+DEFAULT_ELITE_CMD="cargo run --locked -q -p hermes-parity-tools -- run-elite-sync-gate"
+LEGACY_ELITE_CMD="python3 scripts/run-elite-sync-gate.py"
+LEGACY_ELITE_CMD_QUOTED="$(printf '%q' "${LEGACY_ELITE_CMD}")"
 AUTO_GENERATE_SECRET="${UPSTREAM_SYNC_AUTO_GENERATE_SECRET:-1}"
 
 ensure_env_key() {
@@ -50,8 +52,8 @@ replace_env_value() {
   local value="$4"
   local tmp
   tmp="$(mktemp)"
-  WEBHOOK_SETTING_VALUE="$(printf '%q' "${value}")" awk -v k="${key}" -v old="${key}=${previous}" '
-    $0 == old { print k "=" ENVIRON["WEBHOOK_SETTING_VALUE"]; next }
+  WEBHOOK_OLD_LINE="${key}=${previous}" WEBHOOK_SETTING_VALUE="$(printf '%q' "${value}")" awk -v k="${key}" '
+    $0 == ENVIRON["WEBHOOK_OLD_LINE"] { print k "=" ENVIRON["WEBHOOK_SETTING_VALUE"]; next }
     { print }
   ' "${file}" > "${tmp}"
   mv "${tmp}" "${file}"
@@ -112,6 +114,17 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+if [[ "${LOAD_SERVICES}" == "1" && -f "${ENV_FILE}" ]]; then
+  (
+    # shellcheck disable=SC1090
+    source "${ENV_FILE}"
+    if [[ "${UPSTREAM_SYNC_BACKEND:-sqlite}" != "sqlite" ]]; then
+      echo "UPSTREAM_SYNC_BACKEND must be sqlite before loading the agents." >&2
+      exit 2
+    fi
+  )
+fi
 
 LISTENER_LABEL="${LABEL_PREFIX}.upstream_webhook_listener"
 WORKER_LABEL="${LABEL_PREFIX}.upstream_webhook_worker"
@@ -178,12 +191,6 @@ UPSTREAM_SYNC_SUMMARY_LOCAL_PATH=$(printf '%q' "${REPO_ROOT}/.sync-reports/upstr
 # Optional Nous/Codex assist command invoked for risk_blocked/conflict/dead.
 UPSTREAM_SYNC_ASSIST_CMD=
 
-# Optional SQS/Kafka config (used when backend != sqlite)
-UPSTREAM_SYNC_SQS_QUEUE_URL=
-UPSTREAM_SYNC_SQS_REGION=
-UPSTREAM_SYNC_KAFKA_BOOTSTRAP=127.0.0.1:9092
-UPSTREAM_SYNC_KAFKA_TOPIC=hermes-upstream-sync
-UPSTREAM_SYNC_KAFKA_GROUP_ID=hermes-upstream-worker
 EOF
 fi
 ensure_env_key "${ENV_FILE}" "UPSTREAM_SYNC_RUNTIME_ROLE" "dev"
@@ -210,9 +217,12 @@ ensure_env_key "${ENV_FILE}" "UPSTREAM_SYNC_SUMMARY_LOCAL_PATH" "${REPO_ROOT}/.s
 ensure_env_key "${ENV_FILE}" "UPSTREAM_SYNC_ELITE_GATE" "0"
 ensure_env_key "${ENV_FILE}" "UPSTREAM_SYNC_ELITE_CMD" "${DEFAULT_ELITE_CMD}"
 ensure_env_key "${ENV_FILE}" "UPSTREAM_SYNC_ELITE_ROLLBACK_CMD" ""
-if grep -Fxq "UPSTREAM_SYNC_ELITE_CMD=${DEFAULT_ELITE_CMD}" "${ENV_FILE}"; then
-  replace_env_value "${ENV_FILE}" "UPSTREAM_SYNC_ELITE_CMD" "${DEFAULT_ELITE_CMD}" "${DEFAULT_ELITE_CMD}"
-fi
+for legacy in "${LEGACY_ELITE_CMD}" "${LEGACY_ELITE_CMD_QUOTED}" \
+  "'${LEGACY_ELITE_CMD}'" "\"${LEGACY_ELITE_CMD}\"" "${DEFAULT_ELITE_CMD}"; do
+  if grep -Fxq "UPSTREAM_SYNC_ELITE_CMD=${legacy}" "${ENV_FILE}"; then
+    replace_env_value "${ENV_FILE}" "UPSTREAM_SYNC_ELITE_CMD" "${legacy}" "${DEFAULT_ELITE_CMD}"
+  fi
+done
 if grep -qE '^UPSTREAM_SYNC_EXPECTED_REPO=Lumio-Research/hermes-agent-rs$' "${ENV_FILE}"; then
   replace_env_value "${ENV_FILE}" "UPSTREAM_SYNC_EXPECTED_REPO" \
     "Lumio-Research/hermes-agent-rs" "NousResearch/hermes-agent"
@@ -237,9 +247,20 @@ escape_plist_text() {
 
 write_service_plist() {
   local destination="$1" label="$2" wrapper="$3" service="$4"
-  local escaped_label escaped_wrapper
+  local escaped_label escaped_wrapper cargo_environment=''
   escaped_label="$(escape_plist_text "${label}")"
   escaped_wrapper="$(escape_plist_text "${wrapper}")"
+  if [[ "${service}" == listener && "${cargo_command}" == /* ]]; then
+    cargo_environment="$(cat <<CARGO_ENV
+    <key>UPSTREAM_SYNC_CARGO</key>
+    <string>$(escape_plist_text "${cargo_command}")</string>
+    <key>CARGO_HOME</key>
+    <string>$(escape_plist_text "${cargo_home}")</string>
+    <key>RUSTUP_HOME</key>
+    <string>$(escape_plist_text "${rustup_home}")</string>
+CARGO_ENV
+)"
+  fi
   cat > "${destination}" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -263,6 +284,7 @@ write_service_plist() {
     <string>${escaped_env_file}</string>
     <key>PATH</key>
     <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+${cargo_environment}
   </dict>
   <key>RunAtLoad</key>
   <true/>
@@ -280,6 +302,15 @@ EOF
 escaped_repo_root="$(escape_plist_text "${REPO_ROOT}")"
 escaped_env_file="$(escape_plist_text "${ENV_FILE}")"
 escaped_log_dir="$(escape_plist_text "${LOG_DIR}")"
+cargo_command="$(type -P cargo || true)"
+install_dir="$(pwd -P)"
+cargo_home="${CARGO_HOME:-${HOME}/.cargo}"
+rustup_home="${RUSTUP_HOME:-${HOME}/.rustup}"
+if [[ -n "${cargo_command}" && "${cargo_command}" != /* ]]; then
+  cargo_command="${install_dir}/${cargo_command}"
+fi
+[[ "${cargo_home}" == /* ]] || cargo_home="${install_dir}/${cargo_home}"
+[[ "${rustup_home}" == /* ]] || rustup_home="${install_dir}/${rustup_home}"
 write_service_plist "${LISTENER_PLIST}" "${LISTENER_LABEL}" "${LISTENER_WRAPPER}" listener
 write_service_plist "${WORKER_PLIST}" "${WORKER_LABEL}" "${WORKER_WRAPPER}" worker
 

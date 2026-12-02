@@ -553,6 +553,11 @@ impl AgentLoop {
                 if let Some(ref u) = r.usage {
                     turn_usage_acc = Some(merge_usage(turn_usage_acc, u));
                 }
+                // A reply that reaches the cost cap is the last request: no retry follows it.
+                let spent_usd = spent_before_run_usd + session_cost_usd;
+                if self.config.max_cost_usd.is_some_and(|limit| spent_usd >= limit) {
+                    break r;
+                }
 
                 let has_tools = r
                     .message
@@ -696,6 +701,7 @@ impl AgentLoop {
                     }
                 }
                 if session_cost_usd >= limit {
+                    Self::keep_capped_reply(&mut ctx, &response.message);
                     ctx.add_message(Message::system(format!(
                         "Cost guard tripped: session spend ${:.4} exceeded max_cost_usd ${:.4}. Stopping loop.",
                         session_cost_usd, limit
@@ -1041,46 +1047,14 @@ impl AgentLoop {
 
             codex_ack_continuations = 0;
 
-            let mut tool_calls = Self::deduplicate_tool_calls(&tool_calls);
-            for tc in &mut tool_calls {
-                self.repair_tool_call(tc);
-                self.hydrate_session_search_args(tc);
-            }
-            if let Some(note) =
-                apply_repo_review_tool_profile_narrowing(&mut tool_calls, ctx.get_messages())
-            {
-                self.emit_status("lifecycle", "Applied repo-review tool profile narrowing.");
-                ctx.add_message(Message::system(note));
-            }
-            if let Some(note) = apply_repo_review_discovery_budget_policy(
-                &mut tool_calls,
-                ctx.get_messages(),
+            let Some(mut tool_calls) = self.prepare_turn_tool_calls(
+                &tool_calls,
+                &mut ctx,
+                assistant_idx,
                 &mut repo_review_budget_state,
-            ) {
-                self.emit_status("lifecycle", "Applied repo-review discovery budget policy.");
-                ctx.add_message(Message::system(note));
-            }
-            if let Some(note) =
-                google_workspace_auth_blocker_mutation_guard(ctx.get_messages(), &tool_calls)
-            {
-                self.emit_status(
-                    "lifecycle",
-                    "Blocked Google Workspace credential/setup mutation after auth blocker.",
-                );
-                ctx.add_message(Message::system(note));
-                ctx.add_message(Message::user(
-                    "Stop setup/remediation. Final-answer the exact Google Workspace auth blocker now.",
-                ));
-                Self::sync_stored_tool_calls(&mut ctx, assistant_idx, &[]);
+            ) else {
                 continue;
-            }
-            Self::sync_stored_tool_calls(&mut ctx, assistant_idx, &tool_calls);
-            if tool_calls.is_empty() {
-                ctx.add_message(Message::system(
-                    "[SYSTEM] Tool profile/budget policy filtered this turn's calls. Propose refined, scoped code-inspection calls next.",
-                ));
-                continue;
-            }
+            };
             let all_housekeeping = tool_calls.iter().all(|tc| {
                 matches!(
                     tc.function.name.as_str(),
@@ -1496,7 +1470,8 @@ impl AgentLoop {
                     compressed_transcripts: ctx.take_compressed_transcripts(),
                 });
             }
-            if !tool_calls.is_empty()
+            if !self.config.count_execute_code_turns
+                && !tool_calls.is_empty()
                 && tool_calls
                     .iter()
                     .all(|tc| tc.function.name == "execute_code")
