@@ -3,8 +3,18 @@
 //! `raise_if_read_blocked` wraps. It checks paths only, so it is defence in depth:
 //! the terminal tool can still read these files.
 
-use std::net::IpAddr;
-use std::path::{Component, Path, PathBuf, MAIN_SEPARATOR};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
+
+#[path = "file_safety_path.rs"]
+mod path_guard;
+
+#[cfg(test)]
+use path_guard::resolve_chain_from;
+use path_guard::{
+    is_nt_namespace_or_remote_unc, local_drive_spelling, nt_namespace_block_message, push_unique,
+    resolve_for, resolve_path_chain_for,
+};
+pub use path_guard::{normalize_path_lexical, resolve_path_chain};
 
 /// Project env files, refused anywhere on disk; `.env.example` stays readable.
 const PROJECT_ENV_NAMES: &[&str] = &[
@@ -99,28 +109,6 @@ const PROC_SUFFIXES: &[&str] = &[
     "/pagemap",
 ];
 
-/// Fold `.` and `..` out of `path` lexically without following symlinks.
-pub fn normalize_path_lexical(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::Prefix(_) | Component::RootDir => out.push(component.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                let _ = out.pop();
-            }
-            Component::Normal(seg) => out.push(seg),
-        }
-    }
-    if out.as_os_str().is_empty() {
-        PathBuf::from(".")
-    } else {
-        out
-    }
-}
-
-const MAX_SYMLINK_HOPS: usize = 40;
-
 /// Precomputed read-safety policy for one Hermes installation.
 ///
 /// Building this once before listing a directory avoids re-scanning
@@ -148,20 +136,17 @@ impl ReadSafetyGuard {
     }
 
     fn for_home(hermes_home: &Path, windows: bool, fold_case: bool) -> Self {
-        let active = resolve(hermes_home);
-        let homes = install_homes(hermes_home, fold_case);
-        let hub_bases = vec![deny_key(
-            &resolve(&home_path(&active, "skills/.hub")),
-            windows,
-            fold_case,
-        )];
+        let active = resolve_for(hermes_home, windows);
+        let homes = install_homes(hermes_home, windows, fold_case);
+        let key = |path: &Path| deny_key(&resolve_for(path, windows), windows, fold_case);
+        let hub_bases = vec![key(&home_path(&active, "skills/.hub"))];
         let credential_bases = homes
             .iter()
             .flat_map(|home| {
                 CREDENTIAL_DIRS
                     .iter()
                     .chain(CREDENTIAL_FILES.iter())
-                    .map(|name| deny_key(&resolve(&home_path(home, name)), windows, fold_case))
+                    .map(|name| key(&home_path(home, name)))
             })
             .collect();
         Self {
@@ -180,7 +165,7 @@ impl ReadSafetyGuard {
             return Some(nt_namespace_block_message(&raw));
         }
         let local = local_drive_spelling(&raw, self.windows);
-        let candidates = resolve_path_chain(&local);
+        let (candidates, hit_hop_limit) = resolve_path_chain_for(&local, self.windows);
         let matches_bases = |bases: &[String]| {
             candidates.iter().any(|candidate| {
                 matches_any_base(&deny_key(candidate, self.windows, self.fold_case), bases)
@@ -198,6 +183,8 @@ impl ReadSafetyGuard {
             is_nt_namespace_or_remote_unc(&candidate.to_string_lossy(), self.windows)
         }) {
             return Some(nt_namespace_block_message(&raw));
+        } else if hit_hop_limit {
+            "exceeds the symlink resolution limit."
         } else if candidates
             .iter()
             .any(|candidate| !candidate.is_dir() && is_project_env_name(candidate))
@@ -255,75 +242,13 @@ fn is_project_env_name(path: &Path) -> bool {
         .is_some_and(|name| PROJECT_ENV_NAMES.contains(&fold(&name.to_string_lossy()).as_str()))
 }
 
-fn is_nt_namespace_or_remote_unc(raw: &str, windows: bool) -> bool {
-    is_nt_namespace_path(raw) || is_remote_unc_path(raw, windows)
-}
-
-fn nt_namespace_block_message(raw: &str) -> String {
-    format!(
-        "Access denied: {raw} uses a Windows NT or device namespace prefix \
-         (\\??\\, \\\\.\\ or \\\\?\\ other than a drive); use a normal absolute path."
-    )
-}
-
-fn is_remote_unc_path(raw: &str, windows: bool) -> bool {
-    let starts_unc = raw.starts_with(r"\\") || (windows && raw.starts_with("//"));
-    if !starts_unc {
-        return false;
-    }
-    let s = raw.replace('/', "\\");
-    !s.starts_with(r"\\?\")
-        && !s.starts_with(r"\\.\")
-        && s.strip_prefix(r"\\")
-            .and_then(|rest| rest.split_once('\\'))
-            .is_some_and(|(host, _)| !host.is_empty() && !is_loopback_host(host))
-}
-
-/// Every `\\?\` form but a drive (`\\?\C:\`) can reach the NT object namespace:
-/// `UNC\`, `GLOBAL\UNC\` and `GLOBALROOT\` a remote host, `PIPE\` a named pipe.
-fn is_nt_namespace_path(raw: &str) -> bool {
-    let s = raw.replace('/', "\\");
-    s.starts_with(r"\??\")
-        || s.starts_with(r"\\.\")
-        || s.strip_prefix(r"\\?\").is_some_and(|rest| {
-            !matches!(rest.as_bytes(), [letter, b':', tail @ ..]
-                if letter.is_ascii_alphabetic() && matches!(tail.first(), None | Some(b'\\')))
-        })
-}
-
-/// On Windows, a loopback administrative share (`\\localhost\C$\x`) names the
-/// local `C:\x`; the name checks need that spelling.
-fn local_drive_spelling(raw: &str, windows: bool) -> PathBuf {
-    let s = raw.replace('/', "\\");
-    let share = s.strip_prefix(r"\\").and_then(|rest| rest.split_once('\\'));
-    if let Some((_, share)) = share.filter(|(host, _)| windows && is_loopback_host(host)) {
-        let (drive, tail) = share.split_once('\\').unwrap_or((share, ""));
-        if let [letter @ (b'a'..=b'z' | b'A'..=b'Z'), b'$'] = drive.as_bytes() {
-            return PathBuf::from(format!("{}:\\{tail}", char::from(*letter)));
-        }
-    }
-    PathBuf::from(raw)
-}
-
-fn is_loopback_host(host: &str) -> bool {
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
-    matches!(
-        host.as_str(),
-        "localhost" | "[::1]" | "0--1.ipv6-literal.net"
-    ) || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
-        || std::env::var("COMPUTERNAME")
-            .ok()
-            .filter(|name| !name.is_empty())
-            .is_some_and(|name| host.split('.').next() == Some(&*name.to_ascii_lowercase()))
-}
-
 /// The active home, the install root and every profile home under it: a profile's
 /// credentials are as private as the root's (`--profile` and the gateway set
 /// `HERMES_HOME` to either). The root is the grandparent of a home inside `profiles`,
 /// read from the path as given, made absolute and with `.` and `..` folded away
 /// without following links (so `profiles/work/../other` still shows `profiles`, and a
 /// profile folder that links elsewhere still finds it); each home is resolved afterwards.
-fn install_homes(hermes_home: &Path, fold_case: bool) -> Vec<PathBuf> {
+fn install_homes(hermes_home: &Path, windows: bool, fold_case: bool) -> Vec<PathBuf> {
     let spelt = normalize_path_lexical(
         &std::path::absolute(hermes_home).unwrap_or_else(|_| hermes_home.to_path_buf()),
     );
@@ -352,94 +277,9 @@ fn install_homes(hermes_home: &Path, fold_case: bool) -> Vec<PathBuf> {
         .into_iter()
         .chain(profiles.filter(|path| path.is_dir()))
     {
-        push_unique(&mut homes, resolve(&home));
+        push_unique(&mut homes, resolve_for(&home, windows));
     }
     homes
-}
-
-fn push_unique(paths: &mut Vec<PathBuf>, path: PathBuf) {
-    if !paths.contains(&path) {
-        paths.push(path);
-    }
-}
-
-/// Follow up to [`MAX_SYMLINK_HOPS`] symlinks (including dangling links and
-/// symlinked directory components), returning every intermediate and final
-/// resolved path so guards never skip an intermediate hop such as `/dev/stdin`.
-pub fn resolve_path_chain(path: &Path) -> Vec<PathBuf> {
-    if is_nt_namespace_or_remote_unc(&path.to_string_lossy(), cfg!(windows)) {
-        return vec![path.to_path_buf()];
-    }
-    resolve_chain_from(std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()))
-}
-
-fn resolve_chain_from(mut current: PathBuf) -> Vec<PathBuf> {
-    let mut visited = Vec::new();
-    let mut hops_left = MAX_SYMLINK_HOPS;
-
-    'outer: loop {
-        // Stop before calling `read_link` or `canonicalize` on an NT-namespace
-        // or remote UNC target so SMB/NTLM or device handles are never opened.
-        if is_nt_namespace_or_remote_unc(&current.to_string_lossy(), cfg!(windows)) {
-            push_unique(&mut visited, current);
-            return visited;
-        }
-        let components: Vec<Component<'_>> = current.components().collect();
-        let mut resolved = PathBuf::new();
-        for (idx, component) in components.iter().enumerate() {
-            match component {
-                Component::Prefix(_) | Component::RootDir => {
-                    resolved.push(component.as_os_str());
-                }
-                Component::CurDir => {}
-                Component::ParentDir => {
-                    let _ = resolved.pop();
-                }
-                Component::Normal(seg) => {
-                    resolved.push(seg);
-                    let tail = &components[idx + 1..];
-                    if hops_left > 0 {
-                        if let Ok(target) = std::fs::read_link(&resolved) {
-                            if !matches!(
-                                tail.iter().find(|c| !matches!(c, Component::CurDir)),
-                                Some(Component::ParentDir)
-                            ) {
-                                push_unique(&mut visited, resolved.clone());
-                            }
-                            hops_left -= 1;
-                            let mut next = if is_nt_namespace_or_remote_unc(
-                                &target.to_string_lossy(),
-                                cfg!(windows),
-                            ) {
-                                target
-                            } else {
-                                resolved
-                                    .parent()
-                                    .expect("pushed segment has a parent")
-                                    .join(target)
-                            };
-                            for rem in tail {
-                                next.push(rem.as_os_str());
-                            }
-                            current = next;
-                            continue 'outer;
-                        }
-                    }
-                    if let Ok(real) = std::fs::canonicalize(&resolved) {
-                        resolved = real;
-                    }
-                }
-            }
-        }
-        push_unique(&mut visited, resolved);
-        return visited;
-    }
-}
-
-fn resolve(path: &Path) -> PathBuf {
-    resolve_path_chain(path)
-        .pop()
-        .expect("resolve_path_chain returns at least one path")
 }
 
 fn is_device_path(path: &Path) -> bool {
@@ -460,10 +300,7 @@ fn home_path(home: &Path, relative: &str) -> PathBuf {
 fn deny_key(path: &Path, windows: bool, fold_case: bool) -> String {
     let text = path.to_string_lossy();
     let unprefixed = match text.strip_prefix(r"\\?\") {
-        Some(rest)
-            if matches!(rest.as_bytes(), [letter, b':', tail @ ..]
-                if letter.is_ascii_alphabetic() && matches!(tail.first(), None | Some(b'\\'))) =>
-        {
+        Some(rest) if matches!(rest.as_bytes(), [letter, b':', b'\\', ..] if letter.is_ascii_alphabetic()) => {
             std::borrow::Cow::Borrowed(rest)
         }
         Some(rest)
