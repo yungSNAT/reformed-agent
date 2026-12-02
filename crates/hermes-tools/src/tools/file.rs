@@ -197,17 +197,10 @@ fn listing_truncation_notice(shown: usize, total: usize) -> String {
     )
 }
 
-fn is_read_protected_path(
-    path: &Path,
-    guard: &CredentialGuard,
-    safety: &hermes_config::file_safety::ReadSafetyGuard,
-) -> bool {
-    guard.is_protected_file(path) || safety.read_block_error(path).is_some()
-}
-
 fn is_listing_entry_protected(
     entry: &std::fs::DirEntry,
     canonical_dir: &Path,
+    extra_bases: &[String],
     file_type: std::fs::FileType,
     guard: &CredentialGuard,
     safety: &hermes_config::file_safety::ReadSafetyGuard,
@@ -217,8 +210,12 @@ fn is_listing_entry_protected(
         let resolved_entry = canonical_dir.join(entry.file_name());
         return guard.is_protected_file(&entry_path)
             || guard.is_protected_file(&resolved_entry)
-            || safety.is_resolved_entry_blocked(&entry_path, file_type.is_dir())
-            || safety.is_resolved_entry_blocked(&resolved_entry, file_type.is_dir());
+            || safety.is_resolved_entry_blocked_with(&entry_path, file_type.is_dir(), extra_bases)
+            || safety.is_resolved_entry_blocked_with(
+                &resolved_entry,
+                file_type.is_dir(),
+                extra_bases,
+            );
     }
     let (block_error, chain) = safety.check_read_chain(&entry_path);
     block_error.is_some() || chain.iter().any(|hop| guard.is_protected_file(hop))
@@ -254,6 +251,7 @@ type ListingRank = (bool, String, std::ffi::OsString);
 fn collect_listing_entries(
     entries: std::fs::ReadDir,
     canonical_dir: &Path,
+    extra_bases: &[String],
     guard: &CredentialGuard,
     safety: &hermes_config::file_safety::ReadSafetyGuard,
 ) -> (BinaryHeap<ListingRank>, usize, usize) {
@@ -263,7 +261,8 @@ fn collect_listing_entries(
         .flatten()
         .filter_map(|e| e.file_type().ok().map(|ft| (e, ft)))
     {
-        if is_listing_entry_protected(&entry, canonical_dir, file_type, guard, safety) {
+        if is_listing_entry_protected(&entry, canonical_dir, extra_bases, file_type, guard, safety)
+        {
             continue;
         }
         let is_dir = file_type.is_dir();
@@ -287,17 +286,17 @@ fn local_directory_listing(path: &str) -> Option<String> {
     let dir = crate::credential_guard::local_write_path(Path::new(path))?;
     let guard = CredentialGuard::new();
     let safety = hermes_config::file_safety::ReadSafetyGuard::new();
-    if is_read_protected_path(&dir, &guard, &safety) {
+    let (block_error, dir_chain, extra_bases) = safety.check_read_dir(&dir);
+    if block_error.is_some()
+        || guard.is_protected_file(&dir)
+        || dir_chain.iter().any(|hop| guard.is_protected_file(hop))
+    {
         return None;
     }
     let entries = std::fs::read_dir(&dir).ok()?;
-    // The caller's guard judged the path as written; `.` or a link can lead into
-    // a protected folder, which is then left to the backend's read to refuse.
     let canonical_dir = std::fs::canonicalize(&dir).ok()?;
-    if is_read_protected_path(&canonical_dir, &guard, &safety) {
-        return None;
-    }
-    let (first, total, dirs) = collect_listing_entries(entries, &canonical_dir, &guard, &safety);
+    let (first, total, dirs) =
+        collect_listing_entries(entries, &canonical_dir, &extra_bases, &guard, &safety);
     let mut listing = format!(
         "{}: {total} entries ({dirs} dirs, {} other). size  mtime  name",
         escape_listing_text(&dir.display().to_string()),

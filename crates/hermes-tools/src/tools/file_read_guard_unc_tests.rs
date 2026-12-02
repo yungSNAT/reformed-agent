@@ -336,3 +336,147 @@ fn local_backend_read_file_parity_allows_resolved_public_and_denies_escaped_cred
         "{hop_err}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn unreadable_profiles_block_dotdot_symlink_escapes_and_dot_listings_on_local_backend() {
+    use std::os::unix::fs::PermissionsExt;
+
+    struct RestoreDirMode(PathBuf);
+    impl Drop for RestoreDirMode {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let home = tmp.path().join("home");
+    let hermes_home = home.join(".hermes-agent-ultra");
+    let profiles = hermes_home.join("profiles");
+    let active = profiles.join("active");
+    let sibling = profiles.join("sibling");
+    let linked_profile = tmp.path().join("outside").join("linked-profile");
+    let unrelated = tmp.path().join("outside").join("unrelated");
+    for dir in [
+        active.clone(),
+        sibling.join("sub"),
+        sibling.join("vault"),
+        linked_profile.join("sub"),
+        linked_profile.join("vault"),
+        unrelated.clone(),
+    ] {
+        std::fs::create_dir_all(&dir).expect("mkdir");
+    }
+    for base in [&sibling, &linked_profile] {
+        std::fs::write(base.join("auth.json"), "SECRET-AUTH").expect("auth");
+        std::fs::write(base.join("mcp_auth.json"), "SECRET-MCP").expect("mcp_auth");
+        std::fs::write(base.join("hub_token"), "SECRET-HUB").expect("hub_token");
+        std::fs::write(base.join("vault/secret.txt"), "SECRET-VAULT").expect("vault secret");
+        std::fs::write(base.join("notes.txt"), "profile-notes-ok\n").expect("notes");
+    }
+    std::fs::write(unrelated.join("notes.txt"), "unrelated-notes-ok\n").expect("unrelated notes");
+    std::os::unix::fs::symlink(&linked_profile, profiles.join("sym-sibling")).expect("sym-sibling");
+
+    std::fs::set_permissions(&profiles, std::fs::Permissions::from_mode(0o111))
+        .expect("chmod 0111");
+    let _restore = RestoreDirMode(profiles.clone());
+    if std::fs::read_dir(&profiles).is_ok() {
+        return;
+    }
+
+    let env = [
+        ("TERMINAL_ENV", None),
+        ("HOME", Some(home.as_path())),
+        ("USERPROFILE", Some(home.as_path())),
+        ("HERMES_HOME", Some(active.as_path())),
+    ];
+
+    for rel in [
+        "auth.json",
+        "mcp_auth.json",
+        "hub_token",
+        "vault/secret.txt",
+        "vault",
+    ] {
+        let escaped = profiles.join("sym-sibling/../linked-profile").join(rel);
+        let err = run_local_backend_read(&env, escaped.to_str().expect("utf-8"))
+            .expect_err(&format!("{} must be refused", escaped.display()));
+        assert!(err.to_string().contains("Access denied"), "{err}");
+    }
+
+    assert_eq!(
+        run_local_backend_read(
+            &env,
+            profiles
+                .join("sym-sibling/../linked-profile/notes.txt")
+                .to_str()
+                .expect("utf-8")
+        )
+        .expect("linked profile notes"),
+        "profile-notes-ok\n"
+    );
+    assert_eq!(
+        run_local_backend_read(
+            &env,
+            profiles
+                .join("sym-sibling/../unrelated/notes.txt")
+                .to_str()
+                .expect("utf-8")
+        )
+        .expect("unrelated notes"),
+        "unrelated-notes-ok\n"
+    );
+
+    for listing_dir in [
+        profiles.join("sym-sibling/."),
+        profiles.join("sym-sibling/sub/.."),
+        profiles.join("sym-sibling/../linked-profile"),
+        profiles.join("sibling/."),
+        profiles.join("sibling/sub/.."),
+    ] {
+        let dir_str = listing_dir.to_str().expect("utf-8");
+        crate::test_env::with_env(&env, || {
+            let listing = local_directory_listing(dir_str)
+                .unwrap_or_else(|| panic!("{dir_str} listing must succeed"));
+            assert!(listing.contains("notes.txt"), "{dir_str}:\n{listing}");
+            for secret in ["auth.json", "mcp_auth.json", "hub_token", "vault"] {
+                assert!(
+                    !listing.contains(secret),
+                    "{dir_str} leaked {secret}:\n{listing}"
+                );
+            }
+        });
+        let backend_listing = run_local_backend_read(&env, dir_str).expect("local backend listing");
+        assert!(backend_listing.contains("notes.txt"), "{backend_listing}");
+        for secret in ["auth.json", "mcp_auth.json", "hub_token", "vault"] {
+            assert!(
+                !backend_listing.contains(secret),
+                "backend {dir_str} leaked {secret}:\n{backend_listing}"
+            );
+        }
+    }
+
+    let unrelated_listing = run_local_backend_read(
+        &env,
+        profiles
+            .join("sym-sibling/../unrelated")
+            .to_str()
+            .expect("utf-8"),
+    )
+    .expect("unrelated listing");
+    assert!(
+        unrelated_listing.contains("notes.txt"),
+        "{unrelated_listing}"
+    );
+
+    for secret_dir in [
+        profiles.join("sym-sibling/vault/."),
+        profiles.join("sym-sibling/vault/sub/.."),
+    ] {
+        let dir_str = secret_dir.to_str().expect("utf-8");
+        crate::test_env::with_env(&env, || {
+            assert_eq!(local_directory_listing(dir_str), None, "{dir_str}");
+        });
+        assert!(run_local_backend_read(&env, dir_str).is_err(), "{dir_str}");
+    }
+}

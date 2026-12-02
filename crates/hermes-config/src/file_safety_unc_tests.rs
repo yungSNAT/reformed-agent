@@ -332,11 +332,17 @@ fn refuses_symlinks_targeting_nt_namespace_and_remote_unc_without_resolving() {
     for (name, target) in [
         ("unc-dir-link", r"\\?\UNC\attacker\share"),
         ("mup-dir-link", r"\Device\Mup\attacker\share"),
+        ("bare-drive-dir-link", r"\\?\C:"),
     ] {
         let dir_link = fx.outside.join(name);
         std::os::unix::fs::symlink(target, &dir_link).expect("dir symlink");
-        let err = blocked(&fx, &dir_link.join("secret.txt"));
-        assert!(err.contains("NT or device namespace"), "{name}: {err}");
+        for probe in [
+            dir_link.join("secret.txt"),
+            dir_link.join("..").join("public.txt"),
+        ] {
+            let err = blocked(&fx, &probe);
+            assert!(err.contains("NT or device namespace"), "{name}: {err}");
+        }
     }
 
     let fwd_link = fx.outside.join("fwd-unc-link");
@@ -442,6 +448,7 @@ fn refuses_windows_symlinks_to_nt_namespace_unc_and_loopback_shares() {
         ("dev-link", r"\\.\PhysicalDrive0"),
         ("mup-link", r"\Device\Mup\attacker\share\file"),
         ("global-link", r"\GLOBAL??\C:\notes.md"),
+        ("bare-drive-link", r"\\?\C:"),
     ] {
         let link = fx.outside.join(name);
         std::os::windows::fs::symlink_file(target, &link).expect("nt symlink");
@@ -449,7 +456,16 @@ fn refuses_windows_symlinks_to_nt_namespace_unc_and_loopback_shares() {
             blocked(&fx, &link).contains("NT or device namespace"),
             "{name}"
         );
+        if target == r"\\?\C:" {
+            assert!(
+                blocked(&fx, &link.join("public.txt")).contains("NT or device namespace"),
+                "{name}/public.txt"
+            );
+        }
     }
+    let bare_dir_link = fx.outside.join("bare-drive-dir-link");
+    std::os::windows::fs::symlink_dir(r"\\?\C:", &bare_dir_link).expect("bare drive dir symlink");
+    assert!(blocked(&fx, &bare_dir_link.join("public.txt")).contains("NT or device namespace"));
     let loop_auth_link = fx.outside.join("loop-auth-link");
     std::os::windows::fs::symlink_file(format!(r"{share_home}\auth.json"), &loop_auth_link)
         .expect("loop auth symlink");
@@ -548,5 +564,46 @@ fn canonicalize_forbidden_unc_stops_before_probing_remaining_components() {
                 s.contains("secret") || s.contains("auth.json")
             }),
         "probes leaked past forbidden canonical prefix: rl={read_link_probes:?} canon={canonicalize_probes:?}"
+    );
+}
+
+#[test]
+fn step_symlink_halts_bare_nt_drive_prefix_before_attaching_tail() {
+    let mut read_link_probes = Vec::new();
+    let mut canonicalize_probes = Vec::new();
+    let input = PathBuf::from("//localhost/C$/outside/bare-drive-link/public.txt");
+    let (chain, hit_limit) = resolve_chain_with(
+        input,
+        true,
+        &mut |path| {
+            read_link_probes.push(path.to_path_buf());
+            if path.ends_with("bare-drive-link") {
+                Ok(PathBuf::from(r"\\?\C:"))
+            } else {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "not a link",
+                ))
+            }
+        },
+        &mut |path| {
+            canonicalize_probes.push(path.to_path_buf());
+            Ok(path.to_path_buf())
+        },
+    );
+    assert!(!hit_limit);
+    assert_eq!(
+        chain,
+        vec![
+            PathBuf::from("//localhost/C$/outside/bare-drive-link"),
+            PathBuf::from(r"\\?\C:")
+        ]
+    );
+    assert!(
+        !read_link_probes
+            .iter()
+            .chain(canonicalize_probes.iter())
+            .any(|p| p.to_string_lossy().contains("public.txt")),
+        "bare NT drive target must halt before probing tail: rl={read_link_probes:?} canon={canonicalize_probes:?}"
     );
 }

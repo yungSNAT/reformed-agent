@@ -10,7 +10,7 @@ mod path_guard;
 
 use path_guard::{
     is_nt_namespace_or_remote_unc, local_drive_spelling, nt_namespace_block_message, push_unique,
-    resolve_for, resolve_path_chain_for,
+    resolve_for, resolve_path_chain_detailed_for, resolve_path_chain_for,
 };
 pub use path_guard::{normalize_path_lexical, resolve_path_chain};
 #[cfg(test)]
@@ -179,10 +179,10 @@ impl ReadSafetyGuard {
         }
     }
 
-    /// Validate `path` in one bounded `O(N)` resolution walk, returning
-    /// `(block_error, resolved_chain)` so callers can check additional patterns
-    /// across every hop without re-walking symlinks.
-    pub fn check_read_chain(&self, path: &Path) -> (Option<String>, Vec<PathBuf>) {
+    fn check_read_chain_detailed(
+        &self,
+        path: &Path,
+    ) -> (Option<String>, Vec<PathBuf>, Vec<PathBuf>) {
         let raw = path.to_string_lossy();
         // The raw string, before any file system call: resolving `\\?\UNC\host\...`
         // or `\\host\share\...` already sends the user's credentials to that host.
@@ -190,12 +190,40 @@ impl ReadSafetyGuard {
             return (
                 Some(nt_namespace_block_message(&raw)),
                 vec![path.to_path_buf()],
+                Vec::new(),
             );
         }
         let local = local_drive_spelling(&raw, self.windows);
-        let (candidates, hit_hop_limit) = resolve_path_chain_for(&local, self.windows);
-        let error = self.classify_read_block(&raw, &local, &candidates, hit_hop_limit);
+        let chain = resolve_path_chain_detailed_for(&local, self.windows);
+        let error = self.classify_read_block(
+            &raw,
+            &local,
+            &chain.candidates,
+            &chain.traversed_symlinks,
+            chain.hit_hop_limit,
+        );
+        (error, chain.candidates, chain.traversed_symlinks)
+    }
+
+    /// Validate `path` in one bounded `O(N)` resolution walk, returning
+    /// `(block_error, resolved_chain)` so callers can check additional patterns
+    /// across every hop without re-walking symlinks.
+    pub fn check_read_chain(&self, path: &Path) -> (Option<String>, Vec<PathBuf>) {
+        let (error, candidates, _) = self.check_read_chain_detailed(path);
         (error, candidates)
+    }
+
+    /// Validate a directory before listing it, returning `(block_error,
+    /// resolved_chain, extra_profile_bases)` so non-symlink entries inherit the
+    /// credential bases of any symlinked profile traversed along `dir`.
+    pub fn check_read_dir(&self, dir: &Path) -> (Option<String>, Vec<PathBuf>, Vec<String>) {
+        let (error, candidates, traversed_symlinks) = self.check_read_chain_detailed(dir);
+        let extra_bases = if error.is_some() {
+            Vec::new()
+        } else {
+            self.collect_unreadable_profile_bases(&traversed_symlinks)
+        };
+        (error, candidates, extra_bases)
     }
 
     pub fn read_block_error(&self, path: &Path) -> Option<String> {
@@ -207,6 +235,7 @@ impl ReadSafetyGuard {
         raw: &str,
         local: &Path,
         candidates: &[PathBuf],
+        traversed_symlinks: &[PathBuf],
         hit_hop_limit: bool,
     ) -> Option<String> {
         let matches_bases = |bases: &[String]| {
@@ -225,7 +254,7 @@ impl ReadSafetyGuard {
         } else if matches_bases(&self.hub_bases) {
             "is an internal skills hub cache file; use skills_list or skill_view instead."
         } else if matches_bases(&self.credential_bases)
-            || self.matches_unreadable_profile(candidates)
+            || self.matches_unreadable_profile(candidates, traversed_symlinks)
         {
             "is a Hermes credential store and cannot be read directly."
         } else if candidates.iter().any(|candidate| {
@@ -245,53 +274,99 @@ impl ReadSafetyGuard {
         Some(format!("Access denied: {raw} {reason}"))
     }
 
-    fn matches_unreadable_profile(&self, candidates: &[PathBuf]) -> bool {
+    fn matches_unreadable_profile(
+        &self,
+        candidates: &[PathBuf],
+        traversed_symlinks: &[PathBuf],
+    ) -> bool {
         if self.unreadable_profile_roots.is_empty() {
             return false;
         }
-        let mut symlinked_profile_bases = Vec::new();
-        for candidate in candidates {
+        if candidates.iter().any(|candidate| {
             let key = deny_key(candidate, self.windows, self.fold_case);
-            if is_under_unreadable_profile_root(&key, &self.unreadable_profile_roots, self.windows)
-            {
-                return true;
-            }
-            if is_unreadable_profile_entry(&key, &self.unreadable_profile_roots, self.windows) {
-                let (chain, hit_limit) = resolve_path_chain_for(candidate, self.windows);
-                if !chain_has_unsafe_target(&chain, hit_limit, self.windows) {
-                    let target = chain
-                        .last()
-                        .expect("resolve_path_chain_for returns at least one path");
-                    for name in CREDENTIAL_DIRS.iter().chain(CREDENTIAL_FILES.iter()) {
-                        let resolved = resolve_for(&home_path(target, name), self.windows);
-                        symlinked_profile_bases.push(deny_key(
-                            &resolved,
-                            self.windows,
-                            self.fold_case,
-                        ));
-                    }
-                }
-            }
+            is_under_unreadable_profile_root(&key, &self.unreadable_profile_roots, self.windows)
+        }) {
+            return true;
         }
-        !symlinked_profile_bases.is_empty()
+        let bases = self.collect_unreadable_profile_bases(traversed_symlinks);
+        !bases.is_empty()
             && candidates.iter().any(|candidate| {
                 matches_any_base(
                     &deny_key(candidate, self.windows, self.fold_case),
-                    &symlinked_profile_bases,
+                    &bases,
                     self.windows,
                 )
             })
     }
 
+    fn collect_unreadable_profile_bases(&self, traversed_symlinks: &[PathBuf]) -> Vec<String> {
+        if self.unreadable_profile_roots.is_empty() || traversed_symlinks.is_empty() {
+            return Vec::new();
+        }
+        let mut bases = Vec::new();
+        for link in traversed_symlinks {
+            let key = deny_key(link, self.windows, self.fold_case);
+            let Some(rest) =
+                unreadable_profile_rel(&key, &self.unreadable_profile_roots, self.windows)
+            else {
+                continue;
+            };
+            let (chain, hit_limit) = resolve_path_chain_for(link, self.windows);
+            if chain_has_unsafe_target(&chain, hit_limit, self.windows) {
+                continue;
+            }
+            let target = chain
+                .last()
+                .expect("resolve_path_chain_for returns at least one path");
+            self.push_profile_link_bases(rest, target, &mut bases);
+        }
+        bases
+    }
+
+    fn push_profile_link_bases(&self, rest: &str, target: &Path, bases: &mut Vec<String>) {
+        let sep = if self.windows { '\\' } else { '/' };
+        let prefix = if let Some((_, rel)) = rest.split_once(sep) {
+            if matches_credential_rel(rel, sep) {
+                bases.push(deny_key(target, self.windows, self.fold_case));
+                return;
+            }
+            Some(rel)
+        } else {
+            None
+        };
+        for name in CREDENTIAL_DIRS.iter().chain(CREDENTIAL_FILES.iter()) {
+            let Some(rel) = (match prefix {
+                None => Some(*name),
+                Some(prefix) => credential_suffix(name, prefix, sep),
+            }) else {
+                continue;
+            };
+            let resolved = resolve_for(&home_path(target, rel), self.windows);
+            bases.push(deny_key(&resolved, self.windows, self.fold_case));
+        }
+    }
+
     /// Fast read-safety check for a single pre-resolved directory entry (such
     /// as a non-symlink entry inside a directory whose canonical path is known).
     pub fn is_resolved_entry_blocked(&self, resolved_entry: &Path, is_dir: bool) -> bool {
+        self.is_resolved_entry_blocked_with(resolved_entry, is_dir, &[])
+    }
+
+    /// Like [`Self::is_resolved_entry_blocked`], also denying entries under
+    /// `extra_bases` discovered along the listed directory's symlink chain.
+    pub fn is_resolved_entry_blocked_with(
+        &self,
+        resolved_entry: &Path,
+        is_dir: bool,
+        extra_bases: &[String],
+    ) -> bool {
         if is_device_path(resolved_entry) {
             return true;
         }
         let target = deny_key(resolved_entry, self.windows, self.fold_case);
         matches_any_base(&target, &self.hub_bases, self.windows)
             || matches_any_base(&target, &self.credential_bases, self.windows)
+            || matches_any_base(&target, extra_bases, self.windows)
             || is_under_unreadable_profile_root(
                 &target,
                 &self.unreadable_profile_roots,
@@ -330,49 +405,59 @@ fn matches_any_base(target: &str, bases: &[String], windows: bool) -> bool {
     })
 }
 
+fn unreadable_profile_rel<'a>(
+    key: &'a str,
+    unreadable_roots: &[String],
+    windows: bool,
+) -> Option<&'a str> {
+    let sep = if windows { '\\' } else { '/' };
+    unreadable_roots.iter().find_map(|root| {
+        key.strip_prefix(root.as_str())
+            .and_then(|rest| rest.strip_prefix(sep))
+            .filter(|rest| !rest.is_empty())
+    })
+}
+
+fn strip_rel_prefix<'a>(path: &'a str, base_slash: &str, sep: char) -> Option<&'a str> {
+    let mut rem = path;
+    for (idx, part) in base_slash.split('/').enumerate() {
+        if idx > 0 {
+            rem = rem.strip_prefix(sep)?;
+        }
+        rem = rem.strip_prefix(part)?;
+    }
+    Some(rem)
+}
+
+fn matches_credential_rel(cred_rel: &str, sep: char) -> bool {
+    CREDENTIAL_DIRS
+        .iter()
+        .chain(CREDENTIAL_FILES.iter())
+        .any(|base| {
+            strip_rel_prefix(cred_rel, base, sep)
+                .is_some_and(|tail| tail.is_empty() || tail.starts_with(sep))
+        })
+}
+
+fn credential_suffix<'a>(name: &'a str, prefix: &str, sep: char) -> Option<&'a str> {
+    let mut rem = name;
+    for part in prefix.split(sep) {
+        rem = rem.strip_prefix(part)?.strip_prefix('/')?;
+    }
+    Some(rem)
+}
+
 fn is_under_unreadable_profile_root(
     target: &str,
     unreadable_roots: &[String],
     windows: bool,
 ) -> bool {
     let sep = if windows { '\\' } else { '/' };
-    unreadable_roots.iter().any(|root| {
-        let Some(rest) = target
-            .strip_prefix(root.as_str())
-            .and_then(|s| s.strip_prefix(sep))
-        else {
-            return false;
-        };
-        let Some((profile, cred_rel)) = rest.split_once(sep) else {
-            return false;
-        };
-        if profile.is_empty() {
-            return false;
-        }
-        CREDENTIAL_DIRS
-            .iter()
-            .chain(CREDENTIAL_FILES.iter())
-            .any(|base| {
-                let base = if windows {
-                    std::borrow::Cow::Owned(base.replace('/', "\\"))
-                } else {
-                    std::borrow::Cow::Borrowed(*base)
-                };
-                cred_rel == base.as_ref()
-                    || cred_rel
-                        .strip_prefix(base.as_ref())
-                        .is_some_and(|tail| tail.starts_with(sep))
-            })
-    })
-}
-
-fn is_unreadable_profile_entry(key: &str, unreadable_roots: &[String], windows: bool) -> bool {
-    let sep = if windows { '\\' } else { '/' };
-    unreadable_roots.iter().any(|root| {
-        key.strip_prefix(root.as_str())
-            .and_then(|rest| rest.strip_prefix(sep))
-            .is_some_and(|seg| !seg.is_empty() && !seg.contains(sep))
-    })
+    unreadable_profile_rel(target, unreadable_roots, windows)
+        .and_then(|rest| rest.split_once(sep))
+        .is_some_and(|(profile, cred_rel)| {
+            !profile.is_empty() && matches_credential_rel(cred_rel, sep)
+        })
 }
 
 fn is_project_env_name(path: &Path) -> bool {
