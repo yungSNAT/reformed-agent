@@ -300,7 +300,7 @@ mod tests {
         for (source, dir, message) in [
             (missing.as_str(), work_dir.path().to_path_buf(), "404"),
             (
-                "http://",
+                "https://",
                 work_dir.path().to_path_buf(),
                 "video download failed",
             ),
