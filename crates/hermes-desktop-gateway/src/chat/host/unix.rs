@@ -2,7 +2,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hermes_config::TerminalBackendType;
-use hermes_intelligence::redact::redact_sensitive_text;
 use hermes_tools::approval::{
     check_all_command_guards_with_context, detect_dangerous_command, CommandGuardContext,
 };
@@ -28,6 +27,8 @@ const BUSY: i64 = 4090;
 const TIMED_OUT: i64 = 5002;
 const NOT_STARTED: i64 = 5003;
 const NO_FOLDER: i64 = 5004;
+const CLEANUP_FAILED: i64 = 5005;
+const WAIT_FAILED: i64 = 5006;
 const CLI_TIMED_OUT: i64 = 5016;
 const CLI_FAILED: i64 = 5017;
 
@@ -75,15 +76,23 @@ fn shell_reply(ended: Ended) -> Result<Value, RpcError> {
             stderr,
             code,
         } => Ok(json!({
-            // Redacted before tailing, so a credential across the cut cannot survive in parts.
-            "stdout": tail(&redact_sensitive_text(stdout), 4000),
-            "stderr": tail(&redact_sensitive_text(stderr), 2000),
+            // Tail of the retained redacted prefix, so a partial secret at the cut cannot survive.
+            "stdout": tail(&stdout, 4000),
+            "stderr": tail(&stderr, 2000),
             "code": code,
         })),
         Ended::TimedOut => Err((TIMED_OUT, "command timed out (30s)".into())),
         Ended::NotStarted(kind) => {
             Err((NOT_STARTED, format!("could not start the command: {kind}")))
         }
+        Ended::CleanupIncomplete(reason) => Err((
+            CLEANUP_FAILED,
+            format!("command cleanup incomplete: {reason}"),
+        )),
+        Ended::WaitFailed(reason) => Err((
+            WAIT_FAILED,
+            format!("could not wait for the command: {reason}"),
+        )),
     }
 }
 
@@ -205,17 +214,19 @@ fn listed_profile(home: &Path, name: &str) -> bool {
     else {
         return false;
     };
-    ["yaml", "yml"].iter().any(|ext| {
-        #[allow(clippy::unnecessary_cast, reason = "st_mode is u16 on macOS")]
-        statat(
-            &profiles,
-            format!("{name}.{ext}"),
-            AtFlags::SYMLINK_NOFOLLOW,
-        )
-        .is_ok_and(|stat| {
-            FileType::from_raw_mode(stat.st_mode as rustix::fs::RawMode) == FileType::RegularFile
-        })
-    })
+    for ext in ["yaml", "yml"] {
+        let filename = format!("{name}.{ext}");
+        match statat(&profiles, &filename, AtFlags::SYMLINK_NOFOLLOW) {
+            #[allow(clippy::unnecessary_cast, reason = "st_mode is u16 on macOS")]
+            Ok(stat) => {
+                return FileType::from_raw_mode(stat.st_mode as rustix::fs::RawMode)
+                    == FileType::RegularFile;
+            }
+            Err(rustix::io::Errno::NOENT) => continue,
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 async fn run_cli(
@@ -234,12 +245,11 @@ async fn run_cli(
             stderr,
             code,
         } => {
-            let joined = [stdout.trim_end(), stderr.trim_end()]
+            let output = [stdout.trim_end(), stderr.trim_end()]
                 .into_iter()
                 .filter(|part| !part.is_empty())
                 .collect::<Vec<_>>()
                 .join("\n");
-            let output = redact_sensitive_text(joined);
             let output = if output.is_empty() {
                 "(no output)".to_string()
             } else {
@@ -249,6 +259,12 @@ async fn run_cli(
         }
         Ended::TimedOut => Err((CLI_TIMED_OUT, "cli.exec: timeout".into())),
         Ended::NotStarted(kind) => Err((CLI_FAILED, format!("could not start hermes: {kind}"))),
+        Ended::CleanupIncomplete(reason) => {
+            Err((CLI_FAILED, format!("hermes cleanup incomplete: {reason}")))
+        }
+        Ended::WaitFailed(reason) => {
+            Err((CLI_FAILED, format!("could not wait for hermes: {reason}")))
+        }
     }
 }
 

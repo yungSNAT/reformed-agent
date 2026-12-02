@@ -243,8 +243,90 @@ mod local {
         unsafe { libc::kill(pid, 0) == 0 }
     }
 
+    #[cfg(target_os = "linux")]
+    struct TrackedChild {
+        pid: i32,
+        pidfd: std::os::fd::OwnedFd,
+    }
+
+    #[cfg(target_os = "linux")]
+    struct Cleanup(Vec<TrackedChild>);
+
+    #[cfg(target_os = "linux")]
+    impl Cleanup {
+        fn new() -> Self {
+            Self(Vec::new())
+        }
+
+        fn track(&mut self, pid: i32) {
+            use std::os::fd::FromRawFd;
+            // SAFETY: pidfd_open takes plain integers (pid, flags=0) and returns a new fd or -1.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+            let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0 as libc::c_uint) };
+            let fd = i32::try_from(fd).expect("pidfd fits i32");
+            assert!(
+                fd >= 0,
+                "pidfd_open({pid}) failed: {}",
+                std::io::Error::last_os_error()
+            );
+            // SAFETY: `fd` is a newly opened descriptor owned exclusively by `TrackedChild`.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+            let pidfd = unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) };
+            self.0.push(TrackedChild { pid, pidfd });
+        }
+
+        fn pids(&self) -> Vec<i32> {
+            self.0.iter().map(|h| h.pid).collect()
+        }
+
+        fn disarm(&mut self, pid: i32) {
+            self.0.retain(|h| h.pid != pid);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            use std::os::fd::AsRawFd;
+            for child in &self.0 {
+                // SAFETY: pidfd_send_signal takes a valid owned fd, signal number, null siginfo and 0.
+                // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+                unsafe {
+                    libc::syscall(
+                        libc::SYS_pidfd_send_signal,
+                        child.pidfd.as_raw_fd(),
+                        libc::SIGKILL,
+                        std::ptr::null::<libc::siginfo_t>(),
+                        0 as libc::c_uint,
+                    );
+                }
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
     struct Cleanup(Vec<i32>);
 
+    #[cfg(not(target_os = "linux"))]
+    impl Cleanup {
+        fn new() -> Self {
+            Self(Vec::new())
+        }
+
+        fn track(&mut self, pid: i32) {
+            self.0.push(pid);
+        }
+
+        fn pids(&self) -> Vec<i32> {
+            self.0.clone()
+        }
+
+        fn disarm(&mut self, pid: i32) {
+            self.0.retain(|&p| p != pid);
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
     impl Drop for Cleanup {
         fn drop(&mut self) {
             for &pid in &self.0 {
@@ -318,17 +400,17 @@ mod local {
         let mut s2 = dial_on(&home, &runtime).await;
         let mut s3 = dial_on(&home, &runtime).await;
         let work = tempfile::tempdir().unwrap();
-        let mut cleanup = Cleanup(Vec::new());
+        let mut cleanup = Cleanup::new();
         // Fill all 4 PER_PROCESS slots across 2 connections (2 per connection).
         for (id, name) in [(11, "p1"), (12, "p2")] {
             let pid = start_sleeper(&mut s1, id, &work.path().join(name)).await;
-            cleanup.0.push(pid);
+            cleanup.track(pid);
         }
         for (id, name) in [(13, "p3"), (14, "p4")] {
             let pid = start_sleeper(&mut s2, id, &work.path().join(name)).await;
-            cleanup.0.push(pid);
+            cleanup.track(pid);
         }
-        assert!(cleanup.0.iter().all(|&pid| pid_alive(pid)));
+        assert!(cleanup.pids().into_iter().all(pid_alive));
         // All 4 process slots are held, so even a 3rd connection gets 4090 busy.
         let busy = call(&mut s3, "shell.exec", json!({"command": "echo fifth"})).await;
         assert_eq!(busy["error"]["code"], 4090, "{busy}");
@@ -338,11 +420,10 @@ mod local {
         let _ = s2.close(None).await;
         drop(s1);
         drop(s2);
-        for &pid in &cleanup.0 {
+        for pid in cleanup.pids() {
             wait_dead(pid).await;
+            cleanup.disarm(pid);
         }
-        // Clear so Drop never signals an already-dead, potentially-reused PID.
-        cleanup.0.clear();
         let ok = call_until_not_busy(&mut s3, "shell.exec", json!({"command": "echo freed"})).await;
         assert_eq!(
             ok["result"],

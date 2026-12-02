@@ -796,6 +796,198 @@ fn profile_alias_label(
     }
 }
 
+fn validate_delete_profile_component(resolved: &str) -> Result<(), AgentError> {
+    if resolved.is_empty()
+        || resolved == "."
+        || resolved == ".."
+        || resolved.contains('/')
+        || resolved.contains('\\')
+        || resolved.contains('\0')
+    {
+        return Err(AgentError::Config(format!(
+            "Invalid profile name '{}': must be a single filename without separators",
+            resolved
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn open_profiles_dir_nofollow(
+    profiles_dir: &Path,
+    requested: &str,
+    resolved: &str,
+) -> Result<std::os::fd::OwnedFd, AgentError> {
+    use rustix::fs::{openat, Mode, OFlags, CWD};
+    use rustix::io::Errno;
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+    match openat(CWD, profiles_dir, flags, Mode::empty()) {
+        Ok(fd) => Ok(fd),
+        Err(Errno::NOENT) => Err(AgentError::Config(format!(
+            "Profile '{}' not found (resolved to '{}')",
+            requested, resolved
+        ))),
+        Err(Errno::LOOP | Errno::MLINK | Errno::NOTDIR) => Err(AgentError::Config(format!(
+            "Refusing to delete profile: '{}' is not a real directory",
+            profiles_dir.display()
+        ))),
+        Err(e) => Err(AgentError::Io(format!(
+            "open {}: {}",
+            profiles_dir.display(),
+            e
+        ))),
+    }
+}
+
+#[cfg(unix)]
+fn resolve_regular_profile_filename(
+    dir: &std::os::fd::OwnedFd,
+    profiles_dir: &Path,
+    requested: &str,
+    resolved: &str,
+) -> Result<String, AgentError> {
+    use rustix::fs::{statat, AtFlags, FileType};
+    use rustix::io::Errno;
+    for ext in ["yaml", "yml"] {
+        let filename = format!("{resolved}.{ext}");
+        match statat(dir, &filename, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(stat) => {
+                #[allow(clippy::unnecessary_cast, reason = "st_mode is u16 on macOS")]
+                let ft = FileType::from_raw_mode(stat.st_mode as rustix::fs::RawMode);
+                if ft == FileType::RegularFile {
+                    return Ok(filename);
+                }
+                return Err(AgentError::Config(format!(
+                    "Refusing to delete non-regular profile entry '{}'",
+                    profiles_dir.join(&filename).display()
+                )));
+            }
+            Err(Errno::NOENT) => continue,
+            Err(e) => {
+                return Err(AgentError::Io(format!(
+                    "stat {}: {}",
+                    profiles_dir.join(&filename).display(),
+                    e
+                )));
+            }
+        }
+    }
+    Err(AgentError::Config(format!(
+        "Profile '{}' not found (resolved to '{}')",
+        requested, resolved
+    )))
+}
+
+#[cfg(unix)]
+async fn delete_profile_file(
+    profiles_dir: &Path,
+    requested: &str,
+    resolved: &str,
+    yes: bool,
+) -> Result<Option<PathBuf>, AgentError> {
+    let dir = open_profiles_dir_nofollow(profiles_dir, requested, resolved)?;
+    let filename = resolve_regular_profile_filename(&dir, profiles_dir, requested, resolved)?;
+    let display_path = profiles_dir.join(&filename);
+    if !yes
+        && !prompt_yes_no(
+            &format!(
+                "Delete profile '{}' ({})?",
+                resolved,
+                display_path.display()
+            ),
+            false,
+        )
+        .await?
+    {
+        println!("Aborted.");
+        return Ok(None);
+    }
+    let verified = resolve_regular_profile_filename(&dir, profiles_dir, requested, resolved)?;
+    if verified != filename {
+        return Err(AgentError::Config(format!(
+            "Profile '{}' changed before deletion; aborting",
+            resolved
+        )));
+    }
+    rustix::fs::unlinkat(&dir, &verified, rustix::fs::AtFlags::empty())
+        .map_err(|e| AgentError::Io(format!("remove {}: {}", display_path.display(), e)))?;
+    Ok(Some(display_path))
+}
+
+#[cfg(not(unix))]
+async fn delete_profile_file(
+    profiles_dir: &Path,
+    requested: &str,
+    resolved: &str,
+    yes: bool,
+) -> Result<Option<PathBuf>, AgentError> {
+    let path = resolve_profile_yaml_path(profiles_dir, resolved).ok_or_else(|| {
+        AgentError::Config(format!(
+            "Profile '{}' not found (resolved to '{}')",
+            requested, resolved
+        ))
+    })?;
+    if !yes
+        && !prompt_yes_no(
+            &format!("Delete profile '{}' ({})?", resolved, path.display()),
+            false,
+        )
+        .await?
+    {
+        println!("Aborted.");
+        return Ok(None);
+    }
+    tokio::fs::remove_file(&path)
+        .await
+        .map_err(|e| AgentError::Io(format!("remove {}: {}", path.display(), e)))?;
+    Ok(Some(path))
+}
+
+async fn clear_active_profile_on_delete(profiles_dir: &Path, resolved: &str) {
+    if read_active_profile_name(profiles_dir).as_deref() != Some(resolved) {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        use rustix::fs::{openat, unlinkat, AtFlags, Mode, OFlags, CWD};
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+        if let Ok(dir) = openat(CWD, profiles_dir, flags, Mode::empty()) {
+            let _ = unlinkat(&dir, ".active_profile", AtFlags::empty());
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::fs::remove_file(active_profile_marker_path(profiles_dir)).await;
+    }
+}
+
+async fn delete_profile_action(
+    profiles_dir: &Path,
+    aliases_path: &Path,
+    aliases: &mut std::collections::BTreeMap<String, String>,
+    name: Option<&str>,
+    yes: bool,
+) -> Result<(), AgentError> {
+    let requested = name.ok_or_else(|| {
+        AgentError::Config("Missing profile name. Usage: hermes profile delete <name>".into())
+    })?;
+    let resolved = resolve_profile_name(requested, aliases);
+    validate_delete_profile_component(&resolved)?;
+    let Some(display_path) = delete_profile_file(profiles_dir, requested, &resolved, yes).await?
+    else {
+        return Ok(());
+    };
+    aliases.retain(|alias, target| alias != requested && target != &resolved);
+    save_profile_aliases(aliases_path, aliases)?;
+    clear_active_profile_on_delete(profiles_dir, &resolved).await;
+    println!(
+        "Deleted profile '{}' ({})",
+        resolved,
+        display_path.display()
+    );
+    Ok(())
+}
+
 fn resolve_profile_yaml_path(profiles_dir: &Path, name: &str) -> Option<PathBuf> {
     let yaml = profiles_dir.join(format!("{}.yaml", name));
     if yaml.exists() {
@@ -1129,37 +1321,14 @@ async fn run_profile(
             );
         }
         "delete" => {
-            let requested = name.ok_or_else(|| {
-                AgentError::Config(
-                    "Missing profile name. Usage: hermes profile delete <name>".into(),
-                )
-            })?;
-            let resolved = resolve_profile_name(&requested, &aliases);
-            let path = resolve_profile_yaml_path(&profiles_dir, &resolved).ok_or_else(|| {
-                AgentError::Config(format!(
-                    "Profile '{}' not found (resolved to '{}')",
-                    requested, resolved
-                ))
-            })?;
-            if !yes
-                && !prompt_yes_no(
-                    &format!("Delete profile '{}' ({})?", resolved, path.display()),
-                    false,
-                )
-                .await?
-            {
-                println!("Aborted.");
-                return Ok(());
-            }
-            tokio::fs::remove_file(&path)
-                .await
-                .map_err(|e| AgentError::Io(format!("remove {}: {}", path.display(), e)))?;
-            aliases.retain(|alias, target| alias != &requested && target != &resolved);
-            save_profile_aliases(&aliases_path, &aliases)?;
-            if read_active_profile_name(&profiles_dir).as_deref() == Some(resolved.as_str()) {
-                let _ = tokio::fs::remove_file(active_profile_marker_path(&profiles_dir)).await;
-            }
-            println!("Deleted profile '{}' ({})", resolved, path.display());
+            delete_profile_action(
+                &profiles_dir,
+                &aliases_path,
+                &mut aliases,
+                name.as_deref(),
+                yes,
+            )
+            .await?;
         }
         "alias" => {
             if remove {
@@ -1321,9 +1490,8 @@ async fn run_profile(
             }
             let raw =
                 serde_yaml::to_string(&value).map_err(|e| AgentError::Config(e.to_string()))?;
-            hermes_config::atomic_write_bytes(&target_path, raw.as_bytes()).map_err(|e| {
-                AgentError::Io(format!("write {}: {}", target_path.display(), e))
-            })?;
+            hermes_config::atomic_write_bytes(&target_path, raw.as_bytes())
+                .map_err(|e| AgentError::Io(format!("write {}: {}", target_path.display(), e)))?;
             if !no_alias {
                 if let Some(alias) = alias_name
                     .or(secondary)

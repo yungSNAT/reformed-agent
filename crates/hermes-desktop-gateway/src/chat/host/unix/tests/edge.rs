@@ -1,19 +1,27 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use futures::FutureExt;
 use hermes_config::TerminalBackendType;
 use serde_json::{json, Map, Value};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::watch;
 
 use super::super::super::{text, RpcError, NOT_AVAILABLE};
-use super::super::complete::complete_path;
-use super::super::supervise::{kill_run, new_session, read_capped, wait_unreaped, Ended, Slot};
-use super::super::{
-    cli_exec_beside, run_cli, shell_exec, shell_reply, BAD_ARGV, BLOCKED, BUSY, CLI_FAILED,
-    CLI_TIMED_OUT, NOT_STARTED, TIMED_OUT,
+use super::super::complete::{
+    complete_path, items_in_cancellable, open_root, read_dir_entries, Gate, COMPLETE_GATE,
 };
-use super::{items, slot, texts};
+use super::super::supervise::{
+    kill_run, new_session, read_capped, reap_with_grace, wait_unreaped_until, Ended,
+    RedactedCapture, Slot,
+};
+use super::super::{
+    cli_exec_beside, run_cli, shell_exec, shell_reply, BAD_ARGV, BLOCKED, BUSY, CLEANUP_FAILED,
+    CLI_FAILED, CLI_TIMED_OUT, NOT_STARTED, TIMED_OUT, WAIT_FAILED,
+};
+use super::{held, items, slot, texts};
 use crate::chat::{Chat, Request};
 #[test]
 fn an_absent_or_null_text_is_empty_and_any_other_kind_is_refused() {
@@ -104,8 +112,8 @@ async fn a_cli_program_that_is_missing_cannot_start() {
 /// Group 0 is the caller's own: killing it would end this test process.
 #[test]
 fn a_leader_of_0_or_1_is_never_killed() {
-    kill_run(0);
-    kill_run(1);
+    assert_eq!(kill_run(0), Ok(()));
+    assert_eq!(kill_run(1), Ok(()));
 }
 
 #[tokio::test]
@@ -170,7 +178,7 @@ async fn a_dangerous_command_the_hardline_passes_is_still_refused() {
 }
 
 #[test]
-fn a_shell_run_that_times_out_or_cannot_start_says_so() {
+fn a_shell_run_that_times_out_cannot_start_or_fails_cleanup_says_so() {
     assert_eq!(
         shell_reply(Ended::TimedOut),
         Err((TIMED_OUT, "command timed out (30s)".into()))
@@ -179,6 +187,14 @@ fn a_shell_run_that_times_out_or_cannot_start_says_so() {
     assert_eq!(
         shell_reply(Ended::NotStarted(kind)),
         Err((NOT_STARTED, format!("could not start the command: {kind}")))
+    );
+    assert_eq!(
+        shell_reply(Ended::CleanupIncomplete("eperm".into())),
+        Err((CLEANUP_FAILED, "command cleanup incomplete: eperm".into()))
+    );
+    assert_eq!(
+        shell_reply(Ended::WaitFailed("echild".into())),
+        Err((WAIT_FAILED, "could not wait for the command: echild".into()))
     );
 }
 
@@ -298,7 +314,155 @@ fn a_name_that_is_not_unicode_is_not_listed() {
 
 #[test]
 fn waiting_on_a_process_that_is_not_a_child_returns_at_once() {
-    wait_unreaped(i32::try_from(std::process::id()).unwrap());
+    let pid = i32::try_from(std::process::id()).unwrap();
+    assert!(wait_unreaped_until(pid, &AtomicBool::new(false)).is_err());
+}
+
+#[tokio::test]
+async fn redacted_capture_masks_secret_spanning_8kib_chunk_boundary() {
+    let (mut writer, reader) = tokio::io::duplex(4096);
+    let (_stop, stopped) = watch::channel(());
+    let task = tokio::spawn(read_capped(Some(reader), stopped));
+    let prefix = format!("{} ", "safe ".repeat(1636));
+    writer.write_all(prefix.as_bytes()).await.unwrap();
+    writer.write_all(b"sk-proj-abc123").await.unwrap();
+    writer.write_all(b"def456ghi789jkl012 ok\n").await.unwrap();
+    drop(writer);
+    let out = task.await.unwrap();
+    assert!(!out.contains("abc123def456"), "{out}");
+    assert!(out.contains("sk-pro"), "{out}");
+    assert!(!out.contains("[output truncated]"), "{out}");
+}
+
+#[tokio::test]
+async fn redacted_capture_drops_partial_secret_at_read_cap_truncation() {
+    let (mut writer, reader) = tokio::io::duplex(16 * 1024);
+    let (_stop, stopped) = watch::channel(());
+    let task = tokio::spawn(read_capped(Some(reader), stopped));
+    let line = b"safe output line\n";
+    let pad = ((1 << 20) - 24) / line.len();
+    for _ in 0..pad {
+        writer.write_all(line).await.unwrap();
+    }
+    let rem = ((1 << 20) - 24) - pad * line.len();
+    writer.write_all(&vec![b' '; rem]).await.unwrap();
+    writer
+        .write_all(b"https://user:supersecret@example.com/path\n")
+        .await
+        .unwrap();
+    drop(writer);
+    let out = task.await.unwrap();
+    assert!(!out.contains("supersecret"), "{out}");
+    assert!(out.contains("safe output line"), "{out}");
+    assert!(out.ends_with("\n[output truncated]"), "{out}");
+}
+
+#[tokio::test]
+async fn redacted_capture_drops_partial_secret_at_drain_cutoff() {
+    let (mut writer, reader) = tokio::io::duplex(4096);
+    let (stop, stopped) = watch::channel(());
+    let task = tokio::spawn(read_capped(Some(reader), stopped));
+    for _ in 0..64 {
+        writer.write_all(b"safe output line\n").await.unwrap();
+    }
+    writer.write_all(b"password=mytopsecret").await.unwrap();
+    writer.flush().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    drop(stop);
+    let out = task.await.unwrap();
+    assert!(!out.contains("mytopsecret"), "{out}");
+    assert!(out.contains("safe output line"), "{out}");
+    assert!(out.ends_with("\n[output truncated]"), "{out}");
+}
+
+#[test]
+fn redacted_capture_drops_overlap_window_when_no_whitespace_before_cut() {
+    let mut cap = RedactedCapture::with_cap(1000);
+    assert!(cap.push(&vec![b'a'; 1100]));
+    let out = cap.finish(true);
+    assert!(out.starts_with(&"a".repeat(488)));
+    assert!(out.ends_with("\n[output truncated]"));
+    assert!(out.len() < 600);
+}
+
+#[tokio::test]
+async fn complete_path_polled_once_and_dropped_takes_no_permit() {
+    let chat = Chat::new(hermes_config::GatewayConfig::default());
+    let req = request(chat, 9030, json!({"word": "Cargo"}));
+    assert!(complete_path(req).now_or_never().is_none());
+    assert!(COMPLETE_GATE.try_acquire(9030).is_ok());
+}
+
+#[tokio::test]
+async fn complete_path_returns_busy_when_permits_are_saturated() {
+    let chat = Chat::new(hermes_config::GatewayConfig::default());
+    let _p1 = COMPLETE_GATE.try_acquire(9031).unwrap();
+    let _p2 = COMPLETE_GATE.try_acquire(9031).unwrap();
+    let reply = complete_path(request(chat, 9031, json!({"word": "Cargo"}))).await;
+    assert_eq!(reply, Err((BUSY, "busy".into())));
+
+    let gate = Gate::new(2, 2);
+    let _g1 = gate.try_acquire(1).unwrap();
+    let _g2 = gate.try_acquire(2).unwrap();
+    assert_eq!(gate.try_acquire(3).err(), Some((BUSY, "busy".into())));
+}
+
+#[test]
+fn complete_list_stops_when_cancelled() {
+    let dir = tempfile::tempdir().unwrap();
+    for i in 0..10 {
+        std::fs::write(dir.path().join(format!("item_{i}.txt")), "").unwrap();
+    }
+    let fd = open_root(dir.path()).unwrap();
+    assert!(items_in_cancellable(
+        std::os::fd::AsFd::as_fd(&fd),
+        "item_",
+        &AtomicBool::new(true),
+    )
+    .is_empty());
+
+    let cancel = AtomicBool::new(false);
+    let mut seen = 0usize;
+    let out = read_dir_entries(&fd, &cancel, &mut || {
+        seen += 1;
+        if seen == 2 {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    });
+    assert!(out.is_none());
+    assert_eq!(seen, 2);
+}
+
+#[tokio::test]
+async fn reap_with_grace_holds_slot_until_slow_wait_finishes() {
+    let fast_slot = slot(9032).await;
+    reap_with_grace(
+        std::future::ready(Ok(std::process::ExitStatus::default())),
+        fast_slot,
+        Duration::from_millis(50),
+    )
+    .await
+    .unwrap();
+    assert_eq!(held(9032), 0);
+
+    let slow_slot = slot(9032).await;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    reap_with_grace(
+        async move { rx.await.unwrap() },
+        slow_slot,
+        Duration::from_millis(40),
+    )
+    .await
+    .unwrap();
+    assert_eq!(held(9032), 1);
+    tx.send(Ok(std::process::ExitStatus::default())).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while held(9032) != 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("background reap never freed slot");
 }
 
 const SESSION_CHILD: &str = "HERMES_HOST_TEST_SESSION_CHILD";

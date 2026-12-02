@@ -1,4 +1,6 @@
 use std::os::fd::AsFd;
+#[cfg(target_os = "linux")]
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::symlink;
 
 use super::super::allowed;
@@ -17,6 +19,37 @@ fn a_symlinked_profiles_directory_is_refused() {
         .map(String::from)
         .collect();
     assert!(!allowed(home.path(), &argv));
+}
+
+#[test]
+fn listed_profile_enforces_yaml_before_yml_without_fallback() {
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("ext.yaml"), "").unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let profiles = home.path().join("profiles");
+    std::fs::create_dir(&profiles).unwrap();
+
+    // Symlinked `.yaml` alongside regular `.yml` must be refused, never falling through.
+    std::fs::write(profiles.join("work.yml"), "").unwrap();
+    symlink(outside.path().join("ext.yaml"), profiles.join("work.yaml")).unwrap();
+    // Dangling `.yaml` symlink alongside regular `.yml` must also be refused.
+    std::fs::write(profiles.join("dangle.yml"), "").unwrap();
+    symlink(
+        outside.path().join("missing.yaml"),
+        profiles.join("dangle.yaml"),
+    )
+    .unwrap();
+    // Non-regular directory `.yaml` alongside regular `.yml` must also be refused.
+    std::fs::write(profiles.join("folder.yml"), "").unwrap();
+    std::fs::create_dir(profiles.join("folder.yaml")).unwrap();
+    // Regular `.yml` without `.yaml` is allowed.
+    std::fs::write(profiles.join("only.yml"), "").unwrap();
+
+    let del = |n: &str| vec!["profile".into(), "delete".into(), n.into(), "--yes".into()];
+    assert!(!allowed(home.path(), &del("work")));
+    assert!(!allowed(home.path(), &del("dangle")));
+    assert!(!allowed(home.path(), &del("folder")));
+    assert!(allowed(home.path(), &del("only")));
 }
 
 /// S2: renaming the root directory and replacing its pathname with a symlink must never list
@@ -64,44 +97,149 @@ fn spawn_sleep() -> ChildGuard {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_pidfd_sweep_never_signals_a_replaced_or_foreign_session_process() {
-    use super::super::supervise::{kill_pinned_if_in_session, open_pidfd};
+    use super::super::supervise::{
+        kill_pidfd, kill_pinned_if_in_session, open_pidfd, pid_live_in_session_at,
+    };
 
     let mut victim = spawn_sleep();
     let victim_pid = i32::try_from(victim.0.id()).unwrap();
-    // Pin the real process and re-read its real /proc/<pid>/stat against a non-matching session:
-    // must refuse to signal and leave the victim running.
-    let killed = kill_pinned_if_in_session(victim_pid, "0", open_pidfd, |p| {
-        std::fs::read_to_string(format!("/proc/{p}/stat")).ok()
-    });
+    let killed = kill_pinned_if_in_session(
+        victim_pid,
+        b"0",
+        open_pidfd,
+        |p, sess| pid_live_in_session_at(std::path::Path::new(&format!("/proc/{p}")), sess),
+        kill_pidfd,
+    )
+    .unwrap();
     assert!(!killed);
     assert!(victim.0.try_wait().unwrap().is_none(), "foreign child died");
 
-    // Process exits between pidfd_open and stat re-read -> read_stat returns None.
     assert!(!kill_pinned_if_in_session(
         victim_pid,
-        "42",
+        b"42",
         open_pidfd,
-        |_| None
-    ));
-    // Already-exited PID before pidfd_open -> pin returns None.
-    assert!(open_pidfd(-1).is_none());
-    assert!(!kill_pinned_if_in_session(-1, "42", open_pidfd, |_| {
-        unreachable!("pin returned None")
-    }));
+        |_, _| Ok(false),
+        kill_pidfd,
+    )
+    .unwrap());
+    assert!(open_pidfd(-1).unwrap().is_none());
+    assert!(!kill_pinned_if_in_session(
+        -1,
+        b"42",
+        open_pidfd,
+        |_, _| unreachable!("pin returned None"),
+        kill_pidfd,
+    )
+    .unwrap());
     drop(victim);
 
-    // PID replacement after pinning: pin a child, kill and reap it, then feed a matching stat
-    // line claiming a replacement process now occupies the same numeric PID. pidfd_send_signal
-    // on the dead pidfd must return false (ESRCH) without signalling any live process.
     let replaced = spawn_sleep();
     let rpid = i32::try_from(replaced.0.id()).unwrap();
-    let pinned = open_pidfd(rpid).expect("pin live child");
+    let pinned = open_pidfd(rpid).unwrap().expect("pin live child");
     drop(replaced);
-    let fake_stat = format!("{rpid} (sh) S 1 42 42");
     assert!(!kill_pinned_if_in_session(
         rpid,
-        "42",
-        |_| Some(pinned),
-        |_| Some(fake_stat),
-    ));
+        b"42",
+        |_| Ok(Some(pinned)),
+        |_, _| Ok(true),
+        kill_pidfd,
+    )
+    .unwrap());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn non_utf8_comm_and_zombie_leader_with_live_thread_are_detected() {
+    use super::super::supervise::{pid_live_in_session_at, sweep_proc_dir};
+
+    let proc_root = tempfile::tempdir().unwrap();
+    let non_utf8 = proc_root.path().join("100");
+    std::fs::create_dir(&non_utf8).unwrap();
+    std::fs::write(
+        non_utf8.join("stat"),
+        b"100 (bad\xff\xfe)comm) S 1 1 42 0\n",
+    )
+    .unwrap();
+    assert!(pid_live_in_session_at(&non_utf8, b"42").unwrap());
+
+    let zombie_leader = proc_root.path().join("200");
+    std::fs::create_dir_all(zombie_leader.join("task/200")).unwrap();
+    std::fs::create_dir_all(zombie_leader.join("task/201")).unwrap();
+    std::fs::write(zombie_leader.join("stat"), b"200 (main) Z 1 1 42 0\n").unwrap();
+    std::fs::write(
+        zombie_leader.join("task/200/stat"),
+        b"200 (main) Z 1 1 42 0\n",
+    )
+    .unwrap();
+    std::fs::write(
+        zombie_leader.join("task/201/stat"),
+        b"201 (worker\xff) S 1 1 42 0\n",
+    )
+    .unwrap();
+    assert!(pid_live_in_session_at(&zombie_leader, b"42").unwrap());
+
+    let all_zombie = proc_root.path().join("300");
+    std::fs::create_dir_all(all_zombie.join("task/300")).unwrap();
+    std::fs::write(all_zombie.join("stat"), b"300 (dead) Z 1 1 42 0\n").unwrap();
+    std::fs::write(all_zombie.join("task/300/stat"), b"300 (dead) Z 1 1 42 0\n").unwrap();
+    assert!(!pid_live_in_session_at(&all_zombie, b"42").unwrap());
+
+    let mut killed = Vec::new();
+    let count = sweep_proc_dir(proc_root.path(), 42, |pid, _| {
+        killed.push(pid);
+        Ok(true)
+    })
+    .unwrap();
+    killed.sort();
+    assert_eq!(count, 2);
+    assert_eq!(killed, [100, 200]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn cleanup_errors_distinguish_esrch_from_real_failures() {
+    use super::super::supervise::{
+        kill_pinned_if_in_session, open_pidfd, sweep_proc_dir, sweep_session_passes,
+    };
+    use std::io;
+
+    let fake_pin = |_: i32| -> io::Result<Option<OwnedFd>> {
+        open_pidfd(i32::try_from(std::process::id()).unwrap())
+    };
+    let esrch_signal = |_: &OwnedFd| -> io::Result<bool> { Ok(false) };
+    assert!(!kill_pinned_if_in_session(1, b"1", fake_pin, |_, _| Ok(true), esrch_signal).unwrap());
+
+    for errno in [libc::ENOSYS, libc::EPERM, libc::EMFILE] {
+        let err = kill_pinned_if_in_session(
+            123,
+            b"123",
+            |_| Err(io::Error::from_raw_os_error(errno)),
+            |_, _| Ok(true),
+            esrch_signal,
+        )
+        .unwrap_err();
+        assert!(err.contains("pidfd_open"), "{err}");
+
+        let err = kill_pinned_if_in_session(
+            123,
+            b"123",
+            fake_pin,
+            |_, _| Ok(true),
+            |_| Err(io::Error::from_raw_os_error(errno)),
+        )
+        .unwrap_err();
+        assert!(err.contains("pidfd_send_signal"), "{err}");
+    }
+
+    let missing_proc = tempfile::tempdir().unwrap().path().join("no-proc");
+    assert!(sweep_proc_dir(&missing_proc, 42, |_, _| Ok(false)).is_err());
+
+    let mut calls = 0;
+    let err = sweep_session_passes(42, |_| {
+        calls += 1;
+        Ok(1)
+    })
+    .unwrap_err();
+    assert_eq!(calls, 10);
+    assert!(err.contains("10 passes"), "{err}");
 }

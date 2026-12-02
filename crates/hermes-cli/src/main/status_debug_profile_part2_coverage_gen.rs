@@ -39,6 +39,100 @@ async fn profile_delete_paths() {
     assert_eq!(read_active_profile_name(&pdir(tmp.path())), None);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn profile_delete_refuses_symlinked_profiles_dir() {
+    let outside = tempfile::tempdir().unwrap();
+    let victim = outside.path().join("work.yaml");
+    std::fs::write(&victim, "name: work\n").unwrap();
+
+    let tmp = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(outside.path(), pdir(tmp.path())).unwrap();
+    let err = config_err(
+        profile(
+            tmp.path(),
+            "delete",
+            ProfileArgs {
+                name: s("work"),
+                yes: true,
+                ..Default::default()
+            },
+        )
+        .await,
+    );
+    assert!(err.contains("not a real directory"), "{err}");
+    assert!(victim.exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn profile_delete_refuses_symlinked_yaml_alongside_regular_yml() {
+    let outside = tempfile::tempdir().unwrap();
+    let victim = outside.path().join("work.yaml");
+    std::fs::write(&victim, "name: work\n").unwrap();
+
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(pdir(tmp.path())).unwrap();
+    let yml = pdir(tmp.path()).join("work.yml");
+    std::fs::write(&yml, "name: work\n").unwrap();
+    let yaml_link = pdir(tmp.path()).join("work.yaml");
+    std::os::unix::fs::symlink(&victim, &yaml_link).unwrap();
+
+    let err = config_err(
+        profile(
+            tmp.path(),
+            "delete",
+            ProfileArgs {
+                name: s("work"),
+                yes: true,
+                ..Default::default()
+            },
+        )
+        .await,
+    );
+    assert!(err.contains("non-regular"), "{err}");
+    assert!(yaml_link.symlink_metadata().is_ok());
+    assert!(yml.exists());
+    assert!(victim.exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn profile_delete_refuses_non_regular_target_and_allows_regular_yml() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir_target = pdir(tmp.path()).join("folder.yaml");
+    std::fs::create_dir_all(&dir_target).unwrap();
+    let err = config_err(
+        profile(
+            tmp.path(),
+            "delete",
+            ProfileArgs {
+                name: s("folder"),
+                yes: true,
+                ..Default::default()
+            },
+        )
+        .await,
+    );
+    assert!(err.contains("non-regular"), "{err}");
+    assert!(dir_target.is_dir());
+
+    let only_yml = pdir(tmp.path()).join("alt.yml");
+    std::fs::write(&only_yml, "name: alt\n").unwrap();
+    profile(
+        tmp.path(),
+        "delete",
+        ProfileArgs {
+            name: s("alt"),
+            yes: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!only_yml.exists());
+}
+
 #[tokio::test]
 async fn profile_alias_paths() {
     let tmp = tempfile::tempdir().unwrap();

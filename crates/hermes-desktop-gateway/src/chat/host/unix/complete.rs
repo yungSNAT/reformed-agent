@@ -1,13 +1,82 @@
+use std::collections::BTreeMap;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 #[cfg(test)]
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use rustix::fs::{openat, statat, AtFlags, Dir, FileType, Mode, OFlags, CWD};
 use serde_json::{json, Value};
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 use super::super::{text, RpcError};
-use super::NO_FOLDER;
+use super::{BUSY, NO_FOLDER};
 use crate::chat::Request;
+
+const MAX_COMPLETIONS_PROCESS: usize = 8;
+const MAX_COMPLETIONS_CONN: usize = 2;
+
+pub(super) struct Gate {
+    process: Semaphore,
+    per_conn: Mutex<BTreeMap<u64, usize>>,
+    conn_limit: usize,
+}
+
+impl Gate {
+    pub(super) const fn new(process_limit: usize, conn_limit: usize) -> Self {
+        Self {
+            process: Semaphore::const_new(process_limit),
+            per_conn: Mutex::new(BTreeMap::new()),
+            conn_limit,
+        }
+    }
+
+    pub(super) fn try_acquire(&self, conn: u64) -> Result<Permit<'_>, RpcError> {
+        let semaphore = self
+            .process
+            .try_acquire()
+            .map_err(|_| (BUSY, "busy".into()))?;
+        let mut counts = self.per_conn.lock().unwrap_or_else(|e| e.into_inner());
+        let mine = counts.get(&conn).copied().unwrap_or(0);
+        if mine >= self.conn_limit {
+            return Err((BUSY, "busy".into()));
+        }
+        counts.insert(conn, mine + 1);
+        Ok(Permit {
+            _semaphore: semaphore,
+            gate: self,
+            conn,
+        })
+    }
+}
+
+pub(super) struct Permit<'a> {
+    _semaphore: SemaphorePermit<'a>,
+    gate: &'a Gate,
+    conn: u64,
+}
+
+impl Drop for Permit<'_> {
+    fn drop(&mut self) {
+        let mut counts = self.gate.per_conn.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(count) = counts.get_mut(&self.conn) {
+            *count -= 1;
+            if *count == 0 {
+                counts.remove(&self.conn);
+            }
+        }
+    }
+}
+
+pub(super) static COMPLETE_GATE: Gate = Gate::new(MAX_COMPLETIONS_PROCESS, MAX_COMPLETIONS_CONN);
+
+struct CancelOnDrop(Arc<AtomicBool>);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
 
 /// Opens the gateway's working directory directly as a descriptor so pathname swaps cannot
 /// redirect completion outside the working directory.
@@ -32,10 +101,17 @@ pub(in crate::chat::host) async fn complete_path(req: Request) -> Result<Value, 
     if word.is_empty() {
         return Ok(json!({"items": []}));
     }
+    tokio::task::yield_now().await;
+    let permit = COMPLETE_GATE.try_acquire(req.conn.id)?;
     let root = open_cwd()?;
-    let items = tokio::task::spawn_blocking(move || items_in(root.as_fd(), &word))
-        .await
-        .unwrap_or_default();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let _guard = CancelOnDrop(Arc::clone(&cancel));
+    let items = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        items_in_cancellable(root.as_fd(), &word, &cancel)
+    })
+    .await
+    .unwrap_or_default();
     Ok(json!({"items": items}))
 }
 
@@ -95,6 +171,28 @@ fn parse_word(context: bool, query: &str) -> Option<(&str, Vec<&str>, &str)> {
 /// naming an absolute path, `~`, a drive or a `..` component lists nothing, and each folder on
 /// the way is opened from its parent's handle without following a link.
 pub(super) fn items_in(root: BorrowedFd<'_>, word: &str) -> Vec<Value> {
+    items_in_cancellable(root, word, &AtomicBool::new(false))
+}
+
+fn include_entry(
+    name: &str,
+    is_dir: bool,
+    typed: &str,
+    typed_lower: &str,
+    context: bool,
+    tag: &str,
+) -> bool {
+    name.to_lowercase().starts_with(typed_lower)
+        && (!name.starts_with('.') || typed.starts_with('.'))
+        && !(context && SKIPPED_IN_CONTEXT.contains(&name))
+        && (tag.is_empty() || (tag == "folder") == is_dir)
+}
+
+pub(super) fn items_in_cancellable(
+    root: BorrowedFd<'_>,
+    word: &str,
+    cancel: &AtomicBool,
+) -> Vec<Value> {
     let context = word.starts_with('@');
     let query = if context { &word[1..] } else { word };
     if context && query.is_empty() {
@@ -106,17 +204,16 @@ pub(super) fn items_in(root: BorrowedFd<'_>, word: &str) -> Vec<Value> {
     let Some((tag, parts, typed)) = parse_word(context, query) else {
         return Vec::new();
     };
-    let Some(entries) = list(root, &parts) else {
+    let Some(entries) = list(root, &parts, cancel) else {
         return Vec::new();
     };
     let typed_lower = typed.to_lowercase();
     let mut items = Vec::new();
     for (name, is_dir) in entries {
-        if !name.to_lowercase().starts_with(&typed_lower)
-            || (name.starts_with('.') && !typed.starts_with('.'))
-            || (context && SKIPPED_IN_CONTEXT.contains(&name.as_str()))
-            || (!tag.is_empty() && (tag == "folder") != is_dir)
-        {
+        if cancel.load(Ordering::Relaxed) {
+            return Vec::new();
+        }
+        if !include_entry(&name, is_dir, typed, &typed_lower, context, tag) {
             continue;
         }
         items.push(entry_item(word, context, tag, &parts, &name, is_dir));
@@ -163,15 +260,36 @@ fn entry_item(
 /// The sorted `(name, is_dir)` entries of `root/parts…`, starting from the already-pinned
 /// `root` descriptor and opening each part with `O_NOFOLLOW`, so a link anywhere on the way
 /// lists nothing. A link inside the folder is listed as a plain entry and not followed.
-fn list(root: BorrowedFd<'_>, parts: &[&str]) -> Option<Vec<(String, bool)>> {
+fn list(root: BorrowedFd<'_>, parts: &[&str], cancel: &AtomicBool) -> Option<Vec<(String, bool)>> {
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
     let mut dir = openat(root, ".", flags, Mode::empty()).ok()?;
     for part in parts {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
         dir = openat(&dir, *part, flags | OFlags::NOFOLLOW, Mode::empty()).ok()?;
     }
+    read_dir_entries(&dir, cancel, &mut || {})
+}
+
+pub(super) fn read_dir_entries(
+    dir: &OwnedFd,
+    cancel: &AtomicBool,
+    on_entry: &mut impl FnMut(),
+) -> Option<Vec<(String, bool)>> {
     let mut entries = Vec::new();
-    let reader = Dir::read_from(&dir).ok()?;
+    let reader = Dir::read_from(dir).ok()?;
     for entry in reader.take(MAX_ENTRIES) {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        on_entry();
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
         let Ok(entry) = entry else { break };
         let Ok(name) = entry.file_name().to_str() else {
             continue;
@@ -180,7 +298,7 @@ fn list(root: BorrowedFd<'_>, parts: &[&str]) -> Option<Vec<(String, bool)>> {
             continue;
         }
         #[allow(clippy::unnecessary_cast, reason = "st_mode is u16 on macOS")]
-        let is_dir = statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|stat| {
+        let is_dir = statat(dir, name, AtFlags::SYMLINK_NOFOLLOW).is_ok_and(|stat| {
             FileType::from_raw_mode(stat.st_mode as rustix::fs::RawMode) == FileType::Directory
         });
         entries.push((name.to_string(), is_dir));

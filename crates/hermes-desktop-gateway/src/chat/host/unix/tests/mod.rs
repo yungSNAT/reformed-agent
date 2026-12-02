@@ -1,4 +1,6 @@
 use std::os::fd::AsFd;
+#[cfg(target_os = "linux")]
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -8,6 +10,8 @@ use tokio::process::Command;
 
 use super::complete::{items_in, open_root};
 use super::supervise::{kept_env, supervise, Ended, Slot, RUNNING};
+#[cfg(target_os = "linux")]
+use super::supervise::{kill_pidfd, open_pidfd};
 use super::{allowed, run_cli};
 use crate::chat::Chat;
 
@@ -116,6 +120,9 @@ fn a_child_keeps_only_listed_names_and_no_credential_looking_value() {
     let vars = [
         ("PATH", "/usr/bin:/bin"),
         ("LC_ALL", "C"),
+        ("LC_CTYPE", "C.UTF-8"),
+        ("LC_CUSTOM", "plain"),
+        ("LC_SECRET", "plain"),
         ("OPENAI_API_KEY", "plain"),
         ("HERMES_DASHBOARD_SESSION_TOKEN", "plain"),
         ("TERM", sample.as_str()),
@@ -123,7 +130,7 @@ fn a_child_keeps_only_listed_names_and_no_credential_looking_value() {
     .map(|(n, v)| (n.to_string(), v.to_string()));
     let kept = kept_env(vars.into_iter());
     let names: Vec<_> = kept.iter().map(|(n, _)| n.as_str()).collect();
-    assert_eq!(names, ["PATH", "LC_ALL"]);
+    assert_eq!(names, ["PATH", "LC_ALL", "LC_CTYPE"]);
 }
 
 fn script(dir: &Path, body: &str) -> PathBuf {
@@ -142,9 +149,15 @@ async fn the_cli_gets_each_argument_whole_and_no_shell() {
     );
     let chat = Chat::new(hermes_config::GatewayConfig::default());
     let argv = ["a b", "$(touch pwned)", ";", "'q'"].map(String::from);
-    let reply = run_cli(&program, &chat, &argv, Duration::from_secs(10), Slot(9001))
-        .await
-        .unwrap();
+    let reply = run_cli(
+        &program,
+        &chat,
+        &argv,
+        Duration::from_secs(10),
+        slot(9001).await,
+    )
+    .await
+    .unwrap();
     assert_eq!(reply["output"], "<a b>\n<$(touch pwned)>\n<;>\n<'q'>");
     assert_eq!(reply["code"], 0);
     assert!(!Path::new("pwned").exists());
@@ -201,7 +214,7 @@ async fn a_timeout_kills_the_whole_group_and_reaps_it() {
         shell(&pidfile),
         dir.path().to_path_buf(),
         Duration::from_secs(2),
-        Slot(9002),
+        slot(9002).await,
     )
     .await;
     assert!(matches!(ended, Ended::TimedOut));
@@ -268,6 +281,7 @@ async fn slot(conn: u64) -> Slot {
     .expect("no slot came free")
 }
 
+#[cfg(not(target_os = "linux"))]
 fn kill(pid: i32) {
     // SAFETY: kill takes plain integers and touches no memory of ours.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
@@ -276,10 +290,49 @@ fn kill(pid: i32) {
     }
 }
 
-/// Escaped processes, killed when the test ends however it ends.
+/// Escaped processes, killed when the test ends however it ends; pinned with pidfd on Linux.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct Escaped(Vec<OwnedFd>);
+
+#[cfg(target_os = "linux")]
+impl Escaped {
+    fn track(&mut self, pid: i32) {
+        if let Ok(Some(fd)) = open_pidfd(pid) {
+            self.0.push(fd);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for Escaped {
+    fn drop(&mut self) {
+        for fd in &self.0 {
+            let _ = kill_pidfd(fd);
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
 #[derive(Default)]
 struct Escaped(Vec<i32>);
 
+#[cfg(not(target_os = "linux"))]
+impl Escaped {
+    fn track(&mut self, pid: i32) {
+        self.0.push(pid);
+    }
+
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
 impl Drop for Escaped {
     fn drop(&mut self) {
         self.0.iter().copied().for_each(kill);
@@ -305,7 +358,7 @@ async fn a_child_that_leaves_its_session_holds_neither_the_answer_nor_its_slot()
         )
         .await;
         if folder.join("pid").exists() {
-            escaped.0.push(background_pid(&folder.join("pid")));
+            escaped.track(background_pid(&folder.join("pid")));
         }
         let ended = ended.expect("the answer waited on a descendant that left the session");
         assert!(matches!(ended, Ended::Exited { code: Some(0), .. }));
@@ -327,13 +380,14 @@ fn a_run_polled_once_and_dropped_starts_no_child() {
         command.arg("-c").arg("echo run >> runs");
         command
     };
+    let once_slot = rt.block_on(slot(9007));
     let once = {
         let _enter = rt.enter();
         supervise(
             counting(),
             dir.path().to_path_buf(),
             Duration::from_secs(30),
-            Slot(9007),
+            once_slot,
         )
         .now_or_never()
     };
@@ -346,11 +400,12 @@ fn a_run_polled_once_and_dropped_starts_no_child() {
             .unwrap_or(0)
     };
     assert_eq!(count(), 0, "the dropped request started its command");
+    let run_slot = rt.block_on(slot(9007));
     let ended = rt.block_on(supervise(
         counting(),
         dir.path().to_path_buf(),
         Duration::from_secs(30),
-        Slot(9007),
+        run_slot,
     ));
     assert!(matches!(ended, Ended::Exited { code: Some(0), .. }));
     assert_eq!(count(), 1);
@@ -371,8 +426,12 @@ async fn a_child_that_leaves_its_group_but_not_its_session_is_killed() {
     )
     .await;
     let pid = background_pid(&dir.path().join("pid"));
-    let _escaped = Escaped(vec![pid]);
+    let mut escaped = Escaped::default();
+    escaped.track(pid);
     let survived = !gone(pid).await;
+    if !survived {
+        escaped.clear();
+    }
     assert!(ended.is_ok(), "the answer waited on a descendant");
     assert!(!survived, "a descendant in the run's session outlived it");
 }
