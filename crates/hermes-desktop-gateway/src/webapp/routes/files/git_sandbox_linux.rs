@@ -37,6 +37,7 @@ fn add_landlock_fd(ruleset: &OwnedFd, fd: impl AsFd, access: u64) -> Option<()> 
         parent_fd: fd.as_fd().as_raw_fd(),
     };
     // SAFETY: `ruleset` and `parent_fd` are valid open descriptors and `attr` is initialized.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let rc = unsafe {
         libc::syscall(
             libc::SYS_landlock_add_rule,
@@ -122,6 +123,7 @@ pub(crate) fn create_ruleset_with_access(
 ) -> Option<OwnedFd> {
     let attr = LandlockRulesetAttr { handled_access_fs };
     // SAFETY: `attr` is initialized and size matches Landlock ABI v1.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let raw = unsafe {
         libc::syscall(
             libc::SYS_landlock_create_ruleset,
@@ -134,6 +136,7 @@ pub(crate) fn create_ruleset_with_access(
         return None;
     }
     // SAFETY: `raw` is a newly created descriptor from `landlock_create_ruleset`.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let ruleset = unsafe { OwnedFd::from_raw_fd(raw as libc::c_int) };
     allow_runtime_paths(&ruleset, git_bin)?;
     add_landlock_fd(&ruleset, &repo.top_fd, ACCESS_REPO_DIR)?;
@@ -162,6 +165,7 @@ fn attach_linux_pre_exec(
     ruleset_raw: libc::c_int,
 ) {
     // SAFETY: runs post-fork before exec; performs only async-signal-safe syscalls.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe {
         cmd.pre_exec(move || {
             for fd in [top_raw, git_raw, common_raw] {

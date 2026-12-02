@@ -124,6 +124,7 @@ pub(crate) fn detect_case_sensitivity(fd: impl AsFd, path: &Path) -> Option<bool
         use std::os::fd::AsRawFd;
         let _ = path;
         // SAFETY: `fd` is an open file descriptor and `_PC_CASE_SENSITIVE` is a valid query.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         match unsafe { libc::fpathconf(fd.as_fd().as_raw_fd(), libc::_PC_CASE_SENSITIVE) } {
             0 => Some(true),
             1 => Some(false),

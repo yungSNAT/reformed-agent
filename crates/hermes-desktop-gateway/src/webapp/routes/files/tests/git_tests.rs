@@ -164,8 +164,14 @@ fn untracked_lines_are_counted_from_the_repository_top() {
 
 fn assert_isolated_git_env(cmd: &std::process::Command) {
     assert!(
-        !cmd.get_envs().any(|(k, _)| k == "GIT_CEILING_DIRECTORIES"),
+        !cmd.get_envs()
+            .any(|(k, v)| k == "GIT_CEILING_DIRECTORIES" && v.is_some()),
         "GIT_CEILING_DIRECTORIES must not be relied upon"
+    );
+    assert!(
+        cmd.get_envs()
+            .any(|(k, v)| k == "GIT_CEILING_DIRECTORIES" && v.is_none()),
+        "GIT_CEILING_DIRECTORIES must be explicitly removed"
     );
     for (var, want) in [
         ("GIT_CONFIG_NOSYSTEM", "1"),

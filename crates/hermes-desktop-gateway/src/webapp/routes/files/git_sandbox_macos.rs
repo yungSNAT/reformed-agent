@@ -163,6 +163,7 @@ pub(crate) fn build_sandboxed_command(
     }
     let top_raw = repo.top_fd.as_raw_fd();
     // SAFETY: runs post-fork before exec; `fchdir` is async-signal-safe.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     unsafe {
         cmd.pre_exec(move || {
             if libc::fchdir(top_raw) == -1 {
