@@ -1219,13 +1219,16 @@ def serve_webhook(args: argparse.Namespace) -> int:
     env = dict(os.environ)
     if args.webhook_secret:
         env["GITHUB_WEBHOOK_SECRET"] = args.webhook_secret
-    cargo_home = pathlib.Path(env.get("CARGO_HOME") or pathlib.Path.home() / ".cargo").absolute()
-    cargo = shutil.which("cargo") or shutil.which("cargo", path=str(cargo_home / "bin"))
+    cargo = shutil.which("cargo")
+    if cargo_home := env.get("CARGO_HOME"):
+        env["CARGO_HOME"] = str(pathlib.Path(cargo_home).absolute())
+    if cargo is None:
+        cargo_home = env.get("CARGO_HOME") or os.path.expanduser("~/.cargo")
+        if cargo_home != "~/.cargo":
+            cargo = shutil.which("cargo", path=str(pathlib.Path(cargo_home).absolute() / "bin"))
     if cargo is None:
         LOG.error("Cargo is required to start the upstream webhook listener")
         return 127
-    if env.get("CARGO_HOME"):
-        env["CARGO_HOME"] = str(cargo_home)
     cargo_path = pathlib.Path(cargo).absolute()
     cargo_bin = str(cargo_path.parent)
     search_path = os.get_exec_path(env)
