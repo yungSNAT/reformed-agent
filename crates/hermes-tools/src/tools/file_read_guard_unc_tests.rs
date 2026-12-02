@@ -427,6 +427,15 @@ fn unreadable_profiles_block_dotdot_symlink_escapes_and_dot_listings_on_local_ba
         "unrelated-notes-ok\n"
     );
 
+    let assert_clean_listing = |source: &str, text: &str| {
+        assert!(text.contains("notes.txt"), "{source}:\n{text}");
+        for blocked_entry in ["auth.json", "mcp_auth.json", "hub_token", "vault"] {
+            assert!(
+                !text.contains(blocked_entry),
+                "{source} leaked {blocked_entry}:\n{text}"
+            );
+        }
+    };
     for listing_dir in [
         profiles.join("sym-sibling/."),
         profiles.join("sym-sibling/sub/.."),
@@ -438,22 +447,10 @@ fn unreadable_profiles_block_dotdot_symlink_escapes_and_dot_listings_on_local_ba
         crate::test_env::with_env(&env, || {
             let listing = local_directory_listing(dir_str)
                 .unwrap_or_else(|| panic!("{dir_str} listing must succeed"));
-            assert!(listing.contains("notes.txt"), "{dir_str}:\n{listing}");
-            for secret in ["auth.json", "mcp_auth.json", "hub_token", "vault"] {
-                assert!(
-                    !listing.contains(secret),
-                    "{dir_str} leaked {secret}:\n{listing}"
-                );
-            }
+            assert_clean_listing(dir_str, &listing);
         });
         let backend_listing = run_local_backend_read(&env, dir_str).expect("local backend listing");
-        assert!(backend_listing.contains("notes.txt"), "{backend_listing}");
-        for secret in ["auth.json", "mcp_auth.json", "hub_token", "vault"] {
-            assert!(
-                !backend_listing.contains(secret),
-                "backend {dir_str} leaked {secret}:\n{backend_listing}"
-            );
-        }
+        assert_clean_listing(&format!("backend {dir_str}"), &backend_listing);
     }
 
     let unrelated_listing = run_local_backend_read(
