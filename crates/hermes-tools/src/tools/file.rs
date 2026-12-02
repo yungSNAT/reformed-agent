@@ -309,6 +309,13 @@ fn format_listing_body(
 /// `directory_listing`): directories first, then by name, capped at
 /// [`DIR_LISTING_MAX_ENTRIES`] and at the read budget in whole rows.
 fn local_directory_listing(path: &str) -> Option<String> {
+    local_directory_listing_with(path, |p| std::fs::canonicalize(p))
+}
+
+fn local_directory_listing_with(
+    path: &str,
+    canonicalize: impl FnOnce(&Path) -> std::io::Result<PathBuf>,
+) -> Option<String> {
     let dir = hermes_config::file_safety::canonical_local_io_path(
         &crate::credential_guard::local_write_path(Path::new(path))?,
     );
@@ -321,7 +328,7 @@ fn local_directory_listing(path: &str) -> Option<String> {
     {
         return None;
     }
-    let canonical_dir = std::fs::canonicalize(&dir).ok()?;
+    let canonical_dir = canonicalize(&dir).ok()?;
     if guard.is_protected_file(&canonical_dir)
         || safety.is_resolved_entry_blocked_with(&canonical_dir, true, &extra_bases)
     {
@@ -416,12 +423,20 @@ fn check_read_target_chain(
 }
 
 fn check_read_path_access(path: &str, is_local: bool) -> Result<String, ToolError> {
+    check_read_path_access_for(path, is_local, cfg!(windows))
+}
+
+fn check_read_path_access_for(
+    path: &str,
+    is_local: bool,
+    windows: bool,
+) -> Result<String, ToolError> {
     let guard = CredentialGuard::new();
     let safety = hermes_config::file_safety::ReadSafetyGuard::new();
     let raw = Path::new(path);
     check_read_target_chain(raw, &guard, &safety, path)?;
     if is_local {
-        let mapped = hermes_config::file_safety::canonical_local_io_path(raw);
+        let mapped = hermes_config::file_safety::canonical_local_io_path_for(raw, windows);
         if mapped != raw {
             check_read_target_chain(&mapped, &guard, &safety, path)?;
         }
@@ -430,11 +445,12 @@ fn check_read_path_access(path: &str, is_local: bool) -> Result<String, ToolErro
                 "Access denied: '{path}' cannot be verified across home directories"
             )));
         };
-        let resolved_io = hermes_config::file_safety::canonical_local_io_path(&resolved);
-        if resolved != mapped && resolved != resolved_io {
+        let resolved_io =
+            hermes_config::file_safety::canonical_local_io_path_for(&resolved, windows);
+        if resolved != mapped {
             check_read_target_chain(&resolved, &guard, &safety, path)?;
         }
-        if resolved_io != mapped {
+        if resolved_io != resolved && resolved_io != mapped {
             check_read_target_chain(&resolved_io, &guard, &safety, path)?;
         }
         let effective = if resolved_io != resolved {

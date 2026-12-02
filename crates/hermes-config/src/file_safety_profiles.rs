@@ -5,16 +5,16 @@ use std::path::{Path, PathBuf};
 
 use super::path_guard::{
     abs_for, is_nt_namespace_or_remote_unc, normalize_path_lexical, push_unique,
-    resolve_path_chain_budgeted_with, resolve_path_chain_for, ChainIo,
+    resolve_path_chain_budgeted_with, resolve_path_chain_for, ChainFs, RealChainFs,
 };
 use super::{
     deny_key, fold, home_path, matches_any_base, ReadSafetyGuard, CREDENTIAL_DIRS, CREDENTIAL_FILES,
 };
 
-pub(super) struct ResolveBudget<'a, 'b> {
+pub(super) struct ResolveBudget<'a> {
     pub hops_left: &'a mut usize,
     pub link_cache: &'a mut HashMap<PathBuf, PathBuf>,
-    pub io: &'a mut ChainIo<'b>,
+    pub fs: &'a mut dyn ChainFs,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,11 +82,11 @@ impl ReadSafetyGuard {
         hops_left: &mut usize,
         link_cache: &mut HashMap<PathBuf, PathBuf>,
     ) -> (bool, Vec<String>, bool) {
-        let mut io = ChainIo::Real;
+        let mut fs = RealChainFs;
         let mut budget = ResolveBudget {
             hops_left,
             link_cache,
-            io: &mut io,
+            fs: &mut fs,
         };
         self.matches_unreadable_profile_with(candidates, traversed_symlinks, &mut budget)
     }
@@ -95,7 +95,7 @@ impl ReadSafetyGuard {
         &self,
         candidates: &[PathBuf],
         traversed_symlinks: &[PathBuf],
-        budget: &mut ResolveBudget<'_, '_>,
+        budget: &mut ResolveBudget<'_>,
     ) -> (bool, Vec<String>, bool) {
         if self.unreadable_profile_roots.is_empty() {
             return (false, Vec::new(), false);
@@ -126,13 +126,13 @@ impl ReadSafetyGuard {
     fn collect_unreadable_profile_bases_with(
         &self,
         traversed_symlinks: &[PathBuf],
-        budget: &mut ResolveBudget<'_, '_>,
+        budget: &mut ResolveBudget<'_>,
     ) -> (Vec<String>, bool) {
         if self.unreadable_profile_roots.is_empty() || traversed_symlinks.is_empty() {
             return (Vec::new(), false);
         }
-        let mut bases = Vec::new();
-        let mut seen = HashSet::new();
+        let sep = if self.windows { '\\' } else { '/' };
+        let (mut bases, mut seen, mut seen_pushes) = (Vec::new(), HashSet::new(), HashSet::new());
         for link in traversed_symlinks {
             if !seen.insert(link) {
                 continue;
@@ -148,7 +148,7 @@ impl ReadSafetyGuard {
                 self.windows,
                 budget.hops_left,
                 budget.link_cache,
-                budget.io,
+                budget.fs,
             );
             if hit_limit {
                 return (Vec::new(), true);
@@ -159,7 +159,10 @@ impl ReadSafetyGuard {
             let target = chain
                 .last()
                 .expect("resolve_path_chain_budgeted_with returns at least one path");
-            if self.push_profile_link_bases_with(rest, target, &mut bases, budget) {
+            let prefix_key = rest.split_once(sep).map(|(_, rel)| rel.to_string());
+            if seen_pushes.insert((prefix_key, target.to_path_buf()))
+                && self.push_profile_link_bases_with(rest, target, &mut bases, budget)
+            {
                 return (Vec::new(), true);
             }
         }
@@ -171,7 +174,7 @@ impl ReadSafetyGuard {
         rest: &str,
         target: &Path,
         bases: &mut Vec<String>,
-        budget: &mut ResolveBudget<'_, '_>,
+        budget: &mut ResolveBudget<'_>,
     ) -> bool {
         let sep = if self.windows { '\\' } else { '/' };
         let prefix = if let Some((_, rel)) = rest.split_once(sep) {
@@ -196,7 +199,7 @@ impl ReadSafetyGuard {
                 self.windows,
                 budget.hops_left,
                 budget.link_cache,
-                budget.io,
+                budget.fs,
             );
             if hit_limit {
                 return true;
@@ -311,7 +314,7 @@ fn is_profiles_dir_name(name: &str, fold_case: bool) -> bool {
     }
 }
 
-fn split_parent_and_name(path: &Path, windows: bool) -> Option<(PathBuf, String)> {
+pub(super) fn split_parent_and_name(path: &Path, windows: bool) -> Option<(PathBuf, String)> {
     let text = path.to_string_lossy();
     if !windows || !text.contains('\\') {
         let parent = path.parent()?.to_path_buf();
@@ -320,9 +323,6 @@ fn split_parent_and_name(path: &Path, windows: bool) -> Option<(PathBuf, String)
     }
     let trimmed = text.trim_end_matches(['\\', '/']);
     let (parent, name) = trimmed.rsplit_once(['\\', '/'])?;
-    if name.is_empty() {
-        return None;
-    }
     let parent = if parent.ends_with(':') {
         format!("{parent}\\")
     } else if parent.is_empty() {

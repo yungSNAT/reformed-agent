@@ -10,14 +10,17 @@ mod path_guard;
 #[path = "file_safety_profiles.rs"]
 mod profiles;
 
-pub use path_guard::{canonical_local_io_path, normalize_path_lexical, resolve_path_chain};
+pub use path_guard::{
+    canonical_local_io_path, canonical_local_io_path_for, normalize_path_lexical,
+    resolve_path_chain,
+};
 use path_guard::{
     is_nt_namespace_or_remote_unc, local_drive_spelling, nt_namespace_block_message, resolve_for,
     resolve_path_chain_detailed_for, ResolvedPathChain,
 };
 #[cfg(test)]
 use path_guard::{
-    resolve_chain_from, resolve_chain_with, resolve_path_chain_for, ChainIo, MAX_SYMLINK_HOPS,
+    resolve_chain_from, resolve_chain_with, resolve_path_chain_for, ChainFs, MAX_SYMLINK_HOPS,
 };
 #[cfg(all(test, unix))]
 use profiles::RealInstallFs;

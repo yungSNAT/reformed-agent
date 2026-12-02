@@ -87,20 +87,24 @@ fn install_homes_never_probes_unc_or_nt_profiles_on_real_filesystem() {
 }
 
 #[cfg(unix)]
-#[test]
-fn chmod_execute_only_and_unlistable_profiles_still_protect_sibling_credentials() {
-    use std::os::unix::fs::PermissionsExt;
+struct PermTree {
+    profiles: PathBuf,
+    active: PathBuf,
+    nested_sibling: PathBuf,
+    linked_target: PathBuf,
+    unrelated: PathBuf,
+    canonical_profiles: PathBuf,
+    canonical_linked: PathBuf,
+}
 
-    let fx = fixture();
+#[cfg(unix)]
+fn build_perm_tree(fx: &Fixture) -> PermTree {
     let profiles = fx.home.join("profiles");
     let active = profiles.join("active");
     let sibling = profiles.join("sibling");
     let nested_sibling = profiles.join("nested-sibling");
     let linked_target = fx.outside.join("linked-profile");
     let unrelated = fx.outside.join("unrelated");
-    let sibling_vault_target = fx.outside.join("sibling-vault-target");
-    let sibling_platforms_target = fx.outside.join("sibling-platforms-target");
-    let sibling_notes_target = fx.outside.join("sibling-notes-target");
     std::fs::create_dir_all(&active).expect("active");
     std::fs::create_dir_all(&nested_sibling).expect("nested-sibling");
     for rel in [
@@ -116,52 +120,80 @@ fn chmod_execute_only_and_unlistable_profiles_still_protect_sibling_credentials(
     }
     touch(&unrelated.join("public.txt"));
     touch(&unrelated.join("auth.json"));
+    PermTree {
+        profiles,
+        active,
+        nested_sibling,
+        linked_target,
+        unrelated,
+        canonical_profiles: PathBuf::new(),
+        canonical_linked: PathBuf::new(),
+    }
+}
+
+#[cfg(unix)]
+fn link_perm_tree(fx: &Fixture, tree: &mut PermTree) {
+    let sibling_vault_target = fx.outside.join("sibling-vault-target");
+    let sibling_platforms_target = fx.outside.join("sibling-platforms-target");
+    let sibling_notes_target = fx.outside.join("sibling-notes-target");
     touch(&sibling_vault_target.join("secret.txt"));
     touch(&sibling_platforms_target.join("pairing/secret.txt"));
     touch(&sibling_platforms_target.join("notes.txt"));
     touch(&sibling_notes_target.join("ok.txt"));
-    std::os::unix::fs::symlink(&linked_target, profiles.join("sym-sibling")).expect("sym-sibling");
-    std::os::unix::fs::symlink(&sibling_vault_target, nested_sibling.join("vault"))
+    std::os::unix::fs::symlink(&tree.linked_target, tree.profiles.join("sym-sibling"))
+        .expect("sym-sibling");
+    std::os::unix::fs::symlink(&sibling_vault_target, tree.nested_sibling.join("vault"))
         .expect("vault link");
-    std::os::unix::fs::symlink(&sibling_platforms_target, nested_sibling.join("platforms"))
-        .expect("platforms link");
-    std::os::unix::fs::symlink(&sibling_notes_target, nested_sibling.join("notes-link"))
-        .expect("notes link");
-    std::os::unix::fs::symlink(r"\??\C:\bad", profiles.join("nt-sibling")).expect("nt-sibling");
-    let mut hop = linked_target.clone();
+    std::os::unix::fs::symlink(
+        &sibling_platforms_target,
+        tree.nested_sibling.join("platforms"),
+    )
+    .expect("platforms link");
+    std::os::unix::fs::symlink(
+        &sibling_notes_target,
+        tree.nested_sibling.join("notes-link"),
+    )
+    .expect("notes link");
+    std::os::unix::fs::symlink(r"\??\C:\bad", tree.profiles.join("nt-sibling")).expect("nt");
+    let mut hop = tree.linked_target.clone();
     for idx in 0..65 {
         let next = fx.outside.join(format!("prof-hop-{idx}"));
         std::os::unix::fs::symlink(&hop, &next).expect("hop");
         hop = next;
     }
-    std::os::unix::fs::symlink(&hop, profiles.join("hop-sibling")).expect("hop-sibling");
+    std::os::unix::fs::symlink(&hop, tree.profiles.join("hop-sibling")).expect("hop-sibling");
+    tree.canonical_profiles = std::fs::canonicalize(&tree.profiles).expect("canonical profiles");
+    tree.canonical_linked = std::fs::canonicalize(&tree.linked_target).expect("canonical linked");
+}
 
-    std::fs::set_permissions(&profiles, std::fs::Permissions::from_mode(0o111))
+#[cfg(unix)]
+#[test]
+fn chmod_execute_only_and_unlistable_profiles_still_protect_sibling_credentials() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fx = fixture();
+    let mut tree = build_perm_tree(&fx);
+    link_perm_tree(&fx, &mut tree);
+
+    std::fs::set_permissions(&tree.profiles, std::fs::Permissions::from_mode(0o111))
         .expect("chmod 0111");
-    let execute_only_enforced = std::fs::read_dir(&profiles).is_err();
-    let guard_0111 = ReadSafetyGuard::for_home(&active, false, false);
+    let execute_only_enforced = std::fs::read_dir(&tree.profiles).is_err();
+    let guard_0111 = ReadSafetyGuard::for_home(&tree.active, false, false);
 
-    std::fs::set_permissions(&profiles, std::fs::Permissions::from_mode(0o444))
+    std::fs::set_permissions(&tree.profiles, std::fs::Permissions::from_mode(0o444))
         .expect("chmod 0444");
-    let guard_0444 = ReadSafetyGuard::for_home(&active, false, false);
+    let guard_0444 = ReadSafetyGuard::for_home(&tree.active, false, false);
 
-    std::fs::set_permissions(&profiles, std::fs::Permissions::from_mode(0o755)).expect("restore");
+    std::fs::set_permissions(&tree.profiles, std::fs::Permissions::from_mode(0o755))
+        .expect("restore");
     if !execute_only_enforced {
         return;
     }
 
-    let canonical_profiles = std::fs::canonicalize(&profiles).expect("canonical profiles");
-    let canonical_linked = std::fs::canonicalize(&linked_target).expect("canonical linked");
     for guard in [&guard_0111, &guard_0444] {
-        assert_unreadable_profile_traversal_and_direct_access(
-            guard,
-            &profiles,
-            &nested_sibling,
-            &linked_target,
-            &unrelated,
-            &canonical_profiles,
-            &canonical_linked,
-        );
+        assert_unreadable_direct_and_escaped_denied(guard, &tree);
+        assert_unreadable_non_credential_allowed(guard, &tree);
+        assert_unreadable_nested_and_dir_checks(guard, &tree);
     }
 }
 
@@ -174,21 +206,15 @@ fn assert_perm_denied(guard: &ReadSafetyGuard, path: &Path, expected: &str) {
 }
 
 #[cfg(unix)]
-fn assert_unreadable_profile_reads(
-    guard: &ReadSafetyGuard,
-    profiles: &Path,
-    nested_sibling: &Path,
-    linked_target: &Path,
-    unrelated: &Path,
-) {
+fn assert_unreadable_direct_and_escaped_denied(guard: &ReadSafetyGuard, tree: &PermTree) {
     for base in ["sibling", "sym-sibling"] {
         for rel in ["auth.json", "mcp_auth.json", "auth/tokens.json"] {
-            assert_perm_denied(guard, &profiles.join(base).join(rel), "credential store");
+            assert_perm_denied(
+                guard,
+                &tree.profiles.join(base).join(rel),
+                "credential store",
+            );
         }
-        assert_eq!(
-            guard.read_block_error(&profiles.join(base).join("notes.txt")),
-            None
-        );
     }
     for rel in [
         "auth.json",
@@ -198,32 +224,45 @@ fn assert_unreadable_profile_reads(
         "vault",
         "auth/tokens.json",
     ] {
-        assert_perm_denied(guard, &linked_target.join(rel), "credential store");
+        assert_perm_denied(guard, &tree.linked_target.join(rel), "credential store");
         if rel != "vault" {
             for escaped in [
                 "sym-sibling/../linked-profile",
                 "sym-sibling/./../linked-profile",
             ] {
-                assert_perm_denied(guard, &profiles.join(escaped).join(rel), "credential store");
+                assert_perm_denied(
+                    guard,
+                    &tree.profiles.join(escaped).join(rel),
+                    "credential store",
+                );
             }
         }
     }
-    // Fail-closed: unreadable profiles/ hides any external symlink target, so
+    // Fail-closed: unreadable profiles/ hides external symlink targets, so
     // credential names anywhere on disk stay denied whilst notes stay readable.
     assert_perm_denied(
         guard,
-        &profiles.join("sym-sibling/../unrelated/auth.json"),
+        &tree.profiles.join("sym-sibling/../unrelated/auth.json"),
         "credential store",
     );
-    assert_perm_denied(guard, &unrelated.join("auth.json"), "credential store");
+    assert_perm_denied(guard, &tree.unrelated.join("auth.json"), "credential store");
+}
+
+#[cfg(unix)]
+fn assert_unreadable_non_credential_allowed(guard: &ReadSafetyGuard, tree: &PermTree) {
     for allowed in [
-        linked_target.join("notes.txt"),
-        unrelated.join("public.txt"),
-        profiles.join("sym-sibling/../linked-profile/notes.txt"),
-        profiles.join("sym-sibling/../unrelated/public.txt"),
-        nested_sibling.join("platforms/../sibling-platforms-target/notes.txt"),
-        nested_sibling.join("notes-link/../sibling-notes-target/ok.txt"),
-        nested_sibling.join("vault/../unrelated/public.txt"),
+        tree.profiles.join("sibling/notes.txt"),
+        tree.profiles.join("sym-sibling/notes.txt"),
+        tree.linked_target.join("notes.txt"),
+        tree.unrelated.join("public.txt"),
+        tree.profiles
+            .join("sym-sibling/../linked-profile/notes.txt"),
+        tree.profiles.join("sym-sibling/../unrelated/public.txt"),
+        tree.nested_sibling
+            .join("platforms/../sibling-platforms-target/notes.txt"),
+        tree.nested_sibling
+            .join("notes-link/../sibling-notes-target/ok.txt"),
+        tree.nested_sibling.join("vault/../unrelated/public.txt"),
     ] {
         assert_eq!(
             guard.read_block_error(&allowed),
@@ -235,68 +274,79 @@ fn assert_unreadable_profile_reads(
 }
 
 #[cfg(unix)]
-fn assert_unreadable_profile_traversal_and_direct_access(
-    guard: &ReadSafetyGuard,
-    profiles: &Path,
-    nested_sibling: &Path,
-    linked_target: &Path,
-    unrelated: &Path,
-    canonical_profiles: &Path,
-    canonical_linked: &Path,
-) {
-    assert_unreadable_profile_reads(guard, profiles, nested_sibling, linked_target, unrelated);
+fn assert_unreadable_nested_and_dir_checks(guard: &ReadSafetyGuard, tree: &PermTree) {
     for (path, expected) in [
         (
-            nested_sibling.join("vault/../sibling-vault-target/secret.txt"),
+            tree.nested_sibling
+                .join("vault/../sibling-vault-target/secret.txt"),
             "credential store",
         ),
         (
-            nested_sibling.join("platforms/../sibling-platforms-target/pairing/secret.txt"),
+            tree.nested_sibling
+                .join("platforms/../sibling-platforms-target/pairing/secret.txt"),
             "credential store",
         ),
         (
-            profiles.join("nt-sibling/../public.txt"),
+            tree.profiles.join("nt-sibling/../public.txt"),
             "NT or device namespace",
         ),
         (
-            profiles.join("nt-sibling/auth.json"),
+            tree.profiles.join("nt-sibling/auth.json"),
             "NT or device namespace",
         ),
         (
-            profiles.join("hop-sibling/../linked-profile/auth.json"),
+            tree.profiles
+                .join("hop-sibling/../linked-profile/auth.json"),
             "symlink resolution limit",
         ),
         (
-            profiles.join("hop-sibling/auth.json"),
+            tree.profiles.join("hop-sibling/auth.json"),
             "symlink resolution limit",
         ),
     ] {
         assert_perm_denied(guard, &path, expected);
     }
-    let (dir_err, _, empty_bases) = guard.check_read_dir(&profiles.join("sym-sibling/vault"));
+    let (dir_err, _, empty_bases) = guard.check_read_dir(&tree.profiles.join("sym-sibling/vault"));
     assert!(dir_err.is_some_and(|e| e.contains("credential store")));
     assert!(empty_bases.is_empty());
-    let (sym_dir_err, _, sym_bases) = guard.check_read_dir(&profiles.join("sym-sibling/."));
+    let (sym_dir_err, _, sym_bases) = guard.check_read_dir(&tree.profiles.join("sym-sibling/."));
     assert_eq!(sym_dir_err, None);
     for (entry, is_dir) in [
-        (canonical_linked.join("auth.json"), false),
-        (canonical_linked.join("mcp_auth.json"), false),
-        (canonical_linked.join("hub_token"), false),
-        (canonical_linked.join("vault/secret.txt"), false),
-        (canonical_linked.join("vault"), true),
-        (canonical_profiles.join("sibling/auth.json"), false),
+        (tree.canonical_linked.join("auth.json"), false),
+        (tree.canonical_linked.join("mcp_auth.json"), false),
+        (tree.canonical_linked.join("hub_token"), false),
+        (tree.canonical_linked.join("vault/secret.txt"), false),
+        (tree.canonical_linked.join("vault"), true),
+        (tree.canonical_profiles.join("sibling/auth.json"), false),
     ] {
         assert!(guard.is_resolved_entry_blocked_with(&entry, is_dir, &sym_bases));
         assert!(guard.is_resolved_entry_blocked(&entry, is_dir));
     }
     assert!(!guard.is_resolved_entry_blocked_with(
-        &canonical_linked.join("notes.txt"),
+        &tree.canonical_linked.join("notes.txt"),
         false,
         &sym_bases
     ));
-    assert!(!guard.is_resolved_entry_blocked(&canonical_linked.join("notes.txt"), false));
-    assert!(!guard.is_resolved_entry_blocked(&canonical_profiles.join("sibling/notes.txt"), false));
-    assert!(!guard.is_resolved_entry_blocked(&canonical_profiles.join("sibling"), true));
+    assert!(!guard.is_resolved_entry_blocked(&tree.canonical_linked.join("notes.txt"), false));
+    assert!(
+        !guard.is_resolved_entry_blocked(&tree.canonical_profiles.join("sibling/notes.txt"), false)
+    );
+    assert!(!guard.is_resolved_entry_blocked(&tree.canonical_profiles.join("sibling"), true));
+}
+
+#[cfg(unix)]
+#[test]
+fn real_filesystem_repeated_self_dot_symlink_hits_64_hop_limit() {
+    let fx = fixture();
+    let dir = fx.outside.join("self-dot");
+    std::fs::create_dir_all(&dir).expect("self-dot dir");
+    std::os::unix::fs::symlink(".", dir.join("L")).expect("self dot symlink");
+    let mut deep = dir;
+    for _ in 0..66 {
+        deep.push("L");
+    }
+    let err = blocked(&fx, &deep);
+    assert!(err.contains("symlink resolution limit"), "{err}");
 }
 
 #[cfg(unix)]

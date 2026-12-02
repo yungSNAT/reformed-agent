@@ -414,3 +414,44 @@ fn install_homes_discovers_windows_short_profile_root_keeping_symlink_leaf_prove
     );
     assert!(!case_homes.contains(&PathBuf::from("/install")));
 }
+
+#[test]
+fn install_homes_handles_drive_root_leading_slash_and_unc_parent_hops() {
+    let mut drive_fs = MockInstallFs::new();
+    let drive_short = PathBuf::from(r"C:\PROFIL~1");
+    drive_fs.chains.insert(
+        drive_short.clone(),
+        (vec![drive_short, PathBuf::from(r"C:\profiles")], false),
+    );
+    let (drive_homes, _) =
+        install_homes_with(Path::new(r"C:\PROFIL~1\work"), true, true, &mut drive_fs);
+    assert!(drive_homes.contains(&PathBuf::from(r"C:\")));
+
+    assert_eq!(
+        profiles::split_parent_and_name(Path::new(r"\work"), true),
+        Some((PathBuf::from(r"\"), "work".to_string()))
+    );
+    assert_eq!(profiles::split_parent_and_name(Path::new("/"), false), None);
+    let root_path = PathBuf::from(if cfg!(windows) { r"C:\" } else { "/" });
+    let mut root_fs = MockInstallFs::new();
+    let (root_homes, _) =
+        install_homes_with(&root_path, cfg!(windows), cfg!(windows), &mut root_fs);
+    assert!(root_homes.contains(&root_path));
+
+    let mut unc_hop_fs = MockInstallFs::new();
+    let unc_short = PathBuf::from(r"C:\install\LINK~1");
+    unc_hop_fs.chains.insert(
+        unc_short.clone(),
+        (
+            vec![unc_short, PathBuf::from(r"\\attacker\share\profiles")],
+            false,
+        ),
+    );
+    let (unc_homes, _) = install_homes_with(
+        Path::new(r"C:\install\LINK~1\work"),
+        true,
+        true,
+        &mut unc_hop_fs,
+    );
+    assert!(!unc_homes.contains(&PathBuf::from(r"\\attacker\share")));
+}

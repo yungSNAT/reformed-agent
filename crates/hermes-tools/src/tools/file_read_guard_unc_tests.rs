@@ -162,8 +162,11 @@ fn assert_windows_loopback_blocked(
                 hermes_config::file_safety::canonical_local_io_path(Path::new(allowed_dir))
             );
             let listing = local_directory_listing(&effective).expect("loopback dir listing");
-            for secret in ["auth.json", "vault", ".hub"] {
-                assert!(!listing.contains(secret), "leaked {secret} in:\n{listing}");
+            for blocked_entry in ["auth.json", "vault", ".hub"] {
+                assert!(
+                    !listing.contains(blocked_entry),
+                    "leaked {blocked_entry} in:\n{listing}"
+                );
             }
         }
         let effective_pub = check_read_path_access(share_public, true).expect("public loopback");
@@ -622,15 +625,57 @@ fn check_read_path_access_rejects_nt_and_remote_unc_before_mapping_and_maps_loop
             assert!(err.to_string().contains("NT or device namespace"), "{err}");
         }
         let loopback = r"\\localhost\C$\fixture\notes.md";
-        let effective = check_read_path_access(loopback, true).expect("loopback local ok");
-        if cfg!(windows) {
-            assert_eq!(effective, r"C:\fixture\notes.md");
-        } else {
-            assert_eq!(effective, loopback);
-        }
+        assert_eq!(
+            check_read_path_access_for(loopback, true, true).expect("loopback windows ok"),
+            r"C:\fixture\notes.md"
+        );
+        assert_eq!(
+            check_read_path_access_for(loopback, true, false).expect("loopback non-win ok"),
+            loopback
+        );
         assert_eq!(
             check_read_path_access(loopback, false).expect("non-local unmapped"),
             loopback
+        );
+    });
+    let unc_home = Path::new("//localhost/C$/Users/me");
+    let unc_env = [
+        ("TERMINAL_ENV", None),
+        ("HOME", Some(unc_home)),
+        ("USERPROFILE", Some(unc_home)),
+        ("HERMES_HOME", Some(hermes_home.as_path())),
+    ];
+    crate::test_env::with_env(&unc_env, || {
+        let mapped_home =
+            check_read_path_access_for("~/notes.txt", true, true).expect("mapped unc home");
+        assert!(mapped_home.starts_with(r"C:\Users\me"), "{mapped_home}");
+    });
+}
+
+#[test]
+fn local_directory_listing_with_blocks_protected_canonical_targets() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let home = tmp.path().join("home");
+    let hermes_home = home.join(".hermes-agent-ultra");
+    let safe_dir = tmp.path().join("safe");
+    std::fs::create_dir_all(hermes_home.join("vault")).expect("vault");
+    std::fs::create_dir_all(home.join(".ssh")).expect("ssh");
+    std::fs::create_dir_all(&safe_dir).expect("safe");
+    let env = [
+        ("TERMINAL_ENV", None),
+        ("HOME", Some(home.as_path())),
+        ("USERPROFILE", Some(home.as_path())),
+        ("HERMES_HOME", Some(hermes_home.as_path())),
+    ];
+    crate::test_env::with_env(&env, || {
+        let safe_str = safe_dir.to_str().expect("utf-8");
+        assert_eq!(
+            local_directory_listing_with(safe_str, |_| Ok(hermes_home.join("vault"))),
+            None
+        );
+        assert_eq!(
+            local_directory_listing_with(safe_str, |_| Ok(home.join(".ssh"))),
+            None
         );
     });
 }

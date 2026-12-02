@@ -20,6 +20,8 @@ fn matches_any_credential_store_path_respects_segments_and_case_folding() {
         );
     }
     for miss in [
+        "",
+        "/",
         "/ext/linked/notes.txt",
         "/ext/linked/my-auth.json",
         "/ext/linked/vault-notes.md",
@@ -35,23 +37,18 @@ fn matches_any_credential_store_path_respects_segments_and_case_folding() {
     let fx = fixture();
     let profiles_dir = fx.home.join("profiles");
     let denied = || std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied");
-    let mut fs_folded = MockInstallFs::new();
-    fs_folded
-        .chains
-        .insert(profiles_dir.clone(), (vec![profiles_dir.clone()], false));
-    fs_folded.dirs.insert(profiles_dir.clone(), Err(denied()));
-    let folded_guard =
-        ReadSafetyGuard::for_home_with(&fx.home, cfg!(windows), true, &mut fs_folded);
-    assert!(folded_guard.is_resolved_entry_blocked(Path::new("/ext/Auth.json"), false));
-
-    let mut fs_exact = MockInstallFs::new();
-    fs_exact
-        .chains
-        .insert(profiles_dir.clone(), (vec![profiles_dir.clone()], false));
-    fs_exact.dirs.insert(profiles_dir, Err(denied()));
-    let exact_guard = ReadSafetyGuard::for_home_with(&fx.home, cfg!(windows), false, &mut fs_exact);
-    assert!(!exact_guard.is_resolved_entry_blocked(Path::new("/ext/Auth.json"), false));
-    assert!(exact_guard.is_resolved_entry_blocked(Path::new("/ext/auth.json"), false));
+    for (fold, expect_upper) in [(true, true), (false, false)] {
+        let mut fs = MockInstallFs::new();
+        fs.chains
+            .insert(profiles_dir.clone(), (vec![profiles_dir.clone()], false));
+        fs.dirs.insert(profiles_dir.clone(), Err(denied()));
+        let guard = ReadSafetyGuard::for_home_with(&fx.home, cfg!(windows), fold, &mut fs);
+        assert_eq!(
+            guard.is_resolved_entry_blocked(Path::new("/ext/Auth.json"), false),
+            expect_upper
+        );
+        assert!(guard.is_resolved_entry_blocked(Path::new("/ext/auth.json"), false));
+    }
 }
 
 fn add_mock_chain(
@@ -131,6 +128,27 @@ fn mock_roots() -> (PathBuf, PathBuf) {
     )
 }
 
+struct CountingChainFs {
+    links: std::collections::HashMap<PathBuf, PathBuf>,
+    steps: usize,
+}
+
+impl ChainFs for CountingChainFs {
+    fn read_link(&mut self, path: &Path) -> std::io::Result<PathBuf> {
+        match self.links.get(path) {
+            Some(target) => {
+                self.steps += 1;
+                Ok(target.clone())
+            }
+            None => Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no link")),
+        }
+    }
+
+    fn canonicalize(&mut self, path: &Path) -> std::io::Result<PathBuf> {
+        Ok(path.to_path_buf())
+    }
+}
+
 fn run_budgeted_profile_check(
     profile_hops: usize,
     vault_hops: usize,
@@ -148,31 +166,17 @@ fn run_budgeted_profile_check(
     };
     let (links, traversed) =
         build_budgeted_links(&root, &outside, profile_hops, vault_hops, repeat_traversed);
-    let steps = std::sync::atomic::AtomicUsize::new(0);
     let mut hops_left = MAX_SYMLINK_HOPS - profile_hops;
     let mut cache = std::collections::HashMap::new();
-    let mut io = ChainIo::Custom {
-        read_link: &mut |p| match links.get(p) {
-            Some(target) => {
-                steps.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Ok(target.clone())
-            }
-            None => Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no link")),
-        },
-        canonicalize: &mut |p| Ok(p.to_path_buf()),
-    };
+    let mut fs = CountingChainFs { links, steps: 0 };
     let mut budget = ResolveBudget {
         hops_left: &mut hops_left,
         link_cache: &mut cache,
-        io: &mut io,
+        fs: &mut fs,
     };
     let (matched, _, hit_limit) =
         guard.matches_unreadable_profile_with(&[probe], &traversed, &mut budget);
-    (
-        matched,
-        hit_limit,
-        steps.load(std::sync::atomic::Ordering::SeqCst),
-    )
+    (matched, hit_limit, fs.steps)
 }
 
 #[test]
@@ -196,4 +200,77 @@ fn unreadable_profile_resolution_shares_budget_and_caches_repeated_symlinks() {
         "20 + 10 + 35 = 65 must exceed MAX_SYMLINK_HOPS=64"
     );
     assert!(over_steps <= MAX_SYMLINK_HOPS);
+}
+
+#[test]
+fn collect_unreadable_profile_bases_fails_closed_when_traversed_links_exceed_budget() {
+    let (root, outside) = mock_roots();
+    let win = cfg!(windows);
+    let profiles = root.join("profiles");
+    let guard = ReadSafetyGuard {
+        windows: win,
+        fold_case: win,
+        hub_bases: vec![],
+        credential_bases: vec![],
+        unreadable_profile_roots: vec![deny_key(&profiles, win, win)],
+    };
+    let mut links = std::collections::HashMap::new();
+    let mut traversed = add_mock_chain(
+        &mut links,
+        profiles.join("a0"),
+        &profiles.join("a"),
+        40,
+        &outside.join("dir-a"),
+    );
+    let second = add_mock_chain(
+        &mut links,
+        profiles.join("b0"),
+        &profiles.join("b"),
+        30,
+        &outside.join("dir-b"),
+    );
+    traversed.push(second[0].clone());
+    let mut hops_left = MAX_SYMLINK_HOPS;
+    let mut cache = std::collections::HashMap::new();
+    let mut fs = CountingChainFs { links, steps: 0 };
+    let mut budget = ResolveBudget {
+        hops_left: &mut hops_left,
+        link_cache: &mut cache,
+        fs: &mut fs,
+    };
+    let (_, _, hit_limit) = guard.matches_unreadable_profile_with(
+        &[outside.join("notes.txt")],
+        &traversed,
+        &mut budget,
+    );
+    assert!(
+        hit_limit,
+        "40 + 30 > 64 inside collect_unreadable_profile_bases_with"
+    );
+    assert_eq!(fs.steps, MAX_SYMLINK_HOPS + 1);
+}
+
+#[test]
+fn repeated_self_dot_symlink_with_shrinking_tails_still_hits_64_hop_limit() {
+    let (root, _) = mock_roots();
+    let dir = root.join("dir");
+    let self_link = dir.join("L");
+    let mut path = dir.clone();
+    for _ in 0..66 {
+        path.push("L");
+    }
+    let (chain, hit_limit) = resolve_chain_with(
+        path,
+        cfg!(windows),
+        &mut |p| {
+            if p == self_link {
+                Ok(PathBuf::from("."))
+            } else {
+                Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no link"))
+            }
+        },
+        &mut |p| Ok(p.to_path_buf()),
+    );
+    assert!(hit_limit, "66 L components (L -> .) must exceed 64 hops");
+    assert_eq!(chain.last(), Some(&self_link));
 }
