@@ -16,22 +16,20 @@ pub use path_guard::{
 };
 use path_guard::{
     is_nt_namespace_or_remote_unc, local_drive_spelling, nt_namespace_block_message, resolve_for,
-    resolve_path_chain_detailed_for, ResolvedPathChain,
+    resolve_path_chain_for, ChainBudget,
 };
 #[cfg(test)]
 use path_guard::{
-    resolve_chain_from, resolve_chain_with, resolve_path_chain_for, ChainFs, MAX_SYMLINK_HOPS,
+    resolve_chain_from, resolve_chain_with, resolve_chain_with_budget,
+    resolve_path_chain_budgeted_with, RealChainFs, MAX_CHAIN_PROBES, MAX_SYMLINK_HOPS,
 };
 #[cfg(all(test, unix))]
 use profiles::RealInstallFs;
 use profiles::{
-    install_homes_with, is_under_unreadable_profile_root as under_unreadable_root,
-    matches_any_credential_store_path, RealInstallFs as DefaultInstallFs,
+    install_homes_with, RealInstallFs as DefaultInstallFs, MAX_GUARD_HOPS, MAX_GUARD_PROBES,
 };
 #[cfg(test)]
-use profiles::{
-    is_under_unreadable_profile_root, InstallFs, ProfileDirEntry, ProfileEntryKind, ResolveBudget,
-};
+use profiles::{InstallFs, ProfileDirEntry, ProfileEntryKind, MAX_PROFILE_ENTRIES};
 
 /// Project env files, refused anywhere on disk; `.env.example` stays readable.
 const PROJECT_ENV_NAMES: &[&str] = &[
@@ -135,7 +133,7 @@ pub struct ReadSafetyGuard {
     fold_case: bool,
     hub_bases: Vec<String>,
     credential_bases: Vec<String>,
-    unreadable_profile_roots: Vec<String>,
+    incomplete_profiles_error: Option<String>,
 }
 
 impl Default for ReadSafetyGuard {
@@ -170,8 +168,9 @@ impl ReadSafetyGuard {
             local_drive_spelling(&raw, windows)
         };
         let active = resolve_for(&normalized_home, windows);
-        let (homes, unreadable_roots) =
-            install_homes_with(&normalized_home, windows, fold_case, fs);
+        let mut budget = ChainBudget::new(MAX_GUARD_HOPS, MAX_GUARD_PROBES);
+        let (homes, incomplete_profiles_error) =
+            install_homes_with(&normalized_home, windows, fold_case, &mut budget, fs);
         let key = |path: &Path| deny_key(&resolve_for(path, windows), windows, fold_case);
         let hub_bases = vec![key(&home_path(&active, "skills/.hub"))];
         let credential_bases = homes
@@ -183,23 +182,19 @@ impl ReadSafetyGuard {
                     .map(|name| key(&home_path(home, name)))
             })
             .collect();
-        let unreadable_profile_roots = unreadable_roots
-            .into_iter()
-            .map(|root| deny_key(&root, windows, fold_case))
-            .collect();
         Self {
             windows,
             fold_case,
             hub_bases,
             credential_bases,
-            unreadable_profile_roots,
+            incomplete_profiles_error,
         }
     }
 
-    fn check_read_chain_detailed(
-        &self,
-        path: &Path,
-    ) -> (Option<String>, Vec<PathBuf>, Vec<String>) {
+    /// Validate `path` in one bounded `O(N)` resolution walk, returning
+    /// `(block_error, resolved_chain)` so callers can check additional patterns
+    /// across every hop without re-walking symlinks.
+    pub fn check_read_chain(&self, path: &Path) -> (Option<String>, Vec<PathBuf>) {
         let raw = path.to_string_lossy();
         // The raw string, before any file system call: resolving `\\?\UNC\host\...`
         // or `\\host\share\...` already sends the user's credentials to that host.
@@ -207,67 +202,25 @@ impl ReadSafetyGuard {
             return (
                 Some(nt_namespace_block_message(&raw)),
                 vec![path.to_path_buf()],
-                Vec::new(),
             );
         }
         let local = local_drive_spelling(&raw, self.windows);
-        let mut chain = resolve_path_chain_detailed_for(&local, self.windows);
-        let (error, extra_bases) = self.classify_read_block(&raw, &local, &mut chain);
-        (error, chain.candidates, extra_bases)
-    }
-
-    /// Validate `path` in one bounded `O(N)` resolution walk, returning
-    /// `(block_error, resolved_chain)` so callers can check additional patterns
-    /// across every hop without re-walking symlinks.
-    pub fn check_read_chain(&self, path: &Path) -> (Option<String>, Vec<PathBuf>) {
-        let (error, candidates, _) = self.check_read_chain_detailed(path);
+        let (candidates, hit_hop_limit) = resolve_path_chain_for(&local, self.windows);
+        let error = self.classify_read_block(&raw, &local, &candidates, hit_hop_limit);
         (error, candidates)
-    }
-
-    /// Validate a directory before listing it, returning `(block_error,
-    /// resolved_chain, extra_profile_bases)` so non-symlink entries inherit the
-    /// credential bases of any symlinked profile traversed along `dir`.
-    pub fn check_read_dir(&self, dir: &Path) -> (Option<String>, Vec<PathBuf>, Vec<String>) {
-        self.check_read_chain_detailed(dir)
     }
 
     pub fn read_block_error(&self, path: &Path) -> Option<String> {
         self.check_read_chain(path).0
     }
 
-    fn classify_unreadable_or_env(
-        &self,
-        chain: &mut ResolvedPathChain,
-    ) -> Result<Vec<String>, String> {
-        let (matched, extra_bases, hit_limit) = self.matches_unreadable_profile(
-            &chain.candidates,
-            &chain.traversed_symlinks,
-            &mut chain.hops_left,
-            &mut chain.link_cache,
-        );
-        if hit_limit {
-            return Err("exceeds the symlink resolution limit.".into());
-        }
-        if matched {
-            return Err("is a Hermes credential store and cannot be read directly.".into());
-        }
-        if chain
-            .candidates
-            .iter()
-            .any(|candidate| !candidate.is_dir() && is_project_env_name(candidate))
-        {
-            return Err("is a secret-bearing environment file; read .env.example instead.".into());
-        }
-        Ok(extra_bases)
-    }
-
     fn classify_read_block(
         &self,
         raw: &str,
         local: &Path,
-        chain: &mut ResolvedPathChain,
-    ) -> (Option<String>, Vec<String>) {
-        let candidates = &chain.candidates;
+        candidates: &[PathBuf],
+        hit_hop_limit: bool,
+    ) -> Option<String> {
         let matches_bases = |bases: &[String]| {
             candidates.iter().any(|candidate| {
                 matches_any_base(
@@ -280,50 +233,39 @@ impl ReadSafetyGuard {
         let reason = if is_device_path(&normalize_path_lexical(local))
             || candidates.iter().any(|candidate| is_device_path(candidate))
         {
-            "is a device or process file: reading it can hang or leak process state.".into()
+            "is a device or process file: reading it can hang or leak process state."
         } else if matches_bases(&self.hub_bases) {
-            "is an internal skills hub cache file; use skills_list or skill_view instead.".into()
+            "is an internal skills hub cache file; use skills_list or skill_view instead."
         } else if matches_bases(&self.credential_bases) {
-            "is a Hermes credential store and cannot be read directly.".into()
+            "is a Hermes credential store and cannot be read directly."
         } else if candidates.iter().any(|candidate| {
             is_nt_namespace_or_remote_unc(&candidate.to_string_lossy(), self.windows)
         }) {
-            return (Some(nt_namespace_block_message(raw)), Vec::new());
-        } else if chain.hit_hop_limit {
-            "exceeds the symlink resolution limit.".into()
+            return Some(nt_namespace_block_message(raw));
+        } else if hit_hop_limit {
+            "exceeds the symlink resolution limit."
+        } else if let Some(err) = &self.incomplete_profiles_error {
+            return Some(err.clone());
+        } else if candidates
+            .iter()
+            .any(|candidate| !candidate.is_dir() && is_project_env_name(candidate))
+        {
+            "is a secret-bearing environment file; read .env.example instead."
         } else {
-            match self.classify_unreadable_or_env(chain) {
-                Ok(extra_bases) => return (None, extra_bases),
-                Err(reason) => reason,
-            }
+            return None;
         };
-        (Some(format!("Access denied: {raw} {reason}")), Vec::new())
+        Some(format!("Access denied: {raw} {reason}"))
     }
 
     /// Fast read-safety check for a single pre-resolved directory entry (such
     /// as a non-symlink entry inside a directory whose canonical path is known).
     pub fn is_resolved_entry_blocked(&self, resolved_entry: &Path, is_dir: bool) -> bool {
-        self.is_resolved_entry_blocked_with(resolved_entry, is_dir, &[])
-    }
-
-    /// Like [`Self::is_resolved_entry_blocked`], also denying entries under
-    /// `extra_bases` discovered along the listed directory's symlink chain.
-    pub fn is_resolved_entry_blocked_with(
-        &self,
-        resolved_entry: &Path,
-        is_dir: bool,
-        extra_bases: &[String],
-    ) -> bool {
-        if is_device_path(resolved_entry) {
+        if self.incomplete_profiles_error.is_some() || is_device_path(resolved_entry) {
             return true;
         }
         let target = deny_key(resolved_entry, self.windows, self.fold_case);
         matches_any_base(&target, &self.hub_bases, self.windows)
             || matches_any_base(&target, &self.credential_bases, self.windows)
-            || matches_any_base(&target, extra_bases, self.windows)
-            || (!self.unreadable_profile_roots.is_empty()
-                && (under_unreadable_root(&target, &self.unreadable_profile_roots, self.windows)
-                    || matches_any_credential_store_path(&target, self.windows)))
             || (!is_dir && is_project_env_name(resolved_entry))
             || is_nt_namespace_or_remote_unc(&resolved_entry.to_string_lossy(), self.windows)
     }

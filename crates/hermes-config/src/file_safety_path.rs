@@ -5,6 +5,7 @@ use std::net::IpAddr;
 use std::path::{Component, Path, PathBuf};
 
 pub(super) const MAX_SYMLINK_HOPS: usize = 64;
+pub(super) const MAX_CHAIN_PROBES: usize = 512;
 
 /// Fold `.` and `..` out of `path` lexically without following symlinks.
 pub fn normalize_path_lexical(path: &Path) -> PathBuf {
@@ -158,12 +159,30 @@ pub(super) fn push_unique(paths: &mut Vec<PathBuf>, path: PathBuf) {
     }
 }
 
-pub(super) struct ResolvedPathChain {
-    pub candidates: Vec<PathBuf>,
-    pub traversed_symlinks: Vec<PathBuf>,
-    pub hit_hop_limit: bool,
+pub(super) struct ChainBudget {
     pub hops_left: usize,
-    pub link_cache: HashMap<PathBuf, PathBuf>,
+    pub probes_left: usize,
+    pub link_cache: HashMap<PathBuf, Option<PathBuf>>,
+    canonical_cache: HashMap<PathBuf, Option<PathBuf>>,
+}
+
+impl ChainBudget {
+    pub(super) fn new(hops_left: usize, probes_left: usize) -> Self {
+        Self {
+            hops_left,
+            probes_left,
+            link_cache: HashMap::new(),
+            canonical_cache: HashMap::new(),
+        }
+    }
+
+    pub(super) fn take_probe(&mut self) -> bool {
+        if self.probes_left == 0 {
+            return false;
+        }
+        self.probes_left -= 1;
+        true
+    }
 }
 
 /// Follow up to [`MAX_SYMLINK_HOPS`] symlinks (including dangling links and
@@ -173,51 +192,28 @@ pub fn resolve_path_chain(path: &Path) -> Vec<PathBuf> {
     resolve_path_chain_for(path, cfg!(windows)).0
 }
 
-pub(super) fn resolve_path_chain_detailed_for(path: &Path, windows: bool) -> ResolvedPathChain {
-    let mut hops_left = MAX_SYMLINK_HOPS;
-    let mut link_cache = HashMap::new();
-    let (candidates, traversed_symlinks, hit_hop_limit) = resolve_path_chain_budgeted_with(
-        path,
-        windows,
-        &mut hops_left,
-        &mut link_cache,
-        &mut RealChainFs,
-    );
-    ResolvedPathChain {
-        candidates,
-        traversed_symlinks,
-        hit_hop_limit,
-        hops_left,
-        link_cache,
-    }
-}
-
 pub(super) fn resolve_path_chain_budgeted_with(
     path: &Path,
     windows: bool,
-    hops_left: &mut usize,
-    link_cache: &mut HashMap<PathBuf, PathBuf>,
+    budget: &mut ChainBudget,
     fs: &mut dyn ChainFs,
-) -> (Vec<PathBuf>, Vec<PathBuf>, bool) {
+) -> (Vec<PathBuf>, bool) {
     if is_nt_namespace_or_remote_unc(&path.to_string_lossy(), windows) {
-        return (vec![path.to_path_buf()], Vec::new(), false);
+        return (vec![path.to_path_buf()], false);
     }
     let abs = abs_for(path, windows);
-    resolve_chain_budgeted_with(abs, windows, hops_left, link_cache, fs)
+    resolve_chain_budgeted_with(abs, windows, budget, fs)
 }
 
 pub(super) fn resolve_path_chain_for(path: &Path, windows: bool) -> (Vec<PathBuf>, bool) {
-    let chain = resolve_path_chain_detailed_for(path, windows);
-    (chain.candidates, chain.hit_hop_limit)
+    let mut budget = ChainBudget::new(MAX_SYMLINK_HOPS, MAX_CHAIN_PROBES);
+    resolve_path_chain_budgeted_with(path, windows, &mut budget, &mut RealChainFs)
 }
 
 struct ChainWalk<'a> {
     windows: bool,
-    call_hops_left: usize,
-    budget_hops_left: &'a mut usize,
-    link_cache: &'a mut HashMap<PathBuf, PathBuf>,
+    budget: &'a mut ChainBudget,
     visited: Vec<PathBuf>,
-    traversed_symlinks: Vec<PathBuf>,
     seen: HashSet<(PathBuf, Vec<std::ffi::OsString>)>,
     fs: &'a mut dyn ChainFs,
 }
@@ -228,9 +224,7 @@ impl ChainWalk<'_> {
         resolved: &Path,
         target: PathBuf,
         tail: &[Component<'_>],
-        from_cache: bool,
     ) -> Result<PathBuf, bool> {
-        push_unique(&mut self.traversed_symlinks, resolved.to_path_buf());
         if !matches!(
             tail.iter().find(|c| !matches!(c, Component::CurDir)),
             Some(Component::ParentDir)
@@ -250,7 +244,7 @@ impl ChainWalk<'_> {
             }
             joined
         };
-        if self.call_hops_left == 0 || (!from_cache && *self.budget_hops_left == 0) {
+        if self.budget.hops_left == 0 {
             if untrusted {
                 push_unique(&mut self.visited, next);
             }
@@ -263,10 +257,7 @@ impl ChainWalk<'_> {
         if !self.seen.insert(key) {
             return Err(false);
         }
-        self.call_hops_left -= 1;
-        if !from_cache {
-            *self.budget_hops_left -= 1;
-        }
+        self.budget.hops_left -= 1;
         Ok(next)
     }
 
@@ -282,16 +273,10 @@ impl ChainWalk<'_> {
                 }
                 Component::Normal(seg) => {
                     resolved.push(seg);
-                    if let Some((target, from_cache)) = self.lookup_link(&resolved) {
-                        return self
-                            .step_symlink(&resolved, target, &components[idx + 1..], from_cache)
-                            .inspect_err(|_| {
-                                if self.visited.is_empty() {
-                                    self.visited.push(current.to_path_buf());
-                                }
-                            });
+                    if let Some(target) = self.lookup_link(&resolved)? {
+                        return self.step_symlink(&resolved, target, &components[idx + 1..]);
                     }
-                    if let Ok(real) = self.fs.canonicalize(&resolved) {
+                    if let Some(real) = self.lookup_canonical(&resolved)? {
                         resolved = real;
                         if is_nt_namespace_or_remote_unc(&resolved.to_string_lossy(), self.windows)
                         {
@@ -306,35 +291,57 @@ impl ChainWalk<'_> {
         Err(false)
     }
 
-    fn lookup_link(&mut self, resolved: &Path) -> Option<(PathBuf, bool)> {
-        if let Some(target) = self.link_cache.get(resolved) {
-            return Some((target.clone(), true));
+    fn lookup_link(&mut self, resolved: &Path) -> Result<Option<PathBuf>, bool> {
+        if let Some(cached) = self.budget.link_cache.get(resolved) {
+            return Ok(cached.clone());
         }
-        let target = self.fs.read_link(resolved).ok()?;
-        self.link_cache
+        if !self.budget.take_probe() {
+            return Err(true);
+        }
+        let target = self.fs.read_link(resolved).ok();
+        self.budget
+            .link_cache
             .insert(resolved.to_path_buf(), target.clone());
-        Some((target, false))
+        Ok(target)
+    }
+
+    fn lookup_canonical(&mut self, resolved: &Path) -> Result<Option<PathBuf>, bool> {
+        if let Some(cached) = self.budget.canonical_cache.get(resolved) {
+            return Ok(cached.clone());
+        }
+        if !self.budget.take_probe() {
+            return Err(true);
+        }
+        let real = self.fs.canonicalize(resolved).ok();
+        self.budget
+            .canonical_cache
+            .insert(resolved.to_path_buf(), real.clone());
+        Ok(real)
     }
 }
 
 #[cfg(test)]
 pub(super) fn resolve_chain_from(current: PathBuf, windows: bool) -> (Vec<PathBuf>, bool) {
-    let mut hops_left = MAX_SYMLINK_HOPS;
-    let mut link_cache = HashMap::new();
-    let (candidates, _, hit_limit) = resolve_chain_budgeted_with(
-        current,
-        windows,
-        &mut hops_left,
-        &mut link_cache,
-        &mut RealChainFs,
-    );
-    (candidates, hit_limit)
+    let mut budget = ChainBudget::new(MAX_SYMLINK_HOPS, MAX_CHAIN_PROBES);
+    resolve_chain_budgeted_with(current, windows, &mut budget, &mut RealChainFs)
 }
 
 #[cfg(test)]
 pub(super) fn resolve_chain_with(
     current: PathBuf,
     windows: bool,
+    read_link: &mut dyn FnMut(&Path) -> std::io::Result<PathBuf>,
+    canonicalize: &mut dyn FnMut(&Path) -> std::io::Result<PathBuf>,
+) -> (Vec<PathBuf>, bool) {
+    let mut budget = ChainBudget::new(MAX_SYMLINK_HOPS, MAX_CHAIN_PROBES);
+    resolve_chain_with_budget(current, windows, &mut budget, read_link, canonicalize)
+}
+
+#[cfg(test)]
+pub(super) fn resolve_chain_with_budget(
+    current: PathBuf,
+    windows: bool,
+    budget: &mut ChainBudget,
     read_link: &mut dyn FnMut(&Path) -> std::io::Result<PathBuf>,
     canonicalize: &mut dyn FnMut(&Path) -> std::io::Result<PathBuf>,
 ) -> (Vec<PathBuf>, bool) {
@@ -350,31 +357,23 @@ pub(super) fn resolve_chain_with(
             (self.canonicalize)(path)
         }
     }
-    let mut hops_left = MAX_SYMLINK_HOPS;
-    let mut link_cache = HashMap::new();
     let mut fs = CallbackChainFs {
         read_link,
         canonicalize,
     };
-    let (candidates, _, hit_limit) =
-        resolve_chain_budgeted_with(current, windows, &mut hops_left, &mut link_cache, &mut fs);
-    (candidates, hit_limit)
+    resolve_chain_budgeted_with(current, windows, budget, &mut fs)
 }
 
 pub(super) fn resolve_chain_budgeted_with(
     mut current: PathBuf,
     windows: bool,
-    budget_hops_left: &mut usize,
-    link_cache: &mut HashMap<PathBuf, PathBuf>,
+    budget: &mut ChainBudget,
     fs: &mut dyn ChainFs,
-) -> (Vec<PathBuf>, Vec<PathBuf>, bool) {
+) -> (Vec<PathBuf>, bool) {
     let mut walk = ChainWalk {
         windows,
-        call_hops_left: MAX_SYMLINK_HOPS,
-        budget_hops_left,
-        link_cache,
+        budget,
         visited: Vec::new(),
-        traversed_symlinks: Vec::new(),
         seen: HashSet::new(),
         fs,
     };
@@ -383,11 +382,16 @@ pub(super) fn resolve_chain_budgeted_with(
         // or remote UNC target so SMB/NTLM or device handles are never opened.
         if is_nt_namespace_or_remote_unc(&current.to_string_lossy(), walk.windows) {
             push_unique(&mut walk.visited, current);
-            return (walk.visited, walk.traversed_symlinks, false);
+            return (walk.visited, false);
         }
         match walk.walk_once(&current) {
             Ok(next) => current = next,
-            Err(hit_hop_limit) => return (walk.visited, walk.traversed_symlinks, hit_hop_limit),
+            Err(hit_hop_limit) => {
+                if walk.visited.is_empty() {
+                    walk.visited.push(current);
+                }
+                return (walk.visited, hit_hop_limit);
+            }
         }
     }
 }

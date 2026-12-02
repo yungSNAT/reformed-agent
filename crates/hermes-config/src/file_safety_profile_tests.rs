@@ -1,4 +1,4 @@
-//! Profile home discovery and unreadable `profiles/` boundary tests for `file_safety`.
+//! Profile home discovery and incomplete-enumeration boundary tests for `file_safety`.
 
 use super::*;
 
@@ -150,12 +150,19 @@ impl MockInstallFs {
 }
 
 impl InstallFs for MockInstallFs {
-    fn resolve_chain(&mut self, path: &Path, windows: bool) -> (Vec<PathBuf>, bool) {
+    fn resolve_chain_budgeted(
+        &mut self,
+        path: &Path,
+        windows: bool,
+        budget: &mut ChainBudget,
+    ) -> (Vec<PathBuf>, bool) {
         self.resolve_probes.push(path.to_path_buf());
-        self.chains
-            .get(path)
-            .cloned()
-            .unwrap_or_else(|| resolve_path_chain_for(path, windows))
+        if !budget.take_probe() {
+            return (vec![path.to_path_buf()], true);
+        }
+        self.chains.get(path).cloned().unwrap_or_else(|| {
+            resolve_path_chain_budgeted_with(path, windows, budget, &mut RealChainFs)
+        })
     }
 
     fn read_dir(&mut self, dir: &Path) -> std::io::Result<Vec<ProfileDirEntry>> {
@@ -178,6 +185,16 @@ impl InstallFs for MockInstallFs {
             None => Ok(false),
         }
     }
+}
+
+pub(super) fn install_homes_mock(
+    home: &Path,
+    windows: bool,
+    fold_case: bool,
+    fs: &mut dyn InstallFs,
+) -> (Vec<PathBuf>, Option<String>) {
+    let mut budget = ChainBudget::new(MAX_GUARD_HOPS, MAX_GUARD_PROBES);
+    install_homes_with(home, windows, fold_case, &mut budget, fs)
 }
 
 #[test]
@@ -205,9 +222,14 @@ fn install_homes_skips_remote_unc_and_hop_limited_profiles_without_probing() {
             false,
         ),
     );
-    let _ = ReadSafetyGuard::for_home_with(&fx.home, true, true, &mut mock_unc_profiles);
+    let unc_profiles_guard =
+        ReadSafetyGuard::for_home_with(&fx.home, true, true, &mut mock_unc_profiles);
     assert!(mock_unc_profiles.read_dir_probes.is_empty());
     assert!(mock_unc_profiles.is_dir_probes.is_empty());
+    assert_eq!(
+        unc_profiles_guard.read_block_error(&fx.outside.join("notes.txt")),
+        None
+    );
 
     let mut mock_hop_profiles = MockInstallFs::new();
     mock_hop_profiles
@@ -215,46 +237,16 @@ fn install_homes_skips_remote_unc_and_hop_limited_profiles_without_probing() {
         .insert(profiles_dir.clone(), (vec![profiles_dir.clone()], true));
     let hop_guard =
         ReadSafetyGuard::for_home_with(&fx.home, cfg!(windows), FOLD_CASE, &mut mock_hop_profiles);
-    assert!(mock_hop_profiles.read_dir_probes.is_empty());
-    assert!(mock_hop_profiles.is_dir_probes.is_empty());
     assert!(
-        hop_guard.is_resolved_entry_blocked(&profiles_dir.join("work").join("auth.json"), false)
+        mock_hop_profiles.read_dir_probes.is_empty() && mock_hop_profiles.is_dir_probes.is_empty()
     );
-    let canonical_home = std::fs::canonicalize(&fx.home).expect("canonical home");
-    assert!(
-        hop_guard.is_resolved_entry_blocked(&canonical_home.join("profiles/work/auth.json"), false)
-    );
+    assert!(hop_guard.is_resolved_entry_blocked(&profiles_dir.join("work/auth.json"), false));
+    assert!(hop_guard
+        .read_block_error(&fx.outside.join("notes.txt"))
+        .is_some_and(|e| e.contains("profiles") && e.contains("incomplete")));
 }
 
-#[test]
-fn unreadable_profile_root_matching() {
-    let win_roots = vec![r"c:\win-root\profiles".to_string()];
-    for rel in [
-        r"c:\win-root\profiles\sibling\auth.json",
-        r"c:\win-root\profiles\sibling\mcp_auth.json",
-        r"c:\win-root\profiles\sibling\auth\tokens.json",
-        r"c:\win-root\profiles\sibling\weixin\accounts\bot.json",
-    ] {
-        assert!(
-            is_under_unreadable_profile_root(rel, &win_roots, true),
-            "{rel} must match unreadable Windows profile root"
-        );
-    }
-    for allowed in [
-        r"c:\win-root\profiles\sibling\notes.txt",
-        r"c:\win-root\profiles\sibling\auth-notes.md",
-        r"c:\win-root\profiles\sibling",
-        r"c:\win-root\profiles\\auth.json",
-        r"c:\win-root\profiles-other\auth.json",
-    ] {
-        assert!(
-            !is_under_unreadable_profile_root(allowed, &win_roots, true),
-            "{allowed} must stay allowed"
-        );
-    }
-}
-
-fn assert_unreadable_profile_fail_closed(
+fn assert_incomplete_profiles_fail_closed(
     home: &Path,
     profiles: &Path,
     child_entry: &Path,
@@ -283,25 +275,20 @@ fn assert_unreadable_profile_fail_closed(
         );
     }
     let guard = ReadSafetyGuard::for_home_with(home, cfg!(windows), FOLD_CASE, &mut fs);
-    let canonical_profiles = std::fs::canonicalize(home)
-        .expect("canonical home")
-        .join("profiles");
-    for rel in [
-        "sibling/auth.json",
-        "sibling/mcp_auth.json",
-        "sibling/auth/tokens.json",
+    for probe in [
+        home_path(profiles, "sibling/auth.json"),
+        home_path(profiles, "sibling/notes.txt"),
+        home.join("..").join("outside").join("public.txt"),
     ] {
         let err = guard
-            .read_block_error(&home_path(profiles, rel))
-            .expect("unexpected enumeration failure must fail closed");
-        assert!(err.contains("credential store"), "{rel}: {err}");
-        assert!(guard.is_resolved_entry_blocked(&home_path(profiles, rel), false));
-        assert!(guard.is_resolved_entry_blocked(&home_path(&canonical_profiles, rel), false));
+            .read_block_error(&probe)
+            .expect("incomplete enumeration must fail closed for all paths");
+        assert!(
+            err.contains("profiles") && err.contains("incomplete"),
+            "{err}"
+        );
+        assert!(guard.is_resolved_entry_blocked(&probe, false));
     }
-    assert_eq!(
-        guard.read_block_error(&profiles.join("sibling").join("notes.txt")),
-        None
-    );
 }
 
 #[test]
@@ -317,8 +304,24 @@ fn unreadable_profile_errors_fail_closed_deterministically() {
         Ok(vec![Ok((child_entry.clone(), Ok(ProfileEntryKind::Dir)))]),
     ];
     for dir_result in cases {
-        assert_unreadable_profile_fail_closed(&fx.home, &profiles, &child_entry, dir_result);
+        assert_incomplete_profiles_fail_closed(&fx.home, &profiles, &child_entry, dir_result);
     }
+
+    let mut benign_fs = MockInstallFs::new();
+    benign_fs
+        .chains
+        .insert(profiles.clone(), (vec![profiles.clone()], false));
+    let gone = std::io::Error::new(std::io::ErrorKind::NotFound, "gone");
+    benign_fs.dirs.insert(
+        profiles.clone(),
+        Ok(vec![Ok((child_entry.clone(), Err(gone)))]),
+    );
+    let benign_guard =
+        ReadSafetyGuard::for_home_with(&fx.home, cfg!(windows), FOLD_CASE, &mut benign_fs);
+    assert_eq!(
+        benign_guard.read_block_error(&fx.outside.join("notes.txt")),
+        None
+    );
 
     let mut not_dir_fs = MockInstallFs::new();
     not_dir_fs
@@ -372,8 +375,8 @@ fn mock_short_profiles_fs() -> MockInstallFs {
 fn install_homes_discovers_windows_short_profile_root_keeping_symlink_leaf_provenance() {
     let hermes_home = Path::new(r"C:\install\PROFIL~1\work");
     let mut fs = mock_short_profiles_fs();
-    let (homes, unreadable) = install_homes_with(hermes_home, true, true, &mut fs);
-    assert!(unreadable.is_empty());
+    let (homes, incomplete) = install_homes_mock(hermes_home, true, true, &mut fs);
+    assert_eq!(incomplete, None);
     assert!(homes.contains(&PathBuf::from(r"C:\install")));
     assert!(homes.contains(&PathBuf::from(r"D:\ext\work")));
     assert!(homes.contains(&PathBuf::from(r"C:\install\profiles\other")));
@@ -406,7 +409,7 @@ fn install_homes_discovers_windows_short_profile_root_keeping_symlink_leaf_prove
         short.clone(),
         (vec![short, PathBuf::from("/install/Profiles")], false),
     );
-    let (case_homes, _) = install_homes_with(
+    let (case_homes, _) = install_homes_mock(
         Path::new("/install/PROFIL~1/work"),
         false,
         false,
@@ -424,7 +427,7 @@ fn install_homes_handles_drive_root_leading_slash_and_unc_parent_hops() {
         (vec![drive_short, PathBuf::from(r"C:\profiles")], false),
     );
     let (drive_homes, _) =
-        install_homes_with(Path::new(r"C:\PROFIL~1\work"), true, true, &mut drive_fs);
+        install_homes_mock(Path::new(r"C:\PROFIL~1\work"), true, true, &mut drive_fs);
     assert!(drive_homes.contains(&PathBuf::from("C:\\")));
 
     assert_eq!(
@@ -435,7 +438,7 @@ fn install_homes_handles_drive_root_leading_slash_and_unc_parent_hops() {
     let root_path = PathBuf::from(if cfg!(windows) { "C:\\" } else { "/" });
     let mut root_fs = MockInstallFs::new();
     let (root_homes, _) =
-        install_homes_with(&root_path, cfg!(windows), cfg!(windows), &mut root_fs);
+        install_homes_mock(&root_path, cfg!(windows), cfg!(windows), &mut root_fs);
     assert!(root_homes.contains(&root_path));
 
     let mut unc_hop_fs = MockInstallFs::new();
@@ -447,7 +450,7 @@ fn install_homes_handles_drive_root_leading_slash_and_unc_parent_hops() {
             false,
         ),
     );
-    let (unc_homes, _) = install_homes_with(
+    let (unc_homes, _) = install_homes_mock(
         Path::new(r"C:\install\LINK~1\work"),
         true,
         true,
@@ -464,51 +467,8 @@ fn install_homes_handles_root_parent_without_profiles_match() {
     fs.chains
         .insert(drive_root.clone(), (vec![drive_root], false));
     fs.chains.insert(work.clone(), (vec![work.clone()], false));
-    let (homes, _) = install_homes_with(&work, true, true, &mut fs);
+    let (homes, incomplete) = install_homes_mock(&work, true, true, &mut fs);
+    assert_eq!(incomplete, None);
     assert!(homes.contains(&work));
     assert!(!homes.contains(&PathBuf::from(r"C:\profiles\other")));
-}
-
-#[test]
-fn unreadable_profile_skips_unrelated_and_unsafe_traversed_links() {
-    struct LinkMapFs(std::collections::HashMap<PathBuf, PathBuf>);
-    impl ChainFs for LinkMapFs {
-        fn read_link(&mut self, path: &Path) -> std::io::Result<PathBuf> {
-            self.0
-                .get(path)
-                .cloned()
-                .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no link"))
-        }
-        fn canonicalize(&mut self, path: &Path) -> std::io::Result<PathBuf> {
-            Ok(path.to_path_buf())
-        }
-    }
-    let win = cfg!(windows);
-    let root = PathBuf::from(if win { r"C:\root" } else { "/root" });
-    let profiles = root.join("profiles");
-    let unrelated_link = root.join("other").join("sym");
-    let bad_nt_link = profiles.join("bad-nt");
-    let mut fs = LinkMapFs(std::collections::HashMap::from([(
-        bad_nt_link.clone(),
-        PathBuf::from(r"\??\C:\evil"),
-    )]));
-    let guard = ReadSafetyGuard {
-        windows: win,
-        fold_case: win,
-        hub_bases: vec![],
-        credential_bases: vec![],
-        unreadable_profile_roots: vec![deny_key(&profiles, win, win)],
-    };
-    let (mut hops_left, mut cache) = (MAX_SYMLINK_HOPS, std::collections::HashMap::new());
-    let mut budget = ResolveBudget {
-        hops_left: &mut hops_left,
-        link_cache: &mut cache,
-        fs: &mut fs,
-    };
-    let (matched, bases, hit_limit) = guard.matches_unreadable_profile_with(
-        &[root.join("other").join("notes.txt")],
-        &[unrelated_link, bad_nt_link],
-        &mut budget,
-    );
-    assert!(!matched && !hit_limit && bases.is_empty());
 }

@@ -75,7 +75,7 @@ fn assert_windows_loopback_blocked(
                 err.to_string().contains("Access denied"),
                 "{candidate}: {err}"
             );
-            assert_eq!(local_directory_listing(candidate), None, "{candidate}");
+            assert!(local_directory_listing(candidate).is_err(), "{candidate}");
         }
         for allowed_dir in [share_hermes, share_skills] {
             let effective = check_read_path_access(allowed_dir, true).expect("loopback dir ok");
@@ -83,7 +83,9 @@ fn assert_windows_loopback_blocked(
                 PathBuf::from(&effective),
                 hermes_config::file_safety::canonical_local_io_path(Path::new(allowed_dir))
             );
-            let listing = local_directory_listing(&effective).expect("loopback dir listing");
+            let listing = local_directory_listing(&effective)
+                .expect("loopback dir check")
+                .expect("loopback dir listing");
             for blocked_entry in ["auth.json", "vault", ".hub"] {
                 assert!(
                     !listing.contains(blocked_entry),
@@ -299,10 +301,6 @@ fn check_read_path_access_rejects_nt_and_remote_unc_before_mapping_and_maps_loop
             r"C:\fixture\notes.md"
         );
         assert_eq!(
-            check_read_path_access_for(loopback, true, false).expect("loopback non-win ok"),
-            loopback
-        );
-        assert_eq!(
             check_read_path_access(loopback, false).expect("non-local unmapped"),
             loopback
         );
@@ -318,6 +316,41 @@ fn check_read_path_access_rejects_nt_and_remote_unc_before_mapping_and_maps_loop
         let mapped_home =
             check_read_path_access_for("~/notes.txt", true, true).expect("mapped unc home");
         assert!(mapped_home.starts_with(r"C:\Users\me"), "{mapped_home}");
+        assert_eq!(
+            check_read_path_access_for("~/notes.txt", true, false).expect("unmapped non-win"),
+            "//localhost/C$/Users/me/notes.txt"
+        );
+    });
+}
+
+#[test]
+fn check_read_path_access_returns_expanded_local_and_tilde_paths() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let home = tmp.path().join("home");
+    let cwd = tmp.path().join("cwd");
+    let hermes_home = home.join(".hermes-agent-ultra");
+    std::fs::create_dir_all(&hermes_home).expect("hermes_home");
+    std::fs::create_dir_all(&cwd).expect("cwd");
+    let env = [
+        ("TERMINAL_ENV", None),
+        ("HOME", Some(home.as_path())),
+        ("USERPROFILE", Some(home.as_path())),
+        ("HERMES_HOME", Some(hermes_home.as_path())),
+        ("TERMINAL_CWD", Some(cwd.as_path())),
+    ];
+    crate::test_env::with_env(&env, || {
+        assert_eq!(
+            check_read_path_access("~/notes.txt", true).expect("local tilde"),
+            home.join("notes.txt").to_string_lossy()
+        );
+        assert_eq!(
+            check_read_path_access("sub/notes.txt", true).expect("local relative"),
+            cwd.join("sub/notes.txt").to_string_lossy()
+        );
+        assert_eq!(
+            check_read_path_access("~/notes.txt", false).expect("non-local tilde"),
+            home.join("notes.txt").to_string_lossy()
+        );
     });
 }
 
@@ -327,9 +360,11 @@ fn local_directory_listing_with_blocks_protected_canonical_targets() {
     let home = tmp.path().join("home");
     let hermes_home = home.join(".hermes-agent-ultra");
     let safe_dir = tmp.path().join("safe");
+    let regular_file = safe_dir.join("notes.txt");
     std::fs::create_dir_all(hermes_home.join("vault")).expect("vault");
     std::fs::create_dir_all(home.join(".ssh")).expect("ssh");
     std::fs::create_dir_all(&safe_dir).expect("safe");
+    std::fs::write(&regular_file, "ok\n").expect("write");
     let env = [
         ("TERMINAL_ENV", None),
         ("HOME", Some(home.as_path())),
@@ -338,13 +373,56 @@ fn local_directory_listing_with_blocks_protected_canonical_targets() {
     ];
     crate::test_env::with_env(&env, || {
         let safe_str = safe_dir.to_str().expect("utf-8");
+        assert!(local_directory_listing_with(safe_str, |_| Ok(hermes_home.join("vault"))).is_err());
+        assert!(local_directory_listing_with(safe_str, |_| Ok(home.join(".ssh"))).is_err());
+        assert!(local_directory_listing("~nobody").is_err());
         assert_eq!(
-            local_directory_listing_with(safe_str, |_| Ok(hermes_home.join("vault"))),
+            local_directory_listing(regular_file.to_str().expect("utf-8")).expect("regular ok"),
             None
         );
+        let gone = || Err(std::io::Error::new(std::io::ErrorKind::NotFound, "gone"));
         assert_eq!(
-            local_directory_listing_with(safe_str, |_| Ok(home.join(".ssh"))),
+            local_directory_listing_with(safe_str, |_| gone()).expect("ok"),
             None
         );
     });
+}
+
+#[test]
+fn read_file_propagates_listing_security_refusal_without_calling_backend() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let home = tmp.path().join("home");
+    let hermes_home = home.join(".hermes-agent-ultra");
+    let safe_dir = tmp.path().join("safe");
+    std::fs::create_dir_all(&hermes_home).expect("hermes_home");
+    std::fs::create_dir_all(home.join(".ssh")).expect("ssh");
+    std::fs::create_dir_all(&safe_dir).expect("safe");
+    let env = [
+        ("TERMINAL_ENV", None),
+        ("HOME", Some(home.as_path())),
+        ("USERPROFILE", Some(home.as_path())),
+        ("HERMES_HOME", Some(hermes_home.as_path())),
+    ];
+    let backend = Arc::new(CountingBackend(AtomicUsize::new(0)));
+    let handler = ReadFileHandler::new(backend.clone());
+    let safe_str = safe_dir.to_str().expect("utf-8").to_owned();
+    let ssh_dir = home.join(".ssh");
+    let result = crate::test_env::with_env(&env, || {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime")
+            .block_on(handler.execute_with(json!({ "path": safe_str }), move |p| {
+                local_directory_listing_with(p, move |_| Ok(ssh_dir))
+            }))
+    });
+    let err = result.expect_err("listing security error must not fall back to backend");
+    assert!(err.to_string().contains("Access denied"), "{err}");
+    let panic_res = crate::test_env::with_env(&env, || {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime")
+            .block_on(handler.execute_with(json!({ "path": safe_str }), |_| panic!("boom")))
+    });
+    assert!(panic_res.is_err());
+    assert_eq!(backend.0.load(Ordering::SeqCst), 0);
 }

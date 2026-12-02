@@ -200,7 +200,6 @@ fn listing_truncation_notice(shown: usize, total: usize) -> String {
 fn is_listing_entry_protected(
     entry: &std::fs::DirEntry,
     canonical_dir: &Path,
-    extra_bases: &[String],
     file_type: std::fs::FileType,
     guard: &CredentialGuard,
     safety: &hermes_config::file_safety::ReadSafetyGuard,
@@ -210,12 +209,8 @@ fn is_listing_entry_protected(
         let resolved_entry = canonical_dir.join(entry.file_name());
         return guard.is_protected_file(&entry_path)
             || guard.is_protected_file(&resolved_entry)
-            || safety.is_resolved_entry_blocked_with(&entry_path, file_type.is_dir(), extra_bases)
-            || safety.is_resolved_entry_blocked_with(
-                &resolved_entry,
-                file_type.is_dir(),
-                extra_bases,
-            );
+            || safety.is_resolved_entry_blocked(&entry_path, file_type.is_dir())
+            || safety.is_resolved_entry_blocked(&resolved_entry, file_type.is_dir());
     }
     let (block_error, chain) = safety.check_read_chain(&entry_path);
     block_error.is_some() || chain.iter().any(|hop| guard.is_protected_file(hop))
@@ -251,7 +246,6 @@ type ListingRank = (bool, String, std::ffi::OsString);
 fn collect_listing_entries(
     entries: std::fs::ReadDir,
     canonical_dir: &Path,
-    extra_bases: &[String],
     guard: &CredentialGuard,
     safety: &hermes_config::file_safety::ReadSafetyGuard,
 ) -> (BinaryHeap<ListingRank>, usize, usize) {
@@ -261,8 +255,7 @@ fn collect_listing_entries(
         .flatten()
         .filter_map(|e| e.file_type().ok().map(|ft| (e, ft)))
     {
-        if is_listing_entry_protected(&entry, canonical_dir, extra_bases, file_type, guard, safety)
-        {
+        if is_listing_entry_protected(&entry, canonical_dir, file_type, guard, safety) {
             continue;
         }
         let is_dir = file_type.is_dir();
@@ -308,35 +301,38 @@ fn format_listing_body(
 /// `ls -la` for `path` when it is a directory on a local terminal (upstream
 /// `directory_listing`): directories first, then by name, capped at
 /// [`DIR_LISTING_MAX_ENTRIES`] and at the read budget in whole rows.
-fn local_directory_listing(path: &str) -> Option<String> {
+fn local_directory_listing(path: &str) -> Result<Option<String>, ToolError> {
     local_directory_listing_with(path, |p| std::fs::canonicalize(p))
 }
 
 fn local_directory_listing_with(
     path: &str,
     canonicalize: impl FnOnce(&Path) -> std::io::Result<PathBuf>,
-) -> Option<String> {
-    let dir = hermes_config::file_safety::canonical_local_io_path(
-        &crate::credential_guard::local_write_path(Path::new(path))?,
-    );
+) -> Result<Option<String>, ToolError> {
+    let local = crate::credential_guard::local_write_path(Path::new(path)).ok_or_else(|| {
+        ToolError::ExecutionFailed(format!(
+            "Access denied: '{path}' cannot be verified across home directories"
+        ))
+    })?;
+    let dir = hermes_config::file_safety::canonical_local_io_path(&local);
     let guard = CredentialGuard::new();
     let safety = hermes_config::file_safety::ReadSafetyGuard::new();
-    let (block_error, dir_chain, extra_bases) = safety.check_read_dir(&dir);
-    if block_error.is_some()
-        || guard.is_protected_file(&dir)
-        || dir_chain.iter().any(|hop| guard.is_protected_file(hop))
-    {
-        return None;
-    }
-    let canonical_dir = canonicalize(&dir).ok()?;
+    check_read_target_chain(&dir, &guard, &safety, path)?;
+    let Ok(canonical_dir) = canonicalize(&dir) else {
+        return Ok(None);
+    };
     if guard.is_protected_file(&canonical_dir)
-        || safety.is_resolved_entry_blocked_with(&canonical_dir, true, &extra_bases)
+        || safety.is_resolved_entry_blocked(&canonical_dir, true)
     {
-        return None;
+        return Err(ToolError::ExecutionFailed(format!(
+            "Access denied: '{}' resolves to a protected directory",
+            dir.display()
+        )));
     }
-    let entries = std::fs::read_dir(&canonical_dir).ok()?;
-    let (first, total, dirs) =
-        collect_listing_entries(entries, &canonical_dir, &extra_bases, &guard, &safety);
+    let Ok(entries) = std::fs::read_dir(&canonical_dir) else {
+        return Ok(None);
+    };
+    let (first, total, dirs) = collect_listing_entries(entries, &canonical_dir, &guard, &safety);
     let mut listing = format!(
         "{}: {total} entries ({dirs} dirs, {} other). size  mtime  name",
         escape_listing_text(&dir.display().to_string()),
@@ -350,7 +346,7 @@ fn local_directory_listing_with(
             Some((std::fs::symlink_metadata(&path).ok()?, name, path))
         });
     format_listing_body(&mut listing, stated, total);
-    Some(listing)
+    Ok(Some(listing))
 }
 
 /// The window of at most `page` lines starting `n` lines from the end.
@@ -426,6 +422,40 @@ fn check_read_path_access(path: &str, is_local: bool) -> Result<String, ToolErro
     check_read_path_access_for(path, is_local, cfg!(windows))
 }
 
+fn resolve_local_read_path(
+    raw: &Path,
+    path: &str,
+    windows: bool,
+    guard: &CredentialGuard,
+    safety: &hermes_config::file_safety::ReadSafetyGuard,
+) -> Result<String, ToolError> {
+    let mapped = hermes_config::file_safety::canonical_local_io_path_for(raw, windows);
+    if mapped != raw {
+        check_read_target_chain(&mapped, guard, safety, path)?;
+    }
+    let resolved = if windows
+        && matches!(
+            mapped.to_string_lossy().as_bytes(),
+            [l, b':', b'\\' | b'/', ..] if l.is_ascii_alphabetic()
+        ) {
+        mapped.clone()
+    } else {
+        crate::credential_guard::local_write_path(&mapped).ok_or_else(|| {
+            ToolError::ExecutionFailed(format!(
+                "Access denied: '{path}' cannot be verified across home directories"
+            ))
+        })?
+    };
+    let resolved_io = hermes_config::file_safety::canonical_local_io_path_for(&resolved, windows);
+    if resolved != mapped {
+        check_read_target_chain(&resolved, guard, safety, path)?;
+    }
+    if resolved_io != resolved && resolved_io != mapped {
+        check_read_target_chain(&resolved_io, guard, safety, path)?;
+    }
+    Ok(resolved_io.to_string_lossy().into_owned())
+}
+
 fn check_read_path_access_for(
     path: &str,
     is_local: bool,
@@ -436,32 +466,11 @@ fn check_read_path_access_for(
     let raw = Path::new(path);
     check_read_target_chain(raw, &guard, &safety, path)?;
     if is_local {
-        let mapped = hermes_config::file_safety::canonical_local_io_path_for(raw, windows);
-        if mapped != raw {
-            check_read_target_chain(&mapped, &guard, &safety, path)?;
-        }
-        let Some(resolved) = crate::credential_guard::local_write_path(&mapped) else {
-            return Err(ToolError::ExecutionFailed(format!(
-                "Access denied: '{path}' cannot be verified across home directories"
-            )));
-        };
-        let resolved_io =
-            hermes_config::file_safety::canonical_local_io_path_for(&resolved, windows);
-        if resolved != mapped {
-            check_read_target_chain(&resolved, &guard, &safety, path)?;
-        }
-        if resolved_io != resolved && resolved_io != mapped {
-            check_read_target_chain(&resolved_io, &guard, &safety, path)?;
-        }
-        let effective = if resolved_io != resolved {
-            &resolved_io
-        } else {
-            &mapped
-        };
-        return Ok(effective.to_string_lossy().into_owned());
+        return resolve_local_read_path(raw, path, windows, &guard, &safety);
     }
     if let Some(expanded) = expand_user_path(path) {
         check_read_target_chain(&expanded, &guard, &safety, path)?;
+        return Ok(expanded.to_string_lossy().into_owned());
     }
     Ok(path.to_owned())
 }
@@ -524,11 +533,21 @@ impl ReadFileHandler {
         })?;
         Ok(lines.join("\n"))
     }
-}
+    async fn run_local_listing(
+        effective_path: &str,
+        lister: impl FnOnce(&str) -> Result<Option<String>, ToolError> + Send + 'static,
+    ) -> Result<Option<String>, ToolError> {
+        let local_path = effective_path.to_owned();
+        tokio::task::spawn_blocking(move || lister(&local_path))
+            .await
+            .unwrap_or_else(|e| Err(ToolError::ExecutionFailed(e.to_string())))
+    }
 
-#[async_trait]
-impl ToolHandler for ReadFileHandler {
-    async fn execute(&self, params: Value) -> Result<String, ToolError> {
+    async fn execute_with(
+        &self,
+        params: Value,
+        lister: impl FnOnce(&str) -> Result<Option<String>, ToolError> + Send + 'static,
+    ) -> Result<String, ToolError> {
         let path = params
             .get("path")
             .and_then(|v| v.as_str())
@@ -536,10 +555,7 @@ impl ToolHandler for ReadFileHandler {
         let is_local = crate::terminal_requirements::non_local_terminal_backend().is_none();
         let effective_path = check_read_path_access(path, is_local)?;
         if is_local {
-            let local_path = effective_path.clone();
-            if let Ok(Some(listing)) =
-                tokio::task::spawn_blocking(move || local_directory_listing(&local_path)).await
-            {
+            if let Some(listing) = Self::run_local_listing(&effective_path, lister).await? {
                 return Ok(listing);
             }
         }
@@ -573,6 +589,13 @@ impl ToolHandler for ReadFileHandler {
             crate::file_state::note_read(&params, &file, offset, limit, &content).await;
         }
         Ok(content)
+    }
+}
+
+#[async_trait]
+impl ToolHandler for ReadFileHandler {
+    async fn execute(&self, params: Value) -> Result<String, ToolError> {
+        self.execute_with(params, local_directory_listing).await
     }
 
     fn schema(&self) -> ToolSchema {

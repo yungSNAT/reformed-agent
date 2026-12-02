@@ -12,8 +12,13 @@ struct SpyInstallFs {
 
 #[cfg(unix)]
 impl InstallFs for SpyInstallFs {
-    fn resolve_chain(&mut self, path: &Path, windows: bool) -> (Vec<PathBuf>, bool) {
-        self.real.resolve_chain(path, windows)
+    fn resolve_chain_budgeted(
+        &mut self,
+        path: &Path,
+        windows: bool,
+        budget: &mut ChainBudget,
+    ) -> (Vec<PathBuf>, bool) {
+        self.real.resolve_chain_budgeted(path, windows, budget)
     }
 
     fn read_dir(&mut self, dir: &Path) -> std::io::Result<Vec<ProfileDirEntry>> {
@@ -192,10 +197,13 @@ fn chmod_execute_only_and_unlistable_profiles_still_protect_sibling_credentials(
 
     for guard in [&guard_0111, &guard_0444] {
         assert_unreadable_direct_and_escaped_denied(guard, &tree);
-        assert_unreadable_non_credential_allowed(guard, &tree);
-        assert_unreadable_nested_checks(guard, &tree);
-        assert_unreadable_dir_and_entry_checks(guard, &tree);
+        assert_unreadable_nested_and_entry_checks(guard, &tree);
     }
+    let clean_guard = ReadSafetyGuard::for_home(&tree.active, false, false);
+    assert_eq!(
+        clean_guard.read_block_error(&tree.unrelated.join("public.txt")),
+        None
+    );
 }
 
 #[cfg(unix)]
@@ -207,86 +215,64 @@ fn assert_perm_denied(guard: &ReadSafetyGuard, path: &Path, expected: &str) {
 }
 
 #[cfg(unix)]
-fn assert_unreadable_direct_and_escaped_denied(guard: &ReadSafetyGuard, tree: &PermTree) {
-    for base in ["sibling", "sym-sibling"] {
-        for rel in ["auth.json", "mcp_auth.json", "auth/tokens.json"] {
-            assert_perm_denied(
-                guard,
-                &tree.profiles.join(base).join(rel),
-                "credential store",
-            );
-        }
-    }
-    for rel in [
-        "auth.json",
-        "mcp_auth.json",
-        "hub_token",
-        "vault/secret.txt",
-        "vault",
-        "auth/tokens.json",
-    ] {
-        assert_perm_denied(guard, &tree.linked_target.join(rel), "credential store");
-        if rel != "vault" {
-            for escaped in [
-                "sym-sibling/../linked-profile",
-                "sym-sibling/./../linked-profile",
-            ] {
-                assert_perm_denied(
-                    guard,
-                    &tree.profiles.join(escaped).join(rel),
-                    "credential store",
-                );
-            }
-        }
-    }
-    // Fail-closed: unreadable profiles/ hides external symlink targets, so
-    // credential names anywhere on disk stay denied whilst notes stay readable.
-    assert_perm_denied(
-        guard,
-        &tree.profiles.join("sym-sibling/../unrelated/auth.json"),
-        "credential store",
+fn assert_incomplete_denied(guard: &ReadSafetyGuard, path: &Path) {
+    let err = guard
+        .read_block_error(path)
+        .unwrap_or_else(|| panic!("{} must fail closed", path.display()));
+    assert!(
+        err.contains("profiles") && err.contains("incomplete"),
+        "{}: {err}",
+        path.display()
     );
-    assert_perm_denied(guard, &tree.unrelated.join("auth.json"), "credential store");
 }
 
 #[cfg(unix)]
-fn assert_unreadable_non_credential_allowed(guard: &ReadSafetyGuard, tree: &PermTree) {
-    for allowed in [
-        tree.profiles.join("sibling/notes.txt"),
-        tree.profiles.join("sym-sibling/notes.txt"),
+fn assert_unreadable_direct_and_escaped_denied(guard: &ReadSafetyGuard, tree: &PermTree) {
+    assert_perm_denied(guard, &tree.active.join("auth.json"), "credential store");
+    for base in ["sibling", "sym-sibling"] {
+        for rel in [
+            "auth.json",
+            "mcp_auth.json",
+            "auth/tokens.json",
+            "notes.txt",
+        ] {
+            assert_incomplete_denied(guard, &tree.profiles.join(base).join(rel));
+        }
+    }
+    for path in [
+        tree.linked_target.join("auth.json"),
+        tree.linked_target.join("mcp_auth.json"),
+        tree.linked_target.join("hub_token"),
+        tree.linked_target.join("vault/secret.txt"),
+        tree.linked_target.join("vault"),
         tree.linked_target.join("notes.txt"),
-        tree.unrelated.join("public.txt"),
         tree.profiles
-            .join("sym-sibling/../linked-profile/notes.txt"),
+            .join("sym-sibling/../linked-profile/vault/secret.txt"),
+        tree.profiles
+            .join("sym-sibling/./../linked-profile/notes.txt"),
         tree.profiles.join("sym-sibling/../unrelated/public.txt"),
-        tree.nested_sibling
-            .join("platforms/../sibling-platforms-target/notes.txt"),
-        tree.nested_sibling
-            .join("notes-link/../sibling-notes-target/ok.txt"),
-        tree.nested_sibling.join("vault/../unrelated/public.txt"),
+        tree.unrelated.join("auth.json"),
+        tree.unrelated.join("public.txt"),
     ] {
-        assert_eq!(
-            guard.read_block_error(&allowed),
-            None,
-            "{} must stay readable",
-            allowed.display()
-        );
+        assert_incomplete_denied(guard, &path);
     }
 }
 
 #[cfg(unix)]
-fn assert_unreadable_nested_checks(guard: &ReadSafetyGuard, tree: &PermTree) {
+fn assert_unreadable_nested_and_entry_checks(guard: &ReadSafetyGuard, tree: &PermTree) {
+    assert_incomplete_denied(
+        guard,
+        &tree
+            .nested_sibling
+            .join("vault/../sibling-vault-target/secret.txt"),
+    );
+    assert_incomplete_denied(
+        guard,
+        &tree
+            .nested_sibling
+            .join("notes-link/../sibling-notes-target/ok.txt"),
+    );
     for (path, expected) in [
-        (
-            tree.nested_sibling
-                .join("vault/../sibling-vault-target/secret.txt"),
-            "credential store",
-        ),
-        (
-            tree.nested_sibling
-                .join("platforms/../sibling-platforms-target/pairing/secret.txt"),
-            "credential store",
-        ),
         (
             tree.profiles.join("nt-sibling/../public.txt"),
             "NT or device namespace",
@@ -307,36 +293,15 @@ fn assert_unreadable_nested_checks(guard: &ReadSafetyGuard, tree: &PermTree) {
     ] {
         assert_perm_denied(guard, &path, expected);
     }
-}
-
-#[cfg(unix)]
-fn assert_unreadable_dir_and_entry_checks(guard: &ReadSafetyGuard, tree: &PermTree) {
-    let (dir_err, _, empty_bases) = guard.check_read_dir(&tree.profiles.join("sym-sibling/vault"));
-    assert!(dir_err.is_some_and(|e| e.contains("credential store")));
-    assert!(empty_bases.is_empty());
-    let (sym_dir_err, _, sym_bases) = guard.check_read_dir(&tree.profiles.join("sym-sibling/."));
-    assert_eq!(sym_dir_err, None);
     for (entry, is_dir) in [
         (tree.canonical_linked.join("auth.json"), false),
-        (tree.canonical_linked.join("mcp_auth.json"), false),
-        (tree.canonical_linked.join("hub_token"), false),
-        (tree.canonical_linked.join("vault/secret.txt"), false),
-        (tree.canonical_linked.join("vault"), true),
-        (tree.canonical_profiles.join("sibling/auth.json"), false),
+        (tree.canonical_linked.join("notes.txt"), false),
+        (tree.canonical_profiles.join("sibling/notes.txt"), false),
+        (tree.canonical_profiles.join("sibling"), true),
+        (tree.unrelated.join("public.txt"), false),
     ] {
-        assert!(guard.is_resolved_entry_blocked_with(&entry, is_dir, &sym_bases));
         assert!(guard.is_resolved_entry_blocked(&entry, is_dir));
     }
-    assert!(!guard.is_resolved_entry_blocked_with(
-        &tree.canonical_linked.join("notes.txt"),
-        false,
-        &sym_bases
-    ));
-    assert!(!guard.is_resolved_entry_blocked(&tree.canonical_linked.join("notes.txt"), false));
-    assert!(
-        !guard.is_resolved_entry_blocked(&tree.canonical_profiles.join("sibling/notes.txt"), false)
-    );
-    assert!(!guard.is_resolved_entry_blocked(&tree.canonical_profiles.join("sibling"), true));
 }
 
 #[cfg(unix)]
@@ -384,7 +349,10 @@ fn unreadable_profile_shared_hop_budget_allows_40_and_blocks_over_64() {
     if !unlistable {
         return;
     }
-    assert_eq!(guard.read_block_error(&hop.join("notes.txt")), None);
+    let incomplete_err = guard
+        .read_block_error(&hop.join("notes.txt"))
+        .expect("incomplete profiles must fail closed");
+    assert!(incomplete_err.contains("incomplete"), "{incomplete_err}");
 
     let mut vault_hop = real_vault;
     for idx in 0..30 {
@@ -394,7 +362,7 @@ fn unreadable_profile_shared_hop_budget_allows_40_and_blocks_over_64() {
     }
     std::os::unix::fs::symlink(&vault_hop, linked.join("vault")).expect("linked vault");
     let err = guard
-        .read_block_error(&hop.join("notes.txt"))
-        .expect("40 + 30 symlinks across request must hit 64-hop limit");
+        .read_block_error(&hop.join("vault").join("secret.txt"))
+        .expect("40 + 30 symlinks must hit 64-hop limit before incomplete error");
     assert!(err.contains("symlink resolution limit"), "{err}");
 }

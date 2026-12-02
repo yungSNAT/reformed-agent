@@ -182,7 +182,7 @@ fn refuses_computername_subdomain_spoofs_and_allows_exact_domain_and_loopback() 
             fold_case: true,
             hub_bases: vec![],
             credential_bases: vec![r"c:\users\me\auth.json".into()],
-            unreadable_profile_roots: vec![],
+            incomplete_profiles_error: None,
         };
         for admin in [
             r"\\127.0.0.1\C$\Users\me\auth.json",
@@ -252,7 +252,7 @@ fn refuses_loopback_unc_canonical_entries_and_remote_unc_paths() {
         fold_case: true,
         hub_bases: vec![r"c:\home\.hermes\skills\.hub".into()],
         credential_bases: vec![r"c:\home\.hermes\auth.json".into()],
-        unreadable_profile_roots: vec![],
+        incomplete_profiles_error: None,
     };
     assert!(
         guard.is_resolved_entry_blocked(Path::new(r"\\localhost\C$\home\.hermes\auth.json"), false)
@@ -282,7 +282,7 @@ fn refuses_loopback_unc_canonical_entries_and_remote_unc_paths() {
         fold_case: false,
         hub_bases: vec![],
         credential_bases: vec!["/home/.hermes/vault".into()],
-        unreadable_profile_roots: vec![],
+        incomplete_profiles_error: None,
     };
     assert!(
         unix_guard.is_resolved_entry_blocked(Path::new("/home/.hermes/vault/secret.txt"), false)

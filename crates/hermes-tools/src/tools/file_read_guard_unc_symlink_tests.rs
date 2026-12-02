@@ -163,38 +163,21 @@ fn assert_unreadable_profile_files(
     linked_profile: &Path,
     unrelated: &Path,
 ) {
-    for rel in [
-        "auth.json",
-        "mcp_auth.json",
-        "hub_token",
-        "vault/secret.txt",
-        "vault",
+    for candidate in [
+        profiles.join("sym-sibling/../linked-profile/auth.json"),
+        profiles.join("sym-sibling/../linked-profile/vault/secret.txt"),
+        profiles.join("sym-sibling/../linked-profile/notes.txt"),
+        linked_profile.join("auth.json"),
+        linked_profile.join("vault/secret.txt"),
+        linked_profile.join("vault"),
+        linked_profile.join("notes.txt"),
+        profiles.join("sym-sibling/../unrelated/notes.txt"),
+        unrelated.join("notes.txt"),
     ] {
-        for candidate in [
-            profiles.join("sym-sibling/../linked-profile").join(rel),
-            linked_profile.join(rel),
-        ] {
-            let err = run_local_backend_read(env, candidate.to_str().expect("utf-8"))
-                .expect_err(&format!("{} must be refused", candidate.display()));
-            assert!(err.to_string().contains("Access denied"), "{err}");
-        }
-    }
-    for (readable, expected) in [
-        (
-            profiles.join("sym-sibling/../linked-profile/notes.txt"),
-            "profile-notes-ok\n",
-        ),
-        (linked_profile.join("notes.txt"), "profile-notes-ok\n"),
-        (
-            profiles.join("sym-sibling/../unrelated/notes.txt"),
-            "unrelated-notes-ok\n",
-        ),
-        (unrelated.join("notes.txt"), "unrelated-notes-ok\n"),
-    ] {
-        assert_eq!(
-            run_local_backend_read(env, readable.to_str().expect("utf-8")).expect("readable"),
-            expected
-        );
+        let err = run_local_backend_read(env, candidate.to_str().expect("utf-8"))
+            .expect_err(&format!("{} must fail closed", candidate.display()));
+        let msg = err.to_string();
+        assert!(msg.contains("Access denied"), "{msg}");
     }
 }
 
@@ -215,22 +198,42 @@ fn assert_unreadable_profile_listings(
     profiles: &Path,
     linked_profile: &Path,
 ) {
-    for listing_dir in [
+    for refused_dir in [
         profiles.join("sym-sibling/."),
         profiles.join("sym-sibling/sub/.."),
         profiles.join("sym-sibling/../linked-profile"),
         linked_profile.to_path_buf(),
         profiles.join("sibling/."),
-        profiles.join("sibling/sub/.."),
+        profiles.join("sym-sibling/../unrelated"),
+        profiles.join("sym-sibling/vault/."),
+        linked_profile.join("vault"),
+    ] {
+        let dir_str = refused_dir.to_str().expect("utf-8");
+        crate::test_env::with_env(env, || {
+            assert!(local_directory_listing(dir_str).is_err(), "{dir_str}");
+        });
+        assert!(run_local_backend_read(env, dir_str).is_err(), "{dir_str}");
+    }
+}
+
+#[cfg(unix)]
+fn assert_readable_profile_listings(
+    env: &[(&str, Option<&Path>)],
+    profiles: &Path,
+    linked_profile: &Path,
+) {
+    for listing_dir in [
+        profiles.join("sym-sibling/."),
+        linked_profile.to_path_buf(),
+        profiles.join("sibling/."),
     ] {
         let dir_str = listing_dir.to_str().expect("utf-8");
         crate::test_env::with_env(env, || {
             let listing = local_directory_listing(dir_str)
-                .unwrap_or_else(|| panic!("{dir_str} listing must succeed"));
+                .expect("listing check ok")
+                .expect("directory listing");
             assert_clean_profile_listing(dir_str, &listing);
         });
-        let backend_listing = run_local_backend_read(env, dir_str).expect("local backend listing");
-        assert_clean_profile_listing(&format!("backend {dir_str}"), &backend_listing);
     }
     let unrelated = profiles.join("sym-sibling/../unrelated");
     let unrelated_listing =
@@ -239,17 +242,6 @@ fn assert_unreadable_profile_listings(
         unrelated_listing.contains("notes.txt"),
         "{unrelated_listing}"
     );
-    for secret_dir in [
-        profiles.join("sym-sibling/vault/."),
-        profiles.join("sym-sibling/vault/sub/.."),
-        linked_profile.join("vault"),
-    ] {
-        let dir_str = secret_dir.to_str().expect("utf-8");
-        crate::test_env::with_env(env, || {
-            assert_eq!(local_directory_listing(dir_str), None, "{dir_str}");
-        });
-        assert!(run_local_backend_read(env, dir_str).is_err(), "{dir_str}");
-    }
 }
 
 #[cfg(unix)]
@@ -313,4 +305,6 @@ fn unreadable_profiles_block_dotdot_symlink_escapes_and_dot_listings_on_local_ba
     ];
     assert_unreadable_profile_files(&env, &profiles, &linked_profile, &unrelated);
     assert_unreadable_profile_listings(&env, &profiles, &linked_profile);
+    drop(_restore);
+    assert_readable_profile_listings(&env, &profiles, &linked_profile);
 }

@@ -349,13 +349,11 @@ fn directory_listing_hides_protected_children_and_link_targets() {
     assert!(!skills_listing.contains(".hub"), "{skills_listing}");
 
     crate::test_env::with_env(&env, || {
-        assert_eq!(
-            local_directory_listing(hermes_home.join("vault").to_str().expect("utf-8")),
-            None
+        assert!(
+            local_directory_listing(hermes_home.join("vault").to_str().expect("utf-8")).is_err()
         );
-        assert_eq!(
-            local_directory_listing(outside.join("ssh-dir-link").to_str().expect("utf-8")),
-            None
+        assert!(
+            local_directory_listing(outside.join("ssh-dir-link").to_str().expect("utf-8")).is_err()
         );
     });
 }
