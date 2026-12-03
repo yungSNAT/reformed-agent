@@ -482,7 +482,15 @@ mod linux_mount_tests {
             )
             .unwrap();
 
-            assert!(allow_system_path_with(&ruleset, &repo, 1, 1, &r.refused, None).is_none());
+            assert!(allow_system_path_with(
+                &ruleset,
+                &repo,
+                rustix::fs::FileType::Directory,
+                1,
+                &r.refused,
+                None
+            )
+            .is_none());
             assert!(check_repo_sandbox_isolation_with(&pinned, &r.refused, None).is_none());
 
             let mounts = read_self_mountinfo().unwrap();

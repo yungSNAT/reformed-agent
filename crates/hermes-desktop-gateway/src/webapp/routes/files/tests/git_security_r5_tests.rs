@@ -37,6 +37,8 @@ mod linux_r5_tests {
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
+    use rustix::fs::FileType;
+
     use super::super::super::fs::open_dir_walk;
     use super::super::super::git::{open_repo, repo_dir};
     use super::super::super::git_mount::{
@@ -44,26 +46,14 @@ mod linux_r5_tests {
     };
     use super::super::super::git_sandbox::resolve_git_binary;
     use super::super::super::git_sandbox_linux::{
-        allow_system_path_with, create_ruleset_for_abi, dir_shares_device, elf_deps,
-        hardlinked_refused_file_ids, landlock_abi, multiarch, musl_path_file, runtime_files,
-        ElfDeps,
+        allow_system_path_with, create_ruleset_for_abi, elf_deps, hardlinked_refused_file_ids,
+        landlock_abi, multiarch, musl_path_file, runtime_files, ElfDeps,
     };
     use super::super::super::git_validate::discover_repo_with_mounts;
     use super::super::super::git_walk::dir_clean_of_refused_files;
     use super::super::super::roots::RefusedEntry;
     use super::super::{at, roots, tree};
     use super::init_r5_repo;
-
-    /// The mountinfo device of the mount covering `path`. On btrfs it differs from `st_dev`, and
-    /// a submount whose device is a refused file's `st_dev` is refused as a possible alias.
-    fn covering_mount_dev(path: &std::path::Path, mounts: &[MountInfo]) -> u64 {
-        mounts
-            .iter()
-            .filter(|m| path.starts_with(&m.mount_point))
-            .max_by_key(|m| m.mount_point.as_os_str().len())
-            .unwrap()
-            .dev
-    }
 
     fn mi(mount_id: u64, parent_id: u64, dev: u64, root: PathBuf, mp: PathBuf) -> MountInfo {
         MountInfo {
@@ -326,71 +316,19 @@ mod linux_r5_tests {
     }
 
     #[test]
-    fn dir_shares_device_compares_submount_st_dev_and_fails_closed() {
+    fn allow_system_path_with_grants_only_the_expected_file_type() {
         let t = tree();
-        let real = t.outside.clone();
-        let sub = real.join("sub");
-        std::fs::create_dir(&sub).unwrap();
-        let sub_dev = i128::from(std::fs::metadata(&sub).unwrap().dev());
-        let other_dev = sub_dev + 1;
-        // No real device: only the mount point's `st_dev` can match, as on btrfs.
-        let no_dev = u64::MAX;
-        let elsewhere = mi(
-            1,
-            0,
-            no_dev,
-            PathBuf::from("/"),
-            PathBuf::from("/nonexistent"),
-        );
-        let at_sub = mi(2, 0, no_dev, PathBuf::from("/"), sub.clone());
-        let at_missing = mi(3, 0, no_dev, PathBuf::from("/"), real.join("missing"));
-        let shares = |dev: i128, mounts: &[MountInfo]| {
-            dir_shares_device(&real, other_dev + 1, &[(dev, 1)], Some(mounts))
-        };
-        assert!(shares(sub_dev, &[elsewhere.clone(), at_sub.clone()]));
-        assert!(!shares(other_dev, &[elsewhere.clone(), at_sub]));
-        assert!(shares(other_dev, &[elsewhere.clone(), at_missing]));
-        assert!(!shares(other_dev, &[elsewhere]));
-    }
-
-    #[test]
-    fn allow_system_path_with_refuses_a_dir_given_no_dir_access() {
-        let fd: std::os::fd::OwnedFd = std::fs::File::open("/dev/null").unwrap().into();
-        let dir = std::path::Path::new("/usr");
-        assert!(allow_system_path_with(&fd, dir, 0, 1, &[], None).is_none());
-    }
-
-    #[test]
-    fn allow_system_path_with_reads_mounts_when_the_dir_is_on_another_device() {
-        let abi = landlock_abi();
-        let shm = tempfile::tempdir_in("/dev/shm").ok().filter(|_| abi >= 1);
-        if let Some(shm) = shm {
-            let t = tree();
-            let ruleset = setup_ruleset(&t, abi).unwrap();
-            let secret = t.outside.join("secret.txt");
-            std::fs::hard_link(&secret, t.outside.join("other.txt")).unwrap();
-            let secret_dev = std::fs::metadata(&secret).unwrap().dev();
-            let dir = std::fs::canonicalize(shm.path()).unwrap();
-            if std::fs::metadata(&dir).unwrap().dev() != secret_dev {
-                std::fs::write(dir.join("first"), "").unwrap();
-                let linked = RefusedEntry::from_existing(secret);
-                let mut mounts = read_self_mountinfo().unwrap();
-                mounts.push(mi(
-                    999,
-                    1,
-                    covering_mount_dev(&linked.path, &mounts),
-                    PathBuf::from("/unrelated_subroot"),
-                    dir.join("first"),
-                ));
-                assert!(allow_system_path_with(
-                    &ruleset,
-                    &dir,
-                    1,
-                    1,
-                    std::slice::from_ref(&linked),
-                    Some(&mounts),
-                )
-                .is_some());
+        let ruleset = setup_ruleset(&t, landlock_abi()).unwrap();
+        let types = [
+            FileType::Directory,
+            FileType::RegularFile,
+            FileType::CharacterDevice,
+        ];
+        for (path, want) in ["/usr", "/etc/passwd", "/dev/null"].into_iter().zip(types) {
+            for ty in types {
+                let path = std::path::Path::new(path);
+                let granted = allow_system_path_with(&ruleset, path, ty, 1, &[], None);
+                assert_eq!(granted.is_some(), ty == want, "{path:?} as {ty:?}");
             }
         }
     }
@@ -431,7 +369,7 @@ mod linux_r5_tests {
             assert!(allow_system_path_with(
                 &ruleset,
                 &runtime_dir,
-                1,
+                FileType::Directory,
                 1,
                 std::slice::from_ref(&linked),
                 Some(&mounts),
@@ -443,46 +381,12 @@ mod linux_r5_tests {
             assert!(allow_system_path_with(
                 &ruleset,
                 &runtime_dir,
-                1,
+                FileType::Directory,
                 1,
                 std::slice::from_ref(&linked),
                 Some(&mounts),
             )
             .is_some());
-        }
-    }
-
-    #[test]
-    fn allow_system_path_with_checks_submount_device() {
-        let abi = landlock_abi();
-        if abi >= 1 {
-            let t = tree();
-            let ruleset = setup_ruleset(&t, abi).unwrap();
-            let secret = t.outside.join("secret.txt");
-            std::fs::hard_link(&secret, t.outside.join("other.txt")).unwrap();
-            let linked = RefusedEntry::from_existing(secret.clone());
-            let mounts = read_self_mountinfo().unwrap();
-
-            let ld_conf_d = std::path::Path::new("/etc/ld.so.conf.d");
-            if let Some(Ok(first)) = std::fs::read_dir(ld_conf_d).ok().and_then(|mut d| d.next()) {
-                let mut sub_match = mounts.clone();
-                sub_match.push(mi(
-                    999,
-                    1,
-                    covering_mount_dev(&secret, &mounts),
-                    PathBuf::from("/unrelated_subroot"),
-                    first.path(),
-                ));
-                assert!(allow_system_path_with(
-                    &ruleset,
-                    ld_conf_d,
-                    1,
-                    1,
-                    std::slice::from_ref(&linked),
-                    Some(&sub_match),
-                )
-                .is_some());
-            }
         }
     }
 
@@ -503,7 +407,7 @@ mod linux_r5_tests {
             let res_opaque = allow_system_path_with(
                 &ruleset,
                 &opaque,
-                1,
+                FileType::Directory,
                 1,
                 std::slice::from_ref(&linked),
                 Some(&mounts),

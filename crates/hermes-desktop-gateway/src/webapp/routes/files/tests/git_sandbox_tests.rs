@@ -9,6 +9,8 @@ use std::process::Command;
 use std::time::Duration;
 
 use hermes_core::git::{GitRead, LazyFetchGuard};
+#[cfg(target_os = "linux")]
+use rustix::fs::FileType;
 
 use super::super::git::{
     open_repo, repo_dir, untracked_lines_pinned, untracked_lines_with, walk_entries,
@@ -255,11 +257,12 @@ fn linux_landlock_ruleset_handles_invalid_access_libexec_and_worktrees() {
     assert!(create_ruleset_for_abi(&fake_bin, &pinned, landlock_abi(), &nested_refused).is_none());
     let ruleset = create_ruleset_with_access(&fake_bin, &pinned, LANDLOCK_HANDLED_FS_V1)
         .expect("landlock v1 available or kernel skipped");
-    assert!(allow_system_path(&ruleset, &t.root.join("missing"), 1, 1, &r.refused).is_some());
-    assert!(allow_system_path(&ruleset, &fake_bin.join("child"), 1, 1, &r.refused).is_some());
-    assert!(allow_system_path(&ruleset, Path::new("bad\0path"), 1, 1, &r.refused).is_none());
+    let file = FileType::RegularFile;
+    assert!(allow_system_path(&ruleset, &t.root.join("missing"), file, 1, &r.refused).is_some());
+    assert!(allow_system_path(&ruleset, &fake_bin.join("child"), file, 1, &r.refused).is_some());
+    assert!(allow_system_path(&ruleset, Path::new("bad\0path"), file, 1, &r.refused).is_none());
     let ancestor_refused = [RefusedEntry::from_existing(fake_prefix.clone())];
-    assert!(allow_system_path(&ruleset, &fake_bin, 1, 1, &ancestor_refused).is_none());
+    assert!(allow_system_path(&ruleset, &fake_bin, file, 1, &ancestor_refused).is_none());
 }
 
 #[cfg(target_os = "linux")]
@@ -308,6 +311,17 @@ fn linux_allow_runtime_paths_covers_errors() {
             nul,
             bin_refused.as_slice(),
         ),
+        // A runtime file that is not a regular file, a git binary that is a directory and a
+        // /dev/null that is not a character device are each refused.
+        (
+            &ruleset,
+            fake_bin.as_path(),
+            &[PathBuf::from("/dev/null")],
+            nul,
+            &[],
+        ),
+        (&ruleset, Path::new("/usr"), &[], nul, &[]),
+        (&ruleset, fake_bin.as_path(), &[], fake_bin.as_path(), &[]),
     ];
     for (fd, git, sys, dev_null, refused) in cases {
         assert!(allow_runtime_paths_with(fd, git, sys, dev_null, urand, refused).is_none());
@@ -383,7 +397,7 @@ fn landlock_child_runs_git_under_the_ruleset(git_bin: &Path) {
         .as_deref()
         .and_then(|p| Path::new(p).parent().filter(|d| d.is_dir()))
     {
-        let _ = allow_system_path(&ruleset, prof_dir, fs_mask, fs_mask, &[]);
+        let _ = allow_system_path(&ruleset, prof_dir, FileType::Directory, fs_mask, &[]);
     }
     let (top, git, common) = (
         pinned.top_fd.as_raw_fd(),

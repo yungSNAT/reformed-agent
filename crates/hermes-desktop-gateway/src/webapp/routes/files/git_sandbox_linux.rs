@@ -93,37 +93,11 @@ pub(crate) fn hardlinked_refused_file_ids(refused: &[RefusedEntry]) -> Vec<DevIn
         .collect()
 }
 
-pub(crate) fn dir_shares_device(
-    real: &Path,
-    dir_dev: i128,
-    hardlinks: &[DevIno],
-    mountinfo: Option<&[MountInfo]>,
-) -> bool {
-    hardlinks.iter().any(|(d, _)| *d == dir_dev)
-        || mountinfo.is_some_and(|mounts| {
-            mounts.iter().any(|m| {
-                if !same_root_prefix(&m.mount_point, real, false) {
-                    return false;
-                }
-                // On btrfs a mount's mountinfo device is not its files' `st_dev`, so the mount
-                // point's `st_dev` is compared too; a mount point that cannot be read is shared.
-                let st_dev = rustix::fs::statat(CWD, &m.mount_point, AtFlags::SYMLINK_NOFOLLOW)
-                    .ok()
-                    .map(|st| i128::from(st.st_dev));
-                let shared = |d: i128| d == i128::from(m.dev) || st_dev.is_none_or(|s| s == d);
-                hardlinks.iter().any(|(d, _)| shared(*d))
-            })
-        })
-}
-
-fn runtime_dir_clean(
-    real: &Path,
-    dir_dev: i128,
-    refused: &[RefusedEntry],
-    mountinfo: Option<&[MountInfo]>,
-) -> bool {
+/// Device numbers cannot show that a hard link is out of the tree (overlayfs reports a
+/// directory's and a file's devices differently), so the tree is always walked.
+fn runtime_dir_clean(real: &Path, refused: &[RefusedEntry]) -> bool {
     let hardlinks = hardlinked_refused_file_ids(refused);
-    if hardlinks.is_empty() || !dir_shares_device(real, dir_dev, &hardlinks, mountinfo) {
+    if hardlinks.is_empty() {
         return true;
     }
     let Ok(dir_fd) = open_dir_walk(real) else {
@@ -135,8 +109,8 @@ fn runtime_dir_clean(
 pub(crate) fn allow_system_path_with(
     ruleset: &OwnedFd,
     path: &Path,
-    dir_acc: u64,
-    file_acc: u64,
+    want: FileType,
+    access: u64,
     refused: &[RefusedEntry],
     mountinfo: Option<&[MountInfo]>,
 ) -> Option<()> {
@@ -146,17 +120,17 @@ pub(crate) fn allow_system_path_with(
         Err(_) => return None,
     };
     let st = rustix::fs::fstat(&fd).ok()?;
-    let is_dir = FileType::from_raw_mode(st.st_mode) == FileType::Directory;
+    let file_type = FileType::from_raw_mode(st.st_mode);
+    let is_dir = file_type == FileType::Directory;
     let real = fd_real_path(&fd)?;
-    // A caller that grants files only passes no directory access: a directory is refused.
-    if (is_dir && dir_acc == 0)
+    // Only the expected type is granted: anything swapped in after a caller's check is refused.
+    if file_type != want
         || runtime_path_overlaps_refused(path, &real, stat_id(&st), is_dir, refused)
         || mount_overlaps_refused(&real, is_dir, refused, mountinfo)
-        || (is_dir && !runtime_dir_clean(&real, i128::from(st.st_dev), refused, mountinfo))
+        || (is_dir && !runtime_dir_clean(&real, refused))
     {
         return None;
     }
-    let access = if is_dir { dir_acc } else { file_acc };
     add_landlock_fd(ruleset, &fd, access)
 }
 
@@ -164,12 +138,12 @@ pub(crate) fn allow_system_path_with(
 pub(crate) fn allow_system_path(
     ruleset: &OwnedFd,
     path: &Path,
-    dir_acc: u64,
-    file_acc: u64,
+    want: FileType,
+    access: u64,
     refused: &[RefusedEntry],
 ) -> Option<()> {
     let mounts = (!refused.is_empty()).then(read_self_mountinfo).flatten();
-    allow_system_path_with(ruleset, path, dir_acc, file_acc, refused, mounts.as_deref())
+    allow_system_path_with(ruleset, path, want, access, refused, mounts.as_deref())
 }
 
 /// The Debian multiarch tuple for a Rust `std::env::consts::ARCH` value.
@@ -181,7 +155,9 @@ pub(crate) fn multiarch(arch: &str, little_endian: bool) -> String {
 }
 
 /// Where an object's `DT_NEEDED` names are looked up, in order: its absolute search entries
-/// (`$ORIGIN` ones are skipped), then the default library directories.
+/// (`$ORIGIN` ones are skipped), then the default library directories. Only the object's own
+/// entries are used, though the loader also searches the `DT_RPATH` of the objects that loaded
+/// it: a library found only there is not granted, so git fails to start.
 fn lib_dirs(search: &[String]) -> Vec<PathBuf> {
     let tuple = multiarch(std::env::consts::ARCH, cfg!(target_endian = "little"));
     let defaults = [
@@ -363,7 +339,14 @@ fn allow_git_bin_paths(
 ) -> Option<()> {
     let dir_acc = ACCESS_READ_EXEC_DIR & fs_mask;
     let file_acc = ACCESS_READ_EXEC_FILE & fs_mask;
-    allow_system_path_with(ruleset, git_bin, dir_acc, file_acc, refused, mounts)?;
+    allow_system_path_with(
+        ruleset,
+        git_bin,
+        FileType::RegularFile,
+        file_acc,
+        refused,
+        mounts,
+    )?;
     for rel in ["libexec/git-core", "lib/git-core"] {
         if let Some(core) = git_bin
             .parent()
@@ -371,7 +354,14 @@ fn allow_git_bin_paths(
             .map(|prefix| prefix.join(rel))
             .filter(|dir| dir.is_dir())
         {
-            allow_system_path_with(ruleset, &core, dir_acc, file_acc, refused, mounts)?;
+            allow_system_path_with(
+                ruleset,
+                &core,
+                FileType::Directory,
+                dir_acc,
+                refused,
+                mounts,
+            )?;
         }
     }
     Some(())
@@ -389,14 +379,28 @@ pub(crate) fn allow_runtime_paths_masked(
     let mounts = (!refused.is_empty()).then(read_self_mountinfo).flatten();
     let file_acc = ACCESS_READ_EXEC_FILE & fs_mask;
     for sys in sys_paths {
-        allow_system_path_with(ruleset, sys, 0, file_acc, refused, mounts.as_deref())?;
+        allow_system_path_with(
+            ruleset,
+            sys,
+            FileType::RegularFile,
+            file_acc,
+            refused,
+            mounts.as_deref(),
+        )?;
     }
     allow_git_bin_paths(ruleset, git_bin, fs_mask, refused, mounts.as_deref())?;
     for (dev, access) in [
         (dev_null, ACCESS_DEV_NULL & fs_mask),
         (dev_urandom, ACCESS_READ_FILE & fs_mask),
     ] {
-        allow_system_path_with(ruleset, dev, access, access, refused, mounts.as_deref())?;
+        allow_system_path_with(
+            ruleset,
+            dev,
+            FileType::CharacterDevice,
+            access,
+            refused,
+            mounts.as_deref(),
+        )?;
     }
     Some(())
 }
