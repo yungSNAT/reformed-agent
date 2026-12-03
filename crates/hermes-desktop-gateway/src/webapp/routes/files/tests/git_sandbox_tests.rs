@@ -21,6 +21,8 @@ use super::super::git_sandbox::{
     syscall_ok, ChildGroup, SandboxedGit,
 };
 #[cfg(target_os = "linux")]
+use super::super::git_sandbox::resolve_git_binary;
+#[cfg(target_os = "linux")]
 use super::super::git_sandbox_linux::{
     allow_runtime_paths_with, allow_system_path, apply_landlock_child_fds,
     check_repo_sandbox_isolation, create_ruleset_for_abi, create_ruleset_with_access, landlock_abi,
@@ -346,6 +348,9 @@ fn assert_landlock_sandbox_blocks_truncate_and_net(repo: &Path, fs_mask: u64, ab
 #[cfg(target_os = "linux")]
 #[test]
 fn linux_landlock_child_subprocess_exercises_apply_landlock_child_fds() {
+    let Some(git_bin) = resolve_git_binary().filter(|_| landlock_abi() >= 1) else {
+        return;
+    };
     if std::env::var_os("HERMES_TEST_LANDLOCK_CHILD").is_none() {
         let exe = std::env::current_exe().unwrap();
         let status = Command::new(exe)
@@ -368,8 +373,8 @@ fn linux_landlock_child_subprocess_exercises_apply_landlock_child_fds() {
     let pinned = open_repo(&dir, &r.refused).unwrap();
     let abi = landlock_abi();
     let (ruleset, fs_mask) =
-        create_ruleset_for_abi(Path::new("/usr/bin/git"), &pinned, abi, &r.refused)
-            .expect("landlock available");
+        create_ruleset_for_abi(&git_bin, &pinned, abi, &r.refused).expect("landlock available");
+    let ld_so_conf = Path::new("/etc/ld.so.conf").exists();
     if let Some(prof_dir) = std::env::var_os("LLVM_PROFILE_FILE")
         .as_deref()
         .and_then(|p| Path::new(p).parent().filter(|d| d.is_dir()))
@@ -394,8 +399,34 @@ fn linux_landlock_child_subprocess_exercises_apply_landlock_child_fds() {
             "{outside}"
         );
     }
-    let err = std::fs::read("/etc/ld.so.conf").unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    let mut outside_files = vec!["/etc/passwd"];
+    if ld_so_conf {
+        outside_files.push("/etc/ld.so.conf");
+    }
+    for outside in outside_files {
+        let err = std::fs::read(outside).unwrap_err();
+        assert_eq!(
+            err.kind(),
+            std::io::ErrorKind::PermissionDenied,
+            "{outside}"
+        );
+    }
+    // The granted closure is enough for git itself to start and read the repository.
+    let mut cmd = Command::new(&git_bin);
+    apply_git_isolation(
+        &mut cmd,
+        LazyFetchGuard::NoPromisorRemote,
+        GitRead::LsFiles,
+        &BTreeSet::new(),
+    );
+    let out = cmd
+        .env("GIT_WORK_TREE", format!("/proc/self/fd/{top}"))
+        .env("GIT_DIR", format!("/proc/self/fd/{git}"))
+        .env("GIT_COMMON_DIR", format!("/proc/self/fd/{common}"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("src/main.rs"));
 }
 
 #[cfg(target_os = "linux")]

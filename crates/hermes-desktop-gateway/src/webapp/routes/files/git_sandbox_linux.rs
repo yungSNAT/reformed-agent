@@ -162,22 +162,45 @@ pub(crate) fn allow_system_path(
     allow_system_path_with(ruleset, path, dir_acc, file_acc, refused, mounts.as_deref())
 }
 
-/// Where a `DT_NEEDED` name without a slash is looked up, in order.
-const LIB_DIRS: [&str; 8] = [
-    "/lib/x86_64-linux-gnu",
-    "/usr/lib/x86_64-linux-gnu",
-    "/lib/aarch64-linux-gnu",
-    "/usr/lib/aarch64-linux-gnu",
-    "/lib64",
-    "/usr/lib64",
-    "/lib",
-    "/usr/lib",
-];
+/// The Debian multiarch tuple for a Rust `std::env::consts::ARCH` value.
+pub(crate) fn multiarch(arch: &str, little_endian: bool) -> String {
+    match (arch, little_endian) {
+        ("x86", _) => "i386-linux-gnu".into(),
+        ("arm", _) => "arm-linux-gnueabihf".into(),
+        ("powerpc64", true) => "powerpc64le-linux-gnu".into(),
+        _ => format!("{arch}-linux-gnu"),
+    }
+}
+
+/// Where an object's `DT_NEEDED` names are looked up, in order: its absolute `DT_RUNPATH` and
+/// `DT_RPATH` entries (`$ORIGIN` ones are skipped), then the default library directories.
+fn lib_dirs(search: &[String]) -> Vec<PathBuf> {
+    let tuple = multiarch(std::env::consts::ARCH, cfg!(target_endian = "little"));
+    let defaults = [
+        format!("/lib/{tuple}"),
+        format!("/usr/lib/{tuple}"),
+        "/lib64".into(),
+        "/usr/lib64".into(),
+        "/lib".into(),
+        "/usr/lib".into(),
+        "/usr/local/lib".into(),
+    ];
+    search
+        .iter()
+        .flat_map(|s| s.split(':'))
+        .filter(|dir| dir.starts_with('/') && !dir.contains('$'))
+        .map(String::from)
+        .chain(defaults)
+        .map(PathBuf::from)
+        .collect()
+}
 const PT_LOAD: u64 = 1;
 const PT_DYNAMIC: u64 = 2;
 const PT_INTERP: u64 = 3;
 const DT_NEEDED: u64 = 1;
 const DT_STRTAB: u64 = 5;
+const DT_RPATH: u64 = 15;
+const DT_RUNPATH: u64 = 29;
 
 fn le(img: &[u8], at: usize, n: usize) -> Option<u64> {
     let bytes = img.get(at..at.checked_add(n)?)?;
@@ -189,8 +212,17 @@ fn le(img: &[u8], at: usize, n: usize) -> Option<u64> {
     )
 }
 
-/// The loader (`PT_INTERP`) and `DT_NEEDED` names of a little-endian ELF64 image.
-pub(crate) fn elf_deps(img: &[u8]) -> Option<(Option<String>, Vec<String>)> {
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct ElfDeps {
+    /// The loader (`PT_INTERP`).
+    pub(crate) interp: Option<String>,
+    pub(crate) needed: Vec<String>,
+    /// The raw `DT_RUNPATH` and `DT_RPATH` strings.
+    pub(crate) search: Vec<String>,
+}
+
+/// The loader and dynamic dependencies of a little-endian ELF64 image.
+pub(crate) fn elf_deps(img: &[u8]) -> Option<ElfDeps> {
     if !img.starts_with(b"\x7fELF\x02\x01") {
         return None;
     }
@@ -217,7 +249,10 @@ pub(crate) fn elf_deps(img: &[u8]) -> Option<(Option<String>, Vec<String>)> {
         .find(|p| p[0] == PT_INTERP)
         .and_then(|p| cstr(p[1]));
     let Some(dynamic) = phdrs.iter().find(|p| p[0] == PT_DYNAMIC) else {
-        return Some((interp, Vec::new()));
+        return Some(ElfDeps {
+            interp,
+            ..ElfDeps::default()
+        });
     };
     let entries: Vec<(u64, u64)> = (0..dynamic[3] / 16)
         .map_while(|i| {
@@ -231,12 +266,25 @@ pub(crate) fn elf_deps(img: &[u8]) -> Option<(Option<String>, Vec<String>)> {
         .iter()
         .find(|p| p[0] == PT_LOAD && p[2] <= strtab && strtab - p[2] < p[3])?;
     let base = (strtab - load[2]).checked_add(load[1])?;
-    let needed = entries
-        .iter()
-        .filter(|e| e.0 == DT_NEEDED)
-        .filter_map(|e| cstr(base.checked_add(e.1)?))
-        .collect();
-    Some((interp, needed))
+    let strings = |tags: &[u64]| -> Vec<String> {
+        entries
+            .iter()
+            .filter(|e| tags.contains(&e.0))
+            .filter_map(|e| cstr(base.checked_add(e.1)?))
+            .collect()
+    };
+    Some(ElfDeps {
+        interp,
+        needed: strings(&[DT_NEEDED]),
+        search: strings(&[DT_RUNPATH, DT_RPATH]),
+    })
+}
+
+/// musl reads its search path from `/etc/ld-musl-<arch>.path`, named after its loader.
+pub(crate) fn musl_path_file(interp: &str) -> Option<PathBuf> {
+    let name = Path::new(interp).file_name()?.to_str()?;
+    let arch = name.strip_prefix("ld-musl-")?.strip_suffix(".so.1")?;
+    Some(PathBuf::from(format!("/etc/ld-musl-{arch}.path")))
 }
 
 /// The loader cache, the loader and every shared object `git_bin` loads: the sandbox grants
@@ -245,17 +293,43 @@ pub(crate) fn runtime_files(git_bin: &Path) -> Vec<PathBuf> {
     let mut files = vec![PathBuf::from("/etc/ld.so.cache")];
     let mut queue = vec![git_bin.to_path_buf()];
     while let Some(obj) = queue.pop() {
-        let Some((interp, needed)) = std::fs::read(&obj).ok().as_deref().and_then(elf_deps) else {
+        let Some(deps) = std::fs::read(&obj).ok().as_deref().and_then(elf_deps) else {
+            if obj == git_bin {
+                tracing::warn!(
+                    "{} is not a 64-bit little-endian ELF, so no library is granted",
+                    git_bin.display()
+                );
+            }
             continue;
         };
-        // `join` keeps an absolute name as it is.
-        let libs = needed.into_iter().filter_map(|name| {
-            LIB_DIRS
-                .iter()
-                .map(|dir| Path::new(dir).join(&name))
-                .find(|p| p.is_file())
-        });
-        for dep in interp.map(PathBuf::from).into_iter().chain(libs) {
+        let dirs = lib_dirs(&deps.search);
+        // A name with a slash is a path the loader opens as it is: never granted.
+        let libs = deps
+            .needed
+            .into_iter()
+            .filter(|name| !name.contains('/'))
+            .filter_map(|name| {
+                let lib = dirs.iter().map(|dir| dir.join(&name)).find(|p| p.is_file());
+                if lib.is_none() {
+                    tracing::warn!(
+                        "{name}, needed by {}, was not found: the sandboxed git may not start",
+                        obj.display()
+                    );
+                }
+                lib
+            });
+        let musl = deps
+            .interp
+            .as_deref()
+            .and_then(musl_path_file)
+            .filter(|p| p.is_file());
+        for dep in deps
+            .interp
+            .map(PathBuf::from)
+            .into_iter()
+            .chain(musl)
+            .chain(libs)
+        {
             if !files.contains(&dep) {
                 files.push(dep.clone());
                 queue.push(dep);

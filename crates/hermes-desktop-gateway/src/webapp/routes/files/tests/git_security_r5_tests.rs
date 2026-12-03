@@ -44,7 +44,7 @@ mod linux_r5_tests {
     };
     use super::super::super::git_sandbox_linux::{
         allow_system_path_with, create_ruleset_for_abi, elf_deps, hardlinked_refused_file_ids,
-        landlock_abi, runtime_files,
+        landlock_abi, multiarch, musl_path_file, runtime_files, ElfDeps,
     };
     use super::super::super::git_validate::discover_repo_with_mounts;
     use super::super::super::git_walk::dir_clean_of_refused_files;
@@ -187,11 +187,153 @@ mod linux_r5_tests {
         assert!(elf_deps(&git[..64]).is_none());
         let mut img = vec![0u8; 64 + 56];
         img[..6].copy_from_slice(&[0x7f, b'E', b'L', b'F', 2, 1]);
-        assert_eq!(elf_deps(&img[..64]), Some((None, Vec::new())));
+        assert_eq!(elf_deps(&img[..64]), Some(ElfDeps::default()));
         img[0x20] = 64;
         img[0x38] = 1;
         img[64] = 2;
         assert!(elf_deps(&img).is_none());
+    }
+
+    /// A little-endian ELF64 image with a loader, one `PT_LOAD` mapped at 0x1000 and the given
+    /// dynamic entries, each naming a string in the string table.
+    fn synthetic_elf(interp: &str, dynamic: &[(u64, &str)]) -> Vec<u8> {
+        let strs_at = 64 + 3 * 56;
+        let mut strs = vec![0u8];
+        let mut intern = |s: &str| {
+            let at = strs.len() as u64;
+            strs.extend_from_slice(s.as_bytes());
+            strs.push(0);
+            at
+        };
+        let interp_at = strs_at as u64 + intern(interp);
+        let mut dyns: Vec<(u64, u64)> = dynamic.iter().map(|&(t, s)| (t, intern(s))).collect();
+        dyns.extend([(5, 0x1000 + strs_at as u64), (0, 0)]);
+        let dyn_at = strs_at + strs.len();
+        let dyn_len = (dyns.len() * 16) as u64;
+        let mut img = vec![0u8; 64];
+        img[..6].copy_from_slice(b"\x7fELF\x02\x01");
+        img[0x20] = 64;
+        img[0x38] = 3;
+        for (p_type, offset, vaddr, filesz) in [
+            (3u32, interp_at, 0u64, interp.len() as u64 + 1),
+            (1, 0, 0x1000, dyn_at as u64 + dyn_len),
+            (2, dyn_at as u64, 0, dyn_len),
+        ] {
+            let mut ph = [0u8; 56];
+            ph[..4].copy_from_slice(&p_type.to_le_bytes());
+            ph[8..16].copy_from_slice(&offset.to_le_bytes());
+            ph[16..24].copy_from_slice(&vaddr.to_le_bytes());
+            ph[32..40].copy_from_slice(&filesz.to_le_bytes());
+            img.extend_from_slice(&ph);
+        }
+        img.extend_from_slice(&strs);
+        for (tag, val) in dyns {
+            img.extend_from_slice(&tag.to_le_bytes());
+            img.extend_from_slice(&val.to_le_bytes());
+        }
+        img
+    }
+
+    #[test]
+    fn elf_deps_reads_needed_and_search_paths_of_a_synthetic_image() {
+        let img = synthetic_elf(
+            "/lib/ld-musl-x86_64.so.1",
+            &[(1, "libz.so.1"), (29, "$ORIGIN/../lib:/opt/rt"), (15, "/opt/old")],
+        );
+        let want = ElfDeps {
+            interp: Some("/lib/ld-musl-x86_64.so.1".into()),
+            needed: vec!["libz.so.1".into()],
+            search: vec!["$ORIGIN/../lib:/opt/rt".into(), "/opt/old".into()],
+        };
+        assert_eq!(elf_deps(&img), Some(want));
+
+        assert_eq!(multiarch("x86_64", true), "x86_64-linux-gnu");
+        assert_eq!(multiarch("x86", true), "i386-linux-gnu");
+        assert_eq!(multiarch("arm", true), "arm-linux-gnueabihf");
+        assert_eq!(multiarch("powerpc64", true), "powerpc64le-linux-gnu");
+        assert_eq!(multiarch("powerpc64", false), "powerpc64-linux-gnu");
+        assert_eq!(
+            musl_path_file("/lib/ld-musl-aarch64.so.1"),
+            Some(PathBuf::from("/etc/ld-musl-aarch64.path"))
+        );
+        assert_eq!(musl_path_file("/lib64/ld-linux-x86-64.so.2"), None);
+    }
+
+    #[test]
+    fn runtime_files_resolve_runpath_and_skip_unsafe_or_missing_names() {
+        let t = tree();
+        let lib_dir = t.outside.join("rt");
+        std::fs::create_dir_all(&lib_dir).unwrap();
+        // Not an ELF: granted, then skipped without a closure of its own.
+        std::fs::write(lib_dir.join("libfake.so"), "not an ELF").unwrap();
+        std::fs::write(lib_dir.join("escape.so"), "").unwrap();
+        let runpath = format!("$ORIGIN/lib:relative:{}", lib_dir.display());
+        let bin = t.outside.join("git");
+        let musl_loader = "/lib/ld-musl-x86_64.so.1";
+        std::fs::write(
+            &bin,
+            synthetic_elf(
+                musl_loader,
+                &[
+                    (1, "libfake.so"),
+                    (1, "libmissing.so.9"),
+                    (1, "/etc/passwd"),
+                    (1, "../rt/escape.so"),
+                    (29, &runpath),
+                ],
+            ),
+        )
+        .unwrap();
+        let files = runtime_files(&bin);
+        assert!(files.contains(&lib_dir.join("libfake.so")), "{files:?}");
+        assert!(files.contains(&PathBuf::from(musl_loader)), "{files:?}");
+        for refused in ["/etc/passwd", "escape.so", "libmissing.so.9", "relative"] {
+            assert!(
+                !files.iter().any(|f| f.to_string_lossy().contains(refused)),
+                "{refused}: {files:?}"
+            );
+        }
+        let musl_path = PathBuf::from("/etc/ld-musl-x86_64.path");
+        assert_eq!(files.contains(&musl_path), musl_path.is_file());
+    }
+
+    #[test]
+    fn allow_system_path_with_reads_mounts_when_the_dir_is_on_another_device() {
+        let abi = landlock_abi();
+        let Ok(shm) = tempfile::tempdir_in("/dev/shm") else {
+            return;
+        };
+        if abi < 1 {
+            return;
+        }
+        let t = tree();
+        let ruleset = setup_ruleset(&t, abi).unwrap();
+        let secret = t.outside.join("secret.txt");
+        std::fs::hard_link(&secret, t.outside.join("other.txt")).unwrap();
+        let secret_dev = std::fs::metadata(&secret).unwrap().dev();
+        let dir = std::fs::canonicalize(shm.path()).unwrap();
+        if std::fs::metadata(&dir).unwrap().dev() == secret_dev {
+            return;
+        }
+        std::fs::write(dir.join("first"), "").unwrap();
+        let linked = RefusedEntry::from_existing(secret);
+        let mut mounts = read_self_mountinfo().unwrap();
+        mounts.push(mi(
+            999,
+            1,
+            secret_dev,
+            PathBuf::from("/unrelated_subroot"),
+            dir.join("first"),
+        ));
+        assert!(allow_system_path_with(
+            &ruleset,
+            &dir,
+            1,
+            1,
+            std::slice::from_ref(&linked),
+            Some(&mounts),
+        )
+        .is_some());
     }
 
     fn setup_ruleset(t: &super::super::Tree, abi: i64) -> Option<std::os::fd::OwnedFd> {
