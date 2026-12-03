@@ -319,16 +319,67 @@ fn open_dir_pinned(path: &Path) -> std::io::Result<std::fs::File> {
         .open(path)
 }
 
+/// Opens `name`, one path component, inside the directory `dir` refers to, as `openat` does on
+/// Unix: the name is looked up in that directory object, whatever its path now leads to, and a
+/// link at `name` is opened itself (`FILE_OPEN_REPARSE_POINT`), not followed. A leaf is shared
+/// for delete as an ordinary open is; a directory is not, so it stays pinned whilst held.
 #[cfg(windows)]
-fn open_windows_leaf(path: &Path) -> std::io::Result<std::fs::File> {
-    use std::os::windows::fs::OpenOptionsExt as _;
-    use windows_sys::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+pub(super) fn open_windows_child(
+    dir: &std::fs::File,
+    name: &std::ffi::OsStr,
+    is_leaf: bool,
+) -> Option<std::fs::File> {
+    use std::os::windows::ffi::OsStrExt as _;
+    use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _};
+    use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
+    use windows_sys::Wdk::Storage::FileSystem::{
+        NtCreateFile, FILE_OPEN, FILE_OPEN_REPARSE_POINT, FILE_SYNCHRONOUS_IO_NONALERT,
     };
-    std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)
+    use windows_sys::Win32::Foundation::{OBJ_CASE_INSENSITIVE, UNICODE_STRING};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_GENERIC_READ, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+
+    let mut wide: Vec<u16> = name.encode_wide().collect();
+    let bytes = u16::try_from(wide.len() * 2).ok()?;
+    let object_name = UNICODE_STRING {
+        Length: bytes,
+        MaximumLength: bytes,
+        Buffer: wide.as_mut_ptr(),
+    };
+    let attributes = OBJECT_ATTRIBUTES {
+        Length: u32::try_from(std::mem::size_of::<OBJECT_ATTRIBUTES>()).ok()?,
+        RootDirectory: dir.as_raw_handle(),
+        ObjectName: &object_name,
+        Attributes: OBJ_CASE_INSENSITIVE,
+        ..OBJECT_ATTRIBUTES::default()
+    };
+    let share = if is_leaf {
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+    } else {
+        FILE_SHARE_READ | FILE_SHARE_WRITE
+    };
+    let mut handle = std::ptr::null_mut();
+    let mut status = IO_STATUS_BLOCK::default();
+    // SAFETY: every pointer refers to a local that outlives the call, and `dir` stays open.
+    let result = unsafe {
+        NtCreateFile(
+            &mut handle,
+            FILE_GENERIC_READ,
+            &attributes,
+            &mut status,
+            std::ptr::null(),
+            0,
+            share,
+            FILE_OPEN,
+            FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
+            std::ptr::null(),
+            0,
+        )
+    };
+    // SAFETY: a success status means `handle` is a new open handle that nothing else owns.
+    (result >= 0).then(|| unsafe { std::fs::File::from_raw_handle(handle) })
 }
 
 #[cfg(windows)]
@@ -358,20 +409,14 @@ fn expand_windows_link(
     }))
 }
 
-#[cfg(windows)]
-fn open_windows_step(path: &Path, is_leaf: bool) -> Option<(std::fs::File, std::fs::Metadata)> {
-    let handle = if is_leaf {
-        open_windows_leaf(path).ok()?
-    } else {
-        open_dir_pinned(path).ok()?
-    };
-    let meta = handle.metadata().ok()?;
-    Some((handle, meta))
-}
-
-/// Walks `path` component by component on Windows, pinning every traversed ancestor directory
-/// without `FILE_SHARE_DELETE` so no ancestor can be swapped with a symlink or junction before
-/// the leaf is opened with `FILE_FLAG_OPEN_REPARSE_POINT`.
+/// Walks `path` component by component on Windows. Only the volume root is opened by its path;
+/// every other component is opened inside the handle of the directory before it
+/// ([`open_windows_child`]), so turning a checked directory into a junction or symlink, or
+/// replacing it, cannot redirect the walk: the next lookup still happens in the directory object
+/// already checked (a directory must be empty to become a junction, so the lookup then finds
+/// nothing). A link the walk meets is read by its path whilst its ancestors stay pinned; a swap
+/// there could change only which target is read, and every target is checked
+/// ([`check_safe_path`]) and walked afresh from its root, so no unchecked path is opened.
 #[cfg(windows)]
 fn open_target(path: &Path, raw: &str) -> Result<Option<std::fs::File>, Refused> {
     let mut work = path.to_path_buf();
@@ -381,18 +426,30 @@ fn open_target(path: &Path, raw: &str) -> Result<Option<std::fs::File>, Refused>
             return Ok(None);
         }
         let mut cur = PathBuf::new();
-        let mut pinned = Vec::new();
+        let mut pinned: Vec<std::fs::File> = Vec::new();
         let mut parts = work.components().peekable();
         while let Some(part) = parts.next() {
             match part {
                 Component::ParentDir => {
                     cur.pop();
-                    pinned.pop();
+                    if pinned.len() > 1 {
+                        pinned.pop();
+                    }
                 }
                 Component::Normal(name) => {
+                    if pinned.is_empty() {
+                        let Ok(root) = open_dir_pinned(&cur) else {
+                            return Ok(None);
+                        };
+                        pinned.push(root);
+                    }
                     cur.push(name);
                     let is_leaf = parts.peek().is_none();
-                    let Some((handle, meta)) = open_windows_step(&cur, is_leaf) else {
+                    let parent = pinned.last().expect("the root is pinned");
+                    let Some(handle) = open_windows_child(parent, name, is_leaf) else {
+                        return Ok(None);
+                    };
+                    let Ok(meta) = handle.metadata() else {
                         return Ok(None);
                     };
                     if is_reparse_point(&meta) {

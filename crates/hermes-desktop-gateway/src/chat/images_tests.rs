@@ -7,20 +7,30 @@ use super::super::{Chat, Conn, Origin, Request};
 use super::path::{dropped, home, resolve, split_path_input};
 use super::*;
 
-/// A browser session of the Webapp, and a connection whose listener set no origin, are
-/// refused before anything is read; only a client on this machine is served.
+/// Only a local connection with the host-read capability attaches by path; any other is
+/// refused before anything is read, with the host methods' refusal.
 #[test]
-fn only_a_local_client_attaches_by_path() {
+fn only_a_connection_with_host_read_attaches_by_path() {
     let (outbox, _events) = tokio::sync::mpsc::unbounded_channel();
-    let unset = Conn::new(1, outbox, false).origin;
-    for origin in [Origin::Webapp, unset] {
+    let mut conn = Conn::new(1, outbox, false);
+    for (origin, host_read) in [
+        (Origin::Remote, false),
+        (Origin::Webapp, false),
+        (Origin::Local, false),
+        (Origin::Remote, true),
+        (Origin::Webapp, true),
+    ] {
+        conn.origin = origin;
+        conn.host_read = host_read;
         assert_eq!(
-            local_only(origin).unwrap_err().0,
-            IMAGE_UNSUPPORTED,
-            "{origin:?}"
+            host_read_only(&conn).unwrap_err(),
+            (4030, "not available to this client".to_string()),
+            "{origin:?} {host_read}"
         );
     }
-    assert!(local_only(Origin::Local).is_ok());
+    conn.origin = Origin::Local;
+    conn.host_read = true;
+    assert!(host_read_only(&conn).is_ok());
 }
 
 /// An unclosed quote takes the rest as the path; a quoted path that names no file is not
@@ -162,6 +172,7 @@ fn local_attach(home: &std::path::Path) -> Request {
     let (outbox, _events) = tokio::sync::mpsc::unbounded_channel();
     let mut conn = Conn::new(1, outbox, false);
     conn.origin = Origin::Local;
+    conn.host_read = true;
     let id = chat.create(&conn)["session_id"]
         .as_str()
         .unwrap()
@@ -190,19 +201,25 @@ async fn image_attach_answers_in_its_first_poll() {
     assert_eq!(reply.unwrap()["count"], 1);
 }
 
-/// `image.attach` refuses non-local origins before reading or staging anything.
+/// `image.attach` refuses non-local origins, and a local one without host read, before reading
+/// or staging anything.
 #[tokio::test(flavor = "multi_thread")]
 async fn attach_refuses_non_local_origins() {
-    for origin in [Origin::Webapp, Origin::Remote] {
+    for (origin, host_read) in [
+        (Origin::Webapp, true),
+        (Origin::Remote, true),
+        (Origin::Local, false),
+    ] {
         let home = tempfile::tempdir().unwrap();
         let mut request = local_attach(home.path());
         request.conn.origin = origin;
+        request.conn.host_read = host_read;
         let chat = Arc::clone(&request.chat);
         let refused = attach(request)
             .now_or_never()
             .expect("answered at once")
             .unwrap_err();
-        assert_eq!(refused.0, IMAGE_UNSUPPORTED, "{origin:?}");
+        assert_eq!(refused.0, 4030, "{origin:?}");
         assert!(chat
             .lock_sessions()
             .values()
@@ -452,4 +469,44 @@ fn only_a_regular_leaf_is_opened() {
     assert!(path::open_leaf_at(&fd, OsStr::new("shot.png")).is_ok());
     assert!(path::open_leaf_at(&fd, OsStr::new("pipe.png")).is_err());
     assert!(path::open_leaf_at(&fd, OsStr::new("link.png")).is_err());
+}
+
+/// A folder the walk holds, then moved away with a junction to another folder put in its place,
+/// does not redirect the walk: the next component is looked up in the folder already opened,
+/// not where its path now leads. Turning a held, emptied folder into a junction in place is the
+/// same case: the lookup stays in the original folder, which is then empty.
+#[cfg(windows)]
+#[test]
+fn a_junction_swapped_in_for_a_walked_folder_does_not_redirect_the_walk() {
+    use std::ffi::OsStr;
+    use std::io::Read as _;
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let folder = tempfile::tempdir().unwrap();
+    let checked = folder.path().join("checked");
+    let other = folder.path().join("other");
+    std::fs::create_dir(&checked).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    std::fs::write(checked.join("shot.png"), b"checked").unwrap();
+    std::fs::write(other.join("shot.png"), b"other").unwrap();
+    // Held as the walk holds a folder, but shared for delete so the test can move it.
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS)
+        .open(&checked)
+        .unwrap();
+    std::fs::rename(&checked, folder.path().join("moved")).unwrap();
+    let status = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&checked)
+        .arg(&other)
+        .status()
+        .unwrap();
+    assert!(status.success(), "mklink /J failed");
+    assert_eq!(std::fs::read(checked.join("shot.png")).unwrap(), b"other");
+
+    let mut leaf = path::open_windows_child(&held, OsStr::new("shot.png"), true).unwrap();
+    let mut bytes = Vec::new();
+    leaf.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, b"checked");
+    assert!(path::open_windows_child(&held, OsStr::new("absent.png"), true).is_none());
 }

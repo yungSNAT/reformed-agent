@@ -3,9 +3,6 @@
 
 #![allow(dead_code, reason = "each test file uses part of it")]
 
-#[path = "gateway.rs"]
-mod gateway;
-
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -50,8 +47,14 @@ pub struct Started {
     pub home: tempfile::TempDir,
 }
 
-/// A gateway whose model takes image parts (`image_input_mode: native`).
+/// A gateway whose model takes image parts (`image_input_mode: native`), launched privately by
+/// its client, as the terminal UI launches its own.
 pub async fn start() -> Started {
+    start_with(true).await
+}
+
+/// As [`start`], launched privately or not (`Chat::with_private_launch`).
+pub async fn start_with(private_launch: bool) -> Started {
     let requests = Requests::default();
     let model_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let model_addr = model_listener.local_addr().unwrap();
@@ -71,7 +74,18 @@ pub async fn start() -> Started {
         ),
     )
     .unwrap();
-    let addr = gateway::serve(home.path(), TOKEN, None).await;
+    let config = hermes_config::load_config(home.path().to_str()).unwrap();
+    let mut chat = hermes_desktop_gateway::Chat::new(config);
+    if private_launch {
+        chat = chat.with_private_launch();
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(hermes_desktop_gateway::serve(
+        listener,
+        TOKEN.to_string(),
+        chat,
+    ));
     Started {
         addr,
         requests,

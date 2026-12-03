@@ -2,10 +2,13 @@
 //! host, as the terminal UI and a desktop on the same machine send it, staged for the session's
 //! next prompt; and a staged image taken back when the client removes it.
 //!
-//! `image.attach` serves only local clients (`Origin::Local`), because it reads a host path the
-//! client names. The file is copied under `<home>/images` and checked as `image.attach_bytes`
-//! checks bytes (signature and size), so the prompt sends what was attached even if the file
-//! changes afterwards.
+//! `image.attach` serves only a connection with the host-read capability (`Conn::host_read`),
+//! because it reads a host path the client names: a local-mode ticket connection, or a local
+//! token connection to a gateway its client launched privately (the terminal UI's own gateway).
+//! Network volumes the user has mounted (mapped drives, mounted shares) are read like local
+//! ones; UNC and device paths are refused. The file is copied under `<home>/images` and checked
+//! as `image.attach_bytes` checks bytes (signature and size), so the prompt sends what was
+//! attached even if the file changes afterwards.
 //!
 //! `image.detach` serves any authenticated connection (matching `image.attach_bytes`), because it
 //! removes only staged copies already queued on the named session under `<home>/images` and never
@@ -16,10 +19,12 @@ use std::path::Path;
 
 use serde_json::{json, Map, Value};
 
+use super::host::{NOT_AVAILABLE, NOT_AVAILABLE_TEXT};
 use super::session::{MAX_STAGED_BYTES, MAX_STAGED_IMAGES};
 use super::{
-    ready, Chat, Handler, Origin, Reply, Request, RpcError, ATTACHMENT_REQUIRED, IMAGE_INVALID,
-    IMAGE_TOO_LARGE, IMAGE_UNSUPPORTED, IMAGE_WRITE_FAILED, INVALID_PARAMS, SESSION_NOT_FOUND,
+    ready, Chat, Conn, Handler, Origin, Reply, Request, RpcError, ATTACHMENT_REQUIRED,
+    IMAGE_INVALID, IMAGE_TOO_LARGE, IMAGE_UNSUPPORTED, IMAGE_WRITE_FAILED, INVALID_PARAMS,
+    SESSION_NOT_FOUND,
 };
 use crate::attach::{stage_image_bytes, ImageError, MAX_IMAGE_BYTES};
 
@@ -39,7 +44,7 @@ const IMAGE_EXTENSIONS: [&str; 10] = [
 
 fn attach(req: Request) -> Reply {
     ready(in_place(|| {
-        local_only(req.conn.origin)?;
+        host_read_only(&req.conn)?;
         attach_now(&req.chat, &req.params)
     }))
 }
@@ -59,18 +64,14 @@ fn in_place<T>(f: impl FnOnce() -> T) -> T {
     }
 }
 
-/// `image.attach` reads a host path only for a client on this machine. Upstream has no such
-/// check; its gateway serves only local clients.
-fn local_only(origin: Origin) -> Result<(), RpcError> {
-    if origin == Origin::Local {
+/// `image.attach` reads a host path only for a connection with the host-read capability, and
+/// refuses any other as the host methods do. Upstream has no such check; its gateway serves
+/// only local clients.
+fn host_read_only(conn: &Conn) -> Result<(), RpcError> {
+    if conn.host_read && conn.origin == Origin::Local {
         return Ok(());
     }
-    Err((
-        IMAGE_UNSUPPORTED,
-        "image.attach reads a path only for a client on this machine; send the image with \
-         image.attach_bytes"
-            .into(),
-    ))
+    Err((NOT_AVAILABLE, NOT_AVAILABLE_TEXT.into()))
 }
 
 /// The `session_id` and non-empty `path` strings of `params`.
