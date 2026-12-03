@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
@@ -22,20 +22,19 @@ pub(crate) use super::git_parse::{
 };
 #[cfg(test)]
 use super::git_sandbox::SandboxedGit;
-use super::git_sandbox::{build_sandboxed_command, lazy_fetch_mode, run_git_capped};
+use super::git_sandbox::{build_sandboxed_command, lazy_fetch_mode, run_git_capped, sandbox_ready};
 pub(crate) use super::git_untracked::sum_untracked_until;
 #[cfg(test)]
-pub(crate) use super::git_untracked::{untracked_lines_pinned, untracked_lines_pinned_until};
+pub(crate) use super::git_untracked::{
+    untracked_lines, untracked_lines_pinned, untracked_lines_pinned_until, untracked_lines_with,
+    UNTRACKED_LINE_MAX_BYTES,
+};
 use super::git_validate::{
-    discover_repo_until, read_commondir_bytes, snapshot_metadata_until, MetaDigest,
+    discover_repo_until_with, read_commondir_bytes, snapshot_metadata_until, MetaDigest,
 };
 pub(crate) use super::git_validate::{open_repo_dir, repo_dir, RepoDir};
-#[cfg(test)]
-pub(crate) use super::git_validate::{
-    untracked_lines, untracked_lines_with, UNTRACKED_LINE_MAX_BYTES,
-};
 use super::git_walk::{validate_git_metadata_until, worktree_clean_of_refused_files};
-use super::refused_alias::linked_refused_tree_ids;
+use super::refused_alias::{refused_id_sets, refused_tree_file_ids};
 use super::roots::{
     any_ancestor_refused_id, blocked_entry, is_refused_dev_ino, refresh_refused,
     relative_under_pinned, DevIno, RefusedEntry,
@@ -91,6 +90,9 @@ pub(crate) struct PinnedRepo {
     pub(crate) common_dir_fd: OwnedFd,
     guard: LazyFetchGuard,
     refused: Vec<RefusedEntry>,
+    /// The regular files in the refused folders when the repository was opened, walked before any
+    /// of its metadata was read.
+    pub(crate) tree_ids: HashSet<DevIno>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -109,25 +111,6 @@ pub(crate) struct RepoSnapshot {
     drivers: BTreeSet<String>,
     refused_ids: Vec<DevIno>,
     refused_file_ids: Vec<DevIno>,
-}
-
-/// Every refused identity, and those of the regular files: a refused file's own and those of the
-/// multiply-linked files in refused trees, so no hard link of one reaches git. `None` when a refused
-/// tree cannot be walked before `deadline`.
-fn refused_id_sets(
-    refused: &[RefusedEntry],
-    deadline: Instant,
-) -> Option<(Vec<DevIno>, Vec<DevIno>)> {
-    let linked = linked_refused_tree_ids(refused, deadline)?;
-    let ids = refused.iter().filter_map(|r| r.dev_ino);
-    let file_ids = refused
-        .iter()
-        .filter(|r| r.is_file)
-        .filter_map(|r| r.dev_ino);
-    Some((
-        ids.chain(linked.iter().copied()).collect(),
-        file_ids.chain(linked).collect(),
-    ))
 }
 
 impl PinnedRepo {
@@ -165,6 +148,7 @@ impl PinnedRepo {
             .iter()
             .chain(self.refused.iter())
             .filter_map(|r| r.dev_ino)
+            .chain(self.tree_ids.iter().copied())
             .collect();
         let top_real = fd_real_path(&self.top_fd)?;
         let git_real = fd_real_path(&self.git_dir_fd)?;
@@ -208,7 +192,7 @@ impl PinnedRepo {
             return None;
         }
         let dirs = self.verified_dirs(refused)?;
-        let (refused_ids, refused_file_ids) = refused_id_sets(refused, deadline)?;
+        let (refused_ids, refused_file_ids) = refused_id_sets(refused, &self.tree_ids);
         let has_flag = self.guard == LazyFetchGuard::Flag;
         let drivers = validate_git_metadata_until(
             &self.git_dir_fd,
@@ -327,10 +311,26 @@ pub(crate) fn open_repo_until(
     refused: &[RefusedEntry],
     deadline: Instant,
 ) -> Option<PinnedRepo> {
+    open_repo_with(dir, refused, deadline, sandbox_ready, lazy_fetch_mode)
+}
+
+/// [`open_repo_until`] with the sandbox check `ready` and the git version probe `probe`. The
+/// refused folders are walked before any repository metadata is read, and no git starts, the probe
+/// included, unless `ready` finds that git can run sandboxed clear of them.
+pub(crate) fn open_repo_with(
+    dir: &RepoDir,
+    refused: &[RefusedEntry],
+    deadline: Instant,
+    ready: impl FnOnce(&[RefusedEntry], &HashSet<DevIno>) -> Option<()>,
+    probe: impl FnOnce() -> Option<LazyFetchGuard>,
+) -> Option<PinnedRepo> {
     deadline.checked_duration_since(Instant::now())?;
     let live_refused = refresh_refused(refused)?;
-    let guard = lazy_fetch_mode()?;
-    let disc = discover_repo_until(dir, &live_refused, guard == LazyFetchGuard::Flag, deadline)?;
+    let tree_ids = refused_tree_file_ids(&live_refused, deadline)?;
+    ready(&live_refused, &tree_ids)?;
+    let guard = probe()?;
+    let flag = guard == LazyFetchGuard::Flag;
+    let disc = discover_repo_until_with(dir, &live_refused, &tree_ids, flag, deadline)?;
     (Instant::now() < deadline).then_some(PinnedRepo {
         root: dir.resolved.root.clone(),
         root_fd: Arc::clone(&dir.resolved.root_fd),
@@ -341,6 +341,7 @@ pub(crate) fn open_repo_until(
         common_dir_fd: disc.common_dir_fd,
         guard,
         refused: live_refused.into_owned(),
+        tree_ids,
     })
 }
 

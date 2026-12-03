@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -9,7 +9,7 @@ use rustix::fs::AtFlags;
 use super::fs::{open_dir_walk_under, stat_id};
 use super::git::PinnedRepo;
 use super::git_sandbox::{apply_git_isolation, resolve_git_binary, SandboxedGit};
-use super::roots::RefusedEntry;
+use super::roots::{DevIno, RefusedEntry};
 use hermes_core::git::{GitRead, LazyFetchGuard};
 
 // `/usr/bin/git` on macOS is an `xcselect` shim that forks and execs Xcode/CommandLineTools `git`,
@@ -110,6 +110,15 @@ fn verify_macos_dirs(
     ))
 }
 
+const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
+
+/// Whether git can start under Seatbelt, checked before any git starts, the version probe
+/// included. Runtime objects are not pinned here: the profile grants the toolchain prefixes and
+/// denies the refused folders by path, so `_refused` and `_tree_ids` are not consulted.
+pub(crate) fn sandbox_ready(_refused: &[RefusedEntry], _tree_ids: &HashSet<DevIno>) -> Option<()> {
+    (Path::new(SANDBOX_EXEC).is_file() && resolve_git_binary().is_some()).then_some(())
+}
+
 pub(crate) fn build_sandboxed_command(
     guard: LazyFetchGuard,
     read: GitRead,
@@ -117,7 +126,7 @@ pub(crate) fn build_sandboxed_command(
     repo: &PinnedRepo,
     refused: &[RefusedEntry],
 ) -> Option<SandboxedGit> {
-    let sandbox_exec = Path::new("/usr/bin/sandbox-exec");
+    let sandbox_exec = Path::new(SANDBOX_EXEC);
     if !sandbox_exec.is_file() {
         return None;
     }

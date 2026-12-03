@@ -1,12 +1,22 @@
+//! The objects git loads to start: found from its ELF dependencies, and pinned and checked against
+//! the refused trees before a byte of one is read.
+
+use std::collections::HashSet;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::Once;
+use std::time::{Duration, Instant};
 
-use rustix::fs::FileType;
+use rustix::fs::{AtFlags, FileType, Mode, OFlags, CWD};
 
-use super::git_mount::MountInfo;
-use super::git_sandbox_linux::{pin_system_path, ACCESS_READ_EXEC_FILE, ACCESS_READ_FILE};
-use super::roots::RefusedEntry;
+use super::fs::{fd_real_path, stat_id};
+use super::git_mount::{mount_overlaps_refused, overlay_in_play, read_self_mountinfo, MountInfo};
+use super::git_sandbox::resolve_git_binary;
+use super::git_sandbox_linux::{
+    landlock_abi, ruleset_spec_for_abi, ACCESS_READ_EXEC_FILE, ACCESS_READ_FILE,
+};
+use super::git_walk::dir_clean_of_refused_files;
+use super::roots::{any_ancestor_refused_id, same_root_prefix, DevIno, RefusedEntry};
 
 /// The Debian multiarch tuple for a Rust `std::env::consts::ARCH` value.
 pub(crate) fn multiarch(arch: &str, little_endian: bool) -> String {
@@ -146,29 +156,133 @@ pub(crate) fn read_pinned(fd: &OwnedFd) -> Option<Vec<u8>> {
     std::fs::read(format!("/proc/self/fd/{}", fd.as_raw_fd())).ok()
 }
 
+fn runtime_path_overlaps_refused(
+    path: &Path,
+    real: &Path,
+    id: DevIno,
+    is_dir: bool,
+    refused: &[RefusedEntry],
+) -> bool {
+    if any_ancestor_refused_id(real, None, refused) {
+        return true;
+    }
+    refused.iter().any(|r| {
+        r.dev_ino == Some(id)
+            || same_root_prefix(real, &r.path, r.case_insensitive)
+            || same_root_prefix(path, &r.path, r.case_insensitive)
+            || (is_dir
+                && (same_root_prefix(&r.path, real, r.case_insensitive)
+                    || same_root_prefix(&r.path, path, r.case_insensitive)))
+    })
+}
+
+pub(crate) fn hardlinked_refused_file_ids(refused: &[RefusedEntry]) -> Vec<DevIno> {
+    refused
+        .iter()
+        .filter(|r| r.is_file)
+        .filter_map(
+            |r| match rustix::fs::statat(CWD, &r.path, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(st) => Some(r.dev_ino.unwrap_or_else(|| stat_id(&st))),
+                Err(_) => r.dev_ino,
+            },
+        )
+        .collect()
+}
+
+/// Device numbers cannot show that a hard link is out of the tree (overlayfs reports a
+/// directory's and a file's devices differently), and a link count can understate the links, so
+/// the pinned tree is walked for every refused file and every file in a refused folder,
+/// `tree_ids`.
+fn runtime_dir_clean(
+    dir_fd: &OwnedFd,
+    refused: &[RefusedEntry],
+    tree_ids: &HashSet<DevIno>,
+) -> bool {
+    let mut ids = hardlinked_refused_file_ids(refused);
+    ids.extend(tree_ids);
+    dir_clean_of_refused_files(dir_fd, &ids, Instant::now() + Duration::from_secs(2))
+}
+
+/// Opens `path` with `O_PATH`, which reads none of its bytes, and checks the pinned object's type,
+/// identity and mount aliases against `refused` and the files in refused folders, `tree_ids`:
+/// `None` refuses it, `Some(None)` means it is missing.
+pub(crate) fn pin_system_path(
+    path: &Path,
+    want: FileType,
+    refused: &[RefusedEntry],
+    tree_ids: &HashSet<DevIno>,
+    mountinfo: Option<&[MountInfo]>,
+) -> Option<Option<OwnedFd>> {
+    let fd = match rustix::fs::open(path, OFlags::PATH | OFlags::CLOEXEC, Mode::empty()) {
+        Ok(fd) => fd,
+        Err(rustix::io::Errno::NOENT | rustix::io::Errno::NOTDIR) => return Some(None),
+        Err(_) => return None,
+    };
+    let st = rustix::fs::fstat(&fd).ok()?;
+    let file_type = FileType::from_raw_mode(st.st_mode);
+    let is_dir = file_type == FileType::Directory;
+    let real = fd_real_path(&fd)?;
+    // Only the expected type is granted: anything swapped in after a caller's check is refused.
+    if file_type != want
+        || tree_ids.contains(&stat_id(&st))
+        || runtime_path_overlaps_refused(path, &real, stat_id(&st), is_dir, refused)
+        || mount_overlaps_refused(&real, is_dir, refused, mountinfo)
+        || (is_dir && !runtime_dir_clean(&fd, refused, tree_ids))
+    {
+        return None;
+    }
+    Some(Some(fd))
+}
+
+/// Whether git can start sandboxed, checked before any git starts, the version probe included: the
+/// kernel has a Landlock ABI, no refused folder is on overlayfs, and git and every object it loads
+/// pin clear of `refused` and of the files in refused folders, `tree_ids`.
+pub(crate) fn sandbox_ready(refused: &[RefusedEntry], tree_ids: &HashSet<DevIno>) -> Option<()> {
+    let mounts = (!refused.is_empty()).then(read_self_mountinfo).flatten();
+    sandbox_ready_with(landlock_abi(), refused, tree_ids, mounts.as_deref())
+}
+
+/// [`sandbox_ready`] for the Landlock ABI `abi` and the mount table `mounts`.
+pub(crate) fn sandbox_ready_with(
+    abi: i64,
+    refused: &[RefusedEntry],
+    tree_ids: &HashSet<DevIno>,
+    mounts: Option<&[MountInfo]>,
+) -> Option<()> {
+    ruleset_spec_for_abi(abi)?;
+    if overlay_in_play([], refused, mounts) {
+        return None;
+    }
+    let git_bin = resolve_git_binary()?;
+    runtime_files_with(&git_bin, refused, tree_ids, mounts, read_pinned).map(drop)
+}
+
 /// Each file `git_bin` needs to start, with its access: `/etc/ld.so.cache` and musl's
 /// `/etc/ld-musl-<arch>.path` are read, the loader and every shared object `git_bin` loads are
 /// read and executed. The sandbox grants these files, never a library tree. `None` when `git_bin`
 /// or an object it loads is refused: each is pinned and checked before a byte of it is read.
+#[cfg(test)]
 pub(crate) fn runtime_files(
     git_bin: &Path,
     refused: &[RefusedEntry],
     mounts: Option<&[MountInfo]>,
 ) -> Option<Vec<(PathBuf, u64)>> {
-    runtime_files_with(git_bin, refused, mounts, read_pinned)
+    runtime_files_with(git_bin, refused, &HashSet::new(), mounts, read_pinned)
 }
 
-/// [`runtime_files`], reading each pinned object with `read`.
+/// The runtime files of `git_bin`, none of them a file in a refused folder (`tree_ids`), reading
+/// each pinned object with `read`.
 pub(crate) fn runtime_files_with(
     git_bin: &Path,
     refused: &[RefusedEntry],
+    tree_ids: &HashSet<DevIno>,
     mounts: Option<&[MountInfo]>,
     mut read: impl FnMut(&OwnedFd) -> Option<Vec<u8>>,
 ) -> Option<Vec<(PathBuf, u64)>> {
     let mut files = vec![(PathBuf::from("/etc/ld.so.cache"), ACCESS_READ_FILE)];
     let mut queue = vec![git_bin.to_path_buf()];
     while let Some(obj) = queue.pop() {
-        let pinned = pin_system_path(&obj, FileType::RegularFile, refused, mounts)?;
+        let pinned = pin_system_path(&obj, FileType::RegularFile, refused, tree_ids, mounts)?;
         let Some(deps) = pinned
             .and_then(|fd| read(&fd))
             .as_deref()

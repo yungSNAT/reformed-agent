@@ -30,21 +30,29 @@
 //!   repo/refused trees, and `fchdir`), with cleared allowlisted environment, explicit `-c`
 //!   overrides, pre/post descriptor and metadata digest re-checks, and a single cooperative
 //!   deadline + process-group termination;
-//! - limitations: this gateway runs at the user's own UID for a single local desktop user; a
-//!   concurrent same-UID writer already owns `~/.hermes` directly and can `ptrace` the process, so
-//!   the security boundary protects against untrusted cloned repository contents and untrusted HTTP
-//!   request inputs. Deadlines and timeouts are cooperative bounds around synchronous filesystem
-//!   and subprocess operations rather than hard kernel wall-clock timers. Linux
-//!   `/proc/self/mountinfo` mount-alias isolation applies to every route, and a multiply-linked
-//!   file whose identity is in a refused folder's tree, or cannot be ruled out of it by a bounded
-//!   walk, is refused (Git refuses to start when the work tree or `.git` holds one).
-//!   Pathname- and root-descriptor confinement cannot prevent access through a pre-existing
-//!   hardlink to an out-of-root regular file that is not listed in `refused`, nor (on macOS, or
-//!   where `/proc/self/mountinfo` visibility does not distinguish an external tree) an external bind
-//!   mount or mount alias not present under a refused `(st_dev, st_ino)`. Invoking CLI `git`
-//!   assumes no concurrent same-UID writer mutates repository metadata (`.git/config`, `.git/HEAD`,
-//!   `commondir`) or macOS pathnames within the short pre/post-checked window; direct access to
-//!   `.git` entries under an admitted root remains governed by normal root/refusal rules.
+//! - threat model: refusals protect the configured paths from gateway clients' path-based requests
+//!   to these routes, and from the `git` run for those routes, untrusted cloned repository contents
+//!   included. Processes running as the same user, or as root, are trusted: this gateway runs at
+//!   the user's own UID, and such a process already owns `~/.hermes` and can `ptrace` the gateway.
+//!   A link, mount or file change one makes while a request runs is out of scope, so a check and
+//!   the use it guards are not atomic against it. The hard-link and mount alias checks are defence
+//!   in depth against aliases that already exist when a request starts, and within that scope
+//!   they fail closed: a regular file whose identity is in a refused folder's tree, or cannot be
+//!   ruled out of it by a bounded walk, is refused whatever its link count, and git refuses to
+//!   start when its metadata, work tree or runtime objects hold one. Linux `/proc/self/mountinfo`
+//!   mount-alias isolation applies to every route;
+//! - a configuration the sandbox cannot enforce is refused, not assumed: no git starts, the
+//!   version probe included, without a usable Landlock ABI (Seatbelt's `sandbox-exec` on macOS) and
+//!   git runtime objects pinned clear of the refused trees; git is refused when the repository or a
+//!   refused folder is on overlayfs, whose layers Landlock treats as separate hierarchies; and a
+//!   refused folder that exists but cannot be walked refuses every regular file and git;
+//! - limitations: deadlines and timeouts are cooperative bounds around synchronous filesystem and
+//!   subprocess operations rather than hard kernel wall-clock timers. Pathname- and
+//!   root-descriptor confinement cannot prevent access through a pre-existing hard link to an
+//!   out-of-root regular file that is not listed in `refused`, nor (on macOS, or where
+//!   `/proc/self/mountinfo` visibility does not distinguish an external tree) an external bind
+//!   mount or mount alias not present under a refused `(st_dev, st_ino)`. Direct access to `.git`
+//!   entries under an admitted root remains governed by normal root/refusal rules.
 
 use std::collections::HashMap;
 use std::path::PathBuf;

@@ -278,12 +278,17 @@ pub(crate) fn verify_opened_containment_with(
     resolved: &Resolved,
     mounts: &MountSnapshot,
 ) -> Result<(), Refusal> {
-    let (fd, linked) = match opened {
+    // A file's identity comes from the open descriptor now, never from a link count or an earlier
+    // `Stat`: either can understate the links to it.
+    let (fd, file) = match opened {
         Opened::Dir(fd) => (fd.as_fd(), None),
-        Opened::File(file, st) => (file.as_fd(), (st.st_nlink > 1).then(|| stat_id(st))),
+        Opened::File(file, _) => {
+            let st = rustix::fs::fstat(file).map_err(|e| io_refusal(&e.into()))?;
+            (file.as_fd(), Some(stat_id(&st)))
+        }
     };
     verify_dir_containment(fd, resolved, &[])?;
-    if opened_alias_refused(fd, linked, &resolved.refused, mounts) {
+    if opened_alias_refused(fd, file, &resolved.refused, mounts) {
         return Err(Refusal::Sensitive);
     }
     Ok(())

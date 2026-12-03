@@ -1,11 +1,8 @@
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
-#[cfg(test)]
-use std::path::Component;
 use std::path::{Path, PathBuf};
-#[cfg(test)]
-use std::sync::Arc;
 #[cfg(test)]
 use std::time::Duration;
 use std::time::Instant;
@@ -13,8 +10,6 @@ use std::time::Instant;
 use rustix::fs::{AtFlags, FileType, OFlags, Stat};
 use sha2::{Digest, Sha256};
 
-#[cfg(test)]
-use super::fs::open_dir_walk;
 use super::fs::{
     fd_real_path, open_dir_walk_under, open_resolved, openat, read_capped, stat_id, Opened,
 };
@@ -24,12 +19,9 @@ use super::roots::{
     blocked_entry, is_refused_dev_ino, relative_under_pinned, resolve, DevIno, Refusal,
     RefusedEntry, Resolved, Roots,
 };
-#[cfg(test)]
-use super::roots::{blocked_with, relative_under};
 use crate::webapp::api::ApiError;
 
 pub(crate) const GITFILE_MAX_BYTES: u64 = 4096;
-pub(crate) const UNTRACKED_LINE_MAX_BYTES: u64 = 1024 * 1024;
 
 /// A repository folder a git route names: checked as `fs/list` checks a folder and held open.
 pub(crate) struct RepoDir {
@@ -152,19 +144,32 @@ pub(crate) fn discover_repo(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn discover_repo_until(
     dir: &RepoDir,
     refused: &[RefusedEntry],
     has_no_lazy_fetch: bool,
     deadline: Instant,
 ) -> Option<DiscoveredRepo> {
+    discover_repo_until_with(dir, refused, &HashSet::new(), has_no_lazy_fetch, deadline)
+}
+
+/// Discovery with `tree_ids`, the regular files in the refused folders, refused as metadata.
+pub(crate) fn discover_repo_until_with(
+    dir: &RepoDir,
+    refused: &[RefusedEntry],
+    tree_ids: &HashSet<DevIno>,
+    has_no_lazy_fetch: bool,
+    deadline: Instant,
+) -> Option<DiscoveredRepo> {
     let mounts = load_mount_snapshot(refused);
-    discover_repo_with_mounts(dir, refused, has_no_lazy_fetch, deadline, &mounts)
+    discover_repo_with_mounts(dir, refused, tree_ids, has_no_lazy_fetch, deadline, &mounts)
 }
 
 pub(crate) fn discover_repo_with_mounts(
     dir: &RepoDir,
     refused: &[RefusedEntry],
+    tree_ids: &HashSet<DevIno>,
     has_no_lazy_fetch: bool,
     deadline: Instant,
     mounts: &MountSnapshot,
@@ -196,6 +201,7 @@ pub(crate) fn discover_repo_with_mounts(
                     dot_git_st,
                     dir,
                     refused,
+                    tree_ids,
                     has_no_lazy_fetch,
                     deadline,
                     mounts,
@@ -290,12 +296,14 @@ fn open_found_repo(
     dot_git_st: Stat,
     dir: &RepoDir,
     refused: &[RefusedEntry],
+    tree_ids: &HashSet<DevIno>,
     has_no_lazy_fetch: bool,
     deadline: Instant,
     mounts: &MountSnapshot,
 ) -> Option<DiscoveredRepo> {
     let mut refused_ids: Vec<DevIno> = dir.resolved.refused_ids.iter().copied().collect();
     refused_ids.extend(refused.iter().filter_map(|r| r.dev_ino));
+    refused_ids.extend(tree_ids);
     if is_refused_dev_ino(stat_id(&dot_git_st), &refused_ids) {
         return None;
     }
@@ -460,75 +468,4 @@ pub(crate) fn snapshot_metadata_files(
         &[],
         Instant::now() + Duration::from_secs(10),
     )
-}
-
-pub(crate) fn count_file_lines(resolved: &Resolved) -> u64 {
-    let Ok(Opened::File(file, st)) = open_resolved(resolved) else {
-        return 0;
-    };
-    if st.st_size as u64 > UNTRACKED_LINE_MAX_BYTES {
-        return 0;
-    }
-    let Some(data) = read_capped(file, UNTRACKED_LINE_MAX_BYTES)
-        .ok()
-        .filter(|data| !data.contains(&0))
-    else {
-        return 0;
-    };
-    let lines = data.iter().filter(|&&b| b == b'\n').count() as u64;
-    if !data.is_empty() && !data.ends_with(b"\n") {
-        lines.saturating_add(1)
-    } else {
-        lines
-    }
-}
-
-/// The line count of the untracked file `rel` (a path git printed, relative to the repository's
-/// top `top`), walked from `root` without following a link; 0 when it leaves the root, is
-/// sensitive or refused, or is not a small text file.
-#[cfg(test)]
-pub(crate) fn untracked_lines_with<P: AsRef<Path>>(
-    root: &Path,
-    top: &Path,
-    rel: &str,
-    refused: &[P],
-    case_insensitive: bool,
-) -> u64 {
-    let rel_path = Path::new(rel);
-    if rel_path.is_absolute()
-        || rel_path
-            .components()
-            .any(|c| !matches!(c, Component::Normal(_)))
-    {
-        return 0;
-    }
-    let path = top.join(rel_path);
-    if blocked_with(&path, refused, case_insensitive) {
-        return 0;
-    }
-    let Some(full_rel) = relative_under(&path, root, case_insensitive) else {
-        return 0;
-    };
-    let Ok(root_fd) = open_dir_walk(root) else {
-        return 0;
-    };
-    count_file_lines(&Resolved {
-        root: root.to_path_buf(),
-        root_fd: Arc::new(root_fd),
-        rel: full_rel,
-        path,
-        case_insensitive,
-        refused: Arc::new(Vec::new()),
-        refused_ids: Arc::new(Vec::new()),
-    })
-}
-
-#[cfg(test)]
-pub(crate) fn untracked_lines<P: AsRef<Path>>(
-    root: &Path,
-    top: &Path,
-    rel: &str,
-    refused: &[P],
-) -> u64 {
-    untracked_lines_with(root, top, rel, refused, false)
 }

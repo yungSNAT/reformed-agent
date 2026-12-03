@@ -167,7 +167,11 @@ pub(crate) fn apply_git_isolation(
 }
 
 #[cfg(target_os = "linux")]
+pub(crate) use super::git_sandbox_elf::sandbox_ready;
+#[cfg(target_os = "linux")]
 pub(crate) use super::git_sandbox_linux::build_sandboxed_command;
+#[cfg(target_vendor = "apple")]
+pub(crate) use super::git_sandbox_macos::sandbox_ready;
 
 #[cfg(target_vendor = "apple")]
 pub(crate) use super::git_sandbox_macos::build_sandboxed_command;
@@ -180,6 +184,15 @@ pub(crate) fn build_sandboxed_command(
     _repo: &super::git::PinnedRepo,
     _refused: &[super::roots::RefusedEntry],
 ) -> Option<SandboxedGit> {
+    None
+}
+
+/// No sandbox here, so no git starts, not even the version probe.
+#[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
+pub(crate) fn sandbox_ready(
+    _refused: &[super::roots::RefusedEntry],
+    _tree_ids: &std::collections::HashSet<super::roots::DevIno>,
+) -> Option<()> {
     None
 }
 

@@ -1,19 +1,17 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant};
 
-use rustix::fs::{AtFlags, FileType, Mode, OFlags, CWD};
+use rustix::fs::FileType;
 
-use super::fs::{fd_real_path, stat_id};
+use super::fs::stat_id;
 use super::git::PinnedRepo;
-use super::git_mount::{mount_overlaps_refused, read_self_mountinfo, MountInfo};
+use super::git_mount::{mount_overlaps_refused, overlay_in_play, read_self_mountinfo, MountInfo};
 use super::git_sandbox::{apply_git_isolation, resolve_git_binary, syscall_ok, SandboxedGit};
-use super::git_sandbox_elf::runtime_files;
-use super::git_walk::dir_clean_of_refused_files;
-use super::roots::{any_ancestor_refused_id, same_root_prefix, DevIno, RefusedEntry};
+use super::git_sandbox_elf::{pin_system_path, read_pinned, runtime_files_with};
+use super::roots::{same_root_prefix, DevIno, RefusedEntry};
 use hermes_core::git::{GitRead, LazyFetchGuard};
 
 const LANDLOCK_CREATE_RULESET_VERSION: libc::c_uint = 1 << 0;
@@ -60,90 +58,19 @@ fn add_landlock_fd(ruleset: &OwnedFd, fd: impl AsFd, access: u64) -> Option<()> 
     (rc == 0).then_some(())
 }
 
-fn runtime_path_overlaps_refused(
-    path: &Path,
-    real: &Path,
-    id: DevIno,
-    is_dir: bool,
-    refused: &[RefusedEntry],
-) -> bool {
-    if any_ancestor_refused_id(real, None, refused) {
-        return true;
-    }
-    refused.iter().any(|r| {
-        r.dev_ino == Some(id)
-            || same_root_prefix(real, &r.path, r.case_insensitive)
-            || same_root_prefix(path, &r.path, r.case_insensitive)
-            || (is_dir
-                && (same_root_prefix(&r.path, real, r.case_insensitive)
-                    || same_root_prefix(&r.path, path, r.case_insensitive)))
-    })
-}
-
-pub(crate) fn hardlinked_refused_file_ids(refused: &[RefusedEntry]) -> Vec<DevIno> {
-    refused
-        .iter()
-        .filter(|r| r.is_file)
-        .filter_map(
-            |r| match rustix::fs::statat(CWD, &r.path, AtFlags::SYMLINK_NOFOLLOW) {
-                Ok(st) if st.st_nlink > 1 => Some(r.dev_ino.unwrap_or_else(|| stat_id(&st))),
-                Ok(_) => None,
-                Err(_) => r.dev_ino,
-            },
-        )
-        .collect()
-}
-
-/// Device numbers cannot show that a hard link is out of the tree (overlayfs reports a
-/// directory's and a file's devices differently), so the pinned tree is walked whenever a
-/// refused file reports more than 1 link. A filesystem that reports 1 for a linked file (some
-/// FUSE ones) is not walked.
-fn runtime_dir_clean(dir_fd: &OwnedFd, refused: &[RefusedEntry]) -> bool {
-    let hardlinks = hardlinked_refused_file_ids(refused);
-    dir_clean_of_refused_files(dir_fd, &hardlinks, Instant::now() + Duration::from_secs(2))
-}
-
 pub(crate) fn allow_system_path_with(
     ruleset: &OwnedFd,
     path: &Path,
     want: FileType,
     access: u64,
     refused: &[RefusedEntry],
+    tree_ids: &HashSet<DevIno>,
     mountinfo: Option<&[MountInfo]>,
 ) -> Option<()> {
-    match pin_system_path(path, want, refused, mountinfo)? {
+    match pin_system_path(path, want, refused, tree_ids, mountinfo)? {
         Some(fd) => add_landlock_fd(ruleset, &fd, access),
         None => Some(()),
     }
-}
-
-/// Opens `path` with `O_PATH`, which reads none of its bytes, and checks the pinned object's type,
-/// identity and mount aliases against `refused`: `None` refuses it, `Some(None)` means it is
-/// missing.
-pub(crate) fn pin_system_path(
-    path: &Path,
-    want: FileType,
-    refused: &[RefusedEntry],
-    mountinfo: Option<&[MountInfo]>,
-) -> Option<Option<OwnedFd>> {
-    let fd = match rustix::fs::open(path, OFlags::PATH | OFlags::CLOEXEC, Mode::empty()) {
-        Ok(fd) => fd,
-        Err(rustix::io::Errno::NOENT | rustix::io::Errno::NOTDIR) => return Some(None),
-        Err(_) => return None,
-    };
-    let st = rustix::fs::fstat(&fd).ok()?;
-    let file_type = FileType::from_raw_mode(st.st_mode);
-    let is_dir = file_type == FileType::Directory;
-    let real = fd_real_path(&fd)?;
-    // Only the expected type is granted: anything swapped in after a caller's check is refused.
-    if file_type != want
-        || runtime_path_overlaps_refused(path, &real, stat_id(&st), is_dir, refused)
-        || mount_overlaps_refused(&real, is_dir, refused, mountinfo)
-        || (is_dir && !runtime_dir_clean(&fd, refused))
-    {
-        return None;
-    }
-    Some(Some(fd))
 }
 
 #[cfg(test)]
@@ -155,7 +82,16 @@ pub(crate) fn allow_system_path(
     refused: &[RefusedEntry],
 ) -> Option<()> {
     let mounts = (!refused.is_empty()).then(read_self_mountinfo).flatten();
-    allow_system_path_with(ruleset, path, want, access, refused, mounts.as_deref())
+    let none = HashSet::new();
+    allow_system_path_with(
+        ruleset,
+        path,
+        want,
+        access,
+        refused,
+        &none,
+        mounts.as_deref(),
+    )
 }
 
 fn allow_git_bin_paths(
@@ -163,6 +99,7 @@ fn allow_git_bin_paths(
     git_bin: &Path,
     fs_mask: u64,
     refused: &[RefusedEntry],
+    tree_ids: &HashSet<DevIno>,
     mounts: Option<&[MountInfo]>,
 ) -> Option<()> {
     let dir_acc = ACCESS_READ_EXEC_DIR & fs_mask;
@@ -173,6 +110,7 @@ fn allow_git_bin_paths(
         FileType::RegularFile,
         file_acc,
         refused,
+        tree_ids,
         mounts,
     )?;
     for rel in ["libexec/git-core", "lib/git-core"] {
@@ -188,6 +126,7 @@ fn allow_git_bin_paths(
                 FileType::Directory,
                 dir_acc,
                 refused,
+                tree_ids,
                 mounts,
             )?;
         }
@@ -195,6 +134,7 @@ fn allow_git_bin_paths(
     Some(())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn allow_runtime_paths_masked(
     ruleset: &OwnedFd,
     git_bin: &Path,
@@ -203,6 +143,7 @@ pub(crate) fn allow_runtime_paths_masked(
     dev_urandom: &Path,
     fs_mask: u64,
     refused: &[RefusedEntry],
+    tree_ids: &HashSet<DevIno>,
 ) -> Option<()> {
     let mounts = (!refused.is_empty()).then(read_self_mountinfo).flatten();
     for (sys, access) in sys_paths {
@@ -212,10 +153,18 @@ pub(crate) fn allow_runtime_paths_masked(
             FileType::RegularFile,
             access & fs_mask,
             refused,
+            tree_ids,
             mounts.as_deref(),
         )?;
     }
-    allow_git_bin_paths(ruleset, git_bin, fs_mask, refused, mounts.as_deref())?;
+    allow_git_bin_paths(
+        ruleset,
+        git_bin,
+        fs_mask,
+        refused,
+        tree_ids,
+        mounts.as_deref(),
+    )?;
     for (dev, access) in [
         (dev_null, ACCESS_DEV_NULL & fs_mask),
         (dev_urandom, ACCESS_READ_FILE & fs_mask),
@@ -226,6 +175,7 @@ pub(crate) fn allow_runtime_paths_masked(
             FileType::CharacterDevice,
             access,
             refused,
+            tree_ids,
             mounts.as_deref(),
         )?;
     }
@@ -249,6 +199,7 @@ pub(crate) fn allow_runtime_paths_with(
         dev_urandom,
         LANDLOCK_HANDLED_FS_V1,
         refused,
+        &HashSet::new(),
     )
 }
 
@@ -257,16 +208,19 @@ fn allow_runtime_paths(
     git_bin: &Path,
     fs_mask: u64,
     refused: &[RefusedEntry],
+    tree_ids: &HashSet<DevIno>,
 ) -> Option<()> {
     let mounts = (!refused.is_empty()).then(read_self_mountinfo).flatten();
+    let files = runtime_files_with(git_bin, refused, tree_ids, mounts.as_deref(), read_pinned)?;
     allow_runtime_paths_masked(
         ruleset,
         git_bin,
-        &runtime_files(git_bin, refused, mounts.as_deref())?,
+        &files,
         Path::new("/dev/null"),
         Path::new("/dev/urandom"),
         fs_mask,
         refused,
+        tree_ids,
     )
 }
 
@@ -331,7 +285,13 @@ fn fill_ruleset(
     handled_access_fs: u64,
     refused: &[RefusedEntry],
 ) -> Option<OwnedFd> {
-    allow_runtime_paths(&ruleset, git_bin, handled_access_fs, refused)?;
+    allow_runtime_paths(
+        &ruleset,
+        git_bin,
+        handled_access_fs,
+        refused,
+        &repo.tree_ids,
+    )?;
     add_landlock_fd(&ruleset, &repo.top_fd, ACCESS_REPO_DIR)?;
     add_landlock_fd(&ruleset, &repo.git_dir_fd, ACCESS_REPO_DIR)?;
     let git_st = rustix::fs::fstat(&repo.git_dir_fd).ok()?;
@@ -374,6 +334,10 @@ pub(crate) fn check_repo_sandbox_isolation_with(
     mountinfo: Option<&[MountInfo]>,
 ) -> Option<()> {
     let dirs = repo.verified_dirs(refused)?;
+    let repo_paths = [&dirs.top_real, &dirs.git_real, &dirs.common_real].map(PathBuf::as_path);
+    if overlay_in_play(repo_paths, refused, mountinfo) {
+        return None;
+    }
     for (real, id) in [
         (&dirs.top_real, dirs.top_id),
         (&dirs.git_real, dirs.git_id),

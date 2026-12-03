@@ -16,6 +16,8 @@ pub(crate) struct MountInfo {
     pub(crate) dev: u64,
     pub(crate) root: PathBuf,
     pub(crate) mount_point: PathBuf,
+    /// The filesystem type, the first field after the `-` separator.
+    pub(crate) fstype: String,
 }
 
 fn unescape_mount_field(raw: &[u8]) -> PathBuf {
@@ -51,6 +53,7 @@ fn parse_mountinfo_line(line: &[u8]) -> Option<MountInfo> {
     if !cols.any(|f| f == b"-") {
         return None;
     }
+    let fstype = std::str::from_utf8(cols.next()?).ok()?.to_owned();
     let mount_id = std::str::from_utf8(id_raw).ok()?.parse().ok()?;
     let parent_id = std::str::from_utf8(parent_raw).ok()?.parse().ok()?;
     let dev_str = std::str::from_utf8(dev_raw).ok()?;
@@ -62,6 +65,7 @@ fn parse_mountinfo_line(line: &[u8]) -> Option<MountInfo> {
         dev,
         root: unescape_mount_field(root_raw),
         mount_point: unescape_mount_field(mp_raw),
+        fstype,
     })
 }
 
@@ -212,4 +216,25 @@ pub(crate) fn mount_overlaps_refused(
                 && same_root_prefix(&sub.mount_point, granted, false)
                 && submount_overlaps_refused(sub, refused, &refused_ids, mounts)
         })
+}
+
+/// Whether one of `paths` or a refused folder sits on overlayfs. Landlock treats an overlay's
+/// layers as separate hierarchies, and its file identities differ between layers, so neither the
+/// sandbox nor the alias checks can be relied on there. `true` when `mountinfo` cannot say; `false`
+/// when nothing is refused.
+pub(crate) fn overlay_in_play<'a>(
+    paths: impl IntoIterator<Item = &'a Path>,
+    refused: &'a [RefusedEntry],
+    mountinfo: Option<&[MountInfo]>,
+) -> bool {
+    if refused.is_empty() {
+        return false;
+    }
+    let Some(mounts) = mountinfo else {
+        return true;
+    };
+    let refused_paths = refused.iter().map(|r| r.path.as_path());
+    paths.into_iter().chain(refused_paths).any(|path| {
+        longest_covering_mount(path, mounts, false).is_none_or(|m| m.fstype == "overlay")
+    })
 }
