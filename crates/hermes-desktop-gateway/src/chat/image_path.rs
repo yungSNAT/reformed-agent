@@ -128,15 +128,18 @@ fn is_drive_relative(bytes: &[u8]) -> bool {
 
 /// Refuses 2 leading separators in any mix (`\\host\share`, `\\?\`, `\\.\`, `//host`, `/\host`,
 /// `\/host`), the `\??\` prefix, Windows drive-relative paths (`C:foo`, `C:..\bar`, `C:`), or any
-/// component naming a Windows reserved device name.
+/// component naming a Windows reserved device name, or, on Windows, a `:` in a name, which names
+/// an NTFS alternate data stream (`shot.png:hidden.png`).
 fn check_safe_path(path: &Path, raw: &str) -> Result<(), Refused> {
     let shown = path.as_os_str().to_string_lossy();
     let mut lead = shown.chars();
     let separator = |c: Option<char>| matches!(c, Some('/' | '\\'));
+    let stream = |part: Component| matches!(part, Component::Normal(name) if name.as_encoded_bytes().contains(&b':'));
     if (separator(lead.next()) && separator(lead.next()))
         || shown.starts_with(r"\??\")
         || is_drive_relative(shown.as_bytes())
         || shown.split(['/', '\\']).any(reserved_name)
+        || (cfg!(windows) && path.components().any(stream))
     {
         return Err(Refused(raw.trim().to_string()));
     }
@@ -208,12 +211,19 @@ fn open_dir_at(
     rustix::fs::openat(dir, name, flags, Mode::empty())
 }
 
+/// Opens `name` in `dir` only when it is a regular file: opening a device can act (a tape
+/// rewinds, a terminal becomes the controlling one). A symlink fails here, as the open would, and
+/// the caller follows it. The caller still checks the opened handle's type.
 #[cfg(unix)]
-fn open_leaf_at(
+pub(super) fn open_leaf_at(
     dir: &std::os::fd::OwnedFd,
     name: &std::ffi::OsStr,
 ) -> rustix::io::Result<std::os::fd::OwnedFd> {
-    use rustix::fs::{Mode, OFlags};
+    use rustix::fs::{AtFlags, FileType, Mode, OFlags};
+    let stat = rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+        return Err(rustix::io::Errno::NOENT);
+    }
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
     rustix::fs::openat(dir, name, flags, Mode::empty())
 }

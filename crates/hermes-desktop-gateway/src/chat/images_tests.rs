@@ -426,3 +426,21 @@ async fn failing_detach_at_capacity_keeps_queue_order_and_cap() {
     );
     std::fs::remove_dir(&first_path).unwrap();
 }
+
+/// The leaf is opened only when it is a regular file: a FIFO (standing in for a device, whose
+/// open can act) or a symlink is never opened, and the walk refuses or follows it as before.
+#[cfg(unix)]
+#[test]
+fn only_a_regular_leaf_is_opened() {
+    use std::ffi::OsStr;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("shot.png"), b"png").unwrap();
+    let fifo = std::ffi::CString::new(dir.path().join("pipe.png").display().to_string()).unwrap();
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    std::os::unix::fs::symlink("shot.png", dir.path().join("link.png")).unwrap();
+    let fd = std::os::fd::OwnedFd::from(std::fs::File::open(dir.path()).unwrap());
+    assert!(path::open_leaf_at(&fd, OsStr::new("shot.png")).is_ok());
+    assert!(path::open_leaf_at(&fd, OsStr::new("pipe.png")).is_err());
+    assert!(path::open_leaf_at(&fd, OsStr::new("link.png")).is_err());
+}

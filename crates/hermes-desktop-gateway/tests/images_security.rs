@@ -234,6 +234,23 @@ async fn image_attach_follows_a_junction_to_a_local_folder() {
     assert_eq!(staged_images(started.home.path()).len(), 1);
 }
 
+/// An NTFS alternate data stream is refused before it is opened, though its name ends in an image
+/// extension and it holds an image.
+#[cfg(windows)]
+#[tokio::test]
+async fn image_attach_refuses_alternate_data_streams() {
+    let started = start().await;
+    let mut client = connect(started.addr).await;
+    let session = client.create().await;
+    let folder = tempfile::tempdir().unwrap();
+    let shot = folder.path().join("shot.png");
+    std::fs::write(&shot, png("file")).unwrap();
+    let stream = format!("{}:hidden.png", shot.display());
+    std::fs::write(&stream, png("stream")).unwrap();
+    expect_refused(&mut client, &session, &[stream]).await;
+    assert!(staged_images(started.home.path()).is_empty());
+}
+
 /// A local symlink pointing to a refused path is refused before following it to its target.
 #[tokio::test]
 async fn image_attach_refuses_links_to_refused_paths() {
