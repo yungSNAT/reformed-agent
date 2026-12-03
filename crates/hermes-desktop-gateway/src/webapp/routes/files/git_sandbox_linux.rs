@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -162,23 +162,107 @@ pub(crate) fn allow_system_path(
     allow_system_path_with(ruleset, path, dir_acc, file_acc, refused, mounts.as_deref())
 }
 
-const RUNTIME_BASE_PATHS: [&str; 8] = [
-    "/lib",
-    "/lib64",
+/// Where a `DT_NEEDED` name without a slash is looked up, in order.
+const LIB_DIRS: [&str; 8] = [
+    "/lib/x86_64-linux-gnu",
     "/usr/lib/x86_64-linux-gnu",
+    "/lib/aarch64-linux-gnu",
     "/usr/lib/aarch64-linux-gnu",
+    "/lib64",
     "/usr/lib64",
-    "/etc/ld.so.cache",
-    "/etc/ld.so.conf",
-    "/etc/ld.so.conf.d",
+    "/lib",
+    "/usr/lib",
 ];
+const PT_LOAD: u64 = 1;
+const PT_DYNAMIC: u64 = 2;
+const PT_INTERP: u64 = 3;
+const DT_NEEDED: u64 = 1;
+const DT_STRTAB: u64 = 5;
 
-pub(crate) fn effective_runtime_paths(has_arch: bool) -> Vec<&'static str> {
-    let mut paths = RUNTIME_BASE_PATHS.to_vec();
-    if !has_arch {
-        paths.push("/usr/lib");
+fn le(img: &[u8], at: usize, n: usize) -> Option<u64> {
+    let bytes = img.get(at..at.checked_add(n)?)?;
+    Some(
+        bytes
+            .iter()
+            .rev()
+            .fold(0, |acc, &b| (acc << 8) | u64::from(b)),
+    )
+}
+
+/// The loader (`PT_INTERP`) and `DT_NEEDED` names of a little-endian ELF64 image.
+pub(crate) fn elf_deps(img: &[u8]) -> Option<(Option<String>, Vec<String>)> {
+    if !img.starts_with(b"\x7fELF\x02\x01") {
+        return None;
     }
-    paths
+    let phoff = usize::try_from(le(img, 0x20, 8)?).ok()?;
+    let phdrs = (0..le(img, 0x38, 2)? as usize)
+        .map(|i| {
+            let p = phoff.checked_add(i * 56)?;
+            // p_type, p_offset, p_vaddr, p_filesz
+            Some([
+                le(img, p, 4)?,
+                le(img, p + 8, 8)?,
+                le(img, p + 16, 8)?,
+                le(img, p + 32, 8)?,
+            ])
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let cstr = |off: u64| {
+        let s = img.get(usize::try_from(off).ok()?..)?;
+        let end = s.iter().position(|&b| b == 0)?;
+        Some(String::from_utf8_lossy(&s[..end]).into_owned())
+    };
+    let interp = phdrs
+        .iter()
+        .find(|p| p[0] == PT_INTERP)
+        .and_then(|p| cstr(p[1]));
+    let Some(dynamic) = phdrs.iter().find(|p| p[0] == PT_DYNAMIC) else {
+        return Some((interp, Vec::new()));
+    };
+    let entries: Vec<(u64, u64)> = (0..dynamic[3] / 16)
+        .map_while(|i| {
+            let at = usize::try_from(dynamic[1].checked_add(i * 16)?).ok()?;
+            Some((le(img, at, 8)?, le(img, at + 8, 8)?))
+        })
+        .take_while(|&(tag, _)| tag != 0)
+        .collect();
+    let strtab = entries.iter().find(|e| e.0 == DT_STRTAB)?.1;
+    let load = phdrs
+        .iter()
+        .find(|p| p[0] == PT_LOAD && p[2] <= strtab && strtab - p[2] < p[3])?;
+    let base = (strtab - load[2]).checked_add(load[1])?;
+    let needed = entries
+        .iter()
+        .filter(|e| e.0 == DT_NEEDED)
+        .filter_map(|e| cstr(base.checked_add(e.1)?))
+        .collect();
+    Some((interp, needed))
+}
+
+/// The loader cache, the loader and every shared object `git_bin` loads: the sandbox grants
+/// these files, never a library tree.
+pub(crate) fn runtime_files(git_bin: &Path) -> Vec<PathBuf> {
+    let mut files = vec![PathBuf::from("/etc/ld.so.cache")];
+    let mut queue = vec![git_bin.to_path_buf()];
+    while let Some(obj) = queue.pop() {
+        let Some((interp, needed)) = std::fs::read(&obj).ok().as_deref().and_then(elf_deps) else {
+            continue;
+        };
+        // `join` keeps an absolute name as it is.
+        let libs = needed.into_iter().filter_map(|name| {
+            LIB_DIRS
+                .iter()
+                .map(|dir| Path::new(dir).join(&name))
+                .find(|p| p.is_file())
+        });
+        for dep in interp.map(PathBuf::from).into_iter().chain(libs) {
+            if !files.contains(&dep) {
+                files.push(dep.clone());
+                queue.push(dep);
+            }
+        }
+    }
+    files
 }
 
 fn allow_git_bin_paths(
@@ -207,7 +291,7 @@ fn allow_git_bin_paths(
 pub(crate) fn allow_runtime_paths_masked(
     ruleset: &OwnedFd,
     git_bin: &Path,
-    sys_paths: &[&str],
+    sys_paths: &[PathBuf],
     dev_null: &Path,
     dev_urandom: &Path,
     fs_mask: u64,
@@ -217,14 +301,7 @@ pub(crate) fn allow_runtime_paths_masked(
     let dir_acc = ACCESS_READ_EXEC_DIR & fs_mask;
     let file_acc = ACCESS_READ_EXEC_FILE & fs_mask;
     for sys in sys_paths {
-        allow_system_path_with(
-            ruleset,
-            Path::new(sys),
-            dir_acc,
-            file_acc,
-            refused,
-            mounts.as_deref(),
-        )?;
+        allow_system_path_with(ruleset, sys, dir_acc, file_acc, refused, mounts.as_deref())?;
     }
     allow_git_bin_paths(ruleset, git_bin, fs_mask, refused, mounts.as_deref())?;
     for (dev, access) in [
@@ -240,7 +317,7 @@ pub(crate) fn allow_runtime_paths_masked(
 pub(crate) fn allow_runtime_paths_with(
     ruleset: &OwnedFd,
     git_bin: &Path,
-    sys_paths: &[&str],
+    sys_paths: &[PathBuf],
     dev_null: &Path,
     dev_urandom: &Path,
     refused: &[RefusedEntry],
@@ -262,18 +339,10 @@ fn allow_runtime_paths(
     fs_mask: u64,
     refused: &[RefusedEntry],
 ) -> Option<()> {
-    let has_arch = [
-        "/usr/lib/x86_64-linux-gnu",
-        "/usr/lib/aarch64-linux-gnu",
-        "/usr/lib64",
-    ]
-    .iter()
-    .any(|p| Path::new(p).is_dir());
-    let sys_paths = effective_runtime_paths(has_arch);
     allow_runtime_paths_masked(
         ruleset,
         git_bin,
-        &sys_paths,
+        &runtime_files(git_bin),
         Path::new("/dev/null"),
         Path::new("/dev/urandom"),
         fs_mask,

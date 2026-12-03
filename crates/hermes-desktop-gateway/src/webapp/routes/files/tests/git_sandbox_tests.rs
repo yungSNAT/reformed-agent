@@ -4,7 +4,7 @@ use std::ffi::OsStr;
 use std::os::fd::{AsRawFd, IntoRawFd};
 use std::os::unix::fs::PermissionsExt;
 #[cfg(target_os = "linux")]
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -281,7 +281,7 @@ fn linux_allow_runtime_paths_covers_errors() {
         (
             &dev_null_fd,
             fake_bin.as_path(),
-            &["/usr"] as &[&str],
+            &[PathBuf::from("/usr")] as &[PathBuf],
             nul,
             r.refused.as_slice(),
         ),
@@ -385,6 +385,17 @@ fn linux_landlock_child_subprocess_exercises_apply_landlock_child_fds() {
     assert!(apply_landlock_child_fds(top, git, common, -1).is_err());
     assert!(apply_landlock_child_fds(top, git, common, ruleset.into_raw_fd()).is_ok());
     assert_landlock_sandbox_blocks_truncate_and_net(&repo, fs_mask, abi);
+    // Only the loader and git's own libraries are granted: no library tree and no other file.
+    for outside in ["/lib", "/usr/lib"] {
+        let err = std::fs::read_dir(outside).unwrap_err();
+        assert_eq!(
+            err.kind(),
+            std::io::ErrorKind::PermissionDenied,
+            "{outside}"
+        );
+    }
+    let err = std::fs::read("/etc/ld.so.conf").unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
 }
 
 #[cfg(target_os = "linux")]

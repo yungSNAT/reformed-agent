@@ -43,8 +43,8 @@ mod linux_r5_tests {
         mount_overlaps_refused, parse_mountinfo, read_self_mountinfo, MountInfo,
     };
     use super::super::super::git_sandbox_linux::{
-        allow_system_path_with, create_ruleset_for_abi, effective_runtime_paths,
-        hardlinked_refused_file_ids, landlock_abi,
+        allow_system_path_with, create_ruleset_for_abi, elf_deps, hardlinked_refused_file_ids,
+        landlock_abi, runtime_files,
     };
     use super::super::super::git_validate::discover_repo_with_mounts;
     use super::super::super::git_walk::dir_clean_of_refused_files;
@@ -167,16 +167,31 @@ mod linux_r5_tests {
     }
 
     #[test]
-    fn effective_runtime_paths_narrowed_and_fallback_works() {
-        let without_arch = effective_runtime_paths(false);
-        assert!(without_arch.contains(&"/usr/lib"));
-        assert!(!without_arch.contains(&"/usr"));
-        assert!(!without_arch.contains(&"/bin"));
-        assert!(!without_arch.contains(&"/sbin"));
+    fn runtime_files_are_the_loader_and_git_libraries_only() {
+        let files = runtime_files(std::path::Path::new("/usr/bin/git"));
+        assert!(files.iter().all(|f| !f.is_dir()), "{files:?}");
+        assert!(
+            files
+                .iter()
+                .any(|f| f.file_name().is_some_and(|n| n == "libc.so.6")),
+            "{files:?}"
+        );
+        let cache_only = [PathBuf::from("/etc/ld.so.cache")];
+        assert_eq!(
+            runtime_files(std::path::Path::new("/nonexistent")),
+            cache_only
+        );
 
-        let with_arch = effective_runtime_paths(true);
-        assert!(!with_arch.contains(&"/usr/lib"));
-        assert!(with_arch.contains(&"/etc/ld.so.conf.d"));
+        assert!(elf_deps(b"#!/bin/sh").is_none());
+        let git = std::fs::read("/usr/bin/git").unwrap();
+        assert!(elf_deps(&git[..64]).is_none());
+        let mut img = vec![0u8; 64 + 56];
+        img[..6].copy_from_slice(&[0x7f, b'E', b'L', b'F', 2, 1]);
+        assert_eq!(elf_deps(&img[..64]), Some((None, Vec::new())));
+        img[0x20] = 64;
+        img[0x38] = 1;
+        img[64] = 2;
+        assert!(elf_deps(&img).is_none());
     }
 
     fn setup_ruleset(t: &super::super::Tree, abi: i64) -> Option<std::os::fd::OwnedFd> {
