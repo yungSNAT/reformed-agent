@@ -59,6 +59,8 @@ fn path_spellings() {
     ] {
         assert!(matches!(resolve(nothing, cwd), Ok(None)), "{nothing}");
     }
+    // A relative path is checked with the working folder it is taken from, which may be a share.
+    assert!(resolve("shot.png", std::path::Path::new("//host/share")).is_err());
     // An unparsable URL is taken as a path; on Windows its `file:` name is a data stream name.
     let unparsable = resolve("file://[", cwd);
     if cfg!(windows) {

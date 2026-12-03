@@ -56,8 +56,8 @@ pub(super) fn dropped(raw: &str, cwd: &Path) -> Result<Option<(Found, String)>, 
         return Ok(resolve(&token, cwd)?.map(|found| (found, remainder)));
     }
     let mut refused = None;
-    let candidates = [(text, ""), (token.as_str(), remainder.as_str())]
-        .into_iter()
+    let candidates = std::iter::once((text, ""))
+        .chain((token != text).then_some((token.as_str(), remainder.as_str())))
         .chain(
             text.match_indices(' ')
                 .rev()
@@ -397,9 +397,10 @@ fn open_target(path: &Path, raw: &str) -> Result<Option<std::fs::File>, Refused>
                     };
                     if is_reparse_point(&meta) {
                         let tail: PathBuf = parts.collect();
+                        // The ancestors stay pinned whilst the link is read by its full path.
+                        let next = expand_windows_link(&mut cur, raw, &mut hops, &tail);
                         drop((handle, pinned));
-                        let Some(next) = expand_windows_link(&mut cur, raw, &mut hops, &tail)?
-                        else {
+                        let Some(next) = next? else {
                             return Ok(None);
                         };
                         work = next;
@@ -460,7 +461,9 @@ pub(super) fn resolve(raw: &str, cwd: &Path) -> Result<Option<Found>, Refused> {
         PathBuf::from(&token)
     };
     check_safe_path(&path, raw)?;
+    // A relative path takes the working folder's spelling, which may name a share.
     let path = cwd.join(path);
+    check_safe_path(&path, raw)?;
     Ok(open_target(&path, raw)?.map(|file| Found { path, file }))
 }
 
