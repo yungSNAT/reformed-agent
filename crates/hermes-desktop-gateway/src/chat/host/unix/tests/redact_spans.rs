@@ -152,13 +152,23 @@ fn redacted_capture_redacts_with_full_context_whatever_the_chunking() {
 
 #[test]
 fn redacted_capture_drops_a_credential_cut_off_by_the_cap() {
-    let line = "log key: AIzaSyA1b2c3d4e5f6g7h8i9j0klmnopqrstuv end\n";
-    let mut key = RedactedCapture::with_cap("log key: AIzaSyA1b2c3".len());
-    assert!(key.push(line.as_bytes()));
-    assert_eq!(key.finish(true), "log key: \n[output truncated]");
-
-    let line = "x MY_TOKEN=\"alpha beta gamma\" end\n";
-    let mut quoted = RedactedCapture::with_cap("x MY_TOKEN=\"alpha beta gam".len());
-    assert!(quoted.push(line.as_bytes()));
-    assert_eq!(quoted.finish(true), "x MY_TOKEN=\"***\n[output truncated]");
+    let cases = [
+        (
+            "ok\nlog key: AIzaSyA1b2c3d4e5f6g7h8i9j0klmnopqrstuv end\n",
+            "ok\nlog key: AIzaSyA1b2c3",
+        ),
+        (
+            "ok\nx MY_TOKEN=\"alpha beta gamma\" end\n",
+            "ok\nx MY_TOKEN=\"alpha beta gam",
+        ),
+        (
+            "ok\npay 4111 1111 1111 1111 today\n",
+            "ok\npay 4111 1111 1111 11",
+        ),
+    ];
+    for (line, kept) in cases {
+        let mut cap = RedactedCapture::with_cap(kept.len());
+        assert!(cap.push(line.as_bytes()));
+        assert_eq!(cap.finish(true), "ok\n\n[output truncated]");
+    }
 }

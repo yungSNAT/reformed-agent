@@ -108,12 +108,12 @@ impl RedactedCapture {
 
     pub(super) fn finish(mut self, truncated: bool) -> String {
         if truncated {
-            // A credential cut off part-way may match no pattern, so the text after the last
-            // whitespace goes.
+            // A credential cut off part-way may match no pattern, even one split at whitespace
+            // such as a card number, so the partial last line goes.
             let tail = self
                 .raw
                 .iter()
-                .rposition(u8::is_ascii_whitespace)
+                .rposition(|&b| b == b'\n')
                 .map_or(0, |i| i + 1);
             self.raw.truncate(tail);
         }

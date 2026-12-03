@@ -77,7 +77,7 @@ async fn redacted_capture_drops_partial_secret_at_drain_cutoff() {
 }
 
 #[test]
-fn redacted_capture_drops_the_last_token_at_truncation() {
+fn redacted_capture_drops_the_partial_last_line_at_truncation() {
     let mut cap = RedactedCapture::with_cap(1000);
     assert!(cap.push(&vec![b'a'; 1100]));
     assert_eq!(cap.finish(true), "\n[output truncated]");
@@ -86,7 +86,7 @@ fn redacted_capture_drops_the_last_token_at_truncation() {
     let mut payload = b"password = ".to_vec();
     payload.extend_from_slice(&vec![b'z'; 700]);
     assert!(unsafe_only.push(&payload));
-    assert_eq!(unsafe_only.finish(true), "password = \n[output truncated]");
+    assert_eq!(unsafe_only.finish(true), "\n[output truncated]");
 }
 
 #[tokio::test]
@@ -308,10 +308,7 @@ fn redacted_capture_drops_truncation_tails_inside_protected_spans() {
     let mut completed_before_cut = RedactedCapture::with_cap(600);
     let cb_payload = format!("MY_TOKEN=\"first second\"{}", "f".repeat(580));
     assert!(completed_before_cut.push(cb_payload.as_bytes()));
-    assert_eq!(
-        completed_before_cut.finish(true),
-        "MY_TOKEN=\"***\n[output truncated]"
-    );
+    assert_eq!(completed_before_cut.finish(true), "\n[output truncated]");
 }
 
 #[test]
