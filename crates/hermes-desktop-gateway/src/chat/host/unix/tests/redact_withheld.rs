@@ -1,7 +1,7 @@
 use super::super::redact::RedactedCapture;
 
 pub(super) fn withheld(n: usize) -> String {
-    format!("\n[REDACTED: {n} bytes withheld after an unterminated secret]")
+    format!("\n[REDACTED: {n} bytes withheld after a secret]")
 }
 
 #[test]
@@ -107,31 +107,65 @@ fn redacted_capture_redacts_a_quoted_value_inside_or_across_a_private_key_with_i
 }
 
 #[test]
-fn redacted_capture_forced_flush_emits_a_redacted_tail_whole_then_drops_the_token() {
-    let mut bearer = RedactedCapture::new();
+fn redacted_capture_withholds_the_rest_after_a_forced_flush_that_redacts() {
+    let begin = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
+    let end = ["-----END ", "PRIVATE KEY-----"].concat();
     let token = "s".repeat(33_000);
-    let payload = format!("authorization: bearer {token}9 MY_TOKEN=\"a b\"");
-    assert!(!bearer.push(payload.as_bytes()));
-    assert!(!bearer.push(b",next\n"));
-    let out = bearer.finish(false);
-    assert!(!out.contains(&"s".repeat(20)), "{out}");
-    assert!(out.ends_with(" MY_TOKEN=\"[REDACTED]\"\n"), "{out}");
-
-    // The next chunk's text is dropped up to whitespace, even after a closed value.
     let x = "x".repeat(33_000);
-    let mut url = RedactedCapture::new();
-    assert!(!url.push(format!("{x}?MY_TOKEN=\"ab\"").as_bytes()));
-    assert!(!url.push(b"&signature=abcdef ok\n"));
-    let out = url.finish(false);
-    assert!(!out.contains("abcdef"), "{out}");
-    assert!(out.ends_with("?MY_TOKEN=\"[REDACTED]\" ok\n"), "{out}");
+    let cases = [
+        // A token that runs on into a private key, whole or from a split BEGIN line.
+        (
+            format!("authorization: bearer {token}"),
+            format!("sss{begin}\nBODY\n{end}\n"),
+            "BODY",
+        ),
+        (
+            format!("authorization: bearer {token}-----BEGI"),
+            format!("N PRIVATE KEY-----\nBODY\n{end}\n"),
+            "BODY",
+        ),
+        // A label whose value arrives after the flush, behind something already redacted.
+        (
+            format!("1.2.3.4,{x},password:"),
+            " hunter2secret\n".to_owned(),
+            "hunter2secret",
+        ),
+        (
+            format!("1.2.3.4,{x},authorization:"),
+            " bearer abcdefghijklmnopqrstuvwxyz\n".to_owned(),
+            "abcdefghij",
+        ),
+    ];
+    for (head, rest, secret) in cases {
+        let mut cap = RedactedCapture::new();
+        assert!(!cap.push(head.as_bytes()));
+        assert!(!cap.push(rest.as_bytes()));
+        let out = cap.finish(false);
+        assert!(!out.contains(secret), "{out}");
+        assert!(!out.contains(&"s".repeat(20)), "{out}");
+        assert!(out.ends_with(" bytes withheld after a secret]"), "{out}");
+    }
 
-    // A quote in the dropped text may open a value, so the rest is withheld instead.
-    let mut json = RedactedCapture::new();
-    assert!(!json.push(format!("{x}?MY_TOKEN=\"ab\"").as_bytes()));
-    let next = b",\"password\":\"a b c\"} ok\n";
-    assert!(!json.push(next));
-    let out = json.finish(false);
-    assert!(!out.contains("b c"), "{out}");
-    assert!(out.ends_with(&withheld(next.len())), "{out}");
+    // A redacted token is never cut at the overlap; only the text after the last whitespace,
+    // which may continue, is withheld.
+    let mut one_push = RedactedCapture::new();
+    assert!(!one_push.push(format!("authorization: bearer {token} tail").as_bytes()));
+    let out = one_push.finish(false);
+    assert!(!out.contains(&"s".repeat(20)), "{out}");
+    assert!(out.ends_with(&withheld(4)), "{out}");
+}
+
+#[test]
+fn redacted_capture_withheld_count_stops_at_the_cap() {
+    let mut cap = RedactedCapture::with_cap(40_000);
+    assert!(!cap.push(format!("MY_PASSWORD='{}", "P".repeat(34_000)).as_bytes()));
+    assert!(cap.push(&[b'P'; 10_000]));
+    assert!(cap.push(b"more"));
+    assert_eq!(
+        cap.finish(true),
+        format!(
+            "MY_PASSWORD='[REDACTED]{}\n[output truncated]",
+            withheld(40_000 - 12)
+        )
+    );
 }

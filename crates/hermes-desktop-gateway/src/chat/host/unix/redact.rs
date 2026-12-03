@@ -23,9 +23,7 @@ const UNSAFE_PREFIX_WORDS: &[&[u8]] = &[
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CaptureState {
     Normal,
-    /// Dropping the rest of a redacted token, up to the next whitespace.
-    SuppressToken,
-    /// Withholding everything after an unterminated secret; the count of bytes dropped.
+    /// Withholding everything after a secret at a forced flush or EOF; the bytes dropped.
     Withheld(usize),
 }
 
@@ -145,16 +143,6 @@ fn truncation_cut(pending: &[u8], safe_end: usize, spans: &[(usize, usize)]) -> 
     clamp_to_span(spans, utf8_floor(pending, safe_end))
 }
 
-/// Forced-flush cut once every span in `spans` is closed, so emitting a whole span that starts
-/// the buffer is safe.
-fn forced_cut(pending: &[u8], spans: &[(usize, usize)]) -> usize {
-    let mut cut = utf8_floor(pending, pending.len() - REDACT_OVERLAP);
-    if let Some(&(s, e)) = spans.iter().find(|&&(s, e)| s < cut && cut < e) {
-        cut = if s > 0 { s } else { e };
-    }
-    cut
-}
-
 /// Ranges `redact_chunk` replaces whole: each closed private key with any quoted value
 /// overlapping it, and each closed quoted secret value outside them.
 fn replaced_ranges(bytes: &[u8]) -> Vec<(usize, usize, String)> {
@@ -200,23 +188,14 @@ fn redact_chunk(bytes: &[u8]) -> String {
 
 /// Bounded streaming redactor keeping parser state and an overlap window so credentials across
 /// chunk, 32 KiB flush, cap or drain boundaries never leak unredacted. A private key or quoted
-/// value still open at a forced flush or EOF ends the output: the rest is withheld and counted.
+/// value still open at a forced flush or EOF ends the output, as does a forced flush with no safe
+/// whitespace cut that has anything to redact: the rest is withheld and counted.
 pub(super) struct RedactedCapture {
     out: String,
     pending: Vec<u8>,
     raw_len: usize,
     cap: usize,
     state: CaptureState,
-}
-
-fn trailing_token_redacted(raw: &str, redacted: &str) -> bool {
-    let raw_tail = raw
-        .rfind(|c: char| c.is_ascii_whitespace())
-        .map_or(0, |i| i + 1);
-    let red_tail = redacted
-        .rfind(|c: char| c.is_ascii_whitespace())
-        .map_or(0, |i| i + 1);
-    raw_tail < raw.len() && raw[raw_tail..] != redacted[red_tail..]
 }
 
 impl RedactedCapture {
@@ -245,28 +224,10 @@ impl RedactedCapture {
         room < bytes.len()
     }
 
-    /// A quote in the dropped text may open a value that runs past the whitespace, so that
-    /// withholds everything instead.
-    fn step_suppress_token(&mut self) -> bool {
-        let pos = self.pending.iter().position(u8::is_ascii_whitespace);
-        let dropped = &self.pending[..pos.unwrap_or(self.pending.len())];
-        if dropped.iter().any(|&b| matches!(b, b'"' | b'\'')) {
-            self.withhold();
-            return false;
-        }
-        let Some(pos) = pos else {
-            self.pending.clear();
-            return false;
-        };
-        self.pending.drain(..pos);
-        self.state = CaptureState::Normal;
-        true
-    }
-
     fn withhold(&mut self) {
         let before = match self.state {
             CaptureState::Withheld(n) => n,
-            _ => 0,
+            CaptureState::Normal => 0,
         };
         self.state = CaptureState::Withheld(before + self.pending.len());
         self.pending.clear();
@@ -299,18 +260,23 @@ impl RedactedCapture {
         if self.withhold_open() {
             return false;
         }
-        let raw = String::from_utf8_lossy(&self.pending);
-        let redacted = redact_chunk(&self.pending);
-        if trailing_token_redacted(raw.as_ref(), &redacted) {
-            self.out.push_str(&redacted);
-            self.pending.clear();
-            self.state = CaptureState::SuppressToken;
-            return false;
+        if redact_chunk(&self.pending) == String::from_utf8_lossy(&self.pending) {
+            // Nothing here is redacted, so the cut splits no credential the redactor knows.
+            let cut = utf8_floor(&self.pending, self.pending.len() - REDACT_OVERLAP);
+            self.emit_prefix(cut);
+            return true;
         }
-        // Nothing is open, so every span is closed.
-        let cut = forced_cut(&self.pending, &closed_spans(&self.pending));
-        self.emit_prefix(cut);
-        true
+        // The text after the last whitespace may continue in the next chunk, and any cut could
+        // split a credential or its left context, so the rest is withheld. The cut moves back to
+        // the start of a closed span it falls in.
+        let tail = self
+            .pending
+            .iter()
+            .rposition(u8::is_ascii_whitespace)
+            .map_or(0, |i| i + 1);
+        self.emit_prefix(clamp_to_span(&closed_spans(&self.pending), tail));
+        self.withhold();
+        false
     }
 
     fn step_normal(&mut self) -> bool {
@@ -331,7 +297,6 @@ impl RedactedCapture {
     fn flush_ready(&mut self) {
         while match self.state {
             CaptureState::Normal => self.step_normal(),
-            CaptureState::SuppressToken => self.step_suppress_token(),
             CaptureState::Withheld(_) => {
                 self.withhold();
                 false
@@ -365,10 +330,9 @@ impl RedactedCapture {
                 self.emit_prefix(len);
             }
         }
-        if let CaptureState::Withheld(n) = self.state {
-            self.out.push_str(&format!(
-                "\n[REDACTED: {n} bytes withheld after an unterminated secret]"
-            ));
+        if let CaptureState::Withheld(n @ 1..) = self.state {
+            self.out
+                .push_str(&format!("\n[REDACTED: {n} bytes withheld after a secret]"));
         }
         if truncated {
             self.out.push_str("\n[output truncated]");

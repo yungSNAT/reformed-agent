@@ -214,7 +214,7 @@ fn redacted_capture_handles_long_unquoted_tokens_and_utf8_floor() {
     assert!(!cap.push(b"\ntail\n"));
     let out = cap.finish(false);
     assert!(!out.contains(&"s".repeat(20)), "{out}");
-    assert!(out.ends_with("\ntail\n"), "{out}");
+    assert!(out.ends_with(&withheld(36_206)), "{out}");
 
     let mut plain = RedactedCapture::new();
     assert!(!plain.push(&vec![b'a'; 33_000]));
@@ -252,7 +252,7 @@ fn redacted_capture_prefers_earlier_quoted_and_keeps_harmless_long_suffixes() {
     assert!(!ipv4_then_plain.push(b"after_long\n"));
     let out = ipv4_then_plain.finish(false);
     assert!(out.starts_with("[REDACTED_IP] "), "{out}");
-    assert!(out.ends_with("after_long\n"), "{out}");
+    assert!(out.ends_with(&withheld(33_011)), "{out}");
 
     let mut cap = RedactedCapture::with_cap(8);
     assert!(!cap.push(b"abcdef"));
@@ -438,5 +438,8 @@ fn redacted_capture_emits_a_completed_span_ending_at_the_forced_flush() {
     assert_eq!(payload.len(), 32 * 1024);
     assert!(!cap.push(payload.as_bytes()));
     assert!(!cap.push(b"after\n"));
-    assert_eq!(cap.finish(false), "x_auth=\"[REDACTED]\"\nafter\n");
+    assert_eq!(
+        cap.finish(false),
+        format!("x_auth=\"[REDACTED]\"\n{}", withheld(6))
+    );
 }
