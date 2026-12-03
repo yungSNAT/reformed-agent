@@ -53,6 +53,17 @@ mod linux_r5_tests {
     use super::super::{at, roots, tree};
     use super::init_r5_repo;
 
+    /// The mountinfo device of the mount covering `path`. On btrfs it differs from `st_dev`, and
+    /// a submount whose device is a refused file's `st_dev` is refused as a possible alias.
+    fn covering_mount_dev(path: &std::path::Path, mounts: &[MountInfo]) -> u64 {
+        mounts
+            .iter()
+            .filter(|m| path.starts_with(&m.mount_point))
+            .max_by_key(|m| m.mount_point.as_os_str().len())
+            .unwrap()
+            .dev
+    }
+
     fn mi(mount_id: u64, parent_id: u64, dev: u64, root: PathBuf, mp: PathBuf) -> MountInfo {
         MountInfo {
             mount_id,
@@ -338,7 +349,7 @@ mod linux_r5_tests {
                 mounts.push(mi(
                     999,
                     1,
-                    secret_dev,
+                    covering_mount_dev(&linked.path, &mounts),
                     PathBuf::from("/unrelated_subroot"),
                     dir.join("first"),
                 ));
@@ -429,7 +440,7 @@ mod linux_r5_tests {
                 sub_match.push(mi(
                     999,
                     1,
-                    std::fs::metadata(&secret).unwrap().dev(),
+                    covering_mount_dev(&secret, &mounts),
                     PathBuf::from("/unrelated_subroot"),
                     first.path(),
                 ));
