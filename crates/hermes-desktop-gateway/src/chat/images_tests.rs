@@ -25,7 +25,8 @@ fn only_a_local_client_attaches_by_path() {
 
 /// An unclosed quote takes the rest as the path; a quoted path that names no file is not
 /// walked back to a shorter one, as an unquoted one is; a quoted name resolves, and an empty,
-/// directory-shaped or unparsable `file://` token names nothing (and is not refused).
+/// directory-shaped or (outside Windows) unparsable `file://` token names nothing (and is not
+/// refused).
 #[test]
 fn path_spellings() {
     let dir = tempfile::tempdir().unwrap();
@@ -49,7 +50,6 @@ fn path_spellings() {
     );
     for nothing in [
         "''",
-        "file://[",
         "shot.png/child",
         "shot.png/.",
         "shot.png/",
@@ -58,6 +58,13 @@ fn path_spellings() {
         "sub/..",
     ] {
         assert!(matches!(resolve(nothing, cwd), Ok(None)), "{nothing}");
+    }
+    // An unparsable URL is taken as a path; on Windows its `file:` name is a data stream name.
+    let unparsable = resolve("file://[", cwd);
+    if cfg!(windows) {
+        assert!(unparsable.is_err());
+    } else {
+        assert!(matches!(unparsable, Ok(None)));
     }
     assert_eq!(
         resolve("./sub/../shot.png", cwd)
