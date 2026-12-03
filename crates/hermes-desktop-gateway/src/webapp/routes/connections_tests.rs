@@ -1272,7 +1272,7 @@ async fn the_probe_asks_the_saved_gateway_for_its_status_with_the_saved_credenti
     let (addr, seen) = gateway().await;
     let dir = tempfile::tempdir().unwrap();
     let path = saved(&dir, addr).await;
-    let Json(answer) = probe(&path, "work", None).await.unwrap();
+    let Json(answer) = probe(&path, "work", "work", None).await.unwrap();
     assert_eq!(
         answer,
         json!({"ok": true, "baseUrl": format!("http://{addr}"), "version": "9.9.9"})
@@ -1281,7 +1281,7 @@ async fn the_probe_asks_the_saved_gateway_for_its_status_with_the_saved_credenti
     assert_eq!(uri, "/api/status");
     assert_eq!(headers["x-hermes-session-token"], "saved-token");
     assert_eq!(headers["x-access"], "saved-header");
-    let Json(local) = probe(&path, "local", None).await.unwrap();
+    let Json(local) = probe(&path, "local", "local", None).await.unwrap();
     assert_eq!(
         local,
         json!({"ok": true, "baseUrl": null, "version": env!("CARGO_PKG_VERSION")})
@@ -1307,12 +1307,12 @@ async fn the_probe_names_a_refusal_an_error_and_an_oversized_status() {
         ("moved", "HTTP 302"),
         ("cut", "broke off"),
     ] {
-        let err = probe(&path, id, None).await.unwrap_err();
+        let err = probe(&path, id, id, None).await.unwrap_err();
         assert_eq!(err.0, StatusCode::BAD_REQUEST);
         assert!(err.1.contains(text), "{}", err.1);
     }
     // A status past the cap is read no further and names no version.
-    let Json(huge) = probe(&path, "huge", None).await.unwrap();
+    let Json(huge) = probe(&path, "huge", "huge", None).await.unwrap();
     assert_eq!(huge["version"], Value::Null);
     assert_eq!(seen.lock().unwrap().len(), 5, "the redirect was followed");
 }
@@ -1323,12 +1323,12 @@ async fn the_probe_refuses_before_any_dial_what_the_relay_refuses() {
     let dir = tempfile::tempdir().unwrap();
     let path = saved(&dir, addr).await;
     assert_eq!(
-        probe(&path, "nope", None).await.unwrap_err().0,
+        probe(&path, "nope", "nope", None).await.unwrap_err().0,
         StatusCode::NOT_FOUND
     );
     let own = SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), addr.port());
     assert_eq!(
-        probe(&path, "work", Some(own)).await.unwrap_err().0,
+        probe(&path, "work", "work", Some(own)).await.unwrap_err().0,
         StatusCode::BAD_REQUEST
     );
     assert!(
@@ -1341,13 +1341,16 @@ async fn the_probe_refuses_before_any_dial_what_the_relay_refuses() {
         json!({"connections": [{"id": "box", "kind": "ssh", "label": "Box", "host": "box"}]}),
     );
     assert_eq!(
-        probe(&ssh, "box", None).await.unwrap_err().0,
+        probe(&ssh, "box", "box", None).await.unwrap_err().0,
         StatusCode::BAD_REQUEST
     );
     let folder = tempfile::tempdir().unwrap();
     std::fs::create_dir(store(&folder)).unwrap();
     assert_eq!(
-        probe(&store(&folder), "work", None).await.unwrap_err().0,
+        probe(&store(&folder), "work", "work", None)
+            .await
+            .unwrap_err()
+            .0,
         StatusCode::SERVICE_UNAVAILABLE
     );
     // Port 9 (discard) on loopback: nothing listens, so the gateway is unreachable.
@@ -1356,7 +1359,42 @@ async fn the_probe_refuses_before_any_dial_what_the_relay_refuses() {
         &gone,
         json!({"connections": [{"id": "gone", "kind": "remote", "label": "Gone", "url": "http://127.0.0.1:9", "token": "t"}]}),
     );
-    let err = probe(&gone, "gone", None).await.unwrap_err();
+    let err = probe(&gone, "gone", "gone", None).await.unwrap_err();
     assert_eq!(err.0, StatusCode::BAD_REQUEST);
     assert!(err.1.contains("not reachable"), "{}", err.1);
+}
+
+#[tokio::test]
+async fn the_probe_refuses_an_encoded_id_and_an_unsendable_token_before_any_dial() {
+    let (addr, seen) = gateway().await;
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("http://{addr}");
+    let path = written(
+        &dir,
+        json!({"connections": [
+            {"id": "a b", "kind": "remote", "label": "Spaced", "url": url, "token": "t"},
+            {"id": "split", "kind": "remote", "label": "Split", "url": url, "token": "a\nb"},
+        ]}),
+    );
+    // The relay refuses an id its request must encode, and so does the probe.
+    let relayed = relay(
+        &path,
+        "a b",
+        None,
+        browser_request("/api/relay/a%20b/api/status"),
+    )
+    .await;
+    assert_eq!(relayed.status(), StatusCode::BAD_REQUEST);
+    let err = probe(&path, "a b", "a%20b", None).await.unwrap_err();
+    assert_eq!(err.0, StatusCode::BAD_REQUEST);
+    assert!(err.1.contains("No relay route"), "{}", err.1);
+    // A token no header can carry is refused rather than left out, and never named.
+    let err = probe(&path, "split", "split", None).await.unwrap_err();
+    assert_eq!(err.0, StatusCode::BAD_REQUEST);
+    assert!(err.1.contains("cannot send"), "{}", err.1);
+    assert!(!err.1.contains("a\nb"), "{}", err.1);
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "a refused probe reached the gateway"
+    );
 }

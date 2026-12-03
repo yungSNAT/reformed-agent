@@ -36,7 +36,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path as UrlPath, Request};
-use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, delete, get, post};
 use axum::{Json, Router};
@@ -94,9 +94,11 @@ pub fn router(served: &Served) -> Router {
         )
         .route(
             "/api/gateway-connections/{id}/test",
-            post(move |ctx: Ctx, id: UrlPath<String>, headers: HeaderMap| {
-                test_connection(test.clone(), ctx, id, headers)
-            }),
+            post(
+                move |ctx: Ctx, id: UrlPath<String>, uri: Uri, headers: HeaderMap| {
+                    test_connection(test.clone(), ctx, id, uri, headers)
+                },
+            ),
         )
         .route(
             "/api/gateway-connections/{id}",
@@ -1440,15 +1442,27 @@ pub(crate) async fn relay(
     relayed
 }
 
-/// The probe's whole budget, as upstream's.
+/// The probe's HTTP budget, from connecting to the last body byte, as upstream's. Resolving the
+/// gateway's name comes first, under its own [`CONNECT_TIMEOUT`].
 const PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 /// Past this many bytes a status body is read no further and names no version.
 const PROBE_BODY_MAX: usize = 64 * 1024;
 
 /// The Webapp's Test button (upstream `probe_connection`): `GET <url>/api/status` on saved gateway
-/// `id` with its saved credential, under the relay's dial rules. `local` is this gateway. Every
-/// failure is a fixed text naming the gateway: no transport error reaches the answer.
-pub(crate) async fn probe(store: &Path, id: &str, own: Option<SocketAddr>) -> ApiResult {
+/// `id` with its saved credential, under the relay's dial rules. `spelled` is `id` as the request
+/// path spelled it. `local` is this gateway. Every failure is a fixed text naming the gateway: no
+/// transport error reaches the answer.
+pub(crate) async fn probe(
+    store: &Path,
+    id: &str,
+    spelled: &str,
+    own: Option<SocketAddr>,
+) -> ApiResult {
+    // The relay matches `id` against the path as sent, so it refuses an id the request encodes;
+    // the probe refuses it alike rather than use a credential the relay would not.
+    if relay_target(&format!("{PREFIX}{spelled}/api/status"), None, id).is_none() {
+        return Err(refused(format!("No relay route reaches \"{id}\".")).into());
+    }
     if id == LOCAL_ID {
         let version = env!("CARGO_PKG_VERSION");
         return Ok(Json(
@@ -1466,6 +1480,13 @@ pub(crate) async fn probe(store: &Path, id: &str, own: Option<SocketAddr>) -> Ap
         .await?
     };
     let label = &dial.label;
+    // `forwarded_headers` drops a token no header can carry; a probe without it proves nothing.
+    if HeaderValue::from_str(&dial.token).is_err() {
+        return Err(refused(format!(
+            "{label} has a saved credential this gateway cannot send. Edit it in Settings → Gateways."
+        ))
+        .into());
+    }
     let builder = pinned_client(&dial, own)
         .await
         .map_err(|why| refused(format!("{label} is refused: {why}.")))?;
@@ -1499,11 +1520,11 @@ pub(crate) async fn probe(store: &Path, id: &str, own: Option<SocketAddr>) -> Ap
     while let Some(chunk) = chunks.next().await {
         // A body cut off partway fails, as the relay's does, rather than naming no version.
         let chunk = chunk.map_err(|_| refused(format!("{label} broke off its status answer.")))?;
-        body.extend_from_slice(&chunk);
-        if body.len() > PROBE_BODY_MAX {
+        if body.len() + chunk.len() > PROBE_BODY_MAX {
             body.clear();
             break;
         }
+        body.extend_from_slice(&chunk);
     }
     let version = serde_json::from_slice::<Value>(&body)
         .ok()
@@ -1517,10 +1538,16 @@ async fn test_connection(
     served: Served,
     ctx: Ctx,
     UrlPath(id): UrlPath<String>,
+    uri: Uri,
     headers: HeaderMap,
 ) -> ApiResult {
     webapp_only(&ctx)?;
-    probe(&store_path(&served), &id, own_address(&headers)).await
+    let spelled = uri
+        .path()
+        .strip_prefix("/api/gateway-connections/")
+        .and_then(|rest| rest.strip_suffix("/test"))
+        .unwrap_or_default();
+    probe(&store_path(&served), &id, spelled, own_address(&headers)).await
 }
 
 /// This listener's own address as the browser named it (the guard already checked it is
