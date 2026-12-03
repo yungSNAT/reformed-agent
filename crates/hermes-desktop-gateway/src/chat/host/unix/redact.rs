@@ -47,17 +47,6 @@ pub(super) fn utf8_floor(bytes: &[u8], mut limit: usize) -> usize {
     limit
 }
 
-fn pem_close_end(buf: &[u8]) -> Option<usize> {
-    let end = buf.windows(PEM_END.len()).position(|w| w == PEM_END)?;
-    let after = &buf[end + PEM_END.len()..];
-    let line_end = after
-        .iter()
-        .position(|&b| b == b'\n')
-        .unwrap_or(after.len());
-    let dashes = after[..line_end].windows(5).position(|w| w == b"-----")?;
-    Some(end + PEM_END.len() + dashes + 5)
-}
-
 /// End of the first `-----END[A-Z ]*PRIVATE KEY-----` line, the only close
 /// `redact_sensitive_text` accepts for a private key.
 fn private_key_close_end(buf: &[u8]) -> Option<usize> {
@@ -103,11 +92,6 @@ fn open_private_key_start(buf: &[u8]) -> Option<usize> {
     private_key_blocks(buf)
         .last()
         .and_then(|&(s, e)| e.is_none().then_some(s))
-}
-
-fn unclosed_pem_start(buf: &[u8]) -> Option<usize> {
-    let start = buf.windows(PEM_BEGIN.len()).rposition(|w| w == PEM_BEGIN)?;
-    pem_close_end(&buf[start..]).is_none().then_some(start)
 }
 
 fn is_private_key_pem(buf: &[u8]) -> bool {
@@ -180,7 +164,7 @@ fn unclosed_quoted_secret(buf: &[u8]) -> Option<(usize, usize, u8)> {
 
 fn unresolved_start(buf: &[u8]) -> Option<usize> {
     match (
-        unclosed_pem_start(buf),
+        open_private_key_start(buf),
         unclosed_quoted_secret(buf).map(|(start, _, _)| start),
     ) {
         (Some(a), Some(b)) => Some(a.min(b)),
@@ -520,11 +504,16 @@ impl RedactedCapture {
             return self.out;
         }
         if !truncated {
-            let open_key = open_private_key_start(&self.pending);
-            self.out.push_str(&redact_chunk(
-                &self.pending[..open_key.unwrap_or(self.pending.len())],
-            ));
-            if open_key.is_some() {
+            // Emit up to an unclosed private key or quoted value, then only its marker.
+            let len = self.pending.len();
+            let key = open_private_key_start(&self.pending).unwrap_or(len);
+            let quote = unclosed_quoted_secret(&self.pending).map_or(len, |(_, oq, _)| oq);
+            let cut = key.min(quote);
+            self.out.push_str(&redact_chunk(&self.pending[..cut]));
+            if cut < key {
+                self.out.push(self.pending[cut] as char);
+                self.out.push_str("[REDACTED]");
+            } else if cut < len {
                 self.out.push_str("[REDACTED PRIVATE KEY]");
             }
             return self.out;

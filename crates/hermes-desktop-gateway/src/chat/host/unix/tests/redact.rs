@@ -380,6 +380,10 @@ fn redacted_capture_forced_flush_redacts_a_key_inside_an_earlier_value() {
         cap.finish(false),
         "MY_TOKEN=\"[REDACTED]\": \"[REDACTED]\"\n"
     );
+
+    let mut at_eof = RedactedCapture::new();
+    assert!(!at_eof.push(b"id MY_TOKEN=\"a secret b"));
+    assert_eq!(at_eof.finish(false), "id MY_TOKEN=\"[REDACTED]");
 }
 
 #[test]
