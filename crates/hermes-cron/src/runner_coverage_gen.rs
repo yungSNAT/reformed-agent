@@ -326,4 +326,51 @@ fn resolve_cron_script_path_reports_missing_absolute_script() {
     assert!(err.to_string().contains("cron script not found"), "{err}");
 }
 
+#[cfg(unix)]
+#[test]
+fn resolve_cron_script_path_requires_the_scripts_directory() {
+    if run_isolated("resolve_cron_script_path_requires_the_scripts_directory") {
+        return;
+    }
+
+    let home = tempfile::tempdir().unwrap();
+    let _home = TempEnv::set("HERMES_HOME", home.path().to_str().unwrap());
+    let script = home.path().join("report.sh");
+    fs::write(&script, "echo status\n").unwrap();
+
+    let err =
+        resolve_cron_script_path(script.to_str().unwrap()).expect_err("missing scripts directory");
+    assert!(matches!(err, CronError::InvalidJob(_)));
+    assert!(
+        err.to_string().contains("Hermes scripts directory"),
+        "{err}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn script_only_jobs_report_a_timeout_and_a_missing_shell() {
+    if run_isolated("script_only_jobs_report_a_timeout_and_a_missing_shell") {
+        return;
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let _timeout = TempEnv::remove("HERMES_CRON_SCRIPT_TIMEOUT");
+    let mut job = CronJob::new("* * * * *", "Prepare the daily summary");
+    job.no_agent = true;
+    job.script = Some("exec sleep 2".into());
+    job.script_shell = Some("/bin/sh".into());
+    job.script_timeout_seconds = Some(1);
+    let runner = runner();
+
+    let timeout = runner.run_job(&job).await.unwrap_err();
+    assert!(matches!(timeout, CronError::Scheduler(_)));
+    assert!(timeout.to_string().contains("script timed out after 1s"));
+
+    job.script_shell = Some(temp.path().join("missing-shell").display().to_string());
+    let missing = runner.run_job(&job).await.unwrap_err();
+    assert!(matches!(missing, CronError::Scheduler(_)));
+    assert!(missing.to_string().contains("script execution failed"));
+}
+
 include!("runner_part2_coverage_gen.rs");

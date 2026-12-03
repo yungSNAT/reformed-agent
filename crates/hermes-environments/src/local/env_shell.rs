@@ -251,7 +251,7 @@ fn resolve_path(input: &str) -> Result<PathBuf, AgentError> {
 }
 
 use hermes_core::subprocess_env::{
-    normalize_env_passthrough_name, parse_subprocess_env_passthrough,
+    is_kanban_env_key, normalize_env_passthrough_name, parse_subprocess_env_passthrough,
     should_strip_subprocess_env_key, SUBPROCESS_ENV_FORCE_PREFIX, SUBPROCESS_ENV_PASSTHROUGH_VAR,
 };
 #[cfg(unix)]
@@ -272,6 +272,12 @@ const SANE_PATH_ENTRIES: &[&str] = &[
 
 fn should_strip_subprocess_env(key: &str) -> bool {
     should_strip_subprocess_env_key(key, false)
+}
+
+/// Whether `_HERMES_FORCE_<target>` may put `target` back: a stripped name,
+/// never a kanban worker's binding, which is its own process's alone.
+fn is_forceable_subprocess_env(target: &str) -> bool {
+    !target.is_empty() && !is_kanban_env_key(target) && should_strip_subprocess_env(target)
 }
 
 fn subprocess_env_passthrough_set(configured: &[String]) -> BTreeSet<String> {
@@ -530,7 +536,7 @@ fn scrub_subprocess_env(cmd: &mut TokioCommand, configured_passthrough: &[String
         let name = key.to_string_lossy();
         if let Some(target) = name.strip_prefix(SUBPROCESS_ENV_FORCE_PREFIX) {
             cmd.env_remove(&key);
-            if !target.is_empty() && should_strip_subprocess_env(target) {
+            if is_forceable_subprocess_env(target) {
                 if let (Some(_), Ok(value)) = (key.to_str(), std::env::var(&key)) {
                     forced.push((target.to_string(), value));
                 }
@@ -548,7 +554,7 @@ fn scrub_subprocess_env(cmd: &mut TokioCommand, configured_passthrough: &[String
         .filter_map(|(key, _)| {
             key.to_str()?
                 .strip_prefix(SUBPROCESS_ENV_FORCE_PREFIX)
-                .filter(|target| !target.is_empty() && should_strip_subprocess_env(target))
+                .filter(|target| is_forceable_subprocess_env(target))
                 .map(ToString::to_string)
         })
         .collect();
@@ -666,13 +672,12 @@ fn shell_command(script: &str) -> Result<(TokioCommand, Option<tempfile::TempPat
         let script_error = |e: std::io::Error| {
             AgentError::Io(format!("Failed to write the command to a script file: {e}"))
         };
-        // shortcut: the file takes `%TEMP%`'s permissions and outlives a
-        // crash, so a shared `TEMP` exposes the command to other local
-        // users. The upgrade is a folder with an owner-only ACL.
+        // Owner-only from creation, so a shared `TEMP` lets no other local
+        // user read the command, nor one left behind by a crash.
         let mut file = tempfile::Builder::new()
             .prefix("hermes-command-")
             .suffix(".sh")
-            .tempfile()
+            .make(hermes_config::owner_only::create_new)
             .map_err(script_error)?;
         file.write_all(script.as_bytes()).map_err(script_error)?;
         let path = file.into_temp_path();

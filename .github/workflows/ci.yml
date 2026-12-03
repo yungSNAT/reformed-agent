@@ -4,13 +4,15 @@ on:
   push:
     branches: ["main", "master"]
   pull_request:
+    # ready_for_review starts the macOS jobs that drafts skip.
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -36,7 +38,7 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-nextest@0.9.150
           fallback: none
@@ -120,6 +122,8 @@ jobs:
       CARGO_INCREMENTAL: 0
       # Coverage comes from instrumentation, not DWARF; debuginfo is most of target/.
       CARGO_PROFILE_DEV_DEBUG: "0"
+      # Write one raw profile per process and build. Merge them after the tests finish.
+      LLVM_PROFILE_FILE_NAME: reformed-agent-%p-%b.profraw
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -136,7 +140,7 @@ jobs:
           rustup toolchain install
           rustup component add llvm-tools
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@75a7c0f87bd666af3cdb75c5b9e9d03ab6044e6f # v2.90.6
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
           tool: cargo-llvm-cov@0.9.1
           fallback: none
@@ -145,7 +149,40 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Run the tests with line coverage
-        run: cargo llvm-cov --locked --workspace --no-fail-fast --lcov --output-path coverage-rust.lcov
+        id: measure_coverage
+        shell: bash
+        run: |
+          cargo llvm-cov --locked --workspace --no-fail-fast --lcov --output-path coverage-rust.lcov \
+            2>&1 | tee "$RUNNER_TEMP/reformed-coverage.log"
+      - name: Identify invalid LLVM raw profiles
+        if: ${{ failure() && steps.measure_coverage.outcome == 'failure' }}
+        shell: bash
+        run: |
+          mapfile -t names < <(sed -nE \
+            's@.*(reformed-agent-[0-9]+-[0-9a-f]+\.profraw): invalid instrumentation profile data.*@\1@p' \
+            "$RUNNER_TEMP/reformed-coverage.log" | sort -u)
+          if ((${#names[@]} == 0)); then exit 0; fi
+
+          dir=target/llvm-cov-target
+          df -h .
+          for name in "${names[@]}"; do
+            raw="$dir/$name"
+            if [[ -f "$raw" ]]; then
+              printf '%s: %s bytes, %s\n' "$name" "$(stat -c %s -- "$raw")" "$(file -b -- "$raw")"
+            else
+              printf 'Raw profile unavailable: %s\n' "$name"
+            fi
+          done
+
+          if [[ ! -d "$dir/debug" ]]; then exit 0; fi
+          while IFS= read -r -d '' binary; do
+            build_id=$(readelf -n -- "$binary" 2>/dev/null | sed -n 's/.*Build ID: //p') || continue
+            for name in "${names[@]}"; do
+              if [[ "$name" == *-"$build_id".profraw ]]; then
+                printf 'ELF matching %s: %s\n' "$name" "$binary"
+              fi
+            done
+          done < <(find "$dir/debug" -maxdepth 2 -type f -executable -print0)
       - name: Keep the coverage report for the Codecov upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -157,8 +194,10 @@ jobs:
   # whilst test code runs. A Codecov outage must not block merges.
   codecov:
     name: upload coverage to Codecov
-    needs: coverage
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: [coverage, windows-test, macos-test]
+    if: >-
+      !cancelled() && needs.coverage.result == 'success' && needs.windows-test.result == 'success' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     continue-on-error: true
@@ -173,10 +212,17 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: coverage-rust
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: coverage-rust-windows
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.macos-test.result == 'success'
+        with:
+          name: coverage-rust-macos
       - uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           use_oidc: true
-          files: coverage-rust.lcov
+          files: coverage-rust.lcov,coverage-rust-windows.lcov${{ needs.macos-test.result == 'success' && ',coverage-rust-macos.lcov,coverage-rust-macos-reply.lcov' || '' }}
           disable_search: true
           fail_ci_if_error: true
 
@@ -236,6 +282,9 @@ jobs:
         run: cross build --locked --release --target ${{ matrix.target }} -p hermes-cli
 
   macos-build:
+    # Hosted macOS runners are scarce: drafts skip them; ready PRs, pushes and
+    # manual runs do not.
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     strategy:
       matrix:
         include:
@@ -279,6 +328,8 @@ jobs:
   # write guard's /private/var/folders allowance; the macOS jobs above only
   # build.
   macos-test:
+    # Drafts skip this job, as they skip macos-build.
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -287,7 +338,12 @@ jobs:
         with:
           persist-credentials: false
       - name: Install the pinned Rust toolchain
-        run: rustup toolchain install
+        run: rustup toolchain install --component llvm-tools
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-llvm-cov@0.9.1
+          fallback: none
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -299,20 +355,40 @@ jobs:
         run: python3 -m unittest discover -s tests -p test_upstream_webhook_launchd.py -v
       - name: Write guard tests
         run: cargo test --locked -p hermes-tools --lib credential_guard
-      - name: Reply recovery tests
+      - name: Reply recovery tests with line coverage
         if: ${{ !cancelled() }}
-        run: cargo test --locked -p hermes-gateway --lib reply_recovery
-      - name: Native tests
+        run: >-
+          cargo llvm-cov --locked --remap-path-prefix --lcov --output-path coverage-rust-macos-reply.lcov
+          -p hermes-gateway --lib -- reply_recovery
+      - name: Native tests with line coverage
+        id: macos_coverage
         if: ${{ !cancelled() }}
         env:
           REFORMED_TEST_REQUIRE_LIVE_REFUSING_MEMBER: '1'
-        run: cargo test --locked --no-fail-fast -p hermes-environments -p hermes-mcp
+        run: >-
+          cargo llvm-cov --locked --no-fail-fast --remap-path-prefix --lcov --output-path coverage-rust-macos.lcov
+          -p hermes-environments -p hermes-mcp
+      - name: Native documentation tests
+        if: ${{ !cancelled() && (steps.macos_coverage.outcome == 'success' || steps.macos_coverage.outcome == 'failure') }}
+        env:
+          REFORMED_TEST_REQUIRE_LIVE_REFUSING_MEMBER: '1'
+        run: cargo test --locked --no-fail-fast --doc -p hermes-environments -p hermes-mcp
+      - name: Keep the macOS coverage reports
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-rust-macos
+          path: |
+            coverage-rust-macos.lcov
+            coverage-rust-macos-reply.lcov
+          if-no-files-found: error
+          retention-days: 1
 
   desktop-gateway:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-latest, windows-latest, macos-latest]
+        # Drafts leave out the macOS leg, as for the macOS jobs above.
+        runner: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.draft && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -354,16 +430,39 @@ jobs:
   windows-test:
     runs-on: windows-latest
     timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install the pinned Rust toolchain
-        run: rustup toolchain install
+        run: rustup toolchain install --component llvm-tools
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: cargo-llvm-cov@0.9.1
+          fallback: none
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Native tests
-        run: cargo test --locked --no-fail-fast -p hermes-config -p hermes-environments -p hermes-mcp -p hermes-parity-tools
+      - name: Native tests with line coverage
+        id: windows_coverage
+        run: >-
+          cargo llvm-cov --locked --no-fail-fast --remap-path-prefix --lcov --output-path coverage-rust-windows.lcov
+          -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py
+      - name: Native documentation tests
+        if: ${{ !cancelled() && (steps.windows_coverage.outcome == 'success' || steps.windows_coverage.outcome == 'failure') }}
+        run: >-
+          cargo test --locked --no-fail-fast --doc
+          -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py
+      - name: Keep the Windows coverage report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-rust-windows
+          path: coverage-rust-windows.lcov
+          if-no-files-found: error
+          retention-days: 1

@@ -170,6 +170,29 @@ fn converse_preserves_anthropic_fields_and_builds_inference_from_top_p() {
 }
 
 #[test]
+fn system_only_converse_retains_request_metadata() {
+    let metadata = json!({"project": "garden-stock"});
+    let body = build_converse_body(
+        "amazon.nova-lite-v1:0",
+        &[Message::system("  Summarise the garden stock.  ")],
+        &[],
+        None,
+        None,
+        Some(&json!({"requestMetadata": metadata})),
+    );
+
+    assert_eq!(
+        body["system"],
+        json!([{"text": "Summarise the garden stock."}])
+    );
+    assert_eq!(
+        body["messages"],
+        json!([{"role": "user", "content": [{"text": " "}]}])
+    );
+    assert_eq!(body["requestMetadata"], metadata);
+}
+
+#[test]
 fn converse_keeps_reasoning_and_legacy_tool_arguments_in_order() {
     let mut tool_call = Message::assistant_with_tool_calls(
         None,
@@ -226,6 +249,30 @@ fn converse_preserves_inline_images_and_remote_attachment_references() {
             {"image": {"format": "webp", "source": {"bytes": "UklGRg=="}}},
             {"image": {"format": "jpeg", "source": {"bytes": "/9j/"}}},
             {"text": "Draft excerpt"}
+        ])
+    );
+}
+
+#[test]
+fn converse_preserves_unrepresentable_inline_attachments_as_text() {
+    let unencoded = "data:image/png,fixture";
+    let unsupported = "data:image/bmp;base64,Qk0=";
+    let empty_marker = format!("{ACP_MULTIMODAL_PREFIX}[]");
+    let parts = json!([
+        {"type": "input_image", "url": unencoded},
+        {"type": "input_image", "url": unsupported}
+    ]);
+    let (_, messages) = convert_messages_to_bedrock(&[
+        Message::user(empty_marker.clone()),
+        Message::user(format!("{ACP_MULTIMODAL_PREFIX}{parts}")),
+    ]);
+
+    assert_eq!(
+        messages[0]["content"],
+        json!([
+            {"text": empty_marker},
+            {"text": format!("[Attached image]\nURL: {unencoded}")},
+            {"text": format!("[Attached image]\nURL: {unsupported}")}
         ])
     );
 }
@@ -609,6 +656,34 @@ fn aws_event_stream_decoder_maps_payload_exceptions() {
         .expect("complete frame");
     let err = decode_bedrock_event_stream_message(&message).expect_err("stream exception error");
     assert!(matches!(err, AgentError::LlmApi(message) if message.contains("400")));
+}
+
+#[tokio::test]
+async fn bedrock_converse_reports_malformed_response_json() {
+    let _lock = bedrock_env_lock().lock().await;
+    let _token = ScopedEnv::set("AWS_BEARER_TOKEN_BEDROCK", "test-token");
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/model/fixture-model/converse"))
+        .and(header("authorization", "Bearer test-token"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw("{", "application/json"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let provider = BedrockProvider::default()
+        .with_model("fixture-model")
+        .with_base_url(server.uri());
+
+    let result = provider
+        .chat_completion(&[Message::user("hello")], &[], None, None, Some(" "), None)
+        .await;
+    assert!(matches!(
+        result,
+        Err(AgentError::LlmApi(message))
+            if message.starts_with("Bedrock response JSON parse failed: ")
+                && message.ends_with("; body={")
+    ));
+    server.verify().await;
 }
 
 #[tokio::test]

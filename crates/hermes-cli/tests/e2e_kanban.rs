@@ -151,6 +151,56 @@ async fn kanban_lifecycle_persists_board_attachment_and_archive() {
 }
 
 #[tokio::test]
+async fn attachment_sources_use_the_selected_directory_and_preserve_saved_notes_on_error() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path();
+    assert_kanban(home, &["init", "Notes"], "Board selected").await;
+    assert_kanban(home, &["add", "Review notes"], "Added task K-0001").await;
+    std::fs::write(home.join("Quarterly notes.txt"), b"Q3 notes").unwrap();
+    let env = [("HERMES_KANBAN_ATTACHMENTS_ROOT", "  ~/attachments  ")];
+    let result = kanban_as(home, &env, &["attach", "K-0001", "~/Quarterly notes.txt"]).await;
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&result.stdout).contains("Attached Quarterly_notes.txt to K-0001")
+    );
+    let store = board_store(home);
+    let board = store
+        .boards
+        .iter()
+        .find(|board| board.id == store.current_board_id)
+        .unwrap();
+    let [attachment] = board.tasks[0].attachments.as_slice() else {
+        panic!("expected a single attachment")
+    };
+    let stored = home.join("attachments/K-0001/Quarterly_notes.txt");
+    assert_eq!(
+        Path::new(&attachment.stored_path).canonicalize().unwrap(),
+        stored.canonicalize().unwrap()
+    );
+    let board_file = home.join("hermes/alpha/kanban/boards.json");
+    let before = std::fs::read(&board_file).unwrap();
+    for (source, diagnostic) in [
+        ("~/absent.txt", "read attachment"),
+        ("~", "Attachment source is not a file"),
+    ] {
+        let output = kanban_as(home, &env, &["attach", "K-0001", source]).await;
+        assert!(!output.status.success(), "{source}");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(error.contains(diagnostic), "{source}: {error}");
+        assert_eq!(std::fs::read(&board_file).unwrap(), before);
+        assert_eq!(std::fs::read(&stored).unwrap(), b"Q3 notes");
+        assert_eq!(
+            std::fs::read_dir(stored.parent().unwrap()).unwrap().count(),
+            1
+        );
+    }
+}
+
+#[tokio::test]
 async fn invalid_kanban_updates_leave_the_saved_board_unchanged() {
     let sandbox = tempfile::tempdir().unwrap();
     let home = sandbox.path();
@@ -383,7 +433,7 @@ async fn a_worker_terminal_with_only_the_marker_is_held_to_its_own_task() {
     let store = home.join("hermes/alpha/kanban/boards.json");
     let before = std::fs::read(&store).unwrap();
     // What the terminal of the worker for K-0001 keeps after the strip.
-    let marker = [("HERMES_KANBAN_WORKER_SCOPE", "runs/K-0001")];
+    let marker = [("HERMES_KANBAN_WORKER_SCOPE", "runs/K-0001/bg_1")];
     for args in [
         &["done", "K-0002", "x"][..],
         &["done", "K-0002", "x", "--force"],
@@ -402,7 +452,7 @@ async fn a_worker_terminal_with_only_the_marker_is_held_to_its_own_task() {
             &["done", "K-0002", "--force"],
         )
         .await,
-        "is not <board>/<task>",
+        "is not <board>/<task>/<run>",
     );
     // Its own task only once the run has ended, and never with --force.
     refused(
@@ -440,7 +490,7 @@ async fn a_forged_marker_or_binding_never_beats_having_none() {
     two_running_workers(home, "running").await;
     let store = home.join("hermes/alpha/kanban/boards.json");
     let before = std::fs::read(&store).unwrap();
-    let marker = [("HERMES_KANBAN_WORKER_SCOPE", "runs/K-0002")];
+    let marker = [("HERMES_KANBAN_WORKER_SCOPE", "runs/K-0002/bg_2")];
     let binding = [
         ("HERMES_KANBAN_BOARD", "runs"),
         ("HERMES_KANBAN_TASK", "K-0002"),
@@ -480,7 +530,7 @@ async fn a_worker_terminal_cannot_write_the_board_beyond_its_own_lifecycle() {
     let note = note.to_str().unwrap();
     let store = home.join("hermes/alpha/kanban/boards.json");
     let before = std::fs::read(&store).unwrap();
-    let marker = [("HERMES_KANBAN_WORKER_SCOPE", "runs/K-0001")];
+    let marker = [("HERMES_KANBAN_WORKER_SCOPE", "runs/K-0001/bg_1")];
     let binding = [
         ("HERMES_KANBAN_BOARD", "runs"),
         ("HERMES_KANBAN_TASK", "K-0001"),
@@ -526,7 +576,7 @@ async fn a_worker_terminal_cannot_reach_its_task_id_on_another_board() {
     assert_kanban(home, &["add", "elsewhere", "--lane", "doing"], "K-0001").await;
     let store = home.join("hermes/alpha/kanban/boards.json");
     let before = std::fs::read(&store).unwrap();
-    let marker = [("HERMES_KANBAN_WORKER_SCOPE", "runs/K-0001")];
+    let marker = [("HERMES_KANBAN_WORKER_SCOPE", "runs/K-0001/bg_1")];
     for args in [
         &["done", "K-0001", "x"][..],
         &["done", "K-0001", "--force"],

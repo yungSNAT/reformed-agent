@@ -804,22 +804,32 @@ note the fixtures"));
     #[cfg(unix)]
     #[tokio::test]
     async fn prompt_editor_failures_report_the_error_and_remove_drafts() {
-        let _guard = test_env_lock::lock_async().await;
+        if !crate::isolated_test_profile::enter(
+            "commands::tests::prompt_editor_failures_report_the_error_and_remove_drafts",
+        ) {
+            return;
+        }
         let tmp = tempdir().expect("tempdir");
-        let _home_guard = TempHomeGuard::new(tmp.path());
         let drafts = tmp.path().join("drafts");
         std::fs::create_dir(&drafts).unwrap();
         let _drafts = EnvVarGuard::set("TMPDIR", &drafts);
         let _visual_guard = EnvVarGuard::set("VISUAL", " ");
-        let failing_editor = tmp.path().join("editor-exit-7");
-        write_test_executable(&failing_editor);
-        std::fs::write(&failing_editor, "#!/bin/sh\nexit 7\n").unwrap();
+        let editor = tmp.path().join("fixture-editor");
+        let command = shlex::try_quote(editor.to_str().expect("editor path")).expect("quote path");
+        let _editor_guard = EnvVarGuard::set("EDITOR", &*command);
         let mut app = build_test_app_with_stream(tmp.path()).await;
-        for (editor, expected) in [
-            (tmp.path().join("missing-editor"), "Could not launch editor"),
-            (failing_editor, "exit status: 7"),
+        for (script, expected) in [
+            (None, "Could not launch editor"),
+            (Some("#!/bin/sh\nexit 7\n"), "exit status: 7"),
+            (
+                Some("#!/bin/sh\nprintf '\\377' > \"$1\"\n"),
+                "Failed to read prompt draft",
+            ),
         ] {
-            let _editor_guard = EnvVarGuard::set("EDITOR", &editor);
+            if let Some(script) = script {
+                write_test_executable(&editor);
+                std::fs::write(&editor, script).expect("write editor fixture");
+            }
             let result = handle_slash_command(&mut app, "/compose", &["fixture"])
                 .await
                 .unwrap();
@@ -1242,9 +1252,36 @@ note the fixtures"));
             let config = Arc::make_mut(&mut app.config);
             config.model = Some("fixture-model".into());
             config.system_prompt = Some("Synthetic system prompt.".into());
+            config.llm_providers.insert(
+                "coverage-local".into(),
+                hermes_config::LlmProviderConfig {
+                    base_url: Some("http://127.0.0.1:9/v1".into()),
+                    models: vec!["deterministic".into()],
+                    discover_models: false,
+                    ..Default::default()
+                },
+            );
         }
+        let result = handle_slash_command(&mut app, "/config", &[]).await.unwrap();
+        assert_eq!(result, CommandResult::Handled);
+        let snapshot: serde_json::Value =
+            serde_json::from_str(&latest_ui_assistant_text(&app)).expect("configuration JSON");
+        assert_eq!(snapshot["model"].as_str(), Some("fixture-model"));
+        assert_eq!(
+            snapshot["system_prompt"].as_str(),
+            Some("Synthetic system prompt.")
+        );
+
         for (args, expected) in [
             (&["get", "model"][..], "model = fixture-model"),
+            (
+                &["set", "model", "coverage-local:deterministic"],
+                "Set model = coverage-local:deterministic",
+            ),
+            (
+                &["get", "model"],
+                "model = coverage-local:deterministic",
+            ),
             (
                 &["get", "system_prompt"],
                 "system_prompt = Synthetic system prompt.",
@@ -1285,7 +1322,11 @@ note the fixtures"));
         }
         assert_eq!(app.current_personality.as_deref(), Some("concise"));
         assert_eq!(app.config.max_turns, 42);
-        assert_eq!(app.config.model.as_deref(), Some("fixture-model"));
+        assert_eq!(
+            app.config.model.as_deref(),
+            Some("coverage-local:deterministic")
+        );
+        assert_eq!(app.current_model, "coverage-local:deterministic");
         assert_eq!(
             app.config.system_prompt.as_deref(),
             Some("Synthetic system prompt.")
@@ -1325,6 +1366,18 @@ note the fixtures"));
             .tool_schemas
             .iter()
             .any(|schema| schema.name == "read_file"));
+
+        let path = app.state_root.join("config.yaml");
+        assert!(!path.exists());
+        for args in [&["enable"][..], &["disable", " \t"]] {
+            let result = handle_slash_command(&mut app, "/tools", args).await.unwrap();
+            assert_eq!(result, CommandResult::Handled);
+            assert_eq!(
+                latest_ui_assistant_text(&app),
+                "Usage: /tools [list] [filter] | /tools enable <name> | /tools disable <name>"
+            );
+        }
+        assert!(!path.exists());
 
         handle_slash_command(&mut app, "/tools", &["enable", "read_file"])
             .await
@@ -1433,6 +1486,38 @@ note the fixtures"));
         assert!(summaries
             .iter()
             .any(|summary| summary.name == "release-captain"));
+    }
+
+    #[test]
+    fn local_skill_summaries_read_block_scalar_descriptions() {
+        let tmp = tempdir().expect("tempdir");
+        let skills_dir = tmp.path().join("skills");
+        for (name, header) in [
+            ("folded", "description: >-\n  Plain\n\n  and lean. # kept\n"),
+            ("literal", "description: |\n  First line\n    indented\n"),
+            ("empty", "description: >\nversion: 1\n"),
+        ] {
+            let dir = skills_dir.join(name);
+            std::fs::create_dir_all(&dir).expect("create skill dir");
+            std::fs::write(
+                dir.join("SKILL.md"),
+                format!("---\nname: {name}\n{header}tags: [prose]\n---\n# Heading {name}\n"),
+            )
+            .expect("write skill");
+        }
+
+        let titles: Vec<_> = collect_local_skill_summaries(&skills_dir)
+            .into_iter()
+            .map(|summary| (summary.name, summary.title))
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                ("empty".to_string(), "Heading empty".to_string()),
+                ("folded".to_string(), "Plain\nand lean. # kept".to_string()),
+                ("literal".to_string(), "First line\n  indented".to_string()),
+            ]
+        );
     }
 
     fn link_skill_dir(target: &std::path::Path, link: &std::path::Path) {

@@ -182,6 +182,157 @@ fn latest_nonempty_with_fallback_finds_primary() {
     assert_eq!(path, dir.path().join("good.json"));
 }
 
+#[cfg(unix)]
+fn resume_fixture_cli(profile: &Path) -> Cli {
+    use clap::Parser;
+    let mut cli = Cli::parse_from(["hermes"]);
+    cli.config_dir = Some(profile.to_str().unwrap().to_string());
+    cli
+}
+
+#[cfg(unix)]
+#[test]
+fn resume_without_home_keeps_profile_lookup_errors() {
+    if !crate::isolated_test_profile::enter(
+        "coverage_gen_main_interactive_resume::resume_without_home_keeps_profile_lookup_errors",
+    ) {
+        return;
+    }
+    std::env::remove_var("HOME");
+    let profile = tempfile::tempdir().unwrap();
+    let sessions = profile.path().join("sessions");
+    let requested = Some("saved");
+    let profile_error = error_text(resolve_resume_session_file(&sessions, requested).unwrap_err());
+    assert!(profile_error.starts_with("io:Failed to read sessions directory"));
+    assert_eq!(
+        error_text(
+            load_resume_payload(&resume_fixture_cli(profile.path()), requested).unwrap_err()
+        ),
+        profile_error
+    );
+    assert_eq!(
+        error_text(
+            resolve_latest_nonempty_session_file_with_legacy_fallback(&sessions).unwrap_err()
+        ),
+        error_text(resolve_latest_nonempty_session_file(&sessions).unwrap_err())
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn resume_latest_recovers_legacy_history_when_profile_snapshot_is_empty() {
+    if !crate::isolated_test_profile::enter(
+        "coverage_gen_main_interactive_resume::resume_latest_recovers_legacy_history_when_profile_snapshot_is_empty",
+    ) {
+        return;
+    }
+    let profile = tempfile::tempdir().unwrap();
+    let sessions = profile.path().join("sessions");
+    let legacy = PathBuf::from(std::env::var_os("HOME").unwrap()).join(".hermes/sessions");
+    std::fs::create_dir(&sessions).unwrap();
+    let empty = write_json(
+        &sessions,
+        "startup.json",
+        serde_json::json!({"session_info": {"session_id": "startup"}, "messages": []}),
+    );
+    let cli = resume_fixture_cli(profile.path());
+    let primary_only = load_resume_payload(&cli, None).unwrap();
+    assert_eq!(primary_only.source_path, empty);
+    assert!(primary_only.messages.is_empty());
+
+    std::fs::create_dir_all(&legacy).unwrap();
+    let saved = write_json(
+        &legacy,
+        "saved.json",
+        serde_json::json!({
+            "session_info": {"session_id": "saved", "model": "fixture-model"},
+            "messages": [{"role": "user", "content": "Restore this history."}]
+        }),
+    );
+    for requested in [None, Some("saved")] {
+        let payload = load_resume_payload(&cli, requested).unwrap();
+        assert_eq!(payload.source_path, saved);
+        assert_eq!(payload.session_id, "saved");
+        assert_eq!(payload.model.as_deref(), Some("fixture-model"));
+        assert_eq!(
+            payload.messages,
+            [hermes_core::Message::user("Restore this history.")]
+        );
+    }
+    let requested_empty = load_resume_payload(&cli, Some("startup")).unwrap();
+    assert_eq!(requested_empty.source_path, empty);
+    assert!(requested_empty.messages.is_empty());
+
+    let missing = error_text(load_resume_payload(&cli, Some("absent")).unwrap_err());
+    assert!(missing.starts_with("config:Session 'absent' not found"));
+    assert!(missing.contains(&sessions.join("absent.json").display().to_string()));
+}
+
+#[cfg(unix)]
+#[test]
+fn resume_compressed_history_follows_available_tip_snapshot() {
+    if !crate::isolated_test_profile::enter(
+        "coverage_gen_main_interactive_resume::resume_compressed_history_follows_available_tip_snapshot",
+    ) {
+        return;
+    }
+    let profile = tempfile::tempdir().unwrap();
+    let sessions = profile.path().join("sessions");
+    std::fs::create_dir(&sessions).unwrap();
+    let persistence = SessionPersistence::new(profile.path());
+    let before = [hermes_core::Message::user("Before compression")];
+    let after = [hermes_core::Message::assistant("After compression")];
+    for (id, messages) in [("before", &before), ("after", &after)] {
+        persistence
+            .persist_session(id, messages, None, Some("cli"), None, None)
+            .unwrap();
+    }
+    assert!(persistence
+        .update_session_lineage(
+            "before",
+            None,
+            Some("compression"),
+            Some("2026-01-01T00:00:00Z"),
+            Some("2026-01-01T00:00:01Z"),
+        )
+        .unwrap());
+    assert!(persistence
+        .update_session_lineage(
+            "after",
+            Some("before"),
+            None,
+            Some("2026-01-01T00:00:02Z"),
+            None,
+        )
+        .unwrap());
+
+    let older = write_json(
+        &sessions,
+        "before.json",
+        serde_json::json!({"session_info": {"session_id": "before"}, "messages": before}),
+    );
+    let cli = resume_fixture_cli(profile.path());
+    let missing_tip = load_resume_payload(&cli, Some("before")).unwrap();
+    assert_eq!(missing_tip.source_path, older);
+    assert_eq!(missing_tip.messages, before);
+
+    let tip = write_json(
+        &sessions,
+        "after.json",
+        serde_json::json!({"session_info": {"session_id": "after"}, "messages": after}),
+    );
+    let resolved = load_resume_payload(&cli, Some("before")).unwrap();
+    assert_eq!(resolved.source_path, tip);
+    assert_eq!(resolved.session_id, "after");
+    assert_eq!(resolved.messages, after);
+
+    std::fs::remove_file(older).unwrap();
+    let snapshotless = load_resume_payload(&cli, Some("before")).unwrap();
+    assert_eq!(snapshotless.source_path, tip);
+    assert_eq!(snapshotless.session_id, "after");
+    assert_eq!(snapshotless.messages, after);
+}
+
 #[test]
 fn latest_nonempty_errors() {
     let dir = tempfile::tempdir().unwrap();
@@ -225,9 +376,19 @@ fn match_score_empty_query_is_none() {
 }
 
 #[test]
-fn id_query_skips_non_json_files() {
+fn id_query_uses_a_snapshot_with_a_supported_filename() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("alpha-notes.txt"), "x").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let non_utf8_name = std::ffi::OsStr::from_bytes(b"alpha-\xff.json");
+        std::fs::write(
+            dir.path().join(non_utf8_name),
+            r#"{"session_info":{"session_id":"alpha"},"messages":[]}"#,
+        )
+        .unwrap();
+    }
     write_json(
         dir.path(),
         "alpha-123.json",
@@ -255,6 +416,12 @@ fn resolve_latest_missing_and_empty_dir_errors() {
     assert!(should_resume_fallback_to_fresh(
         None,
         &AgentError::Config(text.trim_start_matches("config:").to_string())
+    ));
+    assert!(!should_resume_fallback_to_fresh(
+        None,
+        &AgentError::Interrupted {
+            message: Some("No saved sessions found".into()),
+        },
     ));
 }
 
