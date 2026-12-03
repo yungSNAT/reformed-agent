@@ -585,9 +585,9 @@ mod tests {
         let secret = format!("ghp_{}", "A".repeat(40));
         let raw = format!("\x1b[32mFinished checks for {secret}\x1b[0m\r\n");
         let shown = engine.filter_output("terminal", &json!({ "command": "cargo test" }), &raw);
-        assert!(shown.starts_with("Finished checks for "), "{shown:?}");
-        assert!(!shown.contains(&secret), "{shown:?}");
-        assert!(!shown.contains('\x1b'), "{shown:?}");
+        assert!(shown.starts_with("Finished checks for "));
+        assert!(!shown.contains(&secret));
+        assert!(!shown.contains('\x1b'));
     }
 
     #[test]
