@@ -242,7 +242,8 @@ mod linux {
         let deadline = Instant::now() + Duration::from_secs(60);
         let pinned = open_repo_with(&dir, &r.refused, deadline, ready, |_| Some(plain.clone()))
             .expect("a plain repository opens");
-        let nested = with(plain.clone(), mount(&repo.join("src"), dev, "overlay"));
+        // Its own device, so only the overlay check, not the refused-alias check, refuses it.
+        let nested = with(plain.clone(), mount(&repo.join("src"), dev + 1, "overlay"));
         assert!(pinned
             .verified_dirs_with(&r.refused, &Some(plain.clone()))
             .is_some());
