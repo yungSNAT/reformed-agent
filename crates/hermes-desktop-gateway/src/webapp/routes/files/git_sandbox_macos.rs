@@ -68,6 +68,7 @@ pub(crate) fn build_seatbelt_profile(
 
 /// The profile granting the toolchain and the folders `repo` read-only, none of them executable,
 /// and denying `refused`. With no folder it is the version probe's profile.
+/// It grants the root folder entry itself, not its subtree: without it dyld aborts every start.
 fn seatbelt_profile(git_bin: &Path, repo: &[&Path], refused: &[RefusedEntry]) -> Option<String> {
     let git_bin_dir = seatbelt_quote(git_bin.parent()?)?;
     let repo_q = repo
@@ -75,7 +76,7 @@ fn seatbelt_profile(git_bin: &Path, repo: &[&Path], refused: &[RefusedEntry]) ->
         .map(|dir| Some(format!(" (subpath {})", seatbelt_quote(dir)?)))
         .collect::<Option<String>>()?;
     let mut profile = format!(
-        "{SEATBELT_PROLOGUE}(allow process-exec (subpath \"/usr\") (subpath \"/bin\") (subpath \"/sbin\") (subpath \"/System\") (subpath \"/Library\") (subpath \"/opt/homebrew\") (subpath \"/usr/local\") (subpath \"/Applications/Xcode.app\") (subpath {git_bin_dir}))\n(allow file-map-executable (subpath \"/usr\") (subpath \"/bin\") (subpath \"/sbin\") (subpath \"/System\") (subpath \"/Library\") (subpath \"/opt/homebrew\") (subpath \"/usr/local\") (subpath \"/Applications/Xcode.app\") (subpath {git_bin_dir}))\n(allow file-read* (subpath \"/usr\") (subpath \"/bin\") (subpath \"/sbin\") (subpath \"/System\") (subpath \"/Library\") (subpath \"/opt/homebrew\") (subpath \"/usr/local\") (subpath \"/Applications/Xcode.app\") (subpath \"/private/var/db\") (literal \"/dev/null\") (literal \"/dev/urandom\") (subpath {git_bin_dir}){repo_q})\n(allow file-write* (literal \"/dev/null\"))\n"
+        "{SEATBELT_PROLOGUE}(allow process-exec (subpath \"/usr\") (subpath \"/bin\") (subpath \"/sbin\") (subpath \"/System\") (subpath \"/Library\") (subpath \"/opt/homebrew\") (subpath \"/usr/local\") (subpath \"/Applications/Xcode.app\") (subpath {git_bin_dir}))\n(allow file-map-executable (subpath \"/usr\") (subpath \"/bin\") (subpath \"/sbin\") (subpath \"/System\") (subpath \"/Library\") (subpath \"/opt/homebrew\") (subpath \"/usr/local\") (subpath \"/Applications/Xcode.app\") (subpath {git_bin_dir}))\n(allow file-read* (subpath \"/usr\") (subpath \"/bin\") (subpath \"/sbin\") (subpath \"/System\") (subpath \"/Library\") (subpath \"/opt/homebrew\") (subpath \"/usr/local\") (subpath \"/Applications/Xcode.app\") (subpath \"/private/var/db\") (literal \"/\") (literal \"/dev/null\") (literal \"/dev/urandom\") (subpath {git_bin_dir}){repo_q})\n(allow file-write* (literal \"/dev/null\"))\n"
     );
     if !repo.is_empty() {
         profile.push_str(&format!("(deny process-exec{repo_q})\n"));
