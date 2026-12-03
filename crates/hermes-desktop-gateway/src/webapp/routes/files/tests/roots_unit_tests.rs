@@ -131,6 +131,11 @@ fn swapping_a_root_to_slash_during_or_after_validation_cannot_escape() {
     );
 
     let r = roots_for(Some(&t.root), &cwd, std::slice::from_ref(&t.hermes));
+    // macOS temp folders sit under /private/var, a refused system state folder: no root is pinned.
+    if t.root.starts_with("/private/var") {
+        assert!(r.allowed.is_empty());
+        return;
+    }
     let before = resolve(&cwd.join("ok.txt").to_string_lossy(), &r, Some(&t.root)).unwrap();
     std::fs::rename(&cwd, t.root.join("cwd.old")).unwrap();
     symlink("/", &cwd).unwrap();

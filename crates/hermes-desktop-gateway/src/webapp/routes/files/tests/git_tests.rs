@@ -350,11 +350,14 @@ fn walk_entries_preserves_raw_bytes_and_repo_status_skips_non_utf8_paths() {
     let repo = t.root.join("proj");
     run(&repo, &["init", "-q", "-b", "main"]);
     commit_all(&repo);
-    std::fs::write(
-        repo.join(std::ffi::OsStr::from_bytes(b"raw_\xff.txt")),
-        "x\n",
-    )
-    .unwrap();
+    // APFS refuses file names that are not valid UTF-8 (EILSEQ).
+    if !cfg!(target_vendor = "apple") {
+        std::fs::write(
+            repo.join(std::ffi::OsStr::from_bytes(b"raw_\xff.txt")),
+            "x\n",
+        )
+        .unwrap();
+    }
     std::fs::write(repo.join("good.txt"), "ok\n").unwrap();
     let status = status_at(&t, "proj").expect("status with non-utf8 entry skipped");
     let paths: Vec<&str> = status["files"]

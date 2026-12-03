@@ -60,6 +60,11 @@ pub(super) fn run(dir: &Path, args: &[&str]) {
         .current_dir(dir)
         .args(args)
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        // A commit otherwise leaves a background maintenance run briefly holding a lock in `.git`,
+        // which a check made straight afterwards can catch mid-change.
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "maintenance.auto")
+        .env("GIT_CONFIG_VALUE_0", "false")
         .status()
         .unwrap()
         .success();

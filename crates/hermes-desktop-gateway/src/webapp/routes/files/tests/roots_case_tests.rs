@@ -287,7 +287,11 @@ fn roots_case_icase_pin_and_trace_non_dir_edges() {
     assert!(
         pin_and_validate_root_with(&t.root.join("proj/src/main.rs"), |_| true, || {}).is_none()
     );
-    assert!(pin_and_validate_root_with(&t.root, |d| extra_root_allowed(d, None), || {}).is_some());
+    // macOS temp folders sit under /private/var, a refused system state folder.
+    assert_eq!(
+        pin_and_validate_root_with(&t.root, |d| extra_root_allowed(d, None), || {}).is_some(),
+        !t.root.starts_with("/private/var")
+    );
     assert!(pin_and_validate_root_with(&t.root, |_| false, || {}).is_none());
 
     std::fs::create_dir(t.root.join("sub_rel")).unwrap();
@@ -390,7 +394,7 @@ fn pinned_root_selection_verifies_inode_instead_of_folding_unrelated_sibling_pre
     let cap = t.root.join("App");
     let low = t.root.join("app");
     std::fs::create_dir(&cap).unwrap();
-    std::fs::create_dir(&low).unwrap();
+    std::fs::create_dir_all(&low).unwrap();
     std::fs::write(cap.join("ok.txt"), "ok").unwrap();
     std::fs::write(low.join("secret.txt"), "no").unwrap();
 
@@ -405,14 +409,17 @@ fn pinned_root_selection_verifies_inode_instead_of_folding_unrelated_sibling_pre
         refuse_all: false,
     };
     assert!(resolve(&cap.join("ok.txt").to_string_lossy(), &mixed, None).is_ok());
-    assert_eq!(
-        resolve(&low.join("secret.txt").to_string_lossy(), &mixed, None).unwrap_err(),
-        Refusal::Outside
-    );
-    assert_eq!(
-        resolve(&low.join("missing.txt").to_string_lossy(), &mixed, None).unwrap_err(),
-        Refusal::Outside
-    );
+    // APFS folds case: there `app` names `App`.
+    if super::distinct_case_siblings(&cap, &low) {
+        assert_eq!(
+            resolve(&low.join("secret.txt").to_string_lossy(), &mixed, None).unwrap_err(),
+            Refusal::Outside
+        );
+        assert_eq!(
+            resolve(&low.join("missing.txt").to_string_lossy(), &mixed, None).unwrap_err(),
+            Refusal::Outside
+        );
+    }
     assert_eq!(
         relative_under_pinned(&cap.join("ok.txt"), &t.root, &*cap_fd),
         None
