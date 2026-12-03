@@ -508,9 +508,10 @@ fn narrowing_a_folder_granted_only_the_rights_it_names_leaves_what_it_holds_alon
         &held,
         &["/grant", &format!("*{user}:(F)"), "*S-1-5-32-546:(R)"],
     );
-    // Another account's folder granting the user only what narrowing asks
-    // for, so MAXIMUM_ALLOWED adds to the named rights at most the DELETE
-    // its parent's grant gives.
+    // Another account's folder granting the user only the rights narrowing
+    // asks for (RC, RA, WDAC, WO) and the list right (RD), which the walk's
+    // own reopen of a folder asks for too, so MAXIMUM_ALLOWED
+    // adds to those at most the DELETE its parent's grant gives.
     if !give_to(&folder, "S-1-5-18") {
         return;
     }
