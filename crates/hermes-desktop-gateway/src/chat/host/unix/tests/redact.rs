@@ -413,7 +413,7 @@ fn redacted_capture_emits_a_completed_span_ending_at_the_forced_flush() {
     assert_eq!(payload.len(), 32 * 1024);
     assert!(!cap.push(payload.as_bytes()));
     // The next chunk starts without whitespace, so it survives only if the flush emitted the whole
-    // span (`cut == len`) rather than suppressing the token after it.
+    // span and stayed in the normal state rather than suppressing the token after it.
     assert!(!cap.push(b",after\n"));
     assert_eq!(cap.finish(false), "x_auth=\"[REDACTED]\",after\n");
 }
@@ -441,4 +441,69 @@ fn redacted_capture_cuts_at_the_span_around_an_unresolved_secret() {
     let mut at_eof = RedactedCapture::new();
     assert!(!at_eof.push(format!("id {begin}\nKEYBODY password=\"x\n{end}\n").as_bytes()));
     assert_eq!(at_eof.finish(false), "id \"[REDACTED]");
+}
+
+#[test]
+fn redacted_capture_suppresses_an_open_key_from_its_own_begin_line() {
+    let begin = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
+    let end = ["-----END ", "PRIVATE KEY-----"].concat();
+    let lines = format!("{}\n", "M".repeat(63)).repeat(520);
+
+    // An END earlier in the same quoted value does not close the key opened after it.
+    let mut early_end = RedactedCapture::new();
+    let payload = format!("id MY_TOKEN=\"a {end} secret {begin}\n{lines}\"\n");
+    assert!(!early_end.push(payload.as_bytes()));
+    assert_eq!(early_end.finish(false), "id [REDACTED PRIVATE KEY]");
+
+    // A quoted value opened inside an open key stays suppressed past the key's END line.
+    let mut key_then_quote = RedactedCapture::new();
+    let head = format!("id {begin}\nKEYBODY password=\"x\n{lines}");
+    assert!(!key_then_quote.push(head.as_bytes()));
+    assert!(!key_then_quote.push(format!("{end} more secret\" tail\n").as_bytes()));
+    assert_eq!(
+        key_then_quote.finish(false),
+        "id [REDACTED PRIVATE KEY]\" tail\n"
+    );
+
+    // So does a key opened inside an open quoted value.
+    let mut quote_then_key = RedactedCapture::new();
+    assert!(!quote_then_key.push(format!("id MY_TOKEN=\"a {begin}\n{lines}").as_bytes()));
+    assert!(!quote_then_key.push(format!("{end} more secret\" tail\n").as_bytes()));
+    assert_eq!(
+        quote_then_key.finish(false),
+        "id MY_TOKEN=\"[REDACTED]\" tail\n"
+    );
+}
+
+#[test]
+fn redacted_capture_redacts_a_quoted_value_inside_or_across_a_private_key_with_it() {
+    let begin = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
+    let end = ["-----END ", "PRIVATE KEY-----"].concat();
+
+    let mut inside = RedactedCapture::new();
+    assert!(!inside.push(format!("{begin}\nKEYBODY password=\"x y\"\n{end}\nok\n").as_bytes()));
+    assert_eq!(inside.finish(false), "[REDACTED PRIVATE KEY]\nok\n");
+
+    let mut across = RedactedCapture::new();
+    assert!(!across.push(format!("MY_TOKEN=\"a {begin}\nKEYBODY\" more\n{end}\nok\n").as_bytes()));
+    assert_eq!(across.finish(false), "[REDACTED PRIVATE KEY]\nok\n");
+}
+
+#[test]
+fn redacted_capture_forced_flush_emits_a_redacted_tail_ending_a_span_whole() {
+    let mut bearer = RedactedCapture::new();
+    let token = "s".repeat(33_000);
+    let payload = format!("authorization: bearer {token}9 MY_TOKEN=\"a b\"");
+    assert!(!bearer.push(payload.as_bytes()));
+    assert!(!bearer.push(b",next\n"));
+    let out = bearer.finish(false);
+    assert!(!out.contains(&"s".repeat(20)), "{out}");
+    assert!(out.ends_with(" MY_TOKEN=\"[REDACTED]\",next\n"), "{out}");
+
+    let mut glued = RedactedCapture::new();
+    assert!(!glued.push(format!("{};MY_TOKEN=\"ab\"", "x".repeat(33_000)).as_bytes()));
+    assert!(!glued.push(b",next\n"));
+    let out = glued.finish(false);
+    assert!(!out.contains("\"ab\""), "{out}");
+    assert!(out.ends_with(",next\n"), "{out}");
 }

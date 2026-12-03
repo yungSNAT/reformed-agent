@@ -180,6 +180,15 @@ pub(super) fn is_protected_cut(spans: &[(usize, usize)], cut: usize) -> bool {
     idx.checked_sub(1).is_some_and(|i| cut < spans[i].1)
 }
 
+/// [`closed_spans`] holding a closed private key; a quoted value overlapping one is inside it.
+pub(super) fn key_spans(buf: &[u8]) -> Vec<(usize, usize)> {
+    let keys = private_key_blocks(buf);
+    closed_spans(buf)
+        .into_iter()
+        .filter(|&(s, e)| keys.iter().any(|&(k, end)| end.is_some() && s <= k && k < e))
+        .collect()
+}
+
 /// Start of the span that strictly contains `cut`, otherwise `cut`.
 pub(super) fn clamp_to_span(spans: &[(usize, usize)], cut: usize) -> usize {
     spans

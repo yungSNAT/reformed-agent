@@ -5,8 +5,9 @@ use tokio::sync::watch;
 mod spans;
 
 use spans::{
-    clamp_to_span, closed_spans, is_protected_cut, open_private_key_start, private_key_close_end,
-    protected_spans, scan_quoted_secrets, unclosed_quoted_secret, unresolved_start,
+    clamp_to_span, closed_spans, is_protected_cut, key_spans, open_private_key_start,
+    private_key_close_end, protected_spans, scan_quoted_secrets, unclosed_quoted_secret,
+    unresolved_start,
 };
 
 /// Bytes read from each of a child's streams; the rest is drained and dropped.
@@ -24,7 +25,8 @@ const UNSAFE_PREFIX_WORDS: &[&[u8]] = &[
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CaptureState {
     Normal,
-    InPem,
+    /// Inside a private key; then inside the quoted value opened with this quote, if any.
+    InPem(Option<u8>),
     SuppressQuoted(u8),
     SuppressToken,
 }
@@ -155,25 +157,45 @@ fn forced_cut(pending: &[u8], spans: &[(usize, usize)]) -> usize {
     cut
 }
 
-fn redact_chunk(bytes: &[u8]) -> String {
+/// Ranges `redact_chunk` replaces whole: each closed private key with any quoted value
+/// overlapping it, and each quoted value outside them whose text the redactor could split.
+fn replaced_ranges(bytes: &[u8]) -> Vec<(usize, usize, String)> {
+    let keys = key_spans(bytes);
     let mut completed = Vec::new();
     scan_quoted_secrets(bytes, Some(&mut completed));
+    let mut ranges: Vec<(usize, usize, String)> = keys
+        .iter()
+        .map(|&(s, e)| (s, e, "[REDACTED PRIVATE KEY]".to_owned()))
+        .collect();
+    ranges.extend(
+        completed
+            .into_iter()
+            .filter(|&(ks, oq, cq)| {
+                bytes[oq + 1..cq]
+                    .iter()
+                    .any(|b| b.is_ascii_whitespace() || *b == b'\\')
+                    && !keys.iter().any(|&(s, e)| s <= ks && ks < e)
+            })
+            .map(|(_, oq, cq)| {
+                let q = bytes[oq] as char;
+                (oq, cq + 1, format!("{q}[REDACTED]{q}"))
+            }),
+    );
+    ranges.sort_unstable_by_key(|r| r.0);
+    ranges
+}
+
+fn redact_chunk(bytes: &[u8]) -> String {
     let mut out = String::new();
     let mut cursor = 0;
-    for (_, oq, cq) in completed {
-        let inner = &bytes[oq + 1..cq];
-        if !inner.iter().any(|b| b.is_ascii_whitespace() || *b == b'\\') {
-            continue;
-        }
-        // The key can be an earlier span's value, so it goes through the redactor too. Each
-        // opening quote follows the previous closing quote, so `cursor <= oq`.
+    for (start, end, marker) in replaced_ranges(bytes) {
+        // The key can be an earlier span's value, so it goes through the redactor too. The
+        // ranges never overlap, so `cursor <= start`.
         out.push_str(&redact_sensitive_text(String::from_utf8_lossy(
-            &bytes[cursor..oq],
+            &bytes[cursor..start],
         )));
-        out.push(bytes[oq] as char);
-        out.push_str("[REDACTED]");
-        out.push(bytes[cq] as char);
-        cursor = cq + 1;
+        out.push_str(&marker);
+        cursor = end;
     }
     if cursor < bytes.len() {
         out.push_str(&redact_sensitive_text(String::from_utf8_lossy(
@@ -231,10 +253,10 @@ impl RedactedCapture {
         room < bytes.len()
     }
 
-    fn step_in_pem(&mut self) -> bool {
+    fn step_in_pem(&mut self, then: Option<u8>) -> bool {
         if let Some(end) = private_key_close_end(&self.pending) {
             self.pending.drain(..end);
-            self.state = CaptureState::Normal;
+            self.state = then.map_or(CaptureState::Normal, CaptureState::SuppressQuoted);
             return true;
         }
         if self.pending.len() > PEM_TAIL {
@@ -275,45 +297,54 @@ impl RedactedCapture {
     fn force_flush_normal(&mut self) -> bool {
         let pem = open_private_key_start(&self.pending);
         let quoted = unclosed_quoted_secret(&self.pending);
+        if pem.is_some() || quoted.is_some() {
+            return self.suppress_open(pem, quoted);
+        }
+        // Nothing is unresolved, so every span is closed.
         let spans = closed_spans(&self.pending);
-        // Every emit below stops before an unclosed private key or quoted value, and before the
-        // start of any closed quoted value or private key around it.
-        if let Some(pem_start) = pem.filter(|&p| quoted.is_none_or(|(_, oq, _)| p < oq)) {
-            self.emit_prefix(clamp_to_span(&spans, pem_start));
-            self.out.push_str("[REDACTED PRIVATE KEY]");
-            self.state = CaptureState::InPem;
-            return self.step_in_pem();
-        }
-        if let Some((_, open_quote, q)) = quoted {
-            let cut = clamp_to_span(&spans, open_quote);
-            self.emit_prefix(cut);
-            self.out.push(q as char);
-            self.out.push_str("[REDACTED]");
-            self.pending.drain(..=open_quote - cut);
-            self.state = CaptureState::SuppressQuoted(q);
-            self.escaped = false;
-            return self.step_suppress_quoted(q);
-        }
-        // A trailing token inside a closed span that ends the buffer is a whole value, so the next
-        // chunk's text stays.
-        let tail = self
-            .pending
-            .iter()
-            .rposition(u8::is_ascii_whitespace)
-            .map_or(0, |i| i + 1);
-        let ends_span = spans
-            .last()
-            .is_some_and(|&(s, e)| s <= tail && e == self.pending.len());
         let raw = String::from_utf8_lossy(&self.pending);
         let redacted = redact_chunk(&self.pending);
-        if !ends_span && trailing_token_redacted(raw.as_ref(), &redacted) {
+        if trailing_token_redacted(raw.as_ref(), &redacted) {
+            // Emitted whole, so no credential is split. A token ending a closed span cannot run
+            // on into the next chunk; any other is suppressed up to the next whitespace.
+            let ends_span = spans.last().is_some_and(|&(_, e)| e == self.pending.len());
             self.out.push_str(&redacted);
             self.pending.clear();
-            self.state = CaptureState::SuppressToken;
+            if !ends_span {
+                self.state = CaptureState::SuppressToken;
+            }
             return false;
         }
         let cut = forced_cut(&self.pending, &spans);
         self.emit_prefix(cut);
+        true
+    }
+
+    /// Emits up to the first unclosed private key or quoted value, or the start of a closed span
+    /// around it, then a marker. Suppression then runs past the key's END line and, if a quoted
+    /// value is open, its closing quote. A close missed in between only over-redacts.
+    fn suppress_open(&mut self, pem: Option<usize>, quoted: Option<(usize, usize, u8)>) -> bool {
+        let len = self.pending.len();
+        let p = pem.unwrap_or(len);
+        let (oq, q) = quoted.map_or((len, None), |(_, oq, q)| (oq, Some(q)));
+        let cut = clamp_to_span(&closed_spans(&self.pending), p.min(oq));
+        self.emit_prefix(cut);
+        match q.filter(|_| oq < p) {
+            Some(q) => {
+                self.out.push(q as char);
+                self.out.push_str("[REDACTED]");
+            }
+            None => self.out.push_str("[REDACTED PRIVATE KEY]"),
+        }
+        self.escaped = false;
+        if p < len {
+            // The END search starts at this key's BEGIN, never at an earlier END in the span.
+            self.pending.drain(..p - cut);
+            self.state = CaptureState::InPem(q);
+        } else if let Some(q) = q {
+            self.pending.drain(..=oq - cut);
+            self.state = CaptureState::SuppressQuoted(q);
+        }
         true
     }
 
@@ -335,7 +366,7 @@ impl RedactedCapture {
     fn flush_ready(&mut self) {
         while match self.state {
             CaptureState::Normal => self.step_normal(),
-            CaptureState::InPem => self.step_in_pem(),
+            CaptureState::InPem(then) => self.step_in_pem(then),
             CaptureState::SuppressQuoted(q) => self.step_suppress_quoted(q),
             CaptureState::SuppressToken => self.step_suppress_token(),
         } {}
