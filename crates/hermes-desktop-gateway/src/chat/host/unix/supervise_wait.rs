@@ -195,9 +195,13 @@ pub(super) fn kill_group_with(
     leader: i32,
     killpg_fn: impl FnOnce(i32) -> std::io::Result<()>,
 ) -> Result<(), String> {
+    // Darwin answers EPERM, not ESRCH, for a group whose members have all exited but are not yet
+    // reaped, so there it means nothing is left to kill.
+    let gone =
+        |errno| errno == libc::ESRCH || (cfg!(target_vendor = "apple") && errno == libc::EPERM);
     match killpg_fn(leader) {
         Ok(()) => Ok(()),
-        Err(err) if err.raw_os_error() == Some(libc::ESRCH) => Ok(()),
+        Err(err) if err.raw_os_error().is_some_and(gone) => Ok(()),
         Err(err) => Err(format!("killpg({leader}): {err}")),
     }
 }
