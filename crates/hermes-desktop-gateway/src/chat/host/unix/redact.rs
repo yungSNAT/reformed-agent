@@ -4,65 +4,48 @@ use tokio::sync::watch;
 
 mod spans;
 
-use spans::{
-    clamp_to_span, closed_spans, key_spans, open_private_key_start, scan_quoted_secrets,
-    unclosed_quoted_secret,
-};
+use spans::{clamp_to_span, closed_spans, private_key_blocks, scan_quoted_secrets};
 
 /// Bytes read from each of a child's streams; the rest is drained and dropped.
 const READ_CAP: usize = 1 << 20;
 
-/// Ranges `mask_spans` replaces whole: each closed private key with any quoted value
-/// overlapping it, and each closed quoted secret value outside them.
-fn replaced_ranges(bytes: &[u8]) -> Vec<(usize, usize, String)> {
-    let keys = key_spans(bytes);
-    let mut completed = Vec::new();
-    scan_quoted_secrets(bytes, Some(&mut completed));
-    let mut ranges: Vec<(usize, usize, String)> = keys
-        .iter()
-        .map(|&(s, e)| (s, e, "[REDACTED PRIVATE KEY]".to_owned()))
-        .collect();
-    ranges.extend(
-        completed
-            .into_iter()
-            .filter(|&(ks, _, _)| !keys.iter().any(|&(s, e)| s <= ks && ks < e))
-            .map(|(_, oq, cq)| {
-                let q = bytes[oq] as char;
-                (oq, cq + 1, format!("{q}[REDACTED]{q}"))
-            }),
-    );
-    ranges.sort_unstable_by_key(|r| r.0);
-    ranges
-}
+const KEY_MARKER: &[u8] = b"[REDACTED PRIVATE KEY]";
 
 /// `bytes` with each closed private key and quoted secret value replaced by a marker, and an
 /// unclosed one replaced from its start, or the start of a closed span around it, to the end.
 fn mask_spans(bytes: &[u8]) -> String {
-    let len = bytes.len();
-    let closed = closed_spans(bytes);
-    // A key opened inside a closed quoted value ends with it, as a key body holds no quotes.
-    let key = open_private_key_start(bytes)
-        .filter(|&p| clamp_to_span(&closed, p) == p)
-        .unwrap_or(len);
-    let quoted = unclosed_quoted_secret(bytes).filter(|&(_, oq, _)| oq < key);
-    let cut = clamp_to_span(&closed, quoted.map_or(key, |(_, oq, _)| oq));
-    let mut out = Vec::with_capacity(len);
+    let (values, open_value) = scan_quoted_secrets(bytes);
+    let blocks = private_key_blocks(bytes);
+    let spans = closed_spans(&values, &blocks);
+    let key = blocks
+        .last()
+        .and_then(|&(s, e)| e.is_none().then_some(s))
+        .unwrap_or(bytes.len());
+    let quoted = open_value.filter(|&oq| oq < key);
+    let cut = clamp_to_span(&spans, quoted.unwrap_or(key));
+    let mut out = Vec::with_capacity(bytes.len());
     let mut cursor = 0;
-    for (start, end, marker) in replaced_ranges(bytes) {
-        if start >= cut {
-            break;
+    let mut values = values.iter().peekable();
+    for &(start, end, holds_key) in spans.iter().take_while(|span| span.0 < cut) {
+        if holds_key {
+            out.extend_from_slice(&bytes[cursor..start]);
+            out.extend_from_slice(KEY_MARKER);
+            cursor = end;
         }
-        out.extend_from_slice(&bytes[cursor..start]);
-        out.extend_from_slice(marker.as_bytes());
-        cursor = end;
+        // Each value lies in the span holding its open quote; one in a key's span goes with it.
+        while let Some(&(_, oq, cq)) = values.next_if(|v| v.1 < end) {
+            if !holds_key {
+                let q = bytes[oq] as char;
+                out.extend_from_slice(&bytes[cursor..oq]);
+                out.extend_from_slice(format!("{q}[REDACTED]{q}").as_bytes());
+                cursor = cq + 1;
+            }
+        }
     }
     out.extend_from_slice(&bytes[cursor..cut]);
     match quoted {
-        Some((_, _, q)) => {
-            out.push(q);
-            out.extend_from_slice(b"[REDACTED]");
-        }
-        None if key < len => out.extend_from_slice(b"[REDACTED PRIVATE KEY]"),
+        Some(oq) => out.extend_from_slice(format!("{}[REDACTED]", bytes[oq] as char).as_bytes()),
+        None if key < bytes.len() => out.extend_from_slice(KEY_MARKER),
         None => {}
     }
     String::from_utf8_lossy(&out).into_owned()
@@ -70,12 +53,19 @@ fn mask_spans(bytes: &[u8]) -> String {
 
 /// Masks quoted secret values and private keys, which the text patterns can miss or split, then
 /// redacts the whole text, so every pattern sees full context, and then each line again, since
-/// some rules apply only to a single line or to text without an `&`.
+/// some rules apply only to a single line or to text without an `&`. Each of those rules needs an
+/// `=` or `:`, so other lines skip the second pass.
 fn redact_text(bytes: &[u8]) -> String {
     let whole = redact_sensitive_text(mask_spans(bytes));
     whole
         .split('\n')
-        .map(redact_sensitive_text)
+        .map(|line| {
+            if line.contains(['=', ':']) {
+                redact_sensitive_text(line)
+            } else {
+                line.to_owned()
+            }
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }

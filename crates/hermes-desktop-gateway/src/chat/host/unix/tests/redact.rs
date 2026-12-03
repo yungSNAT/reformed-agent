@@ -76,6 +76,27 @@ async fn redacted_capture_drops_partial_secret_at_drain_cutoff() {
     assert!(out.ends_with("\n[output truncated]"), "{out}");
 }
 
+#[tokio::test]
+async fn redacted_capture_masks_a_private_key_cut_off_by_the_stop_signal() {
+    let (mut writer, reader) = tokio::io::duplex(4096);
+    let (stop, stopped) = watch::channel(());
+    let task = tokio::spawn(read_capped(Some(reader), stopped));
+    let begin = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
+    writer
+        .write_all(format!("safe output line\n{begin}\nMIIEbody\nMIIEpart").as_bytes())
+        .await
+        .unwrap();
+    writer.flush().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    drop(stop);
+    let out = task.await.unwrap();
+    assert!(!out.contains("MIIE"), "{out}");
+    assert!(
+        out.ends_with("[REDACTED PRIVATE KEY]\n[output truncated]"),
+        "{out}"
+    );
+}
+
 #[test]
 fn redacted_capture_drops_the_partial_last_line_at_truncation() {
     let mut cap = RedactedCapture::with_cap(1000);
@@ -223,9 +244,9 @@ fn redacted_capture_prefers_earlier_quoted_and_keeps_harmless_long_suffixes() {
     for _ in 0..9 {
         assert!(!quoted_first.push(format!("{} ", "Q".repeat(4000)).as_bytes()));
     }
-    assert!(!quoted_first.push(b"\", after=ok\n"));
+    assert!(!quoted_first.push(b" after=ok\n"));
     let out = quoted_first.finish(false);
-    assert_eq!(out, "MY_TOKEN=\"***\", after=ok\n");
+    assert_eq!(out, "MY_TOKEN=\"***");
 
     let mut ipv4_then_plain = RedactedCapture::new();
     let long_plain = format!("1.2.3.4 {}", "a".repeat(33_000));

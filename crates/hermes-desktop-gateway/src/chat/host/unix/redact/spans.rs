@@ -41,7 +41,7 @@ fn label_end(buf: &[u8], from: usize) -> usize {
 
 /// Private-key PEM blocks as `(start, end)`; an unclosed block runs to the end of `buf` and is
 /// the last one.
-fn private_key_blocks(buf: &[u8]) -> Vec<(usize, Option<usize>)> {
+pub(super) fn private_key_blocks(buf: &[u8]) -> Vec<(usize, Option<usize>)> {
     let mut blocks = Vec::new();
     let mut pos = 0;
     while let Some(rel) = buf[pos..]
@@ -69,12 +69,6 @@ fn private_key_blocks(buf: &[u8]) -> Vec<(usize, Option<usize>)> {
     blocks
 }
 
-pub(super) fn open_private_key_start(buf: &[u8]) -> Option<usize> {
-    private_key_blocks(buf)
-        .last()
-        .and_then(|&(s, e)| e.is_none().then_some(s))
-}
-
 fn is_private_key_pem(buf: &[u8]) -> bool {
     let head = &buf[..buf.len().min(128)];
     let after = &head[PEM_BEGIN.len().min(head.len())..];
@@ -93,14 +87,16 @@ fn is_secret_key(slice: &[u8]) -> bool {
 }
 
 fn secret_assign_before(buf: &[u8], quote_pos: usize) -> Option<usize> {
-    let left = buf[..quote_pos].trim_ascii_end();
+    // An escaped quote, as Debug or JSON-embedded output gives, opens a value too.
+    let left = &buf[..quote_pos];
+    let left = left.strip_suffix(b"\\").unwrap_or(left).trim_ascii_end();
     let (&delim, before_delim) = left.split_last()?;
     if !matches!(delim, b'=' | b':') {
         return None;
     }
     let key_part = before_delim.trim_ascii_end();
-    if let Some((&b'"', inner)) = key_part.split_last() {
-        let open = inner.iter().rposition(|&b| b == b'"')?;
+    if let Some((&q @ (b'"' | b'\''), inner)) = key_part.split_last() {
+        let open = inner.iter().rposition(|&b| b == q)?;
         return (!inner[open + 1..].contains(&b'\n') && is_secret_key(&inner[open + 1..]))
             .then_some(open);
     }
@@ -132,37 +128,37 @@ impl OpenValue {
             self.escaped = true;
             return false;
         }
-        let other = if self.quote == b'"' { b'\'' } else { b'"' };
-        if b == other {
-            self.inner = !self.inner && secret_assign_before(buf, idx).is_some();
+        if !matches!(b, b'"' | b'\'') {
             return false;
         }
+        // A quote that opens a secret value closes nothing, as the text redactor reads that value
+        // from it.
+        let opens = secret_assign_before(buf, idx).is_some();
         if b != self.quote {
+            self.inner = opens;
             return false;
         }
         if self.inner {
             // The value opened inside runs past this quote, as the text redactor reads it, so
             // this one runs on to that value's close.
-            self.quote = other;
-            self.inner = false;
+            self.quote = if b == b'"' { b'\'' } else { b'"' };
+            self.inner = opens;
             return false;
         }
-        true
+        !opens
     }
 }
 
-pub(super) fn scan_quoted_secrets(
-    buf: &[u8],
-    mut completed: Option<&mut Vec<(usize, usize, usize)>>,
-) -> Option<(usize, usize, u8)> {
+/// Closed quoted secret values as `(key start, open quote, close quote)`, and the open quote of
+/// an unclosed one.
+pub(super) fn scan_quoted_secrets(buf: &[u8]) -> (Vec<(usize, usize, usize)>, Option<usize>) {
+    let mut completed = Vec::new();
     let mut open: Option<OpenValue> = None;
     for (idx, &b) in buf.iter().enumerate() {
         match open.as_mut() {
             Some(value) => {
                 if value.closes_at(buf, idx) {
-                    if let Some(out) = completed.as_deref_mut() {
-                        out.push((value.key_start, value.open_quote, idx));
-                    }
+                    completed.push((value.key_start, value.open_quote, idx));
                     open = None;
                 }
             }
@@ -178,52 +174,39 @@ pub(super) fn scan_quoted_secrets(
             None => {}
         }
     }
-    open.map(|value| (value.key_start, value.open_quote, buf[value.open_quote]))
+    (completed, open.map(|value| value.open_quote))
 }
 
-pub(super) fn unclosed_quoted_secret(buf: &[u8]) -> Option<(usize, usize, u8)> {
-    scan_quoted_secrets(buf, None)
-}
-
-/// Closed quoted secret values and private keys as `(start, end)`, merged where they overlap
-/// or touch.
-pub(super) fn closed_spans(buf: &[u8]) -> Vec<(usize, usize)> {
-    let mut quoted = Vec::new();
-    scan_quoted_secrets(buf, Some(&mut quoted));
-    let mut raw: Vec<(usize, usize)> = quoted.into_iter().map(|(ks, _, cq)| (ks, cq + 1)).collect();
-    raw.extend(
-        private_key_blocks(buf)
-            .into_iter()
-            .filter_map(|(s, e)| e.map(|e| (s, e))),
-    );
+/// Closed quoted secret values and private keys as `(start, end, holds_key)`, merged where they
+/// overlap or touch, so a quoted value overlapping a key is inside that key's span.
+pub(super) fn closed_spans(
+    values: &[(usize, usize, usize)],
+    blocks: &[(usize, Option<usize>)],
+) -> Vec<(usize, usize, bool)> {
+    let mut raw: Vec<(usize, usize, bool)> = values
+        .iter()
+        .map(|&(ks, _, cq)| (ks, cq + 1, false))
+        .chain(blocks.iter().filter_map(|&(s, e)| e.map(|e| (s, e, true))))
+        .collect();
     raw.sort_unstable();
-    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(raw.len());
-    for (s, e) in raw {
-        if let Some(last) = merged.last_mut().filter(|last| last.1 >= s) {
-            last.1 = last.1.max(e);
-        } else {
-            merged.push((s, e));
+    let mut merged: Vec<(usize, usize, bool)> = Vec::with_capacity(raw.len());
+    for (s, e, key) in raw {
+        match merged.last_mut().filter(|last| last.1 >= s) {
+            Some(last) => {
+                last.1 = last.1.max(e);
+                last.2 |= key;
+            }
+            None => merged.push((s, e, key)),
         }
     }
     merged
 }
 
-/// [`closed_spans`] holding a closed private key; a quoted value overlapping one is inside it.
-pub(super) fn key_spans(buf: &[u8]) -> Vec<(usize, usize)> {
-    let keys = private_key_blocks(buf);
-    closed_spans(buf)
-        .into_iter()
-        .filter(|&(s, e)| {
-            keys.iter()
-                .any(|&(k, end)| end.is_some() && s <= k && k < e)
-        })
-        .collect()
-}
-
 /// Start of the span that strictly contains `cut`, otherwise `cut`.
-pub(super) fn clamp_to_span(spans: &[(usize, usize)], cut: usize) -> usize {
-    spans
-        .iter()
-        .find(|&&(s, e)| s < cut && cut < e)
-        .map_or(cut, |&(s, _)| s)
+pub(super) fn clamp_to_span(spans: &[(usize, usize, bool)], cut: usize) -> usize {
+    let before = &spans[..spans.partition_point(|span| span.0 < cut)];
+    before
+        .last()
+        .filter(|span| cut < span.1)
+        .map_or(cut, |span| span.0)
 }
