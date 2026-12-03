@@ -76,6 +76,9 @@ fn parse_mountinfo_line(line: &[u8]) -> Option<MountInfo> {
     })
 }
 
+/// Parses the kernel's mount table, read whole. Refuses a table that was cut short or that holds a
+/// record with a missing, extra or empty required field; what a complete field says is the
+/// kernel's word and is not judged here.
 pub(crate) fn parse_mountinfo(bytes: &[u8]) -> Option<Vec<MountInfo>> {
     // Every record ends in a line break, so a table without one at its end was cut short.
     if !bytes.ends_with(b"\n") {
