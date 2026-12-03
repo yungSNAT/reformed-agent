@@ -811,14 +811,15 @@ fn profile_alias_label(
     }
 }
 
+/// One plain filename: a path of exactly that one normal component, and no `\`, `:` or NUL, so a
+/// Windows drive-relative name such as `C:x` is refused on every OS.
 fn validate_delete_profile_component(resolved: &str) -> Result<(), AgentError> {
-    if resolved.is_empty()
-        || resolved == "."
-        || resolved == ".."
-        || resolved.contains('/')
-        || resolved.contains('\\')
-        || resolved.contains('\0')
-    {
+    let mut parts = Path::new(resolved).components();
+    let single = matches!(
+        (parts.next(), parts.next()),
+        (Some(std::path::Component::Normal(name)), None) if name == resolved
+    );
+    if !single || resolved.contains(['\\', ':', '\0']) {
         return Err(AgentError::Config(format!(
             "Invalid profile name '{}': must be a single filename without separators",
             resolved
