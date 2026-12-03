@@ -29,26 +29,41 @@ const PORTS: [(&str, Port); 7] = [
         Ok(surface::rust_fn_block(&str_of(&a[0]), &str_of(&a[1])).map_or(Py::Null, Py::from))
     }),
     ("extract_actions_from_rust_fn", |a, _| {
-        Ok(Py::strs(surface::extract_actions_from_rust_fn(&str_of(&a[0]), &str_of(&a[1]))))
+        Ok(Py::strs(surface::extract_actions_from_rust_fn(
+            &str_of(&a[0]),
+            &str_of(&a[1]),
+        )))
     }),
     ("extract_top_level_cli_commands", |a, _| {
-        Ok(Py::strs(surface::extract_top_level_cli_commands(&str_of(&a[0]))))
+        Ok(Py::strs(surface::extract_top_level_cli_commands(&str_of(
+            &a[0],
+        ))))
     }),
     ("compute_cli_surface_drift", |a, _| {
-        Ok(surface::compute_cli_surface_drift(&cli_surface(&a[0]), &cli_surface(&a[1])))
+        Ok(surface::compute_cli_surface_drift(
+            &cli_surface(&a[0]),
+            &cli_surface(&a[1]),
+        ))
     }),
 ];
 
 fn strs(value: &Py) -> Vec<String> {
-    let Py::List(items) = value else { panic!("not a list: {value:?}") };
+    let Py::List(items) = value else {
+        panic!("not a list: {value:?}")
+    };
     items.iter().map(str_of).collect()
 }
 
 fn cli_surface(value: &Py) -> CliSurface {
-    let Some(Py::Dict(actions)) = value.get("actions") else { panic!("no actions: {value:?}") };
+    let Some(Py::Dict(actions)) = value.get("actions") else {
+        panic!("no actions: {value:?}")
+    };
     CliSurface {
         top_level: strs(value.get("top_level").unwrap()),
-        actions: actions.iter().map(|(name, list)| (name.clone(), strs(list))).collect(),
+        actions: actions
+            .iter()
+            .map(|(name, list)| (name.clone(), strs(list)))
+            .collect(),
     }
 }
 
@@ -74,12 +89,20 @@ fn hex(text: &str) -> Vec<u8> {
 #[test]
 fn the_port_returns_what_the_script_returns() {
     let fixture = loads(FIXTURE).unwrap();
-    let Py::List(cases) = fixture.get("cases").unwrap() else { panic!("no cases") };
+    let Py::List(cases) = fixture.get("cases").unwrap() else {
+        panic!("no cases")
+    };
     assert!(cases.len() >= PORTS.len());
     for case in cases {
         let name = str_of(case.get("fn").unwrap());
-        let Py::List(args) = case.get("args").unwrap() else { panic!("{name}: no args") };
-        let port = PORTS.iter().find(|(n, _)| *n == name).unwrap_or_else(|| panic!("{name}")).1;
+        let Py::List(args) = case.get("args").unwrap() else {
+            panic!("{name}: no args")
+        };
+        let port = PORTS
+            .iter()
+            .find(|(n, _)| *n == name)
+            .unwrap_or_else(|| panic!("{name}"))
+            .1;
         let dir = tempfile::tempdir().unwrap();
         let got = port(args, dir.path()).map(|v| dumps(&v, None, true));
         match case.get("expected") {
