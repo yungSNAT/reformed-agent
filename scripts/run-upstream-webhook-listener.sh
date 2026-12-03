@@ -52,10 +52,6 @@ EXPECTED_REPO="${UPSTREAM_SYNC_EXPECTED_REPO:-NousResearch/hermes-agent}"
 EXPECTED_REF="${UPSTREAM_SYNC_EXPECTED_REF:-refs/heads/main}"
 
 SQLITE_PATH="${UPSTREAM_SYNC_SQLITE_PATH:-${REPO_ROOT}/.sync-queue/upstream-events.db}"
-SQS_QUEUE_URL="${UPSTREAM_SYNC_SQS_QUEUE_URL:-}"
-SQS_REGION="${UPSTREAM_SYNC_SQS_REGION:-${AWS_REGION:-}}"
-KAFKA_BOOTSTRAP="${UPSTREAM_SYNC_KAFKA_BOOTSTRAP:-127.0.0.1:9092}"
-KAFKA_TOPIC="${UPSTREAM_SYNC_KAFKA_TOPIC:-hermes-upstream-sync}"
 
 ARGS=(
   listen
@@ -67,26 +63,30 @@ ARGS=(
   --backend "${BACKEND}"
 )
 
-case "${BACKEND}" in
-  sqlite)
-    ARGS+=(--sqlite-path "${SQLITE_PATH}")
-    ;;
-  sqs)
-    [[ -n "${SQS_QUEUE_URL}" ]] || {
-      echo "UPSTREAM_SYNC_SQS_QUEUE_URL is required for sqs backend" >&2
-      exit 2
-    }
-    ARGS+=(--sqs-queue-url "${SQS_QUEUE_URL}")
-    [[ -n "${SQS_REGION}" ]] && ARGS+=(--sqs-region "${SQS_REGION}")
-    ;;
-  kafka)
-    ARGS+=(--kafka-bootstrap "${KAFKA_BOOTSTRAP}" --kafka-topic "${KAFKA_TOPIC}")
-    ;;
-  *)
-    echo "Unsupported UPSTREAM_SYNC_BACKEND='${BACKEND}' (expected sqlite|sqs|kafka)" >&2
-    exit 2
-    ;;
-esac
+if [[ "${BACKEND}" != "sqlite" ]]; then
+  echo "Unsupported UPSTREAM_SYNC_BACKEND='${BACKEND}' (expected sqlite)" >&2
+  exit 2
+fi
+ARGS+=(--sqlite-path "${SQLITE_PATH}")
+if [[ -z "${GITHUB_WEBHOOK_SECRET:-}" ]]; then
+  ARGS+=(--allow-unsigned)
+fi
 
 cd "${REPO_ROOT}"
-exec python3 "${REPO_ROOT}/scripts/upstream_webhook_sync.py" "${ARGS[@]}"
+CARGO_COMMAND="${UPSTREAM_SYNC_CARGO:-}"
+if [[ ! -x "${CARGO_COMMAND}" ]]; then
+  CARGO_COMMAND="$(type -P cargo || true)"
+fi
+if [[ -z "${CARGO_COMMAND}" ]]; then
+  DEFAULT_CARGO_HOME=~/.cargo
+  CARGO_COMMAND="${CARGO_HOME:-${DEFAULT_CARGO_HOME}}/bin/cargo"
+fi
+if [[ ! -x "${CARGO_COMMAND}" ]]; then
+  echo "Cargo is unavailable at '${CARGO_COMMAND}'. Install Rust and rerun the launchd setup." >&2
+  exit 127
+fi
+CARGO_BIN_DIR="$(dirname "${CARGO_COMMAND}")"
+if [[ "${CARGO_COMMAND}" == /* && "${PATH%%:*}" != "${CARGO_BIN_DIR}" ]]; then
+  export PATH="${CARGO_BIN_DIR}${PATH:+:${PATH}}"
+fi
+exec "${CARGO_COMMAND}" run --locked -q -p hermes-upstream-sync -- "${ARGS[@]}"

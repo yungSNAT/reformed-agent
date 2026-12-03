@@ -639,19 +639,46 @@
         let _home_guard = TempHomeGuard::new(tmp.path());
         let mut app = build_test_app_with_stream(tmp.path()).await;
 
-        let result =
-            handle_image_command(&mut app, &["/tmp/example-image.png"]).expect("image queue");
+        let result = handle_image_command(&mut app, &[]).expect("image status");
         assert_eq!(result, CommandResult::Handled);
-        assert_eq!(app.pending_image_hint(), Some("/tmp/example-image.png"));
-        assert!(latest_ui_assistant_text(&app).contains("Image hint queued"));
+        assert!(latest_ui_assistant_text(&app).contains("No pending image hint."));
+
+        let missing = tmp.path().join("missing.png");
+        let missing = missing.to_str().expect("fixture path");
+        let result = handle_image_command(&mut app, &[missing]).expect("queue missing image");
+        assert_eq!(result, CommandResult::Handled);
+        assert_eq!(app.pending_image_hint(), Some(missing));
+        assert!(latest_ui_assistant_text(&app).contains("(path not found right now)"));
+
+        let result = handle_image_command(&mut app, &[" "]).expect("blank image path");
+        assert_eq!(result, CommandResult::Handled);
+        assert!(latest_ui_assistant_text(&app).contains("Usage: /image <path> | /image clear"));
+        assert_eq!(app.pending_image_hint(), Some(missing));
+
+        let existing = tmp.path().join("fixture image.png");
+        std::fs::File::create(&existing).expect("create fixture");
+        let existing = existing.to_str().expect("fixture path");
+        let result = handle_image_command(&mut app, &[existing]).expect("queue existing image");
+        assert_eq!(result, CommandResult::Handled);
+        assert!(latest_ui_assistant_text(&app).contains(&format!("Image hint queued: `{existing}`.")));
+
+        let result = handle_image_command(&mut app, &[]).expect("pending image status");
+        assert_eq!(result, CommandResult::Handled);
+        assert!(latest_ui_assistant_text(&app).contains(&format!("Pending image hint: {existing}")));
 
         let prepared = app.prepare_user_message("analyze the screenshot");
-        assert!(prepared.starts_with("[IMAGE_HINT] path=/tmp/example-image.png"));
+        assert_eq!(
+            prepared,
+            format!("[IMAGE_HINT] path={existing}\nanalyze the screenshot")
+        );
         assert!(app.pending_image_hint().is_none());
 
+        handle_image_command(&mut app, &[missing]).expect("requeue image hint");
+        assert_eq!(app.pending_image_hint(), Some(missing));
         let cleared = handle_image_command(&mut app, &["clear"]).expect("image clear");
         assert_eq!(cleared, CommandResult::Handled);
         assert!(latest_ui_assistant_text(&app).contains("Cleared pending image hint"));
+        assert!(app.pending_image_hint().is_none());
     }
 
     #[tokio::test]
@@ -708,17 +735,63 @@
     }
 
     #[tokio::test]
-    async fn promoted_lsp_status_command_emits_index_details() {
-        let _guard = test_env_lock::lock_async().await;
-        let tmp = tempdir().expect("tempdir");
-        let _home_guard = TempHomeGuard::new(tmp.path());
-        let mut app = build_test_app_with_stream(tmp.path()).await;
+    async fn promoted_lsp_command_emits_status_and_refresh_guidance() {
+        if !crate::isolated_test_profile::enter(
+            "commands::tests::promoted_lsp_command_emits_status_and_refresh_guidance",
+        ) {
+            return;
+        }
+        let mut app = build_test_app_with_stream(&hermes_config::hermes_home()).await;
+        let agent = &mut std::sync::Arc::make_mut(&mut app.config).agent;
+        agent.code_index_enabled = true;
+        agent.code_index_max_files = 27;
+        agent.code_index_max_symbols = 183;
+        agent.lsp_context_enabled = false;
+        agent.lsp_context_max_chars = 2048;
 
-        let result = handle_lsp_command(&mut app, &["status"]).expect("lsp status");
-        assert_eq!(result, CommandResult::Handled);
-        let output = latest_ui_assistant_text(&app);
-        assert!(output.contains("LSP/code-index status"));
-        assert!(output.contains("code_index_enabled"));
+        for args in [&[][..], &["status"][..], &["SHOW"][..]] {
+            let before = app.ui_messages.len();
+            let result = handle_slash_command(&mut app, "/lsp", args).await.unwrap();
+            assert_eq!(result, CommandResult::Handled);
+            assert_eq!(app.ui_messages.len(), before + 1);
+            let reply = &app.ui_messages[before].message;
+            assert_eq!(reply.role, hermes_core::MessageRole::Assistant);
+            let output = reply.content.as_deref().expect("status text");
+            for expected in [
+                "LSP/code-index status",
+                "code_index_enabled: yes",
+                "code_index_max_files: 27",
+                "code_index_max_symbols: 183",
+                "lsp_context_enabled: no",
+                "lsp_context_max_chars: 2048",
+            ] {
+                assert!(output.lines().any(|line| line.trim() == expected), "{output}");
+            }
+        }
+
+        for (subcommand, expected) in [
+            (
+                "refresh",
+                "Code index refresh is automatic while the agent executes tool calls. \
+                 Queue a focused analysis with `/plan <task>` if you want a deliberate repo-map rebuild now.",
+            ),
+            (
+                "help",
+                "Usage: /lsp [status|refresh]\n  status   show code-index + LSP context configuration\n  \
+                 refresh  explain how to trigger a fresh index pass",
+            ),
+            ("unknown", "Usage: /lsp [status|refresh]"),
+        ] {
+            let before = app.ui_messages.len();
+            let result = handle_slash_command(&mut app, "/lsp", &[subcommand])
+                .await
+                .unwrap();
+            assert_eq!(result, CommandResult::Handled);
+            assert_eq!(app.ui_messages.len(), before + 1);
+            let reply = &app.ui_messages[before].message;
+            assert_eq!(reply.role, hermes_core::MessageRole::Assistant);
+            assert_eq!(reply.content.as_deref(), Some(expected));
+        }
     }
 
     #[tokio::test]
@@ -729,16 +802,36 @@
         let mut app = build_test_app_with_stream(tmp.path()).await;
 
         let store = PairingStore::open_default();
-        store
-            .save(&[crate::pairing_store::PairedDevice {
-                device_id: "device-01".to_string(),
-                name: Some("Test device".to_string()),
-                status: PairingStatus::Pending,
-                created_at: hermes_core::time::now_rfc3339(),
-                last_seen: None,
-                shared_secret: None,
-            }])
-            .expect("seed pairing store");
+        let pending = crate::pairing_store::PairedDevice {
+            device_id: "device-01".to_string(),
+            name: Some("Test device".to_string()),
+            status: PairingStatus::Pending,
+            created_at: hermes_core::time::now_rfc3339(),
+            last_seen: None,
+            shared_secret: None,
+        };
+        let approved = crate::pairing_store::PairedDevice {
+            device_id: "device-02".to_string(),
+            status: PairingStatus::Approved,
+            ..pending.clone()
+        };
+        store.save(&[pending, approved]).expect("seed pairing store");
+        let inventory_path = PairingStore::default_path();
+        let saved = std::fs::read(&inventory_path).expect("read pairing fixture");
+
+        handle_approve_command(&mut app, &["list"]).expect("list pending devices");
+        let pending = latest_ui_assistant_text(&app);
+        assert!(pending.contains("device-01 (Test device)"));
+        assert!(!pending.contains("device-02"));
+
+        handle_deny_command(&mut app, &["list"]).expect("list revoke candidates");
+        let candidates = latest_ui_assistant_text(&app);
+        assert!(candidates.contains("device-01 [pending]"));
+        assert!(candidates.contains("device-02 [approved]"));
+        assert_eq!(
+            std::fs::read(&inventory_path).expect("read pairing fixture after listing"),
+            saved
+        );
 
         handle_approve_command(&mut app, &["device-01"]).expect("approve");
         assert!(latest_ui_assistant_text(&app).contains("Approved device 'device-01'"));

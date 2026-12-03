@@ -37,6 +37,36 @@ fn stats(samples: u32, success: f64, latency_ms: u32, failures: u32, updated_at_
 }
 
 #[tokio::test]
+async fn cli_route_health_reports_the_worst_remaining_tier() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path();
+    let learning = home.join("hermes/logs/route-learning.json");
+    fs::create_dir_all(learning.parent().unwrap()).unwrap();
+    let mut evidence = json!({
+        "schema_version": 1,
+        "saved_at_unix_ms": 0,
+        "entries": {},
+    });
+
+    for (tier, sample) in [
+        ("healthy", stats(20, 1.0, 150, 0, 0)),
+        ("watch", stats(20, 0.85, 3500, 2, 0)),
+        ("degraded", stats(20, 0.66, 4200, 3, 0)),
+    ] {
+        evidence["entries"][tier] = sample;
+        fs::write(&learning, evidence.to_string()).unwrap();
+        let report = run(home, &["route-health", "show", "--json"]).await;
+        let report: Value = serde_json::from_str(stdout(&report)).unwrap();
+        assert_eq!(report["summary"]["overall"], tier);
+        assert_eq!(report["summary"][tier], 1);
+        assert_eq!(
+            report["summary"]["entries"],
+            evidence["entries"].as_object().unwrap().len()
+        );
+    }
+}
+
+#[tokio::test]
 async fn cli_reports_route_health_and_round_trips_autotune_artifacts() {
     let sandbox = tempfile::tempdir().unwrap();
     let home = sandbox.path();
@@ -182,4 +212,72 @@ async fn cli_reports_route_health_and_round_trips_autotune_artifacts() {
     let cleared: Value = serde_json::from_str(stdout(&cleared)).unwrap();
     assert_eq!(cleared["ok"], true);
     assert!(!learning.exists());
+}
+
+#[tokio::test]
+async fn cli_reports_empty_routes_and_clears_only_the_requested_artifacts() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path();
+    let logs = home.join("hermes/logs");
+    let health = logs.join("route-health.json");
+    let autotune = logs.join("route-autotune.json");
+    let overrides = logs.join("route-autotune.env");
+
+    let report = run(home, &["route-health"]).await;
+    assert!(stdout(&report).contains("Overall=unknown entries=0"));
+    assert!(stdout(&report).contains("(no routes learned yet)"));
+    let saved: Value = serde_json::from_slice(&fs::read(&health).unwrap()).unwrap();
+    assert_eq!(saved["entries"], json!([]));
+
+    let apply = run(home, &["route-autotune", "apply"]).await;
+    assert!(stdout(&apply).contains("Overall=unknown entries=0"));
+    assert!(stdout(&apply).contains("confidence=low applied=yes"));
+    assert!(stdout(&apply).contains(&format!("Applied overrides file: {}", overrides.display())));
+    assert!(autotune.is_file());
+    assert!(overrides.is_file());
+
+    for _ in 0..2 {
+        let cleared = run(home, &["route-health", "clear", "--json"]).await;
+        let cleared: Value = serde_json::from_str(stdout(&cleared)).unwrap();
+        assert_eq!(cleared["ok"], true);
+        assert_eq!(cleared["path"], health.to_string_lossy().as_ref());
+        assert!(!health.exists());
+        assert!(autotune.is_file());
+        assert!(overrides.is_file());
+    }
+
+    stdout(&run(home, &["route-health"]).await);
+    let stored_health = fs::read(&health).unwrap();
+    let cleared = run(home, &["route-autotune", "clear"]).await;
+    assert!(stdout(&cleared).contains("Route-autotune artifacts cleared."));
+    assert!(!autotune.exists());
+    assert!(!overrides.exists());
+    assert_eq!(fs::read(&health).unwrap(), stored_health);
+}
+
+#[tokio::test]
+async fn cli_reports_route_artifact_collisions_and_preserves_the_directory() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path();
+    let logs = home.join("hermes/logs");
+
+    for (command, action, file, operation) in [
+        ("route-health", "show", "route-health.json", "write"),
+        ("route-autotune", "plan", "route-autotune.json", "write"),
+        ("route-learning", "show", "route-learning.json", "read"),
+    ] {
+        let artifact = logs.join(file);
+        fs::create_dir_all(&artifact).unwrap();
+        for (action, operation) in [(action, operation), ("clear", "remove")] {
+            let output = run(home, &[command, action]).await;
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(!output.status.success(), "{command} {action}");
+            assert!(
+                error.contains(&format!("{operation} {}", artifact.display())),
+                "{command} {action}: {error}"
+            );
+            assert!(artifact.is_dir(), "preserve {file}");
+        }
+        fs::remove_dir(&artifact).unwrap();
+    }
 }

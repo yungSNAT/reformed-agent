@@ -1,13 +1,21 @@
 //! Docker terminal backend – executes commands inside Docker containers.
 
-use std::process::Stdio;
-
 use async_trait::async_trait;
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command as TokioCommand;
 use tokio::sync::Mutex;
 
+use crate::shell::{bounded, output_with_stdin, quote_path, read_command, write_command};
 use hermes_core::{subprocess::CommandNoWindowExt, AgentError, CommandOutput, TerminalBackend};
+
+/// A `docker` command with `args`, killed when dropped, as a timeout drops it.
+fn docker<S: AsRef<std::ffi::OsStr>>(args: impl IntoIterator<Item = S>) -> TokioCommand {
+    let mut command = TokioCommand::new("docker");
+    command
+        .args(args)
+        .kill_on_drop(true)
+        .suppress_windows_console();
+    command
+}
 
 /// A [`TerminalBackend`] that runs commands inside a Docker container.
 pub struct DockerBackend {
@@ -138,6 +146,7 @@ impl DockerBackend {
                 args.push("/workspace".to_string());
             }
         }
+        args.push("--".to_string());
         args.push(image.to_string());
         args.push("tail".to_string());
         args.push("-f".to_string());
@@ -162,9 +171,7 @@ impl DockerBackend {
 
         let args = self.build_run_args(image);
 
-        let output = TokioCommand::new("docker")
-            .args(&args)
-            .suppress_windows_console()
+        let output = docker(&args)
             .output()
             .await
             .map_err(|e| AgentError::Io(format!("Failed to create Docker container: {}", e)))?;
@@ -196,9 +203,9 @@ impl DockerBackend {
     }
 
     async fn container_is_gone(container_id: &str, timeout_secs: u64) -> bool {
-        let mut inspect = TokioCommand::new("docker");
-        inspect
-            .args([
+        let Ok(Ok(output)) = tokio::time::timeout(
+            std::time::Duration::from_secs(timeout_secs),
+            docker([
                 "container",
                 "inspect",
                 "--format",
@@ -206,11 +213,7 @@ impl DockerBackend {
                 "--",
                 container_id,
             ])
-            .kill_on_drop(true)
-            .suppress_windows_console();
-        let Ok(Ok(output)) = tokio::time::timeout(
-            std::time::Duration::from_secs(timeout_secs),
-            inspect.output(),
+            .output(),
         )
         .await
         else {
@@ -242,6 +245,7 @@ impl DockerBackend {
             args.push(dir.to_string());
         }
 
+        args.push("--".to_string());
         args.push(container_id.to_string());
         args.push("sh".to_string());
         args.push("-c".to_string());
@@ -253,10 +257,8 @@ impl DockerBackend {
             args.insert(1, "-d".to_string());
         }
 
-        let result = tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), async {
-            let output = TokioCommand::new("docker")
-                .args(&args)
-                .suppress_windows_console()
+        bounded(timeout_secs, "Docker command", async {
+            let output = docker(&args)
                 .output()
                 .await
                 .map_err(|e| AgentError::Io(format!("Failed to execute docker command: {}", e)))?;
@@ -267,16 +269,7 @@ impl DockerBackend {
                 stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
             })
         })
-        .await;
-
-        match result {
-            Ok(Ok(output)) => Ok(output),
-            Ok(Err(e)) => Err(e),
-            Err(_) => Err(AgentError::Timeout(format!(
-                "Docker command timed out after {} seconds",
-                timeout_secs
-            ))),
-        }
+        .await
     }
 }
 
@@ -352,115 +345,96 @@ impl TerminalBackend for DockerBackend {
     ) -> Result<String, AgentError> {
         let container_id = self.ensure_container().await?;
 
-        // Use docker exec cat to read the file
-        let mut cat_cmd = format!("cat {}", shlex_quote(path));
-        if offset.is_some() || limit.is_some() {
-            // Use sed for offset/limit support
-            let start = offset.unwrap_or(0) + 1; // sed is 1-indexed
-            if let Some(lim) = limit {
-                cat_cmd = format!(
-                    "sed -n '{},{}p' {}",
-                    start,
-                    start + lim - 1,
-                    shlex_quote(path)
-                );
-            } else {
-                cat_cmd = format!("sed -n '{},$p' {}", start, shlex_quote(path));
+        let cat_cmd = read_command(path, offset, limit);
+        bounded(self.default_timeout, "Docker read_file", async {
+            let output = docker(["exec", "--", container_id.as_str(), "sh", "-c", &cat_cmd])
+                .output()
+                .await
+                .map_err(|e| AgentError::Io(format!("Failed to read file via docker: {}", e)))?;
+
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                return Err(AgentError::Io(format!(
+                    "Failed to read file '{}': {}",
+                    path, stderr
+                )));
             }
-        }
 
-        let output = TokioCommand::new("docker")
-            .args(["exec", container_id.as_str(), "sh", "-c", &cat_cmd])
-            .suppress_windows_console()
-            .output()
-            .await
-            .map_err(|e| AgentError::Io(format!("Failed to read file via docker: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(AgentError::Io(format!(
-                "Failed to read file '{}': {}",
-                path, stderr
-            )));
-        }
-
-        Ok(String::from_utf8_lossy(&output.stdout).to_string())
+            Ok(String::from_utf8_lossy(&output.stdout).to_string())
+        })
+        .await
     }
 
     async fn write_file(&self, path: &str, content: &str) -> Result<(), AgentError> {
         let container_id = self.ensure_container().await?;
 
-        // Use docker exec to write the file. We pipe the content through stdin.
-        // First ensure the parent directory exists.
-        let parent_dir = std::path::Path::new(path)
-            .parent()
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_default();
+        bounded(self.default_timeout, "Docker write_file", async {
+            // Use docker exec to write the file. We pipe the content through stdin.
+            // First ensure the parent directory exists.
+            let parent_dir = std::path::Path::new(path)
+                .parent()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_default();
 
-        if !parent_dir.is_empty() {
-            let mkdir_cmd = format!("mkdir -p {}", shlex_quote(&parent_dir));
-            let mkdir_output = TokioCommand::new("docker")
-                .args(["exec", container_id.as_str(), "sh", "-c", &mkdir_cmd])
-                .suppress_windows_console()
-                .output()
+            if !parent_dir.is_empty() {
+                let mkdir_cmd = format!("mkdir -p {}", quote_path(&parent_dir));
+                let mkdir_output =
+                    docker(["exec", "--", container_id.as_str(), "sh", "-c", &mkdir_cmd])
+                        .output()
+                        .await
+                        .map_err(|e| {
+                            AgentError::Io(format!("Failed to create parent dir via docker: {}", e))
+                        })?;
+
+                if !mkdir_output.status.success() {
+                    let stderr = String::from_utf8_lossy(&mkdir_output.stderr);
+                    return Err(AgentError::Io(format!(
+                        "Failed to create parent directory '{}': {}",
+                        parent_dir, stderr
+                    )));
+                }
+            }
+
+            let write_cmd = write_command(path, content.len());
+            let mut command = docker([
+                "exec",
+                "-i",
+                "--",
+                container_id.as_str(),
+                "sh",
+                "-c",
+                &write_cmd,
+            ]);
+            let output = output_with_stdin(&mut command, content.as_bytes())
                 .await
-                .map_err(|e| {
-                    AgentError::Io(format!("Failed to create parent dir via docker: {}", e))
-                })?;
+                .map_err(|e| AgentError::Io(format!("Failed to write file via docker: {}", e)))?;
 
-            if !mkdir_output.status.success() {
-                let stderr = String::from_utf8_lossy(&mkdir_output.stderr);
+            if !output.status.success() {
+                let stderr = String::from_utf8_lossy(&output.stderr);
                 return Err(AgentError::Io(format!(
-                    "Failed to create parent directory '{}': {}",
-                    parent_dir, stderr
+                    "Failed to write file '{}': {}",
+                    path, stderr
                 )));
             }
-        }
 
-        let write_cmd = format!("cat > {}", shlex_quote(path));
-        let mut child = TokioCommand::new("docker")
-            .args(["exec", "-i", container_id.as_str(), "sh", "-c", &write_cmd])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .suppress_windows_console()
-            .spawn()
-            .map_err(|e| AgentError::Io(format!("Failed to write file via docker: {}", e)))?;
-        let mut stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| AgentError::Io("Docker file writer has no standard input".into()))?;
-        let (sent, output) = tokio::join!(
-            async move { stdin.write_all(content.as_bytes()).await },
-            child.wait_with_output()
-        );
-        let output = output
-            .map_err(|e| AgentError::Io(format!("Failed to write file via docker: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(AgentError::Io(format!(
-                "Failed to write file '{}': {}",
-                path, stderr
-            )));
-        }
-
-        sent.map_err(|e| AgentError::Io(format!("Failed to send file content via docker: {}", e)))
+            Ok(())
+        })
+        .await
     }
 
     async fn file_exists(&self, path: &str) -> Result<bool, AgentError> {
         let container_id = self.ensure_container().await?;
 
-        let output = TokioCommand::new("docker")
-            .args(["exec", container_id.as_str(), "test", "-e", path])
-            .suppress_windows_console()
-            .output()
-            .await
-            .map_err(|e| AgentError::Io(format!("Failed to check file via docker: {}", e)))?;
+        bounded(self.default_timeout, "Docker file_exists", async {
+            let output = docker(["exec", "--", container_id.as_str(), "test", "-e", path])
+                .output()
+                .await
+                .map_err(|e| AgentError::Io(format!("Failed to check file via docker: {}", e)))?;
 
-        // test -e returns 0 if file exists, 1 otherwise
-        Ok(output.status.success())
+            // test -e returns 0 if file exists, 1 otherwise
+            Ok(output.status.success())
+        })
+        .await
     }
 }
 
@@ -501,7 +475,7 @@ mod quote_tests {
         let backend = DockerBackend::new(
             None,
             Some("rust:1.90".to_string()),
-            false,
+            true,
             true,
             Some(2),
             Some(4096),
@@ -526,37 +500,23 @@ mod quote_tests {
             .windows(2)
             .any(|w| w == ["-e", "HERMES_DOCKER_FORWARD_TEST=forwarded"]));
         assert!(args.windows(2).any(|w| w == ["-v", "/host/cache:/cache"]));
+        let cwd = std::env::current_dir().unwrap();
+        let workspace_mount = format!("{}:/workspace", cwd.display());
+        let image_index = args.iter().position(|arg| arg == "rust:1.90").unwrap();
+        let options = &args[..image_index];
+        assert!(options
+            .windows(2)
+            .any(|w| w == ["-v", workspace_mount.as_str()]));
+        assert!(options.windows(2).any(|w| w == ["-w", "/workspace"]));
         assert!(!args.iter().any(|arg| arg == "--rm"));
         #[cfg(unix)]
         assert!(args.iter().any(|arg| arg == "--user"));
     }
 }
 
-/// Simple shell-style quoting for file paths.
-fn shlex_quote(s: &str) -> String {
-    if s.is_empty() {
-        "''".to_string()
-    } else if !s
-        .chars()
-        .any(|c| c.is_whitespace() || c == '\'' || c == '"' || c == '\\' || c == '$' || c == '`')
-    {
-        s.to_string()
-    } else {
-        format!("'{}'", s.replace('\'', "'\\''"))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_shlex_quote() {
-        assert_eq!(shlex_quote("simple"), "simple");
-        assert_eq!(shlex_quote(""), "''");
-        assert_eq!(shlex_quote("/path/with spaces"), "'/path/with spaces'");
-        assert_eq!(shlex_quote("/path/with'quote"), "'/path/with'\\''quote'");
-    }
 
     #[test]
     fn detects_docker_container_removed_or_stopped_messages() {

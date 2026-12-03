@@ -72,7 +72,9 @@ pub fn read_chat_query(
     Ok(Some(text.to_string()))
 }
 
-/// Handle `hermes chat [--query ...] [--preload-skill ...] [--yolo]`.
+/// Handle `hermes chat [--query ...] [--preload-skill ...] [--yolo]`. A query run that the
+/// installed [`crate::cli::RunLimitArgs`] stopped, or whose `--max-cost` could not be enforced,
+/// returns the exit code and the line to print on stderr.
 pub async fn handle_cli_chat(
     query: Option<String>,
     preload_skill: Option<String>,
@@ -80,9 +82,9 @@ pub async fn handle_cli_chat(
     model_override: Option<String>,
     provider_override: Option<String>,
     allow_tools_flag: bool,
-) -> Result<(), hermes_core::AgentError> {
+) -> Result<Option<(i32, String)>, hermes_core::AgentError> {
     use crate::runtime_tool_wiring::{
-        connect_configured_mcp_servers, wire_cron_scheduler_backend, wire_stdio_clarify_backend,
+        connect_configured_mcp_servers, register_cronjob_tool, wire_stdio_clarify_backend,
     };
     use crate::terminal_backend::build_terminal_backend;
     use hermes_cli_ui::tool_preview::{build_tool_preview_from_value, tool_emoji};
@@ -102,6 +104,12 @@ pub async fn handle_cli_chat(
 
     if yolo {
         config.approval.require_approval = false;
+    }
+    let run_limits = crate::cli::RunLimitArgs::installed();
+    run_limits.apply(&mut config);
+    if run_limits.max_turns.is_some() {
+        // The loop reads this variable itself, so it would lift the flag's limit.
+        std::env::remove_var("HERMES_MAX_TURNS_UNLIMITED");
     }
 
     let query_mode = query.is_some();
@@ -146,8 +154,19 @@ pub async fn handle_cli_chat(
             .load_persisted_jobs()
             .await
             .map_err(|e| hermes_core::AgentError::Config(format!("cron load: {e}")))?;
-        cron_scheduler.start().await;
-        wire_cron_scheduler_backend(&tool_registry, cron_scheduler);
+        // An agent job runs its own loop, which the run limits do not count, so under either flag
+        // no due job is polled and the tool's `run` is refused.
+        let cron_backend = hermes_cron::ScheduledCronjobBackend::new(Arc::clone(&cron_scheduler));
+        let cron_backend = if run_limits.any() {
+            cron_backend.refusing_run(
+                "`run` is refused under --max-turns or --max-cost: an agent job runs its own \
+                 loop, which the limits do not count.",
+            )
+        } else {
+            cron_scheduler.start().await;
+            cron_backend
+        };
+        register_cronjob_tool(&tool_registry, cron_backend);
         let mut schemas =
             hermes_tool_planning::resolve_platform_tool_schemas(&config, "cli", &tool_registry);
         crate::kanban::offer_kanban_worker_tools(&mut schemas, kanban_binding.as_ref());
@@ -263,13 +282,62 @@ pub async fn handle_cli_chat(
                 use std::io::Write as _;
                 let _ = writeln!(std::io::stderr(), "{warning}");
             }
+            return Ok(run_limit_stop(run_limits, &outcome.result));
         }
         None => {
             println!("Starting interactive chat session...");
             println!("(Use `hermes` for the default interactive TUI)");
         }
     }
-    Ok(())
+    Ok(None)
+}
+
+/// The exit code and stderr line when a limit set by `--max-turns` or `--max-cost` stopped the
+/// run (3), when `--max-cost` could not stop it because the run was priced at $0 (1), or when a
+/// cost cap set only in config stopped it (0, with the guard's note, as the reply printed may be
+/// partial). The
+/// loop's own checks stop it; this reads which one did. A flag replaces the config value, so a
+/// set flag is the limit the loop enforced. The turn stop is known by the notice it adds, so a
+/// run another guard ended on the same turn count (invalid tools, the tool-loop guard) keeps
+/// its old exit code.
+fn run_limit_stop(
+    limits: crate::cli::RunLimitArgs,
+    result: &hermes_core::AgentResult,
+) -> Option<(i32, String)> {
+    let spent = result.session_cost_usd.unwrap_or(0.0);
+    let cap = limits.max_cost.filter(|usd| *usd > 0.0);
+    if let Some(usd) = cap.filter(|_| spent <= 0.0 && !result.interrupted) {
+        return Some((
+            1,
+            format!(
+                "Error: --max-cost {usd} was not enforced: the estimated spend stayed $0 (no usage or price was reported for its replies, or their price is $0)."
+            ),
+        ));
+    }
+    if result.finished_naturally || result.interrupted {
+        return None;
+    }
+    let turn_notice = Some(hermes_agent::AgentLoop::MAX_TURNS_NOTICE);
+    if result.messages.iter().any(|message| {
+        message.role == hermes_core::MessageRole::System && message.content.as_deref() == turn_notice
+    }) {
+        return limits
+            .max_turns
+            .map(|turns| (3, format!("Stopped: --max-turns {turns} reached.")));
+    }
+    if let Some(usd) = cap.filter(|usd| spent >= *usd) {
+        return Some((
+            3,
+            format!("Stopped: --max-cost {usd} reached (estimated spend ${spent:.4})."),
+        ));
+    }
+    result
+        .messages
+        .last()
+        .filter(|message| message.role == hermes_core::MessageRole::System)
+        .and_then(|message| message.content.clone())
+        .filter(|note| note.starts_with("Cost guard tripped"))
+        .map(|note| (0, note))
 }
 
 /// Handle `hermes skills [action] [name] [--extra ...]`.
@@ -385,7 +453,8 @@ pub async fn handle_cli_skills(
         }
     }
 
-    let skills_dir = hermes_config::hermes_home().join("skills");
+    let home = hermes_config::hermes_home();
+    let skills_dir = home.join("skills");
 
     match action.as_deref().unwrap_or("list") {
         "list" => {
@@ -538,117 +607,19 @@ pub async fn handle_cli_skills(
             }
         }
         "search" => {
-            let query = name.unwrap_or_default();
-            if query.is_empty() {
-                println!("Usage: hermes skills search <query>");
-                return Ok(());
-            }
-            println!("Searching registries for: \"{}\"...", query);
-            let client = reqwest::Client::new();
-            let mut displayed_results = false;
-
-            if let Ok(results) = search_multi_registry(&client, &query, 40).await {
-                if !results.is_empty() {
-                    displayed_results = true;
-                    println!("Multi-registry matches:");
-                    for rec in results {
-                        let short_desc = if rec.description.trim().is_empty() {
-                            "(no description)"
-                        } else {
-                            rec.description.trim()
-                        };
-                        println!("  • [{}] {} — {}", rec.source, rec.identifier, short_desc);
-                    }
-                    println!(
-                        "\nInstall with: hermes skills install <identifier> (example: skills.sh/anthropics/skills/skill-creator)"
-                    );
-                }
-            }
-
-            // Legacy hub path retained for compatibility.
-            match client
-                .get("https://skills.hermes.run/api/search")
-                .query(&[("q", &query)])
-                .timeout(std::time::Duration::from_secs(10))
-                .send()
-                .await
-            {
-                Ok(resp) if resp.status().is_success() => {
-                    if let Ok(data) = resp.json::<serde_json::Value>().await {
-                        if let Some(results) = data.get("results").and_then(|r| r.as_array()) {
-                            if results.is_empty() {
-                                if !displayed_results {
-                                    println!("No skills found matching \"{}\".", query);
-                                }
-                            } else {
-                                displayed_results = true;
-                                println!("\nLegacy Skills Hub matches:");
-                                for skill in results {
-                                    let name =
-                                        skill.get("name").and_then(|n| n.as_str()).unwrap_or("?");
-                                    let desc = skill
-                                        .get("description")
-                                        .and_then(|d| d.as_str())
-                                        .unwrap_or("");
-                                    let version = skill
-                                        .get("version")
-                                        .and_then(|v| v.as_str())
-                                        .unwrap_or("?");
-                                    println!("  • {} (v{}) — {}", name, version, desc);
-                                }
-                                println!("\nInstall with: hermes skills install <name>");
-                            }
-                        } else {
-                            if !displayed_results {
-                                println!("Unexpected response format from Skills Hub.");
-                            }
-                        }
-                    }
-                }
-                Ok(resp) => {
-                    if !displayed_results {
-                        println!("Skills Hub returned status {}", resp.status());
-                    }
-                }
-                Err(e) => {
-                    if !displayed_results {
-                        println!("Could not reach Skills Hub: {}", e);
-                    }
-                }
-            }
-            if !displayed_results {
-                if let Ok(skills_sh_hits) =
-                    search_skills_sh_registry(&client, SKILLS_SH_SEARCH_URL, &query, 20).await
-                {
-                    if !skills_sh_hits.is_empty() {
-                        displayed_results = true;
-                        println!("\nSkills.sh fallback matches:");
-                        for (name, identifier) in skills_sh_hits {
-                            println!("  • {} — {}", name, identifier);
-                        }
-                        println!(
-                            "\nInstall with: hermes skills install skills.sh/<owner/repo/skill>"
-                        );
-                    }
-                }
-            }
-            if !displayed_results {
-                let taps_file = hermes_config::hermes_home().join("skill_taps.json");
-                let subscriptions_file = skills_dir.join("subscriptions.json");
-                let taps = effective_skill_taps(&taps_file, &subscriptions_file);
-                let fallback = search_skills_via_taps(&client, &taps, &query, 20).await?;
-                if fallback.is_empty() {
-                    println!("No tap-backed matches found for \"{}\".", query);
-                } else {
-                    println!("\nTap-backed matches:");
-                    for (name, source) in fallback {
-                        println!("  • {} — {}", name, source);
-                    }
-                    println!(
-                        "\nInstall with: hermes skills install <name> or hermes skills install <owner/repo/path>"
-                    );
-                }
-            }
+            skill_search::search(
+                &name.unwrap_or_default(),
+                &home,
+                [
+                    HERMES_SKILLS_INDEX_URL,
+                    "https://skills.hermes.run/api/search",
+                    SKILLS_SH_SEARCH_URL,
+                ],
+                reqwest::Client::new,
+                reqwest::Client::clone,
+                |line| println!("{line}"),
+            )
+            .await?;
         }
         "install" => include!("command_cli_chat_skills/install.rs"),
         "reset" => {
@@ -848,6 +819,9 @@ pub async fn handle_cli_skills(
     }
     Ok(())
 }
+
+#[path = "command_cli_chat_skills/search.rs"]
+mod skill_search;
 
 #[cfg(test)]
 #[path = "command_cli_chat_skills_coverage_gen.rs"]

@@ -1,6 +1,7 @@
 #[path = "support/isolated_hermes.rs"]
 mod support;
 
+use std::path::Path;
 use std::time::Duration;
 
 use support::isolated_hermes;
@@ -89,6 +90,64 @@ fn write_query_provider_config(sandbox: &std::path::Path, base_url: &str, tools:
         config["platform_toolsets"] = serde_json::json!({"cli": tools});
     }
     std::fs::write(home.join("config.yaml"), config.to_string()).unwrap();
+}
+
+#[tokio::test]
+async fn offline_subconscious_preview_limits_review_and_leaves_queue_unchanged() {
+    let sandbox = tempfile::tempdir().unwrap();
+    write_query_provider_config(sandbox.path(), "http://127.0.0.1:0", &[]);
+    let hermes_home = sandbox.path().join("hermes");
+    let queue_dir = hermes_home.join("subconscious");
+    std::fs::create_dir(&queue_dir).unwrap();
+    let tasks = [
+        ("rejected-note", "rejected", "low", false),
+        ("garden-notes", "pending", "low", false),
+        ("draft-review", "pending", "low", true),
+        ("later-note", "pending", "low", false),
+    ]
+    .map(|(id, status, risk, requires_approval)| {
+        serde_json::json!({
+            "id": id,
+            "source": "manual",
+            "prompt": "Summarise fixture notes.",
+            "score": 1.0,
+            "risk": risk,
+            "requires_approval": requires_approval,
+            "status": status,
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z"
+        })
+    });
+    let queue_path = queue_dir.join("queue.json");
+    let saved_queue = serde_json::json!({"tasks": tasks}).to_string();
+    std::fs::write(&queue_path, &saved_queue).unwrap();
+
+    let output = tokio::time::timeout(
+        Duration::from_secs(15),
+        isolated_hermes(sandbox.path())
+            .args(["--oneshot", "/subconscious run 2 --dry-run profile=strict"])
+            .output(),
+    )
+    .await
+    .expect("subconscious preview timed out")
+    .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    for line in [
+        "Dry-run subconscious run profile=strict",
+        "reviewed=2 dispatched=0 blocked=1",
+        "garden-notes would dispatch (strict profile allows low-risk task)",
+        "draft-review blocked (strict profile allows only low-risk non-approval tasks)",
+    ] {
+        assert!(stdout.lines().any(|actual| actual == line), "{stdout}");
+    }
+    assert!(!stdout.contains("rejected-note"), "{stdout}");
+    assert!(!stdout.contains("later-note"), "{stdout}");
+    assert_eq!(std::fs::read_to_string(queue_path).unwrap(), saved_queue);
+    match std::fs::read_dir(hermes_home.join("background_jobs")) {
+        Ok(mut entries) => assert!(entries.next().is_none()),
+        Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::NotFound),
+    }
 }
 
 #[tokio::test]
@@ -238,6 +297,233 @@ async fn offline_model_completions_list_unique_providers_and_qualified_models() 
         let stdout = String::from_utf8(output.stdout).unwrap();
         assert_eq!(stdout.lines().collect::<Vec<_>>(), expected, "{flag}");
     }
+}
+
+#[tokio::test]
+async fn offline_session_reports_handle_a_file_in_place_of_the_sessions_directory() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path().join("hermes");
+    std::fs::create_dir(&home).unwrap();
+    let sessions = home.join("sessions");
+    std::fs::write(&sessions, b"restored file").unwrap();
+
+    let run = async |command: &mut tokio::process::Command| {
+        tokio::time::timeout(Duration::from_secs(15), command.output())
+            .await
+            .expect("session command timed out")
+            .unwrap()
+    };
+    let reports: &[(&[&str], &[&str])] = &[
+        (&["sessions", "list"], &["No saved sessions."]),
+        (&["sessions", "browse"], &["No sessions found."]),
+        (
+            &["sessions", "stats"],
+            &["Total sessions: 0", "Total size:     0 KB"],
+        ),
+        (
+            &["insights", "--days", "7"],
+            &["Sessions:       0", "Messages:       0"],
+        ),
+    ];
+    for &(args, expected) in reports {
+        let output = run(isolated_hermes(sandbox.path()).args(args)).await;
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        for line in expected {
+            assert!(stdout.lines().any(|row| row.trim() == *line), "{stdout}");
+        }
+    }
+
+    let export = sandbox.path().join("export.json");
+    let previous = br#"[{"id":"prior-session"}]"#;
+    std::fs::write(&export, previous).unwrap();
+    let output = run(isolated_hermes(sandbox.path())
+        .args(["sessions", "export", "--format", "json", "--output"])
+        .arg(&export))
+    .await;
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("Failed to read sessions directory"),
+        "{stderr}"
+    );
+    assert_eq!(std::fs::read(export).unwrap(), previous);
+    assert_eq!(std::fs::read(sessions).unwrap(), b"restored file");
+}
+
+#[tokio::test]
+async fn offline_insights_counts_recent_sessions_for_the_selected_source() {
+    use serde_json::json;
+    use std::fs::{self, FileTimes, OpenOptions};
+    use std::time::SystemTime;
+
+    let sandbox = tempfile::tempdir().unwrap();
+    let mut command = isolated_hermes(sandbox.path());
+    command.args(["insights", "--days", "7", "--source", "cli"]);
+    let empty = tokio::time::timeout(Duration::from_secs(15), command.output())
+        .await
+        .expect("insights without sessions timed out")
+        .unwrap();
+    assert!(empty.status.success(), "{empty:?}");
+    assert!(String::from_utf8_lossy(&empty.stdout).contains("No sessions directory found."));
+
+    let sessions = sandbox.path().join("hermes/sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    let first = json!({
+        "source": "cli",
+        "model": "fixture-model",
+        "messages": [{"role": "user", "content": "Record one sample"}],
+        "usage": {"input_tokens": 6, "output_tokens": 3, "cost": 12.5}
+    });
+    let second = json!({
+        "source": "cli",
+        "model": "fixture-model",
+        "messages": [
+            {"role": "user", "content": "Read the sample"},
+            {"role": "assistant", "content": "One sample"}
+        ],
+        "usage": {"output_tokens": 5}
+    });
+    let ignored = json!({
+        "source": "telegram",
+        "model": "ignored-model",
+        "usage": {"input_tokens": 100, "output_tokens": 100}
+    });
+    for (name, session) in [
+        ("first.json", &first),
+        ("second.json", &second),
+        (
+            "unknown-source.json",
+            &json!({"model": "unknown-source-model"}),
+        ),
+        ("other-source.json", &ignored),
+        ("old.json", &first),
+        ("notes.txt", &first),
+    ] {
+        fs::write(sessions.join(name), session.to_string()).unwrap();
+    }
+    let old = SystemTime::now() - Duration::from_secs(14 * 24 * 60 * 60);
+    OpenOptions::new()
+        .write(true)
+        .open(sessions.join("old.json"))
+        .unwrap()
+        .set_times(FileTimes::new().set_modified(old))
+        .unwrap();
+    fs::write(sessions.join("malformed.json"), "{").unwrap();
+    fs::create_dir(sessions.join("directory.json")).unwrap();
+
+    let output = tokio::time::timeout(Duration::from_secs(15), command.output())
+        .await
+        .expect("insights report timed out")
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    for expected in [
+        "Usage Insights (last 7 days)",
+        "Filter: source=cli",
+        "Sessions:       2",
+        "Messages:       3",
+        "Input tokens:   6",
+        "Output tokens:  8",
+        "Total tokens:   14",
+        "Estimated cost: $0.1250",
+        "Averages per session:",
+        "Messages: 1.5",
+        "Tokens:   7",
+    ] {
+        assert!(
+            text.lines().any(|line| line.trim_start() == expected),
+            "missing {expected:?} in {text}"
+        );
+    }
+    let model = text
+        .lines()
+        .find(|line| line.starts_with("  fixture-model"))
+        .unwrap();
+    assert!(model
+        .split_whitespace()
+        .eq(["fixture-model", "2", "session(s)"]));
+    assert!(!text.contains("ignored-model"));
+    assert!(!text.contains("unknown-source-model"));
+}
+
+#[tokio::test]
+async fn offline_dump_exports_the_selected_snapshot_and_reports_output_errors() {
+    use serde_json::{json, Value};
+    use std::fs::{self, FileTimes, OpenOptions};
+    use std::time::SystemTime;
+
+    let sandbox = tempfile::tempdir().unwrap();
+    let sessions = sandbox.path().join("hermes/sessions");
+    fs::create_dir_all(&sessions).unwrap();
+    let requested = sessions.join("fixture.json");
+    fs::write(
+        &requested,
+        json!({
+            "session_info": {
+                "session_id": "fixture-session",
+                "model": "fixture:local"
+            },
+            "messages": [
+                {"role": "System", "content": "Keep the sample local"},
+                {"role": "User", "content": "Summarise the sample"}
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let earlier = SystemTime::now() - Duration::from_secs(60);
+    OpenOptions::new()
+        .write(true)
+        .open(requested)
+        .unwrap()
+        .set_times(FileTimes::new().set_modified(earlier))
+        .unwrap();
+    fs::write(
+        sessions.join("newer.json"),
+        json!({
+            "session_info": {"session_id": "newer-session"},
+            "messages": [{"role": "User", "content": "A different sample"}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let saved = sandbox.path().join("exports/session.json");
+    let mut command = isolated_hermes(sandbox.path());
+    command.args(["dump", "fixture"]).arg(&saved);
+    let output = tokio::time::timeout(Duration::from_secs(15), command.output())
+        .await
+        .expect("session dump timed out")
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).starts_with("Wrote dump to "));
+    let contents = fs::read(&saved).unwrap();
+    let export: Value = serde_json::from_slice(&contents).unwrap();
+    assert_eq!(export["session_id"], "fixture-session");
+    assert_eq!(export["resolved_id"], "fixture");
+    assert_eq!(export["model"], "fixture:local");
+    assert_eq!(export["system_prompt"], "Keep the sample local");
+    assert_eq!(export["messages"][1]["content"], "Summarise the sample");
+
+    for (target, diagnostic) in [
+        (
+            saved.join("blocked.json"),
+            "Failed to create dump output directory",
+        ),
+        (sandbox.path().join("exports"), "Failed to write dump"),
+    ] {
+        let mut command = isolated_hermes(sandbox.path());
+        command.args(["dump", "fixture"]).arg(target);
+        let output = tokio::time::timeout(Duration::from_secs(15), command.output())
+            .await
+            .expect("session dump failure timed out")
+            .unwrap();
+        assert!(!output.status.success(), "{output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(diagnostic), "{stderr}");
+    }
+    assert_eq!(fs::read(saved).unwrap(), contents);
 }
 
 #[tokio::test]
@@ -418,6 +704,19 @@ async fn offline_pairing_approves_masks_and_revokes_a_disposable_device() {
     assert!(!stdout.contains("fixture-expired"));
 }
 
+async fn import_history(sandbox: &Path, source: &Path, profile: &Path) -> std::process::Output {
+    let mut command = isolated_hermes(sandbox);
+    command
+        .arg("import-hermes-sessions")
+        .arg(source)
+        .arg("--profile-dir")
+        .arg(profile);
+    tokio::time::timeout(Duration::from_secs(15), command.output())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
 #[tokio::test]
 async fn offline_hermes_export_import_publishes_only_valid_history() {
     const EXPORT: &str =
@@ -425,25 +724,16 @@ async fn offline_hermes_export_import_publishes_only_valid_history() {
     let sandbox = tempfile::tempdir().unwrap();
     let source = sandbox.path().join("export.jsonl");
     let profile = sandbox.path().join("imported");
-    let run_import = || {
-        let mut command = isolated_hermes(sandbox.path());
-        command
-            .arg("import-hermes-sessions")
-            .arg(&source)
-            .arg("--profile-dir")
-            .arg(&profile);
-        tokio::time::timeout(Duration::from_secs(15), command.output())
-    };
 
     std::fs::write(&source, format!("{}\n{{}}\n", EXPORT.trim_end())).unwrap();
-    let rejected = run_import().await.unwrap().unwrap();
+    let rejected = import_history(sandbox.path(), &source, &profile).await;
     assert_eq!(rejected.status.code(), Some(1), "{rejected:?}");
     assert!(String::from_utf8_lossy(&rejected.stderr)
         .contains("Hermes export line 3: invalid session record"));
     assert!(!profile.exists());
 
     std::fs::write(&source, EXPORT).unwrap();
-    let accepted = run_import().await.unwrap().unwrap();
+    let accepted = import_history(sandbox.path(), &source, &profile).await;
     assert!(accepted.status.success(), "{accepted:?}");
     let stdout = String::from_utf8_lossy(&accepted.stdout);
     assert!(stdout.contains("Imported 2 sessions with 5 active messages"));
@@ -455,6 +745,103 @@ async fn offline_hermes_export_import_publishes_only_valid_history() {
     assert_eq!(history.len(), 2);
     assert_eq!(history[0].content.as_deref(), Some("Continue the notes."));
     assert!(!sandbox.path().join("hermes").exists());
+}
+
+#[tokio::test]
+async fn offline_hermes_import_validates_recorded_turns_before_publishing() {
+    use hermes_core::MessageRole::{Assistant, Tool, User};
+    use serde_json::json;
+
+    let sandbox = tempfile::tempdir().unwrap();
+    let source = sandbox.path().join("recorded.jsonl");
+    let profile = sandbox.path().join("imported");
+    let directory = import_history(sandbox.path(), sandbox.path(), &profile).await;
+    assert_eq!(directory.status.code(), Some(1), "{directory:?}");
+    assert!(
+        String::from_utf8_lossy(&directory.stderr).contains("Hermes export must be a regular file")
+    );
+    assert!(!profile.exists());
+
+    let user = json!({"role": "user", "content": "Find my note."});
+    let call = json!({"id": "note_1", "name": "note_lookup", "arguments": "{}"});
+    let assistant = json!({"role": "assistant", "tool_calls": [call]});
+    let recorded = json!({"id": "recorded", "started_at": 1, "messages": [
+        user, assistant, {"role": "tool", "tool_call_id": "note_1", "content": "Blue notebook."},
+        {"role": "assistant", "content": "Discarded draft.", "active": false}
+    ]});
+    for (messages, reason) in [
+        (
+            json!([{"role": "user", "content": "Note", "active": "false"}]),
+            "invalid active flag",
+        ),
+        (
+            json!([{"role": "assistant", "tool_calls": [{"id": "", "name": "note_lookup", "arguments": "{}"}]}]),
+            "tool call missing ID or function name",
+        ),
+        (
+            json!([{"role": "tool", "content": "Note"}]),
+            "tool result missing call ID",
+        ),
+        (
+            json!([{"role": "tool", "tool_call_id": "note_1"}]),
+            "tool result missing text content",
+        ),
+        (
+            json!([{"role": "user", "content": ""}]),
+            "active message missing text or tool calls",
+        ),
+        (
+            json!([{"role": "user", "content": "Note", "tool_calls": [call]}]),
+            "tool calls must come from an assistant",
+        ),
+        (
+            json!([assistant, user]),
+            "tool call missing a result before the next turn",
+        ),
+        (
+            json!([{"role": "assistant", "tool_calls": [call, call]}]),
+            "duplicate tool call ID",
+        ),
+    ] {
+        let invalid = json!({"id": "invalid", "started_at": 2, "messages": messages});
+        std::fs::write(&source, format!("{recorded}\n{invalid}\n")).unwrap();
+        let output = import_history(sandbox.path(), &source, &profile).await;
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains(&format!("Hermes export line 2: {reason}")),
+            "{output:?}"
+        );
+        assert!(
+            !profile.exists(),
+            "published the valid prefix before reporting {reason}"
+        );
+    }
+
+    std::fs::write(&source, recorded.to_string()).unwrap();
+    let output = import_history(sandbox.path(), &source, &profile).await;
+    assert!(output.status.success(), "{output:?}");
+    let summary = String::from_utf8_lossy(&output.stdout);
+    assert!(summary.contains("Imported 1 sessions with 3 active messages"));
+    assert!(summary.contains("Excluded 1 inactive or metadata rows"));
+    let history = hermes_agent::SessionPersistence::new(&profile)
+        .load_session("recorded")
+        .unwrap();
+    let [request, reply, result] = history.as_slice() else {
+        panic!("expected three active messages");
+    };
+    assert_eq!(
+        (request.role, reply.role, result.role),
+        (User, Assistant, Tool)
+    );
+    assert_eq!(request.content.as_deref(), Some("Find my note."));
+    let calls = reply.tool_calls.as_deref().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].id, "note_1");
+    assert_eq!(calls[0].function.name, "note_lookup");
+    assert_eq!(calls[0].function.arguments, "{}");
+    assert_eq!(result.tool_call_id.as_deref(), Some(calls[0].id.as_str()));
+    assert_eq!(result.content.as_deref(), Some("Blue notebook."));
 }
 
 #[tokio::test]

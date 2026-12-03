@@ -197,6 +197,89 @@ async fn test_acp_prompt_drains_queued_turns_after_current_run() {
 }
 
 #[tokio::test]
+async fn queued_prompts_merge_available_token_usage() {
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+
+    struct UsageExecutor(Mutex<VecDeque<Option<Usage>>>);
+
+    #[async_trait::async_trait]
+    impl AcpPromptExecutor for UsageExecutor {
+        async fn execute_prompt(
+            &self,
+            _session: &SessionState,
+            user_text: &str,
+            _history: &[Value],
+        ) -> Result<PromptExecutionOutput, String> {
+            let usage = self.0.lock().unwrap().pop_front().expect("fixture usage");
+            Ok(PromptExecutionOutput {
+                response_text: format!("Recorded {user_text}."),
+                usage,
+                total_turns: None,
+                events: Vec::new(),
+                streamed_text: false,
+            })
+        }
+    }
+
+    let usage = [
+        None,
+        Some((8, 2, None, None)),
+        Some((9, 4, Some(2), None)),
+        Some((10, 5, None, Some(4))),
+        Some((11, 6, Some(3), None)),
+        Some((14, 10, Some(5), Some(8))),
+    ]
+    .map(|counts| {
+        counts.map(
+            |(input_tokens, output_tokens, thought_tokens, cached_read_tokens)| Usage {
+                input_tokens,
+                output_tokens,
+                total_tokens: input_tokens + output_tokens,
+                thought_tokens,
+                cached_read_tokens,
+            },
+        )
+    });
+    let executor = Arc::new(UsageExecutor(Mutex::new(usage.into())));
+    let handler = make_handler().with_prompt_executor(executor);
+    let session_id = create_session(&handler).await;
+    for prompt in [
+        "List the garden stock",
+        "Calculate the subtotal",
+        "Read the planting dates",
+        "Group the entries",
+        "Record the summary",
+    ] {
+        assert!(handler.session_manager.push_queued_prompt(&session_id, prompt));
+    }
+    let result = handler
+        .handle_request(AcpRequest {
+            jsonrpc: "2.0".into(),
+            id: Some(json!(2)),
+            method: "prompt".into(),
+            params: Some(json!({
+                "session_id": session_id,
+                "text": "Start the stock check",
+            })),
+        })
+        .await
+        .result
+        .unwrap();
+    assert_eq!(result["stopReason"], "end_turn");
+    assert_eq!(
+        result["usage"],
+        json!({
+            "inputTokens": 52,
+            "outputTokens": 27,
+            "totalTokens": 79,
+            "thoughtTokens": 10,
+            "cachedReadTokens": 12,
+        })
+    );
+}
+
+#[tokio::test]
 async fn failed_prompt_reports_error_and_leaves_later_queue_recoverable() {
     const FAILED_PROMPT: &str = "fail this fixture prompt";
     const FAILURE: &str = "fixture executor failure";
@@ -345,12 +428,10 @@ async fn test_acp_steer_slash_command_signals_active_executor_and_does_not_queue
 }
 
 #[tokio::test]
-async fn test_acp_steer_no_agent_takes_is_queued_for_the_next_turn() {
+async fn test_acp_steer_no_agent_takes_is_queued_behind_the_running_turn() {
     let handler = make_handler();
     let session_id = create_session(&handler).await;
-    handler
-        .session_manager
-        .set_phase(&session_id, SessionPhase::Active);
+    handler.session_manager.begin_turn(&session_id, None);
 
     let resp = handler
         .handle_request(AcpRequest {
@@ -367,6 +448,36 @@ async fn test_acp_steer_no_agent_takes_is_queued_for_the_next_turn() {
     assert_eq!(resp.result.unwrap()["stopReason"], "end_turn");
     let state = handler.session_manager.get_session(&session_id).unwrap();
     assert_eq!(state.queued_prompts, vec!["prefer the simpler fix"]);
+}
+
+/// Guidance the running turn does not take is a prompt for later, so a slash
+/// command in it must not run mid-turn.
+#[tokio::test]
+async fn test_acp_steer_not_taken_skips_slash_commands_during_a_turn() {
+    let handler = make_handler();
+    let session_id = create_session(&handler).await;
+    let history = vec![json!({"role": "user", "content": "keep me"})];
+    handler
+        .session_manager
+        .set_history(&session_id, history.clone());
+    handler.session_manager.begin_turn(&session_id, None);
+
+    let resp = handler
+        .handle_request(AcpRequest {
+            jsonrpc: "2.0".into(),
+            id: Some(json!(2)),
+            method: "prompt".into(),
+            params: Some(json!({
+                "session_id": session_id.clone(),
+                "text": "/steer /reset",
+            })),
+        })
+        .await;
+
+    assert_eq!(resp.result.unwrap()["stopReason"], "end_turn");
+    let state = handler.session_manager.get_session(&session_id).unwrap();
+    assert_eq!(state.history, history);
+    assert_eq!(state.queued_prompts, vec!["/reset"]);
 }
 
 #[tokio::test]
@@ -514,4 +625,85 @@ async fn test_acp_cancelled_prompt_is_not_queued_into_a_later_running_turn() {
     assert!(state.queued_prompts.is_empty());
     assert_eq!(state.phase, SessionPhase::Active);
     assert!(executor.runs.lock().unwrap().is_empty());
+}
+
+/// Ends the running turn when asked to steer it, as a turn finishing just
+/// before the steer reaches it does, and then does not take the steer.
+struct TurnEndingSteerExecutor {
+    sessions: Arc<SessionManager>,
+    fail: bool,
+    runs: std::sync::Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait]
+impl AcpPromptExecutor for TurnEndingSteerExecutor {
+    async fn execute_prompt(
+        &self,
+        _session: &SessionState,
+        user_text: &str,
+        _history: &[Value],
+    ) -> Result<PromptExecutionOutput, String> {
+        self.runs.lock().unwrap().push(user_text.to_string());
+        Ok(PromptExecutionOutput {
+            response_text: format!("ran:{user_text}"),
+            usage: None,
+            total_turns: Some(1),
+            events: Vec::new(),
+            streamed_text: false,
+        })
+    }
+
+    fn steer_prompt(&self, session: &SessionState, _guidance: &str) -> Result<bool, String> {
+        let running = session.turn_seq.expect("a turn runs");
+        self.sessions
+            .next_queued_or_finish(&session.session_id, running, SessionPhase::Idle);
+        if self.fail {
+            Err("the turn has no controller".into())
+        } else {
+            Ok(false)
+        }
+    }
+}
+
+/// A steer the running turn misses because it has just ended runs as its own
+/// turn. Queued under a second lock, it waited behind the next prompt.
+#[tokio::test]
+async fn a_steer_the_ending_turn_misses_runs_as_its_own_turn() {
+    for fail in [false, true] {
+        let sessions = Arc::new(SessionManager::new());
+        let executor = Arc::new(TurnEndingSteerExecutor {
+            sessions: sessions.clone(),
+            fail,
+            runs: Default::default(),
+        });
+        let handler = HermesAcpHandler::new(
+            sessions,
+            Arc::new(EventSink::default()),
+            Arc::new(PermissionStore::new()),
+        )
+        .with_prompt_executor(executor.clone());
+        let session_id = create_session(&handler).await;
+        handler.session_manager.begin_turn(&session_id, None);
+
+        let resp = handler
+            .handle_request(AcpRequest {
+                jsonrpc: "2.0".into(),
+                id: Some(json!(2)),
+                method: "prompt".into(),
+                params: Some(json!({
+                    "session_id": session_id.clone(),
+                    "text": "/steer prefer the simpler fix",
+                })),
+            })
+            .await;
+
+        assert_eq!(resp.result.unwrap()["stopReason"], "end_turn", "fail={fail}");
+        assert_eq!(
+            executor.runs.lock().unwrap().as_slice(),
+            ["prefer the simpler fix"],
+            "fail={fail}"
+        );
+        let state = handler.session_manager.get_session(&session_id).unwrap();
+        assert!(state.queued_prompts.is_empty(), "fail={fail}");
+    }
 }

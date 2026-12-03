@@ -901,6 +901,78 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn loopback_profile_and_edit_handle_normal_and_failed_responses() {
+        use serde_json::json;
+        use wiremock::matchers::{body_json, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let mut adapter = test_adapter();
+        adapter.config.server_url = server.uri();
+        adapter.client = Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(5))
+            .build()
+            .unwrap();
+
+        let profile = json!({"id": "reader7", "username": "fixture-reader"});
+        {
+            let _profile = Mock::given(method("GET"))
+                .and(path("/api/v4/users/me"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(&profile))
+                .expect(1)
+                .mount_as_scoped(&server)
+                .await;
+            assert_eq!(adapter.get_me().await.unwrap(), profile);
+        }
+        for (status, body, expected) in [
+            (
+                503_u16,
+                "Profile temporarily unavailable",
+                "Mattermost get_me error: Profile temporarily unavailable",
+            ),
+            (200, "Profile summary", "Mattermost get_me parse failed:"),
+        ] {
+            let _failed_profile = Mock::given(method("GET"))
+                .and(path("/api/v4/users/me"))
+                .respond_with(ResponseTemplate::new(status).set_body_string(body))
+                .expect(1)
+                .mount_as_scoped(&server)
+                .await;
+            let error = adapter.get_me().await.unwrap_err();
+            assert!(
+                matches!(error, GatewayError::ConnectionFailed(message) if message.starts_with(expected))
+            );
+        }
+
+        Mock::given(method("PUT"))
+            .and(path("/api/v4/posts/post7"))
+            .and(body_json(
+                json!({"id": "post7", "message": "Updated notes"}),
+            ))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("PUT"))
+            .and(path("/api/v4/posts/missing7"))
+            .respond_with(ResponseTemplate::new(404).set_body_string("Post not found"))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        adapter.edit_text("post7", "Updated notes").await.unwrap();
+        let error = adapter
+            .edit_text("missing7", "Updated notes")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, GatewayError::SendFailed(message) if message == "Mattermost edit error: Post not found")
+        );
+    }
+
+    #[tokio::test]
     async fn loopback_thread_delivery_falls_back_only_for_notifications() {
         use serde_json::json;
         use wiremock::matchers::{body_json, header, method, path};
@@ -978,6 +1050,21 @@ mod tests {
             )
             .await
             .unwrap();
+
+        for (status, body, expected_root) in [
+            (503_u16, "Fixture lookup unavailable", Some("reply8")),
+            (200, "invalid fixture JSON", Some("reply8")),
+            (200, r#"{"root_id":"invalid\u0000root"}"#, None),
+        ] {
+            let _lookup = Mock::given(method("GET"))
+                .and(path("/api/v4/posts/reply8"))
+                .respond_with(ResponseTemplate::new(status).set_body_string(body))
+                .expect(1)
+                .mount_as_scoped(&server)
+                .await;
+            let actual_root = adapter.thread_root_for_send(Some("reply8")).await;
+            assert_eq!(actual_root.as_deref(), expected_root, "reply lookup {body}");
+        }
     }
 
     #[test]
@@ -1089,7 +1176,35 @@ mod tests {
                 ));
             }
         }
-        assert_eq!(server.received_requests().await.unwrap().len(), 7);
+
+        for (status, body, diagnostic) in [
+            (
+                503_u16,
+                "Fixture upload refused",
+                "Mattermost upload error: Fixture upload refused",
+            ),
+            (
+                201,
+                "invalid fixture JSON",
+                "Mattermost upload parse failed:",
+            ),
+        ] {
+            let _upload = Mock::given(method("POST"))
+                .and(path("/api/v4/files"))
+                .respond_with(ResponseTemplate::new(status).set_body_string(body))
+                .expect(1)
+                .mount_as_scoped(&server)
+                .await;
+            let error = adapter
+                .send_file("channel8", file.to_str().unwrap(), None)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&error, GatewayError::SendFailed(message) if message.starts_with(diagnostic)),
+                "expected {diagnostic}, got {error}"
+            );
+        }
+        assert_eq!(server.received_requests().await.unwrap().len(), 9);
     }
 
     #[tokio::test]
