@@ -26,13 +26,10 @@ fn open_dir_pinned(path: &Path) -> std::io::Result<std::fs::File> {
 
 /// Opens `name`, one path component, inside the directory `dir` refers to, as `openat` does on
 /// Unix: the name is looked up in that directory object, whatever its path now leads to, and a
-/// link at `name` is opened itself (`FILE_OPEN_REPARSE_POINT`), not followed. A leaf is shared
-/// for delete as an ordinary open is; a directory is not, so it stays pinned whilst held.
-fn open_windows_child(
-    dir: &std::fs::File,
-    name: &std::ffi::OsStr,
-    is_leaf: bool,
-) -> Option<std::fs::File> {
+/// link at `name` is opened itself (`FILE_OPEN_REPARSE_POINT`), not followed. It is not shared
+/// for delete, so whilst held it cannot be renamed away, and the folder holding it is not empty
+/// and so cannot become a reparse point.
+fn open_windows_child(dir: &std::fs::File, name: &std::ffi::OsStr) -> Option<std::fs::File> {
     use std::os::windows::ffi::OsStrExt as _;
     use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _};
     use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
@@ -41,7 +38,7 @@ fn open_windows_child(
     };
     use windows_sys::Win32::Foundation::{OBJ_CASE_INSENSITIVE, UNICODE_STRING};
     use windows_sys::Win32::Storage::FileSystem::{
-        FILE_GENERIC_READ, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        FILE_GENERIC_READ, FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
     use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
@@ -59,11 +56,6 @@ fn open_windows_child(
         Attributes: OBJ_CASE_INSENSITIVE,
         ..OBJECT_ATTRIBUTES::default()
     };
-    let share = if is_leaf {
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
-    } else {
-        FILE_SHARE_READ | FILE_SHARE_WRITE
-    };
     let mut handle = std::ptr::null_mut();
     let mut status = IO_STATUS_BLOCK::default();
     // SAFETY: every pointer refers to a local that outlives the call, and `dir` stays open.
@@ -76,7 +68,7 @@ fn open_windows_child(
             &mut status,
             std::ptr::null(),
             0,
-            share,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
             FILE_OPEN,
             FILE_OPEN_REPARSE_POINT | FILE_SYNCHRONOUS_IO_NONALERT,
             std::ptr::null(),
@@ -122,9 +114,11 @@ fn expand_windows_link(
 /// ([`open_windows_child`]), so turning a checked directory into a junction or symlink, or
 /// replacing it, cannot redirect the walk: the next lookup still happens in the directory object
 /// already checked (a directory must be empty to become a junction, so the lookup then finds
-/// nothing). A link the walk meets is read by its path whilst its ancestors stay pinned; a swap
-/// there could change only which target is read, and every target is checked
-/// ([`check_safe_path`]) and walked afresh from its root, so no unchecked path is opened.
+/// nothing). A link the walk meets is read by its full path whilst it and its ancestors stay
+/// held: none can be renamed away, and each folder holds a held entry, so none can become a
+/// reparse point; that path therefore leads through the folders checked. Names Win32 would
+/// rewrite (a trailing `.` or space) are refused before the walk ([`check_safe_path`]), so the
+/// path names what the walk opened. Every target is checked and walked afresh from its root.
 pub(super) fn open_target(path: &Path, raw: &str) -> Result<Option<std::fs::File>, Refused> {
     let mut work = path.to_path_buf();
     let mut hops = 0usize;
@@ -153,7 +147,7 @@ pub(super) fn open_target(path: &Path, raw: &str) -> Result<Option<std::fs::File
                     cur.push(name);
                     let is_leaf = parts.peek().is_none();
                     let parent = pinned.last().expect("the root is pinned");
-                    let Some(handle) = open_windows_child(parent, name, is_leaf) else {
+                    let Some(handle) = open_windows_child(parent, name) else {
                         return Ok(None);
                     };
                     let Ok(meta) = handle.metadata() else {
@@ -221,10 +215,36 @@ mod tests {
         assert!(status.success(), "mklink /J failed");
         assert_eq!(std::fs::read(checked.join("shot.png")).unwrap(), b"other");
 
-        let mut leaf = open_windows_child(&held, OsStr::new("shot.png"), true).unwrap();
+        let mut leaf = open_windows_child(&held, OsStr::new("shot.png")).unwrap();
         let mut bytes = Vec::new();
         leaf.read_to_end(&mut bytes).unwrap();
         assert_eq!(bytes, b"checked");
-        assert!(open_windows_child(&held, OsStr::new("absent.png"), true).is_none());
+        assert!(open_windows_child(&held, OsStr::new("absent.png")).is_none());
+    }
+
+    /// A held entry, file or folder, cannot be renamed away, so the folder holding it stays
+    /// non-empty and cannot be turned into a junction whilst a link is read by its path.
+    #[test]
+    fn a_held_entry_cannot_be_renamed_away() {
+        use std::ffi::OsStr;
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let folder = tempfile::tempdir().unwrap();
+        let parent = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS)
+            .open(folder.path())
+            .unwrap();
+        std::fs::create_dir(folder.path().join("inner")).unwrap();
+        std::fs::write(folder.path().join("shot.png"), b"shot").unwrap();
+        let away = tempfile::tempdir().unwrap();
+        for name in ["shot.png", "inner"] {
+            let held = open_windows_child(&parent, OsStr::new(name)).unwrap();
+            assert!(
+                std::fs::rename(folder.path().join(name), away.path().join(name)).is_err(),
+                "{name}"
+            );
+            drop(held);
+            std::fs::rename(folder.path().join(name), away.path().join(name)).unwrap();
+        }
     }
 }

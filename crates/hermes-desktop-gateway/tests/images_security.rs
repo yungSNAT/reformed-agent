@@ -234,6 +234,30 @@ async fn image_attach_follows_a_junction_to_a_local_folder() {
     assert_eq!(staged_images(started.home.path()).len(), 1);
 }
 
+/// A name Win32 would rewrite, ending in `.` or a space, is refused before anything is opened,
+/// even when a folder so named exists: a path-based open would strip it and name another file.
+#[cfg(windows)]
+#[tokio::test]
+async fn image_attach_refuses_names_win32_would_rewrite() {
+    let started = start().await;
+    let mut client = connect(started.addr).await;
+    let session = client.create().await;
+    let folder = tempfile::tempdir().unwrap();
+    let literal = folder.path().join("a.");
+    std::fs::create_dir(format!(r"\\?\{}", literal.display())).unwrap();
+    std::fs::write(format!(r"\\?\{}\shot.png", literal.display()), png("dot")).unwrap();
+    let plain = folder.path().join("a");
+    std::fs::create_dir(&plain).unwrap();
+    std::fs::write(plain.join("shot.png"), png("plain")).unwrap();
+    let paths = [
+        format!(r"{}\shot.png", literal.display()),
+        format!(r"{}\b \shot.png", folder.path().display()),
+        format!(r"{}\shot.png.", plain.display()),
+    ];
+    expect_refused(&mut client, &session, &paths).await;
+    assert!(staged_images(started.home.path()).is_empty());
+}
+
 /// An NTFS alternate data stream is refused before it is opened, though its name ends in an image
 /// extension and it holds an image.
 #[cfg(windows)]

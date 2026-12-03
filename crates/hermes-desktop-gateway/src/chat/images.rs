@@ -109,8 +109,8 @@ fn resolve_for_attach(raw: &str) -> Result<(Found, String), RpcError> {
         Err(Refused(token)) => Err((
             IMAGE_UNSUPPORTED,
             format!(
-                "image path refused: network shares, device paths, drive-relative paths and \
-                 reserved device names are not read: {token}"
+                "image path refused: network shares, device paths, drive-relative paths, \
+                 reserved device names and names ending in a dot or space are not read: {token}"
             ),
         )),
     }

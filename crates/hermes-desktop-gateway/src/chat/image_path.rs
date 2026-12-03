@@ -129,17 +129,23 @@ fn is_drive_relative(bytes: &[u8]) -> bool {
 /// Refuses 2 leading separators in any mix (`\\host\share`, `\\?\`, `\\.\`, `//host`, `/\host`,
 /// `\/host`), the `\??\` prefix, Windows drive-relative paths (`C:foo`, `C:..\bar`, `C:`), or any
 /// component naming a Windows reserved device name, or, on Windows, a `:` in a name, which names
-/// an NTFS alternate data stream (`shot.png:hidden.png`).
+/// an NTFS alternate data stream (`shot.png:hidden.png`), or a name ending in `.` or a space,
+/// which Win32 strips, so a path-based open would name another file than the walk opened.
 fn check_safe_path(path: &Path, raw: &str) -> Result<(), Refused> {
     let shown = path.as_os_str().to_string_lossy();
     let mut lead = shown.chars();
     let separator = |c: Option<char>| matches!(c, Some('/' | '\\'));
-    let stream = |part: Component| matches!(part, Component::Normal(name) if name.as_encoded_bytes().contains(&b':'));
+    let ambiguous = |part: Component| {
+        matches!(part, Component::Normal(name) if {
+            let name = name.as_encoded_bytes();
+            name.contains(&b':') || matches!(name.last(), Some(b'.' | b' '))
+        })
+    };
     if (separator(lead.next()) && separator(lead.next()))
         || shown.starts_with(r"\??\")
         || is_drive_relative(shown.as_bytes())
         || shown.split(['/', '\\']).any(reserved_name)
-        || (cfg!(windows) && path.components().any(stream))
+        || (cfg!(windows) && path.components().any(ambiguous))
     {
         return Err(Refused(raw.trim().to_string()));
     }
