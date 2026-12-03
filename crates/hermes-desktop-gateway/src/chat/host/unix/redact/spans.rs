@@ -111,69 +111,90 @@ fn secret_assign_before(buf: &[u8], quote_pos: usize) -> Option<usize> {
     (start < key_part.len() && is_secret_key(&key_part[start..])).then_some(start)
 }
 
+/// A quoted secret value being scanned.
+struct OpenValue {
+    key_start: usize,
+    open_quote: usize,
+    quote: u8,
+    /// A secret value in the other quote type opened inside this one and is still open.
+    inner: bool,
+    escaped: bool,
+}
+
+impl OpenValue {
+    /// Takes the byte at `idx`; true when it closes the value.
+    fn closes_at(&mut self, buf: &[u8], idx: usize) -> bool {
+        let b = buf[idx];
+        if std::mem::take(&mut self.escaped) {
+            return false;
+        }
+        if b == b'\\' {
+            self.escaped = true;
+            return false;
+        }
+        let other = if self.quote == b'"' { b'\'' } else { b'"' };
+        if b == other {
+            self.inner = !self.inner && secret_assign_before(buf, idx).is_some();
+            return false;
+        }
+        if b != self.quote {
+            return false;
+        }
+        if self.inner {
+            // The value opened inside runs past this quote, as the text redactor reads it, so
+            // this one runs on to that value's close.
+            self.quote = other;
+            self.inner = false;
+            return false;
+        }
+        true
+    }
+}
+
 pub(super) fn scan_quoted_secrets(
     buf: &[u8],
     mut completed: Option<&mut Vec<(usize, usize, usize)>>,
 ) -> Option<(usize, usize, u8)> {
-    let mut open: Option<(usize, usize, u8)> = None;
-    let mut escaped = false;
+    let mut open: Option<OpenValue> = None;
     for (idx, &b) in buf.iter().enumerate() {
-        if let Some((ks, oq, q)) = open {
-            if escaped {
-                escaped = false;
-            } else if b == b'\\' {
-                escaped = true;
-            } else if b == q {
-                if let Some(out) = completed.as_deref_mut() {
-                    out.push((ks, oq, idx));
+        match open.as_mut() {
+            Some(value) => {
+                if value.closes_at(buf, idx) {
+                    if let Some(out) = completed.as_deref_mut() {
+                        out.push((value.key_start, value.open_quote, idx));
+                    }
+                    open = None;
                 }
-                open = None;
             }
-        } else if matches!(b, b'"' | b'\'') {
-            if let Some(key_start) = secret_assign_before(buf, idx) {
-                open = Some((key_start, idx, b));
-                escaped = false;
+            None if matches!(b, b'"' | b'\'') => {
+                open = secret_assign_before(buf, idx).map(|key_start| OpenValue {
+                    key_start,
+                    open_quote: idx,
+                    quote: b,
+                    inner: false,
+                    escaped: false,
+                });
             }
+            None => {}
         }
     }
-    open
+    open.map(|value| (value.key_start, value.open_quote, buf[value.open_quote]))
 }
 
 pub(super) fn unclosed_quoted_secret(buf: &[u8]) -> Option<(usize, usize, u8)> {
     scan_quoted_secrets(buf, None)
 }
 
-pub(super) fn unresolved_start(buf: &[u8]) -> Option<usize> {
-    match (
-        open_private_key_start(buf),
-        unclosed_quoted_secret(buf).map(|(start, _, _)| start),
-    ) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (a, b) => a.or(b),
-    }
-}
-
-pub(super) fn protected_spans(buf: &[u8]) -> Vec<(usize, usize)> {
-    merged_spans(buf, true)
-}
-
-/// [`protected_spans`] without an unclosed quoted value or private key, which run to the end.
+/// Closed quoted secret values and private keys as `(start, end)`, merged where they overlap
+/// or touch.
 pub(super) fn closed_spans(buf: &[u8]) -> Vec<(usize, usize)> {
-    merged_spans(buf, false)
-}
-
-fn merged_spans(buf: &[u8], with_unclosed: bool) -> Vec<(usize, usize)> {
     let mut quoted = Vec::new();
-    let unclosed = scan_quoted_secrets(buf, Some(&mut quoted));
+    scan_quoted_secrets(buf, Some(&mut quoted));
     let mut raw: Vec<(usize, usize)> = quoted.into_iter().map(|(ks, _, cq)| (ks, cq + 1)).collect();
-    if let Some((ks, _, _)) = unclosed.filter(|_| with_unclosed) {
-        raw.push((ks, buf.len()));
-    }
-    let open_end = with_unclosed.then_some(buf.len());
     raw.extend(
         private_key_blocks(buf)
             .into_iter()
-            .filter_map(|(s, e)| e.or(open_end).map(|e| (s, e))),
+            .filter_map(|(s, e)| e.map(|e| (s, e))),
     );
     raw.sort_unstable();
     let mut merged: Vec<(usize, usize)> = Vec::with_capacity(raw.len());
@@ -185,11 +206,6 @@ fn merged_spans(buf: &[u8], with_unclosed: bool) -> Vec<(usize, usize)> {
         }
     }
     merged
-}
-
-pub(super) fn is_protected_cut(spans: &[(usize, usize)], cut: usize) -> bool {
-    let idx = spans.partition_point(|&(s, _)| s < cut);
-    idx.checked_sub(1).is_some_and(|i| cut < spans[i].1)
 }
 
 /// [`closed_spans`] holding a closed private key; a quoted value overlapping one is inside it.

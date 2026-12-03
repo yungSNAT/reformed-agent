@@ -18,7 +18,7 @@ use crate::chat::Chat;
 mod edge;
 mod redact;
 mod redact_polling;
-mod redact_withheld;
+mod redact_spans;
 mod security;
 
 fn items(root: &Path, word: &str) -> Vec<Value> {

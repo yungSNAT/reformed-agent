@@ -5,8 +5,7 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWriteExt, ReadBuf};
 use tokio::sync::watch;
 
-use super::super::redact::{read_capped, utf8_floor, RedactedCapture};
-use super::redact_withheld::withheld;
+use super::super::redact::{read_capped, RedactedCapture};
 
 struct ErrReader;
 
@@ -78,19 +77,16 @@ async fn redacted_capture_drops_partial_secret_at_drain_cutoff() {
 }
 
 #[test]
-fn redacted_capture_drops_overlap_and_unsafe_truncation_fragments() {
+fn redacted_capture_drops_the_last_token_at_truncation() {
     let mut cap = RedactedCapture::with_cap(1000);
     assert!(cap.push(&vec![b'a'; 1100]));
-    let out = cap.finish(true);
-    assert!(out.starts_with(&"a".repeat(488)));
-    assert!(out.ends_with("\n[output truncated]"));
-    assert!(out.len() < 600);
+    assert_eq!(cap.finish(true), "\n[output truncated]");
 
     let mut unsafe_only = RedactedCapture::with_cap(600);
     let mut payload = b"password = ".to_vec();
     payload.extend_from_slice(&vec![b'z'; 700]);
     assert!(unsafe_only.push(&payload));
-    assert_eq!(unsafe_only.finish(true), "\n[output truncated]");
+    assert_eq!(unsafe_only.finish(true), "password = \n[output truncated]");
 }
 
 #[tokio::test]
@@ -117,7 +113,10 @@ async fn read_capped_marks_stream_error_and_small_pem_boundaries() {
     let mut unclosed = RedactedCapture::new();
     let body = format!("{begin}\n{}", "secret_".repeat(100));
     assert!(!unclosed.push(body.as_bytes()));
-    assert_eq!(unclosed.finish(true), "\n[output truncated]");
+    assert_eq!(
+        unclosed.finish(true),
+        "[REDACTED PRIVATE KEY]\n[output truncated]"
+    );
 }
 
 #[test]
@@ -133,26 +132,20 @@ fn redacted_capture_handles_multi_chunk_pem_crossing_32kib() {
     assert!(!cap.push(end_open.as_bytes()));
     assert!(!cap.push(format!("{end_close}\nafter\n").as_bytes()));
     let out = cap.finish(false);
-    let n = begin.len() + 1 + 10 * 4001 + end_open.len() + end_close.len() + 7;
-    assert_eq!(out, format!("before [REDACTED PRIVATE KEY]{}", withheld(n)));
+    assert_eq!(out, "before [REDACTED PRIVATE KEY]\nafter\n");
 
     let mut unclosed = RedactedCapture::new();
     assert!(!unclosed.push(format!("{begin}\n{}", "K".repeat(34_000)).as_bytes()));
     let trunc = unclosed.finish(true);
-    let n = begin.len() + 34_001;
-    assert_eq!(
-        trunc,
-        format!("[REDACTED PRIVATE KEY]{}\n[output truncated]", withheld(n))
-    );
+    assert_eq!(trunc, "[REDACTED PRIVATE KEY]\n[output truncated]");
 
     let end = format!("{end_open}{end_close}");
     let mut no_ws_prefix = RedactedCapture::new();
     assert!(!no_ws_prefix.push(format!("id={begin}\n{}", "M".repeat(34_000)).as_bytes()));
     assert!(!no_ws_prefix.push(format!("\n{end}\nafter\n").as_bytes()));
-    let n = begin.len() + end.len() + 34_009;
     assert_eq!(
         no_ws_prefix.finish(false),
-        format!("id=[REDACTED PRIVATE KEY]{}", withheld(n))
+        "id=[REDACTED PRIVATE KEY]\nafter\n"
     );
 
     let cert_head = format!("-----BEGIN CERTIFICATE-----\n{}", "C".repeat(33_000));
@@ -174,25 +167,17 @@ fn redacted_capture_handles_long_quoted_and_newline_credentials() {
     }
     assert!(!quoted.push(b"\", \"after\": 1\n"));
     let out = quoted.finish(false);
-    assert!(out.contains("\"secret\": \"[REDACTED]"), "{out}");
-    assert!(!out.contains("after"), "{out}");
+    assert!(out.contains("\"secret\": \"***\""), "{out}");
+    assert!(out.contains("\"after\": 1"), "{out}");
     assert!(!out.contains("QQQQ"), "{out}");
-    let n = head.len() - head.find("\"part1").unwrap() + 9 * 4001 + 14;
-    assert!(out.ends_with(&withheld(n)), "{out}");
 
     let mut mixed = RedactedCapture::new();
     assert!(!mixed.push(format!("ok MY_TOKEN=\"ab\n{begin}\n{}", "Z".repeat(700)).as_bytes()));
-    assert_eq!(mixed.finish(true), "ok \n[output truncated]");
+    assert_eq!(mixed.finish(true), "ok MY_TOKEN=\"***\n[output truncated]");
 
     let mut trunc_q = RedactedCapture::new();
     assert!(!trunc_q.push(format!("MY_PASSWORD='{}", "P".repeat(34_000)).as_bytes()));
-    assert_eq!(
-        trunc_q.finish(true),
-        format!(
-            "MY_PASSWORD='[REDACTED]{}\n[output truncated]",
-            withheld(34_001)
-        )
-    );
+    assert_eq!(trunc_q.finish(true), "\n[output truncated]");
 
     let mut nl_auth = RedactedCapture::new();
     let pad = "safe ".repeat(820);
@@ -204,7 +189,7 @@ fn redacted_capture_handles_long_quoted_and_newline_credentials() {
 }
 
 #[test]
-fn redacted_capture_handles_long_unquoted_tokens_and_utf8_floor() {
+fn redacted_capture_handles_long_unquoted_tokens() {
     let mut cap = RedactedCapture::new();
     assert!(!cap.push(b"authorization: bearer "));
     for _ in 0..9 {
@@ -214,7 +199,7 @@ fn redacted_capture_handles_long_unquoted_tokens_and_utf8_floor() {
     assert!(!cap.push(b"\ntail\n"));
     let out = cap.finish(false);
     assert!(!out.contains(&"s".repeat(20)), "{out}");
-    assert!(out.ends_with(&withheld(36_206)), "{out}");
+    assert!(out.ends_with("\ntail\n"), "{out}");
 
     let mut plain = RedactedCapture::new();
     assert!(!plain.push(&vec![b'a'; 33_000]));
@@ -227,9 +212,6 @@ fn redacted_capture_handles_long_unquoted_tokens_and_utf8_floor() {
     let out = assign.finish(false);
     assert!(!out.contains("mysecret1234567890"), "{out}");
     assert!(out.contains("[REDACTED_PASSWORD]"), "{out}");
-
-    assert_eq!(utf8_floor("a€".as_bytes(), 2), 1);
-    assert_eq!(utf8_floor(&[0x80; 6], 4), 1);
 }
 
 #[test]
@@ -243,8 +225,7 @@ fn redacted_capture_prefers_earlier_quoted_and_keeps_harmless_long_suffixes() {
     }
     assert!(!quoted_first.push(b"\", after=ok\n"));
     let out = quoted_first.finish(false);
-    let n = head.len() - 9 + 9 * 4001 + 12;
-    assert_eq!(out, format!("MY_TOKEN=\"[REDACTED]{}", withheld(n)));
+    assert_eq!(out, "MY_TOKEN=\"***\", after=ok\n");
 
     let mut ipv4_then_plain = RedactedCapture::new();
     let long_plain = format!("1.2.3.4 {}", "a".repeat(33_000));
@@ -252,7 +233,7 @@ fn redacted_capture_prefers_earlier_quoted_and_keeps_harmless_long_suffixes() {
     assert!(!ipv4_then_plain.push(b"after_long\n"));
     let out = ipv4_then_plain.finish(false);
     assert!(out.starts_with("[REDACTED_IP] "), "{out}");
-    assert!(out.ends_with(&withheld(33_011)), "{out}");
+    assert!(out.ends_with("after_long\n"), "{out}");
 
     let mut cap = RedactedCapture::with_cap(8);
     assert!(!cap.push(b"abcdef"));
@@ -270,10 +251,7 @@ fn redacted_capture_protects_completed_multiline_credentials_and_truncation_tail
     let q_payload = format!("pre MY_TOKEN=\"first\nsecond\"\n{}", "x\n".repeat(2600));
     assert!(!completed_quoted.push(q_payload.as_bytes()));
     let q_out = completed_quoted.finish(false);
-    assert!(
-        q_out.starts_with("pre MY_TOKEN=\"[REDACTED]\"\n"),
-        "{q_out}"
-    );
+    assert!(q_out.starts_with("pre MY_TOKEN=\"***\"\n"), "{q_out}");
     assert!(!q_out.contains("second"), "{q_out}");
 
     let mut completed_pem = RedactedCapture::new();
@@ -309,10 +287,7 @@ fn redacted_capture_drops_truncation_tails_inside_protected_spans() {
         "b".repeat(520)
     );
     assert!(trunc_q.push(tq_payload.as_bytes()));
-    assert_eq!(
-        trunc_q.finish(true),
-        format!("{},\n[output truncated]", "a".repeat(84))
-    );
+    assert_eq!(trunc_q.finish(true), "\n[output truncated]");
 
     let mut trunc_pem = RedactedCapture::with_cap(600);
     let tp_payload = format!(
@@ -324,34 +299,34 @@ fn redacted_capture_drops_truncation_tails_inside_protected_spans() {
     assert!(trunc_pem.push(tp_payload.as_bytes()));
     assert_eq!(
         trunc_pem.finish(true),
-        format!("{}\n[output truncated]", "c".repeat(84))
+        format!(
+            "{}[REDACTED PRIVATE KEY]\n\n[output truncated]",
+            "c".repeat(84)
+        )
     );
 
     let mut completed_before_cut = RedactedCapture::with_cap(600);
     let cb_payload = format!("MY_TOKEN=\"first second\"{}", "f".repeat(580));
     assert!(completed_before_cut.push(cb_payload.as_bytes()));
-    let cb_out = completed_before_cut.finish(true);
-    assert!(cb_out.starts_with("MY_TOKEN=\"[REDACTED]\""), "{cb_out}");
-    assert!(cb_out.ends_with("\n[output truncated]"), "{cb_out}");
-    assert!(!cb_out.contains("first"), "{cb_out}");
-    assert!(!cb_out.contains("second"), "{cb_out}");
+    assert_eq!(
+        completed_before_cut.finish(true),
+        "MY_TOKEN=\"***\n[output truncated]"
+    );
 }
 
 #[test]
-fn redacted_capture_forced_flush_keeps_protected_spans_whole() {
+fn redacted_capture_keeps_long_protected_spans_whole() {
     let begin = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
     let end = ["-----END ", "PRIVATE KEY-----"].concat();
     let words = format!("{}ab", "ab ".repeat(10_918));
 
     let mut at_start = RedactedCapture::new();
-    let payload = format!("MY_TOKEN=\"{words}\"\n");
-    assert_eq!(payload.len(), 32 * 1024);
-    assert!(!at_start.push(payload.as_bytes()));
-    assert_eq!(at_start.finish(false), "MY_TOKEN=\"[REDACTED]\"\n");
+    assert!(!at_start.push(format!("MY_TOKEN=\"{words}\"\n").as_bytes()));
+    assert_eq!(at_start.finish(false), "MY_TOKEN=\"***\"\n");
 
     let mut after_prefix = RedactedCapture::new();
     assert!(!after_prefix.push(format!("id;MY_TOKEN=\"{words}\"\n").as_bytes()));
-    assert_eq!(after_prefix.finish(false), "id;MY_TOKEN=\"[REDACTED]\"\n");
+    assert_eq!(after_prefix.finish(false), "id;MY_TOKEN=\"***\"\n");
 
     let lines = format!("{}\n", "M".repeat(63)).repeat(520);
     let mut pem = RedactedCapture::new();
@@ -361,10 +336,9 @@ fn redacted_capture_forced_flush_keeps_protected_spans_whole() {
     let mut unclosed = RedactedCapture::new();
     let cert = "-----BEGIN CERTIFICATE-----\nCC";
     assert!(!unclosed.push(format!("{begin}\n{lines}{cert}").as_bytes()));
-    let n = begin.len() + 1 + lines.len() + cert.len();
     assert_eq!(
         unclosed.finish(true),
-        format!("[REDACTED PRIVATE KEY]{}\n[output truncated]", withheld(n))
+        "[REDACTED PRIVATE KEY]\n[output truncated]"
     );
 }
 
@@ -372,10 +346,7 @@ fn redacted_capture_forced_flush_keeps_protected_spans_whole() {
 fn redacted_capture_never_re_emits_a_redacted_quoted_key() {
     let mut cap = RedactedCapture::new();
     assert!(!cap.push(b"MY_TOKEN=\"first secret second\": \"another value\"\n"));
-    assert_eq!(
-        cap.finish(false),
-        "MY_TOKEN=\"[REDACTED]\": \"[REDACTED]\"\n"
-    );
+    assert_eq!(cap.finish(false), "MY_TOKEN=\"***\": \"[REDACTED]\"\n");
 
     let mut skipped_key = RedactedCapture::new();
     assert!(!skipped_key.push(b"PASSWORD=\"mytoken12\": \"x y\"\n"));
@@ -385,25 +356,16 @@ fn redacted_capture_never_re_emits_a_redacted_quoted_key() {
 }
 
 #[test]
-fn redacted_capture_forced_flush_redacts_a_key_inside_an_earlier_value() {
+fn redacted_capture_redacts_a_key_inside_an_earlier_value() {
     let mut cap = RedactedCapture::new();
     let value = "x".repeat(33_000);
     assert!(!cap.push(format!("MY_TOKEN=\"a secret b\": \"{value}").as_bytes()));
     assert!(!cap.push(b"\"\n"));
-    assert_eq!(
-        cap.finish(false),
-        format!(
-            "MY_TOKEN=\"[REDACTED]\": \"[REDACTED]{}",
-            withheld(value.len() + 3)
-        )
-    );
+    assert_eq!(cap.finish(false), "MY_TOKEN=\"***\": \"[REDACTED]\"\n");
 
     let mut at_eof = RedactedCapture::new();
     assert!(!at_eof.push(b"id MY_TOKEN=\"a secret b"));
-    assert_eq!(
-        at_eof.finish(false),
-        format!("id MY_TOKEN=\"[REDACTED]{}", withheld(11))
-    );
+    assert_eq!(at_eof.finish(false), "id MY_TOKEN=\"***");
 }
 
 #[test]
@@ -413,33 +375,15 @@ fn redacted_capture_keeps_a_private_key_open_until_its_own_end_line() {
     let cert = "-----BEGIN CERTIFICATE-----\nCC\n-----END CERTIFICATE-----\n";
     let lines = format!("{}\n", "M".repeat(63)).repeat(520);
 
-    let mut forced = RedactedCapture::new();
-    assert!(!forced.push(format!("{cert}{begin}\n{lines}{cert}").as_bytes()));
-    assert!(!forced.push(format!("{end}\ntail\n").as_bytes()));
-    let n = begin.len() + 1 + lines.len() + cert.len() + end.len() + 6;
+    let mut split = RedactedCapture::new();
+    assert!(!split.push(format!("{cert}{begin}\n{lines}{cert}").as_bytes()));
+    assert!(!split.push(format!("{end}\ntail\n").as_bytes()));
     assert_eq!(
-        forced.finish(false),
-        format!("{cert}[REDACTED PRIVATE KEY]{}", withheld(n))
+        split.finish(false),
+        format!("{cert}[REDACTED PRIVATE KEY]\ntail\n")
     );
 
     let mut at_eof = RedactedCapture::new();
     assert!(!at_eof.push(format!("safe\n{begin}\nMMMM\n{cert}").as_bytes()));
-    let n = begin.len() + 6 + cert.len();
-    assert_eq!(
-        at_eof.finish(false),
-        format!("safe\n[REDACTED PRIVATE KEY]{}", withheld(n))
-    );
-}
-
-#[test]
-fn redacted_capture_emits_a_completed_span_ending_at_the_forced_flush() {
-    let mut cap = RedactedCapture::new();
-    let payload = format!("x_auth=\"{}abcd\"\n", "ab ".repeat(10_918));
-    assert_eq!(payload.len(), 32 * 1024);
-    assert!(!cap.push(payload.as_bytes()));
-    assert!(!cap.push(b"after\n"));
-    assert_eq!(
-        cap.finish(false),
-        format!("x_auth=\"[REDACTED]\"\n{}", withheld(6))
-    );
+    assert_eq!(at_eof.finish(false), "safe\n[REDACTED PRIVATE KEY]");
 }

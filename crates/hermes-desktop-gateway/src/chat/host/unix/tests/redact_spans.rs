@@ -1,0 +1,164 @@
+use super::super::redact::RedactedCapture;
+
+fn capture<T: AsRef<[u8]>>(chunks: &[T]) -> String {
+    let mut cap = RedactedCapture::new();
+    for chunk in chunks {
+        assert!(!cap.push(chunk.as_ref()));
+    }
+    cap.finish(false)
+}
+
+#[test]
+fn redacted_capture_masks_a_secret_opened_inside_another_span() {
+    let begin = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
+    let end = ["-----END ", "PRIVATE KEY-----"].concat();
+    let lines = format!("{}\n", "M".repeat(63)).repeat(520);
+
+    // A private key opened inside a quoted value that closes later ends with the value.
+    let key_in_quote = format!("id MY_TOKEN=\"a secret {begin}\n{lines}\"\n");
+    assert_eq!(capture(&[key_in_quote.as_bytes()]), "id MY_TOKEN=\"***\"\n");
+    let small = format!("id MY_TOKEN=\"a secret {begin}\nMMMM\n\"\n");
+    assert_eq!(capture(&[small.as_bytes()]), "id MY_TOKEN=\"***\"\n");
+
+    // An unclosed quoted value inside a closed private key takes the key with it.
+    let quote_in_key = format!("id {begin}\nKEYBODY password=\"x\n{lines}{end}\n");
+    assert_eq!(capture(&[quote_in_key.as_bytes()]), "id \"[REDACTED]");
+    let small = format!("id {begin}\nKEYBODY password=\"x\n{end}\n");
+    assert_eq!(capture(&[small.as_bytes()]), "id \"[REDACTED]");
+}
+
+#[test]
+fn redacted_capture_masks_keys_and_values_closed_in_later_pushes() {
+    let begin = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
+    let end = ["-----END ", "PRIVATE KEY-----"].concat();
+    let lines = format!("{}\n", "M".repeat(63)).repeat(520);
+
+    // An END earlier in the same quoted value does not close the key opened after it.
+    let head = format!("id MY_TOKEN=\"a {end} secret {begin}\n{lines}\"\n");
+    let rest = format!("{end}\nlater\n");
+    assert_eq!(
+        capture(&[head.as_bytes(), rest.as_bytes()]),
+        "id [REDACTED PRIVATE KEY]\nlater\n"
+    );
+
+    let head = format!("{begin}\nKEYBODY password=\"x\n{lines}");
+    let rest = format!("\" ok\n{end}\n\"password\": \"multi word\"\n");
+    let out = capture(&[head.as_bytes(), rest.as_bytes()]);
+    assert!(!out.contains("multi word"), "{out}");
+    assert_eq!(out, "[REDACTED PRIVATE KEY]\n\"password\": \"***\"\n");
+}
+
+#[test]
+fn redacted_capture_redacts_single_word_values_and_keys_closing_after_their_header() {
+    let begin = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
+    let end = ["-----END ", "PRIVATE KEY-----"].concat();
+
+    assert_eq!(
+        capture(&[b"api_key = \"abc123\" ok\n"]),
+        "api_key = \"[REDACTED]\" ok\n"
+    );
+
+    let shared_dashes = format!("{begin}END PRIVATE KEY-----\nBODY\n{end}\nok\n");
+    assert_eq!(
+        capture(&[shared_dashes.as_bytes()]),
+        "[REDACTED PRIVATE KEY]\nok\n"
+    );
+}
+
+#[test]
+fn redacted_capture_redacts_a_quoted_value_inside_or_across_a_private_key_with_it() {
+    let begin = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
+    let end = ["-----END ", "PRIVATE KEY-----"].concat();
+
+    let inside = format!("{begin}\nKEYBODY password=\"x y\"\n{end}\nok\n");
+    assert_eq!(
+        capture(&[inside.as_bytes()]),
+        "[REDACTED PRIVATE KEY]\nok\n"
+    );
+
+    let across = format!("MY_TOKEN=\"a {begin}\nKEYBODY\" more\n{end}\nok\n");
+    assert_eq!(
+        capture(&[across.as_bytes()]),
+        "[REDACTED PRIVATE KEY]\nok\n"
+    );
+}
+
+#[test]
+fn redacted_capture_redacts_credentials_split_across_pushes() {
+    let begin = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
+    let end = ["-----END ", "PRIVATE KEY-----"].concat();
+    let token = "s".repeat(33_000);
+    let x = "x".repeat(33_000);
+    let cases = [
+        (
+            format!("authorization: bearer {token}"),
+            format!("sss{begin}\nBODY\n{end}\n"),
+            "BODY",
+        ),
+        (
+            format!("authorization: bearer {token}-----BEGI"),
+            format!("N PRIVATE KEY-----\nBODY\n{end}\n"),
+            "BODY",
+        ),
+        (
+            format!("1.2.3.4,{x},password:"),
+            " hunter2secret\n".to_owned(),
+            "hunter2secret",
+        ),
+        (
+            format!("1.2.3.4,{x},authorization:"),
+            " bearer abcdefghijklmnopqrstuvwxyz\n".to_owned(),
+            "abcdefghij",
+        ),
+        (
+            "pay with 4111 1111 1111 ".to_owned(),
+            "1111 today\n".to_owned(),
+            "4111",
+        ),
+    ];
+    for (head, rest, secret) in cases {
+        let out = capture(&[head.as_bytes(), rest.as_bytes()]);
+        assert!(!out.contains(secret), "{out}");
+        assert!(!out.contains(&"s".repeat(20)), "{out}");
+    }
+
+    let out = capture(&[format!("authorization: bearer {token} tail").as_bytes()]);
+    assert!(!out.contains(&"s".repeat(20)), "{out}");
+    assert!(out.ends_with(" tail"), "{out}");
+}
+
+#[test]
+fn redacted_capture_redacts_with_full_context_whatever_the_chunking() {
+    // A sensitive query parameter far into a long minified JSON line, pushed in 8 KiB reads.
+    let json = format!(
+        "{{\"data\":\"{}\",\"url\":\"https://x.example/cb?state={}&code=SECRET123\"}}\n",
+        "d".repeat(40_000),
+        "s".repeat(600)
+    );
+    let chunks: Vec<&[u8]> = json.as_bytes().chunks(8192).collect();
+    let out = capture(chunks.as_slice());
+    assert!(!out.contains("SECRET123"), "{out}");
+
+    // A quoted value beside a sensitive query parameter in the same URL.
+    let out = capture(&[b"https://x.example/cb?token=\"a\"&code=SECRET123 done\n"]);
+    assert!(!out.contains("SECRET123"), "{out}");
+
+    // A secret value in the other quote type, opened inside a quoted secret value that closes
+    // first, runs on to its own close.
+    let out = capture(&[b"auth='x \"token\": \"abc ' def ghi\"\n"]);
+    assert!(!out.contains("abc"), "{out}");
+    assert!(!out.contains("def ghi"), "{out}");
+}
+
+#[test]
+fn redacted_capture_drops_a_credential_cut_off_by_the_cap() {
+    let line = "log key: AIzaSyA1b2c3d4e5f6g7h8i9j0klmnopqrstuv end\n";
+    let mut key = RedactedCapture::with_cap("log key: AIzaSyA1b2c3".len());
+    assert!(key.push(line.as_bytes()));
+    assert_eq!(key.finish(true), "log key: \n[output truncated]");
+
+    let line = "x MY_TOKEN=\"alpha beta gamma\" end\n";
+    let mut quoted = RedactedCapture::with_cap("x MY_TOKEN=\"alpha beta gam".len());
+    assert!(quoted.push(line.as_bytes()));
+    assert_eq!(quoted.finish(true), "x MY_TOKEN=\"***\n[output truncated]");
+}
