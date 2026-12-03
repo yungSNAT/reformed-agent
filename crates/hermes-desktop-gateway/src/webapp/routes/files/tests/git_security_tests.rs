@@ -131,38 +131,13 @@ fn a_newline_in_a_directory_name_cannot_spoof_repo_top() {
     );
 }
 
-#[cfg(target_os = "linux")]
+/// Its working tree holds a file of a refused folder, so git is never started.
 #[test]
-fn a_repository_at_the_root_fails_closed_under_linux_landlock() {
+fn a_repository_at_the_root_fails_closed() {
     let t = tree();
     run(&t.root, &["init", "-q", "-b", "main"]);
     commit_all(&t.root);
     assert_eq!(status_at(&t, "proj"), None);
-}
-
-#[cfg(target_vendor = "apple")]
-#[test]
-fn a_repository_at_the_root_omits_refused_entries_and_numstat_counts() {
-    let t = tree();
-    run(&t.root, &["init", "-q", "-b", "main"]);
-    commit_all(&t.root);
-    std::fs::write(t.hermes.join("auth.json"), "1\n2\n3\n4\n5\n6\n").unwrap();
-    std::fs::write(t.root.join("proj/src/main.rs"), "fn main() {}\n// extra\n").unwrap();
-    let status = status_at(&t, "proj").expect("real repo at root");
-    let paths: Vec<&str> = status["files"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|f| f["path"].as_str())
-        .collect();
-    assert!(
-        !paths.iter().any(|p| p.starts_with(".hermes")),
-        "refused tree listed in status: {paths:?}"
-    );
-    assert_eq!(
-        status["added"], 1,
-        "refused tree tracked lines leaked into added: {status}"
-    );
 }
 
 #[test]
