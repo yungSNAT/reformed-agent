@@ -59,13 +59,13 @@ mod linux {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     use std::path::{Path, PathBuf};
     use std::process::Command;
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     use hermes_core::git::LazyFetchGuard;
     use rustix::fs::FileType;
 
     use super::super::super::fs::{open_resolved, stat_id, verify_opened_containment_with};
-    use super::super::super::git::{open_repo, open_repo_with, repo_dir};
+    use super::super::super::git::{open_repo_until, open_repo_with, repo_dir};
     use super::super::super::git_mount::{read_self_mountinfo, MountInfo};
     use super::super::super::git_sandbox::{resolve_git_binary, run_git_capped};
     use super::super::super::git_sandbox_elf::{
@@ -234,9 +234,12 @@ mod linux {
         run(&repo, &["init", "-q", "-b", "main"]);
         let r = roots(&t);
         let dir = repo_dir(&at(&t, "proj"), &r, Some(&t.root)).unwrap();
-        let Some(pinned) = open_repo(&dir, &r.refused) else {
+        if landlock_abi() < 1 {
             return;
-        };
+        }
+        // A long deadline: under a whole-workspace coverage run the default budget can lapse.
+        let pinned = open_repo_until(&dir, &r.refused, Instant::now() + Duration::from_secs(60))
+            .expect("a plain repository opens where Landlock is available");
         let dev = std::fs::metadata(&t.root).unwrap().dev();
         let plain = vec![mount(Path::new("/"), dev, "ext4")];
         let nested = with(plain.clone(), mount(&repo.join("src"), dev, "overlay"));
