@@ -7,6 +7,10 @@ use super::super::supervise::{supervise, Ended, Slot};
 use super::super::BUSY;
 use super::{background_pid, gone, held, slot, written};
 
+/// Serialises the tests that hold [`FINISH_HELD`]. Its lock is fair, so one test's write can
+/// queue ahead of the other's held reads whilst those reads' runs keep every slot.
+static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// A shell that prints [`HOLD_FINISH`], so its stdout's redaction waits whilst a test holds
 /// [`FINISH_HELD`], writes its own pid to `pid`, then runs `then`.
 fn held_output(then: &str) -> Command {
@@ -46,6 +50,7 @@ async fn given_back(conn: u64) {
 
 #[tokio::test]
 async fn a_run_keeps_its_slot_until_its_output_is_redacted() {
+    let _serial = SERIAL.lock().await;
     let hold = FINISH_HELD.write().await;
     let dir = tempfile::tempdir().unwrap();
     let mut runs = Vec::new();
@@ -90,6 +95,7 @@ async fn a_run_keeps_its_slot_until_its_output_is_redacted() {
 
 #[tokio::test]
 async fn a_timed_out_run_keeps_its_slot_until_its_aborted_readers_finish() {
+    let _serial = SERIAL.lock().await;
     let hold = FINISH_HELD.write().await;
     let dir = tempfile::tempdir().unwrap();
     // Closing both pipes ends each read before the limit, so the stdout reader is in its held
