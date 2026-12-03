@@ -60,7 +60,9 @@ static DEFERRED_FAILURES: AtomicUsize = AtomicUsize::new(0);
 /// work left running when its request is dropped. A place bounds the gateway's own concurrent
 /// runs, not the processes a command starts: see [`supervise`].
 #[derive(Clone)]
-pub(super) struct Slot(Arc<Place>);
+pub(super) struct Slot(
+    #[allow(dead_code, reason = "held only so its drop gives the place back")] Arc<Place>,
+);
 
 struct Place(u64);
 

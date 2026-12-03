@@ -276,7 +276,7 @@ fn held(conn: u64) -> usize {
 
 /// A slot for `conn`, waiting while other tests hold the process's 4.
 async fn slot(conn: u64) -> Slot {
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             if let Ok(slot) = Slot::take(conn) {
                 return slot;
