@@ -280,7 +280,7 @@ async fn run(
     let cleanup = clean_up(proc_root, &leaders, carried)?;
     if let Some(error) = cleanup.error {
         notes.push(format!(
-            "could not read {} at cleanup: {error}; only the sessions not yet reaped were killed",
+            "could not read {} at cleanup: {error}; killed only the sessions not yet reaped and what earlier reads had stopped",
             proc_root.display()
         ));
     }
