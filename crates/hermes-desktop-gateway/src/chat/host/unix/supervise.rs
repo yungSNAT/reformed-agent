@@ -244,30 +244,45 @@ fn abort_streams(
     drop(stop);
 }
 
-fn flush_deferred_kill(pending_kill: &mut Option<String>) {
-    if let Some(err) = pending_kill.take() {
-        record_deferred_failure("kill", &err);
+/// Failures not yet delivered to the caller, as (stage, error).
+type Pending = Vec<(&'static str, String)>;
+
+fn flush_deferred(pending: &mut Pending) {
+    for (stage, err) in pending.drain(..) {
+        record_deferred_failure(stage, &err);
+    }
+}
+
+/// The cleanup task's result, or `None` once `grace` passes. Closing before the last read means a
+/// result sent at the boundary is either read here or refused, so the task reports it instead.
+async fn recv_within<T>(grace: Duration, mut rx: oneshot::Receiver<T>) -> Option<T> {
+    match tokio::time::timeout(grace, &mut rx).await {
+        Ok(res) => res.ok(),
+        Err(_) => {
+            rx.close();
+            rx.try_recv().ok()
+        }
     }
 }
 
 async fn await_or_report_deferred<T, F>(
     tx: &mut oneshot::Sender<T>,
     fut: F,
-    pending_kill: &mut Option<String>,
+    pending: &mut Pending,
 ) -> F::Output
 where
     F: Future,
 {
     tokio::pin!(fut);
     if tx.is_closed() {
-        flush_deferred_kill(pending_kill);
+        flush_deferred(pending);
         return fut.await;
     }
     tokio::select! {
         biased;
         out = &mut fut => out,
         () = tx.closed() => {
-            flush_deferred_kill(pending_kill);
+            flush_deferred(pending);
             fut.await
         }
     }
@@ -299,27 +314,28 @@ where
     let (mut tx, rx) = oneshot::channel::<(Result<(), String>, std::io::Result<ExitStatus>)>();
     tokio::spawn(async move {
         let kill_res = kill_fut.await;
-        let mut pending_kill = kill_res.as_ref().err().cloned();
-        let status_res = await_or_report_deferred(&mut tx, wait_child, &mut pending_kill).await;
+        let mut pending: Pending = Vec::new();
+        pending.extend(kill_res.as_ref().err().map(|e| ("kill", e.clone())));
+        let status_res = await_or_report_deferred(&mut tx, wait_child, &mut pending).await;
         drop(slot);
         if let Err((_, status_res)) = tx.send((kill_res, status_res)) {
-            flush_deferred_kill(&mut pending_kill);
+            flush_deferred(&mut pending);
             if let Err(err) = status_res {
                 record_deferred_failure("reap", &err.to_string());
             }
         }
     });
     let (stdout, stderr, stop) = streams;
-    match tokio::time::timeout(grace, rx).await {
-        Ok(Ok((Ok(()), Ok(status)))) => collect_exited(stdout, stderr, status, stop).await,
-        Ok(Ok((kill_res, status_res))) => {
+    match recv_within(grace, rx).await {
+        Some((Ok(()), Ok(status))) => collect_exited(stdout, stderr, status, stop).await,
+        Some((kill_res, status_res)) => {
             abort_streams(stdout, stderr, stop);
             let reap_res = status_res
                 .map(|_| ReapOutcome::Reaped)
                 .map_err(|err| format!("wait child: {err}"));
             resolve_cleanup_outcome(kill_res, WaitResult::Exited, reap_res)
         }
-        Ok(Err(_)) | Err(_) => {
+        None => {
             abort_streams(stdout, stderr, stop);
             Ended::CleanupIncomplete("cleanup timed out".into())
         }
@@ -344,27 +360,26 @@ where
     let (mut tx, rx) = oneshot::channel();
     tokio::spawn(async move {
         let kill_res = kill_fut.await;
-        let mut pending_kill = kill_res.as_ref().err().cloned();
-        let wait_out = await_or_report_deferred(&mut tx, wait_child, &mut pending_kill).await;
+        let mut pending: Pending = Vec::new();
+        pending.extend(kill_res.as_ref().err().map(|e| ("kill", e.clone())));
+        let wait_out = await_or_report_deferred(&mut tx, wait_child, &mut pending).await;
         let reap_res = wait_out
             .map(|_| ReapOutcome::Reaped)
             .map_err(|err| format!("wait child: {err}"));
+        // Queue the reap failure so a caller that stops waiting during a stalled waiter still
+        // hears of it.
+        pending.extend(reap_res.as_ref().err().map(|e| ("reap", e.clone())));
         if let Some(waiter) = waiter {
-            let waiter_out = await_or_report_deferred(&mut tx, waiter, &mut pending_kill).await;
+            let waiter_out = await_or_report_deferred(&mut tx, waiter, &mut pending).await;
             record_waiter_failure(waiter_out);
         }
         drop(slot);
-        if let Err((_, reap_res)) = tx.send((kill_res, reap_res)) {
-            flush_deferred_kill(&mut pending_kill);
-            if let Err(err) = reap_res {
-                record_deferred_failure("reap", &err);
-            }
+        if tx.send((kill_res, reap_res)).is_err() {
+            flush_deferred(&mut pending);
         }
     });
-    let (kill_res, reap_res) = tokio::time::timeout(grace, rx)
+    let (kill_res, reap_res) = recv_within(grace, rx)
         .await
-        .ok()
-        .and_then(Result::ok)
         .unwrap_or((Ok(()), Ok(ReapOutcome::Deferred)));
     resolve_cleanup_outcome(kill_res, wait_res, reap_res)
 }

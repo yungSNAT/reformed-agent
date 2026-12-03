@@ -323,3 +323,43 @@ fn redacted_capture_drops_truncation_tails_inside_protected_spans() {
     assert!(!cb_out.contains("first"), "{cb_out}");
     assert!(!cb_out.contains("second"), "{cb_out}");
 }
+
+#[test]
+fn redacted_capture_forced_flush_keeps_protected_spans_whole() {
+    let begin = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
+    let end = ["-----END ", "PRIVATE KEY-----"].concat();
+    let words = format!("{}ab", "ab ".repeat(10_918));
+
+    let mut at_start = RedactedCapture::new();
+    let payload = format!("MY_TOKEN=\"{words}\"\n");
+    assert_eq!(payload.len(), 32 * 1024);
+    assert!(!at_start.push(payload.as_bytes()));
+    assert_eq!(at_start.finish(false), "MY_TOKEN=\"[REDACTED]\"\n");
+
+    let mut after_prefix = RedactedCapture::new();
+    assert!(!after_prefix.push(format!("id;MY_TOKEN=\"{words}\"\n").as_bytes()));
+    assert_eq!(after_prefix.finish(false), "id;MY_TOKEN=\"[REDACTED]\"\n");
+
+    let lines = format!("{}\n", "M".repeat(63)).repeat(520);
+    let mut pem = RedactedCapture::new();
+    assert!(!pem.push(format!("{begin}\n{lines}{end}\n").as_bytes()));
+    assert_eq!(pem.finish(false), "[REDACTED PRIVATE KEY]\n");
+
+    let mut unclosed = RedactedCapture::new();
+    let cert = "-----BEGIN CERTIFICATE-----\nCC";
+    assert!(!unclosed.push(format!("{begin}\n{lines}{cert}").as_bytes()));
+    assert_eq!(
+        unclosed.finish(true),
+        "[REDACTED PRIVATE KEY]\n[output truncated]"
+    );
+}
+
+#[test]
+fn redacted_capture_never_re_emits_a_redacted_quoted_key() {
+    let mut cap = RedactedCapture::new();
+    assert!(!cap.push(b"MY_TOKEN=\"first secret second\": \"another value\"\n"));
+    assert_eq!(
+        cap.finish(false),
+        "MY_TOKEN=\"[REDACTED]\": \"[REDACTED]\"\n"
+    );
+}

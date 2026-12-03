@@ -305,7 +305,9 @@ fn redact_chunk(bytes: &[u8]) -> String {
                 &bytes[cursor..ks],
             )));
         }
-        out.push_str(&String::from_utf8_lossy(&bytes[ks..=oq]));
+        // A quoted key can be the previous span's redacted value; never re-emit bytes before
+        // `cursor`. The opening quote always follows the previous closing quote.
+        out.push_str(&String::from_utf8_lossy(&bytes[ks.max(cursor)..=oq]));
         out.push_str("[REDACTED]");
         out.push(bytes[cq] as char);
         cursor = cq + 1;
@@ -440,7 +442,19 @@ impl RedactedCapture {
             self.state = CaptureState::SuppressToken;
             return false;
         }
-        let cut = utf8_floor(&self.pending, self.pending.len() - REDACT_OVERLAP);
+        let mut cut = utf8_floor(&self.pending, self.pending.len() - REDACT_OVERLAP);
+        let spans = protected_spans(&self.pending);
+        if let Some(&(s, e)) = spans.iter().find(|&&(s, e)| s < cut && cut < e) {
+            // Emit up to the span, or the whole completed span when it starts the buffer.
+            cut = if s > 0 { s } else { e };
+        }
+        if cut == self.pending.len() {
+            // Only an unclosed private-key PEM block reaches the end here; quoted ones returned
+            // above.
+            self.out.push_str("[REDACTED PRIVATE KEY]");
+            self.state = CaptureState::InPem;
+            return self.step_in_pem();
+        }
         self.emit_prefix(cut);
         true
     }
