@@ -327,11 +327,11 @@ mod linux {
             let ready = |rf: &[RefusedEntry], ids: &HashSet<DevIno>| {
                 sandbox_ready_with(abi, rf, ids, mounts.as_deref())
             };
-            assert!(open_repo_with(&dir, refused, deadline(), ready, &probe).is_none());
+            assert!(open_repo_with(&dir, refused, deadline(), ready, probe).is_none());
         }
         assert_eq!(probes.get(), 0);
         if landlock_abi() >= 1 {
-            let opened = open_repo_with(&dir, &r.refused, deadline(), sandbox_ready, &probe);
+            let opened = open_repo_with(&dir, &r.refused, deadline(), sandbox_ready, probe);
             assert!(opened.is_some());
             assert_eq!(probes.get(), 1);
         }
