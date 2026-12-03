@@ -470,3 +470,15 @@ fn only_a_regular_leaf_is_opened() {
     assert!(path::open_leaf_at(&fd, OsStr::new("pipe.png")).is_err());
     assert!(path::open_leaf_at(&fd, OsStr::new("link.png")).is_err());
 }
+
+/// The names Windows reads as others are known on every platform: a data stream, and a trailing
+/// dot or space, which Win32 strips.
+#[test]
+fn names_windows_reads_as_others_are_known() {
+    for name in ["shot.png:hidden.png", "a.", "a ", "shot.png.", "..."] {
+        assert!(path::ambiguous_name(std::ffi::OsStr::new(name)), "{name}");
+    }
+    for name in ["shot.png", ".tmp", "a.b", " a"] {
+        assert!(!path::ambiguous_name(std::ffi::OsStr::new(name)), "{name}");
+    }
+}

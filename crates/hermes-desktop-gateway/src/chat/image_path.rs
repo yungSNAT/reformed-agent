@@ -135,12 +135,7 @@ fn check_safe_path(path: &Path, raw: &str) -> Result<(), Refused> {
     let shown = path.as_os_str().to_string_lossy();
     let mut lead = shown.chars();
     let separator = |c: Option<char>| matches!(c, Some('/' | '\\'));
-    let ambiguous = |part: Component| {
-        matches!(part, Component::Normal(name) if {
-            let name = name.as_encoded_bytes();
-            name.contains(&b':') || matches!(name.last(), Some(b'.' | b' '))
-        })
-    };
+    let ambiguous = |part: Component| matches!(part, Component::Normal(n) if ambiguous_name(n));
     if (separator(lead.next()) && separator(lead.next()))
         || shown.starts_with(r"\??\")
         || is_drive_relative(shown.as_bytes())
@@ -150,6 +145,12 @@ fn check_safe_path(path: &Path, raw: &str) -> Result<(), Refused> {
         return Err(Refused(raw.trim().to_string()));
     }
     Ok(())
+}
+
+/// A name Windows reads as another: with a `:` (a data stream) or ending in `.` or a space.
+pub(super) fn ambiguous_name(name: &std::ffi::OsStr) -> bool {
+    let name = name.as_encoded_bytes();
+    name.contains(&b':') || matches!(name.last(), Some(b'.' | b' '))
 }
 
 fn has_dir_suffix(path: &Path) -> bool {
