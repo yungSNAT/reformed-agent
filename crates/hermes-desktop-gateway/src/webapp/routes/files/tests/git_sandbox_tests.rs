@@ -286,7 +286,7 @@ fn linux_allow_runtime_paths_covers_errors() {
         (
             &dev_null_fd,
             fake_bin.as_path(),
-            &[(PathBuf::from("/etc/passwd"), 1)] as &[(PathBuf, u64)],
+            &[(PathBuf::from("/etc/passwd"), 1u64)] as &[(PathBuf, u64)],
             nul,
             r.refused.as_slice(),
         ),
