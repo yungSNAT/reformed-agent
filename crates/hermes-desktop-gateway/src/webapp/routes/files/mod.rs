@@ -69,6 +69,8 @@ mod git_mount;
 mod git_parse;
 mod git_sandbox;
 #[cfg(target_os = "linux")]
+mod git_sandbox_elf;
+#[cfg(target_os = "linux")]
 mod git_sandbox_linux;
 #[cfg(target_vendor = "apple")]
 mod git_sandbox_macos;

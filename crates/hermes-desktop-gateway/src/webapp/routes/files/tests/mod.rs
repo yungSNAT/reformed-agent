@@ -114,6 +114,8 @@ pub(super) fn distinct_case_siblings(a: &Path, b: &Path) -> bool {
 mod fs_edge_tests;
 mod fs_tests;
 mod git_config_tests;
+#[cfg(target_os = "linux")]
+mod git_sandbox_landlock_tests;
 mod git_sandbox_tests;
 mod git_security_extra_tests;
 mod git_security_r4_tests;

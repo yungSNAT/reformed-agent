@@ -45,10 +45,12 @@ mod linux_r5_tests {
         mount_overlaps_refused, parse_mountinfo, read_self_mountinfo, MountInfo,
     };
     use super::super::super::git_sandbox::resolve_git_binary;
+    use super::super::super::git_sandbox_elf::{
+        elf_deps, multiarch, musl_path_file, runtime_files, ElfDeps,
+    };
     use super::super::super::git_sandbox_linux::{
-        allow_system_path_with, create_ruleset_for_abi, elf_deps, hardlinked_refused_file_ids,
-        landlock_abi, multiarch, musl_path_file, runtime_files, ElfDeps, ACCESS_READ_EXEC_FILE,
-        ACCESS_READ_FILE,
+        allow_system_path_with, create_ruleset_for_abi, hardlinked_refused_file_ids, landlock_abi,
+        ACCESS_READ_EXEC_FILE, ACCESS_READ_FILE,
     };
     use super::super::super::git_validate::discover_repo_with_mounts;
     use super::super::super::git_walk::dir_clean_of_refused_files;
