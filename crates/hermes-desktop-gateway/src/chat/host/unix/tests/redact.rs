@@ -412,6 +412,33 @@ fn redacted_capture_emits_a_completed_span_ending_at_the_forced_flush() {
     let payload = format!("x_auth=\"{}ab\"", "ab ".repeat(10_919));
     assert_eq!(payload.len(), 32 * 1024);
     assert!(!cap.push(payload.as_bytes()));
-    assert!(!cap.push(b"\nafter\n"));
-    assert_eq!(cap.finish(false), "x_auth=\"[REDACTED]\"\nafter\n");
+    // The next chunk starts without whitespace, so it survives only if the flush emitted the whole
+    // span (`cut == len`) rather than suppressing the token after it.
+    assert!(!cap.push(b",after\n"));
+    assert_eq!(cap.finish(false), "x_auth=\"[REDACTED]\",after\n");
+}
+
+#[test]
+fn redacted_capture_cuts_at_the_span_around_an_unresolved_secret() {
+    let begin = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
+    let end = ["-----END ", "PRIVATE KEY-----"].concat();
+    let lines = format!("{}\n", "M".repeat(63)).repeat(520);
+
+    // An unclosed private key inside a quoted value that closes later.
+    let key_in_quote = format!("id MY_TOKEN=\"a secret {begin}\n{lines}\"\n");
+    let mut forced = RedactedCapture::new();
+    assert!(!forced.push(key_in_quote.as_bytes()));
+    assert_eq!(forced.finish(false), "id [REDACTED PRIVATE KEY]");
+    let mut at_eof = RedactedCapture::new();
+    assert!(!at_eof.push(format!("id MY_TOKEN=\"a secret {begin}\nMMMM\n\"\n").as_bytes()));
+    assert_eq!(at_eof.finish(false), "id [REDACTED PRIVATE KEY]");
+
+    // An unclosed quoted value inside a closed private key.
+    let quote_in_key = format!("id {begin}\nKEYBODY password=\"x\n{lines}{end}\n");
+    let mut forced = RedactedCapture::new();
+    assert!(!forced.push(quote_in_key.as_bytes()));
+    assert_eq!(forced.finish(false), "id \"[REDACTED]");
+    let mut at_eof = RedactedCapture::new();
+    assert!(!at_eof.push(format!("id {begin}\nKEYBODY password=\"x\n{end}\n").as_bytes()));
+    assert_eq!(at_eof.finish(false), "id \"[REDACTED]");
 }

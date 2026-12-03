@@ -2,32 +2,23 @@ use hermes_intelligence::redact::redact_sensitive_text;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::watch;
 
+mod spans;
+
+use spans::{
+    clamp_to_span, closed_spans, is_protected_cut, open_private_key_start, private_key_close_end,
+    protected_spans, scan_quoted_secrets, unclosed_quoted_secret, unresolved_start,
+};
+
 /// Bytes read from each of a child's streams; the rest is drained and dropped.
 const READ_CAP: usize = 1 << 20;
 const REDACT_OVERLAP: usize = 512;
 const REDACT_FLUSH_AT: usize = 4096;
 const REDACT_NO_NL_FLUSH_AT: usize = 32 * 1024;
 const PEM_TAIL: usize = 64;
-const PEM_BEGIN: &[u8] = b"-----BEGIN";
-const PEM_END: &[u8] = b"-----END";
 
 const UNSAFE_PREFIX_WORDS: &[&[u8]] = &[
     b"bearer", b"basic", b"get", b"post", b"put", b"patch", b"delete", b"head", b"options",
     b"trace", b"connect",
-];
-const SECRET_KEY_WORDS: &[&[u8]] = &[
-    b"api_key",
-    b"apikey",
-    b"api-key",
-    b"token",
-    b"secret",
-    b"password",
-    b"passwd",
-    b"pwd",
-    b"credential",
-    b"auth",
-    b"bearer",
-    b"key_material",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,160 +36,6 @@ pub(super) fn utf8_floor(bytes: &[u8], mut limit: usize) -> usize {
         limit -= 1;
     }
     limit
-}
-
-/// End of the first `-----END[A-Z ]*PRIVATE KEY-----` line, the only close
-/// `redact_sensitive_text` accepts for a private key.
-fn private_key_close_end(buf: &[u8]) -> Option<usize> {
-    let mut pos = 0;
-    while let Some(rel) = buf[pos..].windows(PEM_END.len()).position(|w| w == PEM_END) {
-        let label = pos + rel + PEM_END.len();
-        let close = label
-            + buf[label..]
-                .iter()
-                .take_while(|b| b.is_ascii_uppercase() || **b == b' ')
-                .count();
-        if buf[label..close].ends_with(b"PRIVATE KEY") && buf[close..].starts_with(b"-----") {
-            return Some(close + 5);
-        }
-        pos = label;
-    }
-    None
-}
-
-/// Private-key PEM blocks as `(start, end)`; an unclosed block runs to the end of `buf` and is
-/// the last one.
-fn private_key_blocks(buf: &[u8]) -> Vec<(usize, Option<usize>)> {
-    let mut blocks = Vec::new();
-    let mut pos = 0;
-    while let Some(rel) = buf[pos..]
-        .windows(PEM_BEGIN.len())
-        .position(|w| w == PEM_BEGIN)
-    {
-        let start = pos + rel;
-        if !is_private_key_pem(&buf[start..]) {
-            pos = start + PEM_BEGIN.len();
-            continue;
-        }
-        let end = private_key_close_end(&buf[start..]).map(|n| start + n);
-        blocks.push((start, end));
-        let Some(end) = end else { break };
-        pos = end;
-    }
-    blocks
-}
-
-fn open_private_key_start(buf: &[u8]) -> Option<usize> {
-    private_key_blocks(buf)
-        .last()
-        .and_then(|&(s, e)| e.is_none().then_some(s))
-}
-
-fn is_private_key_pem(buf: &[u8]) -> bool {
-    let head = &buf[..buf.len().min(128)];
-    let after = &head[PEM_BEGIN.len().min(head.len())..];
-    let line_end = after
-        .iter()
-        .position(|&b| b == b'\n')
-        .unwrap_or(after.len());
-    let line = &after[..line_end];
-    !line.windows(5).any(|w| w == b"-----") || line.windows(11).any(|w| w == b"PRIVATE KEY")
-}
-
-fn is_secret_key(slice: &[u8]) -> bool {
-    SECRET_KEY_WORDS.iter().any(|kw| {
-        slice.len() >= kw.len() && slice.windows(kw.len()).any(|w| w.eq_ignore_ascii_case(kw))
-    })
-}
-
-fn secret_assign_before(buf: &[u8], quote_pos: usize) -> Option<usize> {
-    let left = buf[..quote_pos].trim_ascii_end();
-    let (&delim, before_delim) = left.split_last()?;
-    if !matches!(delim, b'=' | b':') {
-        return None;
-    }
-    let key_part = before_delim.trim_ascii_end();
-    if let Some((&b'"', inner)) = key_part.split_last() {
-        let open = inner.iter().rposition(|&b| b == b'"')?;
-        return (!inner[open + 1..].contains(&b'\n') && is_secret_key(&inner[open + 1..]))
-            .then_some(open);
-    }
-    let start = key_part
-        .iter()
-        .rposition(|&b| !(b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')))
-        .map_or(0, |p| p + 1);
-    (start < key_part.len() && is_secret_key(&key_part[start..])).then_some(start)
-}
-
-fn scan_quoted_secrets(
-    buf: &[u8],
-    mut completed: Option<&mut Vec<(usize, usize, usize)>>,
-) -> Option<(usize, usize, u8)> {
-    let mut open: Option<(usize, usize, u8)> = None;
-    let mut escaped = false;
-    for (idx, &b) in buf.iter().enumerate() {
-        if let Some((ks, oq, q)) = open {
-            if escaped {
-                escaped = false;
-            } else if b == b'\\' {
-                escaped = true;
-            } else if b == q {
-                if let Some(out) = completed.as_deref_mut() {
-                    out.push((ks, oq, idx));
-                }
-                open = None;
-            }
-        } else if matches!(b, b'"' | b'\'') {
-            if let Some(key_start) = secret_assign_before(buf, idx) {
-                open = Some((key_start, idx, b));
-                escaped = false;
-            }
-        }
-    }
-    open
-}
-
-fn unclosed_quoted_secret(buf: &[u8]) -> Option<(usize, usize, u8)> {
-    scan_quoted_secrets(buf, None)
-}
-
-fn unresolved_start(buf: &[u8]) -> Option<usize> {
-    match (
-        open_private_key_start(buf),
-        unclosed_quoted_secret(buf).map(|(start, _, _)| start),
-    ) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (a, b) => a.or(b),
-    }
-}
-
-fn protected_spans(buf: &[u8]) -> Vec<(usize, usize)> {
-    let mut quoted = Vec::new();
-    let unclosed = scan_quoted_secrets(buf, Some(&mut quoted));
-    let mut raw: Vec<(usize, usize)> = quoted.into_iter().map(|(ks, _, cq)| (ks, cq + 1)).collect();
-    if let Some((ks, _, _)) = unclosed {
-        raw.push((ks, buf.len()));
-    }
-    raw.extend(
-        private_key_blocks(buf)
-            .into_iter()
-            .map(|(s, e)| (s, e.unwrap_or(buf.len()))),
-    );
-    raw.sort_unstable();
-    let mut merged: Vec<(usize, usize)> = Vec::with_capacity(raw.len());
-    for (s, e) in raw {
-        if let Some(last) = merged.last_mut().filter(|last| last.1 >= s) {
-            last.1 = last.1.max(e);
-        } else {
-            merged.push((s, e));
-        }
-    }
-    merged
-}
-
-fn is_protected_cut(spans: &[(usize, usize)], cut: usize) -> bool {
-    let idx = spans.partition_point(|&(s, _)| s < cut);
-    idx.checked_sub(1).is_some_and(|i| cut < spans[i].1)
 }
 
 fn ends_with_prefix_word(left: &[u8]) -> bool {
@@ -305,9 +142,15 @@ fn truncation_cut(pending: &[u8], safe_end: usize, spans: &[(usize, usize)]) -> 
     if has_unsafe_ws(pending, safe_end) {
         return 0;
     }
-    let mut cut = utf8_floor(pending, safe_end);
-    if let Some(&(s, _)) = spans.iter().find(|&&(s, e)| s < cut && cut < e) {
-        cut = s;
+    clamp_to_span(spans, utf8_floor(pending, safe_end))
+}
+
+/// Forced-flush cut once every span in `spans` is closed, so emitting a whole span that starts
+/// the buffer is safe.
+fn forced_cut(pending: &[u8], spans: &[(usize, usize)]) -> usize {
+    let mut cut = utf8_floor(pending, pending.len() - REDACT_OVERLAP);
+    if let Some(&(s, e)) = spans.iter().find(|&&(s, e)| s < cut && cut < e) {
+        cut = if s > 0 { s } else { e };
     }
     cut
 }
@@ -432,36 +275,44 @@ impl RedactedCapture {
     fn force_flush_normal(&mut self) -> bool {
         let pem = open_private_key_start(&self.pending);
         let quoted = unclosed_quoted_secret(&self.pending);
-        // Every emit below stops before an unclosed private key or quoted value.
+        let spans = closed_spans(&self.pending);
+        // Every emit below stops before an unclosed private key or quoted value, and before the
+        // start of any closed quoted value or private key around it.
         if let Some(pem_start) = pem.filter(|&p| quoted.is_none_or(|(_, oq, _)| p < oq)) {
-            self.emit_prefix(pem_start);
+            self.emit_prefix(clamp_to_span(&spans, pem_start));
             self.out.push_str("[REDACTED PRIVATE KEY]");
             self.state = CaptureState::InPem;
             return self.step_in_pem();
         }
         if let Some((_, open_quote, q)) = quoted {
-            self.emit_prefix(open_quote);
+            let cut = clamp_to_span(&spans, open_quote);
+            self.emit_prefix(cut);
             self.out.push(q as char);
             self.out.push_str("[REDACTED]");
-            self.pending.drain(..1);
+            self.pending.drain(..=open_quote - cut);
             self.state = CaptureState::SuppressQuoted(q);
             self.escaped = false;
             return self.step_suppress_quoted(q);
         }
+        // A trailing token inside a closed span that ends the buffer is a whole value, so the next
+        // chunk's text stays.
+        let tail = self
+            .pending
+            .iter()
+            .rposition(u8::is_ascii_whitespace)
+            .map_or(0, |i| i + 1);
+        let ends_span = spans
+            .last()
+            .is_some_and(|&(s, e)| s <= tail && e == self.pending.len());
         let raw = String::from_utf8_lossy(&self.pending);
         let redacted = redact_chunk(&self.pending);
-        if trailing_token_redacted(raw.as_ref(), &redacted) {
+        if !ends_span && trailing_token_redacted(raw.as_ref(), &redacted) {
             self.out.push_str(&redacted);
             self.pending.clear();
             self.state = CaptureState::SuppressToken;
             return false;
         }
-        // Every span here is closed, so emitting a whole span that starts the buffer is safe.
-        let mut cut = utf8_floor(&self.pending, self.pending.len() - REDACT_OVERLAP);
-        let spans = protected_spans(&self.pending);
-        if let Some(&(s, e)) = spans.iter().find(|&&(s, e)| s < cut && cut < e) {
-            cut = if s > 0 { s } else { e };
-        }
+        let cut = forced_cut(&self.pending, &spans);
         self.emit_prefix(cut);
         true
     }
@@ -504,16 +355,18 @@ impl RedactedCapture {
             return self.out;
         }
         if !truncated {
-            // Emit up to an unclosed private key or quoted value, then only its marker.
+            // Emit up to an unclosed private key or quoted value, or the start of a closed span
+            // around it, then only its marker.
             let len = self.pending.len();
             let key = open_private_key_start(&self.pending).unwrap_or(len);
-            let quote = unclosed_quoted_secret(&self.pending).map_or(len, |(_, oq, _)| oq);
-            let cut = key.min(quote);
+            let quoted = unclosed_quoted_secret(&self.pending).filter(|&(_, oq, _)| oq < key);
+            let first = quoted.map_or(key, |(_, oq, _)| oq);
+            let cut = clamp_to_span(&closed_spans(&self.pending), first);
             self.out.push_str(&redact_chunk(&self.pending[..cut]));
-            if cut < key {
-                self.out.push(self.pending[cut] as char);
+            if let Some((_, _, q)) = quoted {
+                self.out.push(q as char);
                 self.out.push_str("[REDACTED]");
-            } else if cut < len {
+            } else if key < len {
                 self.out.push_str("[REDACTED PRIVATE KEY]");
             }
             return self.out;
