@@ -856,9 +856,7 @@ fn handle_deny_command(app: &mut App, args: &[&str]) -> Result<CommandResult, Ag
 }
 
 fn handle_copy_command(app: &mut App) -> Result<CommandResult, AgentError> {
-    handle_copy_command_with(app, |text| {
-        arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(text))
-    })
+    handle_copy_command_with(app, |text| arboard::Clipboard::new()?.set_text(text))
 }
 
 fn handle_copy_command_with(
