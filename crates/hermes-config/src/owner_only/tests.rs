@@ -72,6 +72,32 @@ fn a_volume_without_acls_is_refused() {
 }
 
 #[test]
+fn a_volume_check_failure_names_the_path() {
+    use windows_sys::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
+    let path = Path::new(r"C:\fixture\token.json");
+    let unreadable = io::Error::from_raw_os_error(5);
+    for flags in [Err(unreadable), Ok(0)] {
+        let refused = windows::acls_kept(path, flags).unwrap_err();
+        assert!(
+            refused.to_string().starts_with(r"C:\fixture\token.json: "),
+            "{refused}"
+        );
+    }
+    assert!(windows::acls_kept(path, Ok(FILE_PERSISTENT_ACLS)).is_ok());
+}
+
+#[test]
+fn a_folder_that_cannot_be_created_is_an_error_naming_it() {
+    let dir = tempfile::tempdir().unwrap();
+    // `?` is not a valid name character, so CreateDirectoryW refuses it.
+    let folder = dir.path().join("bad?name");
+
+    let refused = create_dir_owner_only(&folder).unwrap_err();
+
+    assert!(refused.to_string().contains("bad?name"), "{refused}");
+}
+
+#[test]
 fn a_new_folder_is_owner_only_and_passes_it_on() {
     let dir = tempfile::tempdir().unwrap();
     let folder = dir.path().join("sessions").join("logs");
