@@ -16,12 +16,12 @@ use super::super::git::{
 use super::super::git_parse::{
     filter_status_entries, git_pathspecs_with, numstat_counts_bytes, parse_branch_headers,
 };
+#[cfg(target_os = "linux")]
+use super::super::git_sandbox::resolve_git_binary;
 use super::super::git_sandbox::{
     apply_git_isolation, init_child_process_group, resolve_git_binary_in, run_git_capped,
     syscall_ok, ChildGroup, SandboxedGit,
 };
-#[cfg(target_os = "linux")]
-use super::super::git_sandbox::resolve_git_binary;
 #[cfg(target_os = "linux")]
 use super::super::git_sandbox_linux::{
     allow_runtime_paths_with, allow_system_path, apply_landlock_child_fds,

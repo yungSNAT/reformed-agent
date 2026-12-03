@@ -240,7 +240,11 @@ mod linux_r5_tests {
     fn elf_deps_reads_needed_and_search_paths_of_a_synthetic_image() {
         let img = synthetic_elf(
             "/lib/ld-musl-x86_64.so.1",
-            &[(1, "libz.so.1"), (29, "$ORIGIN/../lib:/opt/rt"), (15, "/opt/old")],
+            &[
+                (1, "libz.so.1"),
+                (29, "$ORIGIN/../lib:/opt/rt"),
+                (15, "/opt/old"),
+            ],
         );
         let want = ElfDeps {
             interp: Some("/lib/ld-musl-x86_64.so.1".into()),
@@ -357,13 +361,8 @@ mod linux_r5_tests {
         let r = roots(t);
         let dir = repo_dir(&at(t, "proj"), &r, Some(&t.root)).unwrap();
         let pinned = open_repo(&dir, &r.refused).unwrap();
-        create_ruleset_for_abi(
-            &resolve_git_binary().unwrap(),
-            &pinned,
-            abi,
-            &r.refused,
-        )
-        .map(|(rs, _)| rs)
+        create_ruleset_for_abi(&resolve_git_binary().unwrap(), &pinned, abi, &r.refused)
+            .map(|(rs, _)| rs)
     }
 
     #[test]
