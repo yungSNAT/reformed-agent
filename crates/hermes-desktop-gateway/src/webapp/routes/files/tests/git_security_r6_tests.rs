@@ -65,7 +65,7 @@ mod linux {
     use rustix::fs::FileType;
 
     use super::super::super::fs::{open_resolved, stat_id, verify_opened_containment_with};
-    use super::super::super::git::{open_repo_until, open_repo_with, repo_dir};
+    use super::super::super::git::{open_repo_with, repo_dir};
     use super::super::super::git_mount::{read_self_mountinfo, MountInfo};
     use super::super::super::git_sandbox::{resolve_git_binary, run_git_capped};
     use super::super::super::git_sandbox_elf::{
@@ -234,14 +234,14 @@ mod linux {
         run(&repo, &["init", "-q", "-b", "main"]);
         let r = roots(&t);
         let dir = repo_dir(&at(&t, "proj"), &r, Some(&t.root)).unwrap();
-        if landlock_abi() < 1 {
-            return;
-        }
-        // A long deadline: under a whole-workspace coverage run the default budget can lapse.
-        let pinned = open_repo_until(&dir, &r.refused, Instant::now() + Duration::from_secs(60))
-            .expect("a plain repository opens where Landlock is available");
         let dev = std::fs::metadata(&t.root).unwrap().dev();
         let plain = vec![mount(Path::new("/"), dev, "ext4")];
+        // Readiness is stubbed so the pinned checks run on runners without Landlock too.
+        let ready =
+            |_: &[RefusedEntry], _: &HashSet<DevIno>, _: Instant| Some(LazyFetchGuard::Flag);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let pinned = open_repo_with(&dir, &r.refused, deadline, ready, |_| Some(plain.clone()))
+            .expect("a plain repository opens");
         let nested = with(plain.clone(), mount(&repo.join("src"), dev, "overlay"));
         assert!(pinned
             .verified_dirs_with(&r.refused, &Some(plain.clone()))

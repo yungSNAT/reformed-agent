@@ -54,6 +54,11 @@ fn parse_mountinfo_line(line: &[u8]) -> Option<MountInfo> {
         return None;
     }
     let fstype = std::str::from_utf8(cols.next()?).ok()?.to_owned();
+    // A whole record ends with the mount source and the super options, and nothing after them.
+    let (_source, _options) = (cols.next()?, cols.next()?);
+    if cols.next().is_some() {
+        return None;
+    }
     let mount_id = std::str::from_utf8(id_raw).ok()?.parse().ok()?;
     let parent_id = std::str::from_utf8(parent_raw).ok()?.parse().ok()?;
     let dev_str = std::str::from_utf8(dev_raw).ok()?;
@@ -70,6 +75,10 @@ fn parse_mountinfo_line(line: &[u8]) -> Option<MountInfo> {
 }
 
 pub(crate) fn parse_mountinfo(bytes: &[u8]) -> Option<Vec<MountInfo>> {
+    // Every record ends in a line break, so a table without one at its end was cut short.
+    if !bytes.ends_with(b"\n") {
+        return None;
+    }
     bytes
         .split(|&b| b == b'\n')
         .filter(|l| !l.is_empty())

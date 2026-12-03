@@ -31,6 +31,10 @@ fn parse_mountinfo_unescapes_fields_and_rejects_malformed_lines() {
         &b"10 1 a:1 / / rw - ext4 none rw\n"[..],
         &b"10 1 8:16 / / rw -\n"[..],
         &b"10 1 8:16 / / rw - \xff none rw\n"[..],
+        &b"10 1 8:16 / / rw - over"[..],
+        &b"10 1 8:16 / / rw - overlay none\n"[..],
+        &b"10 1 8:16 / / rw - ext4 none rw extra\n"[..],
+        &b"10 1 8:16 / / rw - ext4 none rw"[..],
     ] {
         assert!(parse_mountinfo(bad).is_none());
     }
