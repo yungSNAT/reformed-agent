@@ -1490,12 +1490,15 @@ pub(crate) async fn probe(store: &Path, id: &str, own: Option<SocketAddr>) -> Ap
         ))
         .into());
     }
-    if status >= 400 {
+    // A redirect is not followed, as in the relay, so it is no status answer either.
+    if !response.status().is_success() {
         return Err(refused(format!("{label} answered HTTP {status}.")).into());
     }
     let mut body = Vec::new();
     let mut chunks = response.bytes_stream();
-    while let Some(Ok(chunk)) = chunks.next().await {
+    while let Some(chunk) = chunks.next().await {
+        // A body cut off partway fails, as the relay's does, rather than naming no version.
+        let chunk = chunk.map_err(|_| refused(format!("{label} broke off its status answer.")))?;
         body.extend_from_slice(&chunk);
         if body.len() > PROBE_BODY_MAX {
             body.clear();

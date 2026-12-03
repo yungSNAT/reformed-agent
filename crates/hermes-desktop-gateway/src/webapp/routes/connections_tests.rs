@@ -406,6 +406,22 @@ async fn gateway() -> (SocketAddr, Seen) {
                 "/api/status" => Json(json!({"version": "9.9.9"})).into_response(),
                 "/denied/api/status" => StatusCode::FORBIDDEN.into_response(),
                 "/broken/api/status" => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                "/moved/api/status" => {
+                    (StatusCode::FOUND, [(header::LOCATION, "/api/status")]).into_response()
+                }
+                // A whole status in the first chunk, then, once that is sent, the body fails.
+                "/cut/api/status" => Body::from_stream(
+                    futures::stream::once(async {
+                        Ok::<_, std::io::Error>(axum::body::Bytes::from_static(
+                            br#"{"version":"9.9.9"}"#,
+                        ))
+                    })
+                    .chain(futures::stream::once(async {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        Err(std::io::Error::other("cut"))
+                    })),
+                )
+                .into_response(),
                 "/huge/api/status" => {
                     Json(json!({"version": "9.9.9", "pad": "x".repeat(70_000)})).into_response()
                 }
@@ -1277,7 +1293,7 @@ async fn the_probe_names_a_refusal_an_error_and_an_oversized_status() {
     let (addr, seen) = gateway().await;
     let dir = tempfile::tempdir().unwrap();
     let path = store(&dir);
-    for label in ["Denied", "Broken", "Huge"] {
+    for label in ["Denied", "Broken", "Huge", "Moved", "Cut"] {
         let url = format!("http://{addr}/{}", label.to_lowercase());
         save(
             &path,
@@ -1285,7 +1301,12 @@ async fn the_probe_names_a_refusal_an_error_and_an_oversized_status() {
         )
         .unwrap();
     }
-    for (id, text) in [("denied", "HTTP 403"), ("broken", "HTTP 500")] {
+    for (id, text) in [
+        ("denied", "HTTP 403"),
+        ("broken", "HTTP 500"),
+        ("moved", "HTTP 302"),
+        ("cut", "broke off"),
+    ] {
         let err = probe(&path, id, None).await.unwrap_err();
         assert_eq!(err.0, StatusCode::BAD_REQUEST);
         assert!(err.1.contains(text), "{}", err.1);
@@ -1293,7 +1314,7 @@ async fn the_probe_names_a_refusal_an_error_and_an_oversized_status() {
     // A status past the cap is read no further and names no version.
     let Json(huge) = probe(&path, "huge", None).await.unwrap();
     assert_eq!(huge["version"], Value::Null);
-    assert_eq!(seen.lock().unwrap().len(), 3);
+    assert_eq!(seen.lock().unwrap().len(), 5, "the redirect was followed");
 }
 
 #[tokio::test]
