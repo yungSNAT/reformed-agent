@@ -372,7 +372,8 @@ fn mid_run_metadata_mutation_fails_closed() {
     assert_eq!(clean_status["changed"], 1);
 
     let pinned = open_repo(&clean_dir, &r.refused).unwrap();
-    let future = Instant::now() + Duration::from_secs(5);
+    // Long enough that the post-run check, not the deadline, refuses under a slow coverage run.
+    let future = Instant::now() + Duration::from_secs(60);
     assert!(pinned
         .out_until_with(GitRead::Status, &STATUS_ARGS, future, &r.refused, || {
             std::fs::write(clean.join(".git/config"), "[core]\n\tbare = false\n").unwrap();
