@@ -83,13 +83,92 @@ fn open_windows_child(dir: &std::fs::File, name: &std::ffi::OsStr) -> Option<std
     Some(unsafe { std::fs::File::from_raw_handle(handle) })
 }
 
+/// The target of the symbolic link or junction `link`, read from that handle with
+/// `FSCTL_GET_REPARSE_POINT`, so no path is resolved again (a drive letter can be redefined
+/// after the walk opened the link). Any other reparse point, or none, gives `None`.
+fn reparse_target(link: &std::fs::File) -> Option<PathBuf> {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::Win32::Storage::FileSystem::MAXIMUM_REPARSE_DATA_BUFFER_SIZE;
+    use windows_sys::Win32::System::Ioctl::FSCTL_GET_REPARSE_POINT;
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+
+    // The largest reparse data a file can hold, so one call reads it whole.
+    let mut data = vec![0u8; MAXIMUM_REPARSE_DATA_BUFFER_SIZE as usize];
+    let mut written = 0u32;
+    // SAFETY: the output pointer and length describe `data`, `written` outlives the call, and no
+    // input buffer is passed. Every handle the walk opens is synchronous, so no OVERLAPPED.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let done = unsafe {
+        DeviceIoControl(
+            link.as_raw_handle(),
+            FSCTL_GET_REPARSE_POINT,
+            std::ptr::null(),
+            0,
+            data.as_mut_ptr().cast(),
+            MAXIMUM_REPARSE_DATA_BUFFER_SIZE,
+            &mut written,
+            std::ptr::null_mut(),
+        )
+    };
+    if done == 0 {
+        return None;
+    }
+    parse_reparse(data.get(..usize::try_from(written).ok()?)?)
+}
+
+/// The substitute name in `REPARSE_DATA_BUFFER` bytes: the tag (`u32`) at 0, the substitute
+/// name's offset and length in bytes (`u16` each) at 8 and 10, then the path buffer, which holds
+/// the names and starts at 16 for a junction or at 20 for a symbolic link (after its `u32` flags
+/// at 16). Each field is read with `get`, so a short or malformed buffer gives `None`.
+fn parse_reparse(data: &[u8]) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt as _;
+    use windows_sys::Wdk::Storage::FileSystem::SYMLINK_FLAG_RELATIVE;
+    use windows_sys::Win32::System::SystemServices::{
+        IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK,
+    };
+
+    let u16_at = |at: usize| Some(u16::from_le_bytes(data.get(at..at + 2)?.try_into().ok()?));
+    let u32_at = |at: usize| Some(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?));
+    let (names, relative) = match u32_at(0)? {
+        IO_REPARSE_TAG_MOUNT_POINT => (16, false),
+        IO_REPARSE_TAG_SYMLINK => (20, u32_at(16)? & SYMLINK_FLAG_RELATIVE != 0),
+        _ => return None,
+    };
+    let start = names + usize::from(u16_at(8)?);
+    let bytes = data
+        .get(start..start + usize::from(u16_at(10)?))
+        .filter(|name| name.len().is_multiple_of(2))?;
+    let wide: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
+        .collect();
+    let name = std::ffi::OsString::from_wide(&wide);
+    let drive = drive_path(&name).filter(|_| !relative);
+    Some(PathBuf::from(drive.unwrap_or(name.as_os_str())))
+}
+
+/// The drive path an absolute NT name `\??\X:\...` gives, when Win32 reads it as the same file:
+/// no `/` and no `.` or `..` component. Any other NT name keeps its `\??\` prefix, which
+/// [`check_safe_path`] refuses (`\??\UNC\...`, `\??\Volume{...}`).
+fn drive_path(name: &std::ffi::OsStr) -> Option<&std::ffi::OsStr> {
+    let path = name.to_str()?.strip_prefix(r"\??\")?;
+    let drive = path.as_bytes();
+    let plain = drive.len() >= 3
+        && drive[0].is_ascii_alphabetic()
+        && drive[1..3] == *b":\\"
+        && !path.contains('/')
+        && path.split('\\').all(|part| part != "." && part != "..");
+    plain.then(|| std::ffi::OsStr::new(path))
+}
+
 fn expand_windows_link(
+    link: &std::fs::File,
     cur: &mut PathBuf,
     raw: &str,
     hops: &mut usize,
     tail: &Path,
 ) -> Result<Option<PathBuf>, Refused> {
-    let Ok(target) = std::fs::read_link(cur.as_path()) else {
+    let Some(target) = reparse_target(link) else {
         return Ok(None);
     };
     if tail.as_os_str().is_empty() && has_dir_suffix(&target) {
@@ -114,19 +193,27 @@ fn expand_windows_link(
 /// ([`open_windows_child`]), so turning a checked directory into a junction or symlink, or
 /// replacing it, cannot redirect the walk: the next lookup still happens in the directory object
 /// already checked (a directory must be empty to become a junction, so the lookup then finds
-/// nothing). A link the walk meets is read by its full path whilst it and its ancestors stay
-/// held: none can be renamed away, and each folder holds a held entry, so none can become a
-/// reparse point; that path therefore leads through the folders checked. Names Win32 would
-/// rewrite (a trailing `.` or space) are refused before the walk ([`check_safe_path`]), so the
-/// path names what the walk opened. Every target is checked and walked afresh from its root.
+/// nothing). A link the walk meets is read from the handle that opened it ([`reparse_target`]),
+/// not by its path, so redefining the drive letter cannot change the target read. Every target
+/// is checked ([`check_safe_path`]) and walked afresh from the volume root, using the root
+/// handle already held when the target is on the same root.
+///
+/// The one call that takes a path is [`open_dir_pinned`] on a volume root (`X:\`): the path's own
+/// and that of a target naming another root, as nothing holds a handle above a root. A drive
+/// letter names whatever volume it maps to when opened (the accepted mounted-volume policy);
+/// every component below is opened inside that handle, so a later redefinition reaches nothing
+/// the walk has opened.
 pub(super) fn open_target(path: &Path, raw: &str) -> Result<Option<std::fs::File>, Refused> {
     let mut work = path.to_path_buf();
     let mut hops = 0usize;
+    // The root handle the last pass walked from, and the path that opened it.
+    let mut root: Option<(PathBuf, std::fs::File)> = None;
     'walk: loop {
         if has_dir_suffix(&work) {
             return Ok(None);
         }
         let mut cur = PathBuf::new();
+        let mut at = PathBuf::new();
         let mut pinned: Vec<std::fs::File> = Vec::new();
         let mut parts = work.components().peekable();
         while let Some(part) = parts.next() {
@@ -139,10 +226,16 @@ pub(super) fn open_target(path: &Path, raw: &str) -> Result<Option<std::fs::File
                 }
                 Component::Normal(name) => {
                     if pinned.is_empty() {
-                        let Ok(root) = open_dir_pinned(&cur) else {
+                        let held = match root.take() {
+                            Some((held_at, dir)) if held_at == cur => Ok(dir),
+                            // The one open by path: a volume root has no handle above it.
+                            _ => open_dir_pinned(&cur),
+                        };
+                        let Ok(held) = held else {
                             return Ok(None);
                         };
-                        pinned.push(root);
+                        pinned.push(held);
+                        at.clone_from(&cur);
                     }
                     cur.push(name);
                     let is_leaf = parts.peek().is_none();
@@ -155,8 +248,8 @@ pub(super) fn open_target(path: &Path, raw: &str) -> Result<Option<std::fs::File
                     };
                     if is_reparse_point(&meta) {
                         let tail: PathBuf = parts.collect();
-                        // The ancestors stay pinned whilst the link is read by its full path.
-                        let next = expand_windows_link(&mut cur, raw, &mut hops, &tail);
+                        let next = expand_windows_link(&handle, &mut cur, raw, &mut hops, &tail);
+                        root = Some((at, pinned.swap_remove(0)));
                         drop((handle, pinned));
                         let Some(next) = next? else {
                             return Ok(None);
@@ -246,5 +339,150 @@ mod tests {
             drop(held);
             std::fs::rename(folder.path().join(name), away.path().join(name)).unwrap();
         }
+    }
+
+    fn subst(drive: &str, target: &Path) -> bool {
+        std::process::Command::new("subst")
+            .arg(drive)
+            .arg(target)
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
+    /// Removes the drive letter a test defined, even when the test fails.
+    struct Mapping(String);
+
+    impl Drop for Mapping {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("subst")
+                .args([self.0.as_str(), "/D"])
+                .status();
+        }
+    }
+
+    /// A link the walk holds keeps the target it had when opened after its drive letter is
+    /// redefined to another local tree, whose link at the same path holds another target.
+    #[test]
+    fn redefining_the_drive_letter_does_not_change_a_held_link_target() {
+        use std::ffi::OsStr;
+        let trees = tempfile::tempdir().unwrap();
+        let (a, b) = (trees.path().join("a"), trees.path().join("b"));
+        for (tree, target) in [(&a, "from-a.png"), (&b, "from-b.png")] {
+            std::fs::create_dir_all(tree.join("d")).unwrap();
+            std::os::windows::fs::symlink_file(target, tree.join("d").join("link.png"))
+                .expect("a symlink on Windows needs Developer Mode or an elevated shell");
+        }
+        let drive = ('M'..='Z')
+            .rev()
+            .map(|letter| format!("{letter}:"))
+            .find(|drive| subst(drive, &a))
+            .expect("no free drive letter to define");
+        let _mapping = Mapping(drive.clone());
+        let root = open_dir_pinned(Path::new(&format!(r"{drive}\"))).unwrap();
+        let d = open_windows_child(&root, OsStr::new("d")).unwrap();
+        let link = open_windows_child(&d, OsStr::new("link.png")).unwrap();
+
+        let removed = std::process::Command::new("subst")
+            .args([drive.as_str(), "/D"])
+            .status()
+            .unwrap();
+        assert!(
+            removed.success() && subst(&drive, &b),
+            "cannot redefine {drive}"
+        );
+        let by_path = std::fs::read_link(format!(r"{drive}\d\link.png")).unwrap();
+        assert_eq!(by_path, Path::new("from-b.png"));
+        assert_eq!(reparse_target(&link).unwrap(), Path::new("from-a.png"));
+    }
+
+    /// A relative and an absolute symbolic link and a junction are each followed by the walk.
+    #[test]
+    fn links_and_junctions_still_resolve() {
+        use std::io::Read as _;
+        let folder = tempfile::tempdir().unwrap();
+        let real = folder.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        std::fs::write(real.join("shot.png"), b"shot").unwrap();
+        let relative = folder.path().join("relative.png");
+        std::os::windows::fs::symlink_file(r"real\shot.png", relative).unwrap();
+        let absolute = folder.path().join("absolute.png");
+        std::os::windows::fs::symlink_file(real.join("shot.png"), absolute).unwrap();
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(folder.path().join("junction"))
+            .arg(&real)
+            .status()
+            .unwrap();
+        assert!(status.success(), "mklink /J failed");
+        for path in ["relative.png", "absolute.png", r"junction\shot.png"] {
+            let mut file = open_target(&folder.path().join(path), path)
+                .unwrap()
+                .expect(path);
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes).unwrap();
+            assert_eq!(bytes, b"shot", "{path}");
+        }
+    }
+
+    /// A handle to a file that is no reparse point has no link target.
+    #[test]
+    fn a_plain_file_has_no_link_target() {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("shot.png"), b"shot").unwrap();
+        let file = std::fs::File::open(folder.path().join("shot.png")).unwrap();
+        assert!(reparse_target(&file).is_none());
+    }
+
+    /// `REPARSE_DATA_BUFFER` bytes with `tag`, the symbolic link `flags` when given, and `name` as
+    /// the substitute name.
+    fn reparse_bytes(tag: u32, flags: Option<u32>, name: &str) -> Vec<u8> {
+        let wide: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let length = u16::try_from(wide.len()).unwrap();
+        let mut data = tag.to_le_bytes().to_vec();
+        data.extend([0; 4]); // data length and reserved, not read
+        data.extend([0, 0]); // substitute name offset
+        data.extend(length.to_le_bytes());
+        data.extend(length.to_le_bytes()); // print name offset, after the substitute name
+        data.extend([0, 0]); // print name length
+        data.extend(flags.map(u32::to_le_bytes).into_iter().flatten());
+        data.extend(wide);
+        data
+    }
+
+    #[test]
+    fn reparse_data_gives_only_link_and_junction_targets() {
+        use windows_sys::Win32::System::SystemServices::{
+            IO_REPARSE_TAG_APPEXECLINK, IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK,
+        };
+        let target = |tag, flags, name| parse_reparse(&reparse_bytes(tag, flags, name));
+        let junction = |name| target(IO_REPARSE_TAG_MOUNT_POINT, None, name);
+        let absolute = |name| target(IO_REPARSE_TAG_SYMLINK, Some(0), name);
+        let relative = |name| target(IO_REPARSE_TAG_SYMLINK, Some(1), name);
+        let some = |path: &str| Some(PathBuf::from(path));
+
+        assert_eq!(junction(r"\??\C:\real"), some(r"C:\real"));
+        assert_eq!(absolute(r"\??\C:\real\shot.png"), some(r"C:\real\shot.png"));
+        assert_eq!(relative(r"real\shot.png"), some(r"real\shot.png"));
+        assert_eq!(relative(r"\??\C:\real"), some(r"\??\C:\real"));
+        // NT names Win32 would read otherwise keep their prefix, which the walk refuses.
+        for name in [
+            r"\??\UNC\host\share\a.png",
+            r"\??\Volume{0}\a.png",
+            r"\??\C:\a\..\b.png",
+            r"\??\C:\a\.\b.png",
+            r"\??\C:\a/b.png",
+            r"\??\C:",
+        ] {
+            assert_eq!(absolute(name), some(name));
+            assert!(check_safe_path(Path::new(name), name).is_err(), "{name}");
+        }
+        assert_eq!(target(IO_REPARSE_TAG_APPEXECLINK, None, r"C:\real"), None);
+        let whole = reparse_bytes(IO_REPARSE_TAG_SYMLINK, Some(0), r"C:\real");
+        for cut in [0, 3, 12, 19, whole.len() - 1] {
+            assert_eq!(parse_reparse(&whole[..cut]), None, "{cut}");
+        }
+        let mut odd = whole;
+        odd[10] = 1; // a substitute name of 1 byte is not UTF-16
+        assert_eq!(parse_reparse(&odd), None);
     }
 }
