@@ -18,9 +18,6 @@ const PER_LINE_BUDGET: usize = 16_384;
 
 const UNCHECKED_REST: &str = "[REDACTED: rest not checked]";
 
-/// Line breaks a card or phone number can span: one at each of its 3 separators.
-const SPAN_BREAKS: usize = 3;
-
 /// True when `line` ends where a card or phone number split at a line break may run on: in a
 /// digit (of any script, as the patterns' `\d` takes) or a phone number's `)`.
 fn may_run_on(line: &[u8]) -> bool {
@@ -30,9 +27,9 @@ fn may_run_on(line: &[u8]) -> bool {
         .is_some_and(|c| c.is_numeric() || c == ')')
 }
 
-/// Where to cut `raw` at a truncation: before its partial last line and before each of up to
-/// [`SPAN_BREAKS`] lines above it that a card or phone number may run on from, since such a
-/// match cut part-way masks none of its digits.
+/// Where to cut `raw` at a truncation: before its partial last line and before the whole run of
+/// lines above it that a card or phone number may run on from, since such a match cut part-way,
+/// or just after its end, masks none of its digits.
 fn cut_before_run_on(raw: &[u8]) -> usize {
     let line_start = |end: usize| {
         raw[..end]
@@ -41,10 +38,7 @@ fn cut_before_run_on(raw: &[u8]) -> usize {
             .map_or(0, |i| i + 1)
     };
     let mut cut = line_start(raw.len());
-    for _ in 0..SPAN_BREAKS {
-        if cut == 0 || !may_run_on(&raw[..cut - 1]) {
-            break;
-        }
+    while cut > 0 && may_run_on(&raw[..cut - 1]) {
         cut = line_start(cut - 1);
     }
     cut
@@ -119,10 +113,7 @@ pub(super) fn redact_text_with_budget(bytes: &[u8], budget: usize) -> String {
             }
             Entry::Vacant(_) => {
                 // A card or phone number running on into the withheld line is withheld with it.
-                for _ in 0..SPAN_BREAKS {
-                    if !lines.last().is_some_and(|line| may_run_on(line.as_bytes())) {
-                        break;
-                    }
+                while lines.last().is_some_and(|line| may_run_on(line.as_bytes())) {
                     lines.pop();
                 }
                 lines.push(UNCHECKED_REST.to_owned());

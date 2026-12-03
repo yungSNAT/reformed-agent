@@ -408,3 +408,12 @@ fn a_budget_cut_inside_a_card_split_across_lines_leaves_none_of_its_digits() {
     let out = redact_text_with_budget(text.as_bytes(), 1);
     assert_eq!(out, "a=x\n[REDACTED: rest not checked]");
 }
+
+#[test]
+fn a_cut_just_after_a_card_split_across_lines_leaves_none_of_its_digits() {
+    let mut cap = RedactedCapture::with_cap(24);
+    assert!(cap.push(b"ok\n4111\n1111\n1111\n1111\nx\n"));
+    assert_eq!(cap.finish(true), "ok\n\n[output truncated]");
+    let out = redact_text_with_budget(b"a=x\n4111\n1111\n1111\n1111\nb=y\n", 1);
+    assert_eq!(out, "a=x\n[REDACTED: rest not checked]");
+}
