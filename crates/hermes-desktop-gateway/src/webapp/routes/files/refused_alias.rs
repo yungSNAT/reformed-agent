@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use rustix::fs::{AtFlags, Dir, FileType, OFlags};
 
 use super::fs::{fd_real_path, open_dir_walk, openat, stat_id};
-use super::git_validate::{path_overlaps_refused_mount, MountSnapshot};
+use super::mount_snapshot::{overlay_touches, path_overlaps_refused_mount, MountSnapshot};
 use super::roots::{DevIno, RefusedEntry};
 
 /// The most entries a walk of the refused trees inspects, and how deep it goes, before it fails.
@@ -122,19 +122,21 @@ pub(crate) fn refused_id_sets(
     )
 }
 
-/// Whether an opened folder or file aliases a refused tree: it sits in a mount of part of one, or
-/// it is the regular file whose identity is `file`, found in one or not ruled out of one. A folder
-/// is checked as itself only: a listing shows its own entries, and each is checked again when
-/// opened.
+/// Whether an opened folder or file aliases a refused tree: it sits in a mount of part of one, an
+/// overlay mount covers or lies beneath it or a refused folder, or it is the regular file whose
+/// identity is `file`, found in one or not ruled out of one. A folder is otherwise checked as
+/// itself only: a listing shows its own entries, and each is checked again when opened.
 pub(crate) fn opened_alias_refused(
     fd: BorrowedFd<'_>,
     file: Option<DevIno>,
     refused: &[RefusedEntry],
     mounts: &MountSnapshot,
 ) -> bool {
-    fd_real_path(fd).is_none_or(|real| path_overlaps_refused_mount(&real, false, refused, mounts))
-        || file.is_some_and(|id| {
-            refused_tree_file_ids(refused, Instant::now() + DIRECT_WALK_BUDGET)
-                .is_none_or(|ids| ids.contains(&id))
-        })
+    fd_real_path(fd).is_none_or(|real| {
+        path_overlaps_refused_mount(&real, false, refused, mounts)
+            || overlay_touches(&[real.as_path()], refused, mounts)
+    }) || file.is_some_and(|id| {
+        refused_tree_file_ids(refused, Instant::now() + DIRECT_WALK_BUDGET)
+            .is_none_or(|ids| ids.contains(&id))
+    })
 }

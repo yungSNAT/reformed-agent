@@ -11,12 +11,14 @@ use rustix::fs::{AtFlags, FileType, Mode, OFlags, CWD};
 
 use super::fs::{fd_real_path, stat_id};
 use super::git_mount::{mount_overlaps_refused, overlay_in_play, read_self_mountinfo, MountInfo};
-use super::git_sandbox::resolve_git_binary;
+use super::git_sandbox::{probe_guard, resolve_git_binary, run_git_capped, SandboxedGit};
 use super::git_sandbox_linux::{
-    landlock_abi, ruleset_spec_for_abi, ACCESS_READ_EXEC_FILE, ACCESS_READ_FILE,
+    build_probe_command, landlock_abi, ruleset_spec_for_abi, ACCESS_READ_EXEC_FILE,
+    ACCESS_READ_FILE,
 };
 use super::git_walk::dir_clean_of_refused_files;
 use super::roots::{any_ancestor_refused_id, same_root_prefix, DevIno, RefusedEntry};
+use hermes_core::git::LazyFetchGuard;
 
 /// The Debian multiarch tuple for a Rust `std::env::consts::ARCH` value.
 pub(crate) fn multiarch(arch: &str, little_endian: bool) -> String {
@@ -227,6 +229,7 @@ pub(crate) fn pin_system_path(
         || tree_ids.contains(&stat_id(&st))
         || runtime_path_overlaps_refused(path, &real, stat_id(&st), is_dir, refused)
         || mount_overlaps_refused(&real, is_dir, refused, mountinfo)
+        || overlay_in_play([real.as_path()], refused, mountinfo)
         || (is_dir && !runtime_dir_clean(&fd, refused, tree_ids))
     {
         return None;
@@ -234,33 +237,48 @@ pub(crate) fn pin_system_path(
     Some(Some(fd))
 }
 
-/// Whether git can start sandboxed, checked before any git starts, the version probe included: the
-/// kernel has a Landlock ABI, no refused folder is on overlayfs, and git and every object it loads
-/// pin clear of `refused` and of the files in refused folders, `tree_ids`.
-pub(crate) fn sandbox_ready(refused: &[RefusedEntry], tree_ids: &HashSet<DevIno>) -> Option<()> {
+/// The lazy-fetch guard of a git that can start sandboxed, probed in that sandbox by `deadline`.
+/// Checked before any git starts, the probe included: the kernel has a Landlock ABI, no overlay
+/// covers or lies beneath a refused folder, and git and every object it loads pin and parse clear
+/// of `refused` and of the files in refused folders, `tree_ids`.
+pub(crate) fn sandbox_ready(
+    refused: &[RefusedEntry],
+    tree_ids: &HashSet<DevIno>,
+    deadline: Instant,
+) -> Option<LazyFetchGuard> {
     let mounts = (!refused.is_empty()).then(read_self_mountinfo).flatten();
-    sandbox_ready_with(landlock_abi(), refused, tree_ids, mounts.as_deref())
+    sandbox_ready_with(
+        landlock_abi(),
+        refused,
+        tree_ids,
+        mounts.as_deref(),
+        |cmd, args| run_git_capped(cmd, args, deadline),
+    )
 }
 
-/// [`sandbox_ready`] for the Landlock ABI `abi` and the mount table `mounts`.
+/// [`sandbox_ready`] for the Landlock ABI `abi` and the mount table `mounts`, running each
+/// sandboxed probe with `run`.
 pub(crate) fn sandbox_ready_with(
     abi: i64,
     refused: &[RefusedEntry],
     tree_ids: &HashSet<DevIno>,
     mounts: Option<&[MountInfo]>,
-) -> Option<()> {
+    mut run: impl FnMut(SandboxedGit, &[&str]) -> Option<(bool, Vec<u8>)>,
+) -> Option<LazyFetchGuard> {
     ruleset_spec_for_abi(abi)?;
     if overlay_in_play([], refused, mounts) {
         return None;
     }
     let git_bin = resolve_git_binary()?;
-    runtime_files_with(&git_bin, refused, tree_ids, mounts, read_pinned).map(drop)
+    runtime_files_with(&git_bin, refused, tree_ids, mounts, read_pinned)?;
+    probe_guard(|args| run(build_probe_command(&git_bin, abi, refused, tree_ids)?, args))
 }
 
 /// Each file `git_bin` needs to start, with its access: `/etc/ld.so.cache` and musl's
 /// `/etc/ld-musl-<arch>.path` are read, the loader and every shared object `git_bin` loads are
-/// read and executed. The sandbox grants these files, never a library tree. `None` when `git_bin`
-/// or an object it loads is refused: each is pinned and checked before a byte of it is read.
+/// read and executed. The sandbox grants these files, never a library tree. `None` when one of
+/// them is refused, or `git_bin` or an object it loads is missing, unreadable or not a 64-bit
+/// little-endian ELF: each is pinned and checked before a byte of it is read.
 #[cfg(test)]
 pub(crate) fn runtime_files(
     git_bin: &Path,
@@ -282,30 +300,38 @@ pub(crate) fn runtime_files_with(
     let mut files = vec![(PathBuf::from("/etc/ld.so.cache"), ACCESS_READ_FILE)];
     let mut queue = vec![git_bin.to_path_buf()];
     while let Some(obj) = queue.pop() {
-        let pinned = pin_system_path(&obj, FileType::RegularFile, refused, tree_ids, mounts)?;
-        let Some(deps) = pinned
+        let Some(deps) = pin_system_path(&obj, FileType::RegularFile, refused, tree_ids, mounts)
+            .flatten()
             .and_then(|fd| read(&fd))
             .as_deref()
             .and_then(elf_deps)
         else {
-            static UNREADABLE: Once = Once::new();
-            if obj == git_bin {
-                UNREADABLE.call_once(|| {
-                    let why = format!(
-                        "{} is unreadable or not a 64-bit little-endian ELF, so no library is granted",
-                        git_bin.display()
-                    );
-                    tracing::warn!("{why}");
-                });
-            }
-            continue;
+            static UNUSABLE: Once = Once::new();
+            UNUSABLE.call_once(|| {
+                let why = format!(
+                    "{} is refused, unreadable or not a 64-bit little-endian ELF, so git does not start",
+                    obj.display()
+                );
+                tracing::warn!("{why}");
+            });
+            return None;
         };
-        for dep in object_deps(&obj, deps) {
-            if !files.contains(&dep) {
-                queue.push(dep.0.clone());
-                files.push(dep);
-            }
-        }
+        let new: Vec<(PathBuf, u64)> = object_deps(&obj, deps)
+            .into_iter()
+            .filter(|dep| !files.contains(dep))
+            .collect();
+        let objects = new
+            .iter()
+            .filter(|(_, access)| *access == ACCESS_READ_EXEC_FILE);
+        queue.extend(objects.map(|(path, _)| path.clone()));
+        files.extend(new);
+    }
+    // The read-only files are pinned and checked too, never parsed; a missing one is not granted.
+    let read_only = files
+        .iter()
+        .filter(|(_, access)| *access == ACCESS_READ_FILE);
+    for (path, _) in read_only {
+        pin_system_path(path, FileType::RegularFile, refused, tree_ids, mounts)?;
     }
     Some(files)
 }

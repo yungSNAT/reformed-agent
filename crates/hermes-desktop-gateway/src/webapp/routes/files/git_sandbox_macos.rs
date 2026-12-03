@@ -2,14 +2,18 @@ use std::collections::{BTreeSet, HashSet};
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::Instant;
 
 use rustix::fs::AtFlags;
 
 use super::fs::{open_dir_walk_under, stat_id};
 use super::git::PinnedRepo;
-use super::git_sandbox::{apply_git_isolation, resolve_git_binary, SandboxedGit};
-use super::roots::{DevIno, RefusedEntry};
+use super::git_sandbox::{
+    apply_git_env, apply_git_isolation, probe_guard, resolve_git_binary, resolve_git_candidate,
+    run_git_capped, SandboxedGit,
+};
+use super::roots::{any_ancestor_refused_id, same_root_prefix, DevIno, RefusedEntry};
 use hermes_core::git::{GitRead, LazyFetchGuard};
 
 // `/usr/bin/git` on macOS is an `xcselect` shim that forks and execs Xcode/CommandLineTools `git`,
@@ -59,13 +63,23 @@ pub(crate) fn build_seatbelt_profile(
     common_real: &Path,
     refused: &[RefusedEntry],
 ) -> Option<String> {
+    seatbelt_profile(git_bin, &[top_real, git_real, common_real], refused)
+}
+
+/// The profile granting the toolchain and the folders `repo` read-only, none of them executable,
+/// and denying `refused`. With no folder it is the version probe's profile.
+fn seatbelt_profile(git_bin: &Path, repo: &[&Path], refused: &[RefusedEntry]) -> Option<String> {
     let git_bin_dir = seatbelt_quote(git_bin.parent()?)?;
-    let top_q = seatbelt_quote(top_real)?;
-    let git_q = seatbelt_quote(git_real)?;
-    let common_q = seatbelt_quote(common_real)?;
+    let repo_q = repo
+        .iter()
+        .map(|dir| Some(format!(" (subpath {})", seatbelt_quote(dir)?)))
+        .collect::<Option<String>>()?;
     let mut profile = format!(
-        "{SEATBELT_PROLOGUE}(allow process-exec (subpath \"/usr\") (subpath \"/bin\") (subpath \"/sbin\") (subpath \"/System\") (subpath \"/Library\") (subpath \"/opt/homebrew\") (subpath \"/usr/local\") (subpath \"/Applications/Xcode.app\") (subpath {git_bin_dir}))\n(allow file-map-executable (subpath \"/usr\") (subpath \"/bin\") (subpath \"/sbin\") (subpath \"/System\") (subpath \"/Library\") (subpath \"/opt/homebrew\") (subpath \"/usr/local\") (subpath \"/Applications/Xcode.app\") (subpath {git_bin_dir}))\n(allow file-read* (subpath \"/usr\") (subpath \"/bin\") (subpath \"/sbin\") (subpath \"/System\") (subpath \"/Library\") (subpath \"/opt/homebrew\") (subpath \"/usr/local\") (subpath \"/Applications/Xcode.app\") (subpath \"/private/var/db\") (literal \"/dev/null\") (literal \"/dev/urandom\") (subpath {git_bin_dir}) (subpath {top_q}) (subpath {git_q}) (subpath {common_q}))\n(allow file-write* (literal \"/dev/null\"))\n(deny process-exec (subpath {top_q}) (subpath {git_q}) (subpath {common_q}))\n"
+        "{SEATBELT_PROLOGUE}(allow process-exec (subpath \"/usr\") (subpath \"/bin\") (subpath \"/sbin\") (subpath \"/System\") (subpath \"/Library\") (subpath \"/opt/homebrew\") (subpath \"/usr/local\") (subpath \"/Applications/Xcode.app\") (subpath {git_bin_dir}))\n(allow file-map-executable (subpath \"/usr\") (subpath \"/bin\") (subpath \"/sbin\") (subpath \"/System\") (subpath \"/Library\") (subpath \"/opt/homebrew\") (subpath \"/usr/local\") (subpath \"/Applications/Xcode.app\") (subpath {git_bin_dir}))\n(allow file-read* (subpath \"/usr\") (subpath \"/bin\") (subpath \"/sbin\") (subpath \"/System\") (subpath \"/Library\") (subpath \"/opt/homebrew\") (subpath \"/usr/local\") (subpath \"/Applications/Xcode.app\") (subpath \"/private/var/db\") (literal \"/dev/null\") (literal \"/dev/urandom\") (subpath {git_bin_dir}){repo_q})\n(allow file-write* (literal \"/dev/null\"))\n"
     );
+    if !repo.is_empty() {
+        profile.push_str(&format!("(deny process-exec{repo_q})\n"));
+    }
     append_seatbelt_denies(&mut profile, refused)?;
     Some(profile)
 }
@@ -112,11 +126,51 @@ fn verify_macos_dirs(
 
 const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 
-/// Whether git can start under Seatbelt, checked before any git starts, the version probe
-/// included. Runtime objects are not pinned here: the profile grants the toolchain prefixes and
-/// denies the refused folders by path, so `_refused` and `_tree_ids` are not consulted.
-pub(crate) fn sandbox_ready(_refused: &[RefusedEntry], _tree_ids: &HashSet<DevIno>) -> Option<()> {
-    (Path::new(SANDBOX_EXEC).is_file() && resolve_git_binary().is_some()).then_some(())
+/// Whether git as found on `PATH` (`candidate`) or as run (`canonical`) is refused: by path, by a
+/// refused ancestor, or by identity, a refused folder's or that of a file in one (`tree_ids`).
+pub(crate) fn git_refused(
+    candidate: &Path,
+    canonical: &Path,
+    refused: &[RefusedEntry],
+    tree_ids: &HashSet<DevIno>,
+) -> bool {
+    let Ok(st) = rustix::fs::stat(canonical) else {
+        return true;
+    };
+    let id = stat_id(&st);
+    tree_ids.contains(&id)
+        || [candidate, canonical].into_iter().any(|path| {
+            any_ancestor_refused_id(path, None, refused)
+                || refused.iter().any(|r| {
+                    r.dev_ino == Some(id) || same_root_prefix(path, &r.path, r.case_insensitive)
+                })
+        })
+}
+
+/// The lazy-fetch guard of a git that can start under Seatbelt clear of `refused` and `tree_ids`,
+/// probed by `deadline` under the profile repository commands get, with no repository folder.
+/// Runtime objects are not pinned: the profile grants the toolchain prefixes and denies the
+/// refused folders by path.
+pub(crate) fn sandbox_ready(
+    refused: &[RefusedEntry],
+    tree_ids: &HashSet<DevIno>,
+    deadline: Instant,
+) -> Option<LazyFetchGuard> {
+    let sandbox_exec = Path::new(SANDBOX_EXEC);
+    let (candidate, git_bin) = resolve_git_candidate()?;
+    if !sandbox_exec.is_file() || git_refused(&candidate, &git_bin, refused, tree_ids) {
+        return None;
+    }
+    let profile = seatbelt_profile(&git_bin, &[], refused)?;
+    probe_guard(|args| {
+        let mut cmd = Command::new(sandbox_exec);
+        cmd.arg("-p")
+            .arg(&profile)
+            .arg(&git_bin)
+            .stdin(Stdio::null());
+        apply_git_env(&mut cmd, &BTreeSet::new());
+        run_git_capped(SandboxedGit { cmd, _guard: None }, args, deadline)
+    })
 }
 
 pub(crate) fn build_sandboxed_command(

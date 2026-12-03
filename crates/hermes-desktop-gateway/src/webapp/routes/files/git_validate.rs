@@ -15,6 +15,9 @@ use super::fs::{
 };
 use super::git_config::CONFIG_MAX_BYTES;
 use super::git_walk::validate_git_metadata_until;
+pub(crate) use super::mount_snapshot::{
+    load_mount_snapshot, path_overlaps_refused_mount, MountSnapshot,
+};
 use super::roots::{
     blocked_entry, is_refused_dev_ino, relative_under_pinned, resolve, DevIno, Refusal,
     RefusedEntry, Resolved, Roots,
@@ -67,7 +70,23 @@ pub(crate) fn read_regular_fd(
     {
         return None;
     }
+    #[cfg(test)]
+    READS.with_borrow_mut(|reads| reads.push(stat_id(&st)));
     read_capped(std::fs::File::from(fd), max_bytes).ok()
+}
+
+#[cfg(test)]
+thread_local! {
+    static READS: std::cell::RefCell<Vec<DevIno>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Runs `f` and returns, with its result, the identity of each file [`read_regular_fd`] read on
+/// this thread meanwhile.
+#[cfg(test)]
+pub(crate) fn reads_during<R>(f: impl FnOnce() -> R) -> (R, Vec<DevIno>) {
+    READS.with_borrow_mut(Vec::clear);
+    let out = f();
+    (out, READS.with_borrow_mut(std::mem::take))
 }
 
 fn check_ancestor_dir(
@@ -93,39 +112,15 @@ fn check_ancestor_dir(
     Some(cur_real)
 }
 
-#[cfg(target_os = "linux")]
-pub(crate) type MountSnapshot = Option<Vec<super::git_mount::MountInfo>>;
-#[cfg(not(target_os = "linux"))]
-pub(crate) type MountSnapshot = ();
-
-pub(crate) fn load_mount_snapshot(refused: &[RefusedEntry]) -> MountSnapshot {
-    #[cfg(target_os = "linux")]
-    {
-        (!refused.is_empty())
-            .then(super::git_mount::read_self_mountinfo)
-            .flatten()
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = refused;
-    }
-}
-
-pub(crate) fn path_overlaps_refused_mount(
-    path: &Path,
-    is_dir: bool,
-    refused: &[RefusedEntry],
-    mounts: &MountSnapshot,
-) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        super::git_mount::mount_overlaps_refused(path, is_dir, refused, mounts.as_deref())
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (path, is_dir, refused, mounts);
-        false
-    }
+/// What discovery checks the repository against.
+pub(crate) struct Discovery<'a> {
+    pub(crate) dir: &'a RepoDir,
+    pub(crate) refused: &'a [RefusedEntry],
+    /// The regular files in the refused folders, refused as metadata.
+    pub(crate) tree_ids: &'a HashSet<DevIno>,
+    pub(crate) has_no_lazy_fetch: bool,
+    pub(crate) deadline: Instant,
+    pub(crate) mounts: &'a MountSnapshot,
 }
 
 /// Discovers and validates the enclosing repository in pure Rust without invoking `git`, walking
@@ -155,6 +150,7 @@ pub(crate) fn discover_repo_until(
 }
 
 /// Discovery with `tree_ids`, the regular files in the refused folders, refused as metadata.
+#[cfg(test)]
 pub(crate) fn discover_repo_until_with(
     dir: &RepoDir,
     refused: &[RefusedEntry],
@@ -163,17 +159,18 @@ pub(crate) fn discover_repo_until_with(
     deadline: Instant,
 ) -> Option<DiscoveredRepo> {
     let mounts = load_mount_snapshot(refused);
-    discover_repo_with_mounts(dir, refused, tree_ids, has_no_lazy_fetch, deadline, &mounts)
+    discover_repo_with_mounts(&Discovery {
+        dir,
+        refused,
+        tree_ids,
+        has_no_lazy_fetch,
+        deadline,
+        mounts: &mounts,
+    })
 }
 
-pub(crate) fn discover_repo_with_mounts(
-    dir: &RepoDir,
-    refused: &[RefusedEntry],
-    tree_ids: &HashSet<DevIno>,
-    has_no_lazy_fetch: bool,
-    deadline: Instant,
-    mounts: &MountSnapshot,
-) -> Option<DiscoveredRepo> {
+pub(crate) fn discover_repo_with_mounts(ctx: &Discovery<'_>) -> Option<DiscoveredRepo> {
+    let (dir, deadline) = (ctx.dir, ctx.deadline);
     let root_id = stat_id(&rustix::fs::fstat(&*dir.resolved.root_fd).ok()?);
     let max_steps = dir.resolved.rel.components().count();
     let mut cur_fd = openat(&dir.fd, OsStr::new("."), OFlags::RDONLY | OFlags::DIRECTORY).ok()?;
@@ -182,7 +179,8 @@ pub(crate) fn discover_repo_with_mounts(
         if Instant::now() >= deadline {
             return None;
         }
-        let cur_real = check_ancestor_dir(&cur_fd, dir, root_id, step == max_steps, refused)?;
+        let at_root = step == max_steps;
+        let cur_real = check_ancestor_dir(&cur_fd, dir, root_id, at_root, ctx.refused)?;
         match rustix::fs::statat(&cur_fd, ".git", AtFlags::SYMLINK_NOFOLLOW) {
             Err(rustix::io::Errno::NOENT) if step < max_steps => {
                 cur_fd = openat(
@@ -194,19 +192,7 @@ pub(crate) fn discover_repo_with_mounts(
                 step += 1;
             }
             Err(_) => return None,
-            Ok(dot_git_st) => {
-                return open_found_repo(
-                    cur_fd,
-                    cur_real,
-                    dot_git_st,
-                    dir,
-                    refused,
-                    tree_ids,
-                    has_no_lazy_fetch,
-                    deadline,
-                    mounts,
-                );
-            }
+            Ok(dot_git_st) => return open_found_repo(cur_fd, cur_real, dot_git_st, ctx),
         }
     }
 }
@@ -289,21 +275,16 @@ fn open_dot_git_entry(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn open_found_repo(
     top_fd: OwnedFd,
     top: PathBuf,
     dot_git_st: Stat,
-    dir: &RepoDir,
-    refused: &[RefusedEntry],
-    tree_ids: &HashSet<DevIno>,
-    has_no_lazy_fetch: bool,
-    deadline: Instant,
-    mounts: &MountSnapshot,
+    ctx: &Discovery<'_>,
 ) -> Option<DiscoveredRepo> {
+    let (dir, refused, mounts) = (ctx.dir, ctx.refused, ctx.mounts);
     let mut refused_ids: Vec<DevIno> = dir.resolved.refused_ids.iter().copied().collect();
     refused_ids.extend(refused.iter().filter_map(|r| r.dev_ino));
-    refused_ids.extend(tree_ids);
+    refused_ids.extend(ctx.tree_ids);
     if is_refused_dev_ino(stat_id(&dot_git_st), &refused_ids) {
         return None;
     }
@@ -327,9 +308,9 @@ fn open_found_repo(
     validate_git_metadata_until(
         &git_dir_fd,
         &common_dir_fd,
-        has_no_lazy_fetch,
+        ctx.has_no_lazy_fetch,
         &refused_ids,
-        deadline,
+        ctx.deadline,
     )?;
     Some(DiscoveredRepo {
         top,

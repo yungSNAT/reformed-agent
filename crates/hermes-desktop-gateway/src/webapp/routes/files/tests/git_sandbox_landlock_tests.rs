@@ -10,6 +10,14 @@ use super::super::git_sandbox_linux::{
 use super::super::roots::RefusedEntry;
 use super::{at, commit_all, roots, run, tree};
 
+/// The smallest image `elf_deps` parses: an ELF64 header with no program headers, so a stand-in
+/// git that loads nothing.
+fn minimal_elf() -> [u8; 64] {
+    let mut img = [0u8; 64];
+    img[..6].copy_from_slice(b"\x7fELF\x02\x01");
+    img
+}
+
 #[test]
 fn linux_landlock_ruleset_handles_invalid_access_libexec_and_worktrees() {
     let t = tree();
@@ -34,7 +42,7 @@ fn linux_landlock_ruleset_handles_invalid_access_libexec_and_worktrees() {
     let fake_bin = fake_prefix.join("bin/git");
     std::fs::create_dir_all(fake_prefix.join("bin")).unwrap();
     std::fs::create_dir_all(fake_prefix.join("libexec/git-core")).unwrap();
-    std::fs::write(&fake_bin, "#!/bin/sh\n").unwrap();
+    std::fs::write(&fake_bin, minimal_elf()).unwrap();
     for abi in 1..=landlock_abi().min(4) {
         assert!(
             create_ruleset_for_abi(&fake_bin, &pinned, abi, &r.refused).is_some(),
@@ -65,7 +73,7 @@ fn linux_allow_runtime_paths_covers_errors() {
     let dir = repo_dir(&at(&t, "proj"), &r, Some(&t.root)).unwrap();
     let pinned = open_repo(&dir, &r.refused).unwrap();
     let fake_bin = t.root.join("git");
-    std::fs::write(&fake_bin, "#!/bin/sh\n").unwrap();
+    std::fs::write(&fake_bin, minimal_elf()).unwrap();
     let ruleset = create_ruleset_with_access(&fake_bin, &pinned, LANDLOCK_HANDLED_FS_V1)
         .expect("landlock v1");
     let dev_null_fd: std::os::fd::OwnedFd = std::fs::File::open("/dev/null").unwrap().into();

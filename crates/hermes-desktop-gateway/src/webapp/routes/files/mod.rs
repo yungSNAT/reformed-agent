@@ -41,11 +41,15 @@
 //!   ruled out of it by a bounded walk, is refused whatever its link count, and git refuses to
 //!   start when its metadata, work tree or runtime objects hold one. Linux `/proc/self/mountinfo`
 //!   mount-alias isolation applies to every route;
-//! - a configuration the sandbox cannot enforce is refused, not assumed: no git starts, the
-//!   version probe included, without a usable Landlock ABI (Seatbelt's `sandbox-exec` on macOS) and
-//!   git runtime objects pinned clear of the refused trees; git is refused when the repository or a
-//!   refused folder is on overlayfs, whose layers Landlock treats as separate hierarchies; and a
-//!   refused folder that exists but cannot be walked refuses every regular file and git;
+//! - a configuration the sandbox cannot enforce is refused, not assumed: no git starts without a
+//!   usable Landlock ABI (Seatbelt's `sandbox-exec` on macOS) and git and every runtime object it
+//!   loads, the loader cache included, pinned, parsed and clear of the refused trees (on macOS, git
+//!   by path and identity); the version probe runs only inside that applied sandbox, with no
+//!   repository folder granted; an overlay mount that covers or lies beneath the root, the
+//!   repository folders, a refused folder, a runtime object or a served path refuses it before any
+//!   read, as overlayfs layers are separate hierarchies to Landlock with their own file
+//!   identities, and an unreadable mount table refuses too; and a refused folder that exists but
+//!   cannot be walked refuses every regular file and git;
 //! - limitations: deadlines and timeouts are cooperative bounds around synchronous filesystem and
 //!   subprocess operations rather than hard kernel wall-clock timers. Pathname- and
 //!   root-descriptor confinement cannot prevent access through a pre-existing hard link to an
@@ -87,6 +91,7 @@ mod git_sandbox_macos;
 mod git_untracked;
 mod git_validate;
 mod git_walk;
+mod mount_snapshot;
 mod refused_alias;
 mod roots;
 mod roots_case;

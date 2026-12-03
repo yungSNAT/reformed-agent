@@ -2,14 +2,16 @@ use std::collections::{BTreeSet, HashSet};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use rustix::fs::FileType;
 
 use super::fs::stat_id;
 use super::git::PinnedRepo;
 use super::git_mount::{mount_overlaps_refused, overlay_in_play, read_self_mountinfo, MountInfo};
-use super::git_sandbox::{apply_git_isolation, resolve_git_binary, syscall_ok, SandboxedGit};
+use super::git_sandbox::{
+    apply_git_env, apply_git_isolation, resolve_git_binary, syscall_ok, SandboxedGit,
+};
 use super::git_sandbox_elf::{pin_system_path, read_pinned, runtime_files_with};
 use super::roots::{same_root_prefix, DevIno, RefusedEntry};
 use hermes_core::git::{GitRead, LazyFetchGuard};
@@ -312,6 +314,15 @@ pub(crate) fn create_ruleset_with_access(
     fill_ruleset(ruleset, git_bin, repo, handled_access_fs, &[])
 }
 
+/// The highest ruleset up to `max_abi` the kernel can create, with its handled file accesses.
+fn new_ruleset_for_abi(max_abi: i64) -> Option<(OwnedFd, u64)> {
+    [4, 3, 2, 1]
+        .into_iter()
+        .filter(|&v| v <= max_abi)
+        .filter_map(ruleset_spec_for_abi)
+        .find_map(|(fs, net, sz)| Some((new_ruleset(fs, net, sz)?, fs)))
+}
+
 /// Falls back to a lower ABI only when the kernel cannot create the ruleset: any later refusal
 /// refuses, so a ruleset never silently loses its network rules.
 pub(crate) fn create_ruleset_for_abi(
@@ -320,11 +331,7 @@ pub(crate) fn create_ruleset_for_abi(
     max_abi: i64,
     refused: &[RefusedEntry],
 ) -> Option<(OwnedFd, u64)> {
-    let (ruleset, fs) = [4, 3, 2, 1]
-        .into_iter()
-        .filter(|&v| v <= max_abi)
-        .filter_map(ruleset_spec_for_abi)
-        .find_map(|(fs, net, sz)| Some((new_ruleset(fs, net, sz)?, fs)))?;
+    let (ruleset, fs) = new_ruleset_for_abi(max_abi)?;
     fill_ruleset(ruleset, git_bin, repo, fs, refused).map(|fd| (fd, fs))
 }
 
@@ -379,6 +386,16 @@ pub(crate) fn apply_landlock_child_fds(
             syscall_ok(libc::fcntl(fd, libc::F_SETFD, 0 as libc::c_int) != -1)?;
         }
         syscall_ok(libc::fchdir(top_raw) != -1)?;
+    }
+    restrict_self(ruleset_raw)
+}
+
+/// Applies the ruleset `ruleset_raw` to the calling process. An error leaves the process
+/// unconfined, so a pre-exec caller fails the spawn and nothing runs.
+fn restrict_self(ruleset_raw: libc::c_int) -> std::io::Result<()> {
+    // SAFETY: performs only async-signal-safe syscalls on an integer descriptor.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    unsafe {
         syscall_ok(libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0)?;
         let rc = libc::syscall(
             libc::SYS_landlock_restrict_self,
@@ -403,6 +420,37 @@ fn attach_linux_pre_exec(
     unsafe {
         cmd.pre_exec(move || apply_landlock_child_fds(top_raw, git_raw, common_raw, ruleset_raw));
     }
+}
+
+/// `git_bin` confined by `ruleset`, with the cleared environment repository commands get: the
+/// version probe's command. Nothing runs unless the ruleset applies.
+pub(crate) fn probe_command(git_bin: &Path, ruleset: OwnedFd) -> SandboxedGit {
+    let mut cmd = Command::new(git_bin);
+    apply_git_env(&mut cmd, &BTreeSet::new());
+    cmd.stdin(Stdio::null());
+    let ruleset_raw = ruleset.as_raw_fd();
+    // SAFETY: runs post-fork before exec; `restrict_self` runs async-signal-safe syscalls.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    unsafe {
+        cmd.pre_exec(move || restrict_self(ruleset_raw));
+    }
+    SandboxedGit {
+        cmd,
+        _guard: Some(ruleset),
+    }
+}
+
+/// The version probe sandboxed as repository commands are, with the same runtime grants up to
+/// `max_abi` and no repository folder.
+pub(crate) fn build_probe_command(
+    git_bin: &Path,
+    max_abi: i64,
+    refused: &[RefusedEntry],
+    tree_ids: &HashSet<DevIno>,
+) -> Option<SandboxedGit> {
+    let (ruleset, fs) = new_ruleset_for_abi(max_abi)?;
+    allow_runtime_paths(&ruleset, git_bin, fs, refused, tree_ids)?;
+    Some(probe_command(git_bin, ruleset))
 }
 
 pub(crate) fn build_sandboxed_command(

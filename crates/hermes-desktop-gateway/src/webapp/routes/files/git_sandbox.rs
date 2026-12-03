@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use hermes_core::git::{lazy_fetch_guard, GitRead, LazyFetchGuard};
+use hermes_core::git::{GitRead, LazyFetchGuard};
 use hermes_core::subprocess::CommandNoWindowExt;
 
 const ALLOWED_ENV: [&str; 8] = [
@@ -39,19 +39,32 @@ impl DerefMut for SandboxedGit {
     }
 }
 
-pub(crate) fn resolve_git_binary_in(path_env: &OsStr) -> Option<PathBuf> {
+/// The first executable `git` on `path_env`, as found there and canonicalized.
+fn resolve_git_candidate_in(path_env: &OsStr) -> Option<(PathBuf, PathBuf)> {
     std::env::split_paths(path_env)
         .map(|dir| dir.join("git"))
         .filter(|cand| {
             std::fs::metadata(cand)
                 .is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111 != 0))
         })
-        .find_map(|cand| std::fs::canonicalize(cand).ok())
+        .find_map(|cand| {
+            let canonical = std::fs::canonicalize(&cand).ok()?;
+            Some((cand, canonical))
+        })
+}
+
+pub(crate) fn resolve_git_binary_in(path_env: &OsStr) -> Option<PathBuf> {
+    resolve_git_candidate_in(path_env).map(|(_, canonical)| canonical)
+}
+
+/// The git on `PATH`, as found there and canonicalized: only the canonical path is run.
+#[cfg(target_vendor = "apple")]
+pub(crate) fn resolve_git_candidate() -> Option<(PathBuf, PathBuf)> {
+    resolve_git_candidate_in(&std::env::var_os("PATH")?)
 }
 
 pub(crate) fn resolve_git_binary() -> Option<PathBuf> {
-    let path_env = std::env::var_os("PATH")?;
-    resolve_git_binary_in(&path_env)
+    resolve_git_binary_in(&std::env::var_os("PATH")?)
 }
 
 fn read_guards(read: GitRead) -> &'static [&'static str] {
@@ -66,7 +79,7 @@ fn read_guards(read: GitRead) -> &'static [&'static str] {
     }
 }
 
-fn apply_git_env(cmd: &mut Command, drivers: &BTreeSet<String>) {
+pub(crate) fn apply_git_env(cmd: &mut Command, drivers: &BTreeSet<String>) {
     let preserved: Vec<(OsString, OsString)> = std::env::vars_os()
         .filter(|(k, _)| {
             k.to_str()
@@ -192,12 +205,26 @@ pub(crate) fn build_sandboxed_command(
 pub(crate) fn sandbox_ready(
     _refused: &[super::roots::RefusedEntry],
     _tree_ids: &std::collections::HashSet<super::roots::DevIno>,
-) -> Option<()> {
+    _deadline: Instant,
+) -> Option<LazyFetchGuard> {
     None
 }
 
-pub(crate) fn lazy_fetch_mode() -> Option<LazyFetchGuard> {
-    lazy_fetch_guard()
+/// The lazy-fetch guard git supports, from `git --no-lazy-fetch version`, then `git version`,
+/// each run by `run`, which runs git sandboxed. `None` for a git before 2.39.1 (see
+/// `is_git_2_39_1_or_later`) or one that cannot run.
+#[cfg(any(target_os = "linux", target_vendor = "apple"))]
+pub(crate) fn probe_guard(
+    mut run: impl FnMut(&[&str]) -> Option<(bool, Vec<u8>)>,
+) -> Option<LazyFetchGuard> {
+    if run(&["--no-lazy-fetch", "version"]).is_some_and(|(ok, _)| ok) {
+        return Some(LazyFetchGuard::Flag);
+    }
+    let (true, out) = run(&["version"])? else {
+        return None;
+    };
+    hermes_core::git::is_git_2_39_1_or_later(&String::from_utf8_lossy(&out))
+        .then_some(LazyFetchGuard::NoPromisorRemote)
 }
 
 pub(crate) struct ChildGroup {

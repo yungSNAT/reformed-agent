@@ -50,7 +50,7 @@ mod linux_r5_tests {
     use super::super::super::git_sandbox_linux::{
         allow_system_path_with, create_ruleset_for_abi, landlock_abi,
     };
-    use super::super::super::git_validate::{discover_repo_with_mounts, MountSnapshot};
+    use super::super::super::git_validate::{discover_repo_with_mounts, Discovery, MountSnapshot};
     use super::super::super::git_walk::dir_clean_of_refused_files;
     use super::super::super::roots::RefusedEntry;
     use super::super::{at, roots, tree};
@@ -298,7 +298,15 @@ mod linux_r5_tests {
         let dl = Instant::now() + Duration::from_secs(5);
         let none = HashSet::new();
         let discover = |dir: &RepoDir, mounts: &MountSnapshot| {
-            discover_repo_with_mounts(dir, &r.refused, &none, false, dl, mounts).is_some()
+            let ctx = Discovery {
+                dir,
+                refused: &r.refused,
+                tree_ids: &none,
+                has_no_lazy_fetch: false,
+                deadline: dl,
+                mounts,
+            };
+            discover_repo_with_mounts(&ctx).is_some()
         };
         assert!(!discover(&dir, &None));
 

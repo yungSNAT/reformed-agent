@@ -218,10 +218,10 @@ pub(crate) fn mount_overlaps_refused(
         })
 }
 
-/// Whether one of `paths` or a refused folder sits on overlayfs. Landlock treats an overlay's
-/// layers as separate hierarchies, and its file identities differ between layers, so neither the
-/// sandbox nor the alias checks can be relied on there. `true` when `mountinfo` cannot say; `false`
-/// when nothing is refused.
+/// Whether an overlay mount covers, or lies beneath, one of `paths` or a refused folder. Landlock
+/// treats an overlay's layers as separate hierarchies, and its file identities differ between
+/// layers, so neither the sandbox nor the alias checks can be relied on there. `true` when
+/// `mountinfo` cannot say; `false` when nothing is refused.
 pub(crate) fn overlay_in_play<'a>(
     paths: impl IntoIterator<Item = &'a Path>,
     refused: &'a [RefusedEntry],
@@ -236,5 +236,8 @@ pub(crate) fn overlay_in_play<'a>(
     let refused_paths = refused.iter().map(|r| r.path.as_path());
     paths.into_iter().chain(refused_paths).any(|path| {
         longest_covering_mount(path, mounts, false).is_none_or(|m| m.fstype == "overlay")
+            || mounts
+                .iter()
+                .any(|m| m.fstype == "overlay" && m.mount_point.starts_with(path))
     })
 }

@@ -18,10 +18,10 @@ fn runtime_files_are_the_loader_and_git_libraries_only() {
         }),
         "{files:?}"
     );
-    let cache_only = Some(vec![(PathBuf::from("/etc/ld.so.cache"), ACCESS_READ_FILE)]);
+    // A git that is missing starts nothing.
     assert_eq!(
         runtime_files(std::path::Path::new("/nonexistent"), &[], None),
-        cache_only
+        None
     );
 
     assert!(elf_deps(b"#!/bin/sh").is_none());
@@ -112,8 +112,10 @@ fn runtime_files_resolve_runpath_and_skip_unsafe_or_missing_names() {
     let t = tree();
     let lib_dir = t.outside.join("rt");
     std::fs::create_dir_all(&lib_dir).unwrap();
-    // Not an ELF: granted, then skipped without a closure of its own.
-    std::fs::write(lib_dir.join("libfake.so"), "not an ELF").unwrap();
+    // An ELF header with no program headers: a library that loads nothing more.
+    let mut no_deps = vec![0u8; 64];
+    no_deps[..6].copy_from_slice(b"\x7fELF\x02\x01");
+    std::fs::write(lib_dir.join("libfake.so"), no_deps).unwrap();
     std::fs::write(lib_dir.join("escape.so"), "").unwrap();
     let runpath = format!("$ORIGIN/lib:relative:{}", lib_dir.display());
     let bin = t.outside.join("git");
@@ -154,6 +156,9 @@ fn runtime_files_resolve_runpath_and_skip_unsafe_or_missing_names() {
     let musl_path = PathBuf::from("/etc/ld-musl-x86_64.path");
     let musl_path_read = (musl_path.clone(), ACCESS_READ_FILE);
     assert_eq!(files.contains(&musl_path_read), musl_path.is_file());
+    // A library that is not an ELF refuses them all.
+    std::fs::write(lib_dir.join("libfake.so"), "not an ELF").unwrap();
+    assert_eq!(runtime_files(&bin, &[], None), None);
 
     // A loader that is a directory or a relative path is never granted.
     for interp in [lib_dir.to_str().unwrap(), "Cargo.toml"] {

@@ -22,7 +22,7 @@ pub(crate) use super::git_parse::{
 };
 #[cfg(test)]
 use super::git_sandbox::SandboxedGit;
-use super::git_sandbox::{build_sandboxed_command, lazy_fetch_mode, run_git_capped, sandbox_ready};
+use super::git_sandbox::{build_sandboxed_command, run_git_capped, sandbox_ready};
 pub(crate) use super::git_untracked::sum_untracked_until;
 #[cfg(test)]
 pub(crate) use super::git_untracked::{
@@ -30,10 +30,12 @@ pub(crate) use super::git_untracked::{
     UNTRACKED_LINE_MAX_BYTES,
 };
 use super::git_validate::{
-    discover_repo_until_with, read_commondir_bytes, snapshot_metadata_until, MetaDigest,
+    discover_repo_with_mounts, load_mount_snapshot, path_overlaps_refused_mount,
+    read_commondir_bytes, snapshot_metadata_until, Discovery, MetaDigest, MountSnapshot,
 };
 pub(crate) use super::git_validate::{open_repo_dir, repo_dir, RepoDir};
 use super::git_walk::{validate_git_metadata_until, worktree_clean_of_refused_files};
+use super::mount_snapshot::overlay_touches;
 use super::refused_alias::{refused_id_sets, refused_tree_file_ids};
 use super::roots::{
     any_ancestor_refused_id, blocked_entry, is_refused_dev_ino, refresh_refused,
@@ -135,14 +137,15 @@ impl PinnedRepo {
     }
 
     pub(crate) fn verified_dirs(&self, refused: &[RefusedEntry]) -> Option<VerifiedRepoDirs> {
-        let mounts = super::git_validate::load_mount_snapshot(refused);
-        self.verified_dirs_with(refused, &mounts)
+        self.verified_dirs_with(refused, &load_mount_snapshot(refused))
     }
 
+    /// The repository folders, each still inside the root and clear of the refused folders, their
+    /// mounts and any overlay mount, checked before git or a snapshot reads them.
     pub(crate) fn verified_dirs_with(
         &self,
         refused: &[RefusedEntry],
-        mounts: &super::git_validate::MountSnapshot,
+        mounts: &MountSnapshot,
     ) -> Option<VerifiedRepoDirs> {
         let refused_ids: Vec<DevIno> = refused
             .iter()
@@ -165,10 +168,14 @@ impl PinnedRepo {
                 || is_refused_dev_ino(id, &refused_ids)
                 || blocked_entry(real, refused, self.case_insensitive.then_some(true))
                 || any_ancestor_refused_id(real, None, refused)
-                || super::git_validate::path_overlaps_refused_mount(real, true, refused, mounts)
+                || path_overlaps_refused_mount(real, true, refused, mounts)
             {
                 return None;
             }
+        }
+        let paths = [&top_real, &git_real, &common_real].map(PathBuf::as_path);
+        if overlay_touches(&paths, refused, mounts) {
+            return None;
         }
         if !self.commondir_check(&refused_ids).unwrap_or(false) {
             return None;
@@ -311,26 +318,36 @@ pub(crate) fn open_repo_until(
     refused: &[RefusedEntry],
     deadline: Instant,
 ) -> Option<PinnedRepo> {
-    open_repo_with(dir, refused, deadline, sandbox_ready, lazy_fetch_mode)
+    open_repo_with(dir, refused, deadline, sandbox_ready, load_mount_snapshot)
 }
 
-/// [`open_repo_until`] with the sandbox check `ready` and the git version probe `probe`. The
-/// refused folders are walked before any repository metadata is read, and no git starts, the probe
-/// included, unless `ready` finds that git can run sandboxed clear of them.
+/// [`open_repo_until`] with the mount table `mounts` and `ready`, which gives the lazy-fetch guard
+/// of a git it found can run sandboxed clear of the refused folders, probed in that sandbox. No
+/// overlay may cover or lie beneath the root or a refused folder, and the refused folders are
+/// walked, before `ready` runs or any repository metadata is read.
 pub(crate) fn open_repo_with(
     dir: &RepoDir,
     refused: &[RefusedEntry],
     deadline: Instant,
-    ready: impl FnOnce(&[RefusedEntry], &HashSet<DevIno>) -> Option<()>,
-    probe: impl FnOnce() -> Option<LazyFetchGuard>,
+    ready: impl FnOnce(&[RefusedEntry], &HashSet<DevIno>, Instant) -> Option<LazyFetchGuard>,
+    mounts: impl FnOnce(&[RefusedEntry]) -> MountSnapshot,
 ) -> Option<PinnedRepo> {
     deadline.checked_duration_since(Instant::now())?;
     let live_refused = refresh_refused(refused)?;
+    let mounts = mounts(&live_refused);
+    if overlay_touches(&[dir.resolved.root.as_path()], &live_refused, &mounts) {
+        return None;
+    }
     let tree_ids = refused_tree_file_ids(&live_refused, deadline)?;
-    ready(&live_refused, &tree_ids)?;
-    let guard = probe()?;
-    let flag = guard == LazyFetchGuard::Flag;
-    let disc = discover_repo_until_with(dir, &live_refused, &tree_ids, flag, deadline)?;
+    let guard = ready(&live_refused, &tree_ids, deadline)?;
+    let disc = discover_repo_with_mounts(&Discovery {
+        dir,
+        refused: &live_refused,
+        tree_ids: &tree_ids,
+        has_no_lazy_fetch: guard == LazyFetchGuard::Flag,
+        deadline,
+        mounts: &mounts,
+    })?;
     (Instant::now() < deadline).then_some(PinnedRepo {
         root: dir.resolved.root.clone(),
         root_fd: Arc::clone(&dir.resolved.root_fd),

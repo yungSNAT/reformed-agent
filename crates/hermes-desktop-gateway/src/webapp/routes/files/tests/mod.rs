@@ -120,6 +120,7 @@ mod git_sandbox_tests;
 mod git_security_extra_tests;
 mod git_security_r4_tests;
 mod git_security_r5_tests;
+mod git_security_r6_tests;
 mod git_security_tests;
 mod git_tests;
 mod refused_alias_tests;

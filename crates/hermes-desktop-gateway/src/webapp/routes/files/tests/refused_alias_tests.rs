@@ -8,7 +8,7 @@ use axum::http::StatusCode;
 use super::super::data_url;
 use super::super::fs::{stat_id, verify_opened_containment, Opened};
 use super::super::git::{open_repo, repo_dir};
-use super::super::git_validate::discover_repo_until_with;
+use super::super::git_validate::{discover_repo_until_with, reads_during};
 use super::super::refused_alias::refused_tree_file_ids;
 use super::super::roots::{resolve, DevIno, Refusal, RefusedEntry, Roots};
 use super::{at, commit_all, roots, run, tree};
@@ -106,9 +106,20 @@ fn discovery_never_reads_metadata_linked_from_a_refused_tree() {
         };
         // Readable and valid when its identity is not refused, so a refusal is the identity check
         // `read_regular_fd` makes before reading a byte.
-        assert!(discover(&HashSet::new()), "{rel}");
-        assert!(!discover(&tree_ids), "{rel}");
-        assert!(open_repo(&dir, &r.refused).is_none(), "{rel}");
+        let (found, reads) = reads_during(|| discover(&HashSet::new()));
+        assert!(found && reads.contains(&id(&meta)), "{rel}");
+        let (found, reads) = reads_during(|| discover(&tree_ids));
+        assert!(!found, "{rel}");
+        assert!(
+            !reads.contains(&id(&meta)),
+            "{rel}: linked metadata was read"
+        );
+        let (opened, reads) = reads_during(|| open_repo(&dir, &r.refused));
+        assert!(opened.is_none(), "{rel}");
+        assert!(
+            !reads.contains(&id(&meta)),
+            "{rel}: linked metadata was read"
+        );
         std::fs::remove_file(&parked).unwrap();
     }
 }
@@ -204,12 +215,13 @@ mod linux {
     use super::super::super::fs::{open_resolved, stat_id, verify_opened_containment_with};
     use super::super::super::git::{open_repo, open_repo_with, repo_dir};
     use super::super::super::git_mount::{read_self_mountinfo, MountInfo};
-    use super::super::super::git_sandbox::{lazy_fetch_mode, resolve_git_binary};
+    use super::super::super::git_sandbox::resolve_git_binary;
     use super::super::super::git_sandbox_elf::{
         pin_system_path, read_pinned, runtime_files, runtime_files_with, sandbox_ready,
         sandbox_ready_with,
     };
     use super::super::super::git_sandbox_linux::{check_repo_sandbox_isolation_with, landlock_abi};
+    use super::super::super::git_validate::load_mount_snapshot;
     use super::super::super::roots::{resolve, DevIno, Refusal, RefusedEntry};
     use super::super::{at, roots, run, tree};
     use super::id;
@@ -313,10 +325,6 @@ mod linux {
         let dir = repo_dir(&at(&t, "proj"), &r, Some(&t.root)).unwrap();
         let deadline = || Instant::now() + Duration::from_secs(5);
         let probes = Cell::new(0);
-        let probe = || {
-            probes.set(probes.get() + 1);
-            lazy_fetch_mode()
-        };
         let mounts = read_self_mountinfo();
         let refused_git = [RefusedEntry::from_existing(resolve_git_binary().unwrap())];
         for (abi, refused) in [
@@ -324,16 +332,25 @@ mod linux {
             (-1, &r.refused[..]),
             (1, &refused_git[..]),
         ] {
-            let ready = |rf: &[RefusedEntry], ids: &HashSet<DevIno>| {
-                sandbox_ready_with(abi, rf, ids, mounts.as_deref())
+            let ready = |rf: &[RefusedEntry], ids: &HashSet<DevIno>, _: Instant| {
+                sandbox_ready_with(abi, rf, ids, mounts.as_deref(), |_, _| {
+                    probes.set(probes.get() + 1);
+                    None
+                })
             };
-            assert!(open_repo_with(&dir, refused, deadline(), ready, probe).is_none());
+            let opened = open_repo_with(&dir, refused, deadline(), ready, load_mount_snapshot);
+            assert!(opened.is_none());
         }
         assert_eq!(probes.get(), 0);
         if landlock_abi() >= 1 {
-            let opened = open_repo_with(&dir, &r.refused, deadline(), sandbox_ready, probe);
+            let opened = open_repo_with(
+                &dir,
+                &r.refused,
+                deadline(),
+                sandbox_ready,
+                load_mount_snapshot,
+            );
             assert!(opened.is_some());
-            assert_eq!(probes.get(), 1);
         }
     }
 
@@ -351,11 +368,19 @@ mod linux {
             vec![root("overlay")],
             vec![root("ext4"), mount(&t.hermes, dev, "overlay")],
         ];
+        let probes = Cell::new(0);
         let ready = |mounts: &[MountInfo]| {
-            sandbox_ready_with(1, &r.refused, &HashSet::new(), Some(mounts)).is_some()
+            sandbox_ready_with(1, &r.refused, &HashSet::new(), Some(mounts), |_, _| {
+                probes.set(probes.get() + 1);
+                Some((true, Vec::new()))
+            })
+            .is_some()
         };
-        assert!(ready(plain.as_slice()));
         assert!(overlays.iter().all(|mounts| !ready(mounts.as_slice())));
+        assert_eq!(probes.get(), 0);
+        if landlock_abi() >= 1 {
+            assert!(ready(plain.as_slice()));
+        }
         if let Some(pinned) = open_repo(&dir, &r.refused) {
             let isolated = |mounts: &[MountInfo]| {
                 check_repo_sandbox_isolation_with(&pinned, &r.refused, Some(mounts)).is_some()
