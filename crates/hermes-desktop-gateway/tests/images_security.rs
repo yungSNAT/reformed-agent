@@ -201,10 +201,25 @@ fn refused_link_paths(folder: &std::path::Path) -> Vec<String> {
     let unc_dir = folder.join("unc_dir");
     std::os::windows::fs::symlink_dir(r"\\nohost.invalid\share", &unc_dir)
         .expect("a symlink on Windows needs Developer Mode or an elevated shell");
-    let real_dir = folder.join("real");
+    vec![
+        unc_file.display().to_string(),
+        unc_dir.join("a.png").display().to_string(),
+    ]
+}
+
+/// A directory junction to a local folder is followed, as a symlink to one is: its target is
+/// checked like any other and is not a refused path.
+#[cfg(windows)]
+#[tokio::test]
+async fn image_attach_follows_a_junction_to_a_local_folder() {
+    let started = start().await;
+    let mut client = connect(started.addr).await;
+    let session = client.create().await;
+    let folder = tempfile::tempdir().unwrap();
+    let real_dir = folder.path().join("real");
     std::fs::create_dir(&real_dir).unwrap();
     std::fs::write(real_dir.join("shot.png"), png("junction")).unwrap();
-    let junc = folder.join("junc");
+    let junc = folder.path().join("junc");
     let status = std::process::Command::new("cmd")
         .args(["/C", "mklink", "/J"])
         .arg(&junc)
@@ -212,15 +227,14 @@ fn refused_link_paths(folder: &std::path::Path) -> Vec<String> {
         .status()
         .unwrap();
     assert!(status.success(), "mklink /J failed");
-    vec![
-        unc_file.display().to_string(),
-        unc_dir.join("a.png").display().to_string(),
-        junc.join("shot.png").display().to_string(),
-    ]
+    let path = junc.join("shot.png").display().to_string();
+    let params = json!({"session_id": session, "path": path});
+    let reply = client.call(2, "image.attach", params).await;
+    assert_eq!(reply["result"]["attached"], true, "{reply}");
+    assert_eq!(staged_images(started.home.path()).len(), 1);
 }
 
-/// A local symlink or Windows directory junction pointing to a refused path is refused before
-/// following it to its target.
+/// A local symlink pointing to a refused path is refused before following it to its target.
 #[tokio::test]
 async fn image_attach_refuses_links_to_refused_paths() {
     let started = start().await;
