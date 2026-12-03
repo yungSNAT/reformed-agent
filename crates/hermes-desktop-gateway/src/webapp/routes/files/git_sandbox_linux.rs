@@ -3,11 +3,12 @@ use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Once;
 use std::time::{Duration, Instant};
 
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, CWD};
 
-use super::fs::{fd_real_path, open_dir_walk, stat_id};
+use super::fs::{fd_real_path, stat_id};
 use super::git::PinnedRepo;
 use super::git_mount::{mount_overlaps_refused, read_self_mountinfo, MountInfo};
 use super::git_sandbox::{apply_git_isolation, resolve_git_binary, syscall_ok, SandboxedGit};
@@ -19,8 +20,8 @@ const LANDLOCK_CREATE_RULESET_VERSION: libc::c_uint = 1 << 0;
 const LANDLOCK_RULE_PATH_BENEATH: libc::c_uint = 1;
 const LANDLOCK_ACCESS_FS_TRUNCATE: u64 = 1 << 14;
 const ACCESS_READ_EXEC_DIR: u64 = (1 << 0) | (1 << 2) | (1 << 3);
-const ACCESS_READ_EXEC_FILE: u64 = (1 << 0) | (1 << 2);
-const ACCESS_READ_FILE: u64 = 1 << 2;
+pub(crate) const ACCESS_READ_EXEC_FILE: u64 = (1 << 0) | (1 << 2);
+pub(crate) const ACCESS_READ_FILE: u64 = 1 << 2;
 const ACCESS_DEV_NULL: u64 = (1 << 1) | (1 << 2) | LANDLOCK_ACCESS_FS_TRUNCATE;
 const ACCESS_REPO_DIR: u64 = (1 << 2) | (1 << 3);
 pub(crate) const LANDLOCK_HANDLED_FS_V1: u64 = (1 << 13) - 1;
@@ -94,16 +95,12 @@ pub(crate) fn hardlinked_refused_file_ids(refused: &[RefusedEntry]) -> Vec<DevIn
 }
 
 /// Device numbers cannot show that a hard link is out of the tree (overlayfs reports a
-/// directory's and a file's devices differently), so the tree is always walked.
-fn runtime_dir_clean(real: &Path, refused: &[RefusedEntry]) -> bool {
+/// directory's and a file's devices differently), so the pinned tree is walked whenever a
+/// refused file reports more than 1 link. A filesystem that reports 1 for a linked file (some
+/// FUSE ones) is not walked.
+fn runtime_dir_clean(dir_fd: &OwnedFd, refused: &[RefusedEntry]) -> bool {
     let hardlinks = hardlinked_refused_file_ids(refused);
-    if hardlinks.is_empty() {
-        return true;
-    }
-    let Ok(dir_fd) = open_dir_walk(real) else {
-        return false;
-    };
-    dir_clean_of_refused_files(&dir_fd, &hardlinks, Instant::now() + Duration::from_secs(2))
+    dir_clean_of_refused_files(dir_fd, &hardlinks, Instant::now() + Duration::from_secs(2))
 }
 
 pub(crate) fn allow_system_path_with(
@@ -127,7 +124,7 @@ pub(crate) fn allow_system_path_with(
     if file_type != want
         || runtime_path_overlaps_refused(path, &real, stat_id(&st), is_dir, refused)
         || mount_overlaps_refused(&real, is_dir, refused, mountinfo)
-        || (is_dir && !runtime_dir_clean(&real, refused))
+        || (is_dir && !runtime_dir_clean(&fd, refused))
     {
         return None;
     }
@@ -278,19 +275,23 @@ pub(crate) fn musl_path_file(interp: &str) -> Option<PathBuf> {
     Some(PathBuf::from(format!("/etc/ld-musl-{arch}.path")))
 }
 
-/// The loader cache, the loader and every shared object `git_bin` loads: the sandbox grants
-/// these files, never a library tree.
-pub(crate) fn runtime_files(git_bin: &Path) -> Vec<PathBuf> {
-    let mut files = vec![PathBuf::from("/etc/ld.so.cache")];
+/// Each file `git_bin` needs to start, with its access: `/etc/ld.so.cache` and musl's
+/// `/etc/ld-musl-<arch>.path` are read, the loader and every shared object `git_bin` loads are
+/// read and executed. The sandbox grants these files, never a library tree.
+pub(crate) fn runtime_files(git_bin: &Path) -> Vec<(PathBuf, u64)> {
+    let mut files = vec![(PathBuf::from("/etc/ld.so.cache"), ACCESS_READ_FILE)];
     let mut queue = vec![git_bin.to_path_buf()];
     while let Some(obj) = queue.pop() {
         let Some(deps) = std::fs::read(&obj).ok().as_deref().and_then(elf_deps) else {
+            static UNREADABLE: Once = Once::new();
             if obj == git_bin {
-                let why = format!(
-                    "{} is unreadable or not a 64-bit little-endian ELF, so no library is granted",
-                    git_bin.display()
-                );
-                tracing::warn!("{why}");
+                UNREADABLE.call_once(|| {
+                    let why = format!(
+                        "{} is unreadable or not a 64-bit little-endian ELF, so no library is granted",
+                        git_bin.display()
+                    );
+                    tracing::warn!("{why}");
+                });
             }
             continue;
         };
@@ -302,12 +303,15 @@ pub(crate) fn runtime_files(git_bin: &Path) -> Vec<PathBuf> {
             .filter(|name| !name.contains('/'))
             .filter_map(|name| {
                 let lib = dirs.iter().map(|dir| dir.join(&name)).find(|p| p.is_file());
+                static MISSING: Once = Once::new();
                 if lib.is_none() {
-                    let why = format!(
-                        "{name}, needed by {}, was not found: the sandboxed git may not start",
-                        obj.display()
-                    );
-                    tracing::warn!("{why}");
+                    MISSING.call_once(|| {
+                        let why = format!(
+                            "{name}, needed by {}, was not found: the sandboxed git may not start",
+                            obj.display()
+                        );
+                        tracing::warn!("{why}");
+                    });
                 }
                 lib
             });
@@ -315,15 +319,20 @@ pub(crate) fn runtime_files(git_bin: &Path) -> Vec<PathBuf> {
             .interp
             .as_deref()
             .and_then(musl_path_file)
-            .filter(|p| p.is_file());
+            .filter(|p| p.is_file())
+            .map(|p| (p, ACCESS_READ_FILE));
         let interp = deps
             .interp
             .map(PathBuf::from)
             .filter(|p| p.is_absolute() && p.is_file());
-        for dep in interp.into_iter().chain(musl).chain(libs) {
+        let objects = interp.into_iter().chain(libs);
+        for dep in musl
+            .into_iter()
+            .chain(objects.map(|p| (p, ACCESS_READ_EXEC_FILE)))
+        {
             if !files.contains(&dep) {
-                files.push(dep.clone());
-                queue.push(dep);
+                queue.push(dep.0.clone());
+                files.push(dep);
             }
         }
     }
@@ -370,20 +379,19 @@ fn allow_git_bin_paths(
 pub(crate) fn allow_runtime_paths_masked(
     ruleset: &OwnedFd,
     git_bin: &Path,
-    sys_paths: &[PathBuf],
+    sys_paths: &[(PathBuf, u64)],
     dev_null: &Path,
     dev_urandom: &Path,
     fs_mask: u64,
     refused: &[RefusedEntry],
 ) -> Option<()> {
     let mounts = (!refused.is_empty()).then(read_self_mountinfo).flatten();
-    let file_acc = ACCESS_READ_EXEC_FILE & fs_mask;
-    for sys in sys_paths {
+    for (sys, access) in sys_paths {
         allow_system_path_with(
             ruleset,
             sys,
             FileType::RegularFile,
-            file_acc,
+            access & fs_mask,
             refused,
             mounts.as_deref(),
         )?;
@@ -409,7 +417,7 @@ pub(crate) fn allow_runtime_paths_masked(
 pub(crate) fn allow_runtime_paths_with(
     ruleset: &OwnedFd,
     git_bin: &Path,
-    sys_paths: &[PathBuf],
+    sys_paths: &[(PathBuf, u64)],
     dev_null: &Path,
     dev_urandom: &Path,
     refused: &[RefusedEntry],
@@ -469,13 +477,10 @@ pub(crate) fn landlock_abi() -> i64 {
     }
 }
 
-pub(crate) fn create_ruleset_with_spec(
-    git_bin: &Path,
-    repo: &PinnedRepo,
+fn new_ruleset(
     handled_access_fs: u64,
     handled_access_net: u64,
     attr_size: usize,
-    refused: &[RefusedEntry],
 ) -> Option<OwnedFd> {
     let attr = LandlockRulesetAttr {
         handled_access_fs,
@@ -496,7 +501,16 @@ pub(crate) fn create_ruleset_with_spec(
     }
     // SAFETY: `raw` is a newly created descriptor from `landlock_create_ruleset`.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let ruleset = unsafe { OwnedFd::from_raw_fd(raw as libc::c_int) };
+    Some(unsafe { OwnedFd::from_raw_fd(raw as libc::c_int) })
+}
+
+fn fill_ruleset(
+    ruleset: OwnedFd,
+    git_bin: &Path,
+    repo: &PinnedRepo,
+    handled_access_fs: u64,
+    refused: &[RefusedEntry],
+) -> Option<OwnedFd> {
     allow_runtime_paths(&ruleset, git_bin, handled_access_fs, refused)?;
     add_landlock_fd(&ruleset, &repo.top_fd, ACCESS_REPO_DIR)?;
     add_landlock_fd(&ruleset, &repo.git_dir_fd, ACCESS_REPO_DIR)?;
@@ -514,29 +528,24 @@ pub(crate) fn create_ruleset_with_access(
     repo: &PinnedRepo,
     handled_access_fs: u64,
 ) -> Option<OwnedFd> {
-    create_ruleset_with_spec(
-        git_bin,
-        repo,
-        handled_access_fs,
-        0,
-        std::mem::size_of::<u64>(),
-        &[],
-    )
+    let ruleset = new_ruleset(handled_access_fs, 0, std::mem::size_of::<u64>())?;
+    fill_ruleset(ruleset, git_bin, repo, handled_access_fs, &[])
 }
 
+/// Falls back to a lower ABI only when the kernel cannot create the ruleset: any later refusal
+/// refuses, so a ruleset never silently loses its network rules.
 pub(crate) fn create_ruleset_for_abi(
     git_bin: &Path,
     repo: &PinnedRepo,
     max_abi: i64,
     refused: &[RefusedEntry],
 ) -> Option<(OwnedFd, u64)> {
-    [4, 3, 2, 1]
+    let (ruleset, fs) = [4, 3, 2, 1]
         .into_iter()
         .filter(|&v| v <= max_abi)
         .filter_map(ruleset_spec_for_abi)
-        .find_map(|(fs, net, sz)| {
-            create_ruleset_with_spec(git_bin, repo, fs, net, sz, refused).map(|fd| (fd, fs))
-        })
+        .find_map(|(fs, net, sz)| Some((new_ruleset(fs, net, sz)?, fs)))?;
+    fill_ruleset(ruleset, git_bin, repo, fs, refused).map(|fd| (fd, fs))
 }
 
 pub(crate) fn check_repo_sandbox_isolation_with(

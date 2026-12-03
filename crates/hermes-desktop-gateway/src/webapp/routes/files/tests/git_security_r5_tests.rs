@@ -47,7 +47,8 @@ mod linux_r5_tests {
     use super::super::super::git_sandbox::resolve_git_binary;
     use super::super::super::git_sandbox_linux::{
         allow_system_path_with, create_ruleset_for_abi, elf_deps, hardlinked_refused_file_ids,
-        landlock_abi, multiarch, musl_path_file, runtime_files, ElfDeps,
+        landlock_abi, multiarch, musl_path_file, runtime_files, ElfDeps, ACCESS_READ_EXEC_FILE,
+        ACCESS_READ_FILE,
     };
     use super::super::super::git_validate::discover_repo_with_mounts;
     use super::super::super::git_walk::dir_clean_of_refused_files;
@@ -173,14 +174,15 @@ mod linux_r5_tests {
     fn runtime_files_are_the_loader_and_git_libraries_only() {
         let git_bin = resolve_git_binary().unwrap();
         let files = runtime_files(&git_bin);
-        assert!(files.iter().all(|f| !f.is_dir()), "{files:?}");
+        assert!(files.iter().all(|(f, _)| !f.is_dir()), "{files:?}");
+        // Libraries are read and executed, the loader cache only read.
         assert!(
-            files
-                .iter()
-                .any(|f| f.file_name().is_some_and(|n| n == "libc.so.6")),
+            files.iter().any(|(f, access)| {
+                f.file_name().is_some_and(|n| n == "libc.so.6") && *access == ACCESS_READ_EXEC_FILE
+            }),
             "{files:?}"
         );
-        let cache_only = [PathBuf::from("/etc/ld.so.cache")];
+        let cache_only = [(PathBuf::from("/etc/ld.so.cache"), ACCESS_READ_FILE)];
         assert_eq!(
             runtime_files(std::path::Path::new("/nonexistent")),
             cache_only
@@ -295,22 +297,32 @@ mod linux_r5_tests {
         )
         .unwrap();
         let files = runtime_files(&bin);
-        assert!(files.contains(&lib_dir.join("libfake.so")), "{files:?}");
+        let exec = |p: PathBuf| (p, ACCESS_READ_EXEC_FILE);
+        assert!(
+            files.contains(&exec(lib_dir.join("libfake.so"))),
+            "{files:?}"
+        );
         let musl_loader = PathBuf::from(musl_loader);
-        assert_eq!(files.contains(&musl_loader), musl_loader.is_file());
+        assert_eq!(
+            files.contains(&exec(musl_loader.clone())),
+            musl_loader.is_file()
+        );
         for refused in ["/etc/passwd", "escape.so", "libmissing.so.9", "relative"] {
             assert!(
-                !files.iter().any(|f| f.to_string_lossy().contains(refused)),
+                !files
+                    .iter()
+                    .any(|(f, _)| f.to_string_lossy().contains(refused)),
                 "{refused}: {files:?}"
             );
         }
         let musl_path = PathBuf::from("/etc/ld-musl-x86_64.path");
-        assert_eq!(files.contains(&musl_path), musl_path.is_file());
+        let musl_path_read = (musl_path.clone(), ACCESS_READ_FILE);
+        assert_eq!(files.contains(&musl_path_read), musl_path.is_file());
 
         // A loader that is a directory or a relative path is never granted.
         for interp in [lib_dir.to_str().unwrap(), "Cargo.toml"] {
             std::fs::write(&bin, synthetic_elf(interp, &[])).unwrap();
-            let cache_only = [PathBuf::from("/etc/ld.so.cache")];
+            let cache_only = [(PathBuf::from("/etc/ld.so.cache"), ACCESS_READ_FILE)];
             assert_eq!(runtime_files(&bin), cache_only, "{interp}");
         }
     }
