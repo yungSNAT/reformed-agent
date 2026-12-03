@@ -140,7 +140,9 @@ pub(crate) fn allow_system_path_with(
     let st = rustix::fs::fstat(&fd).ok()?;
     let is_dir = FileType::from_raw_mode(st.st_mode) == FileType::Directory;
     let real = fd_real_path(&fd)?;
-    if runtime_path_overlaps_refused(path, &real, stat_id(&st), is_dir, refused)
+    // A caller that grants files only passes no directory access: a directory is refused.
+    if (is_dir && dir_acc == 0)
+        || runtime_path_overlaps_refused(path, &real, stat_id(&st), is_dir, refused)
         || mount_overlaps_refused(&real, is_dir, refused, mountinfo)
         || (is_dir && !runtime_dir_clean(&real, i128::from(st.st_dev), refused, mountinfo))
     {
@@ -165,15 +167,13 @@ pub(crate) fn allow_system_path(
 /// The Debian multiarch tuple for a Rust `std::env::consts::ARCH` value.
 pub(crate) fn multiarch(arch: &str, little_endian: bool) -> String {
     match (arch, little_endian) {
-        ("x86", _) => "i386-linux-gnu".into(),
-        ("arm", _) => "arm-linux-gnueabihf".into(),
         ("powerpc64", true) => "powerpc64le-linux-gnu".into(),
         _ => format!("{arch}-linux-gnu"),
     }
 }
 
-/// Where an object's `DT_NEEDED` names are looked up, in order: its absolute `DT_RUNPATH` and
-/// `DT_RPATH` entries (`$ORIGIN` ones are skipped), then the default library directories.
+/// Where an object's `DT_NEEDED` names are looked up, in order: its absolute search entries
+/// (`$ORIGIN` ones are skipped), then the default library directories.
 fn lib_dirs(search: &[String]) -> Vec<PathBuf> {
     let tuple = multiarch(std::env::consts::ARCH, cfg!(target_endian = "little"));
     let defaults = [
@@ -217,7 +217,8 @@ pub(crate) struct ElfDeps {
     /// The loader (`PT_INTERP`).
     pub(crate) interp: Option<String>,
     pub(crate) needed: Vec<String>,
-    /// The raw `DT_RUNPATH` and `DT_RPATH` strings.
+    /// The raw `DT_RUNPATH` strings, or the `DT_RPATH` ones when there is no `DT_RUNPATH`, as
+    /// the loader ignores `DT_RPATH` then.
     pub(crate) search: Vec<String>,
 }
 
@@ -266,17 +267,23 @@ pub(crate) fn elf_deps(img: &[u8]) -> Option<ElfDeps> {
         .iter()
         .find(|p| p[0] == PT_LOAD && p[2] <= strtab && strtab - p[2] < p[3])?;
     let base = (strtab - load[2]).checked_add(load[1])?;
-    let strings = |tags: &[u64]| -> Vec<String> {
+    let strings = |tag: u64| -> Vec<String> {
         entries
             .iter()
-            .filter(|e| tags.contains(&e.0))
+            .filter(|e| e.0 == tag)
             .filter_map(|e| cstr(base.checked_add(e.1)?))
             .collect()
     };
+    let runpath = strings(DT_RUNPATH);
+    let search = if runpath.is_empty() {
+        strings(DT_RPATH)
+    } else {
+        runpath
+    };
     Some(ElfDeps {
         interp,
-        needed: strings(&[DT_NEEDED]),
-        search: strings(&[DT_RUNPATH, DT_RPATH]),
+        needed: strings(DT_NEEDED),
+        search,
     })
 }
 
@@ -295,10 +302,11 @@ pub(crate) fn runtime_files(git_bin: &Path) -> Vec<PathBuf> {
     while let Some(obj) = queue.pop() {
         let Some(deps) = std::fs::read(&obj).ok().as_deref().and_then(elf_deps) else {
             if obj == git_bin {
-                tracing::warn!(
-                    "{} is not a 64-bit little-endian ELF, so no library is granted",
+                let why = format!(
+                    "{} is unreadable or not a 64-bit little-endian ELF, so no library is granted",
                     git_bin.display()
                 );
+                tracing::warn!("{why}");
             }
             continue;
         };
@@ -311,10 +319,11 @@ pub(crate) fn runtime_files(git_bin: &Path) -> Vec<PathBuf> {
             .filter_map(|name| {
                 let lib = dirs.iter().map(|dir| dir.join(&name)).find(|p| p.is_file());
                 if lib.is_none() {
-                    tracing::warn!(
+                    let why = format!(
                         "{name}, needed by {}, was not found: the sandboxed git may not start",
                         obj.display()
                     );
+                    tracing::warn!("{why}");
                 }
                 lib
             });
@@ -323,13 +332,11 @@ pub(crate) fn runtime_files(git_bin: &Path) -> Vec<PathBuf> {
             .as_deref()
             .and_then(musl_path_file)
             .filter(|p| p.is_file());
-        for dep in deps
+        let interp = deps
             .interp
             .map(PathBuf::from)
-            .into_iter()
-            .chain(musl)
-            .chain(libs)
-        {
+            .filter(|p| p.is_absolute() && p.is_file());
+        for dep in interp.into_iter().chain(musl).chain(libs) {
             if !files.contains(&dep) {
                 files.push(dep.clone());
                 queue.push(dep);
@@ -372,10 +379,9 @@ pub(crate) fn allow_runtime_paths_masked(
     refused: &[RefusedEntry],
 ) -> Option<()> {
     let mounts = (!refused.is_empty()).then(read_self_mountinfo).flatten();
-    let dir_acc = ACCESS_READ_EXEC_DIR & fs_mask;
     let file_acc = ACCESS_READ_EXEC_FILE & fs_mask;
     for sys in sys_paths {
-        allow_system_path_with(ruleset, sys, dir_acc, file_acc, refused, mounts.as_deref())?;
+        allow_system_path_with(ruleset, sys, 0, file_acc, refused, mounts.as_deref())?;
     }
     allow_git_bin_paths(ruleset, git_bin, fs_mask, refused, mounts.as_deref())?;
     for (dev, access) in [

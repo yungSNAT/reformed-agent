@@ -42,6 +42,7 @@ mod linux_r5_tests {
     use super::super::super::git_mount::{
         mount_overlaps_refused, parse_mountinfo, read_self_mountinfo, MountInfo,
     };
+    use super::super::super::git_sandbox::resolve_git_binary;
     use super::super::super::git_sandbox_linux::{
         allow_system_path_with, create_ruleset_for_abi, elf_deps, hardlinked_refused_file_ids,
         landlock_abi, multiarch, musl_path_file, runtime_files, ElfDeps,
@@ -168,7 +169,8 @@ mod linux_r5_tests {
 
     #[test]
     fn runtime_files_are_the_loader_and_git_libraries_only() {
-        let files = runtime_files(std::path::Path::new("/usr/bin/git"));
+        let git_bin = resolve_git_binary().unwrap();
+        let files = runtime_files(&git_bin);
         assert!(files.iter().all(|f| !f.is_dir()), "{files:?}");
         assert!(
             files
@@ -183,7 +185,7 @@ mod linux_r5_tests {
         );
 
         assert!(elf_deps(b"#!/bin/sh").is_none());
-        let git = std::fs::read("/usr/bin/git").unwrap();
+        let git = std::fs::read(&git_bin).unwrap();
         assert!(elf_deps(&git[..64]).is_none());
         let mut img = vec![0u8; 64 + 56];
         img[..6].copy_from_slice(&[0x7f, b'E', b'L', b'F', 2, 1]);
@@ -243,13 +245,15 @@ mod linux_r5_tests {
         let want = ElfDeps {
             interp: Some("/lib/ld-musl-x86_64.so.1".into()),
             needed: vec!["libz.so.1".into()],
-            search: vec!["$ORIGIN/../lib:/opt/rt".into(), "/opt/old".into()],
+            search: vec!["$ORIGIN/../lib:/opt/rt".into()],
         };
         assert_eq!(elf_deps(&img), Some(want));
+        // DT_RPATH counts only without DT_RUNPATH, as for the loader.
+        let rpath_only = synthetic_elf("/lib/ld.so", &[(15, "/opt/old")]);
+        let search = elf_deps(&rpath_only).unwrap().search;
+        assert_eq!(search, ["/opt/old"]);
 
         assert_eq!(multiarch("x86_64", true), "x86_64-linux-gnu");
-        assert_eq!(multiarch("x86", true), "i386-linux-gnu");
-        assert_eq!(multiarch("arm", true), "arm-linux-gnueabihf");
         assert_eq!(multiarch("powerpc64", true), "powerpc64le-linux-gnu");
         assert_eq!(multiarch("powerpc64", false), "powerpc64-linux-gnu");
         assert_eq!(
@@ -286,7 +290,8 @@ mod linux_r5_tests {
         .unwrap();
         let files = runtime_files(&bin);
         assert!(files.contains(&lib_dir.join("libfake.so")), "{files:?}");
-        assert!(files.contains(&PathBuf::from(musl_loader)), "{files:?}");
+        let musl_loader = PathBuf::from(musl_loader);
+        assert_eq!(files.contains(&musl_loader), musl_loader.is_file());
         for refused in ["/etc/passwd", "escape.so", "libmissing.so.9", "relative"] {
             assert!(
                 !files.iter().any(|f| f.to_string_lossy().contains(refused)),
@@ -295,45 +300,55 @@ mod linux_r5_tests {
         }
         let musl_path = PathBuf::from("/etc/ld-musl-x86_64.path");
         assert_eq!(files.contains(&musl_path), musl_path.is_file());
+
+        // A loader that is a directory or a relative path is never granted.
+        for interp in [lib_dir.to_str().unwrap(), "Cargo.toml"] {
+            std::fs::write(&bin, synthetic_elf(interp, &[])).unwrap();
+            let cache_only = [PathBuf::from("/etc/ld.so.cache")];
+            assert_eq!(runtime_files(&bin), cache_only, "{interp}");
+        }
+    }
+
+    #[test]
+    fn allow_system_path_with_refuses_a_dir_given_no_dir_access() {
+        let fd: std::os::fd::OwnedFd = std::fs::File::open("/dev/null").unwrap().into();
+        let dir = std::path::Path::new("/usr");
+        assert!(allow_system_path_with(&fd, dir, 0, 1, &[], None).is_none());
     }
 
     #[test]
     fn allow_system_path_with_reads_mounts_when_the_dir_is_on_another_device() {
         let abi = landlock_abi();
-        let Ok(shm) = tempfile::tempdir_in("/dev/shm") else {
-            return;
-        };
-        if abi < 1 {
-            return;
+        let shm = tempfile::tempdir_in("/dev/shm").ok().filter(|_| abi >= 1);
+        if let Some(shm) = shm {
+            let t = tree();
+            let ruleset = setup_ruleset(&t, abi).unwrap();
+            let secret = t.outside.join("secret.txt");
+            std::fs::hard_link(&secret, t.outside.join("other.txt")).unwrap();
+            let secret_dev = std::fs::metadata(&secret).unwrap().dev();
+            let dir = std::fs::canonicalize(shm.path()).unwrap();
+            if std::fs::metadata(&dir).unwrap().dev() != secret_dev {
+                std::fs::write(dir.join("first"), "").unwrap();
+                let linked = RefusedEntry::from_existing(secret);
+                let mut mounts = read_self_mountinfo().unwrap();
+                mounts.push(mi(
+                    999,
+                    1,
+                    secret_dev,
+                    PathBuf::from("/unrelated_subroot"),
+                    dir.join("first"),
+                ));
+                assert!(allow_system_path_with(
+                    &ruleset,
+                    &dir,
+                    1,
+                    1,
+                    std::slice::from_ref(&linked),
+                    Some(&mounts),
+                )
+                .is_some());
+            }
         }
-        let t = tree();
-        let ruleset = setup_ruleset(&t, abi).unwrap();
-        let secret = t.outside.join("secret.txt");
-        std::fs::hard_link(&secret, t.outside.join("other.txt")).unwrap();
-        let secret_dev = std::fs::metadata(&secret).unwrap().dev();
-        let dir = std::fs::canonicalize(shm.path()).unwrap();
-        if std::fs::metadata(&dir).unwrap().dev() == secret_dev {
-            return;
-        }
-        std::fs::write(dir.join("first"), "").unwrap();
-        let linked = RefusedEntry::from_existing(secret);
-        let mut mounts = read_self_mountinfo().unwrap();
-        mounts.push(mi(
-            999,
-            1,
-            secret_dev,
-            PathBuf::from("/unrelated_subroot"),
-            dir.join("first"),
-        ));
-        assert!(allow_system_path_with(
-            &ruleset,
-            &dir,
-            1,
-            1,
-            std::slice::from_ref(&linked),
-            Some(&mounts),
-        )
-        .is_some());
     }
 
     fn setup_ruleset(t: &super::super::Tree, abi: i64) -> Option<std::os::fd::OwnedFd> {
@@ -343,7 +358,7 @@ mod linux_r5_tests {
         let dir = repo_dir(&at(t, "proj"), &r, Some(&t.root)).unwrap();
         let pinned = open_repo(&dir, &r.refused).unwrap();
         create_ruleset_for_abi(
-            std::path::Path::new("/usr/bin/git"),
+            &resolve_git_binary().unwrap(),
             &pinned,
             abi,
             &r.refused,

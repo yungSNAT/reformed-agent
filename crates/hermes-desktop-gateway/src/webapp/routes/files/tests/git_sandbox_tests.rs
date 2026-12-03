@@ -283,7 +283,7 @@ fn linux_allow_runtime_paths_covers_errors() {
         (
             &dev_null_fd,
             fake_bin.as_path(),
-            &[PathBuf::from("/usr")] as &[PathBuf],
+            &[PathBuf::from("/etc/passwd")] as &[PathBuf],
             nul,
             r.refused.as_slice(),
         ),
@@ -348,9 +348,13 @@ fn assert_landlock_sandbox_blocks_truncate_and_net(repo: &Path, fs_mask: u64, ab
 #[cfg(target_os = "linux")]
 #[test]
 fn linux_landlock_child_subprocess_exercises_apply_landlock_child_fds() {
-    let Some(git_bin) = resolve_git_binary().filter(|_| landlock_abi() >= 1) else {
-        return;
-    };
+    if let Some(git_bin) = resolve_git_binary().filter(|_| landlock_abi() >= 1) {
+        landlock_child_runs_git_under_the_ruleset(&git_bin);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn landlock_child_runs_git_under_the_ruleset(git_bin: &Path) {
     if std::env::var_os("HERMES_TEST_LANDLOCK_CHILD").is_none() {
         let exe = std::env::current_exe().unwrap();
         let status = Command::new(exe)
@@ -373,7 +377,7 @@ fn linux_landlock_child_subprocess_exercises_apply_landlock_child_fds() {
     let pinned = open_repo(&dir, &r.refused).unwrap();
     let abi = landlock_abi();
     let (ruleset, fs_mask) =
-        create_ruleset_for_abi(&git_bin, &pinned, abi, &r.refused).expect("landlock available");
+        create_ruleset_for_abi(git_bin, &pinned, abi, &r.refused).expect("landlock available");
     let ld_so_conf = Path::new("/etc/ld.so.conf").exists();
     if let Some(prof_dir) = std::env::var_os("LLVM_PROFILE_FILE")
         .as_deref()
@@ -412,7 +416,7 @@ fn linux_landlock_child_subprocess_exercises_apply_landlock_child_fds() {
         );
     }
     // The granted closure is enough for git itself to start and read the repository.
-    let mut cmd = Command::new(&git_bin);
+    let mut cmd = Command::new(git_bin);
     apply_git_isolation(
         &mut cmd,
         LazyFetchGuard::NoPromisorRemote,
