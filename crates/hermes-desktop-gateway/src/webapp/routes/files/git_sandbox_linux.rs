@@ -111,9 +111,24 @@ pub(crate) fn allow_system_path_with(
     refused: &[RefusedEntry],
     mountinfo: Option<&[MountInfo]>,
 ) -> Option<()> {
+    match pin_system_path(path, want, refused, mountinfo)? {
+        Some(fd) => add_landlock_fd(ruleset, &fd, access),
+        None => Some(()),
+    }
+}
+
+/// Opens `path` with `O_PATH`, which reads none of its bytes, and checks the pinned object's type,
+/// identity and mount aliases against `refused`: `None` refuses it, `Some(None)` means it is
+/// missing.
+pub(crate) fn pin_system_path(
+    path: &Path,
+    want: FileType,
+    refused: &[RefusedEntry],
+    mountinfo: Option<&[MountInfo]>,
+) -> Option<Option<OwnedFd>> {
     let fd = match rustix::fs::open(path, OFlags::PATH | OFlags::CLOEXEC, Mode::empty()) {
         Ok(fd) => fd,
-        Err(rustix::io::Errno::NOENT | rustix::io::Errno::NOTDIR) => return Some(()),
+        Err(rustix::io::Errno::NOENT | rustix::io::Errno::NOTDIR) => return Some(None),
         Err(_) => return None,
     };
     let st = rustix::fs::fstat(&fd).ok()?;
@@ -128,7 +143,7 @@ pub(crate) fn allow_system_path_with(
     {
         return None;
     }
-    add_landlock_fd(ruleset, &fd, access)
+    Some(Some(fd))
 }
 
 #[cfg(test)]
@@ -243,10 +258,11 @@ fn allow_runtime_paths(
     fs_mask: u64,
     refused: &[RefusedEntry],
 ) -> Option<()> {
+    let mounts = (!refused.is_empty()).then(read_self_mountinfo).flatten();
     allow_runtime_paths_masked(
         ruleset,
         git_bin,
-        &runtime_files(git_bin),
+        &runtime_files(git_bin, refused, mounts.as_deref())?,
         Path::new("/dev/null"),
         Path::new("/dev/urandom"),
         fs_mask,

@@ -175,7 +175,7 @@ mod linux_r5_tests {
     #[test]
     fn runtime_files_are_the_loader_and_git_libraries_only() {
         let git_bin = resolve_git_binary().unwrap();
-        let files = runtime_files(&git_bin);
+        let files = runtime_files(&git_bin, &[], None).unwrap();
         assert!(files.iter().all(|(f, _)| !f.is_dir()), "{files:?}");
         // Libraries are read and executed, the loader cache only read.
         assert!(
@@ -184,9 +184,9 @@ mod linux_r5_tests {
             }),
             "{files:?}"
         );
-        let cache_only = [(PathBuf::from("/etc/ld.so.cache"), ACCESS_READ_FILE)];
+        let cache_only = Some(vec![(PathBuf::from("/etc/ld.so.cache"), ACCESS_READ_FILE)]);
         assert_eq!(
-            runtime_files(std::path::Path::new("/nonexistent")),
+            runtime_files(std::path::Path::new("/nonexistent"), &[], None),
             cache_only
         );
 
@@ -298,7 +298,7 @@ mod linux_r5_tests {
             ),
         )
         .unwrap();
-        let files = runtime_files(&bin);
+        let files = runtime_files(&bin, &[], None).unwrap();
         let exec = |p: PathBuf| (p, ACCESS_READ_EXEC_FILE);
         assert!(
             files.contains(&exec(lib_dir.join("libfake.so"))),
@@ -324,8 +324,8 @@ mod linux_r5_tests {
         // A loader that is a directory or a relative path is never granted.
         for interp in [lib_dir.to_str().unwrap(), "Cargo.toml"] {
             std::fs::write(&bin, synthetic_elf(interp, &[])).unwrap();
-            let cache_only = [(PathBuf::from("/etc/ld.so.cache"), ACCESS_READ_FILE)];
-            assert_eq!(runtime_files(&bin), cache_only, "{interp}");
+            let cache_only = Some(vec![(PathBuf::from("/etc/ld.so.cache"), ACCESS_READ_FILE)]);
+            assert_eq!(runtime_files(&bin, &[], None), cache_only, "{interp}");
         }
     }
 

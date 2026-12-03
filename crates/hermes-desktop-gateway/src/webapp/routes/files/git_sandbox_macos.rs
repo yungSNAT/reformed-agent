@@ -9,7 +9,7 @@ use rustix::fs::AtFlags;
 use super::fs::{open_dir_walk_under, stat_id};
 use super::git::PinnedRepo;
 use super::git_sandbox::{apply_git_isolation, resolve_git_binary, SandboxedGit};
-use super::roots::{same_root_prefix, RefusedEntry};
+use super::roots::RefusedEntry;
 use hermes_core::git::{GitRead, LazyFetchGuard};
 
 // `/usr/bin/git` on macOS is an `xcselect` shim that forks and execs Xcode/CommandLineTools `git`,
@@ -37,25 +37,14 @@ fn seatbelt_quote(path: &Path) -> Option<String> {
     Some(out)
 }
 
-fn append_seatbelt_denies(
-    profile: &mut String,
-    allowed: [&Path; 3],
-    case_insensitive: bool,
-    refused: &[RefusedEntry],
-) -> Option<()> {
+/// A refused path the profile cannot quote refuses the profile: other granted trees, such as
+/// `/opt/homebrew`, may hold it.
+fn append_seatbelt_denies(profile: &mut String, refused: &[RefusedEntry]) -> Option<()> {
     for entry in refused {
         if !entry.path.is_absolute() || entry.path.parent().is_none() {
             continue;
         }
-        let Some(q) = seatbelt_quote(&entry.path) else {
-            if allowed
-                .iter()
-                .any(|p| same_root_prefix(&entry.path, p, case_insensitive))
-            {
-                return None;
-            }
-            continue;
-        };
+        let q = seatbelt_quote(&entry.path)?;
         profile.push_str(&format!(
             "(deny file-read* (subpath {q}))\n(deny process-exec (subpath {q}))\n"
         ));
@@ -63,12 +52,11 @@ fn append_seatbelt_denies(
     Some(())
 }
 
-fn build_seatbelt_profile(
+pub(crate) fn build_seatbelt_profile(
     git_bin: &Path,
     top_real: &Path,
     git_real: &Path,
     common_real: &Path,
-    case_insensitive: bool,
     refused: &[RefusedEntry],
 ) -> Option<String> {
     let git_bin_dir = seatbelt_quote(git_bin.parent()?)?;
@@ -78,12 +66,7 @@ fn build_seatbelt_profile(
     let mut profile = format!(
         "{SEATBELT_PROLOGUE}(allow process-exec (subpath \"/usr\") (subpath \"/bin\") (subpath \"/sbin\") (subpath \"/System\") (subpath \"/Library\") (subpath \"/opt/homebrew\") (subpath \"/usr/local\") (subpath \"/Applications/Xcode.app\") (subpath {git_bin_dir}))\n(allow file-map-executable (subpath \"/usr\") (subpath \"/bin\") (subpath \"/sbin\") (subpath \"/System\") (subpath \"/Library\") (subpath \"/opt/homebrew\") (subpath \"/usr/local\") (subpath \"/Applications/Xcode.app\") (subpath {git_bin_dir}))\n(allow file-read* (subpath \"/usr\") (subpath \"/bin\") (subpath \"/sbin\") (subpath \"/System\") (subpath \"/Library\") (subpath \"/opt/homebrew\") (subpath \"/usr/local\") (subpath \"/Applications/Xcode.app\") (subpath \"/private/var/db\") (literal \"/dev/null\") (literal \"/dev/urandom\") (subpath {git_bin_dir}) (subpath {top_q}) (subpath {git_q}) (subpath {common_q}))\n(allow file-write* (literal \"/dev/null\"))\n(deny process-exec (subpath {top_q}) (subpath {git_q}) (subpath {common_q}))\n"
     );
-    append_seatbelt_denies(
-        &mut profile,
-        [top_real, git_real, common_real],
-        case_insensitive,
-        refused,
-    )?;
+    append_seatbelt_denies(&mut profile, refused)?;
     Some(profile)
 }
 
@@ -140,14 +123,7 @@ pub(crate) fn build_sandboxed_command(
     }
     let git_bin = resolve_git_binary()?;
     let (top_real, git_real, common_real, in_place_standard) = verify_macos_dirs(repo, refused)?;
-    let profile = build_seatbelt_profile(
-        &git_bin,
-        &top_real,
-        &git_real,
-        &common_real,
-        repo.case_insensitive,
-        refused,
-    )?;
+    let profile = build_seatbelt_profile(&git_bin, &top_real, &git_real, &common_real, refused)?;
     let mut cmd = Command::new(sandbox_exec);
     cmd.arg("-p").arg(&profile).arg(&git_bin);
     apply_git_isolation(&mut cmd, guard, read, drivers);

@@ -122,6 +122,7 @@ mod git_security_r4_tests;
 mod git_security_r5_tests;
 mod git_security_tests;
 mod git_tests;
+mod refused_alias_tests;
 mod roots_case_tests;
 mod roots_tests;
 mod roots_unit_tests;

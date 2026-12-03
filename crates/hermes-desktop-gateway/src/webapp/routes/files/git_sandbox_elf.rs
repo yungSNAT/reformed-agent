@@ -1,7 +1,12 @@
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::Once;
 
-use super::git_sandbox_linux::{ACCESS_READ_EXEC_FILE, ACCESS_READ_FILE};
+use rustix::fs::FileType;
+
+use super::git_mount::MountInfo;
+use super::git_sandbox_linux::{pin_system_path, ACCESS_READ_EXEC_FILE, ACCESS_READ_FILE};
+use super::roots::RefusedEntry;
 
 /// The Debian multiarch tuple for a Rust `std::env::consts::ARCH` value.
 pub(crate) fn multiarch(arch: &str, little_endian: bool) -> String {
@@ -135,14 +140,40 @@ pub(crate) fn musl_path_file(interp: &str) -> Option<PathBuf> {
     Some(PathBuf::from(format!("/etc/ld-musl-{arch}.path")))
 }
 
+/// Reads the object an `O_PATH` descriptor pins: its `/proc/self/fd` link reopens that inode, not
+/// whatever now sits at the path.
+pub(crate) fn read_pinned(fd: &OwnedFd) -> Option<Vec<u8>> {
+    std::fs::read(format!("/proc/self/fd/{}", fd.as_raw_fd())).ok()
+}
+
 /// Each file `git_bin` needs to start, with its access: `/etc/ld.so.cache` and musl's
 /// `/etc/ld-musl-<arch>.path` are read, the loader and every shared object `git_bin` loads are
-/// read and executed. The sandbox grants these files, never a library tree.
-pub(crate) fn runtime_files(git_bin: &Path) -> Vec<(PathBuf, u64)> {
+/// read and executed. The sandbox grants these files, never a library tree. `None` when `git_bin`
+/// or an object it loads is refused: each is pinned and checked before a byte of it is read.
+pub(crate) fn runtime_files(
+    git_bin: &Path,
+    refused: &[RefusedEntry],
+    mounts: Option<&[MountInfo]>,
+) -> Option<Vec<(PathBuf, u64)>> {
+    runtime_files_with(git_bin, refused, mounts, read_pinned)
+}
+
+/// [`runtime_files`], reading each pinned object with `read`.
+pub(crate) fn runtime_files_with(
+    git_bin: &Path,
+    refused: &[RefusedEntry],
+    mounts: Option<&[MountInfo]>,
+    mut read: impl FnMut(&OwnedFd) -> Option<Vec<u8>>,
+) -> Option<Vec<(PathBuf, u64)>> {
     let mut files = vec![(PathBuf::from("/etc/ld.so.cache"), ACCESS_READ_FILE)];
     let mut queue = vec![git_bin.to_path_buf()];
     while let Some(obj) = queue.pop() {
-        let Some(deps) = std::fs::read(&obj).ok().as_deref().and_then(elf_deps) else {
+        let pinned = pin_system_path(&obj, FileType::RegularFile, refused, mounts)?;
+        let Some(deps) = pinned
+            .and_then(|fd| read(&fd))
+            .as_deref()
+            .and_then(elf_deps)
+        else {
             static UNREADABLE: Once = Once::new();
             if obj == git_bin {
                 UNREADABLE.call_once(|| {
@@ -155,46 +186,51 @@ pub(crate) fn runtime_files(git_bin: &Path) -> Vec<(PathBuf, u64)> {
             }
             continue;
         };
-        let dirs = lib_dirs(&deps.search);
-        // A name with a slash is a path the loader opens as it is: never granted.
-        let libs = deps
-            .needed
-            .into_iter()
-            .filter(|name| !name.contains('/'))
-            .filter_map(|name| {
-                let lib = dirs.iter().map(|dir| dir.join(&name)).find(|p| p.is_file());
-                static MISSING: Once = Once::new();
-                if lib.is_none() {
-                    MISSING.call_once(|| {
-                        let why = format!(
-                            "{name}, needed by {}, was not found: the sandboxed git may not start",
-                            obj.display()
-                        );
-                        tracing::warn!("{why}");
-                    });
-                }
-                lib
-            });
-        let musl = deps
-            .interp
-            .as_deref()
-            .and_then(musl_path_file)
-            .filter(|p| p.is_file())
-            .map(|p| (p, ACCESS_READ_FILE));
-        let interp = deps
-            .interp
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute() && p.is_file());
-        let objects = interp.into_iter().chain(libs);
-        for dep in musl
-            .into_iter()
-            .chain(objects.map(|p| (p, ACCESS_READ_EXEC_FILE)))
-        {
+        for dep in object_deps(&obj, deps) {
             if !files.contains(&dep) {
                 queue.push(dep.0.clone());
                 files.push(dep);
             }
         }
     }
-    files
+    Some(files)
+}
+
+/// The files `obj`, whose dependencies are `deps`, needs: its loader and musl's search path file
+/// when present, and each library found by name.
+fn object_deps(obj: &Path, deps: ElfDeps) -> Vec<(PathBuf, u64)> {
+    let dirs = lib_dirs(&deps.search);
+    // A name with a slash is a path the loader opens as it is: never granted.
+    let libs = deps
+        .needed
+        .into_iter()
+        .filter(|name| !name.contains('/'))
+        .filter_map(|name| {
+            let lib = dirs.iter().map(|dir| dir.join(&name)).find(|p| p.is_file());
+            static MISSING: Once = Once::new();
+            if lib.is_none() {
+                MISSING.call_once(|| {
+                    let why = format!(
+                        "{name}, needed by {}, was not found: the sandboxed git may not start",
+                        obj.display()
+                    );
+                    tracing::warn!("{why}");
+                });
+            }
+            lib
+        });
+    let musl = deps
+        .interp
+        .as_deref()
+        .and_then(musl_path_file)
+        .filter(|p| p.is_file())
+        .map(|p| (p, ACCESS_READ_FILE));
+    let interp = deps
+        .interp
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute() && p.is_file());
+    let objects = interp.into_iter().chain(libs);
+    musl.into_iter()
+        .chain(objects.map(|p| (p, ACCESS_READ_EXEC_FILE)))
+        .collect()
 }

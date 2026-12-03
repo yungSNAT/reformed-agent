@@ -35,8 +35,9 @@
 //!   the security boundary protects against untrusted cloned repository contents and untrusted HTTP
 //!   request inputs. Deadlines and timeouts are cooperative bounds around synchronous filesystem
 //!   and subprocess operations rather than hard kernel wall-clock timers. Linux
-//!   `/proc/self/mountinfo` mount-alias isolation applies to the Git routes (direct `/api/fs/*`
-//!   routes rely on root-descriptor walks and explicit refused paths and `(st_dev, st_ino)` checks).
+//!   `/proc/self/mountinfo` mount-alias isolation applies to every route, and a multiply-linked
+//!   file whose identity is in a refused folder's tree, or cannot be ruled out of it by a bounded
+//!   walk, is refused (Git refuses to start when the work tree or `.git` holds one).
 //!   Pathname- and root-descriptor confinement cannot prevent access through a pre-existing
 //!   hardlink to an out-of-root regular file that is not listed in `refused`, nor (on macOS, or
 //!   where `/proc/self/mountinfo` visibility does not distinguish an external tree) an external bind
@@ -62,6 +63,7 @@ use super::store::{blocking, Served};
 use crate::webapp::api::{served_profile, ApiError, ApiResult, Ctx};
 
 mod fs;
+mod fs_mime;
 mod git;
 mod git_config;
 #[cfg(target_os = "linux")]
@@ -74,8 +76,10 @@ mod git_sandbox_elf;
 mod git_sandbox_linux;
 #[cfg(target_vendor = "apple")]
 mod git_sandbox_macos;
+mod git_untracked;
 mod git_validate;
 mod git_walk;
+mod refused_alias;
 mod roots;
 mod roots_case;
 mod roots_refused;

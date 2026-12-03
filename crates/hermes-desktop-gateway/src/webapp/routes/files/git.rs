@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -23,9 +23,11 @@ pub(crate) use super::git_parse::{
 #[cfg(test)]
 use super::git_sandbox::SandboxedGit;
 use super::git_sandbox::{build_sandboxed_command, lazy_fetch_mode, run_git_capped};
+pub(crate) use super::git_untracked::sum_untracked_until;
+#[cfg(test)]
+pub(crate) use super::git_untracked::{untracked_lines_pinned, untracked_lines_pinned_until};
 use super::git_validate::{
-    count_file_lines, discover_repo_until, read_commondir_bytes, snapshot_metadata_until,
-    MetaDigest,
+    discover_repo_until, read_commondir_bytes, snapshot_metadata_until, MetaDigest,
 };
 pub(crate) use super::git_validate::{open_repo_dir, repo_dir, RepoDir};
 #[cfg(test)]
@@ -33,14 +35,14 @@ pub(crate) use super::git_validate::{
     untracked_lines, untracked_lines_with, UNTRACKED_LINE_MAX_BYTES,
 };
 use super::git_walk::{validate_git_metadata_until, worktree_clean_of_refused_files};
+use super::refused_alias::linked_refused_tree_ids;
 use super::roots::{
-    any_ancestor_refused_id, blocked_entry, is_refused_dev_ino, refresh_refused, relative_under,
-    relative_under_pinned, DevIno, RefusedEntry, Resolved,
+    any_ancestor_refused_id, blocked_entry, is_refused_dev_ino, refresh_refused,
+    relative_under_pinned, DevIno, RefusedEntry,
 };
 
-const GIT_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const GIT_TIMEOUT: Duration = Duration::from_secs(5);
 const GIT_STATUS_BUDGET: Duration = Duration::from_secs(10);
-const UNTRACKED_SCAN_CAP: usize = 200;
 const STATUS_FILES_MAX: usize = 200;
 
 /// A ref as `rev-parse` may take it: plain ref characters, no option and no range.
@@ -77,52 +79,6 @@ pub(crate) fn rev_parse_args(wanted: &str) -> [&str; 3] {
     ["--verify", "--end-of-options", wanted]
 }
 
-pub(crate) fn untracked_lines_pinned_until(
-    repo: &PinnedRepo,
-    rel: &str,
-    refused: &[RefusedEntry],
-    deadline: Instant,
-) -> Option<u64> {
-    if Instant::now() >= deadline {
-        return None;
-    }
-    let rel_path = Path::new(rel);
-    if rel_path.is_absolute()
-        || rel_path
-            .components()
-            .any(|c| !matches!(c, Component::Normal(_)))
-    {
-        return Some(0);
-    }
-    let path = repo.top.join(rel_path);
-    if blocked_entry(&path, refused, repo.case_insensitive.then_some(true)) {
-        return Some(0);
-    }
-    let Some(full_rel) = relative_under(&path, &repo.root, repo.case_insensitive) else {
-        return Some(0);
-    };
-    let refused_ids = Arc::new(refused.iter().filter_map(|r| r.dev_ino).collect());
-    let lines = count_file_lines(&Resolved {
-        root: repo.root.clone(),
-        root_fd: Arc::clone(&repo.root_fd),
-        rel: full_rel,
-        path,
-        case_insensitive: repo.case_insensitive,
-        refused: Arc::new(refused.to_vec()),
-        refused_ids,
-    });
-    (Instant::now() < deadline).then_some(lines)
-}
-
-#[cfg(test)]
-pub(crate) fn untracked_lines_pinned(
-    repo: &PinnedRepo,
-    rel: &str,
-    refused: &[RefusedEntry],
-) -> u64 {
-    untracked_lines_pinned_until(repo, rel, refused, Instant::now() + GIT_TIMEOUT).unwrap_or(0)
-}
-
 /// A validated repository whose work tree, git folder and common folder are held as open
 /// descriptors, pinning subsequent git commands against `.git` and directory swaps.
 pub(crate) struct PinnedRepo {
@@ -151,6 +107,27 @@ pub(crate) struct RepoSnapshot {
     dirs: VerifiedRepoDirs,
     digests: [MetaDigest; 4],
     drivers: BTreeSet<String>,
+    refused_ids: Vec<DevIno>,
+    refused_file_ids: Vec<DevIno>,
+}
+
+/// Every refused identity, and those of the regular files: a refused file's own and those of the
+/// multiply-linked files in refused trees, so no hard link of one reaches git. `None` when a refused
+/// tree cannot be walked before `deadline`.
+fn refused_id_sets(
+    refused: &[RefusedEntry],
+    deadline: Instant,
+) -> Option<(Vec<DevIno>, Vec<DevIno>)> {
+    let linked = linked_refused_tree_ids(refused, deadline)?;
+    let ids = refused.iter().filter_map(|r| r.dev_ino);
+    let file_ids = refused
+        .iter()
+        .filter(|r| r.is_file)
+        .filter_map(|r| r.dev_ino);
+    Some((
+        ids.chain(linked.iter().copied()).collect(),
+        file_ids.chain(linked).collect(),
+    ))
 }
 
 impl PinnedRepo {
@@ -231,12 +208,7 @@ impl PinnedRepo {
             return None;
         }
         let dirs = self.verified_dirs(refused)?;
-        let refused_ids: Vec<DevIno> = refused.iter().filter_map(|r| r.dev_ino).collect();
-        let refused_file_ids: Vec<DevIno> = refused
-            .iter()
-            .filter(|r| r.is_file)
-            .filter_map(|r| r.dev_ino)
-            .collect();
+        let (refused_ids, refused_file_ids) = refused_id_sets(refused, deadline)?;
         let has_flag = self.guard == LazyFetchGuard::Flag;
         let drivers = validate_git_metadata_until(
             &self.git_dir_fd,
@@ -254,6 +226,8 @@ impl PinnedRepo {
             dirs,
             digests,
             drivers,
+            refused_ids,
+            refused_file_ids,
         })
     }
 
@@ -269,18 +243,12 @@ impl PinnedRepo {
         let Some(dirs) = self.verified_dirs(refused) else {
             return false;
         };
-        let refused_ids: Vec<DevIno> = refused.iter().filter_map(|r| r.dev_ino).collect();
-        let refused_file_ids: Vec<DevIno> = refused
-            .iter()
-            .filter(|r| r.is_file)
-            .filter_map(|r| r.dev_ino)
-            .collect();
         dirs == pre.dirs
-            && worktree_clean_of_refused_files(&self.top_fd, &refused_file_ids, deadline)
+            && worktree_clean_of_refused_files(&self.top_fd, &pre.refused_file_ids, deadline)
             && snapshot_metadata_until(
                 &self.git_dir_fd,
                 &self.common_dir_fd,
-                &refused_ids,
+                &pre.refused_ids,
                 deadline,
             )
             .as_ref()
@@ -447,26 +415,6 @@ fn diff_counts_if_head(
         repo.case_insensitive,
         refused,
     ))
-}
-
-pub(crate) fn sum_untracked_until(
-    repo: &PinnedRepo,
-    entries: &[(char, String, String)],
-    refused: &[RefusedEntry],
-    deadline: Instant,
-) -> Option<u64> {
-    let mut total = 0u64;
-    for (_, _, p) in entries
-        .iter()
-        .filter(|(t, ..)| *t == '?')
-        .take(UNTRACKED_SCAN_CAP)
-    {
-        if Instant::now() >= deadline {
-            return None;
-        }
-        total = total.saturating_add(untracked_lines_pinned_until(repo, p, refused, deadline)?);
-    }
-    Some(total)
 }
 
 pub(crate) fn repo_status_pinned_until(
