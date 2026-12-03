@@ -1,3 +1,5 @@
+use std::collections::hash_map::{Entry, HashMap};
+
 use hermes_intelligence::redact::redact_sensitive_text;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::watch;
@@ -10,6 +12,11 @@ use spans::{clamp_to_span, closed_spans, private_key_blocks, scan_quoted_secrets
 const READ_CAP: usize = 1 << 20;
 
 const KEY_MARKER: &[u8] = b"[REDACTED PRIVATE KEY]";
+
+/// Distinct lines the per-line pass checks; each call costs tens of microseconds.
+const PER_LINE_BUDGET: usize = 16_384;
+
+const UNCHECKED_REST: &str = "[REDACTED: rest not checked]";
 
 /// `bytes` with each closed private key and quoted secret value replaced by a marker, and an
 /// unclosed one replaced from its start, or the start of a closed span around it, to the end.
@@ -57,18 +64,34 @@ fn mask_spans(bytes: &[u8]) -> String {
 /// assignment cannot take the next line's credential as its value. Each single-line rule needs
 /// an `=` or `:`, so other lines skip that pass.
 fn redact_text(bytes: &[u8]) -> String {
-    let lines = mask_spans(bytes)
-        .split('\n')
-        .map(|line| {
-            if line.contains(['=', ':']) {
-                redact_sensitive_text(line)
-            } else {
-                line.to_owned()
+    redact_text_with_budget(bytes, PER_LINE_BUDGET)
+}
+
+/// [`redact_text`] with the per-line pass run once per distinct line, for at most `budget`
+/// distinct lines. The first line past that and all after it are withheld, since a line's
+/// credential can sit on the lines after its key, which a marker in its place would hide.
+pub(super) fn redact_text_with_budget(bytes: &[u8], budget: usize) -> String {
+    let masked = mask_spans(bytes);
+    let mut checked: HashMap<&str, String> = HashMap::new();
+    let mut lines = Vec::new();
+    for line in masked.split('\n') {
+        if !line.contains(['=', ':']) {
+            lines.push(line.to_owned());
+            continue;
+        }
+        let room = checked.len() < budget;
+        match checked.entry(line) {
+            Entry::Occupied(done) => lines.push(done.get().clone()),
+            Entry::Vacant(new) if room => {
+                lines.push(new.insert(redact_sensitive_text(line)).clone())
             }
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    redact_sensitive_text(lines)
+            Entry::Vacant(_) => {
+                lines.push(UNCHECKED_REST.to_owned());
+                break;
+            }
+        }
+    }
+    redact_sensitive_text(lines.join("\n"))
 }
 
 /// Up to its cap of a child's output, redacted once in [`Self::finish`] so that no pattern

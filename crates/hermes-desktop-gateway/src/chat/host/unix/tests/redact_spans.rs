@@ -1,4 +1,4 @@
-use super::super::redact::RedactedCapture;
+use super::super::redact::{redact_text_with_budget, RedactedCapture};
 
 /// Inputs from earlier reviews, each with the secrets in it.
 const REVIEWED_INPUTS: &[(&str, &[&str])] = &[
@@ -352,4 +352,32 @@ fn redacted_capture_keeps_an_empty_assignment_from_taking_the_next_line() {
         let out = capture(&[input.as_bytes()]);
         assert!(!out.contains(secret), "{input:?} gave {out:?}");
     }
+}
+
+#[test]
+fn redacted_capture_checks_a_repeated_line_once() {
+    // With room for one distinct line, its repeats come from the cache, still redacted.
+    let text =
+        b"password: hunter2secret\nplain\npassword: hunter2secret\npassword: hunter2secret\n";
+    assert_eq!(
+        redact_text_with_budget(text, 1),
+        "[REDACTED_PASSWORD]\nplain\n[REDACTED_PASSWORD]\n[REDACTED_PASSWORD]\n"
+    );
+}
+
+#[test]
+fn redacted_capture_withholds_the_rest_past_the_line_budget() {
+    // The third distinct line passes the budget, so it and every line after it, cached or not,
+    // are withheld; the whole-text pass still redacts the lines before it.
+    let text = concat!(
+        "a=1\nb=2\nmail me@example.com\nAPI_TOKEN=hunter2secret\na=1\n",
+        "authorization:\nbearer\ntopsecret1234567890abcdef\n"
+    );
+    let out = redact_text_with_budget(text.as_bytes(), 2);
+    assert_eq!(
+        out,
+        "a=1\nb=2\nmail [REDACTED_EMAIL]\n[REDACTED: rest not checked]"
+    );
+    assert!(!out.contains("hunter2secret"), "{out}");
+    assert!(!out.contains("topsecret"), "{out}");
 }
