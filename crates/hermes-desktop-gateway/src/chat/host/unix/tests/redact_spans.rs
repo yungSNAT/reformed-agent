@@ -1,5 +1,3 @@
-use hermes_intelligence::redact::redact_sensitive_text;
-
 use super::super::redact::RedactedCapture;
 
 /// Inputs from earlier reviews, each with the secrets in it.
@@ -59,13 +57,20 @@ const REVIEWED_INPUTS: &[(&str, &[&str])] = &[
         &["part1", "part2"],
     ),
     (
-        "echo \"TOKEN=\" PASSWORD=\"hunter2secret\"\n",
-        &["hunter2secret"],
+        "echo \"TOKEN=\" PASSWORD=\"hunter2 two words\"\n",
+        &["hunter2", "two words"],
     ),
     (
-        "echo 'TOKEN=' password='hunter2secret'\n",
-        &["hunter2secret"],
+        "echo 'TOKEN=' password='hunter2 two words'\n",
+        &["hunter2", "two words"],
     ),
+    (
+        "GITHUB_TOKEN=\nAuthorization: Bearer abcdefghijklmnopqrstuvwx\n",
+        &["ghijklmnop"],
+    ),
+    ("API_TOKEN=\npassword: hunter2secret\n", &["hunter2secret"]),
+    ("NPM_TOKEN=\nDB_PASSWORD=hunter2\n", &["hunter2"]),
+    ("password:\npassword: hunter2secret\n", &["hunter2secret"]),
     (
         "{\"log\": \"PASSWORD=\\\"hunter2 two\\\" ok\"}\n",
         &["hunter2"],
@@ -184,6 +189,11 @@ fn redacted_capture_redacts_single_word_values_and_keys_closing_after_their_head
         capture(&[shared_dashes.as_bytes()]),
         "[REDACTED PRIVATE KEY]\nok\n"
     );
+    let stray_begin = format!("-----BEGIN{shared_dashes}");
+    assert_eq!(
+        capture(&[stray_begin.as_bytes()]),
+        "-----BEGIN[REDACTED PRIVATE KEY]\nok\n"
+    );
 }
 
 #[test]
@@ -297,11 +307,11 @@ fn redacted_capture_drops_a_credential_cut_off_by_the_cap() {
 #[test]
 fn redacted_capture_never_closes_a_value_on_a_quote_that_opens_another() {
     assert_eq!(
-        capture(&[b"echo \"TOKEN=\" PASSWORD=\"hunter2secret\"\n"]),
+        capture(&[b"echo \"TOKEN=\" PASSWORD=\"hunter2 two words\"\n"]),
         "echo \"TOKEN=\"***\"\n"
     );
     assert_eq!(
-        capture(&[b"echo 'TOKEN=' password='hunter2secret'\n"]),
+        capture(&[b"echo 'TOKEN=' password='hunter2 two words'\n"]),
         "echo 'TOKEN='***'\n"
     );
 }
@@ -318,12 +328,28 @@ fn redacted_capture_masks_escaped_and_single_quoted_secret_values() {
 }
 
 #[test]
-fn redacted_capture_is_never_less_redacted_than_the_text_patterns() {
+fn redacted_capture_hides_every_secret_in_the_reviewed_inputs() {
     for &(input, secrets) in REVIEWED_INPUTS {
-        let plain = redact_sensitive_text(input);
         let out = capture(&[input.as_bytes()]);
-        for secret in secrets.iter().filter(|s| !plain.contains(**s)) {
+        for secret in secrets {
             assert!(!out.contains(secret), "{input:?} gave {out:?}");
         }
+    }
+}
+
+#[test]
+fn redacted_capture_keeps_an_empty_assignment_from_taking_the_next_line() {
+    let cases = [
+        (
+            "GITHUB_TOKEN=\nAuthorization: Bearer abcdefghijklmnopqrstuvwx\n",
+            "ghijklmnop",
+        ),
+        ("API_TOKEN=\npassword: hunter2secret\n", "hunter2secret"),
+        ("NPM_TOKEN=\nDB_PASSWORD=hunter2\n", "hunter2"),
+        ("password:\npassword: hunter2secret\n", "hunter2secret"),
+    ];
+    for (input, secret) in cases {
+        let out = capture(&[input.as_bytes()]);
+        assert!(!out.contains(secret), "{input:?} gave {out:?}");
     }
 }

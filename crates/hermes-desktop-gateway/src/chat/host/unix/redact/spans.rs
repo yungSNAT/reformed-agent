@@ -49,12 +49,13 @@ pub(super) fn private_key_blocks(buf: &[u8]) -> Vec<(usize, Option<usize>)> {
         .position(|w| w == PEM_BEGIN)
     {
         let start = pos + rel;
-        if !is_private_key_pem(&buf[start..]) {
+        let head = label_end(buf, start + PEM_BEGIN.len());
+        // A BEGIN straight before another would take that header's dashes and close on its label.
+        if buf[head..].starts_with(PEM_BEGIN) || !is_private_key_pem(&buf[start..]) {
             pos = start + PEM_BEGIN.len();
             continue;
         }
         // The END search starts after the header's own dashes, as `redact_sensitive_text` does.
-        let head = label_end(buf, start + PEM_BEGIN.len());
         let body = head
             + if buf[head..].starts_with(b"-----") {
                 5

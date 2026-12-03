@@ -52,12 +52,12 @@ fn mask_spans(bytes: &[u8]) -> String {
 }
 
 /// Masks quoted secret values and private keys, which the text patterns can miss or split, then
-/// redacts the whole text, so every pattern sees full context, and then each line again, since
-/// some rules apply only to a single line or to text without an `&`. Each of those rules needs an
-/// `=` or `:`, so other lines skip the second pass.
+/// redacts each line, since some rules apply only to a single line or to text without an `&`,
+/// and then the whole text, so every pattern sees full context. Lines go first so that an empty
+/// assignment cannot take the next line's credential as its value. Each single-line rule needs
+/// an `=` or `:`, so other lines skip that pass.
 fn redact_text(bytes: &[u8]) -> String {
-    let whole = redact_sensitive_text(mask_spans(bytes));
-    whole
+    let lines = mask_spans(bytes)
         .split('\n')
         .map(|line| {
             if line.contains(['=', ':']) {
@@ -67,7 +67,8 @@ fn redact_text(bytes: &[u8]) -> String {
             }
         })
         .collect::<Vec<_>>()
-        .join("\n")
+        .join("\n");
+    redact_sensitive_text(lines)
 }
 
 /// Up to its cap of a child's output, redacted once in [`Self::finish`] so that no pattern
@@ -148,5 +149,9 @@ pub(super) async fn read_capped(
             },
         }
     }
-    capture.finish(truncated)
+    // Redaction runs a pattern set per line, so it stays off the async workers; if it fails,
+    // nothing of the capture is emitted.
+    tokio::task::spawn_blocking(move || capture.finish(truncated))
+        .await
+        .unwrap_or_else(|_| "\n[output truncated]".to_owned())
 }
