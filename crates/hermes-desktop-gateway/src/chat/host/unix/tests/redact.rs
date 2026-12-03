@@ -362,4 +362,52 @@ fn redacted_capture_never_re_emits_a_redacted_quoted_key() {
         cap.finish(false),
         "MY_TOKEN=\"[REDACTED]\": \"[REDACTED]\"\n"
     );
+
+    let mut skipped_key = RedactedCapture::new();
+    assert!(!skipped_key.push(b"PASSWORD=\"mytoken12\": \"x y\"\n"));
+    let out = skipped_key.finish(false);
+    assert!(!out.contains("mytoken12"), "{out}");
+    assert!(out.ends_with(": \"[REDACTED]\"\n"), "{out}");
+}
+
+#[test]
+fn redacted_capture_forced_flush_redacts_a_key_inside_an_earlier_value() {
+    let mut cap = RedactedCapture::new();
+    let value = "x".repeat(33_000);
+    assert!(!cap.push(format!("MY_TOKEN=\"a secret b\": \"{value}").as_bytes()));
+    assert!(!cap.push(b"\"\n"));
+    assert_eq!(
+        cap.finish(false),
+        "MY_TOKEN=\"[REDACTED]\": \"[REDACTED]\"\n"
+    );
+}
+
+#[test]
+fn redacted_capture_keeps_a_private_key_open_until_its_own_end_line() {
+    let begin = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
+    let end = ["-----END ", "PRIVATE KEY-----"].concat();
+    let cert = "-----BEGIN CERTIFICATE-----\nCC\n-----END CERTIFICATE-----\n";
+    let lines = format!("{}\n", "M".repeat(63)).repeat(520);
+
+    let mut forced = RedactedCapture::new();
+    assert!(!forced.push(format!("{cert}{begin}\n{lines}{cert}").as_bytes()));
+    assert!(!forced.push(format!("{end}\ntail\n").as_bytes()));
+    assert_eq!(
+        forced.finish(false),
+        format!("{cert}[REDACTED PRIVATE KEY]\ntail\n")
+    );
+
+    let mut at_eof = RedactedCapture::new();
+    assert!(!at_eof.push(format!("safe\n{begin}\nMMMM\n{cert}").as_bytes()));
+    assert_eq!(at_eof.finish(false), "safe\n[REDACTED PRIVATE KEY]");
+}
+
+#[test]
+fn redacted_capture_emits_a_completed_span_ending_at_the_forced_flush() {
+    let mut cap = RedactedCapture::new();
+    let payload = format!("x_auth=\"{}ab\"", "ab ".repeat(10_919));
+    assert_eq!(payload.len(), 32 * 1024);
+    assert!(!cap.push(payload.as_bytes()));
+    assert!(!cap.push(b"\nafter\n"));
+    assert_eq!(cap.finish(false), "x_auth=\"[REDACTED]\"\nafter\n");
 }
