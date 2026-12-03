@@ -44,8 +44,9 @@ mod linux_r5_tests {
     };
     use super::super::super::git_sandbox::resolve_git_binary;
     use super::super::super::git_sandbox_linux::{
-        allow_system_path_with, create_ruleset_for_abi, elf_deps, hardlinked_refused_file_ids,
-        landlock_abi, multiarch, musl_path_file, runtime_files, ElfDeps,
+        allow_system_path_with, create_ruleset_for_abi, dir_shares_device, elf_deps,
+        hardlinked_refused_file_ids, landlock_abi, multiarch, musl_path_file, runtime_files,
+        ElfDeps,
     };
     use super::super::super::git_validate::discover_repo_with_mounts;
     use super::super::super::git_walk::dir_clean_of_refused_files;
@@ -322,6 +323,34 @@ mod linux_r5_tests {
             let cache_only = [PathBuf::from("/etc/ld.so.cache")];
             assert_eq!(runtime_files(&bin), cache_only, "{interp}");
         }
+    }
+
+    #[test]
+    fn dir_shares_device_compares_submount_st_dev_and_fails_closed() {
+        let t = tree();
+        let real = t.outside.clone();
+        let sub = real.join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        let sub_dev = i128::from(std::fs::metadata(&sub).unwrap().dev());
+        let other_dev = sub_dev + 1;
+        // No real device: only the mount point's `st_dev` can match, as on btrfs.
+        let no_dev = u64::MAX;
+        let elsewhere = mi(
+            1,
+            0,
+            no_dev,
+            PathBuf::from("/"),
+            PathBuf::from("/nonexistent"),
+        );
+        let at_sub = mi(2, 0, no_dev, PathBuf::from("/"), sub.clone());
+        let at_missing = mi(3, 0, no_dev, PathBuf::from("/"), real.join("missing"));
+        let shares = |dev: i128, mounts: &[MountInfo]| {
+            dir_shares_device(&real, other_dev + 1, &[(dev, 1)], Some(mounts))
+        };
+        assert!(shares(sub_dev, &[elsewhere.clone(), at_sub.clone()]));
+        assert!(!shares(other_dev, &[elsewhere.clone(), at_sub]));
+        assert!(shares(other_dev, &[elsewhere.clone(), at_missing]));
+        assert!(!shares(other_dev, &[elsewhere]));
     }
 
     #[test]

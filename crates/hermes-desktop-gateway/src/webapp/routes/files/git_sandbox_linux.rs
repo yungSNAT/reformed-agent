@@ -93,7 +93,7 @@ pub(crate) fn hardlinked_refused_file_ids(refused: &[RefusedEntry]) -> Vec<DevIn
         .collect()
 }
 
-fn dir_shares_device(
+pub(crate) fn dir_shares_device(
     real: &Path,
     dir_dev: i128,
     hardlinks: &[DevIno],
@@ -102,8 +102,16 @@ fn dir_shares_device(
     hardlinks.iter().any(|(d, _)| *d == dir_dev)
         || mountinfo.is_some_and(|mounts| {
             mounts.iter().any(|m| {
-                same_root_prefix(&m.mount_point, real, false)
-                    && hardlinks.iter().any(|(d, _)| *d == i128::from(m.dev))
+                if !same_root_prefix(&m.mount_point, real, false) {
+                    return false;
+                }
+                // On btrfs a mount's mountinfo device is not its files' `st_dev`, so the mount
+                // point's `st_dev` is compared too; a mount point that cannot be read is shared.
+                let st_dev = rustix::fs::statat(CWD, &m.mount_point, AtFlags::SYMLINK_NOFOLLOW)
+                    .ok()
+                    .map(|st| i128::from(st.st_dev));
+                let shared = |d: i128| d == i128::from(m.dev) || st_dev.is_none_or(|s| s == d);
+                hardlinks.iter().any(|(d, _)| shared(*d))
             })
         })
 }
