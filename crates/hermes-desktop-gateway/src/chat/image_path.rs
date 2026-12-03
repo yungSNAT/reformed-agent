@@ -4,6 +4,7 @@ use std::path::{Component, Path, PathBuf};
 
 /// A path refused before any file system call: a network share or device namespace path, a
 /// Windows drive-relative path, or a Windows reserved device name. Holds the client's token.
+#[derive(Debug)]
 pub(super) struct Refused(pub(super) String);
 
 /// A resolved local image: `path` keeps the client-named path (`cwd.join(...)`) for display name

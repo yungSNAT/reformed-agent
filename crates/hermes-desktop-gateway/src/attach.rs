@@ -90,6 +90,7 @@ pub(crate) enum ImageError {
 }
 
 /// A staged image: where it is, its media type and size.
+#[derive(Debug)]
 pub(crate) struct StagedImage {
     pub(crate) path: PathBuf,
     pub(crate) mime: &'static str,
