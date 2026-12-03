@@ -104,7 +104,7 @@ fn camel_to_kebab(name: &str) -> String {
 /// as the dict the script writes into its artifact. Drift is a missing
 /// top-level command or a missing action; extra local ones are not.
 pub fn compute_cli_surface_drift(local: &CliSurface, upstream: &CliSurface) -> Py {
-    fn diff<'a>(a: &BTreeSet<&'a str>, b: &BTreeSet<&str>) -> Vec<&'a str> {
+    fn diff<'a>(a: &BTreeSet<&'a str>, b: &BTreeSet<&'a str>) -> Vec<&'a str> {
         a.difference(b).copied().collect()
     }
     fn set(items: Option<&Vec<String>>) -> BTreeSet<&str> {
