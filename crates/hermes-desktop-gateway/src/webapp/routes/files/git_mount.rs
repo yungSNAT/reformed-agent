@@ -55,8 +55,10 @@ fn parse_mountinfo_line(line: &[u8]) -> Option<MountInfo> {
     }
     let fstype = std::str::from_utf8(cols.next()?).ok()?.to_owned();
     // A whole record ends with the mount source and the super options, and nothing after them.
-    let (_source, _options) = (cols.next()?, cols.next()?);
-    if cols.next().is_some() {
+    // Only the source may be empty; an empty type, root, mount point or options field is damage.
+    let options = cols.nth(1)?;
+    let required = [fstype.as_bytes(), root_raw, mp_raw, options];
+    if cols.next().is_some() || required.iter().any(|f| f.is_empty()) {
         return None;
     }
     let mount_id = std::str::from_utf8(id_raw).ok()?.parse().ok()?;
