@@ -120,7 +120,7 @@ fn a_leader_of_0_or_1_is_never_killed() {
 #[tokio::test]
 async fn a_missing_stream_reads_as_empty() {
     let (_stop, stopped) = watch::channel(());
-    assert_eq!(read_capped(None::<tokio::io::Empty>, stopped).await, "");
+    assert_eq!(read_capped(None::<tokio::io::Empty>, stopped, ()).await, "");
 }
 
 // Other tests hold slots too, so the first 2 wait for the process's 4.

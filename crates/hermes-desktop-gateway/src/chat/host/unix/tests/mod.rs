@@ -20,6 +20,8 @@ mod redact;
 mod redact_polling;
 mod redact_spans;
 mod security;
+mod slots;
+mod withhold;
 
 fn items(root: &Path, word: &str) -> Vec<Value> {
     let fd = open_root(root).expect("open root");
@@ -344,7 +346,8 @@ impl Drop for Escaped {
 async fn a_child_that_leaves_its_session_holds_neither_the_answer_nor_its_slot() {
     let dir = tempfile::tempdir().unwrap();
     let mut escaped = Escaped::default();
-    // 5 in a row: a leaked slot fails the third (2 a connection), and `held` at once.
+    // 5 in a row: a leaked slot fails the third (2 a connection), and `held` at once. Each escapee
+    // outlives its run: slots bound concurrent runs, not the processes a command starts.
     for run in 0..5 {
         let folder = dir.path().join(run.to_string());
         std::fs::create_dir(&folder).unwrap();

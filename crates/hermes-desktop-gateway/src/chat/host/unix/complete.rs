@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use tokio::sync::{Semaphore, SemaphorePermit};
 
 use super::super::{text, RpcError};
+use super::redact::redact_text;
 use super::{BUSY, NO_FOLDER};
 use crate::chat::Request;
 
@@ -214,7 +215,10 @@ pub(super) fn items_in_cancellable(
         if !include_entry(&name, is_dir, typed, &typed_lower, context, tag) {
             continue;
         }
-        items.push(entry_item(word, context, tag, &parts, &name, is_dir));
+        let Some(entry) = entry_item(word, context, tag, &parts, &name, is_dir) else {
+            continue;
+        };
+        items.push(entry);
         if items.len() >= MAX_ITEMS {
             break;
         }
@@ -222,6 +226,14 @@ pub(super) fn items_in_cancellable(
     items
 }
 
+/// True when command output would show `shown` changed: a name holding what looks like a
+/// credential.
+fn redacts(shown: &str) -> bool {
+    redact_text(shown.as_bytes()) != shown
+}
+
+/// The item for `name`, or `None` when its text or display would be redacted in command output:
+/// a masked path would not complete, so the item is withheld.
 fn entry_item(
     word: &str,
     context: bool,
@@ -229,7 +241,7 @@ fn entry_item(
     parts: &[&str],
     name: &str,
     is_dir: bool,
-) -> Value {
+) -> Option<Value> {
     let suffix = if is_dir { "/" } else { "" };
     let rel = parts
         .iter()
@@ -248,11 +260,11 @@ fn entry_item(
         let dot = if word.starts_with("./") { "./" } else { "" };
         format!("{dot}{rel}{suffix}")
     };
-    item(
-        text,
-        if is_dir { "dir" } else { "" },
-        format!("{name}{suffix}"),
-    )
+    let display = format!("{name}{suffix}");
+    if redacts(&text) || redacts(&display) {
+        return None;
+    }
+    Some(item(text, if is_dir { "dir" } else { "" }, display))
 }
 
 /// The sorted `(name, is_dir)` entries of `root/parts…`, starting from the already-pinned

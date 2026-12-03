@@ -18,6 +18,38 @@ const PER_LINE_BUDGET: usize = 16_384;
 
 const UNCHECKED_REST: &str = "[REDACTED: rest not checked]";
 
+/// Line breaks a card or phone number can span: one at each of its 3 separators.
+const SPAN_BREAKS: usize = 3;
+
+/// True when `line` ends where a card or phone number split at a line break may run on: in a
+/// digit (of any script, as the patterns' `\d` takes) or a phone number's `)`.
+fn may_run_on(line: &[u8]) -> bool {
+    String::from_utf8_lossy(&line[line.len().saturating_sub(4)..])
+        .chars()
+        .next_back()
+        .is_some_and(|c| c.is_numeric() || c == ')')
+}
+
+/// Where to cut `raw` at a truncation: before its partial last line and before each of up to
+/// [`SPAN_BREAKS`] lines above it that a card or phone number may run on from, since such a
+/// match cut part-way masks none of its digits.
+fn cut_before_run_on(raw: &[u8]) -> usize {
+    let line_start = |end: usize| {
+        raw[..end]
+            .iter()
+            .rposition(|&b| b == b'\n')
+            .map_or(0, |i| i + 1)
+    };
+    let mut cut = line_start(raw.len());
+    for _ in 0..SPAN_BREAKS {
+        if cut == 0 || !may_run_on(&raw[..cut - 1]) {
+            break;
+        }
+        cut = line_start(cut - 1);
+    }
+    cut
+}
+
 /// `bytes` with each closed private key and quoted secret value replaced by a marker, and an
 /// unclosed one replaced from its start, or the start of a closed span around it, to the end.
 fn mask_spans(bytes: &[u8]) -> String {
@@ -63,7 +95,7 @@ fn mask_spans(bytes: &[u8]) -> String {
 /// and then the whole text, so every pattern sees full context. Lines go first so that an empty
 /// assignment cannot take the next line's credential as its value. Each single-line rule needs
 /// an `=` or `:`, so other lines skip that pass.
-fn redact_text(bytes: &[u8]) -> String {
+pub(super) fn redact_text(bytes: &[u8]) -> String {
     redact_text_with_budget(bytes, PER_LINE_BUDGET)
 }
 
@@ -86,6 +118,13 @@ pub(super) fn redact_text_with_budget(bytes: &[u8], budget: usize) -> String {
                 lines.push(new.insert(redact_sensitive_text(line)).clone())
             }
             Entry::Vacant(_) => {
+                // A card or phone number running on into the withheld line is withheld with it.
+                for _ in 0..SPAN_BREAKS {
+                    if !lines.last().is_some_and(|line| may_run_on(line.as_bytes())) {
+                        break;
+                    }
+                    lines.pop();
+                }
                 lines.push(UNCHECKED_REST.to_owned());
                 break;
             }
@@ -123,13 +162,8 @@ impl RedactedCapture {
     pub(super) fn finish(mut self, truncated: bool) -> String {
         if truncated {
             // A credential cut off part-way may match no pattern, even one split at whitespace
-            // such as a card number, so the partial last line goes.
-            let tail = self
-                .raw
-                .iter()
-                .rposition(|&b| b == b'\n')
-                .map_or(0, |i| i + 1);
-            self.raw.truncate(tail);
+            // such as a card number, so the partial last line goes, with any it may run on from.
+            self.raw.truncate(cut_before_run_on(&self.raw));
         }
         let mut out = redact_text(&self.raw);
         if truncated {
@@ -144,6 +178,7 @@ impl RedactedCapture {
 pub(super) async fn read_capped(
     stream: Option<impl AsyncRead + Unpin>,
     mut stop: watch::Receiver<()>,
+    slot: impl Send + 'static,
 ) -> String {
     let Some(mut stream) = stream else {
         return String::new();
@@ -172,9 +207,35 @@ pub(super) async fn read_capped(
             },
         }
     }
-    // Redaction runs a pattern set per line, so it stays off the async workers; if it fails,
+    // Redaction runs a pattern set per line, so it stays off the async workers. It holds `slot`,
+    // so a reader aborted whilst it runs keeps the run's place until it ends. If it fails,
     // nothing of the capture is emitted.
-    tokio::task::spawn_blocking(move || capture.finish(truncated))
-        .await
-        .unwrap_or_else(|_| "\n[output truncated]".to_owned())
+    tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        #[cfg(test)]
+        before_finish(&capture.raw);
+        capture.finish(truncated)
+    })
+    .await
+    .unwrap_or_else(|_| "\n[output truncated]".to_owned())
+}
+
+/// Test seam: a capture that starts with [`HOLD_FINISH`] waits in its blocking finish whilst a
+/// test holds [`FINISH_HELD`]'s write lock, and one that starts with [`PANIC_IN_FINISH`] panics.
+#[cfg(test)]
+pub(super) const HOLD_FINISH: &str = "hold finish\n";
+#[cfg(test)]
+pub(super) const PANIC_IN_FINISH: &str = "panic in finish\n";
+#[cfg(test)]
+pub(super) static FINISH_HELD: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
+#[cfg(test)]
+fn before_finish(raw: &[u8]) {
+    if raw.starts_with(HOLD_FINISH.as_bytes()) {
+        drop(FINISH_HELD.blocking_read());
+    }
+    assert!(
+        !raw.starts_with(PANIC_IN_FINISH.as_bytes()),
+        "finish failed"
+    );
 }

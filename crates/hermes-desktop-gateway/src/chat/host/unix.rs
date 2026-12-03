@@ -168,9 +168,10 @@ fn argv(params: &Map<String, Value>) -> Result<Vec<String>, RpcError> {
     let Some(Value::Array(items)) = params.get("argv") else {
         return Err(bad());
     };
+    // Checked borrowed, so a refused payload is never copied.
     let argv = items
         .iter()
-        .map(|item| item.as_str().map(str::to_string))
+        .map(Value::as_str)
         .collect::<Option<Vec<_>>>()
         .ok_or_else(bad)?;
     if argv.is_empty()
@@ -184,7 +185,7 @@ fn argv(params: &Map<String, Value>) -> Result<Vec<String>, RpcError> {
             "argv must hold 1 to 64 strings of 1 to 4096 bytes".into(),
         ));
     }
-    Ok(argv)
+    Ok(argv.into_iter().map(str::to_owned).collect())
 }
 
 /// The sequences the desktop sends that the Rust CLI serves: `profile delete <name> --yes`

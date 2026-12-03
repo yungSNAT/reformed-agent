@@ -23,7 +23,7 @@ impl AsyncRead for ErrReader {
 async fn redacted_capture_masks_secret_spanning_8kib_chunk_boundary() {
     let (mut writer, reader) = tokio::io::duplex(4096);
     let (_stop, stopped) = watch::channel(());
-    let task = tokio::spawn(read_capped(Some(reader), stopped));
+    let task = tokio::spawn(read_capped(Some(reader), stopped, ()));
     let prefix = format!("{} ", "safe ".repeat(1636));
     writer.write_all(prefix.as_bytes()).await.unwrap();
     writer.write_all(b"sk-proj-abc123").await.unwrap();
@@ -39,7 +39,7 @@ async fn redacted_capture_masks_secret_spanning_8kib_chunk_boundary() {
 async fn redacted_capture_drops_partial_secret_at_read_cap_truncation() {
     let (mut writer, reader) = tokio::io::duplex(16 * 1024);
     let (_stop, stopped) = watch::channel(());
-    let task = tokio::spawn(read_capped(Some(reader), stopped));
+    let task = tokio::spawn(read_capped(Some(reader), stopped, ()));
     let line = b"safe output line\n";
     let pad = ((1 << 20) - 24) / line.len();
     for _ in 0..pad {
@@ -62,7 +62,7 @@ async fn redacted_capture_drops_partial_secret_at_read_cap_truncation() {
 async fn redacted_capture_drops_partial_secret_at_drain_cutoff() {
     let (mut writer, reader) = tokio::io::duplex(4096);
     let (stop, stopped) = watch::channel(());
-    let task = tokio::spawn(read_capped(Some(reader), stopped));
+    let task = tokio::spawn(read_capped(Some(reader), stopped, ()));
     for _ in 0..64 {
         writer.write_all(b"safe output line\n").await.unwrap();
     }
@@ -80,7 +80,7 @@ async fn redacted_capture_drops_partial_secret_at_drain_cutoff() {
 async fn redacted_capture_masks_a_private_key_cut_off_by_the_stop_signal() {
     let (mut writer, reader) = tokio::io::duplex(4096);
     let (stop, stopped) = watch::channel(());
-    let task = tokio::spawn(read_capped(Some(reader), stopped));
+    let task = tokio::spawn(read_capped(Some(reader), stopped, ()));
     let begin = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
     writer
         .write_all(format!("safe output line\n{begin}\nMIIEbody\nMIIEpart").as_bytes())
@@ -114,7 +114,7 @@ fn redacted_capture_drops_the_partial_last_line_at_truncation() {
 async fn read_capped_marks_stream_error_and_small_pem_boundaries() {
     let (_stop, stopped) = watch::channel(());
     assert_eq!(
-        read_capped(Some(ErrReader), stopped).await,
+        read_capped(Some(ErrReader), stopped, ()).await,
         "\n[output truncated]"
     );
 

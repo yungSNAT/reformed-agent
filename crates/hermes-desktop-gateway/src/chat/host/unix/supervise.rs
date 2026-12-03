@@ -3,7 +3,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::process::{ExitStatus, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hermes_intelligence::redact::redact_sensitive_text;
@@ -55,8 +55,14 @@ pub(super) fn kept_env(vars: impl Iterator<Item = (String, String)>) -> Vec<(Str
 pub(super) static RUNNING: Mutex<BTreeMap<u64, usize>> = Mutex::new(BTreeMap::new());
 static DEFERRED_FAILURES: AtomicUsize = AtomicUsize::new(0);
 
-/// One running child's place in [`RUNNING`], given back when dropped.
-pub(super) struct Slot(u64);
+/// One run's place in [`RUNNING`], given back when its last clone drops. The supervisor and each
+/// output reader's blocking redaction hold one, so the place outlasts all of a run's work, even
+/// work left running when its request is dropped. A place bounds the gateway's own concurrent
+/// runs, not the processes a command starts: see [`supervise`].
+#[derive(Clone)]
+pub(super) struct Slot(Arc<Place>);
+
+struct Place(u64);
 
 impl Slot {
     pub(super) fn take(conn: u64) -> Result<Self, RpcError> {
@@ -66,11 +72,11 @@ impl Slot {
             return Err((BUSY, "busy".into()));
         }
         running.insert(conn, mine + 1);
-        Ok(Self(conn))
+        Ok(Self(Arc::new(Place(conn))))
     }
 }
 
-impl Drop for Slot {
+impl Drop for Place {
     fn drop(&mut self) {
         let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
         match running.get_mut(&self.0) {
@@ -163,8 +169,14 @@ fn prepare_command(command: &mut Command, folder: PathBuf) {
 /// an environment of the kept names plus those `command` sets (which skip [`kept_env`]'s
 /// filter, so a caller sets none that carries a credential), and `folder` as its working
 /// folder, under a supervisor task that owns it. The supervisor bounds cleanup and reap by
-/// [`CLEANUP_GRACE`] so RPC deadlines do not stall indefinitely, whilst keeping [`Slot`] until
-/// cleanup, waiting and reaping finish.
+/// [`CLEANUP_GRACE`] so RPC deadlines do not stall indefinitely, whilst [`Slot`] stays taken
+/// until cleanup, waiting, reaping and both readers' redaction end.
+///
+/// Cleanup kills the child's process group and, on Linux, every process left in its session. A
+/// descendant that calls `setsid` is in neither, so it survives the run, whose slot is then
+/// given back; on macOS, which has no session sweep, so does one that only leaves the group. The
+/// slots bound the gateway's own concurrent runs, not the processes a command starts: one
+/// command can already start any number, so they are not a containment boundary.
 pub(super) async fn supervise(
     mut command: Command,
     folder: PathBuf,
@@ -188,8 +200,12 @@ pub(super) async fn supervise(
     #[cfg(target_os = "linux")]
     let pidfd = open_pidfd_for_wait_with(leader, open_pidfd);
     let (stop, stopped) = watch::channel(());
-    let stdout = tokio::spawn(read_capped(child.stdout.take(), stopped.clone()));
-    let stderr = tokio::spawn(read_capped(child.stderr.take(), stopped));
+    let stdout = tokio::spawn(read_capped(
+        child.stdout.take(),
+        stopped.clone(),
+        slot.clone(),
+    ));
+    let stderr = tokio::spawn(read_capped(child.stderr.take(), stopped, slot.clone()));
     let (mut answer, answered) = oneshot::channel();
     tokio::spawn(async move {
         #[cfg(target_os = "linux")]

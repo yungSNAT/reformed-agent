@@ -202,7 +202,8 @@ pub(super) fn kill_group_with(
     }
 }
 
-/// Kills the process group led by `leader` and, on Linux, every process in its session.
+/// Kills the process group led by `leader` and, on Linux, every process in its session. A
+/// descendant that has left both with `setsid` is not reached.
 pub(super) fn kill_run(leader: i32) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     return kill_run_with(leader, kill_group, |p| {

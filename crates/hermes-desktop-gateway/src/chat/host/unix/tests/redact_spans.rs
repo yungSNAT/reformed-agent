@@ -381,3 +381,30 @@ fn redacted_capture_withholds_the_rest_past_the_line_budget() {
     assert!(!out.contains("hunter2secret"), "{out}");
     assert!(!out.contains("topsecret"), "{out}");
 }
+
+#[test]
+fn a_cut_inside_a_card_or_phone_number_split_across_lines_leaves_none_of_its_digits() {
+    // Their separators take a line break, so each can run over up to 4 lines.
+    let cards = [
+        "4111 1111 1111\n1111",
+        "4111\n1111\n1111\n1111",
+        "4111-1111\n1111 1111",
+        "(555)\n123-4567",
+    ];
+    for card in cards {
+        let text = format!("ok\npay {card} today\n");
+        for kept in "ok\npay ".len().."ok\npay ".len() + card.len() {
+            let mut cap = RedactedCapture::with_cap(kept);
+            assert!(cap.push(text.as_bytes()));
+            let out = cap.finish(true);
+            assert_eq!(out, "ok\n\n[output truncated]", "{card:?} cut at {kept}");
+        }
+    }
+}
+
+#[test]
+fn a_budget_cut_inside_a_card_split_across_lines_leaves_none_of_its_digits() {
+    let text = "a=x\npay 4111 1111\n1111\n1111 b=2\nc=3\n";
+    let out = redact_text_with_budget(text.as_bytes(), 1);
+    assert_eq!(out, "a=x\n[REDACTED: rest not checked]");
+}
