@@ -18,21 +18,25 @@ const SECRET_KEY_WORDS: &[&[u8]] = &[
 
 /// End of the first `-----END[A-Z ]*PRIVATE KEY-----` line, the only close
 /// `redact_sensitive_text` accepts for a private key.
-pub(super) fn private_key_close_end(buf: &[u8]) -> Option<usize> {
+fn private_key_close_end(buf: &[u8]) -> Option<usize> {
     let mut pos = 0;
     while let Some(rel) = buf[pos..].windows(PEM_END.len()).position(|w| w == PEM_END) {
         let label = pos + rel + PEM_END.len();
-        let close = label
-            + buf[label..]
-                .iter()
-                .take_while(|b| b.is_ascii_uppercase() || **b == b' ')
-                .count();
+        let close = label_end(buf, label);
         if buf[label..close].ends_with(b"PRIVATE KEY") && buf[close..].starts_with(b"-----") {
             return Some(close + 5);
         }
         pos = label;
     }
     None
+}
+
+/// End of the `[A-Z ]*` label that starts at `from`.
+fn label_end(buf: &[u8], from: usize) -> usize {
+    from + buf[from..]
+        .iter()
+        .take_while(|b| b.is_ascii_uppercase() || **b == b' ')
+        .count()
 }
 
 /// Private-key PEM blocks as `(start, end)`; an unclosed block runs to the end of `buf` and is
@@ -49,7 +53,15 @@ fn private_key_blocks(buf: &[u8]) -> Vec<(usize, Option<usize>)> {
             pos = start + PEM_BEGIN.len();
             continue;
         }
-        let end = private_key_close_end(&buf[start..]).map(|n| start + n);
+        // The END search starts after the header's own dashes, as `redact_sensitive_text` does.
+        let head = label_end(buf, start + PEM_BEGIN.len());
+        let body = head
+            + if buf[head..].starts_with(b"-----") {
+                5
+            } else {
+                0
+            };
+        let end = private_key_close_end(&buf[body..]).map(|n| body + n);
         blocks.push((start, end));
         let Some(end) = end else { break };
         pos = end;
@@ -185,7 +197,10 @@ pub(super) fn key_spans(buf: &[u8]) -> Vec<(usize, usize)> {
     let keys = private_key_blocks(buf);
     closed_spans(buf)
         .into_iter()
-        .filter(|&(s, e)| keys.iter().any(|&(k, end)| end.is_some() && s <= k && k < e))
+        .filter(|&(s, e)| {
+            keys.iter()
+                .any(|&(k, end)| end.is_some() && s <= k && k < e)
+        })
         .collect()
 }
 
