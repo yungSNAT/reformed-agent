@@ -7,8 +7,8 @@ use rusqlite::Connection;
 
 use super::admissions_restart_tests::{choose, crash_with_a_prompt_waiting, runtime};
 use super::admissions_tests::{
-    canonical, create, eventually, gateway, rows, silent_model, sql, submit, unclaimed_gateway,
-    CLOSED,
+    canonical, create, eventually, gateway, next_event, rows, settled, silent_model, sql, submit,
+    unclaimed_gateway, CLOSED,
 };
 use super::*;
 
@@ -174,4 +174,49 @@ fn a_turn_after_a_restart_is_numbered_after_the_settled_ones() {
             ("s-2".into(), "failed".into(), Some(2))
         ]
     );
+}
+
+/// A submission whose recorded admission cannot be looked up is refused: it is not taken for a
+/// new prompt, which would run the recorded one twice.
+#[tokio::test]
+async fn a_submission_whose_admission_cannot_be_read_is_refused() {
+    let home = tempfile::tempdir().unwrap();
+    let chat = gateway(home.path(), CLOSED);
+    let (conn, _events) = canonical(1);
+    let session = create(&chat, &conn).await;
+    std::fs::write(home.path().join("desktop_admissions.db"), [7u8; 200]).unwrap();
+    let refused = submit(&chat, &conn, &session, "U1", "s-1")
+        .await
+        .unwrap_err();
+    assert_eq!(refused.0, 5001, "{}", refused.1);
+    assert!(refused.1.contains("was not read"), "{}", refused.1);
+}
+
+/// Pruning at start-up that fails is housekeeping: the gateway still takes prompts, and the
+/// settled row it could not remove stays.
+#[test]
+fn a_prune_that_fails_at_start_up_does_not_stop_the_gateway() {
+    let home = tempfile::tempdir().unwrap();
+    runtime().block_on(async {
+        let chat = gateway(home.path(), CLOSED);
+        let (conn, mut events) = canonical(1);
+        let session = create(&chat, &conn).await;
+        submit(&chat, &conn, &session, "U0", "s-0").await.unwrap();
+        next_event(&mut events, "message.complete").await;
+        eventually("the outcome is recorded", || settled(home.path())).await;
+    });
+    sql(
+        home.path(),
+        "UPDATE desktop_admissions SET updated_at = updated_at - 8 * 86400;
+         CREATE TRIGGER keep BEFORE DELETE ON desktop_admissions
+         BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+    );
+    runtime().block_on(async {
+        let chat = gateway(home.path(), CLOSED);
+        assert!(chat.admissions.get().is_some());
+        let (conn, _events) = canonical(2);
+        let session = create(&chat, &conn).await;
+        submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
+    });
+    assert!(rows(home.path()).iter().any(|row| row.0 == "s-0"));
 }
