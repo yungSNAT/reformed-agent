@@ -117,7 +117,7 @@ fn a_descendant_holding_a_pipe_cannot_outlast_the_timeout() {
 fn a_wait_that_fails_is_an_error_at_once() {
     const INNER: &str = "HERMES_TEST_SIGCHLD_IGNORED";
     if std::env::var_os(INNER).is_none() {
-        let out = Command::new("sh")
+        let out = Command::new("bash")
             .args(["-c", "trap '' CHLD; exec \"$0\" \"$@\""])
             .arg(std::env::current_exe().unwrap())
             .args([
