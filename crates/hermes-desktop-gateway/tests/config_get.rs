@@ -169,7 +169,7 @@ async fn a_home_with_no_config_reads_upstreams_defaults() {
         ("theme", json!({"value": "auto"})),
         ("statusbar", json!({"value": "top"})),
         ("mouse", json!({"value": "all"})),
-        ("full", json!({"config": {}})),
+        ("full", json!({"config": {"voice": {}}})),
         ("mtime", json!({"mtime": 0, "mcp_rev": ""})),
     ];
     for (key, want) in cases {
@@ -279,20 +279,28 @@ async fn a_named_folder_that_is_not_a_plain_absolute_path_is_not_read() {
     }
 }
 
+/// The connection layer routes a `profile` parameter before the handler runs: an unlisted
+/// one is refused, never answered from the served home.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_profile_this_chat_does_not_serve_is_refused() {
-    let (mut client, _home) = start("agent:\n  daybreak: true\n").await;
-    for profile in [json!(null), json!(""), json!("default")] {
+    let (mut client, _home) = start(
+        "agent:
+  daybreak: true
+",
+    )
+    .await;
+    for profile in [json!(null), json!("default")] {
         let got = result(&mut client, json!({"key": "daybreak", "profile": profile})).await;
         assert_eq!(got, json!({"value": true}), "{profile}");
     }
-    let reply = call(&mut client, json!({"key": "daybreak", "profile": "other"})).await;
-    assert_eq!(
-        error(&reply),
-        (4000, "profile is not served here: other".into())
-    );
-    let reply = call(&mut client, json!({"key": "daybreak", "profile": 5})).await;
-    assert_eq!(error(&reply), (4000, "profile must be a string".into()));
+    for profile in [json!("other"), json!(""), json!(5)] {
+        let reply = call(&mut client, json!({"key": "daybreak", "profile": profile})).await;
+        assert_eq!(
+            error(&reply),
+            (4000, "profile_mismatch: no such profile".into()),
+            "{profile}"
+        );
+    }
 }
 
 /// Upstream's other keys: a stock client reads each of these as an unserved key (the

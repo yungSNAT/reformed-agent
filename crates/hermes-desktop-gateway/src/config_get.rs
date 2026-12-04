@@ -5,15 +5,22 @@
 //!
 //! Served keys: `project` (the working folder a new chat would use and its git branch), `full`,
 //! `mtime`, `busy`, `reasoning`, `daybreak`, `prompt`, `skin`, `details_mode`, `thinking_mode`,
-//! `density`, `theme`, `statusbar` and `mouse`. Other keys, including the approval mode, are
-//! refused as unknown.
+//! `density`, `theme`, `statusbar` and `mouse`. Other keys are refused as unknown, the approval
+//! mode among them: the approval policy that backs it is not served here yet.
+//!
+//! Two answers can name host data, so each is bounded here:
+//! - `full` is an allow list of presentation settings ([`client_config`]), never the file: the
+//!   file holds provider keys, platform tokens and MCP headers.
+//! - `project` reads a folder the client names only for a local connection with the host-read
+//!   capability, and only when it is a plain absolute path ([`absolute_folder`]); any other
+//!   connection is answered for the chat's own folder.
 
-use std::path::Path;
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::UNIX_EPOCH;
 
 use serde_json::{json, Map, Value};
 
-use crate::chat::{Handler, Request, RpcError};
+use crate::chat::{Handler, Origin, Request, RpcError};
 use crate::webapp::routes::startup::{branch_of, default_cwd_for, expand_home};
 
 pub(crate) const METHODS: &[(&str, Handler)] = &[("config.get", |r| Box::pin(get(r)))];
@@ -25,25 +32,38 @@ const UNKNOWN_KEY: i64 = 4002;
 const READ_FAILED: i64 = 5000;
 
 async fn get(req: Request) -> Result<Value, RpcError> {
-    let (home, params) = (req.chat.home().to_path_buf(), req.params);
-    tokio::task::spawn_blocking(move || value(&home, &params))
+    // A request answered busy is dropped after this first poll, and a task spawned before it
+    // would outlive it (`Handler`): start nothing until the handler has yielded.
+    tokio::task::yield_now().await;
+    let Request { chat, conn, params } = req;
+    let key = string(&params, "key")?.to_owned();
+    let cwd = string(&params, "cwd")?;
+    // A client-named folder is read only for a local client that may name host paths, as
+    // `image.attach` requires; any other is answered for the chat's own folder.
+    let cwd = if conn.host_read && conn.origin == Origin::Local {
+        cwd.to_owned()
+    } else {
+        String::new()
+    };
+    tokio::task::spawn_blocking(move || value(chat.home(), &key, &cwd))
         .await
         .unwrap_or_else(|_| Err((READ_FAILED, "config.get stopped unexpectedly".into())))
 }
 
-/// One key's value. A string parameter may be absent or null; another type is refused.
-fn value(home: &Path, params: &Map<String, Value>) -> Result<Value, RpcError> {
-    let key = string(params, "key")?;
-    let cwd = string(params, "cwd")?;
+/// One key's value; `project` and `mtime` need no parse of the config.
+fn value(home: &Path, key: &str, cwd: &str) -> Result<Value, RpcError> {
     let path = home.join("config.yaml");
+    match key {
+        "project" => return Ok(project(home, cwd)),
+        "mtime" => return Ok(json!({ "mtime": mtime(&path), "mcp_rev": "" })),
+        _ => {}
+    }
     let config = hermes_config::loader::load_effective_config_yaml_value(&path)
         .filter(Value::is_object)
         .unwrap_or_else(|| json!({}));
     let (display, agent) = (&section(&config, "display"), &section(&config, "agent"));
     Ok(match key {
-        "project" => project(home, cwd),
-        "full" => json!({ "config": config }),
-        "mtime" => json!({ "mtime": mtime(&path), "mcp_rev": "" }),
+        "full" => json!({ "config": client_config(&config) }),
         "busy" => json!({ "value": word(display, "busy_input_mode", "interrupt", BUSY) }),
         "reasoning" => {
             let shown = display.get("show_reasoning").is_none_or(truthy);
@@ -196,12 +216,126 @@ fn mouse(display: Option<&Value>) -> &'static str {
 /// The folder a chat in `cwd` would use and its branch: `cwd` when it names a folder, else the
 /// folder a new chat starts in.
 fn project(home: &Path, cwd: &str) -> Value {
-    let named = Some(cwd.trim())
-        .filter(|cwd| !cwd.is_empty())
-        .and_then(|cwd| std::path::absolute(expand_home(cwd)).ok())
-        .filter(|path| path.is_dir());
-    let cwd = named.unwrap_or_else(|| default_cwd_for(home));
+    let named = absolute_folder(cwd).filter(|path| path.is_dir());
+    let cwd = named.unwrap_or_else(|| plain(default_cwd_for(home)));
     json!({ "cwd": cwd.to_string_lossy(), "branch": branch_of(&cwd) })
+}
+
+/// A folder a client names, as a plain absolute path or none, decided from its spelling alone:
+/// nothing here touches the filesystem. Relative paths (they would resolve against the
+/// gateway's own folder), `~user`, drive-relative paths, and device and UNC paths (which make
+/// the host reach for a network share) are refused.
+fn absolute_folder(raw: &str) -> Option<PathBuf> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let path = expand_home(raw);
+    let plain_start = match path.components().next() {
+        Some(Component::Prefix(prefix)) => matches!(prefix.kind(), Prefix::Disk(_)),
+        Some(Component::RootDir) => true,
+        _ => false,
+    };
+    // Rebuilt from its parts, which drops a trailing separator.
+    (plain_start && path.is_absolute()).then(|| path.components().collect())
+}
+
+/// `path` without the `\\?\` prefix Windows' `canonicalize` adds before a drive letter, which
+/// `cmd.exe` and many tools refuse; upstream answers the plain spelling.
+fn plain(path: PathBuf) -> PathBuf {
+    let stripped = {
+        let text = path.to_string_lossy();
+        text.strip_prefix("\\\\?\\")
+            .filter(|rest| rest.as_bytes().get(1) == Some(&b':'))
+            .map(PathBuf::from)
+    };
+    stripped.unwrap_or(path)
+}
+
+/// Top-level settings `full` shows, as upstream's client config does: presentation only.
+const SHOWN: &[&str] = &[
+    "display",
+    "approvals",
+    "paste_collapse_threshold",
+    "paste_collapse_char_threshold",
+];
+/// The `voice` settings `full` shows: a keybinding and a mode, never the voice provider's key.
+const SHOWN_VOICE: &[&str] = &["record_key", "submit_mode"];
+
+/// What `full` answers: the settings a client shows, picked by name from an allow list. A field
+/// added to the config later stays out of the answer until it is listed above; the sections
+/// shown are also cleaned of credential-named fields and URL user-info ([`cleaned`]).
+fn client_config(config: &Value) -> Value {
+    let mut shown = Map::new();
+    for name in SHOWN {
+        if let Some(value) = config.get(*name) {
+            shown.insert((*name).to_owned(), cleaned(value));
+        }
+    }
+    let voice = section(config, "voice");
+    let voice = SHOWN_VOICE
+        .iter()
+        .filter_map(|name| Some(((*name).to_owned(), voice.get(*name)?.clone())))
+        .filter(|(_, value)| !value.is_object() && !value.is_array())
+        .collect();
+    shown.insert("voice".into(), Value::Object(voice));
+    Value::Object(shown)
+}
+
+/// `value` without any field whose name says it holds a credential and with each URL's
+/// user-info removed.
+fn cleaned(value: &Value) -> Value {
+    match value {
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .filter(|(name, _)| !credential_named(name))
+                .map(|(name, value)| (name.clone(), cleaned(value)))
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.iter().map(cleaned).collect()),
+        Value::String(text) => Value::String(without_user_info(text)),
+        other => other.clone(),
+    }
+}
+
+fn credential_named(name: &str) -> bool {
+    let name = name.to_lowercase();
+    name == "key"
+        || name.ends_with("_key")
+        || [
+            "token",
+            "secret",
+            "password",
+            "passwd",
+            "credential",
+            "auth",
+            "cookie",
+        ]
+        .iter()
+        .any(|word| name.contains(word))
+}
+
+/// `text` with the `user:password@` part of each `scheme://` authority removed.
+fn without_user_info(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("://") {
+        let (head, tail) = rest.split_at(at + 3);
+        out.push_str(head);
+        let end = tail
+            .find(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace())
+            .unwrap_or(tail.len());
+        let authority = &tail[..end];
+        out.push_str(
+            authority
+                .rsplit_once('@')
+                .map_or(authority, |(_, host)| host),
+        );
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Seconds since the epoch at which `config.yaml` last changed, or 0 when it is missing.
