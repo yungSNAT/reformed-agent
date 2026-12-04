@@ -66,6 +66,19 @@ sh scripts/install.sh
 If this works while `./scripts/install.sh` fails, fix execute permission on the
 script file only.
 
+## Linux packages (`.deb` and `.rpm`)
+
+These arrive with the first release after v0.22.0; v0.22.0 has none. Install one with
+`sudo dpkg -i hermes-linux-x86_64.deb` or `sudo rpm -i hermes-linux-x86_64.rpm` (use the
+`aarch64` file on a 64-bit Arm machine). The package installs `/usr/bin/hermes-agent-ultra`
+and puts the licence files in `/usr/share/doc/hermes-agent-ultra`. It does not create the
+`hermes-ultra` alias; run `hermes-agent-ultra` directly, or use `install.sh`.
+
+- `dpkg: dependency problems`: the package needs `libc6`; install it with `sudo apt-get install -f`.
+- `rpm: Failed dependencies`: the package needs `glibc`.
+- To remove it, run `sudo dpkg --purge hermes-agent-ultra` or `sudo rpm -e hermes-agent-ultra`.
+  Neither removes your configuration or keys.
+
 ## Can setup import keys from a Python/OpenClaw install?
 
 Yes. `hermes-ultra setup` (or `hermes setup`) now detects common legacy `.env` locations (for example

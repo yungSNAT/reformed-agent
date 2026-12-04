@@ -48,6 +48,21 @@ brew install local/reformed/hermes-agent-ultra
 
 The repository copy of the formula is [`packaging/homebrew/hermes-agent.rb`](./packaging/homebrew/hermes-agent.rb).
 
+Debian, Ubuntu, Fedora and Rocky Linux (`x86_64`, `aarch64`): from the first release after
+v0.22.0, each release also carries a `.deb` and an `.rpm` per architecture, such as
+`hermes-linux-x86_64.deb` and `hermes-linux-aarch64.rpm`. They are not in v0.22.0. Each is listed in
+`SHA256SUMS` and signed and attested like the archives. Each installs `hermes-agent-ultra` to
+`/usr/bin`, with the licence files in `/usr/share/doc/hermes-agent-ultra`:
+
+```bash
+sudo dpkg -i hermes-linux-x86_64.deb     # Debian, Ubuntu
+sudo rpm -i hermes-linux-x86_64.rpm      # Fedora, Rocky Linux, RHEL
+```
+
+Check the file against `SHA256SUMS` first, as for an archive. Remove it with
+`sudo dpkg --purge hermes-agent-ultra` or `sudo rpm -e hermes-agent-ultra`. The packages
+do not add the `hermes-ultra` command and run no scripts; the installer does add it.
+
 Before unpacking a release asset, both `install.sh` and [`scripts/install.ps1`](./scripts/install.ps1)
 verify it against the release's `SHA256SUMS` and, when `cosign` is on `PATH`, verify `SHA256SUMS`
 against its signature from this repository's release workflow for that tag. Releases after
