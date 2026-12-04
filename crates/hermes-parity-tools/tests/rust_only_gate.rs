@@ -311,3 +311,16 @@ fn the_repository_tree_passes_its_own_gate() {
     assert_eq!(code, Some(0), "{out}");
     assert!(out.starts_with("rust-only: ok"), "{out}");
 }
+
+#[test]
+fn a_gitlink_is_not_read_as_a_file() {
+    let dir = repo(Some("# none\n"), &[("src/lib.rs", "x")]);
+    let entry = format!("160000,{},vendor/sub", "1".repeat(40));
+    git(
+        dir.path(),
+        &["update-index", "--add", "--cacheinfo", &entry],
+    );
+    let (code, out) = gate(dir.path(), &[]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.starts_with("rust-only: ok (3 tracked paths"), "{out}");
+}
