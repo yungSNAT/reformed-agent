@@ -152,7 +152,7 @@ fn parse_reparse(data: &[u8]) -> Option<PathBuf> {
 /// [`check_safe_path`] refuses (`\??\UNC\...`, `\??\Volume{...}`). It works on UTF-16 units, so
 /// a name Windows allows that is not valid Unicode (an unpaired surrogate) is kept as it is.
 fn drive_path(name: &[u16]) -> Option<&[u16]> {
-    let [backslash, colon, dot, question, slash] = [b'\\', b':', b'.', b'?', b'/'].map(u16::from);
+    let [backslash, colon, dot, question, slash] = (*b"\\:.?/").map(u16::from);
     let path = name.strip_prefix(&[backslash, question, question, backslash])?;
     let drive = |unit: &u16| u8::try_from(*unit).is_ok_and(|byte| byte.is_ascii_alphabetic());
     let plain = matches!(path, [letter, c, b, ..] if drive(letter) && *c == colon && *b == backslash)
