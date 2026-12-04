@@ -685,6 +685,31 @@ async fn handle_cli_plugins_with_registry(
     Ok(())
 }
 
+/// Git for plugins: hooks, the file system monitor, external protocol helpers
+/// and submodules off whatever any config says, and no `GIT_*` variable from
+/// this process (in any letter case, as Windows reads them), so nothing in a
+/// checkout, a `.env` file or the environment can steer it.
+fn plugin_git() -> tokio::process::Command {
+    let mut git = tokio::process::Command::new("git");
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().to_ascii_uppercase().starts_with("GIT_") {
+            git.env_remove(name);
+        }
+    }
+    git.args([
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "protocol.ext.allow=never",
+        "-c",
+        "submodule.recurse=false",
+    ])
+    .suppress_windows_console();
+    git
+}
+
 include!("command_cli_plugins_memory_mcp/memory_setup.rs");
 /// Handle `hermes memory [action]`.
 pub async fn handle_cli_memory(

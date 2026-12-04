@@ -538,31 +538,6 @@ fn scan_plugin_security(root: &std::path::Path) -> Vec<String> {
     out
 }
 
-/// Git for plugins: hooks, the file system monitor, external protocol helpers
-/// and submodules off whatever any config says, and no `GIT_*` variable from
-/// this process (in any letter case, as Windows reads them), so nothing in a
-/// checkout, a `.env` file or the environment can steer it.
-fn plugin_git() -> tokio::process::Command {
-    let mut git = tokio::process::Command::new("git");
-    for (name, _) in std::env::vars_os() {
-        if name.to_string_lossy().to_ascii_uppercase().starts_with("GIT_") {
-            git.env_remove(name);
-        }
-    }
-    git.args([
-        "-c",
-        "core.hooksPath=/dev/null",
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "protocol.ext.allow=never",
-        "-c",
-        "submodule.recurse=false",
-    ])
-    .suppress_windows_console();
-    git
-}
-
 /// The `origin` URL in a plugin checkout's own config file, read without
 /// running git in the checkout or following includes; `None` outside a
 /// checkout, so a plugin inside another repository never reports one.

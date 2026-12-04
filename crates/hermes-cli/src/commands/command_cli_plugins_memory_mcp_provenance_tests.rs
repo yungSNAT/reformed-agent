@@ -113,7 +113,7 @@ async fn exercise_provenance(root: &Path, home: &Path) {
     fs::remove_dir_all(plugin_root.join("coverage-case")).unwrap();
     plugins("remove", Some("Mock fixture")).await.unwrap();
     // A token in a source is refused before anything is cloned.
-    let token = format!("https://{}@github.com/example/coverage-token.git", "token");
+    let token = format!("https://{}@github.com/example/coverage-token.git", "typed");
     plugins("install", Some(token.as_str())).await.unwrap();
     assert!(!plugin_root.join("coverage-token").exists());
     assert!(!fs::read_to_string(root.join("git.log")).unwrap().contains("coverage-token"));
