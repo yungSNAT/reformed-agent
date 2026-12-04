@@ -54,16 +54,21 @@ against its signature from this repository's release workflow for that tag. Rele
 v0.22.0 are signed with cosign 3: verify them with cosign 3.0 or later, and use each
 archive's own `<archive>.sigstore.json` bundle with `cosign verify-blob --bundle`. Set
 `HERMES_REQUIRE_SIGNATURE=true` to refuse any install that cannot be verified that way.
+`install.sh` refuses a cosign older than 3.1.3 (2.6.5 on the 2 line), which can accept a
+forged signature bundle.
 Both installers install `hermes-agent-ultra` and `hermes-ultra`, leaving any existing
 `hermes` command untouched.
 
 To update an installed binary in place on Linux or macOS, run `hermes-ultra update --apply`.
 It installs only releases of `yungSNAT/reformed-agent` signed by that repository's release
 workflow; nothing at run time can name another repository, and it refuses to run whilst
-`HERMES_UPDATE_REPO` is set. It needs cosign 3.0 or later in a `PATH` folder (it prints the
-cosign it uses; the check is only as sound as that program), verifies the `SHA256SUMS`
-signature and the archive's checksum as `install.sh` does, runs the new binary's `--version`
-before the swap, swaps the binary atomically and keeps the old one as
+`HERMES_UPDATE_REPO` is set. It needs cosign 3.1.3 or later (2.6.5 or later on the 2 line;
+earlier releases can accept a forged signature bundle) in a `PATH` folder, and refuses an
+older or unidentifiable one. It prints the cosign it uses; the check is only as sound as that
+program. It verifies the signature on `SHA256SUMS` (the release's `SHA256SUMS.sigstore.json`
+bundle) and the archive's checksum against that file, as `install.sh` does. It does not check
+the per-archive bundles or the build provenance attestations below. It runs the new binary's
+`--version` before the swap, swaps the binary atomically and keeps the old one as
 `hermes-agent-ultra.previous`. It refuses prereleases, downgrades, major version changes
 (whilst the version is 0.x, every 0.x release counts as the same major version), a second
 update running at the same time, Homebrew, Nix, cargo and system-package installs, and

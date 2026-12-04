@@ -31,6 +31,50 @@ pub(super) async fn run(
     }
 }
 
+/// Refuses a cosign that could accept a forged signature bundle. Before 3.1.3 (2.6.5 on
+/// the 2 line) `verify-blob` accepts a legacy bundle that carries a bare public key and
+/// ignores the pinned identity (GHSA-fx35-mq7g-6g98), and the bundle comes from the
+/// network. The releases are still signed in that legacy shape, so the bundle itself
+/// cannot be refused; the program that reads it must be a fixed one.
+async fn require_fixed_cosign(cosign: &Path, limit: Duration) -> Result<(), AgentError> {
+    let mut command = tokio::process::Command::new(cosign);
+    command.arg("version");
+    let output = run(command, limit)
+        .await
+        .map_err(|e| refused(format!("cosign at {} {e}", cosign.display())))?;
+    if output.status.success() && is_fixed(&String::from_utf8_lossy(&output.stdout)) {
+        return Ok(());
+    }
+    Err(refused(format!(
+        "cosign at {} is older than 3.1.3 (2.6.5 on the 2 line) or its version could not \
+         be read. Those releases can accept a forged signature (GHSA-fx35-mq7g-6g98). \
+         Update cosign and run this again.",
+        cosign.display()
+    )))
+}
+
+/// Whether `cosign version` output has a `GitVersion:` line naming a fixed release.
+fn is_fixed(output: &str) -> bool {
+    let parts = output
+        .lines()
+        .find_map(|line| line.strip_prefix("GitVersion:"))
+        .map(|v| {
+            v.trim()
+                .trim_start_matches('v')
+                .split('.')
+                .map(|part| part.parse::<u32>().ok())
+                .collect::<Option<Vec<_>>>()
+        });
+    let Some(Some(parts)) = parts else {
+        return false;
+    };
+    let &[major, minor, patch] = parts.as_slice() else {
+        return false;
+    };
+    let version = (major, minor, patch);
+    version >= (3, 1, 3) || ((2, 6, 5)..(3, 0, 0)).contains(&version)
+}
+
 /// Runs `cosign verify-blob` with the identity and issuer `scripts/install.sh` uses.
 pub(super) async fn signature(
     cosign: &Path,
@@ -39,6 +83,7 @@ pub(super) async fn signature(
     bundle: &[u8],
     tag: &str,
 ) -> Result<(), AgentError> {
+    require_fixed_cosign(cosign, limit).await?;
     let (_work, sums_path, bundle_path, cache) = write_inputs(sums, bundle)?;
     let identity = format!(
         "^https://github\\.com/{}/\\.github/workflows/release\\.yml@refs/tags/{}$",

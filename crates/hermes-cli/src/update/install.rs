@@ -198,7 +198,8 @@ fn stage(exe: &Path, archive: &[u8]) -> Result<tempfile::TempPath, AgentError> {
     Ok(staging.into_temp_path())
 }
 
-/// Links the old binary as `previous`, then renames `staged` over `exe`.
+/// Links the old binary as `previous`, then renames `staged` over `exe`. A rollback copy
+/// already at `previous` is put back if the rename fails.
 fn swap(
     exe: &Path,
     staged: &Path,
@@ -211,6 +212,12 @@ fn swap(
         .make_in(dir, |link| std::fs::hard_link(exe, link))
         .map_err(|e| unchanged(exe, format!("could not keep a rollback copy ({e})")))?
         .into_temp_path();
+    // An older rollback copy stays under another name until the new binary is in place.
+    let older = tempfile::Builder::new()
+        .prefix(".hermes-older-")
+        .make_in(dir, |link| std::fs::hard_link(previous, link))
+        .ok()
+        .map(|link| link.into_temp_path());
     let temp = kept.to_path_buf();
     kept.persist(previous).map_err(|e| {
         let what = format!("could not keep a rollback copy at {}", previous.display());
@@ -219,11 +226,13 @@ fn swap(
     // Renaming onto a link to the same file does nothing and leaves the temporary name.
     let _ = std::fs::remove_file(&temp);
     rename(staged, exe).map_err(|e| {
+        if let Some(older) = older {
+            let aside = older.to_path_buf();
+            let _ = older.persist(previous);
+            let _ = std::fs::remove_file(&aside);
+        }
         let what = format!("could not move the new binary into place ({e})");
-        unchanged(
-            exe,
-            format!("{what}; {} holds the same binary", previous.display()),
-        )
+        unchanged(exe, what)
     })?;
     // Makes the rename durable; a failure here changes nothing already done.
     let _ = File::open(dir).and_then(|folder| folder.sync_all());

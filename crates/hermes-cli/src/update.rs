@@ -132,7 +132,7 @@ async fn check_release(request: reqwest::RequestBuilder, repo: &str) -> Result<S
 }
 
 const COSIGN_MISSING: &str = "cosign is not on PATH, so the release signature cannot be \
-     checked and nothing was installed. Install cosign 3.0 or later \
+     checked and nothing was installed. Install cosign 3.1.3 or later \
      (https://docs.sigstore.dev/cosign/system_config/installation/) and run \
      `hermes-ultra update --apply` again, or reinstall with scripts/install.sh.";
 
