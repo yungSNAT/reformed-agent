@@ -165,20 +165,19 @@ async fn check_boot_probe() {
         .find(|check| check.name == "ContextLattice probe")
         .expect("full readiness should include the memory probe");
     let url = std::env::var("CONTEXTLATTICE_ORCHESTRATOR_URL").unwrap();
-    match std::env::var("HERMES_TEST_BOOT_PROBE_RESULT").unwrap().as_str() {
-        "200" => {
-            assert_eq!(probe.state, ReadinessState::Pass);
-            assert_eq!(probe.detail, format!("{url}/health"));
-        }
-        "503" => {
-            assert_eq!(probe.state, ReadinessState::Warn);
-            assert!(probe.detail.starts_with(&format!("{url}/health status=503")));
-        }
-        "error" => {
-            assert_eq!(probe.state, ReadinessState::Warn);
-            assert!(probe.detail.starts_with(&format!("{url}/health error=")));
-        }
-        other => panic!("unexpected probe fixture: {other}"),
+    let result = std::env::var("HERMES_TEST_BOOT_PROBE_RESULT").unwrap();
+    if result == "200" {
+        assert_eq!(probe.state, ReadinessState::Pass);
+        assert_eq!(probe.detail, format!("{url}/health"));
+    } else {
+        assert_eq!(probe.state, ReadinessState::Warn);
+        let diagnostic = if result == "503" {
+            "status=503"
+        } else {
+            assert_eq!(result, "error");
+            "error="
+        };
+        assert!(probe.detail.starts_with(&format!("{url}/health {diagnostic}")));
     }
 }
 
