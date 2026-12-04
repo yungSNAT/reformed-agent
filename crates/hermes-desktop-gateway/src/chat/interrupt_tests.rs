@@ -96,10 +96,11 @@ fn pairs(rows: &[(&str, &str)]) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Whether no event of any kind arrives within a short wait.
+/// Whether no turn event arrives within a short wait (a turn's end is followed by its
+/// `session.info`, which does not count).
 async fn quiet(events: &mut tokio::sync::mpsc::UnboundedReceiver<Outgoing>) -> bool {
     tokio::time::sleep(Duration::from_millis(300)).await;
-    events.try_recv().is_err()
+    std::iter::from_fn(|| events.try_recv().ok()).all(|frame| !frame.text.contains("\"message."))
 }
 
 /// The stock client's Stop: the running turn ends at once with what streamed so far, the call
