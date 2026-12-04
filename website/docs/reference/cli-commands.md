@@ -951,7 +951,7 @@ Unified plugin management — general plugins, memory providers, and context eng
 | `disable <name>` | Disable a plugin without removing it. |
 | `list` (alias: `ls`) | List installed plugins with enabled/disabled status and provenance (`verified`, `changed`, `missing`, `local`, `local-edited`, `unrecorded` or `record-unreadable`), source and commit. |
 | `record <name> [--local]` | Pin a plugin's files as they are now, after you review them, and print the folder, source, commit and fingerprint pinned; `--local` marks a plugin you develop in place. See [Provenance](../user-guide/features/plugins.md#provenance). |
-| `verify` | Print the list and exit non-zero when a recorded plugin is `changed` or `missing` or the record cannot be read. |
+| `verify` | Print the list and exit non-zero when a recorded plugin is `changed` or `missing` (its manifest included) or the record cannot be read. |
 
 Provider plugin selections are saved to `config.yaml`:
 - `memory.provider` — active memory provider (empty = built-in only)

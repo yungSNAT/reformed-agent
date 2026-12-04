@@ -39,7 +39,7 @@ fn coerce_memory_provider_kind(path: &Path, kind: Option<String>) -> Option<Stri
         return explicit_kind;
     }
     let init_file = path.join("__init__.py");
-    let Ok(source) = std::fs::read_to_string(&init_file) else {
+    let Ok(source) = hermes_agent::plugin_provenance::read_text(&init_file) else {
         return None;
     };
     let probe = if source.len() > 8192 {
