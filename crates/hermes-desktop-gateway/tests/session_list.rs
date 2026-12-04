@@ -1,0 +1,261 @@
+//! `session.list` as the desktop's sidebar sends it: the stored sessions of the served home,
+//! newest first, a page at a time, with nothing from any message.
+
+mod model_support;
+
+use std::path::Path;
+
+use hermes_agent::SessionPersistence;
+use model_support::{start_home, Client};
+use serde_json::{json, Value};
+
+/// 2026-12-01T10:00:00Z, which `at(0)` spells.
+const BASE: i64 = 1_796_119_200;
+
+/// The time `n` seconds after the base, as the store writes it.
+fn at(n: i64) -> String {
+    format!("2026-12-01T10:{:02}:{:02}+00:00", n / 60, n % 60)
+}
+
+/// A gateway serving a home whose store has its tables and no session.
+async fn start() -> (Client, tempfile::TempDir) {
+    let (home, client, _) = start_home("", "").await;
+    let seed = SessionPersistence::new(home.path());
+    seed.persist_session("seed", &[], None, None, None, None)
+        .unwrap();
+    database(home.path())
+        .execute("DELETE FROM sessions", [])
+        .unwrap();
+    (client, home)
+}
+
+fn database(home: &Path) -> rusqlite::Connection {
+    rusqlite::Connection::open(home.join("sessions.db")).unwrap()
+}
+
+/// A stored session with the given title, start second, message count and platform.
+fn add(home: &Path, id: &str, title: Option<&str>, second: i64, count: i64, platform: &str) {
+    database(home)
+        .execute(
+            "INSERT INTO sessions (id, platform, created_at, updated_at, title, message_count)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            rusqlite::params![id, platform, at(second), at(second + 5), title, count],
+        )
+        .unwrap();
+}
+
+async fn list(client: &mut Client, params: Value) -> Value {
+    client.call(7, "session.list", params).await
+}
+
+async fn result(client: &mut Client, params: Value) -> Value {
+    let reply = list(client, params).await;
+    assert!(reply["error"].is_null(), "{reply}");
+    reply["result"].clone()
+}
+
+fn ids(page: &Value) -> Vec<&str> {
+    page["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap())
+        .collect()
+}
+
+fn error(reply: &Value) -> (i64, String) {
+    (
+        reply["error"]["code"].as_i64().unwrap(),
+        reply["error"]["message"].as_str().unwrap().to_string(),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sessions_are_listed_newest_first_and_paged_across_the_boundary() {
+    let (mut client, home) = start().await;
+    // Inserted out of order: the order is the start time, not the insertion.
+    for (id, second) in [("s3", 30), ("s1", 10), ("s5", 50), ("s2", 20), ("s4", 40)] {
+        add(
+            home.path(),
+            id,
+            Some(&format!("title {id}")),
+            second,
+            2,
+            "cli",
+        );
+    }
+    let first = result(&mut client, json!({"limit": 2})).await;
+    assert_eq!(ids(&first), ["s5", "s4"]);
+    assert_eq!(first["next_offset"], 2);
+    let second = result(&mut client, json!({"limit": 2, "offset": 2})).await;
+    assert_eq!(ids(&second), ["s3", "s2"]);
+    assert_eq!(second["next_offset"], 4);
+    let last = result(&mut client, json!({"limit": 2, "offset": 4})).await;
+    assert_eq!(ids(&last), ["s1"]);
+    assert_eq!(last["next_offset"], Value::Null);
+    // A page that ends exactly at the last session has no next.
+    let exact = result(&mut client, json!({"limit": 5})).await;
+    assert_eq!(ids(&exact), ["s5", "s4", "s3", "s2", "s1"]);
+    assert_eq!(exact["next_offset"], Value::Null);
+    // Past the end is an empty page.
+    let past = result(&mut client, json!({"offset": 99})).await;
+    assert_eq!(past, json!({"sessions": [], "next_offset": null}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_entry_carries_what_a_sidebar_shows_and_no_more() {
+    let (mut client, home) = start().await;
+    add(
+        home.path(),
+        "chat-1",
+        Some("Plan the week"),
+        0,
+        7,
+        "desktop",
+    );
+    add(home.path(), "chat-2", None, 60, 0, "cli");
+    add(home.path(), "tool-run", Some("hidden"), 90, 3, "tool");
+    let page = result(&mut client, json!({})).await;
+    assert_eq!(
+        page,
+        json!({
+            "sessions": [
+                {"id": "chat-2", "title": null, "started_at": BASE + 60,
+                 "updated_at": BASE + 65, "message_count": 0, "source": "cli"},
+                {"id": "chat-1", "title": "Plan the week", "started_at": BASE,
+                 "updated_at": BASE + 5, "message_count": 7, "source": "desktop"},
+            ],
+            "next_offset": null,
+        })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_home_with_no_sessions_lists_none() {
+    let expected = json!({"sessions": [], "next_offset": null});
+    // A store with its tables and no row.
+    let (mut client, _home) = start().await;
+    assert_eq!(result(&mut client, json!({})).await, expected);
+    // No store at all, and a null parameter object.
+    let (_home, mut client, _) = start_home("", "").await;
+    assert_eq!(result(&mut client, Value::Null).await, expected);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_damaged_session_is_skipped_and_the_rest_are_listed() {
+    let (mut client, home) = start().await;
+    add(home.path(), "good-new", Some("new"), 40, 1, "cli");
+    // A start time that is no time, an id no session can have, and a title stored as bytes.
+    add(home.path(), "bad-time", Some("x"), 30, 1, "cli");
+    database(home.path())
+        .execute(
+            "UPDATE sessions SET created_at = 'yesterday' WHERE id = 'bad-time'",
+            [],
+        )
+        .unwrap();
+    add(home.path(), "../escape", Some("x"), 25, 1, "cli");
+    add(home.path(), "bad-title", None, 20, 1, "cli");
+    database(home.path())
+        .execute(
+            "UPDATE sessions SET title = x'ff00' WHERE id = 'bad-title'",
+            [],
+        )
+        .unwrap();
+    add(home.path(), "good-old", Some("old"), 10, 1, "cli");
+    let page = result(&mut client, json!({"limit": 10})).await;
+    assert_eq!(ids(&page), ["good-new", "good-old"]);
+    assert_eq!(page["next_offset"], Value::Null);
+    // The damaged rows still count towards where the next page starts.
+    let first = result(&mut client, json!({"limit": 3})).await;
+    assert_eq!(ids(&first), ["good-new"]);
+    assert_eq!(first["next_offset"], 3);
+    let rest = result(&mut client, json!({"limit": 3, "offset": 3})).await;
+    assert_eq!(ids(&rest), ["good-old"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_limit_defaults_to_20_and_is_capped_at_100() {
+    let (mut client, home) = start().await;
+    let db = database(home.path());
+    for n in 0..130 {
+        db.execute(
+            "INSERT INTO sessions (id, created_at, updated_at) VALUES (?1, ?2, ?2)",
+            rusqlite::params![format!("s{n:03}"), at(n)],
+        )
+        .unwrap();
+    }
+    let default = result(&mut client, json!({})).await;
+    assert_eq!(default["sessions"].as_array().unwrap().len(), 20);
+    assert_eq!(default["next_offset"], 20);
+    let big = result(&mut client, json!({"limit": 100_000})).await;
+    assert_eq!(big["sessions"].as_array().unwrap().len(), 100);
+    assert_eq!(big["next_offset"], 100);
+    let rest = result(&mut client, json!({"limit": 100_000, "offset": 100})).await;
+    assert_eq!(rest["sessions"].as_array().unwrap().len(), 30);
+    assert_eq!(rest["next_offset"], Value::Null);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_limit_or_offset_that_is_not_a_count_is_refused() {
+    let (mut client, _home) = start().await;
+    for (params, message) in [
+        (json!({"limit": "5"}), "limit must be a positive integer"),
+        (json!({"limit": 0}), "limit must be a positive integer"),
+        (json!({"limit": -1}), "limit must be a positive integer"),
+        (json!({"limit": 1.5}), "limit must be a positive integer"),
+        (
+            json!({"offset": -1}),
+            "offset must be a non-negative integer",
+        ),
+        (
+            json!({"offset": "0"}),
+            "offset must be a non-negative integer",
+        ),
+    ] {
+        let reply = list(&mut client, params.clone()).await;
+        assert_eq!(error(&reply), (4000, message.into()), "{params}");
+    }
+    // A null is the same as none.
+    let page = result(&mut client, json!({"limit": null, "offset": null})).await;
+    assert_eq!(page["sessions"], json!([]));
+}
+
+/// Nothing a session stores besides its listing fields leaves the host: not a message, not the
+/// system prompt, not the model settings, and nothing from the config.
+#[tokio::test(flavor = "multi_thread")]
+async fn no_answer_carries_a_message_body_or_a_secret_written_in_the_config() {
+    let user = ["https://user", ":", "PROBEPW", "@example.invalid"].concat();
+    let config = format!(
+        "model: 'acme:m'\nllm_providers:\n  acme:\n    base_url: {user}/v1\n    \
+         api_key: PROBE-SECRET-provider\nplatforms:\n  telegram:\n    token: PROBE-SECRET-bot\n\
+         mcp_servers:\n  probe:\n    headers:\n      Authorization: Bearer PROBE-SECRET-mcp\n\
+         some_future_scalar: PROBE-SECRET-scalar\n"
+    );
+    let (home, mut client, _) = start_home(&config, "ACME_KEY=PROBE-SECRET-env\n").await;
+    let store = SessionPersistence::new(home.path());
+    let body = hermes_core::Message::user("PROBE-SECRET-body asks about PROBEPW");
+    store
+        .persist_session(
+            "has-secrets",
+            &[body],
+            Some("acme:m"),
+            Some("desktop"),
+            Some("A title"),
+            Some("PROBE-SECRET-prompt"),
+        )
+        .unwrap();
+    database(home.path())
+        .execute(
+            "UPDATE sessions SET model_config = 'PROBE-SECRET-model-config'",
+            [],
+        )
+        .unwrap();
+    let page = result(&mut client, json!({})).await;
+    assert_eq!(ids(&page), ["has-secrets"]);
+    assert_eq!(page["sessions"][0]["message_count"], 1);
+    let text = page.to_string();
+    assert!(
+        !text.contains("PROBE-SECRET") && !text.contains("PROBEPW"),
+        "{text}"
+    );
+}
