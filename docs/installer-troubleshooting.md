@@ -75,8 +75,9 @@ and puts the licence files in `/usr/share/doc/hermes-agent-ultra`. The `.deb` al
 links `/usr/bin/hermes-ultra` to it; the `.rpm` has no such link, so run `hermes-agent-ultra`
 directly or use `install.sh`.
 
-- `dpkg: dependency problems`: the package needs `libc6`; install it with `sudo apt-get install -f`.
-- `rpm: Failed dependencies`: the package needs `glibc`.
+- `dpkg: dependency problems` or `rpm: Failed dependencies` naming `libc6` or `glibc`: the binary needs
+  glibc 2.39 or later (Ubuntu 24.04, Debian 13, Fedora 40, Rocky Linux 10). Older systems cannot run it;
+  build from source there.
 - To remove it, run `sudo dpkg --purge hermes-agent-ultra` or `sudo rpm -e hermes-agent-ultra`.
   Neither removes your configuration or keys.
 

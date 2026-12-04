@@ -19,6 +19,8 @@ fail() {
 
 case "${pkg}" in
   *.deb)
+    # Container images exclude /usr/share/doc from dpkg; a real system does not.
+    rm -f /etc/dpkg/dpkg.cfg.d/excludes
     dpkg -i "${pkg}"
     files="$(dpkg -L "${name}")"
     arch="$(dpkg -s "${name}" | sed -n 's/^Architecture: //p')"
@@ -57,5 +59,6 @@ case "${pkg}" in
 esac
 [ ! -e "${bin}" ] || fail "${bin} remains after removal"
 [ ! -L /usr/bin/hermes-ultra ] || fail "/usr/bin/hermes-ultra remains after removal"
-[ ! -e "${docs}" ] || fail "${docs} remains after removal"
+# rpm leaves the empty documentation folder (the package lists files, not folders).
+[ -z "$(find "${docs}" -type f 2>/dev/null)" ] || fail "files remain in ${docs} after removal"
 echo "Package ${pkg} installed, ran and uninstalled cleanly."
