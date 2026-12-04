@@ -13,18 +13,24 @@
 //! connection streams there too, and a retried `session.create` with the same `request_id`
 //! gets the same session while the gateway remembers it (its last [`super::CREATE_RECORDS`]
 //! creates, of ids at least [`MIN_REMEMBERED_REQUEST_ID`] long).
+//!
+//! A prompt is recorded before its receipt is sent (see [`super::admissions`]), and one sent
+//! again with the same `submission_id` gets that receipt, as the admission now stands, rather
+//! than running twice. Snapshots and `session.info` list a turn that a gateway before this one
+//! started and left with no recorded outcome in `pending` as `unknown`.
 
 use std::sync::Arc;
 
 use serde_json::{json, Map, Value};
 
+use super::admissions::Row;
 use super::{ready, Chat, Conn, Handler, LiveSession, RpcError, Taken, CREATE_RECORDS};
 use crate::CANONICAL_PROTOCOL;
 
 /// Upstream's code for every canonical refusal (its `data.reason` names the cause).
 const REFUSED: i64 = 4001;
-/// Upstream's code when the sessions database cannot be read.
-const STORAGE_UNAVAILABLE: i64 = 5001;
+/// Upstream's code when the sessions database cannot be read or written.
+pub(super) const STORAGE_UNAVAILABLE: i64 = 5001;
 /// This process owns its sessions from the start, so their authority epoch never moves.
 const AUTHORITY_EPOCH: u64 = 1;
 /// The only profile served.
@@ -77,12 +83,25 @@ pub(super) struct Admission {
     /// Its turn's number among the session's turns, once it starts.
     pub(super) generation: u64,
     replay_epoch: String,
-    input_id: Option<String>,
+    pub(super) input_id: Option<String>,
     text: String,
     profile_id: String,
 }
 
 impl Admission {
+    /// Admission `id` of `text`, sent as submission `input_id`, to `chat`.
+    pub(super) fn new(chat: &Chat, id: String, input_id: Option<String>, text: String) -> Self {
+        Self {
+            id,
+            sequence: 0,
+            generation: 0,
+            replay_epoch: chat.replay_epoch().to_string(),
+            input_id,
+            text,
+            profile_id: chat.home.display().to_string(),
+        }
+    }
+
     /// Adds the admission's fields to an event's `params`, as upstream stamps them.
     pub(super) fn stamp(&self, params: &mut Value) {
         params["authority_epoch"] = AUTHORITY_EPOCH.into();
@@ -95,17 +114,19 @@ impl Admission {
         json!({"profile_id": self.profile_id, "session_id": session_id})
     }
 
-    /// Its row in a snapshot's or `session.info`'s `pending`: `started` with its generation,
-    /// or `queued` with none, as upstream's `CanonicalPendingAdmission`.
-    pub(super) fn row(&self, session_id: &str, started: bool) -> Value {
+    /// Its row in a snapshot's or `session.info`'s `pending`, as upstream's
+    /// `CanonicalPendingAdmission`: `queued` with no generation, or `started` or `unknown` with
+    /// its generation.
+    pub(super) fn row(&self, session_id: &str, status: &str) -> Value {
+        let generation = (status != "queued").then_some(self.generation);
         json!({
             "admission_id": self.id,
             "ref": self.reference(session_id),
             "sequence": self.sequence,
-            "status": if started { "started" } else { "queued" },
+            "status": status,
             "outcome": null,
             "authority_epoch": AUTHORITY_EPOCH,
-            "execution_generation": if started { json!(self.generation) } else { Value::Null },
+            "execution_generation": generation,
             "input_id": self.input_id,
             "text": self.text,
             "controls": [],
@@ -276,15 +297,17 @@ impl Chat {
                 ))
             }
         };
-        let admission = Admission {
-            id: uuid::Uuid::new_v4().simple().to_string(),
-            sequence: 0,
-            generation: 0,
-            replay_epoch: self.replay_epoch().to_string(),
-            input_id,
-            text: text.clone(),
-            profile_id: self.home.display().to_string(),
-        };
+        if let Some(found) = self.recorded(id, input_id.as_deref())? {
+            if found.text != text {
+                return Err((
+                    REFUSED,
+                    "invalid_params: submission_id was sent with another prompt".into(),
+                ));
+            }
+            return Ok(self.receipt(&found));
+        }
+        let admission_id = uuid::Uuid::new_v4().simple().to_string();
+        let admission = Admission::new(self, admission_id, input_id, text.clone());
         let reference = admission.reference(id);
         let admission_id = admission.id.clone();
         let (status, sequence, generation) =
@@ -304,6 +327,34 @@ impl Chat {
             "authority_epoch": AUTHORITY_EPOCH,
             "execution_generation": generation,
         }))
+    }
+
+    /// The admission recorded for submission `input_id` to session `id`, when this gateway
+    /// records them.
+    fn recorded(&self, id: &str, input_id: Option<&str>) -> Result<Option<Row>, RpcError> {
+        let (Some(store), Some(input_id)) = (self.admissions.get(), input_id) else {
+            return Ok(None);
+        };
+        super::blocking(|| store.find(id, input_id))
+            .map_err(|e| (STORAGE_UNAVAILABLE, format!("storage_unavailable: {e}")))
+    }
+
+    /// The receipt of a recorded admission as it now stands: `terminal` once settled, with
+    /// its outcome.
+    fn receipt(&self, row: &Row) -> Value {
+        let (status, outcome) = match row.status.as_str() {
+            "completed" | "failed" => ("terminal", json!(row.status)),
+            status => (status, Value::Null),
+        };
+        json!({
+            "admission_id": row.admission_id,
+            "ref": {"profile_id": self.home.display().to_string(), "session_id": row.session_id},
+            "sequence": row.sequence,
+            "status": status,
+            "outcome": outcome,
+            "authority_epoch": AUTHORITY_EPOCH,
+            "execution_generation": row.generation,
+        })
     }
 
     /// A session's snapshot, as upstream's `session.create` and `session.resume` answer: its saved

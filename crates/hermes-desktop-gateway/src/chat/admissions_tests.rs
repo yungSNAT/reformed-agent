@@ -286,6 +286,23 @@ fn after_a_crash_queued_prompts_run_in_order_and_the_started_turn_is_unknown() {
         let session = create(&chat, &conn).await;
         let mut receipts = Vec::new();
         for n in 1..=3 {
+            if n == 3 {
+                // The last prompt takes an image, which must come back with it.
+                use base64::Engine as _;
+                let png = [
+                    &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a][..],
+                    b"image",
+                ]
+                .concat();
+                let png = base64::engine::general_purpose::STANDARD.encode(png);
+                chat.call(
+                    &conn,
+                    "image.attach_bytes",
+                    json!({"session_id": session, "content_base64": png}),
+                )
+                .await
+                .unwrap();
+            }
             let text = format!("U{n}");
             let submission = format!("s-{n}");
             receipts.push(
@@ -348,6 +365,15 @@ fn after_a_crash_queued_prompts_run_in_order_and_the_started_turn_is_unknown() {
             !std::iter::from_fn(|| events.try_recv().ok())
                 .any(|frame| frame.text.contains("message.start")),
             "nothing ran again"
+        );
+        let saved = chat.history(&session).unwrap().unwrap();
+        assert!(
+            saved.iter().any(|row| {
+                row["content"].as_str().is_some_and(|text| {
+                    text.starts_with("U3") && text.contains("[Image attached at:")
+                })
+            }),
+            "{saved:?}"
         );
     });
     let unknown = ("U1".to_string(), "unknown".to_string(), Some(1));
@@ -476,6 +502,12 @@ async fn a_store_unreadable_at_start_up_refuses_prompts() {
             "prompt.submit",
             json!({"session_id": session, "text": "U1"}),
         )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.0, 5001, "{}", refused.1);
+    let (conn, _events) = canonical(2);
+    let session = create(&chat, &conn).await;
+    let refused = submit(&chat, &conn, &session, "U1", "s-1")
         .await
         .unwrap_err();
     assert_eq!(refused.0, 5001, "{}", refused.1);
