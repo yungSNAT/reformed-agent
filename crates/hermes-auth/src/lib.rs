@@ -692,6 +692,9 @@ mod tests {
     #[path = "store_key_tests.rs"]
     mod store_key_tests;
 
+    #[path = "store_key_setting_tests.rs"]
+    mod store_key_setting_tests;
+
     #[cfg(unix)]
     #[tokio::test]
     async fn file_token_store_writes_through_a_symlink_and_keeps_it() {

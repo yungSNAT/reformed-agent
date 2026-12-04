@@ -2,40 +2,42 @@
 
 use super::*;
 use crate::store_key::{self, KeySource, KeyVault, Notice, StoreKey};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 #[derive(Default)]
-struct FakeVault {
-    entries: Mutex<HashMap<String, String>>,
+pub(super) struct FakeVault {
+    pub(super) entries: Mutex<HashMap<String, String>>,
+    /// Holds keys only when the setting turns it on, as Keychain does.
+    pub(super) off_by_default: bool,
     /// Every read fails with this reason, as a locked, denied or missing store does.
-    get_fails: Option<&'static str>,
-    set_fails: Option<&'static str>,
+    pub(super) get_fails: Option<&'static str>,
+    pub(super) set_fails: Option<&'static str>,
     /// Saves something other than the value it is given.
-    garbles: bool,
+    pub(super) garbles: bool,
     /// Reports success but saves nothing.
-    forgets: bool,
+    pub(super) forgets: bool,
     /// Holds each read for a moment, to widen a race between 2 openers.
-    slow: bool,
-    gets: AtomicUsize,
-    sets: AtomicUsize,
+    pub(super) slow: bool,
+    pub(super) gets: AtomicUsize,
+    pub(super) sets: AtomicUsize,
 }
 
 impl FakeVault {
-    fn holding(entry: &str, value: &str) -> Self {
+    pub(super) fn holding(entry: &str, value: &str) -> Self {
         let vault = Self::default();
         vault.put(entry, value);
         vault
     }
 
-    fn put(&self, entry: &str, value: &str) {
+    pub(super) fn put(&self, entry: &str, value: &str) {
         self.entries
             .lock()
             .unwrap()
             .insert(entry.to_string(), value.to_string());
     }
 
-    fn value(&self, entry: &str) -> Option<String> {
+    pub(super) fn value(&self, entry: &str) -> Option<String> {
         self.entries.lock().unwrap().get(entry).cloned()
     }
 }
@@ -69,16 +71,19 @@ impl KeyVault for FakeVault {
     }
 }
 
-fn key(fill: u8) -> StoreKey {
+pub(super) fn key(fill: u8) -> StoreKey {
     [fill; TOKEN_STORE_KEY_BYTES]
 }
 
-fn b64(key: &StoreKey) -> String {
+/// The setting that turns the credential store on or off.
+pub(super) const SETTING: &str = "HERMES_TOKEN_STORE_CREDENTIAL_STORE";
+
+pub(super) fn b64(key: &StoreKey) -> String {
     base64::engine::general_purpose::STANDARD.encode(key)
 }
 
 /// A store sealed under `key`, holding one credential.
-fn sealed_store(dir: &Path, key: &StoreKey) -> PathBuf {
+pub(super) fn sealed_store(dir: &Path, key: &StoreKey) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();
     let store = dir.join("tokens.json");
     let mut cache = HashMap::new();
@@ -88,26 +93,29 @@ fn sealed_store(dir: &Path, key: &StoreKey) -> PathBuf {
     store
 }
 
-fn write_key_file(store: &Path, key: &StoreKey) {
+pub(super) fn write_key_file(store: &Path, key: &StoreKey) {
     std::fs::write(store.with_extension("key"), b64(key)).unwrap();
 }
 
-fn key_file(store: &Path) -> Option<String> {
+pub(super) fn key_file(store: &Path) -> Option<String> {
     std::fs::read_to_string(store.with_extension("key")).ok()
 }
 
-fn opens(store: &Path, key: &StoreKey) -> bool {
+pub(super) fn opens(store: &Path, key: &StoreKey) -> bool {
     let raw = std::fs::read_to_string(store).unwrap();
     decrypt_token_cache(key, &serde_json::from_str(&raw).unwrap()).is_ok()
 }
 
-fn assert_no_key(text: &str, keys: &[StoreKey]) {
+pub(super) fn assert_no_key(text: &str, keys: &[StoreKey]) {
     for key in keys {
         assert!(!text.contains(&b64(key)), "a key shows in: {text}");
     }
 }
 
-fn resolve(store: &Path, vault: &FakeVault) -> Result<store_key::ResolvedKey, AgentError> {
+pub(super) fn resolve(
+    store: &Path,
+    vault: &FakeVault,
+) -> Result<store_key::ResolvedKey, AgentError> {
     store_key::resolve(store, Some(vault))
 }
 
@@ -253,6 +261,29 @@ fn an_unusable_credential_store_never_makes_a_key_that_orphans_a_sealed_store() 
     assert!(opens(&store, &key(1)));
 }
 
+/// The key may be in the credential store, so the error names the read failure, not a missing key.
+#[test]
+fn a_sealed_store_behind_an_unreadable_credential_store_says_why() {
+    let dir = tempdir().unwrap();
+    let store = sealed_store(dir.path(), &key(1));
+    let vault = FakeVault {
+        get_fails: Some("the keychain is locked"),
+        ..FakeVault::default()
+    };
+
+    let err = resolve(&store, &vault)
+        .err()
+        .expect("a new key was made")
+        .to_string();
+
+    assert!(
+        err.contains("could not be read: the keychain is locked"),
+        "{err}"
+    );
+    assert!(!err.contains(SETTING), "{err}");
+    assert_no_key(&err, &[key(1)]);
+}
+
 #[test]
 fn a_new_store_keeps_its_key_in_a_file_when_the_credential_store_is_unusable() {
     for vault in [
@@ -303,7 +334,8 @@ fn a_sealed_store_without_its_key_file_gets_no_new_key() {
         .expect("a new key was made")
         .to_string();
 
-    assert!(err.contains(store_key::KEY_FILE_ONLY_ENV), "{err}");
+    assert!(err.contains("tokens.key"), "{err}");
+    assert!(err.contains(SETTING), "{err}");
     assert_eq!(key_file(&store), None);
 }
 
@@ -325,6 +357,22 @@ fn unreadable_key_files_and_stores_are_errors_not_new_keys() {
         store_key::resolve(&store, None),
         Err(AgentError::Io(_))
     ));
+}
+
+#[test]
+fn a_malformed_key_file_is_named_in_its_error() {
+    let dir = tempdir().unwrap();
+    let store = sealed_store(dir.path(), &key(1));
+    std::fs::write(store.with_extension("key"), "not-a-key").unwrap();
+
+    let err = store_key::resolve(&store, None)
+        .err()
+        .expect("a malformed key was used")
+        .to_string();
+
+    assert!(err.contains("tokens.key"), "{err}");
+    assert!(!err.contains(TOKEN_STORE_KEY_ENV), "{err}");
+    assert_eq!(key_file(&store).as_deref(), Some("not-a-key"));
 }
 
 #[cfg(unix)]
@@ -397,223 +445,6 @@ fn differing_keys_that_both_fail_are_an_error_that_names_neither() {
     assert!(matches!(err, AgentError::AuthFailed(_)), "{err}");
     assert_no_key(&err.to_string(), &[key(1), key(2), key(3)]);
     assert_eq!(key_file(&store), Some(b64(&key(2))));
-}
-
-// 4. No key in what the user sees.
-
-#[test]
-fn no_key_shows_in_notices_or_errors() {
-    let dir = tempdir().unwrap();
-    let store = sealed_store(dir.path(), &key(1));
-    write_key_file(&store, &key(1));
-    let mut seen = Vec::new();
-    for vault in [
-        FakeVault::default(),
-        FakeVault {
-            garbles: true,
-            ..FakeVault::default()
-        },
-        FakeVault::holding(&store_key::entry_name(&store), &b64(&key(2))),
-    ] {
-        write_key_file(&store, &key(1));
-        match resolve(&store, &vault) {
-            Ok(resolved) => seen.push(format!("{:?}", resolved.notices)),
-            Err(err) => seen.push(format!("{err} {err:?}")),
-        }
-    }
-    std::fs::remove_file(store.with_extension("key")).unwrap();
-    let err = store_key::resolve(&store, None).err().unwrap();
-    seen.push(format!("{err} {err:?}"));
-
-    assert_no_key(&seen.join("\n"), &[key(0), key(1), key(2)]);
-}
-
-// 5. Profiles, installations and processes.
-
-#[test]
-fn each_store_has_its_own_credential_store_entry() {
-    let dir = tempdir().unwrap();
-    for profile in ["work", "home"] {
-        std::fs::create_dir(dir.path().join(profile)).unwrap();
-    }
-    let work = store_key::entry_name(&dir.path().join("work").join("tokens.json"));
-    let home = store_key::entry_name(&dir.path().join("home").join("tokens.json"));
-    let work_again = store_key::entry_name(&dir.path().join("work").join(".").join("tokens.json"));
-
-    assert_ne!(work, home);
-    assert_eq!(work, work_again);
-    assert_eq!(work.len(), 64);
-    // A bare file name and an empty path still name an entry.
-    assert_eq!(store_key::entry_name(Path::new("tokens.json")).len(), 64);
-    assert_eq!(store_key::entry_name(Path::new("")).len(), 64);
-}
-
-#[test]
-fn two_profiles_sharing_one_credential_store_keep_separate_keys() {
-    let dir = tempdir().unwrap();
-    let vault = FakeVault::default();
-    let stores: Vec<PathBuf> = ["work", "home"]
-        .iter()
-        .map(|profile| {
-            let folder = dir.path().join(profile);
-            std::fs::create_dir(&folder).unwrap();
-            folder.join("tokens.json")
-        })
-        .collect();
-
-    let keys: Vec<StoreKey> = stores
-        .iter()
-        .map(|store| resolve(store, &vault).unwrap().key)
-        .collect();
-
-    assert_ne!(keys[0], keys[1]);
-    for (store, key) in stores.iter().zip(&keys) {
-        assert_eq!(resolve(store, &vault).unwrap().key, *key);
-        assert_eq!(key_file(store), None);
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn stores_opened_at_once_share_one_key() {
-    let slow = Arc::new(FakeVault {
-        slow: true,
-        ..FakeVault::default()
-    });
-    for vault in [None, Some(slow as Arc<dyn KeyVault>)] {
-        let dir = tempdir().unwrap();
-        let store = dir.path().join("tokens.json");
-        let openers = (0..8).map(|_| store_key::load(&store, vault.clone()));
-
-        let keys: Vec<StoreKey> = futures::future::try_join_all(openers).await.unwrap();
-
-        assert!(keys.iter().all(|k| *k == keys[0]), "2 keys were made");
-        assert_eq!(store_key::load(&store, vault).await.unwrap(), keys[0]);
-    }
-}
-
-#[tokio::test]
-async fn a_store_whose_folder_cannot_be_made_is_an_error() {
-    let dir = tempdir().unwrap();
-    let file = dir.path().join("not-a-folder");
-    std::fs::write(&file, b"").unwrap();
-
-    let opened = store_key::load(&file.join("tokens.json"), None).await;
-
-    assert!(matches!(opened, Err(AgentError::Io(_))));
-}
-
-#[tokio::test]
-async fn file_token_store_keeps_its_key_in_the_credential_store() {
-    let dir = tempdir().unwrap();
-    let path = dir.path().join("auth").join("tokens.json");
-    let vault = Arc::new(FakeVault::default());
-
-    let store = FileTokenStore::open(&path, Some(vault.clone()))
-        .await
-        .unwrap();
-    store
-        .upsert(sample_credential("openai", "kept-in-vault"))
-        .await
-        .unwrap();
-
-    assert_eq!(key_file(&path), None);
-    assert!(vault.value(&store_key::entry_name(&path)).is_some());
-    let reopened = FileTokenStore::open(&path, Some(vault)).await.unwrap();
-    assert_eq!(
-        reopened.get("openai").await.map(|c| c.access_token),
-        Some("kept-in-vault".to_string())
-    );
-}
-
-// 2 and 4: what is logged, in a process of its own so its subscriber sees everything.
-
-#[tokio::test]
-async fn a_fallback_is_logged_once_and_no_key_is_logged() {
-    const CHILD: &str = "HERMES_TEST_STORE_KEY_LOG";
-    const TEST: &str = "tests::store_key_tests::a_fallback_is_logged_once_and_no_key_is_logged";
-    if !storage_contract_tests::enter_isolated(CHILD, TEST, |_| {}).await {
-        return;
-    }
-    let dir = tempdir().unwrap();
-    let log = dir.path().join("store-key.log");
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::INFO)
-        .with_ansi(false)
-        .with_writer(std::fs::File::create(&log).unwrap())
-        .finish();
-    tracing::subscriber::set_global_default(subscriber).unwrap();
-    let store = sealed_store(dir.path(), &key(1));
-    write_key_file(&store, &key(1));
-    let locked: Arc<dyn KeyVault> = Arc::new(FakeVault {
-        get_fails: Some("the keychain is locked"),
-        ..FakeVault::default()
-    });
-
-    for _ in 0..2 {
-        let opened = store_key::load(&store, Some(locked.clone())).await;
-        assert_eq!(opened.unwrap(), key(1));
-    }
-    store_key::report(
-        &[
-            Notice::Migrated,
-            Notice::KeyFileKept("read-only folder".into()),
-            Notice::Conflict(KeySource::KeyFile),
-        ],
-        &AtomicBool::new(false),
-    );
-
-    let logged = std::fs::read_to_string(log).unwrap();
-    assert_eq!(
-        logged.matches("using the owner-only key file").count(),
-        1,
-        "{logged}"
-    );
-    assert!(logged.contains("the keychain is locked"), "{logged}");
-    assert!(logged.contains("moved the token store key"), "{logged}");
-    assert!(logged.contains("could not be removed"), "{logged}");
-    assert!(
-        logged.contains("hold different token store keys"),
-        "{logged}"
-    );
-    assert_no_key(&logged, &[key(1)]);
-}
-
-// 6. The opt-out.
-
-#[tokio::test]
-async fn the_key_file_opt_out_never_touches_the_credential_store() {
-    const CHILD: &str = "HERMES_TEST_STORE_KEY_OPT_OUT";
-    const TEST: &str =
-        "tests::store_key_tests::the_key_file_opt_out_never_touches_the_credential_store";
-    if !storage_contract_tests::enter_isolated(CHILD, TEST, |command| {
-        command.env(store_key::KEY_FILE_ONLY_ENV, "1");
-    })
-    .await
-    {
-        return;
-    }
-    let dir = tempdir().unwrap();
-    let store = dir.path().join("tokens.json");
-    let vault = Arc::new(FakeVault::default());
-
-    let created = store_key::load(&store, Some(vault.clone())).await.unwrap();
-
-    assert_eq!(key_file(&store), Some(b64(&created)));
-    assert_eq!(vault.gets.load(Ordering::SeqCst), 0);
-    assert_eq!(vault.sets.load(Ordering::SeqCst), 0);
-
-    // A key already moved into the credential store is not replaced by a new file key.
-    let moved = sealed_store(&dir.path().join("moved"), &key(1));
-    let holding = Arc::new(FakeVault::holding(
-        &store_key::entry_name(&moved),
-        &b64(&key(1)),
-    ));
-    let err = store_key::load(&moved, Some(holding)).await.err().unwrap();
-    assert!(
-        err.to_string().contains(store_key::KEY_FILE_ONLY_ENV),
-        "{err}"
-    );
-    assert_eq!(key_file(&moved), None);
 }
 
 // The real back end, which hosted Linux runners lack. On a machine with a usable credential
