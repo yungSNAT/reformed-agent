@@ -109,3 +109,39 @@ fn a_descendant_holding_a_pipe_cannot_outlast_the_timeout() {
         assert!(gone(pid.trim()), "{mode}: {pid} still running");
     }
 }
+
+/// (h) A wait that fails is an error at once, not a run out to the
+/// timeout. With `SIGCHLD` ignored (the disposition survives `exec`) the
+/// kernel reaps each child and `try_wait` fails; the test runs itself so.
+#[test]
+fn a_wait_that_fails_is_an_error_at_once() {
+    const INNER: &str = "HERMES_TEST_SIGCHLD_IGNORED";
+    if std::env::var_os(INNER).is_none() {
+        let out = Command::new("sh")
+            .args(["-c", "trap '' CHLD; exec \"$0\" \"$@\""])
+            .arg(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "worker_process_tests::a_wait_that_fails_is_an_error_at_once",
+            ])
+            .args(["--test-threads=1", "--nocapture"])
+            .env(INNER, "1")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned()
+            + &String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() && text.contains("1 passed"), "{text}");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let started = Instant::now();
+    let error = run(
+        std::path::Path::new("sh"),
+        &["-c", "echo hi"],
+        dir.path(),
+        Duration::from_secs(20),
+    )
+    .unwrap_err();
+    assert!(started.elapsed() < Duration::from_secs(10), "{error}");
+    assert!(error.to_string().contains("not waited for"), "{error}");
+}
