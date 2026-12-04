@@ -216,7 +216,7 @@ fn a_ref_is_resolved_to_a_commit_and_that_commit_is_checked_out() {
         &stdout,
         &[
             "the ref coverage-not-commit does not name a commit",
-            "git fetch origin bad\\u{1b}[31mref: ",
+            "the ref bad\\u{1b}[31mref is refused: ",
         ],
     );
     assert!(!stdout.contains('\u{1b}'), "{stdout:?}");
@@ -275,7 +275,7 @@ fn a_hostile_plugin_cannot_use_links_names_or_a_missing_manifest() {
             "is a link",
             "provenance: unrecorded; not verified; run `hermes plugins record <name>` for the plugin whose folder is \"",
             "odd$(id)`id`\"q\\n\\u{1b}[31m",
-            "developed in place: update it yourself, then run `hermes plugins record <name> --local` for the plugin whose folder is \"",
+            "developed in place: update it yourself, then run `hermes plugins record coverage-space --local`.",
             "[not listed; path=",
             "coverage-dangling v1 [disabled;",
         ],

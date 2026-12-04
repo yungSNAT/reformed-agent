@@ -485,7 +485,7 @@ fn plugin_update_fetches_the_recorded_source_afresh_and_swaps_it_in() {
             "Skipped: pinned at ref 'coverage-tag'; reinstall it with another ref to change it.",
             "Skipped: recorded from its folder, not from a repository; reinstall it from its repository to update it.",
             "Skipped: local; from ",
-            "developed in place: update it yourself, then run `hermes plugins record coverage-in-dev --local`.",
+            "developed in place: update it yourself, then run `hermes plugins record coverage-toggle --local`.",
             "install.sh: curl piped to shell",
             "Update failed: high-risk install patterns in the fetched tree; review them, then re-run with --allow-untrusted-git-host; the plugin and its record are unchanged.",
             "Checked 10 plugin(s); updated 1.",
