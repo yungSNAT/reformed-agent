@@ -8,9 +8,9 @@
 //! into a new folder and [`replace`]s the old one with it.
 //!
 //! The record is `<HERMES_HOME>/plugin-provenance.json`, keyed by the plugin
-//! folder's path. Nothing is read from a recorded key, source or subfolder: a
-//! key is only tested for existence, and only when it lies directly inside a
-//! plugin folder being scanned.
+//! folder's path. A recorded key is only tested for existence, and only when it
+//! lies directly inside a plugin folder being scanned. The one recorded string
+//! put to use is the source, which `update` gives to git to clone.
 
 use std::collections::{BTreeMap, HashSet};
 use std::io;
@@ -296,9 +296,10 @@ pub fn record(
 
 /// Put the freshly cloned plugin `fresh` in place of the recorded plugin
 /// folder `plugin_dir`, and record it with `recorded`'s name, source and kind
-/// and with `commit`. The old folder is moved to `<fresh>.old` first, for the
-/// caller to remove with `fresh`'s folder. On an error the old folder and its
-/// record are as they were.
+/// and with `commit`. A `.disabled` marker is carried over. The old folder is
+/// moved to `<fresh>.old` first, for the caller to remove with `fresh`'s
+/// folder. On an error the old folder and its record are as they were, unless
+/// the error says the old folder could not be put back and where its copy is.
 pub fn replace(
     hermes_dir: &Path,
     fresh: &Path,
@@ -330,8 +331,15 @@ fn replace_with(
         recorded_at: jiff::Timestamp::now().to_string(),
         fingerprint: fingerprint(fresh)
             .map_err(|error| format!("cannot fingerprint {}: {error}", fresh.display()))?,
+        // The fresh tree is the repository's root, whatever the old one was.
+        subfolder: None,
         ..recorded.clone()
     };
+    // The marker is outside the fingerprint, so a disabled plugin stays disabled.
+    if plugin_dir.join(".disabled").is_file() {
+        std::fs::write(fresh.join(".disabled"), "")
+            .map_err(|error| format!("cannot disable {}: {error}", fresh.display()))?;
+    }
     let old = fresh.with_extension("old");
     let moved = |from: &Path, to: &Path| {
         rename(from, to).map_err(|error| {
@@ -351,9 +359,14 @@ fn replace_with(
     });
     if let Err(error) = placed {
         // Put the old folder back; its record was never changed.
-        let _ = rename(plugin_dir, fresh);
-        let _ = rename(&old, plugin_dir);
-        return Err(error);
+        let back = rename(plugin_dir, fresh).and_then(|()| rename(&old, plugin_dir));
+        return Err(match back {
+            Ok(()) => error,
+            Err(why) => format!(
+                "{error}; the old folder could not be put back ({why}); the old copy is in {}",
+                old.display()
+            ),
+        });
     }
     Ok(entry)
 }
@@ -497,6 +510,11 @@ fn validate(record: &ProvenanceRecord) -> Result<(), String> {
                 .commit
                 .as_deref()
                 .is_none_or(|commit| lower_hex(commit, &[40, 64]))
+            && entry.git_ref.as_deref().is_none_or(|git_ref| {
+                !git_ref.is_empty()
+                    && !git_ref.starts_with('-')
+                    && !git_ref.chars().any(char::is_control)
+            })
             && lower_hex(&entry.fingerprint, &[64]);
         if !valid {
             return Err(format!("invalid entry for {folder}"));

@@ -175,6 +175,31 @@ fn a_failed_roll_back_says_where_the_old_copy_is() {
 }
 
 #[test]
+fn a_plugin_that_cannot_stay_disabled_is_not_swapped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let notes = plugin(
+        &home.join("plugins"),
+        "notes",
+        &[("plugin.yaml", b"name: notes\n"), (".disabled", b"")],
+    );
+    let recorded = record(&home, &notes, "notes", None, None, None, false).unwrap();
+    // A folder in the fresh tree where the marker goes.
+    let fresh = plugin(
+        &tmp.path().join("staging"),
+        "plugin",
+        &[("plugin.yaml", b"name: notes v2\n"), (".disabled/x", b"x")],
+    );
+    let error = replace(&home, &fresh, &notes, &recorded, Some(COMMIT)).unwrap_err();
+    assert!(error.starts_with("cannot disable"), "{error}");
+    assert!(notes.join(".disabled").is_file());
+    assert_eq!(
+        fs::read_to_string(notes.join("plugin.yaml")).unwrap(),
+        "name: notes\n"
+    );
+}
+
+#[test]
 fn head_names_a_commit_without_running_git() {
     let tmp = tempfile::tempdir().unwrap();
     let git = tmp.path().join(".git");
@@ -377,15 +402,18 @@ fn sources_are_recorded_only_in_a_plain_form_rebuilt_from_their_parts() {
         );
     }
     // A password or token is refused outright, with the way to give one.
-    for given in [
+    for (row, given) in [
         format!("https://{}", login("user", "token", "github.com/o/r.git")),
         format!("https://{}@github.com/o/r.git", "token"),
         format!("https://{}", login("u", "p%40ss", "host/o/r")),
         format!("ssh://{}", login("git", "secret", "host/r")),
         format!("{}:o/r", login("git", "secret", "host")),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let error = stored(&given).unwrap_err();
-        assert!(error.contains("credential helper"), "{given}: {error}");
+        assert!(error.contains("credential helper"), "row {row}: {error}");
         assert!(
             !error.contains("secret") && !error.contains("token@"),
             "{error}"

@@ -6,13 +6,15 @@
 use std::path::{Component, Path};
 
 const REFUSED: &str = "the source is refused: give https://host/path, ssh://[user@]host[:port]/path, [user@]host:path or an absolute folder path, using letters, digits and . _ - ~ / only";
-const CREDENTIALS: &str = "the source is refused: it holds a password or token; leave it out and use a git credential helper or an SSH key";
+const CREDENTIALS: &str = "the source is refused: it holds a user name, password or token; leave it out and use a git credential helper or an SSH key";
+const DRIVE: &str = "the source is refused: a one-letter host is a drive path to git on Windows; use ssh://host/path";
 
 /// `source` in its one accepted spelling: an absolute folder path as it is;
 /// `https://<host>[:<port>]/<path>`; `ssh://[<user>@]<host>[:<port>]/<path>`;
 /// or `[<user>@]<host>:<path>`. Scheme and host are lower-cased and a port is
 /// written as a plain number. A password, or any user name in an `https` URL,
-/// is refused rather than removed, as is anything outside the grammar.
+/// is refused rather than removed, as is anything outside the grammar and a
+/// one-letter host in the last form, which git on Windows reads as a drive.
 pub fn canonical_source(source: &str) -> Result<String, String> {
     if plain_absolute(source) {
         return Ok(source.to_string());
@@ -44,6 +46,9 @@ pub fn canonical_source(source: &str) -> Result<String, String> {
                 None => (String::new(), rest),
             };
             let (host, path) = rest.split_once(':').ok_or(REFUSED)?;
+            if host.len() == 1 {
+                return Err(DRIVE.into());
+            }
             format!("{user}{}:{}", host_name(host)?, path_part(path)?)
         }
     };

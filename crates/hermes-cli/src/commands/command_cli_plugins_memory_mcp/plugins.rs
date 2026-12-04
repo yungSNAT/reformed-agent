@@ -545,7 +545,8 @@ async fn checkout_remote(dir: &Path) -> Option<String> {
     if !dir.join(".git").exists() {
         return None;
     }
-    let output = plugin_git()
+    let scratch = tempfile::tempdir().ok()?;
+    let output = plugin_git(scratch.path())
         .args(["config", "--file"])
         .arg(dir.join(".git").join("config"))
         .args(["--no-includes", "--get", "remote.origin.url"])
@@ -567,15 +568,23 @@ fn installable(source: &str) -> Option<String> {
 }
 
 /// A plugin fetched into a new folder beside the plugins folder; the folder
-/// and anything left in it are removed when this is dropped.
+/// and anything left in it are removed when this is dropped, unless it is kept.
 struct StagedPlugin {
-    _folder: tempfile::TempDir,
+    folder: tempfile::TempDir,
     dir: PathBuf,
+}
+
+impl StagedPlugin {
+    /// Leave the folder and what is in it on disk.
+    fn keep(self) -> PathBuf {
+        self.folder.keep()
+    }
 }
 
 /// Clone `source` (a [`canonical_source`] spelling) into a new empty folder
 /// beside `plugins_dir`, on the same file system, and check out `git_ref`.
-/// Git never runs inside an existing plugin folder. The inner error is git's
+/// Git never runs inside an existing plugin folder, nor in the folder Hermes
+/// was started in: it starts in the new folder. The inner error is git's
 /// refusal, to print.
 ///
 /// [`canonical_source`]: hermes_agent::plugin_provenance::canonical_source
@@ -590,7 +599,7 @@ async fn stage_plugin(
         .tempdir_in(parent)
         .map_err(|e| AgentError::Io(format!("Failed to create a folder in {}: {e}", parent.display())))?;
     let dir = folder.path().join("plugin");
-    let output = plugin_git()
+    let output = plugin_git(folder.path())
         .args(["clone", "--depth", "1", "--no-recurse-submodules", "--", source])
         .arg(&dir)
         .output()
@@ -606,15 +615,12 @@ async fn stage_plugin(
             return Ok(Err(e));
         }
     }
-    Ok(Ok(StagedPlugin {
-        _folder: folder,
-        dir,
-    }))
+    Ok(Ok(StagedPlugin { folder, dir }))
 }
 
 /// The commit a staged clone has checked out.
 async fn staged_commit(dir: &Path) -> Result<String, String> {
-    let output = plugin_git()
+    let output = plugin_git(dir)
         .arg("-C")
         .arg(dir)
         .args(["rev-parse", "HEAD"])
@@ -641,6 +647,7 @@ fn record_plugin_provenance(
     source: Option<&str>,
     local: bool,
     commit: Option<&str>,
+    git_ref: Option<&str>,
 ) {
     let recorded = hermes_agent::plugin_provenance::record(
         &hermes_config::hermes_home(),
@@ -648,7 +655,7 @@ fn record_plugin_provenance(
         name,
         source,
         commit,
-        None,
+        git_ref,
         local,
     );
     match recorded {
@@ -673,7 +680,7 @@ async fn git_checkout_ref(repo_dir: &std::path::Path, git_ref: &str) -> Result<(
     if git_ref.starts_with('-') {
         return Err(format!("the ref {git_ref} starts with '-'"));
     }
-    let fetch = plugin_git()
+    let fetch = plugin_git(repo_dir)
         .arg("-C")
         .arg(repo_dir)
         .args(["fetch", "--depth", "1", "origin", git_ref])
@@ -684,7 +691,7 @@ async fn git_checkout_ref(repo_dir: &std::path::Path, git_ref: &str) -> Result<(
         let err = String::from_utf8_lossy(&fetch.stderr);
         return Err(format!("git fetch origin {}: {}", git_ref, err.trim()));
     }
-    let co = plugin_git()
+    let co = plugin_git(repo_dir)
         .arg("-C")
         .arg(repo_dir)
         .args(["checkout", git_ref])

@@ -236,6 +236,7 @@ async fn handle_cli_plugins_with_registry(
                     Some(&plugin_name),
                     false,
                     commit.as_deref(),
+                    git_ref.as_deref(),
                 );
             } else if plugin_name.starts_with("gh:") || plugin_name.contains('/') {
                 // Convert gh:user/repo or user/repo to a GitHub HTTPS URL
@@ -314,7 +315,14 @@ async fn handle_cli_plugins_with_registry(
                 println!("    Version:     {}", p_version);
                 println!("    Description: {}", p_desc);
                 println!("    Path:        {}", target.display());
-                record_plugin_provenance(&target, p_name, Some(&git_url), false, commit.as_deref());
+                record_plugin_provenance(
+                    &target,
+                    p_name,
+                    Some(&git_url),
+                    false,
+                    commit.as_deref(),
+                    git_ref.as_deref(),
+                );
             } else {
                 let target = plugins_dir.join(&plugin_name);
                 if target.exists() {
@@ -383,6 +391,7 @@ async fn handle_cli_plugins_with_registry(
                                     Some(&url),
                                     false,
                                     commit.as_deref(),
+                                    git_ref.as_deref(),
                                 );
                             } else {
                                 println!("  No git_url in registry response. Cannot install.");
@@ -474,7 +483,7 @@ async fn handle_cli_plugins_with_registry(
                             }
                             (hermes_agent::plugin_provenance::PluginState::Local, _) => {
                                 println!(
-                                    "    Skipped: {}; developed in place: update it with git, then run `hermes plugins record {} --local`.",
+                                    "    Skipped: {}; developed in place: update it yourself, then run `hermes plugins record {} --local`.",
                                     prior.describe(&dir_name),
                                     dir_name
                                 );
@@ -487,6 +496,17 @@ async fn handle_cli_plugins_with_registry(
                         };
                         if Path::new(&entry.source).is_absolute() {
                             println!("    Skipped: recorded from its folder, not from a repository; reinstall it from its repository to update it.");
+                            continue;
+                        }
+
+                        // Files recorded after review, and a plugin installed at a
+                        // ref, are not replaced by the default branch's tree.
+                        let Some(recorded_commit) = entry.commit.as_deref() else {
+                            println!("    Skipped: recorded from the files on disk, with no commit, so an update would replace what you reviewed; reinstall it from its source to take upstream's version.");
+                            continue;
+                        };
+                        if let Some(git_ref) = entry.git_ref.as_deref() {
+                            println!("    Skipped: pinned at ref '{git_ref}'; reinstall it with another ref to change it.");
                             continue;
                         }
 
@@ -523,7 +543,7 @@ async fn handle_cli_plugins_with_registry(
                                 continue;
                             }
                         };
-                        if entry.commit.as_deref() == Some(commit.as_str()) {
+                        if recorded_commit == commit {
                             println!("    Up to date ({})", short_sha(&commit));
                             continue;
                         }
@@ -538,15 +558,12 @@ async fn handle_cli_plugins_with_registry(
                                 updated += 1;
                                 println!(
                                     "    Updated: {} -> {}",
-                                    entry
-                                        .commit
-                                        .as_deref()
-                                        .map_or_else(|| "none".to_string(), short_sha),
+                                    short_sha(recorded_commit),
                                     short_sha(&commit)
                                 );
                                 print_recorded(&path, &recorded);
                             }
-                            Err(why) => fail(why),
+                            Err(why) => report_failed_update(staged, &why),
                         }
                     }
                 }
@@ -613,7 +630,7 @@ async fn handle_cli_plugins_with_registry(
                     println!("  Source changed from {old} to {new}");
                 }
             }
-            record_plugin_provenance(&target, &name, source.as_deref(), local, None);
+            record_plugin_provenance(&target, &name, source.as_deref(), local, None, None);
         }
         Some("inspect") | Some("info") => {
             let plugin_name = name.ok_or_else(|| {
@@ -685,12 +702,31 @@ async fn handle_cli_plugins_with_registry(
     Ok(())
 }
 
-/// Git for plugins: hooks, the file system monitor, external protocol helpers
-/// and submodules off whatever any config says, and no `GIT_*` variable from
-/// this process (in any letter case, as Windows reads them), so nothing in a
-/// checkout, a `.env` file or the environment can steer it.
-fn plugin_git() -> tokio::process::Command {
+/// Report a swap that failed. When the old folder could not be put back, its
+/// copy is in the staging folder, which is kept rather than deleted with the
+/// rest.
+fn report_failed_update(staged: StagedPlugin, why: &str) {
+    if staged.dir.with_extension("old").exists() {
+        let folder = staged.keep();
+        println!(
+            "    Update failed: {why}; the folder {} is kept, so move the old copy back by hand.",
+            folder.display()
+        );
+    } else {
+        println!("    Update failed: {why}; the plugin and its record are unchanged.");
+    }
+}
+
+/// Git for plugins, started in `cwd`: a new folder this program owns, never the
+/// folder Hermes was run from, where git prefers a local path that spells its
+/// source. Hooks, the file system monitor, external protocol helpers and
+/// submodules are off whatever any config says, and no `GIT_*` variable from
+/// this process reaches it (in any letter case, as Windows reads them). Other
+/// environment variables and your own global and system Git settings still
+/// apply.
+fn plugin_git(cwd: &Path) -> tokio::process::Command {
     let mut git = tokio::process::Command::new("git");
+    git.current_dir(cwd);
     for (name, _) in std::env::vars_os() {
         if name.to_string_lossy().to_ascii_uppercase().starts_with("GIT_") {
             git.env_remove(name);

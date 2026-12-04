@@ -302,6 +302,31 @@ fn git_host_allowlist_checks() {
 }
 
 #[test]
+fn a_failed_swap_keeps_the_folder_holding_the_old_copy_and_removes_any_other() {
+    let staged = |old: bool| {
+        let folder = tempfile::Builder::new()
+            .prefix(".plugin-fetch-")
+            .tempdir()
+            .unwrap();
+        let dir = folder.path().join("plugin");
+        if old {
+            std::fs::create_dir(dir.with_extension("old")).unwrap();
+        }
+        StagedPlugin { folder, dir }
+    };
+    let holding = staged(true);
+    let holding_folder = holding.folder.path().to_path_buf();
+    report_failed_update(holding, "cannot move it back");
+    assert!(holding_folder.join("plugin.old").is_dir());
+    std::fs::remove_dir_all(&holding_folder).unwrap();
+
+    let empty = staged(false);
+    let empty_folder = empty.folder.path().to_path_buf();
+    report_failed_update(empty, "cannot clone");
+    assert!(!empty_folder.exists());
+}
+
+#[test]
 fn short_sha_truncates() {
     assert_eq!(short_sha("0123456789abcdef"), "01234567");
     assert_eq!(short_sha("abc"), "abc");
