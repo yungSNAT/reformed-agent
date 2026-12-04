@@ -15,13 +15,13 @@ fn plugin_provenance_is_recorded_listed_and_enforced() {
             "    commit:      aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "    fingerprint: ",
             "provenance: verified; from https://github.com/example/coverage-prov.git",
-            "provenance: changed; from https://github.com/example/coverage-prov.git @ aaaaaaaa; files differ from the record, not loaded; review them, then run `hermes plugins record \"Mock fixture\"`",
+            "provenance: changed; from https://github.com/example/coverage-prov.git @ aaaaaaaa; files differ from the record, not loaded; review them, then run `hermes plugins record <name>` for the plugin whose folder is \"",
             // Re-pinning shows the state it replaces.
             "  Previously: changed; from https://github.com/example/coverage-prov.git",
             "No recorded plugin has changed or gone missing.",
             // A folder removed by hand is missing until its record is dropped.
             "  • Mock fixture [missing; path=",
-            "    provenance: missing; from https://github.com/example/coverage-prov.git; the recorded folder is gone; reinstall it, or run `hermes plugins remove \"Mock fixture\"` to drop its record",
+            "    provenance: missing; from https://github.com/example/coverage-prov.git; the recorded folder is gone; reinstall it, or run `hermes plugins remove <name>` for the plugin whose folder is \"",
             "Plugin 'Mock fixture' not found.",
             "  Dropped the provenance record of 1 missing plugin(s) named 'Mock fixture'.",
             "Provenance recorded for 'coverage-dev': local",
@@ -303,7 +303,7 @@ async fn exercise_hostile(root: &Path, home: &Path) {
     assert!(plugin_provenance::load(home).unwrap().plugins.is_empty());
 
     // So is an update, which leaves the plugin and its record as they were.
-    let manifest = "name: coverage-linkup\nversion: '1'\n";
+    let manifest = "name: coverage-linkup\nversion: '1'\ndescription: d\n";
     let linkup = make("coverage-linkup", manifest);
     let before = plugin_provenance::record(
         home,
@@ -325,7 +325,7 @@ async fn exercise_hostile(root: &Path, home: &Path) {
     );
 
     // Disabling a plugin whose marker is a link writes a new marker.
-    let marked = make("coverage-marked", "name: coverage-marked\nversion: '1'\n");
+    let marked = make("coverage-marked", "name: coverage-marked\nversion: '1'\ndescription: d\n");
     fs::write(marked.join("other"), "keep\n").unwrap();
     symlink("other", marked.join(".disabled")).unwrap();
     plugins("disable", Some("coverage-marked")).await.unwrap();
@@ -336,9 +336,9 @@ async fn exercise_hostile(root: &Path, home: &Path) {
     // characters in it are shown escaped.
     make(
         "coverage-odd",
-        "name: \"odd$(id)`id`\\\"q\\n\\e[31m\"\nversion: '1'\n",
+        "name: \"odd$(id)`id`\\\"q\\n\\e[31m\"\nversion: '1'\ndescription: d\n",
     );
-    let space = make("coverage space", "name: coverage-space\nversion: '1'\n");
+    let space = make("coverage space", "name: coverage-space\nversion: '1'\ndescription: d\n");
     plugin_provenance::record(home, &space, "coverage-space", None, None, None, true).unwrap();
     plugins("list", None).await.unwrap();
     plugins("update", Some("coverage space")).await.unwrap();

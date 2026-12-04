@@ -83,9 +83,9 @@ fn a_folder_is_quoted_as_data_with_control_characters_shown() {
     let line = describe(PluginState::Unrecorded, "a b", "/plugins/a\u{1b}[31m\n\"x");
     assert_eq!(
         line,
-        "unrecorded; not verified; run `hermes plugins record <name>` for the plugin whose folder is \"/plugins/a\u{1b}[31m\n\\\"x\" to record it"
+        "unrecorded; not verified; run `hermes plugins record <name>` for the plugin whose folder is \"/plugins/a\\u{1b}[31m\\n\\\"x\" to record it"
     );
-    assert_eq!(shown("a\u{1b}b\r\n"), "a\u{1b}b\r\n");
+    assert_eq!(shown("a\u{1b}b\r\n"), "a\\u{1b}b\\r\\n");
     assert_eq!(shown("plain"), "plain");
 }
 

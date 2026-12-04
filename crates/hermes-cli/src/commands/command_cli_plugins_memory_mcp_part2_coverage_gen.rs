@@ -93,7 +93,7 @@ case "$1" in
             rev-parse)
                 if [ "$#" -eq 2 ] && [ "$2" = HEAD ]; then
                     if [ -f .git/mock-head ]; then
-                        cat .git/mock-head
+                        /bin/cat .git/mock-head
                     else
                         case "$repo" in
                             coverage-bad-final) printf 'no final revision\n' >&2; exit 1 ;;
@@ -103,7 +103,7 @@ case "$1" in
                     fi
                 elif [ "$#" -eq 4 ] && [ "$2 $3 $4" = '--verify --end-of-options FETCH_HEAD^{commit}' ]; then
                     [ -f .git/mock-fetch ] || { printf 'fatal: Needed a single revision\n' >&2; exit 128; }
-                    cat .git/mock-fetch
+                    /bin/cat .git/mock-fetch
                 else
                     exit 2
                 fi
