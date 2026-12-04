@@ -10,7 +10,7 @@ use isolated::isolated_hermes;
 // OAuth discovery uses the Unix home directory, which the fixture sets via HOME.
 #[cfg(unix)]
 #[tokio::test]
-async fn oneshot_verifies_and_retries_oauth_rejection_once_without_opening_login() {
+async fn oneshot_retries_oauth_rejection_once_without_opening_login() {
     use serde_json::json;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use wiremock::matchers::{body_partial_json, header};
@@ -18,7 +18,7 @@ async fn oneshot_verifies_and_retries_oauth_rejection_once_without_opening_login
     let prompt = "Read the fixture";
     let reply = "Reply after the verified retry.";
     let fixture_key = "fixture-oneshot-key";
-    for retry_succeeds in [true, false] {
+    for (retry_succeeds, vault_unreadable) in [(true, false), (false, false), (true, true)] {
         let provider = MockServer::start().await;
         let attempts = AtomicUsize::new(0);
         Mock::given(method("POST"))
@@ -52,6 +52,10 @@ async fn oneshot_verifies_and_retries_oauth_rejection_once_without_opening_login
         let sandbox = tempfile::tempdir().expect("temporary CLI home");
         let home = sandbox.path().join("hermes");
         std::fs::create_dir(&home).expect("create fixture home");
+        let vault = home.join("auth/tokens.json");
+        if vault_unreadable {
+            std::fs::create_dir_all(&vault).expect("put a directory at the vault path");
+        }
         let endpoint = format!("{}/v1", provider.uri());
         std::fs::write(
             home.join("config.yaml"),
@@ -82,10 +86,22 @@ async fn oneshot_verifies_and_retries_oauth_rejection_once_without_opening_login
             retry_succeeds,
             "{stdout}\n{stderr}"
         );
-        assert!(
-            stdout.contains("Auth verify: provider='openai', status=unverified"),
-            "{stdout}\n{stderr}"
-        );
+        if vault_unreadable {
+            assert!(
+                stderr.contains("automatic `auth verify openai` failed")
+                    && stderr.contains(
+                        "automatic credential hydration after `auth verify openai` failed"
+                    ),
+                "{stderr}"
+            );
+            assert!(!stdout.contains("Auth verify:"), "{stdout}");
+            assert!(vault.is_dir());
+        } else {
+            assert!(
+                stdout.contains("Auth verify: provider='openai', status=unverified"),
+                "{stdout}\n{stderr}"
+            );
+        }
         assert_eq!(stderr.matches("and retrying once").count(), 1, "{stderr}");
         assert!(!stdout.contains(fixture_key) && !stderr.contains(fixture_key));
         assert!(!stderr.contains("launching `hermes-ultra auth login"));
