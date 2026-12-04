@@ -183,8 +183,8 @@ pub fn disable(plugin_dir: &Path) -> io::Result<()> {
             )))
         }
         Ok(_) => std::fs::remove_file(&marker)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
+        // Nothing there, or nothing readable: the create below reports it.
+        Err(_) => {}
     }
     std::fs::OpenOptions::new()
         .write(true)
