@@ -1327,13 +1327,13 @@ mod tests {
             ("disown", "uses setsid/disown"),
         ] {
             let err = block_on(handler.execute(json!({"command": command}))).unwrap_err();
-            let ToolError::ExecutionFailed(message) = err else {
-                panic!("unexpected error for {command:?}: {err}");
-            };
-            assert!(message.contains(reason), "{command:?}: {message}");
             assert!(
-                message.contains("background=true"),
-                "{command:?}: {message}"
+                matches!(
+                    &err,
+                    ToolError::ExecutionFailed(message)
+                        if message.contains(reason) && message.contains("background=true")
+                ),
+                "{command:?}: {err}"
             );
         }
     }
