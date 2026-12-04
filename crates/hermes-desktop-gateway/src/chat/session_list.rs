@@ -1,18 +1,25 @@
-//! `session.list`: the stored sessions of the served home for a sidebar, newest start first, a
-//! page at a time. Each entry is `{id, title, started_at, updated_at, message_count, source}`
-//! (times in seconds since the epoch, as upstream's `started_at`) and the reply is `{sessions,
-//! next_offset}`, where `next_offset` is null on the last page.
+//! `session.list`: the stored sessions of the served home for a sidebar or picker, newest start
+//! first, a page at a time. Each entry is `{id, title, preview, started_at, updated_at,
+//! message_count, source}` and the reply is `{sessions, next_offset}`, where `next_offset` is
+//! null on the last page. The terminal UI's `SessionListItem` (`ui-tui/src/gatewayTypes.ts`)
+//! needs `id`, `message_count`, `preview`, `started_at` (seconds since the epoch) and `title`;
+//! `title` is empty when a session has none, and `updated_at` and `next_offset` are extras.
 //!
-//! Differences from upstream at `ae2a81cc`, whose `limit` defaults to 20: a `limit` is capped at
-//! 100 and a `limit` or `offset` that is not a count is refused (4000); an `offset` pages, as
-//! this store keeps no cursor; there is no `preview`, which would read a message; sessions the
-//! tools ran are left out.
+//! `preview` is message text: the start of the session's first user message (at most 120
+//! characters, white space collapsed), the one place a message leaves through this method.
 //!
-//! Cost: one query on `sessions.db`'s session rows, which sorts them and reads
-//! `offset + limit + 1` of them; no message is read, so a home with thousands of sessions costs
-//! about what a list of that many short rows does, and a deep page costs a little more than
-//! the first. A session whose row cannot be read, whose id could not name a session or whose
-//! times are not times is left out of its page and still counted in `next_offset`.
+//! Differences from upstream at `ae2a81cc`, whose `limit` defaults to 20: a `limit` above 200
+//! is clamped to 200 (the picker asks for 200) and a `limit` or `offset` that is not a count
+//! is refused (4000); an `offset` pages, as this store keeps no cursor; sessions the tools ran
+//! are left out.
+//!
+//! Cost: one query on `sessions.db`, which sorts the session rows and reads `offset + limit + 1`
+//! of them; the preview is read for the rows of the page only, by an index lookup on the
+//! session and a scan of that session's rows up to its first user message, so no call reads
+//! every transcript. A home with thousands of sessions costs a sort of that many short rows,
+//! and a deep page a little more than the first. A session whose row cannot be read, whose id
+//! could not name a session or whose times are not times is left out of its page and still
+//! counted in `next_offset`.
 
 use std::path::Path;
 
@@ -26,7 +33,7 @@ pub(super) const METHODS: &[(&str, Handler)] = &[("session.list", |r| Box::pin(l
 /// Upstream's code for a read that stopped unexpectedly or a store that cannot be read.
 const READ_FAILED: i64 = 5000;
 const DEFAULT_LIMIT: usize = 20;
-const MAX_LIMIT: usize = 100;
+const MAX_LIMIT: usize = 200;
 
 async fn list(req: Request) -> Result<Value, RpcError> {
     // A request answered busy is dropped after this first poll, and a task spawned before it
@@ -76,7 +83,8 @@ fn entry(session: SessionListing) -> Option<Value> {
     }
     Some(json!({
         "id": session.id,
-        "title": session.title.filter(|title| !title.trim().is_empty()),
+        "title": session.title.filter(|title| !title.trim().is_empty()).unwrap_or_default(),
+        "preview": session.preview.split_whitespace().collect::<Vec<_>>().join(" "),
         "started_at": started,
         "updated_at": updated,
         "message_count": session.message_count,
