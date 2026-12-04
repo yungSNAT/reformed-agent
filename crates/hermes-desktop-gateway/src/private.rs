@@ -118,7 +118,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_token_is_a_whole_first_line_of_at_least_32_characters() {
+    fn a_token_is_a_whole_first_line_of_at_least_32_visible_ascii_characters() {
         let token = "t".repeat(MIN_TOKEN_LEN);
         let read = |input: &[u8]| read_token(&mut std::io::BufReader::new(input));
         assert_eq!(read(format!("{token}\n").as_bytes()), Some(token.clone()));
@@ -126,8 +126,14 @@ mod tests {
             read(format!("{token}\r\nmore\n").as_bytes()),
             Some(token.clone())
         );
-        let accented = "é".repeat(MIN_TOKEN_LEN);
-        assert_eq!(read(format!("{accented}\n").as_bytes()), Some(accented));
+        for refused in [
+            "é".repeat(MIN_TOKEN_LEN),
+            format!("{} {}", "t".repeat(16), "t".repeat(16)),
+            format!("{}\t{}", "t".repeat(16), "t".repeat(16)),
+            format!("{}\u{7f}", "t".repeat(MIN_TOKEN_LEN)),
+        ] {
+            assert_eq!(read(format!("{refused}\n").as_bytes()), None, "{refused:?}");
+        }
         assert_eq!(read(format!("{}\n", &token[1..]).as_bytes()), None);
         assert_eq!(
             read(token.as_bytes()),
