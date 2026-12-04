@@ -1,0 +1,111 @@
+//! More safety properties of running commands, each with its own test (the
+//! rest are in `worker_git_tests`, whose fixtures and fakes these reuse).
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use hermes_py::str_of;
+
+use crate::command::{run, WorkerError};
+use crate::git;
+use crate::worker_git_tests::{case, drift, repository, work};
+
+/// (e) A commit argument that begins with a dash is never read as an option
+/// by `git show`, which would write the file `--output=` names.
+#[test]
+fn commit_paths_does_not_take_an_option_for_a_commit() {
+    let root = repository();
+    let work = work(root.path(), &case("{}"));
+    for sha in ["--output=pwned", "--output=../pwned", "-n1"] {
+        let paths = git::commit_paths(&work.tools, root.path(), sha).unwrap();
+        assert!(paths.is_empty(), "{sha}: {paths:?}");
+    }
+    assert!(work.log().is_empty());
+    assert!(!root.path().join("pwned").exists());
+    assert!(!root.path().join("../pwned").exists());
+}
+
+/// (f) The comment and the issue name the report file, never the folder
+/// it is in; the returned path stays whole.
+#[test]
+fn the_public_text_names_the_report_file_not_its_folder() {
+    let root = repository();
+    let work = work(
+        root.path(),
+        &case(r#"{"gh": {"stdout": "https://example.invalid/issues/9\n", "code": 0}}"#),
+    );
+    let spec = case(
+        r#"{"upstream_ref": "refs/remotes/upstream/main", "parent_issue": 7,
+            "open_parity_issue": true, "parity_labels": [], "enabled": true}"#,
+    );
+    let result = drift(&work.tools, root.path(), &work.reports(), &spec).unwrap();
+    let folder = work.reports().display().to_string();
+    assert_eq!(
+        result.get("artifact_path").map(str_of),
+        Some(format!("{folder}/cli-surface-drift-d-1.json"))
+    );
+    let log = work.log();
+    let bodies: Vec<&String> = log
+        .iter()
+        .filter(|entry| entry[0] == "gh")
+        .map(|entry| &entry[entry.iter().position(|a| a == "--body").unwrap() + 1])
+        .collect();
+    assert_eq!(bodies.len(), 2);
+    for body in bodies {
+        assert!(
+            body.contains("- artifact: `cli-surface-drift-d-1.json`"),
+            "{body}"
+        );
+        assert!(!body.contains(&folder), "{body}");
+        assert!(
+            !body.contains(&work.dir.path().display().to_string()),
+            "{body}"
+        );
+    }
+}
+
+/// Whether process `pid` is gone (a zombie awaiting its parent is gone).
+fn gone(pid: &str) -> bool {
+    for _ in 0..50 {
+        let out = Command::new("ps")
+            .args(["-o", "stat=", "-p", pid])
+            .output()
+            .unwrap();
+        let stat = String::from_utf8(out.stdout).unwrap();
+        if stat.trim().is_empty() || stat.trim().starts_with('Z') {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    false
+}
+
+/// (g) The timeout bounds the whole run: a child that exits but leaves a
+/// descendant holding its pipes, and one that is still running with such a
+/// descendant, each end in `TimedOut` on time with the descendant killed.
+#[test]
+fn a_descendant_holding_a_pipe_cannot_outlast_the_timeout() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("spawner");
+    fs::write(
+        &script,
+        "#!/bin/sh\nsleep 30 &\necho $! > \"$1\"\n[ \"$2\" = wait ] && wait\nexit 0\n",
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    for mode in ["exit", "wait"] {
+        let pid_file = dir.path().join(format!("pid-{mode}"));
+        let args = [pid_file.to_str().unwrap(), mode];
+        let started = Instant::now();
+        let error = run(&script, &args, dir.path(), Duration::from_millis(500)).unwrap_err();
+        assert!(
+            matches!(error, WorkerError::TimedOut { .. }),
+            "{mode}: {error}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(5), "{mode}");
+        let pid = fs::read_to_string(&pid_file).unwrap();
+        assert!(gone(pid.trim()), "{mode}: {pid} still running");
+    }
+}

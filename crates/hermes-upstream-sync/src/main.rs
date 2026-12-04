@@ -21,6 +21,8 @@ mod surface;
 mod worker_git_tests;
 #[cfg(test)]
 mod worker_parity_tests;
+#[cfg(all(test, unix))]
+mod worker_process_tests;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
