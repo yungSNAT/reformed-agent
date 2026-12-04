@@ -225,6 +225,47 @@ fn a_fresh_tree_whose_marker_is_a_link_is_not_swapped() {
     );
 }
 
+#[test]
+fn a_link_at_the_plugin_folder_itself_cannot_be_fingerprinted_or_recorded() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let real = tree(tmp.path(), "real");
+    let alias = tmp.path().join("alias");
+    link("real", &alias);
+    assert!(fingerprint(&real).is_ok());
+    let message = fingerprint(&alias).unwrap_err().to_string();
+    assert!(message.contains("alias\" is a link"), "{message}");
+    let refused = record(&home, &alias, "alias", None, None, None, false).unwrap_err();
+    assert!(refused.contains("is a link"), "{refused}");
+    assert!(load(&home).unwrap().plugins.is_empty());
+}
+
+#[test]
+fn a_marker_that_is_a_link_is_still_a_marker_when_a_plugin_is_swapped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let notes = plugin(
+        &home.join("plugins"),
+        "notes",
+        &[("plugin.yaml", b"name: notes\n")],
+    );
+    let recorded = record(&home, &notes, "notes", None, Some(COMMIT), None, false).unwrap();
+    // A link to nothing: what it leads to is not asked about.
+    link("missing", &notes.join(".disabled"));
+    let fresh = plugin(
+        &tmp.path().join("staging"),
+        "plugin",
+        &[("plugin.yaml", b"name: notes v2\n")],
+    );
+    replace(&home, &fresh, &notes, &recorded, Some(COMMIT)).unwrap();
+    let marker = fs::symlink_metadata(notes.join(".disabled")).unwrap();
+    assert!(marker.is_file(), "a new, plain marker");
+    assert_eq!(
+        fs::read_to_string(notes.join("plugin.yaml")).unwrap(),
+        "name: notes v2\n"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn other_entries_and_names_that_are_not_text_still_count() {

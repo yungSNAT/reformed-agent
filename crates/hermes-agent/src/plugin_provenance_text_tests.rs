@@ -104,3 +104,16 @@ fn a_strict_setting_that_is_not_text_counts_as_on() {
     assert!(odd.to_str().is_none());
     assert!(strict_value(Some(&odd)));
 }
+
+#[test]
+fn a_strict_setting_is_off_only_in_a_word_that_says_so() {
+    let value = |text: &str| strict_value(Some(OsString::from(text).as_os_str()));
+    assert!(!strict_value(None));
+    for off in ["", "0", " False ", "NO", "off"] {
+        assert!(!value(off), "{off:?}");
+    }
+    // Words that say on, and words nobody can read as off, turn it on.
+    for on in ["1", "true", "Yes", "on", "maybe", "of", "0x"] {
+        assert!(value(on), "{on:?}");
+    }
+}

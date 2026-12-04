@@ -214,8 +214,12 @@ fn a_ref_is_resolved_to_a_commit_and_that_commit_is_checked_out() {
     let stdout = run_isolated("plugins-refs");
     assert_output(
         &stdout,
-        &["the ref coverage-not-commit does not name a commit"],
+        &[
+            "the ref coverage-not-commit does not name a commit",
+            "git fetch origin bad\\u{1b}[31mref: ",
+        ],
     );
+    assert!(!stdout.contains('\u{1b}'), "{stdout:?}");
 }
 
 #[cfg(unix)]
@@ -249,6 +253,8 @@ async fn exercise_refs(root: &Path, home: &Path) {
     assert!(calls.contains(&format!("checkout --detach {} --", "e".repeat(40))));
 
     // A ref that names no commit fails the install and records nothing.
+    // A ref with a control character in it is shown escaped.
+    install("coverage-escref", "bad\u{1b}[31mref").await.unwrap();
     install("coverage-notcommit", "coverage-not-commit").await.unwrap();
     assert!(!plugin_root.join("coverage-notcommit").exists());
     assert_eq!(plugin_provenance::load(home).unwrap().plugins.len(), 1);
@@ -336,12 +342,21 @@ async fn exercise_hostile(root: &Path, home: &Path) {
     // characters in it are shown escaped.
     make(
         "coverage-odd",
-        "name: \"odd$(id)`id`\\\"q\\n\\e[31m\"\nversion: '1'\ndescription: d\n",
+        "name: \"odd$(id)`id`\\\"q\\n\\e[31m\"\nversion: \"1\\e[0m\"\nkind: \"k\\e[1m\"\ndescription: \"d\\e[0m\"\n",
     );
+    make("coverage-raw", "name: coverage-raw\nversion: '1'\n# \u{1b}[31mred\n");
     let space = make("coverage space", "name: coverage-space\nversion: '1'\ndescription: d\n");
     plugin_provenance::record(home, &space, "coverage-space", None, None, None, true).unwrap();
     plugins("list", None).await.unwrap();
     plugins("update", Some("coverage space")).await.unwrap();
+
+    // `info` and `inspect` print what a plugin says about itself, and every
+    // message that names a plugin shows control characters escaped.
+    plugins("info", Some("odd$(id)`id`\"q\n\u{1b}[31m")).await.unwrap();
+    plugins("inspect", Some("coverage-raw")).await.unwrap();
+    for action in ["info", "update", "enable", "disable", "remove"] {
+        plugins(action, Some("none\u{1b}[31m")).await.unwrap();
+    }
 
     // A recorded plugin whose manifest is gone is a plugin that went missing.
     fs::remove_file(space.join("plugin.yaml")).unwrap();
