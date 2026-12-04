@@ -117,6 +117,7 @@ pub(crate) async fn load(
             .await
             .map_err(|e| AgentError::Io(e.to_string()))?;
     }
+    let _lock = lock_store_file(store).await?;
     let vault = vault.filter(|_| !hermes_config::env_var_enabled(KEY_FILE_ONLY_ENV));
     let store = store.to_path_buf();
     let resolved = tokio::task::spawn_blocking(move || resolve(&store, vault.as_deref()))
@@ -175,7 +176,7 @@ pub(crate) fn resolve(
     let key_path = store.with_extension("key");
     let file_key = read_key_file(&key_path)?;
     let mut notices = Vec::new();
-    let Some(vault) = vault.filter(|_| false) else {
+    let Some(vault) = vault else {
         let key = file_key_or_new(store, &key_path, file_key)?;
         return Ok(ResolvedKey { key, notices });
     };
