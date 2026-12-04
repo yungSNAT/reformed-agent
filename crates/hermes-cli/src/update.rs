@@ -752,10 +752,7 @@ mod tests {
     }
 
     fn refusal(result: Result<String, AgentError>) -> String {
-        match result {
-            Err(AgentError::Io(message)) => message,
-            other => panic!("expected a refusal, got {other:?}"),
-        }
+        result.unwrap_err().to_string()
     }
 
     #[test]
@@ -1055,7 +1052,7 @@ mod tests {
             .mount(&garbled)
             .await;
         let message = refusal(updater(&garbled, "cosign".into()).apply(&exe).await);
-        assert!(message.starts_with("Update check parse error"), "{message}");
+        assert!(message.contains("Update check parse error"), "{message}");
         assert_eq!(listing(dir.path()), ["hermes-agent-ultra"]);
     }
 

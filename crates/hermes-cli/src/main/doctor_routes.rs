@@ -1273,12 +1273,11 @@ fn build_doctor_support_bundle(cli: &Cli, snapshot_path: &Path) -> Result<PathBu
 /// Handle `hermes update`.
 async fn run_update(apply: bool) -> Result<(), AgentError> {
     println!("Hermes Agent v{}", env!("CARGO_PKG_VERSION"));
-    let report = if apply {
-        hermes_cli::update::apply_update().await?
+    if apply {
+        println!("{}", hermes_cli::update::apply_update().await?);
     } else {
-        hermes_cli::update::check_for_updates().await?
-    };
-    println!("{report}");
+        println!("{}", hermes_cli::update::check_for_updates().await?);
+    }
     Ok(())
 }
 
