@@ -17,8 +17,14 @@ async fn run_desktop_gateway(cli: &Cli) -> Result<(), AgentError> {
         Ok(stopped) => (0, stopped.to_string()),
         Err(error) => (1, error),
     };
-    eprintln!("{message}");
+    say(&message);
     std::process::exit(code);
+}
+
+/// Writes a line to standard error, ignoring a failure: a launcher that has closed its end must
+/// not turn a normal stop into a panic and the wrong exit status.
+fn say(message: impl std::fmt::Display) {
+    let _ = writeln!(std::io::stderr(), "{message}");
 }
 
 /// Serves until the pipe closes or the one connection ends, saying which; an error says why the

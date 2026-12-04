@@ -53,7 +53,8 @@ pub fn announce_ready(out: &mut impl Write, port: u16) -> std::io::Result<()> {
 }
 
 /// Serves the private child of the client that chose `token` and holds it alone, on `listener`,
-/// which the caller has bound to a loopback address. As [`crate::serve`], except that a dial with
+/// which must be bound to a loopback address (anything else is refused with
+/// `InvalidInput`, as this grants host file reads). As [`crate::serve`], except that a dial with
 /// the token may select the canonical wire (`hermes-gateway-v1`), the chat is a private launch
 /// ([`Chat::with_private_launch`]), and only one socket is served: the first upgrade the token
 /// and `Origin` checks admit takes it, later ones get 409 Conflict, and this returns once that
@@ -63,7 +64,14 @@ pub async fn serve_private(
     token: String,
     chat: Chat,
 ) -> std::io::Result<()> {
-    let port = listener.local_addr()?.port();
+    let local = listener.local_addr()?;
+    if !local.ip().is_loopback() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "a private launch serves loopback only",
+        ));
+    }
+    let port = local.port();
     let private = Arc::new(Private::default());
     let extras = Extras {
         private: Some(Arc::clone(&private)),
