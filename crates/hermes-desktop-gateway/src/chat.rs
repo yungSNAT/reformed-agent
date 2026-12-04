@@ -397,7 +397,7 @@ impl Chat {
 
     /// Records this home's prompts from now on, unless another gateway does, and runs the
     /// ones a gateway before this one left waiting (see [`admissions`]). A gateway that does
-    /// not own the home keeps its prompts in memory only.
+    /// not own the home, or cannot recover its store, keeps its prompts in memory only.
     pub(crate) fn claim_admissions(self: &Arc<Self>) {
         let store = match Admissions::claim(&self.home) {
             Ok(store) => Arc::new(store),
@@ -405,13 +405,20 @@ impl Chat {
                 return tracing::warn!("desktop prompts are kept in memory only: {error}");
             }
         };
-        let rows = store.recover();
+        // A store that cannot be recovered stays as it is, so a prompt sent now cannot be
+        // recorded ahead of the ones it left waiting.
+        let rows = match store.recover() {
+            Ok(rows) => rows,
+            Err(error) => {
+                return tracing::warn!(
+                    "desktop prompts are kept in memory only: waiting ones were not recovered: \
+                     {error}"
+                );
+            }
+        };
         tidy(&store);
         let _ = self.admissions.set(store);
-        match rows {
-            Ok(rows) => self.requeue(rows),
-            Err(error) => tracing::warn!("waiting desktop prompts were not recovered: {error}"),
-        }
+        self.requeue(rows);
     }
 
     /// Makes each session with recovered admissions live again, on the model its waiting
@@ -434,7 +441,7 @@ impl Chat {
             let (mut unknown, mut queue) = (Vec::new(), VecDeque::new());
             for row in rows {
                 admitted = admitted.max(row.sequence);
-                generation = generation.max(row.generation.unwrap_or_default());
+                generation = generation.max(row.highest);
                 let admission = row.canonical.then(|| {
                     let mut admission = Admission::new(
                         self,

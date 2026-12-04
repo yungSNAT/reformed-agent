@@ -47,7 +47,10 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS desktop_admissions (
         ON desktop_admissions (session_id, input_id);";
 
 const COLUMNS: &str = "SELECT admission_id, session_id, input_id, canonical, sequence, text, \
-                       images, status, generation, digest, model, error FROM desktop_admissions";
+                       images, status, generation, digest, model, error, \
+                       COALESCE((SELECT MAX(generation) FROM desktop_admissions AS turns \
+                                 WHERE turns.session_id = desktop_admissions.session_id), 0) \
+                       FROM desktop_admissions";
 
 /// How long a settled admission is kept as a receipt, and how many are kept at most. A prompt
 /// left waiting longer is not run after a restart.
@@ -124,6 +127,8 @@ pub(super) struct Row {
     pub(super) model: Option<String>,
     /// Why a prompt settled at start-up was not run.
     pub(super) error: Option<String>,
+    /// The highest generation recorded for its session in any state, settled ones included.
+    pub(super) highest: u64,
 }
 
 /// The SHA-256 of `text`, in hex, as a row keeps it.
@@ -401,5 +406,6 @@ fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Row> {
         digest: row.get(9)?,
         model: row.get(10)?,
         error: row.get(11)?,
+        highest: row.get::<_, i64>(12)? as u64,
     })
 }

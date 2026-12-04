@@ -132,7 +132,7 @@ fn a_store_that_cannot_be_recovered_is_left_as_it_is() {
     crash_with_a_prompt_waiting(home.path());
     sql(
         home.path(),
-        "CREATE TRIGGER frozen BEFORE UPDATE ON desktop_admissions          BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+        "CREATE TRIGGER frozen BEFORE UPDATE ON desktop_admissions BEGIN SELECT RAISE(ABORT, 'injected'); END;",
     );
     let before = rows(home.path());
     assert_eq!(before.len(), 2);
