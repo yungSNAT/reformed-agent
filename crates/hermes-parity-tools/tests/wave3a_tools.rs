@@ -333,7 +333,8 @@ fn publish_automation_summary_handles_stdout_json_hyphen_flags_and_py_metadata()
     let root = tmp.path();
 
     let stdout_json = Command::new(bin())
-        .env_clear()
+        .env_remove("AUTOMATION_SUMMARY_CONTEXT_API_KEY")
+        .env_remove("CONTEXTLATTICE_API_KEY")
         .env("CONTEXTLATTICE_ORCHESTRATOR_URL", "")
         .env("MEMMCP_ORCHESTRATOR_URL", "http://127.0.0.1:9")
         .args([
@@ -417,7 +418,8 @@ fn publish_automation_summary_reports_local_sink_success_and_failure_in_text() {
     let run = |path: &Path| {
         Command::new(bin())
             .current_dir(root)
-            .env_clear()
+            .env_remove("AUTOMATION_SUMMARY_CONTEXT_API_KEY")
+            .env_remove("CONTEXTLATTICE_API_KEY")
             .args([
                 "publish-automation-summary",
                 "--repo-root",
