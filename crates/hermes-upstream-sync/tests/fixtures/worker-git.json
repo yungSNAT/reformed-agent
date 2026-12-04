@@ -43,7 +43,7 @@
     {"fn": "git_ref_exists", "args": ["chain~6"], "expected": {"value": false, "log": [["git", "<repo>", "rev-parse", "--verify", "chain~6"]]}},
     {"fn": "git_ref_exists", "args": ["nope"], "expected": {"value": false, "log": [["git", "<repo>", "rev-parse", "--verify", "nope"]]}},
     {"fn": "git_ref_exists", "args": [""], "expected": {"value": false, "log": [["git", "<repo>", "rev-parse", "--verify", ""]]}},
-    {"fn": "git_ref_exists", "args": ["--output=pwned"], "expected": {"value": false, "log": [["git", "<repo>", "rev-parse", "--verify", "--output=pwned"]]}},
+    {"fn": "git_ref_exists", "args": ["--output=pwned"], "expected": {"value": false, "log": []}},
     {"fn": "git_ref_exists", "args": ["HEAD; touch pwned"], "expected": {"value": false, "log": [["git", "<repo>", "rev-parse", "--verify", "HEAD; touch pwned"]]}},
     {"fn": "git_show_file", "args": ["HEAD", "notes/crlf.txt"], "expected": {"value": "a\nb\nc", "log": [["git", "<repo>", "show", "HEAD:notes/crlf.txt"]]}},
     {"fn": "git_show_file", "args": ["HEAD", "notes/unicode.txt"], "expected": {"value": "\u00e9t\u00e9 \ud83d\ude00 \u2028x", "log": [["git", "<repo>", "show", "HEAD:notes/unicode.txt"]]}},

@@ -27,7 +27,18 @@ fn lines(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether `git` would read `git_ref` as an option. Each helper that takes
+/// a ref answers as for one `git` cannot find, without running `git`:
+/// `git show --output=<file>` writes the file, and `--end-of-options` would
+/// change the recorded arguments of every call.
+fn is_option(git_ref: &str) -> bool {
+    git_ref.starts_with('-')
+}
+
 pub fn git_ref_exists(tools: &Tools, repo_root: &Path, git_ref: &str) -> Result<bool, WorkerError> {
+    if is_option(git_ref) {
+        return Ok(false);
+    }
     Ok(git(tools, repo_root, &["rev-parse", "--verify", git_ref])?.0)
 }
 
@@ -38,6 +49,9 @@ pub fn git_show_file(
     git_ref: &str,
     rel_path: &str,
 ) -> Result<Option<String>, WorkerError> {
+    if is_option(git_ref) {
+        return Ok(None);
+    }
     let (ok, out) = git(
         tools,
         repo_root,
@@ -55,6 +69,9 @@ pub fn git_show_text_surface(
     git_ref: &str,
     rel_paths: &[&str],
 ) -> Result<Option<String>, WorkerError> {
+    if is_option(git_ref) {
+        return Ok(None);
+    }
     let mut parts = Vec::new();
     for rel_path in rel_paths {
         if rel_path.ends_with(".rs") {
@@ -133,15 +150,13 @@ pub fn collect_cli_surface(
 ///
 /// Where the port differs from the script: a `sha` that begins with a dash
 /// gets an empty answer without running `git`, as for any commit `git`
-/// cannot show. `git show` would read it as an option (`--output=<file>`
-/// writes the file), `rev-parse --verify` refuses every such value, and
-/// `--end-of-options` would change the recorded arguments of every call.
+/// cannot show (see [`is_option`]).
 pub fn commit_paths(
     tools: &Tools,
     repo_root: &Path,
     sha: &str,
 ) -> Result<Vec<String>, WorkerError> {
-    if sha.starts_with('-') {
+    if is_option(sha) {
         return Ok(Vec::new());
     }
     let args = ["show", "--pretty=format:", "--name-only", sha];

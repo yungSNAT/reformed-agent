@@ -6,8 +6,9 @@
 //! `cli-surface-drift-seen.json`. Both files are the script's bytes.
 //!
 //! Where the port differs from the script: a delivery id that is not a
-//! safe file name (see `event::valid_delivery_id`) is an error before any
-//! write, where the script joined it into the artefact path; the comment
+//! safe file name, or that names the seen file (see
+//! `event::valid_delivery_id`), is an error before any write, where the
+//! script joined it into the artefact path; the comment
 //! and the issue name the artefact by file name only, where the script
 //! gave the whole path (the operator's folders, on a public repository);
 //! each file is written whole or not at all (a sibling temporary file,
@@ -26,7 +27,12 @@ use crate::git::{collect_cli_surface, git_ref_exists};
 use crate::github::{gh_issue_comment, gh_issue_create};
 use crate::surface::compute_cli_surface_drift;
 
-const SEEN_FILE: &str = "cli-surface-drift-seen.json";
+pub(crate) const SEEN_FILE: &str = "cli-surface-drift-seen.json";
+
+/// The artefact's file name for a delivery.
+pub(crate) fn artifact_name(delivery_id: &str) -> String {
+    format!("cli-surface-drift-{delivery_id}.json")
+}
 
 /// The check's settings, as the worker's flags give them.
 pub struct DriftCheck<'a> {
@@ -85,7 +91,7 @@ pub fn maybe_check_cli_surface_drift(tools: &Tools, check: &DriftCheck) -> Resul
         return Err(WorkerError::DeliveryId(event.delivery_id.clone()));
     }
     let report_dir = Path::new(check.report_dir);
-    let artifact_name = format!("cli-surface-drift-{}.json", event.delivery_id);
+    let artifact_name = artifact_name(&event.delivery_id);
     let artifact_path = hermes_py::path_str(&report_dir.join(&artifact_name));
     write_json(report_dir, &artifact_path, &artifact)?;
 

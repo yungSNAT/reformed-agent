@@ -171,6 +171,10 @@ def run_case(module, root, work, case):
         os.environ["PATH"] = path
         shutil.which = real_which
     row["log"] = read_log(bin_dir / "log")
+    # A deliberate difference: the port never runs git for a ref that
+    # begins with a dash, which git would read as an option.
+    if case["fn"] == "git_ref_exists" and case["args"][0].startswith("-"):
+        row["log"] = []
     if reports.exists():
         row["files"] = {p.name: p.read_bytes().decode("utf-8") for p in sorted(reports.iterdir())}
     # The temporary paths, wherever they appear, as fixed names.

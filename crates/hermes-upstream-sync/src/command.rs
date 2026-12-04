@@ -162,8 +162,14 @@ pub fn run(
             return Err(WorkerError::Wait { command, error });
         }
     };
-    let mut text = |bytes: Receiver<io::Result<Vec<u8>>>| {
-        collect(&command, &bytes, deadline).unwrap_or_else(|| Err(timed_out(&mut child)))
+    let mut text = |bytes: Receiver<io::Result<Vec<u8>>>| match collect(&command, &bytes, deadline)
+    {
+        Some(Err(error)) => {
+            kill_tree(&mut child);
+            Err(error)
+        }
+        Some(text) => text,
+        None => Err(timed_out(&mut child)),
     };
     let (stdout, stderr) = (text(stdout)?, text(stderr)?);
     Ok(Output {
