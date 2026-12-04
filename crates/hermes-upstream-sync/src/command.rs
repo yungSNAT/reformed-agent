@@ -27,7 +27,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -154,19 +154,13 @@ pub fn run(
             after: timeout,
         }
     };
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {}
-            Err(error) => {
-                kill_tree(&mut child);
-                return Err(WorkerError::Wait { command, error });
-            }
+    let status = match wait_until(deadline, || child.try_wait()) {
+        Ok(Some(status)) => status,
+        Ok(None) => return Err(timed_out(&mut child)),
+        Err(error) => {
+            kill_tree(&mut child);
+            return Err(WorkerError::Wait { command, error });
         }
-        if Instant::now() >= deadline {
-            return Err(timed_out(&mut child));
-        }
-        thread::sleep(Duration::from_millis(5));
     };
     let mut text = |bytes: Receiver<io::Result<Vec<u8>>>| {
         collect(&command, &bytes, deadline).unwrap_or_else(|| Err(timed_out(&mut child)))
@@ -177,6 +171,23 @@ pub fn run(
         stdout,
         stderr,
     })
+}
+
+/// Polls until `poll` gives a status, `deadline` passes (`None`) or `poll`
+/// fails, which ends the wait at once rather than at the deadline.
+fn wait_until(
+    deadline: Instant,
+    mut poll: impl FnMut() -> io::Result<Option<ExitStatus>>,
+) -> io::Result<Option<ExitStatus>> {
+    loop {
+        if let Some(status) = poll()? {
+            return Ok(Some(status));
+        }
+        if Instant::now() >= deadline {
+            return Ok(None);
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// What a [`drain`] sent, as text with `\r\n` and `\r` read as `\n`; `None`
@@ -281,6 +292,20 @@ mod tests {
         let error = drain(Some(Failing)).recv().unwrap().unwrap_err();
         assert_eq!(error.to_string(), "broken");
         assert!(drain(Some(Panicking)).recv().is_err());
+    }
+
+    #[test]
+    fn a_wait_ends_at_the_deadline_or_at_a_failed_poll() {
+        let far = Instant::now() + Duration::from_secs(60);
+        let began = Instant::now();
+        let error = wait_until(far, || Err(io::Error::other("no child"))).unwrap_err();
+        assert!(began.elapsed() < Duration::from_secs(30));
+        let error = WorkerError::Wait {
+            command: "git show".into(),
+            error,
+        };
+        assert_eq!(error.to_string(), "git show: not waited for: no child");
+        assert!(wait_until(Instant::now(), || Ok(None)).unwrap().is_none());
     }
 
     #[test]

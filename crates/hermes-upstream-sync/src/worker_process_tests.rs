@@ -111,8 +111,10 @@ fn a_descendant_holding_a_pipe_cannot_outlast_the_timeout() {
 }
 
 /// (h) A wait that fails is an error at once, not a run out to the
-/// timeout. With `SIGCHLD` ignored (the disposition survives `exec`) the
-/// kernel reaps each child and `try_wait` fails; the test runs itself so.
+/// timeout. With `SIGCHLD` ignored (the disposition survives `exec`) Linux
+/// reaps each child and `try_wait` fails; macOS keeps the child, so only
+/// Linux has the fault. The test runs itself so.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_wait_that_fails_is_an_error_at_once() {
     const INNER: &str = "HERMES_TEST_SIGCHLD_IGNORED";
