@@ -101,3 +101,44 @@ fn a_config_that_is_not_a_mapping_reads_as_empty() {
         Ok(json!({"value": "interrupt"}))
     );
 }
+
+/// A request answered busy is dropped after its handler's first poll (`serve_socket`), so
+/// that poll must not have started a read or a git probe, which would outlive it. A task a
+/// handler spawns to block runs on a pool thread, which this runtime counts as it starts.
+#[test]
+fn a_request_dropped_at_its_first_poll_has_started_no_task() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use futures::FutureExt;
+
+    let threads = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&threads);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .on_thread_start(move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+        })
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let home = tempfile::tempdir().unwrap();
+        let config = hermes_config::load_config(home.path().to_str()).unwrap();
+        let chat = Arc::new(crate::chat::Chat::new(config));
+        let (outbox, _events) = tokio::sync::mpsc::unbounded_channel();
+        let conn = crate::chat::Conn::new(1, outbox, false);
+        let before = threads.load(Ordering::SeqCst);
+        for key in ["project", "full", "mtime"] {
+            let params = Map::from_iter([("key".to_string(), json!(key))]);
+            let request = Request {
+                chat: Arc::clone(&chat),
+                conn: conn.clone(),
+                params,
+            };
+            assert!(get(request).now_or_never().is_none(), "{key} waits");
+        }
+        // A pool thread starts on its own thread: give one time to be counted.
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(threads.load(Ordering::SeqCst), before);
+    });
+}

@@ -7,16 +7,21 @@ mod model_support;
 use std::path::Path;
 use std::process::Command;
 
-use model_support::{start_home, Client};
+use model_support::{start_home_as, Client};
 use serde_json::{json, Value};
 
-/// A gateway serving a home whose `config.yaml` is `config` (none when empty).
-async fn start(config: &str) -> (Client, tempfile::TempDir) {
-    let (home, client, _) = start_home(config, "").await;
+/// A gateway serving a home whose `config.yaml` is `config` (none when empty). Its token
+/// connection holds the host-read capability when `private_launch`.
+async fn start_as(config: &str, private_launch: bool) -> (Client, tempfile::TempDir) {
+    let (home, client, _) = start_home_as(config, "", private_launch).await;
     if config.is_empty() {
         std::fs::remove_file(home.path().join("config.yaml")).unwrap();
     }
     (client, home)
+}
+
+async fn start(config: &str) -> (Client, tempfile::TempDir) {
+    start_as(config, false).await
 }
 
 async fn call(client: &mut Client, params: Value) -> Value {
@@ -48,6 +53,19 @@ fn repository(dir: &Path) {
     std::fs::write(dir.join(".git").join("HEAD"), "ref: refs/heads/feat\n").unwrap();
 }
 
+/// The folder as a person spells it: canonical, without Windows' verbatim prefix.
+fn plain(dir: &Path) -> String {
+    let full = std::fs::canonicalize(dir)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    match full.strip_prefix("\\\\?\\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest.to_owned(),
+        _ => full,
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn bad_keys_and_parameters_are_refused_with_upstreams_codes() {
     let (mut client, _home) = start("").await;
@@ -73,7 +91,7 @@ async fn bad_keys_and_parameters_are_refused_with_upstreams_codes() {
 async fn a_new_chats_folder_and_branch() {
     let work = tempfile::tempdir().unwrap();
     let config = format!("terminal:\n  cwd: '{}'\n", work.path().display());
-    let (mut client, _home) = start(&config).await;
+    let (mut client, _home) = start_as(&config, true).await;
     let repo = tempfile::tempdir().unwrap();
     repository(repo.path());
 
@@ -89,8 +107,7 @@ async fn a_new_chats_folder_and_branch() {
     );
 
     // No folder, or one that is gone: the configured folder, outside any repository.
-    let configured = std::fs::canonicalize(work.path()).unwrap();
-    let configured = json!({"cwd": configured.to_str().unwrap(), "branch": ""});
+    let configured = json!({"cwd": plain(work.path()), "branch": ""});
     assert_eq!(
         result(&mut client, json!({"key": "project"})).await,
         configured
@@ -132,7 +149,6 @@ async fn settings_read_from_the_config_file() {
     }
     let full = result(&mut client, json!({"key": "full"})).await;
     assert_eq!(full["config"]["display"]["skin"], "ares");
-    assert_eq!(full["config"]["custom_prompt"], "Be brief");
     let mtime = result(&mut client, json!({"key": "mtime"})).await;
     assert!(mtime["mtime"].as_f64().unwrap() > 0.0, "{mtime}");
     assert_eq!(mtime["mcp_rev"], "");
@@ -162,5 +178,139 @@ async fn a_home_with_no_config_reads_upstreams_defaults() {
             want,
             "{key}"
         );
+    }
+}
+
+const KEYS: [&str; 14] = [
+    "project",
+    "full",
+    "mtime",
+    "busy",
+    "reasoning",
+    "daybreak",
+    "prompt",
+    "skin",
+    "details_mode",
+    "thinking_mode",
+    "density",
+    "theme",
+    "statusbar",
+    "mouse",
+];
+
+/// A secret in every place a config can hold one, and in a field no code knows yet.
+const SECRET_CONFIG: &str = "model: 'acme:m'\n\
+    llm_providers:\n  acme:\n    base_url: https://user:PROBEPW@example.invalid/v1\n    \
+    api_key: PROBE-SECRET-provider\n\
+    platforms:\n  telegram:\n    token: PROBE-SECRET-telegram\n\
+    mcp_servers:\n  probe:\n    headers:\n      Authorization: Bearer PROBE-SECRET-mcp\n    \
+    env:\n      PROBE_TOKEN: PROBE-SECRET-env\n\
+    some_future_section:\n  api_key: PROBE-SECRET-new\n\
+    some_future_scalar: PROBE-SECRET-scalar\n\
+    voice:\n  api_key: PROBE-SECRET-voice\n  record_key: ctrl+b\n  submit_mode: auto\n\
+    paste_collapse_threshold: 7\n\
+    approvals:\n  mode: manual\n  webhook_token: PROBE-SECRET-approvals\n\
+    display:\n  skin: ares\n  endpoint: https://user:PROBEPW@example.invalid/x\n  \
+    webhook_secret: PROBE-SECRET-display\n";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_answer_carries_a_secret_written_in_config() {
+    let (mut client, home) = start("").await;
+    std::fs::write(home.path().join("config.yaml"), SECRET_CONFIG).unwrap();
+    for key in KEYS {
+        let reply = call(&mut client, json!({"key": key})).await.to_string();
+        assert!(
+            !reply.contains("PROBE-SECRET") && !reply.contains("PROBEPW"),
+            "{key} sent a secret: {reply}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_full_read_is_an_allow_list_of_presentation_settings() {
+    let (mut client, home) = start("").await;
+    std::fs::write(home.path().join("config.yaml"), SECRET_CONFIG).unwrap();
+    let full = result(&mut client, json!({"key": "full"})).await;
+    assert_eq!(
+        full,
+        json!({"config": {
+            "display": {"skin": "ares", "endpoint": "https://example.invalid/x"},
+            "approvals": {"mode": "manual"},
+            "paste_collapse_threshold": 7,
+            "voice": {"record_key": "ctrl+b", "submit_mode": "auto"},
+        }})
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connection_without_host_read_is_answered_for_the_chats_own_folder() {
+    let work = tempfile::tempdir().unwrap();
+    let config = format!("terminal:\n  cwd: '{}'\n", work.path().display());
+    let (mut client, _home) = start(&config).await;
+    let repo = tempfile::tempdir().unwrap();
+    repository(repo.path());
+    let own = json!({"cwd": plain(work.path()), "branch": ""});
+    for cwd in [repo.path().to_str().unwrap(), "no-such-folder", "."] {
+        let got = result(&mut client, json!({"key": "project", "cwd": cwd})).await;
+        assert_eq!(got, own, "{cwd}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_named_folder_that_is_not_a_plain_absolute_path_is_not_read() {
+    let work = tempfile::tempdir().unwrap();
+    let config = format!("terminal:\n  cwd: '{}'\n", work.path().display());
+    let (mut client, _home) = start_as(&config, true).await;
+    let own = json!({"cwd": plain(work.path()), "branch": ""});
+    for cwd in [
+        ".",
+        "..",
+        "~nobody",
+        "C:",
+        "NUL",
+        r"\\?\C:\Windows",
+        r"\\.\C:\Windows",
+        r"\\localhost\no-such-share\x",
+        "//localhost/no-such-share/x",
+        "-c core.pager=x",
+    ] {
+        let got = result(&mut client, json!({"key": "project", "cwd": cwd})).await;
+        assert_eq!(got, own, "{cwd}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_profile_this_chat_does_not_serve_is_refused() {
+    let (mut client, _home) = start("agent:\n  daybreak: true\n").await;
+    for profile in [json!(null), json!(""), json!("default")] {
+        let got = result(&mut client, json!({"key": "daybreak", "profile": profile})).await;
+        assert_eq!(got, json!({"value": true}), "{profile}");
+    }
+    let reply = call(&mut client, json!({"key": "daybreak", "profile": "other"})).await;
+    assert_eq!(
+        error(&reply),
+        (4000, "profile is not served here: other".into())
+    );
+    let reply = call(&mut client, json!({"key": "daybreak", "profile": 5})).await;
+    assert_eq!(error(&reply), (4000, "profile must be a string".into()));
+}
+
+/// Upstream's other keys: a stock client reads each of these as an unserved key (the
+/// approval keys it swallows) and goes on with its own default.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_keys_not_served_here_answer_unknown_key() {
+    let (mut client, _home) = start("").await;
+    for key in [
+        "fast",
+        "personality",
+        "provider",
+        "indicator",
+        "focus",
+        "profile",
+        "approval_mode",
+        "approvals.mode",
+    ] {
+        let reply = call(&mut client, json!({"key": key})).await;
+        assert_eq!(error(&reply), (4002, format!("unknown config key: {key}")));
     }
 }
