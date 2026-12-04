@@ -410,10 +410,7 @@ impl Chat {
         let rows = match store.recover() {
             Ok(rows) => rows,
             Err(error) => {
-                return tracing::warn!(
-                    "desktop prompts are kept in memory only: waiting ones were not recovered: \
-                     {error}"
-                );
+                return tracing::warn!("prompts are kept in memory only, recovery failed: {error}");
             }
         };
         tidy(&store);
