@@ -128,7 +128,9 @@ mod local_operator_commands {
         const ROOT: &str = "HERMES_STATUS_FIXTURE_ROOT";
 
         if let Some(path) = std::env::var_os(ROOT) {
-            run(Path::new(&path));
+            let root = Path::new(&path);
+            assert_eq!(root, std::env::current_dir().unwrap().as_path());
+            run(root);
             return;
         }
 
@@ -242,7 +244,7 @@ mod local_operator_commands {
 
                 fs::write(config, "[invalid YAML").unwrap();
                 let report = collect_debug_report(&cli, 1).unwrap();
-                assert!(!report.contains("## Config Summary"));
+                assert!(report.contains("- enabled_platforms: (none)\n"));
                 assert!(report.contains("newest fixture line"));
             },
         );
