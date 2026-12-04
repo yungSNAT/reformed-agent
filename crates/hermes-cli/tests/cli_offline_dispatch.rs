@@ -1564,3 +1564,32 @@ async fn offline_slo_rollback_rejects_a_missing_repository_before_writing_a_repo
     assert!(output.stdout.is_empty());
     assert!(!root.path().join("slo.json").exists());
 }
+
+#[tokio::test]
+async fn offline_update_checks_without_apply_and_refuses_a_bad_repository_with_it() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let rollback = concat!(env!("CARGO_BIN_EXE_hermes-agent-ultra"), ".previous");
+    for (args, expected) in [
+        (&["update"][..], "Update check HTTP error"),
+        (
+            &["update", "--apply"][..],
+            "\"not a repo\" is not an owner/name repository",
+        ),
+    ] {
+        let output = tokio::time::timeout(
+            Duration::from_secs(15),
+            isolated_hermes(sandbox.path())
+                .env("HTTPS_PROXY", "http://127.0.0.1:0")
+                .env("HERMES_UPDATE_REPO", "not a repo")
+                .args(args)
+                .output(),
+        )
+        .await
+        .expect("update command timed out")
+        .unwrap();
+        assert!(!output.status.success(), "{args:?}: {output:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(expected), "{args:?}: {stderr}");
+        assert!(!Path::new(rollback).exists());
+    }
+}
