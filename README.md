@@ -60,8 +60,9 @@ sudo dpkg -i hermes-linux-x86_64.deb     # Debian, Ubuntu
 sudo rpm -i hermes-linux-x86_64.rpm      # Fedora, Rocky Linux, RHEL
 ```
 
-The binary needs glibc 2.39 or later (Ubuntu 24.04, Debian 13, Fedora 40, Rocky Linux 10), as the
-archives do, and the packages declare it. Check the file against `SHA256SUMS` first, as for an archive. Remove it with
+The `x86_64` packages hold the static musl build, so they install on any glibc (tested on Debian 12 and 13,
+Rocky Linux 9, Fedora 42). The `aarch64` packages hold the glibc build, which needs glibc 2.39 or later
+(Ubuntu 24.04, Debian 13, Fedora 40, Rocky Linux 10), and declare it. Check the file against `SHA256SUMS` first, as for an archive. Remove it with
 `sudo dpkg --purge hermes-agent-ultra` or `sudo rpm -e hermes-agent-ultra`. The packages
 run no scripts. The `.rpm` does not add `hermes-ultra` (RPM metadata here has no links): run
 `hermes-agent-ultra`, or use the installer, which adds it.

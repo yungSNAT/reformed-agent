@@ -40,8 +40,9 @@ maintainer = "Reformed Agent maintainers <333319867+yungSNAT@users.noreply.githu
 copyright = "2026 Shea Winkler"
 license-file = ["../../LICENSE", "0"]
 extended-description = "A Rust implementation of the Hermes agent: command line, terminal UI and chat gateways in one binary with no Python or Node.js runtime."
-# The release binary needs glibc 2.39 or later (Ubuntu 24.04, Debian 13, Fedora 40, RHEL 10).
-depends = "libc6 (>= 2.39)"
+# The x86_64 package wraps the static musl binary, which needs no libc package.
+# The aarch64 package wraps the gnu binary: variant `gnu` adds its glibc 2.39 floor.
+depends = ""
 section = "utils"
 priority = "optional"
 assets = [
@@ -61,7 +62,10 @@ assets = [
     { source = "../../UPSTREAM_ATTRIBUTION.md", dest = "/usr/share/doc/hermes-agent-ultra/UPSTREAM_ATTRIBUTION.md", mode = "644", doc = true },
 ]
 
-[package.metadata.generate-rpm.requires]
+[package.metadata.deb.variants.gnu]
+depends = "libc6 (>= 2.39)"
+
+[package.metadata.generate-rpm.variants.gnu.requires]
 glibc = ">= 2.39"
 
 [package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
