@@ -130,7 +130,7 @@ fn work(root: &Path, case: &Py) -> Work {
     };
     for (name, text) in scripts {
         fs::write(bin.join(name), str_of(text)).unwrap();
-        fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(bin.join(name), fs::Permissions::from_mode(0o700)).unwrap();
     }
     let gh = case.get("gh");
     if let Some(gh) = gh {
@@ -344,7 +344,7 @@ fn a_failed_command_is_a_named_error_not_an_empty_answer() {
     git_in(root.path(), &["symbolic-ref", "HEAD", "refs/heads/local"]);
     let slow = work.bin().join("slow");
     fs::write(&slow, "#!/bin/sh\nexec sleep 30\n").unwrap();
-    fs::set_permissions(&slow, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&slow, fs::Permissions::from_mode(0o700)).unwrap();
     work.tools.gh = Some(slow.clone());
     work.tools.timeout = Duration::from_millis(300);
     let started = Instant::now();
@@ -384,6 +384,9 @@ fn writes_stay_in_the_report_folder() {
             "open_parity_issue": true, "parity_labels": [], "enabled": true,
             "delivery_id": "../../escape"}"#,
     );
+    // The fake git's log is the one file the run may add outside the report
+    // folder; it is there from the start.
+    fs::write(work.bin().join("log"), "").unwrap();
     let before = tree(work.dir.path());
     let error = drift(&work.tools, root.path(), &work.reports(), &spec).unwrap_err();
     let message = r#"delivery id "../../escape" is not a safe file name"#;
@@ -403,7 +406,6 @@ fn writes_stay_in_the_report_folder() {
     drift(&work.tools, root.path(), &work.reports(), &spec).unwrap();
     let written: BTreeSet<String> = tree(work.dir.path()).difference(&before).cloned().collect();
     let expected = [
-        "bin/log",
         "reports/cli-surface-drift-d-2.json",
         "reports/cli-surface-drift-seen.json",
     ];
@@ -423,7 +425,7 @@ fn the_environment_passes_through_and_errors_repeat_no_argument() {
     let dir = tempfile::tempdir().unwrap();
     let gh = dir.path().join("gh");
     fs::write(&gh, "#!/bin/sh\nenv -0 > \"${0%/*}/env\"\n").unwrap();
-    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o700)).unwrap();
     let tools = Tools {
         git: dir.path().join("no-such-git"),
         gh: Some(gh),
@@ -455,7 +457,7 @@ fn the_environment_passes_through_and_errors_repeat_no_argument() {
     assert!(error.to_string().starts_with(message), "{error}");
     let slow = dir.path().join("slow");
     fs::write(&slow, "#!/bin/sh\nexec sleep 30\n").unwrap();
-    fs::set_permissions(&slow, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::set_permissions(&slow, fs::Permissions::from_mode(0o700)).unwrap();
     let error = run(
         &slow,
         &["x", secret],

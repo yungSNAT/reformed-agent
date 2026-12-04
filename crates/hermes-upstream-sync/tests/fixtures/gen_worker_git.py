@@ -11,7 +11,6 @@ wrote. The Rust port replays the same stream, scripts and cases.
 
 Needs a POSIX shell. Run from anywhere: python3 -I gen_worker_git.py
 """
-import contextlib
 import importlib.util
 import json
 import os
@@ -150,7 +149,7 @@ def run_case(module, root, work, case):
     (bin_dir / "real-git").write_text(shutil.which("git") + "\n")
     for name, text in SCRIPTS.items():
         (bin_dir / name).write_text(text)
-        (bin_dir / name).chmod(0o755)
+        (bin_dir / name).chmod(0o700)
     gh = case.get("gh")
     if gh is not None:
         (bin_dir / "gh-stdout").write_bytes(_blob(gh["stdout"]))
