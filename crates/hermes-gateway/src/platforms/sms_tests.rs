@@ -124,3 +124,53 @@ async fn sms_and_mms_report_api_rejections_and_request_errors() {
         matches!(error, GatewayError::SendFailed(text) if text.starts_with("Twilio MMS send failed:"))
     );
 }
+
+/// SMS under the shared adapter conformance suite: an outbound-only REST
+/// adapter with no edits, deletes, reactions, splitting or inbound events.
+struct Sms;
+
+impl crate::conformance::Subject for Sms {
+    const PLATFORM: &'static str = "sms";
+    const CHAT: &'static str = TO;
+    const SECRET: &'static str = "conformance-sms-token";
+
+    fn capabilities() -> crate::conformance::Capabilities {
+        crate::conformance::Capabilities {
+            max_text_chars: None,
+            native_image_url: false,
+            edits: false,
+            deletes: false,
+            reactions: false,
+            inbound: None,
+        }
+    }
+
+    fn adapter(base_url: &str) -> Box<dyn PlatformAdapter> {
+        let mut adapter = SmsAdapter::new(SmsConfig {
+            provider: "twilio".into(),
+            account_sid: ACCOUNT.into(),
+            auth_token: Self::SECRET.into(),
+            from_number: FROM.into(),
+            proxy: AdapterProxyConfig::default(),
+        })
+        .unwrap();
+        adapter.messages_url = format!("{base_url}{MESSAGES_PATH}");
+        adapter.client = Client::builder().no_proxy().build().unwrap();
+        Box::new(adapter)
+    }
+
+    fn ok_response(_request: &wiremock::Request) -> ResponseTemplate {
+        ResponseTemplate::new(201).set_body_json(serde_json::json!({"sid": "SM0"}))
+    }
+
+    fn delivered_text(request: &wiremock::Request) -> Option<String> {
+        url::form_urlencoded::parse(&request.body)
+            .find(|(key, _)| key == "Body")
+            .map(|(_, value)| value.into_owned())
+    }
+}
+
+#[tokio::test]
+async fn sms_meets_the_adapter_conformance_contract() {
+    crate::conformance::run::<Sms>(&[]).await;
+}
