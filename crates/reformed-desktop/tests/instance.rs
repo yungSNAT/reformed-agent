@@ -30,8 +30,52 @@ fn a_home_that_cannot_be_created_is_an_error_naming_it() {
     assert!(!err.already_open());
     let message = err.to_string();
     assert!(
-        message.starts_with("Couldn't take the lock "),
+        message.starts_with("Couldn't create the home "),
         "message: {message}"
     );
     assert!(message.contains("home"), "message: {message}");
+}
+
+/// The home's mode on Unix, its access list on Windows.
+fn permissions(path: &std::path::Path) -> String {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        format!(
+            "{:o}",
+            path.metadata().unwrap().permissions().mode() & 0o7777
+        )
+    }
+    #[cfg(windows)]
+    {
+        let out = std::process::Command::new("icacls")
+            .arg(path)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+}
+
+#[test]
+fn a_missing_home_is_created_owner_only() {
+    let parent = tempfile::tempdir().unwrap();
+    let home = parent.path().join("home");
+    instance::acquire(&home).expect("lock");
+    assert!(home.is_dir());
+    #[cfg(unix)]
+    assert_eq!(permissions(&home), "700");
+}
+
+#[test]
+fn an_existing_home_keeps_its_permissions() {
+    let home = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let before = permissions(home.path());
+    instance::acquire(home.path()).expect("lock");
+    assert_eq!(permissions(home.path()), before);
 }

@@ -62,7 +62,7 @@ fn a_home_that_cannot_be_created_stops_start_up() {
     std::fs::write(&file, b"").unwrap();
     let (code, log) = launch(&[("HERMES_HOME", file.join("home").as_os_str())]);
     assert_eq!(code, Some(1), "{log}");
-    assert!(log.contains("Couldn't take the lock"), "{log}");
+    assert!(log.contains("Couldn't create the home"), "{log}");
 }
 
 #[cfg(unix)]
@@ -119,4 +119,23 @@ fn first_frame_under_a_display() {
     assert_eq!(code, Some(0), "{log}");
     assert!(log.contains("wgpu back end: "), "{log}");
     println!("{log}");
+}
+
+/// With a Wayland session variable set but no compositor behind it, the window
+/// must still open through X11: the app never uses the Wayland back end.
+#[cfg(target_os = "linux")]
+#[test]
+fn first_frame_uses_x11_even_when_a_wayland_display_is_named() {
+    let Some(display) = std::env::var_os("DISPLAY") else {
+        eprintln!("skipped: no DISPLAY (CI runs this under xvfb-run)");
+        return;
+    };
+    let home = tempfile::tempdir().unwrap();
+    let (code, log) = launch(&[
+        ("DISPLAY", &display),
+        ("WAYLAND_DISPLAY", OsStr::new("reformed-no-such-socket")),
+        ("HERMES_HOME", home.path().as_os_str()),
+    ]);
+    assert_eq!(code, Some(0), "{log}");
+    assert!(log.contains("wgpu back end: "), "{log}");
 }

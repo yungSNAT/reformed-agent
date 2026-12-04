@@ -87,5 +87,51 @@ fn every_drawn_pair_meets_its_minimum() {
         }
         // Keyboard focus: a 2-pixel ring in the frame colour.
         assert_eq!(w.active.bg_stroke, Stroke::new(2.0, palette::DARK_GOLD));
+        // Strong text is drawn on the canvas as well.
+        check(TEXT, &[(v.strong_text_color(), canvas)]);
+    }
+}
+
+#[test]
+fn every_colour_a_widget_can_draw_is_a_palette_constant() {
+    let constants = [
+        palette::BLACK,
+        PLATINUM,
+        palette::DARK_GOLD,
+        palette::TYRIAN_PURPLE,
+        palette::ST_PATRICKS_BLUE,
+        palette::DECISION_RED,
+        palette::CRIMSON,
+        palette::RHODESIAN_GREEN,
+        palette::ONYX,
+        palette::NEUTRAL_TEXT,
+        palette::BRIGHT_GOLD,
+    ];
+    for theme in [Theme::Dark, Theme::Light] {
+        let v = palette::visuals(theme);
+        let w = &v.widgets;
+        let mut drawn = vec![v.panel_fill, v.window_fill, v.window_stroke.color];
+        for s in [w.noninteractive, w.inactive, w.hovered, w.active, w.open] {
+            drawn.extend([
+                s.bg_fill,
+                s.weak_bg_fill,
+                s.fg_stroke.color,
+                s.bg_stroke.color,
+            ]);
+        }
+        for colour in drawn {
+            assert!(constants.contains(&colour), "{theme:?}: {colour:?}");
+        }
+    }
+}
+
+#[test]
+fn hover_and_focus_look_different_from_idle_on_both_themes() {
+    for theme in [Theme::Dark, Theme::Light] {
+        let w = palette::visuals(theme).widgets;
+        assert_ne!(w.hovered, w.inactive, "{theme:?} hover");
+        assert_ne!(w.active, w.inactive, "{theme:?} focus");
+        // Focus is more than a thicker border: the ring stands off the widget.
+        assert!(w.active.expansion > w.hovered.expansion, "{theme:?}");
     }
 }

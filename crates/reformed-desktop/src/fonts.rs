@@ -50,8 +50,12 @@ pub fn system_ui_fonts() -> Option<FontDefinitions> {
 /// One font from each fallback chain that `database` holds, used for both
 /// proportional and monospace text; `None` when it holds none of them.
 pub fn ui_font_definitions(database: &Database) -> Option<FontDefinitions> {
+    definitions_from(database, &FALLBACK_CHAINS)
+}
+
+fn definitions_from(database: &Database, chains: &[&[&str]]) -> Option<FontDefinitions> {
     let mut definitions = FontDefinitions::empty();
-    for chain in FALLBACK_CHAINS {
+    for chain in chains {
         let Some((name, data)) = chain.iter().find_map(|name| load(database, name)) else {
             continue;
         };
@@ -84,4 +88,36 @@ fn load<'a>(database: &Database, name: &'a str) -> Option<(&'a str, FontData)> {
             },
         )
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A database holding only the first installed face, whatever its name.
+    fn single_face() -> Database {
+        let mut installed = Database::new();
+        installed.load_system_fonts();
+        let id = installed.faces().next().expect("an installed font").id;
+        let mut one = Database::new();
+        installed.with_face_data(id, |bytes, _| one.load_font_data(bytes.to_vec()));
+        assert_eq!(one.len(), 1);
+        one
+    }
+
+    #[test]
+    fn a_font_on_no_list_is_used_rather_than_none() {
+        let unlisted: [&[&str]; 1] = [&["No Such Family"]];
+        let mut database = single_face();
+        // Generic sans-serif names no family here, so any face serves.
+        let any = definitions_from(&database, &unlisted).expect("the only face");
+        assert_eq!(any.font_data.len(), 1);
+
+        let family = database.faces().next().unwrap().families[0].0.clone();
+        database.set_sans_serif_family(family);
+        let sans = definitions_from(&database, &unlisted).expect("the sans-serif face");
+        assert_eq!(sans.font_data.len(), 1);
+
+        assert!(definitions_from(&Database::new(), &unlisted).is_none());
+    }
 }
