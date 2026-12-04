@@ -430,7 +430,7 @@ fn writes_stay_in_the_report_folder() {
     assert_eq!(written, expected.map(str::to_string).into());
 }
 
-/// (d) `gh` gets the worker's environment as it is, and no error message
+/// (d) `gh` gets the worker's variables as they are, and no error message
 /// repeats an argument after the subcommand.
 #[test]
 fn the_environment_passes_through_and_errors_repeat_no_argument() {
@@ -440,9 +440,23 @@ fn the_environment_passes_through_and_errors_repeat_no_argument() {
         ("git".as_ref(), TIMEOUT)
     );
 
-    let dir = tempfile::tempdir().unwrap();
+    // The fake `gh` records only the variables named here, into an owner-only
+    // file in an owner-only folder: the worker's whole environment may hold
+    // credentials, and the folder is shared.
+    std::env::set_var("HERMES_TEST_MARKER", "marker-value");
+    std::env::set_var("HERMES_TEST_UNLISTED", "unlisted-value");
+    std::env::remove_var("HERMES_TEST_ABSENT");
+    let dir = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
     let gh = dir.path().join("gh");
-    fs::write(&gh, "#!/bin/sh\nenv -0 > \"${0%/*}/env\"\n").unwrap();
+    let script = concat!(
+        "#!/bin/sh\numask 077\nfor v in PATH HERMES_TEST_MARKER HERMES_TEST_ABSENT\n",
+        "do printf '%s=%s\\n' \"$v\" \"$(printenv \"$v\")\"\n",
+        "done > \"${0%/*}/env\"\n"
+    );
+    fs::write(&gh, script).unwrap();
     fs::set_permissions(&gh, fs::Permissions::from_mode(0o700)).unwrap();
     let tools = Tools {
         git: dir.path().join("no-such-git"),
@@ -450,28 +464,14 @@ fn the_environment_passes_through_and_errors_repeat_no_argument() {
         timeout: Duration::from_secs(60),
     };
     assert!(github::gh_issue_comment(&tools, dir.path(), 1, "b").unwrap());
-    let seen = fs::read(dir.path().join("env")).unwrap();
-    let child: BTreeSet<&[u8]> = seen.split(|b| *b == 0).filter(|v| !v.is_empty()).collect();
-    let shell_set = ["PWD", "OLDPWD", "SHLVL", "_"];
-    for (key, value) in std::env::vars_os() {
-        let key = key.into_string().unwrap();
-        if !shell_set.contains(&key.as_str()) {
-            let pair = [key.as_bytes(), b"=", value.as_encoded_bytes()].concat();
-            assert!(
-                child.contains(pair.as_slice()),
-                "{key} did not reach gh as it was"
-            );
-        }
-    }
-    // Nor does gh get a variable the worker lacks, beyond those its shell sets.
-    for pair in child {
-        let key = String::from_utf8_lossy(pair.split(|b| *b == b'=').next().unwrap());
-        let known = std::env::var_os(key.as_ref()).is_some();
-        assert!(
-            known || shell_set.contains(&key.as_ref()),
-            "{key} was added"
-        );
-    }
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o077;
+    assert_eq!(mode(dir.path()), 0, "the folder is owner only");
+    assert_eq!(mode(&dir.path().join("env")), 0, "the file is owner only");
+    let seen = fs::read_to_string(dir.path().join("env")).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    let expected = format!("PATH={path}\nHERMES_TEST_MARKER=marker-value\nHERMES_TEST_ABSENT=\n");
+    assert_eq!(seen, expected, "gh gets the worker's variables as they are");
+    assert!(!seen.contains("HERMES_TEST_UNLISTED") && !seen.contains("unlisted-value"));
 
     // Each names the program and its subcommand only.
     let secret = "secret-looking-argument";
