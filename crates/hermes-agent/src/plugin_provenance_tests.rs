@@ -524,3 +524,5 @@ fn each_state_is_reported_once_per_folder() {
 
 #[path = "plugin_provenance_rules_tests.rs"]
 mod rules;
+#[path = "plugin_provenance_swap_tests.rs"]
+mod swap;

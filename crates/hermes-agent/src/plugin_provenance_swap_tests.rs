@@ -1,0 +1,68 @@
+//! Tests for a swap that cannot put the old folder back and one that cannot
+//! keep a plugin disabled.
+
+use super::*;
+
+#[test]
+fn a_failed_roll_back_says_where_the_old_copy_is() {
+    for failing in [3, 4] {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let notes = plugin(
+            &home.join("plugins"),
+            "notes",
+            &[("plugin.yaml", b"name: notes\n"), ("mine.txt", b"mine\n")],
+        );
+        let recorded = record(&home, &notes, "notes", None, None, None, false).unwrap();
+        let staging = tmp.path().join("staging");
+        let fresh = plugin(&staging, "plugin", &[("plugin.yaml", b"name: notes v2\n")]);
+        // The record cannot be written, so the swap is undone: moves 3 and 4.
+        let lock = home.join("plugin-provenance.json.lock");
+        fs::remove_file(&lock).ok();
+        fs::create_dir(&lock).unwrap();
+        let calls = std::cell::Cell::new(0);
+        let rename = |from: &Path, to: &Path| {
+            calls.set(calls.get() + 1);
+            if calls.get() == failing {
+                Err(io::Error::other("injected"))
+            } else {
+                fs::rename(from, to)
+            }
+        };
+        let error =
+            replace_with(&rename, &home, &fresh, &notes, &recorded, Some(COMMIT)).unwrap_err();
+        let old = staging.join("plugin.old");
+        assert!(error.starts_with("cannot open"), "{error}");
+        assert!(error.contains("injected"), "{error}");
+        assert!(
+            error.contains(&format!("the old copy is in {}", old.display())),
+            "{error}"
+        );
+        assert_eq!(fs::read_to_string(old.join("mine.txt")).unwrap(), "mine\n");
+    }
+}
+
+#[test]
+fn a_plugin_that_cannot_stay_disabled_is_not_swapped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let notes = plugin(
+        &home.join("plugins"),
+        "notes",
+        &[("plugin.yaml", b"name: notes\n"), (".disabled", b"")],
+    );
+    let recorded = record(&home, &notes, "notes", None, None, None, false).unwrap();
+    // A folder in the fresh tree where the marker goes.
+    let fresh = plugin(
+        &tmp.path().join("staging"),
+        "plugin",
+        &[("plugin.yaml", b"name: notes v2\n"), (".disabled/x", b"x")],
+    );
+    let error = replace(&home, &fresh, &notes, &recorded, Some(COMMIT)).unwrap_err();
+    assert!(error.starts_with("cannot disable"), "{error}");
+    assert!(notes.join(".disabled").is_file());
+    assert_eq!(
+        fs::read_to_string(notes.join("plugin.yaml")).unwrap(),
+        "name: notes\n"
+    );
+}
