@@ -173,8 +173,7 @@ async fn a_shared_token_gateway_still_does_not_select_the_canonical_wire() {
     ));
     let error = tokio_tungstenite::connect_async(canonical(addr))
         .await
-        .err()
-        .expect("the canonical wire is not selected");
+        .expect_err("the canonical wire is not selected");
     assert!(
         matches!(
             error,
