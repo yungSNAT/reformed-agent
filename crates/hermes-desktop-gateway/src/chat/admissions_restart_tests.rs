@@ -11,7 +11,7 @@ use super::admissions_tests::{
 };
 use super::*;
 
-fn runtime() -> tokio::runtime::Runtime {
+pub(super) fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -32,7 +32,7 @@ fn admission(home: &Path, input_id: &str) -> (String, Option<i64>) {
 
 /// Stops a gateway over `home` as a crash does, with submission `s-1` running and `s-2`
 /// waiting behind it; answers the session.
-fn crash_with_a_prompt_waiting(home: &Path) -> String {
+pub(super) fn crash_with_a_prompt_waiting(home: &Path) -> String {
     let (model, api) = silent_model();
     let session = runtime().block_on(async {
         let chat = gateway(home, &api);
@@ -467,6 +467,6 @@ fn a_prompt_whose_start_and_failure_cannot_be_recorded_runs_after_a_restart() {
         })
         .await;
     });
-    // The session's only waiting prompt is its first turn after the restart.
-    assert_eq!(admission(home.path(), "s-2"), ("failed".into(), Some(1)));
+    // The session's first turn settled before the restart as generation 1.
+    assert_eq!(admission(home.path(), "s-2"), ("failed".into(), Some(2)));
 }

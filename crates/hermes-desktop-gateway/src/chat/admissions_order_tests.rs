@@ -1,11 +1,15 @@
-//! A model change ordered with a send, and the store when it has no table or cannot be read.
+//! A model change ordered with a send, the store when it has no table or cannot be read, and
+//! what a restart does with a store it cannot recover from or whose turns have settled.
 
 use std::path::Path;
 
 use rusqlite::Connection;
 
-use super::admissions_restart_tests::choose;
-use super::admissions_tests::{canonical, create, silent_model, submit, unclaimed_gateway};
+use super::admissions_restart_tests::{choose, crash_with_a_prompt_waiting, runtime};
+use super::admissions_tests::{
+    canonical, create, eventually, gateway, rows, silent_model, sql, submit, unclaimed_gateway,
+    CLOSED,
+};
 use super::*;
 
 /// Tells [`a_model_chosen_whilst_a_send_is_being_recorded_is_recorded_for_it`] a send is at its
@@ -117,5 +121,57 @@ fn a_session_is_not_forgotten_when_the_store_cannot_be_read() {
     assert!(
         error.starts_with("the session's desktop prompts were not removed"),
         "{error}"
+    );
+}
+
+/// A gateway whose start-up recovery fails does not use the store for this run: its prompts are
+/// kept in memory, so the recorded ones stay as they are, in order, for the next start.
+#[test]
+fn a_store_that_cannot_be_recovered_is_left_as_it_is() {
+    let home = tempfile::tempdir().unwrap();
+    crash_with_a_prompt_waiting(home.path());
+    sql(
+        home.path(),
+        "CREATE TRIGGER frozen BEFORE UPDATE ON desktop_admissions          BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+    );
+    let before = rows(home.path());
+    assert_eq!(before.len(), 2);
+    let (silent, api) = silent_model();
+    runtime().block_on(async {
+        let chat = gateway(home.path(), &api);
+        assert!(chat.admissions.get().is_none());
+        let (conn, _events) = canonical(1);
+        let session = create(&chat, &conn).await;
+        let sent = submit(&chat, &conn, &session, "U3", "s-3").await.unwrap();
+        assert_eq!(sent["status"], "started", "{sent}");
+    });
+    drop(silent);
+    assert_eq!(rows(home.path()), before);
+}
+
+/// A session's turns after a restart are numbered after every turn it recorded, settled ones
+/// included, so a receipt's generation names one turn.
+#[test]
+fn a_turn_after_a_restart_is_numbered_after_the_settled_ones() {
+    let home = tempfile::tempdir().unwrap();
+    crash_with_a_prompt_waiting(home.path());
+    // Turn one (generation 1) settled before the gateway stopped; turn two had not started.
+    sql(
+        home.path(),
+        "UPDATE desktop_admissions SET status = 'failed' WHERE input_id = 's-1'",
+    );
+    runtime().block_on(async {
+        let _chat = gateway(home.path(), CLOSED);
+        eventually("the second turn settles", || {
+            rows(home.path())[1].1 == "failed"
+        })
+        .await;
+    });
+    assert_eq!(
+        rows(home.path()),
+        [
+            ("s-1".into(), "failed".into(), Some(1)),
+            ("s-2".into(), "failed".into(), Some(2))
+        ]
     );
 }
