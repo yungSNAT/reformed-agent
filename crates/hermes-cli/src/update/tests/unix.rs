@@ -314,3 +314,54 @@ async fn a_cosign_that_hangs_is_stopped_and_nothing_is_installed() {
     assert_eq!(std::fs::read(&exe).unwrap(), OLD);
     assert_eq!(listing(dir.path()), ["hermes-agent-ultra"]);
 }
+
+/// cosign takes its trust root and flags from `COSIGN_*`, `SIGSTORE_*` and `TUF_*`, and
+/// a default cache under `$HOME`. None of these may reach it from the caller's
+/// environment or a `.env` file; it gets a private cache that is gone afterwards.
+#[tokio::test]
+async fn cosign_runs_without_trust_root_variables_and_with_a_private_cache() {
+    let _env = crate::test_env_lock::lock_async().await;
+    let attack = [
+        ("COSIGN_TRUSTED_ROOT", "/attacker/trusted_root.json"),
+        ("COSIGN_INSECURE_IGNORE_TLOG", "true"),
+        ("COSIGN_CERTIFICATE_IDENTITY_REGEXP", ".*"),
+        ("SIGSTORE_ROOT_FILE", "/attacker/root.pem"),
+        ("SIGSTORE_REKOR_PUBLIC_KEY", "/attacker/rekor.pub"),
+        ("SIGSTORE_CT_LOG_PUBLIC_KEY_FILE", "/attacker/ct.pub"),
+        ("TUF_MIRROR", "https://attacker.invalid"),
+        ("TUF_ROOT_JSON", "/attacker/root.json"),
+        ("TUF_ROOT", "/attacker/cache"),
+    ];
+    for (name, value) in attack {
+        std::env::set_var(name, value);
+    }
+    std::env::set_var("HERMES_TEST_UNRELATED", "kept");
+
+    let archive = binary_archive(NEW);
+    let sums = sums(&archive);
+    let server = serve("v1.5.0", false, release_files(archive, sums.clone())).await;
+    let tools = tempfile::tempdir().unwrap();
+    let cosign = checking_cosign(
+        tools.path(),
+        &sums,
+        "env > \"$d/env\"\n[ -d \"$TUF_ROOT\" ] && touch \"$d/cache-existed\"",
+    );
+    let (_dir, exe) = installed();
+    let result = updater(&server, cosign).apply(&exe).await;
+    for (name, _) in attack {
+        std::env::remove_var(name);
+    }
+    std::env::remove_var("HERMES_TEST_UNRELATED");
+    result.unwrap();
+
+    let env = std::fs::read_to_string(tools.path().join("env")).unwrap();
+    let vars: Vec<(&str, &str)> = env.lines().filter_map(|l| l.split_once('=')).collect();
+    for (name, _) in attack.iter().filter(|(name, _)| *name != "TUF_ROOT") {
+        assert!(vars.iter().all(|(n, _)| n != name), "{name} reached cosign");
+    }
+    assert!(vars.contains(&("HERMES_TEST_UNRELATED", "kept")));
+    let cache = vars.iter().find(|(n, _)| *n == "TUF_ROOT").unwrap().1;
+    assert!(cache.contains("/hermes-update-"), "{cache}");
+    assert!(tools.path().join("cache-existed").exists(), "{cache}");
+    assert!(!Path::new(cache).exists(), "{cache} was not removed");
+}
