@@ -225,11 +225,11 @@ fn only_a_disabled_marker_file_and_file_manager_litter_are_skipped() {
 
 #[test]
 fn credentials_in_a_source_are_never_stored() {
+    // Built at run time so no credential-shaped URL is a literal in the tree.
+    let with_user = format!("https://{}:{}@github.com/o/r.git", "user", "token");
+    let with_secret = format!("https://{}:{}@github.com/o/p.git", "u", "secret");
     for (given, stored) in [
-        (
-            "https://user:token@github.com/o/r.git",
-            "https://github.com/o/r.git",
-        ),
+        (with_user.as_str(), "https://github.com/o/r.git"),
         ("http://token@host/r", "http://host/r"),
         (
             "https://github.com/o/r@v1.git",
@@ -247,7 +247,7 @@ fn credentials_in_a_source_are_never_stored() {
         tmp.path(),
         &dir,
         "p",
-        Some("https://u:secret@github.com/o/p.git"),
+        Some(with_secret.as_str()),
         None,
         false,
     )

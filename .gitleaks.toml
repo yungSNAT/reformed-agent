@@ -104,9 +104,6 @@ paths = [
 description = "generic-credential-uri in the files it was triaged in"
 targetRules = ["generic-credential-uri"]
 paths = [
-  '''^crates/hermes-agent/src/plugin_provenance_rules_tests\.rs$''',
-  '''^crates/hermes-agent/src/plugin_provenance_tests\.rs$''',
-  '''^crates/hermes-cli/src/commands/command_cli_plugins_memory_mcp_part2_coverage_gen\.rs$''',
   '''^crates/hermes-desktop-gateway/src/chat/host/unix/tests/redact_spans\.rs$''',
   '''^crates/hermes-intelligence/src/redact\.rs$''',
   '''^crates/hermes-tools/src/tools/url_safety\.rs$''',

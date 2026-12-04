@@ -85,7 +85,7 @@ case "$1" in
                 [ "$#" -eq 5 ] && [ "$4" = --get ] && [ "$5" = remote.origin.url ] || exit 2
                 case "$repo" in
                     coverage-file-remote) printf 'file:///srv/coverage.git\n' ;;
-                    *) printf 'https://user:token@github.com/example/%s.git\n' "$repo" ;;
+                    *) printf 'https://%s:%s@github.com/example/%s.git\n' user token "$repo" ;;
                 esac
                 ;;
             *) printf 'simulated checkout rejection\n' >&2; exit 1 ;;
