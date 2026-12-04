@@ -54,6 +54,19 @@ jobs:
           cargo run --locked -q -p hermes-parity-tools -- generate-shared-diff-backlog --local-ref HEAD --no-fetch --upstream-branch parity-reference
           cargo run --locked -q -p hermes-parity-tools -- generate-upstream-patch-queue --local-ref HEAD --max-commits 0 --upstream-branch parity-reference --no-fetch
           cargo run --locked -q -p hermes-parity-tools -- generate-global-parity-proof
+      # Scans the tracked tree. A pull request reads the allow list from its base branch, so an
+      # entry and the file it allows cannot land together.
+      - name: Rust-only gate
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            git fetch --no-tags --depth=1 origin "+refs/heads/$BASE_REF:refs/remotes/origin/$BASE_REF"
+            cargo run --locked -q -p hermes-parity-tools -- check-rust-only --allow-from "origin/$BASE_REF"
+          else
+            cargo run --locked -q -p hermes-parity-tools -- check-rust-only
+          fi
       - name: Format check
         run: cargo fmt --all --check
       - name: Clippy Warning Gate
@@ -68,15 +81,6 @@ jobs:
           cargo test --workspace --locked --doc
       - name: Verify fork carry contracts
         run: cargo run --locked -q -p hermes-parity-tools -- check-fork-carry
-      # Pull requests only: the checkout is the merge of the PR into its base, so the diff
-      # from the base tip is the PR's own change.
-      - name: Rust-only gate
-        if: github.event_name == 'pull_request'
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          git fetch --no-tags --depth=1 origin "$BASE_SHA"
-          cargo run --locked -q -p hermes-parity-tools -- check-rust-only --base "$BASE_SHA"
       - name: Parity fixture tests
         run: cargo test -p hermes-parity-tests
       - name: CLI command/action parity contract

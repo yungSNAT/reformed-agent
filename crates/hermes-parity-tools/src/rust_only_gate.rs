@@ -1,15 +1,18 @@
-//! Fail a change that adds source in another language or another ecosystem's manifest.
+//! Fail when the repository tracks source in another language or another ecosystem's manifest.
 //!
-//! The gate looks only at paths a change adds (added, copied or renamed to). Edits and
-//! deletions never fail it. A path passes when a glob in `.github/rust-only-allow` matches it.
+//! The gate walks every file tracked at the head (`git ls-files`), so an edit, a rename or a
+//! file the change never touched fails the same way as an added one. A path passes when
+//! `.github/rust-only-allow` lists it: an exact path, or a directory prefix ending in `/`.
+//! In a pull request run the list is read from the base branch (`--allow-from`), so a change
+//! cannot allow its own file.
 
-use std::io::{Read, Write};
+use std::fs::File;
+use std::io::Read;
 use std::path::PathBuf;
-use std::process::Command;
 
 use clap::Args;
 
-use crate::git::git_checked;
+use crate::git::{git, git_checked};
 
 const ALLOW_FILE: &str = ".github/rust-only-allow";
 
@@ -18,6 +21,9 @@ const EXTENSIONS: &[(&str, &str)] = &[
     ("py", "Python"),
     ("pyi", "Python"),
     ("pyw", "Python"),
+    ("pyx", "Python"),
+    ("pxd", "Python"),
+    ("ipynb", "Python"),
     ("js", "JavaScript"),
     ("mjs", "JavaScript"),
     ("cjs", "JavaScript"),
@@ -29,6 +35,8 @@ const EXTENSIONS: &[(&str, &str)] = &[
     ("sh", "shell"),
     ("bash", "shell"),
     ("zsh", "shell"),
+    ("ksh", "shell"),
+    ("csh", "shell"),
     ("fish", "shell"),
     ("ps1", "PowerShell"),
     ("psm1", "PowerShell"),
@@ -41,11 +49,18 @@ const EXTENSIONS: &[(&str, &str)] = &[
     ("kt", "Kotlin"),
     ("kts", "Kotlin"),
     ("scala", "Scala"),
+    ("groovy", "Groovy"),
+    ("gradle", "Gradle"),
     ("c", "C"),
     ("h", "C"),
+    ("m", "Objective-C"),
+    ("mm", "Objective-C++"),
     ("cc", "C++"),
     ("cpp", "C++"),
+    ("cxx", "C++"),
+    ("hh", "C++"),
     ("hpp", "C++"),
+    ("hxx", "C++"),
     ("cs", "C#"),
     ("php", "PHP"),
     ("pl", "Perl"),
@@ -55,26 +70,10 @@ const EXTENSIONS: &[(&str, &str)] = &[
     ("svelte", "Svelte"),
 ];
 
-/// Interpreter names (version suffix removed) that a shebang can name.
-const INTERPRETERS: &[(&str, &str)] = &[
-    ("python", "Python"),
-    ("node", "JavaScript"),
-    ("nodejs", "JavaScript"),
-    ("deno", "TypeScript"),
-    ("bun", "JavaScript"),
-    ("sh", "shell"),
-    ("bash", "shell"),
-    ("zsh", "shell"),
-    ("dash", "shell"),
-    ("ksh", "shell"),
-    ("fish", "shell"),
-    ("pwsh", "PowerShell"),
-    ("powershell", "PowerShell"),
-    ("ruby", "Ruby"),
-    ("perl", "Perl"),
-    ("php", "PHP"),
-    ("lua", "Lua"),
-    ("swift", "Swift"),
+/// Last extensions that wrap another one (`tool.py.in`, `tool.py.txt`).
+const WRAPPERS: &[&str] = &[
+    "in", "tmpl", "template", "j2", "jinja", "jinja2", "txt", "bak", "orig", "dist", "example",
+    "sample",
 ];
 
 /// Manifest and lockfile names (lower case) and the ecosystem each one belongs to.
@@ -87,7 +86,9 @@ const MANIFESTS: &[(&str, &str)] = &[
     ("pnpm-workspace.yaml", "npm"),
     ("bun.lock", "npm"),
     ("bun.lockb", "npm"),
+    ("tsconfig.json", "npm"),
     ("deno.json", "Deno"),
+    ("deno.jsonc", "Deno"),
     ("deno.lock", "Deno"),
     ("pyproject.toml", "Python"),
     ("setup.py", "Python"),
@@ -98,6 +99,7 @@ const MANIFESTS: &[(&str, &str)] = &[
     ("uv.lock", "Python"),
     ("go.mod", "Go"),
     ("go.sum", "Go"),
+    ("go.work", "Go"),
     ("gemfile", "Ruby"),
     ("gemfile.lock", "Ruby"),
     ("pom.xml", "Maven"),
@@ -107,222 +109,205 @@ const MANIFESTS: &[(&str, &str)] = &[
     ("composer.json", "PHP"),
     ("composer.lock", "PHP"),
     ("package.swift", "Swift"),
+    ("pubspec.yaml", "Dart"),
+    (".gitmodules", "submodule"),
 ];
 
 #[derive(Args, Debug)]
 pub struct RustOnlyArgs {
     #[arg(long, default_value = ".")]
     repo_root: PathBuf,
-    /// Compare this ref with `--head`. Without it, read the changes from standard input,
-    /// one per line: a status letter (A, M, D, R, C), a tab, then the path (for R and C the
-    /// old path, a tab, then the new path).
+    /// Read the allow list from this ref (the pull request's base branch) instead of the
+    /// tree. An entry counts only when the tree lists it as well.
     #[arg(long)]
-    base: Option<String>,
-    /// The ref holding the change, its tree and `.github/rust-only-allow`.
-    #[arg(long, default_value = "HEAD")]
-    head: String,
-}
-
-#[derive(Debug, PartialEq)]
-struct Change {
-    status: char,
-    path: String,
+    allow_from: Option<String>,
 }
 
 pub fn run(args: RustOnlyArgs) -> Result<i32, String> {
-    let mut input = String::new();
-    if args.base.is_none() {
-        std::io::stdin()
-            .read_to_string(&mut input)
-            .map_err(|error| format!("could not read standard input: {error}"))?;
-    }
-    execute(&args, &input, &mut std::io::stdout())
+    let (code, report) = check(&args)?;
+    print!("{report}");
+    Ok(code)
 }
 
-fn execute(args: &RustOnlyArgs, input: &str, out: &mut impl Write) -> Result<i32, String> {
+fn check(args: &RustOnlyArgs) -> Result<(i32, String), String> {
     let root = &args.repo_root;
-    let changes = match &args.base {
-        Some(base) => parse_z(&git_checked(
-            root,
-            &["diff", "--name-status", "-z", "-M", base, &args.head],
-        )?),
-        None => parse_lines(input)?,
-    };
-    let allow_text = git_checked(root, &["show", &format!("{}:{ALLOW_FILE}", args.head)])?;
-    let tree = git_checked(root, &["ls-tree", "-r", "-z", "--name-only", &args.head])?;
-    let tree: Vec<&str> = tree.split('\0').filter(|path| !path.is_empty()).collect();
-    let first_line = |path: &str| {
-        let blob = format!("{}:{path}", args.head);
-        let bytes = Command::new("git")
-            .args(["cat-file", "blob", &blob])
-            .current_dir(root)
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
-            .map(|output| output.stdout)
-            .unwrap_or_default();
-        let end = bytes
-            .iter()
-            .position(|b| *b == b'\n')
-            .unwrap_or(bytes.len());
-        String::from_utf8_lossy(&bytes[..end]).into_owned()
-    };
-    let (globs, mut problems) = parse_allow(&allow_text);
-    for glob in &globs {
-        if !tree.iter().any(|path| matches(glob, path)) {
+    let tree_text = std::fs::read_to_string(root.join(ALLOW_FILE))
+        .map_err(|error| format!("could not read {ALLOW_FILE}: {error}"))?;
+    let (listed, mut problems) = parse_allow(&tree_text, ALLOW_FILE);
+    let mut report = String::new();
+    let mut allowed = listed.clone();
+    if let Some(base) = &args.allow_from {
+        match base_allow(args, base)? {
+            Some(text) => {
+                let (base_entries, errors) = parse_allow(&text, &format!("{base}:{ALLOW_FILE}"));
+                problems.extend(errors);
+                allowed = base_entries
+                    .into_iter()
+                    .filter(|entry| listed.contains(entry))
+                    .collect();
+            }
+            None => report.push_str(&format!(
+                "rust-only: {base} has no {ALLOW_FILE}; using the file in the tree\n"
+            )),
+        }
+    }
+
+    let listing = git_checked(root, &["ls-files", "-s", "-z"])?;
+    let mut tracked = Vec::new();
+    for record in listing.split('\0').filter(|record| !record.is_empty()) {
+        let (meta, path) = record
+            .split_once('\t')
+            .ok_or(format!("unexpected `git ls-files` record: {record}"))?;
+        tracked.push((meta.split(' ').next().unwrap_or_default(), path));
+    }
+
+    for entry in &listed {
+        if !tracked.iter().any(|(_, path)| covers(entry, path)) {
             problems.push(format!(
-                "{ALLOW_FILE}: '{glob}' matches no file in the tree. Remove the entry in this PR."
+                "{ALLOW_FILE}: '{entry}' covers no tracked file. Remove the entry."
             ));
         }
     }
-    problems.extend(offences(&changes, &globs, &first_line));
+    let mut under_list = 0;
+    let mut offences = 0;
+    for (mode, path) in &tracked {
+        if allowed.iter().any(|entry| covers(entry, path)) {
+            under_list += 1;
+            continue;
+        }
+        // Gitlinks (160000) are directories and symlinks (120000) are not read.
+        let head = if matches!(*mode, "100644" | "100755") {
+            read_head(root, path)?
+        } else {
+            Vec::new()
+        };
+        if let Some(rule) = classify(path, &head) {
+            offences += 1;
+            problems.push(format!("{path}: {rule}. Port it to Rust."));
+        }
+    }
+    if offences > 0 {
+        problems.push(format!(
+            "A file that cannot be ported yet needs an entry in {ALLOW_FILE}, added in its \
+             own pull request first. A pull request is checked against the list on its base \
+             branch, so an entry added together with its file does not count."
+        ));
+    }
     for problem in &problems {
-        writeln!(out, "{problem}").map_err(|error| error.to_string())?;
+        report.push_str(problem);
+        report.push('\n');
     }
     if problems.is_empty() {
-        writeln!(out, "rust-only: ok ({} changed paths)", changes.len())
-            .map_err(|error| error.to_string())?;
+        report.push_str(&format!(
+            "rust-only: ok ({} tracked paths, {under_list} under the allow list)\n",
+            tracked.len()
+        ));
     }
-    Ok(i32::from(!problems.is_empty()))
+    Ok((i32::from(!problems.is_empty()), report))
 }
 
-/// `git diff --name-status -z`: status, path, and for R and C a second path.
-fn parse_z(text: &str) -> Vec<Change> {
-    let mut tokens = text.split('\0').filter(|token| !token.is_empty());
-    let mut changes = Vec::new();
-    while let Some(status) = tokens.next() {
-        let status = status.chars().next().unwrap_or('?');
-        let skip = usize::from(matches!(status, 'R' | 'C'));
-        let Some(path) = tokens.nth(skip) else { break };
-        changes.push(Change {
-            status,
-            path: path.to_owned(),
-        });
+/// The allow file at `base`, or `None` when that ref has no such file.
+fn base_allow(args: &RustOnlyArgs, base: &str) -> Result<Option<String>, String> {
+    let root = &args.repo_root;
+    if base.starts_with('-') {
+        return Err(format!("--allow-from {base}: a ref cannot start with '-'"));
     }
-    changes
+    git_checked(
+        root,
+        &["rev-parse", "--verify", &format!("{base}^{{commit}}")],
+    )?;
+    let spec = format!("{base}:{ALLOW_FILE}");
+    if !git(root, &["cat-file", "-e", &spec])?.ok {
+        return Ok(None);
+    }
+    git_checked(root, &["show", &spec]).map(Some)
 }
 
-fn parse_lines(text: &str) -> Result<Vec<Change>, String> {
-    let mut changes = Vec::new();
-    for (index, line) in text.lines().enumerate().filter(|(_, l)| !l.is_empty()) {
-        let mut fields = line.split('\t');
-        let status = fields.next().and_then(|field| field.chars().next());
-        let path = fields.next_back().filter(|_| line.contains('\t'));
-        let (Some(status), Some(path)) = (status, path) else {
-            return Err(format!(
-                "standard input line {}: expected 'STATUS<TAB>path'",
-                index + 1
-            ));
-        };
-        changes.push(Change {
-            status,
-            path: path.to_owned(),
-        });
-    }
-    Ok(changes)
+/// The first bytes of a tracked file.
+fn read_head(root: &std::path::Path, path: &str) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    File::open(root.join(path))
+        .and_then(|file| file.take(8).read_to_end(&mut bytes))
+        .map_err(|error| format!("could not read {path}: {error}"))?;
+    Ok(bytes)
 }
 
-/// Globs, and a message for each malformed line.
-fn parse_allow(text: &str) -> (Vec<String>, Vec<String>) {
-    let mut globs = Vec::new();
+/// Entries, and a message for each line that is not a valid entry. `#` starts a comment only
+/// at the start of a line.
+fn parse_allow(text: &str, origin: &str) -> (Vec<String>, Vec<String>) {
+    let mut entries = Vec::new();
     let mut problems = Vec::new();
-    for (index, raw) in text.lines().enumerate() {
+    for (index, raw) in text.trim_start_matches('\u{feff}').lines().enumerate() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let (glob, reason) = line.split_once('#').unwrap_or((line, ""));
-        if reason.trim().is_empty() {
-            problems.push(format!(
-                "{ALLOW_FILE}:{}: give the entry a reason after a '#'.",
-                index + 1
-            ));
-            continue;
+        match entry_error(line) {
+            Some(why) => problems.push(format!("{origin}:{}: '{line}' {why}.", index + 1)),
+            None => entries.push(line.to_owned()),
         }
-        let mut glob = glob.trim().to_owned();
-        if glob.ends_with('/') {
-            glob.push_str("**");
-        }
-        globs.push(glob);
     }
-    (globs, problems)
+    (entries, problems)
 }
 
-/// `*` stays inside a path segment, `**` crosses `/`, `?` is one character other than `/`.
-fn matches(glob: &str, path: &str) -> bool {
-    let glob: Vec<char> = glob.chars().collect();
-    let path: Vec<char> = path.chars().collect();
-    glob_match(&glob, &path)
-}
-
-fn glob_match(glob: &[char], path: &[char]) -> bool {
-    match glob.split_first() {
-        None => path.is_empty(),
-        Some(('*', rest)) if rest.first() == Some(&'*') => {
-            (0..=path.len()).any(|skip| glob_match(&rest[1..], &path[skip..]))
-        }
-        Some(('*', rest)) => {
-            let segment = path.iter().position(|c| *c == '/').unwrap_or(path.len());
-            (0..=segment).any(|skip| glob_match(rest, &path[skip..]))
-        }
-        Some(('?', rest)) => {
-            path.first().is_some_and(|c| *c != '/') && glob_match(rest, &path[1..])
-        }
-        Some((c, rest)) => path.first() == Some(c) && glob_match(rest, &path[1..]),
+fn entry_error(entry: &str) -> Option<&'static str> {
+    if entry.contains(['*', '?', '[']) {
+        return Some("uses a wildcard; list an exact path or a directory ending in '/'");
     }
+    if entry.contains(" #") || entry.contains("\t#") {
+        return Some("has an inline comment; put the comment on its own line");
+    }
+    let path = entry.strip_suffix('/').unwrap_or(entry);
+    if path.split('/').any(|part| matches!(part, "" | "." | "..")) {
+        return Some("is not a path inside the repository");
+    }
+    None
 }
 
-/// One message per added path that breaks a rule and no glob allows.
-fn offences(
-    changes: &[Change],
-    globs: &[String],
-    first_line: &dyn Fn(&str) -> String,
-) -> Vec<String> {
-    changes
-        .iter()
-        .filter(|change| matches!(change.status, 'A' | 'C' | 'R'))
-        .filter(|change| !globs.iter().any(|glob| matches(glob, &change.path)))
-        .filter_map(|change| {
-            rule(&change.path, first_line).map(|rule| {
-                format!(
-                    "{}: adds {rule}. Port it to Rust, or add a glob with a '# reason' to {ALLOW_FILE} in this PR.",
-                    change.path
-                )
-            })
-        })
-        .collect()
+/// An entry covers its exact path, or everything below a directory prefix ending in `/`.
+fn covers(entry: &str, path: &str) -> bool {
+    path == entry || (entry.ends_with('/') && path.starts_with(entry))
 }
 
-fn rule(path: &str, first_line: &dyn Fn(&str) -> String) -> Option<String> {
-    let name = path.rsplit('/').next().unwrap_or_default().to_lowercase();
-    if let Some((_, ecosystem)) = MANIFESTS.iter().find(|(manifest, _)| *manifest == name) {
+/// What a tracked path is, when it is not Rust: a manifest, a source extension, or a `#!`
+/// first line (any interpreter; `#![` is a Rust attribute).
+fn classify(path: &str, head: &[u8]) -> Option<String> {
+    let lower = path.to_lowercase();
+    let name = lower.rsplit('/').next().unwrap_or_default();
+    if let Some(ecosystem) = manifest(&lower, name) {
         return Some(format!("a {ecosystem} manifest or lockfile"));
     }
-    if name.starts_with("requirements") && name.ends_with(".txt") {
-        return Some("a Python manifest or lockfile".to_owned());
+    if let Some(language) = extension_language(name) {
+        return Some(format!("{language} source"));
     }
-    let language = match name.rsplit_once('.') {
-        Some((_, extension)) => EXTENSIONS
-            .iter()
-            .find(|(known, _)| *known == extension)
-            .map(|(_, language)| *language),
-        None => shebang_language(&first_line(path)),
-    };
-    language.map(|language| format!("{language} source"))
+    let head = head.strip_prefix(b"\xef\xbb\xbf").unwrap_or(head);
+    (head.starts_with(b"#!") && !head.starts_with(b"#!["))
+        .then(|| "a script (`#!` first line)".to_owned())
 }
 
-fn shebang_language(line: &str) -> Option<&'static str> {
-    let mut words = line.strip_prefix("#!")?.split_whitespace();
-    let mut program = words.next()?;
-    if program.rsplit('/').next() == Some("env") {
-        program = words.find(|word| !word.starts_with('-') && !word.contains('='))?;
+fn manifest(lower_path: &str, name: &str) -> Option<&'static str> {
+    if let Some((_, ecosystem)) = MANIFESTS.iter().find(|(known, _)| *known == name) {
+        return Some(ecosystem);
     }
-    let program = program.rsplit('/').next()?;
-    let program = program.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
-    INTERPRETERS
-        .iter()
-        .find(|(name, _)| *name == program)
-        .map(|(_, language)| *language)
+    let in_requirements_dir = lower_path.rsplit('/').nth(1) == Some("requirements");
+    let requirements = name.starts_with("requirements") || name.ends_with("-requirements.txt");
+    (name.ends_with(".txt") && (requirements || in_requirements_dir)).then_some("Python")
+}
+
+fn extension_language(name: &str) -> Option<&'static str> {
+    let language = |extension: &str| {
+        EXTENSIONS
+            .iter()
+            .find(|(known, _)| *known == extension)
+            .map(|(_, language)| *language)
+    };
+    let (stem, extension) = name.rsplit_once('.')?;
+    language(extension).or_else(|| {
+        let (_, inner) = stem
+            .rsplit_once('.')
+            .filter(|_| WRAPPERS.contains(&extension))?;
+        language(inner)
+    })
 }
 
 #[cfg(test)]

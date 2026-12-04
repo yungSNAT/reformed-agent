@@ -1,15 +1,30 @@
-# Paths where non-Rust source and other ecosystems' manifests may be added.
-# One glob per line, then '#' and the reason. `*` stays inside a segment, `**` crosses
-# '/', a trailing '/' means everything below. An entry that matches no file fails the
-# check, so delete each entry in the PR that removes the last file it covers.
-ui-tui/ # Ink terminal UI in TypeScript; awaiting a keep-or-port decision
-website/ # Docusaurus documentation site; awaiting a keep-or-port decision
-skills/ # bundled skills carried from upstream; awaiting a keep-or-port decision
-optional-skills/ # optional skills carried from upstream; awaiting a keep-or-port decision
-plugins/ # plugins carried from upstream; awaiting a keep-or-port decision
-tests/ # legacy upstream tests used as parity references; awaiting a port decision
-scripts/ # install, packaging and sync scripts; awaiting a port decision
-docker/entrypoint.sh # container entrypoint; awaiting a port decision
-packaging/homebrew/hermes-agent.rb # Homebrew formula must be Ruby
-crates/hermes-parity-tools/tests/fixtures/ # fixture trees that mimic upstream layouts
-crates/hermes-upstream-sync/tests/fixtures/ # fixture input for the sync worker tests
+# Paths where non-Rust source and other ecosystems' manifests may be tracked.
+# One entry per line: an exact repository path, or a directory prefix ending in '/'.
+# No wildcards. A '#' starts a comment only at the start of a line, so give the reason
+# on the line above the entry.
+# Pull requests are checked against the copy of this file on their base branch: add a new
+# entry in its own pull request first. An entry that covers no tracked file fails the
+# check, so delete each entry in the pull request that removes the last file it covers.
+
+# Ink terminal UI in TypeScript; awaiting a keep-or-port decision.
+ui-tui/
+# Docusaurus documentation site; awaiting a keep-or-port decision.
+website/
+# Bundled skills carried from upstream; awaiting a keep-or-port decision.
+skills/
+# Optional skills carried from upstream; awaiting a keep-or-port decision.
+optional-skills/
+# Plugins carried from upstream; awaiting a keep-or-port decision.
+plugins/
+# Legacy upstream tests used as parity references; awaiting a port decision.
+tests/
+# Install, packaging and sync scripts; awaiting a port decision.
+scripts/
+# Container entrypoint; awaiting a port decision.
+docker/entrypoint.sh
+# The Homebrew formula must be Ruby.
+packaging/homebrew/hermes-agent.rb
+# Fixture trees that mimic upstream layouts.
+crates/hermes-parity-tools/tests/fixtures/
+# Fixture input for the sync worker tests.
+crates/hermes-upstream-sync/tests/fixtures/
