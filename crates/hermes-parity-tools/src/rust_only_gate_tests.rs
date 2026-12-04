@@ -21,10 +21,10 @@ fn extensions_name_their_language_in_any_case_and_wrapper() {
 
 #[test]
 fn manifests_and_lockfiles_name_their_ecosystem() {
-    let npm = Some("a npm manifest or lockfile");
+    let npm = Some("npm manifest or lockfile");
     assert_eq!(rule("web/package.json", b"").as_deref(), npm);
     assert_eq!(rule("web/Package-Lock.JSON", b"").as_deref(), npm);
-    let python = Some("a Python manifest or lockfile");
+    let python = Some("Python manifest or lockfile");
     assert_eq!(rule("requirements-dev.txt", b"").as_deref(), python);
     assert_eq!(rule("ci-requirements.txt", b"").as_deref(), python);
     assert_eq!(rule("Requirements/base.txt", b"").as_deref(), python);
@@ -32,7 +32,7 @@ fn manifests_and_lockfiles_name_their_ecosystem() {
     assert_eq!(rule("notes.txt", b""), None);
     assert_eq!(
         rule(".gitmodules", b"").as_deref(),
-        Some("a submodule manifest or lockfile")
+        Some("submodule manifest")
     );
 }
 
@@ -44,6 +44,36 @@ fn any_hash_bang_first_line_is_a_script() {
     assert_eq!(rule("run", b"#![deny(warnings)]"), None);
     assert_eq!(rule("run", b"# not a script"), None);
     assert_eq!(rule("run", b""), None);
+    assert_eq!(
+        rule("x.rs", b"#!/usr/bin/env -S cargo +nightly -Zscript\n"),
+        None
+    );
+}
+
+#[test]
+fn build_files_and_packed_code_are_named() {
+    for name in [
+        "Makefile",
+        "sub/GNUmakefile",
+        "justfile",
+        "Rakefile",
+        "CMakeLists.txt",
+        "requirements.in",
+        "constraints.txt",
+        "a.pyc",
+        "a.whl",
+        "a.jar",
+        "a.wasm",
+        "a.r",
+        "a.jl",
+        "a.ex",
+        "a.exs",
+        "a.pm",
+        "a.awk",
+        "a.mdx",
+    ] {
+        assert!(rule(name, b"").is_some(), "{name}");
+    }
 }
 
 #[test]

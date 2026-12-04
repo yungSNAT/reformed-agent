@@ -169,12 +169,15 @@ fn a_malformed_allow_entry_fails_the_gate() {
 }
 
 #[test]
-fn a_dead_allow_entry_fails_the_gate() {
+fn a_dead_allow_entry_is_a_note_when_there_is_no_base_to_compare() {
     let dir = repo(Some("gone/\nlegacy/a.py\n"), &[("legacy/a.py", "x")]);
     let (code, out) = gate(dir.path(), &[]);
-    assert_eq!(code, Some(1), "{out}");
-    assert!(out.contains("'gone/' covers no tracked file"), "{out}");
-    assert!(!out.contains("'legacy/a.py'"), "{out}");
+    assert_eq!(code, Some(0), "{out}");
+    assert!(
+        out.contains("::notice file=.github/rust-only-allow::'gone/' covers no tracked file"),
+        "{out}"
+    );
+    assert!(!out.contains("'legacy/a.py' covers"), "{out}");
 }
 
 #[test]
@@ -191,6 +194,10 @@ fn a_pull_request_cannot_allow_its_own_file() {
     assert!(!flagged(&out, "legacy/old.py"), "{out}");
     assert!(out.contains("its own pull request"), "{out}");
     assert!(!out.contains("in this PR"), "{out}");
+    assert!(
+        out.contains("::notice file=.github/rust-only-allow::adds allow entry 'sneak/'"),
+        "{out}"
+    );
 
     // Without a base ref (push to main, manual run) the file in the tree decides.
     let (code, out) = gate(dir.path(), &[]);
@@ -232,6 +239,86 @@ fn a_pull_request_that_ports_the_last_file_may_drop_the_entry() {
     let (code, out) = gate(dir.path(), &["--allow-from", "base"]);
     assert_eq!(code, Some(1), "{out}");
     assert!(out.contains("'legacy/' covers no tracked file"), "{out}");
+    assert!(out.contains("removed the last file"), "{out}");
+}
+
+#[test]
+fn an_exception_lands_in_two_changes_entry_first_then_file() {
+    let dir = repo(
+        Some("legacy/\n"),
+        &[("legacy/a.py", "x"), ("src/lib.rs", "x")],
+    );
+    git(dir.path(), &["branch", "base"]);
+    write(
+        dir.path(),
+        ".github/rust-only-allow",
+        "legacy/\npackaging/tool.rb\n",
+    );
+    commit(dir.path(), "entry alone");
+    let (code, out) = gate(dir.path(), &["--allow-from", "base"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(
+        out.contains("adds allow entry 'packaging/tool.rb'"),
+        "{out}"
+    );
+    assert!(
+        out.contains("'packaging/tool.rb' covers no tracked file yet"),
+        "{out}"
+    );
+    assert!(out.contains("1 new allow entry"), "{out}");
+
+    // The entry is on the base now. An unrelated change passes whilst it waits.
+    git(dir.path(), &["branch", "-f", "base"]);
+    write(dir.path(), "src/lib.rs", "y");
+    commit(dir.path(), "unrelated");
+    let (code, out) = gate(dir.path(), &["--allow-from", "base"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("covers no tracked file yet"), "{out}");
+
+    // The next change adds the file.
+    git(dir.path(), &["branch", "-f", "base"]);
+    write(dir.path(), "packaging/tool.rb", "x");
+    commit(dir.path(), "the file");
+    let (code, out) = gate(dir.path(), &["--allow-from", "base"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(!out.contains("covers no tracked file"), "{out}");
+}
+
+#[test]
+fn narrowing_an_entry_and_repairing_a_bad_base_line_need_one_change() {
+    let dir = repo(
+        Some("legacy/\n"),
+        &[("legacy/a.py", "x"), ("legacy/b.py", "x")],
+    );
+    git(dir.path(), &["branch", "base"]);
+    write(
+        dir.path(),
+        ".github/rust-only-allow",
+        "legacy/a.py\nlegacy/b.py\n",
+    );
+    commit(dir.path(), "narrow");
+    let (code, out) = gate(dir.path(), &["--allow-from", "base"]);
+    assert_eq!(code, Some(0), "{out}");
+
+    // Broadening is not narrowing.
+    let dir = repo(
+        Some("legacy/a.py\n"),
+        &[("legacy/a.py", "x"), ("legacy/b.py", "x")],
+    );
+    git(dir.path(), &["branch", "base"]);
+    write(dir.path(), ".github/rust-only-allow", "legacy/\n");
+    commit(dir.path(), "broaden");
+    let (code, out) = gate(dir.path(), &["--allow-from", "base"]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(flagged(&out, "legacy/b.py"), "{out}");
+
+    // A malformed line on the base allows nothing and does not block its own removal.
+    let dir = repo(Some("legacy/\nbad/*\n"), &[("legacy/a.py", "x")]);
+    git(dir.path(), &["branch", "base"]);
+    write(dir.path(), ".github/rust-only-allow", "legacy/\n");
+    commit(dir.path(), "repair");
+    let (code, out) = gate(dir.path(), &["--allow-from", "base"]);
+    assert_eq!(code, Some(0), "{out}");
 }
 
 #[test]
@@ -244,6 +331,25 @@ fn a_base_without_an_allow_file_falls_back_to_the_tree_and_says_so() {
     let (code, out) = gate(dir.path(), &["--allow-from", "base"]);
     assert_eq!(code, Some(0), "{out}");
     assert!(out.contains("base has no .github/rust-only-allow"), "{out}");
+}
+
+#[test]
+fn a_base_that_has_the_gate_but_no_allow_file_fails_closed() {
+    let dir = repo(
+        None,
+        &[("crates/hermes-parity-tools/src/rust_only_gate.rs", "x")],
+    );
+    git(dir.path(), &["branch", "base"]);
+    write(dir.path(), ".github/rust-only-allow", "sneak/\n");
+    write(dir.path(), "sneak/evil.py", "x");
+    commit(dir.path(), "own list");
+    let (code, out) = gate(dir.path(), &["--allow-from", "base"]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains("base has the gate but no .github/rust-only-allow"),
+        "{out}"
+    );
+    assert!(flagged(&out, "sneak/evil.py"), "{out}");
 }
 
 #[test]
@@ -313,7 +419,7 @@ fn the_repository_tree_passes_its_own_gate() {
 }
 
 #[test]
-fn a_gitlink_is_not_read_as_a_file() {
+fn a_gitlink_is_flagged_without_being_read() {
     let dir = repo(Some("# none\n"), &[("src/lib.rs", "x")]);
     let entry = format!("160000,{},vendor/sub", "1".repeat(40));
     git(
@@ -321,6 +427,6 @@ fn a_gitlink_is_not_read_as_a_file() {
         &["update-index", "--add", "--cacheinfo", &entry],
     );
     let (code, out) = gate(dir.path(), &[]);
-    assert_eq!(code, Some(0), "{out}");
-    assert!(out.starts_with("rust-only: ok (3 tracked paths"), "{out}");
+    assert_eq!(code, Some(1), "{out}");
+    assert!(flagged(&out, "vendor/sub"), "{out}");
 }
