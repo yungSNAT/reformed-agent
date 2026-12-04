@@ -128,4 +128,13 @@ mod tests {
             assert!(!valid_delivery_id(bad), "{bad}");
         }
     }
+
+    #[test]
+    fn a_delivery_id_cannot_name_the_drift_ledger() {
+        for bad in ["seen", "SEEN", "Seen"] {
+            assert!(!valid_delivery_id(bad), "{bad}");
+        }
+        assert!(valid_delivery_id("seen2"));
+        assert!(valid_delivery_id("unseen"));
+    }
 }

@@ -147,3 +147,48 @@ fn a_wait_that_fails_is_an_error_at_once() {
     assert!(started.elapsed() < Duration::from_secs(10), "{error}");
     assert!(error.to_string().contains("not waited for"), "{error}");
 }
+
+/// (i) Output that cannot be used ends the run with the whole group killed:
+/// a descendant that holds only `stderr` is gone when the error returns.
+#[test]
+fn a_read_error_on_one_stream_kills_the_group_holding_the_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("spawner");
+    fs::write(
+        &script,
+        "#!/bin/sh\nsleep 30 >/dev/null &\necho $! > \"$1\"\nprintf '\\377'\nexit 0\n",
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+    let pid_file = dir.path().join("pid");
+    let args = [pid_file.to_str().unwrap()];
+    let started = Instant::now();
+    let error = run(&script, &args, dir.path(), Duration::from_secs(20)).unwrap_err();
+    assert!(matches!(error, WorkerError::NotUtf8 { .. }), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    let pid = fs::read_to_string(&pid_file).unwrap();
+    assert!(gone(pid.trim()), "{pid} still running");
+}
+
+/// (j) A ref that begins with a dash is never read as an option by `git
+/// show`, `ls-tree` or `rev-parse`: each helper answers as for a ref `git`
+/// cannot find, without running `git`.
+#[test]
+fn no_git_helper_takes_an_option_for_a_ref() {
+    let root = repository();
+    let work = work(root.path(), &case("{}"));
+    let (tools, path) = (&work.tools, root.path());
+    for git_ref in ["--output=pwned", "--output=../pwned", "-n1", "--all"] {
+        assert!(!git::git_ref_exists(tools, path, git_ref).unwrap());
+        let shown = git::git_show_file(tools, path, git_ref, "a.rs").unwrap();
+        assert!(shown.is_none(), "{git_ref}");
+        let surface = git::git_show_text_surface(tools, path, git_ref, &["a.rs", "d"]).unwrap();
+        assert!(surface.is_none(), "{git_ref}");
+        assert!(git::collect_cli_surface(tools, path, git_ref)
+            .unwrap()
+            .is_none());
+    }
+    assert!(work.log().is_empty());
+    assert!(!root.path().join("pwned").exists());
+    assert!(!root.path().join("../pwned").exists());
+}
