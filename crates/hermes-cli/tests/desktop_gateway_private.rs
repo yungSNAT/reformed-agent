@@ -221,3 +221,24 @@ async fn an_unreadable_config_exits_1_before_listening() {
     assert!(stderr.contains("cannot load the Hermes config"), "{stderr}");
     assert!(!stderr.contains(TOKEN));
 }
+
+/// A launcher that has closed its end of standard error (killed, or done reading) must not turn
+/// a normal stop into a panic: the exit status stays the intended one.
+#[tokio::test]
+async fn a_closed_standard_error_does_not_change_the_exit_status() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let mut child = launch(sandbox.path(), &[]);
+    let (_port, stdout) = ready(&mut child, TOKEN).await;
+    drop(child.stderr.take());
+    drop(child.stdin.take());
+    let (code, _, _) = finished(child, Some(stdout), Duration::from_secs(5)).await;
+    assert_eq!(code, Some(0), "stop with standard error closed");
+
+    let mut child = launch(sandbox.path(), &[]);
+    drop(child.stderr.take());
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(b"short\n").await.unwrap();
+    drop(stdin);
+    let (code, _, _) = finished(child, None, Duration::from_secs(60)).await;
+    assert_eq!(code, Some(2), "token refusal with standard error closed");
+}

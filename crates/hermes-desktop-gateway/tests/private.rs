@@ -184,3 +184,38 @@ async fn a_shared_token_gateway_still_does_not_select_the_canonical_wire() {
         "{error}"
     );
 }
+
+/// A dial for a profile the gateway does not serve is refused before the socket is taken, so the
+/// next valid dial still gets in.
+#[tokio::test]
+async fn a_refused_profile_does_not_take_the_socket() {
+    let (addr, served) = start().await;
+    let request = format!("ws://{addr}/api/ws?token={TOKEN}&profile=nope")
+        .into_client_request()
+        .unwrap();
+    assert_eq!(refused_status(request).await, 404);
+    let (mut socket, _) = tokio_tungstenite::connect_async(dial(addr, TOKEN))
+        .await
+        .unwrap();
+    assert_eq!(
+        next_json(&mut socket).await["params"]["type"],
+        "gateway.ready"
+    );
+    assert!(!served.is_finished());
+    drop(socket);
+    stopped(served).await;
+}
+
+/// The private launch grants host file reads, so a listener that is not loopback is refused
+/// before anything is served.
+#[tokio::test]
+async fn a_listener_that_is_not_loopback_is_refused() {
+    let listener = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
+    let chat = hermes_desktop_gateway::Chat::new(hermes_config::GatewayConfig::default());
+    let served = hermes_desktop_gateway::serve_private(listener, TOKEN.to_string(), chat);
+    let error = tokio::time::timeout(Duration::from_secs(2), served)
+        .await
+        .expect("a refusal within 2 s, not a gateway that serves")
+        .expect_err("a non-loopback listener is refused");
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{error}");
+}
