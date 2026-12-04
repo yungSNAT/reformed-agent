@@ -36,6 +36,8 @@ mod admissions;
 pub use admissions::forget as forget_admissions;
 pub use admissions::is_store_file as is_admissions_file;
 #[cfg(test)]
+mod admissions_order_tests;
+#[cfg(test)]
 mod admissions_restart_tests;
 #[cfg(test)]
 mod admissions_tests;
