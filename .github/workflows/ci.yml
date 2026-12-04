@@ -476,7 +476,7 @@ jobs:
       - name: Release binary size
         if: runner.os == 'Linux' && github.ref == 'refs/heads/main'
         run: |
-          cargo build --locked --release -p reformed-desktop
+          cargo build --locked --release -p reformed-desktop --bin reformed-desktop
           size=$(stat -c %s target/release/reformed-desktop)
           echo "reformed-desktop release binary: $size bytes" | tee -a "$GITHUB_STEP_SUMMARY"
 

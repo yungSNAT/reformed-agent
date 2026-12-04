@@ -8,8 +8,8 @@ use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 
 use reformed_desktop::engine::{
-    child_env, judge_version, locate, parse_ready, redact, Clock, Config, Decision, EngineState,
-    Event, Policy, SystemClock, Token,
+    child_env, judge_version, locate, parse_ready, redact, resolve, span, Clock, Config, Decision,
+    EngineState, Event, Policy, SystemClock, Token,
 };
 
 #[test]
@@ -73,6 +73,50 @@ fn the_engine_is_the_sibling_of_the_app_or_a_named_fallback_and_nothing_else() {
         locate(&exe, std::slice::from_ref(&fallback)).unwrap(),
         fallback
     );
+}
+
+#[test]
+fn a_relative_app_path_is_refused_not_turned_into_a_search_for_a_bare_name() {
+    let none: &[PathBuf] = &[];
+    let error = locate(Path::new("reformed-desktop"), none).unwrap_err();
+    assert!(error.contains("not an absolute path"), "{error}");
+    // Where links are followed, a name that is not there cannot be resolved at all.
+    if !cfg!(windows) {
+        let error = resolve(Path::new("reformed-desktop-not-here")).unwrap_err();
+        assert!(
+            error.contains("cannot find where it is installed"),
+            "{error}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_app_started_through_a_link_looks_beside_the_real_program() {
+    let dir = tempfile::tempdir().unwrap();
+    let (real, links) = (dir.path().join("real"), dir.path().join("links"));
+    std::fs::create_dir(&real).unwrap();
+    std::fs::create_dir(&links).unwrap();
+    let name = "hermes";
+    std::fs::write(real.join("reformed-desktop"), b"").unwrap();
+    std::fs::write(real.join(name), b"").unwrap();
+    // Whatever stands beside the link is not the engine.
+    std::fs::write(links.join(name), b"").unwrap();
+    std::os::unix::fs::symlink(
+        real.join("reformed-desktop"),
+        links.join("reformed-desktop"),
+    )
+    .unwrap();
+    let exe = resolve(&links.join("reformed-desktop")).unwrap();
+    let engine = locate(&exe, &[]).unwrap();
+    assert_eq!(engine, std::fs::canonicalize(real.join(name)).unwrap());
+}
+
+#[test]
+fn spans_read_as_plain_seconds() {
+    assert_eq!(span(Duration::from_secs(10)), "10 seconds");
+    assert_eq!(span(Duration::from_secs(1)), "1 second");
+    assert_eq!(span(Duration::from_millis(300)), "0.3 seconds");
 }
 
 #[test]

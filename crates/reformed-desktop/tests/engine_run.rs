@@ -3,8 +3,9 @@
 
 use std::collections::HashSet;
 use std::ffi::OsString;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -63,8 +64,17 @@ fn rig(mode: &[&str]) -> Rig {
 impl Rig {
     /// The next state matching `want`, within 30 s (a failure is reported with the states seen).
     fn until(&self, what: &str, want: impl Fn(&EngineState) -> bool) -> EngineState {
+        self.until_within(30, what, want)
+    }
+
+    fn until_within(
+        &self,
+        seconds: u64,
+        what: &str,
+        want: impl Fn(&EngineState) -> bool,
+    ) -> EngineState {
         let mut seen = Vec::new();
-        let end = Instant::now() + Duration::from_secs(30);
+        let end = Instant::now() + Duration::from_secs(seconds);
         loop {
             let left = end.saturating_duration_since(Instant::now());
             match self.states.recv_timeout(left) {
@@ -116,13 +126,53 @@ fn file_len(path: &Path) -> u64 {
     std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
 }
 
-/// The size of `path` stops changing: the writer is gone.
+/// The size of `path` stops changing, and stays so for most of a second: the writer is gone.
 fn stops_growing(path: &Path) {
     wait_for("the beat file to stop growing", || {
         let before = file_len(path);
-        std::thread::sleep(Duration::from_millis(400));
-        file_len(path) == before
+        (0..5).all(|_| {
+            std::thread::sleep(Duration::from_millis(200));
+            file_len(path) == before
+        })
     });
+}
+
+/// A `parent` fixture process: it supervises a fixture engine started with `engine_args`, from
+/// `start` as its own working folder, and says `up` once the engine runs. Killed when dropped, so
+/// a failed assertion leaves nothing running.
+struct Parent(Child);
+
+impl Parent {
+    fn start(engine_args: &[&str], start: &Path, home: &Path) -> Parent {
+        let child = Command::new(fixture())
+            .arg("parent")
+            .arg(fixture())
+            .arg(home)
+            .args(engine_args)
+            .current_dir(start)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut parent = Parent(child);
+        let mut up = String::new();
+        let out = parent.0.stdout.take().unwrap();
+        BufReader::new(out).read_line(&mut up).unwrap();
+        assert_eq!(up.trim(), "up");
+        parent
+    }
+
+    fn kill(&mut self) {
+        self.0.kill().unwrap();
+        self.0.wait().unwrap();
+    }
+}
+
+impl Drop for Parent {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 #[test]
@@ -197,8 +247,14 @@ fn the_token_arrives_on_standard_input_and_nowhere_else() {
     wait_for("the report", || report.exists());
     let text = std::fs::read_to_string(&report).unwrap();
     let (argv, rest) = text.split_once("\nENV\n").unwrap();
-    let (env, received) = rest.split_once("\nTOKEN\n").unwrap();
-    assert_eq!(received.trim_end(), token, "the first stdin line");
+    let (env, rest) = rest.split_once("\nTOKEN\n").unwrap();
+    let (received, rest) = rest.split_once("\nCWD\n").unwrap();
+    let (cwd, dotenv) = rest.split_once("\nDOTENV\n").unwrap();
+    assert_eq!(received, token, "the first stdin line");
+    // The engine starts in the home the app serves, not in the folder the app was started from.
+    let canonical = |path: &Path| std::fs::canonicalize(path).unwrap();
+    assert_eq!(canonical(Path::new(cwd)), canonical(rig._home.path()));
+    assert_eq!(dotenv.trim_end(), "none");
     assert!(!argv.contains(&token), "argv: {argv}");
     assert!(!env.contains(&token), "environment");
     assert!(
@@ -246,7 +302,7 @@ fn lines_after_the_ready_line_in_the_same_read_are_kept() {
 fn rubbish_and_silence_before_ready_end_the_start_at_the_deadline() {
     let clock = Arc::new(Instant0::default());
     let rig = rig_with(&["rubbish"], Some(clock), |c| {
-        c.ready_deadline = Duration::from_millis(400);
+        c.ready_deadline = Duration::from_secs(3);
     });
     let state = rig.until("restarting", |s| {
         matches!(s, EngineState::Restarting { .. })
@@ -340,15 +396,30 @@ fn a_version_that_cannot_be_read_or_never_comes_is_refused() {
         "{}",
         stopped.message()
     );
-    let rig = rig_with(&["hang"], None, |c| {
-        c.probe_deadline = Duration::from_millis(300)
+}
+
+#[test]
+fn a_version_check_that_times_out_is_retried_not_final() {
+    let clock = Arc::new(Instant0::default());
+    let rig = rig_with(&["hang"], Some(clock.clone()), |c| {
+        c.probe_deadline = Duration::from_millis(200)
     });
+    let first = rig.until("restarting", |s| {
+        matches!(s, EngineState::Restarting { .. })
+    });
+    assert!(
+        first.message().contains("did not answer"),
+        "{}",
+        first.message()
+    );
+    // It is a failed start like any other: the backoff runs, then the count stops it.
     let stopped = rig.until("stopped", |s| matches!(s, EngineState::Stopped { .. }));
     assert!(
-        stopped.message().contains("did not answer"),
+        stopped.message().contains("7 times"),
         "{}",
         stopped.message()
     );
+    assert_eq!(clock.waits.lock().unwrap().len(), 6);
 }
 
 #[test]
@@ -401,6 +472,38 @@ fn a_lost_connection_restarts_the_engine_and_an_old_run_is_ignored() {
 }
 
 #[test]
+fn a_lost_connection_closes_the_pipe_so_the_engine_stops_itself_first() {
+    let clock = Arc::new(Instant0::default());
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("eof");
+    let rig = rig_with(&["ready", marker.to_str().unwrap()], Some(clock), |_| {});
+    let first = rig.running();
+    rig.supervisor.connection_lost(first.run);
+    rig.until("restarting", |s| {
+        matches!(s, EngineState::Restarting { .. })
+    });
+    assert!(
+        marker.exists(),
+        "the engine was killed before it saw the pipe close"
+    );
+}
+
+#[test]
+fn an_engine_that_ends_whilst_another_process_holds_its_output_is_noticed() {
+    let clock = Arc::new(Instant0::default());
+    let rig = rig_with(&["holder"], Some(clock), |_| {});
+    rig.running();
+    // The stand-in's helper holds the output for 15 s; the end must be seen well before.
+    let state = rig.until_within(8, "restarting", |s| {
+        matches!(s, EngineState::Restarting { .. })
+    });
+    assert_eq!(
+        state.message(),
+        "The engine stopped unexpectedly (exit code 2). Starting it again in 1 second."
+    );
+}
+
+#[test]
 fn closing_the_app_whilst_the_engine_starts_stops_and_reaps_it() {
     let rig = rig_with(&["silent"], None, |c| {
         c.grace = Duration::from_millis(100);
@@ -418,6 +521,19 @@ fn dropping_the_supervisor_ends_the_child() {
     let dir = tempfile::tempdir().unwrap();
     let beat = dir.path().join("beat");
     let rig = rig(&["beat", beat.to_str().unwrap()]);
+    rig.running();
+    wait_for("beats", || file_len(&beat) > 3);
+    drop(rig);
+    stops_growing(&beat);
+}
+
+#[test]
+fn an_engine_that_ignores_the_closed_pipe_is_killed_when_the_supervisor_is_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let beat = dir.path().join("beat");
+    let rig = rig_with(&["stubborn", beat.to_str().unwrap()], None, |c| {
+        c.grace = Duration::from_millis(100)
+    });
     rig.running();
     wait_for("beats", || file_len(&beat) > 3);
     drop(rig);
@@ -451,26 +567,48 @@ fn closing_the_pipe_alone_stops_the_engine_even_with_another_child_running() {
 fn the_child_ends_when_the_app_is_killed() {
     let dir = tempfile::tempdir().unwrap();
     let beat = dir.path().join("beat");
-    let mut parent = Command::new(fixture())
-        .args([
-            "parent",
-            fixture().to_str().unwrap(),
-            beat.to_str().unwrap(),
-        ])
-        .arg(dir.path())
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut up = String::new();
-    std::io::BufRead::read_line(
-        &mut std::io::BufReader::new(parent.stdout.take().unwrap()),
-        &mut up,
+    let mut parent = Parent::start(&["beat", beat.to_str().unwrap()], dir.path(), dir.path());
+    wait_for("beats", || file_len(&beat) > 3);
+    parent.kill();
+    stops_growing(&beat);
+}
+
+/// Windows only: elsewhere an engine that ignores the pipe outlives a killed app, which is why the
+/// job object matters there. The grandchild is started after the job was assigned.
+#[cfg(windows)]
+#[test]
+fn an_engine_and_its_child_that_ignore_the_pipe_end_when_the_app_is_killed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (beat, grand) = (dir.path().join("beat"), dir.path().join("grand"));
+    let args = ["stubborn", beat.to_str().unwrap(), grand.to_str().unwrap()];
+    let mut parent = Parent::start(&args, dir.path(), dir.path());
+    wait_for("both beating", || {
+        file_len(&beat) > 3 && file_len(&grand) > 3
+    });
+    parent.kill();
+    stops_growing(&beat);
+    stops_growing(&grand);
+}
+
+#[test]
+fn a_dotenv_in_the_apps_start_folder_is_not_read_by_the_engine() {
+    let (start, home, out) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    std::fs::write(
+        start.path().join(".env"),
+        "HERMES_BASE_URL=http://elsewhere.invalid\n",
     )
     .unwrap();
-    assert_eq!(up.trim(), "up");
-    wait_for("beats", || file_len(&beat) > 3);
-    parent.kill().unwrap();
-    parent.wait().unwrap();
-    stops_growing(&beat);
+    let report = out.path().join("report");
+    let _parent = Parent::start(
+        &["report", report.to_str().unwrap()],
+        start.path(),
+        home.path(),
+    );
+    wait_for("the report", || report.exists());
+    let text = std::fs::read_to_string(&report).unwrap();
+    assert!(text.contains("\nDOTENV\nnone\n"), "{text}");
 }

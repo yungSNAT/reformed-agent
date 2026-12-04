@@ -16,6 +16,16 @@ pub fn parse_ready(line: &str) -> Option<u16> {
         .filter(|port| *port != 0)
 }
 
+/// A length of time for a banner: `10 seconds`, `1 second`, `0.3 seconds`.
+pub fn span(time: std::time::Duration) -> String {
+    let seconds = time.as_secs_f64();
+    match (seconds.fract() == 0.0, seconds == 1.0) {
+        (true, true) => "1 second".to_owned(),
+        (true, false) => format!("{seconds} seconds"),
+        _ => format!("{seconds:.1} seconds"),
+    }
+}
+
 /// `line` with the token, and anything else shaped like one, taken out.
 pub fn redact(line: &str, token: &Token) -> String {
     let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';

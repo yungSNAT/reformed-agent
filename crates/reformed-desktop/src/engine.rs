@@ -24,11 +24,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-pub use find::{child_env, locate};
+pub use find::{child_env, locate, resolve};
 pub use job::Job;
 pub use supervisor::{Clock, Decision, Event, Policy, Supervisor, SystemClock};
 pub use token::Token;
-pub use words::{judge_version, parse_ready, redact};
+pub use words::{judge_version, parse_ready, redact, span};
 
 /// Where the engine's own output goes, one line at a time, with nothing token-shaped in it.
 pub type Log = Arc<dyn Fn(&str) + Send + Sync>;
@@ -37,7 +37,8 @@ pub type Log = Arc<dyn Fn(&str) + Send + Sync>;
 pub struct Config {
     /// The `hermes` program.
     pub engine: PathBuf,
-    /// The Hermes home the engine serves.
+    /// The Hermes home the engine serves, and the folder it runs in: never the folder the app
+    /// was started from, whose `.env` the engine would read as its own settings.
     pub home: PathBuf,
     /// Arguments placed before the engine's own, for a program that needs some of its own.
     pub prefix_args: Vec<OsString>,
@@ -73,6 +74,7 @@ impl Config {
     pub fn discover(home: &Path) -> Result<Config, String> {
         let exe = std::env::current_exe()
             .map_err(|err| format!("The app cannot find where it is installed: {err}"))?;
+        let exe = resolve(&exe)?;
         let fallbacks: Vec<PathBuf> = find::FALLBACKS.iter().map(PathBuf::from).collect();
         Ok(Config::new(locate(&exe, &fallbacks)?, home.to_owned()))
     }

@@ -10,9 +10,32 @@ pub(super) const FALLBACKS: &[&str] = &["/usr/bin/hermes-agent-ultra"];
 #[cfg(not(target_os = "linux"))]
 pub(super) const FALLBACKS: &[&str] = &[];
 
-/// The `hermes` program beside `exe` (the app's own executable), else the first of `fallbacks`
-/// that is a file. Never a search of `PATH` or the working folder.
+/// The app's own executable with its symlinks followed, so a launch through a link looks beside
+/// the real program and not beside the link. (Windows gives the real path already.)
+pub fn resolve(exe: &Path) -> Result<PathBuf, String> {
+    let real = if cfg!(windows) {
+        Ok(exe.to_owned())
+    } else {
+        std::fs::canonicalize(exe)
+    };
+    real.map_err(|err| {
+        format!(
+            "The app cannot find where it is installed ({}): {err}",
+            exe.display()
+        )
+    })
+}
+
+/// The `hermes` program beside `exe` (the app's own executable, as an absolute path), else the
+/// first of `fallbacks` that is a file. Never a search of `PATH` or the working folder: a path
+/// that is not absolute is refused, as beside it would be a bare name.
 pub fn locate(exe: &Path, fallbacks: &[PathBuf]) -> Result<PathBuf, String> {
+    if !exe.is_absolute() {
+        return Err(format!(
+            "The app's own path ({}) is not an absolute path, so the engine cannot be looked for beside it.",
+            exe.display()
+        ));
+    }
     let name = format!("hermes{}", std::env::consts::EXE_SUFFIX);
     let dir = exe.parent().unwrap_or(exe);
     std::iter::once(dir.join(&name))

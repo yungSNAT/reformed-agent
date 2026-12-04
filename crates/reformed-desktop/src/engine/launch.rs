@@ -7,7 +7,7 @@ use std::sync::mpsc::{channel, Sender};
 use std::time::{Duration, Instant};
 
 use super::supervisor::Event;
-use super::words::{judge_version, parse_ready, redact};
+use super::words::{judge_version, parse_ready, redact, span};
 use super::{child_env, Config, Job, Log, Token};
 
 /// A line longer than this is read as several.
@@ -21,9 +21,11 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// The engine with `tail` as its arguments, in the scrubbed environment: only what
 /// [`child_env`] names, plus `config.extra_env`. The token is never an argument or a variable.
+/// It runs in the home, which the app serves, and not in the folder the app was started from.
 fn command(config: &Config, tail: &[&str]) -> Command {
     let mut command = Command::new(&config.engine);
     command
+        .current_dir(&config.home)
         .args(&config.prefix_args)
         .args(tail)
         .env_clear()
@@ -34,9 +36,18 @@ fn command(config: &Config, tail: &[&str]) -> Command {
     command
 }
 
-/// Runs `--version`. The outer error is a program that could not be started; the inner is Ok
-/// when it reports the app's own version, else the message to show.
-pub(super) fn probe_version(config: &Config) -> std::io::Result<Result<(), String>> {
+/// What `--version` said.
+pub(super) enum Probe {
+    /// The app's own version.
+    Match,
+    /// Another version, or none that can be read: starting again would not help.
+    Refused(String),
+    /// No answer in time (a slow first start, say): worth another try.
+    NoAnswer(String),
+}
+
+/// Runs `--version`. The error is a program that could not be started.
+pub(super) fn probe_version(config: &Config) -> std::io::Result<Probe> {
     let mut child = command(config, &["--version"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -52,13 +63,16 @@ pub(super) fn probe_version(config: &Config) -> std::io::Result<Result<(), Strin
     let answered = answer.recv_timeout(config.probe_deadline);
     let _ = child.kill();
     let _ = child.wait();
-    let text = answered.map_err(|_| {
-        format!(
-            "The engine did not answer its version check within {:?}.",
-            config.probe_deadline
-        )
-    });
-    Ok(text.and_then(|text| judge_version(&text, &config.expected_version)))
+    let Ok(text) = answered else {
+        return Ok(Probe::NoAnswer(format!(
+            "The engine did not answer its version check within {}",
+            span(config.probe_deadline)
+        )));
+    };
+    Ok(match judge_version(&text, &config.expected_version) {
+        Ok(()) => Probe::Match,
+        Err(message) => Probe::Refused(message),
+    })
 }
 
 /// One engine process, ended (politely, then by force) when this is dropped.
@@ -76,6 +90,11 @@ impl Running {
         while matches!(self.child.try_wait(), Ok(None)) && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    /// Whether the process has ended, whatever its output pipes are doing.
+    pub(super) fn ended(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(Some(_)))
     }
 
     /// Ends the process if it is still running and says how it ended.

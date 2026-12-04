@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use super::launch::{probe_version, start};
+use super::launch::{probe_version, start, Probe, Running};
+use super::words::span;
 use super::{Config, Endpoint, EngineState, Token};
 
 /// The first restart delay; each quick failure doubles it, up to [`CAP`].
@@ -18,6 +19,9 @@ const CAP: Duration = Duration::from_secs(30);
 const STABLE: Duration = Duration::from_secs(30);
 /// This many quick failures in a row stop the restarts.
 const MAX_QUICK: u32 = 7;
+/// How often a running engine is checked for having ended, for when its output stays open after
+/// it (a process it started holds the pipe) and its end is not seen there.
+const POLL: Duration = Duration::from_millis(250);
 
 /// What the supervisor's thread is told, by the app and by the engine's output threads.
 #[derive(Debug)]
@@ -220,9 +224,11 @@ fn attempt(
     shared: &Shared,
     run: u64,
 ) -> Result<Outcome, Outcome> {
-    probe_version(config)
-        .map_err(|err| fatal("The engine could not be started", err))?
-        .map_err(Outcome::Fatal)?;
+    match probe_version(config).map_err(|err| fatal("The engine could not be started", err))? {
+        Probe::Match => {}
+        Probe::Refused(reason) => return Err(Outcome::Fatal(reason)),
+        Probe::NoAnswer(reason) => return Ok(Outcome::Exited(reason)),
+    }
     let token = Token::generate().map_err(|err| fatal("The system's random source failed", err))?;
     let mut running = start(config, &token, run, events)
         .map_err(|err| fatal("The engine could not be started", err))?;
@@ -244,8 +250,8 @@ fn attempt(
             Err(_) => {
                 running.reap();
                 return Ok(Outcome::Exited(format!(
-                    "The engine did not report its address within {:?}",
-                    config.ready_deadline
+                    "The engine did not report its address within {}",
+                    span(config.ready_deadline)
                 )));
             }
         }
@@ -255,24 +261,30 @@ fn attempt(
         token,
         run,
     }));
-    Ok(inbox
-        .iter()
-        .find_map(|event| match event {
-            Event::Closed(from) if from == run => Some(Outcome::Exited(format!(
-                "The engine stopped unexpectedly ({})",
-                running.reap()
-            ))),
-            Event::Lost(from) if from == run => {
-                running.reap();
-                Some(Outcome::Exited(
-                    "The connection to the engine was lost".to_owned(),
-                ))
-            }
-            Event::Stop => {
+    loop {
+        match inbox.recv_timeout(POLL) {
+            Ok(Event::Closed(from)) if from == run => return Ok(unexpected(&mut running)),
+            Err(_) if running.ended() => return Ok(unexpected(&mut running)),
+            Ok(Event::Lost(from)) if from == run => {
+                // The engine serves one connection and stops by itself when it ends: let it.
                 running.stop(config.grace);
-                Some(Outcome::Stop)
+                running.reap();
+                return Ok(Outcome::Exited(
+                    "The connection to the engine was lost".to_owned(),
+                ));
             }
-            _ => None,
-        })
-        .unwrap_or(Outcome::Stop))
+            Ok(Event::Stop) => {
+                running.stop(config.grace);
+                return Ok(Outcome::Stop);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn unexpected(running: &mut Running) -> Outcome {
+    Outcome::Exited(format!(
+        "The engine stopped unexpectedly ({})",
+        running.reap()
+    ))
 }
