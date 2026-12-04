@@ -54,6 +54,14 @@
     {"fn": "compute_cli_surface_drift", "args": [{"top_level": ["chat"], "actions": {"tools": ["list"]}}, {"top_level": ["chat"], "actions": {"tools": ["list"]}}], "expected": {"has_drift": false, "top_level": {"missing_in_local": [], "extra_in_local": []}, "actions": {}, "missing_action_count": 0}},
     {"fn": "compute_cli_surface_drift", "args": [{"top_level": ["chat", "local-only"], "actions": {"tools": ["list", "extra"], "mcp": ["serve"]}}, {"top_level": ["chat", "gateway", "auth"], "actions": {"tools": ["list", "enable", "enable"], "cron": ["add"]}}], "expected": {"has_drift": true, "top_level": {"missing_in_local": ["auth", "gateway"], "extra_in_local": ["local-only"]}, "actions": {"cron": {"missing_in_local": ["add"], "extra_in_local": []}, "mcp": {"missing_in_local": [], "extra_in_local": ["serve"]}, "tools": {"missing_in_local": ["enable"], "extra_in_local": ["extra"]}}, "missing_action_count": 2}},
     {"fn": "compute_cli_surface_drift", "args": [{"top_level": ["chat", "extra"], "actions": {"tools": ["list", "only-here"]}}, {"top_level": ["chat"], "actions": {"tools": ["list"]}}], "expected": {"has_drift": false, "top_level": {"missing_in_local": [], "extra_in_local": ["extra"]}, "actions": {"tools": {"missing_in_local": [], "extra_in_local": ["only-here"]}}, "missing_action_count": 0}},
-    {"fn": "compute_cli_surface_drift", "args": [{"top_level": [], "actions": {}}, {"top_level": [], "actions": {"skills": ["b", "a"]}}], "expected": {"has_drift": true, "top_level": {"missing_in_local": [], "extra_in_local": []}, "actions": {"skills": {"missing_in_local": ["a", "b"], "extra_in_local": []}}, "missing_action_count": 2}}
+    {"fn": "compute_cli_surface_drift", "args": [{"top_level": [], "actions": {}}, {"top_level": [], "actions": {"skills": ["b", "a"]}}], "expected": {"has_drift": true, "top_level": {"missing_in_local": [], "extra_in_local": []}, "actions": {"skills": {"missing_in_local": ["a", "b"], "extra_in_local": []}}, "missing_action_count": 2}},
+    {"fn": "rust_fn_block", "args": ["fn f\u0301() {}\n", "f"], "expected": "fn f\u0301() {}\n"},
+    {"fn": "rust_fn_block", "args": ["fn f\u00b2() {}\n", "f"], "expected": null},
+    {"fn": "rust_fn_block", "args": ["fn f\u200d(\n", "f"], "expected": "fn f\u200d(\n"},
+    {"fn": "rust_fn_block", "args": ["fn\r_\u203f(\n", "_"], "expected": "fn\r_\u203f(\n"},
+    {"fn": "rust_fn_block", "args": ["fn A\u00bd\n", "A"], "expected": null},
+    {"fn": "extract_actions_from_rust_fn", "args": ["fn run_tools\u0301() {\n    \"wrong\" => 1,\n}\nfn run_tools() {\n    \"right\" => 2,\n}\n", "run_tools"], "expected": ["wrong"]},
+    {"fn": "extract_actions_from_rust_fn", "args": ["fn run_tools\u00b2() {\n    \"wrong\" => 1,\n}\nfn run_tools() {\n    \"right\" => 2,\n}\n", "run_tools"], "expected": ["right"]},
+    {"fn": "extract_actions_from_rust_fn", "args": ["fn run_tools\u0301(a: A) {\n    match x {\n        \"list\" => 1,\n    }\n}\n", "run_tools"], "expected": ["list"]}
   ]
 }

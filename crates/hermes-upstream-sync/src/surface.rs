@@ -13,6 +13,10 @@ use hermes_py::Py;
 use regex::Regex;
 
 const S: &str = r"[\s\x1C-\x1F]";
+/// Python's `\w` for `str` patterns: letters, numbers and `_`.
+const W: &str = r"\p{L}\p{N}_";
+
+static PY_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!("^[{W}]$")).unwrap());
 
 static NEXT_FN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
@@ -37,9 +41,24 @@ pub struct CliSurface {
 /// and `async`, unindented) to the next such declaration or the end.
 pub fn rust_fn_block<'a>(source: &'a str, fn_name: &str) -> Option<&'a str> {
     let name = regex::escape(fn_name);
-    let start = Regex::new(&format!(r"(?m)^(?:pub{S}+)?(?:async{S}+)?fn{S}+{name}\b"))
-        .expect("an escaped name is a valid pattern")
-        .find(source)?;
+    // Python's `\b` after the name: a boundary against the name's last
+    // character (the regex crate's `\b` uses a wider `\w`).
+    let mut buf = [0u8; 4];
+    let word_last = fn_name
+        .chars()
+        .next_back()
+        .is_some_and(|c| PY_WORD.is_match(c.encode_utf8(&mut buf)));
+    let after = if word_last {
+        format!(r"(?:[^{W}]|\z)")
+    } else {
+        format!("[{W}]")
+    };
+    let start = Regex::new(&format!(
+        r"(?m)^((?:pub{S}+)?(?:async{S}+)?fn{S}+{name}){after}"
+    ))
+    .ok()?
+    .captures(source)?
+    .get(1)?;
     let end = NEXT_FN
         .find_at(source, start.end())
         .map_or(source.len(), |m| m.start());
