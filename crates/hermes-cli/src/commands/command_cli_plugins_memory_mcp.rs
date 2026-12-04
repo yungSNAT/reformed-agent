@@ -86,7 +86,7 @@ async fn handle_cli_plugins_with_registry(
             } else {
                 println!(
                     "Plugin '{}' is already enabled (or not installed).",
-                    plugin_name
+                    shown(&plugin_name)
                 );
             }
         }
