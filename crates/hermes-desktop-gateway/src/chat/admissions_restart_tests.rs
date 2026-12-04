@@ -570,3 +570,15 @@ fn a_session_is_forgotten_when_the_store_has_no_table() {
     std::fs::write(home.path().join("desktop_admissions.db"), b"").unwrap();
     assert_eq!(admissions::forget(home.path(), "s"), Ok(()));
 }
+
+/// A store that cannot be read is reported, not taken for an empty one.
+#[test]
+fn a_session_is_not_forgotten_when_the_store_cannot_be_read() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(home.path().join("desktop_admissions.db"), [7u8; 200]).unwrap();
+    let error = admissions::forget(home.path(), "s").unwrap_err();
+    assert!(
+        error.starts_with("the session's desktop prompts were not removed"),
+        "{error}"
+    );
+}

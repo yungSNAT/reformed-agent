@@ -175,14 +175,19 @@ pub fn forget(home: &Path, session_id: &str) -> Result<(), String> {
     }
     open(&db, OpenFlags::SQLITE_OPEN_READ_WRITE)
         .and_then(|db| {
-            db.execute_batch(SCHEMA)?;
             db.execute(
                 "DELETE FROM desktop_admissions WHERE session_id = ?1",
                 [session_id],
             )
         })
         .map(drop)
-        .map_err(|e| format!("the session's desktop prompts were not removed: {e}"))
+        .or_else(|e| match e.to_string() {
+            // A file whose gateway stopped before its first statement holds nothing.
+            text if text.starts_with("no such table") => Ok(()),
+            text => Err(format!(
+                "the session's desktop prompts were not removed: {text}"
+            )),
+        })
 }
 
 impl Admissions {
