@@ -25,6 +25,8 @@ case "${pkg}" in
     [ "${arch}" = "$(dpkg --print-architecture)" ] || fail "deb architecture ${arch}"
     dpkg -s "${name}" | grep -qx "Version: ${version}-1" || fail "deb version is not ${version}-1"
     licences=(copyright NOTICE UPSTREAM_ATTRIBUTION.md)
+    [ "$(readlink /usr/bin/hermes-ultra)" = "${name}" ] || fail "/usr/bin/hermes-ultra does not point at ${name}"
+    /usr/bin/hermes-ultra --version >/dev/null
     ;;
   *.rpm)
     rpm -i "${pkg}"
@@ -54,5 +56,6 @@ case "${pkg}" in
   *.rpm) rpm -e "${name}" ;;
 esac
 [ ! -e "${bin}" ] || fail "${bin} remains after removal"
+[ ! -L /usr/bin/hermes-ultra ] || fail "/usr/bin/hermes-ultra remains after removal"
 [ ! -e "${docs}" ] || fail "${docs} remains after removal"
 echo "Package ${pkg} installed, ran and uninstalled cleanly."

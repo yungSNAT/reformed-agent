@@ -71,8 +71,9 @@ script file only.
 These arrive with the first release after v0.22.0; v0.22.0 has none. Install one with
 `sudo dpkg -i hermes-linux-x86_64.deb` or `sudo rpm -i hermes-linux-x86_64.rpm` (use the
 `aarch64` file on a 64-bit Arm machine). The package installs `/usr/bin/hermes-agent-ultra`
-and puts the licence files in `/usr/share/doc/hermes-agent-ultra`. It does not create the
-`hermes-ultra` alias; run `hermes-agent-ultra` directly, or use `install.sh`.
+and puts the licence files in `/usr/share/doc/hermes-agent-ultra`. The `.deb` also
+links `/usr/bin/hermes-ultra` to it; the `.rpm` has no such link, so run `hermes-agent-ultra`
+directly or use `install.sh`.
 
 - `dpkg: dependency problems`: the package needs `libc6`; install it with `sudo apt-get install -f`.
 - `rpm: Failed dependencies`: the package needs `glibc`.

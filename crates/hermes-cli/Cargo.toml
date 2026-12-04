@@ -45,6 +45,7 @@ section = "utils"
 priority = "optional"
 assets = [
     ["target/release/hermes-agent-ultra", "usr/bin/", "755"],
+    { dest = "usr/bin/hermes-ultra", link_name = "hermes-agent-ultra" },
     ["../../NOTICE", "usr/share/doc/hermes-agent-ultra/NOTICE", "644"],
     ["../../UPSTREAM_ATTRIBUTION.md", "usr/share/doc/hermes-agent-ultra/UPSTREAM_ATTRIBUTION.md", "644"],
 ]
