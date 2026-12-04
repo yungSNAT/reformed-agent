@@ -1,6 +1,6 @@
 # Gateway adapter conformance
 
-Every messaging adapter in `crates/hermes-gateway/src/platforms` implements `PlatformAdapter` (`crates/hermes-core/src/traits.rs`). The gateway relies on the same behaviour from each of them: lifecycle state, exact text delivery, splitting or truncation of long output, capability defaults, and errors that classify into a `SendErrorKind` so retry, backoff and permanent-failure handling work. This page states that contract. `crates/hermes-gateway/src/conformance.rs` checks it.
+Every messaging adapter in `crates/hermes-gateway/src/platforms` implements `PlatformAdapter` (`crates/hermes-core/src/traits.rs`). The gateway relies on the same behaviour from each of them: lifecycle state, exact text delivery, splitting or truncation of long output, capability defaults, and errors that classify into a `SendErrorKind` so dead-target marking and stream edit backoff work. This page states that contract. `crates/hermes-gateway/src/conformance.rs` checks it.
 
 ## Running an adapter under the suite
 
@@ -28,8 +28,9 @@ In the adapter's test module, implement `conformance::Subject` and call `conform
 | E1 | HTTP 429 is classified `RateLimited`, whatever the body says. | always |
 | E2 | HTTP 403 is classified `Forbidden`. | always |
 | E3 | HTTP 503 is classified `Transient`. | always |
-| E4 | A refused connection is classified `Transient`: nothing left the machine, so a retry is safe. A failure after the request may have been written (a timeout, reset or close) must not be `Transient`, because the provider may have acted on it. Each adapter tests that case itself. | always |
-| E5 | No error from E1 to E4 contains the adapter's credential. | always |
+| E4 | A refused connection is classified `Transient`: nothing left the machine, so a retry is safe. | always |
+| E5 | No error from E1 to E4 or E6 contains the adapter's credential. | always |
+| E6 | A failure after the request was read (the server closes the connection without replying) is an error that is not `Transient`, because the provider may have acted on it. | always |
 | I1 | A plain text inbound event normalises to an `IncomingMessage` with the adapter's platform name and the chat id, sender id, message id and text unchanged. | `inbound` |
 | I2 | An inbound event with no text and no media is dropped or given a placeholder, never routed as empty text. | `inbound` |
 

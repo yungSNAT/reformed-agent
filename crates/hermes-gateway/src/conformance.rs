@@ -146,7 +146,8 @@ pub(crate) async fn run<S: Subject>(known_failures: &[&str]) {
     // adapter with none is held to the gateway's cap, which it must not exceed
     // silently either.
     let limit = caps.max_text_chars.unwrap_or(MAX_PLATFORM_OUTPUT);
-    let long = "conformance ".repeat(limit / 4);
+    // Multi-byte letters too, so a split by bytes cuts inside one.
+    let long = "é conformance ".repeat(limit / 4);
     fresh::<S>(&server).await;
     let sent = adapter
         .send_message(S::CHAT, &long, Some(ParseMode::Plain))
@@ -248,6 +249,23 @@ pub(crate) async fn run<S: Subject>(known_failures: &[&str]) {
         result,
     );
 
+    // The request was read and the connection then closed: the provider may
+    // have acted on it, so the failure is not safe to retry.
+    let result = S::adapter(&close_after_reading("Ambiguous").await)
+        .send_message(S::CHAT, "Ambiguous failure", Some(ParseMode::Plain))
+        .await;
+    let got = result.as_ref().err().map(GatewayError::send_error_kind);
+    report.check(
+        "E6",
+        got.is_some_and(|kind| kind != SendErrorKind::Transient),
+        format!("expected an error other than transient, got {got:?}"),
+    );
+    let leaked = result
+        .as_ref()
+        .err()
+        .is_some_and(|e| e.to_string().contains(S::SECRET));
+    report.check("E5", !leaked, "E6 error contains the credential".into());
+
     let stopped = adapter.stop().await.is_ok() && !adapter.is_running();
     let again = adapter.stop().await.is_ok() && !adapter.is_running();
     report.check(
@@ -279,6 +297,28 @@ pub(crate) async fn run<S: Subject>(known_failures: &[&str]) {
         report.notes.join("\n")
     );
     assert_eq!(failed, expected, "{message}");
+}
+
+/// A server that reads requests up to `marker` and closes without replying,
+/// like a provider that accepted a message and then dropped the connection.
+/// Returns its base URL.
+pub(crate) async fn close_after_reading(marker: &'static str) -> String {
+    use tokio::io::AsyncReadExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut buffer = vec![0u8; 65536];
+            let mut seen = Vec::new();
+            while !String::from_utf8_lossy(&seen).contains(marker) {
+                match socket.read(&mut buffer).await {
+                    Ok(read) if read > 0 => seen.extend_from_slice(&buffer[..read]),
+                    _ => break,
+                }
+            }
+        }
+    });
+    format!("http://{addr}")
 }
 
 fn check_error(

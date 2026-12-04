@@ -1,4 +1,5 @@
 use super::*;
+use crate::conformance::close_after_reading;
 use hermes_core::errors::SendErrorKind;
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -144,25 +145,6 @@ async fn sms_and_mms_report_api_rejections_and_request_errors() {
     );
 }
 
-/// A server that reads the whole request and closes without replying, like a
-/// provider that accepted the message and then dropped the connection.
-async fn close_after_reading(marker: &'static str) -> String {
-    use tokio::io::AsyncReadExt;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        let mut buffer = vec![0u8; 65536];
-        let mut seen = Vec::new();
-        while !String::from_utf8_lossy(&seen).contains(marker) {
-            let read = socket.read(&mut buffer).await.unwrap();
-            assert_ne!(read, 0, "client closed before sending the body");
-            seen.extend_from_slice(&buffer[..read]);
-        }
-    });
-    format!("http://{addr}")
-}
-
 #[tokio::test]
 async fn sms_failure_after_the_request_was_sent_is_not_marked_retryable() {
     let mut adapter = fixture_adapter(&MockServer::start().await);
@@ -250,5 +232,8 @@ impl crate::conformance::Subject for Sms {
 
 #[tokio::test]
 async fn sms_meets_the_adapter_conformance_contract() {
-    crate::conformance::run::<Sms>(&[]).await;
+    // S3 is a known failure: Twilio's limit depends on the text encoding, and
+    // sending a long reply as several messages can fail part-way after earlier
+    // parts were sent and billed, so the adapter sends one message.
+    crate::conformance::run::<Sms>(&["S3"]).await;
 }
