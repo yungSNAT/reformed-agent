@@ -1230,17 +1230,33 @@ mod tests {
             (root.path().join("missing"), "cannot read the Hermes home"),
             (file, "is not a directory"),
         ] {
-            let super::Discovery::Found(verdict) = super::discover(&home) else {
-                panic!("expected an inaccessible verdict for {home:?}");
-            };
-            assert_eq!(verdict.state, "inaccessible");
-            assert_eq!(verdict.reason_code, Some("unsafe_control_permissions"));
             assert!(
-                verdict.detail.as_deref().unwrap().contains(message),
-                "{verdict:?}"
+                matches!(
+                    super::discover(&home),
+                    super::Discovery::Found(verdict)
+                        if verdict.state == "inaccessible"
+                            && verdict.reason_code == Some("unsafe_control_permissions")
+                            && verdict.detail.as_deref().is_some_and(|detail| detail.contains(message))
+                            && verdict.endpoint.is_none()
+                ),
+                "expected an inaccessible verdict for {home:?} with detail {message:?}"
             );
-            assert!(verdict.endpoint.is_none());
         }
+    }
+
+    #[test]
+    fn ensure_reports_a_missing_home() {
+        let root = tempfile::tempdir().unwrap();
+        let verdict = super::ensure(
+            &root.path().join("missing"),
+            std::time::Duration::ZERO,
+            std::process::Command::new(root.path().join("gateway")),
+        );
+
+        assert_eq!(verdict.state, "inaccessible");
+        assert_eq!(verdict.reason_code, Some("invalid_home"));
+        assert!(verdict.detail.is_some_and(|detail| !detail.is_empty()));
+        assert!(verdict.endpoint.is_none());
     }
 
     #[test]
@@ -1384,6 +1400,12 @@ mod tests {
             (
                 "api_origin",
                 json!("http://127.0.0.1"),
+                "inaccessible",
+                Some("invalid_api_origin"),
+            ),
+            (
+                "api_origin",
+                json!("127.0.0.1:9000"),
                 "inaccessible",
                 Some("invalid_api_origin"),
             ),
