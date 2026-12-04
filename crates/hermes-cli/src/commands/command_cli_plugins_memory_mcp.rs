@@ -32,10 +32,35 @@ async fn handle_cli_plugins_with_registry(
         None => {
             run_plugins_interactive_toggle()?;
         }
-        Some("list") => {
+        Some("list") | Some("verify") => {
             let rows = discover_plugin_surface(true);
+            let missing = missing_plugin_lines();
             println!("Plugin surface ({} entries):", rows.len());
             println!("{}", render_plugin_surface_table(&rows));
+            for line in &missing {
+                println!("{line}");
+            }
+            if action.as_deref() == Some("verify") {
+                let failed = rows
+                    .iter()
+                    .filter(|row| {
+                        !row.provenance
+                            .state
+                            .loads(false)
+                            || matches!(
+                                row.provenance.state,
+                                hermes_agent::plugin_provenance::PluginState::RecordUnreadable(_)
+                            )
+                    })
+                    .count();
+                if failed + missing.len() > 0 {
+                    return Err(hermes_core::AgentError::Config(format!(
+                        "{failed} plugin(s) changed or not checkable and {} missing since they were recorded; see the list above",
+                        missing.len()
+                    )));
+                }
+                println!("No recorded plugin has changed or gone missing.");
+            }
         }
         Some("enable") => {
             let plugin_name = name.ok_or_else(|| {
@@ -222,7 +247,7 @@ async fn handle_cli_plugins_with_registry(
                 println!("    Version:     {}", p_version);
                 println!("    Description: {}", p_desc);
                 println!("    Path:        {}", target.display());
-                record_plugin_provenance(&target, p_name, Some(&plugin_name), false).await;
+                record_plugin_provenance(&target, p_name, Some(&plugin_name), false, true).await;
             } else if plugin_name.starts_with("gh:") || plugin_name.contains('/') {
                 // Convert gh:user/repo or user/repo to a GitHub HTTPS URL
                 let repo_path = plugin_name.trim_start_matches("gh:");
@@ -311,7 +336,7 @@ async fn handle_cli_plugins_with_registry(
                 println!("    Version:     {}", p_version);
                 println!("    Description: {}", p_desc);
                 println!("    Path:        {}", target.display());
-                record_plugin_provenance(&target, p_name, Some(&git_url), false).await;
+                record_plugin_provenance(&target, p_name, Some(&git_url), false, true).await;
             } else {
                 let target = plugins_dir.join(&plugin_name);
                 if target.exists() {
@@ -381,8 +406,14 @@ async fn handle_cli_plugins_with_registry(
                                         "  ✓ Plugin '{}' v{} installed.",
                                         plugin_name, version
                                     );
-                                    record_plugin_provenance(&target, &plugin_name, Some(url), false)
-                                        .await;
+                                    record_plugin_provenance(
+                                        &target,
+                                        &plugin_name,
+                                        Some(url),
+                                        false,
+                                        true,
+                                    )
+                                    .await;
                                 } else {
                                     let stderr = String::from_utf8_lossy(&output.stderr);
                                     println!("  ✗ Clone failed: {}", stderr.trim());
@@ -416,6 +447,19 @@ async fn handle_cli_plugins_with_registry(
                 println!("Plugin '{}' removed.", plugin_name);
             } else {
                 println!("Plugin '{}' not found.", plugin_name);
+            }
+            let root = target.parent().unwrap_or(&plugins_dir);
+            match hermes_agent::plugin_provenance::forget(
+                &hermes_config::hermes_home(),
+                root,
+                &plugin_name,
+            ) {
+                Ok(0) => {}
+                Ok(count) => println!(
+                    "  Dropped the provenance record of {} missing plugin(s) named '{}'.",
+                    count, plugin_name
+                ),
+                Err(error) => println!("  \u{26a0} Provenance record not changed: {}", error),
             }
         }
         Some("update") => {
@@ -453,12 +497,16 @@ async fn handle_cli_plugins_with_registry(
                             println!("    Skipped: plugin is not a git checkout.");
                             continue;
                         }
-                        // Pulling and recording would bless an unexplained change.
-                        let prior = hermes_agent::plugin_provenance::check(&record, &path, &dir_name);
-                        if !prior.state.loads(false) {
-                            println!("    Skipped: files changed since they were recorded (see `hermes plugins list`).");
+                        // Only a recorded plugin whose files match the record is
+                        // updated: pulling over anything else would record it.
+                        let prior =
+                            hermes_agent::plugin_provenance::check(&record, &path, &dir_name);
+                        let changed =
+                            prior.state == hermes_agent::plugin_provenance::PluginState::Changed;
+                        let (Some(entry), false) = (prior.entry.clone(), changed) else {
+                            println!("    Skipped: {}.", prior.describe(&dir_name));
                             continue;
-                        }
+                        };
 
                         let path_s = path.to_string_lossy().to_string();
                         let before = tokio::process::Command::new("git")
@@ -481,6 +529,19 @@ async fn handle_cli_plugins_with_registry(
                             continue;
                         }
                         let before_sha = String::from_utf8_lossy(&before.stdout).trim().to_string();
+
+                        // Pull only from the recorded source.
+                        let remote = git_stdout(&path, &["config", "--get", "remote.origin.url"])
+                            .await
+                            .map(|url| hermes_agent::plugin_provenance::without_credentials(&url));
+                        if remote.as_deref() != Some(entry.source.as_str()) {
+                            println!(
+                                "    Skipped: the checkout's remote ({}) is not the recorded source ({}).",
+                                remote.as_deref().unwrap_or("none"),
+                                entry.source
+                            );
+                            continue;
+                        }
 
                         let pull = tokio::process::Command::new("git")
                             .args(["-C", &path_s, "pull", "--ff-only"])
@@ -520,11 +581,14 @@ async fn handle_cli_plugins_with_registry(
                             continue;
                         }
                         let after_sha = String::from_utf8_lossy(&after.stdout).trim().to_string();
-                        let (source, local) = match prior.entry {
-                            Some(entry) => (Some(entry.source), entry.local),
-                            None => (git_stdout(&path, &["config", "--get", "remote.origin.url"]).await, false),
-                        };
-                        record_plugin_provenance(&path, &dir_name, source.as_deref(), local).await;
+                        record_plugin_provenance(
+                            &path,
+                            &entry.name,
+                            Some(&entry.source),
+                            entry.local,
+                            true,
+                        )
+                        .await;
 
                         if before_sha == after_sha {
                             println!("    Up to date ({})", short_sha(&after_sha));
@@ -555,20 +619,49 @@ async fn handle_cli_plugins_with_registry(
                     "Missing plugin name. Usage: hermes plugins record <name> [--local]".into(),
                 )
             })?;
-            let Some(target) = resolve_local_plugin_path_by_name(&plugin_name) else {
-                println!("Plugin '{}' not found.", plugin_name);
-                return Ok(());
+            let named = plugins_named(&plugin_name);
+            let (name, target) = match named.as_slice() {
+                [] => {
+                    println!("Plugin '{}' not found.", plugin_name);
+                    return Ok(());
+                }
+                [(name, target)] => (name.clone(), target.clone()),
+                _ => {
+                    let folders: Vec<String> = named
+                        .iter()
+                        .map(|(_, path)| path.display().to_string())
+                        .collect();
+                    return Err(hermes_core::AgentError::Config(format!(
+                        "{} plugins are named '{}' ({}); rename one so the name picks one folder",
+                        named.len(),
+                        plugin_name,
+                        folders.join(", ")
+                    )));
+                }
             };
-            // Keep the recorded source when the folder has no remote to name.
             let prior = hermes_agent::plugin_provenance::check(
                 &hermes_agent::plugin_provenance::load(&hermes_config::hermes_home()),
                 &target,
-                &plugin_name,
+                &name,
             );
-            let source = git_stdout(&target, &["config", "--get", "remote.origin.url"])
+            println!("  Previously: {}", prior.describe(&name));
+            // The checkout's remote names the source; without one the recorded
+            // source stays.
+            let remote = git_stdout(&target, &["config", "--get", "remote.origin.url"])
                 .await
-                .or(prior.entry.map(|entry| entry.source));
-            record_plugin_provenance(&target, &plugin_name, source.as_deref(), local).await;
+                .map(|url| hermes_agent::plugin_provenance::without_credentials(&url));
+            let source = match remote {
+                Some(url) if hermes_agent::plugin_provenance::accepted_source(&url) => Some(url),
+                Some(url) => {
+                    println!(
+                        "  Remote {} is not a form the record accepts; recording the folder as the source.",
+                        url
+                    );
+                    None
+                }
+                None => prior.entry.map(|entry| entry.source),
+            };
+            record_plugin_provenance(&target, &name, source.as_deref(), local, false).await;
         }
         Some("inspect") | Some("info") => {
             let plugin_name = name.ok_or_else(|| {
@@ -632,7 +725,9 @@ async fn handle_cli_plugins_with_registry(
         }
         Some(other) => {
             println!("Plugins action '{}' is not recognized.", other);
-            println!("Available: list, install, remove, enable, disable, update, inspect, record");
+            println!(
+                "Available: list, install, remove, enable, disable, update, inspect, record, verify"
+            );
         }
     }
     Ok(())

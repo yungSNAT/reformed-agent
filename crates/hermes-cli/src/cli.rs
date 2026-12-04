@@ -880,7 +880,7 @@ pub struct SkillsArgs {
 
 #[derive(Debug, Clone, Args)]
 pub struct PluginsArgs {
-    /// Action: install/update/remove/list/enable/disable/inspect/record
+    /// Action: install/update/remove/list/enable/disable/inspect/record/verify
     pub action: Option<String>,
     /// Plugin name.
     pub name: Option<String>,

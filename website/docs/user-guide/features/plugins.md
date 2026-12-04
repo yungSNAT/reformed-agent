@@ -270,27 +270,41 @@ hermes plugins remove my-plugin              # uninstall
 hermes plugins enable my-plugin              # add to allow-list
 hermes plugins disable my-plugin             # remove from allow-list + add to disabled
 hermes plugins record my-plugin              # re-pin a plugin's files after reviewing them
+hermes plugins verify                        # list, and fail if a recorded plugin changed or is missing
 hermes plugins record my-plugin --local      # mark a plugin you develop in place
 ```
 
 ### Provenance
 
-Install and update record where each plugin came from in `~/.hermes/plugin-provenance.json`: the source (repository URL, or the folder path for a plugin recorded in place), the commit, the time and a SHA-256 fingerprint of the plugin's files. Every time plugins are discovered, each one is checked against that record, and `hermes plugins list` shows the result on a `provenance:` line:
+`hermes plugins install` records where each plugin came from in `~/.hermes/plugin-provenance.json`: the source (repository URL, or the folder path for a plugin recorded in place), the commit, the time and a SHA-256 fingerprint of the plugin's files. Only 2 acts create or re-pin an entry: an install, and `hermes plugins record <name>` after you review the files, which prints the folder, source, commit and fingerprint it pinned. `hermes plugins list` shows each plugin's state on a `provenance:` line, and `hermes plugins verify` prints the same list and exits non-zero when a recorded plugin is `changed` or `missing` or the record cannot be read.
 
-| State | Meaning | Loads? |
-|---|---|---|
-| `verified` | Files match the record | Yes |
-| `changed` | Files differ from the record, or cannot be read | No. Review the files, then run `hermes plugins record <name>` |
-| `local` | Marked with `record --local`; files match | Yes |
-| `local-edited` | Marked with `record --local`; files edited since | Yes |
-| `unrecorded` | Installed before provenance existed, or placed by hand | Yes, reported once per process; run `hermes plugins record <name>` |
-| `record-unreadable` | The record file cannot be read or is invalid | Yes, none verified; the file is never overwritten, so move it aside to start again |
+No part of Hermes runs plugin bundle code yet: Python dispatch is off and Rust plugins are compiled in. Today the record is checked by `list`, `verify`, `update` and `/plugins`; the discovery functions that a future bundle loader will use apply the 'Loaded by discovery?' column below.
 
-`hermes plugins update` skips a plugin in the `changed` state rather than pulling over the change.
+| State | Meaning | Loaded by discovery? | With `HERMES_REQUIRE_RECORDED_PLUGINS=1` |
+|---|---|---|---|
+| `verified` | Files match the record | Yes | Yes |
+| `changed` | Files, Git settings, hooks or checked-out commit differ from the record; or a recorded plugin was moved or renamed | No | No |
+| `missing` | Recorded, but the folder is gone | No; listed and warned about | No |
+| `local` | Marked with `record --local`; files match | Yes | Yes |
+| `local-edited` | Marked with `record --local`; files edited since | Yes, with a warning | No |
+| `unrecorded` | Installed before provenance existed, or placed by hand | Yes, with a warning naming the plugin | No |
+| `record-unreadable` | The record file cannot be read or is invalid | Yes, with a warning; none verified | No |
 
-The fingerprint (version 1) is SHA-256 over the tag `reformed-agent plugin fingerprint v1` and a NUL byte, then every entry in the plugin folder sorted by its `/`-separated relative path. Each entry is a kind byte (`D` folder, `F` file, `L` link, `O` other), the path, then a file's content or a link's target; paths, contents and targets are each preceded by their length as a big-endian 64-bit number. Links inside the plugin are never followed. UTF-8 text without NUL bytes has CRLF line endings turned into LF first, so a checkout matches on every platform; other files are hashed as they are. File modes and times are not part of it. Every `.git` folder and the top-level `.disabled` marker are left out.
+`hermes plugins update` updates only a recorded plugin whose files match its record, pulls only when the checkout's remote is the recorded source, and then records the new commit and fingerprint with the source unchanged. It refuses an unrecorded plugin and asks you to run `hermes plugins record <name>` first.
 
-The record is written atomically, readable only by you, and locked while it changes, so 2 Hermes processes can record plugins at once.
+What this protects, in 5 lines:
+
+1. It detects any change to a recorded plugin's files, its own `.git/config`, `.git/hooks` or checked-out commit, and a recorded plugin that is renamed, moved or deleted.
+2. It does not stop someone who can write to the Hermes home: they can rewrite or delete the record. The agent's own file tools are denied the record, but its terminal is not.
+3. `HERMES_REQUIRE_RECORDED_PLUGINS=1`, set in the environment Hermes starts with rather than in the Hermes home, makes discovery refuse unrecorded and edited local plugins, and every plugin while the record is unreadable, so deleting or corrupting the record refuses plugins rather than letting them load; someone who can write the Hermes home can still re-pin a plugin, so keep it readable and writable only by you.
+4. After `changed`, review the files (`git -C <folder> status` and `git diff` help), then run `hermes plugins record <name>`; after `missing`, reinstall the plugin or run `hermes plugins remove <name>` to drop its entry.
+5. For local development, run `hermes plugins record <name> --local` once: edits keep loading and show as `local-edited` unless the strict setting is on, in which case record again after each edit.
+
+The fingerprint (version 1) is SHA-256 over the tag `reformed-agent plugin fingerprint v1` and a NUL byte, then every entry in the plugin folder sorted by its `/`-separated relative path. Each entry is a kind byte (`D` folder, `F` file, `L` link, `O` other, `H` the checked-out commit), the path, then a file's content, a link's target or the commit; paths, contents, targets and commits are each preceded by their length as a big-endian 64-bit number. UTF-8 text without NUL bytes has CRLF line endings turned into LF first, so a checkout matches on every platform; other files are hashed as they are. File modes and times are not part of it, so a line-ending or mode change alone is not reported.
+
+Of the plugin's own `.git` folder only `config`, the `hooks` folder and the commit `HEAD` names (read without running Git) are included: they decide where updates come from, what Git runs and which files are checked out, whereas objects, the index and logs change on every fetch. A `.git` folder deeper in the plugin is ordinary content. Links are never followed, and a plugin with a link that is absolute or leads outside its folder cannot be recorded or verified. The top-level `.disabled` marker file and `.DS_Store`, `Thumbs.db` and `desktop.ini` files are left out.
+
+The record is keyed by the folder path, with the Hermes home resolved through links and, on Windows and macOS, case ignored. It is written atomically, readable only by you, and locked while it changes, so 2 Hermes processes can record plugins at once. A token in a repository URL is never stored or shown.
 
 ### Interactive UI
 

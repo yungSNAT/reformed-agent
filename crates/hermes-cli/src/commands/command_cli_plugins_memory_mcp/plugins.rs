@@ -131,16 +131,47 @@ fn discover_plugin_surface(_include_entrypoints: bool) -> Vec<PluginSurfaceEntry
 }
 
 fn resolve_local_plugin_path_by_name(name: &str) -> Option<PathBuf> {
+    plugins_named(name).into_iter().next().map(|(_, path)| path)
+}
+
+/// Each plugin folder whose manifest name is `name`, ignoring ASCII case,
+/// with the name as the manifest spells it.
+fn plugins_named(name: &str) -> Vec<(String, PathBuf)> {
     discover_plugin_surface(false)
         .into_iter()
-        .filter_map(|row| {
-            if row.name.eq_ignore_ascii_case(name) {
-                row.path
-            } else {
-                None
-            }
+        .filter(|row| row.name.eq_ignore_ascii_case(name))
+        .filter_map(|row| Some((row.name, row.path?)))
+        .collect()
+}
+
+/// A listing line for each recorded plugin whose folder is gone.
+fn missing_plugin_lines() -> Vec<String> {
+    let record = hermes_agent::plugin_provenance::load(&hermes_config::hermes_home());
+    let project = hermes_config::env_var_enabled("HERMES_ENABLE_PROJECT_PLUGINS")
+        .then(std::env::current_dir)
+        .and_then(Result::ok);
+    let roots = [
+        Some(hermes_config::hermes_home().join("plugins")),
+        project.map(|cwd| cwd.join(".hermes").join("plugins")),
+    ];
+    roots
+        .iter()
+        .flatten()
+        .flat_map(|root| hermes_agent::plugin_provenance::missing(&record, root))
+        .map(|(folder, entry)| {
+            let name = entry.name.clone();
+            let provenance = hermes_agent::plugin_provenance::Provenance {
+                state: hermes_agent::plugin_provenance::PluginState::Missing,
+                entry: Some(entry),
+            };
+            format!(
+                "  \u{2022} {} [missing; path={}]\n    provenance: {}",
+                name,
+                folder.display(),
+                provenance.describe(&name)
+            )
         })
-        .next()
+        .collect()
 }
 
 fn render_plugin_surface_table(rows: &[PluginSurfaceEntry]) -> String {
@@ -525,10 +556,22 @@ async fn git_stdout(dir: &Path, args: &[&str]) -> Option<String> {
     (output.status.success() && !text.is_empty()).then_some(text)
 }
 
-/// Record a plugin's source, commit and fingerprint. A failure leaves the
-/// plugin installed and unrecorded, and says so.
-async fn record_plugin_provenance(target: &Path, name: &str, source: Option<&str>, local: bool) {
-    let commit = git_stdout(target, &["rev-parse", "HEAD"]).await;
+/// Record a plugin's source, its checked-out commit when `with_commit` (an
+/// install or update, whose files git just wrote) and its fingerprint, and say
+/// exactly what was pinned. A failure leaves the plugin installed and
+/// unrecorded, and says so.
+async fn record_plugin_provenance(
+    target: &Path,
+    name: &str,
+    source: Option<&str>,
+    local: bool,
+    with_commit: bool,
+) {
+    let commit = if with_commit {
+        git_stdout(target, &["rev-parse", "HEAD"]).await
+    } else {
+        None
+    };
     let recorded = hermes_agent::plugin_provenance::record(
         &hermes_config::hermes_home(),
         target,
@@ -539,10 +582,13 @@ async fn record_plugin_provenance(target: &Path, name: &str, source: Option<&str
     );
     match recorded {
         Ok(entry) => println!(
-            "  Provenance recorded for '{}': {} (fingerprint {})",
+            "  Provenance recorded for '{}': {}\n    folder:      {}\n    source:      {}\n    commit:      {}\n    fingerprint: {}",
             name,
             if entry.local { "local" } else { "verified" },
-            &entry.fingerprint[..12]
+            target.display(),
+            entry.source,
+            entry.commit.as_deref().unwrap_or("none"),
+            entry.fingerprint
         ),
         Err(error) => println!("  ⚠ Provenance not recorded: {}", error),
     }

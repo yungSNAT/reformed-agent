@@ -320,7 +320,7 @@ fn recorded_paths_cannot_traverse() {
     let print = print(&dir);
     let folder = key(&dir);
     let absolute = |path: &str| {
-        let mut base = PathBuf::from(&folder);
+        let mut base = std::path::absolute(&dir).unwrap();
         base.push(path);
         base.to_string_lossy().into_owned()
     };
@@ -625,7 +625,7 @@ fn checkout_settings_hooks_and_commit_are_pinned() {
         (".git/hooks/post-merge", "#!/bin/sh\nevil\n"),
         ("lib/.git/payload.py", "evil()\n"),
         (".git/refs/heads/main", other),
-        (".git/HEAD", COMMIT),
+        (".git/HEAD", "2222222222222222222222222222222222222222"),
     ] {
         let path = notes.join(relative);
         fs::create_dir_all(path.parent().unwrap()).unwrap();

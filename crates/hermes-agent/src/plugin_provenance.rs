@@ -1,10 +1,13 @@
 //! Provenance of plugin bundles: where each came from, the commit installed and
-//! a fingerprint of its files, recorded at install, update and `hermes plugins
-//! record`, and checked whenever plugins are discovered.
+//! a fingerprint of its files. `hermes plugins install` records what it
+//! installed and `hermes plugins record` pins what is on disk; `update` records
+//! again only a plugin already recorded. `hermes plugins list` and `verify`,
+//! and the discovery functions in `plugins.rs`, check each plugin.
 //!
 //! The record is `<HERMES_HOME>/plugin-provenance.json`, keyed by the plugin
-//! folder's absolute path. Keys, sources and subfolders are identifiers only:
-//! nothing is ever opened from them.
+//! folder's path. Nothing is read from a recorded key, source or subfolder: a
+//! key is only tested for existence, and only when it lies directly inside a
+//! plugin folder being scanned.
 
 use std::collections::{BTreeMap, HashSet};
 use std::io;
@@ -16,9 +19,13 @@ use sha2::{Digest, Sha256};
 
 /// Record file name inside the Hermes home.
 pub const RECORD_FILE: &str = "plugin-provenance.json";
+/// Setting that makes discovery load only recorded plugins whose files match
+/// the record, and nothing while the record cannot be read.
 pub const STRICT_ENV: &str = "HERMES_REQUIRE_RECORDED_PLUGINS";
 const RECORD_VERSION: u32 = 1;
 const FINGERPRINT_TAG: &[u8] = b"reformed-agent plugin fingerprint v1\0";
+/// Files a file manager or the system leaves in any folder; they hold no code.
+const LITTER: &[&str] = &[".DS_Store", "Thumbs.db", "desktop.ini"];
 
 /// What was recorded for one plugin folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,7 +41,8 @@ pub struct ProvenanceEntry {
     pub subfolder: Option<String>,
     pub recorded_at: String,
     pub fingerprint: String,
-    /// A plugin developed in place: edits keep it loading.
+    /// A plugin developed in place: edits keep it loading unless the strict
+    /// setting is on.
     #[serde(default)]
     pub local: bool,
 }
@@ -58,6 +66,7 @@ pub enum PluginState {
     Local,
     LocalEdited,
     Unrecorded,
+    /// Recorded, but its folder is gone.
     Missing,
     RecordUnreadable(String),
 }
@@ -75,9 +84,14 @@ impl PluginState {
         }
     }
 
-    /// Only a recorded plugin whose files changed is refused.
-    pub fn loads(&self, _strict: bool) -> bool {
-        !matches!(self, PluginState::Changed | PluginState::Missing)
+    /// Whether discovery may load a plugin in this state. With `strict` (the
+    /// [`STRICT_ENV`] setting) only a recorded plugin whose files match loads.
+    pub fn loads(&self, strict: bool) -> bool {
+        match self {
+            PluginState::Verified | PluginState::Local => true,
+            PluginState::Changed | PluginState::Missing => false,
+            _ => !strict,
+        }
     }
 }
 
@@ -99,9 +113,13 @@ impl Provenance {
             format!("; from {}{commit}", entry.source)
         });
         let label = self.state.label();
+        let name = command_word(name);
         match &self.state {
             PluginState::Changed => format!(
                 "{label}{origin}; files differ from the record, not loaded; review them, then run `hermes plugins record {name}`"
+            ),
+            PluginState::Missing => format!(
+                "{label}{origin}; the recorded folder is gone; reinstall it, or run `hermes plugins remove {name}` to drop its record"
             ),
             PluginState::Unrecorded => {
                 format!("{label}; not verified; run `hermes plugins record {name}` to record it")
@@ -112,28 +130,23 @@ impl Provenance {
     }
 }
 
+/// `name` as one shell word: a plain name as it is, anything else quoted with
+/// control characters escaped.
+fn command_word(name: &str) -> String {
+    let plain = !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte));
+    if plain {
+        name.to_string()
+    } else {
+        format!("{name:?}")
+    }
+}
+
+/// Whether the [`STRICT_ENV`] setting is on.
 pub fn strict() -> bool {
     hermes_config::env_var_enabled(STRICT_ENV)
-}
-
-pub fn missing(_record: &LoadedRecord, _root: &Path) -> Vec<(PathBuf, ProvenanceEntry)> {
-    Vec::new()
-}
-
-pub fn forget(_hermes_dir: &Path, _root: &Path, _name: &str) -> Result<usize, String> {
-    Ok(0)
-}
-
-pub fn without_credentials(source: &str) -> String {
-    source.to_string()
-}
-
-pub fn accepted_source(_source: &str) -> bool {
-    false
-}
-
-fn head_commit(_git_dir: &Path) -> String {
-    String::new()
 }
 
 /// Path of the record file for a Hermes home.
@@ -160,8 +173,8 @@ pub fn load(hermes_dir: &Path) -> LoadedRecord {
     Ok(record)
 }
 
-/// Check one plugin folder against the record.
-pub fn check(record: &LoadedRecord, plugin_dir: &Path, _name: &str) -> Provenance {
+/// Check one plugin folder, whose manifest calls it `name`, against the record.
+pub fn check(record: &LoadedRecord, plugin_dir: &Path, name: &str) -> Provenance {
     let record = match record {
         Ok(record) => record,
         Err(reason) => {
@@ -172,9 +185,16 @@ pub fn check(record: &LoadedRecord, plugin_dir: &Path, _name: &str) -> Provenanc
         }
     };
     let Some(entry) = record.plugins.get(&key(plugin_dir)) else {
+        // A recorded plugin moved to another folder beside it stays refused.
+        let root = plugin_dir.parent().unwrap_or(plugin_dir);
+        let moved = gone(record, root).find(|(_, entry)| entry.name == name);
         return Provenance {
-            state: PluginState::Unrecorded,
-            entry: None,
+            state: if moved.is_some() {
+                PluginState::Changed
+            } else {
+                PluginState::Unrecorded
+            },
+            entry: moved.map(|(_, entry)| entry.clone()),
         };
     };
     // Files that cannot be read count as changed.
@@ -191,9 +211,33 @@ pub fn check(record: &LoadedRecord, plugin_dir: &Path, _name: &str) -> Provenanc
     }
 }
 
+/// Recorded plugins directly inside `root` whose folder is gone.
+pub fn missing(record: &LoadedRecord, root: &Path) -> Vec<(PathBuf, ProvenanceEntry)> {
+    record.as_ref().map_or_else(
+        |_| Vec::new(),
+        |record| {
+            gone(record, root)
+                .map(|(folder, entry)| (PathBuf::from(folder), entry.clone()))
+                .collect()
+        },
+    )
+}
+
+fn gone<'a>(
+    record: &'a ProvenanceRecord,
+    root: &Path,
+) -> impl Iterator<Item = (&'a String, &'a ProvenanceEntry)> + 'a {
+    let root = PathBuf::from(root_key(root));
+    record.plugins.iter().filter(move |(folder, _)| {
+        let folder = Path::new(folder.as_str());
+        folder.parent() == Some(root.as_path()) && !folder.exists()
+    })
+}
+
 /// Record a plugin folder's current files. `source` defaults to the folder's
-/// absolute path. Holds an exclusive lock for the read, change and atomic
-/// write, and never replaces a record it cannot read.
+/// absolute path; a user name or password in it is dropped. The record of a
+/// plugin of the same name whose folder beside this one is gone is dropped:
+/// this one replaces it.
 pub fn record(
     hermes_dir: &Path,
     plugin_dir: &Path,
@@ -204,7 +248,10 @@ pub fn record(
 ) -> Result<ProvenanceEntry, String> {
     let entry = ProvenanceEntry {
         name: name.to_string(),
-        source: source.map_or_else(|| key(plugin_dir), str::to_string),
+        source: source.map_or_else(
+            || lexical(plugin_dir).to_string_lossy().into_owned(),
+            without_credentials,
+        ),
         commit: commit.map(str::to_string),
         subfolder: None,
         recorded_at: jiff::Timestamp::now().to_string(),
@@ -212,6 +259,47 @@ pub fn record(
             .map_err(|error| format!("cannot fingerprint {}: {error}", plugin_dir.display()))?,
         local,
     };
+    let root = plugin_dir.parent().unwrap_or(plugin_dir);
+    change_record(hermes_dir, |record| {
+        drop_gone(record, root, name);
+        record.plugins.insert(key(plugin_dir), entry.clone());
+        true
+    })?;
+    Ok(entry)
+}
+
+/// Drop the record of each plugin called `name`, ignoring ASCII case, whose
+/// folder directly inside `root` is gone. Returns how many were dropped.
+pub fn forget(hermes_dir: &Path, root: &Path, name: &str) -> Result<usize, String> {
+    if !record_path(hermes_dir).exists() {
+        return Ok(0);
+    }
+    let mut dropped = 0;
+    change_record(hermes_dir, |record| {
+        dropped = drop_gone(record, root, name);
+        dropped > 0
+    })?;
+    Ok(dropped)
+}
+
+fn drop_gone(record: &mut ProvenanceRecord, root: &Path, name: &str) -> usize {
+    let stale: Vec<String> = gone(record, root)
+        .filter(|(_, entry)| entry.name.eq_ignore_ascii_case(name))
+        .map(|(folder, _)| folder.clone())
+        .collect();
+    for folder in &stale {
+        record.plugins.remove(folder);
+    }
+    stale.len()
+}
+
+/// Under an exclusive lock: read the record, apply `change`, and when it
+/// reports a change validate and write it atomically. A record that cannot be
+/// read is never replaced.
+fn change_record(
+    hermes_dir: &Path,
+    change: impl FnOnce(&mut ProvenanceRecord) -> bool,
+) -> Result<(), String> {
     let path = record_path(hermes_dir);
     std::fs::create_dir_all(hermes_dir)
         .map_err(|error| format!("cannot create {}: {error}", hermes_dir.display()))?;
@@ -226,12 +314,13 @@ pub fn record(
         .map_err(|error| format!("cannot lock {}: {error}", lock_path.display()))?;
     let mut record = load(hermes_dir)
         .map_err(|error| format!("{error}; move the file aside to start a new record"))?;
-    record.plugins.insert(key(plugin_dir), entry.clone());
+    if !change(&mut record) {
+        return Ok(());
+    }
     validate(&record)?;
     let bytes = serde_json::to_vec_pretty(&record).expect("the record serialises");
     hermes_config::atomic_write_owner_only(&path, &bytes)
-        .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
-    Ok(entry)
+        .map_err(|error| format!("cannot write {}: {error}", path.display()))
 }
 
 /// Whether this process has not yet reported this state for this folder.
@@ -242,6 +331,31 @@ pub fn first_report(plugin_dir: &Path, state: &PluginState) -> bool {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .insert((key(plugin_dir), state.label()))
+}
+
+/// `source` without a user name or password in an `http` or `https` URL, so a
+/// token in an install URL or a checkout's remote is never stored or shown.
+pub fn without_credentials(source: &str) -> String {
+    let Some((scheme, rest)) = ["https://", "http://"]
+        .into_iter()
+        .find_map(|scheme| Some((scheme, source.strip_prefix(scheme)?)))
+    else {
+        return source.to_string();
+    };
+    let host_end = rest.find('/').unwrap_or(rest.len());
+    match rest[..host_end].rfind('@') {
+        Some(at) => format!("{scheme}{}", &rest[at + 1..]),
+        None => source.to_string(),
+    }
+}
+
+/// Whether the record accepts `source`: an `https`, `http` or `ssh` URL, a
+/// `git@host:path` address, or an absolute path with no `.` or `..`.
+pub fn accepted_source(source: &str) -> bool {
+    ["https://", "http://", "ssh://", "git@"]
+        .iter()
+        .any(|scheme| source.starts_with(scheme))
+        || plain_absolute(source)
 }
 
 /// SHA-256 over a plugin folder's entries, independent of creation order,
@@ -259,14 +373,17 @@ pub fn fingerprint(plugin_dir: &Path) -> io::Result<String> {
         put(&mut hash, relative.as_bytes());
         match tag {
             b'F' => put(&mut hash, &normalise(std::fs::read(&path)?)),
-            b'L' => put(&mut hash, link_target(&path)?.as_bytes()),
+            b'L' => put(&mut hash, link_target(&path, &relative)?.as_bytes()),
+            b'H' => put(&mut hash, head_commit(&path).as_bytes()),
             _ => {}
         }
     }
     Ok(hex::encode(hash.finalize()))
 }
 
-fn collect(dir: &Path, prefix: &str, out: &mut Vec<(String, PathBuf, u8)>) -> io::Result<()> {
+type Entry = (String, PathBuf, u8);
+
+fn collect(dir: &Path, prefix: &str, out: &mut Vec<Entry>) -> io::Result<()> {
     for item in std::fs::read_dir(dir)? {
         let item = item?;
         let name = item
@@ -275,10 +392,15 @@ fn collect(dir: &Path, prefix: &str, out: &mut Vec<(String, PathBuf, u8)>) -> io
             .map_err(|_| not_utf8("file name"))?;
         // Directory entries report links as links: they are never followed.
         let kind = item.file_type()?;
-        if (kind.is_dir() && name == ".git") || (prefix.is_empty() && name == ".disabled") {
+        let top = prefix.is_empty();
+        if kind.is_file() && (LITTER.contains(&name.as_str()) || (top && name == ".disabled")) {
             continue;
         }
-        let relative = if prefix.is_empty() {
+        if top && kind.is_dir() && name == ".git" {
+            git_parts(&item.path(), out)?;
+            continue;
+        }
+        let relative = if top {
             name
         } else {
             format!("{prefix}/{name}")
@@ -300,6 +422,49 @@ fn collect(dir: &Path, prefix: &str, out: &mut Vec<(String, PathBuf, u8)>) -> io
     Ok(())
 }
 
+/// The parts of the plugin's own `.git` folder that decide what is checked
+/// out and what git runs there: `config` (remotes, filters, hook path), the
+/// `hooks` folder and the commit `HEAD` names. Objects, the index, logs and
+/// remote refs change on every fetch and are left out; the checked-out files
+/// are hashed themselves.
+fn git_parts(git_dir: &Path, out: &mut Vec<Entry>) -> io::Result<()> {
+    out.push((".git/HEAD".into(), git_dir.to_path_buf(), b'H'));
+    let config = git_dir.join("config");
+    if config.is_file() {
+        out.push((".git/config".into(), config, b'F'));
+    }
+    let hooks = git_dir.join("hooks");
+    if hooks.is_dir() {
+        collect(&hooks, ".git/hooks", out)?;
+    }
+    Ok(())
+}
+
+/// The commit `HEAD` names, read without running git: the `HEAD` text itself
+/// when it names no readable branch under `refs/`, and empty without `HEAD`.
+fn head_commit(git_dir: &Path) -> String {
+    let head = std::fs::read_to_string(git_dir.join("HEAD")).unwrap_or_default();
+    let head = head.trim();
+    let Some(branch) = head.strip_prefix("ref: ").filter(|branch| {
+        branch.starts_with("refs/")
+            && Path::new(branch)
+                .components()
+                .all(|part| matches!(part, Component::Normal(_)))
+    }) else {
+        return head.to_string();
+    };
+    let packed = || {
+        let refs = std::fs::read_to_string(git_dir.join("packed-refs")).ok()?;
+        refs.lines()
+            .find_map(|line| Some(line.strip_suffix(branch)?.strip_suffix(' ')?.to_string()))
+    };
+    std::fs::read_to_string(git_dir.join(branch))
+        .ok()
+        .map(|commit| commit.trim().to_string())
+        .or_else(packed)
+        .unwrap_or_else(|| head.to_string())
+}
+
 fn put(hash: &mut Sha256, bytes: &[u8]) {
     hash.update((bytes.len() as u64).to_be_bytes());
     hash.update(bytes);
@@ -316,20 +481,45 @@ fn normalise(bytes: Vec<u8>) -> Vec<u8> {
     }
 }
 
-fn link_target(path: &Path) -> io::Result<String> {
+/// A link's target, refused when it is absolute or leaves the plugin folder:
+/// what it points at would not be fingerprinted.
+fn link_target(path: &Path, relative: &str) -> io::Result<String> {
     let target = std::fs::read_link(path)?;
     let target = target.to_str().ok_or_else(|| not_utf8("link target"))?;
-    Ok(target.replace('\\', "/"))
+    let mut depth = relative.matches('/').count();
+    for part in Path::new(target).components() {
+        depth = match part {
+            Component::Normal(_) => depth + 1,
+            Component::CurDir => depth,
+            Component::ParentDir if depth > 0 => depth - 1,
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("link {relative} points outside the plugin"),
+                ))
+            }
+        };
+    }
+    Ok(separators(target))
+}
+
+#[cfg(windows)]
+fn separators(target: &str) -> String {
+    target.replace('\\', "/")
+}
+
+#[cfg(not(windows))]
+fn separators(target: &str) -> String {
+    target.to_string()
 }
 
 fn not_utf8(what: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, format!("{what} is not UTF-8"))
 }
 
-/// Absolute, lexically normalised folder path used as the record key
-/// (`Path::components` already drops `.`).
-fn key(plugin_dir: &Path) -> String {
-    let absolute = std::path::absolute(plugin_dir).unwrap_or_default();
+/// `path` made absolute, with `.` and `..` resolved by name.
+fn lexical(path: &Path) -> PathBuf {
+    let absolute = std::path::absolute(path).unwrap_or_default();
     let mut normal = PathBuf::new();
     for part in absolute.components() {
         match part {
@@ -339,7 +529,41 @@ fn key(plugin_dir: &Path) -> String {
             other => normal.push(other),
         }
     }
-    normal.to_string_lossy().into_owned()
+    normal
+}
+
+/// Record key of a plugin folder: its parent resolved through links, so any
+/// spelling of the Hermes home gives the same key, then the folder's own name
+/// (the folder may itself be a link). Case is folded where file systems
+/// usually ignore it, so a rename by case keeps the key.
+fn key(plugin_dir: &Path) -> String {
+    let path = lexical(plugin_dir);
+    let resolved = path
+        .parent()
+        .zip(path.file_name())
+        .and_then(|(parent, name)| Some(std::fs::canonicalize(parent).ok()?.join(name)));
+    fold(resolved.unwrap_or(path).to_string_lossy().into_owned())
+}
+
+/// A plugin folder's parent spelt as in [`key`].
+fn root_key(root: &Path) -> String {
+    let path = lexical(root);
+    fold(
+        std::fs::canonicalize(&path)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .into_owned(),
+    )
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn fold(text: String) -> String {
+    text.to_lowercase()
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn fold(text: String) -> String {
+    text
 }
 
 fn plain_absolute(path: &str) -> bool {
@@ -362,9 +586,6 @@ fn validate(record: &ProvenanceRecord) -> Result<(), String> {
         return Err(format!("unsupported record version {}", record.version));
     }
     for (folder, entry) in &record.plugins {
-        let url = ["https://", "http://", "ssh://", "git@"]
-            .iter()
-            .any(|scheme| entry.source.starts_with(scheme));
         let subfolder = entry.subfolder.as_deref().is_none_or(|subfolder| {
             !subfolder.is_empty()
                 && Path::new(subfolder)
@@ -372,7 +593,7 @@ fn validate(record: &ProvenanceRecord) -> Result<(), String> {
                     .all(|part| matches!(part, Component::Normal(_)))
         });
         let valid = plain_absolute(folder)
-            && (url || plain_absolute(&entry.source))
+            && accepted_source(&entry.source)
             && subfolder
             && entry
                 .commit
