@@ -3,40 +3,41 @@
 # installed command, file list, licence files and package metadata, and removes
 # the package again. Run as root inside the container:
 #   scripts/smoke-linux-package.sh <package-file> <version-without-v>
-# Run it with --self-test (no container needed) to check the version mapping.
+# Other modes need no container: --self-test checks the version mapping and
+# --print-version <version> prints the package version.
 set -euo pipefail
 
-# The package version each tool writes for a workspace version. cargo-deb 3.8.0
-# (src/parse/manifest.rs, manifest_version_string) turns '-<pre>' into '~<pre>'
-# when the suffix holds a digit and a non-digit, then appends the revision '-1';
-# cargo-generate-rpm 0.21.1 (src/config/mod.rs) passes the version through.
-deb_version() {
-  local main="${1%%-*}" pre="${1#*-}"
-  if [ "${pre}" != "$1" ] && [[ "${pre}" =~ [0-9] && "${pre}" =~ [^0-9] ]]; then
-    echo "${main}~${pre}-1"
-  else
-    echo "$1-1"
-  fi
-}
-rpm_version() { echo "$1"; }
+# The one package version both formats carry for a workspace version: the first
+# '-' becomes '~', so a prerelease sorts before its release in dpkg and rpm
+# (0.23.0-rc.1 gives 0.23.0~rc.1). The release workflow passes it to cargo-deb
+# as '<version>-1' (--deb-version) and to cargo-generate-rpm as the 'version'
+# metadata (--set-metadata); this script expects the same.
+package_version() { echo "${1/-/"~"}"; }
 
-if [ "${1:-}" = "--self-test" ]; then
-  status=0
-  while read -r input deb rpm; do
-    [ "$(deb_version "${input}")" = "${deb}" ] || { echo "deb ${input}: want ${deb}, got $(deb_version "${input}")"; status=1; }
-    [ "$(rpm_version "${input}")" = "${rpm}" ] || { echo "rpm ${input}: want ${rpm}, got $(rpm_version "${input}")"; status=1; }
-  done <<'TABLE'
-0.23.0 0.23.0-1 0.23.0
-0.23.0-rc.1 0.23.0~rc.1-1 0.23.0-rc.1
-0.23.0-beta.2 0.23.0~beta.2-1 0.23.0-beta.2
-1.0.0-alpha 1.0.0-alpha-1 1.0.0-alpha
+case "${1:-}" in
+  --print-version)
+    package_version "${2:?usage: smoke-linux-package.sh --print-version <version>}"
+    exit 0
+    ;;
+  --self-test)
+    status=0
+    while read -r input want; do
+      [ "$(package_version "${input}")" = "${want}" ] || { echo "${input}: want ${want}, got $(package_version "${input}")"; status=1; }
+    done <<'TABLE'
+0.23.0 0.23.0
+0.23.0-rc.1 0.23.0~rc.1
+0.23.0-beta.2 0.23.0~beta.2
+1.0.0-alpha 1.0.0~alpha
 TABLE
-  [ "${status}" -eq 0 ] && echo "Version mapping self-test passed."
-  exit "${status}"
-fi
+    [ "${status}" -eq 0 ] && echo "Version mapping self-test passed."
+    exit "${status}"
+    ;;
+esac
 
 pkg="${1:?usage: smoke-linux-package.sh <package-file> <version>}"
 version="${2:?usage: smoke-linux-package.sh <package-file> <version>}"
+rpm_version="$(package_version "${version}")"
+deb_version="${rpm_version}-1"
 name=hermes-agent-ultra
 bin="/usr/bin/${name}"
 docs="/usr/share/doc/${name}"
@@ -55,7 +56,7 @@ case "${pkg}" in
     files="$(dpkg -L "${name}")"
     arch="$(dpkg -s "${name}" | sed -n 's/^Architecture: //p')"
     [ "${arch}" = "$(dpkg --print-architecture)" ] || fail "deb architecture ${arch}"
-    dpkg -s "${name}" | grep -qx "Version: $(deb_version "${version}")" || fail "deb version is not $(deb_version "${version}")"
+    dpkg -s "${name}" | grep -qx "Version: ${deb_version}" || fail "deb version is not ${deb_version}"
     licences=(copyright NOTICE UPSTREAM_ATTRIBUTION.md)
     [ "$(readlink /usr/bin/hermes-ultra)" = "${name}" ] || fail "/usr/bin/hermes-ultra does not point at ${name}"
     /usr/bin/hermes-ultra --version >/dev/null
@@ -65,7 +66,7 @@ case "${pkg}" in
     files="$(rpm -ql "${name}")"
     arch="$(rpm -q --qf '%{ARCH}' "${name}")"
     [ "${arch}" = "$(uname -m)" ] || fail "rpm architecture ${arch}"
-    [ "$(rpm -q --qf '%{VERSION}' "${name}")" = "$(rpm_version "${version}")" ] || fail "rpm version is not $(rpm_version "${version}")"
+    [ "$(rpm -q --qf '%{VERSION}' "${name}")" = "${rpm_version}" ] || fail "rpm version is not ${rpm_version}"
     licences=(LICENSE NOTICE UPSTREAM_ATTRIBUTION.md)
     ;;
   *)
