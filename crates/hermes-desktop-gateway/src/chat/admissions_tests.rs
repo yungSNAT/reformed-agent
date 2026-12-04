@@ -85,12 +85,13 @@ async fn next_event(events: &mut UnboundedReceiver<Outgoing>, kind: &str) -> Val
     }
 }
 
-/// Each recorded admission's text, status and generation, in admission order.
+/// Each recorded admission's submission id, status and generation, in admission order.
 fn rows(home: &Path) -> Vec<(String, String, Option<i64>)> {
     let db = Connection::open(home.join("desktop_admissions.db")).unwrap();
     let mut rows = db
         .prepare(
-            "SELECT text, status, generation FROM desktop_admissions ORDER BY session_id, sequence",
+            "SELECT input_id, status, generation FROM desktop_admissions \
+             ORDER BY session_id, sequence",
         )
         .unwrap();
     rows.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
@@ -232,7 +233,7 @@ async fn a_prompt_whose_start_cannot_be_recorded_is_not_run_and_the_next_runs() 
     assert_eq!(refused["payload"]["status"], "error", "{refused}");
     let error = refused["payload"]["error"].as_str().unwrap_or_default();
     assert!(
-        error.contains("not run") && error.contains("injected"),
+        error.contains("not run") && !error.contains("injected"),
         "{refused}"
     );
     let started = next_event(&mut events, "message.start").await;
@@ -240,7 +241,7 @@ async fn a_prompt_whose_start_cannot_be_recorded_is_not_run_and_the_next_runs() 
 
     eventually("every outcome is recorded", || settled(home.path())).await;
     let recorded = rows(home.path());
-    assert_eq!(recorded[1], ("U2".into(), "failed".into(), None));
+    assert_eq!(recorded[1], ("s-2".into(), "failed".into(), None));
     assert_eq!(recorded[2].1, "failed");
     assert_eq!(recorded[2].2, Some(3), "{recorded:?}");
 }
@@ -331,9 +332,12 @@ fn after_a_crash_queued_prompts_run_in_order_and_the_started_turn_is_unknown() {
     drop(model);
 
     // The store, reopened, holds what the client was told.
-    let started = |n: i64| ("U1".to_string(), "started".to_string(), Some(n));
-    let queued = |text: &str| (text.to_string(), "queued".to_string(), None);
-    assert_eq!(rows(home.path()), [started(1), queued("U2"), queued("U3")]);
+    let started = |n: i64| ("s-1".to_string(), "started".to_string(), Some(n));
+    let queued = |id: &str| (id.to_string(), "queued".to_string(), None);
+    assert_eq!(
+        rows(home.path()),
+        [started(1), queued("s-2"), queued("s-3")]
+    );
 
     runtime().block_on(async {
         let chat = gateway(home.path(), CLOSED);
@@ -389,11 +393,11 @@ fn after_a_crash_queued_prompts_run_in_order_and_the_started_turn_is_unknown() {
             "{saved:?}"
         );
     });
-    let unknown = ("U1".to_string(), "unknown".to_string(), Some(1));
-    let failed = |text: &str, n| (text.to_string(), "failed".to_string(), Some(n));
+    let unknown = ("s-1".to_string(), "unknown".to_string(), Some(1));
+    let failed = |id: &str, n| (id.to_string(), "failed".to_string(), Some(n));
     assert_eq!(
         rows(home.path()),
-        [unknown, failed("U2", 2), failed("U3", 3)]
+        [unknown, failed("s-2", 2), failed("s-3", 3)]
     );
 }
 
@@ -426,52 +430,65 @@ async fn a_turn_that_panics_records_its_outcome_and_the_next_prompt_runs() {
     assert_eq!(
         rows(home.path()),
         [
-            (PANIC_TURN.to_string(), "failed".to_string(), Some(1)),
-            ("U2".to_string(), "failed".to_string(), Some(2)),
+            ("s-1".to_string(), "failed".to_string(), Some(1)),
+            ("s-2".to_string(), "failed".to_string(), Some(2)),
         ]
     );
 }
 
+/// The test clock of [`settled_receipts_are_kept_7_days_and_at_most_1024`].
+static NOW: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1_800_000_000);
+
+fn test_now() -> i64 {
+    NOW.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// Settled admissions are kept for 7 days and at most 1,024 of them; waiting ones are kept.
-#[tokio::test]
-async fn settled_receipts_are_pruned_by_age_and_count() {
+#[test]
+fn settled_receipts_are_kept_7_days_and_at_most_1024() {
     let home = tempfile::tempdir().unwrap();
-    let chat = gateway(home.path(), CLOSED);
-    let now = "CAST(strftime('%s', 'now') AS INTEGER)";
-    let mut seed = format!(
-        "INSERT INTO desktop_admissions VALUES ('old', 'x', NULL, 0, 1, 'old', '[]', \
-         'completed', 1, {now} - 8 * 86400);
-         INSERT INTO desktop_admissions VALUES ('waiting', 'y', NULL, 0, 1, 'waiting', '[]', \
-         'queued', NULL, {now} - 30 * 86400);"
-    );
-    for n in 0..1024 {
+    let mut store = admissions::Admissions::claim(home.path()).unwrap();
+    store.now = test_now;
+    let advance = |seconds| NOW.fetch_add(seconds, std::sync::atomic::Ordering::SeqCst);
+    let prompt = |n: u64| Queued {
+        owner: 0,
+        text: format!("U{n}"),
+        images: Vec::new(),
+        admission: None,
+        receipt: format!("a{n}"),
+    };
+    let ids = || -> Vec<String> {
+        store
+            .with(|db| {
+                db.prepare("SELECT admission_id FROM desktop_admissions ORDER BY rowid")?
+                    .query_map([], |row| row.get(0))?
+                    .collect()
+            })
+            .unwrap()
+    };
+    store.insert("s", &prompt(1), 1, Some(1), None).unwrap();
+    store.set("a1", "completed", None).unwrap();
+    store.insert("s", &prompt(2), 2, None, None).unwrap();
+    advance(admissions::KEEP_SECONDS);
+    store.prune().unwrap();
+    assert_eq!(ids(), ["a1", "a2"], "kept for exactly 7 days");
+    advance(1);
+    store.prune().unwrap();
+    assert_eq!(ids(), ["a2"], "pruned after 7 days; a waiting one is kept");
+
+    let mut seed = String::from("BEGIN;");
+    for n in 3..=admissions::KEEP_RECEIPTS + 3 {
         seed.push_str(&format!(
-            "INSERT INTO desktop_admissions VALUES ('r{n}', 'x', NULL, 0, {n} + 2, 'r', '[]', \
-             'failed', 1, {now} - 60);"
+            "INSERT INTO desktop_admissions (admission_id, session_id, canonical, sequence,              text, images, status, updated_at, digest)              VALUES ('a{n}', 's', 0, {n}, '', '[]', 'failed', {}, '');",
+            test_now()
         ));
     }
-    sql(home.path(), &format!("BEGIN; {seed} COMMIT;"));
-
-    let (conn, mut events) = canonical(1);
-    let session = create(&chat, &conn).await;
-    submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
-    next_event(&mut events, "message.complete").await;
-    eventually("the oldest is pruned", || {
-        let texts: Vec<String> = rows(home.path()).into_iter().map(|r| r.0).collect();
-        !texts.contains(&"old".to_string()) && texts.contains(&"U1".to_string())
-    })
-    .await;
-    let recorded = rows(home.path());
-    let settled_count = recorded
-        .iter()
-        .filter(|(_, status, _)| status != "queued" && status != "started")
-        .count();
-    assert_eq!(settled_count, 1024);
-    assert!(recorded.iter().any(|(text, _, _)| text == "waiting"));
-    assert_eq!(
-        recorded.iter().filter(|(text, _, _)| text == "r").count(),
-        1023
-    );
+    seed.push_str("COMMIT;");
+    store.with(|db| db.execute_batch(&seed)).unwrap();
+    store.prune().unwrap();
+    let kept = ids();
+    assert_eq!(kept.len(), admissions::KEEP_RECEIPTS as usize + 1);
+    assert_eq!(&kept[..2], ["a2", "a4"], "the oldest receipt goes first");
 }
 
 /// Only one gateway records a home's prompts: a second one on the same home, or one that
@@ -487,7 +504,7 @@ async fn a_gateway_that_does_not_own_the_home_records_nothing() {
     let session = create(&second, &conn).await;
     submit(&second, &conn, &session, "U2", "s-2").await.unwrap();
     let texts: Vec<String> = rows(home.path()).into_iter().map(|r| r.0).collect();
-    assert_eq!(texts, ["U1"]);
+    assert_eq!(texts, ["s-1"]);
 
     let elsewhere = tempfile::tempdir().unwrap();
     std::fs::create_dir(elsewhere.path().join("desktop_admissions.lock")).unwrap();
@@ -635,18 +652,23 @@ fn a_recovered_prompt_runs_on_the_model_its_session_chose() {
 #[test]
 fn a_prompt_left_waiting_past_the_receipt_window_is_not_run() {
     let home = tempfile::tempdir().unwrap();
-    crash_with_a_prompt_waiting(home.path());
+    let session = crash_with_a_prompt_waiting(home.path());
     sql(
         home.path(),
         "UPDATE desktop_admissions SET updated_at = updated_at - 8 * 86400 \
          WHERE input_id = 's-2';",
     );
     runtime().block_on(async {
-        let _chat = gateway(home.path(), CLOSED);
+        let chat = gateway(home.path(), CLOSED);
         eventually("the prompt is settled", || {
             admission(home.path(), "s-2").0 == "failed"
         })
         .await;
+        let (conn, _events) = canonical(2);
+        let receipt = submit(&chat, &conn, &session, "U2", "s-2").await.unwrap();
+        assert_eq!(receipt["outcome"], "failed", "{receipt}");
+        let error = receipt["error"].as_str().unwrap_or_default();
+        assert!(error.contains("7 days"), "{receipt}");
     });
     assert_eq!(admission(home.path(), "s-2"), ("failed".into(), None));
 }
@@ -733,7 +755,7 @@ async fn a_settled_prompts_text_is_in_no_file() {
                 entry
                     .file_name()
                     .to_string_lossy()
-                    .starts_with("desktop_admissions")
+                    .starts_with("desktop_admissions.db")
             })
             .any(|entry| {
                 let bytes = std::fs::read(entry.path()).unwrap();
@@ -847,4 +869,134 @@ async fn an_empty_submission_id_is_refused() {
     let refused = submit(&chat, &conn, &session, "U1", "").await.unwrap_err();
     assert_eq!(refused.0, 4001, "{}", refused.1);
     assert!(refused.1.contains("submission_id"), "{}", refused.1);
+}
+
+/// 2 first sends of one submission, the second reaching the store whilst the first's write
+/// waits: the second is refused by the store and answers the first's receipt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_send_that_loses_the_race_to_record_answers_the_winners_receipt() {
+    let home = tempfile::tempdir().unwrap();
+    let (_model, api) = silent_model();
+    let chat = gateway(home.path(), &api);
+    let (conn, _events) = canonical(1);
+    let session = create(&chat, &conn).await;
+    // Reads go on; the first send's insert waits for this write lock.
+    let writer = Connection::open(home.path().join("desktop_admissions.db")).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE;").unwrap();
+    let sends = [1, 2].map(|n| {
+        let (chat, session) = (Arc::clone(&chat), session.clone());
+        tokio::spawn(async move {
+            let (conn, _events) = canonical(10 + n);
+            submit(&chat, &conn, &session, "same", "s-1").await
+        })
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    writer.execute_batch("COMMIT;").unwrap();
+    let [a, b] = sends;
+    let (a, b) = (a.await.unwrap().unwrap(), b.await.unwrap().unwrap());
+    assert_eq!(a["admission_id"], b["admission_id"], "{a} {b}");
+    assert_eq!(rows(home.path()).len(), 1);
+}
+
+/// A model that the session's waiting prompts cannot be recorded to run on is not chosen.
+#[tokio::test]
+async fn a_model_its_waiting_prompts_cannot_record_is_not_chosen() {
+    let home = tempfile::tempdir().unwrap();
+    let (_model, api) = silent_model();
+    let chat = gateway(home.path(), &api);
+    let (conn, _events) = canonical(1);
+    let session = create(&chat, &conn).await;
+    submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
+    submit(&chat, &conn, &session, "U2", "s-2").await.unwrap();
+    sql(
+        home.path(),
+        "CREATE TRIGGER no_model BEFORE UPDATE OF model ON desktop_admissions          BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+    );
+    let refused = chat
+        .call(
+            &conn,
+            "config.set",
+            json!({"session_id": session, "key": "model", "value": "local:chosen"}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.0, 5001, "{}", refused.1);
+    assert!(!refused.1.contains("injected"), "{}", refused.1);
+    let live = chat.lock_sessions().get(&session).cloned().unwrap();
+    assert_eq!(live.model(), None);
+}
+
+/// Every write reaches the disk with its journal's removal, and what a write removes or
+/// replaces is overwritten in the file.
+#[test]
+fn the_store_syncs_each_commit_and_overwrites_what_it_removes() {
+    let home = tempfile::tempdir().unwrap();
+    let store = admissions::Admissions::claim(home.path()).unwrap();
+    let pragma = |name: &str| {
+        store
+            .with(|db| db.pragma_query_value(None, name, |row| row.get::<_, i64>(0)))
+            .unwrap()
+    };
+    // EXTRA is 3.
+    assert_eq!((pragma("synchronous"), pragma("secure_delete")), (3, 1));
+}
+
+/// A gateway that stops during recovery, after the started turn became `unknown` and before
+/// anything ran, leaves what the next start recovers.
+#[test]
+fn a_crash_during_recovery_leaves_the_same_prompts_to_recover() {
+    let home = tempfile::tempdir().unwrap();
+    crash_with_a_prompt_waiting(home.path());
+    let recovered = || -> Vec<(Option<String>, String)> {
+        admissions::Admissions::claim(home.path())
+            .unwrap()
+            .recover()
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.input_id, row.status))
+            .collect()
+    };
+    let first = recovered();
+    assert_eq!(
+        first,
+        [
+            (Some("s-1".into()), "unknown".into()),
+            (Some("s-2".into()), "queued".into())
+        ]
+    );
+    assert_eq!(recovered(), first);
+}
+
+/// A waiting prompt whose start cannot be recorded, nor its failure, stays waiting in the
+/// store: its client is told it did not run, and it runs once after a restart.
+#[test]
+fn a_prompt_whose_start_and_failure_cannot_be_recorded_runs_after_a_restart() {
+    let home = tempfile::tempdir().unwrap();
+    runtime().block_on(async {
+        let (model, api) = silent_model();
+        let chat = gateway(home.path(), &api);
+        let (conn, mut events) = canonical(1);
+        let session = create(&chat, &conn).await;
+        submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
+        let second = submit(&chat, &conn, &session, "U2", "s-2").await.unwrap();
+        sql(
+            home.path(),
+            "CREATE TRIGGER frozen BEFORE UPDATE ON desktop_admissions              WHEN OLD.input_id = 's-2' BEGIN SELECT RAISE(ABORT, 'injected'); END;",
+        );
+        drop(model);
+        next_event(&mut events, "message.complete").await;
+        let refused = next_event(&mut events, "message.complete").await;
+        assert_eq!(refused["admission_id"], second["admission_id"], "{refused}");
+    });
+    assert_eq!(admission(home.path(), "s-2"), ("queued".into(), None));
+    sql(home.path(), "DROP TRIGGER frozen;");
+    runtime().block_on(async {
+        let _chat = gateway(home.path(), CLOSED);
+        eventually("the prompt runs", || {
+            admission(home.path(), "s-2").0 == "failed"
+        })
+        .await;
+    });
+    // The session's only waiting prompt is its first turn after the restart.
+    assert_eq!(admission(home.path(), "s-2"), ("failed".into(), Some(1)));
 }

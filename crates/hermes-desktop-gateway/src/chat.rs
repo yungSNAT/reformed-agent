@@ -33,6 +33,7 @@ use tokio::time::Instant;
 use crate::attach::{ImageError, StagedImage, MAX_IMAGE_BYTES};
 
 mod admissions;
+pub use admissions::forget as forget_admissions;
 #[cfg(test)]
 mod admissions_tests;
 mod canonical;
@@ -400,6 +401,7 @@ impl Chat {
             }
         };
         let rows = store.recover();
+        tidy(&store);
         let _ = self.admissions.set(store);
         match rows {
             Ok(rows) => self.requeue(rows),
@@ -407,8 +409,8 @@ impl Chat {
         }
     }
 
-    /// Makes each session with recovered admissions live again, and starts a runner for each
-    /// with prompts waiting.
+    /// Makes each session with recovered admissions live again, on the model its waiting
+    /// prompts were recorded to run on, and starts a runner for each with prompts waiting.
     fn requeue(self: &Arc<Self>, rows: Vec<Row>) {
         let mut sessions: HashMap<String, Vec<Row>> = HashMap::new();
         for row in rows {
@@ -418,6 +420,11 @@ impl Chat {
                 .push(row);
         }
         for (id, rows) in sessions {
+            // `config.set model` keeps every waiting prompt's model the session's choice.
+            let model = rows
+                .iter()
+                .rfind(|row| row.status == "queued")
+                .and_then(|row| row.model.clone());
             let (mut admitted, mut generation) = (0, 0);
             let (mut unknown, mut queue) = (Vec::new(), VecDeque::new());
             for row in rows {
@@ -440,13 +447,14 @@ impl Chat {
                     queue.push_back(Queued {
                         owner: NO_CONNECTION,
                         text: row.text,
-                        images: row.images,
+                        images: row.images.unwrap_or_default(),
                         admission: admission.map(Box::new),
                         receipt: row.admission_id,
                     });
                 }
             }
             let session = self.new_session();
+            session.set_model(model);
             let waiting = session.recover(admitted, generation, unknown, queue);
             self.lock_sessions()
                 .insert(id.clone(), Arc::clone(&session));
@@ -758,8 +766,9 @@ impl Chat {
         };
         let slot = || Arc::clone(&self.turns).try_acquire_owned().ok();
         // Written under the session's lock, before the prompt is queued or started.
+        let model = session.model();
         let record = |prompt: &Queued, sequence, generation| match self.admissions.get() {
-            Some(store) => store.insert(id, prompt, sequence, generation),
+            Some(store) => store.insert(id, prompt, sequence, generation, model.as_deref()),
             None => Ok(()),
         };
         let (refused, prompt) = match blocking(|| session.admit(slot, prompt, record)) {
@@ -789,10 +798,14 @@ impl Chat {
                 SESSION_BUSY,
                 "session busy: its queue of prompts is full; send again when a turn ends".into(),
             ),
-            Refused::Store(error) => (
-                STORAGE_UNAVAILABLE,
-                format!("storage_unavailable: the prompt was not recorded: {error}"),
-            ),
+            Refused::Store(error) => {
+                // The store's message can name a path: it stays in the log.
+                tracing::warn!("a desktop prompt was not recorded: {error}");
+                (
+                    STORAGE_UNAVAILABLE,
+                    "storage_unavailable: the prompt was not recorded".into(),
+                )
+            }
         })
     }
 
@@ -843,9 +856,9 @@ impl Chat {
                 {
                     Ok(()) => next = Some((prompt, slot)),
                     Err(error) => {
-                        let error =
-                            format!("the prompt was not run: its start was not recorded: {error}");
-                        let payload = not_run(error);
+                        tracing::warn!("a desktop prompt's start was not recorded: {error}");
+                        let payload =
+                            not_run("the prompt was not run: its start was not recorded".into());
                         chat.turn(&id, &prompt, None)
                             .finish(&session, payload)
                             .await;
@@ -906,9 +919,15 @@ impl Chat {
         };
         let receipt = receipt.to_string();
         // Not behind the sessions database's writes: the admissions are a database of their own.
-        self.with_store(move |_| store.set(&receipt, status, generation))
-            .await
-            .and_then(|recorded| recorded)
+        tokio::task::spawn_blocking(move || {
+            store.set(&receipt, status, generation)?;
+            if status != "started" {
+                tidy(&store);
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
 
     /// Holds `session` (id `id`) idle for a change to its saved rows, such as an undo, that a
@@ -992,6 +1011,13 @@ impl Chat {
             })
             .collect();
         Some(Ok(messages))
+    }
+}
+
+/// Drops settled admissions past their keeping; a failure is logged, as the prompts are safe.
+fn tidy(store: &Admissions) {
+    if let Err(error) = store.prune() {
+        tracing::warn!("settled desktop prompts were not pruned: {error}");
     }
 }
 

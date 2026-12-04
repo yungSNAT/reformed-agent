@@ -16,14 +16,15 @@
 //!
 //! A prompt is recorded before its receipt is sent (see [`super::admissions`]), and one sent
 //! again with the same `submission_id` gets that receipt, as the admission now stands, rather
-//! than running twice. Snapshots and `session.info` list a turn that a gateway before this one
-//! started and left with no recorded outcome in `pending` as `unknown`.
+//! than running twice, and is subscribed to the session's events as the first send was; one
+//! with other text is refused. Snapshots and `session.info` list a turn that a gateway before
+//! this one started and left with no recorded outcome in `pending` as `unknown`.
 
 use std::sync::Arc;
 
 use serde_json::{json, Map, Value};
 
-use super::admissions::Row;
+use super::admissions::{self, Row};
 use super::{ready, Chat, Conn, Handler, LiveSession, RpcError, Taken, CREATE_RECORDS};
 use crate::CANONICAL_PROTOCOL;
 
@@ -289,6 +290,9 @@ impl Chat {
                     format!("invalid_params: submission_id is longer than {MAX_CLIENT_ID} bytes"),
                 ))
             }
+            Some(Value::String(input)) if input.is_empty() => {
+                return Err((REFUSED, "invalid_params: submission_id is empty".into()))
+            }
             Some(Value::String(input)) => Some(input.clone()),
             Some(_) => {
                 return Err((
@@ -297,27 +301,31 @@ impl Chat {
                 ))
             }
         };
+        let digest = admissions::digest(&text);
         if let Some(found) = self.recorded(id, input_id.as_deref())? {
-            if found.text != text {
-                return Err((
-                    REFUSED,
-                    "invalid_params: submission_id was sent with another prompt".into(),
-                ));
-            }
-            return Ok(self.receipt(&found));
+            return self.resent(id, &found, &digest, conn);
         }
         let admission_id = uuid::Uuid::new_v4().simple().to_string();
-        let admission = Admission::new(self, admission_id, input_id, text.clone());
+        let admission = Admission::new(self, admission_id, input_id.clone(), text.clone());
         let reference = admission.reference(id);
         let admission_id = admission.id.clone();
-        let (status, sequence, generation) =
-            match self.start_turn(id, text, conn, Some(admission))? {
-                Taken::Started {
-                    generation,
-                    sequence,
-                } => ("started", sequence, Some(generation)),
-                Taken::Queued { sequence } => ("queued", sequence, None),
-            };
+        let taken = match self.start_turn(id, text, conn, Some(admission)) {
+            Ok(taken) => taken,
+            // A send of the same submission at the same moment recorded it first.
+            Err(refused) => {
+                return match self.recorded(id, input_id.as_deref())? {
+                    Some(found) => self.resent(id, &found, &digest, conn),
+                    None => Err(refused),
+                }
+            }
+        };
+        let (status, sequence, generation) = match taken {
+            Taken::Started {
+                generation,
+                sequence,
+            } => ("started", sequence, Some(generation)),
+            Taken::Queued { sequence } => ("queued", sequence, None),
+        };
         Ok(json!({
             "admission_id": admission_id,
             "ref": reference,
@@ -335,8 +343,30 @@ impl Chat {
         let (Some(store), Some(input_id)) = (self.admissions.get(), input_id) else {
             return Ok(None);
         };
-        super::blocking(|| store.find(id, input_id))
-            .map_err(|e| (STORAGE_UNAVAILABLE, format!("storage_unavailable: {e}")))
+        super::blocking(|| store.find(id, input_id)).map_err(|error| {
+            // The store's message can name a path: it stays in the log.
+            tracing::warn!("a desktop prompt's admission was not read: {error}");
+            (
+                STORAGE_UNAVAILABLE,
+                "storage_unavailable: the prompt's admission was not read".into(),
+            )
+        })
+    }
+
+    /// Answers a resend of the submission recorded as `found` with its receipt, and streams
+    /// the session's events to the sender as a first send does; other text (`digest`) is
+    /// refused.
+    fn resent(&self, id: &str, found: &Row, digest: &str, conn: &Conn) -> Result<Value, RpcError> {
+        if found.digest != digest {
+            return Err((
+                REFUSED,
+                "invalid_params: submission_id was sent with another prompt".into(),
+            ));
+        }
+        if let Some(session) = self.lock_sessions().get(id).cloned() {
+            session.subscribe(conn.id, &conn.outbox);
+        }
+        Ok(self.receipt(found))
     }
 
     /// The receipt of a recorded admission as it now stands: `terminal` once settled, with
@@ -346,7 +376,7 @@ impl Chat {
             "completed" | "failed" => ("terminal", json!(row.status)),
             status => (status, Value::Null),
         };
-        json!({
+        let mut receipt = json!({
             "admission_id": row.admission_id,
             "ref": {"profile_id": self.home.display().to_string(), "session_id": row.session_id},
             "sequence": row.sequence,
@@ -354,7 +384,12 @@ impl Chat {
             "outcome": outcome,
             "authority_epoch": AUTHORITY_EPOCH,
             "execution_generation": row.generation,
-        })
+        });
+        // Why a prompt the gateway settled at start-up was not run.
+        if let Some(error) = &row.error {
+            receipt["error"] = json!(error);
+        }
+        receipt
     }
 
     /// A session's snapshot, as upstream's `session.create` and `session.resume` answer: its saved
