@@ -318,3 +318,81 @@ fn the_credential_store_is_on_by_default_only_for_a_windows_release_build() {
         assert_eq!(store_key::vault_on_by_default(windows, debug_build), on);
     }
 }
+
+// 6. A key that cannot be read is never reported as a key that does not exist.
+
+#[test]
+fn a_sealed_store_with_the_setting_off_and_an_unreadable_credential_store_says_why() {
+    let dir = tempdir().unwrap();
+    let store = sealed_store(dir.path(), &key(1));
+    let vault = FakeVault {
+        get_fails: Some("the keychain is locked"),
+        ..FakeVault::default()
+    };
+
+    let err = resolve_as(&store, &vault, false)
+        .err()
+        .expect("a new key was made")
+        .to_string();
+
+    assert!(
+        err.contains("could not be read: the keychain is locked"),
+        "{err}"
+    );
+    assert!(!err.contains("no entry"), "{err}");
+    assert!(!err.contains("delete the store"), "{err}");
+    assert_eq!(key_file(&store), None);
+    assert!(opens(&store, &key(1)));
+}
+
+// 7. A move into the key file is confirmed by reading the file back.
+
+/// Reports success but leaves another key in the file.
+fn writes_the_wrong_key(path: &Path, _key: &store_key::StoreKey) -> Result<(), AgentError> {
+    std::fs::write(path, b64(&key(9))).map_err(|e| AgentError::Io(e.to_string()))
+}
+
+#[test]
+fn a_key_file_write_that_reads_back_wrong_keeps_the_credential_store_key() {
+    let dir = tempdir().unwrap();
+    let store = sealed_store(dir.path(), &key(1));
+    let vault = FakeVault::holding(&entry(&store), &b64(&key(1)));
+
+    let resolved =
+        store_key::resolve_with(&store, Some(&vault), false, writes_the_wrong_key).unwrap();
+
+    assert_eq!(resolved.key, key(1));
+    assert!(
+        matches!(resolved.notices.as_slice(), [Notice::MoveFailed(_)]),
+        "{:?}",
+        resolved.notices
+    );
+    assert_eq!(vault.value(&entry(&store)), Some(b64(&key(1))));
+    assert_eq!(vault.deletes.load(Ordering::SeqCst), 0);
+}
+
+// 8. A store file that cannot be read cannot say which key opens it, so neither key goes.
+
+#[test]
+fn differing_keys_and_a_damaged_store_file_keep_both_keys() {
+    for (in_use, damaged) in [
+        (true, "{\"truncated"),
+        (false, "{\"truncated"),
+        (true, "x"),
+        (false, "x"),
+    ] {
+        let dir = tempdir().unwrap();
+        let store = dir.path().join("tokens.json");
+        std::fs::write(&store, damaged).unwrap();
+        write_key_file(&store, &key(2));
+        let vault = FakeVault::holding(&entry(&store), &b64(&key(1)));
+
+        let resolved = resolve_as(&store, &vault, in_use).unwrap();
+
+        assert_eq!(resolved.key, if in_use { key(1) } else { key(2) });
+        assert_eq!(resolved.notices, [Notice::BothKept]);
+        assert_eq!(key_file(&store), Some(b64(&key(2))));
+        assert_eq!(vault.value(&entry(&store)), Some(b64(&key(1))));
+        assert_eq!(vault.deletes.load(Ordering::SeqCst), 0);
+    }
+}

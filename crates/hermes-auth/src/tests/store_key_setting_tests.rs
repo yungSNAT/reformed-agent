@@ -205,6 +205,7 @@ async fn a_fallback_is_logged_once_and_no_key_is_logged() {
             Notice::MovedToKeyFile,
             Notice::MoveFailed("disk full".into()),
             Notice::EntryKept("entry locked".into()),
+            Notice::BothKept,
         ],
         &AtomicBool::new(false),
     );
@@ -228,6 +229,7 @@ async fn a_fallback_is_logged_once_and_no_key_is_logged() {
         "could not be moved into its key file",
         "entry locked",
         "old credential store entry could not be removed",
+        "both were kept",
     ] {
         assert!(logged.contains(line), "{line}: {logged}");
     }

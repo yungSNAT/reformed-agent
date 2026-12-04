@@ -138,6 +138,9 @@ pub(crate) enum Notice {
     MoveFailed(String),
     /// The key is in the key file, but its old credential-store entry could not be removed.
     EntryKept(String),
+    /// The 2 places hold different keys and the store file cannot be read to tell which one
+    /// opens it, so both stay.
+    BothKept,
 }
 
 pub(crate) struct ResolvedKey {
@@ -233,6 +236,9 @@ pub(crate) fn report(notices: &[Notice], fallback_reported: &AtomicBool) {
                 %reason,
                 "the token store key is in its key file, but its old credential store entry could not be removed"
             ),
+            Notice::BothKept => tracing::warn!(
+                "the credential store and the key file hold different token store keys, and the token store file cannot be read to tell which opens it; both were kept"
+            ),
             Notice::Conflict(source) => tracing::warn!(
                 opened_with = ?source,
                 "the credential store and the key file hold different token store keys; the one that opens the store was kept"
@@ -266,6 +272,18 @@ pub(crate) fn resolve(
     vault: Option<&dyn KeyVault>,
     in_use: bool,
 ) -> Result<ResolvedKey, AgentError> {
+    resolve_with(store, vault, in_use, write_key_file)
+}
+
+/// How a key is written to the key file when it moves there; tests pass one that goes wrong.
+pub(crate) type WriteKeyFile = fn(&Path, &StoreKey) -> Result<(), AgentError>;
+
+pub(crate) fn resolve_with(
+    store: &Path,
+    vault: Option<&dyn KeyVault>,
+    in_use: bool,
+    write_file: WriteKeyFile,
+) -> Result<ResolvedKey, AgentError> {
     let key_path = store.with_extension("key");
     let file_key = read_key_file(&key_path)?;
     let mut notices = Vec::new();
@@ -287,6 +305,7 @@ pub(crate) fn resolve(
         entry: &entry,
         key_path: &key_path,
         in_use,
+        write_file,
     };
     let stored = match (stored, in_use) {
         (Ok(stored), _) => stored,
@@ -331,6 +350,7 @@ struct Places<'a> {
     entry: &'a str,
     key_path: &'a Path,
     in_use: bool,
+    write_file: WriteKeyFile,
 }
 
 impl Places<'_> {
@@ -357,7 +377,8 @@ impl Places<'_> {
                     })
                     .map_err(Notice::Fallback)
             } else {
-                write_key_file(self.key_path, &key).map_err(|e| Notice::MoveFailed(e.to_string()))
+                (self.write_file)(self.key_path, &key)
+                    .map_err(|e| Notice::MoveFailed(e.to_string()))
             };
             if let Err(notice) = copied {
                 notices.push(notice);
