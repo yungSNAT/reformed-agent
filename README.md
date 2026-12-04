@@ -82,10 +82,14 @@ gh attestation verify reformed-agent-linux-x86_64.tar.gz --repo yungSNAT/reforme
 
 ### Upgrading an existing install
 
-Before opening the new CLI, move your existing Reformed Agent profile root to
-`~/.reformed-agent` or select that root with `REFORMED_AGENT_HOME`. An existing
-`HERMES_HOME` setting takes precedence. Close running sessions before moving
-the profile directory.
+To keep using your existing profile directory, set `REFORMED_AGENT_HOME` to
+that path. `HERMES_HOME` takes precedence when set.
+
+To move a profile to `~/.reformed-agent`, close its running sessions first.
+Windows Credential Manager and macOS Keychain index token-store keys by
+absolute path. If your profile uses either store, first open its token store at
+the original path with `HERMES_TOKEN_STORE_CREDENTIAL_STORE=off` to move the key
+into the profile's owner-only key file. Close the CLI before moving the directory.
 
 ### From source
 
