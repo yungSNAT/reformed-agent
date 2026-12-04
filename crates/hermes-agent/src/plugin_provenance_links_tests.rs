@@ -285,3 +285,44 @@ fn other_entries_and_names_that_are_not_text_still_count() {
         io::ErrorKind::InvalidData
     );
 }
+
+#[test]
+fn a_recorded_plugin_discovery_does_not_list_is_unlisted_and_nothing_is_followed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let root = home.join("plugins");
+    let notes = plugin(&root, "notes", &[("plugin.yaml", b"name: notes\n")]);
+    let gone = plugin(&root, "gone", &[("plugin.yaml", b"name: gone\n")]);
+    record(&home, &notes, "notes", None, None, None, true).unwrap();
+    record(&home, &gone, "gone", None, None, None, true).unwrap();
+    let loaded = load(&home);
+    let unlisted = |listed: bool| unlisted(&loaded, &root, move |_| listed).len();
+    assert_eq!(unlisted(true), 0);
+    assert_eq!(unlisted(false), 2);
+
+    // A folder that is gone is missing, not unlisted; a link to a folder that
+    // is gone is neither gone nor listed.
+    fs::remove_dir_all(&gone).unwrap();
+    assert_eq!(missing(&loaded, &root).len(), 1);
+    assert_eq!(unlisted(false), 1);
+    link("nowhere", &gone);
+    assert_eq!(missing(&loaded, &root).len(), 0);
+    assert_eq!(unlisted(false), 2);
+
+    // The helpers read a link as itself.
+    link("notes", &root.join("alias"));
+    link("notes/plugin.yaml", &root.join("alias.yaml"));
+    assert!(plain_dir(&notes) && !plain_dir(&root.join("alias")));
+    assert!(plain_file(&notes.join("plugin.yaml")) && !plain_file(&root.join("alias.yaml")));
+    assert!(!plain_file(&notes) && !plain_dir(&notes.join("plugin.yaml")));
+    assert!(present(&root.join("alias")) && present(&gone) && !present(&root.join("none")));
+}
+
+#[test]
+fn disabling_keeps_a_plain_marker_that_is_already_there() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = plugin(tmp.path(), "p", &[("plugin.yaml", b"name: p\n")]);
+    fs::write(dir.join(".disabled"), "why\n").unwrap();
+    disable(&dir).unwrap();
+    assert_eq!(fs::read_to_string(dir.join(".disabled")).unwrap(), "why\n");
+}

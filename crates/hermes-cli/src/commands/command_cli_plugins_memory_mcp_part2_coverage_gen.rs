@@ -200,7 +200,8 @@ fn plugin_git_installs_short_circuit_or_use_the_mock_clone() {
             "Name:        coverage-short-bad-manifest",
             "Version:     unknown",
             "git checkout coverage-bad-checkout: simulated checkout rejection",
-            "the ref -oops starts with '-'",
+            "the ref -oops is refused",
+            "the ref HEAD:refs/tags/x is refused",
         ],
     );
     assert_eq!(stdout.matches("Plugin installed successfully!").count(), 4);
@@ -413,6 +414,7 @@ async fn exercise_git_installs(root: &Path, home: &Path) {
         ("coverage-ref-ok", "coverage-good-ref"),
         ("coverage-ref-checkout", "coverage-bad-checkout"),
         ("coverage-ref-dash", "-oops"),
+        ("coverage-ref-colon", "HEAD:refs/tags/x"),
     ] {
         handle_cli_plugins(
             Some("install".into()),

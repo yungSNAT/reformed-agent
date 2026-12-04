@@ -276,7 +276,8 @@ fn a_hostile_plugin_cannot_use_links_names_or_a_missing_manifest() {
             "provenance: unrecorded; not verified; run `hermes plugins record <name>` for the plugin whose folder is \"",
             "odd$(id)`id`\"q\\n\\u{1b}[31m",
             "developed in place: update it yourself, then run `hermes plugins record <name> --local` for the plugin whose folder is \"",
-            "[manifest missing; path=",
+            "[not listed; path=",
+            "coverage-dangling v1 [disabled;",
         ],
     );
     assert!(!stdout.contains("record odd"), "{stdout}");
@@ -370,6 +371,69 @@ async fn exercise_hostile(root: &Path, home: &Path) {
     let calls = fs::read_to_string(root.join("git.log")).unwrap();
     assert!(!calls.contains("coverage-gitlink"), "{calls}");
     assert!(plugin_provenance::load(home).unwrap().plugins.values().all(|e| e.name != "coverage-gitlink"));
+
+    // A recorded manifest that is now a link, a folder or not a manifest is
+    // a plugin discovery no longer lists, and `verify` fails on it.
+    let swapped = make("coverage-swap", "name: coverage-swap
+version: '1'
+description: d
+");
+    plugin_provenance::record(home, &swapped, "coverage-swap", None, None, None, true).unwrap();
+    let manifest_file = swapped.join("plugin.yaml");
+    let original = fs::read(&manifest_file).unwrap();
+    fs::write(root.join("elsewhere.yaml"), &original).unwrap();
+    plugins("verify", None).await.unwrap();
+    for case in 0..3 {
+        fs::remove_file(&manifest_file).unwrap();
+        match case {
+            0 => symlink(root.join("elsewhere.yaml"), &manifest_file).unwrap(),
+            1 => fs::create_dir(&manifest_file).unwrap(),
+            _ => fs::write(&manifest_file, "name: [").unwrap(),
+        }
+        assert_config_error(plugins("verify", None).await, "1 missing or unlisted");
+        plugins("list", None).await.unwrap();
+        if case == 1 {
+            fs::remove_dir(&manifest_file).unwrap();
+        } else {
+            fs::remove_file(&manifest_file).unwrap();
+        }
+        fs::write(&manifest_file, &original).unwrap();
+    }
+    plugins("verify", None).await.unwrap();
+
+    // A plugin folder that is a link is not listed, and nothing is read or
+    // written through it, however it is named.
+    symlink(&swapped, plugin_root.join("coverage-linkdir")).unwrap();
+    fs::write(swapped.join(".disabled"), "").unwrap();
+    plugins("enable", Some("coverage-linkdir")).await.unwrap();
+    assert!(swapped.join(".disabled").exists());
+    fs::remove_file(swapped.join(".disabled")).unwrap();
+    assert!(plugins("disable", Some("coverage-linkdir")).await.is_err());
+    assert!(!swapped.join(".disabled").exists());
+    fs::remove_file(plugin_root.join("coverage-linkdir")).unwrap();
+
+    // A marker that is a link to nothing still counts: the plugin reads disabled.
+    let dangling = make("coverage-dangling", "name: coverage-dangling
+version: '1'
+description: d
+");
+    symlink("nowhere", dangling.join(".disabled")).unwrap();
+    plugins("list", None).await.unwrap();
+
+    // A typed name is one plain folder name: a path to a folder outside the
+    // plugins folder is never enabled, disabled, removed, inspected or recorded.
+    let outside = home.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("plugin.yaml"), "name: outside
+").unwrap();
+    fs::write(outside.join(".disabled"), "").unwrap();
+    for action in ["enable", "disable", "inspect", "record", "update", "remove"] {
+        for typed in ["../outside", "coverage-odd/.."] {
+            plugins(action, Some(typed)).await.unwrap();
+        }
+    }
+    assert!(outside.join(".disabled").exists());
+    assert!(outside.join("plugin.yaml").exists());
 
     // A recorded plugin whose manifest is gone is a plugin that went missing.
     fs::remove_file(space.join("plugin.yaml")).unwrap();

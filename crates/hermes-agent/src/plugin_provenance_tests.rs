@@ -281,6 +281,8 @@ fn recorded_paths_cannot_traverse() {
         (folder.clone(), "git_ref", "".into()),
         (folder.clone(), "git_ref", "-oops".into()),
         (folder.clone(), "git_ref", "v1\u{7}".into()),
+        (folder.clone(), "git_ref", "HEAD:refs/tags/x".into()),
+        (folder.clone(), "git_ref", "a b".into()),
         (folder.clone(), "commit", "abc".into()),
         (folder.clone(), "commit", COMMIT.to_uppercase().into()),
         (folder.clone(), "fingerprint", "0".repeat(63).into()),

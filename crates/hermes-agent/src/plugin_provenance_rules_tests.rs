@@ -436,3 +436,32 @@ fn the_strict_switch_errs_towards_on_and_only_the_start_up_environment_sets_it()
     assert_eq!(STRICT_ENV, "HERMES_REQUIRE_RECORDED_PLUGINS");
     assert!(hermes_config::loader::STARTUP_ONLY_ENV.contains(&STRICT_ENV));
 }
+
+#[test]
+fn a_ref_is_a_plain_name_and_a_source_path_holds_no_control_character() {
+    for plain in ["main", "v1.2.3", "feature/x", "0123abcd", "release-1_2"] {
+        assert!(valid_ref(plain), "{plain}");
+    }
+    for refused in [
+        "",
+        "-oops",
+        "+main",
+        "HEAD:refs/tags/x",
+        "a:b",
+        "a b",
+        "a~1",
+        "a^",
+        "a?",
+        "a*",
+        "a[",
+        "a\\b",
+        "a..b",
+        "a@{1}",
+        "a\nb",
+        "a\u{1b}b",
+    ] {
+        assert!(!valid_ref(refused), "{refused:?}");
+    }
+    let folder = std::env::temp_dir().join("a\nb");
+    assert!(canonical_source(&folder.to_string_lossy()).is_err());
+}
