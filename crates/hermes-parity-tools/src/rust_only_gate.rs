@@ -637,6 +637,7 @@ mod tests {
 
     #[test]
     fn an_unwritable_report_is_an_error() {
+        FullSink.flush().unwrap();
         let dir = repo("old/ # legacy\n", &[("old/a.py", "x")]);
         assert_eq!(
             execute(&args(&dir, None), "M\told/a.py\n", &mut FullSink),
