@@ -269,7 +269,28 @@ hermes plugins update my-plugin              # pull latest
 hermes plugins remove my-plugin              # uninstall
 hermes plugins enable my-plugin              # add to allow-list
 hermes plugins disable my-plugin             # remove from allow-list + add to disabled
+hermes plugins record my-plugin              # re-pin a plugin's files after reviewing them
+hermes plugins record my-plugin --local      # mark a plugin you develop in place
 ```
+
+### Provenance
+
+Install and update record where each plugin came from in `~/.hermes/plugin-provenance.json`: the source (repository URL, or the folder path for a plugin recorded in place), the commit, the time and a SHA-256 fingerprint of the plugin's files. Every time plugins are discovered, each one is checked against that record, and `hermes plugins list` shows the result on a `provenance:` line:
+
+| State | Meaning | Loads? |
+|---|---|---|
+| `verified` | Files match the record | Yes |
+| `changed` | Files differ from the record, or cannot be read | No. Review the files, then run `hermes plugins record <name>` |
+| `local` | Marked with `record --local`; files match | Yes |
+| `local-edited` | Marked with `record --local`; files edited since | Yes |
+| `unrecorded` | Installed before provenance existed, or placed by hand | Yes, reported once per process; run `hermes plugins record <name>` |
+| `record-unreadable` | The record file cannot be read or is invalid | Yes, none verified; the file is never overwritten, so move it aside to start again |
+
+`hermes plugins update` skips a plugin in the `changed` state rather than pulling over the change.
+
+The fingerprint (version 1) is SHA-256 over the tag `reformed-agent plugin fingerprint v1` and a NUL byte, then every entry in the plugin folder sorted by its `/`-separated relative path. Each entry is a kind byte (`D` folder, `F` file, `L` link, `O` other), the path, then a file's content or a link's target; paths, contents and targets are each preceded by their length as a big-endian 64-bit number. Links inside the plugin are never followed. UTF-8 text without NUL bytes has CRLF line endings turned into LF first, so a checkout matches on every platform; other files are hashed as they are. File modes and times are not part of it. Every `.git` folder and the top-level `.disabled` marker are left out.
+
+The record is written atomically, readable only by you, and locked while it changes, so 2 Hermes processes can record plugins at once.
 
 ### Interactive UI
 
