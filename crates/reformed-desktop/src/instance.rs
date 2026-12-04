@@ -16,8 +16,11 @@ pub struct InstanceLock {
 
 #[derive(Debug)]
 pub struct LockError {
+    /// The lock file, or the home when `creating_home`.
     pub path: PathBuf,
     pub source: io::Error,
+    /// The home was missing and could not be created.
+    pub creating_home: bool,
 }
 
 impl LockError {
@@ -29,7 +32,14 @@ impl LockError {
 
 impl fmt::Display for LockError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.already_open() {
+        if self.creating_home {
+            write!(
+                f,
+                "Couldn't create the home {}: {}",
+                self.path.display(),
+                self.source
+            )
+        } else if self.already_open() {
             write!(
                 f,
                 "Reformed Agent Desktop is already open for this home (lock {}). Switch to that window.",
@@ -46,15 +56,22 @@ impl fmt::Display for LockError {
     }
 }
 
-/// Creates `home` (owner-only, as the agent creates it) and locks its
-/// `desktop.lock` without waiting.
+/// Locks `<home>/desktop.lock` without waiting. A missing `home` is created
+/// owner-only; an existing one is left as it is, as the gateway does.
 pub fn acquire(home: &Path) -> Result<InstanceLock, LockError> {
+    if !home.exists() {
+        hermes_config::create_dir_owner_only(home).map_err(|source| LockError {
+            path: home.to_path_buf(),
+            source,
+            creating_home: true,
+        })?;
+    }
     let path = home.join(LOCK_FILE);
     let error = |source| LockError {
         path: path.clone(),
         source,
+        creating_home: false,
     };
-    hermes_config::create_dir_owner_only(home).map_err(error)?;
     let file = OpenOptions::new()
         .create(true)
         .truncate(false)

@@ -76,13 +76,10 @@ fn every_drawn_pair_meets_its_minimum() {
             ],
         );
         for s in [w.inactive, w.hovered, w.active, w.open] {
-            check(
-                TEXT,
-                &[
-                    (s.fg_stroke.color, s.weak_bg_fill),
-                    (s.fg_stroke.color, s.bg_fill),
-                ],
-            );
+            // Labels and strong text draw the state's text colour on the
+            // canvas; buttons draw PLATINUM on their fill.
+            check(TEXT, &[(s.fg_stroke.color, canvas)]);
+            check(TEXT, &[(PLATINUM, s.weak_bg_fill), (PLATINUM, s.bg_fill)]);
             check(NON_TEXT, &[(s.bg_stroke.color, canvas)]);
         }
         // Keyboard focus: a 2-pixel ring in the frame colour.

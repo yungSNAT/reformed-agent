@@ -1,7 +1,8 @@
 //! Every colour the app draws, named by role. The values come from the
 //! project's palette; a new colour needs a role here first. Focus uses the
-//! frame colour as a 2-pixel stroke. Link, error, warning and selection colours
-//! have no role yet, and no widget in the app uses them.
+//! frame colour as a 2-pixel stroke that also stands 2 pixels off the widget;
+//! the owner has yet to settle a colour for it. Link, error, warning and
+//! selection colours have no role yet, and no widget in the app uses them.
 
 use eframe::egui::{Color32, Stroke, Theme, Visuals};
 
@@ -67,19 +68,31 @@ pub fn visuals(theme: Theme) -> Visuals {
     let widgets = &mut visuals.widgets;
     widgets.noninteractive.bg_fill = roles.canvas;
     widgets.noninteractive.weak_bg_fill = roles.canvas;
-    widgets.noninteractive.fg_stroke.color = roles.text;
     widgets.noninteractive.bg_stroke = Stroke::new(1.0, roles.connector);
-    for (style, stroke) in [
-        (&mut widgets.inactive, Stroke::new(1.0, roles.frame)),
-        (&mut widgets.hovered, Stroke::new(1.0, roles.connector)),
-        // Focused and pressed widgets: the focus ring.
-        (&mut widgets.active, Stroke::new(2.0, roles.frame)),
-        (&mut widgets.open, Stroke::new(2.0, roles.frame)),
+    // Text is the theme's text colour in every state, so strong text is
+    // readable on the canvas; buttons draw PLATINUM on their own fill (see
+    // `ui::button`).
+    for (style, stroke, expansion) in [
+        (&mut widgets.inactive, Stroke::new(1.0, roles.frame), 0.0),
+        // Hover and focus differ from idle on both themes without a new
+        // colour: hover stands 1 pixel off the widget, focus 2 and thicker.
+        (&mut widgets.hovered, Stroke::new(1.0, roles.connector), 1.0),
+        (&mut widgets.active, Stroke::new(2.0, roles.frame), 2.0),
+        (&mut widgets.open, Stroke::new(2.0, roles.frame), 2.0),
     ] {
         style.bg_fill = TYRIAN_PURPLE;
         style.weak_bg_fill = TYRIAN_PURPLE;
-        style.fg_stroke.color = PLATINUM;
         style.bg_stroke = stroke;
+        style.expansion = expansion;
+    }
+    for style in [
+        &mut widgets.noninteractive,
+        &mut widgets.inactive,
+        &mut widgets.hovered,
+        &mut widgets.active,
+        &mut widgets.open,
+    ] {
+        style.fg_stroke.color = roles.text;
     }
     visuals
 }

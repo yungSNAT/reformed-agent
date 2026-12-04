@@ -6,7 +6,7 @@ use std::sync::Arc;
 use eframe::egui::{FontData, FontDefinitions, FontFamily};
 use fontdb::{Database, Family, Query};
 
-/// Shown in the window and on stderr when no font in the lists below is found.
+/// Shown in the window and on stderr when no usable font is found.
 pub const NO_FONT_MESSAGE: &str = "No system font was found, so text may not show. \
      Install a common font such as Noto Sans or DejaVu Sans, then restart Reformed Agent Desktop.";
 
@@ -48,40 +48,62 @@ pub fn system_ui_fonts() -> Option<FontDefinitions> {
 }
 
 /// One font from each fallback chain that `database` holds, used for both
-/// proportional and monospace text; `None` when it holds none of them.
+/// proportional and monospace text. When it holds none of them, its generic
+/// sans-serif face or else any face; `None` only for an empty database.
 pub fn ui_font_definitions(database: &Database) -> Option<FontDefinitions> {
     definitions_from(database, &FALLBACK_CHAINS)
 }
 
 fn definitions_from(database: &Database, chains: &[&[&str]]) -> Option<FontDefinitions> {
     let mut definitions = FontDefinitions::empty();
-    for chain in chains {
-        let Some((name, data)) = chain.iter().find_map(|name| load(database, name)) else {
-            continue;
-        };
-        definitions
-            .font_data
-            .insert(name.to_owned(), Arc::new(data));
+    let mut found: Vec<_> = chains
+        .iter()
+        .filter_map(|chain| chain.iter().find_map(|name| load(database, name)))
+        .collect();
+    // No listed font: the user's own sans-serif, then any face at all.
+    if found.is_empty() {
+        found.extend(any_face(database));
+    }
+    for (name, data) in found {
+        definitions.font_data.insert(name.clone(), Arc::new(data));
         for family in [FontFamily::Proportional, FontFamily::Monospace] {
             definitions
                 .families
                 .entry(family)
                 .or_default()
-                .push(name.to_owned());
+                .push(name.clone());
         }
     }
     (!definitions.font_data.is_empty()).then_some(definitions)
 }
 
-fn load<'a>(database: &Database, name: &'a str) -> Option<(&'a str, FontData)> {
+fn load(database: &Database, name: &str) -> Option<(String, FontData)> {
     let families = [Family::Name(name)];
     let id = database.query(&Query {
         families: &families,
         ..Query::default()
     })?;
+    face(database, id, name)
+}
+
+/// The generic sans-serif face (fontdb takes it from the user's configuration),
+/// or failing that the first face installed.
+fn any_face(database: &Database) -> Option<(String, FontData)> {
+    let families = [Family::SansSerif];
+    let id = database
+        .query(&Query {
+            families: &families,
+            ..Query::default()
+        })
+        .or_else(|| database.faces().next().map(|info| info.id))?;
+    let name = database.face(id)?.post_script_name.clone();
+    face(database, id, &name)
+}
+
+fn face(database: &Database, id: fontdb::ID, name: &str) -> Option<(String, FontData)> {
     database.with_face_data(id, |bytes, index| {
         (
-            name,
+            name.to_owned(),
             FontData {
                 index,
                 ..FontData::from_owned(bytes.to_vec())

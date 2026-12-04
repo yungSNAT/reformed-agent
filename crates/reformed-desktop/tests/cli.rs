@@ -2,7 +2,9 @@
 //! Linux one real first frame when a display (such as Xvfb) is present.
 
 use std::ffi::OsStr;
-use std::process::Command;
+use std::io::Read;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use reformed_desktop::instance;
 
@@ -19,15 +21,52 @@ fn desktop() -> Command {
     command
 }
 
+/// A start-up that never draws is killed and fails after this long.
+const DEADLINE: Duration = Duration::from_secs(60);
+
 /// Starts the app for one frame with `envs`; returns the exit code and stderr.
 fn launch(envs: &[(&str, &OsStr)]) -> (Option<i32>, String) {
-    let output = desktop()
+    let mut child = desktop()
         .envs(envs.iter().copied())
         .arg("--exit-after-first-frame")
-        .output()
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
         .unwrap();
-    let log = String::from_utf8_lossy(&output.stderr).into_owned();
-    (output.status.code(), log)
+    let mut stderr = child.stderr.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut log = Vec::new();
+        stderr.read_to_end(&mut log).unwrap();
+        String::from_utf8_lossy(&log).into_owned()
+    });
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if started.elapsed() > DEADLINE {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("no exit within {DEADLINE:?}: {}", reader.join().unwrap());
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    (status.code(), reader.join().unwrap())
+}
+
+/// The display for a first-frame test: CI sets `REFORMED_TEST_REQUIRE_DISPLAY`
+/// so a missing one fails the test instead of skipping it.
+#[cfg(target_os = "linux")]
+fn display() -> Option<std::ffi::OsString> {
+    let display = std::env::var_os("DISPLAY");
+    assert!(
+        display.is_some() || std::env::var_os("REFORMED_TEST_REQUIRE_DISPLAY").is_none(),
+        "REFORMED_TEST_REQUIRE_DISPLAY is set but DISPLAY is not"
+    );
+    if display.is_none() {
+        eprintln!("skipped: no DISPLAY (CI runs this under xvfb-run)");
+    }
+    display
 }
 
 #[test]
@@ -43,7 +82,8 @@ fn version_and_help_need_no_display() {
     let help = desktop().arg("--help").output().unwrap();
     assert!(help.status.success());
     let help = String::from_utf8_lossy(&help.stdout);
-    assert!(help.contains("Reformed Agent Desktop") && help.contains("--exit-after-first-frame"));
+    assert!(help.contains("Reformed Agent Desktop"));
+    assert!(!help.contains("--exit-after-first-frame"), "a test hook");
 }
 
 #[test]
@@ -107,8 +147,7 @@ fn no_font_and_no_display_are_reported_not_a_panic() {
 #[cfg(target_os = "linux")]
 #[test]
 fn first_frame_under_a_display() {
-    let Some(display) = std::env::var_os("DISPLAY") else {
-        eprintln!("skipped: no DISPLAY (CI runs this under xvfb-run)");
+    let Some(display) = display() else {
         return;
     };
     let home = tempfile::tempdir().unwrap();
@@ -117,7 +156,7 @@ fn first_frame_under_a_display() {
         ("HERMES_HOME", home.path().as_os_str()),
     ]);
     assert_eq!(code, Some(0), "{log}");
-    assert!(log.contains("wgpu back end: "), "{log}");
+    assert_eq!(log.matches("wgpu back end: ").count(), 1, "{log}");
     println!("{log}");
 }
 
@@ -126,8 +165,7 @@ fn first_frame_under_a_display() {
 #[cfg(target_os = "linux")]
 #[test]
 fn first_frame_uses_x11_even_when_a_wayland_display_is_named() {
-    let Some(display) = std::env::var_os("DISPLAY") else {
-        eprintln!("skipped: no DISPLAY (CI runs this under xvfb-run)");
+    let Some(display) = display() else {
         return;
     };
     let home = tempfile::tempdir().unwrap();

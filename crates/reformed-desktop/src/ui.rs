@@ -37,6 +37,9 @@ pub fn setup(ctx: &egui::Context, fonts: Option<FontDefinitions>) -> AppState {
     ctx.all_styles_mut(|style| {
         style.spacing.button_padding = egui::vec2(12.0, 8.0);
         style.spacing.item_spacing = egui::vec2(8.0, 12.0);
+        // Labels are not selectable, so About's text cannot be copied yet.
+        // Text size follows the display scale factor, not the operating
+        // system's text-size setting.
         style.interaction.selectable_labels = false;
     });
     let font_notice = fonts.is_none();
@@ -73,10 +76,10 @@ fn home(ui: &mut Ui, state: &mut AppState) {
         ThemePreference::Light => ("Light", ThemePreference::Dark),
         ThemePreference::Dark => ("Dark", ThemePreference::System),
     };
-    if ui.button(format!("Colour theme: {name}")).clicked() {
+    if button(ui, format!("Colour theme: {name}")).clicked() {
         state.theme = next;
     }
-    let about = ui.button("About");
+    let about = button(ui, "About");
     focus_once(state, &about);
     if about.clicked() {
         go(state, Screen::About);
@@ -92,11 +95,18 @@ fn about(ui: &mut Ui, state: &mut AppState) {
     if state.motto_shown {
         ui.label(MOTTO);
     }
-    let back = ui.button("Back");
+    let back = button(ui, "Back");
     focus_once(state, &back);
     if back.clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
         go(state, Screen::Home);
     }
+}
+
+/// A button whose text is PLATINUM on its purple fill in every theme.
+fn button(ui: &mut Ui, label: impl Into<String>) -> egui::Response {
+    ui.add(egui::Button::new(
+        egui::RichText::new(label).color(palette::PLATINUM),
+    ))
 }
 
 fn go(state: &mut AppState, screen: Screen) {

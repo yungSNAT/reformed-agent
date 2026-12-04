@@ -1755,6 +1755,7 @@ version = "0.38.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e17972e71994772bd2be825ab57b6578b3d8d133878d703034fb0e7fc3b4f354"
 dependencies = [
+ "eframe",
  "egui",
  "kittest",
  "log",
@@ -5704,6 +5705,7 @@ dependencies = [
  "fontdb",
  "hermes-config",
  "tempfile",
+ "winit",
 ]
 
 [[package]]

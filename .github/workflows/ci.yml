@@ -152,10 +152,13 @@ jobs:
       - name: Install a virtual display
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends             xvfb libegl1 libgl1-mesa-dri libxkbcommon-x11-0 mesa-vulkan-drivers
+          sudo apt-get install -y -qq --no-install-recommends xvfb libegl1 libgl1-mesa-dri libxkbcommon-x11-0 mesa-vulkan-drivers
       - name: Run the tests with line coverage
         id: measure_coverage
         shell: bash
+        env:
+          # The desktop app's first-frame tests fail, not skip, without a display.
+          REFORMED_TEST_REQUIRE_DISPLAY: '1'
         run: |
           xvfb-run -a cargo llvm-cov --locked --workspace --no-fail-fast --lcov --output-path coverage-rust.lcov \
             2>&1 | tee "$RUNNER_TEMP/reformed-coverage.log"
@@ -454,18 +457,21 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends             xvfb libegl1 libgl1-mesa-dri libxkbcommon-x11-0 mesa-vulkan-drivers
+          sudo apt-get install -y -qq --no-install-recommends xvfb libegl1 libgl1-mesa-dri libxkbcommon-x11-0 mesa-vulkan-drivers
       - name: Desktop app tests
-        run: cargo test --locked -p reformed-desktop
+        env:
+          REFORMED_TEST_REQUIRE_DISPLAY: '1'
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}cargo test --locked -p reformed-desktop
       - name: Desktop app clippy
         run: cargo clippy --locked -p reformed-desktop --all-targets -- -D warnings
       # Reports which graphics back end wgpu chose on this runner.
       - name: First frame
+        timeout-minutes: 3
         shell: bash
         run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}target/debug/reformed-desktop --exit-after-first-frame
-      # A report for now, not a gate.
+      # A report for now, not a gate; pushes to main only, as it costs minutes.
       - name: Release binary size
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && github.ref == 'refs/heads/main'
         run: |
           cargo build --locked --release -p reformed-desktop
           size=$(stat -c %s target/release/reformed-desktop)

@@ -13,12 +13,19 @@ path = "src/main.rs"
 
 [dependencies]
 clap = { workspace = true }
-# No `default_fonts`: the UI uses the system font (see src/fonts.rs). Native
-# Wayland waits for a later step; Wayland desktops run the app through XWayland.
+# No `default_fonts`: the UI uses the system font (see src/fonts.rs). eframe's
+# `wayland` feature is off, but its accessibility dependency enables winit's
+# Wayland back end anyway, and winit chooses it first whenever WAYLAND_DISPLAY
+# is set: src/main.rs forces X11 (XWayland on a Wayland desktop) until native
+# Wayland is tested on a compositor.
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "wgpu", "x11"] }
 fontdb = "0.24"
 hermes-config = { workspace = true }
 
+# Only to force the X11 back end; the version eframe already locks.
+[target.'cfg(target_os = "linux")'.dependencies]
+winit = { version = "0.30.13", default-features = false, features = ["x11"] }
+
 [dev-dependencies]
-egui_kittest = "0.38"
+egui_kittest = { version = "0.38", features = ["eframe"] }
 tempfile = "3"
