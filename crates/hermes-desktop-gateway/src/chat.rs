@@ -32,6 +32,8 @@ use tokio::time::Instant;
 
 use crate::attach::{ImageError, StagedImage, MAX_IMAGE_BYTES};
 
+#[cfg(test)]
+mod admissions_tests;
 mod canonical;
 mod history;
 mod host;
@@ -378,6 +380,9 @@ impl Chat {
     pub(crate) fn replay_epoch(&self) -> &str {
         &self.replay_epoch
     }
+
+    /// Takes this home's prompt admissions and recovers what a gateway before left.
+    pub(crate) fn claim_admissions(self: &Arc<Self>) {}
 
     fn new_session(&self) -> Arc<LiveSession> {
         LiveSession::new(Arc::clone(&self.budget))
@@ -983,6 +988,10 @@ impl Turn {
                 admission.info(&self.id, true, session.pending(&self.id, true)),
                 None,
             );
+        }
+        #[cfg(test)]
+        if text == admissions_tests::PANIC_TURN {
+            panic!("a turn that panics");
         }
         let streamed = Arc::new(Mutex::new(Streamed::default()));
         let mut payload = match self.ask(text, images, session, &streamed).await {
