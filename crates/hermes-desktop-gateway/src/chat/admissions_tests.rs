@@ -518,10 +518,10 @@ async fn a_gateway_that_does_not_own_the_home_records_nothing() {
     submit(&third, &conn, &session, "U3", "s-3").await.unwrap();
 }
 
-/// A store that cannot be read at start-up recovers nothing, and the gateway, which still owns
-/// the home, refuses prompts it cannot record.
+/// A store that cannot be read at start-up is not used for this run: the gateway, which still
+/// owns the home, keeps its prompts in memory, as one that does not own the home does.
 #[tokio::test]
-async fn a_store_unreadable_at_start_up_refuses_prompts() {
+async fn a_store_unreadable_at_start_up_keeps_prompts_in_memory() {
     let home = tempfile::tempdir().unwrap();
     std::fs::create_dir(home.path().join("desktop_admissions.db")).unwrap();
     let chat = gateway(home.path(), CLOSED);
@@ -531,19 +531,14 @@ async fn a_store_unreadable_at_start_up_refuses_prompts() {
         .as_str()
         .unwrap()
         .to_string();
-    let refused = chat
-        .call(
-            &legacy,
-            "prompt.submit",
-            json!({"session_id": session, "text": "U1"}),
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(refused.0, 5001, "{}", refused.1);
+    chat.call(
+        &legacy,
+        "prompt.submit",
+        json!({"session_id": session, "text": "U1"}),
+    )
+    .await
+    .unwrap();
     let (conn, _events) = canonical(2);
     let session = create(&chat, &conn).await;
-    let refused = submit(&chat, &conn, &session, "U1", "s-1")
-        .await
-        .unwrap_err();
-    assert_eq!(refused.0, 5001, "{}", refused.1);
+    submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
 }
