@@ -168,7 +168,7 @@ fn missing_plugin_lines() -> Vec<String> {
                     };
                     format!(
                         "  \u{2022} {} [missing; path={}]\n    provenance: {}",
-                        hermes_agent::plugin_provenance::shown(&name),
+                        shown(&name),
                         folder.display(),
                         provenance.describe(&name, &folder)
                     )
@@ -178,7 +178,7 @@ fn missing_plugin_lines() -> Vec<String> {
                 .map(|(folder, entry)| {
                     format!(
                         "  \u{2022} {} [manifest missing; path={}]\n    provenance: plugin.yaml was recorded and is gone; restore it, or reinstall the plugin",
-                        hermes_agent::plugin_provenance::shown(&entry.name),
+                        shown(&entry.name),
                         folder.display()
                     )
                 });
@@ -196,7 +196,7 @@ fn render_plugin_surface_table(rows: &[PluginSurfaceEntry]) -> String {
         let status = if row.enabled { "enabled" } else { "disabled" };
         let mut meta_parts = vec![format!("source={}", row.source.label())];
         if let Some(kind) = row.kind.as_deref().filter(|k| !k.trim().is_empty()) {
-            meta_parts.push(format!("kind={}", kind));
+            meta_parts.push(format!("kind={}", shown(kind)));
         }
         let path = row
             .path
@@ -212,14 +212,14 @@ fn render_plugin_surface_table(rows: &[PluginSurfaceEntry]) -> String {
         let _ = writeln!(
             out,
             "  • {} v{} [{}; {}; path={}]",
-            hermes_agent::plugin_provenance::shown(&row.name),
-            hermes_agent::plugin_provenance::shown(&version),
+            shown(&row.name),
+            shown(&version),
             status,
             meta_parts.join(", "),
             path
         );
         if !description.is_empty() {
-            let _ = writeln!(out, "    {}", hermes_agent::plugin_provenance::shown(description));
+            let _ = writeln!(out, "    {}", shown(description));
         }
         let _ = writeln!(
             out,
@@ -314,7 +314,7 @@ fn run_plugins_interactive_toggle() -> Result<(), AgentError> {
             "  {:>2}. [{}] {} (source={})",
             idx + 1,
             mark,
-            row.name,
+            shown(&row.name),
             row.source.label()
         );
     }
@@ -329,9 +329,9 @@ fn run_plugins_interactive_toggle() -> Result<(), AgentError> {
                 "  {:>2}. [{}] {} (source={}, kind={})",
                 idx + 1,
                 mark,
-                row.name,
+                shown(&row.name),
                 row.source.label(),
-                row.kind.clone().unwrap_or_else(|| "provider".to_string())
+                shown(row.kind.as_deref().unwrap_or("provider"))
             );
         }
     }
@@ -624,7 +624,7 @@ async fn stage_plugin(
         return Ok(Err(format!("git clone failed: {}", stderr.trim())));
     }
     if let Some(git_ref) = git_ref {
-        println!("  Checking out ref: {} ...", git_ref);
+        println!("  Checking out ref: {} ...", shown(git_ref));
         if let Err(e) = git_checkout_ref(&dir, git_ref).await {
             return Ok(Err(e));
         }
@@ -685,7 +685,7 @@ fn record_plugin_provenance(
 fn print_recorded(target: &Path, entry: &hermes_agent::plugin_provenance::ProvenanceEntry) {
     println!(
         "  Provenance recorded for '{}': {}\n    folder:      {}\n    source:      {}\n    commit:      {}\n    fingerprint: {}",
-        hermes_agent::plugin_provenance::shown(&entry.name),
+        shown(&entry.name),
         if entry.local { "local" } else { "verified" },
         target.display(),
         entry.source,
@@ -696,7 +696,7 @@ fn print_recorded(target: &Path, entry: &hermes_agent::plugin_provenance::Proven
 
 async fn git_checkout_ref(repo_dir: &std::path::Path, git_ref: &str) -> Result<(), String> {
     if git_ref.starts_with('-') {
-        return Err(format!("the ref {git_ref} starts with '-'"));
+        return Err(format!("the ref {} starts with '-'", shown(git_ref)));
     }
     let fetch = plugin_git(repo_dir)
         .arg("-C")
@@ -707,7 +707,7 @@ async fn git_checkout_ref(repo_dir: &std::path::Path, git_ref: &str) -> Result<(
         .map_err(|e| e.to_string())?;
     if !fetch.status.success() {
         let err = String::from_utf8_lossy(&fetch.stderr);
-        return Err(format!("git fetch origin {}: {}", git_ref, err.trim()));
+        return Err(format!("git fetch origin {}: {}", shown(git_ref), err.trim()));
     }
     // What the fetch brought is in FETCH_HEAD. Check out that commit by its id:
     // a name given to `git checkout` can be a file in the tree instead, which
@@ -723,7 +723,8 @@ async fn git_checkout_ref(repo_dir: &std::path::Path, git_ref: &str) -> Result<(
     if !found.status.success() || commit.is_empty() {
         let err = String::from_utf8_lossy(&found.stderr);
         return Err(format!(
-            "the ref {git_ref} does not name a commit: {}",
+            "the ref {} does not name a commit: {}",
+            shown(git_ref),
             err.trim()
         ));
     }
@@ -736,7 +737,7 @@ async fn git_checkout_ref(repo_dir: &std::path::Path, git_ref: &str) -> Result<(
         .map_err(|e| e.to_string())?;
     if !co.status.success() {
         let err = String::from_utf8_lossy(&co.stderr);
-        return Err(format!("git checkout {}: {}", git_ref, err.trim()));
+        return Err(format!("git checkout {}: {}", shown(git_ref), err.trim()));
     }
     Ok(())
 }

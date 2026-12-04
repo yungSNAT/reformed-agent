@@ -156,7 +156,8 @@ pub fn strict() -> bool {
 }
 
 /// Any value but empty, `0`, `false`, `no` or `off` (in any case) is on, so a
-/// mistyped value errs towards refusing; so does one that is not text.
+/// mistyped value errs towards refusing; so does one that is not text. A
+/// warning names the variable and never shows its value.
 fn strict_value(value: Option<&std::ffi::OsStr>) -> bool {
     let Some(value) = value else {
         return false;
@@ -165,10 +166,14 @@ fn strict_value(value: Option<&std::ffi::OsStr>) -> bool {
         tracing::warn!("{STRICT_ENV} is set to something that is not text; treating it as on");
         return true;
     };
-    !matches!(
-        text.trim().to_ascii_lowercase().as_str(),
-        "" | "0" | "false" | "no" | "off"
-    )
+    match text.trim().to_ascii_lowercase().as_str() {
+        "" | "0" | "false" | "no" | "off" => false,
+        "1" | "true" | "yes" | "on" => true,
+        _ => {
+            tracing::warn!("{STRICT_ENV} is not a word it knows (on or off); treating it as on");
+            true
+        }
+    }
 }
 
 /// Path of the record file for a Hermes home.
@@ -356,8 +361,9 @@ fn replace_with(
         subfolder: None,
         ..recorded.clone()
     };
-    // The marker is outside the fingerprint, so a disabled plugin stays disabled.
-    if plugin_dir.join(".disabled").is_file() {
+    // The marker is outside the fingerprint, so a disabled plugin stays
+    // disabled. Whatever is there counts, a link included, and none is followed.
+    if std::fs::symlink_metadata(plugin_dir.join(".disabled")).is_ok() {
         disable(fresh).map_err(|error| format!("cannot disable {}: {error}", fresh.display()))?;
     }
     let old = fresh.with_extension("old");

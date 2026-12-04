@@ -1,5 +1,7 @@
 include!("command_cli_plugins_memory_mcp/plugins.rs");
 
+use hermes_agent::plugin_provenance::shown;
+
 pub async fn handle_cli_plugins(
     action: Option<String>,
     name: Option<String>,
@@ -80,7 +82,7 @@ async fn handle_cli_plugins_with_registry(
                     .map_err(|e| {
                         hermes_core::AgentError::Io(format!("Failed to enable plugin: {}", e))
                     })?;
-                println!("Plugin '{}' enabled.", plugin_name);
+                println!("Plugin '{}' enabled.", shown(&plugin_name));
             } else {
                 println!(
                     "Plugin '{}' is already enabled (or not installed).",
@@ -97,13 +99,13 @@ async fn handle_cli_plugins_with_registry(
             let plugin_dir = resolve_local_plugin_path_by_name(&plugin_name)
                 .unwrap_or_else(|| plugins_dir.join(&plugin_name));
             if !plugin_dir.exists() {
-                println!("Plugin '{}' not found.", plugin_name);
+                println!("Plugin '{}' not found.", shown(&plugin_name));
                 return Ok(());
             }
             hermes_agent::plugin_provenance::disable(&plugin_dir).map_err(|e| {
                 hermes_core::AgentError::Io(format!("Failed to disable plugin: {}", e))
             })?;
-            println!("Plugin '{}' disabled.", plugin_name);
+            println!("Plugin '{}' disabled.", shown(&plugin_name));
         }
         Some("install") => {
             let plugin_name = name.ok_or_else(|| {
@@ -111,7 +113,7 @@ async fn handle_cli_plugins_with_registry(
                     "Missing plugin name. Usage: hermes plugins install <name|url>".into(),
                 )
             })?;
-            println!("Installing plugin: {}...", plugin_name);
+            println!("Installing plugin: {}...", shown(&plugin_name));
 
             let is_git_url = plugin_name.starts_with("http://")
                 || plugin_name.starts_with("https://")
@@ -158,7 +160,7 @@ async fn handle_cli_plugins_with_registry(
                 if target.exists() {
                     println!(
                         "Plugin '{}' is already installed at {}",
-                        repo_name,
+                        shown(&repo_name),
                         target.display()
                     );
                     return Ok(());
@@ -168,7 +170,7 @@ async fn handle_cli_plugins_with_registry(
                     hermes_core::AgentError::Io(format!("Failed to create plugins dir: {}", e))
                 })?;
 
-                println!("  Cloning {} ...", plugin_name);
+                println!("  Cloning {} ...", shown(&plugin_name));
                 let staged =
                     match stage_plugin(&plugins_dir, &plugin_name, git_ref.as_deref()).await? {
                         Ok(staged) => staged,
@@ -228,9 +230,9 @@ async fn handle_cli_plugins_with_registry(
                 let commit = staged_commit(&staged.dir).await.ok();
                 place_plugin(&staged, &target)?;
                 println!("  ✓ Plugin installed successfully!");
-                println!("    Name:        {}", hermes_agent::plugin_provenance::shown(p_name));
-                println!("    Version:     {}", hermes_agent::plugin_provenance::shown(p_version));
-                println!("    Description: {}", hermes_agent::plugin_provenance::shown(p_desc));
+                println!("    Name:        {}", shown(p_name));
+                println!("    Version:     {}", shown(p_version));
+                println!("    Description: {}", shown(p_desc));
                 println!("    Path:        {}", target.display());
                 record_plugin_provenance(
                     &target,
@@ -250,7 +252,7 @@ async fn handle_cli_plugins_with_registry(
                 let repo_name = repo_path.rsplit('/').next().unwrap_or("unknown-plugin");
                 let target = plugins_dir.join(repo_name);
                 if target.exists() {
-                    println!("Plugin '{}' is already installed.", repo_name);
+                    println!("Plugin '{}' is already installed.", shown(&repo_name));
                     return Ok(());
                 }
 
@@ -313,9 +315,9 @@ async fn handle_cli_plugins_with_registry(
                 let commit = staged_commit(&staged.dir).await.ok();
                 place_plugin(&staged, &target)?;
                 println!("  ✓ Plugin installed successfully!");
-                println!("    Name:        {}", hermes_agent::plugin_provenance::shown(p_name));
-                println!("    Version:     {}", hermes_agent::plugin_provenance::shown(p_version));
-                println!("    Description: {}", hermes_agent::plugin_provenance::shown(p_desc));
+                println!("    Name:        {}", shown(p_name));
+                println!("    Version:     {}", shown(p_version));
+                println!("    Description: {}", shown(p_desc));
                 println!("    Path:        {}", target.display());
                 record_plugin_provenance(
                     &target,
@@ -328,11 +330,11 @@ async fn handle_cli_plugins_with_registry(
             } else {
                 let target = plugins_dir.join(&plugin_name);
                 if target.exists() {
-                    println!("Plugin '{}' is already installed.", plugin_name);
+                    println!("Plugin '{}' is already installed.", shown(&plugin_name));
                     return Ok(());
                 }
                 // Registry lookup
-                println!("  Looking up '{}' in plugin registry...", plugin_name);
+                println!("  Looking up '{}' in plugin registry...", shown(&plugin_name));
                 match reqwest::Client::new()
                     .get(format!("{registry_url}/{plugin_name}"))
                     .timeout(std::time::Duration::from_secs(10))
@@ -346,7 +348,7 @@ async fn handle_cli_plugins_with_registry(
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("latest");
                             let git_url = data.get("git_url").and_then(|v| v.as_str());
-                            println!("  Found {} v{}", plugin_name, version);
+                            println!("  Found {} v{}", shown(&plugin_name), shown(&version));
 
                             if let Some(url) = git_url {
                                 let Some(url) = installable(url) else {
@@ -386,7 +388,7 @@ async fn handle_cli_plugins_with_registry(
                                 }
                                 let commit = staged_commit(&staged.dir).await.ok();
                                 place_plugin(&staged, &target)?;
-                                println!("  ✓ Plugin '{}' v{} installed.", plugin_name, version);
+                                println!("  ✓ Plugin '{}' v{} installed.", shown(&plugin_name), shown(&version));
                                 record_plugin_provenance(
                                     &target,
                                     &plugin_name,
@@ -401,7 +403,7 @@ async fn handle_cli_plugins_with_registry(
                         }
                     }
                     _ => {
-                        println!("  Plugin '{}' not found in registry.", plugin_name);
+                        println!("  Plugin '{}' not found in registry.", shown(&plugin_name));
                         println!("  Try installing from a URL or GitHub repo instead:");
                         println!("    hermes plugins install https://github.com/user/repo");
                         println!("    hermes plugins install gh:user/repo");
@@ -421,9 +423,9 @@ async fn handle_cli_plugins_with_registry(
                 tokio::fs::remove_dir_all(&target).await.map_err(|e| {
                     hermes_core::AgentError::Io(format!("Failed to remove plugin: {}", e))
                 })?;
-                println!("Plugin '{}' removed.", plugin_name);
+                println!("Plugin '{}' removed.", shown(&plugin_name));
             } else {
-                println!("Plugin '{}' not found.", plugin_name);
+                println!("Plugin '{}' not found.", shown(&plugin_name));
             }
             let root = target.parent().unwrap_or(&plugins_dir);
             match hermes_agent::plugin_provenance::forget(
@@ -434,7 +436,8 @@ async fn handle_cli_plugins_with_registry(
                 Ok(0) => {}
                 Ok(count) => println!(
                     "  Dropped the provenance record of {} missing plugin(s) named '{}'.",
-                    count, plugin_name
+                    count,
+                    shown(&plugin_name)
                 ),
                 Err(error) => println!("  \u{26a0} Provenance record not changed: {}", error),
             }
@@ -468,7 +471,7 @@ async fn handle_cli_plugins_with_registry(
                     let manifest = path.join("plugin.yaml");
                     if manifest.exists() {
                         checked += 1;
-                        println!("  Checking updates for '{}'...", dir_name);
+                        println!("  Checking updates for '{}'...", shown(&dir_name));
 
                         let git_dir = path.join(".git");
                         if !git_dir.exists() {
@@ -510,7 +513,7 @@ async fn handle_cli_plugins_with_registry(
                             continue;
                         };
                         if let Some(git_ref) = entry.git_ref.as_deref() {
-                            println!("    Skipped: pinned at ref '{git_ref}'; reinstall it with another ref to change it.");
+                            println!("    Skipped: pinned at ref '{}'; reinstall it with another ref to change it.", shown(git_ref));
                             continue;
                         }
 
@@ -574,7 +577,7 @@ async fn handle_cli_plugins_with_registry(
             }
             if checked == 0 {
                 if let Some(n) = plugin_name {
-                    println!("Plugin '{}' not found.", n);
+                    println!("Plugin '{}' not found.", shown(&n));
                 } else {
                     println!("No plugins to update.");
                 }
@@ -591,7 +594,7 @@ async fn handle_cli_plugins_with_registry(
             let named = plugins_named(&plugin_name);
             let (name, target) = match named.as_slice() {
                 [] => {
-                    println!("Plugin '{}' not found.", plugin_name);
+                    println!("Plugin '{}' not found.", shown(&plugin_name));
                     return Ok(());
                 }
                 [(name, target)] => (name.clone(), target.clone()),
@@ -603,7 +606,7 @@ async fn handle_cli_plugins_with_registry(
                     return Err(hermes_core::AgentError::Config(format!(
                         "{} plugins are named '{}' ({}); rename one so the name picks one folder",
                         named.len(),
-                        plugin_name,
+                        shown(&plugin_name),
                         folders.join(", ")
                     )));
                 }
@@ -647,7 +650,7 @@ async fn handle_cli_plugins_with_registry(
                 .iter()
                 .find(|row| row.name.eq_ignore_ascii_case(&plugin_name))
             {
-                println!("Plugin: {}", row.name);
+                println!("Plugin: {}", shown(&row.name));
                 println!("Source: {}", row.source.label());
                 println!(
                     "Status: {}",
@@ -658,15 +661,15 @@ async fn handle_cli_plugins_with_registry(
                 } else {
                     row.version.as_str()
                 };
-                println!("Version: {}", version);
+                println!("Version: {}", shown(version));
                 if let Some(kind) = row.kind.as_deref().filter(|k| !k.trim().is_empty()) {
-                    println!("Kind: {}", kind);
+                    println!("Kind: {}", shown(kind));
                 }
                 if let Some(path) = row.path.as_deref() {
                     println!("Path: {}", path.display());
                 }
                 if !row.description.trim().is_empty() {
-                    println!("Description: {}", row.description.trim());
+                    println!("Description: {}", shown(row.description.trim()));
                 }
             }
             let target = resolve_local_plugin_path_by_name(&plugin_name)
@@ -678,25 +681,27 @@ async fn handle_cli_plugins_with_registry(
                 {
                     return Ok(());
                 }
-                println!("Plugin '{}' not found.", plugin_name);
+                println!("Plugin '{}' not found.", shown(&plugin_name));
                 return Ok(());
             }
             let manifest_path = target.join("plugin.yaml");
             if manifest_path.exists() {
                 let content = hermes_agent::plugin_provenance::read_text(&manifest_path)
                     .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
-                println!("Plugin: {}", plugin_name);
+                println!("Plugin: {}", shown(&plugin_name));
                 println!("Path:   {}", target.display());
                 let disabled = target.join(".disabled").exists();
                 println!("Status: {}", if disabled { "disabled" } else { "enabled" });
                 println!("\n--- plugin.yaml ---");
-                println!("{}", content);
+                for line in content.lines() {
+                    println!("{}", shown(line));
+                }
             } else {
-                println!("Plugin '{}' has no plugin.yaml manifest.", plugin_name);
+                println!("Plugin '{}' has no plugin.yaml manifest.", shown(&plugin_name));
             }
         }
         Some(other) => {
-            println!("Plugins action '{}' is not recognized.", other);
+            println!("Plugins action '{}' is not recognized.", shown(other));
             println!(
                 "Available: list, install, remove, enable, disable, update, inspect, record, verify"
             );

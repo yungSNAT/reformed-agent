@@ -11,9 +11,12 @@ const LITTER: &[&str] = &[".DS_Store", "Thumbs.db", "desktop.ini"];
 
 /// SHA-256 over a plugin folder's entries, independent of creation order,
 /// platform path separators and text line endings. A link anywhere in the
-/// tree is an error: what it leads to would not be in the fingerprint. See the
-/// plugin docs for the exact algorithm.
+/// tree, the folder itself included, is an error: what it leads to would not
+/// be in the fingerprint. See the plugin docs for the exact algorithm.
 pub fn fingerprint(plugin_dir: &Path) -> io::Result<String> {
+    if is_link(&std::fs::symlink_metadata(plugin_dir)?) {
+        return Err(linked(&format!("{:?}", plugin_dir.to_string_lossy())));
+    }
     let mut entries = Vec::new();
     collect(plugin_dir, "", &mut entries)?;
     // Relative paths are unique, so this orders by path bytes.
