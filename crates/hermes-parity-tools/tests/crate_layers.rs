@@ -119,3 +119,14 @@ fn a_missing_manifest_or_layer_file_is_an_error() {
     assert_eq!(code, Some(1), "{out}");
     assert!(out.contains("could not read"), "{out}");
 }
+
+#[test]
+fn a_missing_cargo_is_an_error() {
+    let output = Command::new(env!("CARGO_BIN_EXE_hermes-parity-tools"))
+        .arg("check-crate-layers")
+        .env("PATH", "")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("could not run cargo"));
+}
