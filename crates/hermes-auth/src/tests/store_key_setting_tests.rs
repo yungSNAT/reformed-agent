@@ -31,7 +31,7 @@ fn no_key_shows_in_notices_or_errors() {
             Err(err) => seen.push(format!("{err} {err:?}")),
         }
     }
-    std::fs::remove_file(store.with_extension("key")).unwrap();
+    let _ = std::fs::remove_file(store.with_extension("key"));
     let err = store_key::resolve(&store, None, false).err().unwrap();
     seen.push(format!("{err} {err:?}"));
 

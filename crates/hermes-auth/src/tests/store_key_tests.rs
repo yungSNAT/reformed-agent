@@ -370,7 +370,7 @@ fn a_sealed_store_without_its_key_file_gets_no_new_key() {
         .to_string();
 
     assert!(err.contains("tokens.key"), "{err}");
-    assert!(err.contains(SETTING), "{err}");
+    assert!(err.contains("move it back"), "{err}");
     assert_eq!(key_file(&store), None);
 }
 

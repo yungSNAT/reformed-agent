@@ -25,7 +25,6 @@ use crate::{
 pub(crate) const CREDENTIAL_STORE_ENV: &str = "HERMES_TOKEN_STORE_CREDENTIAL_STORE";
 
 /// The service name of every credential-store entry; each entry's account names its store.
-#[cfg(all(not(test), any(target_os = "macos", target_os = "windows")))]
 pub(crate) const ENTRY_SERVICE: &str = "reformed-agent token store";
 
 pub(crate) type StoreKey = [u8; TOKEN_STORE_KEY_BYTES];
@@ -50,7 +49,14 @@ pub(crate) struct OsKeyVault;
 /// so each update would ask for access: on macOS the credential store waits for the setting.
 /// Debug builds wait too, so test runs never write to the developer's real store.
 #[cfg(all(not(test), any(target_os = "macos", target_os = "windows")))]
-const OS_VAULT_ON_BY_DEFAULT: bool = cfg!(target_os = "windows") && !cfg!(debug_assertions);
+const OS_VAULT_ON_BY_DEFAULT: bool =
+    vault_on_by_default(cfg!(target_os = "windows"), cfg!(debug_assertions));
+
+/// The credential store is on when the setting is unset only on a Windows release build.
+#[cfg(any(test, target_os = "macos", target_os = "windows"))]
+pub(crate) const fn vault_on_by_default(windows: bool, debug_build: bool) -> bool {
+    windows && !debug_build
+}
 
 #[cfg(all(not(test), target_os = "macos"))]
 fn os_entry(entry: &str) -> keyring_core::Result<keyring_core::Entry> {
@@ -123,16 +129,14 @@ pub(crate) enum Notice {
     Migrated,
     /// The key is in the credential store, but its old key file could not be removed.
     KeyFileKept(String),
-    /// The credential store and the key file hold different keys; neither was changed.
+    /// The credential store and the key file held different keys; the one that opens the store
+    /// stayed and the other went.
     Conflict(KeySource),
     /// The key moved from the credential store into the key file, as the setting asks.
-    #[allow(dead_code)]
     MovedToKeyFile,
     /// The key could not be copied into the key file, so it stays in the credential store.
-    #[allow(dead_code)]
     MoveFailed(String),
     /// The key is in the key file, but its old credential-store entry could not be removed.
-    #[allow(dead_code)]
     EntryKept(String),
 }
 
@@ -158,10 +162,15 @@ pub(crate) async fn load(
         None => false,
     };
     if !in_use {
-        // The key file is the only place to look, and an existing one never changes: read it
-        // without writing or waiting for the lock, so a read-only folder still opens.
+        // The key file is where the key belongs, and an existing one with nothing in the
+        // credential store to move or clear never changes: read it without writing or waiting
+        // for the lock, so a read-only folder still opens.
         if let Some(key) = read_key_file(&store.with_extension("key"))? {
-            return Ok(key);
+            let entry = entry_name(store);
+            let left_behind = |vault: &Arc<dyn KeyVault>| matches!(vault.get(&entry), Ok(Some(_)));
+            if !vault.as_ref().is_some_and(left_behind) {
+                return Ok(key);
+            }
         }
     }
     let parent = store
@@ -213,10 +222,20 @@ pub(crate) fn report(notices: &[Notice], fallback_reported: &AtomicBool) {
                 %reason,
                 "the token store key is in the credential store, but its old key file could not be removed"
             ),
-            Notice::MovedToKeyFile | Notice::MoveFailed(_) | Notice::EntryKept(_) => {}
+            Notice::MovedToKeyFile => tracing::info!(
+                "moved the token store key from the credential store into its key file, as the setting asks"
+            ),
+            Notice::MoveFailed(reason) => tracing::warn!(
+                %reason,
+                "the token store key could not be moved into its key file, so it stays in the credential store"
+            ),
+            Notice::EntryKept(reason) => tracing::warn!(
+                %reason,
+                "the token store key is in its key file, but its old credential store entry could not be removed"
+            ),
             Notice::Conflict(source) => tracing::warn!(
                 opened_with = ?source,
-                "the credential store and the key file hold different token store keys; neither was changed"
+                "the credential store and the key file hold different token store keys; the one that opens the store was kept"
             ),
         }
     }
@@ -237,73 +256,165 @@ pub(crate) fn entry_name(store: &Path) -> String {
     })
 }
 
-/// Finds or creates the key for `store`. The caller holds the store's lock.
+/// Finds or creates the key for `store`, in the place the setting keeps it: the credential store
+/// when `in_use`, otherwise the key file. A key found in the other place moves here (written and
+/// read back before the old copy goes), so a key is never left in 2 places and 2 different keys
+/// never stay. A new key is made only when neither place holds one. The caller holds the
+/// store's lock.
 pub(crate) fn resolve(
     store: &Path,
     vault: Option<&dyn KeyVault>,
     in_use: bool,
 ) -> Result<ResolvedKey, AgentError> {
-    let vault = vault.filter(|_| in_use);
     let key_path = store.with_extension("key");
     let file_key = read_key_file(&key_path)?;
     let mut notices = Vec::new();
-    let Some(vault) = vault else {
-        let key = file_key_or_new(store, &key_path, file_key, &not_in_use())?;
-        return Ok(ResolvedKey { key, notices });
-    };
     let entry = entry_name(store);
-    let stored = vault.get(&entry).and_then(|value| {
-        value
-            .map(|raw| {
-                decode_store_key(raw.trim()).map_err(|_| {
-                    "the credential store's entry is not a token store key".to_string()
+    let stored = match vault {
+        Some(vault) => vault.get(&entry).and_then(|value| {
+            value
+                .map(|raw| {
+                    decode_store_key(raw.trim()).map_err(|_| {
+                        "the credential store's entry is not a token store key".to_string()
+                    })
                 })
-            })
-            .transpose()
-    });
-    let key = match (stored, file_key) {
-        (Err(reason), file_key) => {
+                .transpose()
+        }),
+        None => Ok(None),
+    };
+    let places = Places {
+        vault,
+        entry: &entry,
+        key_path: &key_path,
+        in_use,
+    };
+    let stored = match (stored, in_use) {
+        (Ok(stored), _) => stored,
+        // Not in use, the credential store is only looked at: what it says cannot stop the file.
+        (Err(_), false) => None,
+        (Err(reason), true) => {
             let key = file_key_or_new(store, &key_path, file_key, &unreadable(&reason))?;
             notices.push(Notice::Fallback(reason));
-            key
+            return Ok(ResolvedKey { key, notices });
         }
-        (Ok(Some(stored)), None) => stored,
-        (Ok(Some(stored)), Some(file)) if stored == file => {
-            // An earlier move stopped before removing the file.
-            remove_key_file(&key_path, &mut notices);
-            stored
+    };
+    let key = match (stored, file_key) {
+        (None, None) => {
+            refuse_if_sealed(store, &key_path, &no_key_anywhere(vault.is_some()))?;
+            let key: StoreKey = rand::random();
+            let mut in_file = !in_use;
+            if let (true, Some(vault)) = (in_use, vault) {
+                if let Err(reason) = store_and_confirm(vault, &entry, &key) {
+                    notices.push(Notice::Fallback(reason));
+                    in_file = true;
+                }
+            }
+            if in_file {
+                write_key_file(&key_path, &key)?;
+            }
+            return Ok(ResolvedKey { key, notices });
         }
-        (Ok(Some(stored)), Some(file)) => {
-            let (key, source) = pick_opening_key(store, stored, file)?;
+        (Some(stored), Some(file)) if stored != file => {
+            let (key, source) = places.pick_opening_key(store, stored, file)?;
             notices.push(Notice::Conflict(source));
             key
         }
-        (Ok(None), Some(file)) => {
-            match store_and_confirm(vault, &entry, &file) {
-                Ok(()) => {
-                    notices.push(Notice::Migrated);
-                    remove_key_file(&key_path, &mut notices);
-                }
-                Err(reason) => notices.push(Notice::Fallback(reason)),
-            }
-            file
-        }
-        (Ok(None), None) => {
-            refuse_if_sealed(
-                store,
-                &key_path,
-                "the credential store has no entry for this path either; if the folder was \
-                 moved or renamed, move it back",
-            )?;
-            let key: StoreKey = rand::random();
-            if let Err(reason) = store_and_confirm(vault, &entry, &key) {
-                notices.push(Notice::Fallback(reason));
-                write_key_file(&key_path, &key)?;
-            }
-            key
-        }
+        (Some(key), _) | (None, Some(key)) => key,
     };
+    places.settle(key, stored, file_key, &mut notices);
     Ok(ResolvedKey { key, notices })
+}
+
+/// Where a key can live, and which of the 2 places the setting uses.
+struct Places<'a> {
+    vault: Option<&'a dyn KeyVault>,
+    entry: &'a str,
+    key_path: &'a Path,
+    in_use: bool,
+}
+
+impl Places<'_> {
+    /// Leaves `key` in the place the setting uses and nowhere else. The other place held the same
+    /// key or a stale one. A copy that fails (or does not read back) changes nothing, so the
+    /// original stays where it was and the next open tries again.
+    fn settle(
+        &self,
+        key: StoreKey,
+        stored: Option<StoreKey>,
+        file: Option<StoreKey>,
+        notices: &mut Vec<Notice>,
+    ) {
+        let (here, there) = if self.in_use {
+            (stored, file)
+        } else {
+            (file, stored)
+        };
+        if here != Some(key) {
+            let copied = if self.in_use {
+                self.vault
+                    .map_or(Err("no credential store".to_string()), |vault| {
+                        store_and_confirm(vault, self.entry, &key)
+                    })
+                    .map_err(Notice::Fallback)
+            } else {
+                write_key_file(self.key_path, &key).map_err(|e| Notice::MoveFailed(e.to_string()))
+            };
+            if let Err(notice) = copied {
+                notices.push(notice);
+                return;
+            }
+            notices.push(if self.in_use {
+                Notice::Migrated
+            } else {
+                Notice::MovedToKeyFile
+            });
+        }
+        if there.is_none() {
+            return;
+        }
+        let removed = if self.in_use {
+            std::fs::remove_file(self.key_path).map_err(|e| Notice::KeyFileKept(e.to_string()))
+        } else {
+            self.vault
+                .map_or(Ok(()), |vault| vault.delete(self.entry))
+                .map_err(Notice::EntryKept)
+        };
+        if let Err(notice) = removed {
+            notices.push(notice);
+        }
+    }
+
+    /// With 2 different keys, the one that opens the sealed store. With nothing sealed to test
+    /// them on, the one in the place the setting uses.
+    fn pick_opening_key(
+        &self,
+        store: &Path,
+        stored: StoreKey,
+        file: StoreKey,
+    ) -> Result<(StoreKey, KeySource), AgentError> {
+        let Some(envelope) = sealed_envelope(store)? else {
+            return Ok(if self.in_use {
+                (stored, KeySource::CredentialStore)
+            } else {
+                (file, KeySource::KeyFile)
+            });
+        };
+        if decrypt_token_cache(&stored, &envelope).is_ok() {
+            Ok((stored, KeySource::CredentialStore))
+        } else if decrypt_token_cache(&file, &envelope).is_ok() {
+            Ok((file, KeySource::KeyFile))
+        } else {
+            let (store, key_path) = (store.display(), self.key_path.display());
+            Err(AgentError::AuthFailed(format!(
+                "the credential store entry {entry} and {key_path} hold different token store \
+                 keys, and neither opens {store}; nothing was changed. To keep the data, put back \
+                 a copy of {store} that one of them opens. To start again, delete {store} and \
+                 {key_path}, remove the credential store entry named {entry} under the service \
+                 '{ENTRY_SERVICE}', and sign in again",
+                entry = self.entry
+            )))
+        }
+    }
 }
 
 /// Saves `key` under `entry`, then reads it back: only an equal read-back counts as stored.
@@ -312,35 +423,6 @@ fn store_and_confirm(vault: &dyn KeyVault, entry: &str, key: &StoreKey) -> Resul
     match vault.get(entry)?.map(|raw| decode_store_key(raw.trim())) {
         Some(Ok(read)) if read == *key => Ok(()),
         _ => Err("the credential store did not return the key it was given".to_string()),
-    }
-}
-
-fn remove_key_file(key_path: &Path, notices: &mut Vec<Notice>) {
-    if let Err(e) = std::fs::remove_file(key_path) {
-        notices.push(Notice::KeyFileKept(e.to_string()));
-    }
-}
-
-/// With 2 different keys, the one that opens the sealed store; the credential store's when
-/// there is nothing sealed to test them on.
-fn pick_opening_key(
-    store: &Path,
-    stored: StoreKey,
-    file: StoreKey,
-) -> Result<(StoreKey, KeySource), AgentError> {
-    let Some(envelope) = sealed_envelope(store)? else {
-        return Ok((stored, KeySource::CredentialStore));
-    };
-    if decrypt_token_cache(&stored, &envelope).is_ok() {
-        Ok((stored, KeySource::CredentialStore))
-    } else if decrypt_token_cache(&file, &envelope).is_ok() {
-        Ok((file, KeySource::KeyFile))
-    } else {
-        Err(AgentError::AuthFailed(format!(
-            "the credential store and {} hold different token store keys, and neither opens {}",
-            store.with_extension("key").display(),
-            store.display()
-        )))
     }
 }
 
@@ -359,8 +441,13 @@ fn file_key_or_new(
     Ok(key)
 }
 
-fn not_in_use() -> String {
-    format!("if it was moved into the credential store, set {CREDENTIAL_STORE_ENV}=on")
+fn no_key_anywhere(has_credential_store: bool) -> String {
+    let places = if has_credential_store {
+        "the credential store has no entry for this path either"
+    } else {
+        "there is no key file"
+    };
+    format!("{places}; if the folder was moved or renamed, move it back")
 }
 
 fn unreadable(reason: &str) -> String {

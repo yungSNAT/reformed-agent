@@ -304,3 +304,17 @@ fn a_new_store_gets_its_key_in_the_place_the_setting_uses_and_nowhere_else() {
         assert_eq!(vault.value(&entry(&store)).is_some(), in_use);
     }
 }
+
+// 5. The shipped default is a function of the target and the profile, so each case is pinned.
+
+#[test]
+fn the_credential_store_is_on_by_default_only_for_a_windows_release_build() {
+    for (windows, debug_build, on) in [
+        (true, false, true),
+        (true, true, false),
+        (false, false, false),
+        (false, true, false),
+    ] {
+        assert_eq!(store_key::vault_on_by_default(windows, debug_build), on);
+    }
+}
