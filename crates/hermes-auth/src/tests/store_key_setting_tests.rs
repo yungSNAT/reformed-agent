@@ -202,6 +202,9 @@ async fn a_fallback_is_logged_once_and_no_key_is_logged() {
             Notice::Migrated,
             Notice::KeyFileKept("read-only folder".into()),
             Notice::Conflict(KeySource::KeyFile),
+            Notice::MovedToKeyFile,
+            Notice::MoveFailed("disk full".into()),
+            Notice::EntryKept("entry locked".into()),
         ],
         &AtomicBool::new(false),
     );
@@ -219,6 +222,15 @@ async fn a_fallback_is_logged_once_and_no_key_is_logged() {
         logged.contains("hold different token store keys"),
         "{logged}"
     );
+    for line in [
+        "into its key file, as the setting asks",
+        "disk full",
+        "could not be moved into its key file",
+        "entry locked",
+        "old credential store entry could not be removed",
+    ] {
+        assert!(logged.contains(line), "{line}: {logged}");
+    }
     assert_no_key(&logged, &[key(1)]);
 }
 
