@@ -429,3 +429,68 @@ fn git_checkout_ref_fails_for_missing_repo() {
         assert!(err.contains("deadbeef"));
     }
 }
+
+/// Real Git, not the mock: a ref is checked out as the commit that was fetched,
+/// even when the default tree holds a file named like the ref.
+#[cfg(unix)]
+#[test]
+fn git_checkout_ref_checks_out_the_fetched_commit_with_real_git() {
+    let tmp = tempfile::tempdir().unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(dir)
+            .env("HOME", tmp.path())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    let source = tmp.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    git(&source, &["init", "-q", "-b", "main"]);
+    std::fs::write(source.join("release"), "default\n").unwrap();
+    git(&source, &["add", "."]);
+    git(&source, &["commit", "-qm", "default"]);
+    git(&source, &["checkout", "-qb", "release"]);
+    git(&source, &["rm", "-qf", "release"]);
+    std::fs::write(source.join("notes"), "release\n").unwrap();
+    git(&source, &["add", "."]);
+    git(&source, &["commit", "-qm", "release"]);
+    git(&source, &["tag", "-a", "v1", "-m", "v1"]);
+    let released = git(&source, &["rev-parse", "release"]);
+    git(&source, &["checkout", "-q", "main"]);
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    for git_ref in ["release", "v1"] {
+        let clone = tmp.path().join(format!("clone-{git_ref}"));
+        git(
+            tmp.path(),
+            &[
+                "clone",
+                "-q",
+                "--depth",
+                "1",
+                "--",
+                &format!("file://{}", source.display()),
+                &clone.to_string_lossy(),
+            ],
+        );
+        rt.block_on(git_checkout_ref(&clone, git_ref)).unwrap();
+        assert_eq!(git(&clone, &["rev-parse", "HEAD"]), released, "{git_ref}");
+        assert!(clone.join("notes").is_file() && !clone.join("release").exists());
+    }
+    // A ref the source does not have fails at the fetch.
+    let clone = tmp.path().join("clone-missing");
+    git(
+        tmp.path(),
+        &["clone", "-q", "--depth", "1", "--", &format!("file://{}", source.display()), &clone.to_string_lossy()],
+    );
+    let error = rt.block_on(git_checkout_ref(&clone, "nosuchref")).unwrap_err();
+    assert!(error.starts_with("git fetch origin nosuchref"), "{error}");
+}
