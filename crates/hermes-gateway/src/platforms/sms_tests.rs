@@ -9,6 +9,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 const ACCOUNT: &str = "fixture-account";
 const FROM: &str = "+10000000000";
 const TO: &str = "+10000000001";
+/// Twilio's documented limit for GSM-7 text; the suite's long text is sized by it.
+const MAX_SMS_CHARS: usize = 1600;
 const MESSAGES_PATH: &str = "/2010-04-01/Accounts/fixture-account/Messages.json";
 
 fn fixture_adapter(server: &MockServer) -> SmsAdapter {

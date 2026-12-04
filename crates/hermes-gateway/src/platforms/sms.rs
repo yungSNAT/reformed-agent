@@ -14,8 +14,6 @@ use hermes_core::traits::{ParseMode, PlatformAdapter};
 use crate::adapter::{AdapterProxyConfig, BasePlatformAdapter};
 
 const TWILIO_API_BASE: &str = "https://api.twilio.com/2010-04-01";
-/// Twilio rejects a message body longer than this many characters.
-const MAX_SMS_CHARS: usize = 1600;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SmsConfig {
@@ -132,20 +130,7 @@ impl PlatformAdapter for SmsAdapter {
         text: &str,
         _parse_mode: Option<ParseMode>,
     ) -> Result<(), GatewayError> {
-        // Split at Twilio's limit; one empty body still goes out as one request.
-        let mut rest = text;
-        loop {
-            let end = rest
-                .char_indices()
-                .nth(MAX_SMS_CHARS)
-                .map_or(rest.len(), |(i, _)| i);
-            let (part, tail) = rest.split_at(end);
-            self.send_sms(chat_id, part).await?;
-            if tail.is_empty() {
-                return Ok(());
-            }
-            rest = tail;
-        }
+        self.send_sms(chat_id, text).await
     }
 
     async fn edit_message(
