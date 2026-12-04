@@ -24,6 +24,14 @@ fn message(message_id: &str, user: &str) -> Value {
     })
 }
 
+fn fixture_adapter() -> TelegramAdapter {
+    let config: TelegramConfig = serde_json::from_value(json!({
+        "token": Telegram::SECRET, "command_menu_enabled": false, "reactions": true
+    }))
+    .expect("fixture config");
+    TelegramAdapter::new(config).expect("fixture adapter")
+}
+
 impl Subject for Telegram {
     const PLATFORM: &'static str = "telegram";
     const CHAT: &'static str = "42";
@@ -48,12 +56,9 @@ impl Subject for Telegram {
     }
 
     fn adapter(base_url: &str) -> Box<dyn PlatformAdapter> {
-        let config: TelegramConfig = serde_json::from_value(json!({
-            "token": Self::SECRET, "command_menu_enabled": false, "reactions": true
-        }))
-        .expect("fixture config");
-        let mut adapter = TelegramAdapter::new(config).expect("fixture adapter");
-        adapter.api_base = base_url.to_string();
+        let mut adapter = fixture_adapter();
+        // As in production, the token is part of the request URL.
+        adapter.api_base = format!("{base_url}/bot{}", Self::SECRET);
         adapter.client = reqwest::Client::builder()
             .no_proxy()
             .build()
@@ -63,6 +68,7 @@ impl Subject for Telegram {
 
     fn ok_response(request: &Request) -> ResponseTemplate {
         let path = request.url.path();
+        let path = &path[path.rfind('/').unwrap_or(0)..];
         let result = if ["/sendMessage", "/sendPhoto", "/editMessageText"].contains(&path) {
             json!({"message_id": 7, "date": 0, "chat": {"id": 42, "type": "private"}})
         } else {
@@ -84,9 +90,28 @@ impl Subject for Telegram {
         let body: Value = request.body_json().ok()?;
         body.get("text")?.as_str().map(str::to_string)
     }
+
+    fn delivered_chat(request: &Request) -> Option<String> {
+        let body: Value = request.body_json().ok()?;
+        body.get("chat_id")?.as_str().map(str::to_string)
+    }
 }
 
 #[tokio::test]
 async fn telegram_meets_the_adapter_conformance_contract() {
     run::<Telegram>(&[]).await;
+}
+
+/// The trait cannot observe it, so check here that `stop` wakes the polling
+/// loop, which waits on this signal.
+#[tokio::test]
+async fn telegram_stop_signals_the_polling_loop() {
+    let adapter = fixture_adapter();
+    adapter.stop().await.unwrap();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        adapter.stop_signal.notified(),
+    )
+    .await
+    .expect("stop wakes the polling loop");
 }

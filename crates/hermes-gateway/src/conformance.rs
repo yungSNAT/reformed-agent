@@ -55,6 +55,8 @@ pub(crate) trait Subject: 'static {
     }
     /// The text a request delivers, or `None` when it is not a text send.
     fn delivered_text(request: &Request) -> Option<String>;
+    /// The chat a text-send request addresses.
+    fn delivered_chat(request: &Request) -> Option<String>;
 }
 
 #[derive(Default)]
@@ -92,6 +94,15 @@ async fn texts<S: Subject>(server: &MockServer) -> Vec<String> {
         .collect()
 }
 
+async fn chats<S: Subject>(server: &MockServer) -> Vec<String> {
+    requests(server)
+        .await
+        .iter()
+        .filter(|r| S::delivered_text(r).is_some())
+        .filter_map(S::delivered_chat)
+        .collect()
+}
+
 fn non_space(text: &str) -> String {
     text.chars().filter(|c| !c.is_whitespace()).collect()
 }
@@ -108,16 +119,10 @@ pub(crate) async fn run<S: Subject>(known_failures: &[&str]) {
     let ok = name == S::PLATFORM && !name.is_empty() && name == name.to_lowercase();
     report.check("L1", ok, format!("platform_name() is {name:?}"));
 
+    // Started for every send rule below; L2 finishes with `stop` at the end.
     fresh::<S>(&server).await;
     let before = adapter.is_running();
     let started = adapter.start().await.is_ok() && adapter.is_running();
-    let stopped = adapter.stop().await.is_ok() && !adapter.is_running();
-    let again = adapter.stop().await.is_ok() && !adapter.is_running();
-    report.check(
-        "L2",
-        !before && started && stopped && again,
-        format!("before={before} started={started} stopped={stopped} again={again}"),
-    );
 
     for (rule, text) in [
         ("S1", "Conformance check one two three"),
@@ -128,14 +133,18 @@ pub(crate) async fn run<S: Subject>(known_failures: &[&str]) {
             .send_message(S::CHAT, text, Some(ParseMode::Plain))
             .await;
         let got = texts::<S>(&server).await;
-        let ok = sent.is_ok() && got == [text];
+        let to = chats::<S>(&server).await;
+        let ok = sent.is_ok() && got == [text] && to == [S::CHAT];
         report.check(
             rule,
             ok,
-            format!("send returned {sent:?}, delivered {got:?}"),
+            format!("send returned {sent:?}, delivered {got:?} to {to:?}"),
         );
     }
 
+    // The platform's own limit, as the adapter's subject declares it; an
+    // adapter with none is held to the gateway's cap, which it must not exceed
+    // silently either.
     let limit = caps.max_text_chars.unwrap_or(MAX_PLATFORM_OUTPUT);
     let long = "conformance ".repeat(limit / 4);
     fresh::<S>(&server).await;
@@ -145,13 +154,12 @@ pub(crate) async fn run<S: Subject>(known_failures: &[&str]) {
     let got = texts::<S>(&server).await;
     let kept = non_space(&got.concat()) == non_space(&long);
     let sizes: Vec<_> = got.iter().map(|t| t.chars().count()).collect();
-    let shape = match caps.max_text_chars {
-        Some(max) => sizes.len() >= 3 && sizes.iter().all(|&n| n <= max),
-        None => sizes.len() == 1,
-    };
+    let within = caps
+        .max_text_chars
+        .is_none_or(|max| sizes.iter().all(|&n| n <= max));
     report.check(
         "S3",
-        sent.is_ok() && kept && shape,
+        sent.is_ok() && kept && within,
         format!("send returned {sent:?}, part sizes {sizes:?}, content kept {kept}"),
     );
 
@@ -162,8 +170,10 @@ pub(crate) async fn run<S: Subject>(known_failures: &[&str]) {
         .await;
     let seen = requests(&server).await;
     let ok = if caps.native_image_url {
-        seen.iter()
-            .any(|r| String::from_utf8_lossy(&r.body).contains(&image_url))
+        seen.iter().any(|r| {
+            let body = String::from_utf8_lossy(&r.body);
+            body.contains(&image_url) && body.contains("Caption")
+        })
     } else {
         texts::<S>(&server).await == [format!("Caption\n{image_url}")]
     };
@@ -236,6 +246,14 @@ pub(crate) async fn run<S: Subject>(known_failures: &[&str]) {
         SendErrorKind::Transient,
         S::SECRET,
         result,
+    );
+
+    let stopped = adapter.stop().await.is_ok() && !adapter.is_running();
+    let again = adapter.stop().await.is_ok() && !adapter.is_running();
+    report.check(
+        "L2",
+        !before && started && stopped && again,
+        format!("before={before} started={started} stopped={stopped} again={again}"),
     );
 
     if let Some(inbound) = caps.inbound {

@@ -1,4 +1,5 @@
 use super::*;
+use hermes_core::errors::SendErrorKind;
 use std::collections::BTreeMap;
 use std::time::Duration;
 use wiremock::matchers::{basic_auth, method, path};
@@ -131,15 +132,73 @@ async fn sms_and_mms_report_api_rejections_and_request_errors() {
     assert!(matches!(error, GatewayError::RateLimited { .. }));
     server.verify().await;
 
+    // A URL that cannot be built never reached the network.
     adapter.messages_url = "http://[".into();
     let error = adapter.send_message(TO, "Sample", None).await.unwrap_err();
     assert!(
-        matches!(error, GatewayError::ConnectionFailed(text) if text.starts_with("Twilio send failed:"))
+        matches!(error, GatewayError::SendFailed(text) if text.starts_with("Twilio send failed:"))
     );
     let error = adapter.send_file(TO, media, None).await.unwrap_err();
     assert!(
-        matches!(error, GatewayError::ConnectionFailed(text) if text.starts_with("Twilio MMS send failed:"))
+        matches!(error, GatewayError::SendFailed(text) if text.starts_with("Twilio MMS send failed:"))
     );
+}
+
+/// A server that reads the whole request and closes without replying, like a
+/// provider that accepted the message and then dropped the connection.
+async fn close_after_reading(marker: &'static str) -> String {
+    use tokio::io::AsyncReadExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buffer = vec![0u8; 65536];
+        let mut seen = Vec::new();
+        while !String::from_utf8_lossy(&seen).contains(marker) {
+            let read = socket.read(&mut buffer).await.unwrap();
+            assert_ne!(read, 0, "client closed before sending the body");
+            seen.extend_from_slice(&buffer[..read]);
+        }
+    });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn sms_failure_after_the_request_was_sent_is_not_marked_retryable() {
+    let mut adapter = fixture_adapter(&MockServer::start().await);
+    let media = "https://example.invalid/fixture.png";
+    adapter.messages_url = format!(
+        "{}{MESSAGES_PATH}",
+        close_after_reading("Body=Accepted").await
+    );
+    let error = adapter
+        .send_message(TO, "Accepted", None)
+        .await
+        .unwrap_err();
+    assert_eq!(error.send_error_kind(), SendErrorKind::Unknown);
+    assert!(matches!(error, GatewayError::SendFailed(_)));
+    assert!(!error.to_string().contains(ACCOUNT), "{error}");
+
+    adapter.messages_url = format!("{}{MESSAGES_PATH}", close_after_reading("Body=").await);
+    let error = adapter.send_file(TO, media, None).await.unwrap_err();
+    assert_eq!(error.send_error_kind(), SendErrorKind::Unknown);
+    assert!(!error.to_string().contains(ACCOUNT), "{error}");
+
+    // Nothing listens here, so nothing was sent and a retry is safe.
+    adapter.messages_url = format!("http://127.0.0.1:9{MESSAGES_PATH}");
+    let error = adapter
+        .send_message(TO, "Accepted", None)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, GatewayError::ConnectionFailed(_)));
+    assert_eq!(error.send_error_kind(), SendErrorKind::Transient);
+    assert!(!error.to_string().contains(ACCOUNT), "{error}");
+}
+
+fn form_field(request: &wiremock::Request, name: &str) -> Option<String> {
+    url::form_urlencoded::parse(&request.body)
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.into_owned())
 }
 
 /// SMS under the shared adapter conformance suite: an outbound-only REST
@@ -153,7 +212,7 @@ impl crate::conformance::Subject for Sms {
 
     fn capabilities() -> crate::conformance::Capabilities {
         crate::conformance::Capabilities {
-            max_text_chars: None,
+            max_text_chars: Some(1600),
             native_image_url: false,
             edits: false,
             deletes: false,
@@ -181,9 +240,11 @@ impl crate::conformance::Subject for Sms {
     }
 
     fn delivered_text(request: &wiremock::Request) -> Option<String> {
-        url::form_urlencoded::parse(&request.body)
-            .find(|(key, _)| key == "Body")
-            .map(|(_, value)| value.into_owned())
+        form_field(request, "Body")
+    }
+
+    fn delivered_chat(request: &wiremock::Request) -> Option<String> {
+        form_field(request, "To")
     }
 }
 
