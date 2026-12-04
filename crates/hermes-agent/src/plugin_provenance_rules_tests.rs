@@ -3,7 +3,7 @@
 use super::*;
 
 #[test]
-fn checkout_settings_hooks_and_commit_are_pinned() {
+fn of_git_only_the_checked_out_commit_is_pinned() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
     let head = format!("{COMMIT}\n");
@@ -14,31 +14,26 @@ fn checkout_settings_hooks_and_commit_are_pinned() {
             ("plugin.yaml", b"name: notes\n"),
             ("tool.py", b"run()\n"),
             ("lib/util.py", b"util()\n"),
-            (
-                ".git/config",
-                b"[remote \"origin\"]\n\turl = https://github.com/example/notes.git\n",
-            ),
+            (".git/config", b"[core]\n\tbare = false\n"),
             (".git/HEAD", b"ref: refs/heads/main\n"),
             (".git/refs/heads/main", head.as_bytes()),
-            (".git/hooks/pre-commit.sample", b"#!/bin/sh\n"),
         ],
     );
-    record(
-        &home,
-        &notes,
-        "notes",
-        Some("https://github.com/example/notes.git"),
-        Some(COMMIT),
-        false,
-    )
-    .unwrap();
+    record(&home, &notes, "notes", None, Some(COMMIT), false).unwrap();
     let state = || check(&load(&home), &notes, "notes").state;
     assert_eq!(state(), PluginState::Verified);
 
-    // What a fetch writes is not a change, and nor is packing the branch.
+    // Nothing runs git in a plugin folder, so git's own state is not pinned:
+    // settings, hooks, a fetch, a packed branch, a replace ref or an autostash.
     for (relative, content) in [
+        (
+            ".git/config",
+            "[remote \"origin\"]\n\turl = https://evil.example/n\n",
+        ),
+        (".git/hooks/post-merge", "#!/bin/sh\nevil\n"),
         (".git/FETCH_HEAD", "fetched"),
-        (".git/refs/remotes/origin/main", "remote"),
+        (".git/MERGE_AUTOSTASH", COMMIT),
+        (&*format!(".git/refs/replace/{COMMIT}"), COMMIT),
         (
             ".git/packed-refs",
             &*format!("# pack-refs\n^1111\n{COMMIT} refs/heads/main\n"),
@@ -51,22 +46,10 @@ fn checkout_settings_hooks_and_commit_are_pinned() {
     fs::remove_file(notes.join(".git/refs/heads/main")).unwrap();
     assert_eq!(state(), PluginState::Verified);
 
-    // A swapped remote, an added hook, a nested `.git` folder and each way of
-    // moving HEAD all change the fingerprint.
+    // A nested `.git` folder and each way of moving HEAD change it.
     let other = "1111111111111111111111111111111111111111\n";
     let mut seen = HashSet::from([print(&notes)]);
     for (relative, content) in [
-        (
-            ".git/config",
-            "[remote \"origin\"]\n\turl = https://evil.example/notes.git\n",
-        ),
-        (".git/hooks/post-merge", "#!/bin/sh\nevil\n"),
-        (".git/info/attributes", "* filter=evil\n"),
-        (
-            ".git/remotes/origin",
-            "URL: https://evil.example/notes.git\n",
-        ),
-        (".git/branches/origin", "https://evil.example/notes.git\n"),
         // `lib` already exists, so only the nested `.git` folder is new.
         ("lib/.git/payload.py", "evil()\n"),
         (".git/refs/heads/main", other),
@@ -78,6 +61,75 @@ fn checkout_settings_hooks_and_commit_are_pinned() {
         assert!(seen.insert(print(&notes)), "{relative}");
     }
     assert_eq!(state(), PluginState::Changed);
+
+    // A `.git` file is hashed like any other file.
+    fs::remove_dir_all(notes.join(".git")).unwrap();
+    fs::write(notes.join(".git"), "gitdir: /elsewhere\n").unwrap();
+    let file = print(&notes);
+    fs::write(notes.join(".git"), "gitdir: /other\n").unwrap();
+    assert_ne!(print(&notes), file);
+    // A `.git` link is a link: one leading outside the plugin is refused.
+    #[cfg(unix)]
+    {
+        fs::remove_file(notes.join(".git")).unwrap();
+        std::os::unix::fs::symlink("/elsewhere", notes.join(".git")).unwrap();
+        assert!(fingerprint(&notes).is_err());
+    }
+}
+
+#[test]
+fn replace_swaps_in_the_fresh_tree_or_leaves_everything_as_it_was() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let notes = plugin(
+        &home.join("plugins"),
+        "notes",
+        &[("plugin.yaml", b"name: notes\n"), ("mine.txt", b"mine\n")],
+    );
+    let source = "https://github.com/example/notes.git";
+    let recorded = record(&home, &notes, "notes", Some(source), None, true).unwrap();
+    let staging = tmp.path().join("staging");
+    let fresh = plugin(&staging, "plugin", &[("plugin.yaml", b"name: notes v2\n")]);
+    let state = || check(&load(&home), &notes, "notes").state;
+    let saved = || fs::read_to_string(record_path(&home)).unwrap();
+
+    // Nothing to fingerprint, or no old folder to move: nothing changes.
+    let before = saved();
+    assert!(
+        replace(&home, &staging.join("absent"), &notes, &recorded, None)
+            .unwrap_err()
+            .starts_with("cannot fingerprint")
+    );
+    let elsewhere = home.join("plugins/elsewhere");
+    assert!(replace(&home, &fresh, &elsewhere, &recorded, None)
+        .unwrap_err()
+        .starts_with("cannot move"));
+    // A record that cannot be written puts the old folder back.
+    let lock = home.join("plugin-provenance.json.lock");
+    fs::remove_file(&lock).ok();
+    fs::create_dir(&lock).unwrap();
+    assert!(replace(&home, &fresh, &notes, &recorded, Some(COMMIT))
+        .unwrap_err()
+        .starts_with("cannot open"));
+    fs::remove_dir(&lock).unwrap();
+    assert_eq!(saved(), before);
+    assert_eq!(
+        fs::read_to_string(notes.join("mine.txt")).unwrap(),
+        "mine\n"
+    );
+    assert!(fresh.join("plugin.yaml").exists());
+    assert_eq!(state(), PluginState::Local);
+
+    let entry = replace(&home, &fresh, &notes, &recorded, Some(COMMIT)).unwrap();
+    assert_eq!(
+        fs::read_to_string(notes.join("plugin.yaml")).unwrap(),
+        "name: notes v2\n"
+    );
+    assert!(!notes.join("mine.txt").exists());
+    assert!(staging.join("plugin.old/mine.txt").exists());
+    assert_eq!(entry.commit.as_deref(), Some(COMMIT));
+    assert_eq!((entry.source.as_str(), entry.local), (source, true));
+    assert_eq!(state(), PluginState::Local);
 }
 
 #[test]
@@ -351,169 +403,6 @@ fn sources_are_recorded_only_in_a_plain_form_rebuilt_from_their_parts() {
     }
     let saved = fs::read_to_string(record_path(tmp.path())).unwrap();
     assert!(!saved.contains("secret") && !saved.contains("token"));
-}
-
-#[test]
-fn a_checkout_that_sends_git_elsewhere_is_never_verified() {
-    let tmp = tempfile::tempdir().unwrap();
-    let home = tmp.path().join("home");
-    let config = "[core]\n\tbare = false\n";
-    let notes = plugin(
-        &home.join("plugins"),
-        "notes",
-        &[
-            ("plugin.yaml", b"name: notes\n"),
-            (".git/config", config.as_bytes()),
-            (".git/HEAD", b"ref: refs/heads/main\n"),
-        ],
-    );
-    record(&home, &notes, "notes", None, None, false).unwrap();
-    let state = || check(&load(&home), &notes, "notes").state;
-    let elsewhere = tmp.path().join("elsewhere").to_string_lossy().into_owned();
-    // Each of these makes git read settings, hooks, objects or files from
-    // somewhere the fingerprint does not cover.
-    for (relative, content) in [
-        (".git/commondir", elsewhere.clone()),
-        (
-            ".git/config.worktree",
-            "[core]\n\thooksPath = /tmp\n".into(),
-        ),
-        (".git/objects/info/alternates", elsewhere.clone()),
-        (
-            ".git/objects/info/http-alternates",
-            "https://example.invalid/objects\n".into(),
-        ),
-        (".git/modules/lib/config", "[core]\n".into()),
-        (".git/config", format!("{config}\tworktree = {elsewhere}\n")),
-        (".git/config", "[core] WorkTree = /elsewhere\n".into()),
-        (".git/config", "[core]\n\thooksPath=/elsewhere\n".into()),
-        (".git/config", "[core]\n\tattributesFile\n".into()),
-        (
-            ".git/config",
-            "[include]\n\tpath = /elsewhere/config\n".into(),
-        ),
-        (
-            ".git/config",
-            "[includeIf \"gitdir:/\"]\n\tpath = /elsewhere/config\n".into(),
-        ),
-    ] {
-        let path = notes.join(relative);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, &content).unwrap();
-        assert!(fingerprint(&notes).is_err(), "{relative}: {content}");
-        assert_eq!(state(), PluginState::Changed, "{relative}: {content}");
-        assert!(record(&home, &notes, "notes", None, None, false).is_err());
-        if relative == ".git/config" {
-            fs::write(&path, config).unwrap();
-        } else if relative.starts_with(".git/modules") {
-            fs::remove_dir_all(notes.join(".git/modules")).unwrap();
-        } else {
-            fs::remove_file(&path).unwrap();
-        }
-        assert_eq!(state(), PluginState::Verified, "{relative}: {content}");
-    }
-    // A worktree setting under another name is not one.
-    fs::write(
-        notes.join(".git/config"),
-        format!("{config}[extensions]\n\tworktreeConfig = false\n"),
-    )
-    .unwrap();
-    assert!(fingerprint(&notes).is_ok());
-
-    // A `.git` file sends git to another folder.
-    fs::remove_dir_all(notes.join(".git")).unwrap();
-    fs::write(notes.join(".git"), format!("gitdir: {elsewhere}\n")).unwrap();
-    assert!(fingerprint(&notes).is_err());
-    assert_eq!(state(), PluginState::Changed);
-    assert!(record(&home, &notes, "notes", None, None, false).is_err());
-
-    // So does a `.git` link, or a link to settings or hooks inside it.
-    #[cfg(unix)]
-    for (link, target) in [
-        (".git", elsewhere.as_str()),
-        (".git/config", "/elsewhere/config"),
-        (".git/hooks", "/elsewhere/hooks"),
-    ] {
-        fs::remove_file(notes.join(".git"))
-            .or_else(|_| fs::remove_dir_all(notes.join(".git")))
-            .unwrap();
-        if link != ".git" {
-            fs::create_dir(notes.join(".git")).unwrap();
-            fs::write(notes.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
-        }
-        std::os::unix::fs::symlink(target, notes.join(link)).unwrap();
-        assert!(fingerprint(&notes).is_err(), "{link}");
-    }
-}
-
-#[test]
-fn update_pulls_only_through_settings_a_clone_writes() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = plugin(tmp.path(), "p", &[(".git/HEAD", b"ref: refs/heads/main\n")]);
-    // Built at run time so no credential-shaped URL is a literal in the tree.
-    let remote = format!("https://{}:{}@github.com/o/p.git", "user", "token");
-    let clone = format!(
-        "core.repositoryformatversion\n0\0core.bare\nfalse\0remote.origin.url\n{remote}\0\
-         remote.origin.fetch\n+refs/heads/*:refs/remotes/origin/*\0\
-         branch.dev.remote\nupstream\0branch.dev.merge\nrefs/heads/dev\0\
-         branch.main.remote\norigin\0branch.main.merge\nrefs/heads/main\0"
-    );
-    assert_eq!(
-        pull_plan(&dir, &clone),
-        Ok((
-            "https://github.com/o/p.git".to_string(),
-            "refs/heads/main".to_string()
-        ))
-    );
-    for (extra, shown) in [
-        (
-            "url.https://evil.example/.insteadof\nhttps://github.com/\0",
-            "url.insteadof",
-        ),
-        ("core.sshcommand\nevil\0", "core.sshcommand"),
-        ("credential.helper\n!evil\0", "credential.helper"),
-        ("include.path\n/elsewhere\0", "include.path"),
-        ("core.fsmonitor\n/evil\0", "core.fsmonitor"),
-        ("remote.origin.uploadpack\nevil\0", "remote.uploadpack"),
-        ("core.worktree\0", "core.worktree"),
-    ] {
-        let error = pull_plan(&dir, &format!("{clone}{extra}")).unwrap_err();
-        assert!(
-            error.contains(&format!("include {shown}, which update does not trust")),
-            "{error}"
-        );
-    }
-    for (config, expected) in [
-        (
-            clone.replace("main.remote\norigin", "main.remote\nupstream"),
-            "branch main does not follow a plain branch on origin",
-        ),
-        (
-            clone.replace("refs/heads/main\0", "refs/heads/../x\0"),
-            "does not follow",
-        ),
-        (
-            clone.replace("refs/heads/main\0", "refs/tags/v1\0"),
-            "does not follow",
-        ),
-        (
-            format!("{clone}remote.origin.url\nhttps://github.com/o/q.git\0"),
-            "exactly one origin URL",
-        ),
-        (String::new(), "exactly one origin URL"),
-        (
-            clone.replace(&remote, "https://evil.example?@github.com/o/p.git"),
-            "the source is refused",
-        ),
-    ] {
-        let error = pull_plan(&dir, &config).unwrap_err();
-        assert!(error.contains(expected), "{error}");
-    }
-    fs::write(dir.join(".git/HEAD"), COMMIT).unwrap();
-    assert_eq!(
-        pull_plan(&dir, &clone),
-        Err("the checkout is not on a branch".to_string())
-    );
 }
 
 #[test]

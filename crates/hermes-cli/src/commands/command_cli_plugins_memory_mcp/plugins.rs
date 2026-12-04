@@ -538,17 +538,42 @@ fn scan_plugin_security(root: &std::path::Path) -> Vec<String> {
     out
 }
 
-/// Trimmed output of a successful git command in a plugin checkout; `None`
-/// outside a checkout, so a plugin inside another repository never reports it.
-async fn git_stdout(dir: &Path, args: &[&str]) -> Option<String> {
+/// Git for plugins: hooks, the file system monitor, external protocol helpers
+/// and submodules off whatever any config says, and no `GIT_*` variable from
+/// this process (in any letter case, as Windows reads them), so nothing in a
+/// checkout, a `.env` file or the environment can steer it.
+fn plugin_git() -> tokio::process::Command {
+    let mut git = tokio::process::Command::new("git");
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().to_ascii_uppercase().starts_with("GIT_") {
+            git.env_remove(name);
+        }
+    }
+    git.args([
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "protocol.ext.allow=never",
+        "-c",
+        "submodule.recurse=false",
+    ])
+    .suppress_windows_console();
+    git
+}
+
+/// The `origin` URL in a plugin checkout's own config file, read without
+/// running git in the checkout or following includes; `None` outside a
+/// checkout, so a plugin inside another repository never reports one.
+async fn checkout_remote(dir: &Path) -> Option<String> {
     if !dir.join(".git").exists() {
         return None;
     }
-    let output = tokio::process::Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .suppress_windows_console()
+    let output = plugin_git()
+        .args(["config", "--file"])
+        .arg(dir.join(".git").join("config"))
+        .args(["--no-includes", "--get", "remote.origin.url"])
         .output()
         .await
         .ok()?;
@@ -556,49 +581,126 @@ async fn git_stdout(dir: &Path, args: &[&str]) -> Option<String> {
     (output.status.success() && !text.is_empty()).then_some(text)
 }
 
-/// Record a plugin's source, its checked-out commit when `with_commit` (an
-/// install or update, whose files git just wrote) and its fingerprint, and say
-/// exactly what was pinned. A failure leaves the plugin installed and
-/// unrecorded, and says so.
-async fn record_plugin_provenance(
+/// `source` in its [`canonical_source`] spelling, or `None` after saying why
+/// it is refused.
+///
+/// [`canonical_source`]: hermes_agent::plugin_provenance::canonical_source
+fn installable(source: &str) -> Option<String> {
+    hermes_agent::plugin_provenance::canonical_source(source)
+        .map_err(|reason| println!("  \u{2717} Not installed: {reason}."))
+        .ok()
+}
+
+/// A plugin fetched into a new folder beside the plugins folder; the folder
+/// and anything left in it are removed when this is dropped.
+struct StagedPlugin {
+    _folder: tempfile::TempDir,
+    dir: PathBuf,
+}
+
+/// Clone `source` (a [`canonical_source`] spelling) into a new empty folder
+/// beside `plugins_dir`, on the same file system, and check out `git_ref`.
+/// Git never runs inside an existing plugin folder. The inner error is git's
+/// refusal, to print.
+///
+/// [`canonical_source`]: hermes_agent::plugin_provenance::canonical_source
+async fn stage_plugin(
+    plugins_dir: &Path,
+    source: &str,
+    git_ref: Option<&str>,
+) -> Result<Result<StagedPlugin, String>, AgentError> {
+    let parent = plugins_dir.parent().unwrap_or(plugins_dir);
+    let folder = tempfile::Builder::new()
+        .prefix(".plugin-fetch-")
+        .tempdir_in(parent)
+        .map_err(|e| AgentError::Io(format!("Failed to create a folder in {}: {e}", parent.display())))?;
+    let dir = folder.path().join("plugin");
+    let output = plugin_git()
+        .args(["clone", "--depth", "1", "--no-recurse-submodules", "--", source])
+        .arg(&dir)
+        .output()
+        .await
+        .map_err(|e| AgentError::Io(format!("git clone failed: {e}")))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Ok(Err(format!("git clone failed: {}", stderr.trim())));
+    }
+    if let Some(git_ref) = git_ref {
+        println!("  Checking out ref: {} ...", git_ref);
+        if let Err(e) = git_checkout_ref(&dir, git_ref).await {
+            return Ok(Err(e));
+        }
+    }
+    Ok(Ok(StagedPlugin {
+        _folder: folder,
+        dir,
+    }))
+}
+
+/// The commit a staged clone has checked out.
+async fn staged_commit(dir: &Path) -> Result<String, String> {
+    let output = plugin_git()
+        .arg("-C")
+        .arg(dir)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// Move a staged plugin to `target`, which must not exist.
+fn place_plugin(staged: &StagedPlugin, target: &Path) -> Result<(), AgentError> {
+    std::fs::rename(&staged.dir, target)
+        .map_err(|e| AgentError::Io(format!("Failed to move the plugin into {}: {e}", target.display())))
+}
+
+/// Record a plugin's source, commit and fingerprint, and say exactly what was
+/// pinned. A failure leaves the plugin installed and unrecorded, and says so.
+fn record_plugin_provenance(
     target: &Path,
     name: &str,
     source: Option<&str>,
     local: bool,
-    with_commit: bool,
+    commit: Option<&str>,
 ) {
-    let commit = if with_commit {
-        git_stdout(target, &["rev-parse", "HEAD"]).await
-    } else {
-        None
-    };
     let recorded = hermes_agent::plugin_provenance::record(
         &hermes_config::hermes_home(),
         target,
         name,
         source,
-        commit.as_deref(),
+        commit,
         local,
     );
     match recorded {
-        Ok(entry) => println!(
-            "  Provenance recorded for '{}': {}\n    folder:      {}\n    source:      {}\n    commit:      {}\n    fingerprint: {}",
-            name,
-            if entry.local { "local" } else { "verified" },
-            target.display(),
-            entry.source,
-            entry.commit.as_deref().unwrap_or("none"),
-            entry.fingerprint
-        ),
+        Ok(entry) => print_recorded(target, &entry),
         Err(error) => println!("  ⚠ Provenance not recorded: {}", error),
     }
 }
 
+fn print_recorded(target: &Path, entry: &hermes_agent::plugin_provenance::ProvenanceEntry) {
+    println!(
+        "  Provenance recorded for '{}': {}\n    folder:      {}\n    source:      {}\n    commit:      {}\n    fingerprint: {}",
+        entry.name,
+        if entry.local { "local" } else { "verified" },
+        target.display(),
+        entry.source,
+        entry.commit.as_deref().unwrap_or("none"),
+        entry.fingerprint
+    );
+}
+
 async fn git_checkout_ref(repo_dir: &std::path::Path, git_ref: &str) -> Result<(), String> {
-    let dir = repo_dir.to_string_lossy().to_string();
-    let fetch = tokio::process::Command::new("git")
-        .args(["-C", &dir, "fetch", "--depth", "1", "origin", git_ref])
-        .suppress_windows_console()
+    if git_ref.starts_with('-') {
+        return Err(format!("the ref {git_ref} starts with '-'"));
+    }
+    let fetch = plugin_git()
+        .arg("-C")
+        .arg(repo_dir)
+        .args(["fetch", "--depth", "1", "origin", git_ref])
         .output()
         .await
         .map_err(|e| e.to_string())?;
@@ -606,9 +708,10 @@ async fn git_checkout_ref(repo_dir: &std::path::Path, git_ref: &str) -> Result<(
         let err = String::from_utf8_lossy(&fetch.stderr);
         return Err(format!("git fetch origin {}: {}", git_ref, err.trim()));
     }
-    let co = tokio::process::Command::new("git")
-        .args(["-C", &dir, "checkout", git_ref])
-        .suppress_windows_console()
+    let co = plugin_git()
+        .arg("-C")
+        .arg(repo_dir)
+        .args(["checkout", git_ref])
         .output()
         .await
         .map_err(|e| e.to_string())?;

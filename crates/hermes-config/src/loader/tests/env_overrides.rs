@@ -638,6 +638,23 @@ fn a_variable_that_chooses_what_a_launch_runs_is_never_written() {
     }
 }
 
+/// The start-up-only switch is matched as each platform compares names, and
+/// the `.env` writer never writes it.
+#[test]
+fn the_start_up_only_switch_is_matched_in_any_case_where_names_ignore_it() {
+    let key = "HERMES_REQUIRE_RECORDED_PLUGINS";
+    for (name, windows, unix) in [
+        (key, true, true),
+        ("Hermes_Require_Recorded_Plugins", true, false),
+        ("HERMES_REQUIRE_RECORDED_PLUGINS_X", false, false),
+    ] {
+        assert_eq!(startup_only_on(name, true), windows, "{name}");
+        assert_eq!(startup_only_on(name, false), unix, "{name}");
+        assert_eq!(env_name_writable_on(name, true), !windows, "{name}");
+        assert_eq!(env_name_writable_on(name, false), !unix, "{name}");
+    }
+}
+
 #[test]
 fn dotenv_files_never_set_or_change_the_recorded_plugins_switch() {
     use tempfile::tempdir;
@@ -651,7 +668,7 @@ fn dotenv_files_never_set_or_change_the_recorded_plugins_switch() {
     // reads as the same variable.
     for spelling in [key, "Hermes_Require_Recorded_Plugins"] {
         let reset = |value: Option<&str>| {
-            // SAFETY: test process serializes env mutation via ENV_LOCK.
+            // SAFETY: test process serialises env mutation via ENV_LOCK.
             unsafe {
                 match value {
                     Some(value) => std::env::set_var(key, value),
@@ -690,7 +707,7 @@ fn dotenv_files_never_set_or_change_the_recorded_plugins_switch() {
             );
         }
     }
-    // SAFETY: test process serializes env mutation via ENV_LOCK.
+    // SAFETY: test process serialises env mutation via ENV_LOCK.
     unsafe {
         std::env::remove_var(key);
         std::env::remove_var(neighbour);

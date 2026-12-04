@@ -15,7 +15,7 @@ fn plugin_provenance_is_recorded_listed_and_enforced() {
             "    commit:      aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "    fingerprint: ",
             "provenance: verified; from https://github.com/example/coverage-prov.git",
-            "provenance: changed; from https://github.com/example/coverage-prov.git; files differ from the record, not loaded; review them, then run `hermes plugins record \"Mock fixture\"`",
+            "provenance: changed; from https://github.com/example/coverage-prov.git @ aaaaaaaa; files differ from the record, not loaded; review them, then run `hermes plugins record \"Mock fixture\"`",
             // Re-pinning shows the state it replaces.
             "  Previously: changed; from https://github.com/example/coverage-prov.git",
             "No recorded plugin has changed or gone missing.",
@@ -91,6 +91,13 @@ async fn exercise_provenance(root: &Path, home: &Path) {
     plugins("record", Some("Mock fixture")).await.unwrap();
     plugins("verify", None).await.unwrap();
 
+    // Removed by hand: missing until `remove` drops the record.
+    fs::remove_dir_all(&clone).unwrap();
+    plugins("list", None).await.unwrap();
+    assert_config_error(plugins("verify", None).await, "1 missing");
+    plugins("remove", Some("Mock fixture")).await.unwrap();
+    plugins("verify", None).await.unwrap();
+
     // Git is given the rebuilt source, and the record holds the same string.
     plugins("install", Some("https://GitHub.com/example/coverage-case.git"))
         .await
@@ -110,13 +117,6 @@ async fn exercise_provenance(root: &Path, home: &Path) {
     plugins("install", Some(token.as_str())).await.unwrap();
     assert!(!plugin_root.join("coverage-token").exists());
     assert!(!fs::read_to_string(root.join("git.log")).unwrap().contains("coverage-token"));
-
-    // Removed by hand: missing until `remove` drops the record.
-    fs::remove_dir_all(&clone).unwrap();
-    plugins("list", None).await.unwrap();
-    assert_config_error(plugins("verify", None).await, "1 missing");
-    plugins("remove", Some("Mock fixture")).await.unwrap();
-    plugins("verify", None).await.unwrap();
 
     // A plugin developed in place keeps loading after an edit.
     let dev = make("coverage-dev", "coverage-dev", false);

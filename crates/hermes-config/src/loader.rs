@@ -873,12 +873,26 @@ pub const STARTUP_ONLY_ENV: &[&str] = &[REQUIRE_RECORDED_PLUGINS_ENV];
 /// Makes plugin discovery load only recorded plugins whose files match.
 pub const REQUIRE_RECORDED_PLUGINS_ENV: &str = "HERMES_REQUIRE_RECORDED_PLUGINS";
 
-/// `.env` assignments in `contents`, without the [`STARTUP_ONLY_ENV`] keys.
+/// `.env` assignments in `contents`, without the [`STARTUP_ONLY_ENV`] keys in
+/// any letter case where variable names ignore it. Each dropped key is
+/// logged as a warning.
 fn dotenv_assignments(contents: &str) -> impl Iterator<Item = (&str, &str)> {
     contents
         .lines()
         .filter_map(dotenv_assignment)
-        .filter(|(key, _)| !STARTUP_ONLY_ENV.contains(key))
+        .filter(|(key, _)| {
+            let startup_only = startup_only_on(key, cfg!(windows));
+            if startup_only {
+                tracing::warn!("{key} in a .env file is ignored: only the environment Hermes starts with sets it");
+            }
+            !startup_only
+        })
+}
+
+/// Whether `key` names a [`STARTUP_ONLY_ENV`] switch, comparing as a platform
+/// whose variable names ignore case does when `ignores_case`.
+fn startup_only_on(key: &str, ignores_case: bool) -> bool {
+    STARTUP_ONLY_ENV.contains(&env_name_key_on(key, ignores_case).as_str())
 }
 
 fn load_dotenv_file(path: &Path, override_existing: bool) {

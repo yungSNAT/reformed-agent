@@ -945,7 +945,7 @@ Unified plugin management — general plugins, memory providers, and context eng
 |------------|-------------|
 | *(none)* | Composite interactive UI — general plugin toggles + provider plugin configuration. |
 | `install <identifier> [--force]` | Install a plugin from a Git URL or `owner/repo`. |
-| `update <name>` | Pull latest changes for a `verified` or `local` plugin from its recorded source, with hooks off, and record the new commit. Unrecorded and `local-edited` plugins, and checkouts with Git settings a clone does not write, are refused. |
+| `update <name>` | Clone a `verified` plugin's recorded source afresh into a new folder, check it and swap it in place of the old folder, then record the new commit. Git never runs in the plugin's own folder. Files in the folder that are not part of the repository are not kept. Unrecorded, `changed`, `local` and `local-edited` plugins, and plugins recorded from a folder, are refused. |
 | `remove <name>` (aliases: `rm`, `uninstall`) | Remove an installed plugin, and drop the provenance entry of a recorded plugin of that name whose folder is gone. |
 | `enable <name>` | Enable a disabled plugin. |
 | `disable <name>` | Disable a plugin without removing it. |

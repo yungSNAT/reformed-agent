@@ -116,6 +116,9 @@ async fn handle_cli_plugins_with_registry(
                 || plugin_name.starts_with("git@");
 
             if is_git_url {
+                let Some(plugin_name) = installable(&plugin_name) else {
+                    return Ok(());
+                };
                 if !plugin_git_host_allowed(&plugin_name, allow_untrusted_git_host) {
                     println!(
                         "  ✗ Git host is not on the default allow-list (github.com, gitlab.com, codeberg.org, …)."
@@ -164,40 +167,19 @@ async fn handle_cli_plugins_with_registry(
                 })?;
 
                 println!("  Cloning {} ...", plugin_name);
-                let output = tokio::process::Command::new("git")
-                    .args([
-                        "clone",
-                        "--depth",
-                        "1",
-                        &plugin_name,
-                        &target.to_string_lossy(),
-                    ])
-                    .suppress_windows_console()
-                    .output()
-                    .await
-                    .map_err(|e| hermes_core::AgentError::Io(format!("git clone failed: {}", e)))?;
-
-                if !output.status.success() {
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    println!("  ✗ git clone failed: {}", stderr.trim());
-                    return Ok(());
-                }
-
-                if let Some(gr) = git_ref.as_deref() {
-                    println!("  Checking out ref: {} ...", gr);
-                    if let Err(e) = git_checkout_ref(&target, gr).await {
-                        println!("  ✗ {}", e);
-                        let _ = tokio::fs::remove_dir_all(&target).await;
-                        return Ok(());
-                    }
-                }
+                let staged =
+                    match stage_plugin(&plugins_dir, &plugin_name, git_ref.as_deref()).await? {
+                        Ok(staged) => staged,
+                        Err(e) => {
+                            println!("  ✗ {}", e);
+                            return Ok(());
+                        }
+                    };
 
                 // Verify plugin.yaml exists
-                let manifest_path = target.join("plugin.yaml");
+                let manifest_path = staged.dir.join("plugin.yaml");
                 if !manifest_path.exists() {
                     println!("  ✗ No plugin.yaml found in cloned repository.");
-                    println!("    Removing {}...", target.display());
-                    let _ = tokio::fs::remove_dir_all(&target).await;
                     return Ok(());
                 }
 
@@ -222,7 +204,7 @@ async fn handle_cli_plugins_with_registry(
                     .unwrap_or("");
 
                 // Security scan of cloned files
-                let (suspicious, hard_block) = inspect_plugin_install(&target);
+                let (suspicious, hard_block) = inspect_plugin_install(&staged.dir);
                 if hard_block && !allow_untrusted_git_host {
                     println!("\n  ✗ High-risk install patterns detected — clone removed.");
                     for warning in &suspicious {
@@ -231,7 +213,6 @@ async fn handle_cli_plugins_with_registry(
                     println!(
                         "\n  If you reviewed the code manually, re-run with --allow-untrusted-git-host."
                     );
-                    let _ = tokio::fs::remove_dir_all(&target).await;
                     return Ok(());
                 }
                 if !suspicious.is_empty() {
@@ -242,16 +223,27 @@ async fn handle_cli_plugins_with_registry(
                     println!("\n  Review the warnings above before enabling this plugin.");
                 }
 
+                let commit = staged_commit(&staged.dir).await.ok();
+                place_plugin(&staged, &target)?;
                 println!("  ✓ Plugin installed successfully!");
                 println!("    Name:        {}", p_name);
                 println!("    Version:     {}", p_version);
                 println!("    Description: {}", p_desc);
                 println!("    Path:        {}", target.display());
-                record_plugin_provenance(&target, p_name, Some(&plugin_name), false, true).await;
+                record_plugin_provenance(
+                    &target,
+                    p_name,
+                    Some(&plugin_name),
+                    false,
+                    commit.as_deref(),
+                );
             } else if plugin_name.starts_with("gh:") || plugin_name.contains('/') {
                 // Convert gh:user/repo or user/repo to a GitHub HTTPS URL
                 let repo_path = plugin_name.trim_start_matches("gh:");
-                let git_url = format!("https://github.com/{}.git", repo_path);
+                let Some(git_url) = installable(&format!("https://github.com/{}.git", repo_path))
+                else {
+                    return Ok(());
+                };
                 let repo_name = repo_path.rsplit('/').next().unwrap_or("unknown-plugin");
                 let target = plugins_dir.join(repo_name);
                 if target.exists() {
@@ -264,32 +256,17 @@ async fn handle_cli_plugins_with_registry(
                 })?;
 
                 println!("  Cloning from GitHub: {}", git_url);
-                let output = tokio::process::Command::new("git")
-                    .args(["clone", "--depth", "1", &git_url, &target.to_string_lossy()])
-                    .suppress_windows_console()
-                    .output()
-                    .await
-                    .map_err(|e| hermes_core::AgentError::Io(format!("git clone failed: {}", e)))?;
-
-                if !output.status.success() {
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    println!("  ✗ git clone failed: {}", stderr.trim());
-                    return Ok(());
-                }
-
-                if let Some(gr) = git_ref.as_deref() {
-                    println!("  Checking out ref: {} ...", gr);
-                    if let Err(e) = git_checkout_ref(&target, gr).await {
+                let staged = match stage_plugin(&plugins_dir, &git_url, git_ref.as_deref()).await? {
+                    Ok(staged) => staged,
+                    Err(e) => {
                         println!("  ✗ {}", e);
-                        let _ = tokio::fs::remove_dir_all(&target).await;
                         return Ok(());
                     }
-                }
+                };
 
-                let manifest_path = target.join("plugin.yaml");
+                let manifest_path = staged.dir.join("plugin.yaml");
                 if !manifest_path.exists() {
                     println!("  ✗ No plugin.yaml found in cloned repository.");
-                    let _ = tokio::fs::remove_dir_all(&target).await;
                     return Ok(());
                 }
 
@@ -312,7 +289,7 @@ async fn handle_cli_plugins_with_registry(
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
 
-                let (suspicious, hard_block) = inspect_plugin_install(&target);
+                let (suspicious, hard_block) = inspect_plugin_install(&staged.dir);
                 if hard_block && !allow_untrusted_git_host {
                     println!("\n  ✗ High-risk install patterns detected — clone removed.");
                     for warning in &suspicious {
@@ -321,7 +298,6 @@ async fn handle_cli_plugins_with_registry(
                     println!(
                         "\n  If you reviewed the code manually, re-run with --allow-untrusted-git-host."
                     );
-                    let _ = tokio::fs::remove_dir_all(&target).await;
                     return Ok(());
                 }
                 if !suspicious.is_empty() {
@@ -331,12 +307,14 @@ async fn handle_cli_plugins_with_registry(
                     }
                 }
 
+                let commit = staged_commit(&staged.dir).await.ok();
+                place_plugin(&staged, &target)?;
                 println!("  ✓ Plugin installed successfully!");
                 println!("    Name:        {}", p_name);
                 println!("    Version:     {}", p_version);
                 println!("    Description: {}", p_desc);
                 println!("    Path:        {}", target.display());
-                record_plugin_provenance(&target, p_name, Some(&git_url), false, true).await;
+                record_plugin_provenance(&target, p_name, Some(&git_url), false, commit.as_deref());
             } else {
                 let target = plugins_dir.join(&plugin_name);
                 if target.exists() {
@@ -361,7 +339,10 @@ async fn handle_cli_plugins_with_registry(
                             println!("  Found {} v{}", plugin_name, version);
 
                             if let Some(url) = git_url {
-                                if !plugin_git_host_allowed(url, allow_untrusted_git_host) {
+                                let Some(url) = installable(url) else {
+                                    return Ok(());
+                                };
+                                if !plugin_git_host_allowed(&url, allow_untrusted_git_host) {
                                     println!("  ✗ Registry git_url host is not allow-listed. Use --allow-untrusted-git-host or HERMES_PLUGIN_GIT_EXTRA_HOSTS.");
                                     return Ok(());
                                 }
@@ -369,55 +350,40 @@ async fn handle_cli_plugins_with_registry(
                                     .await
                                     .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
 
-                                let output = tokio::process::Command::new("git")
-                                    .args(["clone", "--depth", "1", url, &target.to_string_lossy()])
-                                    .suppress_windows_console()
-                                    .output()
-                                    .await
-                                    .map_err(|e| {
-                                        hermes_core::AgentError::Io(format!(
-                                            "git clone failed: {}",
-                                            e
-                                        ))
-                                    })?;
-
-                                if output.status.success() {
-                                    if let Some(gr) = git_ref.as_deref() {
-                                        println!("  Checking out ref: {} ...", gr);
-                                        if let Err(e) = git_checkout_ref(&target, gr).await {
-                                            println!("  ✗ {}", e);
-                                            let _ = tokio::fs::remove_dir_all(&target).await;
-                                            return Ok(());
-                                        }
-                                    }
-                                    let (suspicious, hard_block) = inspect_plugin_install(&target);
-                                    if hard_block && !allow_untrusted_git_host {
-                                        println!("  ✗ High-risk patterns — removed clone.");
-                                        let _ = tokio::fs::remove_dir_all(&target).await;
+                                let staged = match stage_plugin(
+                                    &plugins_dir,
+                                    &url,
+                                    git_ref.as_deref(),
+                                )
+                                .await?
+                                {
+                                    Ok(staged) => staged,
+                                    Err(e) => {
+                                        println!("  ✗ {}", e);
                                         return Ok(());
                                     }
-                                    if !suspicious.is_empty() {
-                                        println!("  ⚠ Security warnings: {}", suspicious.len());
-                                        for w in &suspicious {
-                                            println!("    - {}", w);
-                                        }
-                                    }
-                                    println!(
-                                        "  ✓ Plugin '{}' v{} installed.",
-                                        plugin_name, version
-                                    );
-                                    record_plugin_provenance(
-                                        &target,
-                                        &plugin_name,
-                                        Some(url),
-                                        false,
-                                        true,
-                                    )
-                                    .await;
-                                } else {
-                                    let stderr = String::from_utf8_lossy(&output.stderr);
-                                    println!("  ✗ Clone failed: {}", stderr.trim());
+                                };
+                                let (suspicious, hard_block) = inspect_plugin_install(&staged.dir);
+                                if hard_block && !allow_untrusted_git_host {
+                                    println!("  ✗ High-risk patterns — removed clone.");
+                                    return Ok(());
                                 }
+                                if !suspicious.is_empty() {
+                                    println!("  ⚠ Security warnings: {}", suspicious.len());
+                                    for w in &suspicious {
+                                        println!("    - {}", w);
+                                    }
+                                }
+                                let commit = staged_commit(&staged.dir).await.ok();
+                                place_plugin(&staged, &target)?;
+                                println!("  ✓ Plugin '{}' v{} installed.", plugin_name, version);
+                                record_plugin_provenance(
+                                    &target,
+                                    &plugin_name,
+                                    Some(&url),
+                                    false,
+                                    commit.as_deref(),
+                                );
                             } else {
                                 println!("  No git_url in registry response. Cannot install.");
                             }
@@ -463,18 +429,9 @@ async fn handle_cli_plugins_with_registry(
             }
         }
         Some("update") => {
-            // Git settings for a pull: no hooks, no file system monitor and
-            // no external protocol helpers, whatever any config says.
-            const UPDATE_GIT_SETTINGS: [&str; 6] = [
-                "-c",
-                "core.hooksPath=/dev/null",
-                "-c",
-                "core.fsmonitor=false",
-                "-c",
-                "protocol.ext.allow=never",
-            ];
             let plugin_name = name.as_deref();
-            let record = hermes_agent::plugin_provenance::load(&hermes_config::hermes_home());
+            let hermes_home = hermes_config::hermes_home();
+            let record = hermes_agent::plugin_provenance::load(&hermes_home);
             let mut checked = 0u32;
             let mut updated = 0u32;
             if !plugins_dir.exists() {
@@ -508,124 +465,88 @@ async fn handle_cli_plugins_with_registry(
                             continue;
                         }
                         // Only a recorded plugin whose files match the record is
-                        // updated: pulling over anything else would record it.
+                        // replaced, and never one developed in place.
                         let prior =
                             hermes_agent::plugin_provenance::check(&record, &path, &dir_name);
-                        let matches = matches!(
-                            prior.state,
-                            hermes_agent::plugin_provenance::PluginState::Verified
-                                | hermes_agent::plugin_provenance::PluginState::Local
-                        );
-                        let (Some(entry), true) = (prior.entry.clone(), matches) else {
-                            println!("    Skipped: {}.", prior.describe(&dir_name));
-                            continue;
+                        let entry = match (&prior.state, &prior.entry) {
+                            (hermes_agent::plugin_provenance::PluginState::Verified, Some(entry)) => {
+                                entry.clone()
+                            }
+                            (hermes_agent::plugin_provenance::PluginState::Local, _) => {
+                                println!(
+                                    "    Skipped: {}; developed in place: update it with git, then run `hermes plugins record {} --local`.",
+                                    prior.describe(&dir_name),
+                                    dir_name
+                                );
+                                continue;
+                            }
+                            _ => {
+                                println!("    Skipped: {}.", prior.describe(&dir_name));
+                                continue;
+                            }
                         };
+                        if Path::new(&entry.source).is_absolute() {
+                            println!("    Skipped: recorded from its folder, not from a repository; reinstall it from its repository to update it.");
+                            continue;
+                        }
 
-                        let path_s = path.to_string_lossy().to_string();
-                        let before = tokio::process::Command::new("git")
-                            .args(["-C", &path_s, "rev-parse", "HEAD"])
-                            .suppress_windows_console()
-                            .output()
-                            .await
-                            .map_err(|e| {
-                                hermes_core::AgentError::Io(format!(
-                                    "git rev-parse failed for {}: {}",
-                                    dir_name, e
-                                ))
-                            })?;
-                        if !before.status.success() {
-                            let stderr = String::from_utf8_lossy(&before.stderr);
+                        // A fresh clone of the recorded source, made beside the
+                        // plugins folder: git never runs in the plugin's folder.
+                        let fail = |why: String| {
                             println!(
-                                "    Skipped: cannot read current revision ({})",
-                                stderr.trim()
-                            );
+                                "    Update failed: {why}; the plugin and its record are unchanged."
+                            )
+                        };
+                        let staged = match stage_plugin(&plugins_dir, &entry.source, None).await? {
+                            Ok(staged) => staged,
+                            Err(why) => {
+                                fail(why);
+                                continue;
+                            }
+                        };
+                        if !staged.dir.join("plugin.yaml").is_file() {
+                            fail("the fetched tree has no plugin.yaml".into());
                             continue;
                         }
-                        let before_sha = String::from_utf8_lossy(&before.stdout).trim().to_string();
-
-                        // Pull only from the recorded source, through settings a
-                        // clone writes, with nothing in the checkout able to run.
-                        let settings =
-                            git_stdout(&path, &["config", "--local", "--no-includes", "--list", "-z"])
-                                .await
-                                .unwrap_or_default();
-                        let (remote, merge) =
-                            match hermes_agent::plugin_provenance::pull_plan(&path, &settings) {
-                                Ok(plan) => plan,
-                                Err(reason) => {
-                                    println!(
-                                        "    Skipped: {reason}; reinstall the plugin to update it."
-                                    );
-                                    continue;
-                                }
-                            };
-                        if remote != entry.source {
-                            println!(
-                                "    Skipped: the checkout's remote ({}) is not the recorded source ({}).",
-                                remote, entry.source
-                            );
+                        let (warnings, hard_block) = inspect_plugin_install(&staged.dir);
+                        for warning in &warnings {
+                            println!("    \u{26a0} {}", warning);
+                        }
+                        if hard_block && !allow_untrusted_git_host {
+                            fail("high-risk install patterns in the fetched tree; review them, then re-run with --allow-untrusted-git-host".into());
                             continue;
                         }
-
-                        let pull = tokio::process::Command::new("git")
-                            .args(["-C", &path_s])
-                            .args(UPDATE_GIT_SETTINGS)
-                            .args(["pull", "--ff-only", "--no-recurse-submodules"])
-                            .args([&entry.source, &merge])
-                            .suppress_windows_console()
-                            .output()
-                            .await
-                            .map_err(|e| {
-                                hermes_core::AgentError::Io(format!(
-                                    "git pull failed for {}: {}",
-                                    dir_name, e
-                                ))
-                            })?;
-
-                        if !pull.status.success() {
-                            let stderr = String::from_utf8_lossy(&pull.stderr);
-                            println!("    Update failed: {}", stderr.trim());
+                        let commit = match staged_commit(&staged.dir).await {
+                            Ok(commit) => commit,
+                            Err(why) => {
+                                fail(format!("cannot read the fetched revision ({why})"));
+                                continue;
+                            }
+                        };
+                        if entry.commit.as_deref() == Some(commit.as_str()) {
+                            println!("    Up to date ({})", short_sha(&commit));
                             continue;
                         }
-
-                        let after = tokio::process::Command::new("git")
-                            .args(["-C", &path_s, "rev-parse", "HEAD"])
-                            .suppress_windows_console()
-                            .output()
-                            .await
-                            .map_err(|e| {
-                                hermes_core::AgentError::Io(format!(
-                                    "git rev-parse failed for {} after update: {}",
-                                    dir_name, e
-                                ))
-                            })?;
-                        if !after.status.success() {
-                            let stderr = String::from_utf8_lossy(&after.stderr);
-                            println!(
-                                "    Updated but could not read final revision ({})",
-                                stderr.trim()
-                            );
-                            continue;
-                        }
-                        let after_sha = String::from_utf8_lossy(&after.stdout).trim().to_string();
-                        record_plugin_provenance(
+                        match hermes_agent::plugin_provenance::replace(
+                            &hermes_home,
+                            &staged.dir,
                             &path,
-                            &entry.name,
-                            Some(&entry.source),
-                            entry.local,
-                            true,
-                        )
-                        .await;
-
-                        if before_sha == after_sha {
-                            println!("    Up to date ({})", short_sha(&after_sha));
-                        } else {
-                            updated += 1;
-                            println!(
-                                "    Updated: {} -> {}",
-                                short_sha(&before_sha),
-                                short_sha(&after_sha)
-                            );
+                            &entry,
+                            Some(&commit),
+                        ) {
+                            Ok(recorded) => {
+                                updated += 1;
+                                println!(
+                                    "    Updated: {} -> {}",
+                                    entry
+                                        .commit
+                                        .as_deref()
+                                        .map_or_else(|| "none".to_string(), short_sha),
+                                    short_sha(&commit)
+                                );
+                                print_recorded(&path, &recorded);
+                            }
+                            Err(why) => fail(why),
                         }
                     }
                 }
@@ -675,19 +596,12 @@ async fn handle_cli_plugins_with_registry(
             let previous = prior.entry.map(|entry| entry.source);
             // The checkout's remote names the source; without one the recorded
             // source stays.
-            let remote = git_stdout(&target, &["config", "--get", "remote.origin.url"]).await;
+            let remote = checkout_remote(&target).await;
             let source = match remote
                 .as_deref()
-                .map(hermes_agent::plugin_provenance::without_credentials)
+                .map(hermes_agent::plugin_provenance::canonical_source)
             {
-                Some(Ok(url)) if hermes_agent::plugin_provenance::accepted_source(&url) => Some(url),
-                Some(Ok(url)) => {
-                    println!(
-                        "  Remote {} is not a form the record accepts; recording the folder as the source.",
-                        url
-                    );
-                    None
-                }
+                Some(Ok(url)) => Some(url),
                 Some(Err(reason)) => {
                     println!("  The checkout's remote is not recorded ({reason}); recording the folder as the source.");
                     None
@@ -699,7 +613,7 @@ async fn handle_cli_plugins_with_registry(
                     println!("  Source changed from {old} to {new}");
                 }
             }
-            record_plugin_provenance(&target, &name, source.as_deref(), local, false).await;
+            record_plugin_provenance(&target, &name, source.as_deref(), local, None);
         }
         Some("inspect") | Some("info") => {
             let plugin_name = name.ok_or_else(|| {

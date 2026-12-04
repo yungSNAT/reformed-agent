@@ -470,6 +470,7 @@ fn env_name_writable_on(key: &str, ignores_case: bool) -> bool {
     is_env_name(key)
         && !ENV_WRITE_DENY_PREFIXES.iter().any(|p| policy.starts_with(p))
         && !ENV_WRITE_DENYLIST.contains(&policy.as_str())
+        && !startup_only_on(key, ignores_case)
 }
 
 /// Sets `key` to `value` in the `.env` file at `path`, or removes it when `value` is `None`, as
