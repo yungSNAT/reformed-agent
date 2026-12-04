@@ -310,7 +310,12 @@ pub(crate) fn resolve_with(
     let stored = match (stored, in_use) {
         (Ok(stored), _) => stored,
         // Not in use, the credential store is only looked at: what it says cannot stop the file.
-        (Err(_), false) => None,
+        (Err(reason), false) => {
+            if file_key.is_none() {
+                refuse_if_sealed(store, &key_path, &unreadable(&reason))?;
+            }
+            None
+        }
         (Err(reason), true) => {
             let key = file_key_or_new(store, &key_path, file_key, &unreadable(&reason))?;
             notices.push(Notice::Fallback(reason));
@@ -334,6 +339,11 @@ pub(crate) fn resolve_with(
             return Ok(ResolvedKey { key, notices });
         }
         (Some(stored), Some(file)) if stored != file => {
+            if damaged_store(store) {
+                notices.push(Notice::BothKept);
+                let key = if in_use { stored } else { file };
+                return Ok(ResolvedKey { key, notices });
+            }
             let (key, source) = places.pick_opening_key(store, stored, file)?;
             notices.push(Notice::Conflict(source));
             key
@@ -378,6 +388,7 @@ impl Places<'_> {
                     .map_err(Notice::Fallback)
             } else {
                 (self.write_file)(self.key_path, &key)
+                    .and_then(|()| confirm_key_file(self.key_path, &key))
                     .map_err(|e| Notice::MoveFailed(e.to_string()))
             };
             if let Err(notice) = copied {
@@ -468,7 +479,9 @@ fn no_key_anywhere(has_credential_store: bool) -> String {
     } else {
         "there is no key file"
     };
-    format!("{places}; if the folder was moved or renamed, move it back")
+    format!(
+        "{places}; if the folder was moved or renamed, move it back; otherwise delete the store          and sign in again"
+    )
 }
 
 fn unreadable(reason: &str) -> String {
@@ -486,10 +499,18 @@ fn refuse_if_sealed(store: &Path, key_path: &Path, cause: &str) -> Result<(), Ag
     }
     Err(AgentError::AuthFailed(format!(
         "{} is sealed, but its key is not in {}; not creating a new key that could not open \
-         it. {cause}; otherwise delete the store and sign in again",
+         it. {cause}",
         store.display(),
         key_path.display()
     )))
+}
+
+/// A store file that has content but is not a sealed envelope: it cannot say which key opens it.
+/// One that cannot be read at all is left to the caller's own read to report.
+fn damaged_store(store: &Path) -> bool {
+    std::fs::read_to_string(store).is_ok_and(|raw| {
+        !raw.trim().is_empty() && serde_json::from_str::<TokenStoreEnvelope>(&raw).is_err()
+    })
 }
 
 fn sealed_envelope(store: &Path) -> Result<Option<TokenStoreEnvelope>, AgentError> {
@@ -522,6 +543,17 @@ fn read_key_file(key_path: &Path) -> Result<Option<StoreKey>, AgentError> {
 fn write_key_file(key_path: &Path, key: &StoreKey) -> Result<(), AgentError> {
     hermes_config::atomic_write_owner_only(key_path, encode(key).as_bytes())
         .map_err(|e| AgentError::Io(e.to_string()))
+}
+
+/// Only a file that reads back as `key` counts as written.
+fn confirm_key_file(key_path: &Path, key: &StoreKey) -> Result<(), AgentError> {
+    match read_key_file(key_path)? {
+        Some(read) if read == *key => Ok(()),
+        _ => Err(AgentError::Io(format!(
+            "{} did not read back as the key written to it",
+            key_path.display()
+        ))),
+    }
 }
 
 fn encode(key: &StoreKey) -> String {

@@ -30,8 +30,11 @@ fn entry(store: &Path) -> keyring_core::Entry {
 #[tokio::test]
 #[ignore = "writes to the real credential store"]
 async fn a_new_store_keeps_its_key_in_the_real_credential_store() {
-    // Debug builds leave the credential store off until the setting turns it on.
-    std::env::set_var("HERMES_TOKEN_STORE_CREDENTIAL_STORE", "on");
+    // Debug builds and macOS leave the credential store off until the setting turns it on. A
+    // Windows release build is the shipped default: it must use the store with no setting.
+    if cfg!(debug_assertions) || cfg!(target_os = "macos") {
+        std::env::set_var("HERMES_TOKEN_STORE_CREDENTIAL_STORE", "on");
+    }
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("auth").join("tokens.json");
 
