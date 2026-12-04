@@ -232,7 +232,7 @@ fn only_a_disabled_marker_file_and_file_manager_litter_are_skipped() {
 }
 
 #[test]
-fn credentials_in_a_source_are_never_stored() {
+fn sources_are_recorded_only_in_a_plain_form_rebuilt_from_their_parts() {
     // Built at run time so no credential-shaped URL is a literal in the tree.
     let login = |user: &str, password: &str, rest: &str| format!("{user}:{password}@{rest}");
     let tmp = tempfile::tempdir().unwrap();
@@ -245,72 +245,112 @@ fn credentials_in_a_source_are_never_stored() {
         Ok(folder.clone())
     );
     for (given, kept) in [
+        ("https://github.com/o/r.git", "https://github.com/o/r.git"),
+        ("HTTPS://GitHub.COM/o/r", "https://github.com/o/r"),
         (
-            format!("https://{}", login("user", "token", "github.com/o/r.git")),
-            "https://github.com/o/r.git",
-        ),
-        (format!("http://{}@host/r", "token"), "http://host/r"),
-        (
-            format!("https://{}", login("u", "p%40ss", "host/o/r")),
-            "https://host/o/r",
+            "https://git.example:8443/team/r.git",
+            "https://git.example:8443/team/r.git",
         ),
         (
-            "https://github.com/o/r@v1.git".into(),
-            "https://github.com/o/r@v1.git",
+            "https://git.example:08443/o/r",
+            "https://git.example:8443/o/r",
         ),
-        ("https://host".into(), "https://host/"),
-        ("HTTPS://GitHub.COM/o/r".into(), "https://github.com/o/r"),
-        ("https://[::1]:8443/o/r".into(), "https://[::1]:8443/o/r"),
-        ("git@GitHub.com:o/r.git".into(), "git@github.com:o/r.git"),
-        ("ssh://git@host/r".into(), "ssh://git@host/r"),
         (
-            format!("ssh://{}", login("git", "secret", "host/r")),
-            "ssh://git@host/r",
+            "ssh://git@github.com/o/r.git",
+            "ssh://git@github.com/o/r.git",
+        ),
+        (
+            "SSH://Git.Example:2222/~dev/r.git",
+            "ssh://git.example:2222/~dev/r.git",
+        ),
+        ("ssh://github.com/o/r", "ssh://github.com/o/r"),
+        ("git@GitHub.com:o/r.git", "git@github.com:o/r.git"),
+        (
+            "alice@host.example:team/r.git",
+            "alice@host.example:team/r.git",
+        ),
+        ("host.example:team/r.git", "host.example:team/r.git"),
+        (
+            "deploy_bot.1@git.example:/srv/r.git",
+            "deploy_bot.1@git.example:/srv/r.git",
         ),
     ] {
         assert_eq!(
-            stored(&given).map(|entry| entry.source),
+            stored(given).map(|entry| entry.source),
             Ok(kept.into()),
             "{given}"
         );
     }
-    // Forms that git and a URL parser could read as different hosts, or that
-    // hide the host, are refused rather than guessed.
+    // A password or token is refused outright, with the way to give one.
     for given in [
-        "https://evil.example?@github.com/o/r".to_string(),
-        "https://evil.example#@github.com/o/r".into(),
-        format!("https://{}", login("u", "p@ss", "github.com/o/r")),
-        "https://evil.example\\@github.com/o/r".into(),
-        "https://github.com\\o/r".into(),
-        "https://github.com./o/r".into(),
-        "https:///o/r".into(),
-        format!("https://{}@/o/r", "user"),
-        "https://git%68ub.com/o/r".into(),
-        "https://xn--bcher-kva.example/o/r".replace("xn--bcher-kva", "b\u{fc}cher"),
-        "https://host:port/o/r".into(),
-        "https://ho st/o/r".into(),
-        "ssh://".into(),
-        "git@:o/r".into(),
-        "a@b@host:o/r".into(),
-        "git@[::1]:o/r".into(),
+        format!("https://{}", login("user", "token", "github.com/o/r.git")),
+        format!("https://{}@github.com/o/r.git", "token"),
+        format!("https://{}", login("u", "p%40ss", "host/o/r")),
+        format!("ssh://{}", login("git", "secret", "host/r")),
+        format!("{}:o/r", login("git", "secret", "host")),
     ] {
-        let refused = stored(&given);
+        let error = stored(&given).unwrap_err();
+        assert!(error.contains("credential helper"), "{given}: {error}");
+        assert!(
+            !error.contains("secret") && !error.contains("token@"),
+            "{error}"
+        );
+    }
+    // Anything outside the plain grammar is refused rather than guessed,
+    // including every form an earlier review showed git reading differently.
+    for given in [
+        "ssh://evil.example%2F@github.com/o/r.git",
+        "ssh://git%40evil.example%2F@github.com/o/r.git",
+        "ssh://github.com/o/r@[evil.example]/x.git",
+        "git@github.com:o/r@[evil.example]:x.git",
+        "https://evil.example?@github.com/o/r",
+        "https://evil.example#@github.com/o/r",
+        "https://evil.example\\@github.com/o/r",
+        "https://github.com\\o/r",
+        "https://github.com./o/r",
+        "https://.github.com/o/r",
+        "https:///o/r",
+        "https://git%68ub.com/o/r",
+        "https://b\u{fc}cher.example/o/r",
+        "https://host:port/o/r",
+        "https://host:0/o/r",
+        "https://host:65536/o/r",
+        "https://host:/o/r",
+        "https://ho st/o/r",
+        "https://host/o r",
+        "https://host/o%20r",
+        "https://host/o/r?x",
+        "https://host",
+        "https://host/",
+        "https://github.com/o/r@v1.git",
+        "https://[::1]:8443/o/r",
+        "https://host/o/../r",
+        "https://host/../r",
+        "https://host/-r",
+        "http://host/o/r",
+        "git://host/r",
+        "file:///srv/r",
+        "ssh://",
+        "ssh://-oProxyCommand=evil/r",
+        "ssh://host/r\u{7}",
+        "ssh://us er@host/r",
+        "git@:o/r",
+        "a@b@host:o/r",
+        "git@[::1]:o/r",
+        "git@host:",
+        "git@host:-r",
+        "git@host:o/../r",
+        "-oProxyCommand=evil:r",
+        "-host:r",
+        "relative/path",
+        "plain-name",
+        "",
+    ] {
+        let refused = stored(given);
         assert!(refused.is_err(), "{given}: {refused:?}");
     }
-    assert!(!fs::read_to_string(record_path(tmp.path()))
-        .unwrap()
-        .contains("secret"));
-
-    for (source, accepted) in [
-        ("https://h/r", true),
-        ("ssh://git@h/r", true),
-        ("git@h:r", true),
-        ("file:///srv/r", false),
-        ("git://h/r", false),
-        ("h:r", false),
-    ] {
-        assert_eq!(accepted_source(source), accepted, "{source}");
-    }
+    let saved = fs::read_to_string(record_path(tmp.path())).unwrap();
+    assert!(!saved.contains("secret") && !saved.contains("token"));
 }
 
 #[test]

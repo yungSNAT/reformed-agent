@@ -647,30 +647,53 @@ fn dotenv_files_never_set_or_change_the_recorded_plugins_switch() {
     let neighbour = "FAKE_SWITCH_NEIGHBOUR";
     let home = tempdir().expect("home tempdir");
     let env = home.path().join(".env");
-    std::fs::write(&env, format!("{key}=0\n{neighbour}=set\n")).expect("write env");
-    // SAFETY: test process serializes env mutation via ENV_LOCK.
-    unsafe {
-        std::env::set_var(key, "1");
-        std::env::remove_var(neighbour);
+    // The exact name, and the same name in another letter case, which Windows
+    // reads as the same variable.
+    for spelling in [key, "Hermes_Require_Recorded_Plugins"] {
+        let reset = |value: Option<&str>| {
+            // SAFETY: test process serializes env mutation via ENV_LOCK.
+            unsafe {
+                match value {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+                std::env::remove_var(neighbour);
+            }
+        };
+        // Each loader path: the home `.env` (through `load_dotenv_in`), a file
+        // loaded over the environment (home and managed `.env`) and one that
+        // only fills gaps (project `.env`), in each direction.
+        for (start, line) in [(Some("1"), "0"), (None, "1")] {
+            std::fs::write(&env, format!("{spelling}={line}\n{neighbour}=set\n"))
+                .expect("write env");
+            reset(start);
+            load_dotenv_in(home.path());
+            assert_eq!(std::env::var(key).ok().as_deref(), start, "{spelling}");
+            assert_eq!(std::env::var(neighbour).ok().as_deref(), Some("set"));
+            for override_existing in [true, false] {
+                reset(start);
+                load_dotenv_file(&env, override_existing);
+                assert_eq!(
+                    std::env::var(key).ok().as_deref(),
+                    start,
+                    "{spelling} {override_existing}"
+                );
+            }
+            reset(None);
+            let values = dotenv_values_in(home.path());
+            assert!(
+                !values
+                    .keys()
+                    .any(|name| name.eq_ignore_ascii_case(key) && cfg!(windows)
+                        || name == key),
+                "{spelling}: {values:?}"
+            );
+        }
     }
-    load_dotenv_in(home.path());
-    let kept = std::env::var(key).ok();
-    let loaded = std::env::var(neighbour).ok();
-
-    std::fs::write(&env, format!("{key}=1\n")).expect("write env");
-    // SAFETY: test process serializes env mutation via ENV_LOCK.
-    unsafe { std::env::remove_var(key) };
-    load_dotenv_in(home.path());
-    let unset = std::env::var(key).ok();
-    let values = dotenv_values_in(home.path());
     // SAFETY: test process serializes env mutation via ENV_LOCK.
     unsafe {
         std::env::remove_var(key);
         std::env::remove_var(neighbour);
+        std::env::remove_var("Hermes_Require_Recorded_Plugins");
     }
-    // The switch keeps the value the process started with, in each direction.
-    assert_eq!(kept.as_deref(), Some("1"));
-    assert_eq!(loaded.as_deref(), Some("set"));
-    assert_eq!(unset, None);
-    assert!(!values.contains_key(key));
 }

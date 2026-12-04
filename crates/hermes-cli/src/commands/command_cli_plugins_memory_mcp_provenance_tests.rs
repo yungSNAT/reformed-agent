@@ -12,7 +12,7 @@ fn plugin_provenance_is_recorded_listed_and_enforced() {
             // Install records what it installed and says what it pinned.
             "Provenance recorded for 'Mock fixture': verified",
             "    source:      https://github.com/example/coverage-prov.git",
-            "    commit:      none",
+            "    commit:      aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "    fingerprint: ",
             "provenance: verified; from https://github.com/example/coverage-prov.git",
             "provenance: changed; from https://github.com/example/coverage-prov.git; files differ from the record, not loaded; review them, then run `hermes plugins record \"Mock fixture\"`",
@@ -27,21 +27,24 @@ fn plugin_provenance_is_recorded_listed_and_enforced() {
             "Provenance recorded for 'coverage-dev': local",
             "provenance: local-edited; from ",
             "provenance: unrecorded; not verified; run `hermes plugins record coverage-plain` to record it",
-            // Update refuses what is not recorded and unchanged, and pulls only
-            // from the recorded source.
+            // The source given to git is the one recorded: rebuilt from its
+            // parts, and refused when it holds a password or token.
+            "    source:      https://github.com/example/coverage-case.git",
+            "  \u{2717} Not installed: the source is refused: it holds a password or token; leave it out and use a git credential helper or an SSH key.",
+            // Update refuses what is not recorded and unchanged, and fetches
+            // only the recorded source.
             "    source:      https://github.com/example/coverage-pinned.git",
             "Skipped: changed; from https://github.com/example/coverage-pinned.git; files differ from the record",
             "provenance: verified; from https://github.com/example/coverage-pinned.git @ aaaaaaaa",
             "Skipped: unrecorded; not verified; run `hermes plugins record coverage-fresh` to record it.",
-            "Skipped: the checkout's remote (https://github.com/example/coverage-remote.git) is not the recorded source (https://github.com/example/elsewhere.git).",
             // Re-pinning says when the source changes.
             "  Source changed from https://github.com/example/elsewhere.git to https://github.com/example/coverage-remote.git",
             // An edited local checkout is not re-pinned by update.
             "Skipped: local-edited; from https://github.com/example/coverage-devgit.git; files changed since they were recorded; review them, then run `hermes plugins record coverage-devgit --local`, or reinstall the plugin.",
-            // Settings in the checkout's own config that update does not trust.
-            "Skipped: the checkout's own git settings include url.insteadof, which update does not trust; reinstall the plugin to update it.",
-            "is not a form the record accepts; recording the folder as the source.",
-            "  The checkout's remote is not recorded (the source is refused: it holds a space, control character, backslash, '?' or '#'); recording the folder as the source.",
+            // A remote outside the plain grammar, or holding a token, is not
+            // recorded.
+            "  The checkout's remote is not recorded (the source is refused: give https://host/path, ssh://[user@]host[:port]/path, [user@]host:path or an absolute folder path, using letters, digits and . _ - ~ / only); recording the folder as the source.",
+            "  The checkout's remote is not recorded (the source is refused: it holds a password or token; leave it out and use a git credential helper or an SSH key); recording the folder as the source.",
             "Plugin 'coverage-removed' removed.",
             "  Dropped the provenance record of 1 missing plugin(s) named 'coverage-removed'.",
             // An unreadable record is reported, kept, and never replaced.
@@ -66,8 +69,7 @@ async fn exercise_provenance(root: &Path, home: &Path) {
         fs::create_dir_all(&dir).unwrap();
         if git {
             fs::create_dir(dir.join(".git")).unwrap();
-            fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main
-").unwrap();
+            fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
         }
         let manifest = format!("name: {name}\nversion: '1'\ndescription: Fixture\n");
         fs::write(dir.join("plugin.yaml"), manifest).unwrap();
@@ -89,6 +91,26 @@ async fn exercise_provenance(root: &Path, home: &Path) {
     plugins("record", Some("Mock fixture")).await.unwrap();
     plugins("verify", None).await.unwrap();
 
+    // Git is given the rebuilt source, and the record holds the same string.
+    plugins("install", Some("https://GitHub.com/example/coverage-case.git"))
+        .await
+        .unwrap();
+    let calls = fs::read_to_string(root.join("git.log")).unwrap();
+    assert!(calls.contains(" clone --depth 1 --no-recurse-submodules -- https://github.com/example/coverage-case.git "));
+    assert!(!calls.contains("GitHub.com"));
+    let case = plugin_provenance::load(home).unwrap();
+    assert!(case
+        .plugins
+        .values()
+        .any(|entry| entry.source == "https://github.com/example/coverage-case.git"));
+    fs::remove_dir_all(plugin_root.join("coverage-case")).unwrap();
+    plugins("remove", Some("Mock fixture")).await.unwrap();
+    // A token in a source is refused before anything is cloned.
+    let token = format!("https://{}@github.com/example/coverage-token.git", "token");
+    plugins("install", Some(token.as_str())).await.unwrap();
+    assert!(!plugin_root.join("coverage-token").exists());
+    assert!(!fs::read_to_string(root.join("git.log")).unwrap().contains("coverage-token"));
+
     // Removed by hand: missing until `remove` drops the record.
     fs::remove_dir_all(&clone).unwrap();
     plugins("list", None).await.unwrap();
@@ -102,27 +124,29 @@ async fn exercise_provenance(root: &Path, home: &Path) {
     fs::write(dev.join("hook.py"), "edited()\n").unwrap();
     make("coverage-plain", "coverage-plain", false);
 
-    // Update skips a changed checkout and records the ones it pulls.
+    // Update skips a changed checkout and records the ones it replaces.
     let pinned = make("coverage-pinned", "coverage-pinned", true);
     plugins("record", Some("coverage-pinned")).await.unwrap();
     fs::write(pinned.join("hook.py"), "added()\n").unwrap();
     plugins("update", Some("coverage-pinned")).await.unwrap();
-    assert!(!pinned.join(".mock-pulled").exists());
+    assert!(pinned.join("hook.py").exists());
     plugins("record", Some("coverage-pinned")).await.unwrap();
     plugins("update", Some("coverage-pinned")).await.unwrap();
-    assert!(pinned.join(".mock-pulled").exists());
+    assert!(!pinned.join("hook.py").exists());
 
     // Update never records a plugin nobody recorded.
     let fresh = make("coverage-fresh", "coverage-fresh", true);
     plugins("update", Some("coverage-fresh")).await.unwrap();
-    assert!(!fresh.join(".mock-pulled").exists());
+    assert!(fs::read_to_string(fresh.join("plugin.yaml"))
+        .unwrap()
+        .contains("coverage-fresh"));
     let record = plugin_provenance::load(home).unwrap();
     assert!(!record
         .plugins
         .values()
         .any(|entry| entry.name == "coverage-fresh"));
 
-    // A checkout whose remote is not the recorded source is not pulled.
+    // Re-recording a checkout whose remote differs names both sources.
     let remote = make("coverage-remote", "coverage-remote", true);
     plugin_provenance::record(
         home,
@@ -133,30 +157,25 @@ async fn exercise_provenance(root: &Path, home: &Path) {
         false,
     )
     .unwrap();
-    plugins("update", Some("coverage-remote")).await.unwrap();
-    assert!(!remote.join(".mock-pulled").exists());
     plugins("record", Some("coverage-remote")).await.unwrap();
 
     // Update never re-pins a local checkout edited since it was recorded.
     let devgit = make("coverage-devgit", "coverage-devgit", true);
     record_local("coverage-devgit").await.unwrap();
-    fs::write(devgit.join("hook.py"), "edited()
-").unwrap();
+    fs::write(devgit.join("hook.py"), "edited()\n").unwrap();
     plugins("update", Some("coverage-devgit")).await.unwrap();
-    assert!(!devgit.join(".mock-pulled").exists());
+    assert!(devgit.join("hook.py").exists());
 
-    // Nor does it pull through settings it does not trust.
-    let rewritten = make("coverage-insteadof", "coverage-insteadof", true);
-    plugins("record", Some("coverage-insteadof")).await.unwrap();
-    plugins("update", Some("coverage-insteadof")).await.unwrap();
-    assert!(!rewritten.join(".mock-pulled").exists());
-
-    // A remote the record cannot hold is replaced by the folder's path.
-    make("coverage-file-remote", "coverage-file-remote", true);
-    plugins("record", Some("coverage-file-remote")).await.unwrap();
-    // So is one whose host git and a URL parser could read differently.
-    make("coverage-odd-remote", "coverage-odd-remote", true);
-    plugins("record", Some("coverage-odd-remote")).await.unwrap();
+    // A remote the record cannot hold is replaced by the folder's path: one
+    // outside the plain grammar, one git could read as another host, and one
+    // holding a token.
+    for folder in ["coverage-file-remote", "coverage-odd-remote", "coverage-token-remote"] {
+        make(folder, folder, true);
+        plugins("record", Some(folder)).await.unwrap();
+        let record = plugin_provenance::load(home).unwrap();
+        let entry = record.plugins.values().find(|entry| entry.name == folder).unwrap();
+        assert!(entry.source.ends_with(folder), "{}", entry.source);
+    }
 
     // 2 folders with one manifest name: record refuses to guess.
     make("coverage-dup-a", "coverage-dup", false);
