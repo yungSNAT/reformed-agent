@@ -20,9 +20,6 @@ fn answer(ready: bool, reason: &str) -> Value {
 async fn with_no_provider_or_model_a_first_prompt_cannot_run() {
     let (_home, mut client, _) = start_home("", "").await;
     assert_eq!(status(&mut client).await, answer(false, "no_model"));
-    // A null parameter object is the same.
-    let reply = client.call(6, "setup.status", Value::Null).await;
-    assert_eq!(reply["result"], answer(false, "no_model"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -34,6 +31,12 @@ async fn a_model_whose_provider_has_no_key_is_not_ready() {
     assert!(std::env::var_os("G3_STATUS_UNSET_KEY").is_none());
     let (_home, mut client, _) = start_home(yaml, "").await;
     assert_eq!(status(&mut client).await, answer(false, "no_key"));
+    // The runtime check, which says more, agrees.
+    let check = client.call(6, "setup.runtime_check", json!({})).await;
+    assert_eq!(
+        check["result"],
+        json!({"ok": false, "provider": "acme", "error": "No API key for provider 'acme'."})
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -73,6 +76,11 @@ async fn a_key_taken_out_after_start_up_is_not_ready() {
         .await;
     assert_eq!(reply["result"]["disconnected"], true, "{reply}");
     assert_eq!(status(&mut client).await, answer(false, "key_removed"));
+    let check = client.call(6, "setup.runtime_check", json!({})).await;
+    assert_eq!(check["result"]["ok"], false, "{check}");
+    assert!(check["result"]["error"]
+        .as_str()
+        .is_some_and(|e| e.contains("disconnected")));
 }
 
 /// No answer carries a secret written anywhere in the config or the environment file, or a

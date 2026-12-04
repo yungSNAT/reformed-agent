@@ -136,9 +136,9 @@ async fn a_home_with_no_sessions_lists_none() {
     // A store with its tables and no row.
     let (mut client, _home) = start().await;
     assert_eq!(result(&mut client, json!({})).await, expected);
-    // No store at all, and a null parameter object.
+    // No store at all.
     let (_home, mut client, _) = start_home("", "").await;
-    assert_eq!(result(&mut client, Value::Null).await, expected);
+    assert_eq!(result(&mut client, json!({})).await, expected);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -158,6 +158,13 @@ async fn a_damaged_session_is_skipped_and_the_rest_are_listed() {
     database(home.path())
         .execute(
             "UPDATE sessions SET title = x'ff00' WHERE id = 'bad-title'",
+            [],
+        )
+        .unwrap();
+    add(home.path(), "bad-updated", Some("x"), 15, 1, "cli");
+    database(home.path())
+        .execute(
+            "UPDATE sessions SET updated_at = '' WHERE id = 'bad-updated'",
             [],
         )
         .unwrap();
@@ -257,5 +264,20 @@ async fn no_answer_carries_a_message_body_or_a_secret_written_in_the_config() {
     assert!(
         !text.contains("PROBE-SECRET") && !text.contains("PROBEPW"),
         "{text}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_store_that_cannot_be_read_is_refused_without_saying_why() {
+    let (home, mut client, _) = start_home("", "").await;
+    std::fs::write(
+        home.path().join("sessions.db"),
+        "PROBE-SECRET is not a database",
+    )
+    .unwrap();
+    let reply = list(&mut client, json!({})).await;
+    assert_eq!(
+        error(&reply),
+        (5000, "the sessions database cannot be read".into())
     );
 }

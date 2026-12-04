@@ -1,0 +1,85 @@
+//! `session.list`: the stored sessions of the served home for a sidebar, newest start first, a
+//! page at a time. Each entry is `{id, title, started_at, updated_at, message_count, source}`
+//! (times in seconds since the epoch, as upstream's `started_at`) and the reply is `{sessions,
+//! next_offset}`, where `next_offset` is null on the last page.
+//!
+//! Differences from upstream at `ae2a81cc`, whose `limit` defaults to 20: a `limit` is capped at
+//! 100 and a `limit` or `offset` that is not a count is refused (4000); an `offset` pages, as
+//! this store keeps no cursor; there is no `preview`, which would read a message; sessions the
+//! tools ran are left out.
+//!
+//! Cost: one query on `sessions.db`'s session rows, which sorts them and reads
+//! `offset + limit + 1` of them; no message is read, so a home with thousands of sessions costs
+//! about what a list of that many short rows does, and a deep page costs a little more than
+//! the first. A session whose row cannot be read, whose id could not name a session or whose
+//! times are not times is left out of its page and still counted in `next_offset`.
+
+use std::path::Path;
+
+use hermes_agent::{SessionListing, SessionPersistence};
+use serde_json::{json, Map, Value};
+
+use super::{valid_session_id, Handler, Request, RpcError, INVALID_PARAMS};
+
+pub(super) const METHODS: &[(&str, Handler)] = &[("session.list", |r| Box::pin(list(r)))];
+
+/// Upstream's code for a read that stopped unexpectedly or a store that cannot be read.
+const READ_FAILED: i64 = 5000;
+const DEFAULT_LIMIT: usize = 20;
+const MAX_LIMIT: usize = 100;
+
+async fn list(req: Request) -> Result<Value, RpcError> {
+    // A request answered busy is dropped after this first poll, and a task spawned before it
+    // would outlive it (`Handler`): start nothing until the handler has yielded.
+    tokio::task::yield_now().await;
+    let Request { chat, params, .. } = req;
+    let limit = count(&params, "limit", DEFAULT_LIMIT, 1, "a positive integer")?.min(MAX_LIMIT);
+    let offset = count(&params, "offset", 0, 0, "a non-negative integer")?;
+    tokio::task::spawn_blocking(move || page(chat.home(), limit, offset))
+        .await
+        .unwrap_or_else(|_| Err((READ_FAILED, "session.list stopped unexpectedly".into())))
+}
+
+/// A count parameter: absent or null is `default`; anything else must be an integer of at
+/// least `least`.
+fn count(
+    params: &Map<String, Value>,
+    key: &str,
+    default: usize,
+    least: u64,
+    what: &str,
+) -> Result<usize, RpcError> {
+    match params.get(key) {
+        None | Some(Value::Null) => Ok(default),
+        Some(value) => value
+            .as_u64()
+            .filter(|n| *n >= least)
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(|| (INVALID_PARAMS, format!("{key} must be {what}"))),
+    }
+}
+
+fn page(home: &Path, limit: usize, offset: usize) -> Result<Value, RpcError> {
+    let page = SessionPersistence::new(home)
+        .list_session_page(limit, offset)
+        .map_err(|_| (READ_FAILED, "the sessions database cannot be read".into()))?;
+    let sessions: Vec<Value> = page.sessions.into_iter().filter_map(entry).collect();
+    Ok(json!({"sessions": sessions, "next_offset": page.next_offset}))
+}
+
+/// One session's entry; `None` for a row that is not one a client can open.
+fn entry(session: SessionListing) -> Option<Value> {
+    let seconds = |text: &str| hermes_core::time::parse_rfc3339(text).map(|t| t.as_second());
+    let (started, updated) = (seconds(&session.created_at)?, seconds(&session.updated_at)?);
+    if !valid_session_id(&session.id) {
+        return None;
+    }
+    Some(json!({
+        "id": session.id,
+        "title": session.title.filter(|title| !title.trim().is_empty()),
+        "started_at": started,
+        "updated_at": updated,
+        "message_count": session.message_count,
+        "source": session.platform,
+    }))
+}
