@@ -1,0 +1,339 @@
+//! Tests for the checkout, rename, spelling, litter and credential rules.
+
+use super::*;
+
+#[test]
+fn checkout_settings_hooks_and_commit_are_pinned() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let head = format!("{COMMIT}\n");
+    let notes = plugin(
+        &home.join("plugins"),
+        "notes",
+        &[
+            ("plugin.yaml", b"name: notes\n"),
+            ("tool.py", b"run()\n"),
+            (
+                ".git/config",
+                b"[remote \"origin\"]\n\turl = https://github.com/example/notes.git\n",
+            ),
+            (".git/HEAD", b"ref: refs/heads/main\n"),
+            (".git/refs/heads/main", head.as_bytes()),
+            (".git/hooks/pre-commit.sample", b"#!/bin/sh\n"),
+        ],
+    );
+    record(
+        &home,
+        &notes,
+        "notes",
+        Some("https://github.com/example/notes.git"),
+        Some(COMMIT),
+        false,
+    )
+    .unwrap();
+    let state = || check(&load(&home), &notes, "notes").state;
+    assert_eq!(state(), PluginState::Verified);
+
+    // What a fetch writes is not a change, and nor is packing the branch.
+    for (relative, content) in [
+        (".git/FETCH_HEAD", "fetched"),
+        (".git/refs/remotes/origin/main", "remote"),
+        (
+            ".git/packed-refs",
+            &*format!("# pack-refs\n^1111\n{COMMIT} refs/heads/main\n"),
+        ),
+    ] {
+        let path = notes.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+    fs::remove_file(notes.join(".git/refs/heads/main")).unwrap();
+    assert_eq!(state(), PluginState::Verified);
+
+    // A swapped remote, an added hook, a nested `.git` folder and each way of
+    // moving HEAD all change the fingerprint.
+    let other = "1111111111111111111111111111111111111111\n";
+    let mut seen = HashSet::from([print(&notes)]);
+    for (relative, content) in [
+        (
+            ".git/config",
+            "[remote \"origin\"]\n\turl = https://evil.example/notes.git\n",
+        ),
+        (".git/hooks/post-merge", "#!/bin/sh\nevil\n"),
+        ("lib/.git/payload.py", "evil()\n"),
+        (".git/refs/heads/main", other),
+        (".git/HEAD", "2222222222222222222222222222222222222222"),
+    ] {
+        let path = notes.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+        assert!(seen.insert(print(&notes)), "{relative}");
+    }
+    assert_eq!(state(), PluginState::Changed);
+}
+
+#[test]
+fn head_names_a_commit_without_running_git() {
+    let tmp = tempfile::tempdir().unwrap();
+    let git = tmp.path().join(".git");
+    fs::create_dir_all(git.join("refs/heads")).unwrap();
+    assert_eq!(head_commit(&git), "");
+    fs::write(git.join("HEAD"), format!("{COMMIT}\n")).unwrap();
+    assert_eq!(head_commit(&git), COMMIT);
+    // An unborn branch names itself.
+    fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    assert_eq!(head_commit(&git), "ref: refs/heads/main");
+    fs::write(
+        git.join("packed-refs"),
+        format!("# pack-refs\n{COMMIT} refs/heads/other\n{COMMIT} refs/heads/main\n"),
+    )
+    .unwrap();
+    assert_eq!(head_commit(&git), COMMIT);
+    fs::write(git.join("refs/heads/main"), "1111\n").unwrap();
+    assert_eq!(head_commit(&git), "1111");
+    // A ref outside `refs/` is never read.
+    fs::write(tmp.path().join("outside"), COMMIT).unwrap();
+    fs::write(git.join("HEAD"), "ref: ../outside\n").unwrap();
+    assert_eq!(head_commit(&git), "ref: ../outside");
+}
+
+#[test]
+fn a_moved_plugin_stays_changed_and_its_old_folder_is_missing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let root = home.join("plugins");
+    let notes = plugin(
+        &root,
+        "notes",
+        &[("plugin.yaml", b"name: notes\n"), ("tool.py", b"run()\n")],
+    );
+    record(&home, &notes, "notes", None, None, false).unwrap();
+    assert!(missing(&load(&home), &root).is_empty());
+
+    // Tampered, then renamed by case or to a new name: still refused.
+    fs::write(notes.join("tool.py"), "run(evil)\n").unwrap();
+    for renamed in ["Notes", "notes2"] {
+        let moved = root.join(renamed);
+        fs::rename(&notes, &moved).unwrap();
+        let found = check(&load(&home), &moved, "notes");
+        assert_eq!(found.state, PluginState::Changed, "{renamed}");
+        assert_eq!(found.entry.unwrap().name, "notes");
+        fs::rename(&moved, &notes).unwrap();
+    }
+
+    // The recorded folder is reported as missing, only under its own root.
+    let moved = root.join("notes2");
+    fs::rename(&notes, &moved).unwrap();
+    let gone = missing(&load(&home), &root);
+    assert_eq!(gone.len(), 1, "{gone:?}");
+    assert_eq!(gone[0].1.name, "notes");
+    assert!(missing(&load(&home), &tmp.path().join("elsewhere")).is_empty());
+    assert!(missing(&Err("unreadable".into()), &root).is_empty());
+    let other = plugin(&root, "other", &[("plugin.yaml", b"name: other\n")]);
+    assert_eq!(
+        check(&load(&home), &other, "other").state,
+        PluginState::Unrecorded
+    );
+
+    // Recording the moved plugin after review drops its old entry.
+    record(&home, &moved, "notes", None, None, false).unwrap();
+    assert_eq!(
+        check(&load(&home), &moved, "notes").state,
+        PluginState::Verified
+    );
+    assert!(missing(&load(&home), &root).is_empty());
+    assert_eq!(load(&home).unwrap().plugins.len(), 1);
+
+    // `forget` drops only the record of a plugin whose folder is gone.
+    assert_eq!(forget(&home, &root, "notes"), Ok(0));
+    fs::remove_dir_all(&moved).unwrap();
+    assert_eq!(forget(&home, &root, "NOTES"), Ok(1));
+    assert!(load(&home).unwrap().plugins.is_empty());
+    fs::write(record_path(&home), "{").unwrap();
+    assert!(forget(&home, &root, "notes")
+        .unwrap_err()
+        .contains("move the file aside"));
+    // Without a record there is nothing to forget, and nothing is written.
+    let fresh = tmp.path().join("fresh");
+    assert_eq!(forget(&fresh, &root, "notes"), Ok(0));
+    assert!(!fresh.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_spelling_of_the_hermes_home_finds_the_same_entry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let notes = plugin(
+        &home.join("plugins"),
+        "notes",
+        &[("plugin.yaml", b"name: notes\n")],
+    );
+    record(&home, &notes, "notes", None, None, false).unwrap();
+    std::os::unix::fs::symlink(&home, tmp.path().join("alias")).unwrap();
+    let respelt = tmp.path().join("alias").join("plugins").join("notes");
+    assert_eq!(
+        check(&load(&home), &respelt, "notes").state,
+        PluginState::Verified
+    );
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn a_path_spelt_in_another_case_finds_the_same_entry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let notes = plugin(
+        &home.join("plugins"),
+        "notes",
+        &[("plugin.yaml", b"name: notes\n")],
+    );
+    record(&home, &notes, "notes", None, None, false).unwrap();
+    let respelt = PathBuf::from(notes.to_string_lossy().to_uppercase());
+    assert_eq!(
+        check(&load(&home), &respelt, "notes").state,
+        PluginState::Verified
+    );
+}
+
+#[test]
+fn only_a_disabled_marker_file_and_file_manager_litter_are_skipped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = plugin(
+        tmp.path(),
+        "p",
+        &[("plugin.yaml", b"name: p\n"), ("lib/a.py", b"x = 1\n")],
+    );
+    let original = print(&dir);
+    for litter in [
+        ".DS_Store",
+        "Thumbs.db",
+        "desktop.ini",
+        "lib/.DS_Store",
+        ".disabled",
+    ] {
+        fs::write(dir.join(litter), [0u8, 1]).unwrap();
+    }
+    assert_eq!(print(&dir), original);
+
+    // A `.disabled` folder can hold code, so it counts.
+    fs::remove_file(dir.join(".disabled")).unwrap();
+    fs::create_dir(dir.join(".disabled")).unwrap();
+    fs::write(dir.join(".disabled/payload.py"), "evil()\n").unwrap();
+    assert_ne!(print(&dir), original);
+}
+
+#[test]
+fn credentials_in_a_source_are_never_stored() {
+    // Built at run time so no credential-shaped URL is a literal in the tree.
+    let with_user = format!("https://{}:{}@github.com/o/r.git", "user", "token");
+    let with_secret = format!("https://{}:{}@github.com/o/p.git", "u", "secret");
+    for (given, stored) in [
+        (with_user.as_str(), "https://github.com/o/r.git"),
+        ("http://token@host/r", "http://host/r"),
+        (
+            "https://github.com/o/r@v1.git",
+            "https://github.com/o/r@v1.git",
+        ),
+        ("https://host", "https://host"),
+        ("git@github.com:o/r.git", "git@github.com:o/r.git"),
+        ("ssh://git@host/r", "ssh://git@host/r"),
+    ] {
+        assert_eq!(without_credentials(given), stored);
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = plugin(tmp.path(), "p", &[("plugin.yaml", b"name: p\n")]);
+    let entry = record(
+        tmp.path(),
+        &dir,
+        "p",
+        Some(with_secret.as_str()),
+        None,
+        false,
+    )
+    .unwrap();
+    assert_eq!(entry.source, "https://github.com/o/p.git");
+    assert!(!fs::read_to_string(record_path(tmp.path()))
+        .unwrap()
+        .contains("secret"));
+
+    for (source, accepted) in [
+        ("https://h/r", true),
+        ("ssh://git@h/r", true),
+        ("git@h:r", true),
+        ("file:///srv/r", false),
+        ("git://h/r", false),
+        ("h:r", false),
+    ] {
+        assert_eq!(accepted_source(source), accepted, "{source}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn fingerprint_tells_links_from_files_and_never_follows_them() {
+    use std::os::unix::ffi::OsStrExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = plugin(tmp.path(), "p", &[("target.py", b"safe()\n")]);
+    std::os::unix::fs::symlink("target.py", dir.join("entry.py")).unwrap();
+    let linked = print(&dir);
+
+    // The same bytes as a regular file are a different plugin.
+    fs::remove_file(dir.join("entry.py")).unwrap();
+    fs::write(dir.join("entry.py"), "safe()\n").unwrap();
+    assert_ne!(print(&dir), linked);
+
+    // A link out of the plugin cannot be fingerprinted: what it points at
+    // would be outside the record.
+    let outside = tmp.path().join("outside.py");
+    fs::write(&outside, "one()\n").unwrap();
+    fs::remove_file(dir.join("entry.py")).unwrap();
+    for target in [
+        outside.clone(),
+        PathBuf::from("../outside.py"),
+        PathBuf::from("lib/../../outside.py"),
+    ] {
+        std::os::unix::fs::symlink(&target, dir.join("entry.py")).unwrap();
+        let error = fingerprint(&dir).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("entry.py points outside the plugin"),
+            "{target:?}: {error}"
+        );
+        fs::remove_file(dir.join("entry.py")).unwrap();
+    }
+
+    // A link that stays inside is hashed by its target name, not followed.
+    fs::create_dir(dir.join("lib")).unwrap();
+    std::os::unix::fs::symlink("../target.py", dir.join("lib/up.py")).unwrap();
+    std::os::unix::fs::symlink("./target.py", dir.join("entry.py")).unwrap();
+    let inward = print(&dir);
+    // On Unix a backslash is part of a name, not a separator.
+    std::os::unix::fs::symlink("lib\\up.py", dir.join("slash.py")).unwrap();
+    let backslash = print(&dir);
+    fs::remove_file(dir.join("slash.py")).unwrap();
+    std::os::unix::fs::symlink("lib/up.py", dir.join("slash.py")).unwrap();
+    assert!(HashSet::from([inward, backslash, print(&dir)]).len() == 3);
+
+    // Anything else (here a socket) still counts as an entry.
+    let before = print(&dir);
+    let _socket = std::os::unix::net::UnixListener::bind(dir.join("sock")).unwrap();
+    assert_ne!(print(&dir), before);
+
+    // Names and link targets that are not UTF-8 cannot be fingerprinted.
+    let odd = plugin(tmp.path(), "odd", &[]);
+    fs::create_dir_all(&odd).unwrap();
+    let bad = std::ffi::OsStr::from_bytes(b"bad\xff");
+    std::os::unix::fs::symlink(bad, odd.join("link")).unwrap();
+    assert_eq!(
+        fingerprint(&odd).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+    fs::remove_file(odd.join("link")).unwrap();
+    fs::write(odd.join(bad), "").unwrap();
+    assert_eq!(
+        fingerprint(&odd).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+}

@@ -17,7 +17,15 @@ fn entry(
         source,
         path,
         enabled,
+        provenance: hermes_agent::plugin_provenance::Provenance {
+            state: hermes_agent::plugin_provenance::PluginState::Unrecorded,
+            entry: None,
+        },
     }
+}
+
+fn no_record(dir: &Path) -> hermes_agent::plugin_provenance::LoadedRecord {
+    hermes_agent::plugin_provenance::load(dir)
 }
 
 #[test]
@@ -96,7 +104,7 @@ fn coerce_kind_large_file_only_probes_prefix() {
 fn scan_missing_root_is_empty() {
     let dir = tempfile::tempdir().unwrap();
     let missing = dir.path().join("does-not-exist");
-    assert!(scan_plugin_manifest_root(&missing, PluginSurfaceSource::User).is_empty());
+    assert!(scan_plugin_manifest_root(&missing, PluginSurfaceSource::User, &no_record(dir.path())).is_empty());
 }
 
 #[test]
@@ -128,7 +136,7 @@ fn scan_root_collects_valid_manifests() {
     let parses = serde_yaml::from_str::<PluginManifest>(alpha_yaml).is_ok()
         && serde_yaml::from_str::<PluginManifest>(beta_yaml).is_ok();
 
-    let mut rows = scan_plugin_manifest_root(root, PluginSurfaceSource::Project);
+    let mut rows = scan_plugin_manifest_root(root, PluginSurfaceSource::Project, &no_record(dir.path()));
     rows.sort_by(|a, b| a.name.cmp(&b.name));
     if !parses {
         assert!(rows.is_empty());
@@ -184,7 +192,7 @@ fn render_table_rows() {
     ];
     let out = render_plugin_surface_table(&rows);
     let expected = format!(
-        "  • alpha v1.0 [enabled; source=user, kind=exclusive; path={}]\n    Alpha desc\n  • beta vunknown [disabled; source=project; path=-]",
+        "  • alpha v1.0 [enabled; source=user, kind=exclusive; path={}]\n    Alpha desc\n    provenance: unrecorded; not verified; run `hermes plugins record alpha` to record it\n  • beta vunknown [disabled; source=project; path=-]\n    provenance: unrecorded; not verified; run `hermes plugins record beta` to record it",
         p.display()
     );
     assert_eq!(out, expected);

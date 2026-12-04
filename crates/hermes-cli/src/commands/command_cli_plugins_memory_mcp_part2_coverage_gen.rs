@@ -81,6 +81,13 @@ case "$1" in
                 fi
                 printf 'pulled\n' > .mock-pulled
                 ;;
+            config)
+                [ "$#" -eq 5 ] && [ "$4" = --get ] && [ "$5" = remote.origin.url ] || exit 2
+                case "$repo" in
+                    coverage-file-remote) printf 'file:///srv/coverage.git\n' ;;
+                    *) printf 'https://%s:%s@github.com/example/%s.git\n' user token "$repo" ;;
+                esac
+                ;;
             *) printf 'simulated checkout rejection\n' >&2; exit 1 ;;
         esac
         ;;
@@ -186,6 +193,7 @@ async fn exercise_registry_installs(root: &Path, home: &Path) {
             Some(name.into()),
             git_ref.map(str::to_owned),
             false,
+            false,
             &registry_url,
         )
         .await
@@ -239,7 +247,7 @@ async fn exercise_git_installs(root: &Path, home: &Path) {
         "https://github.com/example/coverage-existing.git/",
         "git@github.com:coverage-existing.git",
     ] {
-        handle_cli_plugins(Some("install".into()), Some(source.into()), None, true)
+        handle_cli_plugins(Some("install".into()), Some(source.into()), None, true, false)
             .await
             .unwrap();
     }
@@ -270,7 +278,7 @@ async fn exercise_git_installs(root: &Path, home: &Path) {
                 format!("gh:example/{repo}")
             };
             let git_ref = (failure == "checkout-fail").then(|| "coverage-missing-ref".to_owned());
-            handle_cli_plugins(Some("install".into()), Some(source), git_ref, false)
+            handle_cli_plugins(Some("install".into()), Some(source), git_ref, false, false)
                 .await
                 .unwrap();
             assert!(!plugin_root.join(repo).exists());
@@ -322,6 +330,7 @@ fn plugin_git_update_distinguishes_changed_unchanged_and_failed_revisions() {
             "Checked 5 plugin(s); updated 1.",
         ],
     );
+    assert_eq!(stdout.matches("Provenance recorded for").count(), 2);
 }
 
 #[cfg(unix)]
@@ -338,6 +347,10 @@ async fn exercise_git_updates(root: &Path, home: &Path) {
         let path = plugin_root.join(repo);
         fs::create_dir_all(path.join(".git")).unwrap();
         fs::write(path.join("plugin.yaml"), PLUGIN_MANIFEST).unwrap();
+        // Only a recorded plugin is updated.
+        let source = format!("https://github.com/example/{repo}.git");
+        hermes_agent::plugin_provenance::record(home, &path, repo, Some(&source), None, false)
+            .unwrap();
     }
 
     plugins("update", None).await.unwrap();
@@ -367,7 +380,8 @@ async fn exercise_git_updates(root: &Path, home: &Path) {
             .lines()
             .filter(|line| line.ends_with("rev-parse HEAD"))
             .count(),
-        8
+        // Before and after each pull, then once more to record the 2 that pulled.
+        10
     );
 
     fs::remove_file(git).unwrap();
@@ -376,3 +390,4 @@ async fn exercise_git_updates(root: &Path, home: &Path) {
         "git rev-parse failed for coverage-changed:",
     );
 }
+
