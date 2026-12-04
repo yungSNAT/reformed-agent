@@ -39,7 +39,7 @@ pub(super) async fn signature(
     bundle: &[u8],
     tag: &str,
 ) -> Result<(), AgentError> {
-    let (_work, sums_path, bundle_path) = write_inputs(sums, bundle)?;
+    let (_work, sums_path, bundle_path, cache) = write_inputs(sums, bundle)?;
     let identity = format!(
         "^https://github\\.com/{}/\\.github/workflows/release\\.yml@refs/tags/{}$",
         regex_escape(DEFAULT_REPO),
@@ -60,6 +60,7 @@ pub(super) async fn signature(
             "https://token.actions.githubusercontent.com",
         ])
         .arg(&sums_path);
+    confine(&mut command, &cache);
     let output = run(command, limit)
         .await
         .map_err(|e| refused(format!("cosign at {} {e}", cosign.display())))?;
@@ -74,11 +75,31 @@ pub(super) async fn signature(
     )))
 }
 
-/// Writes cosign's inputs into a fresh folder only this user can open.
+/// Variable prefixes through which cosign takes its trust root, flags and transparency log.
+const TRUST_ROOT_PREFIXES: [&str; 3] = ["COSIGN_", "SIGSTORE_", "TUF_"];
+
+/// Strips every variable cosign could read a trust root or flag from (the caller's
+/// environment or a `.env` file), and points its trust-root cache at `cache`, so it
+/// starts from its embedded root whatever `$HOME` holds.
+fn confine(command: &mut tokio::process::Command, cache: &Path) {
+    for (name, _) in std::env::vars_os() {
+        let bytes = name.as_encoded_bytes();
+        if TRUST_ROOT_PREFIXES
+            .iter()
+            .any(|prefix| bytes.starts_with(prefix.as_bytes()))
+        {
+            command.env_remove(name);
+        }
+    }
+    command.env("TUF_ROOT", cache);
+}
+
+/// Writes cosign's inputs into a fresh folder only this user can open, with an empty
+/// trust-root cache folder beside them. All go when the returned folder is dropped.
 fn write_inputs(
     sums: &[u8],
     bundle: &[u8],
-) -> Result<(tempfile::TempDir, PathBuf, PathBuf), AgentError> {
+) -> Result<(tempfile::TempDir, PathBuf, PathBuf, PathBuf), AgentError> {
     let mut private = tempfile::Builder::new();
     #[cfg(unix)]
     private.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
@@ -88,10 +109,12 @@ fn write_inputs(
         .map_err(|e| AgentError::Io(e.to_string()))?;
     let sums_path = work.path().join("SHA256SUMS");
     let bundle_path = work.path().join("SHA256SUMS.sigstore.json");
+    let cache = work.path().join("trust-root-cache");
     std::fs::write(&sums_path, sums)
         .and_then(|()| std::fs::write(&bundle_path, bundle))
+        .and_then(|()| std::fs::create_dir(&cache))
         .map_err(|e| AgentError::Io(e.to_string()))?;
-    Ok((work, sums_path, bundle_path))
+    Ok((work, sums_path, bundle_path, cache))
 }
 
 /// Escapes as `regex_escape` in `scripts/install.sh` does, so cosign gets the same pattern.

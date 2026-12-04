@@ -176,6 +176,15 @@ async fn a_failed_step_leaves_the_old_binary_in_place() {
         listing(dir.path()),
         ["hermes-agent-ultra", "hermes-agent-ultra.previous"]
     );
+    // A retry finds `.previous` already linked to the installed binary and leaves no
+    // temporary link behind.
+    updater(&server, cosign.clone()).apply(&exe).await.unwrap();
+    assert_eq!(std::fs::read(&exe).unwrap(), NEW);
+    assert_eq!(std::fs::read(previous(&dir)).unwrap(), OLD);
+    assert_eq!(
+        listing(dir.path()),
+        ["hermes-agent-ultra", "hermes-agent-ultra.previous"]
+    );
 
     let (dir, exe) = installed();
     std::fs::create_dir(previous(&dir)).unwrap();

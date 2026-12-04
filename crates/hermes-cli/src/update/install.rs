@@ -209,12 +209,15 @@ fn swap(
     let kept = tempfile::Builder::new()
         .prefix(".hermes-previous-")
         .make_in(dir, |link| std::fs::hard_link(exe, link))
-        .map_err(|e| unchanged(exe, format!("cannot stage ({e})")))?
+        .map_err(|e| unchanged(exe, format!("could not keep a rollback copy ({e})")))?
         .into_temp_path();
+    let temp = kept.to_path_buf();
     kept.persist(previous).map_err(|e| {
         let what = format!("could not keep a rollback copy at {}", previous.display());
         unchanged(exe, format!("{what} ({})", e.error))
     })?;
+    // Renaming onto a link to the same file does nothing and leaves the temporary name.
+    let _ = std::fs::remove_file(&temp);
     rename(staged, exe).map_err(|e| {
         let what = format!("could not move the new binary into place ({e})");
         unchanged(

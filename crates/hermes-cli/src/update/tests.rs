@@ -118,6 +118,8 @@ fn production_downloads_are_https_to_github_release_hosts_only() {
         find_on_path("cosign", std::env::var_os("PATH"))
     );
     assert_eq!(github.run_limit, Duration::from_secs(300));
+    assert_eq!(github.api, "https://api.github.com");
+    assert_eq!(github.download, "https://github.com");
     for (url, expected) in [
         ("https://github.com/o/r/releases/download/v1.0.0/x", true),
         ("https://release-assets.githubusercontent.com/x", true),
