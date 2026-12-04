@@ -49,7 +49,7 @@ impl Subject for Telegram {
 
     fn adapter(base_url: &str) -> Box<dyn PlatformAdapter> {
         let config: TelegramConfig = serde_json::from_value(json!({
-            "token": Self::SECRET, "polling": false, "command_menu_enabled": false
+            "token": Self::SECRET, "command_menu_enabled": false, "reactions": true
         }))
         .expect("fixture config");
         let mut adapter = TelegramAdapter::new(config).expect("fixture adapter");

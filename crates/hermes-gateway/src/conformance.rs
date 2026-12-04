@@ -38,7 +38,7 @@ pub(crate) struct Capabilities {
     pub inbound: Option<Inbound>,
 }
 
-pub(crate) trait Subject {
+pub(crate) trait Subject: 'static {
     const PLATFORM: &'static str;
     /// Chat id used for outbound sends and inbound events.
     const CHAT: &'static str;
