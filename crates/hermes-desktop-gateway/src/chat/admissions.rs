@@ -61,6 +61,14 @@ const SET: &str = "UPDATE desktop_admissions SET status = ?2,
         model = CASE WHEN ?5 THEN NULL ELSE model END, error = ?6
     WHERE admission_id = ?1 AND status IN ('queued', 'started')";
 
+/// A turn left `started` at time `?1` is `unknown`: it may have reached the model.
+const UNKNOWN: &str = "UPDATE desktop_admissions SET status = 'unknown', updated_at = ?1
+    WHERE status = 'started'";
+
+/// The prompts left waiting at time `?1` for longer than `?2` seconds.
+const STALE: &str = "SELECT admission_id FROM desktop_admissions
+    WHERE status = 'queued' AND updated_at < ?1 - ?2";
+
 /// How long a write waits for another connection's lock before the prompt is refused.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -317,18 +325,11 @@ impl Admissions {
     pub(super) fn recover(&self) -> Result<Vec<Row>, String> {
         let now = (self.now)();
         self.with(|db| {
-            db.execute(
-                "UPDATE desktop_admissions SET status = 'unknown', updated_at = ?1
-                 WHERE status = 'started'",
-                [now],
-            )?;
+            db.execute(UNKNOWN, [now])?;
             let not_run = |db: &Connection, id: &str, error: &str| {
                 db.execute(SET, params![id, "failed", None::<i64>, now, true, error])
             };
-            let mut stale = db.prepare(
-                "SELECT admission_id FROM desktop_admissions
-                 WHERE status = 'queued' AND updated_at < ?1 - ?2",
-            )?;
+            let mut stale = db.prepare(STALE)?;
             let stale = stale
                 .query_map([now, KEEP_SECONDS], |row| row.get::<_, String>(0))?
                 .collect::<Result<Vec<_>, _>>()?;

@@ -665,16 +665,16 @@ impl Chat {
         session.set_model(Some(chosen.clone()));
         // The session's waiting prompts are recorded to run on it too, so they do after a
         // restart; a choice they cannot record is undone.
-        if let Some(store) = self.admissions.get() {
-            if let Err(error) = super::blocking(|| store.choose(&session_id, Some(&chosen))) {
-                session.set_model(before);
-                tracing::warn!("a desktop session's model was not recorded: {error}");
-                return Err((
-                    super::STORAGE_UNAVAILABLE,
-                    "storage_unavailable: the model was not recorded for the waiting prompts"
-                        .into(),
-                ));
-            }
+        let recorded = self.admissions.get().map_or(Ok(()), |store| {
+            super::blocking(|| store.choose(&session_id, Some(&chosen)))
+        });
+        if let Err(error) = recorded {
+            session.set_model(before);
+            tracing::warn!("a desktop session's model was not recorded: {error}");
+            return Err((
+                super::STORAGE_UNAVAILABLE,
+                "storage_unavailable: the model was not recorded for the waiting prompts".into(),
+            ));
         }
         Ok(
             json!({"key": "model", "value": model, "warning": "", "confirm_required": false,
