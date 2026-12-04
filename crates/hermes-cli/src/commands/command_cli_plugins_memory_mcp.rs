@@ -60,7 +60,7 @@ async fn handle_cli_plugins_with_registry(
                     .max(usize::from(unreadable));
                 if failed + missing.len() > 0 {
                     return Err(hermes_core::AgentError::Config(format!(
-                        "{failed} plugin(s) changed or not checkable and {} missing since they were recorded; see the list above",
+                        "{failed} plugin(s) changed or not checkable and {} missing or unlisted since they were recorded; see the list above",
                         missing.len()
                     )));
                 }
@@ -73,11 +73,12 @@ async fn handle_cli_plugins_with_registry(
                     "Missing plugin name. Usage: hermes plugins enable <name>".into(),
                 )
             })?;
-            let target = resolve_local_plugin_path_by_name(&plugin_name)
-                .unwrap_or_else(|| plugins_dir.join(&plugin_name));
-            let disabled_marker = target.join(".disabled");
-            if disabled_marker.exists() {
-                tokio::fs::remove_file(&disabled_marker)
+            let marker = plugin_folder(&plugins_dir, &plugin_name)
+                .filter(|folder| hermes_agent::plugin_provenance::plain_dir(folder))
+                .map(|folder| folder.join(".disabled"))
+                .filter(|marker| hermes_agent::plugin_provenance::present(marker));
+            if let Some(marker) = marker {
+                tokio::fs::remove_file(&marker)
                     .await
                     .map_err(|e| {
                         hermes_core::AgentError::Io(format!("Failed to enable plugin: {}", e))
@@ -96,12 +97,12 @@ async fn handle_cli_plugins_with_registry(
                     "Missing plugin name. Usage: hermes plugins disable <name>".into(),
                 )
             })?;
-            let plugin_dir = resolve_local_plugin_path_by_name(&plugin_name)
-                .unwrap_or_else(|| plugins_dir.join(&plugin_name));
-            if !plugin_dir.exists() {
+            let plugin_dir = plugin_folder(&plugins_dir, &plugin_name)
+                .filter(|dir| hermes_agent::plugin_provenance::present(dir));
+            let Some(plugin_dir) = plugin_dir else {
                 println!("Plugin '{}' not found.", shown(&plugin_name));
                 return Ok(());
-            }
+            };
             hermes_agent::plugin_provenance::disable(&plugin_dir).map_err(|e| {
                 hermes_core::AgentError::Io(format!("Failed to disable plugin: {}", e))
             })?;
@@ -417,17 +418,20 @@ async fn handle_cli_plugins_with_registry(
                     "Missing plugin name. Usage: hermes plugins remove <name>".into(),
                 )
             })?;
-            let target = resolve_local_plugin_path_by_name(&plugin_name)
-                .unwrap_or_else(|| plugins_dir.join(&plugin_name));
-            if target.exists() {
-                tokio::fs::remove_dir_all(&target).await.map_err(|e| {
+            let target = plugin_folder(&plugins_dir, &plugin_name)
+                .filter(|target| hermes_agent::plugin_provenance::present(target));
+            if let Some(target) = &target {
+                tokio::fs::remove_dir_all(target).await.map_err(|e| {
                     hermes_core::AgentError::Io(format!("Failed to remove plugin: {}", e))
                 })?;
                 println!("Plugin '{}' removed.", shown(&plugin_name));
             } else {
                 println!("Plugin '{}' not found.", shown(&plugin_name));
             }
-            let root = target.parent().unwrap_or(&plugins_dir);
+            let root = target
+                .as_deref()
+                .and_then(Path::parent)
+                .unwrap_or(&plugins_dir);
             match hermes_agent::plugin_provenance::forget(
                 &hermes_config::hermes_home(),
                 root,
@@ -455,7 +459,7 @@ async fn handle_cli_plugins_with_registry(
             if let Ok(entries) = read_dir_entries(&plugins_dir).await {
                 for entry in entries {
                     let path = entry.path();
-                    if !path.is_dir() {
+                    if !hermes_agent::plugin_provenance::plain_dir(&path) {
                         continue;
                     }
                     let dir_name = path
@@ -469,19 +473,21 @@ async fn handle_cli_plugins_with_registry(
                         }
                     }
                     let manifest = path.join("plugin.yaml");
-                    if manifest.exists() {
+                    if hermes_agent::plugin_provenance::plain_file(&manifest) {
                         checked += 1;
+                        // Commands that follow name the plugin as its manifest does.
+                        let name = listed(&path).map_or_else(|| dir_name.clone(), |manifest| manifest.name);
                         println!("  Checking updates for '{}'...", shown(&dir_name));
 
                         let git_dir = path.join(".git");
-                        if !git_dir.exists() {
+                        if !hermes_agent::plugin_provenance::present(&git_dir) {
                             println!("    Skipped: plugin is not a git checkout.");
                             continue;
                         }
                         // Only a recorded plugin whose files match the record is
                         // replaced, and never one developed in place.
                         let prior =
-                            hermes_agent::plugin_provenance::check(&record, &path, &dir_name);
+                            hermes_agent::plugin_provenance::check(&record, &path, &name);
                         let entry = match (&prior.state, &prior.entry) {
                             (hermes_agent::plugin_provenance::PluginState::Verified, Some(entry)) => {
                                 entry.clone()
@@ -489,15 +495,15 @@ async fn handle_cli_plugins_with_registry(
                             (hermes_agent::plugin_provenance::PluginState::Local, _) => {
                                 println!(
                                     "    Skipped: {}; developed in place: update it yourself, then {}.",
-                                    prior.describe(&dir_name, &path),
+                                    prior.describe(&name, &path),
                                     hermes_agent::plugin_provenance::advice(
-                                        "record", " --local", &dir_name, &path
+                                        "record", " --local", &name, &path
                                     )
                                 );
                                 continue;
                             }
                             _ => {
-                                println!("    Skipped: {}.", prior.describe(&dir_name, &path));
+                                println!("    Skipped: {}.", prior.describe(&name, &path));
                                 continue;
                             }
                         };
@@ -672,9 +678,9 @@ async fn handle_cli_plugins_with_registry(
                     println!("Description: {}", shown(row.description.trim()));
                 }
             }
-            let target = resolve_local_plugin_path_by_name(&plugin_name)
-                .unwrap_or_else(|| plugins_dir.join(&plugin_name));
-            if !target.exists() {
+            let target = plugin_folder(&plugins_dir, &plugin_name)
+                .filter(|target| hermes_agent::plugin_provenance::present(target));
+            let Some(target) = target else {
                 if surface_rows
                     .iter()
                     .any(|row| row.name.eq_ignore_ascii_case(&plugin_name))
@@ -683,14 +689,16 @@ async fn handle_cli_plugins_with_registry(
                 }
                 println!("Plugin '{}' not found.", shown(&plugin_name));
                 return Ok(());
-            }
+            };
             let manifest_path = target.join("plugin.yaml");
-            if manifest_path.exists() {
+            if hermes_agent::plugin_provenance::plain_dir(&target)
+                && hermes_agent::plugin_provenance::plain_file(&manifest_path)
+            {
                 let content = hermes_agent::plugin_provenance::read_text(&manifest_path)
                     .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
                 println!("Plugin: {}", shown(&plugin_name));
                 println!("Path:   {}", target.display());
-                let disabled = target.join(".disabled").exists();
+                let disabled = hermes_agent::plugin_provenance::present(&target.join(".disabled"));
                 println!("Status: {}", if disabled { "disabled" } else { "enabled" });
                 println!("\n--- plugin.yaml ---");
                 for line in content.lines() {

@@ -162,10 +162,25 @@ fn normalise(bytes: Vec<u8>) -> Vec<u8> {
     }
 }
 
-/// Mark the plugin in `plugin_dir` disabled with a new, empty `.disabled`
-/// file. A marker that is already there is removed first, a link included
-/// (the link, not what it leads to), and the plugin folder itself must not be
-/// a link: nothing is written through one.
+/// Whether `path` is a folder, read without following a link.
+pub fn plain_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir() && !is_link(&meta))
+}
+
+/// Whether `path` is a regular file, read without following a link.
+pub fn plain_file(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && !is_link(&meta))
+}
+
+/// Whether anything is at `path`, a link that leads nowhere included.
+pub fn present(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
+/// Mark the plugin in `plugin_dir` disabled with a `.disabled` file. A plain
+/// file already there is left as it is; a link there is replaced by a new,
+/// empty file (the link, not what it leads to), and the plugin folder itself
+/// must not be a link: nothing is written through one.
 pub fn disable(plugin_dir: &Path) -> io::Result<()> {
     let folder = std::fs::symlink_metadata(plugin_dir)?;
     if !folder.is_dir() || is_link(&folder) {
@@ -182,6 +197,9 @@ pub fn disable(plugin_dir: &Path) -> io::Result<()> {
                 marker.display()
             )))
         }
+        // Already disabled: removing it first could leave the plugin enabled
+        // if the create below failed.
+        Ok(found) if !is_link(&found) => return Ok(()),
         Ok(_) => std::fs::remove_file(&marker)?,
         // Nothing there, or nothing readable: the create below reports it.
         Err(_) => {}

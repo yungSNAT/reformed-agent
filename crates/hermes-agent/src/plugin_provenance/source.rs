@@ -120,6 +120,7 @@ fn path_part(path: &str) -> Result<&str, String> {
 pub(super) fn plain_absolute(path: &str) -> bool {
     let path = Path::new(path);
     path.is_absolute()
+        && !path.to_string_lossy().chars().any(char::is_control)
         && path
             .components()
             .all(|part| !matches!(part, Component::CurDir | Component::ParentDir))

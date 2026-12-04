@@ -54,6 +54,16 @@ fn coerce_memory_provider_kind(path: &Path, kind: Option<String>) -> Option<Stri
     }
 }
 
+/// The manifest of the plugin in `path`, when discovery lists it: a folder that
+/// is not a link, holding a `plugin.yaml` that is not a link and is valid. What
+/// is not listed is never read further.
+fn listed(path: &Path) -> Option<PluginManifest> {
+    hermes_agent::plugin_provenance::plain_dir(path)
+        .then(|| hermes_agent::plugin_provenance::read_text(&path.join("plugin.yaml")).ok())
+        .flatten()
+        .and_then(|content| serde_yaml::from_str(&content).ok())
+}
+
 fn scan_plugin_manifest_root(
     root: &Path,
     source: PluginSurfaceSource,
@@ -68,20 +78,8 @@ fn scan_plugin_manifest_root(
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.is_dir() {
+        let Some(manifest) = listed(&path) else {
             continue;
-        }
-        let manifest_path = path.join("plugin.yaml");
-        if !manifest_path.exists() {
-            continue;
-        }
-        let content = match hermes_agent::plugin_provenance::read_text(&manifest_path) {
-            Ok(content) => content,
-            Err(_) => continue,
-        };
-        let manifest: PluginManifest = match serde_yaml::from_str(&content) {
-            Ok(manifest) => manifest,
-            Err(_) => continue,
         };
         let disabled_marker = path.join(".disabled");
         let provenance = hermes_agent::plugin_provenance::check(record, &path, &manifest.name);
@@ -92,7 +90,7 @@ fn scan_plugin_manifest_root(
             kind: coerce_memory_provider_kind(&path, manifest.kind.clone()),
             source,
             path: Some(path),
-            enabled: !disabled_marker.exists(),
+            enabled: !hermes_agent::plugin_provenance::present(&disabled_marker),
             provenance,
         });
     }
@@ -144,6 +142,20 @@ fn plugins_named(name: &str) -> Vec<(String, PathBuf)> {
         .collect()
 }
 
+/// The folder a typed plugin name means: the plugin whose manifest has that
+/// name, else a folder of that name in `plugins_dir`. A name that is not one
+/// plain folder name (a path, `..`, a drive) means no folder.
+fn plugin_folder(plugins_dir: &Path, name: &str) -> Option<PathBuf> {
+    resolve_local_plugin_path_by_name(name).or_else(|| {
+        let mut parts = Path::new(name).components();
+        let one = matches!(
+            (parts.next(), parts.next()),
+            (Some(std::path::Component::Normal(part)), None) if part == name
+        );
+        one.then(|| plugins_dir.join(name))
+    })
+}
+
 /// A listing line for each recorded plugin whose folder or manifest is gone.
 fn missing_plugin_lines() -> Vec<String> {
     let record = hermes_agent::plugin_provenance::load(&hermes_config::hermes_home());
@@ -173,11 +185,13 @@ fn missing_plugin_lines() -> Vec<String> {
                         provenance.describe(&name, &folder)
                     )
                 });
-            let unlisted = hermes_agent::plugin_provenance::manifest_gone(&record, root)
+            let unlisted = hermes_agent::plugin_provenance::unlisted(&record, root, |folder| {
+                listed(folder).is_some()
+            })
                 .into_iter()
                 .map(|(folder, entry)| {
                     format!(
-                        "  \u{2022} {} [manifest missing; path={}]\n    provenance: plugin.yaml was recorded and is gone; restore it, or reinstall the plugin",
+                        "  \u{2022} {} [not listed; path={}]\n    provenance: recorded, but its folder or plugin.yaml is now missing, a link, unreadable or not valid; restore it, or reinstall the plugin",
                         shown(&entry.name),
                         folder.display()
                     )
@@ -234,7 +248,7 @@ fn render_plugin_surface_table(rows: &[PluginSurfaceEntry]) -> String {
 fn set_plugin_enabled(path: &Path, enable: bool) -> Result<(), AgentError> {
     let marker = path.join(".disabled");
     if enable {
-        if marker.exists() {
+        if hermes_agent::plugin_provenance::present(&marker) {
             std::fs::remove_file(&marker)
                 .map_err(|e| AgentError::Io(format!("Failed to enable plugin: {}", e)))?;
         }
@@ -623,7 +637,7 @@ async fn stage_plugin(
         .map_err(|e| AgentError::Io(format!("git clone failed: {e}")))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Ok(Err(format!("git clone failed: {}", stderr.trim())));
+        return Ok(Err(format!("git clone failed: {}", shown(stderr.trim()))));
     }
     if let Some(git_ref) = git_ref {
         println!("  Checking out ref: {} ...", shown(git_ref));
@@ -648,7 +662,7 @@ async fn staged_commit(dir: &Path) -> Result<String, String> {
         .await
         .map_err(|e| e.to_string())?;
     if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_string());
+        return Err(shown(String::from_utf8_lossy(&output.stderr).trim()));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
@@ -697,8 +711,11 @@ fn print_recorded(target: &Path, entry: &hermes_agent::plugin_provenance::Proven
 }
 
 async fn git_checkout_ref(repo_dir: &std::path::Path, git_ref: &str) -> Result<(), String> {
-    if git_ref.starts_with('-') {
-        return Err(format!("the ref {} starts with '-'", shown(git_ref)));
+    if !hermes_agent::plugin_provenance::valid_ref(git_ref) {
+        return Err(format!(
+            "the ref {} is refused: give a branch, tag or commit name, with no space, control character or any of : ~ ^ ? * [ \\ and not starting with - or +",
+            shown(git_ref)
+        ));
     }
     let fetch = plugin_git(repo_dir)
         .arg("-C")
@@ -709,7 +726,7 @@ async fn git_checkout_ref(repo_dir: &std::path::Path, git_ref: &str) -> Result<(
         .map_err(|e| e.to_string())?;
     if !fetch.status.success() {
         let err = String::from_utf8_lossy(&fetch.stderr);
-        return Err(format!("git fetch origin {}: {}", shown(git_ref), err.trim()));
+        return Err(format!("git fetch origin {}: {}", shown(git_ref), shown(err.trim())));
     }
     // What the fetch brought is in FETCH_HEAD. Check out that commit by its id:
     // a name given to `git checkout` can be a file in the tree instead, which
@@ -727,7 +744,7 @@ async fn git_checkout_ref(repo_dir: &std::path::Path, git_ref: &str) -> Result<(
         return Err(format!(
             "the ref {} does not name a commit: {}",
             shown(git_ref),
-            err.trim()
+            shown(err.trim())
         ));
     }
     let co = plugin_git(repo_dir)
@@ -739,7 +756,7 @@ async fn git_checkout_ref(repo_dir: &std::path::Path, git_ref: &str) -> Result<(
         .map_err(|e| e.to_string())?;
     if !co.status.success() {
         let err = String::from_utf8_lossy(&co.stderr);
-        return Err(format!("git checkout {}: {}", shown(git_ref), err.trim()));
+        return Err(format!("git checkout {}: {}", shown(git_ref), shown(err.trim())));
     }
     Ok(())
 }

@@ -25,7 +25,7 @@ mod source;
 pub use advice::{advice, shown};
 #[cfg(test)]
 use files::head_commit;
-pub use files::{disable, fingerprint, read_text};
+pub use files::{disable, fingerprint, plain_dir, plain_file, present, read_text};
 pub use source::canonical_source;
 use source::plain_absolute;
 
@@ -268,17 +268,23 @@ fn gone<'a>(
     record: &'a ProvenanceRecord,
     root: &Path,
 ) -> impl Iterator<Item = (&'a String, &'a ProvenanceEntry)> + 'a {
-    inside(record, root, |folder| !folder.exists())
+    inside(record, root, |folder| !files::present(folder))
 }
 
-/// Recorded plugins directly inside `root` whose folder is there but whose
-/// manifest is gone: the plugin changed, though discovery no longer sees it.
-pub fn manifest_gone(record: &LoadedRecord, root: &Path) -> Vec<(PathBuf, ProvenanceEntry)> {
+/// Recorded plugins directly inside `root` whose folder is there (a link
+/// included) but which `listed` says discovery does not list: the manifest is
+/// gone, a link, a folder or not valid, or the folder itself is a link. The
+/// plugin changed, though discovery no longer sees it.
+pub fn unlisted(
+    record: &LoadedRecord,
+    root: &Path,
+    listed: impl Fn(&Path) -> bool,
+) -> Vec<(PathBuf, ProvenanceEntry)> {
     record.as_ref().map_or_else(
         |_| Vec::new(),
         |record| {
             inside(record, root, |folder| {
-                folder.exists() && !folder.join("plugin.yaml").exists()
+                files::present(folder) && !listed(folder)
             })
             .map(|(folder, entry)| (PathBuf::from(folder), entry.clone()))
             .collect()
@@ -519,6 +525,20 @@ fn fold(text: String) -> String {
     text
 }
 
+/// Whether `git_ref` is a plain branch, tag or commit name, such as `main`,
+/// `v1.2` or `feature/x`. Anything Git reads as an option, a forced or
+/// mapped refspec (`+`, `:`) or a revision expression (`~ ^ @{ ..`), with a
+/// space, control character, `?`, `*`, `[` or backslash, is refused.
+pub fn valid_ref(git_ref: &str) -> bool {
+    !git_ref.is_empty()
+        && !git_ref.starts_with(['-', '+'])
+        && !git_ref.contains("..")
+        && !git_ref.contains("@{")
+        && !git_ref
+            .chars()
+            .any(|c| c.is_control() || c == ' ' || ":~^?*[\\".contains(c))
+}
+
 fn lower_hex(value: &str, lengths: &[usize]) -> bool {
     lengths.contains(&value.len())
         && value
@@ -544,11 +564,7 @@ fn validate(record: &ProvenanceRecord) -> Result<(), String> {
                 .commit
                 .as_deref()
                 .is_none_or(|commit| lower_hex(commit, &[40, 64]))
-            && entry.git_ref.as_deref().is_none_or(|git_ref| {
-                !git_ref.is_empty()
-                    && !git_ref.starts_with('-')
-                    && !git_ref.chars().any(char::is_control)
-            })
+            && entry.git_ref.as_deref().is_none_or(valid_ref)
             && lower_hex(&entry.fingerprint, &[64]);
         if !valid {
             return Err(format!("invalid entry for {folder}"));
