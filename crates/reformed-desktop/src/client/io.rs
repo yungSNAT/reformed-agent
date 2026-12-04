@@ -75,10 +75,12 @@ impl Out {
     /// allowance takes all of it, so it waits for an empty queue rather than for ever.
     async fn event(&self, event: Event, size: usize) {
         let wanted = size.div_ceil(1024).min(self.most_bytes as usize) as u32;
-        if let Ok(held) = Arc::clone(&self.bytes).acquire_many_owned(wanted).await {
-            // A dropped `Events` means nobody is listening.
-            let _ = self.events.send((event, held)).await;
-        }
+        let held = Arc::clone(&self.bytes)
+            .acquire_many_owned(wanted)
+            .await
+            .expect("the byte allowance is never closed");
+        // A dropped `Events` means nobody is listening.
+        let _ = self.events.send((event, held)).await;
         (self.wake)();
     }
 
