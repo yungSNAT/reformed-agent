@@ -263,7 +263,7 @@
     {
       "classification": "intentional_divergence",
       "owner": "sheawinkler",
-      "path": "packaging/homebrew/hermes-agent.rb",
+      "path": "packaging/homebrew/reformed-agent.rb",
       "rationale": "Homebrew packaging uses Reformed Agent's checksummed Rust release artifacts instead of upstream's Python virtualenv formula.",
       "ticket": 305
     },

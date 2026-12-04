@@ -43,11 +43,11 @@ Homebrew (macOS and Linux):
 ```bash
 test -d "$(brew --repository local/reformed)/Formula" || brew tap-new --no-git local/reformed
 curl -fsSL https://github.com/yungSNAT/reformed-agent/releases/latest/download/reformed-agent.rb -o "$(brew --repository local/reformed)/Formula/reformed-agent.rb" ||
-  curl -fsSL https://raw.githubusercontent.com/yungSNAT/reformed-agent/main/packaging/homebrew/hermes-agent.rb -o "$(brew --repository local/reformed)/Formula/reformed-agent.rb"
+  curl -fsSL https://raw.githubusercontent.com/yungSNAT/reformed-agent/main/packaging/homebrew/reformed-agent.rb -o "$(brew --repository local/reformed)/Formula/reformed-agent.rb"
 brew install local/reformed/reformed-agent
 ```
 
-The repository copy of the formula is [`packaging/homebrew/hermes-agent.rb`](./packaging/homebrew/hermes-agent.rb).
+The repository copy of the formula is [`packaging/homebrew/reformed-agent.rb`](./packaging/homebrew/reformed-agent.rb).
 
 Debian, Ubuntu, Fedora and Rocky Linux (`x86_64`, `aarch64`): from the first release after
 v0.22.0, each release also carries a `.deb` and an `.rpm` per architecture, such as
@@ -82,14 +82,24 @@ gh attestation verify reformed-agent-linux-x86_64.tar.gz --repo yungSNAT/reforme
 
 ### Upgrading an existing install
 
+Before installing the renamed distribution, stop any running gateway with your
+current installation's `gateway stop` command. On macOS, if you installed a
+launchd service, use that installation's `gateway uninstall` command. You can
+install the service again with `reformed-agent gateway install` after moving
+the profile to the new default path.
+
 To keep using your existing profile directory, set `REFORMED_AGENT_HOME` to
-that path. `HERMES_HOME` takes precedence when set.
+that path before running the installer. `HERMES_HOME` takes precedence when set.
 
 To move a profile to `~/.reformed-agent`, close its running sessions first.
 Windows Credential Manager and macOS Keychain index token-store keys by
 absolute path. If your profile uses either store, first open its token store at
 the original path with `HERMES_TOKEN_STORE_CREDENTIAL_STORE=off` to move the key
 into the profile's owner-only key file. Close the CLI before moving the directory.
+
+The renamed DEB, RPM and Homebrew formula have new package identities. Remove
+the earlier package through the package manager before installing the replacement.
+Keep your profile directory when removing the package.
 
 ### From source
 

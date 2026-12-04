@@ -11,7 +11,8 @@ use hermes_desktop_gateway::{
 };
 
 /// Preview: a backend Hermes Desktop can attach to with 'Connect to existing Hermes' and chat
-/// through, with the model and sessions of the Hermes home (HERMES_HOME, else ~/.hermes).
+/// through, using Reformed Agent's model and sessions. The profile root defaults to
+/// ~/.reformed-agent. HERMES_HOME takes precedence over REFORMED_AGENT_HOME.
 /// Replies use no tools.
 /// The token comes from HERMES_DASHBOARD_SESSION_TOKEN; without it one is made and printed.
 /// A supplied token must be random: only its length (at least 32 characters) is checked and

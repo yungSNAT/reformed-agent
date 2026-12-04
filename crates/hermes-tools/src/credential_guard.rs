@@ -613,6 +613,21 @@ fn credential_stores(
             .iter()
             .map(move |folder| home.join(folder))
     });
+    // A renamed installation can leave earlier agent homes beside the new home.
+    let other_agent_tokens = home
+        .into_iter()
+        .filter_map(|home| std::fs::read_dir(home).ok())
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .starts_with(".hermes-")
+                && entry.path().is_dir()
+        })
+        .map(|entry| entry.path().join("auth.json"));
     let stores = auth_override
         .map(Path::to_path_buf)
         .into_iter()
@@ -628,6 +643,7 @@ fn credential_stores(
                 .iter()
                 .map(move |source| home.join(source))
         })
+        .chain(other_agent_tokens)
         .chain(hermes_homes.iter().flat_map(|hermes_home| {
             HERMES_HOME_TOKEN_SOURCES
                 .iter()
@@ -1440,8 +1456,11 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let home = tmp.path().join("home");
         let hermes_home = tmp.path().join("profile");
-        std::fs::create_dir_all(&home).unwrap();
+        let previous_home = home.join(".hermes-previous");
+        std::fs::create_dir_all(&previous_home).unwrap();
         std::fs::create_dir_all(&hermes_home).unwrap();
+        let unrelated_file = home.join(".hermes-backup.tar");
+        std::fs::write(&unrelated_file, "fixture").unwrap();
         let protected = ProtectedPaths::with_roots(Some(&home), Some(&hermes_home));
 
         // A store, a folder holding one, and a file inside a store.
@@ -1456,6 +1475,10 @@ mod tests {
             .is_some());
         assert!(protected.contains(&hermes_home.join("Mem0.json")));
         assert!(protected.contains(&home.join(".ssh/config")));
+        assert!(protected.contains(&previous_home.join("Auth.json")));
+        assert!(protected.removed_by(&previous_home).is_some());
+        assert!(!protected.contains(&previous_home.join("config.yaml")));
+        assert_eq!(protected.removed_by(&unrelated_file), None);
         // Neither, nor below a one-file source.
         assert_eq!(protected.removed_by(&tmp.path().join("project")), None);
         assert_eq!(protected.removed_by(&hermes_home.join("cache")), None);

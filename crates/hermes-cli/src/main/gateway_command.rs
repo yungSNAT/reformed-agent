@@ -184,7 +184,7 @@ async fn run_gateway(
                     msg.push_str(&issue);
                     msg.push('\n');
                 }
-                msg.push_str("Run `hermes gateway setup` or `hermes auth login <provider>` to fix these issues before starting.");
+                msg.push_str("Run `reformed-agent gateway setup` or `reformed-agent auth login <provider>` to fix these issues before starting.");
                 return Err(AgentError::Config(msg));
             }
 
@@ -1015,7 +1015,7 @@ async fn run_gateway(
             let pid_path = gateway_pid_path_for_cli(&cli);
             if !pid_path.exists() {
                 println!(
-                    "Gateway status: not running (no PID file; start with `hermes gateway start`)"
+                    "Gateway status: not running (no PID file; start with `reformed-agent gateway start`)"
                 );
                 return Ok(());
             }
@@ -1026,6 +1026,9 @@ async fn run_gateway(
                         pid,
                         pid_path.display()
                     );
+                }
+                Some(pid) if gateway_still_stopping(&hermes_state_root(&cli)).is_some() => {
+                    println!("Gateway status: profile lock is held or unavailable (PID {pid} could not be verified).");
                 }
                 Some(pid) => {
                     cleanup_stale_gateway_metadata(&pid_path);
@@ -1058,15 +1061,17 @@ async fn run_gateway(
                 return Ok(());
             };
             if !gateway_pid_owns_home(&hermes_state_root(&cli), pid) {
+                if still_stopping().is_some() {
+                    return Err(AgentError::Config(format!(
+                        "The profile lock is held or unavailable and gateway PID {pid} could not be verified. If the gateway is still running, stop it with the installation that started it."
+                    )));
+                }
                 cleanup_stale_gateway_metadata(&pid_path);
                 println!(
                     "Gateway stop: process {} is not this home's gateway (not running, or its pid was reused); removed the stale PID file {}.",
                     pid,
                     pid_path.display()
                 );
-                if let Some(stopping) = still_stopping() {
-                    println!("{stopping}");
-                }
                 return Ok(());
             }
             match gateway_pid_terminate(pid) {
@@ -1634,7 +1639,7 @@ async fn run_gateway_setup(cli: &Cli) -> Result<(), AgentError> {
     println!();
     println!("Gateway setup complete.");
     println!("Config saved: {}", cfg_path.display());
-    println!("Next step: `hermes gateway start`");
+    println!("Next step: `reformed-agent gateway start`");
     Ok(())
 }
 
