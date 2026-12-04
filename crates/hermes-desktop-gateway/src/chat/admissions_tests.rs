@@ -17,6 +17,13 @@ pub(super) const CLOSED: &str = "http://127.0.0.1:9/v1";
 
 /// A gateway over `home` whose model is at `api`, owning the home's admissions.
 pub(super) fn gateway(home: &Path, api: &str) -> Arc<Chat> {
+    let chat = unclaimed_gateway(home, api);
+    chat.claim_admissions();
+    chat
+}
+
+/// [`gateway`] before it claims the home's admissions.
+pub(super) fn unclaimed_gateway(home: &Path, api: &str) -> Arc<Chat> {
     std::fs::write(
         home.join("config.yaml"),
         format!(
@@ -25,11 +32,9 @@ pub(super) fn gateway(home: &Path, api: &str) -> Arc<Chat> {
         ),
     )
     .unwrap();
-    let chat = Arc::new(Chat::new(
+    Arc::new(Chat::new(
         hermes_config::load_config(home.to_str()).unwrap(),
-    ));
-    chat.claim_admissions();
-    chat
+    ))
 }
 
 /// A model that never answers: its listener accepts nothing, so a turn waits until it closes.
