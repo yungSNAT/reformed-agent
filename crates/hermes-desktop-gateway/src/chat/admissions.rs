@@ -27,6 +27,17 @@ use crate::attach::StagedImage;
 /// The store's file in the Hermes home.
 const FILE: &str = "desktop_admissions.db";
 
+/// Whether `name`, a file of the Hermes home, is the store's, its journal or its lock: a
+/// restored backup does not bring them back, or a restore would run the prompts again.
+pub fn is_store_file(name: &str) -> bool {
+    [
+        FILE,
+        "desktop_admissions.db-journal",
+        "desktop_admissions.lock",
+    ]
+    .contains(&name)
+}
+
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS desktop_admissions (
         admission_id TEXT PRIMARY KEY, session_id TEXT NOT NULL, input_id TEXT,
         canonical INTEGER NOT NULL, sequence INTEGER NOT NULL, text TEXT NOT NULL,
@@ -164,6 +175,7 @@ pub fn forget(home: &Path, session_id: &str) -> Result<(), String> {
     }
     open(&db, OpenFlags::SQLITE_OPEN_READ_WRITE)
         .and_then(|db| {
+            db.execute_batch(SCHEMA)?;
             db.execute(
                 "DELETE FROM desktop_admissions WHERE session_id = ?1",
                 [session_id],
@@ -175,7 +187,7 @@ pub fn forget(home: &Path, session_id: &str) -> Result<(), String> {
 
 impl Admissions {
     /// Takes `<home>/desktop_admissions.lock`, waiting up to [`LOCK_WAIT`] for a gateway that
-    /// is stopping; refused while another gateway holds it.
+    /// is stopping; refused whilst another gateway holds it.
     pub(super) fn claim(home: &Path) -> Result<Self, String> {
         let path = home.join("desktop_admissions.lock");
         let db = home.join(FILE);

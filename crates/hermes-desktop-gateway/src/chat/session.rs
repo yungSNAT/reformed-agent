@@ -238,6 +238,20 @@ impl LiveSession {
         *self.model.lock().unwrap_or_else(|e| e.into_inner()) = model;
     }
 
+    /// Chooses `model` once `record` has stored it for the prompts waiting, under the lock
+    /// [`Self::admit`] records a prompt under, so a prompt is recorded on the model its
+    /// session has then. Lock order: the hub, then the model. A choice `record` refuses is not made.
+    pub(super) fn choose_model(
+        &self,
+        model: String,
+        record: impl FnOnce(&str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let _hub = self.hub();
+        record(&model)?;
+        self.set_model(Some(model));
+        Ok(())
+    }
+
     pub(super) fn images(&self) -> MutexGuard<'_, Vec<StagedImage>> {
         // Pushes and takes only, so a poisoned lock is still whole.
         self.images.lock().unwrap_or_else(|e| e.into_inner())

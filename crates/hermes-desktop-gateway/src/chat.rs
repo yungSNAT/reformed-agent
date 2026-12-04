@@ -34,6 +34,7 @@ use crate::attach::{ImageError, StagedImage, MAX_IMAGE_BYTES};
 
 mod admissions;
 pub use admissions::forget as forget_admissions;
+pub use admissions::is_store_file as is_admissions_file;
 #[cfg(test)]
 mod admissions_restart_tests;
 #[cfg(test)]
@@ -767,10 +768,12 @@ impl Chat {
             receipt,
         };
         let slot = || Arc::clone(&self.turns).try_acquire_owned().ok();
-        // Written under the session's lock, before the prompt is queued or started.
-        let model = session.model();
+        // Written under the session's lock, which `config.set model` takes to record its
+        // choice: the model read here is the one the session has when the prompt is recorded.
         let record = |prompt: &Queued, sequence, generation| match self.admissions.get() {
-            Some(store) => store.insert(id, prompt, sequence, generation, model.as_deref()),
+            Some(store) => {
+                store.insert(id, prompt, sequence, generation, session.model().as_deref())
+            }
             None => Ok(()),
         };
         let (refused, prompt) = match blocking(|| session.admit(slot, prompt, record)) {

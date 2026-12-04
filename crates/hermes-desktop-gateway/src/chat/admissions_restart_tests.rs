@@ -88,7 +88,8 @@ async fn choose(chat: &Arc<Chat>, conn: &Conn, session: &str, model: &str) {
 }
 
 /// A prompt left waiting runs after a restart on the model its session chose, also when the
-/// choice changed whilst it waited, as it would have run had the gateway not stopped.
+/// choice changed whilst it waited, as it would have run had the gateway not stopped, and a
+/// prompt sent after the last choice is recorded with it.
 #[test]
 fn a_recovered_prompt_runs_on_the_model_its_session_chose() {
     let home = tempfile::tempdir().unwrap();
@@ -102,6 +103,7 @@ fn a_recovered_prompt_runs_on_the_model_its_session_chose() {
         let queued = submit(&chat, &conn, &session, "U2", "s-2").await.unwrap();
         assert_eq!(queued["status"], "queued", "{queued}");
         choose(&chat, &conn, &session, "local:chosen").await;
+        submit(&chat, &conn, &session, "U3", "s-3").await.unwrap();
     });
     drop(silent);
 
