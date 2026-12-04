@@ -553,10 +553,12 @@ fn scan_plugin_security(root: &std::path::Path) -> Vec<String> {
 }
 
 /// The `origin` URL in a plugin checkout's own config file, read without
-/// running git in the checkout or following includes; `None` outside a
-/// checkout, so a plugin inside another repository never reports one.
+/// running git in the checkout, following includes or following a link; `None`
+/// outside a checkout, so a plugin inside another repository never reports one.
 async fn checkout_remote(dir: &Path) -> Option<String> {
-    if !dir.join(".git").exists() {
+    // A tree with a link in it, `.git/config` included, is not read at all:
+    // Git would follow the link.
+    if !dir.join(".git").exists() || hermes_agent::plugin_provenance::fingerprint(dir).is_err() {
         return None;
     }
     let scratch = tempfile::tempdir().ok()?;
