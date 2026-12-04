@@ -265,7 +265,7 @@ fn an_exception_lands_in_two_changes_entry_first_then_file() {
         out.contains("'packaging/tool.rb' covers no tracked file yet"),
         "{out}"
     );
-    assert!(out.contains("1 new allow entry"), "{out}");
+    assert!(out.contains("new allow entries: 1"), "{out}");
 
     // The entry is on the base now. An unrelated change passes whilst it waits.
     git(dir.path(), &["branch", "-f", "base"]);

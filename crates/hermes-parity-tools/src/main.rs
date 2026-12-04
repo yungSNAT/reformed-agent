@@ -107,7 +107,7 @@ enum Command {
     WorkstreamStatus(workstream_status::WorkstreamStatusArgs),
     /// Verify the required fork behaviour contracts by executing their exact Rust tests.
     CheckForkCarry(fork_carry::ForkCarryArgs),
-    /// Fail a change that adds non-Rust source or another ecosystem's manifest.
+    /// Fail when the tree tracks non-Rust source or another ecosystem's manifest.
     #[command(name = "check-rust-only")]
     RustOnly(rust_only_gate::RustOnlyArgs),
     /// Generate the upstream missing patch queue.

@@ -21,10 +21,10 @@ fn extensions_name_their_language_in_any_case_and_wrapper() {
 
 #[test]
 fn manifests_and_lockfiles_name_their_ecosystem() {
-    let npm = Some("npm manifest or lockfile");
+    let npm = Some("a manifest, lockfile or build file (npm)");
     assert_eq!(rule("web/package.json", b"").as_deref(), npm);
     assert_eq!(rule("web/Package-Lock.JSON", b"").as_deref(), npm);
-    let python = Some("Python manifest or lockfile");
+    let python = Some("a manifest, lockfile or build file (Python)");
     assert_eq!(rule("requirements-dev.txt", b"").as_deref(), python);
     assert_eq!(rule("ci-requirements.txt", b"").as_deref(), python);
     assert_eq!(rule("Requirements/base.txt", b"").as_deref(), python);
@@ -32,7 +32,7 @@ fn manifests_and_lockfiles_name_their_ecosystem() {
     assert_eq!(rule("notes.txt", b""), None);
     assert_eq!(
         rule(".gitmodules", b"").as_deref(),
-        Some("submodule manifest")
+        Some("a manifest, lockfile or build file (submodule)")
     );
 }
 

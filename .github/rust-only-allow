@@ -2,9 +2,10 @@
 # One entry per line: an exact repository path, or a directory prefix ending in '/'.
 # No wildcards. A '#' starts a comment only at the start of a line, so give the reason
 # on the line above the entry.
-# Pull requests are checked against the copy of this file on their base branch: add a new
-# entry in its own pull request first. An entry that covers no tracked file fails the
-# check, so delete each entry in the pull request that removes the last file it covers.
+# Pull requests are checked against the copy of this file on the default branch. To allow a
+# new file, add its entry in one pull request and land it, then add the file in the next. An
+# entry that covers no file yet is only a note. Delete an entry in the pull request that
+# removes the last file it covers: keeping it then fails the check.
 
 # Ink terminal UI in TypeScript; awaiting a keep-or-port decision.
 ui-tui/

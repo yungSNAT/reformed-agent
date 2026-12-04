@@ -4,7 +4,8 @@
 //! file the change never touched fails the same way as an added one. A path passes when
 //! `.github/rust-only-allow` lists it: an exact path, or a directory prefix ending in `/`.
 //! In a pull request run the list is read from the base branch (`--allow-from`), so a change
-//! cannot allow its own file.
+//! cannot allow its own file. An entry that covers nothing yet is a note, not a failure, so a
+//! new exception lands in two changes: the entry first, the file next.
 
 use std::fs::File;
 use std::io::Read;
@@ -15,6 +16,8 @@ use clap::Args;
 use crate::git::{git, git_checked};
 
 const ALLOW_FILE: &str = ".github/rust-only-allow";
+/// A base that has this file already has the gate, so a missing allow list there is an error.
+const GATE_SOURCE: &str = "crates/hermes-parity-tools/src/rust_only_gate.rs";
 
 /// Source extensions (lower case) and the language each one names.
 const EXTENSIONS: &[(&str, &str)] = &[
@@ -66,6 +69,17 @@ const EXTENSIONS: &[(&str, &str)] = &[
     ("pl", "Perl"),
     ("lua", "Lua"),
     ("dart", "Dart"),
+    ("r", "R"),
+    ("jl", "Julia"),
+    ("ex", "Elixir"),
+    ("exs", "Elixir"),
+    ("pm", "Perl"),
+    ("awk", "awk"),
+    ("mdx", "MDX"),
+    ("pyc", "Python bytecode"),
+    ("whl", "Python wheel"),
+    ("jar", "Java archive"),
+    ("wasm", "WebAssembly"),
     ("vue", "Vue"),
     ("svelte", "Svelte"),
 ];
@@ -110,6 +124,13 @@ const MANIFESTS: &[(&str, &str)] = &[
     ("composer.lock", "PHP"),
     ("package.swift", "Swift"),
     ("pubspec.yaml", "Dart"),
+    ("requirements.in", "Python"),
+    ("constraints.txt", "Python"),
+    ("makefile", "make"),
+    ("gnumakefile", "make"),
+    ("justfile", "just"),
+    ("rakefile", "Ruby"),
+    ("cmakelists.txt", "CMake"),
     (".gitmodules", "submodule"),
 ];
 
@@ -135,17 +156,34 @@ fn check(args: &RustOnlyArgs) -> Result<(i32, String), String> {
         .map_err(|error| format!("could not read {ALLOW_FILE}: {error}"))?;
     let (listed, mut problems) = parse_allow(&tree_text, ALLOW_FILE);
     let mut report = String::new();
+    let mut notices = Vec::new();
     let mut allowed = listed.clone();
+    let mut base_files = Vec::new();
+    let mut added = 0;
     if let Some(base) = &args.allow_from {
         match base_allow(args, base)? {
             Some(text) => {
-                let (base_entries, errors) = parse_allow(&text, &format!("{base}:{ALLOW_FILE}"));
-                problems.extend(errors);
-                allowed = base_entries
-                    .into_iter()
-                    .filter(|entry| listed.contains(entry))
+                // A malformed base line allows nothing; its repair must not be blocked.
+                let (base_entries, _) = parse_allow(&text, ALLOW_FILE);
+                allowed = listed
+                    .iter()
+                    .filter(|entry| base_entries.iter().any(|known| covers(known, entry)))
+                    .cloned()
                     .collect();
+                for entry in listed.iter().filter(|entry| !base_entries.contains(entry)) {
+                    added += 1;
+                    notices.push(format!("adds allow entry '{entry}'"));
+                }
+                let names = git_checked(root, &["ls-tree", "-r", "-z", "--name-only", base])?;
+                base_files = names.split('\0').map(str::to_owned).collect();
             }
+            None if git(root, &["cat-file", "-e", &format!("{base}:{GATE_SOURCE}")])?.ok => {
+                allowed.clear();
+                problems.push(format!(
+                    "{base} has the gate but no {ALLOW_FILE}; nothing is allowed."
+                ));
+            }
+            // The change that introduces the list is judged by its own list.
             None => report.push_str(&format!(
                 "rust-only: {base} has no {ALLOW_FILE}; using the file in the tree\n"
             )),
@@ -162,10 +200,16 @@ fn check(args: &RustOnlyArgs) -> Result<(i32, String), String> {
     }
 
     for entry in &listed {
-        if !tracked.iter().any(|(_, path)| covers(entry, path)) {
+        if tracked.iter().any(|(_, path)| covers(entry, path)) {
+            continue;
+        }
+        if base_files.iter().any(|path| covers(entry, path)) {
             problems.push(format!(
-                "{ALLOW_FILE}: '{entry}' covers no tracked file. Remove the entry."
+                "{ALLOW_FILE}: '{entry}' covers no tracked file, and this change removed the \
+                 last file it covered. Remove the entry."
             ));
+        } else {
+            notices.push(format!("'{entry}' covers no tracked file yet"));
         }
     }
     let mut under_list = 0;
@@ -175,23 +219,32 @@ fn check(args: &RustOnlyArgs) -> Result<(i32, String), String> {
             under_list += 1;
             continue;
         }
-        // Gitlinks (160000) are directories and symlinks (120000) are not read.
+        // Symlinks (120000) are not read; a gitlink (160000) is always an offence.
         let head = if matches!(*mode, "100644" | "100755") {
             read_head(root, path)?
         } else {
             Vec::new()
         };
-        if let Some(rule) = classify(path, &head) {
+        let rule = if *mode == "160000" {
+            Some("a submodule".to_owned())
+        } else {
+            classify(path, &head)
+        };
+        if let Some(rule) = rule {
             offences += 1;
             problems.push(format!("{path}: {rule}. Port it to Rust."));
         }
     }
     if offences > 0 {
         problems.push(format!(
-            "A file that cannot be ported yet needs an entry in {ALLOW_FILE}, added in its \
-             own pull request first. A pull request is checked against the list on its base \
-             branch, so an entry added together with its file does not count."
+            "A file that cannot be ported yet needs an entry in {ALLOW_FILE}. Add the entry in \
+             its own pull request and land it first, then add the file in the next one: a pull \
+             request is checked against the list on its base branch, so an entry added together \
+             with its file does not count."
         ));
+    }
+    for notice in &notices {
+        report.push_str(&format!("::notice file={ALLOW_FILE}::{notice}\n"));
     }
     for problem in &problems {
         report.push_str(problem);
@@ -199,7 +252,8 @@ fn check(args: &RustOnlyArgs) -> Result<(i32, String), String> {
     }
     if problems.is_empty() {
         report.push_str(&format!(
-            "rust-only: ok ({} tracked paths, {under_list} under the allow list)\n",
+            "rust-only: ok ({} tracked paths, {under_list} under the allow list, new allow \
+             entries: {added})\n",
             tracked.len()
         ));
     }
@@ -209,9 +263,6 @@ fn check(args: &RustOnlyArgs) -> Result<(i32, String), String> {
 /// The allow file at `base`, or `None` when that ref has no such file.
 fn base_allow(args: &RustOnlyArgs, base: &str) -> Result<Option<String>, String> {
     let root = &args.repo_root;
-    if base.starts_with('-') {
-        return Err(format!("--allow-from {base}: a ref cannot start with '-'"));
-    }
     git_checked(
         root,
         &["rev-parse", "--verify", &format!("{base}^{{commit}}")],
@@ -275,13 +326,13 @@ fn classify(path: &str, head: &[u8]) -> Option<String> {
     let lower = path.to_lowercase();
     let name = lower.rsplit('/').next().unwrap_or_default();
     if let Some(ecosystem) = manifest(&lower, name) {
-        return Some(format!("a {ecosystem} manifest or lockfile"));
+        return Some(format!("a manifest, lockfile or build file ({ecosystem})"));
     }
     if let Some(language) = extension_language(name) {
         return Some(format!("{language} source"));
     }
     let head = head.strip_prefix(b"\xef\xbb\xbf").unwrap_or(head);
-    (head.starts_with(b"#!") && !head.starts_with(b"#!["))
+    (!name.ends_with(".rs") && head.starts_with(b"#!") && !head.starts_with(b"#!["))
         .then(|| "a script (`#!` first line)".to_owned())
 }
 
