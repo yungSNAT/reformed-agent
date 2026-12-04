@@ -57,6 +57,14 @@ archive's own `<archive>.sigstore.json` bundle with `cosign verify-blob --bundle
 Both installers install `hermes-agent-ultra` and `hermes-ultra`, leaving any existing
 `hermes` command untouched.
 
+To update an installed binary in place on Linux or macOS, run `hermes-ultra update --apply`.
+It needs cosign 3.0 or later on `PATH`, verifies the newest release's `SHA256SUMS` signature
+and the archive's checksum as `install.sh` does, swaps the binary atomically and keeps the
+old one as `hermes-agent-ultra.previous`. It refuses prereleases, downgrades, major version
+changes, Homebrew, Nix and system-package installs, and Windows; use the installers or the
+package manager for those. `hermes-ultra update` alone only reports whether a newer release
+exists.
+
 Each release archive also carries a build provenance attestation. To confirm that this
 repository's release workflow built a downloaded archive, run:
 
