@@ -4,7 +4,7 @@
 
 use eframe::egui::{self, ViewportCommand};
 use egui_kittest::Harness;
-use reformed_desktop::app::DesktopApp;
+use reformed_desktop::app::{native_options, DesktopApp};
 use reformed_desktop::ui;
 
 fn closes_on_this_frame(harness: &Harness<'_, DesktopApp>) -> bool {
@@ -38,4 +38,15 @@ fn the_window_asks_to_close_on_the_first_frame_when_told_to() {
         harness.step();
         assert!(closes_on_this_frame(&harness));
     }
+}
+
+#[test]
+fn the_window_is_titled_and_sized_and_linux_forces_x11() {
+    let options = native_options();
+    assert_eq!(options.viewport.title.as_deref(), Some(ui::TITLE));
+    assert_eq!(options.viewport.inner_size, Some(egui::vec2(720.0, 480.0)));
+    assert_eq!(
+        options.event_loop_builder.is_some(),
+        cfg!(target_os = "linux")
+    );
 }

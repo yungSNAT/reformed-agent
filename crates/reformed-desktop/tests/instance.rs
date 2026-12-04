@@ -79,3 +79,17 @@ fn an_existing_home_keeps_its_permissions() {
     instance::acquire(home.path()).expect("lock");
     assert_eq!(permissions(home.path()), before);
 }
+
+#[test]
+fn a_lock_file_that_cannot_be_opened_is_an_error_naming_it() {
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir(home.path().join(instance::LOCK_FILE)).unwrap();
+
+    let err = instance::acquire(home.path()).expect_err("a folder in the lock's place");
+    assert!(!err.already_open());
+    let message = err.to_string();
+    assert!(
+        message.starts_with("Couldn't take the lock "),
+        "message: {message}"
+    );
+}
