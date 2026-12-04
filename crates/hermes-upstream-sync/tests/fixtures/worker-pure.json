@@ -73,6 +73,9 @@
     {"fn": "extract_actions_from_rust_fn", "args": ["fn run_tools() {\n    None => fallback(\"none-arm\"),\n}\n", "run_tools"], "expected": ["none-arm"]},
     {"fn": "extract_actions_from_rust_fn", "args": ["fn run_tools() {\n    \"not-an-arm\",\n    Some(\"nor-this\"),\n}\n", "run_tools"], "expected": []},
     {"fn": "extract_actions_from_rust_fn", "args": ["fn run_tools() {\n    \"dry-run\" => go(),\n}\n", "run_tools"], "expected": ["dry-run"]},
-    {"fn": "extract_top_level_cli_commands", "args": ["    Tabbed\t{\n    Sep\u001c,\n"], "expected": ["sep", "tabbed"]}
+    {"fn": "extract_top_level_cli_commands", "args": ["    Tabbed\t{\n    Sep\u001c,\n"], "expected": ["sep", "tabbed"]},
+    {"fn": "rust_fn_block", "args": ["fn a-b() {}\nfn next() {}\n", "a-"], "expected": "fn a-b() {}\n"},
+    {"fn": "rust_fn_block", "args": ["fn a-() {}\n", "a-"], "expected": null},
+    {"fn": "rust_fn_block", "args": ["fn  x() {}\nfn next() {}\n", ""], "expected": "fn  x() {}\n"}
   ]
 }
