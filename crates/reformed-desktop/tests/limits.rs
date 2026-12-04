@@ -152,8 +152,12 @@ fn a_reply_nobody_holds_any_more_gives_its_slot_back() {
     let _held = client.request::<Value>("silent", Value::Null);
     drop(dropped);
     // At the limit, the abandoned request's slot is reused ...
-    let _third = client.request::<Value>("silent", Value::Null);
-    // ... but the 2 that are still held keep theirs.
+    assert_eq!(
+        answer(client.request::<Value>("echo", json!(1))),
+        Ok(json!(1))
+    );
+    // ... but requests still held keep theirs.
+    let _second = client.request::<Value>("silent", Value::Null);
     assert_eq!(
         failure(client.request::<Value>("echo", Value::Null)),
         Error::Busy
