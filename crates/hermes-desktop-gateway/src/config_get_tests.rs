@@ -104,65 +104,38 @@ fn a_config_that_is_not_a_mapping_reads_as_empty() {
 }
 
 #[test]
-fn full_shows_only_listed_settings_without_credentials() {
+fn full_shows_only_listed_settings_as_plain_values() {
     let config = json!({
         "model": "acme:m",
         "future": {"api_key": "SECRET"},
         "paste_collapse_threshold": 7,
+        "paste_collapse_char_threshold": {"api_key": "SECRET"},
         "voice": {"api_key": "SECRET", "record_key": "ctrl+b", "submit_mode": {"x": 1}},
         "display": {
             "skin": "ares",
-            "nested": [{"api_key": "SECRET", "label": "see https://u:p@h.example/a?b=1 or ftp://x@y"}],
+            "show_cost": true,
+            "nested": [{"api_key": "SECRET"}],
+            "apikey": "SECRET",
+            "tui_theme": "https://h.example/a?b=1",
+            "tui_status_indicator": "//u@h.example",
+            "tui_statusbar": ["SECRET"],
+            "sections": {"tools": "hidden", "other": "SECRET", "thinking": {"k": "SECRET"}},
         },
-        "approvals": {"mode": "manual", "Webhook_Secret": "SECRET", "monkey": "kept"},
+        "approvals": {"mode": "manual", "Webhook_Secret": "SECRET", "pass": "SECRET"},
     });
     assert_eq!(
         client_config(&config),
         json!({
             "paste_collapse_threshold": 7,
             "voice": {"record_key": "ctrl+b"},
-            "display": {
-                "skin": "ares",
-                "nested": [{"label": "see https://h.example/a?b=1 or ftp://y"}],
-            },
-            "approvals": {"mode": "manual", "monkey": "kept"},
+            "display": {"skin": "ares", "show_cost": true, "sections": {"tools": "hidden"}},
+            "approvals": {"mode": "manual"},
         })
     );
+    let bare = json!({"display": {"sections": {"x": 1}}, "approvals": 3});
+    assert_eq!(client_config(&bare), json!({"display": {}, "voice": {}}));
 }
 
-#[test]
-fn credential_names() {
-    for name in [
-        "key",
-        "api_key",
-        "API_KEY",
-        "token",
-        "bot_token",
-        "client_secret",
-        "password",
-        "Authorization",
-    ] {
-        assert!(credential_named(name), "{name}");
-    }
-    for name in ["skin", "monkey", "mode", "keybindings"] {
-        assert!(!credential_named(name), "{name}");
-    }
-}
-
-#[test]
-fn user_info_is_removed_from_each_url() {
-    for (raw, want) in [
-        ("https://u:p@h/x", "https://h/x"),
-        ("https://h/x@y", "https://h/x@y"),
-        ("a://u@h a://v:w@i?q", "a://h a://i?q"),
-        ("no url, a@b", "no url, a@b"),
-    ] {
-        assert_eq!(without_user_info(raw), want, "{raw}");
-    }
-}
-
-/// Decided from the spelling alone: `absolute_folder` makes no filesystem call, so a refused
-/// path (a UNC one, say, which would make the host reach for a share) touches nothing.
 #[test]
 fn a_named_folder_is_judged_by_its_spelling_alone() {
     for raw in [

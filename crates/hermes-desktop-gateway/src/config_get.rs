@@ -10,7 +10,8 @@
 //!
 //! Two answers can name host data, so each is bounded here:
 //! - `full` is an allow list of presentation settings ([`client_config`]), never the file: the
-//!   file holds provider keys, platform tokens and MCP headers.
+//!   file holds provider keys, platform tokens and MCP headers. It names each sub-field of the
+//!   sections it serves, and a value that is not a plain one is left out.
 //! - `project` reads a folder the client names only for a local connection with the host-read
 //!   capability, and only when it is a plain absolute path ([`absolute_folder`]); any other
 //!   connection is answered for the chat's own folder.
@@ -72,7 +73,9 @@ fn value(home: &Path, key: &str, cwd: &str) -> Result<Value, RpcError> {
         }
         "daybreak" => json!({ "value": agent.get("daybreak") == Some(&Value::Bool(true)) }),
         "prompt" => json!({ "prompt": config.get("custom_prompt").unwrap_or(&json!("")) }),
-        "skin" => json!({ "value": display.get("skin").unwrap_or(&json!("default")) }),
+        "skin" => {
+            json!({ "value": display.get("skin").filter(|v| v.is_string()).unwrap_or(&json!("default")) })
+        }
         "details_mode" => json!({ "value": details_mode(display) }),
         "thinking_mode" => json!({ "value": thinking_mode(display) }),
         "density" => {
@@ -253,90 +256,90 @@ fn plain(path: PathBuf) -> PathBuf {
     stripped.unwrap_or(path)
 }
 
-/// Top-level settings `full` shows, as upstream's client config does: presentation only.
-const SHOWN: &[&str] = &[
-    "display",
-    "approvals",
-    "paste_collapse_threshold",
-    "paste_collapse_char_threshold",
+/// The `display` settings `full` shows: the ones the terminal UI reads (`ConfigDisplayConfig`
+/// in `ui-tui/src/gatewayTypes.ts`), the ones `hermes_config::DisplayConfig` defines and the
+/// 2 read here (`skin`, `tui_theme`).
+const SHOWN_DISPLAY: &[&str] = &[
+    "bell_on_complete",
+    "busy_ack_enabled",
+    "busy_input_mode",
+    "details_mode",
+    "friendly_tool_labels",
+    "inline_diffs",
+    "memory_notifications",
+    "mouse_tracking",
+    "show_cost",
+    "show_reasoning",
+    "skin",
+    "streaming",
+    "thinking_mode",
+    "tool_progress",
+    "tool_progress_command",
+    "tui_auto_resume_recent",
+    "tui_compact",
+    "tui_mouse",
+    "tui_status_indicator",
+    "tui_statusbar",
+    "tui_theme",
 ];
+/// The `display.sections` entries the terminal UI reads (`SECTION_NAMES` in `ui-tui`).
+const SHOWN_SECTIONS: &[&str] = &["thinking", "tools", "subagents", "activity"];
+/// The `approvals` settings `full` shows: the plain ones of `hermes_config::ApprovalConfig`, the
+/// mode and the MCP reload confirmation the terminal UI reads.
+const SHOWN_APPROVALS: &[&str] = &["enabled", "require_approval", "mode", "mcp_reload_confirm"];
 /// The `voice` settings `full` shows: a keybinding and a mode, never the voice provider's key.
 const SHOWN_VOICE: &[&str] = &["record_key", "submit_mode"];
+/// The top-level settings `full` shows, numbers only.
+const SHOWN_NUMBERS: &[&str] = &["paste_collapse_threshold", "paste_collapse_char_threshold"];
 
-/// What `full` answers: the settings a client shows, picked by name from an allow list. A field
-/// added to the config later stays out of the answer until it is listed above; the sections
-/// shown are also cleaned of credential-named fields and URL user-info ([`cleaned`]).
+/// What `full` answers: the settings a client shows, each named in the lists above and each
+/// present only when it is a plain value (`plain_value`). Nothing else leaves, at any depth: a
+/// field added to the config later stays out of the answer until it is listed.
 fn client_config(config: &Value) -> Value {
     let mut shown = Map::new();
-    for name in SHOWN {
-        if let Some(value) = config.get(*name) {
-            shown.insert((*name).to_owned(), cleaned(value));
+    if let Some(from) = config.get("display").and_then(Value::as_object) {
+        let mut fields = picked(from, SHOWN_DISPLAY);
+        let entries = from.get("sections").and_then(Value::as_object);
+        let entries = entries.map(|entries| picked(entries, SHOWN_SECTIONS));
+        if let Some(entries) = entries.filter(|entries| !entries.is_empty()) {
+            fields.insert("sections".into(), Value::Object(entries));
+        }
+        shown.insert("display".into(), Value::Object(fields));
+    }
+    if let Some(from) = config.get("approvals").and_then(Value::as_object) {
+        shown.insert(
+            "approvals".into(),
+            Value::Object(picked(from, SHOWN_APPROVALS)),
+        );
+    }
+    for name in SHOWN_NUMBERS {
+        if let Some(number) = config.get(*name).filter(|value| value.is_number()) {
+            shown.insert((*name).to_owned(), number.clone());
         }
     }
-    let voice = section(config, "voice");
-    let voice = SHOWN_VOICE
-        .iter()
-        .filter_map(|name| Some(((*name).to_owned(), voice.get(*name)?.clone())))
-        .filter(|(_, value)| !value.is_object() && !value.is_array())
-        .collect();
-    shown.insert("voice".into(), Value::Object(voice));
+    shown.insert(
+        "voice".into(),
+        Value::Object(picked(&section(config, "voice"), SHOWN_VOICE)),
+    );
     Value::Object(shown)
 }
 
-/// `value` without any field whose name says it holds a credential and with each URL's
-/// user-info removed.
-fn cleaned(value: &Value) -> Value {
-    match value {
-        Value::Object(fields) => Value::Object(
-            fields
-                .iter()
-                .filter(|(name, _)| !credential_named(name))
-                .map(|(name, value)| (name.clone(), cleaned(value)))
-                .collect(),
-        ),
-        Value::Array(items) => Value::Array(items.iter().map(cleaned).collect()),
-        Value::String(text) => Value::String(without_user_info(text)),
-        other => other.clone(),
-    }
-}
-
-fn credential_named(name: &str) -> bool {
-    let name = name.to_lowercase();
-    name == "key"
-        || name.ends_with("_key")
-        || [
-            "token",
-            "secret",
-            "password",
-            "passwd",
-            "credential",
-            "auth",
-            "cookie",
-        ]
+/// Each of `names` that `from` holds as a plain value.
+fn picked(from: &Map<String, Value>, names: &[&str]) -> Map<String, Value> {
+    names
         .iter()
-        .any(|word| name.contains(word))
+        .filter_map(|name| Some(((*name).to_owned(), plain_value(from.get(*name)?)?)))
+        .collect()
 }
 
-/// `text` with the `user:password@` part of each `scheme://` authority removed.
-fn without_user_info(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find("://") {
-        let (head, tail) = rest.split_at(at + 3);
-        out.push_str(head);
-        let end = tail
-            .find(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace())
-            .unwrap_or(tail.len());
-        let authority = &tail[..end];
-        out.push_str(
-            authority
-                .rsplit_once('@')
-                .map_or(authority, |(_, host)| host),
-        );
-        rest = &tail[end..];
+/// `value` when it is a string, number or boolean. No setting served here is a URL, so a string
+/// that holds one (`//` anywhere, which covers a scheme-relative one too) is left out whole.
+fn plain_value(value: &Value) -> Option<Value> {
+    match value {
+        Value::String(text) if text.contains("//") => None,
+        Value::String(_) | Value::Number(_) | Value::Bool(_) => Some(value.clone()),
+        _ => None,
     }
-    out.push_str(rest);
-    out
 }
 
 /// Seconds since the epoch at which `config.yaml` last changed, or 0 when it is missing.
