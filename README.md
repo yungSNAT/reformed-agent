@@ -58,12 +58,17 @@ Both installers install `hermes-agent-ultra` and `hermes-ultra`, leaving any exi
 `hermes` command untouched.
 
 To update an installed binary in place on Linux or macOS, run `hermes-ultra update --apply`.
-It needs cosign 3.0 or later on `PATH`, verifies the newest release's `SHA256SUMS` signature
-and the archive's checksum as `install.sh` does, swaps the binary atomically and keeps the
-old one as `hermes-agent-ultra.previous`. It refuses prereleases, downgrades, major version
-changes, Homebrew, Nix and system-package installs, and Windows; use the installers or the
-package manager for those. `hermes-ultra update` alone only reports whether a newer release
-exists.
+It installs only releases of `yungSNAT/reformed-agent` signed by that repository's release
+workflow; nothing at run time can name another repository, and it refuses to run whilst
+`HERMES_UPDATE_REPO` is set. It needs cosign 3.0 or later in a `PATH` folder (it prints the
+cosign it uses; the check is only as sound as that program), verifies the `SHA256SUMS`
+signature and the archive's checksum as `install.sh` does, runs the new binary's `--version`
+before the swap, swaps the binary atomically and keeps the old one as
+`hermes-agent-ultra.previous`. It refuses prereleases, downgrades, major version changes
+(whilst the version is 0.x, every 0.x release counts as the same major version), a second
+update running at the same time, Homebrew, Nix, cargo and system-package installs, and
+Windows; use the installers or the package manager for those. `hermes-ultra update` alone
+only reports whether a newer release exists, and names the repository it checked.
 
 Each release archive also carries a build provenance attestation. To confirm that this
 repository's release workflow built a downloaded archive, run:

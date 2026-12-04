@@ -1,118 +1,11 @@
 use super::*;
 use serde_json::json;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use wiremock::matchers::{header, method, path};
+use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+mod check;
 #[cfg(unix)]
 mod unix;
-
-#[tokio::test]
-async fn update_command_reports_when_the_proxy_refuses_github() {
-    if !crate::isolated_test_profile::enter(
-        "update::tests::update_command_reports_when_the_proxy_refuses_github",
-    ) {
-        return;
-    }
-    let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    std::env::set_var(
-        "HTTPS_PROXY",
-        format!("http://{}", proxy.local_addr().unwrap()),
-    );
-
-    let (result, request) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        tokio::join!(check_for_updates(), async {
-            let (socket, _) = proxy.accept().await.unwrap();
-            let mut socket = BufReader::new(socket);
-            let mut request = String::new();
-            socket.read_line(&mut request).await.unwrap();
-            socket
-                .get_mut()
-                .write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n")
-                .await
-                .unwrap();
-            request
-        })
-    })
-    .await
-    .unwrap();
-    assert!(
-        request.starts_with("CONNECT api.github.com:443 "),
-        "{request}"
-    );
-    assert!(matches!(
-        result,
-        Err(AgentError::Io(message)) if message.starts_with("Update check HTTP error for ")
-    ));
-}
-
-#[tokio::test]
-async fn release_check_names_the_repository_it_checked() {
-    let server = MockServer::start().await;
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let repo = "fixture/releases";
-    let current = env!("CARGO_PKG_VERSION");
-    let release_url = "https://example.invalid/release";
-    for (route, response, expected) in [
-        (
-            "/current",
-            ResponseTemplate::new(200).set_body_json(json!({
-                "tag_name": format!(" v{current} "),
-                "html_url": release_url,
-            })),
-            format!("Hermes v{current} is up to date with the latest release of {repo}"),
-        ),
-        (
-            "/different",
-            ResponseTemplate::new(200).set_body_json(json!({
-                "tag_name": "v999.0.0",
-                "name": "Preview",
-                "html_url": release_url,
-            })),
-            format!("Latest release of {repo}: v999.0.0 (Preview), {release_url}"),
-        ),
-        (
-            "/missing",
-            ResponseTemplate::new(404),
-            format!("No published GitHub release found for repository '{repo}'"),
-        ),
-        (
-            "/unavailable",
-            ResponseTemplate::new(503).set_body_string("please retry"),
-            "503 Service Unavailable — please retry".to_string(),
-        ),
-    ] {
-        Mock::given(method("GET"))
-            .and(path(route))
-            .and(header("Accept", "application/vnd.github+json"))
-            .respond_with(response)
-            .expect(1)
-            .mount(&server)
-            .await;
-        let report = check_release(client.get(format!("{}{route}", server.uri())), repo)
-            .await
-            .unwrap();
-        assert!(report.contains(&expected), "{route}: {report}");
-    }
-
-    Mock::given(method("GET"))
-        .and(path("/invalid"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"tag_name": 1})))
-        .expect(1)
-        .mount(&server)
-        .await;
-    let invalid = client.get(format!("{}/invalid", server.uri()));
-    for (request, context) in [
-        (invalid, "Update check parse error:"),
-        (
-            client.get("not a URL"),
-            "Update check HTTP error for fixture/releases:",
-        ),
-    ] {
-        let error = check_release(request, repo).await.unwrap_err();
-        assert!(matches!(error, AgentError::Io(message) if message.starts_with(context)));
-    }
-}
 
 const REPO: &str = DEFAULT_REPO;
 const TEST_ASSET: &str = "hermes-test.tar.gz";
@@ -186,10 +79,10 @@ fn updater(server: &MockServer, cosign: PathBuf) -> Updater {
         download: server.uri(),
         hosts: vec!["127.0.0.1".into()],
         https_only: false,
-        repo: REPO.into(),
         current: "1.4.2",
         asset: Some(TEST_ASSET),
-        cosign,
+        cosign: Some(cosign),
+        run_limit: Duration::from_secs(5),
         rename: |from, to| std::fs::rename(from, to),
     }
 }
@@ -218,9 +111,13 @@ fn refusal(result: Result<String, AgentError>) -> String {
 
 #[test]
 fn production_downloads_are_https_to_github_release_hosts_only() {
-    let github = Updater::github(DEFAULT_REPO.into());
+    let github = Updater::github();
     assert_eq!(github.current, env!("CARGO_PKG_VERSION"));
-    assert_eq!(github.cosign, PathBuf::from("cosign"));
+    assert_eq!(
+        github.cosign,
+        find_on_path("cosign", std::env::var_os("PATH"))
+    );
+    assert_eq!(github.run_limit, Duration::from_secs(300));
     for (url, expected) in [
         ("https://github.com/o/r/releases/download/v1.0.0/x", true),
         ("https://release-assets.githubusercontent.com/x", true),
@@ -230,7 +127,7 @@ fn production_downloads_are_https_to_github_release_hosts_only() {
     ] {
         let url = reqwest::Url::parse(url).unwrap();
         assert_eq!(
-            allowed(&github.hosts, github.https_only, &url),
+            download::allowed(&github.hosts, github.https_only, &url),
             expected,
             "{url}"
         );
@@ -286,7 +183,29 @@ fn versions_and_package_managers_are_parsed_strictly() {
     ] {
         assert_eq!(package_manager(Path::new(exe)), expected, "{exe}");
     }
-    assert_eq!(regex_escape("a-b.c[d]$"), "a-b\\.c\\[d\\]\\$");
+    assert_eq!(verify::regex_escape("a-b.c[d]$"), "a-b\\.c\\[d\\]\\$");
+}
+
+#[test]
+fn cosign_is_found_only_in_absolute_path_folders() {
+    let found = tempfile::tempdir().unwrap();
+    let empty = tempfile::tempdir().unwrap();
+    std::fs::write(found.path().join("cosign"), b"").unwrap();
+    std::fs::create_dir(empty.path().join("cosign")).unwrap();
+    let path = |dirs: &[&Path]| Some(std::env::join_paths(dirs).unwrap());
+    assert_eq!(
+        find_on_path("cosign", path(&[empty.path(), found.path()])),
+        Some(found.path().join("cosign"))
+    );
+    // A relative PATH entry (here `./.tmpXXXX`) is skipped even when it holds cosign.
+    let here = tempfile::tempdir_in(".").unwrap();
+    std::fs::write(here.path().join("cosign"), b"").unwrap();
+    assert!(here.path().is_relative());
+    assert_eq!(
+        find_on_path("cosign", path(&[here.path(), empty.path()])),
+        None
+    );
+    assert_eq!(find_on_path("cosign", None), None);
 }
 
 #[test]
@@ -318,10 +237,12 @@ fn sha256sums_must_list_the_asset_once_in_sha256sum_format() {
 #[test]
 fn extraction_takes_only_the_one_regular_hermes_file() {
     use tar::EntryType::{Char, Directory, Link, Regular, Symlink};
-    let work = tempfile::tempdir().unwrap();
-    let binary = extract_binary(&binary_archive(NEW), work.path()).unwrap();
-    assert_eq!(binary, work.path().join("hermes"));
-    assert_eq!(std::fs::read(&binary).unwrap(), NEW);
+    let mut out = tempfile::tempfile().unwrap();
+    install::extract_binary(&binary_archive(NEW), &mut out).unwrap();
+    let mut written = Vec::new();
+    std::io::Seek::rewind(&mut out).unwrap();
+    std::io::Read::read_to_end(&mut out, &mut written).unwrap();
+    assert_eq!(written, NEW);
 
     let oversized = MAX_ARCHIVE_BYTES as u64 + 1;
     for (archive, expected) in [
@@ -360,8 +281,8 @@ fn extraction_takes_only_the_one_regular_hermes_file() {
         (tar_gz(&[]), "has no hermes binary"),
         (b"not gzip".to_vec(), "archive is damaged"),
     ] {
-        let work = tempfile::tempdir().unwrap();
-        let message = refusal(extract_binary(&archive, work.path()).map(|_| String::new()));
+        let mut out = tempfile::tempfile().unwrap();
+        let message = refusal(install::extract_binary(&archive, &mut out).map(|()| String::new()));
         assert!(message.contains(expected), "{message}");
     }
 }
@@ -415,7 +336,10 @@ async fn apply_refuses_before_any_network_call_when_it_cannot_or_should_not_repl
     let (dir, exe) = installed();
     let mut no_build = updater(&server, NO_COSIGN.into());
     no_build.asset = None;
+    let mut no_cosign = updater(&server, NO_COSIGN.into());
+    no_cosign.cosign = None;
     for (candidate, exe, expected) in [
+        (no_cosign, exe.clone(), "cosign is not on PATH"),
         (
             no_build,
             exe.clone(),
