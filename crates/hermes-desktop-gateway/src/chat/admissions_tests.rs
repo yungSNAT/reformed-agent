@@ -87,7 +87,7 @@ async fn next_event(events: &mut UnboundedReceiver<Outgoing>, kind: &str) -> Val
 
 /// Each recorded admission's text, status and generation, in admission order.
 fn rows(home: &Path) -> Vec<(String, String, Option<i64>)> {
-    let db = Connection::open(home.join("sessions.db")).unwrap();
+    let db = Connection::open(home.join("desktop_admissions.db")).unwrap();
     let mut rows = db
         .prepare(
             "SELECT text, status, generation FROM desktop_admissions ORDER BY session_id, sequence",
@@ -100,7 +100,7 @@ fn rows(home: &Path) -> Vec<(String, String, Option<i64>)> {
 }
 
 fn sql(home: &Path, statement: &str) {
-    Connection::open(home.join("sessions.db"))
+    Connection::open(home.join("desktop_admissions.db"))
         .unwrap()
         .execute_batch(statement)
         .unwrap();
@@ -488,7 +488,7 @@ async fn a_gateway_that_does_not_own_the_home_records_nothing() {
 #[tokio::test]
 async fn a_store_unreadable_at_start_up_refuses_prompts() {
     let home = tempfile::tempdir().unwrap();
-    std::fs::create_dir(home.path().join("sessions.db")).unwrap();
+    std::fs::create_dir(home.path().join("desktop_admissions.db")).unwrap();
     let chat = gateway(home.path(), CLOSED);
     let (outbox, _events) = unbounded_channel();
     let legacy = Conn::new(1, outbox, false);

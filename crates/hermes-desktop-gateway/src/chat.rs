@@ -432,7 +432,7 @@ impl Chat {
                     );
                     admission.sequence = row.sequence;
                     admission.generation = row.generation.unwrap_or_default();
-                    Box::new(admission)
+                    admission
                 });
                 if row.status == "unknown" {
                     unknown.extend(admission);
@@ -441,7 +441,7 @@ impl Chat {
                         owner: NO_CONNECTION,
                         text: row.text,
                         images: row.images,
-                        admission,
+                        admission: admission.map(Box::new),
                         receipt: row.admission_id,
                     });
                 }
@@ -905,7 +905,8 @@ impl Chat {
             return Ok(());
         };
         let receipt = receipt.to_string();
-        self.write_store(move |_| store.set(&receipt, status, generation))
+        // Not behind the sessions database's writes: the admissions are a database of their own.
+        self.with_store(move |_| store.set(&receipt, status, generation))
             .await
             .and_then(|recorded| recorded)
     }

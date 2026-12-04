@@ -1,6 +1,8 @@
-//! Prompts recorded before they are accepted. Each prompt's admission is a row in the Hermes
-//! home's sessions database, written before the client is told the prompt was taken, moved to
-//! `started` before its turn calls the model and settled before its last event. A gateway that
+//! Prompts recorded before they are accepted. Each prompt's admission is a row in
+//! `desktop_admissions.db` in the Hermes home, written before the client is told the prompt was
+//! taken, moved to `started` before its turn calls the model and settled before its last event.
+//! It is apart from the sessions database, so a long hold on that one (an index rebuild, another
+//! process's transaction) neither refuses nor delays a prompt. A gateway that
 //! starts again finds what the last one left (see `Chat::claim_admissions`): `queued` prompts
 //! run again in order and a `started` one becomes `unknown`, never run twice.
 //!
@@ -87,9 +89,7 @@ impl Admissions {
         lock.try_lock()
             .map_err(|e| format!("cannot lock {}: {e}", path.display()))?;
         Ok(Self {
-            db: hermes_agent::SessionPersistence::new(home)
-                .db_path()
-                .to_path_buf(),
+            db: home.join("desktop_admissions.db"),
             _lock: lock,
         })
     }

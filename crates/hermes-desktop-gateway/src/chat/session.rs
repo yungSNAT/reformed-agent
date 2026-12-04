@@ -192,7 +192,7 @@ struct Hub {
     /// The running turn's admission, on the canonical wire.
     current: Option<Box<Admission>>,
     /// Turns a gateway before this one started and left with no recorded outcome.
-    unknown: Vec<Box<Admission>>,
+    unknown: Vec<Admission>,
 }
 
 pub(crate) struct LiveSession {
@@ -465,7 +465,7 @@ impl LiveSession {
         &self,
         admitted: u64,
         generation: u64,
-        unknown: Vec<Box<Admission>>,
+        unknown: Vec<Admission>,
         queue: VecDeque<Queued>,
     ) -> bool {
         let mut hub = self.hub();

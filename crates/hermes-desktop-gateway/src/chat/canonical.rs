@@ -29,7 +29,7 @@ use crate::CANONICAL_PROTOCOL;
 
 /// Upstream's code for every canonical refusal (its `data.reason` names the cause).
 const REFUSED: i64 = 4001;
-/// Upstream's code when the sessions database cannot be read or written.
+/// Upstream's code when the sessions database cannot be read, or a prompt cannot be recorded.
 pub(super) const STORAGE_UNAVAILABLE: i64 = 5001;
 /// This process owns its sessions from the start, so their authority epoch never moves.
 const AUTHORITY_EPOCH: u64 = 1;
