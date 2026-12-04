@@ -75,6 +75,15 @@ case "$1" in
             *) printf 'name: Mock fixture\nversion: "4.5.6"\ndescription: Offline clone\n' > "$target/plugin.yaml" ;;
         esac
         [ -z "$planted" ] || printf 'name: Planted\n' > "$target/plugin.yaml"
+        case "$repo" in
+            # Links that lead out of the folder by way of a link to the folder.
+            *-linked)
+                /bin/rm -f "$target/plugin.yaml"
+                printf 'name: Outside\n' > "$target/../outside.yaml"
+                /bin/ln -s . "$target/d" && /bin/ln -s d/../outside.yaml "$target/plugin.yaml" ;;
+            # A default tree holding a file named like a ref.
+            *-filenamed) printf 'x\n' > "$target/coverage-file-ref" ;;
+        esac
         ;;
     -C)
         cd "$2" || exit 2
@@ -82,21 +91,50 @@ case "$1" in
         shift 2
         case "$1" in
             rev-parse)
-                [ "$#" -eq 2 ] && [ "$2" = HEAD ] || exit 2
-                case "$repo" in
-                    coverage-bad-final) printf 'no final revision\n' >&2; exit 1 ;;
-                    coverage-changed) printf 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n' ;;
-                    *) printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n' ;;
-                esac
+                if [ "$#" -eq 2 ] && [ "$2" = HEAD ]; then
+                    if [ -f .git/mock-head ]; then
+                        cat .git/mock-head
+                    else
+                        case "$repo" in
+                            coverage-bad-final) printf 'no final revision\n' >&2; exit 1 ;;
+                            coverage-changed | coverage-changed-linked) printf 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n' ;;
+                            *) printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n' ;;
+                        esac
+                    fi
+                elif [ "$#" -eq 4 ] && [ "$2 $3 $4" = '--verify --end-of-options FETCH_HEAD^{commit}' ]; then
+                    [ -f .git/mock-fetch ] || { printf 'fatal: Needed a single revision\n' >&2; exit 128; }
+                    cat .git/mock-fetch
+                else
+                    exit 2
+                fi
                 ;;
             fetch)
+                # A fetch by name leaves the commit in FETCH_HEAD, never in a branch.
                 case "$5" in
-                    coverage-good-ref | coverage-bad-checkout) ;;
+                    coverage-good-ref) printf 'cccccccccccccccccccccccccccccccccccccccc\n' > .git/mock-fetch ;;
+                    coverage-bad-checkout) printf 'dddddddddddddddddddddddddddddddddddddddd\n' > .git/mock-fetch ;;
+                    coverage-file-ref) printf 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\n' > .git/mock-fetch ;;
+                    coverage-not-commit) ;;
                     *) printf 'simulated checkout rejection\n' >&2; exit 1 ;;
                 esac
                 ;;
             checkout)
-                [ "$2" = coverage-good-ref ] || { printf 'simulated checkout rejection\n' >&2; exit 1; }
+                if [ "$2" = --detach ]; then
+                    # Only a commit id, then `--`, switches the checkout.
+                    [ "$#" -eq 4 ] && [ "$4" = -- ] && [ "${#3}" -eq 40 ] || exit 2
+                    case "$3" in
+                        *[!0-9a-f]*) exit 2 ;;
+                        dddd*) printf 'simulated checkout rejection\n' >&2; exit 1 ;;
+                    esac
+                    printf '%s\n' "$3" > .git/mock-head
+                elif [ -f "$2" ]; then
+                    # As git does for a name that is no revision but a file:
+                    # restore the file and switch nothing.
+                    printf 'Updated 0 paths from the index\n'
+                else
+                    printf "error: pathspec '%s' did not match any file(s) known to git\n" "$2" >&2
+                    exit 1
+                fi
                 ;;
             *) printf 'simulated checkout rejection\n' >&2; exit 1 ;;
         esac

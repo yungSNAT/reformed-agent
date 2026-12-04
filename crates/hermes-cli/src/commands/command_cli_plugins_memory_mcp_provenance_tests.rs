@@ -206,3 +206,150 @@ async fn exercise_provenance(root: &Path, home: &Path) {
     // Reading a checkout's remote never starts git where Hermes runs.
     assert_git_never_ran_in(root);
 }
+
+// A ref is resolved to a commit before anything is checked out.
+#[cfg(unix)]
+#[test]
+fn a_ref_is_resolved_to_a_commit_and_that_commit_is_checked_out() {
+    let stdout = run_isolated("plugins-refs");
+    assert_output(
+        &stdout,
+        &["the ref coverage-not-commit does not name a commit"],
+    );
+}
+
+#[cfg(unix)]
+async fn exercise_refs(root: &Path, home: &Path) {
+    use hermes_agent::plugin_provenance;
+    mock_git(root);
+    let plugin_root = home.join("plugins");
+    let install = |repo: &str, git_ref: &str| {
+        handle_cli_plugins(
+            Some("install".into()),
+            Some(format!("gh:example/{repo}")),
+            Some(git_ref.into()),
+            false,
+            false,
+        )
+    };
+
+    // The default tree holds a file named like the ref: git would restore the
+    // file and switch nothing, so the plugin would be the default branch's.
+    install("coverage-filenamed", "coverage-file-ref").await.unwrap();
+    let record = plugin_provenance::load(home).unwrap();
+    let entry = record
+        .plugins
+        .values()
+        .find(|entry| entry.name == "Mock fixture")
+        .unwrap();
+    assert_eq!(entry.commit.as_deref(), Some("e".repeat(40).as_str()));
+    assert_eq!(entry.git_ref.as_deref(), Some("coverage-file-ref"));
+    let calls = fs::read_to_string(root.join("git.log")).unwrap();
+    assert!(calls.contains("rev-parse --verify --end-of-options FETCH_HEAD^{commit}"));
+    assert!(calls.contains(&format!("checkout --detach {} --", "e".repeat(40))));
+
+    // A ref that names no commit fails the install and records nothing.
+    install("coverage-notcommit", "coverage-not-commit").await.unwrap();
+    assert!(!plugin_root.join("coverage-notcommit").exists());
+    assert_eq!(plugin_provenance::load(home).unwrap().plugins.len(), 1);
+    assert!(!fs::read_dir(home)
+        .unwrap()
+        .any(|item| item.unwrap().file_name().to_string_lossy().starts_with(".plugin-")));
+}
+
+// Links, text a plugin supplies, and a manifest that is gone.
+#[cfg(unix)]
+#[test]
+fn a_hostile_plugin_cannot_use_links_names_or_a_missing_manifest() {
+    let stdout = run_isolated("plugins-hostile");
+    assert!(!stdout.contains('\u{1b}'), "{stdout:?}");
+    assert_output(
+        &stdout,
+        &[
+            "is a link",
+            "provenance: unrecorded; not verified; run `hermes plugins record <name>` for the plugin whose folder is \"",
+            "odd$(id)`id`\"q\\n\\u{1b}[31m",
+            "developed in place: update it yourself, then run `hermes plugins record <name> --local` for the plugin whose folder is \"",
+            "[manifest missing; path=",
+        ],
+    );
+    assert!(!stdout.contains("record odd"), "{stdout}");
+    assert!(!stdout.contains("record coverage space"), "{stdout}");
+}
+
+#[cfg(unix)]
+async fn exercise_hostile(root: &Path, home: &Path) {
+    use hermes_agent::plugin_provenance;
+    use std::os::unix::fs::symlink;
+    mock_git(root);
+    let plugin_root = home.join("plugins");
+    let make = |folder: &str, manifest: &str| {
+        let dir = plugin_root.join(folder);
+        fs::create_dir_all(dir.join(".git")).unwrap();
+        fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(dir.join("plugin.yaml"), manifest).unwrap();
+        dir
+    };
+    let leftovers = || {
+        fs::read_dir(home)
+            .unwrap()
+            .any(|item| item.unwrap().file_name().to_string_lossy().starts_with(".plugin-"))
+    };
+
+    // An install of a tree that holds links is refused before it is placed.
+    plugins("install", Some("gh:example/coverage-linked")).await.unwrap();
+    assert!(!plugin_root.join("coverage-linked").exists());
+    assert!(!leftovers());
+    assert!(plugin_provenance::load(home).unwrap().plugins.is_empty());
+
+    // So is an update, which leaves the plugin and its record as they were.
+    let manifest = "name: coverage-linkup\nversion: '1'\n";
+    let linkup = make("coverage-linkup", manifest);
+    let before = plugin_provenance::record(
+        home,
+        &linkup,
+        "coverage-linkup",
+        Some("https://github.com/example/coverage-changed-linked.git"),
+        Some("a".repeat(40).as_str()),
+        None,
+        false,
+    )
+    .unwrap();
+    plugins("update", Some("coverage-linkup")).await.unwrap();
+    assert_eq!(fs::read_to_string(linkup.join("plugin.yaml")).unwrap(), manifest);
+    assert!(!linkup.join("d").exists());
+    assert!(!leftovers());
+    assert_eq!(
+        plugin_provenance::load(home).unwrap().plugins.values().next(),
+        Some(&before)
+    );
+
+    // Disabling a plugin whose marker is a link writes a new marker.
+    let marked = make("coverage-marked", "name: coverage-marked\nversion: '1'\n");
+    fs::write(marked.join("other"), "keep\n").unwrap();
+    symlink("other", marked.join(".disabled")).unwrap();
+    plugins("disable", Some("coverage-marked")).await.unwrap();
+    assert_eq!(fs::read_to_string(marked.join("other")).unwrap(), "keep\n");
+    assert!(fs::symlink_metadata(marked.join(".disabled")).unwrap().is_file());
+
+    // A name that is not one plain word is never put in a command, and control
+    // characters in it are shown escaped.
+    make(
+        "coverage-odd",
+        "name: \"odd$(id)`id`\\\"q\\n\\e[31m\"\nversion: '1'\n",
+    );
+    let space = make("coverage space", "name: coverage-space\nversion: '1'\n");
+    plugin_provenance::record(home, &space, "coverage-space", None, None, None, true).unwrap();
+    plugins("list", None).await.unwrap();
+    plugins("update", Some("coverage space")).await.unwrap();
+
+    // A recorded plugin whose manifest is gone is a plugin that went missing.
+    fs::remove_file(space.join("plugin.yaml")).unwrap();
+    assert_config_error(plugins("verify", None).await, "1 missing");
+    plugins("list", None).await.unwrap();
+
+    // A record that cannot be read fails `verify` even with no plugin to list.
+    fs::remove_dir_all(&plugin_root).unwrap();
+    fs::write(home.join("plugin-provenance.json"), "{").unwrap();
+    assert_config_error(plugins("verify", None).await, "not checkable");
+}

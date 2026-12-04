@@ -43,6 +43,62 @@ fn a_failed_roll_back_says_where_the_old_copy_is() {
 }
 
 #[test]
+fn a_failed_second_move_puts_the_old_folder_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let notes = plugin(
+        &home.join("plugins"),
+        "notes",
+        &[
+            (
+                "plugin.yaml",
+                b"name: notes
+",
+            ),
+            (
+                "mine.txt", b"mine
+",
+            ),
+        ],
+    );
+    let recorded = record(&home, &notes, "notes", None, Some(COMMIT), None, false).unwrap();
+    let staging = tmp.path().join("staging");
+    let fresh = plugin(
+        &staging,
+        "plugin",
+        &[(
+            "plugin.yaml",
+            b"name: notes v2
+",
+        )],
+    );
+    let calls = std::cell::Cell::new(0);
+    // The second move, the fresh tree into place, fails.
+    let rename = |from: &Path, to: &Path| {
+        calls.set(calls.get() + 1);
+        if calls.get() == 2 {
+            Err(io::Error::other("injected"))
+        } else {
+            fs::rename(from, to)
+        }
+    };
+    let error = replace_with(&rename, &home, &fresh, &notes, &recorded, Some(COMMIT)).unwrap_err();
+    assert!(error.contains("injected"), "{error}");
+    assert!(!error.contains("the old copy is in"), "{error}");
+    assert_eq!(
+        fs::read_to_string(notes.join("mine.txt")).unwrap(),
+        "mine
+"
+    );
+    assert!(fresh.join("plugin.yaml").is_file());
+    assert!(!staging.join("plugin.old").exists());
+    assert_eq!(
+        check(&load(&home), &notes, "notes").state,
+        PluginState::Verified
+    );
+}
+
+#[test]
 fn a_plugin_that_cannot_stay_disabled_is_not_swapped() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");

@@ -484,14 +484,14 @@ fn descriptions_name_the_state_source_and_next_command() {
         with(PluginState::Missing, Some(&entry)),
         "missing; from https://github.com/example/p.git @ 01234567; the recorded folder is gone; reinstall it, or run `hermes plugins remove p` to drop its record"
     );
-    // A name that is not one plain word is quoted, control characters escaped.
+    // A name that is not one plain word is never put in a command.
     assert_eq!(
         Provenance {
             state: PluginState::Unrecorded,
             entry: None,
         }
         .describe("Mock fixture\n--local", Path::new("/plugins/p")),
-        "unrecorded; not verified; run `hermes plugins record \"Mock fixture\\n--local\"` to record it"
+        "unrecorded; not verified; run `hermes plugins record <name>` for the plugin whose folder is \"/plugins/p\" to record it"
     );
 
     // (state, loads with the strict setting off, loads with it on)
@@ -522,7 +522,11 @@ fn each_state_is_reported_once_per_folder() {
     ));
 }
 
+#[path = "plugin_provenance_links_tests.rs"]
+mod links;
 #[path = "plugin_provenance_rules_tests.rs"]
 mod rules;
 #[path = "plugin_provenance_swap_tests.rs"]
 mod swap;
+#[path = "plugin_provenance_text_tests.rs"]
+mod text;

@@ -132,6 +132,10 @@ async fn isolated_worker() {
         "plugins-update-git" => exercise_git_updates(&root, &home).await,
         #[cfg(unix)]
         "plugins-provenance" => exercise_provenance(&root, &home).await,
+        #[cfg(unix)]
+        "plugins-refs" => exercise_refs(&root, &home).await,
+        #[cfg(unix)]
+        "plugins-hostile" => exercise_hostile(&root, &home).await,
         other => panic!("unexpected coverage case: {other}"),
     }
     assert_eq!(env::current_dir().unwrap(), root);

@@ -1,0 +1,246 @@
+//! A plugin tree holds no links: the fingerprint, discovery, a swap and every
+//! write into a plugin folder refuse one, and nothing follows one.
+
+use super::*;
+use std::fs;
+
+/// Make `at` a link to `target`, a folder when `target` names one beside it.
+fn link(target: &str, at: &Path) {
+    let folder = at.parent().unwrap().join(target).is_dir();
+    #[cfg(unix)]
+    let made = {
+        let _ = folder;
+        std::os::unix::fs::symlink(target, at)
+    };
+    #[cfg(windows)]
+    let made = if folder {
+        std::os::windows::fs::symlink_dir(target, at)
+    } else {
+        std::os::windows::fs::symlink_file(target, at)
+    };
+    made.expect("make a link (Windows needs Developer Mode or an elevated shell)");
+}
+
+fn tree(root: &Path, name: &str) -> PathBuf {
+    plugin(
+        root,
+        name,
+        &[
+            ("plugin.yaml", b"name: p\n"),
+            ("lib/a.py", b"a()\n"),
+            (".git/HEAD", b"ref: refs/heads/main\n"),
+            (
+                ".git/refs/heads/main",
+                b"0123456789abcdef0123456789abcdef01234567\n",
+            ),
+        ],
+    )
+}
+
+#[test]
+fn a_link_anywhere_in_a_tree_cannot_be_fingerprinted_recorded_or_verified() {
+    for (relative, target) in [
+        ("entry.py", "plugin.yaml"),
+        ("lib/up.py", "a.py"),
+        ("lib/deeper", "."),
+        ("desktop.ini", "plugin.yaml"),
+        ("Thumbs.db", "plugin.yaml"),
+        (".disabled", "plugin.yaml"),
+        (".git/objects", "refs"),
+        (".git/packed-refs", "HEAD"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let dir = tree(tmp.path(), "p");
+        let plain = print(&dir);
+        record(&home, &dir, "p", None, None, None, false).unwrap();
+        assert_eq!(check(&load(&home), &dir, "p").state, PluginState::Verified);
+
+        link(target, &dir.join(relative));
+        let message = fingerprint(&dir).unwrap_err().to_string();
+        assert!(
+            message.contains(&format!("{relative:?} is a link")),
+            "{message}"
+        );
+        let refused = record(&home, &dir, "p", None, None, None, false).unwrap_err();
+        assert!(
+            refused.contains(&format!("{relative:?} is a link")),
+            "{refused}"
+        );
+        assert_eq!(check(&load(&home), &dir, "p").state, PluginState::Changed);
+
+        // Without the link the tree is as it was.
+        fs::remove_file(dir.join(relative)).ok();
+        fs::remove_dir(dir.join(relative)).ok();
+        assert_eq!(print(&dir), plain, "{relative}");
+        assert_eq!(check(&load(&home), &dir, "p").state, PluginState::Verified);
+    }
+}
+
+#[test]
+fn the_head_of_a_checkout_is_not_read_through_a_link() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tree(tmp.path(), "p");
+    fs::write(tmp.path().join("other"), "ref: refs/heads/main\n").unwrap();
+    fs::remove_file(dir.join(".git/HEAD")).unwrap();
+    link("../../other", &dir.join(".git/HEAD"));
+    assert!(fingerprint(&dir)
+        .unwrap_err()
+        .to_string()
+        .contains(".git/HEAD"));
+}
+
+#[test]
+fn a_chain_of_links_cannot_lead_out_of_the_plugin_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let root = home.join("plugins");
+    fs::create_dir_all(&root).unwrap();
+    let outside = "name: outside\nversion: '1'\ndescription: d\n";
+    fs::write(root.join("outside.yaml"), outside).unwrap();
+    let chain = root.join("chain");
+    fs::create_dir(&chain).unwrap();
+    link(".", &chain.join("d"));
+    link("d/../outside.yaml", &chain.join("plugin.yaml"));
+
+    // The fingerprint, a record and a swap all refuse it.
+    assert!(fingerprint(&chain).is_err());
+    assert!(record(&home, &chain, "chain", None, None, None, false).is_err());
+    let notes = plugin(&root, "notes", &[("plugin.yaml", b"name: notes\n")]);
+    let recorded = record(&home, &notes, "notes", None, Some(COMMIT), None, false).unwrap();
+    let error = replace(&home, &chain, &notes, &recorded, Some(COMMIT)).unwrap_err();
+    assert!(error.contains("is a link"), "{error}");
+    assert_eq!(
+        fs::read_to_string(notes.join("plugin.yaml")).unwrap(),
+        "name: notes\n"
+    );
+
+    // Discovery never reads the manifest the link leads to.
+    let found = crate::plugins::PluginManager::discover_plugins_with_options(&home, None, false);
+    assert!(found.iter().all(|found| found.manifest.name != "outside"));
+    assert!(read_manifest(&chain.join("plugin.yaml")).is_err());
+    assert_eq!(
+        read_manifest(&notes.join("plugin.yaml")).unwrap(),
+        "name: notes\n"
+    );
+}
+
+#[test]
+fn discovery_does_not_verify_a_plugin_that_holds_a_link() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let root = home.join("plugins");
+    let tool = plugin(
+        &root,
+        "tool",
+        &[
+            ("plugin.yaml", b"name: tool\nversion: '1'\ndescription: d\n"),
+            ("a.py", b"a()\n"),
+        ],
+    );
+    record(&home, &tool, "tool", None, None, None, false).unwrap();
+    let states = || {
+        crate::plugins::PluginManager::discover_plugins_with_options(&home, None, false)
+            .into_iter()
+            .map(|found| found.provenance.state)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(states(), [PluginState::Verified]);
+    link("a.py", &tool.join("b.py"));
+    // Recorded and then given a link: not loaded.
+    assert_eq!(states(), []);
+    // Never recorded: loads as unrecorded, which strict mode refuses.
+    fs::remove_file(tool.join("b.py")).unwrap();
+    fs::remove_file(record_path(&home)).unwrap();
+    link("a.py", &tool.join("b.py"));
+    assert_eq!(states(), [PluginState::Unrecorded]);
+}
+
+#[test]
+fn disabling_writes_a_new_marker_and_never_follows_a_link() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = plugin(
+        tmp.path(),
+        "p",
+        &[("plugin.yaml", b"name: p\n"), ("other", b"keep\n")],
+    );
+    // A marker that is a link to another file, to the manifest, or to nothing.
+    for target in ["other", "plugin.yaml", "missing"] {
+        link(target, &dir.join(".disabled"));
+        disable(&dir).unwrap();
+        assert!(fs::symlink_metadata(dir.join(".disabled"))
+            .unwrap()
+            .is_file());
+        assert_eq!(fs::read_to_string(dir.join(".disabled")).unwrap(), "");
+        assert_eq!(fs::read_to_string(dir.join("other")).unwrap(), "keep\n");
+        assert_eq!(
+            fs::read_to_string(dir.join("plugin.yaml")).unwrap(),
+            "name: p\n"
+        );
+        fs::remove_file(dir.join(".disabled")).unwrap();
+    }
+
+    // A plain folder is marked, and marking again keeps the marker.
+    disable(&dir).unwrap();
+    disable(&dir).unwrap();
+    assert!(dir.join(".disabled").is_file());
+
+    // A folder in the marker's place, or a plugin folder that is itself a
+    // link, is refused and nothing is written.
+    fs::remove_file(dir.join(".disabled")).unwrap();
+    fs::create_dir(dir.join(".disabled")).unwrap();
+    assert!(disable(&dir).is_err());
+    fs::remove_dir(dir.join(".disabled")).unwrap();
+    link("p", &tmp.path().join("alias"));
+    assert!(disable(&tmp.path().join("alias")).is_err());
+    assert!(!dir.join(".disabled").exists());
+    assert!(disable(&tmp.path().join("absent")).is_err());
+}
+
+#[test]
+fn a_fresh_tree_whose_marker_is_a_link_is_not_swapped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let notes = plugin(
+        &home.join("plugins"),
+        "notes",
+        &[("plugin.yaml", b"name: notes\n"), (".disabled", b"")],
+    );
+    let recorded = record(&home, &notes, "notes", None, Some(COMMIT), None, false).unwrap();
+    let fresh = plugin(
+        &tmp.path().join("staging"),
+        "plugin",
+        &[("plugin.yaml", b"name: notes v2\n")],
+    );
+    link("plugin.yaml", &fresh.join(".disabled"));
+    let error = replace(&home, &fresh, &notes, &recorded, Some(COMMIT)).unwrap_err();
+    assert!(error.contains("is a link"), "{error}");
+    assert_eq!(
+        fs::read_to_string(fresh.join("plugin.yaml")).unwrap(),
+        "name: notes v2\n"
+    );
+    assert_eq!(
+        fs::read_to_string(notes.join("plugin.yaml")).unwrap(),
+        "name: notes\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn other_entries_and_names_that_are_not_text_still_count() {
+    use std::os::unix::ffi::OsStrExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = plugin(tmp.path(), "p", &[("target.py", b"safe()\n")]);
+    // A socket is an entry.
+    let before = print(&dir);
+    let _socket = std::os::unix::net::UnixListener::bind(dir.join("sock")).unwrap();
+    assert_ne!(print(&dir), before);
+    // A name that is not UTF-8 cannot be fingerprinted.
+    let odd = plugin(tmp.path(), "odd", &[]);
+    fs::create_dir_all(&odd).unwrap();
+    fs::write(odd.join(std::ffi::OsStr::from_bytes(b"bad\xff")), "").unwrap();
+    assert_eq!(
+        fingerprint(&odd).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+}

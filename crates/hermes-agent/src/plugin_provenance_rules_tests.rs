@@ -420,7 +420,7 @@ fn sources_are_recorded_only_in_a_plain_form_rebuilt_from_their_parts() {
 #[test]
 fn the_strict_switch_errs_towards_on_and_only_the_start_up_environment_sets_it() {
     for value in ["1", "true", " YES ", "on", "2", "enabled", "strict", "y"] {
-        assert!(strict_value(Some(value)), "{value}");
+        assert!(strict_value(Some(std::ffi::OsStr::new(value))), "{value}");
     }
     for value in [
         None,
@@ -431,7 +431,7 @@ fn the_strict_switch_errs_towards_on_and_only_the_start_up_environment_sets_it()
         Some("no"),
         Some("Off"),
     ] {
-        assert!(!strict_value(value), "{value:?}");
+        assert!(!strict_value(value.map(std::ffi::OsStr::new)), "{value:?}");
     }
     assert_eq!(STRICT_ENV, "HERMES_REQUIRE_RECORDED_PLUGINS");
     assert!(hermes_config::loader::STARTUP_ONLY_ENV.contains(&STRICT_ENV));
