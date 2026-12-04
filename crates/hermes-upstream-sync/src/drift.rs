@@ -7,8 +7,12 @@
 //!
 //! Where the port differs from the script: a delivery id that is not a
 //! safe file name (see `event::valid_delivery_id`) is an error before any
-//! write, where the script joined it into the artifact path; and see
-//! `command.rs`.
+//! write, where the script joined it into the artefact path; the comment
+//! and the issue name the artefact by file name only, where the script
+//! gave the whole path (the operator's folders, on a public repository);
+//! each file is written whole or not at all (a sibling temporary file,
+//! then a rename), where the script wrote in place; and see `command.rs`
+//! and `github.rs`.
 
 use std::fs;
 use std::path::Path;
@@ -34,7 +38,7 @@ pub struct DriftCheck<'a> {
     pub open_parity_issue: bool,
     pub parity_labels: &'a [String],
     pub enabled: bool,
-    /// `utc_now_iso()` for the artifact and the seen record.
+    /// `utc_now_iso()` for the artefact and the seen record.
     pub generated_at: &'a str,
 }
 
@@ -81,9 +85,8 @@ pub fn maybe_check_cli_surface_drift(tools: &Tools, check: &DriftCheck) -> Resul
         return Err(WorkerError::DeliveryId(event.delivery_id.clone()));
     }
     let report_dir = Path::new(check.report_dir);
-    let artifact_path = hermes_py::path_str(
-        &report_dir.join(format!("cli-surface-drift-{}.json", event.delivery_id)),
-    );
+    let artifact_name = format!("cli-surface-drift-{}.json", event.delivery_id);
+    let artifact_path = hermes_py::path_str(&report_dir.join(&artifact_name));
     write_json(report_dir, &artifact_path, &artifact)?;
 
     let has_drift = drift.get("has_drift") == Some(&Py::Bool(true));
@@ -112,7 +115,7 @@ pub fn maybe_check_cli_surface_drift(tools: &Tools, check: &DriftCheck) -> Resul
         format!("- upstream_after: `{}`", event.after_sha),
         format!("- missing_top_level: `{}`", missing_top.len()),
         format!("- missing_actions: `{missing_action_count}`"),
-        format!("- artifact: `{artifact_path}`"),
+        format!("- artifact: `{artifact_name}`"),
     ];
     if !missing_top.is_empty() {
         let first: Vec<&str> = missing_top.iter().take(20).map(String::as_str).collect();
@@ -133,7 +136,7 @@ pub fn maybe_check_cli_surface_drift(tools: &Tools, check: &DriftCheck) -> Resul
             &format!("- delivery_id: `{}`", event.delivery_id),
             &format!("- upstream_ref: `{upstream_ref}`"),
             &format!("- upstream_after: `{}`", event.after_sha),
-            &format!("- artifact: `{artifact_path}`"),
+            &format!("- artifact: `{artifact_name}`"),
             "",
             "Please port missing surface items and close this issue once parity is restored.",
         ]
@@ -228,14 +231,17 @@ fn load_seen(path: &str) -> Py {
 }
 
 /// `os.makedirs(dir, exist_ok=True)`, then
-/// `json.dump(value, fh, indent=2, sort_keys=True)` to `path` in it.
+/// `json.dump(value, fh, indent=2, sort_keys=True)` to `path` in it, by way
+/// of a sibling file so that a crash leaves no half-written `path`.
 fn write_json(dir: &Path, path: &str, value: &Py) -> Result<(), WorkerError> {
     let error = |error| WorkerError::Write {
         path: path.to_string(),
         error,
     };
     fs::create_dir_all(dir).map_err(error)?;
-    fs::write(path, dumps(value, Some(2), true)).map_err(error)
+    let partial = format!("{path}.partial");
+    fs::write(&partial, dumps(value, Some(2), true)).map_err(error)?;
+    fs::rename(&partial, path).map_err(error)
 }
 
 #[cfg(test)]

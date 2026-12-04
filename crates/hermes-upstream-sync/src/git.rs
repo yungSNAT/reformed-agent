@@ -130,11 +130,20 @@ pub fn collect_cli_surface(
 }
 
 /// The paths a commit touched, as `git show --name-only` lists them.
+///
+/// Where the port differs from the script: a `sha` that begins with a dash
+/// gets an empty answer without running `git`, as for any commit `git`
+/// cannot show. `git show` would read it as an option (`--output=<file>`
+/// writes the file), `rev-parse --verify` refuses every such value, and
+/// `--end-of-options` would change the recorded arguments of every call.
 pub fn commit_paths(
     tools: &Tools,
     repo_root: &Path,
     sha: &str,
 ) -> Result<Vec<String>, WorkerError> {
+    if sha.starts_with('-') {
+        return Ok(Vec::new());
+    }
     let args = ["show", "--pretty=format:", "--name-only", sha];
     let (ok, out) = git(tools, repo_root, &args)?;
     Ok(if ok { lines(&out) } else { Vec::new() })

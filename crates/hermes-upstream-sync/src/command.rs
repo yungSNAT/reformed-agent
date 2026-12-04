@@ -12,14 +12,23 @@
 //! - standard input is empty, where the script's child inherited it;
 //! - `gh` is looked up once, when [`Tools::from_env`] runs, where the
 //!   script called `shutil.which` before each call.
+//!
+//! The timeout covers the whole run, output included. On Unix the child
+//! leads its own process group, and at the timeout the group is killed, so
+//! a descendant (`gh` runs `git`, which may fetch) does not outlive it or
+//! keep a pipe open. Elsewhere only the child is killed and a descendant
+//! holding a pipe can still delay the read until the timeout.
 
 use std::ffi::OsString;
 use std::fmt;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
+
+use crate::{log, Level};
 
 /// How long one `git` or `gh` run may take before it is killed.
 pub const TIMEOUT: Duration = Duration::from_secs(300);
@@ -35,9 +44,22 @@ pub struct Tools {
 
 impl Tools {
     pub fn from_env() -> Tools {
+        Tools::from_path(std::env::var_os("PATH"))
+    }
+
+    /// The tools with `gh` looked up in `path`; says once when it is not
+    /// found, as every `gh` call is then skipped.
+    pub fn from_path(path: Option<OsString>) -> Tools {
+        let gh = find("gh", path);
+        if gh.is_none() {
+            log(
+                Level::Warning,
+                "gh not found on PATH: its calls are skipped",
+            );
+        }
         Tools {
             git: PathBuf::from("git"),
-            gh: find("gh", std::env::var_os("PATH")),
+            gh,
             timeout: TIMEOUT,
         }
     }
@@ -58,6 +80,8 @@ pub enum WorkerError {
     TimedOut { command: String, after: Duration },
     /// Output that is not UTF-8, where the script raised.
     NotUtf8 { command: String },
+    /// Output that could not be read to its end.
+    Read { command: String, error: io::Error },
     /// A file the worker writes could not be written.
     Write { path: String, error: io::Error },
     /// A delivery id that is not a safe file name; nothing was written.
@@ -72,6 +96,9 @@ impl fmt::Display for WorkerError {
                 write!(f, "{command}: killed after {} s", after.as_secs_f64())
             }
             WorkerError::NotUtf8 { command } => write!(f, "{command}: output is not UTF-8"),
+            WorkerError::Read { command, error } => {
+                write!(f, "{command}: output not read: {error}")
+            }
             WorkerError::Write { path, error } => write!(f, "{path}: not written: {error}"),
             WorkerError::DeliveryId(id) => write!(f, "delivery id {id:?} is not a safe file name"),
         }
@@ -95,57 +122,155 @@ pub fn run(
 ) -> Result<Output, WorkerError> {
     let name = program.file_name().unwrap_or(program.as_os_str());
     let command = format!("{} {}", name.to_string_lossy(), args.first().unwrap_or(&""));
-    let mut child = Command::new(program)
+    let mut process = Command::new(program);
+    process
         .args(args)
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| WorkerError::Spawn {
-            command: command.clone(),
-            error,
-        })?;
+        .stderr(Stdio::piped());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut process, 0);
+    let mut child = process.spawn().map_err(|error| WorkerError::Spawn {
+        command: command.clone(),
+        error,
+    })?;
     let stdout = drain(child.stdout.take());
     let stderr = drain(child.stderr.take());
     let deadline = Instant::now() + timeout;
+    let timed_out = |child: &mut Child| {
+        kill_tree(child);
+        WorkerError::TimedOut {
+            command: command.clone(),
+            after: timeout,
+        }
+    };
     let status = loop {
         if let Ok(Some(status)) = child.try_wait() {
             break status;
         }
         if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(WorkerError::TimedOut {
-                command,
-                after: timeout,
-            });
+            return Err(timed_out(&mut child));
         }
         thread::sleep(Duration::from_millis(5));
     };
-    let text = |bytes: thread::JoinHandle<Vec<u8>>| {
-        let bytes = bytes.join().unwrap_or_default();
-        String::from_utf8(bytes)
-            .map(|text| text.replace("\r\n", "\n").replace('\r', "\n"))
-            .map_err(|_| WorkerError::NotUtf8 {
-                command: command.clone(),
-            })
+    let mut text = |bytes: Receiver<io::Result<Vec<u8>>>| {
+        collect(&command, &bytes, deadline).unwrap_or_else(|| Err(timed_out(&mut child)))
     };
+    let (stdout, stderr) = (text(stdout)?, text(stderr)?);
     Ok(Output {
         success: status.success(),
-        stdout: text(stdout)?,
-        stderr: text(stderr)?,
+        stdout,
+        stderr,
     })
 }
 
-/// Reads a pipe to its end on its own thread, so a child that fills one
-/// pipe while the other is unread cannot stall.
-fn drain<R: Read + Send + 'static>(stream: Option<R>) -> thread::JoinHandle<Vec<u8>> {
-    thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(mut stream) = stream {
-            let _ = stream.read_to_end(&mut bytes);
-        }
-        bytes
+/// What a [`drain`] sent, as text with `\r\n` and `\r` read as `\n`; `None`
+/// when `deadline` passed first.
+fn collect(
+    command: &str,
+    bytes: &Receiver<io::Result<Vec<u8>>>,
+    deadline: Instant,
+) -> Option<Result<String, WorkerError>> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    let read = match bytes.recv_timeout(left) {
+        Ok(read) => read,
+        Err(RecvTimeoutError::Timeout) => return None,
+        Err(RecvTimeoutError::Disconnected) => Err(io::Error::other("the reader stopped")),
+    };
+    let command = command.to_string();
+    Some(match read {
+        Err(error) => Err(WorkerError::Read { command, error }),
+        Ok(bytes) => String::from_utf8(bytes)
+            .map(|text| text.replace("\r\n", "\n").replace('\r', "\n"))
+            .map_err(|_| WorkerError::NotUtf8 { command }),
     })
+}
+
+/// Kills `child` and, on Unix, the process group it leads, then reaps it.
+/// The group goes by `kill`, which needs no `unsafe` or new dependency; if
+/// that cannot run, only the child is killed.
+fn kill_tree(child: &mut Child) {
+    #[cfg(unix)]
+    let _ = Command::new("kill")
+        .args(["-KILL", "--"])
+        .arg(format!("-{}", child.id()))
+        .status();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Reads a pipe to its end on its own thread, so a child that fills one
+/// pipe whilst the other is unread cannot stall, and sends what it read.
+fn drain<R: Read + Send + 'static>(stream: Option<R>) -> Receiver<io::Result<Vec<u8>>> {
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let read = stream.map_or(Ok(Vec::new()), |mut stream| {
+            let mut bytes = Vec::new();
+            stream.read_to_end(&mut bytes).map(|_| bytes)
+        });
+        let _ = sender.send(read);
+    });
+    receiver
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::channel;
+
+    use super::*;
+
+    struct Failing;
+
+    impl Read for Failing {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("broken"))
+        }
+    }
+
+    struct Panicking;
+
+    impl Read for Panicking {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            panic!("a reader that panics")
+        }
+    }
+
+    #[test]
+    fn what_a_reader_sent_is_text_or_a_named_error() {
+        let soon = Instant::now() + Duration::from_secs(5);
+        let text = |read: io::Result<Vec<u8>>| {
+            let (sender, receiver) = channel();
+            sender.send(read).unwrap();
+            collect("git show", &receiver, soon).unwrap()
+        };
+        assert_eq!(text(Ok(b"a\r\nb\rc".to_vec())).unwrap(), "a\nb\nc");
+        let error = text(Ok(vec![0xff])).unwrap_err();
+        assert_eq!(error.to_string(), "git show: output is not UTF-8");
+        let error = text(Err(io::Error::other("broken"))).unwrap_err();
+        assert_eq!(error.to_string(), "git show: output not read: broken");
+
+        let (sender, receiver) = channel();
+        assert!(collect("git show", &receiver, Instant::now()).is_none());
+        drop(sender);
+        let error = collect("git show", &receiver, soon).unwrap().unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "git show: output not read: the reader stopped"
+        );
+    }
+
+    #[test]
+    fn a_drain_sends_what_it_read_or_why_it_could_not() {
+        assert_eq!(drain(Some(&b"abc"[..])).recv().unwrap().unwrap(), b"abc");
+        assert_eq!(drain(None::<&[u8]>).recv().unwrap().unwrap(), b"");
+        let error = drain(Some(Failing)).recv().unwrap().unwrap_err();
+        assert_eq!(error.to_string(), "broken");
+        assert!(drain(Some(Panicking)).recv().is_err());
+    }
+
+    #[test]
+    fn a_missing_gh_is_none() {
+        assert!(Tools::from_path(Some(OsString::new())).gh.is_none());
+    }
 }

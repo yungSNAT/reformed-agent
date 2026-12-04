@@ -275,7 +275,7 @@ fn the_port_does_what_the_script_did() {
     let Some(Py::List(cases)) = FIXTURE.get("cases") else {
         panic!("no cases")
     };
-    assert!(cases.len() >= 80);
+    assert_eq!(cases.len(), 89);
     for case in cases {
         let work = work(root.path(), case);
         let expected = dumps(case.get("expected").unwrap(), None, true);
@@ -501,6 +501,7 @@ fn commit_paths_does_not_take_an_option_for_a_commit() {
         let paths = git::commit_paths(&work.tools, root.path(), sha).unwrap();
         assert!(paths.is_empty(), "{sha}: {paths:?}");
     }
+    assert!(work.log().is_empty());
     assert!(!root.path().join("pwned").exists());
     assert!(!root.path().join("../pwned").exists());
 }

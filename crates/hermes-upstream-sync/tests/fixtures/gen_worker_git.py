@@ -177,6 +177,9 @@ def run_case(module, root, work, case):
     text = json.dumps(row)
     for real, alias in ((str(reports), "<reports>"), (os.path.realpath(root), "<repo>"), (root, "<repo>")):
         text = text.replace(json.dumps(real)[1:-1], alias)
+    # A deliberate difference: the port names the artefact by file name in
+    # the comment and the issue, where the script gave the whole path.
+    text = text.replace("artifact: `<reports>/", "artifact: `")
     return json.loads(text)
 
 

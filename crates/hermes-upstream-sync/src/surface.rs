@@ -149,7 +149,7 @@ fn camel_to_kebab(name: &str) -> String {
 }
 
 /// What upstream has that `local` lacks (and the reverse, for the record),
-/// as the dict the script writes into its artifact. Drift is a missing
+/// as the dict the script writes into its artefact. Drift is a missing
 /// top-level command or a missing action; extra local ones are not.
 pub fn compute_cli_surface_drift(local: &CliSurface, upstream: &CliSurface) -> Py {
     fn diff<'a>(a: &BTreeSet<&'a str>, b: &BTreeSet<&'a str>) -> Vec<&'a str> {
