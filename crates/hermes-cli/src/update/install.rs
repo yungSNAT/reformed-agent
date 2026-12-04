@@ -173,10 +173,6 @@ fn rollback_path(exe: &Path) -> Result<PathBuf, AgentError> {
     Ok(previous)
 }
 
-fn not_staged(exe: &Path) -> impl Fn(std::io::Error) -> AgentError + '_ {
-    move |e| unchanged(exe, format!("could not stage the new binary ({e})"))
-}
-
 /// Writes the new binary into a fresh file beside `exe`, with `exe`'s permissions less
 /// any set-ID and group or world write bits, synced and closed so it can run.
 fn stage(exe: &Path, archive: &[u8]) -> Result<tempfile::TempPath, AgentError> {
@@ -184,10 +180,10 @@ fn stage(exe: &Path, archive: &[u8]) -> Result<tempfile::TempPath, AgentError> {
     let mut staging = tempfile::Builder::new()
         .prefix(".hermes-update-")
         .tempfile_in(dir)
-        .map_err(not_staged(exe))?;
+        .map_err(|e| unchanged(exe, format!("cannot stage ({e})")))?;
     extract_binary(archive, staging.as_file_mut())?;
     let mut permissions = std::fs::metadata(exe)
-        .map_err(not_staged(exe))?
+        .map_err(|e| unchanged(exe, format!("cannot stage ({e})")))?
         .permissions();
     #[cfg(unix)]
     {
@@ -197,7 +193,7 @@ fn stage(exe: &Path, archive: &[u8]) -> Result<tempfile::TempPath, AgentError> {
     let file = staging.as_file();
     file.set_permissions(permissions)
         .and_then(|()| file.sync_all())
-        .map_err(not_staged(exe))?;
+        .map_err(|e| unchanged(exe, format!("cannot stage ({e})")))?;
     // Closed before it runs: an executable still open for writing cannot start.
     Ok(staging.into_temp_path())
 }
@@ -213,7 +209,7 @@ fn swap(
     let kept = tempfile::Builder::new()
         .prefix(".hermes-previous-")
         .make_in(dir, |link| std::fs::hard_link(exe, link))
-        .map_err(not_staged(exe))?
+        .map_err(|e| unchanged(exe, format!("cannot stage ({e})")))?
         .into_temp_path();
     kept.persist(previous).map_err(|e| {
         let what = format!("could not keep a rollback copy at {}", previous.display());
