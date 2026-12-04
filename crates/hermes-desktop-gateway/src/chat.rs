@@ -353,11 +353,6 @@ impl Chat {
         self.home.join("skills")
     }
 
-    /// The home whose config and sessions this gateway serves.
-    pub(crate) fn home(&self) -> &std::path::Path {
-        &self.home
-    }
-
     /// Chat with `config`'s model; sessions are saved under `config`'s home.
     pub fn new(config: GatewayConfig) -> Self {
         let home = config
