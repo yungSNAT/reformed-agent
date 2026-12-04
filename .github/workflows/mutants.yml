@@ -77,7 +77,6 @@ jobs:
           set +e
           cargo mutants --in-place --in-diff "${RUNNER_TEMP}/pr.diff" --cargo-arg=--locked --no-times
           code=$?
-          set -e
           {
             echo "## Mutation testing (advisory)"
             echo
@@ -85,9 +84,8 @@ jobs:
             echo
             for kind in caught missed timeout unviable; do
               file="mutants.out/${kind}.txt"
-              count=0
-              [ -f "$file" ] && count=$(grep -c . "$file")
-              echo "- ${kind}: ${count}"
+              count=$(grep -c . "$file" 2>/dev/null || true)
+              echo "- ${kind}: ${count:-0}"
             done
             for kind in missed timeout; do
               file="mutants.out/${kind}.txt"
