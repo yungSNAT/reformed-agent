@@ -5,89 +5,20 @@
 mod fake;
 
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fake::{Behaviour, Fake};
-use reformed_desktop::client::{Client, Error, Event, Events, Options, Reply, Token, PROTOCOL};
+use reformed_desktop::client::{Client, Error, Event, Options, Token, PROTOCOL};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+#[path = "support/helpers.rs"]
+#[allow(dead_code)]
+mod helpers;
 
-/// The token's text, built at run time.
-fn secret() -> String {
-    "tk".repeat(20)
-}
-
-fn token() -> Token {
-    Token::new(secret()).unwrap()
-}
-
-fn clean(shown: &str) {
-    assert!(!shown.contains(&secret()), "the token is in {shown}");
-}
-
-fn client(options: Options) -> (Client, Events, Arc<AtomicUsize>) {
-    let wakes = Arc::new(AtomicUsize::new(0));
-    let counted = Arc::clone(&wakes);
-    let (client, events) = Client::with_options(options, move || {
-        counted.fetch_add(1, Ordering::Relaxed);
-    });
-    (client, events, wakes)
-}
-
-fn options() -> Options {
-    Options {
-        handshake: Duration::from_secs(1),
-        ..Options::default()
-    }
-}
-
-fn next(events: &mut Events) -> Event {
-    let start = Instant::now();
-    loop {
-        if let Some(event) = events.poll() {
-            clean(&format!("{event:?}"));
-            if let Event::Disconnected(err) = &event {
-                clean(&err.to_string());
-            }
-            return event;
-        }
-        assert!(start.elapsed() < Duration::from_secs(10), "no event");
-        std::thread::sleep(Duration::from_millis(2));
-    }
-}
-
-fn disconnected(events: &mut Events) -> Error {
-    match next(events) {
-        Event::Disconnected(err) => err,
-        other => panic!("expected Disconnected, got {other:?}"),
-    }
-}
-
-fn connected(events: &mut Events) {
-    match next(events) {
-        Event::Connected { version } => assert_eq!(version, VERSION),
-        other => panic!("expected Connected, got {other:?}"),
-    }
-}
-
-/// A reply's error, with the token's absence checked.
-fn failure<T: serde::de::DeserializeOwned + std::fmt::Debug>(reply: Reply<T>) -> Error {
-    let err = reply.wait().unwrap_err();
-    clean(&format!("{err} {err:?}"));
-    err
-}
-
-/// Connects a new client to `fake` and waits for it.
-fn connect(fake: &Fake, options: Options) -> (Client, Events) {
-    let (client, mut events, _) = client(options);
-    client.connect(fake.addr, token());
-    connected(&mut events);
-    (client, events)
-}
+use helpers::*;
 
 #[derive(Debug, Deserialize, PartialEq)]
 struct Echo {
@@ -98,20 +29,21 @@ struct Echo {
 fn a_request_gets_its_typed_reply_and_the_gateway_gets_the_token_and_subprotocol() {
     let fake = Fake::start(Behaviour::default(), fake::standard);
     let (client, mut events, wakes) = client(Options::default());
-    client.connect(fake.addr, token());
+    client.connect(fake.addr, token(), 1);
     // Sent before the connection is up: it waits for it.
     let typed = client.request::<Echo>("echo", json!({"a": 7}));
     let bare = client.request::<Value>("echo", Value::Null);
     connected(&mut events);
-    assert_eq!(typed.wait(), Ok(Echo { a: 7 }));
-    assert_eq!(bare.wait(), Ok(Value::Null));
+    assert_eq!(answer(typed), Ok(Echo { a: 7 }));
+    assert_eq!(answer(bare), Ok(Value::Null));
     let lines = fake.log.lines();
     assert_eq!(lines[0], "health");
     assert_eq!(
         lines[1],
         format!("upgrade /api/ws?token={} offered={PROTOCOL}", secret())
     );
-    assert!(wakes.load(Ordering::Relaxed) >= 3);
+    // The connection, then each of the 2 replies, woke the UI.
+    wait_for_wakes(&wakes, 3);
 }
 
 #[test]
@@ -119,7 +51,7 @@ fn events_arrive_in_order_and_before_the_reply_that_followed_them() {
     let fake = Fake::start(Behaviour::default(), fake::standard);
     let (client, mut events) = connect(&fake, Options::default());
     assert_eq!(
-        client.request::<String>("events", Value::Null).wait(),
+        answer(client.request::<String>("events", Value::Null)),
         Ok("done".to_owned())
     );
     for seq in 1..=3 {
@@ -193,7 +125,7 @@ fn a_close_frame_from_the_gateway_ends_the_connection() {
 }
 
 #[test]
-fn a_write_that_fails_ends_the_connection_with_the_cause() {
+fn a_gateway_that_hangs_up_during_a_large_write_fails_both_requests() {
     let fake = Fake::start(Behaviour::default(), fake::standard);
     let (client, mut events) = connect(&fake, Options::default());
     let dropped = client.request::<Value>("drop", Value::Null);
@@ -227,7 +159,7 @@ fn a_frame_that_is_not_json_rpc_ends_the_connection_and_a_reconnect_works() {
         let err = failure(client.request::<Value>(method, Value::Null));
         assert!(matches!(err, Error::Protocol(_)), "{method}: {err:?}");
         assert_eq!(disconnected(&mut events), err);
-        client.connect(fake.addr, token());
+        client.connect(fake.addr, token(), 1);
         connected(&mut events);
     }
 }
@@ -237,7 +169,7 @@ fn a_ping_is_answered_and_not_delivered() {
     let fake = Fake::start(Behaviour::default(), fake::standard);
     let (client, mut events) = connect(&fake, Options::default());
     assert_eq!(
-        client.request::<String>("ping", Value::Null).wait(),
+        answer(client.request::<String>("ping", Value::Null)),
         Ok("done".to_owned())
     );
     assert!(matches!(next(&mut events), Event::Gateway(_)));
@@ -252,7 +184,7 @@ fn a_gateway_of_another_version_is_refused_before_the_upgrade() {
     };
     let fake = Fake::start(behaviour, fake::standard);
     let (client, mut events, _) = client(Options::default());
-    client.connect(fake.addr, token());
+    client.connect(fake.addr, token(), 1);
     let err = disconnected(&mut events);
     let shown = err.to_string();
     assert_eq!(
@@ -270,7 +202,22 @@ fn a_gateway_of_another_version_is_refused_before_the_upgrade() {
 }
 
 #[test]
-fn a_gateway_that_does_not_select_the_protocol_or_takes_no_token_is_refused() {
+fn a_long_version_string_is_cut_before_it_reaches_the_screen() {
+    let behaviour = Behaviour {
+        version: "v".repeat(5000),
+        ..Behaviour::default()
+    };
+    let fake = Fake::start(behaviour, fake::standard);
+    let (client, mut events, _) = client(Options::default());
+    client.connect(fake.addr, token(), 1);
+    let Error::VersionMismatch { gateway, .. } = disconnected(&mut events) else {
+        panic!("expected a version mismatch");
+    };
+    assert_eq!(gateway, "v".repeat(64));
+}
+
+#[test]
+fn a_gateway_that_does_not_select_the_protocol_is_refused_and_a_refused_upgrade_is_reported() {
     for protocol in [None, Some("another-protocol")] {
         let behaviour = Behaviour {
             protocol,
@@ -278,7 +225,7 @@ fn a_gateway_that_does_not_select_the_protocol_or_takes_no_token_is_refused() {
         };
         let fake = Fake::start(behaviour, fake::standard);
         let (client, mut events, _) = client(Options::default());
-        client.connect(fake.addr, token());
+        client.connect(fake.addr, token(), 1);
         assert_eq!(
             disconnected(&mut events),
             Error::Protocol("the engine did not select the app's protocol")
@@ -290,28 +237,31 @@ fn a_gateway_that_does_not_select_the_protocol_or_takes_no_token_is_refused() {
     };
     let fake = Fake::start(behaviour, fake::standard);
     let (client, mut events, _) = client(Options::default());
-    client.connect(fake.addr, token());
+    client.connect(fake.addr, token(), 1);
     assert_eq!(disconnected(&mut events), Error::Refused(401));
 }
 
 #[test]
 fn the_first_frame_must_be_gateway_ready_on_the_canonical_wire() {
-    let scripts: [(fake::Script, Error); 4] = [
+    // Only the silent gateway needs the short limit: the others answer at once.
+    let scripts: [(fake::Script, Options, Error); 4] = [
         (
             fake::legacy_ready,
+            Options::default(),
             Error::Protocol("the engine did not announce itself"),
         ),
         (
             fake::no_ready,
+            Options::default(),
             Error::Protocol("the engine did not announce itself"),
         ),
-        (fake::silent, Error::Timeout),
-        (fake::hangs_up, Error::Closed),
+        (fake::silent, options(), Error::Timeout),
+        (fake::hangs_up, Options::default(), Error::Closed),
     ];
-    for (script, expected) in scripts {
+    for (script, limits, expected) in scripts {
         let fake = Fake::start(Behaviour::default(), script);
-        let (client, mut events, _) = client(options());
-        client.connect(fake.addr, token());
+        let (client, mut events, _) = client(limits);
+        client.connect(fake.addr, token(), 1);
         assert_eq!(disconnected(&mut events), expected);
     }
 }
@@ -335,7 +285,7 @@ fn a_health_answer_that_is_not_a_version_is_refused() {
         };
         let fake = Fake::start(behaviour, fake::standard);
         let (client, mut events, _) = client(Options::default());
-        client.connect(fake.addr, token());
+        client.connect(fake.addr, token(), 1);
         assert_eq!(disconnected(&mut events), expected, "{answer:?}");
     }
 }
@@ -343,14 +293,14 @@ fn a_health_answer_that_is_not_a_version_is_refused() {
 #[test]
 fn an_address_off_this_computer_is_refused_and_nothing_listening_is_an_error() {
     let (client, mut events, _) = client(Options::default());
-    client.connect("192.0.2.1:9".parse().unwrap(), token());
+    client.connect("192.0.2.1:9".parse().unwrap(), token(), 1);
     assert_eq!(disconnected(&mut events), Error::NotLoopback);
 
     let free: SocketAddr = {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.local_addr().unwrap()
     };
-    client.connect(free, token());
+    client.connect(free, token(), 1);
     // A request made whilst connecting is answered once the attempt fails.
     let waiting = client.request::<Value>("echo", Value::Null);
     let err = disconnected(&mut events);
@@ -366,13 +316,18 @@ fn a_token_must_be_url_safe_and_shows_no_value() {
         "a/b".into(),
         "é".into(),
         "a".repeat(4097),
+        "a".repeat(40) + "/",
     ] {
         let err = Token::new(bad).unwrap_err();
         assert_eq!(err, Error::BadToken);
         clean(&err.to_string());
     }
-    assert!(Token::new("a".repeat(4096)).is_ok());
-    assert!(Token::new("Az09._~-".into()).is_ok());
+    // The gateway takes 32 to 4095 characters (its token line holds 4096 bytes with its ending).
+    for bad in ["a".repeat(31), "a".repeat(4096)] {
+        assert_eq!(Token::new(bad).unwrap_err(), Error::BadToken);
+    }
+    assert!(Token::new("a".repeat(4095)).is_ok());
+    assert!(Token::new("Az09._~-".repeat(4)).is_ok());
     let shown = format!("{:?}", token());
     assert_eq!(shown, "Token(..)");
 }
@@ -421,13 +376,13 @@ fn a_new_connect_closes_the_old_connection_and_fails_its_replies() {
     let second = Fake::start(Behaviour::default(), fake::standard);
     let (client, mut events) = connect(&first, Options::default());
     let waiting = client.request::<Value>("silent", Value::Null);
-    client.connect(second.addr, token());
+    client.connect(second.addr, token(), 2);
     assert_eq!(failure(waiting), Error::Closed);
     assert_eq!(disconnected(&mut events), Error::Closed);
     connected(&mut events);
     first.log.wait_for("close 1000");
     assert_eq!(
-        client.request::<Value>("echo", json!(1)).wait(),
+        answer(client.request::<Value>("echo", json!(1))),
         Ok(json!(1))
     );
 }
@@ -449,7 +404,7 @@ fn dropping_every_client_closes_the_socket_and_ends_the_thread() {
     let (client, mut events) = Client::new(move || {
         let _ = &guard;
     });
-    client.connect(fake.addr, token());
+    client.connect(fake.addr, token(), 1);
     connected(&mut events);
     let other = client.clone();
     drop(client);
@@ -477,7 +432,7 @@ fn a_full_queue_stops_the_reading_and_loses_nothing() {
     let mut reply = client.request::<String>("burst", Value::Null);
     // Nobody polls: the thread holds at the queue's bound, so the reply behind the events
     // has not been read.
-    std::thread::sleep(Duration::from_millis(300));
+    std::thread::sleep(Duration::from_millis(100));
     assert!(reply.poll().is_none());
     let mut seqs = Vec::new();
     let start = Instant::now();

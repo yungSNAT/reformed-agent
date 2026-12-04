@@ -47,6 +47,13 @@ impl Log {
     }
 }
 
+/// A step of connecting that the fake accepts and then never answers.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Stall {
+    Health,
+    Upgrade,
+}
+
 #[derive(Clone)]
 pub struct Behaviour {
     pub version: String,
@@ -56,6 +63,8 @@ pub struct Behaviour {
     pub protocol: Option<&'static str>,
     /// Refuse the upgrade with this status.
     pub refuse: Option<u16>,
+    /// Take the connection for this step and say nothing.
+    pub stall: Option<Stall>,
 }
 
 impl Default for Behaviour {
@@ -65,6 +74,7 @@ impl Default for Behaviour {
             health: None,
             protocol: Some(reformed_desktop::client::PROTOCOL),
             refuse: None,
+            stall: None,
         }
     }
 }
@@ -120,6 +130,9 @@ async fn serve(
         log.push("health");
         let mut request = [0u8; 1024];
         let _ = stream.read(&mut request).await;
+        if behaviour.stall == Some(Stall::Health) {
+            std::future::pending::<()>().await;
+        }
         let answer = behaviour.health.clone().unwrap_or_else(|| {
             let body = json!({"ok": true, "version": behaviour.version}).to_string();
             format!(
@@ -130,6 +143,10 @@ async fn serve(
         let _ = stream.write_all(answer.as_bytes()).await;
         let _ = stream.shutdown().await;
         return;
+    }
+    if behaviour.stall == Some(Stall::Upgrade) {
+        log.push("upgrade held");
+        std::future::pending::<()>().await;
     }
     let seen = log.clone();
     // The handshake library fixes the closure's error type, which is large.
@@ -173,6 +190,7 @@ fn reply(id: &Value, result: Value) -> Message {
 /// Announces itself, then answers each request by its method:
 /// `echo` (its params), `fail` (an error reply), `events` (3 events, then the reply),
 /// `burst` (100 events, then the reply), `ping` (a ping and an event, then the reply),
+/// `stray` (a reply to an unknown id, the real reply, then a repeat of it), `fat` (10 events of 3000 bytes, then the reply),
 /// `silent` (no reply), `drop` (closes the socket), `close` (a close frame), `big` (a 4 KiB frame), `garbage` (not
 /// JSON), `binary` (a binary frame), `shape` (a frame of no known shape).
 pub fn standard(mut ws: Ws, log: Log, _n: usize) -> Pin<Box<dyn Future<Output = ()> + Send>> {
@@ -198,6 +216,23 @@ pub fn standard(mut ws: Ws, log: Log, _n: usize) -> Pin<Box<dyn Future<Output = 
                             };
                             for seq in 1..=count {
                                 ws.send(event("message.delta", seq)).await.unwrap();
+                            }
+                            ws.send(reply(id, json!("done"))).await
+                        }
+                        "stray" => {
+                            ws.send(reply(&json!(u64::MAX), json!("stray")))
+                                .await
+                                .unwrap();
+                            ws.send(reply(id, json!("done"))).await.unwrap();
+                            ws.send(reply(id, json!("again"))).await
+                        }
+                        "fat" => {
+                            for seq in 1..=10 {
+                                let params = json!({"type": "message.delta", "seq": seq,
+                                    "payload": {"text": "a".repeat(3000)}});
+                                let frame =
+                                    json!({"jsonrpc": "2.0", "method": "event", "params": params});
+                                ws.send(Message::text(frame.to_string())).await.unwrap();
                             }
                             ws.send(reply(id, json!("done"))).await
                         }
@@ -231,6 +266,14 @@ pub fn standard(mut ws: Ws, log: Log, _n: usize) -> Pin<Box<dyn Future<Output = 
             }
         }
         log.push("ended");
+    })
+}
+
+/// Announces itself, then never reads again: a gateway that is alive but stopped.
+pub fn deaf(mut ws: Ws, _log: Log, _n: usize) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+    Box::pin(async move {
+        ws.send(ready()).await.unwrap();
+        std::future::pending::<()>().await;
     })
 }
 
