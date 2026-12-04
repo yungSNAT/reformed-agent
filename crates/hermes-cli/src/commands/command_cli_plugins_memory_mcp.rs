@@ -252,7 +252,7 @@ async fn handle_cli_plugins_with_registry(
                 let repo_name = repo_path.rsplit('/').next().unwrap_or("unknown-plugin");
                 let target = plugins_dir.join(repo_name);
                 if target.exists() {
-                    println!("Plugin '{}' is already installed.", shown(&repo_name));
+                    println!("Plugin '{}' is already installed.", shown(repo_name));
                     return Ok(());
                 }
 
@@ -348,7 +348,7 @@ async fn handle_cli_plugins_with_registry(
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("latest");
                             let git_url = data.get("git_url").and_then(|v| v.as_str());
-                            println!("  Found {} v{}", shown(&plugin_name), shown(&version));
+                            println!("  Found {} v{}", shown(&plugin_name), shown(version));
 
                             if let Some(url) = git_url {
                                 let Some(url) = installable(url) else {
@@ -388,7 +388,7 @@ async fn handle_cli_plugins_with_registry(
                                 }
                                 let commit = staged_commit(&staged.dir).await.ok();
                                 place_plugin(&staged, &target)?;
-                                println!("  ✓ Plugin '{}' v{} installed.", shown(&plugin_name), shown(&version));
+                                println!("  ✓ Plugin '{}' v{} installed.", shown(&plugin_name), shown(version));
                                 record_plugin_provenance(
                                     &target,
                                     &plugin_name,
@@ -577,7 +577,7 @@ async fn handle_cli_plugins_with_registry(
             }
             if checked == 0 {
                 if let Some(n) = plugin_name {
-                    println!("Plugin '{}' not found.", shown(&n));
+                    println!("Plugin '{}' not found.", shown(n));
                 } else {
                     println!("No plugins to update.");
                 }
