@@ -135,13 +135,12 @@ fn parse_reparse(data: &[u8]) -> Option<PathBuf> {
         _ => return None,
     };
     let start = names + usize::from(u16_at(8)?);
-    let bytes = data
-        .get(start..start + usize::from(u16_at(10)?))
-        .filter(|name| name.len().is_multiple_of(2))?;
-    let wide: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
-        .collect();
+    let bytes = data.get(start..start + usize::from(u16_at(10)?))?;
+    // A name of odd length is not UTF-16.
+    let (units, []) = bytes.as_chunks::<2>() else {
+        return None;
+    };
+    let wide: Vec<u16> = units.iter().map(|&unit| u16::from_le_bytes(unit)).collect();
     let name = std::ffi::OsString::from_wide(&wide);
     let drive = drive_path(&name).filter(|_| !relative);
     Some(PathBuf::from(drive.unwrap_or(name.as_os_str())))
