@@ -157,11 +157,11 @@ mod local_operator_commands {
 
         let output = child.output().unwrap();
         let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             output.status.success() && stdout.contains("running 1 test"),
-            "{test}: {}\n{stdout}\n{}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
+            "{test}: {}\n{stdout}\n{stderr}",
+            output.status
         );
     }
 
@@ -175,11 +175,10 @@ mod local_operator_commands {
         isolated(
             "dashboard_opener_passes_one_url_argument_and_reports_errors",
             |root| {
-                let opener = root.join(if cfg!(target_os = "macos") {
-                    "open"
-                } else {
-                    "xdg-open"
-                });
+                #[cfg(target_os = "macos")]
+                let opener = root.join("open");
+                #[cfg(target_os = "linux")]
+                let opener = root.join("xdg-open");
                 let url = "http://127.0.0.1:24680/?case=wattle&theme=dark";
                 assert!(matches!(
                     try_open_url(url),
