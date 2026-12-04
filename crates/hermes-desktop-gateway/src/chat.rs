@@ -45,6 +45,8 @@ mod canonical;
 mod history;
 mod host;
 mod images;
+#[cfg(test)]
+mod interrupt_tests;
 mod model;
 mod oneshot;
 pub(crate) mod profiles;
