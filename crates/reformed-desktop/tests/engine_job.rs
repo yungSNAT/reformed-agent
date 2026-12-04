@@ -34,8 +34,7 @@ fn closing_the_job_ends_the_child_and_a_finished_child_cannot_join_one() {
 #[test]
 fn off_windows_the_job_is_nothing() {
     let mut child = fixture().arg("hang").spawn().unwrap();
-    let job = Job::attach(&child).unwrap();
-    drop(job);
+    let _job = Job::attach(&child).unwrap();
     assert!(child.try_wait().unwrap().is_none());
     child.kill().unwrap();
     child.wait().unwrap();

@@ -159,6 +159,9 @@ jobs:
         env:
           # The desktop app's first-frame tests fail, not skip, without a display.
           REFORMED_TEST_REQUIRE_DISPLAY: '1'
+          # The desktop supervisor's real-engine test fails, not skips, when the workspace
+          # build has not made the hermes binaries.
+          REFORMED_TEST_REQUIRE_ENGINE: '1'
         run: |
           xvfb-run -a cargo llvm-cov --locked --workspace --no-fail-fast --lcov --output-path coverage-rust.lcov \
             2>&1 | tee "$RUNNER_TEMP/reformed-coverage.log"

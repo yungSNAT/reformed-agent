@@ -41,9 +41,6 @@ mod windows {
     /// inheritable, so no child holds it open.
     pub struct Job(HANDLE);
 
-    // SAFETY: a job handle is a kernel object reference usable from any thread.
-    unsafe impl Send for Job {}
-
     /// The system's last error, when `ok` is false.
     fn check(ok: bool) -> io::Result<()> {
         ok.then_some(()).ok_or_else(io::Error::last_os_error)
@@ -54,25 +51,23 @@ mod windows {
         /// process it starts in that gap is not in the job.
         pub fn attach(child: &Child) -> io::Result<Job> {
             // SAFETY: no arguments to validate: no attributes and no name.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
             check(!handle.is_null())?;
             let job = Job(handle);
-            // SAFETY: an all-zero limit structure is a valid, empty one.
-            let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
             limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            // SAFETY: the handle is a live job and the pointer and size describe `limits`.
-            let set = unsafe {
-                SetInformationJobObject(
-                    handle,
-                    JobObjectExtendedLimitInformation,
-                    std::ptr::addr_of!(limits).cast::<c_void>(),
-                    std::mem::size_of_val(&limits) as u32,
-                )
+            let size = std::mem::size_of_val(&limits) as u32;
+            let limits = std::ptr::addr_of!(limits).cast::<c_void>();
+            // SAFETY: the handle is a live job, the pointer and size describe `limits`, and
+            // `child` owns its live process handle for the call.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+            let done = unsafe {
+                SetInformationJobObject(handle, JobObjectExtendedLimitInformation, limits, size)
+                    != 0
+                    && AssignProcessToJobObject(handle, child.as_raw_handle()) != 0
             };
-            check(set != 0)?;
-            // SAFETY: both handles are live; `child` owns its process handle for this call.
-            let assigned = unsafe { AssignProcessToJobObject(handle, child.as_raw_handle()) };
-            check(assigned != 0)?;
+            check(done)?;
             Ok(job)
         }
     }
@@ -80,6 +75,7 @@ mod windows {
     impl Drop for Job {
         fn drop(&mut self) {
             // SAFETY: the handle was created here and is closed once, here.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
             unsafe { CloseHandle(self.0) };
         }
     }

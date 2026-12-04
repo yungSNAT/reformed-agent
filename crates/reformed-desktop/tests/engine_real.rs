@@ -23,6 +23,11 @@ fn built_engine() -> Option<PathBuf> {
 #[test]
 fn the_real_engine_runs_under_the_supervisor_and_ends_with_it() {
     let Some(engine) = built_engine() else {
+        // CI that builds the workspace sets this, so a missing engine fails rather than skips.
+        assert!(
+            std::env::var_os("REFORMED_TEST_REQUIRE_ENGINE").is_none(),
+            "the hermes binaries are not built"
+        );
         eprintln!("skipped: the hermes binaries are not built (build the workspace)");
         return;
     };
