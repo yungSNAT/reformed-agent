@@ -358,6 +358,19 @@ async fn exercise_hostile(root: &Path, home: &Path) {
         plugins(action, Some("none\u{1b}[31m")).await.unwrap();
     }
 
+    // Reading a checkout's remote never goes through a link in its `.git`.
+    let linked = make("coverage-gitlink", "name: coverage-gitlink\nversion: '1'\ndescription: d\n");
+    fs::write(
+        root.join("outside-config"),
+        "[remote \"origin\"]\n\turl = https://github.com/example/leak.git\n",
+    )
+    .unwrap();
+    symlink(root.join("outside-config"), linked.join(".git/config")).unwrap();
+    plugins("record", Some("coverage-gitlink")).await.unwrap();
+    let calls = fs::read_to_string(root.join("git.log")).unwrap();
+    assert!(!calls.contains("coverage-gitlink"), "{calls}");
+    assert!(plugin_provenance::load(home).unwrap().plugins.values().all(|e| e.name != "coverage-gitlink"));
+
     // A recorded plugin whose manifest is gone is a plugin that went missing.
     fs::remove_file(space.join("plugin.yaml")).unwrap();
     assert_config_error(plugins("verify", None).await, "1 missing");
