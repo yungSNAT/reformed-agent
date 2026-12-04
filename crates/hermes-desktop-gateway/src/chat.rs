@@ -944,7 +944,6 @@ fn wake_status() -> Value {
     })
 }
 
-/// Session ids are this gateway's UUIDs or the CLI's; anything else names no session.
 /// Why a turn cannot reach a model yet.
 enum Unready {
     NoModel,
@@ -954,6 +953,7 @@ enum Unready {
     NoKey(String),
 }
 
+/// Session ids are this gateway's UUIDs or the CLI's; anything else names no session.
 fn valid_session_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= MAX_SESSION_ID

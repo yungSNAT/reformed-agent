@@ -3,10 +3,18 @@
 //! message_count, source}` and the reply is `{sessions, next_offset}`, where `next_offset` is
 //! null on the last page. The terminal UI's `SessionListItem` (`ui-tui/src/gatewayTypes.ts`)
 //! needs `id`, `message_count`, `preview`, `started_at` (seconds since the epoch) and `title`;
-//! `title` is empty when a session has none, and `updated_at` and `next_offset` are extras.
+//! `title` is empty when a session has none, `source` is empty when its platform is unknown,
+//! and `updated_at` and `next_offset` are extras.
 //!
 //! `preview` is message text: the start of the session's first user message (at most 120
-//! characters, white space collapsed), the one place a message leaves through this method.
+//! characters; control characters and zero-width or direction-override ones dropped, as a
+//! title's are; white space collapsed), the one place a message leaves through this method.
+//!
+//! Who may list: every connection that passed the gateway's credential and `Origin` checks, the
+//! same as for the other session methods, wherever its client is (this machine, a Webapp
+//! browser or a remote one); there is no per-origin rule. A client can therefore list the id,
+//! title, source and preview of every session in the served home except tool runs, those of
+//! other platforms included, where before it needed a session's id to read anything of it.
 //!
 //! Differences from upstream at `ae2a81cc`, whose `limit` defaults to 20: a `limit` above 200
 //! is clamped to 200 (the picker asks for 200) and a `limit` or `offset` that is not a count
@@ -17,15 +25,19 @@
 //! of them; the preview is read for the rows of the page only, by an index lookup on the
 //! session and a scan of that session's rows up to its first user message, so no call reads
 //! every transcript. A home with thousands of sessions costs a sort of that many short rows,
-//! and a deep page a little more than the first. A session whose row cannot be read, whose id
+//! and a deep page a little more than the first. A session whose row cannot be decoded, whose id
 //! could not name a session or whose times are not times is left out of its page and still
-//! counted in `next_offset`.
+//! counted in `next_offset`; a read that fails is refused (5000), never answered as a shorter
+//! list. The order is the stored start text, so a start time written with another offset than
+//! the store's own writers use (only an import does) can sit well away from its place by
+//! instant, the newest of several even sorting last.
 
 use std::path::Path;
 
 use hermes_agent::{SessionListing, SessionPersistence};
 use serde_json::{json, Map, Value};
 
+use super::history::visible_words;
 use super::{valid_session_id, Handler, Request, RpcError, INVALID_PARAMS};
 
 pub(super) const METHODS: &[(&str, Handler)] = &[("session.list", |r| Box::pin(list(r)))];
@@ -84,10 +96,14 @@ fn entry(session: SessionListing) -> Option<Value> {
     Some(json!({
         "id": session.id,
         "title": session.title.filter(|title| !title.trim().is_empty()).unwrap_or_default(),
-        "preview": session.preview.split_whitespace().collect::<Vec<_>>().join(" "),
+        "preview": visible_words(&session.preview),
         "started_at": started,
         "updated_at": updated,
         "message_count": session.message_count,
-        "source": session.platform,
+        "source": session.platform.unwrap_or_default(),
     }))
 }
+
+#[cfg(test)]
+#[path = "session_list_tests.rs"]
+mod tests;

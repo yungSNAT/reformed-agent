@@ -1,4 +1,5 @@
-/// A stored session as a sidebar lists it: its own row's fields, nothing from its messages.
+/// A stored session as a sidebar lists it: its own row's fields and the start of its first user
+/// message, nothing else from its messages.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionListing {
     pub id: String,
@@ -28,10 +29,12 @@ impl SessionPersistence {
     /// `sessions` table for the rows and, for the rows of the page only, the start of each
     /// session's first user message (an index lookup on `session_id`, then the rows of that one
     /// session up to its first user message, never every transcript), so a page costs a sort of
-    /// the session rows and `offset + limit` of them read. Tool-run sessions
-    /// are left out. A row whose fields cannot be read is skipped but still counted in
-    /// `next_offset`, so a page can hold fewer than `limit`. No database, or none with a
-    /// `sessions` table, is an empty page and is not created.
+    /// the session rows and `offset + limit` of them read. Tool-run sessions are left out. A row
+    /// whose fields cannot be decoded is skipped but still counted in `next_offset`, so a page
+    /// can hold fewer than `limit`; a first message that cannot be decoded loses only its
+    /// preview. A read that fails is an error, not a shorter page. A store an older build made
+    /// is brought up to date first, as the other readers do. No database file is an empty page
+    /// and none is created.
     pub fn list_session_page(
         &self,
         limit: usize,
@@ -44,48 +47,56 @@ impl SessionPersistence {
         if !self.db_path.exists() {
             return Ok(empty);
         }
+        // As the other readers do, bring a store an older build made up to date first: the query
+        // reads columns that build did not have.
+        self.ensure_db()?;
         let conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
-        let mut stmt = match conn.prepare(
-            "SELECT p.id, p.title, p.platform, p.created_at, p.updated_at, p.message_count,
-                    (SELECT substr(m.content, 1, ?3) FROM messages m
-                     WHERE m.session_id = p.id AND m.role = 'user' AND m.active = 1
-                     ORDER BY m.id LIMIT 1)
-             FROM (SELECT * FROM sessions WHERE COALESCE(platform, '') <> 'tool'
-                   ORDER BY created_at DESC, id DESC LIMIT ?1 OFFSET ?2) p
-             ORDER BY p.created_at DESC, p.id DESC",
-        ) {
-            Ok(stmt) => stmt,
-            Err(rusqlite::Error::SqliteFailure(_, Some(message)))
-                if message.contains("no such table") =>
-            {
-                return Ok(empty);
-            }
-            Err(e) => return Err(AgentError::Io(format!("Failed to list sessions: {e}"))),
-        };
+        let failed = |e: rusqlite::Error| AgentError::Io(format!("Failed to list sessions: {e}"));
+        let mut stmt = conn
+            .prepare(
+                "SELECT p.id, p.title, p.platform, p.created_at, p.updated_at, p.message_count,
+                        (SELECT substr(ltrim(m.content, ' ' || char(9, 10, 13)), 1, ?3)
+                         FROM messages m
+                         WHERE m.session_id = p.id AND m.role = 'user' AND m.active = 1
+                         ORDER BY m.id LIMIT 1)
+                 FROM (SELECT * FROM sessions WHERE COALESCE(platform, '') <> 'tool'
+                       ORDER BY created_at DESC, id DESC LIMIT ?1 OFFSET ?2) p
+                 ORDER BY p.created_at DESC, p.id DESC",
+            )
+            .map_err(failed)?;
         let count = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
+        // A row that cannot be decoded is `None`; a read that fails whilst stepping is an error.
         let rows = stmt
             .query_map(
                 rusqlite::params![count(limit.saturating_add(1)), count(offset), PREVIEW_CHARS],
-                |row| {
-                    Ok(SessionListing {
-                        id: row.get(0)?,
-                        title: row.get(1)?,
-                        platform: row.get(2)?,
-                        created_at: row.get(3)?,
-                        updated_at: row.get(4)?,
-                        message_count: u64::try_from(row.get::<_, Option<i64>>(5)?.unwrap_or(0))
-                            .unwrap_or(0),
-                        preview: row.get::<_, Option<String>>(6)?.unwrap_or_default(),
-                    })
-                },
+                |row| Ok(listing(row).ok()),
             )
-            .map_err(|e| AgentError::Io(format!("Failed to list sessions: {e}")))?
-            .collect::<Vec<_>>();
+            .map_err(failed)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(failed)?;
         let more = rows.len() > limit;
         Ok(SessionPage {
-            sessions: rows.into_iter().take(limit).filter_map(Result::ok).collect(),
+            sessions: rows.into_iter().take(limit).flatten().collect(),
             next_offset: more.then(|| offset.saturating_add(limit)),
         })
     }
+}
+
+/// One row of the listing query. Only the preview is optional: a first message stored as bytes
+/// loses its preview, not the session.
+fn listing(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionListing> {
+    Ok(SessionListing {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        platform: row.get(2)?,
+        created_at: row.get(3)?,
+        updated_at: row.get(4)?,
+        message_count: u64::try_from(row.get::<_, Option<i64>>(5)?.unwrap_or(0)).unwrap_or(0),
+        preview: row
+            .get::<_, Option<String>>(6)
+            .ok()
+            .flatten()
+            .unwrap_or_default(),
+    })
 }
