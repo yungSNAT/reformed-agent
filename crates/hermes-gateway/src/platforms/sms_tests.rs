@@ -106,22 +106,39 @@ async fn sms_and_mms_report_api_rejections_and_request_errors() {
     let media = "https://example.invalid/fixture.png";
     let error = adapter.send_message(TO, "Sample", None).await.unwrap_err();
     assert!(
-        matches!(error, GatewayError::SendFailed(text) if text == "Twilio API error: Fixture rejection")
+        matches!(error, GatewayError::SendFailed(text) if text == "Twilio API error: HTTP 400 Bad Request: Fixture rejection")
     );
     let error = adapter.send_file(TO, media, None).await.unwrap_err();
     assert!(
-        matches!(error, GatewayError::SendFailed(text) if text == "Twilio MMS error: Fixture rejection")
+        matches!(error, GatewayError::SendFailed(text) if text == "Twilio MMS error: HTTP 400 Bad Request: Fixture rejection")
     );
+    server.verify().await;
+
+    server.reset().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", "3"))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let error = adapter.send_message(TO, "Sample", None).await.unwrap_err();
+    assert!(matches!(
+        error,
+        GatewayError::RateLimited {
+            retry_after_secs: Some(3)
+        }
+    ));
+    let error = adapter.send_file(TO, media, None).await.unwrap_err();
+    assert!(matches!(error, GatewayError::RateLimited { .. }));
     server.verify().await;
 
     adapter.messages_url = "http://[".into();
     let error = adapter.send_message(TO, "Sample", None).await.unwrap_err();
     assert!(
-        matches!(error, GatewayError::SendFailed(text) if text.starts_with("Twilio send failed:"))
+        matches!(error, GatewayError::ConnectionFailed(text) if text.starts_with("Twilio send failed:"))
     );
     let error = adapter.send_file(TO, media, None).await.unwrap_err();
     assert!(
-        matches!(error, GatewayError::SendFailed(text) if text.starts_with("Twilio MMS send failed:"))
+        matches!(error, GatewayError::ConnectionFailed(text) if text.starts_with("Twilio MMS send failed:"))
     );
 }
 
