@@ -19,7 +19,7 @@ fn of_git_only_the_checked_out_commit_is_pinned() {
             (".git/refs/heads/main", head.as_bytes()),
         ],
     );
-    record(&home, &notes, "notes", None, Some(COMMIT), false).unwrap();
+    record(&home, &notes, "notes", None, Some(COMMIT), None, false).unwrap();
     let state = || check(&load(&home), &notes, "notes").state;
     assert_eq!(state(), PluginState::Verified);
 
@@ -87,7 +87,7 @@ fn replace_swaps_in_the_fresh_tree_or_leaves_everything_as_it_was() {
         &[("plugin.yaml", b"name: notes\n"), ("mine.txt", b"mine\n")],
     );
     let source = "https://github.com/example/notes.git";
-    let recorded = record(&home, &notes, "notes", Some(source), None, true).unwrap();
+    let recorded = record(&home, &notes, "notes", Some(source), None, None, true).unwrap();
     let staging = tmp.path().join("staging");
     let fresh = plugin(&staging, "plugin", &[("plugin.yaml", b"name: notes v2\n")]);
     let state = || check(&load(&home), &notes, "notes").state;
@@ -167,7 +167,7 @@ fn a_moved_plugin_stays_changed_and_its_old_folder_is_missing() {
         "notes",
         &[("plugin.yaml", b"name: notes\n"), ("tool.py", b"run()\n")],
     );
-    record(&home, &notes, "notes", None, None, false).unwrap();
+    record(&home, &notes, "notes", None, None, None, false).unwrap();
     assert!(missing(&load(&home), &root).is_empty());
 
     // Tampered, then renamed by case or to a new name: still refused.
@@ -196,7 +196,7 @@ fn a_moved_plugin_stays_changed_and_its_old_folder_is_missing() {
     );
 
     // Recording the moved plugin after review drops its old entry.
-    record(&home, &moved, "notes", None, None, false).unwrap();
+    record(&home, &moved, "notes", None, None, None, false).unwrap();
     assert_eq!(
         check(&load(&home), &moved, "notes").state,
         PluginState::Verified
@@ -229,7 +229,7 @@ fn a_linked_spelling_of_the_hermes_home_finds_the_same_entry() {
         "notes",
         &[("plugin.yaml", b"name: notes\n")],
     );
-    record(&home, &notes, "notes", None, None, false).unwrap();
+    record(&home, &notes, "notes", None, None, None, false).unwrap();
     std::os::unix::fs::symlink(&home, tmp.path().join("alias")).unwrap();
     let respelt = tmp.path().join("alias").join("plugins").join("notes");
     assert_eq!(
@@ -248,7 +248,7 @@ fn a_path_spelt_in_another_case_finds_the_same_entry() {
         "notes",
         &[("plugin.yaml", b"name: notes\n")],
     );
-    record(&home, &notes, "notes", None, None, false).unwrap();
+    record(&home, &notes, "notes", None, None, None, false).unwrap();
     let respelt = PathBuf::from(notes.to_string_lossy().to_uppercase());
     assert_eq!(
         check(&load(&home), &respelt, "notes").state,
@@ -289,7 +289,7 @@ fn sources_are_recorded_only_in_a_plain_form_rebuilt_from_their_parts() {
     let login = |user: &str, password: &str, rest: &str| format!("{user}:{password}@{rest}");
     let tmp = tempfile::tempdir().unwrap();
     let dir = plugin(tmp.path(), "p", &[("plugin.yaml", b"name: p\n")]);
-    let stored = |given: &str| record(tmp.path(), &dir, "p", Some(given), None, false);
+    let stored = |given: &str| record(tmp.path(), &dir, "p", Some(given), None, None, false);
     // A folder path is kept as it is, even with characters a URL refuses.
     let folder = tmp.path().join("my plugins").to_string_lossy().into_owned();
     assert_eq!(

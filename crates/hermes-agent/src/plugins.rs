@@ -1012,7 +1012,7 @@ description: Fixture plugin
             .unwrap();
         }
         for (name, local) in [("pinned", false), ("tampered", false), ("developed", true)] {
-            plugin_provenance::record(home.path(), &root.join(name), name, None, None, local)
+            plugin_provenance::record(home.path(), &root.join(name), name, None, None, None, local)
                 .unwrap();
         }
         for name in ["tampered", "developed"] {
@@ -1030,6 +1030,7 @@ description: Fixture plugin
             home.path(),
             &root.join("removed"),
             "removed",
+            None,
             None,
             None,
             false,

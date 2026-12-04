@@ -128,12 +128,13 @@ fn states_follow_the_record_and_the_files() {
         "i",
         Some("https://github.com/example/i.git"),
         Some(COMMIT),
+        None,
         false,
     )
     .unwrap();
     assert_eq!(entry.fingerprint, print(&installed));
     assert_eq!(entry.subfolder, None);
-    let local = record(&home, &developed, "d", None, None, true).unwrap();
+    let local = record(&home, &developed, "d", None, None, None, true).unwrap();
     assert_eq!(
         local.source,
         std::path::absolute(&developed).unwrap().to_string_lossy()
@@ -150,7 +151,7 @@ fn states_follow_the_record_and_the_files() {
     assert_eq!(state(&developed), PluginState::LocalEdited);
 
     // Recording again re-pins the reviewed files.
-    record(&home, &installed, "i", None, None, false).unwrap();
+    record(&home, &installed, "i", None, None, None, false).unwrap();
     assert_eq!(state(&installed), PluginState::Verified);
 
     // A recorded plugin whose files cannot be read is changed, not verified.
@@ -172,6 +173,7 @@ fn record_file_is_valid_json_with_every_field() {
         "p",
         Some("git@github.com:example/p.git"),
         Some(COMMIT),
+        None,
         false,
     )
     .unwrap();
@@ -206,7 +208,7 @@ fn record_file_is_valid_json_with_every_field() {
 fn a_corrupt_record_is_unreadable_never_verified_and_never_overwritten() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = plugin(tmp.path(), "p", &[("plugin.yaml", b"name: p\n")]);
-    record(tmp.path(), &dir, "p", None, None, false).unwrap();
+    record(tmp.path(), &dir, "p", None, None, None, false).unwrap();
     assert_eq!(
         check(&load(tmp.path()), &dir, "p").state,
         PluginState::Verified
@@ -224,7 +226,7 @@ fn a_corrupt_record_is_unreadable_never_verified_and_never_overwritten() {
     assert!(!found.state.loads(true));
     assert_eq!(found.entry, None);
 
-    let error = record(tmp.path(), &dir, "p", None, None, false).unwrap_err();
+    let error = record(tmp.path(), &dir, "p", None, None, None, false).unwrap_err();
     assert!(error.contains("move the file aside"), "{error}");
     assert_eq!(
         fs::read_to_string(&path).unwrap(),
@@ -306,13 +308,13 @@ fn recorded_paths_cannot_traverse() {
     // Writes refuse the same values, and leave the record as it was.
     fs::remove_file(record_path(tmp.path())).unwrap();
     for source in ["../../outside", "relative/path", "file:///etc"] {
-        let error = record(tmp.path(), &dir, "p", Some(source), None, false).unwrap_err();
+        let error = record(tmp.path(), &dir, "p", Some(source), None, None, false).unwrap_err();
         assert!(
             error.contains("invalid entry") || error.starts_with("the source is refused"),
             "{source}: {error}"
         );
     }
-    let error = record(tmp.path(), &dir, "p", None, Some("HEAD"), false).unwrap_err();
+    let error = record(tmp.path(), &dir, "p", None, Some("HEAD"), None, false).unwrap_err();
     assert!(error.contains("invalid entry"), "{error}");
     assert!(!record_path(tmp.path()).exists());
 }
@@ -322,17 +324,17 @@ fn record_reports_files_it_cannot_write() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = plugin(tmp.path(), "p", &[("plugin.yaml", b"name: p\n")]);
 
-    let missing = record(tmp.path(), &tmp.path().join("gone"), "g", None, None, false);
+    let missing = record(tmp.path(), &tmp.path().join("gone"), "g", None, None, None, false);
     assert!(missing.unwrap_err().contains("cannot fingerprint"));
 
     let file_home = tmp.path().join("file-home");
     fs::write(&file_home, "").unwrap();
-    let error = record(&file_home, &dir, "p", None, None, false).unwrap_err();
+    let error = record(&file_home, &dir, "p", None, None, None, false).unwrap_err();
     assert!(error.contains("cannot create"), "{error}");
 
     let home = tmp.path().join("home");
     fs::create_dir_all(record_path(&home).with_extension("json.lock")).unwrap();
-    let error = record(&home, &dir, "p", None, None, false).unwrap_err();
+    let error = record(&home, &dir, "p", None, None, None, false).unwrap_err();
     assert!(error.contains("cannot open"), "{error}");
 
     #[cfg(unix)]
@@ -342,7 +344,7 @@ fn record_reports_files_it_cannot_write() {
         fs::create_dir(&sealed).unwrap();
         fs::write(record_path(&sealed).with_extension("json.lock"), "").unwrap();
         fs::set_permissions(&sealed, fs::Permissions::from_mode(0o500)).unwrap();
-        let result = record(&sealed, &dir, "p", None, None, false);
+        let result = record(&sealed, &dir, "p", None, None, None, false);
         fs::set_permissions(&sealed, fs::Permissions::from_mode(0o700)).unwrap();
         // A superuser can write anywhere; everyone else is refused.
         if let Err(error) = result {
@@ -361,7 +363,7 @@ fn two_processes_recording_at_once_keep_every_entry() {
         let home = Path::new(home);
         for index in 0..PER_WORKER {
             let dir = home.join("plugins").join(format!("w{worker}-{index}"));
-            record(home, &dir, "p", None, None, false).unwrap();
+            record(home, &dir, "p", None, None, None, false).unwrap();
         }
         return;
     }
@@ -415,6 +417,7 @@ fn descriptions_name_the_state_source_and_next_command() {
         name: "p".into(),
         source: "https://github.com/example/p.git".into(),
         commit: Some(COMMIT.into()),
+        git_ref: None,
         subfolder: None,
         recorded_at: "2026-12-04T00:00:00Z".into(),
         fingerprint: "0".repeat(64),

@@ -154,6 +154,7 @@ async fn exercise_provenance(root: &Path, home: &Path) {
         "coverage-remote",
         Some("https://github.com/example/elsewhere.git"),
         None,
+        None,
         false,
     )
     .unwrap();

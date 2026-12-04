@@ -648,6 +648,7 @@ fn record_plugin_provenance(
         name,
         source,
         commit,
+        None,
         local,
     );
     match recorded {

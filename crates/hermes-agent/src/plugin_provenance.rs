@@ -43,6 +43,11 @@ pub struct ProvenanceEntry {
     pub source: String,
     #[serde(default)]
     pub commit: Option<String>,
+    /// The branch, tag or commit the plugin was installed at, when one was
+    /// given; `update` leaves such a plugin alone. Records written before this
+    /// field existed read as none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_ref: Option<String>,
     /// Folder inside the source that holds the plugin; none for the root.
     #[serde(default)]
     pub subfolder: Option<String>,
@@ -265,6 +270,7 @@ pub fn record(
     name: &str,
     source: Option<&str>,
     commit: Option<&str>,
+    git_ref: Option<&str>,
     local: bool,
 ) -> Result<ProvenanceEntry, String> {
     let source = source.map(canonical_source).transpose()?;
@@ -272,6 +278,7 @@ pub fn record(
         name: name.to_string(),
         source: source.unwrap_or_else(|| lexical(plugin_dir).to_string_lossy().into_owned()),
         commit: commit.map(str::to_string),
+        git_ref: git_ref.map(str::to_string),
         subfolder: None,
         recorded_at: jiff::Timestamp::now().to_string(),
         fingerprint: fingerprint(plugin_dir)
@@ -299,6 +306,25 @@ pub fn replace(
     recorded: &ProvenanceEntry,
     commit: Option<&str>,
 ) -> Result<ProvenanceEntry, String> {
+    replace_with(
+        &|from, to| std::fs::rename(from, to),
+        hermes_dir,
+        fresh,
+        plugin_dir,
+        recorded,
+        commit,
+    )
+}
+
+/// [`replace`] moving folders with `rename`.
+fn replace_with(
+    rename: &dyn Fn(&Path, &Path) -> io::Result<()>,
+    hermes_dir: &Path,
+    fresh: &Path,
+    plugin_dir: &Path,
+    recorded: &ProvenanceEntry,
+    commit: Option<&str>,
+) -> Result<ProvenanceEntry, String> {
     let entry = ProvenanceEntry {
         commit: commit.map(str::to_string),
         recorded_at: jiff::Timestamp::now().to_string(),
@@ -308,7 +334,7 @@ pub fn replace(
     };
     let old = fresh.with_extension("old");
     let moved = |from: &Path, to: &Path| {
-        std::fs::rename(from, to).map_err(|error| {
+        rename(from, to).map_err(|error| {
             format!(
                 "cannot move {} to {}: {error}",
                 from.display(),
@@ -325,8 +351,8 @@ pub fn replace(
     });
     if let Err(error) = placed {
         // Put the old folder back; its record was never changed.
-        let _ = std::fs::rename(plugin_dir, fresh);
-        let _ = std::fs::rename(&old, plugin_dir);
+        let _ = rename(plugin_dir, fresh);
+        let _ = rename(&old, plugin_dir);
         return Err(error);
     }
     Ok(entry)

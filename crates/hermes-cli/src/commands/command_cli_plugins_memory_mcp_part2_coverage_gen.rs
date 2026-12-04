@@ -435,7 +435,7 @@ async fn exercise_git_updates(root: &Path, home: &Path) {
     ] {
         let path = make(repo);
         // Only a recorded plugin is updated.
-        plugin_provenance::record(home, &path, repo, Some(&source(repo)), recorded_commit, false)
+        plugin_provenance::record(home, &path, repo, Some(&source(repo)), recorded_commit, None, false)
             .unwrap();
     }
     // State planted in the old checkout's `.git` is never an input: update
@@ -447,13 +447,14 @@ async fn exercise_git_updates(root: &Path, home: &Path) {
     // A plugin recorded from its folder has no repository to fetch, and one
     // developed in place is never replaced.
     let in_place = make("coverage-in-place");
-    plugin_provenance::record(home, &in_place, "coverage-in-place", None, None, false).unwrap();
+    plugin_provenance::record(home, &in_place, "coverage-in-place", None, None, None, false).unwrap();
     let in_dev = make("coverage-in-dev");
     plugin_provenance::record(
         home,
         &in_dev,
         "coverage-in-dev",
         Some(&source("coverage-in-dev")),
+        None,
         None,
         true,
     )
@@ -542,7 +543,7 @@ async fn exercise_git_updates(root: &Path, home: &Path) {
 
     // When the record cannot be written, the old plugin is put back.
     let locked = make("coverage-locked");
-    plugin_provenance::record(home, &locked, "coverage-locked", Some(&source("coverage-locked")), None, false)
+    plugin_provenance::record(home, &locked, "coverage-locked", Some(&source("coverage-locked")), None, None, false)
         .unwrap();
     let lock = home.join("plugin-provenance.json.lock");
     fs::remove_file(&lock).ok();
