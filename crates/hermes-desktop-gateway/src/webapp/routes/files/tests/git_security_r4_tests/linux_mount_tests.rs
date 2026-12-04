@@ -14,9 +14,11 @@ use std::path::PathBuf;
 fn parse_mountinfo_unescapes_fields_and_rejects_malformed_lines() {
     let raw = b"10 1 8:16 / / rw - ext4 /dev/sda rw\n\
         11 10 8:17 /sub\\040a\\011b\\012c\\134d /mnt/pt\\040x rw - ext4 /dev/sdb rw\n\
-        12 10 0:30 /p /mnt/pt\\040x rw - tmpfs none rw\n";
+        12 10 0:30 /p /mnt/pt\\040x rw - tmpfs none rw\n\
+        13 10 0:31 / /run rw,nosuid shared:5 master:2 - tmpfs  rw,mode=755\n";
     let mounts = parse_mountinfo(raw).unwrap();
-    assert_eq!(mounts.len(), 3);
+    assert_eq!(mounts.len(), 4);
+    assert_eq!(mounts[3].fstype, "tmpfs");
     assert_eq!(mounts[1].root, PathBuf::from("/sub a\tb\nc\\d"));
     assert_eq!(mounts[1].mount_point, PathBuf::from("/mnt/pt x"));
     let fstypes = (mounts[0].fstype.as_str(), mounts[2].fstype.as_str());
@@ -38,6 +40,12 @@ fn parse_mountinfo_unescapes_fields_and_rejects_malformed_lines() {
         &b"10 1 8:16 / / rw -  none rw\n"[..],
         &b"10 1 8:16  / rw - ext4 none rw\n"[..],
         &b"10 1 8:16 / / rw - ext4 none \n"[..],
+        &b"10 1 8:16 / / - ext4 none rw\n"[..],
+        &b"10 1 8:16 / /  - ext4 none rw\n"[..],
+        &b"10 1 8:16 / / rw  - ext4 none rw\n"[..],
+        &b"10 1 8:16 / / rw - ext4 none rw\n\n"[..],
+        &b"\n"[..],
+        &b""[..],
     ] {
         assert!(parse_mountinfo(bad).is_none());
     }

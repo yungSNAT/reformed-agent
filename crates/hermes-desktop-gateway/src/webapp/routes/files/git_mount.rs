@@ -42,28 +42,20 @@ fn unescape_mount_field(raw: &[u8]) -> PathBuf {
 }
 
 fn parse_mountinfo_line(line: &[u8]) -> Option<MountInfo> {
-    let mut cols = line.split(|&b| b == b' ');
-    let (id_raw, parent_raw, dev_raw, root_raw, mp_raw) = (
-        cols.next()?,
-        cols.next()?,
-        cols.next()?,
-        cols.next()?,
-        cols.next()?,
-    );
-    if !cols.any(|f| f == b"-") {
+    let fields: Vec<&[u8]> = line.split(|&b| b == b' ').collect();
+    // A whole record: six fixed fields, any optional ones, the `-` separator, then the type, the
+    // source and the super options, and nothing more. Only the source may be empty.
+    let sep = fields.iter().position(|f| *f == b"-")?;
+    let whole = sep >= 6 && fields.len() == sep + 4;
+    let empty = |(i, f): (usize, &&[u8])| f.is_empty() && i != sep + 2;
+    if !whole || fields.iter().enumerate().any(empty) {
         return None;
     }
-    let fstype = std::str::from_utf8(cols.next()?).ok()?.to_owned();
-    // A whole record ends with the mount source and the super options, and nothing after them.
-    // Only the source may be empty; an empty type, root, mount point or options field is damage.
-    let options = cols.nth(1)?;
-    let required = [fstype.as_bytes(), root_raw, mp_raw, options];
-    if cols.next().is_some() || required.iter().any(|f| f.is_empty()) {
-        return None;
-    }
-    let mount_id = std::str::from_utf8(id_raw).ok()?.parse().ok()?;
-    let parent_id = std::str::from_utf8(parent_raw).ok()?.parse().ok()?;
-    let dev_str = std::str::from_utf8(dev_raw).ok()?;
+    let (root_raw, mp_raw) = (fields[3], fields[4]);
+    let fstype = std::str::from_utf8(fields[sep + 1]).ok()?.to_owned();
+    let mount_id = std::str::from_utf8(fields[0]).ok()?.parse().ok()?;
+    let parent_id = std::str::from_utf8(fields[1]).ok()?.parse().ok()?;
+    let dev_str = std::str::from_utf8(fields[2]).ok()?;
     let (maj_s, min_s) = dev_str.split_once(':')?;
     let dev = rustix::fs::makedev(maj_s.parse().ok()?, min_s.parse().ok()?);
     Some(MountInfo {
@@ -76,17 +68,14 @@ fn parse_mountinfo_line(line: &[u8]) -> Option<MountInfo> {
     })
 }
 
-/// Parses the kernel's mount table, read whole. Refuses a table that was cut short or that holds a
-/// record with a missing, extra or empty required field; what a complete field says is the
-/// kernel's word and is not judged here.
+/// Parses the kernel's mount table, read whole. Refuses a table that was cut short, an empty
+/// line, and a record with a missing, extra or empty field other than the mount source; what a
+/// complete field says is the kernel's word and is not judged here.
 pub(crate) fn parse_mountinfo(bytes: &[u8]) -> Option<Vec<MountInfo>> {
     // Every record ends in a line break, so a table without one at its end was cut short.
-    if !bytes.ends_with(b"\n") {
-        return None;
-    }
     bytes
+        .strip_suffix(b"\n")?
         .split(|&b| b == b'\n')
-        .filter(|l| !l.is_empty())
         .map(parse_mountinfo_line)
         .collect()
 }
