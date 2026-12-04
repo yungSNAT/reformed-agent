@@ -5,12 +5,14 @@ pub async fn handle_cli_plugins(
     name: Option<String>,
     git_ref: Option<String>,
     allow_untrusted_git_host: bool,
+    local: bool,
 ) -> Result<(), hermes_core::AgentError> {
     handle_cli_plugins_with_registry(
         action,
         name,
         git_ref,
         allow_untrusted_git_host,
+        local,
         "https://plugins.hermes.run/api/v1",
     )
     .await
@@ -21,6 +23,7 @@ async fn handle_cli_plugins_with_registry(
     name: Option<String>,
     git_ref: Option<String>,
     allow_untrusted_git_host: bool,
+    local: bool,
     registry_url: &str,
 ) -> Result<(), hermes_core::AgentError> {
     let plugins_dir = hermes_config::hermes_home().join("plugins");
@@ -219,6 +222,7 @@ async fn handle_cli_plugins_with_registry(
                 println!("    Version:     {}", p_version);
                 println!("    Description: {}", p_desc);
                 println!("    Path:        {}", target.display());
+                record_plugin_provenance(&target, p_name, Some(&plugin_name), false).await;
             } else if plugin_name.starts_with("gh:") || plugin_name.contains('/') {
                 // Convert gh:user/repo or user/repo to a GitHub HTTPS URL
                 let repo_path = plugin_name.trim_start_matches("gh:");
@@ -307,6 +311,7 @@ async fn handle_cli_plugins_with_registry(
                 println!("    Version:     {}", p_version);
                 println!("    Description: {}", p_desc);
                 println!("    Path:        {}", target.display());
+                record_plugin_provenance(&target, p_name, Some(&git_url), false).await;
             } else {
                 let target = plugins_dir.join(&plugin_name);
                 if target.exists() {
@@ -376,6 +381,8 @@ async fn handle_cli_plugins_with_registry(
                                         "  ✓ Plugin '{}' v{} installed.",
                                         plugin_name, version
                                     );
+                                    record_plugin_provenance(&target, &plugin_name, Some(url), false)
+                                        .await;
                                 } else {
                                     let stderr = String::from_utf8_lossy(&output.stderr);
                                     println!("  ✗ Clone failed: {}", stderr.trim());
@@ -413,6 +420,7 @@ async fn handle_cli_plugins_with_registry(
         }
         Some("update") => {
             let plugin_name = name.as_deref();
+            let record = hermes_agent::plugin_provenance::load(&hermes_config::hermes_home());
             let mut checked = 0u32;
             let mut updated = 0u32;
             if !plugins_dir.exists() {
@@ -443,6 +451,12 @@ async fn handle_cli_plugins_with_registry(
                         let git_dir = path.join(".git");
                         if !git_dir.exists() {
                             println!("    Skipped: plugin is not a git checkout.");
+                            continue;
+                        }
+                        // Pulling and recording would bless an unexplained change.
+                        let prior = hermes_agent::plugin_provenance::check(&record, &path);
+                        if !prior.state.loads() {
+                            println!("    Skipped: files changed since they were recorded (see `hermes plugins list`).");
                             continue;
                         }
 
@@ -506,6 +520,11 @@ async fn handle_cli_plugins_with_registry(
                             continue;
                         }
                         let after_sha = String::from_utf8_lossy(&after.stdout).trim().to_string();
+                        let (source, local) = match prior.entry {
+                            Some(entry) => (Some(entry.source), entry.local),
+                            None => (git_stdout(&path, &["config", "--get", "remote.origin.url"]).await, false),
+                        };
+                        record_plugin_provenance(&path, &dir_name, source.as_deref(), local).await;
 
                         if before_sha == after_sha {
                             println!("    Up to date ({})", short_sha(&after_sha));
@@ -529,6 +548,26 @@ async fn handle_cli_plugins_with_registry(
             } else {
                 println!("Checked {} plugin(s); updated {}.", checked, updated);
             }
+        }
+        Some("record") => {
+            let plugin_name = name.ok_or_else(|| {
+                hermes_core::AgentError::Config(
+                    "Missing plugin name. Usage: hermes plugins record <name> [--local]".into(),
+                )
+            })?;
+            let Some(target) = resolve_local_plugin_path_by_name(&plugin_name) else {
+                println!("Plugin '{}' not found.", plugin_name);
+                return Ok(());
+            };
+            // Keep the recorded source when the folder has no remote to name.
+            let prior = hermes_agent::plugin_provenance::check(
+                &hermes_agent::plugin_provenance::load(&hermes_config::hermes_home()),
+                &target,
+            );
+            let source = git_stdout(&target, &["config", "--get", "remote.origin.url"])
+                .await
+                .or(prior.entry.map(|entry| entry.source));
+            record_plugin_provenance(&target, &plugin_name, source.as_deref(), local).await;
         }
         Some("inspect") | Some("info") => {
             let plugin_name = name.ok_or_else(|| {
@@ -592,7 +631,7 @@ async fn handle_cli_plugins_with_registry(
         }
         Some(other) => {
             println!("Plugins action '{}' is not recognized.", other);
-            println!("Available: list, install, remove, enable, disable, update, inspect");
+            println!("Available: list, install, remove, enable, disable, update, inspect, record");
         }
     }
     Ok(())

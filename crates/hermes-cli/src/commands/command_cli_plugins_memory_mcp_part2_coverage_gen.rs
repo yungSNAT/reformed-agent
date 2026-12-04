@@ -81,6 +81,10 @@ case "$1" in
                 fi
                 printf 'pulled\n' > .mock-pulled
                 ;;
+            config)
+                [ "$#" -eq 5 ] && [ "$4" = --get ] && [ "$5" = remote.origin.url ] || exit 2
+                printf 'https://github.com/example/%s.git\n' "$repo"
+                ;;
             *) printf 'simulated checkout rejection\n' >&2; exit 1 ;;
         esac
         ;;
@@ -186,6 +190,7 @@ async fn exercise_registry_installs(root: &Path, home: &Path) {
             Some(name.into()),
             git_ref.map(str::to_owned),
             false,
+            false,
             &registry_url,
         )
         .await
@@ -239,7 +244,7 @@ async fn exercise_git_installs(root: &Path, home: &Path) {
         "https://github.com/example/coverage-existing.git/",
         "git@github.com:coverage-existing.git",
     ] {
-        handle_cli_plugins(Some("install".into()), Some(source.into()), None, true)
+        handle_cli_plugins(Some("install".into()), Some(source.into()), None, true, false)
             .await
             .unwrap();
     }
@@ -270,7 +275,7 @@ async fn exercise_git_installs(root: &Path, home: &Path) {
                 format!("gh:example/{repo}")
             };
             let git_ref = (failure == "checkout-fail").then(|| "coverage-missing-ref".to_owned());
-            handle_cli_plugins(Some("install".into()), Some(source), git_ref, false)
+            handle_cli_plugins(Some("install".into()), Some(source), git_ref, false, false)
                 .await
                 .unwrap();
             assert!(!plugin_root.join(repo).exists());
@@ -322,6 +327,7 @@ fn plugin_git_update_distinguishes_changed_unchanged_and_failed_revisions() {
             "Checked 5 plugin(s); updated 1.",
         ],
     );
+    assert_eq!(stdout.matches("Provenance recorded for").count(), 2);
 }
 
 #[cfg(unix)]
@@ -367,7 +373,8 @@ async fn exercise_git_updates(root: &Path, home: &Path) {
             .lines()
             .filter(|line| line.ends_with("rev-parse HEAD"))
             .count(),
-        8
+        // Before and after each pull, then once more to record the 2 that pulled.
+        10
     );
 
     fs::remove_file(git).unwrap();
@@ -375,4 +382,96 @@ async fn exercise_git_updates(root: &Path, home: &Path) {
         plugins("update", Some("coverage-changed")).await,
         "git rev-parse failed for coverage-changed:",
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn plugin_provenance_is_recorded_listed_and_enforced() {
+    let stdout = run_isolated("plugins-provenance");
+    let home = "/home/.hermes/plugins/";
+    assert_output(
+        &stdout,
+        &[
+            "Plugin 'coverage-missing' not found.",
+            "Provenance recorded for 'Mock fixture': verified (fingerprint ",
+            "provenance: verified; from https://github.com/example/coverage-prov.git",
+            "provenance: changed; from https://github.com/example/coverage-prov.git; files differ from the record, not loaded; review them, then run `hermes plugins record Mock fixture`",
+            "Provenance recorded for 'coverage-dev': local (fingerprint ",
+            "provenance: local-edited; from ",
+            "provenance: unrecorded; not verified; run `hermes plugins record coverage-plain` to record it",
+            "Skipped: files changed since they were recorded (see `hermes plugins list`).",
+            "provenance: verified; from https://github.com/example/coverage-pinned.git @ aaaaaaaa",
+            "provenance: verified; from https://github.com/example/coverage-fresh.git @ aaaaaaaa",
+            "provenance: record-unreadable (cannot parse ",
+            "⚠ Provenance not recorded: cannot parse ",
+            "move the file aside to start a new record",
+        ],
+    );
+    assert!(stdout.contains(&format!("{home}coverage-dev")));
+    // The re-pinned clone keeps the source it was installed from.
+    assert_eq!(
+        stdout
+            .matches("provenance: verified; from https://github.com/example/coverage-prov.git")
+            .count(),
+        2
+    );
+}
+
+#[cfg(unix)]
+async fn exercise_provenance(root: &Path, home: &Path) {
+    mock_git(root);
+    let plugin_root = home.join("plugins");
+    let manifest = |name: &str| format!("name: {name}\nversion: '1'\ndescription: Fixture\n");
+    let make = |name: &str, git: bool| {
+        let dir = plugin_root.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        if git {
+            fs::create_dir(dir.join(".git")).unwrap();
+        }
+        fs::write(dir.join("plugin.yaml"), manifest(name)).unwrap();
+        dir
+    };
+    let record_local = |name: &str| {
+        handle_cli_plugins(Some("record".into()), Some(name.into()), None, false, true)
+    };
+
+    assert_config_error(plugins("record", None).await, "record <name> [--local]");
+    plugins("record", Some("coverage-missing")).await.unwrap();
+
+    // An install records the source and files; an edit is then refused.
+    plugins("install", Some("gh:example/coverage-prov")).await.unwrap();
+    plugins("list", None).await.unwrap();
+    let clone = plugin_root.join("coverage-prov");
+    fs::write(clone.join("hook.py"), "added()\n").unwrap();
+    plugins("list", None).await.unwrap();
+    plugins("record", Some("Mock fixture")).await.unwrap();
+    plugins("list", None).await.unwrap();
+    fs::remove_dir_all(&clone).unwrap();
+
+    // A plugin developed in place keeps loading after an edit.
+    let dev = make("coverage-dev", false);
+    record_local("coverage-dev").await.unwrap();
+    fs::write(dev.join("hook.py"), "edited()\n").unwrap();
+    make("coverage-plain", false);
+
+    // Update skips a changed checkout and records the ones it pulls.
+    let pinned = make("coverage-pinned", true);
+    plugins("record", Some("coverage-pinned")).await.unwrap();
+    fs::write(pinned.join("hook.py"), "added()\n").unwrap();
+    plugins("update", Some("coverage-pinned")).await.unwrap();
+    assert!(!pinned.join(".mock-pulled").exists());
+    plugins("record", Some("coverage-pinned")).await.unwrap();
+    plugins("update", Some("coverage-pinned")).await.unwrap();
+    assert!(pinned.join(".mock-pulled").exists());
+    make("coverage-fresh", true);
+    plugins("update", Some("coverage-fresh")).await.unwrap();
+    plugins("list", None).await.unwrap();
+
+    // An unreadable record is reported, kept, and never replaced.
+    let record = home.join("plugin-provenance.json");
+    fs::write(&record, "{").unwrap();
+    plugins("list", None).await.unwrap();
+    plugins("install", Some("gh:example/coverage-late")).await.unwrap();
+    assert!(plugin_root.join("coverage-late/plugin.yaml").exists());
+    assert_eq!(fs::read_to_string(&record).unwrap(), "{");
 }

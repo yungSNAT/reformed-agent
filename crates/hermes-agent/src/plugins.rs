@@ -16,6 +16,8 @@ use serde_json::Value;
 
 use hermes_core::{AgentError, ToolHandler, ToolResult, ToolSchema};
 
+use crate::plugin_provenance::{self, LoadedRecord, PluginState, Provenance};
+
 // ---------------------------------------------------------------------------
 // HookType
 // ---------------------------------------------------------------------------
@@ -180,6 +182,8 @@ pub struct DiscoveredPlugin {
     pub manifest: PluginManifest,
     pub path: std::path::PathBuf,
     pub source: PluginDiscoverySource,
+    /// Where the plugin came from and whether its files still match.
+    pub provenance: Provenance,
 }
 
 // ---------------------------------------------------------------------------
@@ -550,16 +554,20 @@ impl PluginManager {
     /// - Always scans user plugins at `<hermes_dir>/plugins`.
     /// - Optionally scans project plugins at `<cwd>/.hermes/plugins` when
     ///   `enable_project_plugins` is true.
+    /// - Checks each plugin against `<hermes_dir>/plugin-provenance.json` and
+    ///   leaves out a recorded plugin whose files changed.
     pub fn discover_plugins_with_options(
         hermes_dir: &Path,
         cwd: Option<&Path>,
         enable_project_plugins: bool,
     ) -> Vec<DiscoveredPlugin> {
         let mut discovered = Vec::new();
+        let record = plugin_provenance::load(hermes_dir);
         let user_plugins_dir = hermes_dir.join("plugins");
         scan_plugin_root(
             &user_plugins_dir,
             PluginDiscoverySource::User,
+            &record,
             &mut discovered,
         );
 
@@ -569,6 +577,7 @@ impl PluginManager {
                 scan_plugin_root(
                     &project_plugins_dir,
                     PluginDiscoverySource::Project,
+                    &record,
                     &mut discovered,
                 );
             }
@@ -595,9 +604,27 @@ impl PluginManager {
     }
 }
 
+/// Warn once per process about a plugin that is not verified; returns whether
+/// it may load.
+fn admit_plugin(name: &str, path: &Path, provenance: &Provenance) -> bool {
+    let state = &provenance.state;
+    if !matches!(state, PluginState::Verified | PluginState::Local)
+        && plugin_provenance::first_report(path, state)
+    {
+        tracing::warn!(
+            "Plugin {} at {}: {}",
+            name,
+            path.display(),
+            provenance.describe(name)
+        );
+    }
+    state.loads()
+}
+
 fn scan_plugin_root(
     plugins_dir: &Path,
     source: PluginDiscoverySource,
+    record: &LoadedRecord,
     discovered: &mut Vec<DiscoveredPlugin>,
 ) {
     if !plugins_dir.exists() {
@@ -656,17 +683,23 @@ fn scan_plugin_root(
                             }
                         }
                     }
+                    let provenance = plugin_provenance::check(record, &path);
+                    if !admit_plugin(&manifest.name, &path, &provenance) {
+                        continue;
+                    }
                     tracing::debug!(
-                        "Discovered plugin: {} v{} at {} (source={})",
+                        "Discovered plugin: {} v{} at {} (source={}, provenance={})",
                         manifest.name,
                         manifest.version,
                         path.display(),
-                        source.as_str()
+                        source.as_str(),
+                        provenance.state.label()
                     );
                     discovered.push(DiscoveredPlugin {
                         manifest,
                         path,
                         source,
+                        provenance,
                     });
                 }
                 Err(e) => {
@@ -915,6 +948,64 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].0.name, "valid");
         assert_eq!(entries[0].1, path.join("valid"));
+    }
+
+    #[test]
+    fn plugin_discovery_refuses_changed_plugins_and_marks_the_rest() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().join("plugins");
+        for name in ["pinned", "tampered", "developed", "unrecorded"] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+            std::fs::write(
+                root.join(name).join("plugin.yaml"),
+                format!(
+                    "name: {name}
+version: '1.0'
+description: Fixture plugin
+"
+                ),
+            )
+            .unwrap();
+        }
+        for (name, local) in [("pinned", false), ("tampered", false), ("developed", true)] {
+            plugin_provenance::record(home.path(), &root.join(name), name, None, None, local)
+                .unwrap();
+        }
+        for name in ["tampered", "developed"] {
+            std::fs::write(
+                root.join(name).join("hook.py"),
+                "added()
+",
+            )
+            .unwrap();
+        }
+
+        let states = |found: Vec<DiscoveredPlugin>| {
+            let mut states: Vec<_> = found
+                .into_iter()
+                .map(|plugin| (plugin.manifest.name, plugin.provenance.state))
+                .collect();
+            states.sort_by(|a, b| a.0.cmp(&b.0));
+            states
+        };
+        let expected = vec![
+            ("developed".to_string(), PluginState::LocalEdited),
+            ("pinned".to_string(), PluginState::Verified),
+            ("unrecorded".to_string(), PluginState::Unrecorded),
+        ];
+        // Discovery twice: the second pass reports nothing new and finds the same.
+        for _ in 0..2 {
+            let found = PluginManager::discover_plugins_with_options(home.path(), None, false);
+            assert_eq!(states(found), expected);
+        }
+
+        // An unreadable record loads every plugin, none of them verified.
+        std::fs::write(plugin_provenance::record_path(home.path()), "not json").unwrap();
+        let found = PluginManager::discover_plugins_with_options(home.path(), None, false);
+        assert_eq!(found.len(), 4);
+        assert!(found
+            .iter()
+            .all(|plugin| matches!(plugin.provenance.state, PluginState::RecordUnreadable(_))));
     }
 
     #[test]
