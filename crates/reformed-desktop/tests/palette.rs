@@ -51,7 +51,12 @@ fn every_palette_pair_meets_its_minimum() {
             neutral_text,
         } = roles;
         assert_pair(&format!("{theme} body text"), text, canvas, TEXT);
-        assert_pair(&format!("{theme} disabled text"), neutral_text, neutral_fill, TEXT);
+        assert_pair(
+            &format!("{theme} disabled text"),
+            neutral_text,
+            neutral_fill,
+            TEXT,
+        );
         assert_pair(&format!("{theme} frame"), frame, canvas, NON_TEXT);
         assert_pair(&format!("{theme} connector"), connector, canvas, NON_TEXT);
         assert_pair(

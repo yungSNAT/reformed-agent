@@ -45,7 +45,11 @@ fn a_second_launch_says_the_app_is_already_open() {
         .output()
         .unwrap();
     assert!(!output.status.success());
-    assert!(stderr(&output).contains("already open"), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("already open"),
+        "{}",
+        stderr(&output)
+    );
 }
 
 #[test]
@@ -60,7 +64,11 @@ fn a_home_that_cannot_be_created_stops_start_up() {
         .output()
         .unwrap();
     assert!(!output.status.success());
-    assert!(stderr(&output).contains("Couldn't take the lock"), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("Couldn't take the lock"),
+        "{}",
+        stderr(&output)
+    );
 }
 
 #[cfg(unix)]
@@ -78,21 +86,42 @@ fn an_implicit_home_linked_into_upstream_is_refused() {
         .output()
         .unwrap();
     assert!(!output.status.success());
-    assert!(stderr(&output).contains("Refusing to start"), "{}", stderr(&output));
+    assert!(
+        stderr(&output).contains("Refusing to start"),
+        "{}",
+        stderr(&output)
+    );
     assert!(!upstream.join(instance::LOCK_FILE).exists());
 }
 
 #[cfg(target_os = "linux")]
 #[test]
-fn no_display_is_reported_not_a_panic() {
+fn no_font_and_no_display_are_reported_not_a_panic() {
     let home = tempfile::tempdir().unwrap();
+    // A font configuration naming only an empty folder: no system font.
+    let config = home.path().join("fonts.conf");
+    let empty = tempfile::tempdir().unwrap();
+    std::fs::write(
+        &config,
+        format!(
+            "<fontconfig><dir>{}</dir></fontconfig>",
+            empty.path().display()
+        ),
+    )
+    .unwrap();
     let output = desktop()
         .env("HERMES_HOME", home.path())
+        .env("FONTCONFIG_FILE", &config)
         .arg("--exit-after-first-frame")
         .output()
         .unwrap();
-    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
-    assert!(stderr(&output).contains("Couldn't open the window"), "{}", stderr(&output));
+    let log = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{log}");
+    assert!(
+        log.contains(reformed_desktop::fonts::NO_FONT_MESSAGE),
+        "{log}"
+    );
+    assert!(log.contains("Couldn't open the window"), "{log}");
     // The lock went with the process.
     instance::acquire(home.path()).unwrap();
 }

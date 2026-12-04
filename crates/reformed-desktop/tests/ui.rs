@@ -1,6 +1,8 @@
 //! The window's screens, driven through the accessibility tree with no display.
 //! The harness also fails any step that leaves an input widget unnamed.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 use eframe::egui::{Event, FontDefinitions, Key, ThemePreference};
@@ -22,8 +24,13 @@ fn harness_with(fonts: Option<FontDefinitions>) -> Harness<'static, AppState> {
     } else {
         builder.allow_missing_glyphs()
     };
-    let mut harness = builder.build_ui_state(ui::show, AppState::default());
-    *harness.state_mut() = ui::setup(&harness.ctx, fonts);
+    // Fonts must be installed before the harness draws its first frame.
+    let state = Rc::new(Cell::new(None));
+    let setup_state = Rc::clone(&state);
+    let mut harness = builder
+        .with_context_setup(move |ctx| setup_state.set(Some(ui::setup(ctx, fonts))))
+        .build_ui_state(ui::show, AppState::default());
+    *harness.state_mut() = state.take().expect("setup ran");
     harness.run();
     harness
 }
@@ -69,7 +76,11 @@ fn about_is_reachable_by_keyboard_alone() {
     harness.run();
     harness.key_press(Key::Enter);
     harness.run();
-    assert_eq!(harness.state().screen, Screen::Home, "Enter on Back returns");
+    assert_eq!(
+        harness.state().screen,
+        Screen::Home,
+        "Enter on Back returns"
+    );
 }
 
 #[test]
@@ -88,8 +99,16 @@ fn theme_switch_cycles_and_changes_the_palette() {
     assert_eq!(harness.state().theme, ThemePreference::System);
 
     for (label, next, canvas) in [
-        ("Colour theme: Match system", ThemePreference::Light, Some(palette::LIGHT.canvas)),
-        ("Colour theme: Light", ThemePreference::Dark, Some(palette::DARK.canvas)),
+        (
+            "Colour theme: Match system",
+            ThemePreference::Light,
+            Some(palette::LIGHT.canvas),
+        ),
+        (
+            "Colour theme: Light",
+            ThemePreference::Dark,
+            Some(palette::DARK.canvas),
+        ),
         ("Colour theme: Dark", ThemePreference::System, None),
     ] {
         tab_to(&mut harness, label);
