@@ -212,7 +212,7 @@ impl crate::conformance::Subject for Sms {
 
     fn capabilities() -> crate::conformance::Capabilities {
         crate::conformance::Capabilities {
-            max_text_chars: Some(1600),
+            max_text_chars: Some(MAX_SMS_CHARS),
             native_image_url: false,
             edits: false,
             deletes: false,

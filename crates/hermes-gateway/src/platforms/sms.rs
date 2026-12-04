@@ -14,6 +14,8 @@ use hermes_core::traits::{ParseMode, PlatformAdapter};
 use crate::adapter::{AdapterProxyConfig, BasePlatformAdapter};
 
 const TWILIO_API_BASE: &str = "https://api.twilio.com/2010-04-01";
+/// Twilio rejects a message body longer than this many characters.
+const MAX_SMS_CHARS: usize = 1600;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SmsConfig {
@@ -70,12 +72,27 @@ impl SmsAdapter {
             .form(&params)
             .send()
             .await
-            .map_err(|e| GatewayError::ConnectionFailed(format!("Twilio send failed: {e}")))?;
+            .map_err(|e| request_error("Twilio send failed", e))?;
 
         if !resp.status().is_success() {
             return Err(twilio_rejection(resp, "Twilio API error").await);
         }
         Ok(())
+    }
+}
+
+/// Map a request that produced no reply. Only a connect-phase failure is
+/// `ConnectionFailed`, because then nothing reached Twilio. After the request
+/// may have been read the message may be sent already, and an SMS is paid and
+/// cannot be recalled, so it is `SendFailed`. The URL carries the account SID
+/// and is left out of the text, which the gateway sends to the chat.
+fn request_error(label: &str, e: reqwest::Error) -> GatewayError {
+    let connect = e.is_connect();
+    let text = format!("{label}: {}", e.without_url());
+    if connect {
+        GatewayError::ConnectionFailed(text)
+    } else {
+        GatewayError::SendFailed(text)
     }
 }
 
@@ -115,7 +132,20 @@ impl PlatformAdapter for SmsAdapter {
         text: &str,
         _parse_mode: Option<ParseMode>,
     ) -> Result<(), GatewayError> {
-        self.send_sms(chat_id, text).await
+        // Split at Twilio's limit; one empty body still goes out as one request.
+        let mut rest = text;
+        loop {
+            let end = rest
+                .char_indices()
+                .nth(MAX_SMS_CHARS)
+                .map_or(rest.len(), |(i, _)| i);
+            let (part, tail) = rest.split_at(end);
+            self.send_sms(chat_id, part).await?;
+            if tail.is_empty() {
+                return Ok(());
+            }
+            rest = tail;
+        }
     }
 
     async fn edit_message(
@@ -155,9 +185,7 @@ impl PlatformAdapter for SmsAdapter {
                 .form(&params)
                 .send()
                 .await
-                .map_err(|e| {
-                    GatewayError::ConnectionFailed(format!("Twilio MMS send failed: {e}"))
-                })?;
+                .map_err(|e| request_error("Twilio MMS send failed", e))?;
 
             if !resp.status().is_success() {
                 return Err(twilio_rejection(resp, "Twilio MMS error").await);

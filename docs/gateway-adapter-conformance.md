@@ -10,25 +10,25 @@ In the adapter's test module, implement `conformance::Subject` and call `conform
 2. `adapter(base_url)` builds the adapter with its HTTP transport pointed at `base_url`. The suite passes a local fake server, and an unreachable address for E4.
 3. `ok_response` and `error_response` answer requests in the platform's own response shape. `error_response` must not hide the HTTP status: E1 to E3 check that the status alone decides the error kind.
 4. `delivered_text` reads the delivered text from one captured request, or returns `None` for requests that are not text sends.
-5. `run::<YourSubject>(&[])` runs the suite. If the adapter breaks a rule that cannot be fixed yet, list the rule id there (for example `&["E1"]`) and record the defect. The run fails if a listed rule passes, so a fix forces the list to shrink.
+5. `run::<YourSubject>(&[])` runs the suite. If the adapter breaks a rule that cannot be fixed yet, list the rule id there (for example `&["E1"]`) with a comment naming the defect. The run fails if a listed rule passes, so a fix forces the list to shrink.
 
 ## Rules
 
 | Id | Rule | Applies |
 | --- | --- | --- |
-| L1 | `platform_name()` is lower case and equals the registered platform key. | always |
-| L2 | Not running before `start`, running after it, stopped after `stop`; a second `stop` succeeds. | always |
-| S1 | `send_message` with plain text makes exactly one send carrying the exact text. | always |
+| L1 | `platform_name()` is lower case and equals the platform name the subject declares. | always |
+| L2 | Not running before `start`, running after it, stopped after `stop`; a second `stop` succeeds. The send rules run between `start` and `stop`. | always |
+| S1 | `send_message` with plain text makes exactly one send carrying the exact text, addressed to the chat. | always |
 | S2 | Non-ASCII text (accents, CJK, emoji) arrives unchanged. | always |
-| S3 | Long text: a splitting adapter (`max_text_chars`) sends 3 or more parts, each within the limit, keeping every non-space character in order. Any other adapter sends it whole in one request, because the gateway truncates before calling it. | always |
-| S4 | `send_image_url` sends the URL natively (`native_image_url`) or, by the trait default, as one text of caption, newline and URL. | always |
+| S3 | Long text, 3 times the declared limit (`max_text_chars`, the platform's own cap): every part sent is within the limit, no non-space character is lost and the order is kept. An adapter that declares no limit must still lose nothing. | always |
+| S4 | `send_image_url` sends the URL and caption natively (`native_image_url`) or, by the trait default, as one text of caption, newline and URL. | always |
 | C1 | `edit_message` sends the new text (`edits`), or returns `Ok` without a request. | always |
 | C2 | `delete_message` returns `Ok(true)` after a request (`deletes`), or `Ok(false)` without one. | always |
 | C3 | `add_reaction` and `remove_reaction` each make a request (`reactions`), or return `Ok` without one. | always |
-| E1 | HTTP 429 is classified `RateLimited`, whatever the body says. | HTTP adapters |
-| E2 | HTTP 403 is classified `Forbidden`. | HTTP adapters |
-| E3 | HTTP 503 is classified `Transient`. | HTTP adapters |
-| E4 | A refused connection is classified `Transient`. | always |
+| E1 | HTTP 429 is classified `RateLimited`, whatever the body says. | always |
+| E2 | HTTP 403 is classified `Forbidden`. | always |
+| E3 | HTTP 503 is classified `Transient`. | always |
+| E4 | A refused connection is classified `Transient`: nothing left the machine, so a retry is safe. A failure after the request may have been written (a timeout, reset or close) must not be `Transient`, because the provider may have acted on it. Each adapter tests that case itself. | always |
 | E5 | No error from E1 to E4 contains the adapter's credential. | always |
 | I1 | A plain text inbound event normalises to an `IncomingMessage` with the adapter's platform name and the chat id, sender id, message id and text unchanged. | `inbound` |
 | I2 | An inbound event with no text and no media is dropped or given a placeholder, never routed as empty text. | `inbound` |
