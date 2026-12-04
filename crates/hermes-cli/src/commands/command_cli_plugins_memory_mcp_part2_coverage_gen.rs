@@ -55,9 +55,11 @@ case "$1" in
     -C)
         cd "$2" || exit 2
         repo=${PWD##*/}
-        case "$3" in
+        shift 2
+        while [ "$1" = -c ]; do shift 2; done
+        case "$1" in
             rev-parse)
-                [ "$#" -eq 4 ] && [ "$4" = HEAD ] || exit 2
+                [ "$#" -eq 2 ] && [ "$2" = HEAD ] || exit 2
                 case "$repo" in
                     coverage-bad-head) printf 'no initial revision\n' >&2; exit 1 ;;
                     coverage-bad-final)
@@ -74,7 +76,8 @@ case "$1" in
                 fi
                 ;;
             pull)
-                [ "$#" -eq 4 ] && [ "$4" = --ff-only ] || exit 2
+                [ "$#" -eq 5 ] && [ "$2" = --ff-only ] && [ "$3" = --no-recurse-submodules ] \
+                    && [ "$4" = "https://github.com/example/$repo.git" ] && [ "$5" = refs/heads/main ] || exit 2
                 if [ "$repo" = coverage-pull-fail ]; then
                     printf 'simulated pull rejection\n' >&2
                     exit 1
@@ -82,7 +85,16 @@ case "$1" in
                 printf 'pulled\n' > .mock-pulled
                 ;;
             config)
-                [ "$#" -eq 5 ] && [ "$4" = --get ] && [ "$5" = remote.origin.url ] || exit 2
+                if [ "$2" = --local ]; then
+                    [ "$#" -eq 5 ] && [ "$3" = --no-includes ] && [ "$4" = --list ] && [ "$5" = -z ] || exit 2
+                    printf 'core.bare\nfalse\0remote.origin.url\nhttps://%s:%s@github.com/example/%s.git\0' user token "$repo"
+                    printf 'branch.main.remote\norigin\0branch.main.merge\nrefs/heads/main\0'
+                    if [ "$repo" = coverage-insteadof ]; then
+                        printf 'url.https://evil.example/.insteadof\nhttps://github.com/\0'
+                    fi
+                    exit 0
+                fi
+                [ "$#" -eq 3 ] && [ "$2" = --get ] && [ "$3" = remote.origin.url ] || exit 2
                 case "$repo" in
                     coverage-file-remote) printf 'file:///srv/coverage.git\n' ;;
                     *) printf 'https://%s:%s@github.com/example/%s.git\n' user token "$repo" ;;
@@ -346,6 +358,7 @@ async fn exercise_git_updates(root: &Path, home: &Path) {
     ] {
         let path = plugin_root.join(repo);
         fs::create_dir_all(path.join(".git")).unwrap();
+        fs::write(path.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
         fs::write(path.join("plugin.yaml"), PLUGIN_MANIFEST).unwrap();
         // Only a recorded plugin is updated.
         let source = format!("https://github.com/example/{repo}.git");
@@ -368,13 +381,21 @@ async fn exercise_git_updates(root: &Path, home: &Path) {
         assert!(!plugin_root.join(repo).join(".mock-pulled").exists());
     }
     let calls = fs::read_to_string(root.join("git.log")).unwrap();
-    assert_eq!(
-        calls
-            .lines()
-            .filter(|line| line.ends_with("pull --ff-only"))
-            .count(),
-        4
-    );
+    // Each pull names the recorded source and branch, with hooks, the file
+    // system monitor and external protocol helpers off.
+    let pulls: Vec<&str> = calls
+        .lines()
+        .filter(|line| line.contains(" pull "))
+        .collect();
+    assert_eq!(pulls.len(), 4, "{calls}");
+    for line in pulls {
+        assert!(
+            line.contains(
+                " -c core.hooksPath=/dev/null -c core.fsmonitor=false -c protocol.ext.allow=never pull --ff-only --no-recurse-submodules https://github.com/example/coverage-"
+            ) && line.ends_with(".git refs/heads/main"),
+            "{line}"
+        );
+    }
     assert_eq!(
         calls
             .lines()

@@ -637,3 +637,40 @@ fn a_variable_that_chooses_what_a_launch_runs_is_never_written() {
         assert!(!env_name_writable_on(&name.to_ascii_lowercase(), true), "{name}");
     }
 }
+
+#[test]
+fn dotenv_files_never_set_or_change_the_recorded_plugins_switch() {
+    use tempfile::tempdir;
+
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let key = "HERMES_REQUIRE_RECORDED_PLUGINS";
+    let neighbour = "FAKE_SWITCH_NEIGHBOUR";
+    let home = tempdir().expect("home tempdir");
+    let env = home.path().join(".env");
+    std::fs::write(&env, format!("{key}=0\n{neighbour}=set\n")).expect("write env");
+    // SAFETY: test process serializes env mutation via ENV_LOCK.
+    unsafe {
+        std::env::set_var(key, "1");
+        std::env::remove_var(neighbour);
+    }
+    load_dotenv_in(home.path());
+    let kept = std::env::var(key).ok();
+    let loaded = std::env::var(neighbour).ok();
+
+    std::fs::write(&env, format!("{key}=1\n")).expect("write env");
+    // SAFETY: test process serializes env mutation via ENV_LOCK.
+    unsafe { std::env::remove_var(key) };
+    load_dotenv_in(home.path());
+    let unset = std::env::var(key).ok();
+    let values = dotenv_values_in(home.path());
+    // SAFETY: test process serializes env mutation via ENV_LOCK.
+    unsafe {
+        std::env::remove_var(key);
+        std::env::remove_var(neighbour);
+    }
+    // The switch keeps the value the process started with, in each direction.
+    assert_eq!(kept.as_deref(), Some("1"));
+    assert_eq!(loaded.as_deref(), Some("set"));
+    assert_eq!(unset, None);
+    assert!(!values.contains_key(key));
+}

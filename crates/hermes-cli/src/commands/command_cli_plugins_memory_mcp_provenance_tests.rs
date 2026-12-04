@@ -34,6 +34,12 @@ fn plugin_provenance_is_recorded_listed_and_enforced() {
             "provenance: verified; from https://github.com/example/coverage-pinned.git @ aaaaaaaa",
             "Skipped: unrecorded; not verified; run `hermes plugins record coverage-fresh` to record it.",
             "Skipped: the checkout's remote (https://github.com/example/coverage-remote.git) is not the recorded source (https://github.com/example/elsewhere.git).",
+            // Re-pinning says when the source changes.
+            "  Source changed from https://github.com/example/elsewhere.git to https://github.com/example/coverage-remote.git",
+            // An edited local checkout is not re-pinned by update.
+            "Skipped: local-edited; from https://github.com/example/coverage-devgit.git; files changed since they were recorded; review them, then run `hermes plugins record coverage-devgit --local`, or reinstall the plugin.",
+            // Settings in the checkout's own config that update does not trust.
+            "Skipped: the checkout's own git settings include url.insteadof, which update does not trust; reinstall the plugin to update it.",
             "is not a form the record accepts; recording the folder as the source.",
             "Plugin 'coverage-removed' removed.",
             "  Dropped the provenance record of 1 missing plugin(s) named 'coverage-removed'.",
@@ -59,6 +65,8 @@ async fn exercise_provenance(root: &Path, home: &Path) {
         fs::create_dir_all(&dir).unwrap();
         if git {
             fs::create_dir(dir.join(".git")).unwrap();
+            fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main
+").unwrap();
         }
         let manifest = format!("name: {name}\nversion: '1'\ndescription: Fixture\n");
         fs::write(dir.join("plugin.yaml"), manifest).unwrap();
@@ -126,6 +134,21 @@ async fn exercise_provenance(root: &Path, home: &Path) {
     .unwrap();
     plugins("update", Some("coverage-remote")).await.unwrap();
     assert!(!remote.join(".mock-pulled").exists());
+    plugins("record", Some("coverage-remote")).await.unwrap();
+
+    // Update never re-pins a local checkout edited since it was recorded.
+    let devgit = make("coverage-devgit", "coverage-devgit", true);
+    record_local("coverage-devgit").await.unwrap();
+    fs::write(devgit.join("hook.py"), "edited()
+").unwrap();
+    plugins("update", Some("coverage-devgit")).await.unwrap();
+    assert!(!devgit.join(".mock-pulled").exists());
+
+    // Nor does it pull through settings it does not trust.
+    let rewritten = make("coverage-insteadof", "coverage-insteadof", true);
+    plugins("record", Some("coverage-insteadof")).await.unwrap();
+    plugins("update", Some("coverage-insteadof")).await.unwrap();
+    assert!(!rewritten.join(".mock-pulled").exists());
 
     // A remote the record cannot hold is replaced by the folder's path.
     make("coverage-file-remote", "coverage-file-remote", true);

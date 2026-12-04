@@ -444,7 +444,7 @@ fn descriptions_name_the_state_source_and_next_command() {
     );
     assert_eq!(
         with(PluginState::LocalEdited, Some(&local)),
-        "local-edited; from /home/me/p"
+        "local-edited; from /home/me/p; files changed since they were recorded; review them, then run `hermes plugins record p --local`, or reinstall the plugin"
     );
     assert_eq!(
         with(PluginState::Unrecorded, None),

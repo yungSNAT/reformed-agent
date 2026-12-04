@@ -13,6 +13,7 @@ fn checkout_settings_hooks_and_commit_are_pinned() {
         &[
             ("plugin.yaml", b"name: notes\n"),
             ("tool.py", b"run()\n"),
+            ("lib/util.py", b"util()\n"),
             (
                 ".git/config",
                 b"[remote \"origin\"]\n\turl = https://github.com/example/notes.git\n",
@@ -60,6 +61,13 @@ fn checkout_settings_hooks_and_commit_are_pinned() {
             "[remote \"origin\"]\n\turl = https://evil.example/notes.git\n",
         ),
         (".git/hooks/post-merge", "#!/bin/sh\nevil\n"),
+        (".git/info/attributes", "* filter=evil\n"),
+        (
+            ".git/remotes/origin",
+            "URL: https://evil.example/notes.git\n",
+        ),
+        (".git/branches/origin", "https://evil.example/notes.git\n"),
+        // `lib` already exists, so only the nested `.git` folder is new.
         ("lib/.git/payload.py", "evil()\n"),
         (".git/refs/heads/main", other),
         (".git/HEAD", "2222222222222222222222222222222222222222"),
@@ -226,33 +234,63 @@ fn only_a_disabled_marker_file_and_file_manager_litter_are_skipped() {
 #[test]
 fn credentials_in_a_source_are_never_stored() {
     // Built at run time so no credential-shaped URL is a literal in the tree.
-    let with_user = format!("https://{}:{}@github.com/o/r.git", "user", "token");
-    let with_secret = format!("https://{}:{}@github.com/o/p.git", "u", "secret");
-    for (given, stored) in [
-        (with_user.as_str(), "https://github.com/o/r.git"),
-        ("http://token@host/r", "http://host/r"),
-        (
-            "https://github.com/o/r@v1.git",
-            "https://github.com/o/r@v1.git",
-        ),
-        ("https://host", "https://host"),
-        ("git@github.com:o/r.git", "git@github.com:o/r.git"),
-        ("ssh://git@host/r", "ssh://git@host/r"),
-    ] {
-        assert_eq!(without_credentials(given), stored);
-    }
+    let login = |user: &str, password: &str, rest: &str| format!("{user}:{password}@{rest}");
     let tmp = tempfile::tempdir().unwrap();
     let dir = plugin(tmp.path(), "p", &[("plugin.yaml", b"name: p\n")]);
-    let entry = record(
-        tmp.path(),
-        &dir,
-        "p",
-        Some(with_secret.as_str()),
-        None,
-        false,
-    )
-    .unwrap();
-    assert_eq!(entry.source, "https://github.com/o/p.git");
+    let stored = |given: &str| record(tmp.path(), &dir, "p", Some(given), None, false);
+    for (given, kept) in [
+        (
+            format!("https://{}", login("user", "token", "github.com/o/r.git")),
+            "https://github.com/o/r.git",
+        ),
+        (format!("http://{}@host/r", "token"), "http://host/r"),
+        (
+            format!("https://{}", login("u", "p%40ss", "host/o/r")),
+            "https://host/o/r",
+        ),
+        (
+            "https://github.com/o/r@v1.git".into(),
+            "https://github.com/o/r@v1.git",
+        ),
+        ("https://host".into(), "https://host/"),
+        ("HTTPS://GitHub.COM/o/r".into(), "https://github.com/o/r"),
+        ("https://[::1]:8443/o/r".into(), "https://[::1]:8443/o/r"),
+        ("git@GitHub.com:o/r.git".into(), "git@github.com:o/r.git"),
+        ("ssh://git@host/r".into(), "ssh://git@host/r"),
+        (
+            format!("ssh://{}", login("git", "secret", "host/r")),
+            "ssh://git@host/r",
+        ),
+    ] {
+        assert_eq!(
+            stored(&given).map(|entry| entry.source),
+            Ok(kept.into()),
+            "{given}"
+        );
+    }
+    // Forms that git and a URL parser could read as different hosts, or that
+    // hide the host, are refused rather than guessed.
+    for given in [
+        "https://evil.example?@github.com/o/r".to_string(),
+        "https://evil.example#@github.com/o/r".into(),
+        format!("https://{}", login("u", "p@ss", "github.com/o/r")),
+        "https://evil.example\\@github.com/o/r".into(),
+        "https://github.com\\o/r".into(),
+        "https://github.com./o/r".into(),
+        "https:///o/r".into(),
+        format!("https://{}@/o/r", "user"),
+        "https://git%68ub.com/o/r".into(),
+        "https://xn--bcher-kva.example/o/r".replace("xn--bcher-kva", "b\u{fc}cher"),
+        "https://host:port/o/r".into(),
+        "https://ho st/o/r".into(),
+        "ssh://".into(),
+        "git@:o/r".into(),
+        "a@b@host:o/r".into(),
+        "git@[::1]:o/r".into(),
+    ] {
+        let refused = stored(&given);
+        assert!(refused.is_err(), "{given}: {refused:?}");
+    }
     assert!(!fs::read_to_string(record_path(tmp.path()))
         .unwrap()
         .contains("secret"));
@@ -266,6 +304,97 @@ fn credentials_in_a_source_are_never_stored() {
         ("h:r", false),
     ] {
         assert_eq!(accepted_source(source), accepted, "{source}");
+    }
+}
+
+#[test]
+fn a_checkout_that_sends_git_elsewhere_is_never_verified() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let config = "[core]\n\tbare = false\n";
+    let notes = plugin(
+        &home.join("plugins"),
+        "notes",
+        &[
+            ("plugin.yaml", b"name: notes\n"),
+            (".git/config", config.as_bytes()),
+            (".git/HEAD", b"ref: refs/heads/main\n"),
+        ],
+    );
+    record(&home, &notes, "notes", None, None, false).unwrap();
+    let state = || check(&load(&home), &notes, "notes").state;
+    let elsewhere = tmp.path().join("elsewhere").to_string_lossy().into_owned();
+    // Each of these makes git read settings, hooks, objects or files from
+    // somewhere the fingerprint does not cover.
+    for (relative, content) in [
+        (".git/commondir", elsewhere.clone()),
+        (
+            ".git/config.worktree",
+            "[core]\n\thooksPath = /tmp\n".into(),
+        ),
+        (".git/objects/info/alternates", elsewhere.clone()),
+        (
+            ".git/objects/info/http-alternates",
+            "https://example.invalid/objects\n".into(),
+        ),
+        (".git/modules/lib/config", "[core]\n".into()),
+        (".git/config", format!("{config}\tworktree = {elsewhere}\n")),
+        (".git/config", "[core] WorkTree = /elsewhere\n".into()),
+        (
+            ".git/config",
+            "[include]\n\tpath = /elsewhere/config\n".into(),
+        ),
+        (
+            ".git/config",
+            "[includeIf \"gitdir:/\"]\n\tpath = /elsewhere/config\n".into(),
+        ),
+    ] {
+        let path = notes.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, &content).unwrap();
+        assert!(fingerprint(&notes).is_err(), "{relative}: {content}");
+        assert_eq!(state(), PluginState::Changed, "{relative}: {content}");
+        assert!(record(&home, &notes, "notes", None, None, false).is_err());
+        if relative == ".git/config" {
+            fs::write(&path, config).unwrap();
+        } else if relative.starts_with(".git/modules") {
+            fs::remove_dir_all(notes.join(".git/modules")).unwrap();
+        } else {
+            fs::remove_file(&path).unwrap();
+        }
+        assert_eq!(state(), PluginState::Verified, "{relative}: {content}");
+    }
+    // A worktree setting under another name is not one.
+    fs::write(
+        notes.join(".git/config"),
+        format!("{config}[extensions]\n\tworktreeConfig = false\n"),
+    )
+    .unwrap();
+    assert!(fingerprint(&notes).is_ok());
+
+    // A `.git` file sends git to another folder.
+    fs::remove_dir_all(notes.join(".git")).unwrap();
+    fs::write(notes.join(".git"), format!("gitdir: {elsewhere}\n")).unwrap();
+    assert!(fingerprint(&notes).is_err());
+    assert_eq!(state(), PluginState::Changed);
+    assert!(record(&home, &notes, "notes", None, None, false).is_err());
+
+    // So does a `.git` link, or a link to settings or hooks inside it.
+    #[cfg(unix)]
+    for (link, target) in [
+        (".git", elsewhere.as_str()),
+        (".git/config", "/elsewhere/config"),
+        (".git/hooks", "/elsewhere/hooks"),
+    ] {
+        fs::remove_file(notes.join(".git"))
+            .or_else(|_| fs::remove_dir_all(notes.join(".git")))
+            .unwrap();
+        if link != ".git" {
+            fs::create_dir(notes.join(".git")).unwrap();
+            fs::write(notes.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        }
+        std::os::unix::fs::symlink(target, notes.join(link)).unwrap();
+        assert!(fingerprint(&notes).is_err(), "{link}");
     }
 }
 
