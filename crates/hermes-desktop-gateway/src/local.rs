@@ -1221,6 +1221,45 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn discovery_reports_an_unusable_home() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("file");
+        std::fs::write(&file, "fixture").unwrap();
+
+        for (home, message) in [
+            (root.path().join("missing"), "cannot read the Hermes home"),
+            (file, "is not a directory"),
+        ] {
+            let super::Discovery::Found(verdict) = super::discover(&home) else {
+                panic!("expected an inaccessible verdict for {home:?}");
+            };
+            assert_eq!(verdict.state, "inaccessible");
+            assert_eq!(verdict.reason_code, Some("unsafe_control_permissions"));
+            assert!(
+                verdict.detail.as_deref().unwrap().contains(message),
+                "{verdict:?}"
+            );
+            assert!(verdict.endpoint.is_none());
+        }
+    }
+
+    #[test]
+    fn discovery_keeps_waiting_for_a_silent_listener() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::UnixListener;
+
+        let home = tempfile::tempdir_in("/tmp").unwrap();
+        let path = home.path().join(super::SOCKET);
+        let _listener = UnixListener::bind(&path).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        assert!(matches!(
+            super::discover(home.path()),
+            super::Discovery::Starting
+        ));
+    }
+
+    #[test]
     fn publishing_state_replaces_stale_json_and_records_the_new_file() {
         use std::os::unix::fs::PermissionsExt;
 
