@@ -19,11 +19,13 @@ use std::sync::{LazyLock, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
+mod advice;
 mod files;
 mod source;
-pub use files::fingerprint;
+pub use advice::{advice, shown};
 #[cfg(test)]
 use files::head_commit;
+pub use files::{disable, fingerprint, read_text};
 pub use source::canonical_source;
 use source::plain_absolute;
 
@@ -148,42 +150,6 @@ impl Provenance {
     }
 }
 
-/// Advice to run `hermes plugins <verb><flag>` for the plugin called `name`,
-/// whose folder is `folder`. Text a plugin supplies is never put in a command
-/// line: the name goes in only when it is one plain word, and otherwise the
-/// advice describes the plugin by its folder, quoted as data.
-pub fn advice(verb: &str, flag: &str, name: &str, folder: &Path) -> String {
-    let plain = name
-        .bytes()
-        .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-        && name
-            .bytes()
-            .next()
-            .is_some_and(|byte| !b".-".contains(&byte));
-    if plain {
-        format!("run `hermes plugins {verb} {name}{flag}`")
-    } else {
-        let folder = shown(&folder.to_string_lossy()).replace('"', "\\\"");
-        format!(
-            "run `hermes plugins {verb} <name>{flag}` for the plugin whose folder is \"{folder}\""
-        )
-    }
-}
-
-/// `text` as it can be printed: control characters, an escape sequence's
-/// first byte among them, shown as escapes.
-pub fn shown(text: &str) -> String {
-    text.chars()
-        .map(|c| {
-            if c.is_control() {
-                c.escape_default().to_string()
-            } else {
-                c.to_string()
-            }
-        })
-        .collect()
-}
-
 /// Whether the [`STRICT_ENV`] setting is on.
 pub fn strict() -> bool {
     strict_value(std::env::var_os(STRICT_ENV).as_deref())
@@ -203,49 +169,6 @@ fn strict_value(value: Option<&std::ffi::OsStr>) -> bool {
         text.trim().to_ascii_lowercase().as_str(),
         "" | "0" | "false" | "no" | "off"
     )
-}
-
-/// Mark the plugin in `plugin_dir` disabled with a new, empty `.disabled`
-/// file. A marker that is already there is removed first, a link included
-/// (the link, not what it leads to), and the plugin folder itself must not be
-/// a link: nothing is written through one.
-pub fn disable(plugin_dir: &Path) -> io::Result<()> {
-    let folder = std::fs::symlink_metadata(plugin_dir)?;
-    if !folder.is_dir() || files::is_link(&folder) {
-        return Err(io::Error::other(format!(
-            "{} is a link or not a folder",
-            plugin_dir.display()
-        )));
-    }
-    let marker = plugin_dir.join(".disabled");
-    match std::fs::symlink_metadata(&marker) {
-        Ok(found) if found.is_dir() => {
-            return Err(io::Error::other(format!(
-                "{} is a folder",
-                marker.display()
-            )))
-        }
-        Ok(_) => std::fs::remove_file(&marker)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&marker)
-        .map(drop)
-}
-
-/// The text of a file in a plugin folder, such as its manifest; a link is
-/// refused, not followed.
-pub fn read_text(path: &Path) -> io::Result<String> {
-    if files::is_link(&std::fs::symlink_metadata(path)?) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("{} is a link and is not read", path.display()),
-        ));
-    }
-    std::fs::read_to_string(path)
 }
 
 /// Path of the record file for a Hermes home.

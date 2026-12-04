@@ -159,6 +159,49 @@ fn normalise(bytes: Vec<u8>) -> Vec<u8> {
     }
 }
 
+/// Mark the plugin in `plugin_dir` disabled with a new, empty `.disabled`
+/// file. A marker that is already there is removed first, a link included
+/// (the link, not what it leads to), and the plugin folder itself must not be
+/// a link: nothing is written through one.
+pub fn disable(plugin_dir: &Path) -> io::Result<()> {
+    let folder = std::fs::symlink_metadata(plugin_dir)?;
+    if !folder.is_dir() || is_link(&folder) {
+        return Err(io::Error::other(format!(
+            "{} is a link or not a folder",
+            plugin_dir.display()
+        )));
+    }
+    let marker = plugin_dir.join(".disabled");
+    match std::fs::symlink_metadata(&marker) {
+        Ok(found) if found.is_dir() => {
+            return Err(io::Error::other(format!(
+                "{} is a folder",
+                marker.display()
+            )))
+        }
+        Ok(_) => std::fs::remove_file(&marker)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&marker)
+        .map(drop)
+}
+
+/// The text of a file in a plugin folder, such as its manifest; a link is
+/// refused, not followed.
+pub fn read_text(path: &Path) -> io::Result<String> {
+    if is_link(&std::fs::symlink_metadata(path)?) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} is a link and is not read", path.display()),
+        ));
+    }
+    std::fs::read_to_string(path)
+}
+
 fn not_utf8(what: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, format!("{what} is not UTF-8"))
 }
