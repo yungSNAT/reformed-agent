@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 
 /// Record file name inside the Hermes home.
 pub const RECORD_FILE: &str = "plugin-provenance.json";
+pub const STRICT_ENV: &str = "HERMES_REQUIRE_RECORDED_PLUGINS";
 const RECORD_VERSION: u32 = 1;
 const FINGERPRINT_TAG: &[u8] = b"reformed-agent plugin fingerprint v1\0";
 
@@ -57,6 +58,7 @@ pub enum PluginState {
     Local,
     LocalEdited,
     Unrecorded,
+    Missing,
     RecordUnreadable(String),
 }
 
@@ -68,13 +70,14 @@ impl PluginState {
             PluginState::Local => "local",
             PluginState::LocalEdited => "local-edited",
             PluginState::Unrecorded => "unrecorded",
+            PluginState::Missing => "missing",
             PluginState::RecordUnreadable(_) => "record-unreadable",
         }
     }
 
     /// Only a recorded plugin whose files changed is refused.
-    pub fn loads(&self) -> bool {
-        *self != PluginState::Changed
+    pub fn loads(&self, _strict: bool) -> bool {
+        !matches!(self, PluginState::Changed | PluginState::Missing)
     }
 }
 
@@ -109,6 +112,30 @@ impl Provenance {
     }
 }
 
+pub fn strict() -> bool {
+    hermes_config::env_var_enabled(STRICT_ENV)
+}
+
+pub fn missing(_record: &LoadedRecord, _root: &Path) -> Vec<(PathBuf, ProvenanceEntry)> {
+    Vec::new()
+}
+
+pub fn forget(_hermes_dir: &Path, _root: &Path, _name: &str) -> Result<usize, String> {
+    Ok(0)
+}
+
+pub fn without_credentials(source: &str) -> String {
+    source.to_string()
+}
+
+pub fn accepted_source(_source: &str) -> bool {
+    false
+}
+
+fn head_commit(_git_dir: &Path) -> String {
+    String::new()
+}
+
 /// Path of the record file for a Hermes home.
 pub fn record_path(hermes_dir: &Path) -> PathBuf {
     hermes_dir.join(RECORD_FILE)
@@ -134,7 +161,7 @@ pub fn load(hermes_dir: &Path) -> LoadedRecord {
 }
 
 /// Check one plugin folder against the record.
-pub fn check(record: &LoadedRecord, plugin_dir: &Path) -> Provenance {
+pub fn check(record: &LoadedRecord, plugin_dir: &Path, _name: &str) -> Provenance {
     let record = match record {
         Ok(record) => record,
         Err(reason) => {

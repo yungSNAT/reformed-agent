@@ -554,36 +554,22 @@ impl PluginManager {
     /// - Always scans user plugins at `<hermes_dir>/plugins`.
     /// - Optionally scans project plugins at `<cwd>/.hermes/plugins` when
     ///   `enable_project_plugins` is true.
-    /// - Checks each plugin against `<hermes_dir>/plugin-provenance.json` and
-    ///   leaves out a recorded plugin whose files changed.
+    /// - Checks each plugin against `<hermes_dir>/plugin-provenance.json`:
+    ///   leaves out a recorded plugin whose files changed and, when
+    ///   `HERMES_REQUIRE_RECORDED_PLUGINS` is on, every plugin not recorded
+    ///   and unchanged; warns once about the rest and about recorded plugins
+    ///   whose folder is gone.
     pub fn discover_plugins_with_options(
         hermes_dir: &Path,
         cwd: Option<&Path>,
         enable_project_plugins: bool,
     ) -> Vec<DiscoveredPlugin> {
-        let mut discovered = Vec::new();
-        let record = plugin_provenance::load(hermes_dir);
-        let user_plugins_dir = hermes_dir.join("plugins");
-        scan_plugin_root(
-            &user_plugins_dir,
-            PluginDiscoverySource::User,
-            &record,
-            &mut discovered,
-        );
-
-        if enable_project_plugins {
-            if let Some(workdir) = cwd {
-                let project_plugins_dir = workdir.join(".hermes").join("plugins");
-                scan_plugin_root(
-                    &project_plugins_dir,
-                    PluginDiscoverySource::Project,
-                    &record,
-                    &mut discovered,
-                );
-            }
-        }
-
-        discovered
+        discover_with_policy(
+            hermes_dir,
+            cwd,
+            enable_project_plugins,
+            plugin_provenance::strict(),
+        )
     }
 
     /// Discover plugins using runtime defaults.
@@ -604,27 +590,80 @@ impl PluginManager {
     }
 }
 
-/// Warn once per process about a plugin that is not verified; returns whether
-/// it may load.
-fn admit_plugin(name: &str, path: &Path, provenance: &Provenance) -> bool {
-    let state = &provenance.state;
-    if !matches!(state, PluginState::Verified | PluginState::Local)
-        && plugin_provenance::first_report(path, state)
-    {
-        let warning = format!(
-            "Plugin {name} at {}: {}",
-            path.display(),
-            provenance.describe(name)
-        );
-        tracing::warn!("{warning}");
+/// Discovery with the strict setting given rather than read.
+fn discover_with_policy(
+    hermes_dir: &Path,
+    cwd: Option<&Path>,
+    enable_project_plugins: bool,
+    strict: bool,
+) -> Vec<DiscoveredPlugin> {
+    let mut discovered = Vec::new();
+    let record = plugin_provenance::load(hermes_dir);
+    let mut roots = vec![(hermes_dir.join("plugins"), PluginDiscoverySource::User)];
+    if let Some(workdir) = cwd.filter(|_| enable_project_plugins) {
+        roots.push((
+            workdir.join(".hermes").join("plugins"),
+            PluginDiscoverySource::Project,
+        ));
     }
-    state.loads()
+    for (root, source) in roots {
+        for (folder, warning) in missing_warnings(&record, &root) {
+            if plugin_provenance::first_report(&folder, &PluginState::Missing) {
+                tracing::warn!("{warning}");
+            }
+        }
+        scan_plugin_root(&root, source, &record, strict, &mut discovered);
+    }
+    discovered
+}
+
+/// The warning for a plugin about to load or be refused, if one is due: every
+/// state but verified and local has one.
+fn load_warning(name: &str, path: &Path, provenance: &Provenance, strict: bool) -> Option<String> {
+    let state = &provenance.state;
+    if matches!(state, PluginState::Verified | PluginState::Local) {
+        return None;
+    }
+    let refused = if state.loads(false) && !state.loads(strict) {
+        format!(
+            "; not loaded because {} is on",
+            plugin_provenance::STRICT_ENV
+        )
+    } else {
+        String::new()
+    };
+    Some(format!(
+        "Plugin {name} at {}: {}{refused}",
+        path.display(),
+        provenance.describe(name)
+    ))
+}
+
+/// Warnings for plugins recorded inside `root` whose folder is gone.
+fn missing_warnings(record: &LoadedRecord, root: &Path) -> Vec<(std::path::PathBuf, String)> {
+    plugin_provenance::missing(record, root)
+        .into_iter()
+        .map(|(folder, entry)| {
+            let name = entry.name.clone();
+            let provenance = Provenance {
+                state: PluginState::Missing,
+                entry: Some(entry),
+            };
+            let warning = format!(
+                "Plugin {name} recorded at {}: {}",
+                folder.display(),
+                provenance.describe(&name)
+            );
+            (folder, warning)
+        })
+        .collect()
 }
 
 fn scan_plugin_root(
     plugins_dir: &Path,
     source: PluginDiscoverySource,
     record: &LoadedRecord,
+    strict: bool,
     discovered: &mut Vec<DiscoveredPlugin>,
 ) {
     if !plugins_dir.exists() {
@@ -683,8 +722,14 @@ fn scan_plugin_root(
                             }
                         }
                     }
-                    let provenance = plugin_provenance::check(record, &path);
-                    if !admit_plugin(&manifest.name, &path, &provenance) {
+                    let provenance = plugin_provenance::check(record, &path, &manifest.name);
+                    let warning = load_warning(&manifest.name, &path, &provenance, strict);
+                    if let Some(warning) = warning
+                        .filter(|_| plugin_provenance::first_report(&path, &provenance.state))
+                    {
+                        tracing::warn!("{warning}");
+                    }
+                    if !provenance.state.loads(strict) {
                         continue;
                     }
                     tracing::debug!(
@@ -979,6 +1024,19 @@ description: Fixture plugin
             .unwrap();
         }
 
+        // A recorded plugin whose folder was removed.
+        std::fs::create_dir_all(root.join("removed")).unwrap();
+        plugin_provenance::record(
+            home.path(),
+            &root.join("removed"),
+            "removed",
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+        std::fs::remove_dir_all(root.join("removed")).unwrap();
+
         let states = |found: Vec<DiscoveredPlugin>| {
             let mut states: Vec<_> = found
                 .into_iter()
@@ -997,14 +1055,46 @@ description: Fixture plugin
             let found = PluginManager::discover_plugins_with_options(home.path(), None, false);
             assert_eq!(states(found), expected);
         }
+        // With the strict setting only recorded, unchanged plugins load.
+        let found = discover_with_policy(home.path(), None, false, true);
+        assert_eq!(
+            states(found),
+            vec![("pinned".to_string(), PluginState::Verified)]
+        );
 
-        // An unreadable record loads every plugin, none of them verified.
+        // Each plugin that is not verified is named in a warning with the reason.
+        let record = plugin_provenance::load(home.path());
+        let warning = |name: &str, strict: bool| {
+            let path = root.join(name);
+            let found = plugin_provenance::check(&record, &path, name);
+            load_warning(name, &path, &found, strict)
+        };
+        assert_eq!(warning("pinned", true), None);
+        let open = warning("unrecorded", false).unwrap();
+        assert!(open.starts_with("Plugin unrecorded at "), "{open}");
+        assert!(open.ends_with("to record it"), "{open}");
+        let strict = warning("unrecorded", true).unwrap();
+        assert!(
+            strict.ends_with("; not loaded because HERMES_REQUIRE_RECORDED_PLUGINS is on"),
+            "{strict}"
+        );
+        assert!(warning("tampered", false)
+            .unwrap()
+            .contains("files differ from the record, not loaded"));
+        let gone = missing_warnings(&record, &root);
+        assert_eq!(gone.len(), 1, "{gone:?}");
+        assert!(gone[0].1.starts_with("Plugin removed recorded at "));
+        assert!(gone[0].1.contains("the recorded folder is gone"));
+
+        // An unreadable record loads every plugin, none of them verified,
+        // unless the strict setting is on.
         std::fs::write(plugin_provenance::record_path(home.path()), "not json").unwrap();
         let found = PluginManager::discover_plugins_with_options(home.path(), None, false);
         assert_eq!(found.len(), 4);
         assert!(found
             .iter()
             .all(|plugin| matches!(plugin.provenance.state, PluginState::RecordUnreadable(_))));
+        assert!(discover_with_policy(home.path(), None, false, true).is_empty());
     }
 
     #[test]

@@ -354,3 +354,4 @@ async fn exercise_memory_state(home: &Path) {
 }
 
 include!("command_cli_plugins_memory_mcp_part2_coverage_gen.rs");
+include!("command_cli_plugins_memory_mcp_provenance_tests.rs");

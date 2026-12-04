@@ -84,7 +84,7 @@ fn scan_plugin_manifest_root(
             Err(_) => continue,
         };
         let disabled_marker = path.join(".disabled");
-        let provenance = hermes_agent::plugin_provenance::check(record, &path);
+        let provenance = hermes_agent::plugin_provenance::check(record, &path, &manifest.name);
         out.push(PluginSurfaceEntry {
             name: manifest.name.clone(),
             version: manifest.version.clone(),

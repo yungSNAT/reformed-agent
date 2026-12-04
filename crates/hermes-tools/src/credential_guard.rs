@@ -1766,6 +1766,8 @@ mod tests {
             "mcp_auth.json",
             "hub_token",
             "auth.json",
+            "plugin-provenance.json",
+            "plugin-provenance.json.lock",
         ] {
             assert!(denied(&hermes_home.join(rel)), "{rel} was writable");
         }

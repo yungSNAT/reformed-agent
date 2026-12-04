@@ -454,8 +454,8 @@ async fn handle_cli_plugins_with_registry(
                             continue;
                         }
                         // Pulling and recording would bless an unexplained change.
-                        let prior = hermes_agent::plugin_provenance::check(&record, &path);
-                        if !prior.state.loads() {
+                        let prior = hermes_agent::plugin_provenance::check(&record, &path, &dir_name);
+                        if !prior.state.loads(false) {
                             println!("    Skipped: files changed since they were recorded (see `hermes plugins list`).");
                             continue;
                         }
@@ -563,6 +563,7 @@ async fn handle_cli_plugins_with_registry(
             let prior = hermes_agent::plugin_provenance::check(
                 &hermes_agent::plugin_provenance::load(&hermes_config::hermes_home()),
                 &target,
+                &plugin_name,
             );
             let source = git_stdout(&target, &["config", "--get", "remote.origin.url"])
                 .await
