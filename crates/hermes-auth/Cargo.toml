@@ -23,16 +23,16 @@ futures = { workspace = true }
 reqwest = { workspace = true }
 url = { workspace = true }
 
-# The sealing key lives in Keychain on macOS and Credential Manager on Windows.
+# The sealing key lives in Credential Manager on Windows and, when the setting turns it on,
+# in the login keychain on macOS.
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
-keyring = { version = "4.2.0", default-features = false, features = ["v1"] }
+keyring-core = "1.1.0"
 
-# The Secret Service back end (Linux and the BSDs) pulls in a D-Bus stack, so it is opt-in.
-[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
-keyring = { version = "4.2.0", default-features = false, features = ["v1"], optional = true }
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }
 
-[features]
-secret-service = ["dep:keyring"]
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-native-keyring-store = { version = "1.1.0", default-features = false }
 
 [dev-dependencies]
 wiremock = "0.6"

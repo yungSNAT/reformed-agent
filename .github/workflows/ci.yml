@@ -58,8 +58,6 @@ jobs:
         run: cargo fmt --all --check
       - name: Clippy Warning Gate
         run: bash scripts/clippy-warning-gate.sh --check
-      - name: Secret Service key back end lints
-        run: cargo clippy --locked -p hermes-auth --features secret-service --all-targets -- -D warnings
       - name: Rust module size policy
         run: cargo test -p hermes-source-parity-tests --test rust_module_size_policy -- --nocapture
       - name: Placeholder gate
@@ -374,6 +372,12 @@ jobs:
         env:
           REFORMED_TEST_REQUIRE_LIVE_REFUSING_MEMBER: '1'
         run: cargo test --locked --no-fail-fast --doc -p hermes-environments -p hermes-mcp
+      # The login keychain of a hosted runner is unlocked and the test binary made the item it
+      # reads, so no access dialog appears; the time limit ends the step if one ever does.
+      - name: Token store key in Keychain
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: cargo test --locked -p hermes-auth --test real_credential_store -- --ignored
       - name: Keep the macOS coverage reports
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -450,8 +454,6 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Token store key in Credential Manager
-        run: cargo test --locked -p hermes-auth --lib -- --ignored real_credential_store
       - name: Native tests with line coverage
         id: windows_coverage
         run: >-
@@ -462,6 +464,10 @@ jobs:
         run: >-
           cargo test --locked --no-fail-fast --doc
           -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py
+      - name: Token store key in Credential Manager
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: cargo test --locked -p hermes-auth --test real_credential_store -- --ignored
       - name: Keep the Windows coverage report
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

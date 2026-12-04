@@ -69,6 +69,10 @@ impl KeyVault for FakeVault {
         }
         Ok(())
     }
+
+    fn on_by_default(&self) -> bool {
+        !self.off_by_default
+    }
 }
 
 pub(super) fn key(fill: u8) -> StoreKey {
@@ -284,6 +288,23 @@ fn a_sealed_store_behind_an_unreadable_credential_store_says_why() {
     assert_no_key(&err, &[key(1)]);
 }
 
+/// The credential store is readable but has no entry for this path, as after a folder moves.
+#[test]
+fn a_sealed_store_the_credential_store_has_no_entry_for_points_at_its_path() {
+    let dir = tempdir().unwrap();
+    let store = sealed_store(dir.path(), &key(1));
+    let vault = FakeVault::default();
+
+    let err = resolve(&store, &vault)
+        .err()
+        .expect("a new key was made")
+        .to_string();
+
+    assert!(err.contains("no entry for this path"), "{err}");
+    assert!(!err.contains(SETTING), "{err}");
+    assert_eq!(vault.sets.load(Ordering::SeqCst), 0);
+}
+
 #[test]
 fn a_new_store_keeps_its_key_in_a_file_when_the_credential_store_is_unusable() {
     for vault in [
@@ -445,43 +466,4 @@ fn differing_keys_that_both_fail_are_an_error_that_names_neither() {
     assert!(matches!(err, AgentError::AuthFailed(_)), "{err}");
     assert_no_key(&err.to_string(), &[key(1), key(2), key(3)]);
     assert_eq!(key_file(&store), Some(b64(&key(2))));
-}
-
-// The real back end, which hosted Linux runners lack. On a machine with a usable credential
-// store: `cargo test -p hermes-auth --lib -- --ignored real_credential_store`.
-
-#[cfg(any(target_os = "macos", target_os = "windows", feature = "secret-service"))]
-#[tokio::test]
-#[ignore = "uses the real credential store"]
-async fn real_credential_store_holds_the_key_of_a_new_store() {
-    let dir = tempdir().unwrap();
-    let path = dir.path().join("tokens.json");
-    let vault: Arc<dyn KeyVault> = Arc::new(store_key::OsKeyVault);
-    let entry = store_key::entry_name(&path);
-    assert_eq!(vault.get(&entry), Ok(None));
-
-    let store = FileTokenStore::open(&path, Some(vault.clone()))
-        .await
-        .unwrap();
-    store
-        .upsert(sample_credential("openai", "real-store"))
-        .await
-        .unwrap();
-    let reopened = FileTokenStore::open(&path, Some(vault.clone())).await;
-    let saved = vault.get(&entry);
-    keyring::Entry::new(store_key::ENTRY_SERVICE, &entry)
-        .unwrap()
-        .delete_credential()
-        .unwrap();
-
-    assert_eq!(key_file(&path), None);
-    assert!(saved.unwrap().is_some());
-    assert_eq!(
-        reopened
-            .unwrap()
-            .get("openai")
-            .await
-            .map(|c| c.access_token),
-        Some("real-store".to_string())
-    );
 }

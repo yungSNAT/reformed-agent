@@ -1,6 +1,6 @@
 //! Where a token store's sealing key lives: in the operating system's credential store
-//! (Keychain, Credential Manager, or the Secret Service when built with the `secret-service`
-//! feature) where one is usable, otherwise in an owner-only key file beside the store.
+//! (Credential Manager, or Keychain when the setting turns it on) where one is usable, otherwise
+//! in an owner-only key file beside the store.
 //!
 //! Every step runs under the store's lock file, so 2 processes opening a new store at once
 //! end up with one key. A key is only ever created for a store that holds no ciphertext, so a
@@ -20,11 +20,12 @@ use crate::{
     TOKEN_STORE_KEY_BYTES, TOKEN_STORE_KEY_ENV,
 };
 
-/// Set to a true value (`1`, `true`, `yes` or `on`) to keep the sealing key in the key file.
-pub(crate) const KEY_FILE_ONLY_ENV: &str = "HERMES_TOKEN_STORE_KEY_FILE";
+/// `on` (`1`, `true`, `yes`) or `off` (`0`, `false`, `no`): whether the sealing key lives in the
+/// credential store. Unset or empty means the credential store's own default.
+pub(crate) const CREDENTIAL_STORE_ENV: &str = "HERMES_TOKEN_STORE_CREDENTIAL_STORE";
 
 /// The service name of every credential-store entry; each entry's account names its store.
-#[cfg(any(target_os = "macos", target_os = "windows", feature = "secret-service"))]
+#[cfg(all(not(test), any(target_os = "macos", target_os = "windows")))]
 pub(crate) const ENTRY_SERVICE: &str = "reformed-agent token store";
 
 pub(crate) type StoreKey = [u8; TOKEN_STORE_KEY_BYTES];
@@ -35,43 +36,64 @@ pub(crate) trait KeyVault: Send + Sync {
     /// The value saved under `entry`, or `None` when there is no such entry.
     fn get(&self, entry: &str) -> Result<Option<String>, String>;
     fn set(&self, entry: &str, value: &str) -> Result<(), String>;
+    /// Whether keys go here when [`CREDENTIAL_STORE_ENV`] is unset.
+    fn on_by_default(&self) -> bool;
 }
 
-/// The operating system's credential store, through `keyring`.
-#[cfg(any(target_os = "macos", target_os = "windows", feature = "secret-service"))]
+/// The operating system's credential store: Credential Manager or the login keychain.
+#[cfg(all(not(test), any(target_os = "macos", target_os = "windows")))]
 pub(crate) struct OsKeyVault;
 
-#[cfg(any(target_os = "macos", target_os = "windows", feature = "secret-service"))]
+/// Keychain ties an item to the program's signature, and released macOS builds are not signed,
+/// so each update would ask for access: on macOS the credential store waits for the setting.
+/// Debug builds wait too, so test runs never write to the developer's real store.
+#[cfg(all(not(test), any(target_os = "macos", target_os = "windows")))]
+const OS_VAULT_ON_BY_DEFAULT: bool = cfg!(target_os = "windows") && !cfg!(debug_assertions);
+
+#[cfg(all(not(test), target_os = "macos"))]
+fn os_entry(entry: &str) -> keyring_core::Result<keyring_core::Entry> {
+    use keyring_core::api::CredentialStoreApi as _;
+    apple_native_keyring_store::keychain::Store::new()?.build(ENTRY_SERVICE, entry, None)
+}
+
+/// `Local` keeps the key on this computer. The default, `Enterprise`, roams with a domain
+/// profile to the user's other computers, where the ciphertext is not.
+#[cfg(all(not(test), target_os = "windows"))]
+fn os_entry(entry: &str) -> keyring_core::Result<keyring_core::Entry> {
+    use keyring_core::api::CredentialStoreApi as _;
+    let local = std::collections::HashMap::from([("persistence", "Local")]);
+    windows_native_keyring_store::Store::new()?.build(ENTRY_SERVICE, entry, Some(&local))
+}
+
+#[cfg(all(not(test), any(target_os = "macos", target_os = "windows")))]
 impl KeyVault for OsKeyVault {
     fn get(&self, entry: &str) -> Result<Option<String>, String> {
-        match keyring::Entry::new(ENTRY_SERVICE, entry).and_then(|e| e.get_password()) {
+        match os_entry(entry).and_then(|e| e.get_password()) {
             Ok(value) => Ok(Some(value)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            // keyring's messages name the failure, never the stored bytes.
+            Err(keyring_core::Error::NoEntry) => Ok(None),
+            // The store's messages name the failure, never the stored bytes.
             Err(e) => Err(e.to_string()),
         }
     }
 
     fn set(&self, entry: &str, value: &str) -> Result<(), String> {
-        keyring::Entry::new(ENTRY_SERVICE, entry)
+        os_entry(entry)
             .and_then(|e| e.set_password(value))
             .map_err(|e| e.to_string())
+    }
+
+    fn on_by_default(&self) -> bool {
+        OS_VAULT_ON_BY_DEFAULT
     }
 }
 
 /// The credential store this build uses. Unit tests never touch the real one.
-#[cfg(all(
-    not(test),
-    any(target_os = "macos", target_os = "windows", feature = "secret-service")
-))]
+#[cfg(all(not(test), any(target_os = "macos", target_os = "windows")))]
 pub(crate) fn platform_vault() -> Option<Arc<dyn KeyVault>> {
     Some(Arc::new(OsKeyVault))
 }
 
-#[cfg(not(all(
-    not(test),
-    any(target_os = "macos", target_os = "windows", feature = "secret-service")
-)))]
+#[cfg(not(all(not(test), any(target_os = "macos", target_os = "windows"))))]
 pub(crate) fn platform_vault() -> Option<Arc<dyn KeyVault>> {
     None
 }
@@ -104,7 +126,8 @@ pub(crate) struct ResolvedKey {
 static FALLBACK_REPORTED: AtomicBool = AtomicBool::new(false);
 
 /// The sealing key for the store at `store`, from `HERMES_TOKEN_STORE_KEY_B64` when set,
-/// otherwise from `vault` (unless `HERMES_TOKEN_STORE_KEY_FILE` opts out) or the key file.
+/// otherwise from `vault` (when [`CREDENTIAL_STORE_ENV`] or its default turns it on) or the
+/// key file.
 pub(crate) async fn load(
     store: &Path,
     vault: Option<Arc<dyn KeyVault>>,
@@ -112,19 +135,46 @@ pub(crate) async fn load(
     if let Ok(raw) = std::env::var(TOKEN_STORE_KEY_ENV) {
         return decode_store_key(raw.trim());
     }
-    if let Some(parent) = store.parent().filter(|p| !p.as_os_str().is_empty()) {
-        tokio::fs::create_dir_all(parent)
-            .await
-            .map_err(|e| AgentError::Io(e.to_string()))?;
+    let vault = match vault {
+        Some(vault) if credential_store_on(vault.on_by_default())? => Some(vault),
+        _ => None,
+    };
+    if vault.is_none() {
+        // The key file is the only place to look, and an existing one never changes: read it
+        // without writing or waiting for the lock, so a read-only folder still opens.
+        if let Some(key) = read_key_file(&store.with_extension("key"))? {
+            return Ok(key);
+        }
     }
+    let parent = store
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    tokio::fs::create_dir_all(parent)
+        .await
+        .map_err(|e| AgentError::Io(e.to_string()))?;
     let _lock = lock_store_file(store).await?;
-    let vault = vault.filter(|_| !hermes_config::env_var_enabled(KEY_FILE_ONLY_ENV));
     let store = store.to_path_buf();
     let resolved = tokio::task::spawn_blocking(move || resolve(&store, vault.as_deref()))
         .await
         .map_err(|e| AgentError::Io(e.to_string()))??;
     report(&resolved.notices, &FALLBACK_REPORTED);
     Ok(resolved.key)
+}
+
+/// [`CREDENTIAL_STORE_ENV`] read strictly: a value that is neither on nor off is an error, not a
+/// silent default.
+fn credential_store_on(on_by_default: bool) -> Result<bool, AgentError> {
+    let raw = std::env::var_os(CREDENTIAL_STORE_ENV).unwrap_or_default();
+    match raw.to_string_lossy().trim().to_ascii_lowercase().as_str() {
+        "" => Ok(on_by_default),
+        "1" | "true" | "yes" | "on" => Ok(true),
+        "0" | "false" | "no" | "off" => Ok(false),
+        other => Err(AgentError::Config(format!(
+            "{CREDENTIAL_STORE_ENV} must be on or off (1, true, yes, on, 0, false, no or off), \
+             not '{other}'"
+        ))),
+    }
 }
 
 pub(crate) fn report(notices: &[Notice], fallback_reported: &AtomicBool) {
@@ -177,7 +227,7 @@ pub(crate) fn resolve(
     let file_key = read_key_file(&key_path)?;
     let mut notices = Vec::new();
     let Some(vault) = vault else {
-        let key = file_key_or_new(store, &key_path, file_key)?;
+        let key = file_key_or_new(store, &key_path, file_key, &not_in_use())?;
         return Ok(ResolvedKey { key, notices });
     };
     let entry = entry_name(store);
@@ -192,8 +242,9 @@ pub(crate) fn resolve(
     });
     let key = match (stored, file_key) {
         (Err(reason), file_key) => {
+            let key = file_key_or_new(store, &key_path, file_key, &unreadable(&reason))?;
             notices.push(Notice::Fallback(reason));
-            file_key_or_new(store, &key_path, file_key)?
+            key
         }
         (Ok(Some(stored)), None) => stored,
         (Ok(Some(stored)), Some(file)) if stored == file => {
@@ -217,7 +268,12 @@ pub(crate) fn resolve(
             file
         }
         (Ok(None), None) => {
-            refuse_if_sealed(store, &key_path)?;
+            refuse_if_sealed(
+                store,
+                &key_path,
+                "the credential store has no entry for this path either; if the folder was \
+                 moved or renamed, move it back",
+            )?;
             let key: StoreKey = rand::random();
             if let Err(reason) = store_and_confirm(vault, &entry, &key) {
                 notices.push(Notice::Fallback(reason));
@@ -271,25 +327,37 @@ fn file_key_or_new(
     store: &Path,
     key_path: &Path,
     file_key: Option<StoreKey>,
+    cause: &str,
 ) -> Result<StoreKey, AgentError> {
     if let Some(key) = file_key {
         return Ok(key);
     }
-    refuse_if_sealed(store, key_path)?;
+    refuse_if_sealed(store, key_path, cause)?;
     let key: StoreKey = rand::random();
     write_key_file(key_path, &key)?;
     Ok(key)
 }
 
+fn not_in_use() -> String {
+    format!("if it was moved into the credential store, set {CREDENTIAL_STORE_ENV}=on")
+}
+
+fn unreadable(reason: &str) -> String {
+    format!(
+        "the credential store, which may hold it, could not be read: {reason}. Run again where \
+         the credential store can be read (a desktop session with it unlocked)"
+    )
+}
+
 /// A new key cannot open a store that is already sealed, so finding no key for one is an error.
-fn refuse_if_sealed(store: &Path, key_path: &Path) -> Result<(), AgentError> {
+/// `cause` says where else the key might be.
+fn refuse_if_sealed(store: &Path, key_path: &Path, cause: &str) -> Result<(), AgentError> {
     if sealed_envelope(store)?.is_none() {
         return Ok(());
     }
     Err(AgentError::AuthFailed(format!(
-        "{} is sealed, but its key is in neither the credential store nor {}; not creating a \
-         new key that could not open it (if {KEY_FILE_ONLY_ENV} is set, unset it to use the \
-         credential store)",
+        "{} is sealed, but its key is not in {}; not creating a new key that could not open \
+         it. {cause}; otherwise delete the store and sign in again",
         store.display(),
         key_path.display()
     )))
@@ -308,7 +376,12 @@ fn sealed_envelope(store: &Path) -> Result<Option<TokenStoreEnvelope>, AgentErro
 
 fn read_key_file(key_path: &Path) -> Result<Option<StoreKey>, AgentError> {
     match std::fs::read_to_string(key_path) {
-        Ok(raw) => decode_store_key(raw.trim()).map(Some),
+        Ok(raw) => decode_store_key(raw.trim()).map(Some).map_err(|_| {
+            AgentError::Config(format!(
+                "{} does not hold a token store key",
+                key_path.display()
+            ))
+        }),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(AgentError::Io(format!(
             "cannot read {}: {e}",

@@ -259,8 +259,7 @@ async fn a_credential_store_off_by_default_waits_for_the_setting_and_never_loses
     set(None);
     let err = store_key::load(&store, Some(vault.clone()))
         .await
-        .err()
-        .expect("opened without its key")
+        .expect_err("opened without its key")
         .to_string();
     assert!(err.contains(SETTING), "{err}");
     assert_eq!(key_file(&store), None);
@@ -293,8 +292,7 @@ async fn the_setting_turns_a_credential_store_off_without_losing_its_key() {
         set(Some(off));
         let err = store_key::load(&moved, Some(vault.clone()))
             .await
-            .err()
-            .expect("opened without its key")
+            .expect_err("opened without its key")
             .to_string();
         assert!(err.contains(SETTING), "{err}");
         assert_eq!(key_file(&moved), None);
@@ -307,8 +305,7 @@ async fn the_setting_turns_a_credential_store_off_without_losing_its_key() {
     let other = dir.path().join("other").join("tokens.json");
     let err = store_key::load(&other, Some(vault.clone()))
         .await
-        .err()
-        .expect("an unknown setting was used")
+        .expect_err("an unknown setting was used")
         .to_string();
     assert!(err.contains(SETTING) && err.contains("maybe"), "{err}");
     assert_eq!(key_file(&other), None);
