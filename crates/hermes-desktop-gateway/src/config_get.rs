@@ -15,7 +15,7 @@
 //!   capability, and only when it is a plain absolute path ([`absolute_folder`]); any other
 //!   connection is answered for the chat's own folder.
 
-use std::path::{Component, Path, PathBuf, Prefix};
+use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use serde_json::{json, Map, Value};
@@ -231,13 +231,14 @@ fn absolute_folder(raw: &str) -> Option<PathBuf> {
         return None;
     }
     let path = expand_home(raw);
-    let plain_start = match path.components().next() {
-        Some(Component::Prefix(prefix)) => matches!(prefix.kind(), Prefix::Disk(_)),
-        Some(Component::RootDir) => true,
-        _ => false,
-    };
+    // Two leading separators of either kind open a UNC, device or verbatim path on Windows;
+    // judged by the text so that the same code runs on every platform.
+    let network_or_device = matches!(
+        path.to_string_lossy().as_bytes(),
+        [b'/' | b'\\', b'/' | b'\\', ..]
+    );
     // Rebuilt from its parts, which drops a trailing separator.
-    (plain_start && path.is_absolute()).then(|| path.components().collect())
+    (path.is_absolute() && !network_or_device).then(|| path.components().collect())
 }
 
 /// `path` without the `\\?\` prefix Windows' `canonicalize` adds before a drive letter, which

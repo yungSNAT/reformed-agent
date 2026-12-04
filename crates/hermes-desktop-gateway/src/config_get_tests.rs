@@ -178,6 +178,9 @@ fn a_named_folder_is_judged_by_its_spelling_alone() {
         r"\\.\C:\Windows",
         r"\\localhost\share\x",
         "-c core.pager=x",
+        "//localhost/share/x",
+        r"/\localhost\share\x",
+        r"\/localhost/share/x",
     ] {
         assert_eq!(absolute_folder(raw), None, "{raw:?}");
     }
