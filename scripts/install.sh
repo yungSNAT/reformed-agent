@@ -45,19 +45,19 @@ else
   INSTALL_DIR_EXPLICIT=false
 fi
 # The agent's own home; upstream Hermes keeps ~/.hermes.
-HERMES_HOME="${HERMES_HOME:-${HERMES_AGENT_ULTRA_HOME:-$HOME/.hermes-agent-ultra}}"
+HERMES_HOME="${HERMES_HOME:-${REFORMED_AGENT_HOME:-$HOME/.reformed-agent}}"
 HERMES_RELEASE_BASE_URL="${HERMES_RELEASE_BASE_URL:-}"
 HERMES_REQUIRE_SIGNATURE="${HERMES_REQUIRE_SIGNATURE:-false}"
-CANONICAL_BIN_NAME="${CANONICAL_BIN_NAME:-hermes-agent-ultra}"
-PRIMARY_BIN_NAME="${PRIMARY_BIN_NAME:-hermes-ultra}"
+CANONICAL_BIN_NAME="${CANONICAL_BIN_NAME:-reformed-agent}"
+PRIMARY_BIN_NAME="${PRIMARY_BIN_NAME:-${CANONICAL_BIN_NAME}}"
 LEGACY_BIN_NAME="${LEGACY_BIN_NAME:-hermes}"
 INSTALL_LEGACY_ALIAS="${INSTALL_LEGACY_ALIAS:-false}"
-RELEASE_BIN_BASENAME="${RELEASE_BIN_BASENAME:-hermes}"
+RELEASE_BIN_BASENAME="${RELEASE_BIN_BASENAME:-reformed-agent}"
 RUN_SETUP_MODE="${RUN_SETUP_MODE:-auto}" # auto|always|never
 ROOT_FHS_LAYOUT=false
 PATH_GUARD_APPLIED=false
 POSITIONAL_VERSION=""
-DEFAULT_SOUL_MD="You are Hermes Agent, an intelligent AI assistant created by Nous Research. You are helpful, knowledgeable, and direct. You assist users with a wide range of tasks including answering questions, writing and editing code, analyzing information, creative work, and executing actions via your tools. You communicate clearly, admit uncertainty when appropriate, and prioritize being genuinely useful over being verbose unless otherwise directed below. Be targeted and efficient in your exploration and investigations. When the user asks for an actionable task, execute immediately: run the first concrete step with available tools, then continue until completion. Do not stop at intent-only narration such as 'I'll proceed' without performing work."
+DEFAULT_SOUL_MD="You are Reformed Agent, an intelligent AI assistant. You are helpful, knowledgeable, and direct. You assist users with a wide range of tasks including answering questions, writing and editing code, analyzing information, creative work, and executing actions via your tools. You communicate clearly, admit uncertainty when appropriate, and prioritize being genuinely useful over being verbose unless otherwise directed below. Be targeted and efficient in your exploration and investigations. When the user asks for an actionable task, execute immediately: run the first concrete step with available tools, then continue until completion. Do not stop at intent-only narration such as 'I'll proceed' without performing work."
 if [[ -t 0 ]]; then
   IS_INTERACTIVE=true
 else
@@ -68,7 +68,7 @@ show_help() {
   cat <<'EOF'
 Usage: scripts/install.sh [version] [options]
 
-Install Reformed Agent (hermes-agent-ultra) from GitHub Releases, or build it
+Install Reformed Agent from GitHub Releases, or build it
 from source when run from a checkout that has no release asset for this target.
 
 Arguments:
@@ -86,13 +86,13 @@ Environment variables:
   REPO                   GitHub repo slug (default: yungSNAT/reformed-agent)
   HERMES_INSTALL_DIR     Destination bin directory (explicit override)
   INSTALL_DIR            Destination bin directory (legacy alias, overridden by HERMES_INSTALL_DIR)
-  HERMES_HOME            Hermes config dir for SOUL.md bootstrap (default: $HERMES_AGENT_ULTRA_HOME,
-                         else $HOME/.hermes-agent-ultra)
-  CANONICAL_BIN_NAME     Installed binary name (default: hermes-agent-ultra)
-  PRIMARY_BIN_NAME       Primary user-facing command symlink (default: hermes-ultra)
+  HERMES_HOME            Hermes config dir for SOUL.md bootstrap (default: $REFORMED_AGENT_HOME,
+                         else $HOME/.reformed-agent)
+  CANONICAL_BIN_NAME     Installed binary name (default: reformed-agent)
+  PRIMARY_BIN_NAME       Primary user-facing command symlink (default: CANONICAL_BIN_NAME)
   INSTALL_LEGACY_ALIAS   Also install the legacy hermes alias (default: false)
   LEGACY_BIN_NAME        Compatibility alias symlink name when enabled (default: hermes)
-  RELEASE_BIN_BASENAME   Tarball executable basename (default: hermes)
+  RELEASE_BIN_BASENAME   Release archive basename (default: reformed-agent)
   RUN_SETUP_MODE         auto|always|never for setup flow (default: auto)
   HERMES_INSTALL_PROBE_TIMEOUT_SECONDS
                          Timeout for post-install doctor/auth/setup probes (default: 45; 0 disables)
@@ -446,6 +446,15 @@ if [[ "$TARGET" == "macos-aarch64" ]]; then
 elif [[ "$TARGET" == "linux-aarch64" ]]; then
   ASSET_CANDIDATES+=("${RELEASE_BIN_BASENAME}-linux-arm64.tar.gz")
 fi
+# Earlier signed releases used the hermes archive prefix.
+if [[ "${RELEASE_BIN_BASENAME}" == "reformed-agent" ]]; then
+  ASSET_CANDIDATES+=("hermes-${TARGET}.tar.gz")
+  case "$TARGET" in
+    macos-aarch64|linux-aarch64)
+      ASSET_CANDIDATES+=("hermes-${TARGET%-aarch64}-arm64.tar.gz")
+      ;;
+  esac
+fi
 
 mkdir -p "${INSTALL_DIR}"
 TMP_DIR="$(mktemp -d)"
@@ -466,7 +475,7 @@ done
 if [[ -n "${DOWNLOADED_ASSET}" ]]; then
   verify_release_asset "${TMP_DIR}/${RELEASE_BIN_BASENAME}.tar.gz" "${DOWNLOADED_ASSET}"
   tar -xzf "${TMP_DIR}/${RELEASE_BIN_BASENAME}.tar.gz" -C "${TMP_DIR}"
-  for candidate in "${CANONICAL_BIN_NAME}" "${PRIMARY_BIN_NAME}" "${RELEASE_BIN_BASENAME}" "${LEGACY_BIN_NAME}"; do
+  for candidate in "${CANONICAL_BIN_NAME}" "${PRIMARY_BIN_NAME}" "${RELEASE_BIN_BASENAME}" "${LEGACY_BIN_NAME}" hermes; do
     if [[ -f "${TMP_DIR}/${candidate}" ]]; then
       SOURCE_BIN="${TMP_DIR}/${candidate}"
       break
@@ -484,9 +493,9 @@ if [[ -z "${SOURCE_BIN}" ]]; then
     echo "Release asset not available for target (${TARGET}); building from source at ${SOURCE_ROOT}"
     (
       cd "${SOURCE_ROOT}"
-      cargo build --release -p hermes-cli --bin "${CANONICAL_BIN_NAME}"
+      cargo build --locked --release -p hermes-cli --bin reformed-agent
     )
-    SOURCE_BIN="${SOURCE_ROOT}/target/release/${CANONICAL_BIN_NAME}"
+    SOURCE_BIN="${SOURCE_ROOT}/target/release/reformed-agent"
   else
     echo "No executable release asset found for target (${TARGET}) in repo ${REPO}." >&2
     echo "Tried assets: ${ASSET_CANDIDATES[*]}" >&2

@@ -29,14 +29,14 @@ except (ModuleNotFoundError, ImportError):
 
         Mirrors the Rust Ultra profile rules when ``hermes_constants`` is not
         importable: explicit ``HERMES_HOME`` first, then
-        ``HERMES_AGENT_ULTRA_HOME``, then ``~/.hermes-agent-ultra`` unless only
+        ``REFORMED_AGENT_HOME``, then ``~/.reformed-agent`` unless only
         the legacy ``~/.hermes`` profile exists.
         """
-        for key in ("HERMES_HOME", "HERMES_AGENT_ULTRA_HOME"):
+        for key in ("HERMES_HOME", "REFORMED_AGENT_HOME"):
             val = os.environ.get(key, "").strip()
             if val:
                 return Path(val)
-        primary = Path.home() / ".hermes-agent-ultra"
+        primary = Path.home() / ".reformed-agent"
         legacy = Path.home() / ".hermes"
         if primary.exists() or not legacy.exists():
             return primary

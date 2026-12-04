@@ -130,7 +130,7 @@ fn e2e_cli_expands_tilde_in_hermes_home() {
 
     // The home is named by the variable, then by a quoted --config-dir.
     for by_flag in [false, true] {
-        let mut get = Command::cargo_bin("hermes-agent-ultra").expect("binary exists");
+        let mut get = Command::cargo_bin("reformed-agent").expect("binary exists");
         get.current_dir(cwd.path());
         get.env("HOME", user_home.path());
         if by_flag {
@@ -161,7 +161,7 @@ fn e2e_cli_config_check_reports_unknown_platform_toolsets() {
         if let Some(json) = mcp_servers_json {
             fs::write(dir.path().join("mcp_servers.json"), json).expect("write mcp config");
         }
-        let mut cmd = Command::cargo_bin("hermes-agent-ultra").expect("binary exists");
+        let mut cmd = Command::cargo_bin("reformed-agent").expect("binary exists");
         cmd.env("HERMES_HOME", dir.path());
         cmd.args(["config", "check"]);
         let out = cmd.assert().success().get_output().stdout.clone();
@@ -357,11 +357,11 @@ fn e2e_cli_interactive_without_tty_reports_actionable_diagnostic() {
         "expected TTY diagnostic in stderr, got: {stderr:?}"
     );
     assert!(
-        stderr.contains("hermes-ultra chat --query"),
+        stderr.contains("reformed-agent chat --query"),
         "expected non-interactive prompt guidance in stderr, got: {stderr:?}"
     );
     assert!(
-        stderr.contains("hermes-ultra doctor --deep --snapshot --bundle"),
+        stderr.contains("reformed-agent doctor --deep --snapshot --bundle"),
         "expected doctor bundle guidance in stderr, got: {stderr:?}"
     );
 }
@@ -406,7 +406,7 @@ fn e2e_cli_systems_status_and_reports_are_json() {
         vec!["systems", "handoff", "template", "--json"],
         vec!["systems", "provenance", "--json"],
     ] {
-        let mut cmd = Command::cargo_bin("hermes-agent-ultra").expect("binary exists");
+        let mut cmd = Command::cargo_bin("reformed-agent").expect("binary exists");
         cmd.env("HERMES_HOME", dir.path());
         cmd.args(args);
         let out = cmd.assert().success().get_output().stdout.clone();
@@ -440,7 +440,7 @@ fn e2e_cli_agent_card_serves_one_request_and_exits() {
 
     let home = tempfile::tempdir().expect("isolated Hermes home");
     let mut child = Server(
-        std::process::Command::new(assert_cmd::cargo::cargo_bin!("hermes-agent-ultra"))
+        std::process::Command::new(assert_cmd::cargo::cargo_bin!("reformed-agent"))
             .args([
                 "systems",
                 "agent-card",
@@ -527,7 +527,7 @@ fn e2e_cli_systems_replay_reports_existing_trace() {
     )
     .expect("write replay");
 
-    let mut show = Command::cargo_bin("hermes-agent-ultra").expect("binary exists");
+    let mut show = Command::cargo_bin("reformed-agent").expect("binary exists");
     show.env("HERMES_HOME", dir.path());
     show.args(["systems", "replay", "--json"]);
     let out = show.assert().success().get_output().stdout.clone();
@@ -545,10 +545,10 @@ fn e2e_cli_runs_with_one_mib_main_thread_stack() {
     let output = std::process::Command::new("sh")
         .arg("-c")
         .arg("ulimit -s 1024 && exec \"$0\" version")
-        .arg(env!("CARGO_BIN_EXE_hermes-agent-ultra"))
+        .arg(env!("CARGO_BIN_EXE_reformed-agent"))
         .env("HERMES_HOME", dir.path())
         .output()
-        .expect("run hermes-agent-ultra");
+        .expect("run reformed-agent");
     assert!(
         output.status.success(),
         "status: {:?}\nstderr: {}",
@@ -867,7 +867,7 @@ async fn e2e_cli_memory_setup_previews_and_saves_self_hosted_configuration() {
         }
     });
     let setup = |args: &[&str]| {
-        let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_hermes-agent-ultra"));
+        let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_reformed-agent"));
         child
             .env_clear()
             .env("HOME", home)

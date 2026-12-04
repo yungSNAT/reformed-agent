@@ -10,7 +10,7 @@ import sys
 
 def test_google_meet_imports_without_upstream_hermes_constants(tmp_path, monkeypatch) -> None:
     """Google Meet keeps its own home helper in the Rust-first tree."""
-    hermes_home = tmp_path / ".hermes-ultra"
+    hermes_home = tmp_path / ".reformed-agent"
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
 
     for name in list(sys.modules):

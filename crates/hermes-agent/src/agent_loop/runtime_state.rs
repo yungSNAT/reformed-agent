@@ -121,7 +121,7 @@ fn maybe_nous_401_diagnostic(
         .unwrap_or_else(|| {
             dirs::home_dir()
                 .unwrap_or_else(|| PathBuf::from("."))
-                .join(".hermes-agent-ultra")
+                .join(".reformed-agent")
         })
         .join("auth.json");
 
@@ -423,9 +423,9 @@ impl ReplayRecorder {
             .or_else(|| {
                 std::env::var("HOME")
                     .ok()
-                    .map(|home| PathBuf::from(home).join(".hermes-agent-ultra"))
+                    .map(|home| PathBuf::from(home).join(".reformed-agent"))
             })
-            .unwrap_or_else(|| PathBuf::from(".hermes-agent-ultra"));
+            .unwrap_or_else(|| PathBuf::from(".reformed-agent"));
         let dir = root.join("logs").join("replay");
         if std::fs::create_dir_all(&dir).is_err() {
             return Self {
@@ -801,16 +801,16 @@ fn default_route_learning_home(config: &AgentConfig) -> PathBuf {
         .map(PathBuf::from)
         .or_else(|| std::env::var("HERMES_HOME").ok().map(PathBuf::from))
         .or_else(|| {
-            std::env::var("HERMES_AGENT_ULTRA_HOME")
+            std::env::var("REFORMED_AGENT_HOME")
                 .ok()
                 .map(PathBuf::from)
         })
         .or_else(|| {
             std::env::var("HOME")
                 .ok()
-                .map(|home| PathBuf::from(home).join(".hermes-agent-ultra"))
+                .map(|home| PathBuf::from(home).join(".reformed-agent"))
         })
-        .unwrap_or_else(|| PathBuf::from(".hermes-agent-ultra"))
+        .unwrap_or_else(|| PathBuf::from(".reformed-agent"))
 }
 
 fn route_learning_state_path(config: &AgentConfig) -> PathBuf {

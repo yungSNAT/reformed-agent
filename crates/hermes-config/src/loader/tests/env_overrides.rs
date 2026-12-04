@@ -620,7 +620,7 @@ fn a_variable_that_chooses_what_a_launch_runs_is_never_written() {
         "HERMES_COPILOT_ACP_COMMAND",
         "COPILOT_CLI_PATH",
         "HERMES_COPILOT_ACP_ARGS",
-        "HERMES_ULTRA_BIN",
+        "REFORMED_AGENT_BIN",
         "HERMES_CUA_DRIVER_CMD",
         "PIPER_BINARY",
         "SINGULARITY_BINARY",

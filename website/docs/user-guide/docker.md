@@ -18,14 +18,14 @@ This page covers option 1. The Ultra container stores all user data (config, API
 Build the local Rust image, then create a data directory on the host and start the container interactively to run the setup wizard:
 
 ```sh
-docker build -t hermes-agent-ultra .
-mkdir -p ~/.hermes-agent-ultra
+docker build -t reformed-agent .
+mkdir -p ~/.reformed-agent
 docker run -it --rm \
-  -v ~/.hermes-agent-ultra:/data \
-  hermes-agent-ultra setup
+  -v ~/.reformed-agent:/data \
+  reformed-agent setup
 ```
 
-This drops you into the setup wizard, which will prompt you for your provider credentials and write them under `~/.hermes-agent-ultra`. You only need to do this once. It is highly recommended to set up a chat system for the gateway to work with at this point.
+This drops you into the setup wizard, which will prompt you for your provider credentials and write them under `~/.reformed-agent`. You only need to do this once. It is highly recommended to set up a chat system for the gateway to work with at this point.
 
 ## Running in gateway mode
 
@@ -33,13 +33,13 @@ Once configured, run the container in the background as a persistent gateway (Te
 
 ```sh
 docker run -d \
-  --name hermes-agent-ultra \
+  --name reformed-agent \
   --restart unless-stopped \
   --network host \
-  -v ~/.hermes-agent-ultra:/data \
+  -v ~/.reformed-agent:/data \
   -e HERMES_UID="$(id -u)" \
   -e HERMES_GID="$(id -g)" \
-  hermes-agent-ultra gateway run
+  reformed-agent gateway run
 ```
 
 Port 8642 exposes the gateway's [OpenAI-compatible API server](./features/api-server.md) and health endpoint. It's optional if you only use chat platforms (Telegram, Discord, etc.), but required if you want the dashboard or external tools to reach the gateway.
@@ -48,15 +48,15 @@ Note: the API server is gated on `API_SERVER_ENABLED=true`. To expose it beyond 
 
 ```sh
 docker run -d \
-  --name hermes-agent-ultra \
+  --name reformed-agent \
   --restart unless-stopped \
   --network host \
-  -v ~/.hermes-agent-ultra:/data \
+  -v ~/.reformed-agent:/data \
   -e API_SERVER_ENABLED=true \
   -e API_SERVER_HOST=0.0.0.0 \
   -e API_SERVER_KEY=your_api_key_here \
   -e API_SERVER_CORS_ORIGINS='*' \
-  hermes-agent-ultra gateway run
+  reformed-agent gateway run
 ```
 
 Opening any port on an internet facing machine is a security risk. You should not do it unless you understand the risks.
@@ -68,10 +68,10 @@ Ultra runs the dashboard through the Rust `hermes dashboard` command. Keep the d
 ```sh
 docker run -it --rm \
   --network host \
-  -v ~/.hermes-agent-ultra:/data \
+  -v ~/.reformed-agent:/data \
   -e HERMES_UID="$(id -u)" \
   -e HERMES_GID="$(id -g)" \
-  hermes-agent-ultra dashboard --host 127.0.0.1 --no-open
+  reformed-agent dashboard --host 127.0.0.1 --no-open
 ```
 
 For persistent deployments, run the dashboard as the separate service shown in this repository's `docker-compose.yml`. The compose service shares the same `/data` volume and host network namespace as the gateway, and binds the dashboard to `127.0.0.1` by default.
@@ -88,8 +88,8 @@ To open an interactive chat session against a running data directory:
 
 ```sh
 docker run -it --rm \
-  -v ~/.hermes-agent-ultra:/data \
-  hermes-agent-ultra
+  -v ~/.reformed-agent:/data \
+  reformed-agent
 ```
 
 Or if you have already opened a terminal in your running container, just run:
@@ -100,7 +100,7 @@ hermes
 
 ## Persistent volumes
 
-The `/data` volume is the single source of truth for all Hermes state. It maps to your host's `~/.hermes-agent-ultra/` directory in the examples above and contains:
+The `/data` volume is the single source of truth for all Hermes state. It maps to your host's `~/.reformed-agent/` directory in the examples above and contains:
 
 | Path | Contents |
 |------|----------|
@@ -128,29 +128,29 @@ Instead, the recommended pattern is **one container per profile**, with each con
 ```sh
 # Work profile
 docker run -d \
-  --name hermes-ultra-work \
+  --name reformed-agent-work \
   --restart unless-stopped \
   --network host \
-  -v ~/.hermes-ultra-work:/data \
+  -v ~/.reformed-agent-work:/data \
   -e HERMES_UID="$(id -u)" \
   -e HERMES_GID="$(id -g)" \
-  hermes-agent-ultra gateway run
+  reformed-agent gateway run
 
 # Personal profile
 docker run -d \
-  --name hermes-ultra-personal \
+  --name reformed-agent-personal \
   --restart unless-stopped \
   --network host \
-  -v ~/.hermes-ultra-personal:/data \
+  -v ~/.reformed-agent-personal:/data \
   -e HERMES_UID="$(id -u)" \
   -e HERMES_GID="$(id -g)" \
-  hermes-agent-ultra gateway run
+  reformed-agent gateway run
 ```
 
 Why separate containers over profiles in Docker:
 
 - **Isolation** — each container has its own filesystem, process table, and resource limits. A crash, dependency change, or runaway session in one profile can't affect another.
-- **Independent lifecycle** — upgrade, restart, pause, or roll back each agent separately (`docker restart hermes-ultra-work` leaves `hermes-ultra-personal` untouched).
+- **Independent lifecycle** — upgrade, restart, pause, or roll back each agent separately (`docker restart reformed-agent-work` leaves `reformed-agent-personal` untouched).
 - **Clean port and network separation** — each gateway binds its own host port; there's no risk of cross-talk between chat platforms or API servers.
 - **Simpler mental model** — the container *is* the profile. Backups, migrations, and permissions all follow the bind-mounted directory, with no extra `--profile` flags to remember.
 - **Avoids concurrent-write risk** — the warning above about never running two gateways against the same data directory still applies to profiles within a single container.
@@ -160,24 +160,24 @@ In Docker Compose, this just means declaring one service per profile with distin
 ```yaml
 services:
   hermes-work:
-    image: hermes-agent-ultra
-    container_name: hermes-ultra-work
+    image: reformed-agent
+    container_name: reformed-agent-work
     restart: unless-stopped
     network_mode: host
     volumes:
-      - ~/.hermes-ultra-work:/data
+      - ~/.reformed-agent-work:/data
     environment:
       - HERMES_UID=${HERMES_UID:-10000}
       - HERMES_GID=${HERMES_GID:-10000}
     command: ["gateway", "run"]
 
   hermes-personal:
-    image: hermes-agent-ultra
-    container_name: hermes-ultra-personal
+    image: reformed-agent
+    container_name: reformed-agent-personal
     restart: unless-stopped
     network_mode: host
     volumes:
-      - ~/.hermes-ultra-personal:/data
+      - ~/.reformed-agent-personal:/data
     environment:
       - HERMES_UID=${HERMES_UID:-10000}
       - HERMES_GID=${HERMES_GID:-10000}
@@ -190,10 +190,10 @@ API keys are read from `/data/.env` inside the container. You can also pass envi
 
 ```sh
 docker run -it --rm \
-  -v ~/.hermes-agent-ultra:/data \
+  -v ~/.reformed-agent:/data \
   -e ANTHROPIC_API_KEY="sk-ant-..." \
   -e OPENAI_API_KEY="sk-..." \
-  hermes-agent-ultra
+  reformed-agent
 ```
 
 Direct `-e` flags override values from `.env`. This is useful for CI/CD or secrets-manager integrations where you don't want keys on disk.
@@ -206,26 +206,26 @@ For persistent deployment with both the gateway and dashboard, this repository's
 services:
   gateway:
     build: .
-    image: hermes-agent-ultra
-    container_name: hermes-agent-ultra
+    image: reformed-agent
+    container_name: reformed-agent
     restart: unless-stopped
     network_mode: host
     volumes:
-      - ~/.hermes-agent-ultra:/data
+      - ~/.reformed-agent:/data
     environment:
       - HERMES_UID=${HERMES_UID:-10000}
       - HERMES_GID=${HERMES_GID:-10000}
     command: ["gateway", "run"]
 
   dashboard:
-    image: hermes-agent-ultra
-    container_name: hermes-agent-ultra-dashboard
+    image: reformed-agent
+    container_name: reformed-agent-dashboard
     restart: unless-stopped
     network_mode: host
     depends_on:
       - gateway
     volumes:
-      - ~/.hermes-agent-ultra:/data
+      - ~/.reformed-agent:/data
     environment:
       - HERMES_UID=${HERMES_UID:-10000}
       - HERMES_GID=${HERMES_GID:-10000}
@@ -250,12 +250,12 @@ Set limits in Docker:
 
 ```sh
 docker run -d \
-  --name hermes-agent-ultra \
+  --name reformed-agent \
   --restart unless-stopped \
   --memory=4g --cpus=2 \
   --network host \
-  -v ~/.hermes-agent-ultra:/data \
-  hermes-agent-ultra gateway run
+  -v ~/.reformed-agent:/data \
+  reformed-agent gateway run
 ```
 
 ## What the Dockerfile does
@@ -266,7 +266,7 @@ The Ultra image uses a Rust multi-stage build and a slim Debian runtime. It incl
 - `tini` as PID 1 for signal handling and child reaping.
 - `gosu` for dropping root to the configured runtime UID/GID.
 - `ca-certificates` for HTTPS provider/API calls.
-- MIT license metadata plus `LICENSE` and `NOTICE` under `/usr/share/doc/hermes-agent-ultra`.
+- MIT license metadata plus `LICENSE` and `NOTICE` under `/usr/share/doc/reformed-agent`.
 
 The entrypoint (`/usr/local/bin/hermes-entrypoint`, built from `crates/hermes-entrypoint`) keeps runtime state separated from the immutable Rust image:
 - Resolves `HERMES_HOME` to `/data` by default.
@@ -276,7 +276,7 @@ The entrypoint (`/usr/local/bin/hermes-entrypoint`, built from `crates/hermes-en
 - Drops privileges with `gosu` before running the requested `hermes` command.
 
 :::warning
-Do not override the image entrypoint unless you keep `/usr/local/bin/hermes-entrypoint` in the command chain. The entrypoint drops root privileges to the `hermes` user before gateway state files are created. Starting `hermes gateway run` as root can leave root-owned files in `/data` and break later dashboard or gateway starts.
+Do not override the image entrypoint unless you keep `/usr/local/bin/hermes-entrypoint` in the command chain. The entrypoint drops root privileges to the `hermes` user before gateway state files are created. Starting `reformed-agent gateway run` as root can leave root-owned files in `/data` and break later dashboard or gateway starts.
 :::
 
 ## Upgrading
@@ -284,14 +284,14 @@ Do not override the image entrypoint unless you keep `/usr/local/bin/hermes-entr
 Rebuild or pull the updated image and recreate the container. Your data directory is untouched.
 
 ```sh
-docker build -t hermes-agent-ultra .
-docker rm -f hermes-agent-ultra
+docker build -t reformed-agent .
+docker rm -f reformed-agent
 docker run -d \
-  --name hermes-agent-ultra \
+  --name reformed-agent \
   --restart unless-stopped \
   --network host \
-  -v ~/.hermes-agent-ultra:/data \
-  hermes-agent-ultra gateway run
+  -v ~/.reformed-agent:/data \
+  reformed-agent gateway run
 ```
 
 Or with Docker Compose:
@@ -336,11 +336,11 @@ services:
             - capabilities: [gpu]
 
   hermes:
-    image: hermes-agent-ultra
-    container_name: hermes-agent-ultra
+    image: reformed-agent
+    container_name: reformed-agent
     restart: unless-stopped
     volumes:
-      - ~/.hermes-agent-ultra:/data
+      - ~/.reformed-agent:/data
     networks:
       - hermes-net
     command: ["gateway", "run"]
@@ -350,7 +350,7 @@ networks:
     driver: bridge
 ```
 
-Then in your `~/.hermes-agent-ultra/config.yaml`, use the **container name** as the hostname:
+Then in your `~/.reformed-agent/config.yaml`, use the **container name** as the hostname:
 
 ```yaml
 model:
@@ -375,9 +375,9 @@ If your inference server runs directly on the host (not in Docker), use `host.do
 
 ```sh
 docker run -d \
-  --name hermes-agent-ultra \
-  -v ~/.hermes-agent-ultra:/data \
-  hermes-agent-ultra gateway run
+  --name reformed-agent \
+  -v ~/.reformed-agent:/data \
+  reformed-agent gateway run
 ```
 
 ```yaml
@@ -393,10 +393,10 @@ model:
 
 ```sh
 docker run -d \
-  --name hermes-agent-ultra \
+  --name reformed-agent \
   --network host \
-  -v ~/.hermes-agent-ultra:/data \
-  hermes-agent-ultra gateway run
+  -v ~/.reformed-agent:/data \
+  reformed-agent gateway run
 ```
 
 ```yaml
@@ -416,7 +416,7 @@ model:
 From inside the Hermes container, confirm the inference server is reachable:
 
 ```sh
-docker exec hermes-agent-ultra curl -s http://vllm:8000/v1/models
+docker exec reformed-agent curl -s http://vllm:8000/v1/models
 ```
 
 You should see a JSON response listing your served model. If this fails, check:
@@ -441,7 +441,7 @@ model:
 
 ### Container exits immediately
 
-Check logs: `docker logs hermes-agent-ultra`. Common causes:
+Check logs: `docker logs reformed-agent`. Common causes:
 - Missing or invalid `.env` file — run interactively first to complete setup
 - Port conflicts if running with exposed ports
 
@@ -459,10 +459,10 @@ If you add browser tooling to a custom image, Chromium/Playwright typically need
 
 ```sh
 docker run -d \
-  --name hermes-agent-ultra \
+  --name reformed-agent \
   --shm-size=1g \
-  -v ~/.hermes-agent-ultra:/data \
-  hermes-agent-ultra gateway run
+  -v ~/.reformed-agent:/data \
+  reformed-agent gateway run
 ```
 
 ### Gateway not reconnecting after network issues
@@ -470,13 +470,13 @@ docker run -d \
 The `--restart unless-stopped` flag handles most transient failures. If the gateway is stuck, restart the container:
 
 ```sh
-docker restart hermes-agent-ultra
+docker restart reformed-agent
 ```
 
 ### Checking container health
 
 ```sh
-docker logs --tail 50 hermes-agent-ultra       # Recent logs
-docker run -it --rm hermes-agent-ultra version # Verify version
-docker stats hermes-agent-ultra                # Resource usage
+docker logs --tail 50 reformed-agent       # Recent logs
+docker run -it --rm reformed-agent version # Verify version
+docker stats reformed-agent                # Resource usage
 ```

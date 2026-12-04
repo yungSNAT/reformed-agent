@@ -102,17 +102,22 @@ case "$url" in
     sum="$(printf 'fake-archive\n' | { sha256sum 2>/dev/null || shasum -a 256; } | awk '{print $1}')"
     [ "${HERMES_FAKE_SUMS:-}" = "wrong" ] && sum="0000000000000000000000000000000000000000000000000000000000000000"
     : > "$out"
+    name=reformed-agent
+    [ "${HERMES_FAKE_ARCHIVE:-}" = "legacy" ] && name=hermes
     for os in linux-x86_64 linux-aarch64 linux-arm64 macos-x86_64 macos-aarch64 macos-arm64; do
       if [ "${HERMES_FAKE_SUMS:-}" = "other-names" ]; then
-        printf '%s  hermes-%s.tar.gz.old\n%s  x-hermes-%s.tar.gz\n' "$sum" "$os" "$sum" "$os" >> "$out"
+        printf '%s  reformed-agent-%s.tar.gz.old\n%s  x-reformed-agent-%s.tar.gz\n' "$sum" "$os" "$sum" "$os" >> "$out"
       else
-        printf '%s  hermes-%s.tar.gz\n' "$sum" "$os" >> "$out"
+        printf '%s  %s-%s.tar.gz\n' "$sum" "$name" "$os" >> "$out"
       fi
     done
     ;;
   */SHA256SUMS.sigstore.json) printf '{}\n' > "$out" ;;
   *)
     [ "${HERMES_FAKE_ARCHIVE:-}" = "missing" ] && exit 22
+    case "${HERMES_FAKE_ARCHIVE:-}:$url" in
+      legacy:*/reformed-agent-*.tar.gz) exit 22 ;;
+    esac
     printf 'fake-archive\n' > "$out"
     ;;
 esac
@@ -139,12 +144,14 @@ fi
 mkdir -p "$outdir"
 # An archive that holds no recognised binary.
 [ -n "${HERMES_FAKE_TAR_EMPTY:-}" ] && exit 0
-cat > "$outdir/hermes-agent-ultra" <<'BIN'
+name=reformed-agent
+[ "${HERMES_FAKE_ARCHIVE:-}" = "legacy" ] && name=hermes
+cat > "$outdir/$name" <<'BIN'
 #!/usr/bin/env sh
 printf '%s\n' "$*" >> "${HERMES_FAKE_BIN_LOG:?}"
 exit 0
 BIN
-chmod +x "$outdir/hermes-agent-ultra"
+chmod +x "$outdir/$name"
 "#,
         )
         .expect("write fake tar");
@@ -268,12 +275,11 @@ echo fixture-diagnostic-canary >&2
 bash -c 'sleep 4; : > "$HERMES_SMOKE_LATE_FILE"'
 SENTINEL
 chmod +x "$bin/hermes"
-cp "$bin/hermes" "$bin/hermes-agent-ultra"
-ln -s hermes-agent-ultra "$bin/hermes-ultra"
-echo "Installing hermes-agent-ultra from ${HERMES_RELEASE_BASE_URL}/fixture"
+cp "$bin/hermes" "$bin/reformed-agent"
+echo "Installing reformed-agent from ${HERMES_RELEASE_BASE_URL}/fixture"
 echo "Checksum verified against SHA256SUMS."
 echo "Legacy hermes alias not installed by default"
-echo "Installed to $bin/hermes-agent-ultra"
+echo "Installed to $bin/reformed-agent"
 "#,
     )
     .expect("write staged installer");
@@ -384,11 +390,8 @@ fn default_install_preserves_existing_upstream_hermes_command() {
         text.contains("Legacy hermes alias not installed by default; existing upstream hermes commands are left untouched."),
         "{text}"
     );
-    assert!(fixture.install_dir.join("hermes-agent-ultra").is_file());
-    assert_eq!(
-        fs::read_link(fixture.install_dir.join("hermes-ultra")).expect("primary symlink"),
-        PathBuf::from("hermes-agent-ultra")
-    );
+    assert!(fixture.install_dir.join("reformed-agent").is_file());
+    assert!(!fixture.install_dir.join("reformed-agent").is_symlink());
     assert!(
         fs::symlink_metadata(&upstream_hermes)
             .expect("upstream hermes remains")
@@ -438,7 +441,7 @@ fn assert_refused(fixture: &InstallerFixture, output: &Output, reason: &str) {
     assert!(text.contains(reason), "{text}");
     assert!(!fixture.tar_mark.exists(), "tar ran: {text}");
     assert!(
-        !fixture.install_dir.join("hermes-agent-ultra").exists(),
+        !fixture.install_dir.join("reformed-agent").exists(),
         "{text}"
     );
     assert!(!text.contains("building from source"), "{text}");
@@ -454,6 +457,21 @@ fn archive_is_checked_against_sha256sums_before_extraction() {
     assert!(output.status.success(), "{text}");
     assert!(text.contains("against SHA256SUMS."), "{text}");
     assert!(fixture.tar_mark.exists(), "{text}");
+}
+
+#[test]
+fn verified_earlier_archives_install_under_the_new_command() {
+    let fixture = InstallerFixture::new("earlier-archive");
+    let output = fixture
+        .command()
+        .env("HERMES_FAKE_ARCHIVE", "legacy")
+        .output()
+        .expect("run installer");
+    let text = output_text(&output);
+    assert!(output.status.success(), "{text}");
+    assert!(text.contains("against SHA256SUMS."), "{text}");
+    assert!(fixture.install_dir.join("reformed-agent").is_file());
+    assert!(!fixture.install_dir.join("hermes").exists());
 }
 
 #[test]
@@ -652,7 +670,7 @@ fn required_signature_refuses_a_verified_archive_without_a_binary() {
     assert!(!text.contains("building from source"), "{text}");
     assert!(!cargo_mark.exists(), "{text}");
     assert!(
-        !fixture.install_dir.join("hermes-agent-ultra").exists(),
+        !fixture.install_dir.join("reformed-agent").exists(),
         "{text}"
     );
 }
@@ -664,17 +682,14 @@ fn default_home_is_this_agents_own_not_upstreams() {
     let output = fixture
         .command()
         .env_remove("HERMES_HOME")
-        .env_remove("HERMES_AGENT_ULTRA_HOME")
+        .env_remove("REFORMED_AGENT_HOME")
         .output()
         .expect("run installer");
     let text = output_text(&output);
 
     assert!(output.status.success(), "{text}");
     assert!(
-        fixture
-            .home_dir
-            .join(".hermes-agent-ultra/SOUL.md")
-            .is_file(),
+        fixture.home_dir.join(".reformed-agent/SOUL.md").is_file(),
         "{text}"
     );
     assert!(!fixture.home_dir.join(".hermes").exists(), "{text}");
@@ -687,7 +702,7 @@ fn powershell_installer_enforces_security_and_coexistence_contracts() {
 
     for required in [
         "yungSNAT/reformed-agent",
-        "hermes-windows-x86_64.zip",
+        "reformed-agent-windows-x86_64.zip",
         "SHA256SUMS",
         "[string]$Version",
         "[string]$InstallDir",
@@ -705,9 +720,8 @@ fn powershell_installer_enforces_security_and_coexistence_contracts() {
         "HERMES_REQUIRE_SIGNATURE",
         "cosign",
         "release\\.yml@refs/tags/",
-        ".hermes-agent-ultra",
-        "hermes-agent-ultra.exe",
-        "hermes-ultra.exe",
+        ".reformed-agent",
+        "reformed-agent.exe",
         "Legacy hermes.exe alias not installed by default",
     ] {
         assert!(

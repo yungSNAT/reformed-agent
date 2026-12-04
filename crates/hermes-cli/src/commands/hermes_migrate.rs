@@ -581,7 +581,7 @@ impl<'a> Run<'a> {
         self.report.lines.extend(details);
         if written > 0 {
             self.line(
-                "  Check each job, then start it with `hermes-ultra cron resume <id>`.".into(),
+                "  Check each job, then start it with `reformed-agent cron resume <id>`.".into(),
             );
         }
         Ok(())

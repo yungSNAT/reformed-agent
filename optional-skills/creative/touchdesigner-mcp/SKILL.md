@@ -2,7 +2,7 @@
 name: touchdesigner-mcp
 description: Control and debug TouchDesigner projects through MCP-backed tooling for scene graph edits, operator introspection, timeline automation, and audio-reactive visuals.
 version: 1.0.0
-author: Hermes Agent Ultra
+author: Reformed Agent
 license: MIT
 metadata:
   hermes:

@@ -14,7 +14,7 @@ fn desktop() -> Command {
         "DISPLAY",
         "WAYLAND_DISPLAY",
         "HERMES_HOME",
-        "HERMES_AGENT_ULTRA_HOME",
+        "REFORMED_AGENT_HOME",
     ] {
         command.env_remove(name);
     }
@@ -111,7 +111,7 @@ fn an_implicit_home_linked_into_upstream_is_refused() {
     let user_home = tempfile::tempdir().unwrap();
     let upstream = user_home.path().join(".hermes");
     std::fs::create_dir(&upstream).unwrap();
-    std::os::unix::fs::symlink(&upstream, user_home.path().join(".hermes-agent-ultra")).unwrap();
+    std::os::unix::fs::symlink(&upstream, user_home.path().join(".reformed-agent")).unwrap();
     let (code, log) = launch(&[("HOME", user_home.path().as_os_str())]);
     assert_eq!(code, Some(1), "{log}");
     assert!(log.contains("Refusing to start"), "{log}");

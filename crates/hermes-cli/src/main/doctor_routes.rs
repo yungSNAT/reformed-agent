@@ -127,7 +127,7 @@ async fn run_doctor(
     if config_dir_ok {
         println!("✓");
     } else {
-        println!("✗ (run `hermes-ultra setup`)");
+        println!("✗ (run `reformed-agent setup`)");
     }
     checks.push(serde_json::json!({
         "name": "config_dir",
@@ -141,7 +141,7 @@ async fn run_doctor(
     if config_yaml_ok {
         println!("✓");
     } else {
-        println!("✗ (run `hermes-ultra setup`)");
+        println!("✗ (run `reformed-agent setup`)");
     }
     checks.push(serde_json::json!({
         "name": "config_yaml",
@@ -161,7 +161,7 @@ async fn run_doctor(
     } else if let Some(ref p) = project_env {
         println!("✓ (using fallback {})", p.display());
     } else {
-        println!("✗ (run `hermes-ultra setup`)");
+        println!("✗ (run `reformed-agent setup`)");
     }
     checks.push(serde_json::json!({
         "name": "env_file",
@@ -176,7 +176,7 @@ async fn run_doctor(
     if soul_ok {
         println!("✓");
     } else {
-        println!("✗ (will be created by `hermes-ultra setup` or installer)");
+        println!("✗ (will be created by `reformed-agent setup` or installer)");
     }
     checks.push(serde_json::json!({
         "name": "soul_md",

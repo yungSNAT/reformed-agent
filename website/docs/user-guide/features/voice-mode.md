@@ -14,12 +14,12 @@ If you want a practical setup walkthrough with recommended configurations and re
 
 Before using voice features, make sure you have:
 
-1. **Hermes Agent Ultra installed** — use the [release installer](/docs/getting-started/installation)
-2. **An LLM provider configured** — run `hermes-ultra model` or set your preferred provider credentials in `~/.hermes/.env`
-3. **A working base setup** — run `hermes-ultra` to verify the agent responds to text before enabling voice
+1. **Reformed Agent installed** — use the [release installer](/docs/getting-started/installation)
+2. **An LLM provider configured** — run `reformed-agent model` or set your preferred provider credentials in `~/.hermes/.env`
+3. **A working base setup** — run `reformed-agent` to verify the agent responds to text before enabling voice
 
 :::tip
-The `~/.hermes/` directory and default `config.yaml` are created automatically the first time you run `hermes-ultra`. You only need to create `~/.hermes/.env` manually for API keys.
+The `~/.hermes/` directory and default `config.yaml` are created automatically the first time you run `reformed-agent`. You only need to create `~/.hermes/.env` manually for API keys.
 :::
 
 ## Overview
@@ -34,8 +34,8 @@ The `~/.hermes/` directory and default `config.yaml` are created automatically t
 
 ### Runtime Support
 
-Voice, messaging, and TTS tools ship with Hermes Agent Ultra's Rust runtime.
-Run `hermes-ultra doctor` to verify local audio tools and provider credentials.
+Voice, messaging, and TTS tools ship with Reformed Agent's Rust runtime.
+Run `reformed-agent doctor` to verify local audio tools and provider credentials.
 
 Optional local TTS engines can still have their own project-specific install
 steps, but they are not Hermes app installs.

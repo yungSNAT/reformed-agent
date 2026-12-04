@@ -24,7 +24,7 @@ source with Git and a Rust toolchain.
 **Linux / macOS / WSL2**
 
 ```bash
-cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin hermes-agent-ultra --bin hermes-ultra
+cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin reformed-agent
 ```
 
 **Windows** — use WSL2, then run the Linux command above. Ultra does not ship

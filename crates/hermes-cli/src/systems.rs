@@ -575,7 +575,7 @@ fn build_release_gate_report_for_source_root(source_root: Option<&Path>) -> Rele
             "cargo test -p hermes-mcp".to_string(),
             "cargo test -p hermes-acp".to_string(),
             SECURITY_RELEASE_GATE_COMMAND.to_string(),
-            "cargo run -p hermes-cli --bin hermes-agent-ultra -- systems status --json".to_string(),
+            "cargo run -p hermes-cli --bin reformed-agent -- systems status --json".to_string(),
         ],
     }
 }
@@ -748,7 +748,7 @@ pub fn build_agent_card() -> Value {
             "mcp": {"transport": "stdio", "command": "hermes mcp serve"},
             "acp": {"transport": "stdio", "command": "hermes acp start"},
             "replay": {"command": "/raw trace verify"},
-            "handoff": {"command": "/handoff <platform>", "queue": "~/.hermes-agent-ultra/handoff_requests"},
+            "handoff": {"command": "/handoff <platform>", "queue": "~/.reformed-agent/handoff_requests"},
             "provenance": {"verify": "hermes verify-provenance <artifact>", "rotate": "hermes rotate-provenance-key"}
         },
         "wellKnown": {

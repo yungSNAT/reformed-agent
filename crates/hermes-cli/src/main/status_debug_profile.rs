@@ -1514,7 +1514,7 @@ async fn run_profile(
         }
         "list" => {
             if !profiles_dir.exists() {
-                println!("No profiles directory found. Run `hermes-ultra setup` first.");
+                println!("No profiles directory found. Run `reformed-agent setup` first.");
                 return Ok(());
             }
             let active = read_active_profile_name(&profiles_dir);

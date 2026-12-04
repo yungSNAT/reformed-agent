@@ -613,7 +613,7 @@ fn handle_toolcards_command(app: &mut App, args: &[&str]) -> Result<CommandResul
     let action = args.first().copied().unwrap_or("help");
     let msg = match action {
         "export" => {
-            "Tool-card export is handled by the interactive TUI modal loop. In TUI, run `/toolcards export` to write `~/.hermes-agent-ultra/logs/toolcards-export.txt`.".to_string()
+            "Tool-card export is handled by the interactive TUI modal loop. In TUI, run `/toolcards export` to write `~/.reformed-agent/logs/toolcards-export.txt`.".to_string()
         }
         _ => "Tool-card controls:\n  /toolcards export   Export current tool-card transcript".to_string(),
     };

@@ -10,7 +10,7 @@ fn migrate(root: &std::path::Path, args: &[&str]) -> std::process::Output {
         .env("HOME", root)
         .env("USERPROFILE", root)
         .env("HERMES_HOME", root.join("unused-home"))
-        .env_remove("HERMES_AGENT_ULTRA_HOME")
+        .env_remove("REFORMED_AGENT_HOME")
         .arg("migrate")
         .arg("--from")
         .arg(root.join("hermes"))

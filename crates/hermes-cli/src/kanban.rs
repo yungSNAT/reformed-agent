@@ -538,7 +538,7 @@ fn write_contextlattice_checkpoint(
 ) -> Result<(), String> {
     let url = format!("{}/memory/write", contextlattice_orchestrator_url());
     let payload = json!({
-        "projectName": "hermes-agent-ultra",
+        "projectName": "reformed-agent",
         "fileName": file_name,
         "topicPath": topic_path,
         "content": content,

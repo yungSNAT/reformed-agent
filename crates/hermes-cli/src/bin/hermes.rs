@@ -11,7 +11,7 @@ pub(super) fn candidate_targets() -> Vec<OsString> {
         .ok()
         .and_then(|path| path.canonicalize().ok());
 
-    if let Ok(explicit) = std::env::var("HERMES_ULTRA_BIN") {
+    if let Ok(explicit) = std::env::var("REFORMED_AGENT_BIN") {
         let explicit = explicit.trim();
         if !explicit.is_empty() {
             let explicit_path = PathBuf::from(explicit);
@@ -25,7 +25,7 @@ pub(super) fn candidate_targets() -> Vec<OsString> {
                 })
                 .unwrap_or(false)
             {
-                eprintln!("Ignoring HERMES_ULTRA_BIN because it points back to this wrapper.");
+                eprintln!("Ignoring REFORMED_AGENT_BIN because it points back to this wrapper.");
             } else {
                 out.push(OsString::from(explicit));
             }
@@ -34,7 +34,7 @@ pub(super) fn candidate_targets() -> Vec<OsString> {
 
     if let Ok(current) = std::env::current_exe() {
         if let Some(dir) = current.parent() {
-            let local = dir.join("hermes-agent-ultra");
+            let local = dir.join("reformed-agent");
             if local.exists() {
                 out.push(local.into_os_string());
             }
@@ -42,13 +42,13 @@ pub(super) fn candidate_targets() -> Vec<OsString> {
     }
 
     if let Ok(home) = std::env::var("HOME") {
-        let cargo_bin = PathBuf::from(home).join(".cargo/bin/hermes-agent-ultra");
+        let cargo_bin = PathBuf::from(home).join(".cargo/bin/reformed-agent");
         if cargo_bin.exists() {
             out.push(cargo_bin.into_os_string());
         }
     }
 
-    out.push(OsString::from("hermes-agent-ultra"));
+    out.push(OsString::from("reformed-agent"));
     out
 }
 
@@ -85,7 +85,7 @@ pub(super) fn run() -> ! {
         .map(|target| run_target(target, &args))
         .collect();
     eprintln!(
-        "Failed to launch hermes-agent-ultra. Attempts: {}",
+        "Failed to launch reformed-agent. Attempts: {}",
         launch_errors.join(" ; ")
     );
     exit(1);

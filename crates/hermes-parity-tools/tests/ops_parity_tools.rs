@@ -1623,7 +1623,7 @@ fi
         let expected_target = if custom_target {
             target.to_str().unwrap()
         } else {
-            "/Volumes/wd_black/hermes-agent-ultra/target"
+            "/Volumes/wd_black/reformed-agent/target"
         };
         let log = fs::read_to_string(calls).unwrap();
         let expected: Vec<_> = steps[..steps_run]

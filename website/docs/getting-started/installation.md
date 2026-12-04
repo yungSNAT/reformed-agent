@@ -1,7 +1,7 @@
 ---
 sidebar_position: 2
 title: "Installation"
-description: "Install Hermes Agent Ultra on Linux, macOS, WSL2, or Android via Termux"
+description: "Install Reformed Agent on Linux, macOS, WSL2, or Android via Termux"
 ---
 
 # Installation
@@ -21,15 +21,15 @@ cd reformed-agent
 bash scripts/install.sh
 ```
 
-That installs `hermes-agent-ultra` plus the shorter `hermes-ultra` command.
+That installs `reformed-agent` plus the shorter `reformed-agent` command.
 It does **not** install or overwrite a legacy `hermes` command unless you opt in
 with `INSTALL_LEGACY_ALIAS=true`, so upstream `NousResearch/hermes-agent` and
-Hermes Agent Ultra can coexist on the same machine.
+Reformed Agent can coexist on the same machine.
 
 Run the first setup flow explicitly when you want it:
 
 ```bash
-hermes-ultra setup
+reformed-agent setup
 ```
 
 Or opt into setup during install:
@@ -39,7 +39,7 @@ bash scripts/install.sh --setup
 ```
 
 :::tip Windows users
-Hermes Agent Ultra does not ship the upstream Python PowerShell installer.
+Reformed Agent does not ship the upstream Python PowerShell installer.
 Use WSL2 and run the POSIX installer above from a checkout, or install from
 source with Rust using the Cargo command below.
 :::
@@ -50,8 +50,8 @@ The installer looks for a published GitHub Release binary for your platform
 first. With no release asset available, it builds from source with Cargo, which
 works only when run from a checkout with `cargo` on your PATH. It then:
 
-- installs the canonical `hermes-agent-ultra` binary
-- creates the `hermes-ultra` symlink
+- installs the canonical `reformed-agent` binary
+- creates the `reformed-agent` symlink
 - leaves any existing `hermes` command untouched by default
 - creates `~/.hermes/SOUL.md` on first install
 - runs bounded post-install probes when setup is explicitly requested
@@ -63,9 +63,9 @@ normal user, root, or Termux:
 
 | Installer | Binary location | Primary command | Data directory |
 |---|---|---|---|
-| Per-user (normal) | `~/.local/bin/hermes-agent-ultra` | `~/.local/bin/hermes-ultra` | `~/.hermes/` |
-| Root-mode (installer run as root) | `/usr/local/bin/hermes-agent-ultra` | `/usr/local/bin/hermes-ultra` | `/root/.hermes/` or `$HERMES_HOME` |
-| Termux | `$PREFIX/bin/hermes-agent-ultra` | `$PREFIX/bin/hermes-ultra` | `~/.hermes/` |
+| Per-user (normal) | `~/.local/bin/reformed-agent` | `~/.local/bin/reformed-agent` | `~/.hermes/` |
+| Root-mode (installer run as root) | `/usr/local/bin/reformed-agent` | `/usr/local/bin/reformed-agent` | `/root/.hermes/` or `$HERMES_HOME` |
+| Termux | `$PREFIX/bin/reformed-agent` | `$PREFIX/bin/reformed-agent` | `~/.hermes/` |
 
 Set `HERMES_INSTALL_DIR` or pass `--dir` to choose a different binary
 directory. Set `HERMES_HOME` or pass `--hermes-home` to choose a different data
@@ -77,17 +77,17 @@ Reload your shell and start chatting:
 
 ```bash
 source ~/.bashrc   # or: source ~/.zshrc
-hermes-ultra       # Start chatting!
+reformed-agent       # Start chatting!
 ```
 
 To reconfigure individual settings later, use the dedicated commands:
 
 ```bash
-hermes-ultra model          # Choose your LLM provider and model
-hermes-ultra tools          # Configure which tools are enabled
-hermes-ultra gateway setup  # Set up messaging platforms
-hermes-ultra config set     # Set individual config values
-hermes-ultra setup          # Or run the full setup wizard to configure everything at once
+reformed-agent model          # Choose your LLM provider and model
+reformed-agent tools          # Configure which tools are enabled
+reformed-agent gateway setup  # Set up messaging platforms
+reformed-agent config set     # Set individual config values
+reformed-agent setup          # Or run the full setup wizard to configure everything at once
 ```
 
 ---
@@ -106,11 +106,11 @@ ships:
 
 ```powershell
 $env:AWS_LC_SYS_PREBUILT_NASM = "1"
-cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin hermes-agent-ultra --bin hermes-ultra
+cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin reformed-agent
 ```
 
 :::info
-Hermes Agent Ultra is Rust-first. Do not install the app from PyPI; use the
+Reformed Agent is Rust-first. Do not install the app from PyPI; use the
 installer from a checkout or the Cargo source install.
 :::
 
@@ -126,7 +126,7 @@ If you want to clone the repo and install from source — for contributing,
 running from a specific branch, or auditing the full build — use Cargo:
 
 ```bash
-cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin hermes-agent-ultra --bin hermes-ultra
+cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin reformed-agent
 ```
 
 For contributor workflows, see the [Development Setup](../developer-guide/contributing.md#development-setup) section in the Contributing guide.
@@ -137,9 +137,9 @@ For contributor workflows, see the [Development Setup](../developer-guide/contri
 
 | Problem | Solution |
 |---------|----------|
-| `hermes-ultra: command not found` | Reload your shell (`source ~/.bashrc`) or check PATH |
-| `API key not set` | Run `hermes-ultra model` to configure your provider, or `hermes-ultra config set OPENROUTER_API_KEY your_key` |
+| `reformed-agent: command not found` | Reload your shell (`source ~/.bashrc`) or check PATH |
+| `API key not set` | Run `reformed-agent model` to configure your provider, or `reformed-agent config set OPENROUTER_API_KEY your_key` |
 | Windows MSVC build panics in `aws-lc-sys` | Install NASM, or set `AWS_LC_SYS_PREBUILT_NASM=1` and build again (see [Prerequisites](#prerequisites)) |
-| Missing config after update | Run `hermes-ultra config check` then `hermes-ultra config migrate` |
+| Missing config after update | Run `reformed-agent config check` then `reformed-agent config migrate` |
 
-For more diagnostics, run `hermes-ultra doctor` — it will tell you exactly what's missing and how to fix it.
+For more diagnostics, run `reformed-agent doctor` — it will tell you exactly what's missing and how to fix it.

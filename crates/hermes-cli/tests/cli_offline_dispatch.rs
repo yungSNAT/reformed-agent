@@ -878,8 +878,8 @@ async fn offline_up_explains_linux_service_fallback_and_dry_run() {
         (
             &["up"][..],
             [
-                "use `hermes-ultra gateway start` for foreground runtime",
-                "Use `hermes-ultra logs --follow` for runtime logs.",
+                "use `reformed-agent gateway start` for foreground runtime",
+                "Use `reformed-agent logs --follow` for runtime logs.",
             ],
         ),
     ] {

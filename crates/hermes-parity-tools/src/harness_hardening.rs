@@ -241,8 +241,8 @@ fn replay(coverage: &Py, proof: &Py, queue: &Py, sota: &Py) -> Result<Py, String
     };
     let groups = domains.iter().filter(|domain| domain.is_dict()).map(|domain| {
         let id = text(domain, "id", "unknown");
-        let topic = format!("hermes-agent-ultra/parity/sota/{id}");
-        let query = format!("Hermes Agent Ultra SOTA harness evidence for {id} including fixtures, Rust tests, failures, and queue status");
+        let topic = format!("reformed-agent/parity/sota/{id}");
+        let query = format!("Reformed Agent SOTA harness evidence for {id} including fixtures, Rust tests, failures, and queue status");
         let mut group = Py::dict([
             ("id", id.as_str().into()),
             ("title", text(domain, "title", &id).into()),
@@ -284,9 +284,9 @@ fn replay(coverage: &Py, proof: &Py, queue: &Py, sota: &Py) -> Result<Py, String
     );
     result.set("replay_evidence_groups", Py::List(groups.collect()));
     result.set("contextlattice_checkpoint_template", Py::dict([
-        ("project", "hermes-agent-ultra".into()),
+        ("project", "reformed-agent".into()),
         ("topic", "parity/sota".into()),
-        ("command", "contextlattice_write -p hermes-agent-ultra -t parity/sota -f docs/parity/contextlattice-replay-evidence-index.md --stdin".into()),
+        ("command", "contextlattice_write -p reformed-agent -t parity/sota -f docs/parity/contextlattice-replay-evidence-index.md --stdin".into()),
     ]));
     Ok(result)
 }

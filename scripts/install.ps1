@@ -1,10 +1,10 @@
-# Install Reformed Agent (hermes-agent-ultra) on 64-bit Windows from GitHub Releases.
+# Install Reformed Agent on 64-bit Windows from GitHub Releases.
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [Parameter(Position = 0)]
     [string]$Version = $(if ($env:HERMES_VERSION) { $env:HERMES_VERSION } elseif ($env:VERSION) { $env:VERSION } else { 'latest' }),
     [string]$InstallDir = $(if ($env:HERMES_INSTALL_DIR) { $env:HERMES_INSTALL_DIR } elseif ($env:INSTALL_DIR) { $env:INSTALL_DIR } else { '' }),
-    [string]$HermesHome = $(if ($env:HERMES_HOME) { $env:HERMES_HOME } elseif ($env:HERMES_AGENT_ULTRA_HOME) { $env:HERMES_AGENT_ULTRA_HOME } else { '' }),
+    [string]$HermesHome = $(if ($env:HERMES_HOME) { $env:HERMES_HOME } elseif ($env:REFORMED_AGENT_HOME) { $env:REFORMED_AGENT_HOME } else { '' }),
     [string]$Repo = $(if ($env:REPO) { $env:REPO } else { 'yungSNAT/reformed-agent' }),
     [string]$ReleaseBaseUrl = $(if ($env:HERMES_RELEASE_BASE_URL) { $env:HERMES_RELEASE_BASE_URL } else { '' }),
     [switch]$LegacyAlias,
@@ -17,20 +17,20 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$script:DefaultSoulMd = "You are Hermes Agent, an intelligent AI assistant created by Nous Research. You are helpful, knowledgeable, and direct. You assist users with a wide range of tasks including answering questions, writing and editing code, analyzing information, creative work, and executing actions via your tools. You communicate clearly, admit uncertainty when appropriate, and prioritize being genuinely useful over being verbose unless otherwise directed below. Be targeted and efficient in your exploration and investigations. When the user asks for an actionable task, execute immediately: run the first concrete step with available tools, then continue until completion. Do not stop at intent-only narration such as 'I'll proceed' without performing work."
+$script:DefaultSoulMd = "You are Reformed Agent, an intelligent AI assistant. You are helpful, knowledgeable, and direct. You assist users with a wide range of tasks including answering questions, writing and editing code, analyzing information, creative work, and executing actions via your tools. You communicate clearly, admit uncertainty when appropriate, and prioritize being genuinely useful over being verbose unless otherwise directed below. Be targeted and efficient in your exploration and investigations. When the user asks for an actionable task, execute immediately: run the first concrete step with available tools, then continue until completion. Do not stop at intent-only narration such as 'I'll proceed' without performing work."
 
 function Show-Usage {
     @'
 Usage: scripts/install.ps1 [-Version TAG] [-InstallDir PATH] [-HermesHome PATH] [options]
 
-Install Reformed Agent (hermes-agent-ultra) on Windows (x86_64) from GitHub Releases.
-Downloads hermes-windows-x86_64.zip and verifies SHA256SUMS (plus its cosign signature
+Install Reformed Agent on Windows (x86_64) from GitHub Releases.
+Downloads reformed-agent-windows-x86_64.zip and verifies SHA256SUMS (plus its cosign signature
 when cosign is on PATH) before extracting.
 
 Options:
   -Version TAG           Release tag to install (default: latest)
   -InstallDir PATH       Destination folder (default: %LOCALAPPDATA%\Programs\ReformedAgent)
-  -HermesHome PATH       Hermes home directory for SOUL.md bootstrap (default: ~\.hermes-agent-ultra)
+  -HermesHome PATH       Hermes home directory for SOUL.md bootstrap (default: ~\.reformed-agent)
   -LegacyAlias           Also install legacy hermes.exe alias (default: off)
   -NoModifyPath          Do not add -InstallDir to user PATH
   -Setup                 Run post-install verification probes (doctor, auth status)
@@ -41,7 +41,7 @@ Environment variables:
   REPO                   GitHub repo slug (default: yungSNAT/reformed-agent)
   HERMES_VERSION         Release tag override (same as -Version)
   HERMES_INSTALL_DIR     Destination folder override (same as -InstallDir)
-  HERMES_HOME            Config dir override (default: $HERMES_AGENT_ULTRA_HOME, else ~\.hermes-agent-ultra)
+  HERMES_HOME            Config dir override (default: $REFORMED_AGENT_HOME, else ~\.reformed-agent)
   HERMES_RELEASE_BASE_URL
                          HTTPS folder URL (or loopback HTTP for tests) holding release assets
   HERMES_REQUIRE_SIGNATURE
@@ -199,9 +199,9 @@ function Resolve-LatestTag {
 function Get-ExpectedAssetHash {
     param(
         [Parameter(Mandatory = $true)][string]$SumsPath,
-        [Parameter(Mandatory = $true)][string]$AssetName
+        [Parameter(Mandatory = $true)][string[]]$AssetNames
     )
-    $expected = $null
+    $expected = [System.Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
     $lines = (Get-Content -LiteralPath $SumsPath -Raw) -split "`r?`n"
     foreach ($line in $lines) {
         if ([string]::IsNullOrWhiteSpace($line)) { continue }
@@ -210,17 +210,19 @@ function Get-ExpectedAssetHash {
         }
         $hash = $Matches[1].ToLowerInvariant()
         $name = $Matches[2]
-        if ($name -ceq $AssetName) {
-            if ($null -ne $expected -and $expected -ne $hash) {
-                throw "Refusing to install: conflicting SHA256SUMS entries for $AssetName."
+        if ($name -cin $AssetNames) {
+            if ($expected.ContainsKey($name) -and $expected[$name] -cne $hash) {
+                throw "Refusing to install: conflicting SHA256SUMS entries for $name."
             }
-            $expected = $hash
+            $expected[$name] = $hash
         }
     }
-    if (-not $expected) {
-        throw "Refusing to install: $AssetName is not listed in SHA256SUMS."
+    foreach ($name in $AssetNames) {
+        if ($expected.ContainsKey($name)) {
+            return @{ Name = $name; Hash = $expected[$name] }
+        }
     }
-    return $expected
+    throw "Refusing to install: $($AssetNames[0]) is not listed in SHA256SUMS."
 }
 
 function Get-FileSha256Hex {
@@ -421,7 +423,7 @@ if ($MyInvocation.InvocationName -ne '.') {
     $rawHermesHome = if (-not [string]::IsNullOrWhiteSpace($HermesHome)) {
         $HermesHome
     } else {
-        Join-Path $homeRoot '.hermes-agent-ultra'
+        Join-Path $homeRoot '.reformed-agent'
     }
     $resolvedHermesHome = Resolve-LocalPath -Path $rawHermesHome
     $installLegacy = $LegacyAlias.IsPresent -or (Test-Truthy $env:INSTALL_LEGACY_ALIAS)
@@ -440,7 +442,6 @@ if ($MyInvocation.InvocationName -ne '.') {
         throw "Invalid RUN_SETUP_MODE '$setupMode' (expected auto|always|never)."
     }
 
-    $asset = 'hermes-windows-x86_64.zip'
     $tmp = Join-Path ([IO.Path]::GetTempPath()) ("hermes-install-" + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $tmp | Out-Null
     $savedProtocols = [Net.ServicePointManager]::SecurityProtocol
@@ -458,8 +459,6 @@ if ($MyInvocation.InvocationName -ne '.') {
         }
 
         $sumsPath = Join-Path $tmp 'SHA256SUMS'
-        $zipPath = Join-Path $tmp $asset
-        Write-Output "Installing hermes-agent-ultra from $baseUrl/$asset"
         Invoke-VerifiedDownload -Url "$baseUrl/SHA256SUMS" -OutFile $sumsPath -LoopbackBase $loopbackBase
 
         $cosign = Get-Command cosign -ErrorAction SilentlyContinue
@@ -499,8 +498,14 @@ if ($MyInvocation.InvocationName -ne '.') {
             Write-Output 'cosign not found; checking SHA256SUMS without its signature. Install cosign to verify it.'
         }
 
+        $releaseAsset = Get-ExpectedAssetHash -SumsPath $sumsPath -AssetNames @(
+            'reformed-agent-windows-x86_64.zip', 'hermes-windows-x86_64.zip'
+        )
+        $asset = $releaseAsset.Name
+        $zipPath = Join-Path $tmp $asset
+        $expectedHash = $releaseAsset.Hash
+        Write-Output "Installing reformed-agent from $baseUrl/$asset"
         Invoke-VerifiedDownload -Url "$baseUrl/$asset" -OutFile $zipPath -LoopbackBase $loopbackBase
-        $expectedHash = Get-ExpectedAssetHash -SumsPath $sumsPath -AssetName $asset
         $actualHash = Get-FileSha256Hex -Path $zipPath
         if ($actualHash -cne $expectedHash) {
             throw "Refusing to install: $asset does not match SHA256SUMS (expected $expectedHash, got $actualHash)."
@@ -511,7 +516,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         $stagedExe = Join-Path $tmp 'hermes-staged.exe'
         $archive = [IO.Compression.ZipFile]::OpenRead($zipPath)
         try {
-            $candidates = @('hermes-agent-ultra.exe', 'hermes-ultra.exe', 'hermes.exe')
+            $candidates = @('reformed-agent.exe', 'hermes.exe')
             $entry = $null
             foreach ($candidate in $candidates) {
                 $match = $archive.Entries | Where-Object {
@@ -548,14 +553,14 @@ if ($MyInvocation.InvocationName -ne '.') {
         }
         $versionOut = ($versionRes.Lines -join ' ').Trim()
 
-        $targets = @('hermes-agent-ultra.exe', 'hermes-ultra.exe')
+        $targets = @('reformed-agent.exe')
         if ($installLegacy) {
             $targets += 'hermes.exe'
         } else {
             Write-Output 'Legacy hermes.exe alias not installed by default; existing upstream hermes commands are left untouched.'
         }
         Install-BinariesWithRollback -StagedExe $stagedExe -DestDir $resolvedInstallDir -Targets $targets
-        $canonicalPath = Join-Path $resolvedInstallDir 'hermes-agent-ultra.exe'
+        $canonicalPath = Join-Path $resolvedInstallDir 'reformed-agent.exe'
         Write-Output "Installed to $canonicalPath ($versionOut)"
 
         New-Item -ItemType Directory -Force -Path $resolvedHermesHome | Out-Null
@@ -568,7 +573,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         if ($skipPathUpdate) {
             $onPath = ($env:Path -split ';' | Where-Object { $_.TrimEnd('\', '/') -ieq $resolvedInstallDir.TrimEnd('\', '/') })
             if (-not $onPath) {
-                Write-Output "PATH left unmodified; add $resolvedInstallDir to run hermes-ultra from any terminal."
+                Write-Output "PATH left unmodified; add $resolvedInstallDir to run reformed-agent from any terminal."
             }
         } else {
             Add-ToUserPath -Dir $resolvedInstallDir

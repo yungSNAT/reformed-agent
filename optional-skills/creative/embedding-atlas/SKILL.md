@@ -2,7 +2,7 @@
 name: embedding-atlas
 description: Build and inspect large embedding visualizations with Apple's Embedding Atlas (Python CLI, notebook widget, and npm component modes). Use when users want interactive embedding maps, nearest-neighbor exploration, metadata cross-filtering, or shareable visual analytics on vector datasets.
 version: 1.0.0
-author: Hermes Agent Ultra
+author: Reformed Agent
 license: MIT
 metadata:
   hermes:

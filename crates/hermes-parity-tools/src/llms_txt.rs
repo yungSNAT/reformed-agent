@@ -214,7 +214,7 @@ fn emit_llms_index(docs: &Path, patterns: &Patterns) -> Result<String, String> {
         String::new(),
         "Install from source (no release yet; needs Git and a Rust toolchain): \
          `cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli \
-         --locked --bin hermes-agent-ultra --bin hermes-ultra`  \
+         --locked --bin reformed-agent`  \
          (Linux, macOS, WSL2)"
             .into(),
         String::new(),

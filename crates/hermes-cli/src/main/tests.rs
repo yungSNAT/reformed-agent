@@ -34,7 +34,7 @@ mod tests {
     fn cli_for_temp_state_root(temp_root: &std::path::Path) -> Cli {
         use clap::Parser;
         Cli::parse_from([
-            "hermes-agent-ultra",
+            "reformed-agent",
             "--config-dir",
             temp_root.to_str().expect("utf8 path"),
         ])
@@ -456,10 +456,10 @@ mod tests {
         );
         let enhanced = enhance_zsh_provider_completion(script.to_string());
 
-        assert!(enhanced.contains(":MODEL:_hermes_agent_ultra_model_values"));
-        assert!(enhanced.contains(":PROVIDER:_hermes_agent_ultra_provider_values"));
+        assert!(enhanced.contains(":MODEL:_reformed_agent_model_values"));
+        assert!(enhanced.contains(":PROVIDER:_reformed_agent_provider_values"));
         assert!(enhanced.contains("provider_model -- Provider\\:model identifier"));
-        assert!(enhanced.contains("_hermes_agent_ultra_model_values()"));
+        assert!(enhanced.contains("_reformed_agent_model_values()"));
         assert!(enhanced.contains("model --completion-values"));
         assert!(enhanced.contains("model --completion-providers"));
     }
@@ -509,7 +509,7 @@ mod tests {
             .await
             .expect_err("unknown portal actions must fail before auth side effects");
         assert!(err.to_string().contains("Unknown portal action 'bogus'"));
-        assert!(err.to_string().contains("hermes-ultra portal info"));
+        assert!(err.to_string().contains("reformed-agent portal info"));
     }
 
     #[test]

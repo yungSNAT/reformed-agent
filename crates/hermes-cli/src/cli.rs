@@ -234,7 +234,7 @@ pub enum CliCommand {
     /// Generate shell completion scripts.
     Completion(CompletionArgs),
 
-    /// Uninstall helper (removes this agent's home: ~/.hermes-agent-ultra unless HERMES_HOME is set).
+    /// Uninstall helper (removes this agent's home: ~/.reformed-agent unless HERMES_HOME is set).
     Uninstall(UninstallArgs),
 
     /// Lumio API Gateway login and setup.
@@ -1149,13 +1149,13 @@ pub struct LumioArgs {
 /// Reformed Agent CLI.
 #[derive(Debug, Clone, Parser)]
 #[command(
-    name = "hermes-agent-ultra",
+    name = "reformed-agent",
     display_name = "Reformed Agent",
     version,
     about = "Reformed Agent · Printing press 2.0",
     long_about = "Reformed Agent is an autonomous AI agent that can use tools, execute code, \
                   and interact with various platforms. Start an interactive session with \
-                  `hermes-agent-ultra` (or legacy alias `hermes`) or use subcommands for \
+                  `reformed-agent` (or legacy alias `hermes`) or use subcommands for \
                   specific tasks."
 )]
 pub struct Cli {

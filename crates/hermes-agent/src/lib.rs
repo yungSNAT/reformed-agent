@@ -164,11 +164,11 @@ const MEMORY_HOME_FILES: &[&str] = &[
     "byterover",
 ];
 
-/// With `HOME` unset the plugins used to read `.hermes-agent-ultra` in the
+/// With `HOME` unset the plugins used to read `.reformed-agent` in the
 /// working folder. A notice when that folder holds their data or configs and
 /// is not the memory home, so the data is moved rather than lost from view.
 fn stranded_memory_notice(cwd: &std::path::Path, home: &std::path::Path) -> Option<String> {
-    let local = cwd.join(".hermes-agent-ultra");
+    let local = cwd.join(".reformed-agent");
     let same = |a: &std::path::Path, b: &std::path::Path| {
         a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
     };
@@ -247,16 +247,16 @@ mod stranded_memory_tests {
     fn a_working_folder_holding_memory_data_is_named_once() {
         let tmp = tempfile::tempdir().unwrap();
         let cwd = tmp.path().join("project");
-        let home = tmp.path().join("home/.hermes-agent-ultra");
-        std::fs::create_dir_all(cwd.join(".hermes-agent-ultra")).unwrap();
-        std::fs::write(cwd.join(".hermes-agent-ultra/memory_store.db"), "").unwrap();
+        let home = tmp.path().join("home/.reformed-agent");
+        std::fs::create_dir_all(cwd.join(".reformed-agent")).unwrap();
+        std::fs::write(cwd.join(".reformed-agent/memory_store.db"), "").unwrap();
         let notice = stranded_memory_notice(&cwd, &home).expect("notice");
-        assert!(notice.contains(&cwd.join(".hermes-agent-ultra").display().to_string()));
+        assert!(notice.contains(&cwd.join(".reformed-agent").display().to_string()));
         assert!(notice.contains(&home.display().to_string()));
         assert!(notice.contains("If they are yours, move them there"));
         assert!(notice.contains(&format!(
             "HERMES_HOME={}",
-            cwd.join(".hermes-agent-ultra").display()
+            cwd.join(".reformed-agent").display()
         )));
         assert!(notice.contains("came with a repository you cloned, leave it"));
 
@@ -268,14 +268,14 @@ mod stranded_memory_tests {
     #[test]
     fn byterover_settings_or_data_alone_are_named() {
         let tmp = tempfile::tempdir().unwrap();
-        let home = tmp.path().join("home/.hermes-agent-ultra");
+        let home = tmp.path().join("home/.reformed-agent");
         let settings = tmp.path().join("settings");
-        std::fs::create_dir_all(settings.join(".hermes-agent-ultra")).unwrap();
-        std::fs::write(settings.join(".hermes-agent-ultra/byterover.json"), "{}").unwrap();
+        std::fs::create_dir_all(settings.join(".reformed-agent")).unwrap();
+        std::fs::write(settings.join(".reformed-agent/byterover.json"), "{}").unwrap();
         let data = tmp.path().join("data");
-        std::fs::create_dir_all(data.join(".hermes-agent-ultra/byterover")).unwrap();
+        std::fs::create_dir_all(data.join(".reformed-agent/byterover")).unwrap();
         for cwd in [settings, data] {
-            let local = cwd.join(".hermes-agent-ultra").display().to_string();
+            let local = cwd.join(".reformed-agent").display().to_string();
             let notice = stranded_memory_notice(&cwd, &home).expect("notice");
             assert!(notice.contains(&local), "{notice}");
         }
@@ -285,8 +285,8 @@ mod stranded_memory_tests {
     fn no_notice_without_stranded_data_or_when_the_folder_is_the_home() {
         let tmp = tempfile::tempdir().unwrap();
         let cwd = tmp.path().join("project");
-        let local = cwd.join(".hermes-agent-ultra");
-        let home = tmp.path().join("home/.hermes-agent-ultra");
+        let local = cwd.join(".reformed-agent");
+        let home = tmp.path().join("home/.reformed-agent");
         assert_eq!(stranded_memory_notice(&cwd, &home), None, "no folder");
 
         std::fs::create_dir_all(&local).unwrap();

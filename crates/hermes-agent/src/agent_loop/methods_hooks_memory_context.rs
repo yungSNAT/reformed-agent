@@ -604,12 +604,12 @@ impl AgentLoop {
             .map(PathBuf::from)
             .or_else(|| std::env::var("HERMES_HOME").ok().map(PathBuf::from))
             .or_else(|| {
-                std::env::var("HERMES_AGENT_ULTRA_HOME")
+                std::env::var("REFORMED_AGENT_HOME")
                     .ok()
                     .map(PathBuf::from)
             })
-            .or_else(|| dirs::home_dir().map(|home| home.join(".hermes-agent-ultra")))
-            .unwrap_or_else(|| PathBuf::from(".hermes-agent-ultra"));
+            .or_else(|| dirs::home_dir().map(|home| home.join(".reformed-agent")))
+            .unwrap_or_else(|| PathBuf::from(".reformed-agent"));
         let skill_dir = hermes_home
             .join("skills")
             .join("productivity")

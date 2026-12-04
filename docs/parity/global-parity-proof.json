@@ -278,7 +278,7 @@
   },
   "program": {
     "epic_issue": 19,
-    "project_name": "Hermes Ultra Parity Program",
+    "project_name": "Reformed Agent Parity Program",
     "upstream_ref": "upstream/main",
     "upstream_repo": "NousResearch/hermes-agent"
   },

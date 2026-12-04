@@ -343,7 +343,7 @@ Long-term memory with knowledge graph, entity resolution and multi-strategy retr
 hermes memory setup    # select "hindsight"
 # Or manually (cloud):
 hermes config set memory.provider hindsight
-echo "HINDSIGHT_API_KEY=your-key" >> ~/.hermes-agent-ultra/.env
+echo "HINDSIGHT_API_KEY=your-key" >> ~/.reformed-agent/.env
 ```
 
 Manual local-external configuration:
@@ -356,7 +356,7 @@ Manual local-external configuration:
 }
 ```
 
-**Config:** `$HERMES_HOME/hindsight/config.json` (by default `~/.hermes-agent-ultra/hindsight/config.json`); once the provider is active, `~/.hindsight/config.json` is read when that file is absent.
+**Config:** `$HERMES_HOME/hindsight/config.json` (by default `~/.reformed-agent/hindsight/config.json`); once the provider is active, `~/.hindsight/config.json` is read when that file is absent.
 
 | Key | Default | Description |
 |-----|---------|-------------|

@@ -48,7 +48,7 @@ async fn run_main() {
     if cli.oneshot.is_some() && matches!(effective_command, CliCommand::Resume(_)) {
         eprintln!(
             "Error: `resume` cannot be combined with -z/--oneshot, which starts a fresh session \
-             without the saved history. Run `hermes-ultra resume <id>` in a terminal instead."
+             without the saved history. Run `reformed-agent resume <id>` in a terminal instead."
         );
         std::process::exit(1);
     }
@@ -294,7 +294,7 @@ async fn run_main() {
                 oneshot_auth_model_hint.as_deref(),
             ) {
                 eprintln!(
-                    "Detected OAuth auth failure for provider '{}' in one-shot mode; running `hermes-ultra auth verify {}` and retrying once...",
+                    "Detected OAuth auth failure for provider '{}' in one-shot mode; running `reformed-agent auth verify {}` and retrying once...",
                     provider, provider
                 );
                 if let Err(verify_err) = run_auth(
@@ -337,19 +337,19 @@ async fn run_main() {
                     ) {
                         if !oneshot_oauth_provider_supports_login(&login_provider) {
                             eprintln!(
-                                "OAuth still invalid for provider '{}'. Run `hermes-ultra auth login {}` in a real terminal, then retry.",
+                                "OAuth still invalid for provider '{}'. Run `reformed-agent auth login {}` in a real terminal, then retry.",
                                 login_provider, login_provider
                             );
                         } else if !oneshot_login_prompt_available() {
                             eprintln!(
-                                "OAuth still invalid for provider '{}', but this process is not attached to an interactive terminal. Run `hermes-ultra auth login {}` in a real terminal, then retry.",
+                                "OAuth still invalid for provider '{}', but this process is not attached to an interactive terminal. Run `reformed-agent auth login {}` in a real terminal, then retry.",
                                 login_provider, login_provider
                             );
                         } else {
                             let force_fresh = oneshot_auth_requires_fresh_login(retry_err);
                             let freshness = if force_fresh { "fresh " } else { "" };
                             eprintln!(
-                                "OAuth still invalid for provider '{}'; launching `hermes-ultra auth login {}` for a {}login and retrying once...",
+                                "OAuth still invalid for provider '{}'; launching `reformed-agent auth login {}` for a {}login and retrying once...",
                                 login_provider, login_provider, freshness
                             );
                             if let Err(login_err) = run_oneshot_oauth_login_repair(
@@ -364,7 +364,7 @@ async fn run_main() {
                                     login_provider, login_err
                                 );
                                 eprintln!(
-                                    "Action required: run `hermes-ultra auth login {}` in a real terminal, then retry this command.",
+                                    "Action required: run `reformed-agent auth login {}` in a real terminal, then retry this command.",
                                     login_provider
                                 );
                             } else {

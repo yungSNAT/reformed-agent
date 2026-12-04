@@ -219,7 +219,7 @@ pub fn run_kanban_command(args: &[&str]) -> Result<String, AgentError> {
         "init" => {
             let Some(name) = args.get(1).copied() else {
                 return Ok(
-                    "Usage: kanban init <board-name> [project-path]\nExample: hermes kanban init alpha ~/Documents/Projects/hermes-agent-ultra"
+                    "Usage: kanban init <board-name> [project-path]\nExample: hermes kanban init alpha ~/Documents/Projects/reformed-agent"
                         .to_string(),
                 );
             };

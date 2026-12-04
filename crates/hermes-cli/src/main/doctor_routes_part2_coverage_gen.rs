@@ -283,7 +283,7 @@ async fn deep_doctor_reports_gateway_health_pid_and_replay_integrity() {
         "ps",
         &format!(
             r#"test "$*" = '-p {pid} -o command=' || exit 1
-printf '%s\n' 'hermes-agent-ultra gateway'"#
+printf '%s\n' 'reformed-agent gateway'"#
         ),
     );
     write_fixture(&pid_path, pid.to_string());
@@ -335,7 +335,7 @@ async fn shallow_doctor_snapshots_check_results_and_can_write_a_bundle() {
         return;
     };
     install_shell_fixture("git", "exit 0");
-    install_shell_fixture("hermes-ultra", "exit 0");
+    install_shell_fixture("reformed-agent", "exit 0");
 
     let home = PathBuf::from(std::env::var_os("HERMES_HOME").unwrap());
     let cwd = std::env::current_dir().unwrap();
@@ -386,7 +386,7 @@ async fn shallow_doctor_snapshots_check_results_and_can_write_a_bundle() {
     assert_eq!(install["ok"], false);
     assert_eq!(
         install["on_path"],
-        json!([{"path": cwd.join("bin").join("hermes-ultra").display().to_string(), "shadows": true}])
+        json!([{"path": cwd.join("bin").join("reformed-agent").display().to_string(), "shadows": true}])
     );
     for spec in hermes_provider_runtime::local_backend_specs() {
         let backend = snapshot_check(&first, &format!("local_backend_{}", spec.provider));
@@ -827,11 +827,11 @@ fn elite_gate_override_availability_with_windows_pathext_resolves_and_overrides(
 fn install_check_names_earlier_copies_and_tolerates_odd_path_entries() {
     let sandbox = tempfile::tempdir().unwrap();
     let dir = |name: &str| sandbox.path().join(name);
-    write_executable_fixture(&dir("early").join("hermes-ultra"), "");
-    write_executable_fixture(&dir("run").join("hermes-agent-ultra"), "");
-    write_executable_fixture(&dir("later").join("hermes-ultra"), "");
+    write_executable_fixture(&dir("early").join("reformed-agent"), "");
+    write_executable_fixture(&dir("run").join("reformed-agent"), "");
+    write_executable_fixture(&dir("later").join("reformed-agent"), "");
     let running = dir("run")
-        .join("hermes-agent-ultra")
+        .join("reformed-agent")
         .canonicalize()
         .unwrap();
     let path = std::env::join_paths([
@@ -848,9 +848,9 @@ fn install_check_names_earlier_copies_and_tolerates_odd_path_entries() {
     assert_eq!(
         cli_binaries_on_path(&path, None, &running),
         vec![
-            (dir("early").join("hermes-ultra"), true),
-            (dir("run").join("hermes-agent-ultra"), false),
-            (dir("later").join("hermes-ultra"), false),
+            (dir("early").join("reformed-agent"), true),
+            (dir("run").join("reformed-agent"), false),
+            (dir("later").join("reformed-agent"), false),
         ]
     );
     // Off PATH, every copy on it runs instead when the name is typed.
@@ -859,11 +859,11 @@ fn install_check_names_earlier_copies_and_tolerates_odd_path_entries() {
     assert!(cli_binaries_on_path(std::ffi::OsStr::new(""), None, &running).is_empty());
     // Run under a legacy alias, the copies beside it are the same install.
     write_executable_fixture(&dir("alias").join("hermes"), "");
-    write_executable_fixture(&dir("alias").join("hermes-ultra"), "");
+    write_executable_fixture(&dir("alias").join("reformed-agent"), "");
     let alias = dir("alias").join("hermes").canonicalize().unwrap();
     assert_eq!(
         cli_binaries_on_path(dir("alias").as_os_str(), None, &alias),
-        vec![(dir("alias").join("hermes-ultra"), false)]
+        vec![(dir("alias").join("reformed-agent"), false)]
     );
 }
 
@@ -878,28 +878,28 @@ fn install_check_reads_an_empty_path_entry_as_the_working_directory() {
     {
         return;
     }
-    write_executable_fixture(&std::env::current_dir().unwrap().join("hermes-ultra"), "");
+    write_executable_fixture(&std::env::current_dir().unwrap().join("reformed-agent"), "");
     assert_eq!(
         cli_binaries_on_path(std::ffi::OsStr::new(":"), None, Path::new("/elsewhere")),
-        vec![(PathBuf::from("./hermes-ultra"), true)]
+        vec![(PathBuf::from("./reformed-agent"), true)]
     );
 }
 
 #[test]
 fn install_check_tries_each_pathext_extension() {
     let sandbox = tempfile::tempdir().unwrap();
-    write_executable_fixture(&sandbox.path().join("hermes-ultra.EXE"), "");
-    write_executable_fixture(&sandbox.path().join("hermes-agent-ultra"), "");
+    write_executable_fixture(&sandbox.path().join("reformed-agent.EXE"), "");
+    write_executable_fixture(&sandbox.path().join("reformed-agent"), "");
     // `bad` lacks a leading dot, so it is not an extension.
-    write_executable_fixture(&sandbox.path().join("hermes-ultrabad"), "");
+    write_executable_fixture(&sandbox.path().join("reformed-agentbad"), "");
     assert_eq!(
         cli_binaries_on_path(
             sandbox.path().as_os_str(),
             Some(".COM; .EXE;bad"),
             // Off PATH: a running binary in the PATH directory would vouch for its siblings.
-            &sandbox.path().join("elsewhere").join("hermes-ultra"),
+            &sandbox.path().join("elsewhere").join("reformed-agent"),
         ),
-        vec![(sandbox.path().join("hermes-ultra.EXE"), true)]
+        vec![(sandbox.path().join("reformed-agent.EXE"), true)]
     );
 }
 
@@ -907,11 +907,11 @@ fn install_check_tries_each_pathext_extension() {
 #[test]
 fn install_check_does_not_flag_a_symlink_to_the_running_binary() {
     let sandbox = tempfile::tempdir().unwrap();
-    let real = sandbox.path().join("real").join("hermes-agent-ultra");
+    let real = sandbox.path().join("real").join("reformed-agent");
     write_executable_fixture(&real, "");
     let link_dir = sandbox.path().join("link");
     fs::create_dir(&link_dir).unwrap();
-    std::os::unix::fs::symlink(&real, link_dir.join("hermes-ultra")).unwrap();
+    std::os::unix::fs::symlink(&real, link_dir.join("reformed-agent")).unwrap();
     let path = std::env::join_paths([&link_dir, &real.parent().unwrap().to_path_buf()]).unwrap();
 
     let found = cli_binaries_on_path(&path, None, &real.canonicalize().unwrap());
@@ -924,14 +924,14 @@ fn install_route_reads_the_binary_location() {
     let sandbox = tempfile::tempdir().unwrap();
     let root = sandbox.path().canonicalize().unwrap();
     let home = root.join("home");
-    let exe = |dir: PathBuf| dir.join("hermes-ultra");
+    let exe = |dir: PathBuf| dir.join("reformed-agent");
     write_fixture(&root.join("checkout").join("Cargo.toml"), "");
     // A manifest above every row: only a build under `<checkout>/target` counts.
     write_fixture(&root.join("Cargo.toml"), "");
 
     for (path, cargo_home, route) in [
         (
-            exe(root.join("Cellar/hermes-agent-ultra/1/bin")),
+            exe(root.join("Cellar/reformed-agent/1/bin")),
             None,
             "homebrew",
         ),
@@ -963,7 +963,7 @@ fn install_route_reads_the_binary_location() {
         let got = install_route(&path, Some(&home), cargo_home.as_deref());
         assert_eq!((&path, got), (&path, route));
     }
-    for bare in ["", "hermes-ultra"] {
+    for bare in ["", "reformed-agent"] {
         assert_eq!(install_route(Path::new(bare), None, None), "unknown");
     }
 }
@@ -986,7 +986,7 @@ fn install_route_matches_a_home_spelt_another_way() {
     let home = real.clone();
     let canonical = real.canonicalize().unwrap();
     assert_ne!(home, canonical);
-    let exe = |dir: &str| canonical.join(dir).join("bin").join("hermes-ultra");
+    let exe = |dir: &str| canonical.join(dir).join("bin").join("reformed-agent");
 
     assert_eq!(
         install_route(&exe(".cargo"), Some(&home), None),

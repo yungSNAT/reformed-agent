@@ -7,7 +7,7 @@ sidebar_position: 2
 
 # Windows (WSL2) Guide
 
-Hermes Agent Ultra's supported Windows path is WSL2. This page covers that
+Reformed Agent's supported Windows path is WSL2. This page covers that
 path; native Windows is currently an experimental Rust source-build route
 documented in the [Windows guide](./windows-native.md).
 
@@ -97,7 +97,7 @@ Reopen your WSL terminal. `ps -p 1 -o comm=` should print `systemd`.
 
 The `metadata` mount option above is important — without it, files on `/mnt/c/...` can't store real Linux permission bits, which breaks things like `chmod +x` on scripts under Windows paths.
 
-### Install Hermes Agent Ultra inside WSL
+### Install Reformed Agent inside WSL
 
 This fork has published no release yet, so the installer builds from source and
 must run from a checkout. Once you have a WSL2 shell open with Git and a Rust
@@ -108,7 +108,7 @@ git clone https://github.com/yungSNAT/reformed-agent.git
 cd reformed-agent
 bash scripts/install.sh
 source ~/.bashrc
-hermes-ultra
+reformed-agent
 ```
 
 The installer treats WSL2 as plain Linux — nothing WSL-specific is needed. See [Installation](/docs/getting-started/installation) for the full layout.

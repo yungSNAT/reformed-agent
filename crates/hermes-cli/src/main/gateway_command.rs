@@ -24,7 +24,7 @@ fn run_gateway_ensure(timeout: &str) -> ! {
 fn ensure_verdict(timeout: std::time::Duration) -> (String, i32) {
     let home = hermes_config::hermes_home();
     let mut command = std::process::Command::new(
-        std::env::current_exe().unwrap_or_else(|_| PathBuf::from("hermes-agent-ultra")),
+        std::env::current_exe().unwrap_or_else(|_| PathBuf::from("reformed-agent")),
     );
     command
         .args(["gateway", "run", "--quiet"])
@@ -1144,13 +1144,13 @@ async fn run_up(force: bool, dry_run: bool) -> Result<(), AgentError> {
         println!("Gateway service started.");
     } else {
         println!(
-            "Gateway service start is not available on this platform; use `hermes-ultra gateway start` for foreground runtime."
+            "Gateway service start is not available on this platform; use `reformed-agent gateway start` for foreground runtime."
         );
     }
     if let Some(service_state) = gateway_service_status()? {
         println!("{service_state}");
     }
-    println!("Use `hermes-ultra logs --follow` for runtime logs.");
+    println!("Use `reformed-agent logs --follow` for runtime logs.");
     Ok(())
 }
 

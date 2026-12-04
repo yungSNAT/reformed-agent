@@ -444,10 +444,10 @@ fn hermes_home_dir() -> PathBuf {
     if let Ok(home) = std::env::var("HOME") {
         let trimmed = home.trim();
         if !trimmed.is_empty() {
-            return PathBuf::from(trimmed).join(".hermes-agent-ultra");
+            return PathBuf::from(trimmed).join(".reformed-agent");
         }
     }
-    PathBuf::from(".hermes-agent-ultra")
+    PathBuf::from(".reformed-agent")
 }
 
 /// Stderr for a stdio MCP server: `logs/mcp-stderr.log`, opened for append

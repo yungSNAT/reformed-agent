@@ -22,14 +22,14 @@ Homebrew (macOS and Linux):
 
 ```bash
 test -d "$(brew --repository local/reformed)/Formula" || brew tap-new --no-git local/reformed
-curl -fsSL https://github.com/yungSNAT/reformed-agent/releases/latest/download/hermes-agent-ultra.rb -o "$(brew --repository local/reformed)/Formula/hermes-agent-ultra.rb"
-brew install local/reformed/hermes-agent-ultra
+curl -fsSL https://github.com/yungSNAT/reformed-agent/releases/latest/download/reformed-agent.rb -o "$(brew --repository local/reformed)/Formula/reformed-agent.rb"
+brew install local/reformed/reformed-agent
 ```
 
 From source:
 
 ```bash
-cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin hermes-agent-ultra --bin hermes-ultra
+cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin reformed-agent
 hash -r
 ```
 
@@ -39,7 +39,7 @@ installed by upstream Hermes.
 ## 2) Run Setup Wizard
 
 ```bash
-hermes-ultra setup
+reformed-agent setup
 ```
 
 Recommended wizard flow:
@@ -52,13 +52,13 @@ Recommended wizard flow:
 
 Setup writes config under:
 
-- `~/.hermes-agent-ultra/config.yaml`
-- `~/.hermes-agent-ultra/auth/`
+- `~/.reformed-agent/config.yaml`
+- `~/.reformed-agent/auth/`
 
 ## 3) Start Interactive Session
 
 ```bash
-hermes-ultra
+reformed-agent
 ```
 
 Useful in-session commands:
@@ -72,31 +72,31 @@ Useful in-session commands:
 ## 4) Verify Runtime Health
 
 ```bash
-hermes-ultra doctor --deep --snapshot
+reformed-agent doctor --deep --snapshot
 ```
 
 Optional support bundle:
 
 ```bash
-hermes-ultra doctor --deep --snapshot --bundle
+reformed-agent doctor --deep --snapshot --bundle
 ```
 
 ## 5) Gateway Mode (Optional)
 
 Run the gateway in the foreground. Without chat platforms it serves only cron
-jobs and HTTP webhooks; `hermes-ultra gateway setup` enables platforms.
+jobs and HTTP webhooks; `reformed-agent gateway setup` enables platforms.
 
 ```bash
-hermes-ultra gateway run
+reformed-agent gateway run
 ```
 
 ## 6) Coming from Hermes Agent
 
-Preview what `hermes-ultra migrate` would move from `~/.hermes`, then apply it:
+Preview what `reformed-agent migrate` would move from `~/.hermes`, then apply it:
 
 ```bash
-hermes-ultra migrate
-hermes-ultra migrate --apply
+reformed-agent migrate
+reformed-agent migrate --apply
 ```
 
 See [Migrating from Hermes](./README.md#migrating-from-hermes) for what moves

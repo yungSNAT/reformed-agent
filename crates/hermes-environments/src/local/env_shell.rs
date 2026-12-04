@@ -61,7 +61,7 @@ fn home_dir() -> Option<PathBuf> {
 
 fn hermes_home_dir() -> Option<PathBuf> {
     std::env::var_os("HERMES_HOME")
-        .or_else(|| std::env::var_os("HERMES_AGENT_ULTRA_HOME"))
+        .or_else(|| std::env::var_os("REFORMED_AGENT_HOME"))
         .map(PathBuf::from)
 }
 

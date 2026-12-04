@@ -33,7 +33,7 @@ Set your provider with `hermes model` or by editing `~/.hermes/.env`. See the [E
 **Not natively.** Hermes Agent requires a Unix-like environment. On Windows, install [WSL2](https://learn.microsoft.com/en-us/windows/wsl/install) and run Hermes from inside it. This fork has published no release yet, so installing means building from source; with Git and a Rust toolchain installed in WSL2, run:
 
 ```bash
-cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin hermes-agent-ultra --bin hermes-ultra
+cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin reformed-agent
 ```
 
 ### I run Hermes in WSL2. What's the best way to control my normal Windows Chrome?
@@ -439,13 +439,13 @@ Configure in `~/.hermes/config.yaml` under your gateway's settings. See the [Mes
 **Solution:**
 ```bash
 # Verify the Rust gateway configuration and bundled platform support
-hermes-ultra doctor
+reformed-agent doctor
 
 # Check for port conflicts
 lsof -i :8080
 
 # Verify configuration
-hermes-ultra config show
+reformed-agent config show
 ```
 
 #### WSL: Gateway keeps disconnecting or `hermes gateway start` fails
@@ -753,7 +753,7 @@ Skills with very long descriptions are truncated to 40 characters in the Telegra
 
 1. Install Hermes Agent on the new machine (from source, with Git and a Rust toolchain installed):
    ```bash
-   cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin hermes-agent-ultra --bin hermes-ultra
+   cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin reformed-agent
    ```
 
 2. On the **source machine**, create a full backup:

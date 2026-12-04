@@ -125,7 +125,7 @@ fn looks_like_gateway_process(cmdline: &str) -> bool {
         "hermes_cli.main gateway",
         "hermes_cli/main.py gateway",
         "hermes gateway",
-        "hermes-agent-ultra gateway",
+        "reformed-agent gateway",
         "hermes-gateway",
         "gateway/run.py",
     ];
@@ -225,7 +225,7 @@ fn gateway_pid_terminate(_pid: u32) -> std::io::Result<()> {
 
 #[cfg(target_os = "macos")]
 fn gateway_launchd_label() -> &'static str {
-    "com.hermes_agent_ultra.gateway"
+    "com.reformed_agent.gateway"
 }
 
 #[cfg(target_os = "macos")]

@@ -41,6 +41,5 @@ def test_homebrew_formula_does_not_clobber_upstream_hermes_command():
         encoding="utf-8"
     )
 
-    assert 'bin.install "hermes" => "hermes-agent-ultra"' in formula
-    assert 'bin.install_symlink "hermes-agent-ultra" => "hermes-ultra"' in formula
+    assert 'bin.install "hermes" => "reformed-agent"' in formula
     assert '=> "hermes"' not in formula

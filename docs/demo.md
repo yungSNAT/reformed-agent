@@ -2,7 +2,7 @@
 
 Reformed Agent has published no release yet, so the proof path that works today
 is the source tree one. The release artefact smoke further down is inherited
-from Hermes Agent Ultra and applies once this fork publishes a release.
+from Reformed Agent and applies once this fork publishes a release.
 
 ## Source Tree Confidence Path
 
@@ -32,7 +32,7 @@ with that tag exists there. What it proves when one does:
 - downloads the published `install.sh` from that GitHub release
 - installs the published platform artifact into a temporary `bin` directory
 - fails if the installer falls back to building from source
-- verifies `hermes-agent-ultra` and `hermes-ultra`
+- verifies `reformed-agent` and `reformed-agent`
 - verifies an existing upstream `hermes` command is not clobbered by default
 - checks setup help, auth status, memory status, provider route health,
   systems release/status, and one-true-harness tool registry entries
