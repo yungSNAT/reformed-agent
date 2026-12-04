@@ -23,6 +23,8 @@ use hermes_provider_runtime::{
 };
 use serde_json::Value;
 
+mod tool_wiring;
+
 pub const QUERY_ALLOW_TOOLS_ENV_KEY: &str = "HERMES_QUERY_ALLOW_TOOLS";
 pub const QUERY_DISABLE_TOOLS_ENV_KEY: &str = "HERMES_QUERY_DISABLE_TOOLS";
 pub const RUNTIME_REFORMULATION_PREFIX: &str = "[HERMES_RUNTIME_REFORMULATION] ";
