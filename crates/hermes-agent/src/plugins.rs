@@ -633,7 +633,8 @@ fn load_warning(name: &str, path: &Path, provenance: &Provenance, strict: bool) 
         String::new()
     };
     Some(format!(
-        "Plugin {name} at {}: {}{refused}",
+        "Plugin {} at {}: {}{refused}",
+        plugin_provenance::shown(name),
         path.display(),
         provenance.describe(name, path)
     ))
@@ -650,7 +651,8 @@ fn missing_warnings(record: &LoadedRecord, root: &Path) -> Vec<(std::path::PathB
                 entry: Some(entry),
             };
             let warning = format!(
-                "Plugin {name} recorded at {}: {}",
+                "Plugin {} recorded at {}: {}",
+                plugin_provenance::shown(&name),
                 folder.display(),
                 provenance.describe(&name, &folder)
             );
@@ -691,7 +693,7 @@ fn scan_plugin_root(
             continue;
         }
 
-        match std::fs::read_to_string(&manifest_path) {
+        match plugin_provenance::read_text(&manifest_path) {
             Ok(content) => match serde_yaml::from_str::<PluginManifest>(&content) {
                 Ok(mut manifest) => {
                     // If the manifest doesn't explicitly declare a plugin kind,
@@ -705,7 +707,7 @@ fn scan_plugin_root(
                         .filter(|s| !s.is_empty());
                     if explicit_kind.is_none() {
                         let init_file = path.join("__init__.py");
-                        if let Ok(source_text) = std::fs::read_to_string(&init_file) {
+                        if let Ok(source_text) = plugin_provenance::read_text(&init_file) {
                             let probe = if source_text.len() > 8192 {
                                 &source_text[..source_text.floor_char_boundary(8192)]
                             } else {

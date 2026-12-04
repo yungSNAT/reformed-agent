@@ -118,9 +118,9 @@ fn a_chain_of_links_cannot_lead_out_of_the_plugin_folder() {
     // Discovery never reads the manifest the link leads to.
     let found = crate::plugins::PluginManager::discover_plugins_with_options(&home, None, false);
     assert!(found.iter().all(|found| found.manifest.name != "outside"));
-    assert!(read_manifest(&chain.join("plugin.yaml")).is_err());
+    assert!(read_text(&chain.join("plugin.yaml")).is_err());
     assert_eq!(
-        read_manifest(&notes.join("plugin.yaml")).unwrap(),
+        read_text(&notes.join("plugin.yaml")).unwrap(),
         "name: notes\n"
     );
 }

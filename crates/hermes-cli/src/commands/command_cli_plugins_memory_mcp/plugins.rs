@@ -75,7 +75,7 @@ fn scan_plugin_manifest_root(
         if !manifest_path.exists() {
             continue;
         }
-        let content = match std::fs::read_to_string(&manifest_path) {
+        let content = match hermes_agent::plugin_provenance::read_text(&manifest_path) {
             Ok(content) => content,
             Err(_) => continue,
         };
@@ -144,7 +144,7 @@ fn plugins_named(name: &str) -> Vec<(String, PathBuf)> {
         .collect()
 }
 
-/// A listing line for each recorded plugin whose folder is gone.
+/// A listing line for each recorded plugin whose folder or manifest is gone.
 fn missing_plugin_lines() -> Vec<String> {
     let record = hermes_agent::plugin_provenance::load(&hermes_config::hermes_home());
     let project = hermes_config::env_var_enabled("HERMES_ENABLE_PROJECT_PLUGINS")
@@ -157,19 +157,32 @@ fn missing_plugin_lines() -> Vec<String> {
     roots
         .iter()
         .flatten()
-        .flat_map(|root| hermes_agent::plugin_provenance::missing(&record, root))
-        .map(|(folder, entry)| {
-            let name = entry.name.clone();
-            let provenance = hermes_agent::plugin_provenance::Provenance {
-                state: hermes_agent::plugin_provenance::PluginState::Missing,
-                entry: Some(entry),
-            };
-            format!(
-                "  \u{2022} {} [missing; path={}]\n    provenance: {}",
-                name,
-                folder.display(),
-                provenance.describe(&name, &folder)
-            )
+        .flat_map(|root| {
+            let gone = hermes_agent::plugin_provenance::missing(&record, root)
+                .into_iter()
+                .map(|(folder, entry)| {
+                    let name = entry.name.clone();
+                    let provenance = hermes_agent::plugin_provenance::Provenance {
+                        state: hermes_agent::plugin_provenance::PluginState::Missing,
+                        entry: Some(entry),
+                    };
+                    format!(
+                        "  \u{2022} {} [missing; path={}]\n    provenance: {}",
+                        hermes_agent::plugin_provenance::shown(&name),
+                        folder.display(),
+                        provenance.describe(&name, &folder)
+                    )
+                });
+            let unlisted = hermes_agent::plugin_provenance::manifest_gone(&record, root)
+                .into_iter()
+                .map(|(folder, entry)| {
+                    format!(
+                        "  \u{2022} {} [manifest missing; path={}]\n    provenance: plugin.yaml was recorded and is gone; restore it, or reinstall the plugin",
+                        hermes_agent::plugin_provenance::shown(&entry.name),
+                        folder.display()
+                    )
+                });
+            gone.chain(unlisted).collect::<Vec<_>>()
         })
         .collect()
 }
@@ -199,14 +212,14 @@ fn render_plugin_surface_table(rows: &[PluginSurfaceEntry]) -> String {
         let _ = writeln!(
             out,
             "  • {} v{} [{}; {}; path={}]",
-            row.name,
-            version,
+            hermes_agent::plugin_provenance::shown(&row.name),
+            hermes_agent::plugin_provenance::shown(&version),
             status,
             meta_parts.join(", "),
             path
         );
         if !description.is_empty() {
-            let _ = writeln!(out, "    {}", description);
+            let _ = writeln!(out, "    {}", hermes_agent::plugin_provenance::shown(description));
         }
         let _ = writeln!(
             out,
@@ -616,6 +629,10 @@ async fn stage_plugin(
             return Ok(Err(e));
         }
     }
+    // A tree with a link anywhere cannot be verified, so it is never placed.
+    if let Err(error) = hermes_agent::plugin_provenance::fingerprint(&dir) {
+        return Ok(Err(format!("the fetched tree cannot be verified: {error}")));
+    }
     Ok(Ok(StagedPlugin { folder, dir }))
 }
 
@@ -668,7 +685,7 @@ fn record_plugin_provenance(
 fn print_recorded(target: &Path, entry: &hermes_agent::plugin_provenance::ProvenanceEntry) {
     println!(
         "  Provenance recorded for '{}': {}\n    folder:      {}\n    source:      {}\n    commit:      {}\n    fingerprint: {}",
-        entry.name,
+        hermes_agent::plugin_provenance::shown(&entry.name),
         if entry.local { "local" } else { "verified" },
         target.display(),
         entry.source,
@@ -692,10 +709,28 @@ async fn git_checkout_ref(repo_dir: &std::path::Path, git_ref: &str) -> Result<(
         let err = String::from_utf8_lossy(&fetch.stderr);
         return Err(format!("git fetch origin {}: {}", git_ref, err.trim()));
     }
+    // What the fetch brought is in FETCH_HEAD. Check out that commit by its id:
+    // a name given to `git checkout` can be a file in the tree instead, which
+    // git restores whilst it switches nothing.
+    let found = plugin_git(repo_dir)
+        .arg("-C")
+        .arg(repo_dir)
+        .args(["rev-parse", "--verify", "--end-of-options", "FETCH_HEAD^{commit}"])
+        .output()
+        .await
+        .map_err(|e| e.to_string())?;
+    let commit = String::from_utf8_lossy(&found.stdout).trim().to_string();
+    if !found.status.success() || commit.is_empty() {
+        let err = String::from_utf8_lossy(&found.stderr);
+        return Err(format!(
+            "the ref {git_ref} does not name a commit: {}",
+            err.trim()
+        ));
+    }
     let co = plugin_git(repo_dir)
         .arg("-C")
         .arg(repo_dir)
-        .args(["checkout", git_ref])
+        .args(["checkout", "--detach", &commit, "--"])
         .output()
         .await
         .map_err(|e| e.to_string())?;

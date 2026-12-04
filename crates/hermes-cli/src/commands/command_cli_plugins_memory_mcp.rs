@@ -41,6 +41,8 @@ async fn handle_cli_plugins_with_registry(
                 println!("{line}");
             }
             if action.as_deref() == Some("verify") {
+                let unreadable =
+                    hermes_agent::plugin_provenance::load(&hermes_config::hermes_home()).is_err();
                 let failed = rows
                     .iter()
                     .filter(|row| {
@@ -52,7 +54,8 @@ async fn handle_cli_plugins_with_registry(
                                 hermes_agent::plugin_provenance::PluginState::RecordUnreadable(_)
                             )
                     })
-                    .count();
+                    .count()
+                    .max(usize::from(unreadable));
                 if failed + missing.len() > 0 {
                     return Err(hermes_core::AgentError::Config(format!(
                         "{failed} plugin(s) changed or not checkable and {} missing since they were recorded; see the list above",
@@ -225,9 +228,9 @@ async fn handle_cli_plugins_with_registry(
                 let commit = staged_commit(&staged.dir).await.ok();
                 place_plugin(&staged, &target)?;
                 println!("  ✓ Plugin installed successfully!");
-                println!("    Name:        {}", p_name);
-                println!("    Version:     {}", p_version);
-                println!("    Description: {}", p_desc);
+                println!("    Name:        {}", hermes_agent::plugin_provenance::shown(p_name));
+                println!("    Version:     {}", hermes_agent::plugin_provenance::shown(p_version));
+                println!("    Description: {}", hermes_agent::plugin_provenance::shown(p_desc));
                 println!("    Path:        {}", target.display());
                 record_plugin_provenance(
                     &target,
@@ -310,9 +313,9 @@ async fn handle_cli_plugins_with_registry(
                 let commit = staged_commit(&staged.dir).await.ok();
                 place_plugin(&staged, &target)?;
                 println!("  ✓ Plugin installed successfully!");
-                println!("    Name:        {}", p_name);
-                println!("    Version:     {}", p_version);
-                println!("    Description: {}", p_desc);
+                println!("    Name:        {}", hermes_agent::plugin_provenance::shown(p_name));
+                println!("    Version:     {}", hermes_agent::plugin_provenance::shown(p_version));
+                println!("    Description: {}", hermes_agent::plugin_provenance::shown(p_desc));
                 println!("    Path:        {}", target.display());
                 record_plugin_provenance(
                     &target,
@@ -482,9 +485,11 @@ async fn handle_cli_plugins_with_registry(
                             }
                             (hermes_agent::plugin_provenance::PluginState::Local, _) => {
                                 println!(
-                                    "    Skipped: {}; developed in place: update it yourself, then run `hermes plugins record {} --local`.",
+                                    "    Skipped: {}; developed in place: update it yourself, then {}.",
                                     prior.describe(&dir_name, &path),
-                                    dir_name
+                                    hermes_agent::plugin_provenance::advice(
+                                        "record", " --local", &dir_name, &path
+                                    )
                                 );
                                 continue;
                             }
@@ -678,8 +683,7 @@ async fn handle_cli_plugins_with_registry(
             }
             let manifest_path = target.join("plugin.yaml");
             if manifest_path.exists() {
-                let content = tokio::fs::read_to_string(&manifest_path)
-                    .await
+                let content = hermes_agent::plugin_provenance::read_text(&manifest_path)
                     .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
                 println!("Plugin: {}", plugin_name);
                 println!("Path:   {}", target.display());

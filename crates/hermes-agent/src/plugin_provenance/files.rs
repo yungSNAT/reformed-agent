@@ -10,8 +10,9 @@ const FINGERPRINT_TAG: &[u8] = b"reformed-agent plugin fingerprint v1\0";
 const LITTER: &[&str] = &[".DS_Store", "Thumbs.db", "desktop.ini"];
 
 /// SHA-256 over a plugin folder's entries, independent of creation order,
-/// platform path separators and text line endings. See the plugin docs for
-/// the exact algorithm.
+/// platform path separators and text line endings. A link anywhere in the
+/// tree is an error: what it leads to would not be in the fingerprint. See the
+/// plugin docs for the exact algorithm.
 pub fn fingerprint(plugin_dir: &Path) -> io::Result<String> {
     let mut entries = Vec::new();
     collect(plugin_dir, "", &mut entries)?;
@@ -24,12 +25,34 @@ pub fn fingerprint(plugin_dir: &Path) -> io::Result<String> {
         put(&mut hash, relative.as_bytes());
         match tag {
             b'F' => put(&mut hash, &normalise(std::fs::read(&path)?)),
-            b'L' => put(&mut hash, link_target(&path, &relative)?.as_bytes()),
             b'H' => put(&mut hash, head_commit(&path).as_bytes()),
             _ => {}
         }
     }
     Ok(hex::encode(hash.finalize()))
+}
+
+/// Whether `meta`, read without following links, is a link: a symbolic link,
+/// and on Windows any reparse point, a junction for one.
+pub(super) fn is_link(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const REPARSE_POINT: u32 = 0x400;
+        meta.file_type().is_symlink() || meta.file_attributes() & REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+/// The error for a link at `path`.
+pub(super) fn linked(path: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("{path} is a link; a plugin with a link cannot be verified"),
+    )
 }
 
 type Entry = (String, PathBuf, u8);
@@ -41,26 +64,30 @@ fn collect(dir: &Path, prefix: &str, out: &mut Vec<Entry>) -> io::Result<()> {
             .file_name()
             .into_string()
             .map_err(|_| not_utf8("file name"))?;
-        // Directory entries report links as links: they are never followed.
-        let kind = item.file_type()?;
         let top = prefix.is_empty();
+        let relative = if top {
+            name.clone()
+        } else {
+            format!("{prefix}/{name}")
+        };
+        // An entry's own metadata: a link is a link and is never followed.
+        let meta = item.metadata()?;
+        if is_link(&meta) {
+            return Err(linked(&format!("{relative:?}")));
+        }
+        let kind = meta.file_type();
         if kind.is_file() && (LITTER.contains(&name.as_str()) || (top && name == ".disabled")) {
             continue;
         }
         if top && name == ".git" && kind.is_dir() {
             // Only the commit `HEAD` names: git's own bookkeeping changes on
-            // every fetch, and nothing runs git in a plugin folder.
+            // every fetch, and nothing runs git in a plugin folder. Nothing in
+            // the folder is a link, so reading `HEAD` and its branch stays inside.
+            refuse_links(&item.path(), ".git")?;
             out.push((".git/HEAD".into(), item.path(), b'H'));
             continue;
         }
-        let relative = if top {
-            name
-        } else {
-            format!("{prefix}/{name}")
-        };
-        let tag = if kind.is_symlink() {
-            b'L'
-        } else if kind.is_dir() {
+        let tag = if kind.is_dir() {
             b'D'
         } else if kind.is_file() {
             b'F'
@@ -71,6 +98,22 @@ fn collect(dir: &Path, prefix: &str, out: &mut Vec<Entry>) -> io::Result<()> {
             collect(&item.path(), &relative, out)?;
         }
         out.push((relative, item.path(), tag));
+    }
+    Ok(())
+}
+
+/// An error naming the first link under `dir`, called `prefix` in messages.
+fn refuse_links(dir: &Path, prefix: &str) -> io::Result<()> {
+    for item in std::fs::read_dir(dir)? {
+        let item = item?;
+        let relative = format!("{prefix}/{}", item.file_name().to_string_lossy());
+        let meta = item.metadata()?;
+        if is_link(&meta) {
+            return Err(linked(&format!("{relative:?}")));
+        }
+        if meta.is_dir() {
+            refuse_links(&item.path(), &relative)?;
+        }
     }
     Ok(())
 }
@@ -114,38 +157,6 @@ fn normalise(bytes: Vec<u8>) -> Vec<u8> {
         Ok(text) => text.replace("\r\n", "\n").into_bytes(),
         Err(error) => error.into_bytes(),
     }
-}
-
-/// A link's target, refused when it is absolute or leaves the plugin folder:
-/// what it points at would not be fingerprinted.
-fn link_target(path: &Path, relative: &str) -> io::Result<String> {
-    let target = std::fs::read_link(path)?;
-    let target = target.to_str().ok_or_else(|| not_utf8("link target"))?;
-    let mut depth = relative.matches('/').count();
-    for part in Path::new(target).components() {
-        depth = match part {
-            Component::Normal(_) => depth + 1,
-            Component::CurDir => depth,
-            Component::ParentDir if depth > 0 => depth - 1,
-            _ => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!("link {relative} points outside the plugin"),
-                ))
-            }
-        };
-    }
-    Ok(separators(target))
-}
-
-#[cfg(windows)]
-fn separators(target: &str) -> String {
-    target.replace('\\', "/")
-}
-
-#[cfg(not(windows))]
-fn separators(target: &str) -> String {
-    target.to_string()
 }
 
 fn not_utf8(what: &str) -> io::Error {

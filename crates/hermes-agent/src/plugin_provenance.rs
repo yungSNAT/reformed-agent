@@ -116,7 +116,7 @@ pub struct Provenance {
 
 impl Provenance {
     /// One line for listings and warnings about the plugin called `name`.
-    pub fn describe(&self, name: &str, _folder: &Path) -> String {
+    pub fn describe(&self, name: &str, folder: &Path) -> String {
         let origin = self.entry.as_ref().map_or(String::new(), |entry| {
             let commit = entry
                 .commit
@@ -125,19 +125,22 @@ impl Provenance {
             format!("; from {}{commit}", entry.source)
         });
         let label = self.state.label();
-        let name = command_word(name);
+        let run = |verb: &str, flag: &str| advice(verb, flag, name, folder);
         match &self.state {
             PluginState::Changed => format!(
-                "{label}{origin}; files differ from the record, not loaded; review them, then run `hermes plugins record {name}`"
+                "{label}{origin}; files differ from the record, not loaded; review them, then {}",
+                run("record", "")
             ),
             PluginState::Missing => format!(
-                "{label}{origin}; the recorded folder is gone; reinstall it, or run `hermes plugins remove {name}` to drop its record"
+                "{label}{origin}; the recorded folder is gone; reinstall it, or {} to drop its record",
+                run("remove", "")
             ),
             PluginState::Unrecorded => {
-                format!("{label}; not verified; run `hermes plugins record {name}` to record it")
+                format!("{label}; not verified; {} to record it", run("record", ""))
             }
             PluginState::LocalEdited => format!(
-                "{label}{origin}; files changed since they were recorded; review them, then run `hermes plugins record {name} --local`, or reinstall the plugin"
+                "{label}{origin}; files changed since they were recorded; review them, then {}, or reinstall the plugin",
+                run("record", " --local")
             ),
             PluginState::RecordUnreadable(reason) => format!("{label} ({reason}); not verified"),
             _ => format!("{label}{origin}"),
@@ -145,23 +148,40 @@ impl Provenance {
     }
 }
 
-/// `name` as one shell word: a plain name as it is, anything else quoted with
-/// control characters escaped.
-fn command_word(name: &str) -> String {
-    let plain = !name.is_empty()
+/// Advice to run `hermes plugins <verb><flag>` for the plugin called `name`,
+/// whose folder is `folder`. Text a plugin supplies is never put in a command
+/// line: the name goes in only when it is one plain word, and otherwise the
+/// advice describes the plugin by its folder, quoted as data.
+pub fn advice(verb: &str, flag: &str, name: &str, folder: &Path) -> String {
+    let plain = name
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
         && name
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte));
+            .next()
+            .is_some_and(|byte| !b".-".contains(&byte));
     if plain {
-        name.to_string()
+        format!("run `hermes plugins {verb} {name}{flag}`")
     } else {
-        format!("{name:?}")
+        let folder = shown(&folder.to_string_lossy()).replace('"', "\\\"");
+        format!(
+            "run `hermes plugins {verb} <name>{flag}` for the plugin whose folder is \"{folder}\""
+        )
     }
 }
 
-/// `text` as it can be printed.
+/// `text` as it can be printed: control characters, an escape sequence's
+/// first byte among them, shown as escapes.
 pub fn shown(text: &str) -> String {
-    text.to_string()
+    text.chars()
+        .map(|c| {
+            if c.is_control() {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
 }
 
 /// Whether the [`STRICT_ENV`] setting is on.
@@ -170,25 +190,61 @@ pub fn strict() -> bool {
 }
 
 /// Any value but empty, `0`, `false`, `no` or `off` (in any case) is on, so a
-/// mistyped value errs towards refusing.
+/// mistyped value errs towards refusing; so does one that is not text.
 fn strict_value(value: Option<&std::ffi::OsStr>) -> bool {
-    value
-        .and_then(std::ffi::OsStr::to_str)
-        .is_some_and(|value| {
-            !matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "" | "0" | "false" | "no" | "off"
-            )
-        })
+    let Some(value) = value else {
+        return false;
+    };
+    let Some(text) = value.to_str() else {
+        tracing::warn!("{STRICT_ENV} is set to something that is not text; treating it as on");
+        return true;
+    };
+    !matches!(
+        text.trim().to_ascii_lowercase().as_str(),
+        "" | "0" | "false" | "no" | "off"
+    )
 }
 
-/// Mark the plugin in `plugin_dir` disabled.
+/// Mark the plugin in `plugin_dir` disabled with a new, empty `.disabled`
+/// file. A marker that is already there is removed first, a link included
+/// (the link, not what it leads to), and the plugin folder itself must not be
+/// a link: nothing is written through one.
 pub fn disable(plugin_dir: &Path) -> io::Result<()> {
-    std::fs::write(plugin_dir.join(".disabled"), "")
+    let folder = std::fs::symlink_metadata(plugin_dir)?;
+    if !folder.is_dir() || files::is_link(&folder) {
+        return Err(io::Error::other(format!(
+            "{} is a link or not a folder",
+            plugin_dir.display()
+        )));
+    }
+    let marker = plugin_dir.join(".disabled");
+    match std::fs::symlink_metadata(&marker) {
+        Ok(found) if found.is_dir() => {
+            return Err(io::Error::other(format!(
+                "{} is a folder",
+                marker.display()
+            )))
+        }
+        Ok(_) => std::fs::remove_file(&marker)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&marker)
+        .map(drop)
 }
 
-/// A plugin's manifest text.
-pub fn read_manifest(path: &Path) -> io::Result<String> {
+/// The text of a file in a plugin folder, such as its manifest; a link is
+/// refused, not followed.
+pub fn read_text(path: &Path) -> io::Result<String> {
+    if files::is_link(&std::fs::symlink_metadata(path)?) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{} is a link and is not read", path.display()),
+        ));
+    }
     std::fs::read_to_string(path)
 }
 
@@ -240,7 +296,7 @@ pub fn check(record: &LoadedRecord, plugin_dir: &Path, name: &str) -> Provenance
             entry: moved.map(|(_, entry)| entry.clone()),
         };
     };
-    // Files that cannot be read count as changed.
+    // Files that cannot be read, and a link anywhere, count as changed.
     let matches = fingerprint(plugin_dir).is_ok_and(|found| found == entry.fingerprint);
     let state = match (entry.local, matches) {
         (false, true) => PluginState::Verified,
@@ -266,15 +322,40 @@ pub fn missing(record: &LoadedRecord, root: &Path) -> Vec<(PathBuf, ProvenanceEn
     )
 }
 
-fn gone<'a>(
+/// Recorded plugins whose folder is directly inside `root` and for which `wanted`
+/// holds.
+fn inside<'a>(
     record: &'a ProvenanceRecord,
     root: &Path,
+    wanted: impl Fn(&Path) -> bool + 'a,
 ) -> impl Iterator<Item = (&'a String, &'a ProvenanceEntry)> + 'a {
     let root = PathBuf::from(root_key(root));
     record.plugins.iter().filter(move |(folder, _)| {
         let folder = Path::new(folder.as_str());
-        folder.parent() == Some(root.as_path()) && !folder.exists()
+        folder.parent() == Some(root.as_path()) && wanted(folder)
     })
+}
+
+fn gone<'a>(
+    record: &'a ProvenanceRecord,
+    root: &Path,
+) -> impl Iterator<Item = (&'a String, &'a ProvenanceEntry)> + 'a {
+    inside(record, root, |folder| !folder.exists())
+}
+
+/// Recorded plugins directly inside `root` whose folder is there but whose
+/// manifest is gone: the plugin changed, though discovery no longer sees it.
+pub fn manifest_gone(record: &LoadedRecord, root: &Path) -> Vec<(PathBuf, ProvenanceEntry)> {
+    record.as_ref().map_or_else(
+        |_| Vec::new(),
+        |record| {
+            inside(record, root, |folder| {
+                folder.exists() && !folder.join("plugin.yaml").exists()
+            })
+            .map(|(folder, entry)| (PathBuf::from(folder), entry.clone()))
+            .collect()
+        },
+    )
 }
 
 /// Record a plugin folder's current files. `source` defaults to the folder's
@@ -367,7 +448,10 @@ fn replace_with(
         })
     };
     moved(plugin_dir, &old)?;
+    // Whether the fresh tree is in place, so the way back starts by moving it out.
+    let mut in_place = false;
     let placed = moved(fresh, plugin_dir).and_then(|()| {
+        in_place = true;
         change_record(hermes_dir, |record| {
             record.plugins.insert(key(plugin_dir), entry.clone());
             true
@@ -375,7 +459,12 @@ fn replace_with(
     });
     if let Err(error) = placed {
         // Put the old folder back; its record was never changed.
-        let back = rename(plugin_dir, fresh).and_then(|()| rename(&old, plugin_dir));
+        let back = if in_place {
+            rename(plugin_dir, fresh)
+        } else {
+            Ok(())
+        }
+        .and_then(|()| rename(&old, plugin_dir));
         return Err(match back {
             Ok(()) => error,
             Err(why) => format!(
