@@ -120,9 +120,9 @@ async fn an_entry_carries_what_a_sidebar_shows_and_no_more() {
         page,
         json!({
             "sessions": [
-                {"id": "chat-2", "title": null, "started_at": BASE + 60,
+                {"id": "chat-2", "title": "", "preview": "", "started_at": BASE + 60,
                  "updated_at": BASE + 65, "message_count": 0, "source": "cli"},
-                {"id": "chat-1", "title": "Plan the week", "started_at": BASE,
+                {"id": "chat-1", "title": "Plan the week", "preview": "", "started_at": BASE,
                  "updated_at": BASE + 5, "message_count": 7, "source": "desktop"},
             ],
             "next_offset": null,
@@ -181,10 +181,10 @@ async fn a_damaged_session_is_skipped_and_the_rest_are_listed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_limit_defaults_to_20_and_is_capped_at_100() {
+async fn the_limit_defaults_to_20_and_a_larger_one_is_clamped_to_200() {
     let (mut client, home) = start().await;
     let db = database(home.path());
-    for n in 0..130 {
+    for n in 0..230 {
         db.execute(
             "INSERT INTO sessions (id, created_at, updated_at) VALUES (?1, ?2, ?2)",
             rusqlite::params![format!("s{n:03}"), at(n)],
@@ -194,10 +194,13 @@ async fn the_limit_defaults_to_20_and_is_capped_at_100() {
     let default = result(&mut client, json!({})).await;
     assert_eq!(default["sessions"].as_array().unwrap().len(), 20);
     assert_eq!(default["next_offset"], 20);
-    let big = result(&mut client, json!({"limit": 100_000})).await;
-    assert_eq!(big["sessions"].as_array().unwrap().len(), 100);
-    assert_eq!(big["next_offset"], 100);
-    let rest = result(&mut client, json!({"limit": 100_000, "offset": 100})).await;
+    // The stock picker asks for 200 and is served in full; more is clamped, not refused.
+    for limit in [200, 201, 100_000] {
+        let big = result(&mut client, json!({"limit": limit})).await;
+        assert_eq!(big["sessions"].as_array().unwrap().len(), 200, "{limit}");
+        assert_eq!(big["next_offset"], 200);
+    }
+    let rest = result(&mut client, json!({"limit": 100_000, "offset": 200})).await;
     assert_eq!(rest["sessions"].as_array().unwrap().len(), 30);
     assert_eq!(rest["next_offset"], Value::Null);
 }
@@ -230,7 +233,7 @@ async fn a_limit_or_offset_that_is_not_a_count_is_refused() {
 /// Nothing a session stores besides its listing fields leaves the host: not a message, not the
 /// system prompt, not the model settings, and nothing from the config.
 #[tokio::test(flavor = "multi_thread")]
-async fn no_answer_carries_a_message_body_or_a_secret_written_in_the_config() {
+async fn no_answer_carries_a_secret_written_in_the_config_or_the_store_beyond_the_preview() {
     let user = ["https://user", ":", "PROBEPW", "@example.invalid"].concat();
     let config = format!(
         "model: 'acme:m'\nllm_providers:\n  acme:\n    base_url: {user}/v1\n    \
@@ -240,7 +243,10 @@ async fn no_answer_carries_a_message_body_or_a_secret_written_in_the_config() {
     );
     let (home, mut client, _) = start_home(&config, "ACME_KEY=PROBE-SECRET-env\n").await;
     let store = SessionPersistence::new(home.path());
-    let body = hermes_core::Message::user("PROBE-SECRET-body asks about PROBEPW");
+    let body = hermes_core::Message::user(
+        "  First   words
+of the	chat ",
+    );
     store
         .persist_session(
             "has-secrets",
@@ -260,6 +266,8 @@ async fn no_answer_carries_a_message_body_or_a_secret_written_in_the_config() {
     let page = result(&mut client, json!({})).await;
     assert_eq!(ids(&page), ["has-secrets"]);
     assert_eq!(page["sessions"][0]["message_count"], 1);
+    // The preview is message text: the first user message, its spaces collapsed.
+    assert_eq!(page["sessions"][0]["preview"], "First words of the chat");
     let text = page.to_string();
     assert!(
         !text.contains("PROBE-SECRET") && !text.contains("PROBEPW"),
@@ -280,4 +288,68 @@ async fn a_store_that_cannot_be_read_is_refused_without_saying_why() {
         error(&reply),
         (5000, "the sessions database cannot be read".into())
     );
+}
+
+/// The first user message, cut to a short bound whatever its length, and never a later or
+/// inactive message or another role's.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_preview_is_the_first_user_message_cut_short() {
+    let (mut client, home) = start().await;
+    let store = SessionPersistence::new(home.path());
+    let long = "word ".repeat(100);
+    let messages = [
+        hermes_core::Message::system("SYSTEM-TEXT"),
+        hermes_core::Message::assistant("ASSISTANT-TEXT"),
+        hermes_core::Message::user(long.clone()),
+        hermes_core::Message::user("SECOND-USER-TEXT"),
+    ];
+    store
+        .persist_session("long-one", &messages, None, Some("cli"), None, None)
+        .unwrap();
+    store
+        .persist_session("no-user", &messages[..2], None, Some("cli"), None, None)
+        .unwrap();
+    database(home.path())
+        .execute(
+            "UPDATE sessions SET created_at = ?1 WHERE id = 'no-user'",
+            [at(5)],
+        )
+        .unwrap();
+    let page = result(&mut client, json!({})).await;
+    let preview = |n: usize| page["sessions"][n]["preview"].as_str().unwrap().to_owned();
+    let (first, other) = if page["sessions"][0]["id"] == "long-one" {
+        (0, 1)
+    } else {
+        (1, 0)
+    };
+    assert!(preview(first).len() <= 120 && preview(first).starts_with("word word"));
+    assert!(!preview(first).contains("SECOND") && !preview(first).contains("SYSTEM"));
+    assert_eq!(preview(other), "");
+}
+
+/// What the terminal UI's picker types its answer as: every field present with its type.
+#[derive(serde::Deserialize)]
+#[allow(dead_code)]
+struct SessionListItem {
+    id: String,
+    message_count: u64,
+    preview: String,
+    source: Option<String>,
+    started_at: i64,
+    title: String,
+}
+
+#[derive(serde::Deserialize)]
+struct SessionListResponse {
+    sessions: Vec<SessionListItem>,
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_deserialises_into_the_pickers_types() {
+    let (mut client, home) = start().await;
+    add(home.path(), "one", Some("t"), 0, 3, "cli");
+    add(home.path(), "two", None, 9, 0, "desktop");
+    let page = result(&mut client, json!({"limit": 200})).await;
+    let parsed: SessionListResponse = serde_json::from_value(page).unwrap();
+    assert_eq!(parsed.sessions.len(), 2);
 }

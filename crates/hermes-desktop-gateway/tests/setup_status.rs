@@ -105,3 +105,16 @@ async fn no_answer_carries_a_secret_written_in_the_config() {
         "{answered}"
     );
 }
+
+/// What the terminal UI types its answer as.
+#[derive(serde::Deserialize)]
+struct SetupStatusResponse {
+    provider_configured: bool,
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_deserialises_into_the_clients_type() {
+    let (_home, mut client, _) = start_home("", "").await;
+    let parsed: SetupStatusResponse = serde_json::from_value(status(&mut client).await).unwrap();
+    assert!(!parsed.provider_configured);
+}
