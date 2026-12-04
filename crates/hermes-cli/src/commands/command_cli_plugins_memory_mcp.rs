@@ -97,8 +97,7 @@ async fn handle_cli_plugins_with_registry(
                 println!("Plugin '{}' not found.", plugin_name);
                 return Ok(());
             }
-            let disabled_marker = plugin_dir.join(".disabled");
-            tokio::fs::write(&disabled_marker, "").await.map_err(|e| {
+            hermes_agent::plugin_provenance::disable(&plugin_dir).map_err(|e| {
                 hermes_core::AgentError::Io(format!("Failed to disable plugin: {}", e))
             })?;
             println!("Plugin '{}' disabled.", plugin_name);
@@ -484,13 +483,13 @@ async fn handle_cli_plugins_with_registry(
                             (hermes_agent::plugin_provenance::PluginState::Local, _) => {
                                 println!(
                                     "    Skipped: {}; developed in place: update it yourself, then run `hermes plugins record {} --local`.",
-                                    prior.describe(&dir_name),
+                                    prior.describe(&dir_name, &path),
                                     dir_name
                                 );
                                 continue;
                             }
                             _ => {
-                                println!("    Skipped: {}.", prior.describe(&dir_name));
+                                println!("    Skipped: {}.", prior.describe(&dir_name, &path));
                                 continue;
                             }
                         };
@@ -609,7 +608,7 @@ async fn handle_cli_plugins_with_registry(
                 &target,
                 &name,
             );
-            println!("  Previously: {}", prior.describe(&name));
+            println!("  Previously: {}", prior.describe(&name, &target));
             let previous = prior.entry.map(|entry| entry.source);
             // The checkout's remote names the source; without one the recorded
             // source stays.

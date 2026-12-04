@@ -116,7 +116,7 @@ pub struct Provenance {
 
 impl Provenance {
     /// One line for listings and warnings about the plugin called `name`.
-    pub fn describe(&self, name: &str) -> String {
+    pub fn describe(&self, name: &str, _folder: &Path) -> String {
         let origin = self.entry.as_ref().map_or(String::new(), |entry| {
             let commit = entry
                 .commit
@@ -159,20 +159,37 @@ fn command_word(name: &str) -> String {
     }
 }
 
+/// `text` as it can be printed.
+pub fn shown(text: &str) -> String {
+    text.to_string()
+}
+
 /// Whether the [`STRICT_ENV`] setting is on.
 pub fn strict() -> bool {
-    strict_value(std::env::var(STRICT_ENV).ok().as_deref())
+    strict_value(std::env::var_os(STRICT_ENV).as_deref())
 }
 
 /// Any value but empty, `0`, `false`, `no` or `off` (in any case) is on, so a
 /// mistyped value errs towards refusing.
-fn strict_value(value: Option<&str>) -> bool {
-    value.is_some_and(|value| {
-        !matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "" | "0" | "false" | "no" | "off"
-        )
-    })
+fn strict_value(value: Option<&std::ffi::OsStr>) -> bool {
+    value
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|value| {
+            !matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "" | "0" | "false" | "no" | "off"
+            )
+        })
+}
+
+/// Mark the plugin in `plugin_dir` disabled.
+pub fn disable(plugin_dir: &Path) -> io::Result<()> {
+    std::fs::write(plugin_dir.join(".disabled"), "")
+}
+
+/// A plugin's manifest text.
+pub fn read_manifest(path: &Path) -> io::Result<String> {
+    std::fs::read_to_string(path)
 }
 
 /// Path of the record file for a Hermes home.
@@ -337,8 +354,7 @@ fn replace_with(
     };
     // The marker is outside the fingerprint, so a disabled plugin stays disabled.
     if plugin_dir.join(".disabled").is_file() {
-        std::fs::write(fresh.join(".disabled"), "")
-            .map_err(|error| format!("cannot disable {}: {error}", fresh.display()))?;
+        disable(fresh).map_err(|error| format!("cannot disable {}: {error}", fresh.display()))?;
     }
     let old = fresh.with_extension("old");
     let moved = |from: &Path, to: &Path| {

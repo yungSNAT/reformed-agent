@@ -168,7 +168,7 @@ fn missing_plugin_lines() -> Vec<String> {
                 "  \u{2022} {} [missing; path={}]\n    provenance: {}",
                 name,
                 folder.display(),
-                provenance.describe(&name)
+                provenance.describe(&name, &folder)
             )
         })
         .collect()
@@ -211,7 +211,8 @@ fn render_plugin_surface_table(rows: &[PluginSurfaceEntry]) -> String {
         let _ = writeln!(
             out,
             "    provenance: {}",
-            row.provenance.describe(&row.name)
+            row.provenance
+                .describe(&row.name, row.path.as_deref().unwrap_or(Path::new("")))
         );
     }
     out.trim_end().to_string()
@@ -225,7 +226,7 @@ fn set_plugin_enabled(path: &Path, enable: bool) -> Result<(), AgentError> {
                 .map_err(|e| AgentError::Io(format!("Failed to enable plugin: {}", e)))?;
         }
     } else {
-        std::fs::write(&marker, "")
+        hermes_agent::plugin_provenance::disable(path)
             .map_err(|e| AgentError::Io(format!("Failed to disable plugin: {}", e)))?;
     }
     Ok(())

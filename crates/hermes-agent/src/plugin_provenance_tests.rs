@@ -448,7 +448,7 @@ fn descriptions_name_the_state_source_and_next_command() {
             state,
             entry: entry.cloned(),
         }
-        .describe("p")
+        .describe("p", Path::new("/plugins/p"))
     };
     let local = ProvenanceEntry {
         source: "/home/me/p".into(),
@@ -490,7 +490,7 @@ fn descriptions_name_the_state_source_and_next_command() {
             state: PluginState::Unrecorded,
             entry: None,
         }
-        .describe("Mock fixture\n--local"),
+        .describe("Mock fixture\n--local", Path::new("/plugins/p")),
         "unrecorded; not verified; run `hermes plugins record \"Mock fixture\\n--local\"` to record it"
     );
 

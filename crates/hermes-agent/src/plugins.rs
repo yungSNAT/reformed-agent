@@ -635,7 +635,7 @@ fn load_warning(name: &str, path: &Path, provenance: &Provenance, strict: bool) 
     Some(format!(
         "Plugin {name} at {}: {}{refused}",
         path.display(),
-        provenance.describe(name)
+        provenance.describe(name, path)
     ))
 }
 
@@ -652,7 +652,7 @@ fn missing_warnings(record: &LoadedRecord, root: &Path) -> Vec<(std::path::PathB
             let warning = format!(
                 "Plugin {name} recorded at {}: {}",
                 folder.display(),
-                provenance.describe(&name)
+                provenance.describe(&name, &folder)
             );
             (folder, warning)
         })
