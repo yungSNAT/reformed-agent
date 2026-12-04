@@ -14,7 +14,11 @@ fn graph(edges: &[(&str, &str, bool)]) -> Graph {
             dev: *dev,
         })
         .collect();
-    Graph { crates, edges }
+    Graph {
+        crates,
+        edges,
+        ..Graph::default()
+    }
 }
 
 fn rules(text: &str) -> Rules {
@@ -101,7 +105,7 @@ fn the_rule_file_reports_each_bad_line() {
         problems,
         [
             ".github/crate-layers:1: 'a' comes before the first 'layer' line",
-            ".github/crate-layers:4: 'a' is listed in more than one layer",
+            ".github/crate-layers:4: 'a' is listed twice in layer 'low'",
             ".github/crate-layers:5: an exception needs a '# reason'",
             ".github/crate-layers:6: expected 'allow <crate> -> <dependency> # reason'",
         ]
@@ -165,4 +169,20 @@ fn a_leading_byte_order_mark_is_ignored() {
     let (rules, problems) = parse_rules("\u{feff}layer low\na\n");
     assert!(problems.is_empty(), "{problems:?}");
     assert_eq!(rules.layer_of["a"], 0);
+}
+
+#[test]
+fn a_crate_in_two_layers_is_reported() {
+    let (_, problems) = parse_rules(
+        "layer low
+a
+b
+layer high
+a
+",
+    );
+    assert_eq!(
+        problems,
+        [".github/crate-layers:5: 'a' is listed in more than one layer"]
+    );
 }
