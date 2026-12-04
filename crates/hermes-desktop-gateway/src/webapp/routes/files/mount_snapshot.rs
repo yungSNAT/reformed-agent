@@ -8,7 +8,7 @@ use super::roots::RefusedEntry;
 #[cfg(target_os = "linux")]
 pub(crate) type MountSnapshot = Option<Vec<super::git_mount::MountInfo>>;
 #[cfg(not(target_os = "linux"))]
-pub(crate) type MountSnapshot = ();
+pub(crate) struct MountSnapshot;
 
 /// The mount table, read only when something is refused. `None` when it cannot be read, which
 /// the checks below treat as an alias or overlay.
@@ -22,6 +22,7 @@ pub(crate) fn load_mount_snapshot(refused: &[RefusedEntry]) -> MountSnapshot {
     #[cfg(not(target_os = "linux"))]
     {
         let _ = refused;
+        MountSnapshot
     }
 }
 
