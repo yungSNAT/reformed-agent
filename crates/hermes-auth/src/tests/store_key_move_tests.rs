@@ -114,7 +114,7 @@ fn differing_keys_keep_the_one_that_opens_the_store_where_the_setting_puts_it() 
 }
 
 #[test]
-fn differing_keys_with_nothing_sealed_keep_the_one_the_setting_uses() {
+fn differing_keys_with_nothing_sealed_keep_both_and_use_the_one_the_setting_names() {
     for in_use in [true, false] {
         let dir = tempdir().unwrap();
         let store = dir.path().join("tokens.json");
@@ -123,15 +123,11 @@ fn differing_keys_with_nothing_sealed_keep_the_one_the_setting_uses() {
 
         let resolved = resolve_as(&store, &vault, in_use).unwrap();
 
-        let (kept, source) = if in_use {
-            (key(1), KeySource::CredentialStore)
-        } else {
-            (key(2), KeySource::KeyFile)
-        };
-        assert_eq!(resolved.key, kept);
-        assert_eq!(resolved.notices, [Notice::Conflict(source)]);
-        assert_eq!(key_file(&store).is_some(), !in_use);
-        assert_eq!(vault.value(&entry(&store)).is_some(), in_use);
+        assert_eq!(resolved.key, if in_use { key(1) } else { key(2) });
+        assert_eq!(resolved.notices, [Notice::BothKept]);
+        assert_eq!(key_file(&store), Some(b64(&key(2))));
+        assert_eq!(vault.value(&entry(&store)), Some(b64(&key(1))));
+        assert_eq!(vault.deletes.load(Ordering::SeqCst), 0);
     }
 }
 
@@ -395,4 +391,36 @@ fn differing_keys_and_a_damaged_store_file_keep_both_keys() {
         assert_eq!(vault.value(&entry(&store)), Some(b64(&key(1))));
         assert_eq!(vault.deletes.load(Ordering::SeqCst), 0);
     }
+}
+
+// 9. With nothing sealed, 2 processes can each make a key; neither is removed until one of them
+// opens a sealed store.
+
+#[test]
+fn a_key_made_where_the_credential_store_was_out_of_sight_is_not_lost_to_the_other_process() {
+    let dir = tempdir().unwrap();
+    let store = dir.path().join("tokens.json");
+    let visible = FakeVault::default();
+    let out_of_sight = FakeVault {
+        get_fails: Some("no session"),
+        ..FakeVault::default()
+    };
+
+    let first = resolve_as(&store, &visible, true).unwrap();
+    let second = resolve_as(&store, &out_of_sight, true).unwrap();
+    assert_ne!(first.key, second.key);
+
+    // The first process opens again before the second has sealed anything.
+    let again = resolve_as(&store, &visible, true).unwrap();
+    assert_eq!(again.key, first.key);
+    assert_eq!(again.notices, [Notice::BothKept]);
+    assert_eq!(key_file(&store), Some(b64(&second.key)));
+
+    // The second process seals with the key it holds, and a later open finds the store opens.
+    sealed_store(dir.path(), &second.key);
+    let later = resolve_as(&store, &visible, true).unwrap();
+    assert_eq!(later.key, second.key);
+    assert!(opens(&store, &later.key));
+    assert_eq!(visible.value(&entry(&store)), Some(b64(&second.key)));
+    assert_eq!(key_file(&store), None);
 }

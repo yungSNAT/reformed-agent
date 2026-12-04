@@ -20,6 +20,8 @@ pub(super) struct FakeVault {
     pub(super) forgets: bool,
     /// Holds each read for a moment, to widen a race between 2 openers.
     pub(super) slow: bool,
+    /// Every read waits here until the test lets it go.
+    pub(super) hold: std::sync::atomic::AtomicBool,
     pub(super) gets: AtomicUsize,
     pub(super) sets: AtomicUsize,
     pub(super) deletes: AtomicUsize,
@@ -47,6 +49,9 @@ impl FakeVault {
 impl KeyVault for FakeVault {
     fn get(&self, entry: &str) -> Result<Option<String>, String> {
         self.gets.fetch_add(1, Ordering::SeqCst);
+        while self.hold.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         if self.slow {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }

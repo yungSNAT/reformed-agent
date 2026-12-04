@@ -106,6 +106,42 @@ async fn stores_opened_at_once_share_one_key() {
     }
 }
 
+/// An opener that is dropped leaves its key lookup running on a blocking thread. The store stays
+/// locked until that ends, so a second opener cannot look beside it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancelled_open_keeps_the_store_locked_until_its_key_lookup_ends() {
+    const CHILD: &str = "HERMES_TEST_STORE_KEY_CANCELLED_OPEN";
+    const TEST: &str =
+        "tests::store_key_setting_tests::a_cancelled_open_keeps_the_store_locked_until_its_key_lookup_ends";
+    if !storage_contract_tests::enter_isolated(CHILD, TEST, |_| {}).await {
+        return;
+    }
+    let dir = tempdir().unwrap();
+    let store = dir.path().join("tokens.json");
+    let vault = Arc::new(FakeVault::default());
+    vault.hold.store(true, Ordering::SeqCst);
+    let open = |vault: &Arc<FakeVault>| {
+        let (store, vault) = (store.clone(), vault.clone() as Arc<dyn KeyVault>);
+        tokio::spawn(async move { store_key::load(&store, Some(vault)).await })
+    };
+
+    let first = open(&vault);
+    while vault.gets.load(Ordering::SeqCst) == 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+    first.abort();
+    let second = open(&vault);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let lookups = vault.gets.load(Ordering::SeqCst);
+    vault.hold.store(false, Ordering::SeqCst);
+    let key = second.await.unwrap().unwrap();
+    assert_eq!(
+        lookups, 1,
+        "a second open looked up the key beside the first"
+    );
+    assert_eq!(vault.value(&store_key::entry_name(&store)), Some(b64(&key)));
+}
+
 #[tokio::test]
 async fn a_store_whose_folder_cannot_be_made_is_an_error() {
     let dir = tempdir().unwrap();
@@ -342,7 +378,7 @@ async fn the_setting_turns_a_credential_store_off_and_the_key_follows() {
     assert_eq!(key_file(&new), Some(b64(&created)));
     assert_eq!(vault.value(&store_key::entry_name(&new)), None);
 
-    set(Some("maybe"));
+    set(Some("Opaque7Value"));
     let other = dir.path().join("other").join("tokens.json");
     let (gets, deletes) = (
         vault.gets.load(Ordering::SeqCst),
@@ -352,7 +388,8 @@ async fn the_setting_turns_a_credential_store_off_and_the_key_follows() {
         .await
         .expect_err("an unknown setting was used")
         .to_string();
-    assert!(err.contains(SETTING) && err.contains("maybe"), "{err}");
+    assert!(err.contains(SETTING) && err.contains("on or off"), "{err}");
+    assert!(!err.to_lowercase().contains("opaque7value"), "{err}");
     assert_eq!(key_file(&other), None);
     assert_eq!(vault.gets.load(Ordering::SeqCst), gets);
     assert_eq!(vault.deletes.load(Ordering::SeqCst), deletes);
