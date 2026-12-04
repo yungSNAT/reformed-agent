@@ -77,7 +77,7 @@ executable, 54,922,475 in 1,946 files a WhatsApp bridge (Node modules; Node itse
 its desktop window is part of what it ships. The Reformed Agent archive holds 1 executable. The comparison is between what each
 ships, not between equal feature sets.
 
-### Method
+### How the gateway comparison was measured
 
 - Machine: a GitHub codespace with 4 cores and 16 GiB, running Ubuntu 24.04.5, Linux 6.8.0-1070-azure, on an AMD
   EPYC 9V74, as an unprivileged user. Superuser access was used only to install libraries and to drop the page cache.
