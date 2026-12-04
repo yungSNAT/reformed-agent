@@ -30,12 +30,13 @@ fn plugin_provenance_is_recorded_listed_and_enforced() {
             // The source given to git is the one recorded: rebuilt from its
             // parts, and refused when it holds a password or token.
             "    source:      https://github.com/example/coverage-case.git",
-            "  \u{2717} Not installed: the source is refused: it holds a password or token; leave it out and use a git credential helper or an SSH key.",
+            "  \u{2717} Not installed: the source is refused: it holds a user name, password or token; leave it out and use a git credential helper or an SSH key.",
             // Update refuses what is not recorded and unchanged, and fetches
             // only the recorded source.
             "    source:      https://github.com/example/coverage-pinned.git",
             "Skipped: changed; from https://github.com/example/coverage-pinned.git; files differ from the record",
-            "provenance: verified; from https://github.com/example/coverage-pinned.git @ aaaaaaaa",
+            "provenance: verified; from https://github.com/example/coverage-pinned.git",
+            "Skipped: recorded from the files on disk, with no commit, so an update would replace what you reviewed; reinstall it from its source to take upstream's version.",
             "Skipped: unrecorded; not verified; run `hermes plugins record coverage-fresh` to record it.",
             // Re-pinning says when the source changes.
             "  Source changed from https://github.com/example/elsewhere.git to https://github.com/example/coverage-remote.git",
@@ -44,7 +45,7 @@ fn plugin_provenance_is_recorded_listed_and_enforced() {
             // A remote outside the plain grammar, or holding a token, is not
             // recorded.
             "  The checkout's remote is not recorded (the source is refused: give https://host/path, ssh://[user@]host[:port]/path, [user@]host:path or an absolute folder path, using letters, digits and . _ - ~ / only); recording the folder as the source.",
-            "  The checkout's remote is not recorded (the source is refused: it holds a password or token; leave it out and use a git credential helper or an SSH key); recording the folder as the source.",
+            "  The checkout's remote is not recorded (the source is refused: it holds a user name, password or token; leave it out and use a git credential helper or an SSH key); recording the folder as the source.",
             "Plugin 'coverage-removed' removed.",
             "  Dropped the provenance record of 1 missing plugin(s) named 'coverage-removed'.",
             // An unreadable record is reported, kept, and never replaced.
@@ -124,7 +125,8 @@ async fn exercise_provenance(root: &Path, home: &Path) {
     fs::write(dev.join("hook.py"), "edited()\n").unwrap();
     make("coverage-plain", "coverage-plain", false);
 
-    // Update skips a changed checkout and records the ones it replaces.
+    // Update skips a changed checkout, and a plugin recorded from its files
+    // (it has no commit), whose reviewed files a fresh clone would replace.
     let pinned = make("coverage-pinned", "coverage-pinned", true);
     plugins("record", Some("coverage-pinned")).await.unwrap();
     fs::write(pinned.join("hook.py"), "added()\n").unwrap();
@@ -132,7 +134,7 @@ async fn exercise_provenance(root: &Path, home: &Path) {
     assert!(pinned.join("hook.py").exists());
     plugins("record", Some("coverage-pinned")).await.unwrap();
     plugins("update", Some("coverage-pinned")).await.unwrap();
-    assert!(!pinned.join("hook.py").exists());
+    assert!(pinned.join("hook.py").exists());
 
     // Update never records a plugin nobody recorded.
     let fresh = make("coverage-fresh", "coverage-fresh", true);
