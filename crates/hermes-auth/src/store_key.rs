@@ -138,8 +138,8 @@ pub(crate) enum Notice {
     MoveFailed(String),
     /// The key is in the key file, but its old credential-store entry could not be removed.
     EntryKept(String),
-    /// The 2 places hold different keys and the store file cannot be read to tell which one
-    /// opens it, so both stay.
+    /// The 2 places hold different keys and no sealed store file shows which one opens it (it is
+    /// absent, empty or damaged), so both stay.
     BothKept,
 }
 
@@ -183,11 +183,16 @@ pub(crate) async fn load(
     tokio::fs::create_dir_all(parent)
         .await
         .map_err(|e| AgentError::Io(e.to_string()))?;
-    let _lock = lock_store_file(store).await?;
+    let lock = lock_store_file(store).await?;
     let store = store.to_path_buf();
-    let resolved = tokio::task::spawn_blocking(move || resolve(&store, vault.as_deref(), in_use))
-        .await
-        .map_err(|e| AgentError::Io(e.to_string()))??;
+    // The lock goes with the lookup: if this future is dropped, the lookup still runs to its end,
+    // and nothing else may open the store until it has.
+    let resolved = tokio::task::spawn_blocking(move || {
+        let _lock = lock;
+        resolve(&store, vault.as_deref(), in_use)
+    })
+    .await
+    .map_err(|e| AgentError::Io(e.to_string()))??;
     report(&resolved.notices, &FALLBACK_REPORTED);
     Ok(resolved.key)
 }
@@ -200,9 +205,8 @@ fn credential_store_on(on_by_default: bool) -> Result<bool, AgentError> {
         "" => Ok(on_by_default),
         "1" | "true" | "yes" | "on" => Ok(true),
         "0" | "false" | "no" | "off" => Ok(false),
-        other => Err(AgentError::Config(format!(
-            "{CREDENTIAL_STORE_ENV} must be on or off (1, true, yes, on, 0, false, no or off), \
-             not '{other}'"
+        _ => Err(AgentError::Config(format!(
+            "{CREDENTIAL_STORE_ENV} must be on or off (1, true, yes, on, 0, false, no or off)"
         ))),
     }
 }
@@ -237,7 +241,7 @@ pub(crate) fn report(notices: &[Notice], fallback_reported: &AtomicBool) {
                 "the token store key is in its key file, but its old credential store entry could not be removed"
             ),
             Notice::BothKept => tracing::warn!(
-                "the credential store and the key file hold different token store keys, and the token store file cannot be read to tell which opens it; both were kept"
+                "the credential store and the key file hold different token store keys, and no sealed token store file shows which opens it; both were kept"
             ),
             Notice::Conflict(source) => tracing::warn!(
                 opened_with = ?source,
@@ -339,12 +343,14 @@ pub(crate) fn resolve_with(
             return Ok(ResolvedKey { key, notices });
         }
         (Some(stored), Some(file)) if stored != file => {
-            if damaged_store(store) {
+            // Another process may seal with either key before this one does, so only a sealed
+            // store that opens with one of them lets the other go.
+            let Some(envelope) = sealed_envelope(store)? else {
                 notices.push(Notice::BothKept);
                 let key = if in_use { stored } else { file };
                 return Ok(ResolvedKey { key, notices });
-            }
-            let (key, source) = places.pick_opening_key(store, stored, file)?;
+            };
+            let (key, source) = places.pick_opening_key(store, &envelope, stored, file)?;
             notices.push(Notice::Conflict(source));
             key
         }
@@ -416,24 +422,17 @@ impl Places<'_> {
         }
     }
 
-    /// With 2 different keys, the one that opens the sealed store. With nothing sealed to test
-    /// them on, the one in the place the setting uses.
+    /// With 2 different keys, the one that opens the sealed store.
     fn pick_opening_key(
         &self,
         store: &Path,
+        envelope: &TokenStoreEnvelope,
         stored: StoreKey,
         file: StoreKey,
     ) -> Result<(StoreKey, KeySource), AgentError> {
-        let Some(envelope) = sealed_envelope(store)? else {
-            return Ok(if self.in_use {
-                (stored, KeySource::CredentialStore)
-            } else {
-                (file, KeySource::KeyFile)
-            });
-        };
-        if decrypt_token_cache(&stored, &envelope).is_ok() {
+        if decrypt_token_cache(&stored, envelope).is_ok() {
             Ok((stored, KeySource::CredentialStore))
-        } else if decrypt_token_cache(&file, &envelope).is_ok() {
+        } else if decrypt_token_cache(&file, envelope).is_ok() {
             Ok((file, KeySource::KeyFile))
         } else {
             let (store, key_path) = (store.display(), self.key_path.display());
@@ -503,14 +502,6 @@ fn refuse_if_sealed(store: &Path, key_path: &Path, cause: &str) -> Result<(), Ag
         store.display(),
         key_path.display()
     )))
-}
-
-/// A store file that has content but is not a sealed envelope: it cannot say which key opens it.
-/// One that cannot be read at all is left to the caller's own read to report.
-fn damaged_store(store: &Path) -> bool {
-    std::fs::read_to_string(store).is_ok_and(|raw| {
-        !raw.trim().is_empty() && serde_json::from_str::<TokenStoreEnvelope>(&raw).is_err()
-    })
 }
 
 fn sealed_envelope(store: &Path) -> Result<Option<TokenStoreEnvelope>, AgentError> {
