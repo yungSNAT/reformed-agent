@@ -171,14 +171,13 @@ async fn a_retried_submission_gets_its_receipt_and_runs_once() {
 #[tokio::test]
 async fn a_prompt_the_store_cannot_record_is_refused() {
     let home = tempfile::tempdir().unwrap();
-    let chat = gateway(home.path(), CLOSED);
+    let (_model, api) = silent_model();
+    let chat = gateway(home.path(), &api);
     let (conn, mut events) = canonical(1);
     let session = create(&chat, &conn).await;
-    sql(
-        home.path(),
-        "CREATE TRIGGER refuse BEFORE INSERT ON desktop_admissions \
-         BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
-    );
+    let refuse = "CREATE TRIGGER refuse BEFORE INSERT ON desktop_admissions \
+                  BEGIN SELECT RAISE(ABORT, 'disk full'); END;";
+    sql(home.path(), refuse);
     let refused = submit(&chat, &conn, &session, "U1", "s-1")
         .await
         .unwrap_err();
@@ -190,6 +189,19 @@ async fn a_prompt_the_store_cannot_record_is_refused() {
     sql(home.path(), "DROP TRIGGER refuse;");
     let taken = submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
     assert_eq!(taken["status"], "started", "{taken}");
+
+    // Behind the running turn, too, a prompt that cannot be recorded is not queued.
+    sql(home.path(), refuse);
+    let refused = submit(&chat, &conn, &session, "U2", "s-2")
+        .await
+        .unwrap_err();
+    assert_eq!(refused.0, 5001, "{}", refused.1);
+    sql(home.path(), "DROP TRIGGER refuse;");
+    let queued = submit(&chat, &conn, &session, "U2", "s-2").await.unwrap();
+    assert_eq!(
+        (&queued["status"], &queued["sequence"]),
+        (&json!("queued"), &json!(2))
+    );
 }
 
 /// A queued prompt whose start cannot be written is not run: its client gets an error, it is

@@ -183,13 +183,11 @@ impl Admissions {
     /// settled ones are pruned, and the `queued` and `unknown` ones come back in each
     /// session's order.
     pub(super) fn recover(&self) -> Result<Vec<Row>, String> {
+        let unknown = "UPDATE desktop_admissions SET status = 'unknown',
+                updated_at = CAST(strftime('%s', 'now') AS INTEGER)
+            WHERE status = 'started'";
         self.with(|db| {
-            db.execute(
-                "UPDATE desktop_admissions SET status = 'unknown',
-                    updated_at = CAST(strftime('%s', 'now') AS INTEGER)
-                 WHERE status = 'started'",
-                [],
-            )?;
+            db.execute(unknown, [])?;
             db.execute(PRUNE, params![KEEP_SECONDS, KEEP_RECEIPTS])?;
             let mut rows = db.prepare(&format!(
                 "{COLUMNS} WHERE status IN ('queued', 'unknown') ORDER BY session_id, sequence"
