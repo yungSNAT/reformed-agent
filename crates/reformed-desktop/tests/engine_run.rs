@@ -215,10 +215,13 @@ fn the_token_arrives_on_standard_input_and_nowhere_else() {
         .collect();
     for line in env.lines() {
         let name = line.split('=').next().unwrap().to_uppercase();
-        // Windows keeps a few pseudo-variables such as `=C:` for drive folders, and an
-        // instrumented stand-in sets one of its own.
+        // The system adds a few of its own: `=C:` drive folders on Windows, `__CF_...` on
+        // macOS, and an instrumented stand-in sets `__LLVM_PROFILE...`.
         assert!(
-            name.is_empty() || name.starts_with("__LLVM_PROFILE") || allowed.contains(&name),
+            name.is_empty()
+                || name.starts_with('=')
+                || name.starts_with("__")
+                || allowed.contains(&name),
             "unexpected variable {line}"
         );
     }
