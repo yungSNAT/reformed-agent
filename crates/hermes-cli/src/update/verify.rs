@@ -31,8 +31,7 @@ pub(super) async fn run(
     }
 }
 
-/// Runs `cosign verify-blob` with the identity and issuer `scripts/install.sh` uses. Its
-/// inputs go in a fresh folder only this user can open.
+/// Runs `cosign verify-blob` with the identity and issuer `scripts/install.sh` uses.
 pub(super) async fn signature(
     cosign: &Path,
     limit: Duration,
@@ -40,18 +39,7 @@ pub(super) async fn signature(
     bundle: &[u8],
     tag: &str,
 ) -> Result<(), AgentError> {
-    let mut private = tempfile::Builder::new();
-    #[cfg(unix)]
-    private.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
-    let work = private
-        .prefix("hermes-update-")
-        .tempdir()
-        .map_err(|e| AgentError::Io(e.to_string()))?;
-    let sums_path = work.path().join("SHA256SUMS");
-    let bundle_path = work.path().join("SHA256SUMS.sigstore.json");
-    std::fs::write(&sums_path, sums)
-        .and_then(|()| std::fs::write(&bundle_path, bundle))
-        .map_err(|e| AgentError::Io(e.to_string()))?;
+    let (_work, sums_path, bundle_path) = write_inputs(sums, bundle)?;
     let identity = format!(
         "^https://github\\.com/{}/\\.github/workflows/release\\.yml@refs/tags/{}$",
         regex_escape(DEFAULT_REPO),
@@ -84,6 +72,26 @@ pub(super) async fn signature(
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     )))
+}
+
+/// Writes cosign's inputs into a fresh folder only this user can open.
+fn write_inputs(
+    sums: &[u8],
+    bundle: &[u8],
+) -> Result<(tempfile::TempDir, PathBuf, PathBuf), AgentError> {
+    let mut private = tempfile::Builder::new();
+    #[cfg(unix)]
+    private.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    let work = private
+        .prefix("hermes-update-")
+        .tempdir()
+        .map_err(|e| AgentError::Io(e.to_string()))?;
+    let sums_path = work.path().join("SHA256SUMS");
+    let bundle_path = work.path().join("SHA256SUMS.sigstore.json");
+    std::fs::write(&sums_path, sums)
+        .and_then(|()| std::fs::write(&bundle_path, bundle))
+        .map_err(|e| AgentError::Io(e.to_string()))?;
+    Ok((work, sums_path, bundle_path))
 }
 
 /// Escapes as `regex_escape` in `scripts/install.sh` does, so cosign gets the same pattern.

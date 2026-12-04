@@ -121,6 +121,10 @@ async fn reports_version(binary: &Path, version: &str, limit: Duration) -> Resul
     }
 }
 
+fn unchanged(exe: &Path, what: impl std::fmt::Display) -> AgentError {
+    refused(format!("{what}; {} is unchanged", exe.display()))
+}
+
 /// Puts the verified `archive`'s binary at `exe` and returns where the old one is kept.
 /// Every refusal leaves `exe` as it was. The old binary is hard-linked to
 /// `<exe>.previous` (replacing an earlier rollback copy) only once the new one has run.
@@ -131,69 +135,100 @@ pub(super) async fn replace(
     limit: Duration,
     rename: fn(&Path, &Path) -> std::io::Result<()>,
 ) -> Result<PathBuf, AgentError> {
-    let dir = exe.parent().unwrap_or(Path::new("."));
-    let unchanged = |what: String| refused(format!("{what}; {} is unchanged", exe.display()));
+    let previous = rollback_path(exe)?;
+    // A process started from the old binary may reach this after another update has
+    // replaced it; linking the new binary as the rollback copy would lose the old one.
+    reports_version(exe, from, limit).await.map_err(|e| {
+        let what = format!("is no longer the v{from} binary that is running (it {e})");
+        unchanged(
+            exe,
+            format!(
+                "{} {what}; another update may have replaced it",
+                exe.display()
+            ),
+        )
+    })?;
+    let staged = stage(exe, archive)?;
+    reports_version(&staged, to, limit)
+        .await
+        .map_err(|e| unchanged(exe, format!("the new binary {e}")))?;
+    swap(exe, &staged, &previous, rename)?;
+    Ok(previous)
+}
+
+/// `<exe>.previous`, refusing a symbolic link there.
+fn rollback_path(exe: &Path) -> Result<PathBuf, AgentError> {
     let mut previous = exe.as_os_str().to_owned();
     previous.push(".previous");
     let previous = PathBuf::from(previous);
     if std::fs::symlink_metadata(&previous).is_ok_and(|meta| meta.file_type().is_symlink()) {
-        return Err(unchanged(format!(
-            "{} is a symbolic link; remove it so the rollback copy can go there",
-            previous.display()
-        )));
+        return Err(unchanged(
+            exe,
+            format!(
+                "{} is a symbolic link; remove it so the rollback copy can go there",
+                previous.display()
+            ),
+        ));
     }
-    // A process started from the old binary may reach this after another update has
-    // replaced it; linking the new binary as the rollback copy would lose the old one.
-    reports_version(exe, from, limit).await.map_err(|e| {
-        unchanged(format!(
-            "{} is no longer the v{from} binary that is running (it {e}); another update \
-             may have replaced it",
-            exe.display()
-        ))
-    })?;
+    Ok(previous)
+}
 
-    let io = |e: std::io::Error| unchanged(format!("could not stage the new binary ({e})"));
+fn not_staged(exe: &Path) -> impl Fn(std::io::Error) -> AgentError + '_ {
+    move |e| unchanged(exe, format!("could not stage the new binary ({e})"))
+}
+
+/// Writes the new binary into a fresh file beside `exe`, with `exe`'s permissions less
+/// any set-ID and group or world write bits, synced and closed so it can run.
+fn stage(exe: &Path, archive: &[u8]) -> Result<tempfile::TempPath, AgentError> {
+    let dir = exe.parent().unwrap_or(Path::new("."));
     let mut staging = tempfile::Builder::new()
         .prefix(".hermes-update-")
         .tempfile_in(dir)
-        .map_err(io)?;
+        .map_err(not_staged(exe))?;
     extract_binary(archive, staging.as_file_mut())?;
-    let mut permissions = std::fs::metadata(exe).map_err(io)?.permissions();
+    let mut permissions = std::fs::metadata(exe)
+        .map_err(not_staged(exe))?
+        .permissions();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        // No set-user-ID, set-group-ID or group and world write bits on a download.
         permissions.set_mode(permissions.mode() & 0o755);
     }
-    staging.as_file().set_permissions(permissions).map_err(io)?;
-    staging.as_file().sync_all().map_err(io)?;
+    let file = staging.as_file();
+    file.set_permissions(permissions)
+        .and_then(|()| file.sync_all())
+        .map_err(not_staged(exe))?;
     // Closed before it runs: an executable still open for writing cannot start.
-    let staged = staging.into_temp_path();
-    reports_version(&staged, to, limit)
-        .await
-        .map_err(|e| unchanged(format!("the new binary {e}")))?;
+    Ok(staging.into_temp_path())
+}
 
+/// Links the old binary as `previous`, then renames `staged` over `exe`.
+fn swap(
+    exe: &Path,
+    staged: &Path,
+    previous: &Path,
+    rename: fn(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(), AgentError> {
+    let dir = exe.parent().unwrap_or(Path::new("."));
     let kept = tempfile::Builder::new()
         .prefix(".hermes-previous-")
         .make_in(dir, |link| std::fs::hard_link(exe, link))
-        .map_err(io)?
+        .map_err(not_staged(exe))?
         .into_temp_path();
-    kept.persist(&previous).map_err(|e| {
-        unchanged(format!(
-            "could not keep a rollback copy at {} ({})",
-            previous.display(),
-            e.error
-        ))
+    kept.persist(previous).map_err(|e| {
+        let what = format!("could not keep a rollback copy at {}", previous.display());
+        unchanged(exe, format!("{what} ({})", e.error))
     })?;
-    rename(&staged, exe).map_err(|e| {
-        unchanged(format!(
-            "could not move the new binary into place ({e}); {} holds the same binary",
-            previous.display()
-        ))
+    rename(staged, exe).map_err(|e| {
+        let what = format!("could not move the new binary into place ({e})");
+        unchanged(
+            exe,
+            format!("{what}; {} holds the same binary", previous.display()),
+        )
     })?;
     // Makes the rename durable; a failure here changes nothing already done.
     let _ = File::open(dir).and_then(|folder| folder.sync_all());
-    Ok(previous)
+    Ok(())
 }
 
 /// Notes `hermes` and `hermes-ultra` beside `exe` that are separate files rather than
