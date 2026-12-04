@@ -52,8 +52,10 @@ pub mod approval;
 mod attach;
 pub mod chat;
 mod children;
+mod config_get;
 #[cfg(unix)]
 pub mod local;
+mod private;
 mod tickets;
 pub mod webapp;
 
@@ -61,6 +63,8 @@ pub use chat::Chat;
 use chat::{Conn, Origin, Outgoing, Reply};
 pub use children::{ChildGateways, MAX_CHILDREN};
 use children::{Children, Forwards, Lease, Refused};
+use private::Private;
+pub use private::{announce_ready, read_token, serve_private, token_from_stdin};
 use tickets::{Purpose, Tickets};
 use webapp::api::Caller;
 
@@ -135,14 +139,19 @@ struct Gateway {
     children: Option<Arc<Children>>,
     /// A child of another gateway: a dial with its token may select the canonical wire.
     child: bool,
+    /// A private launch ([`serve_private`]): a dial with its token may select the canonical wire,
+    /// and it serves one socket.
+    private: Option<Arc<Private>>,
 }
 
-/// What a local runtime adds to the router: its home and Webapp.
+/// What a local runtime adds to the router (its home and Webapp), or a private launch (its one
+/// socket).
 #[derive(Default)]
 pub(crate) struct Extras {
     pub(crate) home: Option<std::path::PathBuf>,
     #[cfg(unix)]
     pub(crate) webapp: Option<Arc<webapp::Webapp>>,
+    pub(crate) private: Option<Arc<Private>>,
 }
 
 /// Numbers each connection, so a session knows which ones it streams to.
@@ -249,6 +258,7 @@ fn router_with(
         webapp: extras.webapp.filter(|w| w.serves_routes()),
         children,
         child,
+        private: extras.private,
     });
     #[allow(unused_mut)]
     let mut private = Router::new()
@@ -547,9 +557,16 @@ async fn upgrade(
         },
         _ => None,
     };
+    // A private launch's one socket: the first upgrade admitted this far takes it, before the
+    // socket opens, and holds it until the socket ends or the upgrade fails.
+    let owner = match gw.private.as_ref().map(Private::claim) {
+        Some(None) => return StatusCode::CONFLICT.into_response(),
+        owner => owner.flatten(),
+    };
     let chat = Arc::clone(&gw.chat);
     let children = gw.children.clone();
-    let canonical = offered.is_some() || (gw.child && offers_canonical(&headers));
+    let canonical =
+        offered.is_some() || ((gw.child || gw.private.is_some()) && offers_canonical(&headers));
     // Both listeners take loopback connections only: the token one checks `Host` and `Origin`,
     // and the ticket one is local mode's, where a browser socket is the Webapp's. A new kind of
     // listener must choose here. A child serves its parent's clients: it takes the origin the
@@ -564,6 +581,15 @@ async fn upgrade(
     // child gateway's parent dials it with a token, so neither gets it; nor does the Webapp's
     // browser socket, which local mode also admits.
     let host_input = revoke.is_none() && matches!(gw.auth, Auth::Native(_));
+    // The host-read capability (`Conn::host_read`, `image.attach`): a connection with host
+    // input, or a local token connection when this gateway is its client's private child, whose
+    // token only that client holds. A child gateway admits one only when its parent says its
+    // client holds the capability there.
+    let host_read = host_input
+        || (origin == Origin::Local
+            && matches!(gw.auth, Auth::Token(_))
+            && gw.chat.private_launch()
+            && (!gw.child || children::child_host_read(&headers)));
     // The ticket-bearing protocol is a credential: only the public one is ever selected.
     let ws = if canonical {
         ws.protocols([CANONICAL_PROTOCOL])
@@ -572,10 +598,12 @@ async fn upgrade(
     };
     ws.max_message_size(ATTACH_MAX_MESSAGE_BYTES)
         .max_frame_size(ATTACH_MAX_MESSAGE_BYTES)
-        .on_upgrade(move |socket| {
+        .on_upgrade(move |socket| async move {
             session(
-                socket, chat, canonical, origin, revoke, scope, children, host_input,
+                socket, chat, canonical, origin, revoke, scope, children, host_input, host_read,
             )
+            .await;
+            drop(owner);
         })
 }
 
@@ -692,6 +720,7 @@ async fn session(
     scope: Option<Lease>,
     children: Option<Arc<Children>>,
     host_input: bool,
+    host_read: bool,
 ) {
     let mut ready = json!({
         "jsonrpc": "2.0",
@@ -719,6 +748,7 @@ async fn session(
     );
     conn.origin = origin;
     conn.host_input = host_input;
+    conn.host_read = host_read;
     let forwards = Forwards::new(Arc::clone(&chat), conn.clone(), scope, children);
     let call = |method: &str, params: Value| forwards.call(method, params);
     serve_socket(

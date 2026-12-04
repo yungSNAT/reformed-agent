@@ -1,13 +1,13 @@
 //! `hermes-desktop-gateway`: serve Hermes Desktop on a loopback port.
 
-use std::io::Write;
+use std::io::{IsTerminal as _, Write};
 use std::net::{IpAddr, Ipv4Addr};
 use std::process::ExitCode;
 
 use clap::Parser;
 use hermes_desktop_gateway::{
-    new_token, serve, serve_child, serve_with_profiles, Chat, ChildGateways, MIN_TOKEN_LEN,
-    TOKEN_ENV,
+    announce_ready, new_token, serve, serve_child, serve_with_profiles, Chat, ChildGateways,
+    MIN_TOKEN_LEN, TOKEN_ENV,
 };
 
 /// Preview: a backend Hermes Desktop can attach to with 'Connect to existing Hermes' and chat
@@ -103,11 +103,7 @@ async fn main() -> ExitCode {
         eprintln!("  token: {token}");
     }
     // Hermes Desktop's launcher reads the port from these lines.
-    let mut stdout = std::io::stdout().lock();
-    let announced = writeln!(stdout, "HERMES_BACKEND_READY port={}", addr.port())
-        .and_then(|()| writeln!(stdout, "HERMES_DASHBOARD_READY port={}", addr.port()))
-        .and_then(|()| stdout.flush());
-    drop(stdout);
+    let announced = announce_ready(&mut std::io::stdout().lock(), addr.port());
     if let Err(err) = announced {
         if args.exit_when_stdin_closes && err.kind() == std::io::ErrorKind::BrokenPipe {
             return ExitCode::SUCCESS;
@@ -115,8 +111,19 @@ async fn main() -> ExitCode {
         let _ = writeln!(std::io::stderr(), "cannot write the readiness lines: {err}");
         return ExitCode::FAILURE;
     }
+    // The private child of its local client, as the terminal UI launches its gateway: the
+    // client chose the token and the gateway never printed it, the listener is loopback, and
+    // standard input is the client's pipe, whose closing stops the gateway. These are facts of
+    // this start; no client message can set them.
+    let private_launch = !generated
+        && args.exit_when_stdin_closes
+        && !std::io::stdin().is_terminal()
+        && addr.ip().is_loopback();
     let stdin_closed = stdin_closed(args.exit_when_stdin_closes);
-    let chat = Chat::new(config);
+    let mut chat = Chat::new(config);
+    if private_launch {
+        chat = chat.with_private_launch();
+    }
     let served = async {
         match children {
             Some(children) => serve_with_profiles(listener, token, chat, children).await,
