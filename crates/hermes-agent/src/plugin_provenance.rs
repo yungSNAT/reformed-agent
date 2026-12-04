@@ -299,13 +299,13 @@ fn not_utf8(what: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, format!("{what} is not UTF-8"))
 }
 
-/// Absolute, lexically normalised folder path used as the record key.
+/// Absolute, lexically normalised folder path used as the record key
+/// (`Path::components` already drops `.`).
 fn key(plugin_dir: &Path) -> String {
     let absolute = std::path::absolute(plugin_dir).unwrap_or_default();
     let mut normal = PathBuf::new();
     for part in absolute.components() {
         match part {
-            Component::CurDir => {}
             Component::ParentDir => {
                 normal.pop();
             }

@@ -611,12 +611,12 @@ fn admit_plugin(name: &str, path: &Path, provenance: &Provenance) -> bool {
     if !matches!(state, PluginState::Verified | PluginState::Local)
         && plugin_provenance::first_report(path, state)
     {
-        tracing::warn!(
-            "Plugin {} at {}: {}",
-            name,
+        let warning = format!(
+            "Plugin {name} at {}: {}",
             path.display(),
             provenance.describe(name)
         );
+        tracing::warn!("{warning}");
     }
     state.loads()
 }
@@ -688,12 +688,11 @@ fn scan_plugin_root(
                         continue;
                     }
                     tracing::debug!(
-                        "Discovered plugin: {} v{} at {} (source={}, provenance={})",
+                        "Discovered plugin: {} v{} at {} (source={})",
                         manifest.name,
                         manifest.version,
                         path.display(),
-                        source.as_str(),
-                        provenance.state.label()
+                        source.as_str()
                     );
                     discovered.push(DiscoveredPlugin {
                         manifest,
