@@ -8,8 +8,13 @@ fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
     script
 }
 
+/// A fake cosign that reports a version with the signature fix, then runs `body`.
 fn cosign(dir: &Path, body: &str) -> PathBuf {
-    script(dir, "cosign", body)
+    script(
+        dir,
+        "cosign",
+        &format!("[ \"$1\" = version ] && {{ echo 'GitVersion:    v3.1.6'; exit 0; }}\n{body}"),
+    )
 }
 
 /// A fake cosign that records its arguments and fails unless it was handed exactly the
@@ -373,4 +378,112 @@ async fn cosign_runs_without_trust_root_variables_and_with_a_private_cache() {
     assert!(cache.contains("/hermes-update-"), "{cache}");
     assert!(tools.path().join("cache-existed").exists(), "{cache}");
     assert!(!Path::new(cache).exists(), "{cache} was not removed");
+}
+
+/// A fake cosign whose `version` runs `version_body`, and which otherwise notes that it
+/// was asked to verify and accepts.
+fn versioned_cosign(dir: &Path, version_body: &str) -> PathBuf {
+    script(
+        dir,
+        "cosign",
+        &format!(
+            "[ \"$1\" = version ] && {{ {version_body}; exit 0; }}\n\
+             touch \"$(dirname \"$0\")/verified\""
+        ),
+    )
+}
+
+/// Releases of cosign before 3.1.3 (2.6.5 on the 2 line) accept a legacy bundle that
+/// carries a bare public key and ignore the pinned identity (GHSA-fx35-mq7g-6g98), so the
+/// update runs only a cosign that has the fix and refuses one it cannot identify.
+#[tokio::test]
+async fn a_cosign_without_the_signature_fix_is_refused_before_it_verifies() {
+    let (server, _tools, _cosign) = release(NEW).await;
+    for version_body in [
+        "echo 'GitVersion:    v3.1.2'",
+        "echo 'GitVersion:    v3.0.0'",
+        "echo 'GitVersion:    v2.6.4'",
+        "echo 'GitVersion:    v1.13.6'",
+        "echo 'GitVersion:    v3.1.3-rc.1'",
+        "echo 'GitVersion:    devel'",
+        "echo 'GitVersion:    v3.1'",
+        "echo 'GitVersion:    v4.0.0'; exit 1",
+        "echo 'cosign is installed'",
+        "exit 0",
+    ] {
+        let tools = tempfile::tempdir().unwrap();
+        let cosign = versioned_cosign(tools.path(), version_body);
+        let (dir, exe) = installed();
+        let message = refusal(updater(&server, cosign).apply(&exe).await);
+        assert!(
+            message.contains("Update cosign"),
+            "{version_body}: {message}"
+        );
+        assert!(
+            !tools.path().join("verified").exists(),
+            "{version_body}: verified"
+        );
+        assert_eq!(std::fs::read(&exe).unwrap(), OLD, "{version_body}");
+        assert_eq!(
+            listing(dir.path()),
+            ["hermes-agent-ultra"],
+            "{version_body}"
+        );
+    }
+    let requests = server.received_requests().await.unwrap();
+    assert!(
+        requests.iter().all(|r| !r.url.path().ends_with(TEST_ASSET)),
+        "an archive was requested"
+    );
+}
+
+#[tokio::test]
+async fn a_cosign_with_the_signature_fix_is_run() {
+    let (server, _tools, _cosign) = release(NEW).await;
+    for version_body in [
+        "echo 'GitVersion:    v3.1.3'",
+        "echo 'GitVersion:    v3.1.10'",
+        "echo 'GitVersion:    3.2.0'",
+        "echo 'GitVersion:    v4.0.0'",
+        "echo 'GitVersion:    v2.6.5'",
+        "echo 'GitVersion:    v2.10.0'",
+        "echo 'cosign: a tool for signing'; echo 'GitVersion:    v3.1.6'",
+    ] {
+        let tools = tempfile::tempdir().unwrap();
+        let cosign = versioned_cosign(tools.path(), version_body);
+        let (_dir, exe) = installed();
+        let result = updater(&server, cosign).apply(&exe).await;
+        assert!(result.is_ok(), "{version_body}: {result:?}");
+        assert!(tools.path().join("verified").exists(), "{version_body}");
+    }
+}
+
+/// A rename that fails after the old binary was linked as `.previous` must not have
+/// replaced an older rollback copy.
+#[tokio::test]
+async fn a_failed_final_rename_keeps_the_older_rollback_copy() {
+    let (server, _tools, cosign) = release(NEW).await;
+    let (dir, exe) = installed();
+    std::fs::write(previous(&dir), b"older rollback copy").unwrap();
+    let mut failing = updater(&server, cosign.clone());
+    failing.rename = |_, _| Err(std::io::Error::other("simulated rename failure"));
+    let message = refusal(failing.apply(&exe).await);
+    assert!(message.contains("simulated rename failure"), "{message}");
+    assert_eq!(std::fs::read(&exe).unwrap(), OLD);
+    assert_eq!(
+        std::fs::read(previous(&dir)).unwrap(),
+        b"older rollback copy"
+    );
+    assert_eq!(
+        listing(dir.path()),
+        ["hermes-agent-ultra", "hermes-agent-ultra.previous"]
+    );
+    // The retry replaces it, and leaves nothing else behind.
+    updater(&server, cosign).apply(&exe).await.unwrap();
+    assert_eq!(std::fs::read(&exe).unwrap(), NEW);
+    assert_eq!(std::fs::read(previous(&dir)).unwrap(), OLD);
+    assert_eq!(
+        listing(dir.path()),
+        ["hermes-agent-ultra", "hermes-agent-ultra.previous"]
+    );
 }
