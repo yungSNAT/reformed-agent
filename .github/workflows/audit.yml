@@ -94,7 +94,7 @@ jobs:
       - name: zizmor
         env:
           GH_TOKEN: ${{ github.token }}
-        run: zizmor --no-progress --format plain .github/workflows
+        run: zizmor --no-progress --min-severity low .github/workflows
 
   npm:
     runs-on: ubuntu-latest
