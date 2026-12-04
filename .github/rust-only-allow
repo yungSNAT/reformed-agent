@@ -1,0 +1,15 @@
+# Paths where non-Rust source and other ecosystems' manifests may be added.
+# One glob per line, then '#' and the reason. `*` stays inside a segment, `**` crosses
+# '/', a trailing '/' means everything below. An entry that matches no file fails the
+# check, so delete each entry in the PR that removes the last file it covers.
+ui-tui/ # Ink terminal UI in TypeScript; awaiting a keep-or-port decision
+website/ # Docusaurus documentation site; awaiting a keep-or-port decision
+skills/ # bundled skills carried from upstream; awaiting a keep-or-port decision
+optional-skills/ # optional skills carried from upstream; awaiting a keep-or-port decision
+plugins/ # plugins carried from upstream; awaiting a keep-or-port decision
+tests/ # legacy upstream tests used as parity references; awaiting a port decision
+scripts/ # install, packaging and sync scripts; awaiting a port decision
+docker/entrypoint.sh # container entrypoint; awaiting a port decision
+packaging/homebrew/hermes-agent.rb # Homebrew formula must be Ruby
+crates/hermes-parity-tools/tests/fixtures/ # fixture trees that mimic upstream layouts
+crates/hermes-upstream-sync/tests/fixtures/ # fixture input for the sync worker tests

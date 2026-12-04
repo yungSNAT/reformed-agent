@@ -63,6 +63,12 @@ If your change touches parity governance artifacts, regenerate and commit the af
 
 For upstream parity ports, inspect the upstream source first, then implement the Rust equivalent in the relevant crate. Add or update tests and fixtures when behavior is comparable. Keep intentional divergence documented through the parity queue and surface-coverage allowlists rather than hiding it in code comments.
 
+## Rust-only policy
+
+New source is Rust. A pull request fails the `Rust-only gate` step of the `test` job when it adds a source file in another language (by extension, or by shebang for a file with no extension) or another ecosystem's manifest or lockfile, such as `package.json`, `pyproject.toml`, `requirements*.txt` or `go.mod`. Edits to existing files, deletions and renames inside an allowed area never fail it.
+
+To resolve a failure, port the file to Rust, or add a glob to `.github/rust-only-allow` in the same PR with a `# reason` after it. An entry that matches no file also fails the gate, so remove an entry when its last file is ported or deleted. Run it locally with `cargo run -q -p hermes-parity-tools -- check-rust-only --base origin/main`.
+
 ## Release Contributions
 
 Release PRs should update release notes under `docs/releases/`, keep `Cargo.toml` workspace version accurate, pass the checks above, and tag only from a clean `main` after CI passes.
