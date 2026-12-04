@@ -171,7 +171,7 @@ fn version(mode: &str, args: &[String]) {
 
 /// Starts `command` and never waits for it: the tests want a process that outlives its parent.
 fn leave_running(mut command: Command) {
-    std::mem::forget(command.spawn().unwrap());
+    drop(command.spawn().unwrap());
 }
 
 /// Adds a byte to `path` every 20 ms for as long as the process lives.
