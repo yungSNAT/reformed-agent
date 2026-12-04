@@ -141,23 +141,26 @@ fn parse_reparse(data: &[u8]) -> Option<PathBuf> {
         return None;
     };
     let wide: Vec<u16> = units.iter().map(|&unit| u16::from_le_bytes(unit)).collect();
-    let name = std::ffi::OsString::from_wide(&wide);
-    let drive = drive_path(&name).filter(|_| !relative);
-    Some(PathBuf::from(drive.unwrap_or(name.as_os_str())))
+    let drive = drive_path(&wide).filter(|_| !relative);
+    Some(PathBuf::from(std::ffi::OsString::from_wide(
+        drive.unwrap_or(&wide),
+    )))
 }
 
 /// The drive path an absolute NT name `\??\X:\...` gives, when Win32 reads it as the same file:
 /// no `/` and no `.` or `..` component. Any other NT name keeps its `\??\` prefix, which
-/// [`check_safe_path`] refuses (`\??\UNC\...`, `\??\Volume{...}`).
-fn drive_path(name: &std::ffi::OsStr) -> Option<&std::ffi::OsStr> {
-    let path = name.to_str()?.strip_prefix(r"\??\")?;
-    let drive = path.as_bytes();
-    let plain = drive.len() >= 3
-        && drive[0].is_ascii_alphabetic()
-        && drive[1..3] == *b":\\"
-        && !path.contains('/')
-        && path.split('\\').all(|part| part != "." && part != "..");
-    plain.then(|| std::ffi::OsStr::new(path))
+/// [`check_safe_path`] refuses (`\??\UNC\...`, `\??\Volume{...}`). It works on UTF-16 units, so
+/// a name Windows allows that is not valid Unicode (an unpaired surrogate) is kept as it is.
+fn drive_path(name: &[u16]) -> Option<&[u16]> {
+    let [backslash, colon, dot, question, slash] = [b'\\', b':', b'.', b'?', b'/'].map(u16::from);
+    let path = name.strip_prefix(&[backslash, question, question, backslash])?;
+    let drive = |unit: &u16| u8::try_from(*unit).is_ok_and(|byte| byte.is_ascii_alphabetic());
+    let plain = matches!(path, [letter, c, b, ..] if drive(letter) && *c == colon && *b == backslash)
+        && !path.contains(&slash)
+        && path
+            .split(|unit| *unit == backslash)
+            .all(|part| part != [dot] && part != [dot, dot]);
+    plain.then_some(path)
 }
 
 fn expand_windows_link(
@@ -394,10 +397,12 @@ mod tests {
         assert_eq!(reparse_target(&link).unwrap(), Path::new("from-a.png"));
     }
 
-    /// A relative and an absolute symbolic link and a junction are each followed by the walk.
+    /// A relative and an absolute symbolic link and a junction are each followed by the walk, as
+    /// is a link to a name that is not valid Unicode (an unpaired surrogate).
     #[test]
     fn links_and_junctions_still_resolve() {
         use std::io::Read as _;
+        use std::os::windows::ffi::OsStringExt as _;
         let folder = tempfile::tempdir().unwrap();
         let real = folder.path().join("real");
         std::fs::create_dir(&real).unwrap();
@@ -406,6 +411,11 @@ mod tests {
         std::os::windows::fs::symlink_file(r"real\shot.png", relative).unwrap();
         let absolute = folder.path().join("absolute.png");
         std::os::windows::fs::symlink_file(real.join("shot.png"), absolute).unwrap();
+        let lone = real.join(std::ffi::OsString::from_wide(&[
+            0x6C, 0xD800, 0x2E, 0x70, 0x6E, 0x67,
+        ]));
+        std::fs::write(&lone, b"lone").unwrap();
+        std::os::windows::fs::symlink_file(&lone, folder.path().join("lone.png")).unwrap();
         let status = std::process::Command::new("cmd")
             .args(["/C", "mklink", "/J"])
             .arg(folder.path().join("junction"))
@@ -413,13 +423,18 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success(), "mklink /J failed");
-        for path in ["relative.png", "absolute.png", r"junction\shot.png"] {
+        for (path, want) in [
+            ("relative.png", "shot"),
+            ("absolute.png", "shot"),
+            (r"junction\shot.png", "shot"),
+            ("lone.png", "lone"),
+        ] {
             let mut file = open_target(&folder.path().join(path), path)
                 .unwrap()
                 .expect(path);
             let mut bytes = Vec::new();
             file.read_to_end(&mut bytes).unwrap();
-            assert_eq!(bytes, b"shot", "{path}");
+            assert_eq!(bytes, want.as_bytes(), "{path}");
         }
     }
 
@@ -434,8 +449,8 @@ mod tests {
 
     /// `REPARSE_DATA_BUFFER` bytes with `tag`, the symbolic link `flags` when given, and `name` as
     /// the substitute name.
-    fn reparse_bytes(tag: u32, flags: Option<u32>, name: &str) -> Vec<u8> {
-        let wide: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    fn reparse_bytes(tag: u32, flags: Option<u32>, name: &[u16]) -> Vec<u8> {
+        let wide: Vec<u8> = name.iter().copied().flat_map(u16::to_le_bytes).collect();
         let length = u16::try_from(wide.len()).unwrap();
         let mut data = tag.to_le_bytes().to_vec();
         data.extend([0; 4]); // data length and reserved, not read
@@ -450,10 +465,13 @@ mod tests {
 
     #[test]
     fn reparse_data_gives_only_link_and_junction_targets() {
+        use std::os::windows::ffi::OsStringExt as _;
         use windows_sys::Win32::System::SystemServices::{
             IO_REPARSE_TAG_APPEXECLINK, IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK,
         };
-        let target = |tag, flags, name| parse_reparse(&reparse_bytes(tag, flags, name));
+        let units = |name: &str| name.encode_utf16().collect::<Vec<u16>>();
+        let target =
+            |tag, flags, name: &str| parse_reparse(&reparse_bytes(tag, flags, &units(name)));
         let junction = |name| target(IO_REPARSE_TAG_MOUNT_POINT, None, name);
         let absolute = |name| target(IO_REPARSE_TAG_SYMLINK, Some(0), name);
         let relative = |name| target(IO_REPARSE_TAG_SYMLINK, Some(1), name);
@@ -475,8 +493,13 @@ mod tests {
             assert_eq!(absolute(name), some(name));
             assert!(check_safe_path(Path::new(name), name).is_err(), "{name}");
         }
+        // A name that is not valid Unicode keeps every unit, with only the prefix taken off.
+        let lone = [units(r"\??\C:\a"), vec![0xD800], units(".png")].concat();
+        let want = std::ffi::OsString::from_wide(&lone[4..]);
+        let read = parse_reparse(&reparse_bytes(IO_REPARSE_TAG_SYMLINK, Some(0), &lone));
+        assert_eq!(read, Some(PathBuf::from(want)));
         assert_eq!(target(IO_REPARSE_TAG_APPEXECLINK, None, r"C:\real"), None);
-        let whole = reparse_bytes(IO_REPARSE_TAG_SYMLINK, Some(0), r"C:\real");
+        let whole = reparse_bytes(IO_REPARSE_TAG_SYMLINK, Some(0), &units(r"C:\real"));
         for cut in [0, 3, 12, 19, whole.len() - 1] {
             assert_eq!(parse_reparse(&whole[..cut]), None, "{cut}");
         }
