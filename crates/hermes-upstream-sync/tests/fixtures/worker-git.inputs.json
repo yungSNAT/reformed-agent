@@ -96,7 +96,7 @@
     {"fn": "discover_event_commits", "args": [{"before": "chain~3", "after": "nope"}, 5]},
     {"fn": "discover_event_commits", "args": [{"before": "chain~3", "after": ""}, 5]},
     {"fn": "discover_event_commits", "args": [{"before": "local:notes/dot..dot.txt", "after": "chain"}, 2]},
-    {"fn": "discover_event_commits", "args": [{"before": "", "after": "local:notes/crlf.txt"}, 2]},
+    {"fn": "discover_event_commits", "args": [{"before": "", "after": "local:notes/dot..dot.txt"}, 2]},
     {"fn": "discover_event_commits", "args": [{"before": "chain~3", "after": "  \t"}, 5]},
     {"fn": "discover_event_commits", "args": [{"before": "  chain~1\t", "after": "\u001cchain\n"}, 5]},
     {"fn": "discover_event_commits", "args": [{"before": "chain", "after": "chain"}, 5]},
