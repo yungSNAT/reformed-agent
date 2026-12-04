@@ -547,6 +547,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn proof_reports_when_a_source_directory_is_a_file() {
+        let fixture = tempfile::tempdir().expect("fixture directory");
+        let root = fixture.path();
+        let crates = root.join("crates");
+        fs::write(&crates, "not a directory").expect("source fixture");
+        let error = scan_tests(root, &crates, &mut TestsByFile::new())
+            .expect_err("a source directory must be readable");
+        assert!(
+            error.starts_with(&format!("{}: ", crates.display())),
+            "{error}"
+        );
+    }
+
+    #[test]
     fn legacy_glob_treats_uppercase_extensions_as_platform_specific() {
         let fixture = tempfile::tempdir().expect("create scan directory");
         let root = fixture.path();
