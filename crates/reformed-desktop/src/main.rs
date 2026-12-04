@@ -23,14 +23,18 @@ struct DesktopApp {
 impl eframe::App for DesktopApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         ui::show(ui, &mut self.state);
-        if self.exit_after_first_frame {
-            if let Some(render) = frame.wgpu_render_state() {
-                let adapter = render.adapter.get_info();
-                eprintln!("wgpu back end: {:?} ({})", adapter.backend, adapter.name);
-            }
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-        }
+        // Every test start-up exits here, so no line may run only when it does not.
+        self.exit_after_first_frame
+            .then(|| report_and_close(ui.ctx(), frame));
     }
+}
+
+fn report_and_close(ctx: &egui::Context, frame: &eframe::Frame) {
+    if let Some(render) = frame.wgpu_render_state() {
+        let adapter = render.adapter.get_info();
+        eprintln!("wgpu back end: {:?} ({})", adapter.backend, adapter.name);
+    }
+    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
 }
 
 fn main() -> ExitCode {
