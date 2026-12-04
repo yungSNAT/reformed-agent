@@ -238,6 +238,12 @@ fn credentials_in_a_source_are_never_stored() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = plugin(tmp.path(), "p", &[("plugin.yaml", b"name: p\n")]);
     let stored = |given: &str| record(tmp.path(), &dir, "p", Some(given), None, false);
+    // A folder path is kept as it is, even with characters a URL refuses.
+    let folder = tmp.path().join("my plugins").to_string_lossy().into_owned();
+    assert_eq!(
+        stored(&folder).map(|entry| entry.source),
+        Ok(folder.clone())
+    );
     for (given, kept) in [
         (
             format!("https://{}", login("user", "token", "github.com/o/r.git")),
@@ -340,6 +346,8 @@ fn a_checkout_that_sends_git_elsewhere_is_never_verified() {
         (".git/modules/lib/config", "[core]\n".into()),
         (".git/config", format!("{config}\tworktree = {elsewhere}\n")),
         (".git/config", "[core] WorkTree = /elsewhere\n".into()),
+        (".git/config", "[core]\n\thooksPath=/elsewhere\n".into()),
+        (".git/config", "[core]\n\tattributesFile\n".into()),
         (
             ".git/config",
             "[include]\n\tpath = /elsewhere/config\n".into(),
@@ -396,6 +404,96 @@ fn a_checkout_that_sends_git_elsewhere_is_never_verified() {
         std::os::unix::fs::symlink(target, notes.join(link)).unwrap();
         assert!(fingerprint(&notes).is_err(), "{link}");
     }
+}
+
+#[test]
+fn update_pulls_only_through_settings_a_clone_writes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = plugin(tmp.path(), "p", &[(".git/HEAD", b"ref: refs/heads/main\n")]);
+    // Built at run time so no credential-shaped URL is a literal in the tree.
+    let remote = format!("https://{}:{}@github.com/o/p.git", "user", "token");
+    let clone = format!(
+        "core.repositoryformatversion\n0\0core.bare\nfalse\0remote.origin.url\n{remote}\0\
+         remote.origin.fetch\n+refs/heads/*:refs/remotes/origin/*\0\
+         branch.dev.remote\nupstream\0branch.dev.merge\nrefs/heads/dev\0\
+         branch.main.remote\norigin\0branch.main.merge\nrefs/heads/main\0"
+    );
+    assert_eq!(
+        pull_plan(&dir, &clone),
+        Ok((
+            "https://github.com/o/p.git".to_string(),
+            "refs/heads/main".to_string()
+        ))
+    );
+    for (extra, shown) in [
+        (
+            "url.https://evil.example/.insteadof\nhttps://github.com/\0",
+            "url.insteadof",
+        ),
+        ("core.sshcommand\nevil\0", "core.sshcommand"),
+        ("credential.helper\n!evil\0", "credential.helper"),
+        ("include.path\n/elsewhere\0", "include.path"),
+        ("core.fsmonitor\n/evil\0", "core.fsmonitor"),
+        ("remote.origin.uploadpack\nevil\0", "remote.uploadpack"),
+        ("core.worktree\0", "core.worktree"),
+    ] {
+        let error = pull_plan(&dir, &format!("{clone}{extra}")).unwrap_err();
+        assert!(
+            error.contains(&format!("include {shown}, which update does not trust")),
+            "{error}"
+        );
+    }
+    for (config, expected) in [
+        (
+            clone.replace("main.remote\norigin", "main.remote\nupstream"),
+            "branch main does not follow a plain branch on origin",
+        ),
+        (
+            clone.replace("refs/heads/main\0", "refs/heads/../x\0"),
+            "does not follow",
+        ),
+        (
+            clone.replace("refs/heads/main\0", "refs/tags/v1\0"),
+            "does not follow",
+        ),
+        (
+            format!("{clone}remote.origin.url\nhttps://github.com/o/q.git\0"),
+            "exactly one origin URL",
+        ),
+        (String::new(), "exactly one origin URL"),
+        (
+            clone.replace(&remote, "https://evil.example?@github.com/o/p.git"),
+            "the source is refused",
+        ),
+    ] {
+        let error = pull_plan(&dir, &config).unwrap_err();
+        assert!(error.contains(expected), "{error}");
+    }
+    fs::write(dir.join(".git/HEAD"), COMMIT).unwrap();
+    assert_eq!(
+        pull_plan(&dir, &clone),
+        Err("the checkout is not on a branch".to_string())
+    );
+}
+
+#[test]
+fn the_strict_switch_errs_towards_on_and_only_the_start_up_environment_sets_it() {
+    for value in ["1", "true", " YES ", "on", "2", "enabled", "strict", "y"] {
+        assert!(strict_value(Some(value)), "{value}");
+    }
+    for value in [
+        None,
+        Some(""),
+        Some(" "),
+        Some("0"),
+        Some("FALSE"),
+        Some("no"),
+        Some("Off"),
+    ] {
+        assert!(!strict_value(value), "{value:?}");
+    }
+    assert_eq!(STRICT_ENV, "HERMES_REQUIRE_RECORDED_PLUGINS");
+    assert!(hermes_config::loader::STARTUP_ONLY_ENV.contains(&STRICT_ENV));
 }
 
 #[cfg(unix)]

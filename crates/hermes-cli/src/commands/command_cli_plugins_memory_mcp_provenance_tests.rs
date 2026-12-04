@@ -41,6 +41,7 @@ fn plugin_provenance_is_recorded_listed_and_enforced() {
             // Settings in the checkout's own config that update does not trust.
             "Skipped: the checkout's own git settings include url.insteadof, which update does not trust; reinstall the plugin to update it.",
             "is not a form the record accepts; recording the folder as the source.",
+            "  The checkout's remote is not recorded (the source is refused: it holds a space, control character, backslash, '?' or '#'); recording the folder as the source.",
             "Plugin 'coverage-removed' removed.",
             "  Dropped the provenance record of 1 missing plugin(s) named 'coverage-removed'.",
             // An unreadable record is reported, kept, and never replaced.
@@ -153,6 +154,9 @@ async fn exercise_provenance(root: &Path, home: &Path) {
     // A remote the record cannot hold is replaced by the folder's path.
     make("coverage-file-remote", "coverage-file-remote", true);
     plugins("record", Some("coverage-file-remote")).await.unwrap();
+    // So is one whose host git and a URL parser could read differently.
+    make("coverage-odd-remote", "coverage-odd-remote", true);
+    plugins("record", Some("coverage-odd-remote")).await.unwrap();
 
     // 2 folders with one manifest name: record refuses to guess.
     make("coverage-dup-a", "coverage-dup", false);

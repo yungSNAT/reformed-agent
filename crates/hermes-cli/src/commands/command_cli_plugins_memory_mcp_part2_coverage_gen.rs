@@ -96,7 +96,8 @@ case "$1" in
                 fi
                 [ "$#" -eq 3 ] && [ "$2" = --get ] && [ "$3" = remote.origin.url ] || exit 2
                 case "$repo" in
-                    coverage-file-remote) printf 'file:///srv/coverage.git\n' ;;
+                    coverage-file-remote) printf 'git://host/coverage.git\n' ;;
+                    coverage-odd-remote) printf 'https://evil.example?@github.com/example/odd.git\n' ;;
                     *) printf 'https://%s:%s@github.com/example/%s.git\n' user token "$repo" ;;
                 esac
                 ;;

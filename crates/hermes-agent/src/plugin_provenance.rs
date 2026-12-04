@@ -20,12 +20,39 @@ use sha2::{Digest, Sha256};
 /// Record file name inside the Hermes home.
 pub const RECORD_FILE: &str = "plugin-provenance.json";
 /// Setting that makes discovery load only recorded plugins whose files match
-/// the record, and nothing while the record cannot be read.
-pub const STRICT_ENV: &str = "HERMES_REQUIRE_RECORDED_PLUGINS";
+/// the record, and nothing whilst the record cannot be read. Only the
+/// environment Hermes starts with sets it: no `.env` file can.
+pub const STRICT_ENV: &str = hermes_config::loader::REQUIRE_RECORDED_PLUGINS_ENV;
 const RECORD_VERSION: u32 = 1;
 const FINGERPRINT_TAG: &[u8] = b"reformed-agent plugin fingerprint v1\0";
 /// Files a file manager or the system leaves in any folder; they hold no code.
 const LITTER: &[&str] = &[".DS_Store", "Thumbs.db", "desktop.ini"];
+/// Entries of a plugin's own `.git` folder that make git read settings,
+/// hooks, objects or a repository from another place (Git's repository
+/// layout documentation): a checkout holding one cannot be verified.
+const GIT_REDIRECTS: &[&str] = &[
+    "commondir",
+    "config.worktree",
+    "objects/info/alternates",
+    "objects/info/http-alternates",
+    "modules",
+];
+/// Folders of `.git` that decide what git runs and where it fetches from.
+const GIT_PINNED: &[&str] = &["hooks", "info", "remotes", "branches"];
+/// `.git/config` keys that point git at files elsewhere.
+const CONFIG_REDIRECTS: &[&str] = &["worktree", "hookspath", "attributesfile"];
+/// The settings a clone writes, which `update` accepts in a checkout's own
+/// config besides `remote.origin.url` and its branches' `remote` and `merge`.
+const CLONE_SETTINGS: &[&str] = &[
+    "core.repositoryformatversion",
+    "core.filemode",
+    "core.bare",
+    "core.logallrefupdates",
+    "core.symlinks",
+    "core.ignorecase",
+    "core.precomposeunicode",
+    "remote.origin.fetch",
+];
 
 /// What was recorded for one plugin folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,6 +151,9 @@ impl Provenance {
             PluginState::Unrecorded => {
                 format!("{label}; not verified; run `hermes plugins record {name}` to record it")
             }
+            PluginState::LocalEdited => format!(
+                "{label}{origin}; files changed since they were recorded; review them, then run `hermes plugins record {name} --local`, or reinstall the plugin"
+            ),
             PluginState::RecordUnreadable(reason) => format!("{label} ({reason}); not verified"),
             _ => format!("{label}{origin}"),
         }
@@ -146,7 +176,18 @@ fn command_word(name: &str) -> String {
 
 /// Whether the [`STRICT_ENV`] setting is on.
 pub fn strict() -> bool {
-    hermes_config::env_var_enabled(STRICT_ENV)
+    strict_value(std::env::var(STRICT_ENV).ok().as_deref())
+}
+
+/// Any value but empty, `0`, `false`, `no` or `off` (in any case) is on, so a
+/// mistyped value errs towards refusing.
+fn strict_value(value: Option<&str>) -> bool {
+    value.is_some_and(|value| {
+        !matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "" | "0" | "false" | "no" | "off"
+        )
+    })
 }
 
 /// Path of the record file for a Hermes home.
@@ -246,12 +287,10 @@ pub fn record(
     commit: Option<&str>,
     local: bool,
 ) -> Result<ProvenanceEntry, String> {
+    let source = source.map(without_credentials).transpose()?;
     let entry = ProvenanceEntry {
         name: name.to_string(),
-        source: source.map_or_else(
-            || lexical(plugin_dir).to_string_lossy().into_owned(),
-            without_credentials,
-        ),
+        source: source.unwrap_or_else(|| lexical(plugin_dir).to_string_lossy().into_owned()),
         commit: commit.map(str::to_string),
         subfolder: None,
         recorded_at: jiff::Timestamp::now().to_string(),
@@ -333,20 +372,131 @@ pub fn first_report(plugin_dir: &Path, state: &PluginState) -> bool {
         .insert((key(plugin_dir), state.label()))
 }
 
-/// `source` without a user name or password in an `http` or `https` URL, so a
-/// token in an install URL or a checkout's remote is never stored or shown.
-pub fn without_credentials(source: &str) -> String {
-    let Some((scheme, rest)) = ["https://", "http://"]
-        .into_iter()
-        .find_map(|scheme| Some((scheme, source.strip_prefix(scheme)?)))
-    else {
-        return source.to_string();
-    };
-    let host_end = rest.find('/').unwrap_or(rest.len());
-    match rest[..host_end].rfind('@') {
-        Some(at) => format!("{scheme}{}", &rest[at + 1..]),
-        None => source.to_string(),
+/// `source` without any password, and without the user name of an `http` or
+/// `https` URL, so a token in an install URL or a checkout's remote is never
+/// stored or shown; scheme and host are lower-cased. A source whose host git
+/// and a URL parser could read differently, or that hides or empties the host,
+/// is refused: the record must name the host git connects to.
+pub fn without_credentials(source: &str) -> Result<String, String> {
+    if plain_absolute(source) {
+        return Ok(source.to_string());
     }
+    let refuse = |why: &str| Err(format!("the source is refused: {why}"));
+    if source
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '\\' | '?' | '#'))
+    {
+        return refuse("it holds a space, control character, backslash, '?' or '#'");
+    }
+    let Some((_, rest)) = source.split_once("://") else {
+        return scp_without_credentials(source).map_or_else(|| refuse("its host is unclear"), Ok);
+    };
+    // With no '?', '#' or '\', the authority ends at the first '/'.
+    let authority = &rest[..rest.find('/').unwrap_or(rest.len())];
+    let (login, host) = authority.rsplit_once('@').unwrap_or(("", authority));
+    if login.contains('@') {
+        return refuse("its user name or password holds a raw '@'");
+    }
+    let name = match host.find(']') {
+        Some(end) if host.starts_with('[') => &host[..=end],
+        _ => host.split(':').next().unwrap_or(host),
+    };
+    if name.is_empty() || name.ends_with('.') || name.contains('%') {
+        return refuse("its host is empty, ends in '.' or is percent-encoded");
+    }
+    let mut url =
+        url::Url::parse(source).map_err(|error| format!("the source is refused: {error}"))?;
+    if !url
+        .host_str()
+        .is_some_and(|parsed| parsed.eq_ignore_ascii_case(name))
+    {
+        return refuse("its host reads differently to git and to a URL parser");
+    }
+    // Neither fails once the URL has a host.
+    let _ = url.set_password(None);
+    if matches!(url.scheme(), "http" | "https") {
+        let _ = url.set_username("");
+    }
+    Ok(url.into())
+}
+
+/// A `host:path` or `user@host:path` address, as git reads one when a ':'
+/// comes before any '/', with the host lower-cased; `None` when the user or
+/// host is not plain. Anything else, such as a relative path, is kept.
+fn scp_without_credentials(source: &str) -> Option<String> {
+    let Some((login, path)) = source
+        .split_once(':')
+        .filter(|(login, _)| !login.contains('/'))
+    else {
+        return Some(source.to_string());
+    };
+    let (user, host) = login.split_once('@').unwrap_or(("", login));
+    let plain = |part: &str| {
+        !part.is_empty()
+            && !part.ends_with('.')
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+    };
+    let at = if login.contains('@') { "@" } else { "" };
+    (plain(host) && (at.is_empty() || plain(user)))
+        .then(|| format!("{user}{at}{}:{path}", host.to_ascii_lowercase()))
+}
+
+/// What `hermes plugins update` pulls for the checkout in `plugin_dir`, from
+/// its `HEAD` and its own settings as `git config --local --no-includes
+/// --list -z` prints them: the remote, with credentials removed, and the
+/// branch the current branch follows on `origin`. Any setting a clone does
+/// not write is refused, so nothing in the checkout's config can rewrite the
+/// URL, supply a command or credentials, or redirect git.
+pub fn pull_plan(plugin_dir: &Path, local_config: &str) -> Result<(String, String), String> {
+    let head = std::fs::read_to_string(plugin_dir.join(".git").join("HEAD")).unwrap_or_default();
+    let branch = head
+        .trim()
+        .strip_prefix("ref: refs/heads/")
+        .filter(|branch| !branch.is_empty())
+        .ok_or("the checkout is not on a branch")?;
+    let (mut remotes, mut follows, mut merge) = (Vec::new(), None, None);
+    for setting in local_config
+        .split('\0')
+        .filter(|setting| !setting.is_empty())
+    {
+        let (key, value) = setting.split_once('\n').unwrap_or((setting, ""));
+        match key
+            .strip_prefix("branch.")
+            .and_then(|rest| rest.rsplit_once('.'))
+        {
+            _ if key == "remote.origin.url" => remotes.push(value),
+            _ if CLONE_SETTINGS.contains(&key) => {}
+            Some((name, "remote")) if name == branch => follows = Some(value),
+            Some((name, "merge")) if name == branch => merge = Some(value),
+            Some((_, "remote" | "merge")) => {}
+            _ => {
+                let section = key.split('.').next().unwrap_or(key);
+                let variable = key.rsplit('.').next().unwrap_or(key);
+                return Err(format!(
+                    "the checkout's own git settings include {section}.{variable}, which update does not trust"
+                ));
+            }
+        }
+    }
+    let [remote] = remotes[..] else {
+        return Err("the checkout does not have exactly one origin URL".into());
+    };
+    let merge = merge
+        .filter(|merge| {
+            follows == Some("origin")
+                && merge.strip_prefix("refs/heads/").is_some_and(|name| {
+                    !name.is_empty()
+                        && !name.starts_with('-')
+                        && !name.contains("..")
+                        && name
+                            .bytes()
+                            .all(|byte| byte.is_ascii_alphanumeric() || b"._-/".contains(&byte))
+                })
+        })
+        .ok_or_else(|| format!("branch {branch} does not follow a plain branch on origin"))?;
+    Ok((without_credentials(remote)?, merge.to_string()))
 }
 
 /// Whether the record accepts `source`: an `https`, `http` or `ssh` URL, a
@@ -396,7 +546,10 @@ fn collect(dir: &Path, prefix: &str, out: &mut Vec<Entry>) -> io::Result<()> {
         if kind.is_file() && (LITTER.contains(&name.as_str()) || (top && name == ".disabled")) {
             continue;
         }
-        if top && kind.is_dir() && name == ".git" {
+        if top && name == ".git" {
+            if !kind.is_dir() {
+                return Err(redirected(".git is a file or link"));
+            }
             git_parts(&item.path(), out)?;
             continue;
         }
@@ -423,21 +576,68 @@ fn collect(dir: &Path, prefix: &str, out: &mut Vec<Entry>) -> io::Result<()> {
 }
 
 /// The parts of the plugin's own `.git` folder that decide what is checked
-/// out and what git runs there: `config` (remotes, filters, hook path), the
-/// `hooks` folder and the commit `HEAD` names. Objects, the index, logs and
+/// out and what git runs there: `config` (remotes, filters), the folders in
+/// [`GIT_PINNED`] and the commit `HEAD` names. Objects, the index, logs and
 /// remote refs change on every fetch and are left out; the checked-out files
-/// are hashed themselves.
+/// are hashed themselves. A `.git` that sends git elsewhere (a link inside
+/// it, an entry in [`GIT_REDIRECTS`] or a key in [`CONFIG_REDIRECTS`]) is an
+/// error, so the plugin cannot be recorded or verified.
 fn git_parts(git_dir: &Path, out: &mut Vec<Entry>) -> io::Result<()> {
+    for item in std::fs::read_dir(git_dir)? {
+        let item = item?;
+        if item.file_type()?.is_symlink() {
+            let name = item.file_name().to_string_lossy().into_owned();
+            return Err(redirected(&format!(".git/{name} is a link")));
+        }
+    }
+    if let Some(found) = GIT_REDIRECTS
+        .iter()
+        .find(|part| git_dir.join(part).symlink_metadata().is_ok())
+    {
+        return Err(redirected(&format!(".git/{found} exists")));
+    }
     out.push((".git/HEAD".into(), git_dir.to_path_buf(), b'H'));
     let config = git_dir.join("config");
     if config.is_file() {
+        if let Some(key) = config_redirect(&std::fs::read(&config)?) {
+            return Err(redirected(&format!(".git/config sets {key}")));
+        }
         out.push((".git/config".into(), config, b'F'));
     }
-    let hooks = git_dir.join("hooks");
-    if hooks.is_dir() {
-        collect(&hooks, ".git/hooks", out)?;
+    for folder in GIT_PINNED {
+        let path = git_dir.join(folder);
+        if path.is_dir() {
+            collect(&path, &format!(".git/{folder}"), out)?;
+        }
     }
     Ok(())
+}
+
+/// The first include section or [`CONFIG_REDIRECTS`] key in a `.git/config`,
+/// matched as a whole word in any case. A value holding such a word is
+/// matched too, which errs towards refusing.
+fn config_redirect(config: &[u8]) -> Option<&'static str> {
+    let text = String::from_utf8_lossy(config).to_ascii_lowercase();
+    if text.contains("[include") {
+        return Some("include");
+    }
+    let bytes = text.as_bytes();
+    let word = |at: usize| {
+        bytes
+            .get(at)
+            .is_some_and(|byte| byte.is_ascii_alphanumeric() || b"-.".contains(byte))
+    };
+    CONFIG_REDIRECTS.iter().copied().find(|key| {
+        text.match_indices(key)
+            .any(|(at, _)| (at == 0 || !word(at - 1)) && !word(at + key.len()))
+    })
+}
+
+fn redirected(what: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("{what}, so git would read from outside the plugin; reinstall it from its source"),
+    )
 }
 
 /// The commit `HEAD` names, read without running git: the `HEAD` text itself

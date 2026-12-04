@@ -463,6 +463,16 @@ async fn handle_cli_plugins_with_registry(
             }
         }
         Some("update") => {
+            // Git settings for a pull: no hooks, no file system monitor and
+            // no external protocol helpers, whatever any config says.
+            const UPDATE_GIT_SETTINGS: [&str; 6] = [
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "protocol.ext.allow=never",
+            ];
             let plugin_name = name.as_deref();
             let record = hermes_agent::plugin_provenance::load(&hermes_config::hermes_home());
             let mut checked = 0u32;
@@ -501,9 +511,12 @@ async fn handle_cli_plugins_with_registry(
                         // updated: pulling over anything else would record it.
                         let prior =
                             hermes_agent::plugin_provenance::check(&record, &path, &dir_name);
-                        let changed =
-                            prior.state == hermes_agent::plugin_provenance::PluginState::Changed;
-                        let (Some(entry), false) = (prior.entry.clone(), changed) else {
+                        let matches = matches!(
+                            prior.state,
+                            hermes_agent::plugin_provenance::PluginState::Verified
+                                | hermes_agent::plugin_provenance::PluginState::Local
+                        );
+                        let (Some(entry), true) = (prior.entry.clone(), matches) else {
                             println!("    Skipped: {}.", prior.describe(&dir_name));
                             continue;
                         };
@@ -530,21 +543,35 @@ async fn handle_cli_plugins_with_registry(
                         }
                         let before_sha = String::from_utf8_lossy(&before.stdout).trim().to_string();
 
-                        // Pull only from the recorded source.
-                        let remote = git_stdout(&path, &["config", "--get", "remote.origin.url"])
-                            .await
-                            .map(|url| hermes_agent::plugin_provenance::without_credentials(&url));
-                        if remote.as_deref() != Some(entry.source.as_str()) {
+                        // Pull only from the recorded source, through settings a
+                        // clone writes, with nothing in the checkout able to run.
+                        let settings =
+                            git_stdout(&path, &["config", "--local", "--no-includes", "--list", "-z"])
+                                .await
+                                .unwrap_or_default();
+                        let (remote, merge) =
+                            match hermes_agent::plugin_provenance::pull_plan(&path, &settings) {
+                                Ok(plan) => plan,
+                                Err(reason) => {
+                                    println!(
+                                        "    Skipped: {reason}; reinstall the plugin to update it."
+                                    );
+                                    continue;
+                                }
+                            };
+                        if remote != entry.source {
                             println!(
                                 "    Skipped: the checkout's remote ({}) is not the recorded source ({}).",
-                                remote.as_deref().unwrap_or("none"),
-                                entry.source
+                                remote, entry.source
                             );
                             continue;
                         }
 
                         let pull = tokio::process::Command::new("git")
-                            .args(["-C", &path_s, "pull", "--ff-only"])
+                            .args(["-C", &path_s])
+                            .args(UPDATE_GIT_SETTINGS)
+                            .args(["pull", "--ff-only", "--no-recurse-submodules"])
+                            .args([&entry.source, &merge])
                             .suppress_windows_console()
                             .output()
                             .await
@@ -645,22 +672,33 @@ async fn handle_cli_plugins_with_registry(
                 &name,
             );
             println!("  Previously: {}", prior.describe(&name));
+            let previous = prior.entry.map(|entry| entry.source);
             // The checkout's remote names the source; without one the recorded
             // source stays.
-            let remote = git_stdout(&target, &["config", "--get", "remote.origin.url"])
-                .await
-                .map(|url| hermes_agent::plugin_provenance::without_credentials(&url));
-            let source = match remote {
-                Some(url) if hermes_agent::plugin_provenance::accepted_source(&url) => Some(url),
-                Some(url) => {
+            let remote = git_stdout(&target, &["config", "--get", "remote.origin.url"]).await;
+            let source = match remote
+                .as_deref()
+                .map(hermes_agent::plugin_provenance::without_credentials)
+            {
+                Some(Ok(url)) if hermes_agent::plugin_provenance::accepted_source(&url) => Some(url),
+                Some(Ok(url)) => {
                     println!(
                         "  Remote {} is not a form the record accepts; recording the folder as the source.",
                         url
                     );
                     None
                 }
-                None => prior.entry.map(|entry| entry.source),
+                Some(Err(reason)) => {
+                    println!("  The checkout's remote is not recorded ({reason}); recording the folder as the source.");
+                    None
+                }
+                None => previous.clone(),
             };
+            if let (Some(old), Some(new)) = (&previous, &source) {
+                if old != new {
+                    println!("  Source changed from {old} to {new}");
+                }
+            }
             record_plugin_provenance(&target, &name, source.as_deref(), local, false).await;
         }
         Some("inspect") | Some("info") => {

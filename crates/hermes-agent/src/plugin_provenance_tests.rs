@@ -307,7 +307,10 @@ fn recorded_paths_cannot_traverse() {
     fs::remove_file(record_path(tmp.path())).unwrap();
     for source in ["../../outside", "relative/path", "file:///etc"] {
         let error = record(tmp.path(), &dir, "p", Some(source), None, false).unwrap_err();
-        assert!(error.contains("invalid entry"), "{source}: {error}");
+        assert!(
+            error.contains("invalid entry") || error.starts_with("the source is refused"),
+            "{source}: {error}"
+        );
     }
     let error = record(tmp.path(), &dir, "p", None, Some("HEAD"), false).unwrap_err();
     assert!(error.contains("invalid entry"), "{error}");
