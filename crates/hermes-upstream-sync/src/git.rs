@@ -174,9 +174,7 @@ pub fn discover_event_commits(
         let count = max_commits.max(1).to_string();
         let args = ["rev-list", "--reverse", "--max-count", &count, after];
         let (ok, out) = git(tools, repo_root, &args)?;
-        if ok {
-            return Ok(lines(&out));
-        }
+        return Ok(if ok { lines(&out) } else { Vec::new() });
     }
     Ok(Vec::new())
 }
