@@ -254,6 +254,7 @@ fn a_request_dropped_at_its_first_poll_has_started_no_task() {
     let threads = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&threads);
     let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
         .on_thread_start(move || {
             counted.fetch_add(1, Ordering::SeqCst);
         })
@@ -276,7 +277,7 @@ fn a_request_dropped_at_its_first_poll_has_started_no_task() {
             assert!(get(request).now_or_never().is_none(), "{key} waits");
         }
         // A pool thread starts on its own thread: give one time to be counted.
-        std::thread::sleep(Duration::from_millis(300));
+        tokio::time::sleep(Duration::from_millis(300)).await;
         assert_eq!(threads.load(Ordering::SeqCst), before);
     });
 }
