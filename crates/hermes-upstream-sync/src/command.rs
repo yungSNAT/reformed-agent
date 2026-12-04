@@ -15,9 +15,13 @@
 //!
 //! The timeout covers the whole run, output included. On Unix the child
 //! leads its own process group, and at the timeout the group is killed, so
-//! a descendant (`gh` runs `git`, which may fetch) does not outlive it or
-//! keep a pipe open. Elsewhere only the child is killed and a descendant
-//! holding a pipe can still delay the read until the timeout.
+//! a descendant that stays in the group (`gh` runs `git`, which may fetch)
+//! does not outlive it or keep a pipe open. A descendant that leaves the
+//! group (`setsid`) does both until it ends, though the wait is still
+//! bounded; and because the child is no longer in the worker's group, a
+//! signal that stops the worker does not reach it. Elsewhere only the child
+//! is killed and a descendant holding a pipe can still delay the read until
+//! the timeout.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -82,6 +86,8 @@ pub enum WorkerError {
     NotUtf8 { command: String },
     /// Output that could not be read to its end.
     Read { command: String, error: io::Error },
+    /// The wait for the child failed (for example `SIGCHLD` is ignored).
+    Wait { command: String, error: io::Error },
     /// A file the worker writes could not be written.
     Write { path: String, error: io::Error },
     /// A delivery id that is not a safe file name; nothing was written.
@@ -98,6 +104,9 @@ impl fmt::Display for WorkerError {
             WorkerError::NotUtf8 { command } => write!(f, "{command}: output is not UTF-8"),
             WorkerError::Read { command, error } => {
                 write!(f, "{command}: output not read: {error}")
+            }
+            WorkerError::Wait { command, error } => {
+                write!(f, "{command}: not waited for: {error}")
             }
             WorkerError::Write { path, error } => write!(f, "{path}: not written: {error}"),
             WorkerError::DeliveryId(id) => write!(f, "delivery id {id:?} is not a safe file name"),
@@ -146,8 +155,13 @@ pub fn run(
         }
     };
     let status = loop {
-        if let Ok(Some(status)) = child.try_wait() {
-            break status;
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {}
+            Err(error) => {
+                kill_tree(&mut child);
+                return Err(WorkerError::Wait { command, error });
+            }
         }
         if Instant::now() >= deadline {
             return Err(timed_out(&mut child));
