@@ -198,27 +198,100 @@ const KEYS: [&str; 14] = [
     "mouse",
 ];
 
-/// A secret in every place a config can hold one, and in a field no code knows yet.
-/// `CRED_URL` stands for a URL carrying a user and password; `secret_config` puts it in.
-const SECRET_CONFIG: &str = "model: 'acme:m'\n\
-    llm_providers:\n  acme:\n    base_url: CRED_URL/v1\n    \
-    api_key: PROBE-SECRET-provider\n\
-    platforms:\n  telegram:\n    token: PROBE-SECRET-telegram\n\
-    mcp_servers:\n  probe:\n    headers:\n      Authorization: Bearer PROBE-SECRET-mcp\n    \
-    env:\n      PROBE_TOKEN: PROBE-SECRET-env\n\
-    some_future_section:\n  api_key: PROBE-SECRET-new\n\
-    some_future_scalar: PROBE-SECRET-scalar\n\
-    voice:\n  api_key: PROBE-SECRET-voice\n  record_key: ctrl+b\n  submit_mode: auto\n\
-    paste_collapse_threshold: 7\n\
-    approvals:\n  mode: manual\n  webhook_token: PROBE-SECRET-approvals\n\
-    display:\n  skin: ares\n  endpoint: CRED_URL/x\n  \
-    webhook_secret: PROBE-SECRET-display\n";
+/// A secret in every place a config can hold one, in a field no code knows yet, and under names
+/// no list of credential words would catch. `URL_*` placeholders are filled in by
+/// `secret_config`, so no credential-shaped URL sits in the source.
+const SECRET_LINES: &[&str] = &[
+    "model: 'acme:m'",
+    "llm_providers:",
+    "  acme:",
+    "    base_url: URL_USER/v1",
+    "    api_key: PROBE-SECRET-provider",
+    "platforms:",
+    "  telegram:",
+    "    token: PROBE-SECRET-telegram",
+    "mcp_servers:",
+    "  probe:",
+    "    headers:",
+    "      Authorization: Bearer PROBE-SECRET-mcp",
+    "    env:",
+    "      PROBE_TOKEN: PROBE-SECRET-env",
+    "some_future_section:",
+    "  api_key: PROBE-SECRET-new",
+    "some_future_scalar: PROBE-SECRET-scalar",
+    "voice:",
+    "  api_key: PROBE-SECRET-voice",
+    "  record_key: ctrl+b",
+    "  submit_mode: auto",
+    "  apikey: PROBE-SECRET-voice-alias",
+    "paste_collapse_threshold: 7",
+    "approvals:",
+    "  mode: manual",
+    "  webhook_token: PROBE-SECRET-approvals",
+    "  pass: PROBE-SECRET-approvals-pass",
+    "  hook: URL_PATH",
+    "  nested:",
+    "    apikey: PROBE-SECRET-approvals-nested",
+    "display:",
+    "  skin: ares",
+    "  busy_input_mode: queue",
+    "  endpoint: URL_USER/x",
+    "  status_url: URL_QUERY",
+    "  schemeless: URL_RELATIVE",
+    "  tui_status_indicator: URL_QUERY",
+    "  tui_theme: URL_RELATIVE",
+    "  webhook_secret: PROBE-SECRET-display",
+    "  apikey: PROBE-SECRET-apikey",
+    "  x-api-key: PROBE-SECRET-xapikey",
+    "  bearer: PROBE-SECRET-bearer",
+    "  pwd: PROBE-SECRET-pwd",
+    "  headers:",
+    "    X-Signature: PROBE-SECRET-signature",
+    "  list_of_secrets:",
+    "    - PROBE-SECRET-list",
+    "  sections:",
+    "    thinking: expanded",
+    "    other: PROBE-SECRET-section",
+    "    tools:",
+    "      apikey: PROBE-SECRET-section-nested",
+];
 
-/// `SECRET_CONFIG` with the credential URL assembled here, so no such URL sits in the source.
+/// `SECRET_LINES` as a config file, with each credential-shaped URL assembled here.
 fn secret_config() -> String {
-    let url = ["https://user", ":", "PROBEPW", "@example.invalid"].concat();
-    SECRET_CONFIG.replace("CRED_URL", &url)
+    let user = ["https://user", ":", "PROBEPW", "@example.invalid"].concat();
+    let query = ["https://h.invalid/x?", "api_key", "=PROBE-SECRET-query"].concat();
+    let path = "https://h.invalid/services/PROBE-SECRET-path";
+    let relative = ["//user", ":", "PROBEPW", "@h.invalid/x"].concat();
+    let text = SECRET_LINES.join("\n") + "\n";
+    text.replace("URL_USER", &user)
+        .replace("URL_QUERY", &query)
+        .replace("URL_PATH", path)
+        .replace("URL_RELATIVE", &relative)
 }
+
+/// Every listed name holding a mapping or a list where a plain value belongs.
+const WRONG_TYPE_LINES: &[&str] = &[
+    "paste_collapse_threshold:",
+    "  api_key: PROBE-SECRET-paste",
+    "voice:",
+    "  record_key:",
+    "    api_key: PROBE-SECRET-record",
+    "  submit_mode: [PROBE-SECRET-submit]",
+    "approvals:",
+    "  mode:",
+    "    api_key: PROBE-SECRET-mode",
+    "  enabled: [PROBE-SECRET-enabled]",
+    "display:",
+    "  skin:",
+    "    api_key: PROBE-SECRET-skin",
+    "    note: PROBE-SECRET-skin-note",
+    "  tui_theme: [PROBE-SECRET-theme]",
+    "  busy_input_mode:",
+    "    api_key: PROBE-SECRET-busy",
+    "  sections:",
+    "    thinking:",
+    "      api_key: PROBE-SECRET-thinking",
+];
 
 #[tokio::test(flavor = "multi_thread")]
 async fn no_answer_carries_a_secret_written_in_config() {
@@ -241,12 +314,37 @@ async fn the_full_read_is_an_allow_list_of_presentation_settings() {
     assert_eq!(
         full,
         json!({"config": {
-            "display": {"skin": "ares", "endpoint": "https://example.invalid/x"},
+            "display": {
+                "skin": "ares",
+                "busy_input_mode": "queue",
+                "sections": {"thinking": "expanded"},
+            },
             "approvals": {"mode": "manual"},
             "paste_collapse_threshold": 7,
             "voice": {"record_key": "ctrl+b", "submit_mode": "auto"},
         }})
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listed_setting_that_is_not_a_plain_value_is_left_out() {
+    let (mut client, home) = start("").await;
+    let text = WRONG_TYPE_LINES.join("\n") + "\n";
+    std::fs::write(home.path().join("config.yaml"), text).unwrap();
+    let full = result(&mut client, json!({"key": "full"})).await;
+    assert_eq!(
+        full,
+        json!({"config": {"display": {}, "approvals": {}, "voice": {}}})
+    );
+    let skin = result(&mut client, json!({"key": "skin"})).await;
+    assert_eq!(skin, json!({"value": "default"}));
+    for key in KEYS {
+        let reply = call(&mut client, json!({"key": key})).await.to_string();
+        assert!(
+            !reply.contains("PROBE-SECRET"),
+            "{key} sent a secret: {reply}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
