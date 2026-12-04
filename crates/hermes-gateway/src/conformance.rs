@@ -299,7 +299,7 @@ pub(crate) async fn run<S: Subject>(known_failures: &[&str]) {
     assert_eq!(failed, expected, "{message}");
 }
 
-/// A server that reads requests up to `marker` and closes without replying,
+/// A server that reads one request up to `marker` and closes without replying,
 /// like a provider that accepted a message and then dropped the connection.
 /// Returns its base URL.
 pub(crate) async fn close_after_reading(marker: &'static str) -> String {
@@ -307,15 +307,13 @@ pub(crate) async fn close_after_reading(marker: &'static str) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move {
-        while let Ok((mut socket, _)) = listener.accept().await {
-            let mut buffer = vec![0u8; 65536];
-            let mut seen = Vec::new();
-            while !String::from_utf8_lossy(&seen).contains(marker) {
-                match socket.read(&mut buffer).await {
-                    Ok(read) if read > 0 => seen.extend_from_slice(&buffer[..read]),
-                    _ => break,
-                }
-            }
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buffer = vec![0u8; 65536];
+        let mut seen = Vec::new();
+        while !String::from_utf8_lossy(&seen).contains(marker) {
+            let read = socket.read(&mut buffer).await.unwrap();
+            assert_ne!(read, 0, "client closed before sending the body");
+            seen.extend_from_slice(&buffer[..read]);
         }
     });
     format!("http://{addr}")
