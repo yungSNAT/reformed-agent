@@ -197,12 +197,13 @@ fn cosign_is_found_only_in_absolute_path_folders() {
         find_on_path("cosign", path(&[empty.path(), found.path()])),
         Some(found.path().join("cosign"))
     );
-    // A relative PATH entry (here `./.tmpXXXX`) is skipped even when it holds cosign.
+    // A relative PATH entry (here `.tmpXXXX`) is skipped even when it holds cosign.
     let here = tempfile::tempdir_in(".").unwrap();
     std::fs::write(here.path().join("cosign"), b"").unwrap();
-    assert!(here.path().is_relative());
+    let relative = Path::new(here.path().file_name().unwrap());
+    assert!(relative.join("cosign").is_file());
     assert_eq!(
-        find_on_path("cosign", path(&[here.path(), empty.path()])),
+        find_on_path("cosign", path(&[relative, empty.path()])),
         None
     );
     assert_eq!(find_on_path("cosign", None), None);
