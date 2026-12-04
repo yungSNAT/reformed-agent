@@ -62,6 +62,17 @@
     {"fn": "rust_fn_block", "args": ["fn A\u00bd\n", "A"], "expected": null},
     {"fn": "extract_actions_from_rust_fn", "args": ["fn run_tools\u0301() {\n    \"wrong\" => 1,\n}\nfn run_tools() {\n    \"right\" => 2,\n}\n", "run_tools"], "expected": ["wrong"]},
     {"fn": "extract_actions_from_rust_fn", "args": ["fn run_tools\u00b2() {\n    \"wrong\" => 1,\n}\nfn run_tools() {\n    \"right\" => 2,\n}\n", "run_tools"], "expected": ["right"]},
-    {"fn": "extract_actions_from_rust_fn", "args": ["fn run_tools\u0301(a: A) {\n    match x {\n        \"list\" => 1,\n    }\n}\n", "run_tools"], "expected": ["list"]}
+    {"fn": "extract_actions_from_rust_fn", "args": ["fn run_tools\u0301(a: A) {\n    match x {\n        \"list\" => 1,\n    }\n}\n", "run_tools"], "expected": ["list"]},
+    {"fn": "parse_report_status", "args": [{"kind": "text", "value": "status:\u001fdone\n"}], "expected": "done"},
+    {"fn": "parse_report_status", "args": [{"kind": "text", "value": "status: ok\nrisk_gate_status:\u001cblocked\n"}], "expected": "risk_blocked"},
+    {"fn": "classify_commit_workstream", "args": [["crates/hermes-tools/src/lib.rs"]], "expected": "WS3 tools/adapters parity"},
+    {"fn": "classify_commit_workstream", "args": [["crates/hermes-cli/src/main.rs"]], "expected": "WS5 UX parity"},
+    {"fn": "classify_commit_workstream", "args": [["scripts/a.sh"]], "expected": "WS7 security/store/upkeep parity"},
+    {"fn": "rust_fn_block", "args": ["pub\nfn run_tools() {}\nfn next() {}\n", "run_tools"], "expected": "pub\nfn run_tools() {}\n"},
+    {"fn": "extract_actions_from_rust_fn", "args": ["fn run_tools() {\n    a();\r\"cr\" => 1,\n    b();\u000b\"vt\" => 2,\n    c();\u2028\"ls\" => 3,\n    d();\u001d\"gs\" => 4,\n    e();\u001f\"us\" => 5,\n}\n", "run_tools"], "expected": ["cr", "gs", "ls", "vt"]},
+    {"fn": "extract_actions_from_rust_fn", "args": ["fn run_tools() {\n    None => fallback(\"none-arm\"),\n}\n", "run_tools"], "expected": ["none-arm"]},
+    {"fn": "extract_actions_from_rust_fn", "args": ["fn run_tools() {\n    \"not-an-arm\",\n    Some(\"nor-this\"),\n}\n", "run_tools"], "expected": []},
+    {"fn": "extract_actions_from_rust_fn", "args": ["fn run_tools() {\n    \"dry-run\" => go(),\n}\n", "run_tools"], "expected": ["dry-run"]},
+    {"fn": "extract_top_level_cli_commands", "args": ["    Tabbed\t{\n    Sep\u001c,\n"], "expected": ["sep", "tabbed"]}
   ]
 }
