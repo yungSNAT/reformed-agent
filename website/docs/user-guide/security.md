@@ -458,6 +458,28 @@ Paths are relative to `~/.hermes/`. Files are mounted to `/root/.hermes/` inside
 - Missing/unset vars are never registered (you can't leak what doesn't exist)
 - Hermes infrastructure secrets (provider API keys, gateway tokens) should never be added to `env_passthrough` — they have dedicated mechanisms
 
+## OAuth Token Store at Rest {#token-store-key}
+
+OAuth tokens saved when you sign in to a provider are kept in `~/.hermes/auth/tokens.json`, sealed with AES-256-GCM. Where the sealing key lives depends on the platform:
+
+| Platform | Sealing key |
+|----------|-------------|
+| macOS | Keychain (the login keychain) |
+| Windows | Credential Manager |
+| Linux and the BSDs | The owner-only key file `tokens.key` beside the store. Builds made with the `hermes-auth/secret-service` cargo feature use the Secret Service (GNOME Keyring, KWallet) instead; it is off by default because it adds a D-Bus stack |
+
+Each store has its own entry, under the service name `reformed-agent token store`, with an account name derived from the store's full path, so 2 profiles or 2 installations never share a key.
+
+**Moving an existing key.** A store sealed under an older release opens as before. On first use, its `tokens.key` is copied into the credential store, read back, and removed only once the read-back matches. If anything stops part-way, the next start finds the key in one place or both and carries on.
+
+**Falling back.** When the credential store is missing, locked, denies access or fails, the key file is used instead and one warning says so; the key itself is never logged. Hermes never makes a new key for a store that is already sealed: if neither place holds its key, opening it fails with an error instead.
+
+**Both places hold a key.** If the credential store and `tokens.key` hold different keys, neither is changed: the store opens with whichever key decrypts it, and a warning reports the conflict. Remove the one that does not open it to silence the warning.
+
+**Opting out.** Set `HERMES_TOKEN_STORE_KEY_FILE=1` to keep the key in `tokens.key` and never touch the credential store (for example, in containers, CI, or with a synced home folder). A key that has already moved into the credential store is not copied back: with the opt-out set, such a store reports that its key is missing until you unset it. `HERMES_TOKEN_STORE_KEY_B64` still takes precedence over both places.
+
+**macOS and unsigned builds.** Keychain ties access to an item to the program's code signature. A build that is not signed with a stable identity (one you compile yourself, for example) looks like a new program after each update, so macOS asks whether it may use its `reformed-agent token store` item. Choose **Always Allow** to stop the prompt until the next update. If you choose **Deny**, that start falls back as above and, once the key has moved into Keychain, the store will not open until access is allowed.
+
 ## MCP Credential Handling
 
 MCP (Model Context Protocol) server subprocesses receive a **filtered environment** to prevent accidental credential leakage.
