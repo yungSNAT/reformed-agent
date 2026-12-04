@@ -1,5 +1,6 @@
 //! `session.list` as the desktop's sidebar sends it: the stored sessions of the served home,
-//! newest first, a page at a time, with nothing from any message.
+//! newest first, a page at a time, with the start of each one's first user message and nothing
+//! else from its messages.
 
 mod model_support;
 
@@ -115,11 +116,21 @@ async fn an_entry_carries_what_a_sidebar_shows_and_no_more() {
     );
     add(home.path(), "chat-2", None, 60, 0, "cli");
     add(home.path(), "tool-run", Some("hidden"), 90, 3, "tool");
+    // A session whose platform is unknown has an empty source, which the client's type allows.
+    add(home.path(), "chat-3", None, 120, 1, "cli");
+    database(home.path())
+        .execute(
+            "UPDATE sessions SET platform = NULL WHERE id = 'chat-3'",
+            [],
+        )
+        .unwrap();
     let page = result(&mut client, json!({})).await;
     assert_eq!(
         page,
         json!({
             "sessions": [
+                {"id": "chat-3", "title": "", "preview": "", "started_at": BASE + 120,
+                 "updated_at": BASE + 125, "message_count": 1, "source": ""},
                 {"id": "chat-2", "title": "", "preview": "", "started_at": BASE + 60,
                  "updated_at": BASE + 65, "message_count": 0, "source": "cli"},
                 {"id": "chat-1", "title": "Plan the week", "preview": "", "started_at": BASE,
@@ -238,7 +249,8 @@ async fn no_answer_carries_a_secret_written_in_the_config_or_the_store_beyond_th
     let config = format!(
         "model: 'acme:m'\nllm_providers:\n  acme:\n    base_url: {user}/v1\n    \
          api_key: PROBE-SECRET-provider\nplatforms:\n  telegram:\n    token: PROBE-SECRET-bot\n\
-         mcp_servers:\n  probe:\n    headers:\n      Authorization: Bearer PROBE-SECRET-mcp\n\
+         mcp_servers:\n  - name: probe\n    command: probe-server\n    headers:\n      \
+         Authorization: Bearer PROBE-SECRET-mcp\n\
          some_future_scalar: PROBE-SECRET-scalar\n"
     );
     let (home, mut client, _) = start_home(&config, "ACME_KEY=PROBE-SECRET-env\n").await;
@@ -290,8 +302,37 @@ async fn a_store_that_cannot_be_read_is_refused_without_saying_why() {
     );
 }
 
+/// A read that fails part way through is refused (5000), not answered as an empty list: the
+/// schema page is whole, so the query prepares and fails at its first step.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_store_that_fails_whilst_being_read_is_refused_and_not_listed_as_empty() {
+    let (mut client, home) = start().await;
+    let db = database(home.path());
+    for n in 0..400 {
+        db.execute(
+            "INSERT INTO sessions (id, platform, created_at, updated_at, system_prompt)
+             VALUES (?1, 'cli', ?2, ?2, ?3)",
+            rusqlite::params![format!("s{n:03}"), at(n), "p".repeat(2000)],
+        )
+        .unwrap();
+    }
+    drop(db);
+    let listed = result(&mut client, json!({"limit": 200})).await;
+    assert_eq!(listed["sessions"].as_array().unwrap().len(), 200);
+    let path = home.path().join("sessions.db");
+    let mut bytes = std::fs::read(&path).unwrap();
+    let from = (bytes.len() / 4096 / 2).max(8) * 4096;
+    bytes[from..].fill(0xAA);
+    std::fs::write(&path, bytes).unwrap();
+    let reply = list(&mut client, json!({"limit": 200})).await;
+    assert_eq!(
+        error(&reply),
+        (5000, "the sessions database cannot be read".into())
+    );
+}
+
 /// The first user message, cut to a short bound whatever its length, and never a later or
-/// inactive message or another role's.
+/// another role's.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_preview_is_the_first_user_message_cut_short() {
     let (mut client, home) = start().await;
@@ -325,6 +366,45 @@ async fn the_preview_is_the_first_user_message_cut_short() {
     assert!(preview(first).len() <= 120 && preview(first).starts_with("word word"));
     assert!(!preview(first).contains("SECOND") && !preview(first).contains("SYSTEM"));
     assert_eq!(preview(other), "");
+}
+
+/// A first message that was rewound is never the preview.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_preview_is_never_an_inactive_message() {
+    let (mut client, home) = start().await;
+    let messages = [
+        hermes_core::Message::user("REWOUND-TEXT"),
+        hermes_core::Message::user("KEPT-TEXT"),
+    ];
+    SessionPersistence::new(home.path())
+        .persist_session("rewound", &messages, None, Some("cli"), None, None)
+        .unwrap();
+    database(home.path())
+        .execute(
+            "UPDATE messages SET active = 0 WHERE content = 'REWOUND-TEXT'",
+            [],
+        )
+        .unwrap();
+    let page = result(&mut client, json!({})).await;
+    assert_eq!(page["sessions"][0]["preview"], "KEPT-TEXT");
+}
+
+/// Another platform's first message is another person's text: escape, bell and direction
+/// overrides go from it as they go from a title, and a line break is a space.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_preview_drops_control_and_direction_characters_as_a_title_does() {
+    let (mut client, home) = start().await;
+    let body = hermes_core::Message::user(
+        "\u{1b}[31mRED\u{1b}[0m \u{7}bell \u{202e}rtl\u{200b}\nnext\u{2028}line",
+    );
+    SessionPersistence::new(home.path())
+        .persist_session("controls", &[body], None, Some("cli"), None, None)
+        .unwrap();
+    let page = result(&mut client, json!({})).await;
+    assert_eq!(
+        page["sessions"][0]["preview"],
+        "[31mRED[0m bell rtl nextline"
+    );
 }
 
 /// What the terminal UI's picker types its answer as: every field present with its type.

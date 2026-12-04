@@ -83,6 +83,31 @@ async fn a_key_taken_out_after_start_up_is_not_ready() {
         .is_some_and(|e| e.contains("disconnected")));
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_saved_after_start_up_makes_it_ready_at_once() {
+    // Only this test uses `xiaomi`: the save sets its key variable for the whole process.
+    assert!(
+        std::env::var_os("XIAOMI_API_KEY").is_none(),
+        "needs XIAOMI_API_KEY unset"
+    );
+    let yaml = "model: \"xiaomi:m\"
+llm_providers:
+  xiaomi:
+    base_url:                 https://models.invalid/v1
+";
+    let (_home, mut client, _) = start_home(yaml, "").await;
+    assert_eq!(status(&mut client).await, answer(false, "no_key"));
+    let saved = client
+        .call(
+            3,
+            "model.save_key",
+            json!({"slug": "xiaomi", "api_key": "probe-value-3"}),
+        )
+        .await;
+    assert!(saved["error"].is_null(), "{saved}");
+    assert_eq!(status(&mut client).await, answer(true, "ready"));
+}
+
 /// No answer carries a secret written anywhere in the config or the environment file, or a
 /// provider's name, model, address or key.
 #[tokio::test(flavor = "multi_thread")]
@@ -92,14 +117,18 @@ async fn no_answer_carries_a_secret_written_in_the_config() {
         "model: 'acme:PROBE-SECRET-model'\nllm_providers:\n  acme:\n    base_url: {user}/v1\n    \
          api_key: PROBE-SECRET-provider\n    api_key_env: G3_STATUS_PROBE_KEY\n\
          platforms:\n  telegram:\n    token: PROBE-SECRET-bot\n\
-         mcp_servers:\n  probe:\n    headers:\n      Authorization: Bearer PROBE-SECRET-mcp\n    \
-         env:\n      PROBE_TOKEN: PROBE-SECRET-mcp-env\n\
+         mcp_servers:\n  - name: probe\n    command: probe-server\n    headers:\n      \
+         Authorization: Bearer PROBE-SECRET-mcp\n    env:\n      PROBE_TOKEN: PROBE-SECRET-mcp-env\n\
          display:\n  skin: PROBE-SECRET-skin\n  webhook_secret: PROBE-SECRET-display\n\
          some_future_section:\n  api_key: PROBE-SECRET-new\nsome_future_scalar: PROBE-SECRET-scalar\n"
     );
     let (_home, mut client, _) =
         start_home(&config, "G3_STATUS_PROBE_KEY=PROBE-SECRET-env\n").await;
-    let answered = status(&mut client).await.to_string();
+    // The config loads and the model has its key, so what is scanned is the answer of a state
+    // that holds a provider.
+    let state = status(&mut client).await;
+    assert_eq!(state, answer(true, "ready"));
+    let answered = state.to_string();
     assert!(
         !answered.contains("PROBE") && !answered.contains("acme") && !answered.contains("invalid"),
         "{answered}"
