@@ -6,4 +6,5 @@ pub mod client;
 pub mod fonts;
 pub mod instance;
 pub mod palette;
+pub mod token;
 pub mod ui;

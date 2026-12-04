@@ -2,6 +2,7 @@
 //! the tests see is also checked for the token's text.
 
 #[path = "support/fake.rs"]
+#[allow(dead_code)]
 mod fake;
 
 use std::net::SocketAddr;

@@ -26,6 +26,9 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
+# The locked version logs each frame's text at `trace` level; a later one also logs the whole
+# upgrade request, token included. The app installs no logger: before adding one, or a newer
+# version, cap this and `tungstenite` below `trace` and test that the token is never logged.
 tokio-tungstenite = { workspace = true }
 zeroize = "1"
 

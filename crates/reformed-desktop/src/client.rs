@@ -6,30 +6,23 @@
 //! backoff between attempts.
 
 mod connect;
-mod token;
+mod io;
 mod wire;
 
-use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures::stream::{SplitSink, SplitStream};
-use futures::{SinkExt, StreamExt};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
-use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
-use tokio_tungstenite::tungstenite::protocol::CloseFrame;
-use tokio_tungstenite::tungstenite::Message;
 
-pub use token::Token;
+use io::{Command, Out, Queued};
 
-use connect::Socket;
-use wire::Frame;
+pub use crate::token::Token;
 
 /// The canonical subprotocol the gateway must select.
 pub const PROTOCOL: &str = "hermes-gateway-v1";
@@ -39,7 +32,7 @@ pub const PROTOCOL: &str = "hermes-gateway-v1";
 pub enum Error {
     #[error("The engine is not on this computer's loopback address, so the app will not send it its token.")]
     NotLoopback,
-    #[error("The engine's token has characters the app cannot send.")]
+    #[error("The engine's token has characters or a length the app cannot send.")]
     BadToken,
     #[error("Couldn't reach the engine ({0}).")]
     Connect(String),
@@ -68,23 +61,40 @@ pub enum Error {
 #[derive(Debug, Clone, Copy)]
 pub struct Options {
     /// Events waiting for the UI. When full, the I/O thread stops reading the socket until
-    /// the UI polls: nothing is dropped and order is kept.
+    /// the UI polls: nothing is dropped and order is kept. Whilst it waits it serves no
+    /// command either (a request, [`Client::close`] or [`Client::connect`]), and a gateway
+    /// that is not read for 30 seconds ends the connection, so poll [`Events`] on every
+    /// frame and whilst the window is hidden.
     pub event_queue: usize,
-    /// Requests waiting for a reply; the next gets [`Error::Busy`].
+    /// Most bytes of frame text held in the event queue, as well as the count above. A frame
+    /// bigger than this waits for the queue to empty and then takes all of it.
+    pub queue_bytes: usize,
+    /// Requests waiting for a reply; the next gets [`Error::Busy`]. A request whose
+    /// [`Reply`] was dropped does not count.
     pub max_pending: usize,
     /// Largest message accepted from the gateway, in bytes.
     pub frame_bytes: usize,
-    /// How long each step of connecting may take.
+    /// How long each step of connecting may take: the version check, the upgrade and the
+    /// gateway's first frame.
     pub handshake: Duration,
+    /// How long writing one request may take. A gateway that is alive but has stopped reading
+    /// ends the connection with [`Error::Timeout`] after this, the same as the gateway's own
+    /// write timeout.
+    pub write: Duration,
+    /// How long the closing frame may take, after which the socket is dropped.
+    pub close: Duration,
 }
 
 impl Default for Options {
     fn default() -> Self {
         Options {
             event_queue: 1024,
+            queue_bytes: 64 << 20,
             max_pending: 64,
             frame_bytes: 16 << 20,
             handshake: Duration::from_secs(10),
+            write: Duration::from_secs(30),
+            close: Duration::from_secs(1),
         }
     }
 }
@@ -100,29 +110,23 @@ pub struct Notification {
     pub payload: Value,
 }
 
+/// What the I/O thread tells the UI. `run` is the number given to [`Client::connect`] for the
+/// connection the event belongs to, so the supervisor knows which run was lost.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     /// The version check passed and the gateway announced itself on the canonical wire.
     Connected {
+        run: u64,
         version: String,
     },
     Gateway(Notification),
     /// The connection ended, or could not be made: one after each `Connected`, and one for
-    /// each failed attempt.
-    Disconnected(Error),
-}
-
-type Settle = oneshot::Sender<Result<Value, Error>>;
-
-enum Command {
-    Connect(SocketAddr, Token),
-    Request {
-        id: u64,
-        method: String,
-        params: Value,
-        reply: Settle,
+    /// each failed attempt. One more, with [`Error::Closed`] and the latest run given to
+    /// `connect`, tells that the I/O thread itself has ended.
+    Disconnected {
+        run: u64,
+        error: Error,
     },
-    Close,
 }
 
 /// The sending side. Clones share one connection; the I/O thread ends, closing the socket,
@@ -131,15 +135,33 @@ enum Command {
 pub struct Client {
     commands: mpsc::UnboundedSender<Command>,
     next_id: Arc<AtomicU64>,
+    /// The latest run given to `connect`, for [`Events`].
+    run: Arc<AtomicU64>,
 }
 
 /// The receiving side, kept by the UI.
-pub struct Events(mpsc::Receiver<Event>);
+pub struct Events {
+    queue: mpsc::Receiver<Queued>,
+    run: Arc<AtomicU64>,
+    ended: bool,
+}
 
 impl Events {
-    /// The next event, if one is waiting. Never blocks.
+    /// The next event, if one is waiting. Never blocks. If the I/O thread has ended (a panic
+    /// in it, or in the `wake` closure), the queue's end is reported once as
+    /// `Disconnected(Error::Closed)` instead of looking like a quiet connection.
     pub fn poll(&mut self) -> Option<Event> {
-        self.0.try_recv().ok()
+        match self.queue.try_recv() {
+            Ok((event, _held)) => Some(event),
+            Err(mpsc::error::TryRecvError::Empty) => None,
+            Err(mpsc::error::TryRecvError::Disconnected) => {
+                let first = !std::mem::replace(&mut self.ended, true);
+                first.then(|| Event::Disconnected {
+                    run: self.run.load(Ordering::Relaxed),
+                    error: Error::Closed,
+                })
+            }
+        }
     }
 }
 
@@ -151,7 +173,9 @@ pub struct Reply<T> {
 
 impl<T: DeserializeOwned> Reply<T> {
     /// The answer once it has come, `None` until then. Take it once: a second call after
-    /// the answer reports the connection closed.
+    /// the answer reports the connection closed. A reply and the events are separate queues:
+    /// every event the gateway sent before a reply is queued before the reply settles, but
+    /// a caller that polls [`Events`] first can see events sent after the reply before it.
     pub fn poll(&mut self) -> Option<Result<T, Error>> {
         match self.receiver.try_recv() {
             Ok(result) => Some(result.and_then(typed)),
@@ -160,7 +184,8 @@ impl<T: DeserializeOwned> Reply<T> {
         }
     }
 
-    /// Waits for the answer. Never on the UI thread, and not inside an async runtime.
+    /// Waits for the answer, which has no time limit of its own. Never on the UI thread, and
+    /// not inside an async runtime.
     pub fn wait(self) -> Result<T, Error> {
         let result = self.receiver.blocking_recv().unwrap_or(Err(Error::Closed));
         result.and_then(typed)
@@ -183,11 +208,7 @@ impl Client {
         wake: impl Fn() + Send + Sync + 'static,
     ) -> (Client, Events) {
         let (commands, command_rx) = mpsc::unbounded_channel();
-        let (event_tx, event_rx) = mpsc::channel(options.event_queue.max(1));
-        let out = Out {
-            events: event_tx,
-            wake: Arc::new(wake),
-        };
+        let (out, queue) = Out::new(&options, Arc::new(wake));
         std::thread::Builder::new()
             .name("gateway-client".into())
             .spawn(move || {
@@ -195,21 +216,32 @@ impl Client {
                     .enable_all()
                     .build()
                     .expect("the gateway client's runtime starts")
-                    .block_on(run(command_rx, out, options));
+                    .block_on(io::run(command_rx, out, options));
             })
             .expect("the gateway client's thread starts");
+        let run = Arc::new(AtomicU64::new(0));
         let client = Client {
             commands,
             next_id: Arc::new(AtomicU64::new(1)),
+            run: Arc::clone(&run),
         };
-        (client, Events(event_rx))
+        let events = Events {
+            queue,
+            run,
+            ended: false,
+        };
+        (client, events)
     }
 
     /// Starts a connection, closing any open one first (its waiting replies fail with
     /// [`Error::Closed`]). Never blocks: the outcome is [`Event::Connected`] or
-    /// [`Event::Disconnected`]. Requests made meanwhile wait for it.
-    pub fn connect(&self, addr: SocketAddr, token: Token) {
-        let _ = self.commands.send(Command::Connect(addr, token));
+    /// [`Event::Disconnected`], each carrying `run`, a number the caller chooses for this
+    /// start of the engine. The call is served only between the I/O thread's other work: it
+    /// waits whilst the event queue is full (see [`Options::event_queue`]) or a write is
+    /// stuck (see [`Options::write`]). Requests made meanwhile wait for the connection.
+    pub fn connect(&self, addr: SocketAddr, token: Token, run: u64) {
+        self.run.store(run, Ordering::Relaxed);
+        let _ = self.commands.send(Command::Connect(addr, token, run));
     }
 
     /// Sends a JSON-RPC request; `Value` as `T` leaves the result untyped. With no connection
@@ -231,144 +263,13 @@ impl Client {
         }
     }
 
-    /// Closes the connection with a WebSocket close frame; [`Event::Disconnected`] follows.
+    /// Closes the connection with a WebSocket close frame, which can be lost if the gateway
+    /// has unread data for the app: do not rely on it. [`Event::Disconnected`] follows if a
+    /// connection was open; with none, nothing happens. Like [`Client::connect`], it waits
+    /// whilst the event queue is full or a write is stuck.
     pub fn close(&self) {
         let _ = self.commands.send(Command::Close);
     }
-}
-
-struct Out {
-    events: mpsc::Sender<Event>,
-    wake: Arc<dyn Fn() + Send + Sync>,
-}
-
-impl Out {
-    /// Queues `event`, waiting whilst the queue is full.
-    async fn event(&self, event: Event) {
-        // A dropped `Events` means nobody is listening.
-        let _ = self.events.send(event).await;
-        (self.wake)();
-    }
-
-    fn settle(&self, reply: Settle, result: Result<Value, Error>) {
-        let _ = reply.send(result);
-        (self.wake)();
-    }
-}
-
-/// The I/O thread: one connection at a time, until every [`Client`] is dropped.
-async fn run(mut commands: mpsc::UnboundedReceiver<Command>, out: Out, options: Options) {
-    let mut next = None;
-    loop {
-        let (addr, token) = match next.take() {
-            Some(target) => target,
-            None => match commands.recv().await {
-                Some(Command::Connect(addr, token)) => (addr, token),
-                Some(Command::Request { reply, .. }) => {
-                    out.settle(reply, Err(Error::Closed));
-                    continue;
-                }
-                Some(Command::Close) => continue,
-                None => return,
-            },
-        };
-        match connect::open(addr, token, &options).await {
-            Err(err) => out.event(Event::Disconnected(err)).await,
-            Ok((socket, version)) => {
-                out.event(Event::Connected { version }).await;
-                let (end, again) = session(socket, &mut commands, &out, &options).await;
-                out.event(Event::Disconnected(end)).await;
-                next = again;
-            }
-        }
-    }
-}
-
-/// Serves one open connection. Returns why it ended and the connection to make next, if a
-/// new `connect` ended it.
-async fn session(
-    socket: Socket,
-    commands: &mut mpsc::UnboundedReceiver<Command>,
-    out: &Out,
-    options: &Options,
-) -> (Error, Option<(SocketAddr, Token)>) {
-    let (mut sink, mut stream) = socket.split();
-    let mut pending: HashMap<u64, Settle> = HashMap::new();
-    let served = serve(&mut sink, &mut stream, &mut pending, commands, out, options).await;
-    let (end, again) = match served {
-        Ok(again) => (Error::Closed, again),
-        Err(err) => (err, None),
-    };
-    for (_, reply) in pending {
-        out.settle(reply, Err(end.clone()));
-    }
-    let normal = CloseFrame {
-        code: CloseCode::Normal,
-        reason: "".into(),
-    };
-    let _ = sink.send(Message::Close(Some(normal))).await;
-    (end, again)
-}
-
-/// Runs until the connection ends: `Ok` for a close or a new `connect` the caller asked for
-/// (with its target), `Err` for the connection's own end.
-async fn serve(
-    sink: &mut SplitSink<Socket, Message>,
-    stream: &mut SplitStream<Socket>,
-    pending: &mut HashMap<u64, Settle>,
-    commands: &mut mpsc::UnboundedReceiver<Command>,
-    out: &Out,
-    options: &Options,
-) -> Result<Option<(SocketAddr, Token)>, Error> {
-    loop {
-        // Commands first, so a request is sent before more events are read.
-        tokio::select! {
-            biased;
-            command = commands.recv() => match command {
-                Some(Command::Request { id, method, params, reply }) => {
-                    if pending.len() >= options.max_pending {
-                        out.settle(reply, Err(Error::Busy));
-                        continue;
-                    }
-                    let mut request = json!({"jsonrpc": "2.0", "id": id, "method": method});
-                    if !params.is_null() {
-                        request["params"] = params;
-                    }
-                    // Kept first, so that a failed write settles it with the cause.
-                    pending.insert(id, reply);
-                    sink.send(Message::text(request.to_string())).await.map_err(connect::error)?;
-                }
-                Some(Command::Connect(addr, token)) => return Ok(Some((addr, token))),
-                Some(Command::Close) | None => return Ok(None),
-            },
-            frame = stream.next() => incoming(frame, pending, out).await?,
-        }
-    }
-}
-
-/// Handles one frame from the gateway; an error ends the connection.
-async fn incoming(
-    frame: Option<Result<Message, tokio_tungstenite::tungstenite::Error>>,
-    pending: &mut HashMap<u64, Settle>,
-    out: &Out,
-) -> Result<(), Error> {
-    let text = match frame {
-        None | Some(Ok(Message::Close(_))) => return Err(Error::Closed),
-        Some(Err(err)) => return Err(connect::error(err)),
-        Some(Ok(Message::Text(text))) => text,
-        Some(Ok(Message::Ping(_) | Message::Pong(_))) => return Ok(()),
-        Some(Ok(_)) => return Err(wire::malformed()),
-    };
-    match wire::parse(text.as_str())? {
-        // An answer to an abandoned or unknown request is dropped.
-        Frame::Reply { id, result } => {
-            if let Some(reply) = pending.remove(&id) {
-                out.settle(reply, result);
-            }
-        }
-        Frame::Event(event) => out.event(Event::Gateway(event)).await,
-    }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -3,6 +3,7 @@
 //! Each limit is a short one given through `Options`, so no test waits long.
 
 #[path = "support/fake.rs"]
+#[allow(dead_code)]
 mod fake;
 
 use std::time::Duration;

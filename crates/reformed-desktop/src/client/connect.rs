@@ -22,7 +22,9 @@ pub(super) type Socket = WebSocketStream<TcpStream>;
 /// Most bytes read from the health answer.
 const HEALTH_LIMIT: u64 = 64 * 1024;
 
-/// Opens a connection to the gateway at `addr`; returns it with the gateway's version.
+/// Opens a connection to the gateway at `addr`; returns it with the gateway's version. Three
+/// steps each have the `handshake` limit: the version check, the upgrade (its TCP connect
+/// included) and the gateway's first frame.
 pub(super) async fn open(
     addr: SocketAddr,
     token: Token,
@@ -37,7 +39,8 @@ pub(super) async fn open(
     let version = within(limit, health(addr)).await?;
     if version != env!("CARGO_PKG_VERSION") {
         return Err(Error::VersionMismatch {
-            gateway: version,
+            // Cut: it is the gateway's text, and goes to the screen.
+            gateway: version.chars().take(64).collect(),
             app: env!("CARGO_PKG_VERSION").to_owned(),
         });
     }
@@ -51,12 +54,16 @@ pub(super) async fn open(
     request
         .headers_mut()
         .insert("Sec-WebSocket-Protocol", HeaderValue::from_static(PROTOCOL));
-    let stream = within(limit, tcp(addr)).await?;
     let config = WebSocketConfig::default()
         .max_message_size(Some(options.frame_bytes))
         .max_frame_size(Some(options.frame_bytes));
-    let upgrade = tokio_tungstenite::client_async_with_config(request, stream, Some(config));
-    let (mut socket, _) = within(limit, async { upgrade.await.map_err(error) }).await?;
+    let upgrade = async {
+        let stream = tcp(addr).await?;
+        tokio_tungstenite::client_async_with_config(request, stream, Some(config))
+            .await
+            .map_err(error)
+    };
+    let (mut socket, _) = within(limit, upgrade).await?;
     let first = within(limit, async { socket.next().await.ok_or(Error::Closed) }).await?;
     match first.map_err(error)? {
         Message::Text(text) if wire::is_ready(text.as_str()) => Ok((socket, version)),
