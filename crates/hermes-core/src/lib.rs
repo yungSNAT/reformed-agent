@@ -9,7 +9,6 @@ pub mod errors;
 pub mod file_edit;
 pub mod git;
 pub mod mcp;
-pub mod mutation_probe;
 pub mod nous_urls;
 pub mod providers;
 pub mod schema_sanitizer;
