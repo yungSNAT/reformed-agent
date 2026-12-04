@@ -325,6 +325,15 @@ async fn the_setting_turns_a_credential_store_off_and_the_key_follows() {
         assert_eq!(key_file(&moved), Some(b64(&key(1))));
         assert_eq!(vault.value(&entry), None);
     }
+    // An entry left behind beside a key file is cleared, not read past.
+    vault.put(&entry, &b64(&key(1)));
+    set(Some("off"));
+    assert_eq!(
+        store_key::load(&moved, Some(vault.clone())).await.unwrap(),
+        key(1)
+    );
+    assert_eq!(vault.value(&entry), None);
+    assert_eq!(key_file(&moved), Some(b64(&key(1))));
     assert_eq!(vault.sets.load(Ordering::SeqCst), 0);
     let new = dir.path().join("new").join("tokens.json");
     let created = store_key::load(&new, Some(vault.clone())).await.unwrap();
