@@ -32,7 +32,7 @@ fn no_key_shows_in_notices_or_errors() {
         }
     }
     std::fs::remove_file(store.with_extension("key")).unwrap();
-    let err = store_key::resolve(&store, None).err().unwrap();
+    let err = store_key::resolve(&store, None, false).err().unwrap();
     seen.push(format!("{err} {err:?}"));
 
     assert_no_key(&seen.join("\n"), &[key(0), key(1), key(2)]);
@@ -85,6 +85,11 @@ fn two_profiles_sharing_one_credential_store_keep_separate_keys() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn stores_opened_at_once_share_one_key() {
+    const CHILD: &str = "HERMES_TEST_STORE_KEY_AT_ONCE";
+    const TEST: &str = "tests::store_key_setting_tests::stores_opened_at_once_share_one_key";
+    if !storage_contract_tests::enter_isolated(CHILD, TEST, |_| {}).await {
+        return;
+    }
     let slow = Arc::new(FakeVault {
         slow: true,
         ..FakeVault::default()
@@ -136,6 +141,12 @@ async fn a_key_file_in_a_read_only_folder_opens_without_writing() {
 
 #[tokio::test]
 async fn file_token_store_keeps_its_key_in_the_credential_store() {
+    const CHILD: &str = "HERMES_TEST_STORE_KEY_FILE_STORE";
+    const TEST: &str =
+        "tests::store_key_setting_tests::file_token_store_keeps_its_key_in_the_credential_store";
+    if !storage_contract_tests::enter_isolated(CHILD, TEST, |_| {}).await {
+        return;
+    }
     let dir = tempdir().unwrap();
     let path = dir.path().join("auth").join("tokens.json");
     let vault = Arc::new(FakeVault::default());
@@ -220,12 +231,12 @@ fn set(value: Option<&str>) {
     }
 }
 
-/// Keychain's default: off until the setting turns it on. Turning it on moves the key; turning
-/// it off again refuses to open the store, and on again opens it with the same key.
+/// Keychain's default: off until the setting turns it on. The key moves with the setting, in
+/// both directions, and the store opens with the same key throughout.
 #[tokio::test]
-async fn a_credential_store_off_by_default_waits_for_the_setting_and_never_loses_the_key() {
+async fn a_credential_store_off_by_default_waits_for_the_setting_and_moves_the_key_with_it() {
     const CHILD: &str = "HERMES_TEST_STORE_KEY_DEFAULT_OFF";
-    const TEST: &str = "tests::store_key_setting_tests::a_credential_store_off_by_default_waits_for_the_setting_and_never_loses_the_key";
+    const TEST: &str = "tests::store_key_setting_tests::a_credential_store_off_by_default_waits_for_the_setting_and_moves_the_key_with_it";
     if !storage_contract_tests::enter_isolated(CHILD, TEST, |_| {}).await {
         return;
     }
@@ -244,8 +255,10 @@ async fn a_credential_store_off_by_default_waits_for_the_setting_and_never_loses
     assert_eq!(opened, key(1));
     assert_eq!(key_file(&store), Some(b64(&key(1))));
     assert_eq!(key_file(&new), Some(b64(&created)));
-    assert_eq!(vault.gets.load(Ordering::SeqCst), 0);
     assert_eq!(vault.sets.load(Ordering::SeqCst), 0);
+    assert_eq!(vault.deletes.load(Ordering::SeqCst), 0);
+    // A key file with no credential-store entry opens without taking the lock.
+    assert!(!dir.path().join("old").join("tokens.json.lock").exists());
 
     set(Some("1"));
     assert_eq!(
@@ -257,70 +270,80 @@ async fn a_credential_store_off_by_default_waits_for_the_setting_and_never_loses
     assert_eq!(key_file(&store), None);
 
     set(None);
-    let err = store_key::load(&store, Some(vault.clone()))
-        .await
-        .expect_err("opened without its key")
-        .to_string();
-    assert!(err.contains(SETTING), "{err}");
-    assert_eq!(key_file(&store), None);
-    assert_eq!(vault.value(&entry), Some(b64(&key(1))));
+    assert_eq!(
+        store_key::load(&store, Some(vault.clone())).await.unwrap(),
+        key(1)
+    );
+    assert_eq!(key_file(&store), Some(b64(&key(1))));
+    assert_eq!(vault.value(&entry), None);
 
     set(Some(" On "));
     assert_eq!(
         store_key::load(&store, Some(vault.clone())).await.unwrap(),
         key(1)
     );
+    assert_eq!(vault.value(&entry), Some(b64(&key(1))));
+    assert_eq!(key_file(&store), None);
     assert!(opens(&store, &key(1)));
 }
 
-/// Credential Manager's default: on unless the setting turns it off. Off never touches the
-/// credential store and never makes a key for a store whose key it holds; an unknown value is
-/// refused before anything is read or written.
+/// Credential Manager's default: on unless the setting turns it off. Off moves the key out to the
+/// key file and never makes a second one; an unknown value is refused before anything is read or
+/// written.
 #[tokio::test]
-async fn the_setting_turns_a_credential_store_off_without_losing_its_key() {
+async fn the_setting_turns_a_credential_store_off_and_the_key_follows() {
     const CHILD: &str = "HERMES_TEST_STORE_KEY_SETTING_OFF";
-    const TEST: &str = "tests::store_key_setting_tests::the_setting_turns_a_credential_store_off_without_losing_its_key";
+    const TEST: &str =
+        "tests::store_key_setting_tests::the_setting_turns_a_credential_store_off_and_the_key_follows";
     if !storage_contract_tests::enter_isolated(CHILD, TEST, |_| {}).await {
         return;
     }
     let dir = tempdir().unwrap();
     let vault = Arc::new(FakeVault::default());
     let moved = sealed_store(&dir.path().join("moved"), &key(1));
-    vault.put(&store_key::entry_name(&moved), &b64(&key(1)));
+    let entry = store_key::entry_name(&moved);
+    vault.put(&entry, &b64(&key(1)));
 
     for off in ["0", "off", " False ", "NO"] {
         set(Some(off));
-        let err = store_key::load(&moved, Some(vault.clone()))
-            .await
-            .expect_err("opened without its key")
-            .to_string();
-        assert!(err.contains(SETTING), "{err}");
-        assert_eq!(key_file(&moved), None);
+        assert_eq!(
+            store_key::load(&moved, Some(vault.clone())).await.unwrap(),
+            key(1)
+        );
+        assert_eq!(key_file(&moved), Some(b64(&key(1))));
+        assert_eq!(vault.value(&entry), None);
     }
+    assert_eq!(vault.sets.load(Ordering::SeqCst), 0);
     let new = dir.path().join("new").join("tokens.json");
     let created = store_key::load(&new, Some(vault.clone())).await.unwrap();
     assert_eq!(key_file(&new), Some(b64(&created)));
+    assert_eq!(vault.value(&store_key::entry_name(&new)), None);
 
     set(Some("maybe"));
     let other = dir.path().join("other").join("tokens.json");
+    let (gets, deletes) = (
+        vault.gets.load(Ordering::SeqCst),
+        vault.deletes.load(Ordering::SeqCst),
+    );
     let err = store_key::load(&other, Some(vault.clone()))
         .await
         .expect_err("an unknown setting was used")
         .to_string();
     assert!(err.contains(SETTING) && err.contains("maybe"), "{err}");
     assert_eq!(key_file(&other), None);
-    assert_eq!(vault.gets.load(Ordering::SeqCst), 0);
-    assert_eq!(vault.sets.load(Ordering::SeqCst), 0);
+    assert_eq!(vault.gets.load(Ordering::SeqCst), gets);
+    assert_eq!(vault.deletes.load(Ordering::SeqCst), deletes);
 
     set(Some(""));
     assert_eq!(
         store_key::load(&moved, Some(vault.clone())).await.unwrap(),
         key(1)
     );
+    assert_eq!(vault.value(&entry), Some(b64(&key(1))));
+    assert_eq!(key_file(&moved), None);
     set(Some("yes"));
     assert_eq!(
         store_key::load(&moved, Some(vault.clone())).await.unwrap(),
         key(1)
     );
-    assert_eq!(vault.sets.load(Ordering::SeqCst), 0);
 }

@@ -1,0 +1,306 @@
+//! The key is in one place at the end: switching the setting moves it, and a key that sits in
+//! the place the setting does not use is never left beside a different one. The fake credential
+//! store and helpers are in `store_key_tests`.
+
+use super::store_key_tests::{
+    assert_no_key, b64, key, key_file, opens, sealed_store, write_key_file, FakeVault,
+};
+use super::*;
+use crate::store_key::{self, KeySource, Notice};
+use std::sync::atomic::Ordering;
+
+/// Opens with the credential store in use or not, as the setting says.
+fn resolve_as(
+    store: &Path,
+    vault: &FakeVault,
+    in_use: bool,
+) -> Result<store_key::ResolvedKey, AgentError> {
+    store_key::resolve(store, Some(vault), in_use)
+}
+
+fn entry(store: &Path) -> String {
+    store_key::entry_name(store)
+}
+
+// 1. Opening once with one setting, then with the other, never forks the key.
+
+#[test]
+fn turning_the_setting_off_after_a_first_open_moves_the_key_instead_of_making_another() {
+    let dir = tempdir().unwrap();
+    let store = dir.path().join("tokens.json");
+    let vault = FakeVault::default();
+
+    let first = resolve_as(&store, &vault, true).unwrap();
+    let second = resolve_as(&store, &vault, false).unwrap();
+
+    assert_eq!(second.key, first.key);
+    assert_eq!(second.notices, [Notice::MovedToKeyFile]);
+    assert_eq!(key_file(&store), Some(b64(&first.key)));
+    assert_eq!(vault.value(&entry(&store)), None);
+    let third = resolve_as(&store, &vault, false).unwrap();
+    assert_eq!(third.key, first.key);
+    assert!(third.notices.is_empty());
+}
+
+#[test]
+fn switching_the_setting_moves_the_key_of_a_sealed_store_each_way() {
+    let dir = tempdir().unwrap();
+    let store = sealed_store(dir.path(), &key(1));
+    let vault = FakeVault::default();
+    write_key_file(&store, &key(1));
+
+    let on = resolve_as(&store, &vault, true).unwrap();
+    assert_eq!(on.notices, [Notice::Migrated]);
+    assert_eq!(vault.value(&entry(&store)), Some(b64(&key(1))));
+    assert_eq!(key_file(&store), None);
+
+    let off = resolve_as(&store, &vault, false).unwrap();
+    assert_eq!(off.key, key(1));
+    assert_eq!(off.notices, [Notice::MovedToKeyFile]);
+    assert_eq!(key_file(&store), Some(b64(&key(1))));
+    assert_eq!(vault.value(&entry(&store)), None);
+
+    let again = resolve_as(&store, &vault, true).unwrap();
+    assert_eq!(again.key, key(1));
+    assert_eq!(vault.value(&entry(&store)), Some(b64(&key(1))));
+    assert_eq!(key_file(&store), None);
+    assert!(opens(&store, &key(1)));
+}
+
+#[test]
+fn a_key_that_is_in_both_places_stays_only_where_the_setting_keeps_it() {
+    for in_use in [true, false] {
+        let dir = tempdir().unwrap();
+        let store = sealed_store(dir.path(), &key(1));
+        write_key_file(&store, &key(1));
+        let vault = FakeVault::holding(&entry(&store), &b64(&key(1)));
+
+        let resolved = resolve_as(&store, &vault, in_use).unwrap();
+
+        assert_eq!(resolved.key, key(1));
+        assert_eq!(key_file(&store).is_some(), !in_use);
+        assert_eq!(vault.value(&entry(&store)).is_some(), in_use);
+    }
+}
+
+// 2. Two different keys: the one that opens the sealed store stays, in the place the setting uses.
+
+#[test]
+fn differing_keys_keep_the_one_that_opens_the_store_where_the_setting_puts_it() {
+    for in_use in [true, false] {
+        for (sealed_with, source) in [
+            (key(2), KeySource::KeyFile),
+            (key(1), KeySource::CredentialStore),
+        ] {
+            let dir = tempdir().unwrap();
+            let store = sealed_store(dir.path(), &sealed_with);
+            write_key_file(&store, &key(2));
+            let vault = FakeVault::holding(&entry(&store), &b64(&key(1)));
+
+            let resolved = resolve_as(&store, &vault, in_use).unwrap();
+
+            assert_eq!(resolved.key, sealed_with);
+            assert_eq!(resolved.notices.first(), Some(&Notice::Conflict(source)));
+            let kept = Some(b64(&sealed_with));
+            let (here, there) = if in_use {
+                (vault.value(&entry(&store)), key_file(&store))
+            } else {
+                (key_file(&store), vault.value(&entry(&store)))
+            };
+            assert_eq!(here, kept, "in_use {in_use}, sealed with {sealed_with:?}");
+            assert_eq!(there, None);
+        }
+    }
+}
+
+#[test]
+fn differing_keys_with_nothing_sealed_keep_the_one_the_setting_uses() {
+    for in_use in [true, false] {
+        let dir = tempdir().unwrap();
+        let store = dir.path().join("tokens.json");
+        write_key_file(&store, &key(2));
+        let vault = FakeVault::holding(&entry(&store), &b64(&key(1)));
+
+        let resolved = resolve_as(&store, &vault, in_use).unwrap();
+
+        let (kept, source) = if in_use {
+            (key(1), KeySource::CredentialStore)
+        } else {
+            (key(2), KeySource::KeyFile)
+        };
+        assert_eq!(resolved.key, kept);
+        assert_eq!(resolved.notices, [Notice::Conflict(source)]);
+        assert_eq!(key_file(&store).is_some(), !in_use);
+        assert_eq!(vault.value(&entry(&store)).is_some(), in_use);
+    }
+}
+
+#[test]
+fn differing_keys_that_neither_open_the_store_are_refused_with_the_way_out() {
+    for in_use in [true, false] {
+        let dir = tempdir().unwrap();
+        let store = sealed_store(dir.path(), &key(3));
+        write_key_file(&store, &key(2));
+        let vault = FakeVault::holding(&entry(&store), &b64(&key(1)));
+
+        let err = resolve_as(&store, &vault, in_use)
+            .err()
+            .expect("a key opened it")
+            .to_string();
+
+        assert!(err.contains("neither opens"), "{err}");
+        assert!(err.contains(&entry(&store)), "{err}");
+        assert!(err.contains("tokens.key"), "{err}");
+        assert!(err.contains("tokens.json"), "{err}");
+        assert!(err.contains("delete"), "{err}");
+        assert_no_key(&err, &[key(1), key(2), key(3)]);
+        assert_eq!(key_file(&store), Some(b64(&key(2))));
+        assert_eq!(vault.value(&entry(&store)), Some(b64(&key(1))));
+        assert_eq!(vault.deletes.load(Ordering::SeqCst), 0);
+    }
+}
+
+// 3. A failure while moving leaves the original key where it was.
+
+#[test]
+fn a_credential_store_that_will_not_take_the_key_keeps_the_key_file() {
+    let dir = tempdir().unwrap();
+    let store = sealed_store(dir.path(), &key(1));
+    write_key_file(&store, &key(1));
+    let vault = FakeVault {
+        set_fails: Some("access denied"),
+        ..FakeVault::default()
+    };
+
+    let resolved = resolve_as(&store, &vault, true).unwrap();
+
+    assert_eq!(resolved.key, key(1));
+    assert_eq!(resolved.notices, [Notice::Fallback("access denied".into())]);
+    assert_eq!(key_file(&store), Some(b64(&key(1))));
+}
+
+#[test]
+fn a_failed_write_over_a_stale_credential_store_key_keeps_both_keys() {
+    let dir = tempdir().unwrap();
+    let store = sealed_store(dir.path(), &key(2));
+    write_key_file(&store, &key(2));
+    let vault = FakeVault {
+        set_fails: Some("access denied"),
+        ..FakeVault::default()
+    };
+    vault.put(&entry(&store), &b64(&key(1)));
+
+    let resolved = resolve_as(&store, &vault, true).unwrap();
+
+    assert_eq!(resolved.key, key(2));
+    assert_eq!(
+        resolved.notices,
+        [
+            Notice::Conflict(KeySource::KeyFile),
+            Notice::Fallback("access denied".into())
+        ]
+    );
+    assert_eq!(key_file(&store), Some(b64(&key(2))));
+    assert_eq!(vault.value(&entry(&store)), Some(b64(&key(1))));
+}
+
+#[test]
+fn a_credential_store_entry_that_cannot_be_removed_is_reported_and_the_key_stays_put() {
+    let dir = tempdir().unwrap();
+    let store = sealed_store(dir.path(), &key(1));
+    let vault = FakeVault {
+        delete_fails: Some("access denied"),
+        ..FakeVault::holding(&entry(&store), &b64(&key(1)))
+    };
+
+    let resolved = resolve_as(&store, &vault, false).unwrap();
+
+    assert_eq!(resolved.key, key(1));
+    assert_eq!(
+        resolved.notices,
+        [
+            Notice::MovedToKeyFile,
+            Notice::EntryKept("access denied".into())
+        ]
+    );
+    assert_eq!(key_file(&store), Some(b64(&key(1))));
+    assert_eq!(vault.value(&entry(&store)), Some(b64(&key(1))));
+    let again = resolve_as(&store, &vault, false).unwrap();
+    assert_eq!(again.key, key(1));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_key_file_that_cannot_be_written_leaves_the_credential_store_key_alone() {
+    let dir = tempdir().unwrap();
+    let store = sealed_store(dir.path(), &key(1));
+    std::os::unix::fs::symlink(
+        dir.path().join("unmounted").join("tokens.key"),
+        store.with_extension("key"),
+    )
+    .unwrap();
+    let vault = FakeVault::holding(&entry(&store), &b64(&key(1)));
+
+    let resolved = resolve_as(&store, &vault, false).unwrap();
+
+    assert_eq!(resolved.key, key(1));
+    assert!(matches!(
+        resolved.notices.as_slice(),
+        [Notice::MoveFailed(_)]
+    ));
+    assert_eq!(vault.value(&entry(&store)), Some(b64(&key(1))));
+    assert_eq!(vault.deletes.load(Ordering::SeqCst), 0);
+}
+
+// 4. With the setting off, the credential store is looked at but never needed.
+
+#[test]
+fn an_unreadable_credential_store_does_not_stop_the_key_file_when_the_setting_is_off() {
+    let dir = tempdir().unwrap();
+    let store = sealed_store(dir.path(), &key(1));
+    write_key_file(&store, &key(1));
+    let vault = FakeVault {
+        get_fails: Some("the keychain is locked"),
+        ..FakeVault::default()
+    };
+
+    let resolved = resolve_as(&store, &vault, false).unwrap();
+
+    assert_eq!(resolved.key, key(1));
+    assert!(resolved.notices.is_empty());
+    assert_eq!(vault.sets.load(Ordering::SeqCst), 0);
+    assert_eq!(vault.deletes.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_sealed_store_with_no_key_anywhere_is_refused_whichever_way_the_setting_is_set() {
+    for in_use in [true, false] {
+        let dir = tempdir().unwrap();
+        let store = sealed_store(dir.path(), &key(1));
+        let vault = FakeVault::default();
+
+        let err = resolve_as(&store, &vault, in_use)
+            .err()
+            .expect("a key was made")
+            .to_string();
+
+        assert!(err.contains("is sealed"), "{err}");
+        assert_eq!(key_file(&store), None);
+        assert_eq!(vault.sets.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[test]
+fn a_new_store_gets_its_key_in_the_place_the_setting_uses_and_nowhere_else() {
+    for in_use in [true, false] {
+        let dir = tempdir().unwrap();
+        let store = dir.path().join("tokens.json");
+        let vault = FakeVault::default();
+
+        let resolved = resolve_as(&store, &vault, in_use).unwrap();
+
+        assert!(resolved.notices.is_empty());
+        assert_eq!(key_file(&store).is_some(), !in_use);
+        assert_eq!(vault.value(&entry(&store)).is_some(), in_use);
+    }
+}

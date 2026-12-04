@@ -36,6 +36,8 @@ pub(crate) trait KeyVault: Send + Sync {
     /// The value saved under `entry`, or `None` when there is no such entry.
     fn get(&self, entry: &str) -> Result<Option<String>, String>;
     fn set(&self, entry: &str, value: &str) -> Result<(), String>;
+    /// Removes `entry`; an entry that is already gone is not an error.
+    fn delete(&self, entry: &str) -> Result<(), String>;
     /// Whether keys go here when [`CREDENTIAL_STORE_ENV`] is unset.
     fn on_by_default(&self) -> bool;
 }
@@ -82,6 +84,13 @@ impl KeyVault for OsKeyVault {
             .map_err(|e| e.to_string())
     }
 
+    fn delete(&self, entry: &str) -> Result<(), String> {
+        match os_entry(entry).and_then(|e| e.delete_credential()) {
+            Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
     fn on_by_default(&self) -> bool {
         OS_VAULT_ON_BY_DEFAULT
     }
@@ -116,6 +125,15 @@ pub(crate) enum Notice {
     KeyFileKept(String),
     /// The credential store and the key file hold different keys; neither was changed.
     Conflict(KeySource),
+    /// The key moved from the credential store into the key file, as the setting asks.
+    #[allow(dead_code)]
+    MovedToKeyFile,
+    /// The key could not be copied into the key file, so it stays in the credential store.
+    #[allow(dead_code)]
+    MoveFailed(String),
+    /// The key is in the key file, but its old credential-store entry could not be removed.
+    #[allow(dead_code)]
+    EntryKept(String),
 }
 
 pub(crate) struct ResolvedKey {
@@ -135,11 +153,11 @@ pub(crate) async fn load(
     if let Ok(raw) = std::env::var(TOKEN_STORE_KEY_ENV) {
         return decode_store_key(raw.trim());
     }
-    let vault = match vault {
-        Some(vault) if credential_store_on(vault.on_by_default())? => Some(vault),
-        _ => None,
+    let in_use = match &vault {
+        Some(vault) => credential_store_on(vault.on_by_default())?,
+        None => false,
     };
-    if vault.is_none() {
+    if !in_use {
         // The key file is the only place to look, and an existing one never changes: read it
         // without writing or waiting for the lock, so a read-only folder still opens.
         if let Some(key) = read_key_file(&store.with_extension("key"))? {
@@ -155,7 +173,7 @@ pub(crate) async fn load(
         .map_err(|e| AgentError::Io(e.to_string()))?;
     let _lock = lock_store_file(store).await?;
     let store = store.to_path_buf();
-    let resolved = tokio::task::spawn_blocking(move || resolve(&store, vault.as_deref()))
+    let resolved = tokio::task::spawn_blocking(move || resolve(&store, vault.as_deref(), in_use))
         .await
         .map_err(|e| AgentError::Io(e.to_string()))??;
     report(&resolved.notices, &FALLBACK_REPORTED);
@@ -195,6 +213,7 @@ pub(crate) fn report(notices: &[Notice], fallback_reported: &AtomicBool) {
                 %reason,
                 "the token store key is in the credential store, but its old key file could not be removed"
             ),
+            Notice::MovedToKeyFile | Notice::MoveFailed(_) | Notice::EntryKept(_) => {}
             Notice::Conflict(source) => tracing::warn!(
                 opened_with = ?source,
                 "the credential store and the key file hold different token store keys; neither was changed"
@@ -222,7 +241,9 @@ pub(crate) fn entry_name(store: &Path) -> String {
 pub(crate) fn resolve(
     store: &Path,
     vault: Option<&dyn KeyVault>,
+    in_use: bool,
 ) -> Result<ResolvedKey, AgentError> {
+    let vault = vault.filter(|_| in_use);
     let key_path = store.with_extension("key");
     let file_key = read_key_file(&key_path)?;
     let mut notices = Vec::new();

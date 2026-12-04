@@ -1,7 +1,7 @@
 //! Where the token store's sealing key lives, with a credential store that can be told to fail.
 
 use super::*;
-use crate::store_key::{self, KeySource, KeyVault, Notice, StoreKey};
+use crate::store_key::{self, KeyVault, Notice, StoreKey};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -13,6 +13,7 @@ pub(super) struct FakeVault {
     /// Every read fails with this reason, as a locked, denied or missing store does.
     pub(super) get_fails: Option<&'static str>,
     pub(super) set_fails: Option<&'static str>,
+    pub(super) delete_fails: Option<&'static str>,
     /// Saves something other than the value it is given.
     pub(super) garbles: bool,
     /// Reports success but saves nothing.
@@ -21,6 +22,7 @@ pub(super) struct FakeVault {
     pub(super) slow: bool,
     pub(super) gets: AtomicUsize,
     pub(super) sets: AtomicUsize,
+    pub(super) deletes: AtomicUsize,
 }
 
 impl FakeVault {
@@ -67,6 +69,15 @@ impl KeyVault for FakeVault {
             };
             self.put(entry, &saved);
         }
+        Ok(())
+    }
+
+    fn delete(&self, entry: &str) -> Result<(), String> {
+        self.deletes.fetch_add(1, Ordering::SeqCst);
+        if let Some(reason) = self.delete_fails {
+            return Err(reason.to_string());
+        }
+        self.entries.lock().unwrap().remove(entry);
         Ok(())
     }
 
@@ -120,7 +131,7 @@ pub(super) fn resolve(
     store: &Path,
     vault: &FakeVault,
 ) -> Result<store_key::ResolvedKey, AgentError> {
-    store_key::resolve(store, Some(vault))
+    store_key::resolve(store, Some(vault), true)
 }
 
 // 1. Moving an existing key file into the credential store.
@@ -324,7 +335,10 @@ fn a_new_store_keeps_its_key_in_a_file_when_the_credential_store_is_unusable() {
 
         assert!(matches!(first.notices.as_slice(), [Notice::Fallback(_)]));
         assert_eq!(key_file(&store), Some(b64(&first.key)));
-        assert_eq!(store_key::resolve(&store, None).unwrap().key, first.key);
+        assert_eq!(
+            store_key::resolve(&store, None, false).unwrap().key,
+            first.key
+        );
     }
 }
 
@@ -350,7 +364,7 @@ fn a_sealed_store_without_its_key_file_gets_no_new_key() {
     let dir = tempdir().unwrap();
     let store = sealed_store(dir.path(), &key(1));
 
-    let err = store_key::resolve(&store, None)
+    let err = store_key::resolve(&store, None, false)
         .err()
         .expect("a new key was made")
         .to_string();
@@ -367,7 +381,7 @@ fn unreadable_key_files_and_stores_are_errors_not_new_keys() {
     let store = dir.path().join("tokens.json");
     std::fs::create_dir(store.with_extension("key")).unwrap();
     assert!(matches!(
-        store_key::resolve(&store, None),
+        store_key::resolve(&store, None, false),
         Err(AgentError::Io(_))
     ));
 
@@ -375,7 +389,7 @@ fn unreadable_key_files_and_stores_are_errors_not_new_keys() {
     let store = dir.path().join("other.json");
     std::fs::create_dir(&store).unwrap();
     assert!(matches!(
-        store_key::resolve(&store, None),
+        store_key::resolve(&store, None, false),
         Err(AgentError::Io(_))
     ));
 }
@@ -386,7 +400,7 @@ fn a_malformed_key_file_is_named_in_its_error() {
     let store = sealed_store(dir.path(), &key(1));
     std::fs::write(store.with_extension("key"), "not-a-key").unwrap();
 
-    let err = store_key::resolve(&store, None)
+    let err = store_key::resolve(&store, None, false)
         .err()
         .expect("a malformed key was used")
         .to_string();
@@ -408,62 +422,7 @@ fn a_key_file_that_cannot_be_written_is_an_error() {
     .unwrap();
 
     assert!(matches!(
-        store_key::resolve(&store, None),
+        store_key::resolve(&store, None, false),
         Err(AgentError::Io(_))
     ));
-}
-
-// 3. Both places hold a key and the keys differ.
-
-#[test]
-fn differing_keys_open_the_store_with_the_key_that_fits_and_change_nothing() {
-    for (sealed_with, expected) in [
-        (key(2), KeySource::KeyFile),
-        (key(1), KeySource::CredentialStore),
-    ] {
-        let dir = tempdir().unwrap();
-        let store = sealed_store(dir.path(), &sealed_with);
-        write_key_file(&store, &key(2));
-        let entry = store_key::entry_name(&store);
-        let vault = FakeVault::holding(&entry, &b64(&key(1)));
-
-        let resolved = resolve(&store, &vault).unwrap();
-
-        assert_eq!(resolved.key, sealed_with);
-        assert_eq!(resolved.notices, [Notice::Conflict(expected)]);
-        assert_eq!(vault.value(&entry), Some(b64(&key(1))));
-        assert_eq!(vault.sets.load(Ordering::SeqCst), 0);
-        assert_eq!(key_file(&store), Some(b64(&key(2))));
-    }
-}
-
-#[test]
-fn differing_keys_with_nothing_sealed_use_the_credential_store() {
-    let dir = tempdir().unwrap();
-    let store = dir.path().join("tokens.json");
-    write_key_file(&store, &key(2));
-    let vault = FakeVault::holding(&store_key::entry_name(&store), &b64(&key(1)));
-
-    let resolved = resolve(&store, &vault).unwrap();
-
-    assert_eq!(resolved.key, key(1));
-    assert_eq!(
-        resolved.notices,
-        [Notice::Conflict(KeySource::CredentialStore)]
-    );
-    assert_eq!(key_file(&store), Some(b64(&key(2))));
-}
-
-#[test]
-fn differing_keys_that_both_fail_are_an_error_that_names_neither() {
-    let dir = tempdir().unwrap();
-    let store = sealed_store(dir.path(), &key(3));
-    write_key_file(&store, &key(2));
-    let vault = FakeVault::holding(&store_key::entry_name(&store), &b64(&key(1)));
-
-    let err = resolve(&store, &vault).err().expect("a key opened it");
-
-    assert!(matches!(err, AgentError::AuthFailed(_)), "{err}");
-    assert_no_key(&err.to_string(), &[key(1), key(2), key(3)]);
-    assert_eq!(key_file(&store), Some(b64(&key(2))));
 }

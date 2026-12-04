@@ -692,6 +692,9 @@ mod tests {
     #[path = "store_key_tests.rs"]
     mod store_key_tests;
 
+    #[path = "store_key_move_tests.rs"]
+    mod store_key_move_tests;
+
     #[path = "store_key_setting_tests.rs"]
     mod store_key_setting_tests;
 
