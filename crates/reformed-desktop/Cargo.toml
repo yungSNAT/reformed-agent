@@ -1,0 +1,24 @@
+[package]
+name = "reformed-desktop"
+version = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+repository = { workspace = true }
+description = "Reformed Agent Desktop: the desktop window for Reformed Agent"
+publish = false
+
+[[bin]]
+name = "reformed-desktop"
+path = "src/main.rs"
+
+[dependencies]
+clap = { workspace = true }
+# No `default_fonts`: the UI uses the system font (see src/fonts.rs). Native
+# Wayland waits for a later step; Wayland desktops run the app through XWayland.
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "wgpu", "x11"] }
+fontdb = "0.24"
+hermes-config = { workspace = true }
+
+[dev-dependencies]
+egui_kittest = "0.38"
+tempfile = "3"
