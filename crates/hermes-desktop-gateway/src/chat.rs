@@ -35,6 +35,8 @@ use crate::attach::{ImageError, StagedImage, MAX_IMAGE_BYTES};
 mod admissions;
 pub use admissions::forget as forget_admissions;
 #[cfg(test)]
+mod admissions_restart_tests;
+#[cfg(test)]
 mod admissions_tests;
 mod canonical;
 mod history;
