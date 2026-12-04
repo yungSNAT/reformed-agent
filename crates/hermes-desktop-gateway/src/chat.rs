@@ -176,6 +176,7 @@ const AREAS: &[&[(&str, Handler)]] = &[
     relay::METHODS,
     slash::METHODS,
     host::METHODS,
+    crate::config_get::METHODS,
 ];
 
 /// The methods served on both wires.
@@ -350,6 +351,11 @@ impl Chat {
     /// this then calls).
     pub(crate) fn skills_root(&self) -> PathBuf {
         self.home.join("skills")
+    }
+
+    /// The home whose config and sessions this gateway serves.
+    pub(crate) fn home(&self) -> &std::path::Path {
+        &self.home
     }
 
     /// Chat with `config`'s model; sessions are saved under `config`'s home.
