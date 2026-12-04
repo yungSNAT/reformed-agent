@@ -201,4 +201,6 @@ async fn exercise_provenance(root: &Path, home: &Path) {
     assert!(plugin_root.join("coverage-late/plugin.yaml").exists());
     plugins("remove", Some("coverage-late")).await.unwrap();
     assert_eq!(fs::read_to_string(&record).unwrap(), "{");
+    // Reading a checkout's remote never starts git where Hermes runs.
+    assert_git_never_ran_in(root);
 }

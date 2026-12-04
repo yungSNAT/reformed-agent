@@ -264,6 +264,7 @@ fn recorded_paths_cannot_traverse() {
         "source": "https://github.com/example/p.git",
         "commit": COMMIT,
         "subfolder": "plugins/p",
+        "git_ref": "v1.2.3",
         "recorded_at": "2026-12-04T00:00:00Z",
         "fingerprint": print,
         "local": false
@@ -277,6 +278,9 @@ fn recorded_paths_cannot_traverse() {
         (folder.clone(), "source", "../../outside".into()),
         (folder.clone(), "source", absolute("../outside").into()),
         (folder.clone(), "source", "file:///etc/passwd".into()),
+        (folder.clone(), "git_ref", "".into()),
+        (folder.clone(), "git_ref", "-oops".into()),
+        (folder.clone(), "git_ref", "v1\u{7}".into()),
         (folder.clone(), "commit", "abc".into()),
         (folder.clone(), "commit", COMMIT.to_uppercase().into()),
         (folder.clone(), "fingerprint", "0".repeat(63).into()),
@@ -304,6 +308,14 @@ fn recorded_paths_cannot_traverse() {
         check(&load(tmp.path()), &dir, "p").state,
         PluginState::Verified
     );
+    // A record written before the field existed still reads.
+    entry.as_object_mut().unwrap().remove("git_ref");
+    let text = serde_json::json!({"version": 1, "plugins": {folder.clone(): entry}});
+    fs::write(record_path(tmp.path()), text.to_string()).unwrap();
+    assert_eq!(
+        check(&load(tmp.path()), &dir, "p").state,
+        PluginState::Verified
+    );
 
     // Writes refuse the same values, and leave the record as it was.
     fs::remove_file(record_path(tmp.path())).unwrap();
@@ -324,7 +336,15 @@ fn record_reports_files_it_cannot_write() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = plugin(tmp.path(), "p", &[("plugin.yaml", b"name: p\n")]);
 
-    let missing = record(tmp.path(), &tmp.path().join("gone"), "g", None, None, None, false);
+    let missing = record(
+        tmp.path(),
+        &tmp.path().join("gone"),
+        "g",
+        None,
+        None,
+        None,
+        false,
+    );
     assert!(missing.unwrap_err().contains("cannot fingerprint"));
 
     let file_home = tmp.path().join("file-home");

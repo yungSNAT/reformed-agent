@@ -120,16 +120,58 @@ fn replace_swaps_in_the_fresh_tree_or_leaves_everything_as_it_was() {
     assert!(fresh.join("plugin.yaml").exists());
     assert_eq!(state(), PluginState::Local);
 
+    // A plugin the user disabled stays disabled.
+    fs::write(notes.join(".disabled"), "").unwrap();
     let entry = replace(&home, &fresh, &notes, &recorded, Some(COMMIT)).unwrap();
     assert_eq!(
         fs::read_to_string(notes.join("plugin.yaml")).unwrap(),
         "name: notes v2\n"
     );
+    assert!(notes.join(".disabled").is_file());
     assert!(!notes.join("mine.txt").exists());
     assert!(staging.join("plugin.old/mine.txt").exists());
     assert_eq!(entry.commit.as_deref(), Some(COMMIT));
     assert_eq!((entry.source.as_str(), entry.local), (source, true));
     assert_eq!(state(), PluginState::Local);
+}
+
+#[test]
+fn a_failed_roll_back_says_where_the_old_copy_is() {
+    for failing in [3, 4] {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let notes = plugin(
+            &home.join("plugins"),
+            "notes",
+            &[("plugin.yaml", b"name: notes\n"), ("mine.txt", b"mine\n")],
+        );
+        let recorded = record(&home, &notes, "notes", None, None, None, false).unwrap();
+        let staging = tmp.path().join("staging");
+        let fresh = plugin(&staging, "plugin", &[("plugin.yaml", b"name: notes v2\n")]);
+        // The record cannot be written, so the swap is undone: moves 3 and 4.
+        let lock = home.join("plugin-provenance.json.lock");
+        fs::remove_file(&lock).ok();
+        fs::create_dir(&lock).unwrap();
+        let calls = std::cell::Cell::new(0);
+        let rename = |from: &Path, to: &Path| {
+            calls.set(calls.get() + 1);
+            if calls.get() == failing {
+                Err(io::Error::other("injected"))
+            } else {
+                fs::rename(from, to)
+            }
+        };
+        let error =
+            replace_with(&rename, &home, &fresh, &notes, &recorded, Some(COMMIT)).unwrap_err();
+        let old = staging.join("plugin.old");
+        assert!(error.starts_with("cannot open"), "{error}");
+        assert!(error.contains("injected"), "{error}");
+        assert!(
+            error.contains(&format!("the old copy is in {}", old.display())),
+            "{error}"
+        );
+        assert_eq!(fs::read_to_string(old.join("mine.txt")).unwrap(), "mine\n");
+    }
 }
 
 #[test]
@@ -322,6 +364,7 @@ fn sources_are_recorded_only_in_a_plain_form_rebuilt_from_their_parts() {
             "alice@host.example:team/r.git",
         ),
         ("host.example:team/r.git", "host.example:team/r.git"),
+        ("ab:r", "ab:r"),
         (
             "deploy_bot.1@git.example:/srv/r.git",
             "deploy_bot.1@git.example:/srv/r.git",
@@ -387,6 +430,11 @@ fn sources_are_recorded_only_in_a_plain_form_rebuilt_from_their_parts() {
         "ssh://host/r\u{7}",
         "ssh://us er@host/r",
         "git@:o/r",
+        // A one-letter host is a drive path to git on Windows.
+        "e:evilrepo",
+        "c:Users/x/r",
+        "x:r",
+        "git@e:r",
         "a@b@host:o/r",
         "git@[::1]:o/r",
         "git@host:",

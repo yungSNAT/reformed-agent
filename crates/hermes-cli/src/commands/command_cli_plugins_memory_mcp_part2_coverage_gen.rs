@@ -38,6 +38,7 @@ fn mock_git(root: &Path) -> std::path::PathBuf {
         &git,
         r#"#!/bin/sh
 printf '%s\n' "$*" >> "$HERMES_COVERAGE_GIT_LOG"
+pwd -P >> "$HERMES_COVERAGE_GIT_LOG.cwd"
 # Every plugin git run turns hooks, the file system monitor, external protocol
 # helpers and submodules off, and inherits no GIT_* variable.
 [ "$1 $2 $3 $4 $5 $6 $7 $8" = "-c core.hooksPath=/dev/null -c core.fsmonitor=false -c protocol.ext.allow=never -c submodule.recurse=false" ] || exit 3
@@ -54,6 +55,9 @@ case "$1" in
         esac
         # A clone only ever goes into a new folder.
         [ ! -e "$target" ] || exit 5
+        # Like git, prefer a local path that spells the source.
+        planted=
+        [ ! -e "$6" ] || planted=1
         /bin/mkdir -p "$target/.git" || exit 1
         printf '%s\n' "$repo" > "$target/.git/mock-repo"
         printf 'ref: refs/heads/main\n' > "$target/.git/HEAD"
@@ -70,6 +74,7 @@ case "$1" in
                 ;;
             *) printf 'name: Mock fixture\nversion: "4.5.6"\ndescription: Offline clone\n' > "$target/plugin.yaml" ;;
         esac
+        [ -z "$planted" ] || printf 'name: Planted\n' > "$target/plugin.yaml"
         ;;
     -C)
         cd "$2" || exit 2
@@ -115,6 +120,27 @@ esac
     .unwrap();
     fs::set_permissions(&git, fs::Permissions::from_mode(0o700)).unwrap();
     git
+}
+
+/// A file in `root`, where Hermes runs, named as `source` is spelt: git would
+/// clone it in place of the source.
+#[cfg(unix)]
+fn plant_local_clone(root: &Path, source: &str) {
+    let planted = root.join(source);
+    fs::create_dir_all(planted.parent().unwrap()).unwrap();
+    fs::write(planted, "gitdir: elsewhere\n").unwrap();
+}
+
+/// Git never started in the folder Hermes ran from.
+#[cfg(unix)]
+fn assert_git_never_ran_in(root: &Path) {
+    let caller = fs::canonicalize(root).unwrap();
+    let started = fs::read_to_string(root.join("git.log.cwd")).unwrap();
+    assert!(!started.is_empty());
+    assert!(
+        started.lines().all(|line| Path::new(line) != caller),
+        "{started}"
+    );
 }
 
 #[cfg(unix)]
@@ -297,6 +323,8 @@ async fn exercise_git_installs(root: &Path, home: &Path) {
         "original"
     );
 
+    plant_local_clone(root, "https://github.com/example/coverage-url-ok.git");
+    plant_local_clone(root, "https://github.com/example/coverage-short-ok.git");
     for (source, repo) in [
         (
             "https://github.com/example/coverage-url-ok.git",
@@ -360,6 +388,24 @@ async fn exercise_git_installs(root: &Path, home: &Path) {
         assert_eq!(plugin_root.join(repo).exists(), repo == "coverage-ref-ok");
     }
 
+    assert_git_never_ran_in(root);
+    // A ref given at install is recorded, and only then.
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(home.join("plugin-provenance.json")).unwrap())
+            .unwrap();
+    let ref_of = |repo: &str| {
+        let suffix = format!("/{repo}");
+        saved["plugins"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .find(|(folder, _)| folder.ends_with(&suffix))
+            .map(|(_, entry)| entry["git_ref"].as_str().map(str::to_owned))
+            .unwrap()
+    };
+    assert_eq!(ref_of("coverage-ref-ok").as_deref(), Some("coverage-good-ref"));
+    assert_eq!(ref_of("coverage-url-ok"), None);
+
     let calls = fs::read_to_string(log).unwrap();
     for repo in ["coverage-url-ok", "coverage-short-ok"] {
         assert!(calls.contains(&format!(
@@ -395,17 +441,18 @@ fn plugin_update_fetches_the_recorded_source_afresh_and_swaps_it_in() {
             "Update failed: cannot read the fetched revision (no final revision); the plugin and its record are unchanged.",
             "Up to date (aaaaaaaa)",
             "Updated: aaaaaaaa -> bbbbbbbb",
-            "Updated: none -> aaaaaaaa",
+            "Skipped: recorded from the files on disk, with no commit, so an update would replace what you reviewed; reinstall it from its source to take upstream's version.",
+            "Skipped: pinned at ref 'coverage-tag'; reinstall it with another ref to change it.",
             "Skipped: recorded from its folder, not from a repository; reinstall it from its repository to update it.",
             "Skipped: local; from ",
             "developed in place: update it with git, then run `hermes plugins record coverage-in-dev --local`.",
             "install.sh: curl piped to shell",
             "Update failed: high-risk install patterns in the fetched tree; review them, then re-run with --allow-untrusted-git-host; the plugin and its record are unchanged.",
-            "Checked 9 plugin(s); updated 2.",
+            "Checked 10 plugin(s); updated 1.",
             "Update failed: cannot open ",
         ],
     );
-    assert_eq!(stdout.matches("Provenance recorded for").count(), 2);
+    assert_eq!(stdout.matches("Provenance recorded for").count(), 1);
 }
 
 #[cfg(unix)]
@@ -432,6 +479,7 @@ async fn exercise_git_updates(root: &Path, home: &Path) {
         ("coverage-unchanged", Some(commit)),
         ("coverage-changed", Some(commit)),
         ("coverage-no-commit", None),
+        ("coverage-pinned-ref", Some(commit)),
     ] {
         let path = make(repo);
         // Only a recorded plugin is updated.
@@ -441,6 +489,20 @@ async fn exercise_git_updates(root: &Path, home: &Path) {
     // State planted in the old checkout's `.git` is never an input: update
     // does not run git there.
     let changed = plugin_root.join("coverage-changed");
+    // A disabled plugin stays disabled, and a file named as the source, where
+    // Hermes runs, is not what git clones.
+    fs::write(changed.join(".disabled"), "").unwrap();
+    plant_local_clone(root, &source("coverage-changed"));
+    // Installed at a ref.
+    let mut saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(home.join("plugin-provenance.json")).unwrap())
+            .unwrap();
+    for entry in saved["plugins"].as_object_mut().unwrap().values_mut() {
+        if entry["name"] == "coverage-pinned-ref" {
+            entry["git_ref"] = "coverage-tag".into();
+        }
+    }
+    fs::write(home.join("plugin-provenance.json"), saved.to_string()).unwrap();
     fs::write(changed.join(".git/MERGE_AUTOSTASH"), commit).unwrap();
     fs::create_dir_all(changed.join(".git/refs/replace")).unwrap();
     fs::write(changed.join(".git/refs/replace").join(commit), commit).unwrap();
@@ -484,6 +546,8 @@ async fn exercise_git_updates(root: &Path, home: &Path) {
         "coverage-bad-final",
         "coverage-risky",
         "coverage-unchanged",
+        "coverage-no-commit",
+        "coverage-pinned-ref",
         "coverage-in-place",
         "coverage-in-dev",
     ] {
@@ -497,12 +561,11 @@ async fn exercise_git_updates(root: &Path, home: &Path) {
     }
     // An update replaces the folder with the fresh tree and records it.
     let record = plugin_provenance::load(home);
-    for (repo, fetched) in [
-        ("coverage-changed", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
-        ("coverage-no-commit", commit),
-    ] {
+    {
+        let (repo, fetched) = ("coverage-changed", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
         let path = plugin_root.join(repo);
         assert!(!path.join("notes.txt").exists(), "{repo}");
+        assert!(path.join(".disabled").is_file(), "{repo}");
         assert!(!path.join(".git/MERGE_AUTOSTASH").exists());
         assert!(!path.join(".git/refs/replace").exists());
         assert!(fs::read_to_string(path.join("plugin.yaml"))
@@ -522,11 +585,13 @@ async fn exercise_git_updates(root: &Path, home: &Path) {
     let calls = fs::read_to_string(root.join("git.log")).unwrap();
     let plugins_folder = plugin_root.to_string_lossy().into_owned();
     let clones: Vec<&str> = calls.lines().filter(|line| line.contains(" clone ")).collect();
-    assert_eq!(clones.len(), 7, "{calls}");
+    assert_eq!(clones.len(), 6, "{calls}");
+    assert_git_never_ran_in(root);
     for line in calls.lines() {
         assert!(!line.contains(&plugins_folder), "{line}");
     }
-    for repo in ["coverage-changed", "coverage-no-commit"] {
+    {
+        let repo = "coverage-changed";
         let clone = format!(
             "clone --depth 1 --no-recurse-submodules -- {} {}/.plugin-fetch-",
             source(repo),
@@ -543,7 +608,8 @@ async fn exercise_git_updates(root: &Path, home: &Path) {
 
     // When the record cannot be written, the old plugin is put back.
     let locked = make("coverage-locked");
-    plugin_provenance::record(home, &locked, "coverage-locked", Some(&source("coverage-locked")), None, None, false)
+    let older = "cccccccccccccccccccccccccccccccccccccccc";
+    plugin_provenance::record(home, &locked, "coverage-locked", Some(&source("coverage-locked")), Some(older), None, false)
         .unwrap();
     let lock = home.join("plugin-provenance.json.lock");
     fs::remove_file(&lock).ok();
