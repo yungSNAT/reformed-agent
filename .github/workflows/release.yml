@@ -36,6 +36,8 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Self-test the package version mapping
+        run: bash scripts/smoke-linux-package.sh --self-test
       - name: Read the workspace version
         id: version
         run: |
