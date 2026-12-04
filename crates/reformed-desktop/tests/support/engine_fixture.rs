@@ -35,6 +35,7 @@ fn main() {
     let ready = format!("HERMES_BACKEND_READY port={port}\n");
     match mode {
         "exit" => std::process::exit(3),
+        "silent" => forever(),
         "rubbish" => {
             writeln!(out, "not a ready line").unwrap();
             writeln!(out, "HERMES_BACKEND_READY port=0").unwrap();
@@ -51,7 +52,7 @@ fn main() {
             writeln!(err, "token is {token} here").unwrap();
             writeln!(err, "key {} end", "ab".repeat(30)).unwrap();
             for n in 0..2000 {
-                writeln!(err, "noise line {n} {}", "x".repeat(100)).unwrap();
+                writeln!(err, "noise line {n} {}", "x ".repeat(50)).unwrap();
             }
             writeln!(err, "{}", "y".repeat(10_000)).unwrap();
             write!(out, "{ready}").unwrap();
@@ -86,8 +87,9 @@ fn main() {
             write!(out, "{ready}").unwrap();
             out.flush().unwrap();
             // Like the real gateway: the pipe closing ends it.
-            std::thread::spawn(move || {
-                let _ = std::io::copy(&mut input, &mut std::io::sink());
+            drop(input);
+            std::thread::spawn(|| {
+                let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
                 std::process::exit(0);
             });
             let mut file = std::fs::OpenOptions::new()

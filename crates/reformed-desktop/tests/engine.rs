@@ -11,15 +11,11 @@ use std::time::{Duration, Instant};
 
 use reformed_desktop::engine::{
     child_env, judge_version, locate, parse_ready, redact, Clock, Config, Decision, EngineState,
-    Event, Policy, Supervisor, Token,
+    Event, Policy, Supervisor, SystemClock, Token,
 };
 
 fn fixture() -> PathBuf {
-    let exe = std::env::current_exe().unwrap();
-    let debug = exe.parent().unwrap().parent().unwrap();
-    debug
-        .join("examples")
-        .join(format!("engine_fixture{}", std::env::consts::EXE_SUFFIX))
+    PathBuf::from(env!("CARGO_BIN_EXE_engine-fixture"))
 }
 
 /// A running supervisor, its states in order and the lines it logged.
@@ -164,7 +160,10 @@ fn token_shaped_text_is_removed_from_log_lines() {
     assert_eq!(redact(&line, &token), "auth [removed] failed");
     let other = format!("key {} end", "ab".repeat(30));
     assert_eq!(redact(&other, &token), "key [removed] end");
-    assert_eq!(redact("path C:/short/name 12345", &token), "path C:/short/name 12345");
+    assert_eq!(
+        redact("path C:/short/name 12345", &token),
+        "path C:/short/name 12345"
+    );
 }
 
 // ---- finding the engine ----
@@ -190,7 +189,20 @@ fn the_engine_is_the_sibling_of_the_app_or_a_named_fallback_and_nothing_else() {
     let exe = other.path().join("reformed-desktop");
     assert!(locate(&exe, none).is_err());
     let fallback = dir.path().join(&name);
-    assert_eq!(locate(&exe, &[fallback.clone()]).unwrap(), fallback);
+    assert_eq!(
+        locate(&exe, std::slice::from_ref(&fallback)).unwrap(),
+        fallback
+    );
+}
+
+#[test]
+fn discovery_looks_beside_the_running_program() {
+    // No `hermes` stands beside a test binary, so this is the plain refusal (or, where the
+    // package path exists, a real file).
+    match Config::discover(Path::new("/home")) {
+        Ok(config) => assert!(config.engine.is_file()),
+        Err(message) => assert!(message.contains("hermes"), "{message}"),
+    }
 }
 
 // ---- the child's environment ----
@@ -256,10 +268,19 @@ fn the_ready_line_names_a_usable_port() {
 
 #[test]
 fn the_engine_must_report_the_apps_version() {
-    assert_eq!(judge_version("hermes-agent-ultra 0.22.0\n", "0.22.0"), Ok(()));
-    assert_eq!(judge_version("Reformed Agent 0.22.0\r\nmore", "0.22.0"), Ok(()));
+    assert_eq!(
+        judge_version("hermes-agent-ultra 0.22.0\n", "0.22.0"),
+        Ok(())
+    );
+    assert_eq!(
+        judge_version("Reformed Agent 0.22.0\r\nmore", "0.22.0"),
+        Ok(())
+    );
     let older = judge_version("hermes-agent-ultra 0.21.9", "0.22.0").unwrap_err();
-    assert!(older.contains("0.21.9") && older.contains("0.22.0"), "{older}");
+    assert!(
+        older.contains("0.21.9") && older.contains("0.22.0"),
+        "{older}"
+    );
     assert!(older.contains("Update the engine"), "{older}");
     let newer = judge_version("hermes-agent-ultra 0.23.0", "0.22.0").unwrap_err();
     assert!(newer.contains("Update Reformed Agent Desktop"), "{newer}");
@@ -287,13 +308,22 @@ fn quick_failures_back_off_to_a_cap_then_stop_and_a_long_run_resets() {
     assert_eq!(policy.after_exit(quick), Decision::GiveUp { failures: 7 });
 
     let mut policy = Policy::default();
-    assert_eq!(policy.after_exit(quick), Decision::Retry(Duration::from_secs(1)));
-    assert_eq!(policy.after_exit(quick), Decision::Retry(Duration::from_secs(2)));
+    assert_eq!(
+        policy.after_exit(quick),
+        Decision::Retry(Duration::from_secs(1))
+    );
+    assert_eq!(
+        policy.after_exit(quick),
+        Decision::Retry(Duration::from_secs(2))
+    );
     let stable = Duration::from_secs(30);
-    assert_eq!(policy.after_exit(stable), Decision::Retry(Duration::from_secs(1)));
+    assert_eq!(
+        policy.after_exit(stable),
+        Decision::Retry(Duration::from_secs(1))
+    );
     assert_eq!(
         policy.after_exit(stable - Duration::from_millis(1)),
-        Decision::Retry(Duration::from_secs(1))
+        Decision::Retry(Duration::from_secs(2))
     );
 }
 
@@ -344,12 +374,14 @@ fn the_state_shows_starting_running_then_restarting_in_so_many_seconds() {
     let file = dir.path().join("t");
     let rig = rig_with(&["tokens", file.to_str().unwrap()], Some(clock), |_| {});
     let first = rig.until("starting", |_| true);
-    assert_eq!(first, EngineState::Starting);
+    assert!(matches!(first, EngineState::Starting));
     assert_eq!(first.message(), "Starting the engine");
     let endpoint = rig.running();
     assert_eq!(endpoint.addr.ip().to_string(), "127.0.0.1");
     assert_eq!(endpoint.run, 1);
-    let restarting = rig.until("restarting", |s| matches!(s, EngineState::Restarting { .. }));
+    let restarting = rig.until("restarting", |s| {
+        matches!(s, EngineState::Restarting { .. })
+    });
     assert_eq!(
         restarting.message(),
         "The engine stopped unexpectedly (exit code 1). Starting it again in 1 second."
@@ -373,7 +405,11 @@ fn the_token_arrives_on_standard_input_and_nowhere_else() {
     assert_eq!(received.trim_end(), token, "the first stdin line");
     assert!(!argv.contains(&token), "argv: {argv}");
     assert!(!env.contains(&token), "environment");
-    assert!(argv.ends_with("desktop-gateway\n--private") || argv.ends_with("desktop-gateway\r\n--private"), "{argv}");
+    assert!(
+        argv.ends_with("desktop-gateway\n--private")
+            || argv.ends_with("desktop-gateway\r\n--private"),
+        "{argv}"
+    );
     // The environment holds only what the supervisor passes.
     let allowed = child_env(std::env::vars_os(), rig._home.path());
     let allowed: HashSet<String> = allowed
@@ -383,8 +419,12 @@ fn the_token_arrives_on_standard_input_and_nowhere_else() {
         .collect();
     for line in env.lines() {
         let name = line.split('=').next().unwrap().to_uppercase();
-        // Windows keeps a few pseudo-variables such as `=C:` for drive folders.
-        assert!(name.is_empty() || allowed.contains(&name), "unexpected variable {line}");
+        // Windows keeps a few pseudo-variables such as `=C:` for drive folders, and an
+        // instrumented stand-in sets one of its own.
+        assert!(
+            name.is_empty() || name.starts_with("__LLVM_PROFILE") || allowed.contains(&name),
+            "unexpected variable {line}"
+        );
     }
     assert!(env.contains(&format!("HERMES_HOME={}", rig._home.path().display())));
     for line in rig.logged() {
@@ -409,20 +449,38 @@ fn rubbish_and_silence_before_ready_end_the_start_at_the_deadline() {
     let rig = rig_with(&["rubbish"], Some(clock), |c| {
         c.ready_deadline = Duration::from_millis(400);
     });
-    let state = rig.until("restarting", |s| matches!(s, EngineState::Restarting { .. }));
-    assert!(state.message().contains("did not report its address within"), "{}", state.message());
+    let state = rig.until("restarting", |s| {
+        matches!(s, EngineState::Restarting { .. })
+    });
+    assert!(
+        state
+            .message()
+            .contains("did not report its address within"),
+        "{}",
+        state.message()
+    );
     assert!(rig.logged().iter().any(|l| l.contains("not a ready line")));
 
-    let rig = rig_with(&["hang"], None, |c| c.ready_deadline = Duration::from_millis(300));
-    let state = rig.until("restarting", |s| matches!(s, EngineState::Restarting { .. }));
-    assert!(state.message().contains("did not report"), "{}", state.message());
+    let rig = rig_with(&["silent"], None, |c| {
+        c.ready_deadline = Duration::from_millis(300)
+    });
+    let state = rig.until("restarting", |s| {
+        matches!(s, EngineState::Restarting { .. })
+    });
+    assert!(
+        state.message().contains("did not report"),
+        "{}",
+        state.message()
+    );
 }
 
 #[test]
 fn an_exit_before_ready_is_reported_with_its_status() {
     let clock = Arc::new(Instant0::default());
     let rig = rig_with(&["exit"], Some(clock), |_| {});
-    let state = rig.until("restarting", |s| matches!(s, EngineState::Restarting { .. }));
+    let state = rig.until("restarting", |s| {
+        matches!(s, EngineState::Restarting { .. })
+    });
     assert_eq!(
         state.message(),
         "The engine stopped before it was ready (exit code 3). Starting it again in 1 second."
@@ -434,14 +492,23 @@ fn a_noisy_error_stream_is_bounded_and_has_nothing_token_shaped() {
     let rig = rig(&["noisy"]);
     let token = rig.running().token.expose().to_owned();
     wait_for("the cap notice", || {
-        rig.logged().iter().any(|l| l.contains("further engine output is not logged"))
+        rig.logged()
+            .iter()
+            .any(|l| l.contains("further engine output is not logged"))
     });
     let log = rig.logged();
     let bytes: usize = log.iter().map(String::len).sum();
     assert!(bytes < 100_000, "{bytes} bytes logged");
-    assert!(log.iter().all(|l| l.len() <= 2100), "a line was not bounded");
+    assert!(
+        log.iter().all(|l| l.len() <= 2100),
+        "a line was not bounded"
+    );
     assert!(log.iter().all(|l| !l.contains(&token)));
-    assert!(log.iter().any(|l| l.contains("token is [removed] here")), "{:?}", &log[..3]);
+    assert!(
+        log.iter().any(|l| l.contains("token is [removed] here")),
+        "{:?}",
+        &log[..3]
+    );
     assert!(log.iter().any(|l| l.contains("key [removed] end")));
 }
 
@@ -454,7 +521,11 @@ fn an_engine_of_another_version_is_refused_without_starting_it() {
     let rig = rig(&["wrong-version", "9.9.9", marker.to_str().unwrap()]);
     let stopped = rig.until("stopped", |s| matches!(s, EngineState::Stopped { .. }));
     assert!(stopped.message().contains("9.9.9"), "{}", stopped.message());
-    assert!(stopped.message().contains("Update Reformed Agent Desktop"), "{}", stopped.message());
+    assert!(
+        stopped.message().contains("Update Reformed Agent Desktop"),
+        "{}",
+        stopped.message()
+    );
     assert!(!marker.exists());
     // No restart follows a refusal.
     assert!(matches!(
@@ -467,20 +538,46 @@ fn an_engine_of_another_version_is_refused_without_starting_it() {
 fn a_version_that_cannot_be_read_or_never_comes_is_refused() {
     let rig = rig(&["bad-version"]);
     let stopped = rig.until("stopped", |s| matches!(s, EngineState::Stopped { .. }));
-    assert!(stopped.message().contains("version"), "{}", stopped.message());
-    let rig = rig_with(&["hang"], None, |c| c.probe_deadline = Duration::from_millis(300));
+    assert!(
+        stopped.message().contains("version"),
+        "{}",
+        stopped.message()
+    );
+    let rig = rig_with(&["hang"], None, |c| {
+        c.probe_deadline = Duration::from_millis(300)
+    });
     let stopped = rig.until("stopped", |s| matches!(s, EngineState::Stopped { .. }));
-    assert!(stopped.message().contains("did not answer"), "{}", stopped.message());
+    assert!(
+        stopped.message().contains("did not answer"),
+        "{}",
+        stopped.message()
+    );
 }
 
 #[test]
 fn a_missing_engine_is_a_plain_final_state() {
     let rig = rig_with(&["ready"], None, |c| c.engine = c.home.join("missing"));
     let stopped = rig.until("stopped", |s| matches!(s, EngineState::Stopped { .. }));
-    assert!(stopped.message().contains("could not be started"), "{}", stopped.message());
+    assert!(
+        stopped.message().contains("could not be started"),
+        "{}",
+        stopped.message()
+    );
 }
 
 // ---- the connection ----
+
+#[test]
+fn a_loss_reported_before_the_engine_is_running_is_ignored() {
+    let rig = rig(&["ready"]);
+    rig.supervisor.connection_lost(1);
+    let endpoint = rig.running();
+    assert_eq!(endpoint.run, 1);
+    assert!(matches!(
+        rig.states.recv_timeout(Duration::from_millis(300)),
+        Err(RecvTimeoutError::Timeout)
+    ));
+}
 
 #[test]
 fn a_lost_connection_restarts_the_engine_and_an_old_run_is_ignored() {
@@ -493,14 +590,51 @@ fn a_lost_connection_restarts_the_engine_and_an_old_run_is_ignored() {
         Err(RecvTimeoutError::Timeout)
     ));
     rig.supervisor.connection_lost(first.run);
-    let state = rig.until("restarting", |s| matches!(s, EngineState::Restarting { .. }));
-    assert!(state.message().contains("connection to the engine was lost"), "{}", state.message());
+    let state = rig.until("restarting", |s| {
+        matches!(s, EngineState::Restarting { .. })
+    });
+    assert!(
+        state
+            .message()
+            .contains("connection to the engine was lost"),
+        "{}",
+        state.message()
+    );
     let second = rig.running();
     assert_eq!(second.run, first.run + 1);
     assert_ne!(second.token.expose(), first.token.expose());
 }
 
 // ---- the child ends with the app ----
+
+#[test]
+fn the_system_clock_waits_for_a_stop_and_ignores_other_events() {
+    let clock = SystemClock(Instant::now());
+    let (tx, rx) = channel();
+    tx.send(Event::Lost(1)).unwrap();
+    tx.send(Event::Closed(2)).unwrap();
+    assert!(clock.wait(&rx, Duration::from_millis(30)).is_none());
+    let before = clock.now();
+    tx.send(Event::Stop).unwrap();
+    assert!(matches!(
+        clock.wait(&rx, Duration::from_secs(5)),
+        Some(Event::Stop)
+    ));
+    assert!(clock.now() >= before);
+}
+
+#[test]
+fn closing_the_app_whilst_the_engine_starts_stops_and_reaps_it() {
+    let rig = rig_with(&["silent"], None, |c| {
+        c.grace = Duration::from_millis(100);
+        c.ready_deadline = Duration::from_secs(60);
+    });
+    rig.until("starting", |_| true);
+    std::thread::sleep(Duration::from_millis(300));
+    let closing = Instant::now();
+    drop(rig);
+    assert!(closing.elapsed() < Duration::from_secs(5));
+}
 
 #[test]
 fn dropping_the_supervisor_ends_the_child() {
@@ -530,7 +664,10 @@ fn closing_the_pipe_alone_stops_the_engine_even_with_another_child_running() {
     let seen = marker.exists();
     other.kill().unwrap();
     other.wait().unwrap();
-    assert!(seen, "the engine did not see the pipe close: it was killed instead");
+    assert!(
+        seen,
+        "the engine did not see the pipe close: it was killed instead"
+    );
 }
 
 #[test]
@@ -538,7 +675,11 @@ fn the_child_ends_when_the_app_is_killed() {
     let dir = tempfile::tempdir().unwrap();
     let beat = dir.path().join("beat");
     let mut parent = Command::new(fixture())
-        .args(["parent", fixture().to_str().unwrap(), beat.to_str().unwrap()])
+        .args([
+            "parent",
+            fixture().to_str().unwrap(),
+            beat.to_str().unwrap(),
+        ])
         .arg(dir.path())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

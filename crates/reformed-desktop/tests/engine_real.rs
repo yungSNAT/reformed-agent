@@ -56,5 +56,8 @@ fn the_real_engine_runs_under_the_supervisor_and_ends_with_it() {
         std::thread::sleep(Duration::from_millis(100));
         TcpStream::connect_timeout(&endpoint.addr, Duration::from_millis(200)).is_err()
     });
-    assert!(closed, "the engine still listens after the supervisor was dropped");
+    assert!(
+        closed,
+        "the engine still listens after the supervisor was dropped"
+    );
 }

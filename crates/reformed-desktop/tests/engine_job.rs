@@ -8,13 +8,7 @@ use std::time::{Duration, Instant};
 use reformed_desktop::engine::Job;
 
 fn fixture() -> Command {
-    let exe = std::env::current_exe().unwrap();
-    let debug = exe.parent().unwrap().parent().unwrap();
-    let mut command = Command::new(
-        debug
-            .join("examples")
-            .join(format!("engine_fixture{}", std::env::consts::EXE_SUFFIX)),
-    );
+    let mut command = Command::new(env!("CARGO_BIN_EXE_engine-fixture"));
     command.stdin(Stdio::null()).stdout(Stdio::null());
     command
 }
