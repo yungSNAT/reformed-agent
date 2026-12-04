@@ -4,7 +4,19 @@
 //! of upstream's this fork lacks.
 //!
 //! The patterns are the script's. `S` stands for Python's `\s`, which also
-//! matches the separators U+001C to U+001F.
+//! matches the separators U+001C to U+001F, and `W` for Python's `\w`.
+//!
+//! Where the port differs from the script:
+//!
+//! - A `fn_name` so long that its pattern exceeds the `regex` crate's size
+//!   limit (about 300,000 bytes) has no block here (`None`); the script
+//!   still finds one. The worker's names are 9 short constants.
+//! - `camel_to_kebab` handles ASCII names only, which is all its one caller
+//!   passes (`[A-Z][A-Za-z0-9_]*`); the script's `lower()` also folds other
+//!   scripts.
+//! - Unicode classes (`\s`, `\p{L}`, `\p{N}`) follow the `regex` crate's
+//!   Unicode version, which can differ from the running Python's for
+//!   recently assigned code points.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;

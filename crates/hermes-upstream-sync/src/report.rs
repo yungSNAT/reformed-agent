@@ -10,15 +10,15 @@ use std::path::Path;
 /// for an empty or missing path). An unreadable or non-UTF-8 report is an
 /// error, where the script raised.
 pub fn report_status(report_path: &str) -> Result<String, String> {
-    if report_path.is_empty() || !Path::new(report_path).exists() {
+    if !Path::new(report_path).exists() {
         return Ok("unknown".to_string());
     }
     let bytes = fs::read(report_path).map_err(|e| format!("report {report_path}: {e}"))?;
     let text = String::from_utf8(bytes).map_err(|e| format!("report {report_path}: {e}"))?;
-    // Python's text mode reads `\r\n` and a lone `\r` as `\n`.
-    let text = text.replace("\r\n", "\n");
     let mut status = "unknown";
     let mut risk = "";
+    // Python's text mode reads `\r\n` and a lone `\r` as `\n`; splitting on
+    // both leaves an empty piece inside `\r\n`, which matches no key.
     for line in text.split(['\n', '\r']) {
         let line = hermes_py::strip(line);
         if let Some(value) = line.strip_prefix("status:") {

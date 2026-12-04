@@ -111,3 +111,15 @@ fn the_port_returns_what_the_script_returns() {
         }
     }
 }
+
+/// The script's pattern for a name this long is too big for the `regex`
+/// crate; the port finds no block rather than panicking (a stated
+/// difference).
+#[test]
+fn a_name_too_long_to_compile_finds_no_block() {
+    let name = "a".repeat(400_000);
+    assert_eq!(
+        surface::rust_fn_block(&format!("fn {name}() {{}}\n"), &name),
+        None
+    );
+}
