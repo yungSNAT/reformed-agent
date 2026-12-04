@@ -1170,6 +1170,48 @@ mod tests {
     }
 
     #[test]
+    fn platform_env_preserves_configured_values_for_unset_overrides() {
+        let _env = env_lock();
+        let overrides = [
+            ("TELEGRAM_BOT_TOKEN", ""),
+            ("TELEGRAM_REQUIRE_MENTION", "on"),
+            ("SLACK_BOT_TOKEN", ""),
+            ("SLACK_REQUIRE_MENTION", "off"),
+            ("NTFY_TOPIC", "fixture-notifications"),
+            ("NTFY_MARKDOWN", ""),
+        ];
+        unsafe {
+            for (key, value) in overrides {
+                std::env::set_var(key, value);
+            }
+        }
+
+        let mut config = GatewayConfig::default();
+        for name in ["telegram", "slack"] {
+            config.platforms.entry(name.into()).or_default().token = Some("fixture-token".into());
+        }
+        let ntfy = config.platforms.entry("ntfy".into()).or_default();
+        ntfy.extra.insert("markdown".into(), json!(true));
+        apply_python_named_platform_env(&mut config);
+
+        unsafe {
+            for (key, _) in overrides {
+                std::env::remove_var(key);
+            }
+        }
+
+        let telegram = &config.platforms["telegram"];
+        let slack = &config.platforms["slack"];
+        let ntfy = &config.platforms["ntfy"];
+        assert_eq!(telegram.token.as_deref(), Some("fixture-token"));
+        assert_eq!(telegram.require_mention, Some(true));
+        assert_eq!(slack.token.as_deref(), Some("fixture-token"));
+        assert_eq!(slack.require_mention, Some(false));
+        assert_eq!(ntfy.extra["topic"], "fixture-notifications");
+        assert_eq!(ntfy.extra["markdown"].as_bool(), Some(true));
+    }
+
+    #[test]
     fn ntfy_env_sets_topic_and_auto_enables() {
         let _env = env_lock();
         unsafe {
