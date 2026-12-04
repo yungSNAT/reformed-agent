@@ -63,11 +63,8 @@ pub fn git_show_text_surface(
                 continue;
             }
         }
-        let (ok, out) = git(
-            tools,
-            repo_root,
-            &["ls-tree", "-r", "--name-only", git_ref, "--", rel_path],
-        )?;
+        let args = ["ls-tree", "-r", "--name-only", git_ref, "--", rel_path];
+        let (ok, out) = git(tools, repo_root, &args)?;
         if !ok || hermes_py::strip(&out).is_empty() {
             continue;
         }
@@ -107,15 +104,11 @@ pub fn collect_cli_surface(
 ) -> Result<Option<CliSurface>, WorkerError> {
     let cli_rs = git_show_file(tools, repo_root, git_ref, "crates/hermes-cli/src/cli.rs")?;
     let main_rs = git_show_file(tools, repo_root, git_ref, "crates/hermes-cli/src/main.rs")?;
-    let commands_rs = git_show_text_surface(
-        tools,
-        repo_root,
-        git_ref,
-        &[
-            "crates/hermes-cli/src/commands.rs",
-            "crates/hermes-cli/src/commands",
-        ],
-    )?;
+    let commands = [
+        "crates/hermes-cli/src/commands.rs",
+        "crates/hermes-cli/src/commands",
+    ];
+    let commands_rs = git_show_text_surface(tools, repo_root, git_ref, &commands)?;
     let (Some(cli_rs), Some(main_rs), Some(commands_rs)) = (cli_rs, main_rs, commands_rs) else {
         return Ok(None);
     };
@@ -142,11 +135,8 @@ pub fn commit_paths(
     repo_root: &Path,
     sha: &str,
 ) -> Result<Vec<String>, WorkerError> {
-    let (ok, out) = git(
-        tools,
-        repo_root,
-        &["show", "--pretty=format:", "--name-only", sha],
-    )?;
+    let args = ["show", "--pretty=format:", "--name-only", sha];
+    let (ok, out) = git(tools, repo_root, &args)?;
     Ok(if ok { lines(&out) } else { Vec::new() })
 }
 
@@ -182,11 +172,8 @@ pub fn discover_event_commits(
     }
     if git_ref_exists(tools, repo_root, after)? {
         let count = max_commits.max(1).to_string();
-        let (ok, out) = git(
-            tools,
-            repo_root,
-            &["rev-list", "--reverse", "--max-count", &count, after],
-        )?;
+        let args = ["rev-list", "--reverse", "--max-count", &count, after];
+        let (ok, out) = git(tools, repo_root, &args)?;
         if ok {
             return Ok(lines(&out));
         }

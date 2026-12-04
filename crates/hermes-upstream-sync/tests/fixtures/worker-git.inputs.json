@@ -10,7 +10,8 @@
       "notes/latin1.txt": {"hex": "63616ce90a"},
       "notes/dir.rs/inner.rs": "fn inner() {}\n",
       "notes/trailing.rs": "fn x() {}\n\n\n",
-      "notes/semi;colon.rs": "fn semi() {}\n"
+      "notes/semi;colon.rs": "fn semi() {}\n",
+      "notes/dot..dot.txt": "d\n"
     }},
     {"ref": "refs/remotes/upstream/main", "message": "upstream surface\n", "parents": [1], "delete": ["crates/hermes-cli/src/commands.rs"], "files": {
       "crates/hermes-cli/src/cli.rs": "pub enum Commands {\n    Tools {\n    },\n    Gateway,\n    Auth {},\n    HTTPServer,\n    Cron,\n    Memory {},\n    Doctor,\n    Webhook,\n    Alpha,\n    Bravo,\n    Charlie,\n    Delta,\n    Echo,\n    Foxtrot,\n    Golf,\n    Hotel,\n    India,\n    Juliet,\n    Kilo,\n    Lima,\n    Mike,\n    November,\n    Oscar,\n    Papa,\n    Quebec,\n    Romeo,\n    Sierra,\n    Tango,\n    Uniform,\n    Victor,\n}\n",
@@ -94,6 +95,8 @@
     {"fn": "discover_event_commits", "args": [{"before": "nope", "after": "chain~2"}, 50]},
     {"fn": "discover_event_commits", "args": [{"before": "chain~3", "after": "nope"}, 5]},
     {"fn": "discover_event_commits", "args": [{"before": "chain~3", "after": ""}, 5]},
+    {"fn": "discover_event_commits", "args": [{"before": "local:notes/dot..dot.txt", "after": "chain"}, 2]},
+    {"fn": "discover_event_commits", "args": [{"before": "", "after": "local:notes/crlf.txt"}, 2]},
     {"fn": "discover_event_commits", "args": [{"before": "chain~3", "after": "  \t"}, 5]},
     {"fn": "discover_event_commits", "args": [{"before": "  chain~1\t", "after": "\u001cchain\n"}, 5]},
     {"fn": "discover_event_commits", "args": [{"before": "chain", "after": "chain"}, 5]},

@@ -84,7 +84,7 @@ pub fn maybe_check_cli_surface_drift(tools: &Tools, check: &DriftCheck) -> Resul
     let artifact_path = hermes_py::path_str(
         &report_dir.join(format!("cli-surface-drift-{}.json", event.delivery_id)),
     );
-    write_json(&artifact_path, &artifact)?;
+    write_json(report_dir, &artifact_path, &artifact)?;
 
     let has_drift = drift.get("has_drift") == Some(&Py::Bool(true));
     let mut result = Py::dict([
@@ -99,26 +99,8 @@ pub fn maybe_check_cli_surface_drift(tools: &Tools, check: &DriftCheck) -> Resul
         return Ok(result);
     }
 
-    let missing_top = names(
-        drift
-            .get("top_level")
-            .and_then(|t| t.get("missing_in_local")),
-    );
-    let mut action_missing = Vec::new();
-    if let Some(Py::Dict(actions)) = drift.get("actions") {
-        for (command, details) in actions {
-            let missing = names(details.get("missing_in_local"));
-            if !missing.is_empty() {
-                action_missing.push((command.clone(), Py::strs(missing)));
-            }
-        }
-    }
-    let fingerprint_payload = Py::dict([
-        ("top_level_missing", Py::strs(&missing_top)),
-        ("action_missing", Py::Dict(action_missing)),
-    ]);
-    let digest = Sha256::digest(dumps(&fingerprint_payload, None, true).as_bytes());
-    let fingerprint = format!("{digest:x}");
+    let missing_top = missing_top_level(&drift);
+    let fingerprint = fingerprint(&drift);
     let seen_path = hermes_py::path_str(&report_dir.join(SEEN_FILE));
     let mut seen = load_seen(&seen_path);
 
@@ -171,10 +153,39 @@ pub fn maybe_check_cli_surface_drift(tools: &Tools, check: &DriftCheck) -> Resul
                 ]),
             );
             seen.set("fingerprints", fingerprints);
-            write_json(&seen_path, &seen)?;
+            write_json(report_dir, &seen_path, &seen)?;
         }
     }
     Ok(result)
+}
+
+fn missing_top_level(drift: &Py) -> Vec<String> {
+    names(
+        drift
+            .get("top_level")
+            .and_then(|t| t.get("missing_in_local")),
+    )
+}
+
+/// SHA-256 of the sorted JSON of what is missing: the top-level names and,
+/// per command with any, its actions.
+fn fingerprint(drift: &Py) -> String {
+    let actions = match drift.get("actions") {
+        Some(Py::Dict(actions)) => actions.as_slice(),
+        _ => &[],
+    };
+    let action_missing = actions.iter().filter_map(|(command, details)| {
+        let missing = names(details.get("missing_in_local"));
+        (!missing.is_empty()).then(|| (command.as_str(), Py::strs(missing)))
+    });
+    let payload = Py::dict([
+        ("top_level_missing", Py::strs(missing_top_level(drift))),
+        ("action_missing", Py::dict(action_missing)),
+    ]);
+    format!(
+        "{:x}",
+        Sha256::digest(dumps(&payload, None, true).as_bytes())
+    )
 }
 
 /// The strings of a list in the drift dict.
@@ -216,15 +227,14 @@ fn load_seen(path: &str) -> Py {
         .unwrap_or_else(|| Py::dict([("fingerprints", Py::Dict(vec![]))]))
 }
 
-/// `json.dump(value, fh, indent=2, sort_keys=True)`, creating the folder.
-fn write_json(path: &str, value: &Py) -> Result<(), WorkerError> {
+/// `os.makedirs(dir, exist_ok=True)`, then
+/// `json.dump(value, fh, indent=2, sort_keys=True)` to `path` in it.
+fn write_json(dir: &Path, path: &str, value: &Py) -> Result<(), WorkerError> {
     let error = |error| WorkerError::Write {
         path: path.to_string(),
         error,
     };
-    if let Some(dir) = Path::new(path).parent() {
-        fs::create_dir_all(dir).map_err(error)?;
-    }
+    fs::create_dir_all(dir).map_err(error)?;
     fs::write(path, dumps(value, Some(2), true)).map_err(error)
 }
 
@@ -235,6 +245,9 @@ mod tests {
     #[test]
     fn values_read_as_python_reads_them() {
         assert!(names(None).is_empty());
+        // `json.dumps({"top_level_missing": [], "action_missing": {}}, sort_keys=True)`
+        let empty = "b2524ef07138f76b4629bac63079c80dea24a0428fef605fb93eaa987a2fe871";
+        assert_eq!(fingerprint(&Py::Null), empty);
         assert_eq!(int(None), 0);
         let falsy = [
             Py::Null,

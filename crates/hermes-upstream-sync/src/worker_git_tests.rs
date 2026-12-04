@@ -445,10 +445,15 @@ fn the_environment_passes_through_and_errors_repeat_no_argument() {
             );
         }
     }
-    assert_eq!(
-        child.len(),
-        seen.split(|b| *b == 0).filter(|v| !v.is_empty()).count()
-    );
+    // Nor does gh get a variable the worker lacks, beyond those its shell sets.
+    for pair in child {
+        let key = String::from_utf8_lossy(pair.split(|b| *b == b'=').next().unwrap());
+        let known = std::env::var_os(key.as_ref()).is_some();
+        assert!(
+            known || shell_set.contains(&key.as_ref()),
+            "{key} was added"
+        );
+    }
 
     // Each names the program and its subcommand only.
     let secret = "secret-looking-argument";
