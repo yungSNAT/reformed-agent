@@ -6,11 +6,11 @@
 async fn run_desktop_gateway(cli: &Cli) -> Result<(), AgentError> {
     let (token, stdin_closed) = hermes_desktop_gateway::token_from_stdin();
     let Ok(Some(token)) = token.await else {
-        eprintln!(
+        say(format_args!(
             "desktop-gateway --private needs its session token, at least {} characters, as the \
              first line of standard input",
             hermes_desktop_gateway::MIN_TOKEN_LEN
-        );
+        ));
         std::process::exit(2);
     };
     let (code, message) = match serve_desktop_gateway(cli, token, stdin_closed).await {
