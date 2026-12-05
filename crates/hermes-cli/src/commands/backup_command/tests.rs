@@ -562,3 +562,28 @@ async fn sessions_and_cron_jobs_round_trip_in_the_default_layout() {
     let jobs = cron.load_jobs().await.unwrap();
     assert_eq!(jobs.iter().map(|j| &j.id).collect::<Vec<_>>(), [&job.id]);
 }
+
+#[test]
+fn the_state_list_names_this_trees_stores() {
+    assert_eq!(
+        state_entries(),
+        [
+            "config.yaml",
+            ".env",
+            "auth.json",
+            "cron",
+            "channel_directory.json",
+            "pairing.json",
+            "sessions.db",
+            "alpha/kanban/boards.json",
+            "gateway_state.json",
+            "desktop_admissions.db",
+            "memory_store.db",
+            "retaindb_queue.db",
+            "auth/tokens.json",
+            "todos.json",
+            "webhooks.json",
+            "webhook_subscriptions.json",
+        ]
+    );
+}

@@ -5,9 +5,12 @@
 //!
 //! - Snapshots are written only under `<home>/state-snapshots/`, owner-only on Unix (folders
 //!   0700, files 0600). Output names snapshots, counts and sizes, never a file's contents.
-//! - `restore` refuses an id holding `/` or `\`, or equal to `.` or `..`, and checks every
-//!   manifest path before it writes anything: an absolute path, a `.` or `..` component, or a
-//!   symlink below the home or in the snapshot is refused, never followed.
+//! - `restore` takes only an id `list` shows, and checks the whole snapshot before it writes
+//!   anything: every path must name a state file and stay below the snapshot folder and the home
+//!   ([`hermes_config::join_confined`] refuses drives, devices, `..` and links), and every database
+//!   must pass SQLite's quick check.
+//! - `list`, `prune` and `restore` refuse a linked `state-snapshots`; `create` refuses to write
+//!   through one and removes its staging folder when it fails.
 //! - `restore` refuses whilst a gateway owns the home.
 //! - Databases are copied through SQLite's backup API, and a failed copy skips the auto-prune,
 //!   so an older complete snapshot survives.
@@ -20,10 +23,11 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
-use rusqlite::backup::NO_PROGRESS;
-use rusqlite::{Connection, OpenFlags, MAIN_DB};
+use hermes_agent::session_persistence::SessionPersistence;
+use rusqlite::backup::{Backup, StepResult};
+use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 
 use super::{emit_command_output, AgentError, App, CommandResult};
@@ -37,33 +41,55 @@ const DEFAULT_KEEP: usize = 20;
 /// Printed after a restore: a running terminal UI or gateway keeps what it loaded before.
 const RESTART: &str =
     "Restart the terminal UI and any gateway on this home so they load the restored state.";
-/// Printed when `state-snapshots` is a symlink, junction or file rather than a plain folder.
-const LINKED_ROOT: &str =
-    "Refused: state-snapshots in this home is a link or not a plain folder, so it is not read.";
-/// Upstream's `_QUICK_STATE_FILES`. Folders are copied whole, less `workspaces/` and
-/// `attachments/`, which can be large and are regenerable.
-const STATE_FILES: &[&str] = &[
-    "state.db",
-    "config.yaml",
-    ".env",
-    "auth.json",
-    "cron/jobs.json",
-    "cron/executions.db",
+/// Printed when `state-snapshots` is a symlink or junction.
+const LINKED_ROOT: &str = "Refused: state-snapshots in this home is a link, so it is not followed.";
+/// Stores this tree keeps in the home whose owning crate exports no path for them.
+const OTHER_STORES: &[&str] = &[
+    // hermes-desktop-gateway: `local.rs` and `chat/admissions.rs`.
     "gateway_state.json",
-    "channel_directory.json",
-    "channel_aliases.json",
-    "processes.json",
-    "gateway/discord_message_recovery.db",
-    "projects.db",
-    "response_store.db",
+    "desktop_admissions.db",
+    // hermes-agent memory plugins: `holographic.rs` and `retaindb.rs`.
     "memory_store.db",
-    "verification_evidence.db",
-    "kanban.db",
-    "kanban/boards",
-    "pairing",
-    "platforms/pairing",
-    "feishu_comment_pairing.json",
+    "retaindb_queue.db",
+    // hermes-auth's file token store, as the agent and `hermes auth` open it.
+    "auth/tokens.json",
+    // hermes-tools' todo store.
+    "todos.json",
+    // The webhook routes and subscriptions `hermes webhook` keeps.
+    "webhooks.json",
+    "webhook_subscriptions.json",
 ];
+
+/// What a snapshot holds, relative to the home with `/` separators: each store this tree keeps
+/// there, named through its owning crate where that crate exports the path. Folders are copied
+/// whole, less `workspaces/` and `attachments/`, which can be large and are regenerable.
+fn state_entries() -> Vec<String> {
+    // Each of these joins one name to the home.
+    let named = [
+        hermes_config::config_path(),
+        hermes_config::env_path(),
+        hermes_config::paths::auth_json_path(),
+        hermes_config::cron_dir(),
+        hermes_gateway::channel_directory::directory_path(),
+        crate::pairing_store::PairingStore::default_path(),
+    ];
+    // These take the home as an argument.
+    let relative = [
+        SessionPersistence::new("").db_path().to_path_buf(),
+        crate::kanban::kanban_store_path_in(Path::new("")),
+    ];
+    named
+        .iter()
+        .filter_map(|path| path.file_name())
+        .map(PathBuf::from)
+        .chain(relative)
+        .map(|path| {
+            let parts: Vec<_> = path.iter().map(|part| part.to_string_lossy()).collect();
+            parts.join("/")
+        })
+        .chain(OTHER_STORES.iter().map(|name| name.to_string()))
+        .collect()
+}
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -75,6 +101,7 @@ struct Manifest {
     total_size: u64,
     /// Home-relative `/` path to size in bytes.
     files: BTreeMap<String, u64>,
+    /// State files that could not be copied.
     failed: Vec<String>,
 }
 
@@ -97,14 +124,18 @@ pub(super) fn handle_backup_command(
 }
 
 fn snapshot(home: &Path, args: &[&str]) -> String {
-    let root = home.join(SNAPSHOTS);
     let action = args.first().map(|s| s.to_ascii_lowercase());
     let rest = args.get(1..).unwrap_or_default();
-    match action.as_deref().unwrap_or("list") {
+    let action = action.as_deref().unwrap_or("list");
+    if action == "create" {
+        return create(home, &rest.join(" "))
+            .unwrap_or_else(|e| format!("Snapshot not created: {e}"));
+    }
+    let Ok(root) = confined(home, SNAPSHOTS) else {
+        return LINKED_ROOT.into();
+    };
+    match action {
         "list" | "ls" => list(&root),
-        "create" => {
-            create(home, &rest.join(" ")).unwrap_or_else(|e| format!("Snapshot not created: {e}"))
-        }
         "restore" | "rewind" => match rest.first() {
             Some(id) => restore(home, id).unwrap_or_else(|e| format!("Snapshot not restored: {e}")),
             None => format!(
@@ -210,7 +241,7 @@ fn create(home: &Path, label: &str) -> io::Result<String> {
         return Ok(match failed.as_slice() {
             [] => "No state files found to snapshot.".into(),
             _ => format!(
-                "Snapshot aborted: no files captured; these databases could not be copied: {}",
+                "Snapshot aborted: no files captured; these files could not be copied: {}",
                 failed.join(", ")
             ),
         });
@@ -234,17 +265,23 @@ fn create(home: &Path, label: &str) -> io::Result<String> {
             prune(&root, DEFAULT_KEEP);
         }
         failed => out.push_str(&format!(
-            "\nCould not copy these databases: {}. Older snapshots were kept (auto-prune skipped).",
+            "\nCould not copy these files: {}. Older snapshots were kept (auto-prune skipped).",
             failed.join(", ")
         )),
     }
     Ok(out)
 }
 
-/// Writes the manifest into `staging` and renames it to `dst`.
+/// Writes the manifest into `staging` and renames it to `dst`, removing `staging` on failure.
 fn publish(staging: &Path, dst: &Path, manifest: &Manifest) -> io::Result<()> {
-    serde_json::to_writer_pretty(private_file(&staging.join(MANIFEST))?, manifest)?;
-    fs::rename(staging, dst)
+    let written = private_file(&staging.join(MANIFEST))
+        .and_then(|file| Ok(serde_json::to_writer_pretty(file, manifest)?))
+        .and_then(|()| fs::rename(staging, dst));
+    if written.is_err() {
+        // The staging folder holds copies of `.env` and `auth.json`; nothing else removes it.
+        let _ = fs::remove_dir_all(staging);
+    }
+    written
 }
 
 /// `base`, else `base-2`, `base-3` and so on: the first name not taken in `root`.
@@ -259,12 +296,13 @@ fn free_id(root: &Path, base: &str) -> String {
 }
 
 /// Copies each present state file into `staging`. Returns the copied files with their sizes and
-/// the databases that could not be copied. A top-level link is read through, as upstream does;
+/// the files that could not be copied. A top-level link is read through, as upstream does;
 /// links inside a state folder are skipped.
 fn copy_state(home: &Path, staging: &Path) -> (BTreeMap<String, u64>, Vec<String>) {
     let mut files = BTreeMap::new();
     let mut failed = Vec::new();
-    for rel in STATE_FILES {
+    for rel in state_entries() {
+        let rel = rel.as_str();
         let Ok(meta) = fs::metadata(home.join(rel)) else {
             continue;
         };
@@ -281,7 +319,7 @@ fn copy_state(home: &Path, staging: &Path) -> (BTreeMap<String, u64>, Vec<String
             let db = rel.ends_with(".db");
             if let Ok(size) = copy_one(&home.join(&rel), &dst, db) {
                 files.insert(rel, size);
-            } else if db {
+            } else {
                 let _ = fs::remove_file(&dst);
                 failed.push(rel);
             }
@@ -316,11 +354,30 @@ fn copy_one(src: &Path, dst: &Path, db: bool) -> io::Result<u64> {
         return io::copy(&mut File::open(src)?, &mut private_file(dst)?);
     }
     Connection::open_with_flags(src, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .and_then(|source| source.backup(MAIN_DB, dst, NO_PROGRESS))
+        .and_then(|source| whole_db(&source, &mut Connection::open(dst)?))
         .map_err(io::Error::other)?;
     #[cfg(unix)]
     fs::set_permissions(dst, fs::Permissions::from_mode(0o600))?;
     Ok(fs::metadata(dst)?.len())
+}
+
+/// Copies the whole of `from` into `to` in one backup step, so a busy writer cannot keep
+/// restarting a page-by-page copy.
+fn whole_db(from: &Connection, to: &mut Connection) -> rusqlite::Result<()> {
+    let step = Backup::new(from, to)?.step(-1)?;
+    let busy = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY);
+    (step == StepResult::Done)
+        .then_some(())
+        .ok_or(rusqlite::Error::SqliteFailure(busy, None))
+}
+
+/// Creates `dir` and its missing parents, owner-only on Unix; existing folders keep their mode.
+fn new_dirs(dir: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder.create(dir)
 }
 
 /// Creates `dir` and its missing parents owner-only and narrows an existing `dir`. A symlink or
@@ -332,11 +389,7 @@ fn private_dir(dir: &Path) -> io::Result<()> {
             dir.display()
         )));
     }
-    let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    builder.mode(0o700);
-    builder.create(dir)?;
+    new_dirs(dir)?;
     #[cfg(unix)]
     fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
     Ok(())
@@ -351,44 +404,70 @@ fn private_file(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
-/// Restores every file a snapshot lists, or refuses before writing any. `id` may also be a
-/// number from `list`.
+/// Restores every file a snapshot lists, or refuses before writing any. `id` must be one `list`
+/// shows, or its number there.
 fn restore(home: &Path, id: &str) -> Result<String, String> {
-    let root = home.join(SNAPSHOTS);
+    let root = confined(home, SNAPSHOTS)?;
+    let ids = snapshot_ids(&root);
     let id = match id.parse::<usize>() {
-        Ok(n) => snapshot_ids(&root)
-            .get(n.wrapping_sub(1))
-            .cloned()
-            .ok_or_else(|| format!("there is no snapshot number {n}"))?,
-        Err(_) => id.to_string(),
-    };
-    if id.contains(['/', '\\']) || id == "." || id == ".." {
-        return Err(format!("invalid snapshot id '{id}'"));
+        Ok(n) => ids.get(n.wrapping_sub(1)),
+        Err(_) => ids.iter().find(|known| *known == id),
     }
+    .ok_or_else(|| match id.parse::<usize>() {
+        Ok(n) => format!("there is no snapshot number {n}"),
+        Err(_) => format!("there is no snapshot '{id}'"),
+    })?;
     if gateway_owns(home) {
         return Err(gateway_refusal(cfg!(unix)));
     }
-    let snapshot = confined(home, &format!("{SNAPSHOTS}/{id}"))?;
+    let snapshot = confined(&root, id)?;
     let manifest = read_manifest(&snapshot)?;
+    if manifest.files.is_empty() {
+        return Err(format!("snapshot {id} lists no files"));
+    }
+    let entries = state_entries();
     let mut plan = Vec::new();
     for rel in manifest.files.keys() {
         let (src, dst) = (confined(&snapshot, rel)?, confined(home, rel)?);
+        let under = |entry: &String| {
+            rel.strip_prefix(entry.as_str())
+                .is_some_and(|tail| tail.is_empty() || tail.starts_with('/'))
+        };
+        if !entries.iter().any(under) {
+            return Err(format!("'{rel}' is not a state file a snapshot holds"));
+        }
         if !src.is_file() || fs::symlink_metadata(&dst).is_ok_and(|m| !m.is_file()) {
             return Err(format!(
                 "'{rel}' is missing from the snapshot or is not a file in the home"
             ));
         }
-        plan.push((rel, src, dst));
+        let db = rel.ends_with(".db");
+        if db {
+            sound_db(&src)
+                .map_err(|e| format!("'{rel}' in the snapshot is not a sound database ({e})"))?;
+        }
+        plan.push((rel, src, dst, db));
     }
-    for (done, (rel, src, dst)) in plan.iter().enumerate() {
-        put_back(src, dst, rel.ends_with(".db")).map_err(|e| {
+    for (done, (rel, src, dst, db)) in plan.iter().enumerate() {
+        put_back(src, dst, *db).map_err(|e| {
             format!(
                 "'{rel}' could not be restored ({e}); {done} of {} files were restored before it",
                 plan.len()
             )
         })?;
     }
-    Ok(format!("Restored {} files from snapshot {id}.", plan.len()))
+    Ok(format!(
+        "Restored {} files from snapshot {id}.\n{RESTART}",
+        plan.len()
+    ))
+}
+
+/// `Ok` when SQLite's quick check passes on the database at `path`, else what it found.
+fn sound_db(path: &Path) -> Result<(), String> {
+    let verdict = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .and_then(|db| db.query_row("PRAGMA quick_check", [], |row| row.get::<_, String>(0)))
+        .map_err(|e| e.to_string())?;
+    (verdict == "ok").then_some(()).ok_or(verdict)
 }
 
 /// `base/rel` for a `rel` of plain names that stays below `base`; see
@@ -400,13 +479,14 @@ fn confined(base: &Path, rel: &str) -> Result<PathBuf, String> {
 /// Writes one snapshot file over the home's copy: a database through SQLite's backup API into
 /// the live file (opened without following a link), any other file atomically and owner-only.
 fn put_back(src: &Path, dst: &Path, db: bool) -> io::Result<()> {
-    fs::create_dir_all(dst.parent().unwrap_or(dst))?;
+    new_dirs(dst.parent().unwrap_or(dst))?;
     if db {
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_CREATE
             | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+        let source = OpenFlags::SQLITE_OPEN_READ_ONLY;
         return Connection::open_with_flags(dst, flags)
-            .and_then(|mut live| live.restore(MAIN_DB, src, NO_PROGRESS))
+            .and_then(|mut live| whole_db(&Connection::open_with_flags(src, source)?, &mut live))
             .map_err(io::Error::other);
     }
     hermes_config::atomic_write_owner_only(dst, &fs::read(src)?)
@@ -424,8 +504,17 @@ fn gateway_owns(home: &Path) -> bool {
 }
 
 /// Why a restore is refused whilst a gateway owns the home, and what to do.
-fn gateway_refusal(_unix: bool) -> String {
-    "a gateway owns this home; stop it with `hermes gateway stop` first".into()
+/// Off Unix the gateway command cannot tell a live gateway from a stale pid file (it treats every
+/// pid as gone and deletes the file), so the user is sent to end the process instead.
+fn gateway_refusal(unix: bool) -> String {
+    if unix {
+        return "a gateway owns this home; stop it with `hermes gateway stop` first".into();
+    }
+    format!(
+        "a gateway owns this home: end the gateway process itself (on this system the gateway \
+         command cannot stop it), then delete {} in the home",
+        hermes_config::gateway_pid_path_in("").display()
+    )
 }
 
 /// `profile export|import` arguments for `/backup export [profile] [-o <file>]` or

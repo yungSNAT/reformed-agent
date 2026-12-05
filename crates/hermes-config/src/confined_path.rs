@@ -3,20 +3,51 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
-/// `base/rel` for a `rel` of plain names. A root, prefix, `.` or `..` component, an empty `rel`
-/// or a symlink at any step below `base` is refused: links are never followed.
+/// `base/rel` when `rel` is a path of plain names that stays below `base`; `None` otherwise.
+///
+/// Refused: an empty `rel`; a root, drive, `.` or `..` component; a name that is not one plain
+/// file name on this platform (see [`plain_name`]); a symlink or junction at any step below
+/// `base`, so links are never followed; and, as a last check, a result whose existing part does
+/// not resolve inside the resolved `base`. On Windows `PathBuf::push` replaces the whole path for
+/// a component such as `C:name`, which is why each name is checked before it is pushed.
 pub fn join_confined(base: &Path, rel: &str) -> Option<PathBuf> {
+    let root = fs::canonicalize(base).ok()?;
     let mut path = base.to_path_buf();
     for part in Path::new(rel).components() {
-        let Component::Normal(name) = part else {
-            return None;
-        };
-        path.push(name);
+        match part {
+            Component::Normal(name) if plain_name(name.to_str()?, cfg!(windows)) => path.push(name),
+            _ => return None,
+        }
         if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
             return None;
         }
     }
-    (path != base).then_some(path)
+    let resolved = path.ancestors().find_map(|p| fs::canonicalize(p).ok())?;
+    (path != base && resolved.starts_with(root)).then_some(path)
+}
+
+/// Whether `name` is one plain file name. On Unix every component name is. On Windows a name is
+/// refused when it holds `:` (a drive such as `C:` or a stream such as `a:b`), a character
+/// Windows forbids or a control character, ends in `.` or a space (which Windows trims), or is a
+/// reserved device name with or without an extension (`NUL`, `nul.txt`, `COM1`).
+fn plain_name(name: &str, windows: bool) -> bool {
+    if !windows {
+        return true;
+    }
+    let stem = name.split('.').next().unwrap_or(name).trim_end();
+    let stem = stem.to_ascii_uppercase();
+    let numbered = |prefix: &str| {
+        stem.strip_prefix(prefix)
+            .is_some_and(|n| n.chars().count() == 1 && "0123456789\u{b9}\u{b2}\u{b3}".contains(n))
+    };
+    let device = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str())
+        || numbered("COM")
+        || numbered("LPT");
+    !device
+        && !name.ends_with(['.', ' '])
+        && !name
+            .chars()
+            .any(|c| c.is_control() || "<>:\"/\\|?*".contains(c))
 }
 
 #[cfg(test)]
@@ -43,6 +74,43 @@ mod tests {
         ] {
             assert_eq!(join_confined(base, rel), None, "{rel}");
         }
+    }
+
+    #[test]
+    fn windows_names_that_are_not_plain_files_are_refused() {
+        for name in ["a.json", "nul-ish", "COM", "COM10", "LPTx", "cons.d", "a b"] {
+            assert!(plain_name(name, true), "{name}");
+        }
+        for name in [
+            "C:",
+            "C:name",
+            "a:b",
+            "x?",
+            "x*",
+            "x\"",
+            "<x>",
+            "x|y",
+            "x\u{7}",
+            "name.",
+            "name ",
+            "NUL",
+            "nul.txt",
+            "Con",
+            "aux .x",
+            "COM1",
+            "lpt9",
+            "COM\u{b9}",
+            "CONIN$",
+        ] {
+            assert!(!plain_name(name, true), "{name}");
+        }
+        assert!(plain_name("C:name", false));
+    }
+
+    #[test]
+    fn a_base_that_does_not_resolve_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert_eq!(join_confined(&tmp.path().join("missing"), "x"), None);
     }
 
     #[cfg(unix)]
