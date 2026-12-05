@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use eframe::egui::{FontData, FontDefinitions, FontFamily};
 use fontdb::{Database, Family, Query};
+use skrifa::MetadataProvider as _;
 
 /// Shown in the window and on stderr when no usable font is found.
 pub const NO_FONT_MESSAGE: &str = "No system font was found, so text may not show. \
@@ -55,6 +56,20 @@ pub fn ui_font_definitions(database: &Database) -> Option<FontDefinitions> {
     definitions_from(database, ui, &[cjk, emoji])
 }
 
+fn covers_ui_letters(database: &Database, id: fontdb::ID) -> bool {
+    database
+        .with_face_data(id, |bytes, index| {
+            skrifa::FontRef::from_index(bytes, index).is_ok_and(|face| {
+                let map = face.charmap();
+                ('a'..='z').all(|c| {
+                    map.map(c)
+                        .is_some_and(|glyph| glyph != skrifa::GlyphId::NOTDEF)
+                })
+            })
+        })
+        .unwrap_or(false)
+}
+
 fn definitions_from(
     database: &Database,
     ui: &[&str],
@@ -101,15 +116,17 @@ fn definitions_from(
         if index == 0 && !found {
             // A configured CJK face is a text face even if a later fallback chain names it.
             let configured = query(Family::SansSerif).and_then(|id| database.face(id));
-            let other = database.faces().filter(|info| {
-                !info
-                    .families
-                    .iter()
-                    .any(|(name, _)| fallbacks.iter().any(|chain| chain.contains(&name.as_str())))
-            });
+            let other = || {
+                database.faces().filter(|info| {
+                    !info.families.iter().any(|(name, _)| {
+                        fallbacks.iter().any(|chain| chain.contains(&name.as_str()))
+                    })
+                })
+            };
             configured
                 .into_iter()
-                .chain(other)
+                .chain(other().filter(|info| covers_ui_letters(database, info.id)))
+                .chain(other())
                 .any(|info| add(info.id, &info.post_script_name));
         }
     }
@@ -124,10 +141,9 @@ mod tests {
     fn single_face() -> Database {
         let mut installed = Database::new();
         installed.load_system_fonts();
-        let id = installed.faces().next().expect("an installed font").id;
+        let face = installed.faces().next().expect("an installed font");
         let mut one = Database::new();
-        installed.with_face_data(id, |bytes, _| one.load_font_data(bytes.to_vec()));
-        assert_eq!(one.len(), 1);
+        one.push_face_info(face.clone());
         one
     }
 
@@ -201,5 +217,36 @@ mod tests {
             fonts.families[&FontFamily::Proportional],
             ["Unlisted UI", "Symbols"]
         );
+    }
+
+    #[test]
+    fn an_unlisted_text_face_precedes_an_unlisted_symbol_face() {
+        let source = single_face().faces().next().unwrap().clone();
+        let mut database = Database::new();
+        for (name, first, last) in [("Stars", '★', '★'), ("Letters", 'a', 'z')] {
+            // An OpenType directory with a single cmap table. Its format 12 subtable maps
+            // the given Unicode range to consecutive glyphs starting at glyph 1.
+            let header = [0x0001_0000, 0x0001_0010, 0];
+            let table = [u32::from_be_bytes(*b"cmap"), 0, 28, 40];
+            let cmap = [1, 0x0003_000a, 12, 0x000c_0000, 28, 0, 1];
+            let group = [u32::from(first), u32::from(last), 1];
+            let mut face = source.clone();
+            face.families.truncate(1);
+            face.families[0].0 = name.into();
+            face.post_script_name = name.into();
+            face.index = 0;
+            face.source = fontdb::Source::Binary(Arc::new(
+                header
+                    .into_iter()
+                    .chain(table)
+                    .chain(cmap)
+                    .chain(group)
+                    .flat_map(u32::to_be_bytes)
+                    .collect::<Vec<_>>(),
+            ));
+            database.push_face_info(face);
+            let fonts = ui_font_definitions(&database).unwrap();
+            assert_eq!(fonts.families[&FontFamily::Proportional], [name]);
+        }
     }
 }
