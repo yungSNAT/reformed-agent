@@ -28,6 +28,38 @@ fn read_chat_query_passes_through_non_dash_query() {
 }
 
 #[test]
+fn query_file_preserves_the_prompt_and_decodes_utf8_text_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("my prompt.txt");
+    std::fs::write(&file, b"\xef\xbb\xbf  first\r\nsecond\xff\r").unwrap();
+    assert_eq!(
+        read_chat_query_file(&file, FailingReader).unwrap(),
+        "  first\nsecond\u{fffd}\n"
+    );
+    std::fs::write(&file, "-").unwrap();
+    assert_eq!(read_chat_query_file(&file, FailingReader).unwrap(), "-");
+
+    let stdin = std::path::Path::new("-");
+    // A trailing separator still names a filesystem path.
+    assert!(matches!(
+        read_chat_query_file(std::path::Path::new("-/"), &b"from stdin"[..]),
+        Err(hermes_core::AgentError::Io(_))
+    ));
+    assert_eq!(
+        read_chat_query_file(stdin, &b"  from stdin\n"[..]).unwrap(),
+        "  from stdin\n"
+    );
+    assert!(matches!(
+        read_chat_query_file(stdin, FailingReader),
+        Err(hermes_core::AgentError::Io(_))
+    ));
+    assert!(matches!(
+        read_chat_query_file(stdin, &b" \t\n"[..]),
+        Err(hermes_core::AgentError::Config(_))
+    ));
+}
+
+#[test]
 fn skills_extra_has_flag_matches_whole_words_only() {
     assert!(skills_extra_has_flag(Some("--remove --yes"), "--remove"));
     assert!(skills_extra_has_flag(Some("  -y  "), "-y"));

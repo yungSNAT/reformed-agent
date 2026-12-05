@@ -72,6 +72,35 @@ pub fn read_chat_query(
     Ok(Some(text.to_string()))
 }
 
+/// Reads a file as UTF-8 text with an optional BOM and universal newlines.
+/// Standard input supplies the prompt directly. Both forms preserve surrounding whitespace.
+pub fn read_chat_query_file(
+    path: &std::path::Path,
+    mut stdin: impl std::io::Read,
+) -> Result<String, hermes_core::AgentError> {
+    let text = if path.as_os_str() == "-" {
+        let mut text = String::new();
+        stdin.read_to_string(&mut text).map(|_| text)
+    } else {
+        std::fs::read(path).map(|bytes| {
+            let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+            String::from_utf8_lossy(bytes)
+                .replace("\r\n", "\n")
+                .replace('\r', "\n")
+        })
+    }
+    .map_err(|e| {
+        hermes_core::AgentError::Io(format!("Cannot read --query-file {}: {e}", path.display()))
+    })?;
+    if text.trim().is_empty() {
+        return Err(hermes_core::AgentError::Config(format!(
+            "--query-file {} is empty",
+            path.display()
+        )));
+    }
+    Ok(text)
+}
+
 /// Handle `hermes chat [--query ...] [--preload-skill ...] [--yolo]`. A query run that the
 /// installed [`crate::cli::RunLimitArgs`] stopped, or whose `--max-cost` could not be enforced,
 /// returns the exit code and the line to print on stderr.
