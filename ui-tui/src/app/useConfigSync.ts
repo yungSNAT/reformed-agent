@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 
 import { resolveDetailsMode, resolveSections } from '../domain/details.js'
 import type { GatewayClient } from '../gatewayClient.js'
@@ -81,6 +81,18 @@ export const normalizeMouseTracking = (display: { mouse_tracking?: unknown; tui_
 }
 
 const MTIME_POLL_MS = 5000
+// A refused reload waits 5 seconds, then twice as long after each refusal, up to 5 minutes.
+const RELOAD_RETRY_MS = 5000
+const RELOAD_RETRY_MAX_MS = 5 * 60_000
+
+type Revision = number | string
+
+/** The server revision a reload last confirmed, kept across sessions so a pending change survives
+ * a session switch, and the revision whose reload was last refused. */
+export interface ServerReloadState {
+  applied?: Revision
+  refused?: { failures: number; retryAt: number; revision: Revision }
+}
 
 const quietRpc = async <T extends Record<string, any> = Record<string, any>>(
   gw: GatewayClient,
@@ -158,11 +170,11 @@ export function watchDisplayConfig(
   gw: GatewayClient,
   sid: string,
   setBell: (v: boolean) => void,
-  setVoiceRecordKey?: (v: ParsedVoiceRecordKey) => void
+  setVoiceRecordKey?: (v: ParsedVoiceRecordKey) => void,
+  servers: ServerReloadState = {}
 ) {
   let appliedMtime: number | undefined
-  let appliedRevision: number | string | undefined
-  let wantedRevision: number | string | undefined
+  let wantedRevision: Revision | undefined
   let active = true
   let confirmedDisplay = false
   let loading = false
@@ -170,8 +182,13 @@ export function watchDisplayConfig(
 
   const reloadServers = async () => {
     const revision = wantedRevision
+    const refused = servers.refused?.revision === revision ? servers.refused : undefined
 
-    if (!active || reloading || revision === undefined || revision === appliedRevision) {
+    if (!active || reloading || revision === undefined || revision === servers.applied) {
+      return
+    }
+
+    if (refused && Date.now() < refused.retryAt) {
       return
     }
 
@@ -180,9 +197,21 @@ export function watchDisplayConfig(
     try {
       const reply = await quietRpc<ReloadMcpResponse>(gw, 'reload.mcp', { session_id: sid, confirm: true })
 
-      if (active && reply?.status === 'reloaded') {
-        appliedRevision = revision
+      if (!active) {
+        return
+      }
+
+      // A gateway without a server revision (stamped by file time) cannot confirm one, so any
+      // reply settles the change, as it did before revisions.
+      if (reply?.status === 'reloaded' || (reply && typeof revision === 'number')) {
+        servers.applied = revision
+        servers.refused = undefined
         turnController.pushActivity('MCP reloaded after config change')
+      } else {
+        const failures = (refused?.failures ?? 0) + 1
+        const wait = Math.min(RELOAD_RETRY_MS * 2 ** (failures - 1), RELOAD_RETRY_MAX_MS)
+
+        servers.refused = { failures, retryAt: Date.now() + wait, revision }
       }
     } finally {
       reloading = false
@@ -208,12 +237,13 @@ export function watchDisplayConfig(
       const mtime = Number(stamp?.mtime)
       const revision = stamp?.mcp_rev ?? mtime
 
-      if (!active || !Number.isFinite(mtime) || (mtime === appliedMtime && revision === wantedRevision)) {
+      // A zero time is a missing or unreadable file: keep the last display, as before revisions.
+      if (!active || !(mtime > 0) || (mtime === appliedMtime && revision === wantedRevision)) {
         return
       }
 
       // The first observed revision is what the gateway is already running.
-      appliedRevision ??= revision
+      servers.applied ??= revision
 
       const config = await hydrateFullConfig(gw, setBell, setVoiceRecordKey, () => {
         confirmedDisplay = active
@@ -244,6 +274,8 @@ export function watchDisplayConfig(
 }
 
 export function useConfigSync({ gw, setBellOnComplete, setVoiceEnabled, setVoiceRecordKey, sid }: UseConfigSyncOptions) {
+  const servers = useRef<ServerReloadState>({})
+
   useEffect(() => {
     if (!sid) {
       return
@@ -252,7 +284,7 @@ export function useConfigSync({ gw, setBellOnComplete, setVoiceEnabled, setVoice
     // Avoid probing optional audio dependencies on the startup RPC pipe.
     setVoiceEnabled(process.env.HERMES_VOICE === '1')
 
-    return watchDisplayConfig(gw, sid, setBellOnComplete, setVoiceRecordKey)
+    return watchDisplayConfig(gw, sid, setBellOnComplete, setVoiceRecordKey, servers.current)
   }, [gw, setBellOnComplete, setVoiceEnabled, setVoiceRecordKey, sid])
 }
 
