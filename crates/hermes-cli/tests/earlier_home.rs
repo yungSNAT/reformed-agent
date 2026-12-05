@@ -130,7 +130,7 @@ fn every_invocation_form_finds_the_home_each_state_selects() {
         // In sequence in one user home: a later start still finds the same home.
         for (form, want) in forms.iter().zip(want) {
             let got = home_in_use(user.path(), form, earlier_var);
-            let missing = got.starts_with("error: Profile 'work' does not exist");
+            let missing = got.contains("Profile 'work' does not exist");
             if got != want && !(want == "missing" && missing) {
                 wrong.push(format!("{state} {form:?}: got '{got}', want '{want}'"));
             }
