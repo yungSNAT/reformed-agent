@@ -213,7 +213,17 @@ mod tests {
         assert_eq!(parse_mute_duration("30 mins"), Some(Some(1800.0)));
         assert_eq!(parse_mute_duration("2h"), Some(Some(7200.0)));
         assert_eq!(parse_mute_duration("1 Day"), Some(Some(86400.0)));
-        for bad in ["0", "0m", "-5", "5w", "h", "abc", "99999999999999999999d"] {
+        for bad in [
+            "0",
+            "0m",
+            "-5",
+            "5w",
+            "h",
+            "abc",
+            "99999999999999999999d",
+            // Fits u64, but its seconds overflow.
+            "18446744073709551615m",
+        ] {
             assert_eq!(parse_mute_duration(bad), None, "{bad}");
         }
     }
@@ -221,7 +231,10 @@ mod tests {
     #[test]
     fn remaining_time_rounds_up() {
         assert_eq!(format_remaining(7200.0, 0.0), "2h 0m");
-        assert_eq!(format_remaining(90061.0, 0.0), "1d 1h");
+        assert_eq!(format_remaining(90061.0, 0.0), "1d 1h 2m");
+        assert_eq!(format_remaining(86400.0, 0.0), "1d 0h");
+        // `/mute 1499m` ends 59 minutes after a day.
+        assert_eq!(format_remaining(1499.0 * 60.0, 0.0), "1d 0h 59m");
         assert_eq!(format_remaining(300.0, 0.5), "5m");
         assert_eq!(format_remaining(10.0, 0.0), "1m");
         assert_eq!(format_remaining(0.0, 50.0), "1m");
@@ -254,6 +267,17 @@ mod tests {
     }
 
     #[test]
+    fn one_mute_is_live_after_the_clock_steps_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        assert_eq!(handle_mute(home, "a:1", "", 100.0), MUTED);
+        assert_eq!(handle_mute(home, "a:1", "", 90.0), MUTED);
+        assert_eq!(handle_mute(home, "a:1", "", 101.0), UNMUTED);
+        assert!(!is_muted(home, "a:1", 101.0));
+        assert!(!is_muted(home, "a:1", 1e12));
+    }
+
+    #[test]
     fn closed_intervals_are_pruned_after_the_retention_period() {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path();
@@ -275,14 +299,16 @@ mod tests {
         assert!(!is_muted(home, "a:1", 0.0));
         std::fs::write(
             store_path(home),
-            r#"{"a:1": {"intervals": [[0, "x"], ["bad", 5], [1], 7]}, "b:2": 3}"#,
+            r#"{"a:1": {"intervals": [[0, "x"], ["bad", 5], [1], 7]}, "b:2": 3,
+                "d:4": {"intervals": [[0, null]]}}"#,
         )
         .unwrap();
-        assert!(
-            is_muted(home, "a:1", 1e12),
-            "an unreadable end is indefinite"
-        );
+        assert!(!is_muted(home, "a:1", 1.0), "a malformed row mutes nothing");
         assert!(!is_muted(home, "b:2", 1.0));
+        // The next write drops the malformed rows and keeps the valid mute.
+        set_mute(home, "e:5", None, 1.0).unwrap();
+        assert!(!is_muted(home, "a:1", 1.0) && !load(home).contains_key("a:1"));
+        assert!(is_muted(home, "d:4", 1.0));
         // A write over a broken store logs a warning and starts from nothing.
         std::fs::write(store_path(home), "not json").unwrap();
         set_mute(home, "c:3", None, 0.0).unwrap();

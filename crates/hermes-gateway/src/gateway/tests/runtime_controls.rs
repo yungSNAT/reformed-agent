@@ -545,6 +545,35 @@ async fn gateway_mute_keeps_follow_ups_queued_before_it() {
 }
 
 #[tokio::test]
+async fn gateway_mute_silences_the_pairing_challenge_in_a_muted_dm() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _home = HermesHomeEnvGuard::set(tmp.path());
+    let (gateway, adapter) = gateway_with_recorded_replies(GatewayConfig::default()).await;
+    let muted = crate::chat_mute::chat_key("test", "muted-dm");
+    crate::chat_mute::set_mute(tmp.path(), &muted, None, 0.0).unwrap();
+
+    // An unpaired sender: the open DM gets the pairing challenge, the muted
+    // DM gets nothing.
+    for chat_id in ["muted-dm", "open-dm"] {
+        let incoming = IncomingMessage {
+            chat_id: chat_id.into(),
+            user_id: "stranger".into(),
+            ..test_incoming("hello")
+        };
+        gateway.route_message(&incoming).await.unwrap();
+    }
+
+    let chats: Vec<String> = adapter
+        .messages
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(chat, _)| chat.clone())
+        .collect();
+    assert_eq!(chats, ["open-dm"]);
+}
+
+#[tokio::test]
 async fn gateway_quick_alias_routes_to_builtin_command() {
     let mut config = GatewayConfig::default();
     config.quick_commands.insert(

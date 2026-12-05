@@ -1020,6 +1020,7 @@ mod tests {
                 if text.contains("Available Commands")
                     && text.contains("`/start`")
                     && text.contains("`/version`")
+                    && text.contains("Ignore ordinary messages until expiry or /mute again")
         );
     }
 
