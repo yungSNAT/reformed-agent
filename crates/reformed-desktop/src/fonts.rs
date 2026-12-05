@@ -48,23 +48,25 @@ pub fn system_ui_fonts() -> Option<FontDefinitions> {
 }
 
 /// One font from each fallback chain that `database` holds, used for both
-/// proportional and monospace text. When it holds none of them, its generic
-/// sans-serif face or else any face; `None` only for an empty database.
+/// proportional and monospace text. If the preferred UI family is missing,
+/// try the system sans-serif or another face before the CJK and emoji fonts.
 pub fn ui_font_definitions(database: &Database) -> Option<FontDefinitions> {
-    definitions_from(database, &FALLBACK_CHAINS)
+    let [ui, cjk, emoji] = FALLBACK_CHAINS;
+    definitions_from(database, ui, &[cjk, emoji])
 }
 
-fn definitions_from(database: &Database, chains: &[&[&str]]) -> Option<FontDefinitions> {
+fn definitions_from(
+    database: &Database,
+    ui: &[&str],
+    fallbacks: &[&[&str]],
+) -> Option<FontDefinitions> {
     let mut definitions = FontDefinitions::empty();
-    let mut found: Vec<_> = chains
-        .iter()
-        .filter_map(|chain| chain.iter().find_map(|name| load(database, name)))
-        .collect();
-    // No listed font: the user's own sans-serif, then any face at all.
-    if found.is_empty() {
-        found.extend(any_face(database));
-    }
-    for (name, data) in found {
+    let first_in = |chain: &[&str]| chain.iter().find_map(|name| load(database, name));
+    let primary = first_in(ui).or_else(|| any_face(database, fallbacks));
+    for (name, data) in primary
+        .into_iter()
+        .chain(fallbacks.iter().filter_map(|chain| first_in(chain)))
+    {
         definitions.font_data.insert(name.clone(), Arc::new(data));
         for family in [FontFamily::Proportional, FontFamily::Monospace] {
             definitions
@@ -86,18 +88,25 @@ fn load(database: &Database, name: &str) -> Option<(String, FontData)> {
     face(database, id, name)
 }
 
-/// The generic sans-serif face (fontdb takes it from the user's configuration),
-/// or failing that the first face installed.
-fn any_face(database: &Database) -> Option<(String, FontData)> {
+/// Leave named fallback faces to their own chains, even if one is installed first.
+fn any_face(database: &Database, fallbacks: &[&[&str]]) -> Option<(String, FontData)> {
     let families = [Family::SansSerif];
-    let id = database
+    let configured = database
         .query(&Query {
             families: &families,
             ..Query::default()
         })
-        .or_else(|| database.faces().next().map(|info| info.id))?;
-    let name = database.face(id)?.post_script_name.clone();
-    face(database, id, &name)
+        .and_then(|id| database.face(id));
+    configured
+        .into_iter()
+        .chain(database.faces())
+        .filter(|info| {
+            !info
+                .families
+                .iter()
+                .any(|(name, _)| fallbacks.iter().any(|chain| chain.contains(&name.as_str())))
+        })
+        .find_map(|info| face(database, info.id, &info.post_script_name))
 }
 
 fn face(database: &Database, id: fontdb::ID, name: &str) -> Option<(String, FontData)> {
@@ -129,17 +138,35 @@ mod tests {
 
     #[test]
     fn a_font_on_no_list_is_used_rather_than_none() {
-        let unlisted: [&[&str]; 1] = [&["No Such Family"]];
+        let unlisted = ["No Such Family"];
         let mut database = single_face();
         // Generic sans-serif names no family here, so any face serves.
-        let any = definitions_from(&database, &unlisted).expect("the only face");
+        let any = definitions_from(&database, &unlisted, &[]).expect("the only face");
         assert_eq!(any.font_data.len(), 1);
 
         let family = database.faces().next().unwrap().families[0].0.clone();
         database.set_sans_serif_family(family);
-        let sans = definitions_from(&database, &unlisted).expect("the sans-serif face");
+        let sans = definitions_from(&database, &unlisted, &[]).expect("the sans-serif face");
         assert_eq!(sans.font_data.len(), 1);
 
-        assert!(definitions_from(&Database::new(), &unlisted).is_none());
+        assert!(definitions_from(&Database::new(), &unlisted, &[]).is_none());
+    }
+
+    #[test]
+    fn an_unlisted_text_face_precedes_a_listed_symbol_face() {
+        let source = single_face().faces().next().unwrap().clone();
+        let mut database = Database::new();
+        for name in ["Symbols", "Unlisted UI"] {
+            let mut face = source.clone();
+            face.families.truncate(1);
+            face.families[0].0 = name.into();
+            face.post_script_name = name.into();
+            database.push_face_info(face);
+        }
+        let fonts = definitions_from(&database, &["Missing UI family"], &[&["Symbols"]]).unwrap();
+        assert_eq!(
+            fonts.families[&FontFamily::Proportional],
+            ["Unlisted UI", "Symbols"]
+        );
     }
 }
