@@ -497,10 +497,9 @@ impl ImageGenBackend for XaiImageGenBackend {
                 self.config.model.clone(),
             )
         };
-        if let Some(options) = self.config.storage.request_options() {
+        if let Some(options) = self.config.storage.request_options()? {
             body["storage_options"] = options;
         }
-        let storage_notice = self.config.storage.take_notice();
         let response = self
             .client
             .post(url)
@@ -574,7 +573,8 @@ impl ImageGenBackend for XaiImageGenBackend {
             response["usage"] = usage.clone();
         }
         response["storage_enabled"] = json!(self.config.storage.enabled);
-        if let Some(notice) = storage_notice {
+        // Only a request that succeeded uses up the one-time notice.
+        if let Some(notice) = self.config.storage.take_notice() {
             response["storage_notice"] = json!(notice);
         }
         if let Some(file_output) = first.get("file_output") {

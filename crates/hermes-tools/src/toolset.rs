@@ -253,7 +253,8 @@ impl ToolsetManager {
             "web",
             TOOLSET_WEB.iter().map(|s| s.to_string()).collect(),
         ));
-        // Opt-in, in no composite, as upstream's is.
+        // In no composite, as upstream's is: listed by name, through `all` or `*`,
+        // or by the MCP server, once an xAI key is found.
         self.register(Toolset::new(
             "x_search",
             TOOLSET_X_SEARCH.iter().map(|s| s.to_string()).collect(),

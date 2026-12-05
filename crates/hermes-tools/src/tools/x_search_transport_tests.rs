@@ -104,7 +104,7 @@ async fn x_search_retries_server_errors_and_timeouts_within_the_bound() {
         .unwrap()
         .port();
     let gone = XSearchHandler::new(
-        Some(XaiVideoCredentials {
+        Ok(XaiVideoCredentials {
             api_key: KEY.into(),
             base_url: format!("http://127.0.0.1:{port}/{KEY}"),
             source: "env".into(),
@@ -143,7 +143,7 @@ async fn x_search_reports_a_response_body_cut_short() {
             .unwrap();
     });
     let search = XSearchHandler::new(
-        Some(XaiVideoCredentials {
+        Ok(XaiVideoCredentials {
             api_key: KEY.into(),
             base_url: format!("http://127.0.0.1:{port}/{KEY}"),
             source: "env".into(),

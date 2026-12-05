@@ -147,7 +147,7 @@ fn assert_xai_image_config(home: &Path) {
         XaiImagineStorage {
             enabled: true,
             public_url: false,
-            expires_after: Some(3600),
+            expires_after: Ok(Some(3600)),
             notice_marker: home.join("state").join("image_gen_xai_storage_notice_seen"),
         }
     );

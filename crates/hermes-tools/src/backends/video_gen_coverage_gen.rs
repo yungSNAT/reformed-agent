@@ -405,7 +405,7 @@ fn fal_at(origin: String) -> FalVideoGenBackend {
 fn xai_at(base_url: String) -> XaiVideoGenBackend {
     XaiVideoGenBackend {
         client: loopback_client(),
-        credentials: Some(XaiVideoCredentials {
+        credentials: Ok(XaiVideoCredentials {
             api_key: "test-xai-token".into(),
             base_url,
             source: "env".into(),

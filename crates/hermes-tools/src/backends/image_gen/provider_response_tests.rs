@@ -1196,7 +1196,7 @@ fn xai_backend(base_url: String, cache: PathBuf) -> XaiImageGenBackend {
         storage: XaiImagineStorage {
             enabled: false,
             public_url: true,
-            expires_after: None,
+            expires_after: Ok(None),
             notice_marker: cache.join("notice-seen"),
         },
         output_dir: cache,

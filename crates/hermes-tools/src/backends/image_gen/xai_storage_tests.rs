@@ -12,7 +12,7 @@ fn xai_storage_settings_coerce_values_as_upstream_does() {
     let home = Path::new("fixture-home");
     let defaults = XaiImagineStorage::from_image_gen_config(None, home);
     assert!(defaults.enabled && defaults.public_url);
-    assert_eq!(defaults.expires_after, None);
+    assert_eq!(defaults.expires_after, Ok(None));
     assert_eq!(
         defaults.notice_marker,
         home.join("state").join("image_gen_xai_storage_notice_seen")
@@ -67,7 +67,22 @@ fn xai_storage_settings_coerce_values_as_upstream_does() {
         (".nan", Some(2 * day)),
     ] {
         let yaml = format!("xai: {{storage: {{expires_after: {ttl}}}}}");
-        assert_eq!(storage_from(&yaml, home).expires_after, expected, "{ttl}");
+        assert_eq!(
+            storage_from(&yaml, home).expires_after,
+            Ok(expected),
+            "{ttl}"
+        );
+    }
+    // xAI accepts 3600 seconds (1 hour) or more: a shorter expiry is refused,
+    // not raised to the minimum behind the user's back.
+    for ttl in ["1.9", "'+60'", "3599"] {
+        let yaml = format!("xai: {{storage: {{expires_after: {ttl}}}}}");
+        let message = storage_from(&yaml, home).expires_after.unwrap_err();
+        assert!(
+            message.contains("image_gen.xai.storage.expires_after")
+                && message.contains("at least 3600 seconds"),
+            "{ttl}: {message}"
+        );
     }
 }
 
@@ -75,10 +90,11 @@ fn xai_storage_settings_coerce_values_as_upstream_does() {
 fn xai_storage_request_options_follow_the_settings() {
     let home = Path::new("fixture-home");
     let disabled = storage_from("xai: {storage: {enabled: false}}", home);
-    assert_eq!(disabled.request_options(), None);
+    assert_eq!(disabled.request_options().unwrap(), None);
 
     let permanent = XaiImagineStorage::from_image_gen_config(None, home)
         .request_options()
+        .unwrap()
         .unwrap();
     assert_eq!(permanent["public_url"], true);
     assert!(permanent.get("expires_after").is_none());
@@ -89,6 +105,7 @@ fn xai_storage_request_options_follow_the_settings() {
         home,
     )
     .request_options()
+    .unwrap()
     .unwrap();
     assert_eq!(expiring["public_url"], false);
     assert_eq!(expiring["expires_after"], 86400);

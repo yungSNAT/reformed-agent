@@ -22,7 +22,7 @@ fn settings(yaml: &str) -> XSearchSettings {
 }
 
 fn handler(server: &MockServer, yaml: &str) -> XSearchHandler {
-    XSearchHandler::new(Some(credentials(server)), settings(yaml))
+    XSearchHandler::new(Ok(credentials(server)), settings(yaml))
 }
 
 fn days_from_today(days: i64) -> String {
@@ -80,7 +80,11 @@ fn x_search_settings_read_the_config_section() {
 
 #[test]
 fn x_search_schema_matches_the_upstream_tool() {
-    let schema = XSearchHandler::new(None, XSearchSettings::from_config_root(None)).schema();
+    let schema = XSearchHandler::new(
+        Err(NO_XAI_CREDENTIALS.into()),
+        XSearchSettings::from_config_root(None),
+    )
+    .schema();
     assert_eq!(schema.name, "x_search");
     assert!(schema.description.contains("Read-only discovery only"));
     let value = serde_json::to_value(&schema.parameters).unwrap();
@@ -216,7 +220,7 @@ async fn x_search_flags_degraded_answers_and_cleans_untrusted_text() {
         .await;
     let mut stored = credentials(&empty);
     stored.source = "/fixture/home/auth.json".into();
-    let output = XSearchHandler::new(Some(stored), settings("{}"))
+    let output = XSearchHandler::new(Ok(stored), settings("{}"))
         .execute(
             json!({"query": "fixture", "excluded_x_handles": ["spam"], "to_date": "2020-01-01"}),
         )
@@ -317,14 +321,11 @@ async fn x_search_refuses_invalid_input_before_any_request() {
         ),
         other => panic!("{other:?}"),
     }
-    let unconfigured = XSearchHandler::new(None, settings("{}"));
+    let unconfigured = XSearchHandler::new(Err(NO_XAI_CREDENTIALS.into()), settings("{}"));
     assert!(!unconfigured.is_configured());
     match unconfigured.execute(json!({"query": "q"})).await {
         Err(ToolError::ExecutionFailed(message)) => {
-            assert!(
-                message.contains("No xAI credentials available"),
-                "{message}"
-            )
+            assert!(message.contains("No xAI credentials found"), "{message}")
         }
         other => panic!("{other:?}"),
     }

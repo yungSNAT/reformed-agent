@@ -12,7 +12,7 @@ use indexmap::IndexMap;
 use reqwest::{redirect, Client};
 use serde_json::{json, Value};
 
-use crate::backends::video_gen::XaiVideoCredentials;
+use crate::backends::video_gen::{XaiVideoCredentials, NO_XAI_CREDENTIALS};
 use hermes_core::{tool_schema, JsonSchema, ToolError, ToolHandler, ToolSchema};
 
 #[path = "x_search_filters.rs"]
@@ -100,7 +100,8 @@ fn yaml_whole_number(value: Option<&serde_yaml::Value>) -> Option<i64> {
 /// The `x_search` tool over the xAI Responses API.
 pub struct XSearchHandler {
     client: Client,
-    credentials: Option<XaiVideoCredentials>,
+    /// The credentials, or why there are none (reported on each call).
+    credentials: Result<XaiVideoCredentials, String>,
     settings: XSearchSettings,
 }
 
@@ -109,14 +110,14 @@ impl XSearchHandler {
     /// signed-in auth store); settings from config.yaml.
     pub fn from_env() -> Self {
         Self::new(
-            crate::backends::video_gen::resolve_xai_video_credentials().ok(),
+            crate::backends::video_gen::resolve_xai_video_credentials(),
             XSearchSettings::from_config_root(
                 crate::backends::image_gen::load_config_yaml_root().as_ref(),
             ),
         )
     }
 
-    fn new(credentials: Option<XaiVideoCredentials>, settings: XSearchSettings) -> Self {
+    fn new(credentials: Result<XaiVideoCredentials, String>, settings: XSearchSettings) -> Self {
         // No redirects: the query and key go to the configured base URL only.
         // Like `Client::new`, this panics only if the TLS backend cannot start.
         let client = Client::builder()
@@ -130,8 +131,10 @@ impl XSearchHandler {
         }
     }
 
+    /// True once a key is found, even with a refused base URL, so the call can
+    /// say what to fix.
     pub fn is_configured(&self) -> bool {
-        self.credentials.is_some()
+        self.credentials.as_ref().err().map(String::as_str) != Some(NO_XAI_CREDENTIALS)
     }
 
     async fn post_with_retries(
@@ -195,7 +198,10 @@ impl XSearchHandler {
             }
             let text = String::from_utf8_lossy(&body).into_owned();
             if !status.is_success() {
-                let message = capped(redact(http_error_message(&text)), MAX_ERROR_CHARS);
+                let message = capped(
+                    redact(http_error_message(&text, &credentials.api_key)),
+                    MAX_ERROR_CHARS,
+                );
                 return Err(ToolError::ExecutionFailed(format!(
                     "xAI x_search failed ({status}): {message}"
                 )));
@@ -205,9 +211,12 @@ impl XSearchHandler {
     }
 }
 
-/// Upstream's `_http_error_message`: `code: error` from a JSON body, else the text.
-fn http_error_message(text: &str) -> String {
-    let Ok(Value::Object(body)) = serde_json::from_str::<Value>(text) else {
+/// Upstream's `_http_error_message`: `code: error` from a JSON body, else the
+/// text. A JSON body is scrubbed before any part of it is written back out.
+fn http_error_message(text: &str, api_key: &str) -> String {
+    let Ok(Value::Object(body)) =
+        serde_json::from_str::<Value>(text).map(|body| clean_value(&body, api_key))
+    else {
         return if text.trim().is_empty() {
             "empty response body".to_string()
         } else {
@@ -264,7 +273,7 @@ fn clean_value(value: &Value, api_key: &str) -> Value {
         ),
         Value::Object(map) => Value::Object(
             map.iter()
-                .map(|(key, value)| (key.clone(), clean_value(value, api_key)))
+                .map(|(key, value)| (scrub(key, api_key), clean_value(value, api_key)))
                 .collect(),
         ),
         other => other.clone(),
@@ -340,13 +349,10 @@ impl ToolHandler for XSearchHandler {
             .map(str::trim)
             .filter(|query| !query.is_empty())
             .ok_or_else(|| invalid("query is required for x_search"))?;
-        let credentials = self.credentials.as_ref().ok_or_else(|| {
-            ToolError::ExecutionFailed(
-                "No xAI credentials available. Run `hermes auth add xai-oauth` to sign in, \
-                 or set XAI_API_KEY."
-                    .into(),
-            )
-        })?;
+        let credentials = self
+            .credentials
+            .as_ref()
+            .map_err(|reason| ToolError::ExecutionFailed(reason.clone()))?;
         let (tool, active_filters) = x_search_tool_def(&params)?;
         if let Some(effort) = &self.settings.reasoning_effort {
             if !X_SEARCH_REASONING_EFFORTS.contains(&effort.as_str()) {
