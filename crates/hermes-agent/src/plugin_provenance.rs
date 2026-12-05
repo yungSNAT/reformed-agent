@@ -300,6 +300,47 @@ pub fn unlisted(
         .collect()
 }
 
+/// How [`account`] reports one recorded plugin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Accounted {
+    Listed,
+    Missing,
+    NotListed,
+    OtherProject,
+}
+
+/// The recorded plugins reported for the plugins folders `roots`, whose
+/// listed folders are `listed`, as `verify` reports them today.
+pub fn account(
+    record: &LoadedRecord,
+    roots: &[PathBuf],
+    listed: &[PathBuf],
+) -> Vec<(PathBuf, ProvenanceEntry, Accounted)> {
+    let Ok(inner) = record else {
+        return Vec::new();
+    };
+    let keys: Vec<String> = listed.iter().map(|folder| key(folder)).collect();
+    let mut out: Vec<_> = inner
+        .plugins
+        .iter()
+        .filter(|(folder, _)| keys.iter().any(|seen| same(seen, folder)))
+        .map(|(folder, entry)| (PathBuf::from(folder), entry.clone(), Accounted::Listed))
+        .collect();
+    for root in roots {
+        out.extend(
+            missing(record, root)
+                .into_iter()
+                .map(|(folder, entry)| (folder, entry, Accounted::Missing)),
+        );
+        out.extend(
+            unlisted(record, root, listed)
+                .into_iter()
+                .map(|(folder, entry, _)| (folder, entry, Accounted::NotListed)),
+        );
+    }
+    out
+}
+
 /// Record a plugin folder's current files. `source` defaults to the folder's
 /// absolute path and is stored in its [`canonical_source`] spelling. The record of a
 /// plugin of the same name whose folder beside this one is gone is dropped:

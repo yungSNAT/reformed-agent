@@ -5,7 +5,7 @@ use super::*;
 use std::fs;
 
 /// Make `at` a link to `target`, a folder when `target` names one beside it.
-fn link(target: &str, at: &Path) {
+pub(super) fn link(target: &str, at: &Path) {
     let folder = at.parent().unwrap().join(target).is_dir();
     #[cfg(unix)]
     let made = {

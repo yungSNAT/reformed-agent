@@ -483,6 +483,22 @@ description: d
         "0 plugin(s) changed or not checkable and 1 missing",
     );
 
+    // With the plugins folder a link to a folder that is gone, the folder
+    // cannot be listed and each plugin recorded through it is missing.
+    let volume = home.with_file_name("volume");
+    fs::create_dir_all(&volume).unwrap();
+    symlink(&volume, &plugin_root).unwrap();
+    fs::remove_file(home.join("plugin-provenance.json")).unwrap();
+    let linked = make("coverage-hidden", "name: coverage-hidden\nversion: '1'\ndescription: d\n");
+    plugin_provenance::record(home, &linked, "coverage-hidden", None, None, None, false).unwrap();
+    plugins("verify", None).await.unwrap();
+    fs::remove_dir_all(&volume).unwrap();
+    assert_config_error(
+        plugins("verify", None).await,
+        "0 plugin(s) changed or not checkable and 2 missing",
+    );
+    fs::remove_file(&plugin_root).unwrap();
+
     // A record that cannot be read fails `verify` even with no plugin to list.
     fs::write(home.join("plugin-provenance.json"), "{").unwrap();
     assert_config_error(

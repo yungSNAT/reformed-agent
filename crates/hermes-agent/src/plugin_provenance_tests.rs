@@ -524,6 +524,8 @@ fn each_state_is_reported_once_per_folder() {
     ));
 }
 
+#[path = "plugin_provenance_account_tests.rs"]
+mod account;
 #[path = "plugin_provenance_links_tests.rs"]
 mod links;
 #[path = "plugin_provenance_rules_tests.rs"]
