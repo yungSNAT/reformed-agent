@@ -432,6 +432,40 @@ async fn gateway_with_recorded_replies(config: GatewayConfig) -> (Gateway, Arc<T
 }
 
 #[tokio::test]
+async fn gateway_mute_drops_chat_messages_until_unmuted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _home = HermesHomeEnvGuard::set(tmp.path());
+    let (gateway, adapter) = gateway_with_recorded_replies(GatewayConfig::default()).await;
+
+    for text in ["/mute 2h", "hello while muted", "/mute nonsense", "/mute"] {
+        gateway.route_message(&test_incoming(text)).await.unwrap();
+    }
+
+    let replies: Vec<String> = adapter
+        .messages
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, text)| text.clone())
+        .collect();
+    assert_eq!(
+        replies.len(),
+        3,
+        "the muted message gets no reply: {replies:?}"
+    );
+    assert!(replies[0].starts_with("🔇 Muted for 2h 0m."), "{replies:?}");
+    assert!(
+        replies[1].starts_with("Usage: `/mute [duration]`"),
+        "{replies:?}"
+    );
+    assert!(replies[2].starts_with("🔊 Unmuted"), "{replies:?}");
+    let key = gateway
+        .session_manager
+        .compose_session_key("test", "chat1", "user1");
+    assert!(gateway.session_manager.get_messages(&key).await.is_empty());
+}
+
+#[tokio::test]
 async fn gateway_quick_alias_routes_to_builtin_command() {
     let mut config = GatewayConfig::default();
     config.quick_commands.insert(
