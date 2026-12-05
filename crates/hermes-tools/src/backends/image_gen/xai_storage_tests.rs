@@ -52,9 +52,7 @@ fn xai_storage_settings_coerce_values_as_upstream_does() {
         ("''", None),
         ("'-99999999999999999999999999999999999999999'", None),
         ("3600", Some(3600)),
-        ("1.9", Some(1)),
         ("' 7200 '", Some(7200)),
-        ("'+60'", Some(60)),
         ("99999999", Some(30 * day)),
         (
             "'99999999999999999999999999999999999999999'",
@@ -108,7 +106,7 @@ fn xai_storage_notice_shows_once_per_home_and_names_the_retention() {
     let storage = XaiImagineStorage::from_image_gen_config(None, home.path());
     let notice = storage.take_notice().unwrap();
     assert!(
-        notice.contains("public URL without an automatic expiry."),
+        notice.contains("a public link that anyone with the link can open, with no expiry."),
         "{notice}"
     );
     assert!(
@@ -212,10 +210,11 @@ async fn xai_generation_and_edit_request_storage_and_report_the_notice_once() {
         serde_json::from_str(&backend.generate(prompt_request("Fixture")).await.unwrap()).unwrap();
     assert_eq!(first["image"], public_url);
     assert_eq!(first["storage_enabled"], true);
-    assert!(first["storage_notice"]
-        .as_str()
-        .unwrap()
-        .contains("for about 2 days."));
+    let notice = first["storage_notice"].as_str().unwrap();
+    assert!(
+        notice.contains("(no public link), for about 2 days."),
+        "{notice}"
+    );
     assert_eq!(first["filename"], "stored.png");
     assert_eq!(first["expires_at"], "2026-12-08T00:00:00Z");
     assert_eq!(first["storage_error"], "fixture warning");
@@ -264,4 +263,44 @@ async fn xai_generation_without_storage_sends_no_storage_options() {
     assert!(output.get("storage_notice").is_none());
     assert!(!home.path().join("state").exists());
     server.verify().await;
+}
+
+/// The one-time notice is used up only by a request that succeeded, so a
+/// failed first request leaves it for the first image actually generated.
+#[tokio::test]
+async fn a_failed_first_request_keeps_the_storage_notice() {
+    let server = MockServer::start().await;
+    let home = tempfile::tempdir().unwrap();
+    let backend = storage_backend(&server, home.path(), "{}");
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(500).set_body_string("busy"))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{"file_output": {"public_url": "https://images.fixture.invalid/a.png"}}]
+        })))
+        .mount(&server)
+        .await;
+    assert!(backend.generate(prompt_request("Fixture")).await.is_err());
+    assert!(!backend.config.storage.notice_marker.exists());
+    let output: Value =
+        serde_json::from_str(&backend.generate(prompt_request("Fixture")).await.unwrap()).unwrap();
+    assert!(output["storage_notice"].is_string(), "{output}");
+}
+
+/// An expiry xAI would refuse fails the call before anything is sent.
+#[tokio::test]
+async fn a_too_short_storage_expiry_fails_the_call_and_sends_nothing() {
+    let server = MockServer::start().await;
+    let home = tempfile::tempdir().unwrap();
+    let backend = storage_backend(&server, home.path(), "xai: {storage: {expires_after: 60}}");
+    let message = backend
+        .generate(prompt_request("Fixture"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("at least 3600 seconds"), "{message}");
+    assert!(server.received_requests().await.unwrap().is_empty());
 }

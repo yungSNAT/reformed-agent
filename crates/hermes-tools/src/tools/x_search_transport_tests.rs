@@ -220,13 +220,30 @@ async fn x_search_redacts_the_key_after_cleaning_on_every_path() {
     assert!(!message.contains(KEY), "{message}");
     assert!(message.contains("[redacted]"), "{message}");
 
+    // An error object is cleaned before it is written back out as JSON,
+    // where a control character would otherwise become escaped text.
+    let nested = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(401).set_body_json(json!({"error": {"message": split_key}})),
+        )
+        .mount(&nested)
+        .await;
+    let message = expect_failure(handler(&nested, "{}"), json!({"query": "q"})).await;
+    assert!(!message.contains("xai-fixture-key"), "{message}");
+    assert!(message.contains("[redacted]"), "{message}");
+
     let echoing = MockServer::start().await;
     let annotation =
         json!({"type": "url_citation", "url": format!("https://x.com/{KEY}"), "title": split_key});
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "output_text": format!("answer {split_key}"),
-            "citations": [format!("https://x.com/{KEY}"), {"title": split_key, "tags": [split_key]}],
+            "citations": [
+                format!("https://x.com/{KEY}"),
+                {"title": split_key, "tags": [split_key]},
+                {split_key: 1}
+            ],
             "output": [{"type": "message", "content": [
                 {"type": "output_text", "text": "t", "annotations": [annotation]}
             ]}],
@@ -237,9 +254,10 @@ async fn x_search_redacts_the_key_after_cleaning_on_every_path() {
         .execute(json!({"query": "q"}))
         .await
         .unwrap();
-    assert!(!output.contains(KEY), "{output}");
+    assert!(!output.contains("xai-fixture-key"), "{output}");
     let output: Value = serde_json::from_str(&output).unwrap();
     assert_eq!(output["answer"], "answer [redacted]");
+    assert_eq!(output["citations"][2]["[redacted]"], 1);
     assert_eq!(output["citations"][1]["title"], "[redacted]");
     assert_eq!(output["citations"][1]["tags"][0], "[redacted]");
     assert_eq!(output["inline_citations"][0]["title"], "[redacted]");
