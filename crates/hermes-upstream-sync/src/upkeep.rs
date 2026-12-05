@@ -11,8 +11,9 @@
 //! the script gave the whole path (the operator's folders, on a public
 //! repository); each file is written whole or not at all, where the script
 //! wrote in place; a state path without a folder part is written in the
-//! working directory, where the script raised; and see `command.rs` and
-//! `github.rs`.
+//! working directory, where the script raised; after a later command fails,
+//! the worker still saves earlier issue records for the next run; and see
+//! `command.rs` and `github.rs`.
 
 use std::fs;
 use std::path::Path;
@@ -133,62 +134,69 @@ pub fn maybe_create_upkeep_commit_issues(
     let (mut created, mut links) = (Vec::new(), Vec::new());
     let (mut skipped_seen, mut skipped_rust_only) = (0_usize, 0_usize);
 
-    for sha in &commits {
-        if seen.get(sha).is_some() {
-            skipped_seen += 1;
-            continue;
-        }
-        let Some(fields) = commit_fields(tools, root, sha)? else {
-            continue;
-        };
-        let paths = commit_paths(tools, root, &fields[0])?;
-        let subject = &fields[3];
-        if commit_is_python_test_only(&paths) && !check.allow_python_test_surfaces {
+    let result = commits
+        .iter()
+        .try_for_each(|sha| -> Result<(), WorkerError> {
+            if seen.get(sha).is_some() {
+                skipped_seen += 1;
+                return Ok(());
+            }
+            let Some(fields) = commit_fields(tools, root, sha)? else {
+                return Ok(());
+            };
+            let paths = commit_paths(tools, root, &fields[0])?;
+            let subject = &fields[3];
+            if commit_is_python_test_only(&paths) && !check.allow_python_test_surfaces {
+                let record = [
+                    ("issue_url", Py::from("")),
+                    ("created_at", Py::Str((check.now)())),
+                    ("subject", Py::from(subject.as_str())),
+                    ("workstream", Py::from("superseded-rust-only-python-tests")),
+                    ("disposition", Py::from("superseded")),
+                    ("reason", Py::from("rust_only_parity_guard_python_tests")),
+                ];
+                seen.set(&fields[0], Py::dict(record));
+                skipped_rust_only += 1;
+                return Ok(());
+            }
+            let workstream = classify_commit_workstream(&paths);
+            let short: String = fields[0].chars().take(12).collect();
+            let title = format!("[UPKEEP][{short}] parity task: {subject}");
+            let mut title = hermes_py::strip(&title).to_string();
+            if title.chars().count() > 255 {
+                title = title.chars().take(252).chain("...".chars()).collect();
+            }
+            let body = issue_body(event, &fields, workstream, &paths);
+            let Some(url) = gh_issue_create(tools, root, &title, &body, check.labels)? else {
+                return Ok(());
+            };
             let record = [
-                ("issue_url", Py::from("")),
+                ("issue_url", Py::from(url.as_str())),
                 ("created_at", Py::Str((check.now)())),
                 ("subject", Py::from(subject.as_str())),
-                ("workstream", Py::from("superseded-rust-only-python-tests")),
-                ("disposition", Py::from("superseded")),
-                ("reason", Py::from("rust_only_parity_guard_python_tests")),
+                ("workstream", Py::from(workstream)),
             ];
             seen.set(&fields[0], Py::dict(record));
-            skipped_rust_only += 1;
-            continue;
-        }
-        let workstream = classify_commit_workstream(&paths);
-        let short: String = fields[0].chars().take(12).collect();
-        let title = format!("[UPKEEP][{short}] parity task: {subject}");
-        let mut title = hermes_py::strip(&title).to_string();
-        if title.chars().count() > 255 {
-            title = title.chars().take(252).chain("...".chars()).collect();
-        }
-        let body = issue_body(event, &fields, workstream, &paths);
-        let Some(url) = gh_issue_create(tools, root, &title, &body, check.labels)? else {
-            continue;
-        };
-        let record = [
-            ("issue_url", Py::from(url.as_str())),
-            ("created_at", Py::Str((check.now)())),
-            ("subject", Py::from(subject.as_str())),
-            ("workstream", Py::from(workstream)),
-        ];
-        seen.set(&fields[0], Py::dict(record));
-        links.push(format!("- `{short}` → {url}"));
-        created.push(Py::dict([
-            ("sha", Py::from(fields[0].as_str())),
-            ("issue_url", Py::Str(url)),
-            ("subject", Py::from(subject.as_str())),
-            ("workstream", Py::from(workstream)),
-        ]));
-    }
+            links.push(format!("- `{short}` → {url}"));
+            created.push(Py::dict([
+                ("sha", Py::from(fields[0].as_str())),
+                ("issue_url", Py::Str(url)),
+                ("subject", Py::from(subject.as_str())),
+                ("workstream", Py::from(workstream)),
+            ]));
+            Ok(())
+        });
 
-    state.set("seen_commits", seen);
-    state.set("updated_at", Py::Str((check.now)()));
-    let state_dir = Path::new(check.state_path)
-        .parent()
-        .unwrap_or(Path::new(""));
-    write_json(state_dir, check.state_path, &state)?;
+    // A retry can skip confirmed issue records even if a later command failed.
+    if result.is_ok() || !created.is_empty() || skipped_rust_only > 0 {
+        state.set("seen_commits", seen);
+        state.set("updated_at", Py::Str((check.now)()));
+        let state_dir = Path::new(check.state_path)
+            .parent()
+            .unwrap_or(Path::new(""));
+        write_json(state_dir, check.state_path, &state)?;
+    }
+    result?;
 
     let report_dir = Path::new(check.report_dir);
     let artifact_name = artifact_name(&event.delivery_id);

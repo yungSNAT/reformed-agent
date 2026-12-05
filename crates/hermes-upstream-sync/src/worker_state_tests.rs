@@ -315,3 +315,72 @@ fn the_public_text_names_files_not_folders() {
         }
     }
 }
+
+/// (n) A command that fails part way through the upkeep check leaves the
+/// state file holding each commit it already decided on, so the check run
+/// again opens no second issue for any of them.
+#[test]
+fn a_failure_part_way_through_the_upkeep_check_keeps_the_commits_it_handled() {
+    let root = repository();
+    let mut work = work(
+        root.path(),
+        &case(r#"{"gh": {"stdout": "u\n", "code": 0}}"#),
+    );
+    // The second commit's fields come back as bytes that are not UTF-8.
+    let flaky = work.bin().join("flaky-git");
+    fs::write(
+        &flaky,
+        "#!/bin/sh\nd=${0%/*}\nif [ \"$1 $2\" = 'show -s' ]; then\n  \
+         n=$(($(cat \"$d/shown\" 2>/dev/null || echo 0) + 1)); echo $n > \"$d/shown\"\n  \
+         [ $n = 2 ] && { printf '\\377\\n'; exit 0; }\nfi\nexec \"$d/git\" \"$@\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&flaky, fs::Permissions::from_mode(0o700)).unwrap();
+    let git = std::mem::replace(&mut work.tools.git, flaky);
+    let case = settings(UPKEEP, "");
+    let shown = work.bin().join("shown");
+    fs::write(&shown, "1").unwrap();
+    assert!(matches!(
+        call(&work, root.path(), &case),
+        Err(WorkerError::NotUtf8 { .. })
+    ));
+    assert!(!work.reports().join("state.json").exists());
+
+    fs::write(&shown, "0").unwrap();
+    let error = call(&work, root.path(), &case).unwrap_err();
+    assert!(matches!(error, WorkerError::NotUtf8 { .. }), "{error}");
+    let opened = |work: &Work| -> Vec<String> {
+        work.log()
+            .into_iter()
+            .filter(|entry| entry[0] == "gh" && entry[2..4] == ["issue", "create"])
+            .map(|entry| entry[5].clone())
+            .collect()
+    };
+    let first = opened(&work);
+    assert_eq!(first.len(), 1, "the first commit's issue was opened");
+    let state = fs::read_to_string(work.reports().join("state.json"))
+        .expect("the state file is written before the error is returned");
+    let state = loads(&state).unwrap();
+    let Some(Py::Dict(seen)) = state.get("seen_commits") else {
+        panic!("no seen commits in {state:?}");
+    };
+    assert_eq!(seen.len(), 1, "the first commit is recorded: {state:?}");
+    assert!(!work.reports().join("upkeep-commit-queue-d-1.json").exists());
+
+    work.tools.git = git;
+    call(&work, root.path(), &case).unwrap();
+    let titles = opened(&work);
+    assert!(
+        titles.len() > first.len(),
+        "the retry must open a new issue"
+    );
+    assert_eq!(titles.iter().filter(|title| **title == first[0]).count(), 1);
+    let mut once = titles.clone();
+    once.sort();
+    once.dedup();
+    assert_eq!(
+        once.len(),
+        titles.len(),
+        "an issue was opened twice: {titles:?}"
+    );
+}
