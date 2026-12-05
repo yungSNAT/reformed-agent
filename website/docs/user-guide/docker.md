@@ -22,7 +22,7 @@ docker build -t reformed-agent .
 mkdir -p ~/.reformed-agent
 docker run -it --rm \
   -v ~/.reformed-agent:/data \
-  reformed-agent setup
+  reformed-agent reformed-agent setup
 ```
 
 This drops you into the setup wizard, which will prompt you for your provider credentials and write them under `~/.reformed-agent`. You only need to do this once. It is highly recommended to set up a chat system for the gateway to work with at this point.
@@ -39,7 +39,7 @@ docker run -d \
   -v ~/.reformed-agent:/data \
   -e HERMES_UID="$(id -u)" \
   -e HERMES_GID="$(id -g)" \
-  reformed-agent gateway run
+  reformed-agent reformed-agent gateway run
 ```
 
 Port 8642 exposes the gateway's [OpenAI-compatible API server](./features/api-server.md) and health endpoint. It's optional if you only use chat platforms (Telegram, Discord, etc.), but required if you want the dashboard or external tools to reach the gateway.
@@ -56,14 +56,14 @@ docker run -d \
   -e API_SERVER_HOST=0.0.0.0 \
   -e API_SERVER_KEY=your_api_key_here \
   -e API_SERVER_CORS_ORIGINS='*' \
-  reformed-agent gateway run
+  reformed-agent reformed-agent gateway run
 ```
 
 Opening any port on an internet facing machine is a security risk. You should not do it unless you understand the risks.
 
 ## Running the dashboard
 
-Ultra runs the dashboard through the Rust `hermes dashboard` command. Keep the default loopback bind for local use:
+Run the dashboard with `reformed-agent dashboard`. Keep the default loopback bind for local use:
 
 ```sh
 docker run -it --rm \
@@ -71,15 +71,15 @@ docker run -it --rm \
   -v ~/.reformed-agent:/data \
   -e HERMES_UID="$(id -u)" \
   -e HERMES_GID="$(id -g)" \
-  reformed-agent dashboard --host 127.0.0.1 --no-open
+  reformed-agent reformed-agent dashboard --host 127.0.0.1 --no-open
 ```
 
 For persistent deployments, run the dashboard as the separate service shown in this repository's `docker-compose.yml`. The compose service shares the same `/data` volume and host network namespace as the gateway, and binds the dashboard to `127.0.0.1` by default.
 
-Binding the dashboard/API surface to `0.0.0.0` requires an explicit `--insecure` acknowledgement on `hermes dashboard`, but that flag does **not** disable API authentication. The Rust API server still refuses network-accessible binds without `API_SERVER_KEY`.
+Binding the dashboard/API surface to `0.0.0.0` requires an explicit `--insecure` acknowledgement on `reformed-agent dashboard`, but that flag does **not** disable API authentication. The Rust API server still refuses network-accessible binds without `API_SERVER_KEY`.
 
 :::note
-There is no `HERMES_DASHBOARD_INSECURE` Docker escape hatch in Ultra's Rust/tini entrypoint. Use loopback, SSH/Tailscale, or a real `API_SERVER_KEY` for any network-accessible bind.
+There is no `HERMES_DASHBOARD_INSECURE` Docker escape hatch in the Rust/tini entrypoint. Use loopback, SSH/Tailscale, or a real `API_SERVER_KEY` for any network-accessible bind.
 :::
 
 ## Running interactively (CLI chat)
@@ -95,7 +95,7 @@ docker run -it --rm \
 Or if you have already opened a terminal in your running container, just run:
 
 ```sh
-hermes
+reformed-agent
 ```
 
 ## Persistent volumes
@@ -134,7 +134,7 @@ docker run -d \
   -v ~/.reformed-agent-work:/data \
   -e HERMES_UID="$(id -u)" \
   -e HERMES_GID="$(id -g)" \
-  reformed-agent gateway run
+  reformed-agent reformed-agent gateway run
 
 # Personal profile
 docker run -d \
@@ -144,7 +144,7 @@ docker run -d \
   -v ~/.reformed-agent-personal:/data \
   -e HERMES_UID="$(id -u)" \
   -e HERMES_GID="$(id -g)" \
-  reformed-agent gateway run
+  reformed-agent reformed-agent gateway run
 ```
 
 Why separate containers over profiles in Docker:
@@ -169,7 +169,7 @@ services:
     environment:
       - HERMES_UID=${HERMES_UID:-10000}
       - HERMES_GID=${HERMES_GID:-10000}
-    command: ["gateway", "run"]
+    command: ["reformed-agent", "gateway", "run"]
 
   hermes-personal:
     image: reformed-agent
@@ -181,7 +181,7 @@ services:
     environment:
       - HERMES_UID=${HERMES_UID:-10000}
       - HERMES_GID=${HERMES_GID:-10000}
-    command: ["gateway", "run"]
+    command: ["reformed-agent", "gateway", "run"]
 ```
 
 ## Environment variable forwarding
@@ -215,7 +215,7 @@ services:
     environment:
       - HERMES_UID=${HERMES_UID:-10000}
       - HERMES_GID=${HERMES_GID:-10000}
-    command: ["gateway", "run"]
+    command: ["reformed-agent", "gateway", "run"]
 
   dashboard:
     image: reformed-agent
@@ -229,7 +229,7 @@ services:
     environment:
       - HERMES_UID=${HERMES_UID:-10000}
       - HERMES_GID=${HERMES_GID:-10000}
-    command: ["dashboard", "--host", "127.0.0.1", "--no-open"]
+    command: ["reformed-agent", "dashboard", "--host", "127.0.0.1", "--no-open"]
 ```
 
 Start with `HERMES_UID=$(id -u) HERMES_GID=$(id -g) docker compose up -d` and view logs with `docker compose logs -f`.
@@ -255,14 +255,14 @@ docker run -d \
   --memory=4g --cpus=2 \
   --network host \
   -v ~/.reformed-agent:/data \
-  reformed-agent gateway run
+  reformed-agent reformed-agent gateway run
 ```
 
 ## What the Dockerfile does
 
-The Ultra image uses a Rust multi-stage build and a slim Debian runtime. It includes:
+The Reformed Agent image uses a Rust multi-stage build and a slim Debian runtime. It includes:
 
-- The compiled Rust `hermes` binary under `/usr/local/bin`.
+- The compiled Rust `reformed-agent` binary under `/usr/local/bin`.
 - `tini` as PID 1 for signal handling and child reaping.
 - `gosu` for dropping root to the configured runtime UID/GID.
 - `ca-certificates` for HTTPS provider/API calls.
@@ -273,7 +273,7 @@ The entrypoint (`/usr/local/bin/hermes-entrypoint`, built from `crates/hermes-en
 - Creates the data directory if it is missing.
 - Remaps the `hermes` user/group to `HERMES_UID` / `HERMES_GID` when the container starts as root. A value that is not a whole number stops the container with an error instead of being passed on.
 - Recursively repairs ownership only for the mounted data directory when needed.
-- Drops privileges with `gosu` before running the requested `hermes` command.
+- Drops privileges with `gosu` before running the requested command.
 
 :::warning
 Do not override the image entrypoint unless you keep `/usr/local/bin/hermes-entrypoint` in the command chain. The entrypoint drops root privileges to the `hermes` user before gateway state files are created. Starting `reformed-agent gateway run` as root can leave root-owned files in `/data` and break later dashboard or gateway starts.
@@ -291,7 +291,7 @@ docker run -d \
   --restart unless-stopped \
   --network host \
   -v ~/.reformed-agent:/data \
-  reformed-agent gateway run
+  reformed-agent reformed-agent gateway run
 ```
 
 Or with Docker Compose:
@@ -343,7 +343,7 @@ services:
       - ~/.reformed-agent:/data
     networks:
       - hermes-net
-    command: ["gateway", "run"]
+    command: ["reformed-agent", "gateway", "run"]
 
 networks:
   hermes-net:
@@ -377,7 +377,7 @@ If your inference server runs directly on the host (not in Docker), use `host.do
 docker run -d \
   --name reformed-agent \
   -v ~/.reformed-agent:/data \
-  reformed-agent gateway run
+  reformed-agent reformed-agent gateway run
 ```
 
 ```yaml
@@ -396,7 +396,7 @@ docker run -d \
   --name reformed-agent \
   --network host \
   -v ~/.reformed-agent:/data \
-  reformed-agent gateway run
+  reformed-agent reformed-agent gateway run
 ```
 
 ```yaml
@@ -462,7 +462,7 @@ docker run -d \
   --name reformed-agent \
   --shm-size=1g \
   -v ~/.reformed-agent:/data \
-  reformed-agent gateway run
+  reformed-agent reformed-agent gateway run
 ```
 
 ### Gateway not reconnecting after network issues
@@ -477,6 +477,6 @@ docker restart reformed-agent
 
 ```sh
 docker logs --tail 50 reformed-agent       # Recent logs
-docker run -it --rm reformed-agent version # Verify version
+docker run -it --rm reformed-agent reformed-agent --version # Verify version
 docker stats reformed-agent                # Resource usage
 ```
