@@ -58,6 +58,8 @@ mod session;
 mod slash;
 mod tools;
 #[cfg(test)]
+mod tools_approval_tests;
+#[cfg(test)]
 mod tools_tests;
 use admissions::{Admissions, Row};
 use canonical::{Admission, STORAGE_UNAVAILABLE};
