@@ -59,7 +59,7 @@ const UNFINISHED: &str = "stopped before it finished";
 
 /// The gateway's tool registry and terminal, built when first needed.
 pub(super) struct GatewayTools {
-    registry: Arc<ToolRegistry>,
+    pub(super) registry: Arc<ToolRegistry>,
     terminal: Arc<dyn TerminalBackend>,
 }
 
@@ -190,9 +190,9 @@ pub(super) fn for_turn(
 
 /// A tool that gives up when its turn's agent is interrupted: dropping the call ends what it
 /// started (the terminal's process tree).
-struct Stoppable {
-    inner: Arc<dyn ToolHandler>,
-    stop: InterruptController,
+pub(super) struct Stoppable {
+    pub(super) inner: Arc<dyn ToolHandler>,
+    pub(super) stop: InterruptController,
 }
 
 #[async_trait::async_trait]

@@ -14,6 +14,7 @@ use std::net::TcpStream;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Mutex;
 
+use hermes_core::ToolHandler;
 use hermes_tools::gateway_approval::{self, Resolution};
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -564,4 +565,74 @@ async fn a_stop_whilst_a_command_runs_ends_the_command_with_the_turn() {
             .any(|m| m.role == MessageRole::Tool && stopped(m)),
         "{history:?}"
     );
+}
+
+/// A tool that takes 3 seconds and cannot be stopped, offered in place of `todo`.
+struct Slow;
+
+#[async_trait::async_trait]
+impl ToolHandler for Slow {
+    async fn execute(&self, _: Value) -> Result<String, hermes_core::ToolError> {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        Ok("late".to_string())
+    }
+
+    fn schema(&self) -> hermes_core::ToolSchema {
+        let parameters = hermes_core::JsonSchema::object(Default::default(), Vec::new());
+        hermes_core::ToolSchema::new("todo", "takes 3 seconds", parameters)
+    }
+}
+
+/// A stop whilst a tool that cannot be stopped runs ends the turn after the grace, and that
+/// call gets a closing `tool.complete` with an error.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_closes_a_call_that_has_not_finished() {
+    let home = tempfile::tempdir().unwrap();
+    let model = model(vec![
+        Reply::Tool("todo", "{}".to_string()),
+        Reply::Text("done"),
+    ]);
+    let chat = gateway(home.path(), &model.api);
+    let (conn, mut events) = canonical(1);
+    let session = create(&chat, &conn).await;
+    let registry = &chat.gateway_tools().registry;
+    let toolset = registry.get_tool("todo").unwrap().toolset;
+    registry.register(
+        "todo",
+        toolset,
+        Slow.schema(),
+        Arc::new(Slow),
+        Arc::new(|| true),
+        Vec::new(),
+        false,
+        "takes 3 seconds",
+        "",
+        None,
+    );
+    submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
+    let start = super::admissions_tests::next_event(&mut events, "tool.start").await;
+
+    chat.call(&conn, "session.interrupt", json!({"session_id": session}))
+        .await
+        .unwrap();
+    let seen = turn_events(&mut events).await;
+    let closed = seen
+        .iter()
+        .find(|e| e["type"] == "tool.complete")
+        .expect("a closing tool.complete");
+    assert_eq!(closed["payload"]["tool_id"], start["payload"]["tool_id"]);
+    assert_eq!(closed["payload"]["error"], "stopped before it finished");
+    let end = seen.last().unwrap();
+    assert_eq!(end["payload"]["status"], "interrupted", "{end}");
+}
+
+/// The stoppable terminal offers the schema of the terminal it wraps.
+#[test]
+fn a_stoppable_tool_offers_its_inner_schema() {
+    let stoppable = super::tools::Stoppable {
+        inner: Arc::new(Slow),
+        stop: InterruptController::new(),
+    };
+    assert_eq!(stoppable.schema().name, Slow.schema().name);
+    assert_eq!(stoppable.schema().description, "takes 3 seconds");
 }
