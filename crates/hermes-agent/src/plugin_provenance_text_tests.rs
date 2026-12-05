@@ -87,6 +87,11 @@ fn a_folder_is_quoted_as_data_with_control_characters_shown() {
     );
     assert_eq!(shown("a\u{1b}b\r\n"), "a\\u{1b}b\\r\\n");
     assert_eq!(shown("plain"), "plain");
+    // Bidirectional controls cannot reorder what is shown around them.
+    assert_eq!(
+        shown("a\u{202e}b\u{2066}c\u{200f}d\u{61c}"),
+        "a\\u{202e}b\\u{2066}c\\u{200f}d\\u{61c}"
+    );
 }
 
 #[test]

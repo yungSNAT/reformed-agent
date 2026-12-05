@@ -156,6 +156,29 @@ fn discovery_does_not_verify_a_plugin_that_holds_a_link() {
     assert_eq!(states(), [PluginState::Unrecorded]);
 }
 
+// Discovery reads the folder, manifest and marker as themselves, as `list`
+// does: a marker that is a link to nothing still disables, and a folder that
+// is a link, or a manifest that is a link, is not listed.
+#[test]
+fn discovery_reads_the_folder_manifest_and_marker_without_following_links() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let root = home.join("plugins");
+    let tool = plugin(&root, "tool", &[("plugin.yaml", b"name: tool\n")]);
+    let names = || {
+        crate::plugins::PluginManager::discover_plugins_with_options(&home, None, false)
+            .into_iter()
+            .map(|found| found.manifest.name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(), ["tool"]);
+    link("nowhere", &tool.join(".disabled"));
+    assert!(names().is_empty());
+    fs::remove_file(tool.join(".disabled")).unwrap();
+    link("tool", &root.join("alias"));
+    assert_eq!(names(), ["tool"]);
+}
+
 #[test]
 fn disabling_writes_a_new_marker_and_never_follows_a_link() {
     let tmp = tempfile::tempdir().unwrap();

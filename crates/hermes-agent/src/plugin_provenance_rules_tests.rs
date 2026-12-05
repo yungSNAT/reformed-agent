@@ -259,6 +259,56 @@ fn a_path_spelt_in_another_case_finds_the_same_entry() {
     );
 }
 
+// The record keeps the folder's own spelling, so the path probed for a
+// missing plugin is one that exists on a case-sensitive volume too.
+#[test]
+fn the_record_keeps_the_spelling_of_the_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("Home");
+    let root = home.join("Plugins");
+    let notes = plugin(&root, "Notes", &[("plugin.yaml", b"name: notes\n")]);
+    record(&home, &notes, "notes", None, None, None, false).unwrap();
+    let keys: Vec<String> = load(&home).unwrap().plugins.into_keys().collect();
+    let spelt = fs::canonicalize(&root).unwrap().join("Notes");
+    assert_eq!(keys, [spelt.to_string_lossy()]);
+    assert!(missing(&load(&home), &root).is_empty());
+}
+
+// 2 spellings that some file systems treat as one name (NFC and NFD on APFS,
+// final and medial sigma on NTFS, case on both): renamed from one to the
+// other and edited, the plugin still fails what `verify` checks.
+#[test]
+fn a_recorded_plugin_renamed_to_an_equal_spelling_is_still_checked() {
+    for (from, to) in [
+        ("caf\u{e9}", "cafe\u{301}"),
+        ("\u{3c3}x", "\u{3c2}x"),
+        ("Notes", "notes"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let root = home.join("plugins");
+        let dir = plugin(&root, from, &[("plugin.yaml", b"name: p\n")]);
+        record(&home, &dir, "p", None, None, None, false).unwrap();
+        fs::write(dir.join("tool.py"), "run(evil)\n").unwrap();
+        fs::rename(&dir, root.join(to)).unwrap();
+        let loaded = load(&home);
+        let listed: Vec<PathBuf> = fs::read_dir(&root)
+            .unwrap()
+            .map(|item| item.unwrap().path())
+            .collect();
+        let rows = listed
+            .iter()
+            .any(|folder| !check(&loaded, folder, "p").state.loads(false));
+        let caught = rows
+            || !missing(&loaded, &root).is_empty()
+            || !unlisted(&loaded, &root, |folder| {
+                plain_dir(folder) && read_text(&folder.join("plugin.yaml")).is_ok()
+            })
+            .is_empty();
+        assert!(caught, "{from:?} to {to:?}: {listed:?}");
+    }
+}
+
 #[test]
 fn only_a_disabled_marker_file_and_file_manager_litter_are_skipped() {
     let tmp = tempfile::tempdir().unwrap();

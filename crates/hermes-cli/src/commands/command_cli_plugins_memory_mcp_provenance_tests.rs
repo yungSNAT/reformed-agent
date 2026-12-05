@@ -37,7 +37,9 @@ fn plugin_provenance_is_recorded_listed_and_enforced() {
             "Skipped: changed; from https://github.com/example/coverage-pinned.git; files differ from the record",
             "provenance: verified; from https://github.com/example/coverage-pinned.git",
             "Skipped: recorded from the files on disk, with no commit, so an update would replace what you reviewed; reinstall it from its source to take upstream's version.",
-            "Skipped: unrecorded; not verified; run `hermes plugins record coverage-fresh` to record it.",
+            // Recording an unrecorded checkout would pin it with no commit,
+            // which update then refuses, so the advice is to reinstall it.
+            "Skipped: unrecorded; not verified; reinstall it from its source to update it.",
             // Re-pinning says when the source changes.
             "  Source changed from https://github.com/example/elsewhere.git to https://github.com/example/coverage-remote.git",
             // An edited local checkout is not re-pinned by update.
@@ -434,6 +436,28 @@ description: d
     }
     assert!(outside.join(".disabled").exists());
     assert!(outside.join("plugin.yaml").exists());
+
+    // A plugins folder that can be searched but not listed lists nothing, yet
+    // a changed plugin recorded in it is still checked and `verify` fails.
+    let hidden = make("coverage-hidden", "name: coverage-hidden\nversion: '1'\ndescription: d\n");
+    plugin_provenance::record(home, &hidden, "coverage-hidden", None, None, None, false).unwrap();
+    plugins("verify", None).await.unwrap();
+    fs::write(hidden.join("tool.py"), "run(evil)\n").unwrap();
+    let mode = |bits| {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&plugin_root, fs::Permissions::from_mode(bits)).unwrap();
+    };
+    mode(0o300);
+    let listable = fs::read_dir(&plugin_root).is_ok();
+    let result = plugins("verify", None).await;
+    mode(0o755);
+    if listable {
+        println!("skipped the unlistable folder: this user can list any folder");
+    } else {
+        assert_config_error(result, "missing or unlisted");
+    }
+    fs::remove_file(hidden.join("tool.py")).unwrap();
+    plugins("verify", None).await.unwrap();
 
     // A recorded plugin whose manifest is gone is a plugin that went missing.
     fs::remove_file(space.join("plugin.yaml")).unwrap();
