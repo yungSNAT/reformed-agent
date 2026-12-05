@@ -339,7 +339,7 @@ mod tests {
             ("https://evilx.ai/v1", "https://api.x.ai/v1"),
             ("http://api.x.ai/v1", "https://api.x.ai/v1"),
             ("https://x.ai@evil.example/v1", "https://api.x.ai/v1"),
-            ("https://user:secret@api.x.ai/v1", "https://api.x.ai/v1"),
+            ("https://user@api.x.ai/v1", "https://api.x.ai/v1"),
             ("https://api.x.ai\\@evil.example/v1", "https://api.x.ai/v1"),
             ("https://api.x.ai./v1", "https://api.x.ai/v1"),
             ("https://[::1]/v1", "https://api.x.ai/v1"),
