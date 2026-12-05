@@ -226,7 +226,7 @@ async fn x_search_redacts_the_key_after_cleaning_on_every_path() {
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({
             "output_text": format!("answer {split_key}"),
-            "citations": [format!("https://x.com/{KEY}"), {"title": split_key}],
+            "citations": [format!("https://x.com/{KEY}"), {"title": split_key, "tags": [split_key]}],
             "output": [{"type": "message", "content": [
                 {"type": "output_text", "text": "t", "annotations": [annotation]}
             ]}],
@@ -241,6 +241,7 @@ async fn x_search_redacts_the_key_after_cleaning_on_every_path() {
     let output: Value = serde_json::from_str(&output).unwrap();
     assert_eq!(output["answer"], "answer [redacted]");
     assert_eq!(output["citations"][1]["title"], "[redacted]");
+    assert_eq!(output["citations"][1]["tags"][0], "[redacted]");
     assert_eq!(output["inline_citations"][0]["title"], "[redacted]");
 }
 
