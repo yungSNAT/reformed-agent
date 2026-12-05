@@ -4,7 +4,9 @@
 //! null on the last page. The terminal UI's `SessionListItem` (`ui-tui/src/gatewayTypes.ts`)
 //! needs `id`, `message_count`, `preview`, `started_at` (seconds since the epoch) and `title`;
 //! `title` is empty when a session has none, `source` is empty when its platform is unknown,
-//! and `updated_at` and `next_offset` are extras.
+//! and `updated_at` and `next_offset` are extras. A stored title or source may come from an
+//! import or another writer, so each leaves cleaned as a preview is (a title cut at 100
+//! characters); the store keeps what was written.
 //!
 //! `preview` is message text: the start of the session's first user message (at most 120
 //! characters; control characters and zero-width or direction-override ones dropped, as a
@@ -43,7 +45,7 @@ use std::path::Path;
 use hermes_agent::{SessionListing, SessionPersistence};
 use serde_json::{json, Map, Value};
 
-use super::history::visible_words;
+use super::history::{visible_words, MAX_TITLE_CHARS};
 use super::{valid_session_id, Handler, Request, RpcError, INVALID_PARAMS};
 
 pub(super) const METHODS: &[(&str, Handler)] = &[("session.list", |r| Box::pin(list(r)))];
@@ -87,7 +89,10 @@ fn count(
 fn page(home: &Path, limit: usize, offset: usize) -> Result<Value, RpcError> {
     let page = SessionPersistence::new(home)
         .list_session_page(limit, offset)
-        .map_err(|_| (READ_FAILED, "the sessions database cannot be read".into()))?;
+        .map_err(|error| {
+            tracing::warn!("the sessions database was not listed: {error}");
+            (READ_FAILED, "the sessions database cannot be read".into())
+        })?;
     let sessions: Vec<Value> = page.sessions.into_iter().filter_map(entry).collect();
     Ok(json!({"sessions": sessions, "next_offset": page.next_offset}))
 }
@@ -101,13 +106,16 @@ fn entry(session: SessionListing) -> Option<Value> {
     }
     Some(json!({
         "id": session.id,
-        "title": session.title.filter(|title| !title.trim().is_empty()).unwrap_or_default(),
+        "title": visible_words(&session.title.unwrap_or_default())
+            .chars()
+            .take(MAX_TITLE_CHARS)
+            .collect::<String>(),
         // A title drops these as upstream's does; in a message they break a line.
         "preview": visible_words(&session.preview.replace(['\u{2028}', '\u{2029}'], " ")),
         "started_at": started,
         "updated_at": updated,
         "message_count": session.message_count,
-        "source": session.platform.unwrap_or_default(),
+        "source": visible_words(&session.platform.unwrap_or_default()),
     }))
 }
 

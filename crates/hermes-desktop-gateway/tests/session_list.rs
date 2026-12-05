@@ -436,6 +436,42 @@ async fn the_preview_drops_control_and_direction_characters_as_a_title_does() {
     );
 }
 
+/// The 8-bit controls go too: U+009B is a CSI that some terminals honour in UTF-8, and U+0085,
+/// a next line, is a space as a line break is.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_preview_drops_c1_controls() {
+    let (mut client, home) = start().await;
+    let body = hermes_core::Message::user("\u{9b}31mRED\u{9b}0m \u{90}dcs\u{9c} next\u{85}line");
+    SessionPersistence::new(home.path())
+        .persist_session("c1", &[body], None, Some("cli"), None, None)
+        .unwrap();
+    let page = result(&mut client, json!({})).await;
+    assert_eq!(page["sessions"][0]["preview"], "31mRED0m dcs next line");
+}
+
+/// A stored title or source is cleaned as the preview is, and a title longer than a stored one
+/// may be is cut to that length; the stored values are left as they are.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_title_and_source_are_cleaned_on_the_way_out() {
+    let (mut client, home) = start().await;
+    let title = "\u{1b}[31mRED\u{9b}0m \u{202e}rtl\u{7}";
+    let source = "c\u{1b}li\u{9b}\u{202e}";
+    add(home.path(), "dirty", Some(title), 0, 1, source);
+    add(home.path(), "long", Some(&"w".repeat(150)), 9, 1, "cli");
+    let page = result(&mut client, json!({})).await;
+    assert_eq!(page["sessions"][1]["title"], "[31mRED0m rtl");
+    assert_eq!(page["sessions"][1]["source"], "cli");
+    assert_eq!(page["sessions"][0]["title"], "w".repeat(100));
+    let stored: (String, String) = database(home.path())
+        .query_row(
+            "SELECT title, platform FROM sessions WHERE id = 'dirty'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(stored, (title.to_owned(), source.to_owned()));
+}
+
 /// What the terminal UI's picker types its answer as: every field present with its type.
 #[derive(serde::Deserialize)]
 #[allow(dead_code)]
