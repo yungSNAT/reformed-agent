@@ -1,7 +1,57 @@
-import { describe, expect, it } from 'vitest'
+import { PassThrough } from 'stream'
 
+import { renderSync } from '@hermes/ink'
+import React from 'react'
+import { describe, expect, it, vi } from 'vitest'
+
+import type { CompletionItem } from '../app/interfaces.js'
 import { withLocalSlashCompletions } from '../app/slash/registry.js'
-import { completionRequestForInput } from '../hooks/useCompletion.js'
+import type { GatewayClient } from '../gatewayClient.js'
+import { completionRequestForInput, useCompletion } from '../hooks/useCompletion.js'
+
+/** The rows `useCompletion` settles on for `input` when the gateway answers with `request`. */
+async function completionsFor(input: string, request: () => Promise<unknown>) {
+  let rows: CompletionItem[] = []
+  const gw = { request: vi.fn(request) } as unknown as GatewayClient
+
+  const Probe = () => {
+    rows = useCompletion(input, false, gw).completions
+
+    return null
+  }
+
+  const [stdout, stdin, stderr] = [new PassThrough(), new PassThrough(), new PassThrough()]
+  Object.assign(stdout, { columns: 80, isTTY: false, rows: 24 })
+  const instance = renderSync(React.createElement(Probe), {
+    patchConsole: false,
+    stderr: stderr as unknown as NodeJS.WriteStream,
+    stdin: stdin as unknown as NodeJS.ReadStream,
+    stdout: stdout as unknown as NodeJS.WriteStream
+  })
+
+  await vi.waitFor(() => expect(rows.length).toBeGreaterThan(0))
+  instance.unmount()
+  instance.cleanup()
+
+  return rows
+}
+
+describe('useCompletion', () => {
+  it('adds terminal rows to the gateway rows, the typed name first', async () => {
+    const quick = { display: '/c', meta: 'Alias for /compress', text: '/c' }
+    const rows = await completionsFor('/c', () => Promise.resolve({ items: [quick], replace_from: 1 }))
+
+    expect(rows[0]).toEqual(quick)
+    expect(rows.map(row => row.text)).toContain('/clear')
+  })
+
+  it('keeps the unavailable row first when gateway completion fails, so Enter sends what was typed', async () => {
+    const rows = await completionsFor('/c', () => Promise.reject(new Error('down')))
+
+    expect(rows[0]).toEqual({ display: 'completion unavailable', meta: 'down', text: '' })
+    expect(rows.map(row => row.text)).toContain('/clear')
+  })
+})
 
 describe('completionRequestForInput', () => {
   it('offers local aliases beside remote matches and keeps subcommand replacement intact', () => {

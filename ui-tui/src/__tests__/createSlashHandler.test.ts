@@ -608,6 +608,60 @@ describe('createSlashHandler', () => {
     expect(ctx.gateway.gw.request).not.toHaveBeenCalled()
   })
 
+  it('expands a prefix of one terminal alias to that alias, which reads its own name', () => {
+    const ctx = buildCtx({ local: { catalog: { canon: {} } } })
+
+    expect(createSlashHandler(ctx)('/ne My title')).toBe(true)
+    getOverlayState().confirm?.onConfirm()
+    expect(ctx.session.newSession).toHaveBeenCalledWith('new session started', 'My title')
+  })
+
+  it('expands a prefix of several names of one terminal command to that command', () => {
+    const ctx = buildCtx({ local: { catalog: { canon: {} } } })
+
+    expect(createSlashHandler(ctx)('/deta')).toBe(true)
+    expect(ctx.gateway.rpc).toHaveBeenCalledWith('config.get', { key: 'details_mode' })
+    expect(ctx.transcript.sys).not.toHaveBeenCalled()
+  })
+
+  it('sends a typed gateway name as typed, even where it begins a terminal name', async () => {
+    for (const [name, target] of [
+      ['c', 'compress'],
+      ['e', 'compress'],
+      ['y', 'compress']
+    ]) {
+      const ctx = buildCtx({
+        gateway: {
+          gw: {
+            getLogTail: vi.fn(() => ''),
+            request: vi.fn((method: string) =>
+              method === 'slash.exec'
+                ? Promise.reject(new Error('use command.dispatch'))
+                : Promise.resolve({ target, type: 'alias' })
+            )
+          }
+        },
+        local: { catalog: { canon: { [`/${name}`]: `/${name}` } } }
+      })
+
+      expect(createSlashHandler(ctx)(`/${name}`)).toBe(true)
+      await vi.waitFor(() => expect(ctx.gateway.rpc).toHaveBeenCalledWith('session.compress', { session_id: null }))
+      expect(ctx.gateway.gw.request).toHaveBeenCalledWith('command.dispatch', { arg: '', name, session_id: null })
+      expect(ctx.session.die).not.toHaveBeenCalled()
+      expect(ctx.transcript.sys).not.toHaveBeenCalled()
+    }
+  })
+
+  it('sends an unserved gateway name as typed, and any name while the catalogue is missing', () => {
+    for (const catalog of [{ canon: { '/redr': '/redr' } }, null]) {
+      const ctx = buildCtx({ local: { catalog } })
+
+      expect(createSlashHandler(ctx)('/redr')).toBe(true)
+      expect(ctx.gateway.gw.request).toHaveBeenCalledWith('slash.exec', { command: 'redr', session_id: null })
+      expect(ctx.transcript.sys).not.toHaveBeenCalledWith('ui redrawn')
+    }
+  })
+
   it('falls through to command.dispatch for skill commands and sends the message', async () => {
     const skillMessage = 'Use this skill to do X.\n\n## Steps\n1. First step'
 
