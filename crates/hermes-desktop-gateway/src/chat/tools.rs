@@ -18,15 +18,17 @@
 //! - A session's approvals are its own: they are kept under a key made for its [`LiveSession`],
 //!   whose drop retires its scope and clears them.
 //! - `tool.start`'s `context` and `tool.complete`'s `summary` are one line without control,
-//!   zero-width, filler, variation selector, tag or direction characters, at most 200 and 400
-//!   characters ([`shown`]); known secret values are masked in both, as the registry masks tool
-//!   output. `approval.request` carries only what `gateway_approval` shows, which is printable
+//!   zero-width, filler, variation selector, tag or direction characters (the ranges in
+//!   [`shown`]), at most 200 and 400 characters; known secret values are masked in both, after
+//!   those characters are dropped, as the registry masks tool output. `approval.request` carries only what `gateway_approval` shows, which is printable
 //!   ASCII.
 //! - The tools keep their own data in the gateway's home, not the process's.
 //!
 //! A stop ends a running command: the terminal gives up on it once the turn's agent is
 //! interrupted, which ends the command's process tree, and returns [`STOPPED_COMMAND`], so the
-//! agent can end with the call and that result kept. Other tools run until they return.
+//! agent can end with the call and that result kept. Other tools run until they return. The
+//! terminal is offered without `background`, and a background command is refused
+//! ([`NO_BACKGROUND`]): a stop could not end it, and nothing in the desktop can list or end it.
 //!
 //! The agent reports a call by name and arguments only, starting each batch's calls before they
 //! run and finishing them afterwards in call order; a call's `tool_id` pairs its 2 events by name
@@ -59,6 +61,9 @@ const CONTEXT_CHARS: usize = 200;
 const SUMMARY_CHARS: usize = 400;
 /// The result of a command a stop ended.
 pub(super) const STOPPED_COMMAND: &str = "[stopped by the user before it finished]";
+/// The error a background command gets: nothing in the desktop could list or end it.
+pub(super) const NO_BACKGROUND: &str = "background commands are not available in the desktop \
+    yet; run only commands that finish in the foreground";
 /// The `error` of a call a turn ended without finishing.
 const UNFINISHED: &str = "stopped before it finished";
 
@@ -106,6 +111,14 @@ fn offered(tools: &GatewayTools, config: &GatewayConfig) -> Vec<ToolSchema> {
     let mut offered =
         hermes_tool_planning::resolve_platform_tool_schemas(config, PLATFORM, &tools.registry);
     offered.retain(|schema| OFFERED.contains(&schema.name.as_str()));
+    for schema in offered
+        .iter_mut()
+        .filter(|schema| schema.name == "terminal")
+    {
+        if let Some(properties) = schema.parameters.properties.as_mut() {
+            properties.shift_remove("background");
+        }
+    }
     offered
 }
 
@@ -223,6 +236,9 @@ pub(super) struct Stoppable {
 #[async_trait::async_trait]
 impl ToolHandler for Stoppable {
     async fn execute(&self, params: Value) -> Result<String, ToolError> {
+        if params.get("background").and_then(Value::as_bool) == Some(true) {
+            return Err(ToolError::ExecutionFailed(NO_BACKGROUND.to_string()));
+        }
         tokio::select! {
             biased;
             () = self.stop.interrupted() => Ok(STOPPED_COMMAND.to_string()),
@@ -289,25 +305,27 @@ fn context(arguments: &Value) -> String {
         .iter()
         .find_map(|key| arguments.get(*key).and_then(Value::as_str));
     match (named, arguments) {
-        (Some(text), _) => shown(&mask(text), CONTEXT_CHARS),
+        (Some(text), _) => shown(text, CONTEXT_CHARS),
         (None, Value::Null) => String::new(),
-        (None, other) => shown(&mask(&other.to_string()), CONTEXT_CHARS),
+        (None, other) => shown(&other.to_string(), CONTEXT_CHARS),
     }
 }
 
 /// `text` on one line for a terminal, at most `limit` characters: control, zero-width, filler,
-/// variation selector, tag and direction characters dropped and white space collapsed, so a call
-/// cannot redraw the screen, hide text or reorder what is shown.
+/// variation selector, tag and direction characters dropped, then known secret values masked
+/// and white space collapsed, so a call cannot redraw the screen, hide text, reorder what is
+/// shown or split a secret to keep it unmasked.
 fn shown(text: &str, limit: usize) -> String {
     let hidden = |c: &char| {
         (c.is_control() && !c.is_whitespace())
             || matches!(c, '\u{00ad}' | '\u{034f}' | '\u{061c}' | '\u{115f}' | '\u{1160}'
-                | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-                | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
-                | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
+                | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{fff9}'..='\u{fffb}'
+                | '\u{e0000}'..='\u{e007f}' | '\u{e0100}'..='\u{e01ef}')
     };
     let kept: String = text.chars().filter(|c| !hidden(c)).collect();
-    let line = kept.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line = mask(&kept).split_whitespace().collect::<Vec<_>>().join(" ");
     if line.chars().count() <= limit {
         return line;
     }
@@ -362,8 +380,18 @@ mod tests {
     #[test]
     fn a_preview_drops_fillers_variation_selectors_and_tags() {
         let hidden = "a\u{034f}\u{115f}\u{1160}\u{3164}\u{fe00}\u{fe0f}\u{fff9}\u{fffb}\u{e0001}\
-                      \u{e0041}\u{e007f}b";
+                      \u{e0041}\u{e007f}\u{e0100}\u{e01ef}\u{180b}\u{180d}\u{180f}\u{ffa0}\
+                      \u{17b4}\u{17b5}b";
         assert_eq!(shown(hidden, CONTEXT_CHARS), "ab");
+    }
+
+    #[test]
+    fn a_preview_masks_a_secret_split_by_a_hidden_character() {
+        let value = uuid::Uuid::new_v4().simple().to_string();
+        hermes_core::secret_values::register("DESKTOP_SPLIT_PREVIEW_API_KEY", &value);
+        let split = format!("{}\u{200b}{}", &value[..8], &value[8..]);
+        let preview = context(&json!({"command": format!("echo {split}")}));
+        assert!(!preview.contains(&value), "{preview}");
     }
 
     #[test]

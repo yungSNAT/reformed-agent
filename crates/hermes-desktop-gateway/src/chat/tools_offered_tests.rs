@@ -131,6 +131,7 @@ async fn each_registered_tool_is_offered_or_withheld_by_name() {
         "classify these tools: {unclassified:?}"
     );
     assert!(OFFERED.iter().all(|name| !WITHHELD.contains(name)));
+    assert_eq!(sorted(super::tools::OFFERED), sorted(OFFERED));
 }
 
 /// The model is offered exactly the read-only tools and the terminal, with the default toolsets.

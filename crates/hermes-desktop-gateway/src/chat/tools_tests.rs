@@ -314,6 +314,37 @@ async fn a_stop_whilst_a_command_runs_ends_the_command_with_the_turn() {
     );
 }
 
+/// The terminal is offered without `background`, and a background command the model asks for
+/// anyway is refused before it runs: nothing in the desktop could list or end it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_background_command_is_refused_and_not_offered() {
+    let home = tempfile::tempdir().unwrap();
+    let marker = home.path().join("background-ran");
+    let command = format!("sleep 2; touch {}", marker.display());
+    let call = json!({"command": command, "background": true}).to_string();
+    let model = model(vec![Reply::Tool("terminal", call), Reply::Text("done")]);
+    let chat = gateway(home.path(), &model.api);
+    let (conn, mut events) = canonical(1);
+    let session = create(&chat, &conn).await;
+    submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
+    turn_events(&mut events).await;
+
+    let result = last_tool_result(&model, 1);
+    assert!(result.contains(super::tools::NO_BACKGROUND), "{result}");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(!marker.exists(), "the background command ran");
+    let requests = model.requests.lock().unwrap();
+    let tools = requests[0]["tools"].as_array().unwrap();
+    let terminal = tools
+        .iter()
+        .find(|t| t["function"]["name"] == "terminal")
+        .unwrap();
+    let parameters = &terminal["function"]["parameters"]["properties"];
+    assert!(parameters.get("command").is_some(), "{terminal}");
+    assert!(parameters.get("background").is_none(), "{terminal}");
+}
+
 /// A tool that takes 3 seconds and cannot be stopped, offered in place of `todo`.
 struct Slow;
 
