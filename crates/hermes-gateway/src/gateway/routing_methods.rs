@@ -153,6 +153,22 @@ impl Gateway {
             return Ok(None);
         }
 
+        // A muted chat drops ordinary messages before any session or agent work.
+        if !is_slash_command
+            && crate::chat_mute::is_muted(
+                &hermes_config::hermes_home(),
+                &crate::chat_mute::chat_key(&incoming.platform, &incoming.chat_id),
+                crate::chat_mute::now(),
+            )
+        {
+            debug!(
+                platform = incoming.platform,
+                chat_id = incoming.chat_id,
+                "Message dropped: chat is muted"
+            );
+            return Ok(None);
+        }
+
         let session_key = self.session_manager.compose_session_key(
             &incoming.platform,
             &incoming.chat_id,
