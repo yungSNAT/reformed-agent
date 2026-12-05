@@ -61,64 +61,59 @@ fn definitions_from(
     fallbacks: &[&[&str]],
 ) -> Option<FontDefinitions> {
     let mut definitions = FontDefinitions::empty();
-    let first_in = |chain: &[&str]| chain.iter().find_map(|name| load(database, name));
-    let primary = first_in(ui).or_else(|| any_face(database, fallbacks));
-    for (name, data) in primary
-        .into_iter()
-        .chain(fallbacks.iter().filter_map(|chain| first_in(chain)))
-    {
-        definitions.font_data.insert(name.clone(), Arc::new(data));
+    let mut loaded = Vec::new();
+    let mut add = |id, name: &str| {
+        if loaded.contains(&id) {
+            return true;
+        }
+        let Some(data) = database.with_face_data(id, |bytes, index| FontData {
+            index,
+            ..FontData::from_owned(bytes.to_vec())
+        }) else {
+            return false;
+        };
+        loaded.push(id);
+        definitions
+            .font_data
+            .insert(name.to_owned(), Arc::new(data));
         for family in [FontFamily::Proportional, FontFamily::Monospace] {
             definitions
                 .families
                 .entry(family)
                 .or_default()
-                .push(name.clone());
+                .push(name.to_owned());
+        }
+        true
+    };
+    let query = |family| {
+        database.query(&Query {
+            families: &[family],
+            ..Query::default()
+        })
+    };
+    for (index, chain) in std::iter::once(ui)
+        .chain(fallbacks.iter().copied())
+        .enumerate()
+    {
+        let found = chain
+            .iter()
+            .any(|name| query(Family::Name(name)).is_some_and(|id| add(id, name)));
+        if index == 0 && !found {
+            // A configured CJK face is a text face even if a later fallback chain names it.
+            let configured = query(Family::SansSerif).and_then(|id| database.face(id));
+            let other = database.faces().filter(|info| {
+                !info
+                    .families
+                    .iter()
+                    .any(|(name, _)| fallbacks.iter().any(|chain| chain.contains(&name.as_str())))
+            });
+            configured
+                .into_iter()
+                .chain(other)
+                .any(|info| add(info.id, &info.post_script_name));
         }
     }
     (!definitions.font_data.is_empty()).then_some(definitions)
-}
-
-fn load(database: &Database, name: &str) -> Option<(String, FontData)> {
-    let families = [Family::Name(name)];
-    let id = database.query(&Query {
-        families: &families,
-        ..Query::default()
-    })?;
-    face(database, id, name)
-}
-
-/// Leave named fallback faces to their own chains, even if one is installed first.
-fn any_face(database: &Database, fallbacks: &[&[&str]]) -> Option<(String, FontData)> {
-    let families = [Family::SansSerif];
-    let configured = database
-        .query(&Query {
-            families: &families,
-            ..Query::default()
-        })
-        .and_then(|id| database.face(id));
-    configured
-        .into_iter()
-        .chain(database.faces())
-        .filter(|info| {
-            !info
-                .families
-                .iter()
-                .any(|(name, _)| fallbacks.iter().any(|chain| chain.contains(&name.as_str())))
-        })
-        .find_map(|info| face(database, info.id, &info.post_script_name))
-}
-
-fn face(database: &Database, id: fontdb::ID, name: &str) -> Option<(String, FontData)> {
-    database.with_face_data(id, |bytes, index| {
-        (
-            name.to_owned(),
-            FontData {
-                index,
-                ..FontData::from_owned(bytes.to_vec())
-            },
-        )
-    })
 }
 
 #[cfg(test)]
@@ -150,6 +145,44 @@ mod tests {
         assert_eq!(sans.font_data.len(), 1);
 
         assert!(definitions_from(&Database::new(), &unlisted, &[]).is_none());
+    }
+
+    #[test]
+    fn the_configured_sans_serif_leads_even_when_a_fallback_chain_names_it() {
+        let source = single_face().faces().next().unwrap().clone();
+        let mut database = Database::new();
+        // A CJK desktop: no listed UI family, the configured sans-serif is a CJK face and a
+        // symbol face is installed first.
+        for name in ["Symbol", "Noto Sans CJK SC"] {
+            let mut face = source.clone();
+            face.families.truncate(1);
+            face.families[0].0 = name.into();
+            face.post_script_name = name.replace(' ', "");
+            database.push_face_info(face);
+        }
+        database.set_sans_serif_family("Noto Sans CJK SC");
+        let fonts =
+            definitions_from(&database, &["Missing UI family"], &[&["Noto Sans CJK SC"]]).unwrap();
+        assert_eq!(
+            fonts.families[&FontFamily::Proportional],
+            ["NotoSansCJKSC"],
+            "the configured face should be loaded once"
+        );
+        assert_eq!(fonts.font_data.len(), 1);
+    }
+
+    #[test]
+    fn a_missing_font_file_leaves_the_next_ui_family_available() {
+        let mut database = single_face();
+        let mut unavailable = database.faces().next().unwrap().clone();
+        let readable = unavailable.families[0].0.clone();
+        let directory = tempfile::tempdir().unwrap();
+        unavailable.source = fontdb::Source::File(directory.path().join("removed.ttf"));
+        unavailable.families.truncate(1);
+        unavailable.families[0].0 = "Removed font".into();
+        database.push_face_info(unavailable);
+        let fonts = definitions_from(&database, &["Removed font", &readable], &[]).unwrap();
+        assert_eq!(fonts.families[&FontFamily::Proportional], [readable]);
     }
 
     #[test]
