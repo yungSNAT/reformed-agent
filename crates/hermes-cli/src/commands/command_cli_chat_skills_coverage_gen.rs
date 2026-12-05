@@ -40,10 +40,11 @@ fn query_file_preserves_the_prompt_and_decodes_utf8_text_files() {
     for bytes in [&b"second\xff\n"[..], b"\xff\xfe/\x00h\x00e\x00l\x00p\x00"] {
         std::fs::write(&file, bytes).unwrap();
         for source in [file.as_path(), std::path::Path::new("-")] {
-            match read_chat_query_file(source, bytes) {
-                Err(hermes_core::AgentError::Io(msg)) => assert!(msg.contains("not UTF-8"), "{msg}"),
-                other => panic!("expected a refusal, got {other:?}"),
-            }
+            let err = read_chat_query_file(source, bytes).unwrap_err();
+            assert!(
+                matches!(&err, hermes_core::AgentError::Io(msg) if msg.contains("not UTF-8")),
+                "{err:?}"
+            );
         }
     }
     std::fs::write(&file, "-").unwrap();
@@ -101,10 +102,11 @@ fn query_file_accepts_the_size_limit_and_refuses_one_byte_more() {
     let over = vec![b'a'; MAX_QUERY_FILE_BYTES + 1];
     std::fs::write(&file, &over).unwrap();
     for source in [file.as_path(), stdin] {
-        match read_chat_query_file(source, &over[..]) {
-            Err(hermes_core::AgentError::Io(msg)) => assert!(msg.contains("larger than"), "{msg}"),
-            other => panic!("expected a refusal, got {other:?}"),
-        }
+        let err = read_chat_query_file(source, &over[..]).unwrap_err();
+        assert!(
+            matches!(&err, hermes_core::AgentError::Io(msg) if msg.contains("larger than")),
+            "{err:?}"
+        );
     }
 }
 
