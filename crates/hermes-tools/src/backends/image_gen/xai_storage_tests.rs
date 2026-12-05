@@ -64,6 +64,7 @@ fn xai_storage_settings_coerce_values_as_upstream_does() {
         ("'two days'", Some(2 * day)),
         ("'1.5'", Some(2 * day)),
         ("true", Some(2 * day)),
+        ("false", None),
         ("[3600]", Some(2 * day)),
         (".nan", Some(2 * day)),
     ] {

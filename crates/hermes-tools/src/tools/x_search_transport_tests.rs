@@ -106,13 +106,16 @@ async fn x_search_retries_server_errors_and_timeouts_within_the_bound() {
     let gone = XSearchHandler::new(
         Some(XaiVideoCredentials {
             api_key: KEY.into(),
-            base_url: format!("http://127.0.0.1:{port}/v1"),
+            base_url: format!("http://127.0.0.1:{port}/{KEY}"),
             source: "env".into(),
         }),
         settings("x_search: {retries: 1}"),
     );
     let message = expect_failure(gone, json!({"query": "q"})).await;
     assert!(message.contains("xAI x_search request failed"), "{message}");
+    // The error text names the URL, here holding the key: it is redacted.
+    assert!(!message.contains(KEY), "{message}");
+    assert!(message.contains("[redacted]"), "{message}");
 
     let garbled = MockServer::start().await;
     Mock::given(method("POST"))
@@ -142,7 +145,7 @@ async fn x_search_reports_a_response_body_cut_short() {
     let search = XSearchHandler::new(
         Some(XaiVideoCredentials {
             api_key: KEY.into(),
-            base_url: format!("http://127.0.0.1:{port}/v1"),
+            base_url: format!("http://127.0.0.1:{port}/{KEY}"),
             source: "env".into(),
         }),
         settings("x_search: {retries: 0}"),
@@ -152,6 +155,7 @@ async fn x_search_reports_a_response_body_cut_short() {
         message.starts_with("Failed to read the xAI x_search response"),
         "{message}"
     );
+    assert!(!message.contains(KEY), "{message}");
     server.await.unwrap();
 }
 
@@ -199,4 +203,75 @@ async fn x_search_keeps_the_key_out_of_errors_and_stays_on_the_configured_host()
     assert!(message.contains("307"), "{message}");
     elsewhere.verify().await;
     redirecting.verify().await;
+}
+
+/// Cleaning runs before redaction, so a control character inside an echoed
+/// key cannot reassemble it after the replace; answers and citations are
+/// redacted as error bodies are.
+#[tokio::test]
+async fn x_search_redacts_the_key_after_cleaning_on_every_path() {
+    let split_key = "local-\u{0}xai-fixture-key";
+    let failing = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(401).set_body_string(format!("echo {split_key}")))
+        .mount(&failing)
+        .await;
+    let message = expect_failure(handler(&failing, "{}"), json!({"query": "q"})).await;
+    assert!(!message.contains(KEY), "{message}");
+    assert!(message.contains("[redacted]"), "{message}");
+
+    let echoing = MockServer::start().await;
+    let annotation =
+        json!({"type": "url_citation", "url": format!("https://x.com/{KEY}"), "title": split_key});
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "output_text": format!("answer {split_key}"),
+            "citations": [format!("https://x.com/{KEY}"), {"title": split_key, "tags": [split_key]}],
+            "output": [{"type": "message", "content": [
+                {"type": "output_text", "text": "t", "annotations": [annotation]}
+            ]}],
+        })))
+        .mount(&echoing)
+        .await;
+    let output = handler(&echoing, "{}")
+        .execute(json!({"query": "q"}))
+        .await
+        .unwrap();
+    assert!(!output.contains(KEY), "{output}");
+    let output: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(output["answer"], "answer [redacted]");
+    assert_eq!(output["citations"][1]["title"], "[redacted]");
+    assert_eq!(output["citations"][1]["tags"][0], "[redacted]");
+    assert_eq!(output["inline_citations"][0]["title"], "[redacted]");
+}
+
+#[tokio::test]
+async fn x_search_bounds_the_body_and_the_citations() {
+    let big = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("x".repeat(2 * 1024 * 1024 + 1)))
+        .mount(&big)
+        .await;
+    let message = expect_failure(handler(&big, "{}"), json!({"query": "q"})).await;
+    assert!(message.contains("over 2097152 bytes"), "{message}");
+
+    let many = MockServer::start().await;
+    let annotation = json!({"type": "url_citation", "url": "https://x.com/a", "title": "t"});
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "output_text": "a",
+            "citations": vec!["https://x.com/a"; 60],
+            "output": [{"type": "message", "content": [
+                {"type": "output_text", "text": "a", "annotations": vec![annotation; 60]}
+            ]}],
+        })))
+        .mount(&many)
+        .await;
+    let output = handler(&many, "{}")
+        .execute(json!({"query": "q"}))
+        .await
+        .unwrap();
+    let output: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(output["citations"].as_array().unwrap().len(), 50);
+    assert_eq!(output["inline_citations"].as_array().unwrap().len(), 50);
 }

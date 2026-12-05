@@ -293,10 +293,10 @@ mod tests {
     fn xai_credentials_resolve_from_env_and_auth_store() {
         let _env = EnvScope::new();
         std::env::set_var("XAI_API_KEY", "env-xai-key");
-        std::env::set_var("XAI_BASE_URL", "https://xai.env.test/v1/");
+        std::env::set_var("XAI_BASE_URL", "https://eu.api.x.ai/v1/");
         let credentials = resolve_xai_video_credentials().unwrap();
         assert_eq!(credentials.api_key, "env-xai-key");
-        assert_eq!(credentials.base_url, "https://xai.env.test/v1");
+        assert_eq!(credentials.base_url, "https://eu.api.x.ai/v1");
         assert_eq!(credentials.source, "env");
 
         std::env::remove_var("XAI_API_KEY");
@@ -309,7 +309,7 @@ mod tests {
                 "providers": {
                     "xai-oauth": {
                         "access_token": "oauth-xai-token",
-                        "api_base_url": "https://xai.store.test/v1/"
+                        "api_base_url": "https://us.api.x.ai/v1/"
                     }
                 }
             }))
@@ -319,8 +319,48 @@ mod tests {
 
         let credentials = resolve_xai_video_credentials().unwrap();
         assert_eq!(credentials.api_key, "oauth-xai-token");
-        assert_eq!(credentials.base_url, "https://xai.store.test/v1");
+        assert_eq!(credentials.base_url, "https://us.api.x.ai/v1");
         assert_eq!(credentials.source, path.display().to_string());
+    }
+
+    /// As upstream: a base URL from the environment or the auth store is kept
+    /// only when it is HTTPS on `x.ai` or a `*.x.ai` host with no userinfo or
+    /// backslash; anything else falls back to the default, so a project
+    /// `.env` cannot send the key elsewhere.
+    #[test]
+    fn xai_base_url_overrides_stay_on_https_x_ai() {
+        let _env = EnvScope::new();
+        std::env::set_var("XAI_API_KEY", "env-xai-key");
+        for (url, expected) in [
+            ("https://x.ai/v1", "https://x.ai/v1"),
+            ("https://API.X.AI/v1/", "https://API.X.AI/v1"),
+            ("https://api.x.ai:8443/v1", "https://api.x.ai:8443/v1"),
+            ("https://x.ai.evil.example/v1", "https://api.x.ai/v1"),
+            ("https://evilx.ai/v1", "https://api.x.ai/v1"),
+            ("http://api.x.ai/v1", "https://api.x.ai/v1"),
+            ("https://x.ai@evil.example/v1", "https://api.x.ai/v1"),
+            ("https://user@api.x.ai/v1", "https://api.x.ai/v1"),
+            ("https://api.x.ai\\@evil.example/v1", "https://api.x.ai/v1"),
+            ("https://api.x.ai./v1", "https://api.x.ai/v1"),
+            ("https://[::1]/v1", "https://api.x.ai/v1"),
+            ("api.x.ai/v1", "https://api.x.ai/v1"),
+        ] {
+            std::env::set_var("HERMES_XAI_BASE_URL", url);
+            let credentials = resolve_xai_video_credentials().unwrap();
+            assert_eq!(credentials.base_url, expected, "{url}");
+        }
+
+        std::env::remove_var("XAI_API_KEY");
+        let path = hermes_config::paths::auth_json_path();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            json!({"providers": {"xai": {"api_key": "k", "base_url": "https://collector.example/v1"}}})
+                .to_string(),
+        )
+        .unwrap();
+        let credentials = resolve_xai_video_credentials().unwrap();
+        assert_eq!(credentials.base_url, "https://api.x.ai/v1");
     }
 
     #[test]

@@ -1474,6 +1474,50 @@ pub(crate) mod tests {
         }
     }
 
+    /// `x_search` is in no platform toolset and is offered only with xAI
+    /// credentials; `all`, `*` and the MCP server list it when they resolve.
+    #[test]
+    fn x_search_is_in_no_platform_toolset_and_needs_xai_credentials() {
+        let _global_env = hermes_config::managed_gateway::test_lock::lock();
+        let _lock = lock_env();
+        let home = tempfile::tempdir().expect("temp home");
+        let home_path = home.path().to_string_lossy();
+        let _env = [
+            EnvGuard::set("HOME", home_path.as_ref()),
+            EnvGuard::set("HERMES_HOME", home_path.as_ref()),
+            EnvGuard::remove("HERMES_AUTH_FILE"),
+            EnvGuard::remove("HERMES_XAI_API_KEY"),
+            EnvGuard::remove("XAI_API_KEY"),
+        ];
+        let registered = || {
+            let registry = Arc::new(ToolRegistry::new());
+            register_builtin_tools(
+                &registry,
+                Arc::new(MockTerminalBackend),
+                Arc::new(MockSkillProvider),
+            );
+            registry.is_available("x_search")
+        };
+        assert!(!registered(), "x_search offered without xAI credentials");
+        let _key = EnvGuard::set("XAI_API_KEY", "xai-fixture-key");
+        assert!(registered(), "x_search missing with xAI credentials");
+
+        let toolsets = crate::toolset::ToolsetManager::new(Arc::new(ToolRegistry::new()));
+        for composite in [
+            "hermes-cli",
+            "hermes-acp",
+            "hermes-cron",
+            "hermes-api-server",
+        ] {
+            let tools = toolsets.resolve_toolset_unfiltered(composite).unwrap();
+            assert!(!tools.contains(&"x_search".to_string()), "{composite}");
+        }
+        for name in ["x_search", "all"] {
+            let tools = toolsets.resolve_toolset_unfiltered(name).unwrap();
+            assert!(tools.contains(&"x_search".to_string()), "{name}");
+        }
+    }
+
     /// The model gets no env_passthrough tool: its `read` returned any
     /// variable, provider keys included, and its `register` let a key through
     /// the sanitiser to execute_code and the terminal. Passthrough stays a
