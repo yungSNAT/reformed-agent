@@ -97,9 +97,11 @@ fn a_restore_that_fails_at_any_file_changes_nothing() {
     );
     assert_eq!(fs::read(staging.join("old/config.yaml")).unwrap(), b"live");
 
-    // The next restore removes that staging folder and completes.
+    // The next restore removes that staging folder and completes. It goes through `snapshot`,
+    // which resolves the home: on macOS a temporary folder sits behind the `/var` link.
     set_faults(&[]);
-    assert!(restore(home, &id).unwrap().starts_with("Restored 6 files"));
+    let out = snapshot(home, &["restore", &id]);
+    assert!(out.starts_with("Restored 6 files"), "{out}");
     assert!(!staging.exists());
     assert_eq!(state_of(home, true), snapshotted);
 }
