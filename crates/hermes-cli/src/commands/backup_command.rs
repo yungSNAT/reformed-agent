@@ -383,13 +383,16 @@ fn walk(dir: &Path, rel: &str, failed: &mut Vec<String>) -> Vec<String> {
 
 /// Copies one file, a database through SQLite's online backup so an open WAL is captured
 /// consistently. The copy is a new file, owner-only from creation on Unix. Returns its size.
+/// A database is read through a read-write connection (read-only when the file is), as closing a
+/// read-only one leaves its `-wal` and `-shm` files beside a live database.
 fn copy_one(src: &Path, dst: &Path, db: bool) -> io::Result<u64> {
     private_dir(dst.parent().unwrap_or(dst))?;
     if !db {
         return io::copy(&mut File::open(src)?, &mut private_file(dst)?);
     }
     private_file(dst)?;
-    db_into(src, READ, dst, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    let read_write = OpenFlags::SQLITE_OPEN_READ_WRITE;
+    db_into(src, read_write, dst, read_write)?;
     Ok(fs::metadata(dst)?.len())
 }
 
@@ -590,10 +593,7 @@ fn stage(plan: &[Item], staging: &Path) -> Result<(), String> {
                 }),
             })
             .and_then(|()| match *db && dst.exists() {
-                // Read-write, so closing it removes the `-wal` and `-shm` files reading made.
-                true => private_file(&old).and_then(|_| {
-                    db_into(dst, live_flags(), &old, OpenFlags::SQLITE_OPEN_READ_WRITE)
-                }),
+                true => copy_one(dst, &old, true).map(drop),
                 false => Ok(()),
             })
             .map_err(|e| format!("'{}' could not be staged ({e})", printable(rel)))?;
