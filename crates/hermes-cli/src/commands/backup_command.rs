@@ -194,13 +194,7 @@ fn create(home: &Path, label: &str) -> io::Result<String> {
         "" => stamp.clone(),
         label => format!("{stamp}-{label}"),
     };
-    let id = (1..)
-        .map(|n| match n {
-            1 => base.clone(),
-            n => format!("{base}-{n}"),
-        })
-        .find(|id| fs::symlink_metadata(root.join(id)).is_err())
-        .unwrap_or_default();
+    let id = free_id(&root, &base);
     let staging = root.join(format!(".{id}.{}.partial", std::process::id()));
     let _ = fs::remove_dir_all(&staging);
     private_dir(&staging)?;
@@ -240,6 +234,17 @@ fn create(home: &Path, label: &str) -> io::Result<String> {
         )),
     }
     Ok(out)
+}
+
+/// `base`, else `base-2`, `base-3` and so on: the first name not taken in `root`.
+fn free_id(root: &Path, base: &str) -> String {
+    (1..)
+        .map(|n| match n {
+            1 => base.to_string(),
+            n => format!("{base}-{n}"),
+        })
+        .find(|id| fs::symlink_metadata(root.join(id)).is_err())
+        .unwrap_or_default()
 }
 
 /// Copies each present state file into `staging`. Returns the copied files with their sizes and

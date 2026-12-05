@@ -458,3 +458,12 @@ fn export_and_import_run_the_profile_commands() {
         "{failed}"
     );
 }
+
+#[test]
+fn a_taken_snapshot_id_gets_the_next_free_suffix() {
+    let tmp = tempdir().unwrap();
+    assert_eq!(free_id(tmp.path(), "20261206-010203"), "20261206-010203");
+    fs::create_dir(tmp.path().join("20261206-010203")).unwrap();
+    fs::write(tmp.path().join("20261206-010203-2"), "").unwrap();
+    assert_eq!(free_id(tmp.path(), "20261206-010203"), "20261206-010203-3");
+}
