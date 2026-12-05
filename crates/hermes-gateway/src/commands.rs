@@ -282,7 +282,7 @@ pub fn all_commands() -> Vec<CommandInfo> {
         CommandInfo {
             name: "/mute",
             aliases: &[],
-            description: "Silence this chat (no replies) until you send /mute again",
+            description: "Ignore ordinary messages until expiry or /mute again",
             usage: "/mute [duration]",
         },
         CommandInfo {

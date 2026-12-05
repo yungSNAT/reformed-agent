@@ -574,6 +574,29 @@ async fn gateway_mute_silences_the_pairing_challenge_in_a_muted_dm() {
 }
 
 #[tokio::test]
+async fn gateway_mute_keeps_a_dropped_message_suppressed_after_unmute() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _home = HermesHomeEnvGuard::set(tmp.path());
+    let (gateway, adapter) = gateway_with_recorded_replies(GatewayConfig::default()).await;
+    let dropped = IncomingMessage {
+        message_id: Some("m1".into()),
+        ..in_muted_chat("hello")
+    };
+
+    // The redelivery after the unmute would reach the absent message handler
+    // and fail the route.
+    for incoming in [
+        &in_muted_chat("/mute"),
+        &dropped,
+        &in_muted_chat("/mute"),
+        &dropped,
+    ] {
+        gateway.route_message(incoming).await.unwrap();
+    }
+    assert_eq!(adapter.messages.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn gateway_quick_alias_routes_to_builtin_command() {
     let mut config = GatewayConfig::default();
     config.quick_commands.insert(

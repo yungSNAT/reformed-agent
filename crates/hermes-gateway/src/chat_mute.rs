@@ -52,8 +52,8 @@ fn load(home: &Path) -> Map<String, Value> {
     read(home).unwrap_or_default()
 }
 
-/// The entry's intervals; malformed rows are skipped and a non-numeric end
-/// reads as indefinite, since only a second `/mute` should end that silence.
+/// The entry's intervals. A row other than a numeric start and a numeric or
+/// null end is skipped, so a malformed row mutes nothing.
 fn intervals(entry: Option<&Value>) -> Vec<Interval> {
     entry
         .and_then(|entry| entry.get("intervals"))
@@ -61,7 +61,14 @@ fn intervals(entry: Option<&Value>) -> Vec<Interval> {
         .into_iter()
         .flatten()
         .filter_map(|row| match row.as_array().map(Vec::as_slice) {
-            Some([start, end]) => start.as_f64().map(|start| (start, end.as_f64())),
+            Some([start, end]) => {
+                let end = if end.is_null() {
+                    None
+                } else {
+                    Some(end.as_f64()?)
+                };
+                Some((start.as_f64()?, end))
+            }
             _ => None,
         })
         .collect()
@@ -71,15 +78,26 @@ fn end(interval: &Interval) -> f64 {
     interval.1.unwrap_or(f64::INFINITY)
 }
 
-fn live(intervals: &mut [Interval], at: f64) -> Option<&mut Interval> {
-    intervals
-        .iter_mut()
-        .find(|interval| interval.0 <= at && at < end(interval))
+fn is_live(interval: &Interval, at: f64) -> bool {
+    interval.0 <= at && at < end(interval)
+}
+
+/// Ends at `at` every interval still open then, so at most one is ever live,
+/// even after the clock steps back. True when one was live at `at`.
+fn close_open(rows: &mut [Interval], at: f64) -> bool {
+    let mut was_live = false;
+    for interval in rows.iter_mut().filter(|interval| end(interval) > at) {
+        was_live |= is_live(interval, at);
+        interval.1 = Some(at);
+    }
+    was_live
 }
 
 /// True when the chat under `key` was muted at `at`.
 pub fn is_muted(home: &Path, key: &str, at: f64) -> bool {
-    live(&mut intervals(load(home).get(key)), at).is_some()
+    intervals(load(home).get(key))
+        .iter()
+        .any(|interval| is_live(interval, at))
 }
 
 /// Saves `rows` for `key`, dropping every interval that closed more than the
@@ -109,8 +127,8 @@ fn write(home: &Path, key: &str, rows: Vec<Interval>, now: f64) -> std::io::Resu
         .map_err(std::io::Error::other)
 }
 
-/// Mutes `key` from `at`, indefinitely or for `seconds`. A mute already live
-/// at `at` keeps its start and takes the new end. Returns that end.
+/// Mutes `key` from `at`, indefinitely or for `seconds`, ending any mute still
+/// open, so a new duration replaces the current end. Returns the new end.
 pub fn set_mute(
     home: &Path,
     key: &str,
@@ -119,21 +137,18 @@ pub fn set_mute(
 ) -> std::io::Result<Option<f64>> {
     let until = seconds.map(|seconds| at + seconds);
     let mut rows = intervals(load(home).get(key));
-    match live(&mut rows, at) {
-        Some(interval) => interval.1 = until,
-        None => rows.push((at, until)),
-    }
+    close_open(&mut rows, at);
+    rows.push((at, until));
     write(home, key, rows, at)?;
     Ok(until)
 }
 
-/// Ends the mute live on `key` at `at`. False when the chat was not muted.
+/// Ends every mute open on `key` at `at`. False when the chat was not muted.
 pub fn clear_mute(home: &Path, key: &str, at: f64) -> std::io::Result<bool> {
     let mut rows = intervals(load(home).get(key));
-    let Some(interval) = live(&mut rows, at) else {
+    if !close_open(&mut rows, at) {
         return Ok(false);
-    };
-    interval.1 = Some(at);
+    }
     write(home, key, rows, at)?;
     Ok(true)
 }
@@ -158,15 +173,16 @@ pub fn parse_mute_duration(arg: &str) -> Option<Option<f64>> {
     (seconds > 0).then_some(Some(seconds as f64))
 }
 
-/// Time left until `until`, rounded up: `2d 3h`, `2h 0m` or `5m` (at least `1m`).
+/// Time left until `until` in whole minutes, rounded up: `2d 3h`, `1d 0h 59m`,
+/// `2h 0m` or `5m` (at least `1m`).
 pub fn format_remaining(until: f64, now: f64) -> String {
-    let left = (until - now).ceil().max(0.0) as u64;
-    if left >= 86400 {
-        format!("{}d {}h", left / 86400, left % 86400 / 3600)
-    } else if left >= 3600 {
-        format!("{}h {}m", left / 3600, left % 3600 / 60)
-    } else {
-        format!("{}m", (left / 60).max(1))
+    let left = ((until - now) / 60.0).ceil().max(1.0) as u64;
+    let (days, hours, minutes) = (left / 1440, left % 1440 / 60, left % 60);
+    match (days, hours, minutes) {
+        (0, 0, _) => format!("{minutes}m"),
+        (0, _, _) => format!("{hours}h {minutes}m"),
+        (_, _, 0) => format!("{days}d {hours}h"),
+        _ => format!("{days}d {hours}h {minutes}m"),
     }
 }
 
