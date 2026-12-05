@@ -57,10 +57,20 @@ fn the_engine_is_the_sibling_of_the_app_or_a_named_fallback_and_nothing_else() {
 
     let missing = locate(&exe, none).unwrap_err();
     assert!(missing.contains(&name), "{missing}");
+    assert!(missing.contains("hermes-agent-ultra"), "{missing}");
     assert!(missing.contains("next to this app"), "{missing}");
     assert!(!missing.contains("PATH"), "{missing}");
 
+    let installed = dir.path().join(format!(
+        "hermes-agent-ultra{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    std::fs::write(&installed, b"").unwrap();
+    assert_eq!(locate(&exe, none).unwrap(), installed);
+
     std::fs::write(dir.path().join(&name), b"").unwrap();
+    assert_eq!(locate(&exe, none).unwrap(), installed);
+    std::fs::remove_file(&installed).unwrap();
     assert_eq!(locate(&exe, none).unwrap(), dir.path().join(&name));
 
     // A directory with that name is not a program.

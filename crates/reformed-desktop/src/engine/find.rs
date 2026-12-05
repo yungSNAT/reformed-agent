@@ -26,9 +26,8 @@ pub fn resolve(exe: &Path) -> Result<PathBuf, String> {
     })
 }
 
-/// The `hermes` program beside `exe` (the app's own executable, as an absolute path), else the
-/// first of `fallbacks` that is a file. Never a search of `PATH` or the working folder: a path
-/// that is not absolute is refused, as beside it would be a bare name.
+/// Look beside the app for the installed engine, then its `hermes` alias, then try the named
+/// package fallbacks. An absolute app path keeps lookup independent of the working folder.
 pub fn locate(exe: &Path, fallbacks: &[PathBuf]) -> Result<PathBuf, String> {
     if !exe.is_absolute() {
         return Err(format!(
@@ -36,14 +35,17 @@ pub fn locate(exe: &Path, fallbacks: &[PathBuf]) -> Result<PathBuf, String> {
             exe.display()
         ));
     }
-    let name = format!("hermes{}", std::env::consts::EXE_SUFFIX);
+    let suffix = std::env::consts::EXE_SUFFIX;
+    let installed = format!("hermes-agent-ultra{suffix}");
+    let alias = format!("hermes{suffix}");
     let dir = exe.parent().unwrap_or(exe);
-    std::iter::once(dir.join(&name))
+    [dir.join(&installed), dir.join(&alias)]
+        .into_iter()
         .chain(fallbacks.iter().cloned())
         .find(|path| path.is_file())
         .ok_or_else(|| {
             format!(
-                "The Reformed Agent engine ({name}) was not found next to this app, in {}. Reinstall Reformed Agent.",
+                "The Reformed Agent engine ({installed} or {alias}) was not found next to this app, in {}. Reinstall Reformed Agent.",
                 dir.display()
             )
         })
