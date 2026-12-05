@@ -74,7 +74,9 @@ def test_docker_image_ships_the_binary_the_launcher_runs() -> None:
 
 def test_docker_image_builds_with_the_pinned_toolchain() -> None:
     channel = re.search(
-        r'^channel = "([^"]+)"$', (REPO_ROOT / "rust-toolchain.toml").read_text(), re.M
+        r'^channel = "([^"]+)"$',
+        (REPO_ROOT / "rust-toolchain.toml").read_text(),
+        re.MULTILINE,
     )
     assert channel is not None
 
@@ -82,11 +84,11 @@ def test_docker_image_builds_with_the_pinned_toolchain() -> None:
     assert re.search(
         rf"^FROM rust:{re.escape(channel.group(1))}-bookworm@sha256:[0-9a-f]{{64}} AS builder$",
         DOCKERFILE.read_text(),
-        re.M,
+        re.MULTILINE,
     )
 
 
-def test_docker_docs_match_ultra_image_and_data_volume() -> None:
+def test_docker_docs_match_image_and_data_volume() -> None:
     text = DOCKER_DOC.read_text()
 
     assert "reformed-agent" in text
