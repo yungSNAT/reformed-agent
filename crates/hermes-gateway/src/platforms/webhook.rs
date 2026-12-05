@@ -331,13 +331,30 @@ fn decode_hex(input: &str) -> Option<Vec<u8>> {
 }
 
 impl WebhookAdapter {
-    async fn spawn_listener(
+    async fn spawn_listener<BindFuture>(
         &self,
-        addr: SocketAddr,
-        bind: impl std::future::Future<Output = std::io::Result<tokio::net::TcpListener>>
-            + Send
-            + 'static,
-    ) -> tokio::task::JoinHandle<()> {
+        bind: impl FnOnce(SocketAddr) -> BindFuture + Send + 'static,
+    ) -> Result<tokio::task::JoinHandle<()>, GatewayError>
+    where
+        BindFuture:
+            std::future::Future<Output = std::io::Result<tokio::net::TcpListener>> + Send + 'static,
+    {
+        // Resolves names and bare IPv6 literals, which `"{host}:{port}"` parsing rejects.
+        let host = self.config.host.as_str();
+        let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, self.config.port))
+            .await
+            .map_err(|e| GatewayError::ConnectionFailed(format!("Invalid address {host}: {e}")))?
+            .collect();
+        Self::validate_auth_safety(&self.config, &addrs)?;
+        let addr = *addrs.first().ok_or_else(|| {
+            GatewayError::ConnectionFailed(format!("Invalid address {host}: no address"))
+        })?;
+
+        info!(
+            "Webhook adapter starting on port {} at path {}",
+            self.config.port, self.config.path
+        );
+
         let config = self.config.clone();
         let outbound_queue = self.outbound_queue.clone();
         let inbound_tx = self.inbound_tx.clone();
@@ -348,7 +365,7 @@ impl WebhookAdapter {
         *self.shutdown_tx.write().await = Some(shutdown_tx);
 
         let task = tokio::spawn(async move {
-            let listener = match bind.await {
+            let listener = match bind(addr).await {
                 Ok(l) => l,
                 Err(e) => {
                     error!("Webhook server failed to bind: {e}");
@@ -390,33 +407,14 @@ impl WebhookAdapter {
         });
 
         self.base.mark_running();
-        task
+        Ok(task)
     }
 }
 
 #[async_trait]
 impl PlatformAdapter for WebhookAdapter {
     async fn start(&self) -> Result<(), GatewayError> {
-        // Resolves names and bare IPv6 literals, which `"{host}:{port}"` parsing rejects.
-        let host = self.config.host.as_str();
-        let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, self.config.port))
-            .await
-            .map_err(|e| GatewayError::ConnectionFailed(format!("Invalid address {host}: {e}")))?
-            .collect();
-        Self::validate_auth_safety(&self.config, &addrs)?;
-        let addr = *addrs.first().ok_or_else(|| {
-            GatewayError::ConnectionFailed(format!("Invalid address {host}: no address"))
-        })?;
-
-        info!(
-            "Webhook adapter starting on port {} at path {}",
-            self.config.port, self.config.path
-        );
-
-        drop(
-            self.spawn_listener(addr, tokio::net::TcpListener::bind(addr))
-                .await,
-        );
+        drop(self.spawn_listener(tokio::net::TcpListener::bind).await?);
         Ok(())
     }
 
@@ -1155,6 +1153,19 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn malformed_bind_host_leaves_adapter_stopped() {
+        let config = config_with_route_secret("127.0.0.1\0", "fixture-route-secret");
+        let adapter = WebhookAdapter::new(config);
+        let error = adapter.start().await.unwrap_err();
+        assert!(matches!(
+            error,
+            GatewayError::ConnectionFailed(message) if message.starts_with("Invalid address")
+        ));
+        assert!(!adapter.is_running());
+        assert!(adapter.shutdown_tx.read().await.is_none());
+    }
+
+    #[tokio::test]
     async fn started_loopback_listener_delivers_one_request_and_stops() {
         use tokio::io::AsyncReadExt;
         use tokio::net::{TcpListener, TcpStream};
@@ -1174,8 +1185,12 @@ mod tests {
         let (tx, mut rx) = tokio::sync::mpsc::channel(1);
         adapter.set_inbound_sender(tx).await;
         let task = adapter
-            .spawn_listener(addr, std::future::ready(Ok(listener)))
-            .await;
+            .spawn_listener(move |configured| {
+                assert_eq!(configured, addr);
+                std::future::ready(Ok(listener))
+            })
+            .await
+            .unwrap();
         let started = adapter.is_running();
 
         let result = tokio::time::timeout(Duration::from_secs(10), async {
