@@ -148,7 +148,7 @@ fn python_suite_top_level_install_packaging_contracts_are_rust_owned() {
     assert!(install.contains("INSTALL_LEGACY_ALIAS=\"${INSTALL_LEGACY_ALIAS:-false}\""));
     assert!(install.contains("-u PYTHONHOME"));
     assert!(install.contains("-u PYTHONPATH"));
-    assert!(install.contains("cargo build --locked --release --target-dir \"$build_target\" -p hermes-cli --bin reformed"));
+    assert!(install.contains("cargo install --locked --path crates/hermes-cli --bin reformed --no-track --root \"$stage\""));
     let legacy_gate = install
         .find("truthy_env \"${INSTALL_LEGACY_ALIAS}\"")
         .expect("legacy alias gate");

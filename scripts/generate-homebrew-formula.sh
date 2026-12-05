@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+STAGED_DRY_RUN=false
+if [[ "${1:-}" == "--staged-dry-run" ]]; then
+  STAGED_DRY_RUN=true
+  shift
+fi
+
 VERSION="${1:?pass the tag of a release built with reformed-agent archives}"
-if [[ "${VERSION}" == v0.22.0 ]]; then
+if [[ "${VERSION}" == v0.22.0 && "${STAGED_DRY_RUN}" != "true" ]]; then
   echo "v0.22.0 uses the existing pinned formula and its original archive names." >&2
   exit 2
 fi

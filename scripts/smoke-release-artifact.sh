@@ -218,9 +218,15 @@ curl --connect-timeout 15 --max-time 120 -fsSL "${INSTALLER_URL}" -o "${INSTALLE
 chmod +x "${INSTALLER}"
 
 SMOKE_PHASE=install
+installer_env=()
+if [[ -z "$ASSET_DIR" && "$REPO" == "yungSNAT/reformed-agent" && "$VERSION" == "v0.22.0" ]]; then
+  # The installer on this release already supported choosing its installed command name.
+  installer_env=(CANONICAL_BIN_NAME=reformed PRIMARY_BIN_NAME=reformed)
+fi
 INSTALL_LOG="$(
   HERMES_SMOKE_COMMAND_TIMEOUT_SECONDS=480 run_capture install env \
     "PATH=${BIN_DIR}:${PATH}" \
+    ${installer_env[@]+"${installer_env[@]}"} \
     INSTALL_LEGACY_ALIAS=false \
     RUN_SETUP_MODE=never \
     HERMES_INSTALL_PROBE_TIMEOUT_SECONDS=15 \

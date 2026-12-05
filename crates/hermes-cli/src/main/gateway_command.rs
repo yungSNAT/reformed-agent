@@ -1,7 +1,7 @@
 type ToolStartCallback = Box<dyn Fn(&str, &serde_json::Value) + Send + Sync>;
 type ToolCompleteCallback = Box<dyn Fn(&str, &str) + Send + Sync>;
 
-/// `hermes gateway ensure`: print the verdict for the home's local desktop runtime, starting a
+/// `reformed gateway ensure`: print the verdict for the home's local desktop runtime, starting a
 /// detached `gateway run` when none answers, and exit with upstream's code for it.
 fn run_gateway_ensure(timeout: &str) -> ! {
     const INVALID: &str =
@@ -42,7 +42,7 @@ fn ensure_verdict(_timeout: std::time::Duration) -> (String, i32) {
     )
 }
 
-/// Ctrl+C, or on Unix the SIGTERM `hermes gateway stop` sends. Listening starts on the call, not
+/// Ctrl+C, or on Unix the SIGTERM `reformed gateway stop` sends. Listening starts on the call, not
 /// when the future is first polled, so a signal sent as soon as the run reports ready is not met
 /// by the default action, which ends the process before it shuts down.
 fn gateway_shutdown_signal() -> Result<impl std::future::Future<Output = ()>, AgentError> {
@@ -71,7 +71,7 @@ fn gateway_shutdown_signal() -> Result<impl std::future::Future<Output = ()>, Ag
     }
 }
 
-/// Handle `hermes gateway [action]`.
+/// Handle `reformed gateway [action]`.
 #[allow(clippy::too_many_arguments)]
 async fn run_gateway(
     cli: Cli,
@@ -109,11 +109,10 @@ async fn run_gateway(
             }
             let pid_path = gateway_pid_path_for_cli(&cli);
             let home = hermes_state_root(&cli);
-            let signalled = verified_gateway_pid_file(&pid_path)?
-                .filter(|&pid| gateway_pid_owns_home(&home, pid));
+            let signalled =
+                read_gateway_pid(&pid_path).filter(|&pid| gateway_pid_owns_home(&home, pid));
             if let Some(pid) = signalled {
-                gateway_pid_terminate(pid)
-                    .map_err(|e| AgentError::Io(format!("Cannot stop gateway PID {pid}: {e}")))?;
+                let _ = gateway_pid_terminate(pid);
                 cleanup_stale_gateway_metadata(&pid_path);
                 println!("Stopped existing gateway process {}.", pid);
             }
@@ -189,7 +188,7 @@ async fn run_gateway(
                 return Err(AgentError::Config(msg));
             }
 
-            // The runtime Hermes Desktop's local mode attaches to (`hermes gateway ensure`), claimed
+            // The runtime Hermes Desktop's local mode attaches to (`reformed gateway ensure`), claimed
             // here and served once the pid file is written. A failed claim stops the run, as
             // upstream's does, so 2 runs never share a home, and comes before the stale-pid
             // clean-up, so a run that cannot own the home never removes the owner's pid file. A
@@ -217,7 +216,7 @@ async fn run_gateway(
             };
 
             let pid_path = gateway_pid_path_for_cli(&cli);
-            if let Some(pid) = verified_gateway_pid_file(&pid_path)? {
+            if let Some(pid) = read_gateway_pid(&pid_path) {
                 if gateway_pid_owns_home(&hermes_state_root(&cli), pid) {
                     println!(
                         "Gateway already appears to be running (PID {}, file {}). Stop it first or remove a stale PID file.",
@@ -421,20 +420,17 @@ async fn run_gateway(
                             &ctx.platform,
                             ctx.tool_progress.as_deref(),
                         );
-                        let friendly_tool_labels = config.display.friendly_tool_labels_enabled();
+                        let friendly_tool_labels =
+                            config.display.friendly_tool_labels_enabled();
                         let tool_progress_seen = Arc::new(Mutex::new(HashSet::<String>::new()));
                         let gateway_for_tool_progress = gateway_for_review.clone();
                         let platform_for_tool_progress = ctx.platform.clone();
                         let chat_for_tool_progress = ctx.chat_id.clone();
                         let on_tool_start: ToolStartCallback =
                             Box::new(move |name: &str, args: &serde_json::Value| {
-                                let preview = build_tool_label_from_value(
-                                    name,
-                                    args,
-                                    60,
-                                    friendly_tool_labels,
-                                )
-                                .unwrap_or_default();
+                                let preview =
+                                    build_tool_label_from_value(name, args, 60, friendly_tool_labels)
+                                        .unwrap_or_default();
                                 let mut event = serde_json::json!({
                                     "phase": "start",
                                     "name": name,
@@ -453,14 +449,13 @@ async fn run_gateway(
                                 ) {
                                     if let Some(message) =
                                         build_gateway_tool_progress_message_with_labels(
-                                            &platform_for_tool_progress,
-                                            name,
-                                            args,
-                                            &tool_progress_mode,
-                                            60,
-                                            friendly_tool_labels,
-                                        )
-                                    {
+                                        &platform_for_tool_progress,
+                                        name,
+                                        args,
+                                        &tool_progress_mode,
+                                        60,
+                                        friendly_tool_labels,
+                                    ) {
                                         let gw = gateway_for_tool_progress.clone();
                                         let platform = platform_for_tool_progress.clone();
                                         let chat_id = chat_for_tool_progress.clone();
@@ -675,20 +670,17 @@ async fn run_gateway(
                             &ctx.platform,
                             ctx.tool_progress.as_deref(),
                         );
-                        let friendly_tool_labels = config.display.friendly_tool_labels_enabled();
+                        let friendly_tool_labels =
+                            config.display.friendly_tool_labels_enabled();
                         let tool_progress_seen = Arc::new(Mutex::new(HashSet::<String>::new()));
                         let gateway_for_tool_progress = gateway_for_review.clone();
                         let platform_for_tool_progress = ctx.platform.clone();
                         let chat_for_tool_progress = ctx.chat_id.clone();
                         let on_tool_start: ToolStartCallback =
                             Box::new(move |name: &str, args: &serde_json::Value| {
-                                let preview = build_tool_label_from_value(
-                                    name,
-                                    args,
-                                    60,
-                                    friendly_tool_labels,
-                                )
-                                .unwrap_or_default();
+                                let preview =
+                                    build_tool_label_from_value(name, args, 60, friendly_tool_labels)
+                                        .unwrap_or_default();
                                 let mut event = serde_json::json!({
                                     "phase": "start",
                                     "name": name,
@@ -707,14 +699,13 @@ async fn run_gateway(
                                 ) {
                                     if let Some(message) =
                                         build_gateway_tool_progress_message_with_labels(
-                                            &platform_for_tool_progress,
-                                            name,
-                                            args,
-                                            &tool_progress_mode,
-                                            60,
-                                            friendly_tool_labels,
-                                        )
-                                    {
+                                        &platform_for_tool_progress,
+                                        name,
+                                        args,
+                                        &tool_progress_mode,
+                                        60,
+                                        friendly_tool_labels,
+                                    ) {
                                         let gw = gateway_for_tool_progress.clone();
                                         let platform = platform_for_tool_progress.clone();
                                         let chat_id = chat_for_tool_progress.clone();
@@ -857,7 +848,7 @@ async fn run_gateway(
                 }))
                 .await;
 
-            // Cron: same on-disk dir as `hermes cron` + real LLM/tools as the gateway agent.
+            // Cron: same on-disk dir as `reformed cron` + real LLM/tools as the gateway agent.
             let cron_dir = hermes_state_root(&cli).join("cron");
             tokio::fs::create_dir_all(&cron_dir)
                 .await
@@ -1023,23 +1014,18 @@ async fn run_gateway(
             }
             let pid_path = gateway_pid_path_for_cli(&cli);
             if !pid_path.exists() {
-                if gateway_still_stopping(&hermes_state_root(&cli)).is_some() {
-                    println!("Gateway status: profile lock is held or unavailable (no PID file).");
-                } else {
-                    println!("Gateway status: not running (no PID file; start with `reformed gateway start`)");
-                }
+                println!(
+                    "Gateway status: not running (no PID file; start with `reformed gateway start`)"
+                );
                 return Ok(());
             }
-            match verified_gateway_pid_file(&pid_path)? {
-                Some(pid) if gateway_pid_owns_home(&hermes_state_root(&cli), pid) => {
+            match read_gateway_pid(&pid_path) {
+                Some(pid) if gateway_pid_is_alive(pid) => {
                     println!(
                         "Gateway status: running (PID {}, file {})",
                         pid,
                         pid_path.display()
                     );
-                }
-                Some(pid) if gateway_still_stopping(&hermes_state_root(&cli)).is_some() => {
-                    println!("Gateway status: profile lock is held or unavailable (PID {pid} could not be verified).");
                 }
                 Some(pid) => {
                     cleanup_stale_gateway_metadata(&pid_path);
@@ -1047,11 +1033,6 @@ async fn run_gateway(
                         "Gateway status: not running (stale metadata for PID {} in {})",
                         pid,
                         pid_path.display()
-                    );
-                }
-                None if gateway_still_stopping(&hermes_state_root(&cli)).is_some() => {
-                    println!(
-                        "Gateway status: profile lock is held or unavailable (invalid PID file)."
                     );
                 }
                 None => {
@@ -1067,7 +1048,7 @@ async fn run_gateway(
             }
             let pid_path = gateway_pid_path_for_cli(&cli);
             let still_stopping = || gateway_still_stopping(&hermes_state_root(&cli));
-            let Some(pid) = verified_gateway_pid_file(&pid_path)? else {
+            let Some(pid) = read_gateway_pid(&pid_path) else {
                 println!(
                     "{}",
                     still_stopping().unwrap_or_else(|| {
@@ -1077,17 +1058,15 @@ async fn run_gateway(
                 return Ok(());
             };
             if !gateway_pid_owns_home(&hermes_state_root(&cli), pid) {
-                if still_stopping().is_some() {
-                    return Err(AgentError::Config(format!(
-                        "The profile lock is held or unavailable and gateway PID {pid} could not be verified. If the gateway is still running, stop it with the installation that started it."
-                    )));
-                }
                 cleanup_stale_gateway_metadata(&pid_path);
                 println!(
                     "Gateway stop: process {} is not this home's gateway (not running, or its pid was reused); removed the stale PID file {}.",
                     pid,
                     pid_path.display()
                 );
+                if let Some(stopping) = still_stopping() {
+                    println!("{stopping}");
+                }
                 return Ok(());
             }
             match gateway_pid_terminate(pid) {

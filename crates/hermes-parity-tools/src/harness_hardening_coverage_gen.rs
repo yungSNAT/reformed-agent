@@ -280,7 +280,7 @@ fn replay_indexes_only_object_domains_and_supplies_missing_fields() {
         r#"{
             "project": "reformed-agent",
             "topic": "parity/sota",
-            "command": "contextlattice_write -p reformed -t parity/sota -f docs/parity/contextlattice-replay-evidence-index.md --stdin"
+            "command": "contextlattice_write -p reformed-agent -t parity/sota -f docs/parity/contextlattice-replay-evidence-index.md --stdin"
         }"#,
     );
 }

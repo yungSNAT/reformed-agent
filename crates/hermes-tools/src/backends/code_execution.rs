@@ -29,9 +29,7 @@ impl Default for LocalCodeExecutionBackend {
 }
 
 fn hermes_home_dir() -> Option<std::path::PathBuf> {
-    std::env::var_os("HERMES_HOME")
-        .or_else(|| std::env::var_os("REFORMED_AGENT_HOME"))
-        .map(std::path::PathBuf::from)
+    hermes_config::paths::explicit_home()
 }
 
 fn real_home_dir() -> Option<std::path::PathBuf> {

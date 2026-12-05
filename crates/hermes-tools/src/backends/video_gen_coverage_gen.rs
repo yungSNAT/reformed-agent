@@ -114,7 +114,7 @@ fn video_coverage_config_in_isolated_home() {
     assert!(auth_store_candidates().is_empty());
     assert_eq!(
         execution_error(XaiVideoGenBackend::from_env_or_auth_store()),
-        "No xAI credentials found. Sign in via `hermes auth add xai-oauth` or set XAI_API_KEY."
+        "No xAI credentials found. Sign in via `reformed auth add xai-oauth` or set XAI_API_KEY."
     );
 
     let preferred = home.join(".reformed-agent/auth.json");

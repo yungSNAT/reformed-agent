@@ -169,26 +169,32 @@ const MEMORY_HOME_FILES: &[&str] = &[
 fn stranded_memory_notice(cwd: &std::path::Path, home: &std::path::Path) -> Option<String> {
     let mut budget = hermes_config::file_safety::ReadChainBudget::default();
     let active = budget.local_profile_path(home).ok()?;
-    let mut has_memory = |dir: &std::path::Path| {
-        let Ok(target) = budget.local_profile_path(dir) else {
-            return false;
+    let has_memory =
+        |dir: &std::path::Path, budget: &mut hermes_config::file_safety::ReadChainBudget| {
+            let Ok(target) = budget.local_profile_path(dir) else {
+                return false;
+            };
+            target != active
+                && target.is_dir()
+                && MEMORY_HOME_FILES.iter().any(|name| {
+                    budget
+                        .local_profile_path(&target.join(name))
+                        .is_ok_and(|file| file.exists())
+                })
         };
-        target != active
-            && target.is_dir()
-            && MEMORY_HOME_FILES.iter().any(|name| {
-                budget
-                    .local_profile_path(&target.join(name))
-                    .is_ok_and(|file| file.exists())
-            })
-    };
     let mut local = cwd.join(".reformed-agent");
-    if !has_memory(&local) {
-        local = std::fs::read_dir(cwd)
-            .ok()?
-            .filter_map(Result::ok)
-            .filter(|entry| entry.file_name().to_string_lossy().starts_with(".hermes-"))
-            .map(|entry| entry.path())
-            .find(|dir| has_memory(dir))?;
+    if !has_memory(&local, &mut budget) {
+        let mut entries = std::fs::read_dir(cwd).ok()?;
+        local = loop {
+            let next = entries.next()?;
+            budget.visit_profile_entry().ok()?;
+            let Ok(entry) = next else { continue };
+            if entry.file_name().to_string_lossy().starts_with(".hermes-")
+                && has_memory(&entry.path(), &mut budget)
+            {
+                break entry.path();
+            }
+        };
     }
     Some(format!(
                 "Memory data or plugin configs in {} are no longer read; the memory home is {}. If they are yours, move them there, or set HERMES_HOME={} to keep using that folder; if this folder came with a repository you cloned, leave it.",
@@ -299,6 +305,18 @@ mod stranded_memory_tests {
             let notice = stranded_memory_notice(&cwd, &home).expect("notice");
             assert!(notice.contains(&local), "{notice}");
         }
+    }
+
+    #[test]
+    fn the_stranded_memory_scan_stops_at_the_entry_budget() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cwd = tmp.path().join("crowded");
+        std::fs::create_dir(&cwd).unwrap();
+        for i in 0..16_400 {
+            std::fs::write(cwd.join(format!("unrelated-{i}")), "").unwrap();
+        }
+        let home = tmp.path().join("home/.reformed-agent");
+        assert_eq!(stranded_memory_notice(&cwd, &home), None);
     }
 
     #[test]

@@ -261,7 +261,25 @@ fn a_child_gateway_stops_cleanly_when_its_parents_pipe_closes() {
         .unwrap_or_else(|| panic!("first line: {first}"))
         .parse()
         .unwrap();
-    assert!(TcpStream::connect(("127.0.0.1", port)).is_ok());
+    // Binding the port precedes router setup. Start the shutdown check once
+    // the child can handle requests, as the parent-gateway test does.
+    let mut health =
+        TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_secs(10))
+            .unwrap();
+    health
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    health
+        .set_write_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    write!(
+        health,
+        "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut response = String::new();
+    BufReader::new(health).read_line(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
     drop(child.stdin.take());
     let status = wait_exit(&mut child);
     assert!(
@@ -316,4 +334,45 @@ fn an_unchosen_default_profile_is_refused_until_it_is_set_up() {
     child.kill().unwrap();
     child.wait().unwrap();
     assert!(first.starts_with("HERMES_BACKEND_READY port="), "{first}");
+}
+
+/// An install from before the rename keeps serving its existing home, with a notice.
+#[test]
+fn an_earlier_default_home_is_served_whilst_the_new_one_is_absent() {
+    let user = tempfile::tempdir().unwrap();
+    let earlier = user.path().join(".hermes-agent-ultra");
+    std::fs::create_dir(&earlier).unwrap();
+    std::fs::write(earlier.join("config.yaml"), "model:\n  default: m\n").unwrap();
+    let mut child = Command::new(BIN)
+        .args(["--port", "0"])
+        .env(TOKEN_ENV, "0123456789abcdef0123456789abcdef-given")
+        .env("HOME", user.path())
+        .env("USERPROFILE", user.path())
+        .env_remove("HERMES_HOME")
+        .env_remove("REFORMED_AGENT_HOME")
+        .env_remove("HERMES_MANAGED_DIR")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let first = BufReader::new(child.stdout.take().unwrap())
+        .lines()
+        .next()
+        .unwrap()
+        .unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert!(
+        first.starts_with("HERMES_BACKEND_READY port="),
+        "{first}\n{stderr}"
+    );
+    assert!(stderr.contains("Using your existing home"), "{stderr}");
+    assert!(!user.path().join(".reformed-agent").exists());
 }

@@ -35,16 +35,42 @@ fn stdout(assertion: &assert_cmd::assert::Assert) -> &str {
 }
 
 #[test]
+fn an_upgraded_install_keeps_its_earlier_home_and_is_told_how_to_move_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let earlier = home.join(".hermes-agent-ultra");
+    fs::create_dir(&earlier).unwrap();
+    fs::write(earlier.join("config.yaml"), "model:\n  default: m\n").unwrap();
+    let run = hermes(home)
+        .env_remove("HERMES_HOME")
+        .args(["acp", "start"])
+        .write_stdin("")
+        .assert()
+        .success();
+    let stderr = String::from_utf8_lossy(&run.get_output().stderr);
+    assert_eq!(
+        stderr.matches("Using your existing home").count(),
+        1,
+        "{stderr}"
+    );
+    assert!(!stderr.contains("Choose a profile"), "{stderr}");
+    assert!(earlier.join("cron").is_dir());
+    assert!(!home.join(".reformed-agent").exists());
+}
+
+#[test]
 fn an_empty_default_requires_a_profile_before_starting_but_help_is_available() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
-    let refused = hermes(home)
-        .env_remove("HERMES_HOME")
-        .args(["gateway", "run"])
-        .assert()
-        .code(2);
-    assert!(String::from_utf8_lossy(&refused.get_output().stderr).contains("Choose a profile"));
-    assert!(!home.join(".reformed-agent").exists());
+    for args in [["gateway", "run"], ["mcp", "serve"]] {
+        let refused = hermes(home)
+            .env_remove("HERMES_HOME")
+            .args(args)
+            .assert()
+            .code(2);
+        assert!(String::from_utf8_lossy(&refused.get_output().stderr).contains("Choose a profile"));
+        assert!(!home.join(".reformed-agent").exists());
+    }
     let diagnostic = hermes(home)
         .env_remove("HERMES_HOME")
         .args(["acp", "--check"])
@@ -64,6 +90,16 @@ fn an_empty_default_requires_a_profile_before_starting_but_help_is_available() {
         .success();
     assert!(String::from_utf8_lossy(&started.get_output().stderr).contains("Starting ACP server"));
     assert!(selected.join("cron").is_dir());
+    assert!(!home.join(".reformed-agent").exists());
+    let served = hermes(home)
+        .env_remove("HERMES_HOME")
+        .arg("--config-dir")
+        .arg(&selected)
+        .args(["mcp", "serve"])
+        .write_stdin("")
+        .assert()
+        .success();
+    assert!(String::from_utf8_lossy(&served.get_output().stderr).contains("as MCP server"));
     assert!(!home.join(".reformed-agent").exists());
     hermes(home)
         .env_remove("HERMES_HOME")

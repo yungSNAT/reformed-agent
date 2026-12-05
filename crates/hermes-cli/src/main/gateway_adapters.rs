@@ -181,8 +181,8 @@ async fn register_gateway_adapters(
                     }
                     Err(e) => {
                         println!(
-                            "Weixin is enabled but failed to initialize: {}\n  Hint: rerun `reformed auth login weixin --qr` and check account file under ~/.hermes/weixin/accounts/.",
-                            e
+                            "Weixin is enabled but failed to initialize: {e}\n  Hint: rerun `reformed auth login weixin --qr` and check the account file under {}.",
+                            hermes_config::hermes_home().join("weixin/accounts").display()
                         );
                     }
                 }

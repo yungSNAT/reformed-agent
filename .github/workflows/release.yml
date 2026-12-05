@@ -277,7 +277,13 @@ jobs:
       - name: Generate Homebrew formula
         env:
           VERSION: ${{ needs.qualify.outputs.version }}
-        run: bash scripts/generate-homebrew-formula.sh "${VERSION}"
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          if [[ "${EVENT_NAME}" == "pull_request" ]]; then
+            bash scripts/generate-homebrew-formula.sh --staged-dry-run "${VERSION}"
+          else
+            bash scripts/generate-homebrew-formula.sh "${VERSION}"
+          fi
       - name: Collect assets and checksums
         run: |
           count="$(find dist -maxdepth 1 \( -name '*.tar.gz' -o -name '*.zip' \) | wc -l)"

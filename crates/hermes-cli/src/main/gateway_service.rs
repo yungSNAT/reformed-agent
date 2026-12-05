@@ -1,4 +1,4 @@
-/// Config/state root shared by CLI, `hermes gateway`, cron, and `webhooks.json`.
+/// Config/state root shared by CLI, `reformed gateway`, cron, and `webhooks.json`.
 fn hermes_state_root(cli: &Cli) -> PathBuf {
     state_dir(cli.config_dir.as_deref().map(Path::new))
 }
@@ -117,207 +117,52 @@ fn cleanup_stale_gateway_metadata(pid_path: &Path) {
     let _ = std::fs::remove_file(pid_path);
 }
 
-/// Use the CLI's parser so an option value named "gateway" cannot select a service.
+// Only the Unix `gateway_pid_is_alive` and its test call this.
 #[cfg(any(unix, test))]
-fn native_process_cli<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> Option<Cli> {
-    let exe = Path::new(args.first()?.as_ref()).file_name()?.to_str()?;
-    if !matches!(exe, "reformed" | "reformed-agent" | "hermes") {
-        return None;
-    }
-    Cli::try_parse_from(args.iter().map(|arg| arg.as_ref())).ok()
-}
-
-#[cfg(any(unix, test))]
-fn hosts_gateway(cli: Cli) -> bool {
-    matches!(cli.command, Some(CliCommand::Gateway(args))
-        if matches!(args.action.as_deref(), None | Some("run" | "start" | "restart")))
-}
-
-#[cfg(any(unix, test))]
-fn looks_like_gateway_process<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> bool {
-    if let Some(cli) = native_process_cli(args) {
-        return hosts_gateway(cli);
-    }
-    let mut args = args.iter().map(|arg| arg.as_ref());
-    let Some(exe) = args
-        .next()
-        .and_then(|s| Path::new(s).file_name())
-        .and_then(|s| s.to_str())
-    else {
-        return false;
-    };
-    if exe == "hermes-gateway" {
-        return true;
-    }
-    if !exe
-        .strip_prefix("python")
-        .is_some_and(|v| v.chars().all(|c| c.is_ascii_digit() || c == '.'))
-    {
-        return false;
-    }
-    match args.next() {
-        Some(module) if module == "-m" && args.next().is_some_and(|s| s == "hermes_cli.main") => {}
-        Some(script) if Path::new(script).ends_with("hermes_cli/main.py")
-            || Path::new(script).ends_with("bin/hermes") => {}
-        Some(script) => return Path::new(script).ends_with("gateway/run.py"),
-        None => return false,
-    }
-    let argv = std::iter::once(std::ffi::OsStr::new("hermes")).chain(args);
-    Cli::try_parse_from(argv).is_ok_and(hosts_gateway)
-}
-
-#[cfg(any(target_os = "linux", target_os = "android"))]
-fn process_arguments(pid: u32) -> Option<Vec<std::ffi::OsString>> {
-    let base = PathBuf::from(format!("/proc/{pid}"));
-    let exe = std::fs::read_link(base.join("exe")).ok()?;
-    unpack_process_arguments(exe, &std::fs::read(base.join("cmdline")).ok()?)
-}
-
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd", all(unix, test)))]
-fn unpack_process_arguments(exe: PathBuf, cmdline: &[u8]) -> Option<Vec<std::ffi::OsString>> {
-    use std::os::unix::ffi::OsStrExt;
-    let mut args = cmdline.strip_suffix(&[0])?.split(|byte| *byte == 0);
-    if args.next()?.is_empty() {
-        return None;
-    }
-    Some(
-        std::iter::once(exe.into_os_string())
-            .chain(args.map(|arg| std::ffi::OsStr::from_bytes(arg).to_owned()))
-            .collect(),
-    )
-}
-
-/// Darwin's KERN_PROCARGS2 starts with argc and a padded executable path.
-/// Decode exactly argc argument strings, preserving spaces and non-UTF-8 paths.
-#[cfg(any(target_os = "macos", all(unix, test)))]
-fn darwin_process_arguments(bytes: &[u8]) -> Option<Vec<std::ffi::OsString>> {
-    use std::os::unix::ffi::OsStrExt;
-    let (count, data) = bytes.split_at_checked(size_of::<libc::c_int>())?;
-    let count = usize::try_from(libc::c_int::from_ne_bytes(count.try_into().ok()?)).ok()?;
-    let end = data.iter().position(|byte| *byte == 0)?;
-    let exe = Path::new(std::ffi::OsStr::from_bytes(&data[..end]));
-    let first = end + data[end..].iter().position(|byte| *byte != 0)?;
-    let mut data = &data[first..];
-    let mut args = Vec::new();
-    for i in 0..count {
-        let end = data.iter().position(|byte| *byte == 0)?;
-        if i == 0 {
-            args.push(
-                exe.canonicalize()
-                    .unwrap_or_else(|_| exe.to_owned())
-                    .into_os_string(),
-            );
-        } else {
-            args.push(std::ffi::OsStr::from_bytes(&data[..end]).to_owned());
-        }
-        data = &data[end + 1..];
-    }
-    (!args.is_empty()).then_some(args)
-}
-
-#[cfg(target_os = "macos")]
-fn process_arguments(pid: u32) -> Option<Vec<std::ffi::OsString>> {
-    let mut mib = [
-        libc::CTL_KERN,
-        libc::KERN_PROCARGS2,
-        i32::try_from(pid).ok()?,
+fn looks_like_gateway_process(cmdline: &str) -> bool {
+    let cmdline = cmdline.to_ascii_lowercase();
+    const PATTERNS: &[&str] = &[
+        "hermes_cli.main gateway",
+        "hermes_cli/main.py gateway",
+        "hermes gateway",
+        "reformed gateway",
+        "hermes-gateway",
+        "gateway/run.py",
     ];
-    // SAFETY: sysconf has no pointer arguments. ARG_MAX bounds the kernel's reply.
-    let mut size = usize::try_from(unsafe { libc::sysconf(libc::_SC_ARG_MAX) }).ok()?;
-    let mut data = vec![0_u8; size];
-    // SAFETY: mib has 3 integers, data has size writable bytes and the null
-    // new-value pointer makes this a read-only query.
-    let result = unsafe {
-        libc::sysctl(
-            mib.as_mut_ptr(),
-            3,
-            data.as_mut_ptr().cast(),
-            &mut size,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    if result != 0 {
-        return None;
-    }
-    darwin_process_arguments(data.get(..size)?)
-}
-
-/// FreeBSD's binary sysctl output preserves the kernel's argument boundaries.
-#[cfg(target_os = "freebsd")]
-fn process_arguments(pid: u32) -> Option<Vec<std::ffi::OsString>> {
-    use std::os::unix::ffi::OsStrExt;
-    let read = |field: &str| {
-        let output = std::process::Command::new("/sbin/sysctl")
-            .args(["-bn", &format!("kern.proc.{field}.{pid}")]).output().ok()?;
-        output.status.success().then_some(output.stdout)
-    };
-    let path = read("pathname")?;
-    let path = std::ffi::OsStr::from_bytes(path.strip_suffix(&[0]).unwrap_or(&path));
-    let exe = Path::new(path);
-    if !exe.is_absolute() { return None; }
-    let cmdline = read("args")?;
-    let name = Path::new(std::ffi::OsStr::from_bytes(cmdline.split(|&byte| byte == 0).next()?));
-    if name.file_name()? != exe.file_name()? { return None; }
-    unpack_process_arguments(exe.to_owned(), &cmdline)
-}
-
-#[cfg(all(unix, not(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "freebsd"))))]
-fn process_arguments(pid: u32) -> Option<Vec<std::ffi::OsString>> {
-    let ps = |field: &str| {
-        let output = std::process::Command::new("ps")
-            .args(["-p", &pid.to_string(), "-o", field]).output().ok()?;
-        if !output.status.success() { return None; }
-        String::from_utf8(output.stdout).ok()
-    };
-    portable_gateway_arguments(ps("comm=")?.trim(), ps("args=")?.trim())
-}
-
-/// A portable ps listing has lost argv boundaries. Accept only complete fixed
-/// service invocations. An unrecognised rendering cannot authorise a signal.
-#[cfg(all(unix, any(test, not(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "freebsd")))))]
-fn portable_gateway_arguments(comm: &str, line: &str) -> Option<Vec<std::ffi::OsString>> {
-    let exe = Path::new(comm);
-    let name = exe.file_name()?.to_str()?;
-    if !matches!(name, "reformed" | "reformed-agent" | "hermes" | "hermes-gateway") {
-        return Some(vec![exe.as_os_str().to_owned()]);
-    }
-    for program in [comm, name] {
-        let Some(tail) = line.strip_prefix(program) else { continue; };
-        if matches!(tail, " gateway" | " gateway run" | " gateway run --quiet" | " gateway start" | " gateway restart")
-            || (name == "hermes-gateway" && tail.is_empty())
-        {
-            return Some(std::iter::once(exe.as_os_str().to_owned())
-                .chain(tail.split_ascii_whitespace().map(std::ffi::OsString::from)).collect());
-        }
-    }
-    None
+    PATTERNS.iter().any(|pattern| cmdline.contains(pattern))
 }
 
 #[cfg(unix)]
-fn gateway_process_identity(pid: u32) -> Option<bool> {
-    if !process_pid_is_alive(pid) {
-        return Some(false);
+fn gateway_pid_commandline(pid: u32) -> Option<String> {
+    let output = std::process::Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "command="])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
     }
-    process_arguments(pid).map(|args| looks_like_gateway_process(&args))
+    let cmdline = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if cmdline.is_empty() {
+        None
+    } else {
+        Some(cmdline)
+    }
+}
+
+#[cfg(unix)]
+fn gateway_pid_is_alive(pid: u32) -> bool {
+    if unsafe { libc::kill(pid as libc::pid_t, 0) != 0 } {
+        return false;
+    }
+    match gateway_pid_commandline(pid) {
+        Some(cmdline) => looks_like_gateway_process(&cmdline),
+        None => true,
+    }
 }
 
 #[cfg(not(unix))]
-fn gateway_process_identity(_pid: u32) -> Option<bool> {
-    Some(false)
-}
-
-fn gateway_pid_is_alive(pid: u32) -> bool {
-    gateway_process_identity(pid) == Some(true)
-}
-
-fn verified_gateway_pid_file(path: &Path) -> Result<Option<u32>, AgentError> {
-    match read_gateway_pid(path) {
-        Some(pid) if gateway_process_identity(pid).is_none() => Err(AgentError::Config(format!(
-            "Cannot verify gateway PID {pid}. Its PID file has been retained."
-        ))),
-        pid => Ok(pid),
-    }
+fn gateway_pid_is_alive(_pid: u32) -> bool {
+    false
 }
 
 /// Whether `pid`, read from `gateway.pid`, is the gateway running for `home`, so `gateway stop`
@@ -326,14 +171,7 @@ fn verified_gateway_pid_file(path: &Path) -> Result<Option<u32>, AgentError> {
 /// signalled; it must also pass the liveness and command-line check, as a run rewrites the record
 /// only once it holds the lock. A lock that cannot be used, a lock this user cannot write or a
 /// home too deep for local mode, whose run claims no lock, keeps only that check.
-#[cfg(all(unix, not(any(target_os = "linux", target_os = "android", target_os = "macos"))))]
-fn gateway_pid_owns_home(home: &Path, pid: u32) -> bool {
-    use hermes_desktop_gateway::local::{lock_holder, LockHolder};
-    matches!(lock_holder(home), Ok(LockHolder::Held(Some(holder))) if holder == pid)
-        && gateway_pid_is_alive(pid)
-}
-
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+#[cfg(unix)]
 fn gateway_pid_owns_home(home: &Path, pid: u32) -> bool {
     use hermes_desktop_gateway::local::{self, LockHolder};
     if !local::control_socket_fits(home) || !lock_writable(home) {
@@ -349,7 +187,7 @@ fn gateway_pid_owns_home(home: &Path, pid: u32) -> bool {
 
 /// Whether a run could claim `<home>/gateway.lock`: it is absent, or this user may open it for
 /// writing. A run that cannot goes on without the lock.
-#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+#[cfg(unix)]
 fn lock_writable(home: &Path) -> bool {
     use std::os::unix::fs::OpenOptionsExt;
     match std::fs::OpenOptions::new()
@@ -693,3 +531,4 @@ fn migrate_legacy_gateway_services(dry_run: bool, yes: bool) -> Result<(), Agent
         Ok(())
     }
 }
+

@@ -182,7 +182,8 @@ impl Default for ReadChainBudget {
 }
 
 impl ReadChainBudget {
-    pub(crate) fn visit_profile_entry(&mut self) -> std::io::Result<()> {
+    /// Charge one directory entry, including a name that does not match a profile.
+    pub fn visit_profile_entry(&mut self) -> std::io::Result<()> {
         if self.0.take_probe() {
             return Ok(());
         }

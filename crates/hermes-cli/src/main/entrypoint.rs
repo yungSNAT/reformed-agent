@@ -94,6 +94,9 @@ async fn run_main() {
         std::env::set_var("HERMES_HOME", config_dir);
     }
     hermes_config::normalize_hermes_home_env();
+    if let Some(notice) = hermes_config::paths::adopt_earlier_home() {
+        eprintln!("{notice}");
+    }
     // Before anything writes to the home; see check_implicit_home for the limit.
     if let Err(refusal) = hermes_config::check_implicit_home() {
         eprintln!("{refusal}");
@@ -209,6 +212,7 @@ async fn run_main() {
                 | CliCommand::Serve(_)
                 | CliCommand::DesktopGateway(_)
         )
+        || matches!(&effective_command, CliCommand::Mcp(args) if args.action.as_deref() == Some("serve"))
         || matches!(&effective_command, CliCommand::Acp(args) if matches!(
             acp_action_from_flags(args.action.clone(), args.check, args.setup, args.setup_browser, args.version).as_deref(), Some("start" | "restart")))
         || matches!(&effective_command, CliCommand::Gateway(args) if matches!(args.action.as_deref(), None | Some("run" | "start" | "restart" | "ensure" | "install")));

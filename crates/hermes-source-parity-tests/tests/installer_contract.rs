@@ -453,37 +453,33 @@ fn archive_is_checked_against_sha256sums_before_extraction() {
 
 #[cfg(unix)]
 #[test]
-fn source_fallback_installs_the_binary_from_the_requested_target_directory() {
+fn source_fallback_installs_the_staged_binary_with_a_custom_target() {
     let fixture = InstallerFixture::new("source-target");
-    let target = fixture.root.join("custom target");
     write_executable(
         &fixture.tools_dir.join("cargo"),
         r#"#!/bin/sh
 set -eu
-while [ "$#" -gt 0 ]; do
-    if [ "$1" = --target-dir ]; then
-        [ "$2" = "$CARGO_TARGET_DIR" ] || exit 2
-        mkdir -p "$2/release"
-        printf '#!/bin/sh\n# just built\nexit 0\n' > "$2/release/reformed"
-        exit 0
-    fi
-    shift
-done
-exit 3
+[ "$#" -eq 9 ] && [ "$1 $2 $3 $4 $5 $6 $7 $8" = 'install --locked --path crates/hermes-cli --bin reformed --no-track --root' ] || exit 2
+[ "$CARGO_TARGET_DIR" = 'custom target' ] && [ -n "$CARGO_BUILD_TARGET" ] || exit 3
+case "$9" in /*) ;; *) exit 4 ;; esac
+mkdir -p "$9/bin"
+printf '#!/bin/sh\n# just built\nexit 0\n' > "$9/bin/reformed"
+chmod +x "$9/bin/reformed"
 "#,
     )
     .unwrap();
     let output = fixture
         .command()
         .arg("--skip-setup")
-        .env("CARGO_TARGET_DIR", &target)
+        .env("CARGO_TARGET_DIR", "custom target")
+        .env("CARGO_BUILD_TARGET", "x86_64-unknown-linux-gnu")
         .env("HERMES_FAKE_ARCHIVE", "missing")
         .output()
         .unwrap();
     assert!(output.status.success(), "{}", output_text(&output));
     assert_eq!(
-        fs::read(target.join("release/reformed")).unwrap(),
-        fs::read(fixture.install_dir.join("reformed")).unwrap()
+        fs::read_to_string(fixture.install_dir.join("reformed")).unwrap(),
+        "#!/bin/sh\n# just built\nexit 0\n"
     );
 }
 
@@ -508,6 +504,33 @@ fn blank_home_settings_use_the_first_nonblank_profile() {
     assert!(selected.status.success(), "{}", output_text(&selected));
     assert!(secondary.join("SOUL.md").is_file());
     assert!(!fixture.home_dir.join(".reformed-agent").exists());
+}
+
+#[test]
+fn quoted_profile_paths_expand_the_same_way_as_the_cli() {
+    let fixture = InstallerFixture::new("home-spellings");
+    for (spelling, name) in [
+        ("  ~/quoted home  ", "quoted home"),
+        ("${PROFILE_PARENT}/braced", "braced"),
+        ("$PROFILE_PARENT/unbraced", "unbraced"),
+        (
+            "~/${UNSET_FIXTURE_NAME}/literal",
+            "${UNSET_FIXTURE_NAME}/literal",
+        ),
+    ] {
+        let output = fixture
+            .command()
+            .env("PROFILE_PARENT", &fixture.home_dir)
+            .env_remove("UNSET_FIXTURE_NAME")
+            .args(["--hermes-home", spelling])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", output_text(&output));
+        assert!(
+            fixture.home_dir.join(name).join("SOUL.md").is_file(),
+            "{spelling}"
+        );
+    }
 }
 
 #[test]

@@ -601,15 +601,9 @@ impl AgentLoop {
             .config
             .hermes_home
             .as_deref()
+            .filter(|home| !home.trim().is_empty())
             .map(PathBuf::from)
-            .or_else(|| std::env::var("HERMES_HOME").ok().map(PathBuf::from))
-            .or_else(|| {
-                std::env::var("REFORMED_AGENT_HOME")
-                    .ok()
-                    .map(PathBuf::from)
-            })
-            .or_else(|| dirs::home_dir().map(|home| home.join(".reformed-agent")))
-            .unwrap_or_else(|| PathBuf::from(".reformed-agent"));
+            .unwrap_or_else(hermes_config::hermes_home);
         let skill_dir = hermes_home
             .join("skills")
             .join("productivity")

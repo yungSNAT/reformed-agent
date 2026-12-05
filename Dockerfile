@@ -35,4 +35,6 @@ ENV HERMES_HOME=/data
 VOLUME ["/data"]
 
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/hermes-entrypoint"]
+# Root bootstrap runs /usr/local/bin/hermes-entrypoint, which fixes /data ownership and drops privileges with gosu.
+# nosemgrep: dockerfile.security.missing-user.missing-user
 CMD ["reformed"]

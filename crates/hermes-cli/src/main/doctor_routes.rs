@@ -410,7 +410,9 @@ async fn run_doctor(
     );
     println!(
         "  elite gate runner... {} {}",
-        elite["elite_gate"]["runner"].as_str().unwrap_or("unknown"),
+        elite["elite_gate"]["runner"]
+            .as_str()
+            .unwrap_or("unknown"),
         if elite["elite_gate"]["script_available"]
             .as_bool()
             .unwrap_or(false)
@@ -633,8 +635,8 @@ fn run_doctor_self_heal(cli: &Cli) -> Vec<serde_json::Value> {
 
     let pid_path = gateway_pid_path_for_cli(cli);
     if pid_path.exists() {
-        match read_gateway_pid(&pid_path).map(|pid| (pid, gateway_process_identity(pid))) {
-            Some((pid, Some(false))) if gateway_still_stopping(&hermes_state_root(cli)).is_none() => match std::fs::remove_file(&pid_path) {
+        match read_gateway_pid(&pid_path) {
+            Some(pid) if !gateway_pid_is_alive(pid) => match std::fs::remove_file(&pid_path) {
                 Ok(_) => actions.push(serde_json::json!({
                     "ok": true,
                     "status": "fixed",
@@ -646,14 +648,10 @@ fn run_doctor_self_heal(cli: &Cli) -> Vec<serde_json::Value> {
                     "detail": format!("remove stale pid {} failed: {}", pid_path.display(), err),
                 })),
             },
-            Some((pid, Some(true))) => actions.push(serde_json::json!({
+            Some(pid) => actions.push(serde_json::json!({
                 "ok": true,
                 "status": "noop",
                 "detail": format!("gateway pid {} is active", pid),
-            })),
-            Some((pid, _)) => actions.push(serde_json::json!({
-                "ok": false, "status": "warn",
-                "detail": format!("could not verify gateway PID {pid} or a free profile lock; retained PID file"),
             })),
             None => actions.push(serde_json::json!({
                 "ok": true,
@@ -1259,13 +1257,12 @@ fn build_doctor_support_bundle_with_options(
         )?;
     }
 
-    let finalize =
-        |e: std::io::Error| AgentError::Io(format!("finalize {}: {}", bundle_path.display(), e));
-    let file = tar
-        .into_inner()
-        .and_then(|gz| gz.finish())
-        .map_err(finalize)?;
-    file.persist(&bundle_path).map_err(|e| finalize(e.error))?;
+    let finalize = |e: std::io::Error| {
+        AgentError::Io(format!("finalize {}: {}", bundle_path.display(), e))
+    };
+    let file = tar.into_inner().and_then(|gz| gz.finish()).map_err(finalize)?;
+    file.persist(&bundle_path)
+        .map_err(|e| finalize(e.error))?;
     Ok(bundle_path)
 }
 
@@ -1280,11 +1277,7 @@ async fn run_update(_check: bool) -> Result<(), AgentError> {
     Ok(())
 }
 
-async fn run_legacy_elite_check(
-    cmdline: String,
-    json: bool,
-    strict: bool,
-) -> Result<(), AgentError> {
+async fn run_legacy_elite_check(cmdline: String, json: bool, strict: bool) -> Result<(), AgentError> {
     let mut cmdline = cmdline;
     if json {
         cmdline.push_str(" --json");

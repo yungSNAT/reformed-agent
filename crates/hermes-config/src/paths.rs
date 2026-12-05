@@ -44,12 +44,13 @@ pub fn hermes_home() -> PathBuf {
     explicit_home().unwrap_or_else(|| user_home_dir().join(DEFAULT_HOME_DIR))
 }
 
-fn explicit_home() -> Option<PathBuf> {
+/// First explicitly selected profile, using the same expansion as the main CLI.
+pub fn explicit_home() -> Option<PathBuf> {
     env_var_path("HERMES_HOME").or_else(|| env_var_path("REFORMED_AGENT_HOME"))
 }
 
 /// What a binary prints when [`needs_profile_choice`] stops it.
-pub const PROFILE_CHOICE_MESSAGE: &str = "Choose a profile before starting Reformed Agent. Set HERMES_HOME to your existing profile directory, use --config-dir <directory>, or run reformed setup to create the default profile.";
+pub const PROFILE_CHOICE_MESSAGE: &str = "Choose a profile before starting Reformed Agent. Set HERMES_HOME to your existing profile directory or run reformed setup to create the default profile.";
 
 /// An unselected, unconfigured home needs a choice before opening a session or starting a service.
 pub fn needs_profile_choice() -> bool {
@@ -88,6 +89,33 @@ pub fn upstream_home_notice() -> Option<String> {
     })
 }
 
+/// This fork's default home before it was renamed, read only to keep an
+/// existing install on its data.
+const EARLIER_HOME_DIR: &str = ".hermes-agent-ultra";
+
+/// Keeps an install from before the rename on its home. With no home variable
+/// set, `~/.reformed-agent` absent and the earlier default home present, sets
+/// `HERMES_HOME` to the earlier home for this process and its children, and
+/// returns a one-line notice for stderr. Nothing is moved or deleted.
+pub fn adopt_earlier_home() -> Option<String> {
+    if explicit_home().is_some() {
+        return None;
+    }
+    let home_dir = user_home_dir();
+    let own = home_dir.join(DEFAULT_HOME_DIR);
+    let earlier = home_dir.join(EARLIER_HOME_DIR);
+    if own.exists() || !earlier.is_dir() {
+        return None;
+    }
+    std::env::set_var("HERMES_HOME", &earlier);
+    Some(format!(
+        "Using your existing home {} because {} does not exist. To move it, stop Reformed Agent and rename the folder to {} (see 'Upgrading an existing install' in the README first if your keys are in Keychain or Credential Manager), or set HERMES_HOME to keep this one.",
+        earlier.display(),
+        own.display(),
+        own.display()
+    ))
+}
+
 /// Refuses an implicit home that resolves to, or inside, upstream Hermes's
 /// `~/.hermes`, as a link at `~/.reformed-agent` would make it: every
 /// default writer would then write upstream's files. An explicit
@@ -123,6 +151,7 @@ fn env_var_path(var: &str) -> Option<PathBuf> {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .map(|s| expand_home_spelling(&s))
+        .filter(|path| !path.as_os_str().is_empty())
 }
 
 /// Expand `$VAR`, `${VAR}` and a leading `~` in a home path taken from the
@@ -409,6 +438,46 @@ mod tests {
             std::fs::remove_file(own.join("state.db")).unwrap();
             std::env::set_var("REFORMED_AGENT_HOME", user_home.join("selected"));
             assert!(!needs_profile_choice());
+        });
+    }
+
+    #[test]
+    fn an_earlier_home_is_kept_only_when_the_new_default_is_absent() {
+        with_clean_home(|user_home| {
+            let own = user_home.join(DEFAULT_HOME_DIR);
+            let earlier = user_home.join(EARLIER_HOME_DIR);
+            // Fresh install: nothing to keep.
+            assert_eq!(adopt_earlier_home(), None);
+            assert_eq!(hermes_home(), own);
+            // The earlier name as a file is not a home.
+            std::fs::write(&earlier, "").unwrap();
+            assert_eq!(adopt_earlier_home(), None);
+            std::fs::remove_file(&earlier).unwrap();
+            // An explicit home wins.
+            std::fs::create_dir(&earlier).unwrap();
+            std::fs::write(earlier.join("config.yaml"), "kept").unwrap();
+            std::env::set_var("REFORMED_AGENT_HOME", user_home.join("chosen"));
+            assert_eq!(adopt_earlier_home(), None);
+            assert_eq!(hermes_home(), user_home.join("chosen"));
+            std::env::remove_var("REFORMED_AGENT_HOME");
+            // The new default exists: it is used and the earlier home is left alone.
+            std::fs::create_dir(&own).unwrap();
+            assert_eq!(adopt_earlier_home(), None);
+            assert_eq!(hermes_home(), own);
+            std::fs::remove_dir(&own).unwrap();
+            // Upgrade: the earlier home stays in use, untouched, with one notice.
+            let notice = adopt_earlier_home().unwrap();
+            assert!(!notice.contains('\n'));
+            assert!(notice.contains(&earlier.display().to_string()), "{notice}");
+            assert!(notice.contains(&own.display().to_string()), "{notice}");
+            assert_eq!(hermes_home(), earlier);
+            assert!(!needs_profile_choice());
+            assert_eq!(upstream_home_notice(), None);
+            assert_eq!(
+                std::fs::read_to_string(earlier.join("config.yaml")).unwrap(),
+                "kept"
+            );
+            assert!(!own.exists());
         });
     }
 

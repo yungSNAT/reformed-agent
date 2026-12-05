@@ -79,6 +79,9 @@ async fn main() -> ExitCode {
     };
     // As the CLI does before it starts a session: an upgraded install whose profile is still in
     // its old home would otherwise be served an empty one. A child is always given its home.
+    if let Some(notice) = hermes_config::paths::adopt_earlier_home() {
+        eprintln!("{notice}");
+    }
     if let Err(refusal) = hermes_config::check_implicit_home() {
         eprintln!("{refusal}");
         return ExitCode::FAILURE;

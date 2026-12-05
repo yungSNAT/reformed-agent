@@ -1,6 +1,6 @@
 {
   "contextlattice_checkpoint_template": {
-    "command": "contextlattice_write -p reformed -t parity/sota -f docs/parity/contextlattice-replay-evidence-index.md --stdin",
+    "command": "contextlattice_write -p reformed-agent -t parity/sota -f docs/parity/contextlattice-replay-evidence-index.md --stdin",
     "project": "reformed-agent",
     "topic": "parity/sota"
   },

@@ -46,11 +46,7 @@ else
 fi
 # The agent's own home; upstream Hermes keeps ~/.hermes.
 common_home="${HERMES_HOME:-}"
-[[ "$common_home" =~ [^[:space:]] ]] || common_home=""
-explicit_home="${common_home:-${REFORMED_AGENT_HOME:-}}"
-[[ "$explicit_home" =~ [^[:space:]] ]] || explicit_home=""
 archive_member=""
-HERMES_HOME="${explicit_home:-$HOME/.reformed-agent}"
 HERMES_RELEASE_BASE_URL="${HERMES_RELEASE_BASE_URL:-}"
 HERMES_REQUIRE_SIGNATURE="${HERMES_REQUIRE_SIGNATURE:-false}"
 CANONICAL_BIN_NAME="${CANONICAL_BIN_NAME:-reformed}"
@@ -155,8 +151,6 @@ while [[ $# -gt 0 ]]; do
         echo "--hermes-home requires a value" >&2
         exit 1
       fi
-      HERMES_HOME="$2"
-      explicit_home="$2"
       common_home="$2"
       shift 2
       ;;
@@ -181,6 +175,45 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+expand_profile_home() {
+  local rest="$1" expanded="" name spelling value
+  rest="${rest#"${rest%%[![:space:]]*}"}"
+  rest="${rest%"${rest##*[![:space:]]}"}"
+  while [[ "$rest" == *'$'* ]]; do
+    expanded+="${rest%%\$*}"
+    rest="${rest#*\$}"
+    if [[ "$rest" == '{'*'}'* ]]; then
+      spelling="${rest%%\}*}}"
+      name="${spelling:1:${#spelling}-2}"
+    elif [[ "$rest" =~ ^([a-zA-Z0-9_]+) ]]; then
+      spelling="${BASH_REMATCH[1]}"
+      name="$spelling"
+    else
+      expanded+='$'
+      continue
+    fi
+    rest="${rest#"$spelling"}"
+    if [[ -n "$name" && "$name" != -* ]] && value="$(printenv "$name" && printf '.')"; then
+      expanded+="${value%$'\n.'}"
+    else
+      expanded+="\$${spelling}"
+    fi
+  done
+  expanded+="$rest"
+  case "$expanded" in
+    '~') expanded="$HOME" ;;
+    '~/'*) expanded="${HOME}/${expanded:2}" ;;
+  esac
+  printf '%s' "$expanded"
+}
+
+common_home="$(expand_profile_home "$common_home")"
+explicit_home="$common_home"
+if [[ -z "$explicit_home" ]]; then
+  explicit_home="$(expand_profile_home "${REFORMED_AGENT_HOME:-}")"
+fi
+HERMES_HOME="${explicit_home:-$HOME/.reformed-agent}"
 
 if [[ -n "${POSITIONAL_VERSION}" ]]; then
   VERSION="${POSITIONAL_VERSION}"
@@ -515,13 +548,12 @@ if [[ -z "${SOURCE_BIN}" ]]; then
   SOURCE_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
   if [[ -f "${SOURCE_ROOT}/Cargo.toml" ]] && command -v cargo >/dev/null 2>&1; then
     echo "Release asset not available for target (${TARGET}); building from source at ${SOURCE_ROOT}"
-    build_target="${CARGO_TARGET_DIR:-target}"
-    [[ "$build_target" == /* ]] || build_target="$SOURCE_ROOT/$build_target"
+    stage="$(cd "$TMP_DIR" && pwd -P)/source-install"
     (
       cd "$SOURCE_ROOT"
-      cargo build --locked --release --target-dir "$build_target" -p hermes-cli --bin reformed
+      cargo install --locked --path crates/hermes-cli --bin reformed --no-track --root "$stage"
     )
-    SOURCE_BIN="$build_target/release/reformed"
+    SOURCE_BIN="$stage/bin/reformed"
   else
     echo "No executable release asset found for target (${TARGET}) in repo ${REPO}." >&2
     echo "Tried assets: ${ASSET_CANDIDATES[*]}" >&2

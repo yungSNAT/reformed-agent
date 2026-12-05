@@ -20,4 +20,4 @@ Generated: `2026-11-21T04:53:33.486546+00:00`
 
 ## Checkpoint Template
 
-`contextlattice_write -p reformed -t parity/sota -f docs/parity/contextlattice-replay-evidence-index.md --stdin`
+`contextlattice_write -p reformed-agent -t parity/sota -f docs/parity/contextlattice-replay-evidence-index.md --stdin`

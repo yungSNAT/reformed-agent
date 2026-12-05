@@ -402,7 +402,7 @@ reformed gateway status
 reformed gateway start
 
 # Check logs for errors
-cat ~/.hermes/logs/gateway.log | tail -50
+reformed logs
 ```
 
 #### Messages not delivering
@@ -411,7 +411,7 @@ cat ~/.hermes/logs/gateway.log | tail -50
 
 **Solution:**
 - Verify your bot token is valid with `reformed gateway setup`
-- Check gateway logs: `cat ~/.hermes/logs/gateway.log | tail -50`
+- Check gateway logs: `reformed logs`
 - For webhook-based platforms (Slack, WhatsApp), ensure your server is publicly accessible
 
 #### Allowlist confusion — who can talk to the bot?

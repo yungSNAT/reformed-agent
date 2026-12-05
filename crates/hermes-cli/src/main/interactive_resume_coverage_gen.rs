@@ -38,12 +38,13 @@ fn own_process_is_alive() {
 
 #[cfg(unix)]
 #[test]
-fn parse_pid_snapshot_line_requires_parent_and_terminal() {
+fn parse_pid_snapshot_line_rejects_empty_and_commandless() {
     assert!(parse_pid_snapshot_line("   ").is_none());
-    assert!(parse_pid_snapshot_line("1").is_none());
-    let snap = parse_pid_snapshot_line(" 1 ?? ").expect("snapshot");
+    assert!(parse_pid_snapshot_line("1 ??").is_none());
+    let snap = parse_pid_snapshot_line(" 1 ?? reformed chat ").expect("snapshot");
     assert_eq!(snap.ppid, 1);
     assert_eq!(snap.tty, "??");
+    assert_eq!(snap.command, "reformed chat");
 }
 
 #[cfg(unix)]
@@ -132,8 +133,7 @@ fn parse_payload_file_errors() {
         let err = parse_resume_payload_file("nomsg".into(), path).unwrap_err();
         let text = error_text(err);
         assert!(
-            text.starts_with("config:")
-                && text.contains("does not contain a valid `messages` array"),
+            text.starts_with("config:") && text.contains("does not contain a valid `messages` array"),
             "{text}"
         );
     }
@@ -160,10 +160,7 @@ fn parse_payload_file_uses_legacy_metadata_and_resolved_id() {
     assert_eq!(payload.session_id, "fallback");
     assert_eq!(payload.model.as_deref(), Some("gpt-x"));
     assert_eq!(payload.personality.as_deref(), Some("fixture-personality"));
-    assert_eq!(
-        payload.session_start.as_deref(),
-        Some("2026-06-05T09:00:00Z")
-    );
+    assert_eq!(payload.session_start.as_deref(), Some("2026-06-05T09:00:00Z"));
     assert_eq!(payload.system_prompt, None);
     assert_eq!(payload.source_path, path);
     assert_eq!(payload.messages, vec![hermes_core::Message::user("hi")]);

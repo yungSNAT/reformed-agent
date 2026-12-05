@@ -1085,7 +1085,7 @@ pub struct ImportHermesSessionsArgs {
 
 #[derive(Debug, Clone, Args)]
 pub struct MigrateArgs {
-    /// Profile directory to read (default: the selected Reformed Agent home).
+    /// Source profile directory (default: the upstream Hermes home).
     #[arg(long)]
     pub from: Option<std::path::PathBuf>,
     /// Reformed home to write [default: this home].

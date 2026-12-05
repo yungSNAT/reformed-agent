@@ -16,9 +16,9 @@ reformed memory status     # check what's active
 reformed memory off        # disable external provider
 ```
 
-You can also select the active memory provider via `hermes plugins` → Provider Plugins → Memory Provider.
+You can also select the active memory provider via `reformed plugins` → Provider Plugins → Memory Provider.
 
-Or set manually in `~/.hermes/config.yaml`:
+Or set manually in `config.yaml` in your profile directory (`~/.reformed-agent` by default):
 
 ```yaml
 memory:

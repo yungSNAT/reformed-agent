@@ -89,7 +89,7 @@ To open an interactive chat session against a running data directory:
 ```sh
 docker run -it --rm \
   -v ~/.reformed-agent:/data \
-  reformed
+  reformed-agent
 ```
 
 Or if you have already opened a terminal in your running container, just run:
@@ -126,11 +126,15 @@ Hermes supports [multiple profiles](../reference/profile-commands.md) — separa
 Instead, the recommended pattern is **one container per profile**, with each container bind-mounting its own host directory as `/data`:
 
 ```sh
+# Export API_SERVER_KEY in your shell before starting either profile.
 # Work profile
 docker run -d \
   --name reformed-agent-work \
   --restart unless-stopped \
-  --network host \
+  -p 127.0.0.1:8642:8642 \
+  -e API_SERVER_ENABLED=true \
+  -e API_SERVER_HOST=0.0.0.0 \
+  -e API_SERVER_KEY \
   -v ~/.reformed-agent-work:/data \
   -e HERMES_UID="$(id -u)" \
   -e HERMES_GID="$(id -g)" \
@@ -140,14 +144,17 @@ docker run -d \
 docker run -d \
   --name reformed-agent-personal \
   --restart unless-stopped \
-  --network host \
+  -p 127.0.0.1:8643:8642 \
+  -e API_SERVER_ENABLED=true \
+  -e API_SERVER_HOST=0.0.0.0 \
+  -e API_SERVER_KEY \
   -v ~/.reformed-agent-personal:/data \
   -e HERMES_UID="$(id -u)" \
   -e HERMES_GID="$(id -g)" \
   reformed-agent reformed gateway run
 ```
 
-Each container has its own network namespace. For inbound access, publish a different host port for each profile.
+Each container has its own network namespace. The work API is available on host loopback port 8642 and the personal API on port 8643.
 
 Why separate containers over profiles in Docker:
 
@@ -193,7 +200,7 @@ docker run -it --rm \
   -v ~/.reformed-agent:/data \
   -e ANTHROPIC_API_KEY="sk-ant-..." \
   -e OPENAI_API_KEY="sk-..." \
-  reformed
+  reformed-agent
 ```
 
 Direct `-e` flags override values from `.env`. This is useful for CI/CD or secrets-manager integrations where you don't want keys on disk.
@@ -408,10 +415,10 @@ model:
 
 ### Verifying connectivity
 
-From inside the Hermes container, confirm the inference server is reachable:
+Run this from the host if the inference server publishes port 8000 on host loopback:
 
 ```sh
-docker exec reformed curl -s http://vllm:8000/v1/models
+curl --fail http://127.0.0.1:8000/v1/models
 ```
 
 You should see a JSON response listing your served model. If this fails, check:

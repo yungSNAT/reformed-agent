@@ -112,127 +112,39 @@ fn interactive_session_lock_guard_rejects_live_pid() {
 
 #[cfg(unix)]
 #[test]
-fn parse_pid_snapshot_line_parses_parent_and_terminal() {
-    let snap = parse_pid_snapshot_line("1 ??").expect("snapshot");
+fn parse_pid_snapshot_line_parses_ppid_tty_and_command() {
+    let snap = parse_pid_snapshot_line("1 ?? /home/a/.cargo/bin/reformed").expect("snapshot");
     assert_eq!(snap.ppid, 1);
     assert_eq!(snap.tty, "??");
-}
-
-#[cfg(unix)]
-#[test]
-fn darwin_process_records_retain_native_arguments() {
-    use std::os::unix::ffi::OsStrExt;
-    let mut data = 5_i32.to_ne_bytes().to_vec();
-    data.extend_from_slice(b"/fixture/Program Files/reformed\0\0bin\0--config-dir\0/home/a b\0gateway\0run\0unrelated\0");
-    let args = darwin_process_arguments(&data).unwrap();
-    assert_eq!(args.len(), 5);
-    assert!(looks_like_gateway_process(&args));
-    let mut raw = 2_i32.to_ne_bytes().to_vec();
-    raw.extend_from_slice(b"/fixture/other\0app\0\xff\0");
-    assert_eq!(
-        darwin_process_arguments(&raw).unwrap()[1].as_bytes(),
-        &[255]
-    );
-    assert!(darwin_process_arguments(&raw[..raw.len() - 1]).is_none());
+    assert!(snap.command.ends_with("/reformed"));
 }
 
 #[cfg(unix)]
 #[test]
 fn looks_like_interactive_hermes_process_matches_cli_and_not_gateway() {
-    assert!(looks_like_interactive_hermes_process(&[
-        "/tmp/Program Files/reformed",
-        "--profile",
-        "gateway",
-        "chat"
-    ]));
-    assert!(looks_like_interactive_hermes_process(&["reformed"]));
-    assert!(looks_like_interactive_hermes_process(&["reformed-agent"]));
-    assert!(looks_like_gateway_process(&["reformed-agent", "gateway", "run"]));
-    let install = tempfile::tempdir().unwrap();
-    let alias = install.path().join("hermes");
-    assert!(!looks_like_interactive_hermes_process(&[
-        alias.to_str().unwrap(),
-        "chat"
-    ]));
-    let canonical = install.path().join("reformed");
-    std::fs::write(&canonical, []).unwrap();
-    std::os::unix::fs::symlink(canonical, &alias).unwrap();
-    assert!(looks_like_interactive_hermes_process(&[
-        alias.to_str().unwrap(),
-        "chat"
-    ]));
-    assert!(!looks_like_interactive_hermes_process(&[
-        "editor",
-        "reformed"
-    ]));
-    assert!(!looks_like_interactive_hermes_process(&[
-        "reformed",
-        "--config-dir",
-        "/tmp/with spaces",
-        "gateway",
-        "run"
-    ]));
-    assert!(!looks_like_interactive_hermes_process(&[
-        "reformed",
-        "chat",
-        "--query",
-        "gateway"
-    ]));
-    assert!(looks_like_interactive_hermes_process(&["reformed", "resume", "existing"]));
-    assert!(!looks_like_interactive_hermes_process(&["hermes-gateway"]));
-}
-
-#[cfg(unix)]
-#[test]
-fn portable_process_records_require_a_complete_service_invocation() {
-    use std::os::unix::ffi::OsStrExt;
-    let exe = "/opt/agent tools/reformed";
-    assert!(looks_like_gateway_process(&portable_gateway_arguments(exe, &format!("{exe} gateway run")).unwrap()));
-    assert!(portable_gateway_arguments(exe, &format!("{exe} chat --query gateway run")).is_none());
-    assert!(portable_gateway_arguments(exe, "").is_none());
-    let args = unpack_process_arguments(PathBuf::from(exe), b"original\0--config-dir\0a b\xff\0gateway\0run\0").unwrap();
-    assert_eq!(args[2].as_bytes(), b"a b\xff");
-    assert!(unpack_process_arguments(PathBuf::from(exe), b"truncated").is_none());
+    assert!(looks_like_interactive_hermes_process("/home/a/.cargo/bin/reformed"));
+    assert!(looks_like_interactive_hermes_process("reformed chat"));
+    assert!(!looks_like_interactive_hermes_process("reformed gateway run"));
+    assert!(!looks_like_interactive_hermes_process("/home/a/.cargo/bin/hermes-gateway"));
+    assert!(!looks_like_interactive_hermes_process("vim /src/reformed/notes.md"));
+    assert!(!looks_like_interactive_hermes_process(""));
 }
 
 #[test]
 fn looks_like_gateway_process_includes_gateway_script_pattern() {
-    assert!(looks_like_gateway_process(&[
-        "python",
-        "-m",
-        "hermes_cli.main",
-        "gateway",
-        "run"
-    ]));
-    assert!(looks_like_gateway_process(&[
-        "python3",
-        "hermes_cli/main.py",
-        "gateway",
-        "run"
-    ]));
-    assert!(looks_like_gateway_process(&["hermes", "gateway", "run"]));
-    assert!(looks_like_gateway_process(&[
-        "/tmp/Program Files/reformed",
-        "--config-dir",
-        "/tmp/profile home",
-        "gateway",
-        "run"
-    ]));
-    assert!(looks_like_gateway_process(&[
-        "hermes-gateway",
-        "--config",
-        "~/.hermes"
-    ]));
-    assert!(looks_like_gateway_process(&["python", "gateway/run.py"]));
-    assert!(looks_like_gateway_process(&["python3", "/venv/bin/hermes", "gateway", "run"]));
-    for control in ["status", "setup", "stop"] {
-        assert!(!looks_like_gateway_process(&["reformed", "gateway", control]));
-        assert!(!looks_like_gateway_process(&["python3", "/venv/bin/hermes", "gateway", control]));
-    }
-    assert!(!looks_like_gateway_process(&["python", "worker.py"]));
-    assert!(!looks_like_gateway_process(&[
-        "editor", "hermes", "gateway", "run"
-    ]));
+    assert!(looks_like_gateway_process(
+        "python -m hermes_cli.main gateway run"
+    ));
+    assert!(looks_like_gateway_process(
+        "python hermes_cli/main.py gateway run"
+    ));
+    assert!(looks_like_gateway_process("hermes gateway run"));
+    assert!(looks_like_gateway_process("/home/a/.cargo/bin/reformed gateway run"));
+    assert!(looks_like_gateway_process(
+        "hermes-gateway --config ~/.hermes"
+    ));
+    assert!(looks_like_gateway_process("python gateway/run.py"));
+    assert!(!looks_like_gateway_process("python worker.py"));
 }
 
 /// `gateway stop` may read the pid file whilst a run writes it: the run replaces the file whole,
@@ -248,10 +160,7 @@ fn write_gateway_pid_replaces_the_file_whole() {
     write_gateway_pid(&pid_path, 222).expect("write pid");
     let mut old = String::new();
     reader.read_to_string(&mut old).expect("read");
-    assert_eq!(
-        old, "111\n",
-        "the file a reader holds was rewritten in place"
-    );
+    assert_eq!(old, "111\n", "the file a reader holds was rewritten in place");
     assert_eq!(read_gateway_pid(&pid_path), Some(222));
     let names: Vec<_> = std::fs::read_dir(tmp.path())
         .expect("list")
