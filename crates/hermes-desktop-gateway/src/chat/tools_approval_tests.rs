@@ -15,7 +15,9 @@ use hermes_tools::gateway_approval::{self, Resolution};
 #[cfg(unix)]
 use super::admissions_tests::next_event;
 use super::admissions_tests::{canonical, create, gateway, submit};
-use super::tools_tests::{last_tool_result, model, terminal, turn_events, until, Reply};
+#[cfg(unix)]
+use super::tools_tests::until;
+use super::tools_tests::{last_tool_result, model, terminal, turn_events, Reply};
 use super::*;
 
 #[cfg(unix)]
