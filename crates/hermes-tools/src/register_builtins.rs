@@ -145,7 +145,10 @@ pub fn browser_tool_handlers(browser: SharedBrowser) -> [(Arc<dyn ToolHandler>, 
     ]
 }
 
-fn register_builtin_tools_with_data_dir(
+/// [`register_builtin_tools_with_browser`], keeping the tools' own data (autonomy and feature
+/// state) under `data_dir` instead of the process's Hermes home: for a host that serves a home
+/// other than its process's, such as the desktop gateway.
+pub fn register_builtin_tools_with_data_dir(
     registry: &ToolRegistry,
     terminal_backend: Arc<dyn TerminalBackend>,
     skill_provider: Arc<dyn SkillProvider>,
