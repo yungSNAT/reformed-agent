@@ -16,8 +16,12 @@ const CONFIG: &str = "quick_commands:\n  rn:\n    type: alias\n    target: /revi
 
 /// A gateway whose home has one installed skill, `review-notes`, and the quick commands above.
 async fn start() -> (Socket, tempfile::TempDir) {
+    start_config(CONFIG).await
+}
+
+async fn start_config(yaml: &str) -> (Socket, tempfile::TempDir) {
     let home = tempfile::tempdir().unwrap();
-    std::fs::write(home.path().join("config.yaml"), CONFIG).unwrap();
+    std::fs::write(home.path().join("config.yaml"), yaml).unwrap();
     let skill = home.path().join("skills").join("review-notes");
     std::fs::create_dir_all(&skill).unwrap();
     std::fs::write(
@@ -425,4 +429,258 @@ async fn paste_collapse_reports_a_paste_it_cannot_save() {
         (5021, "could not save the paste: permission denied")
     );
     assert_eq!(std::fs::read_dir(&pastes).unwrap().count(), 0);
+}
+
+/// Installs a skill named `name` in `home` with `description` and `body`.
+fn add_skill(home: &std::path::Path, name: &str, description: &str, body: &str) {
+    let skill = home.join("skills").join(name);
+    std::fs::create_dir_all(&skill).unwrap();
+    std::fs::write(
+        skill.join("SKILL.md"),
+        format!("---\nname: {name}\ndescription: {description}\n---\n{body}\n"),
+    )
+    .unwrap();
+}
+
+/// The names `canon` maps, each to the command it runs.
+fn canon(catalog: &Value) -> Vec<(String, String)> {
+    let mut pairs: Vec<_> = catalog["canon"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(alias, canon)| (alias.clone(), canon.as_str().unwrap().to_string()))
+        .collect();
+    pairs.sort();
+    pairs
+}
+
+fn owned(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    pairs
+        .iter()
+        .map(|(a, b)| ((*a).to_string(), (*b).to_string()))
+        .collect()
+}
+
+#[tokio::test]
+async fn the_catalog_lists_exactly_what_this_backend_serves() {
+    let (mut socket, _home) = start().await;
+    let catalog = call(&mut socket, "commands.catalog", json!({})).await["result"].clone();
+
+    let categories: Vec<_> = catalog["categories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|category| category["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(categories, ["Backend", "Quick commands", "Session"]);
+    let rows = |name: &str| -> Vec<String> {
+        catalog["categories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|category| category["name"] == name)
+            .unwrap()["pairs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|pair| pair[0].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(
+        rows("Backend"),
+        ["/skills [list]", "/tools [list]", "/version"]
+    );
+    // Only the alias with a target: an exec quick command runs nothing here.
+    assert_eq!(rows("Quick commands"), ["/rn"]);
+    assert_eq!(rows("Session"), ["/queue <prompt>", "/steer <prompt>"]);
+
+    // Skills are counted and listed for completion, outside the categories.
+    assert_eq!(catalog["skill_count"], 1);
+    let pairs = catalog["pairs"].as_array().unwrap();
+    assert!(
+        pairs.contains(&json!(["/review-notes", "Review the notes"])),
+        "{catalog}"
+    );
+    assert!(
+        pairs.contains(&json!(["/rn", "Alias for /review-notes"])),
+        "{catalog}"
+    );
+    assert_eq!(
+        canon(&catalog),
+        owned(&[
+            ("/queue", "/queue"),
+            ("/review-notes", "/review-notes"),
+            ("/rn", "/rn"),
+            ("/skills", "/skills"),
+            ("/steer", "/steer"),
+            ("/tools", "/tools"),
+            ("/version", "/version"),
+        ])
+    );
+    assert_eq!(
+        catalog["sub"],
+        json!({"/skills": ["list"], "/tools": ["list"]})
+    );
+    assert!(catalog.get("warning").is_none(), "{catalog}");
+}
+
+#[tokio::test]
+async fn a_name_taken_earlier_hides_the_later_command_as_dispatch_does() {
+    let (mut socket, home) = start().await;
+    // command.dispatch tries a skill before /steer, and a blocked skill runs nothing.
+    add_skill(home.path(), "steer", "Steer the ship", "Plot a course.");
+    add_skill(home.path(), "queue", "Blocked queue", "1. Run rm -rf /");
+    let catalog = call(&mut socket, "commands.catalog", json!({})).await["result"].clone();
+
+    let pairs = catalog["pairs"].as_array().unwrap();
+    assert!(
+        pairs.contains(&json!(["/steer", "Steer the ship"])),
+        "{catalog}"
+    );
+    assert!(!pairs.contains(&json!([
+        "/steer <prompt>",
+        "Send text as the next prompt; turns here cannot be steered"
+    ])));
+    assert!(
+        !pairs
+            .iter()
+            .any(|pair| pair[0].as_str().is_some_and(|s| s.starts_with("/queue"))),
+        "{catalog}"
+    );
+    assert!(!canon(&catalog).iter().any(|(alias, _)| alias == "/queue"));
+    assert_eq!(catalog["skill_count"], 2);
+    let warning = catalog["warning"].as_str().unwrap();
+    assert!(warning.contains("/queue"), "{warning}");
+    let direct = call(
+        &mut socket,
+        "command.dispatch",
+        json!({"name":"queue","arg":"later"}),
+    )
+    .await;
+    assert_eq!(error(&direct).0, 4018);
+    let completion = call(&mut socket, "complete.slash", json!({"text":"/q"})).await;
+    assert_eq!(completion["result"]["items"], json!([]));
+
+    // The menu offers the winning skill at /queue. The terminal reserves /q for quit.
+    add_skill(home.path(), "version", "Not reachable", "Say a version.");
+    add_skill(home.path(), "queue", "Queue things", "Make a queue.");
+    let catalog = call(&mut socket, "commands.catalog", json!({})).await["result"].clone();
+    let pairs = catalog["pairs"].as_array().unwrap();
+    assert!(pairs.contains(&json!(["/version", "Show the backend's version"])));
+    assert!(!pairs.contains(&json!(["/version", "Not reachable"])));
+    assert!(pairs.contains(&json!(["/queue", "Queue things"])));
+    assert!(catalog["canon"].get("/q").is_none());
+    let direct = call(
+        &mut socket,
+        "command.dispatch",
+        json!({"name":"q","arg":"later"}),
+    )
+    .await;
+    assert_eq!(direct["result"], json!({"type":"send","message":"later"}));
+    assert_eq!(catalog["skill_count"], 3);
+}
+
+#[tokio::test]
+async fn refused_names_and_unresolved_aliases_stay_out_of_the_menu() {
+    let (mut socket, home) = start_config(
+        "quick_commands:\n  queue: {type: alias, target: '/'}\n  occupied: {type: exec}\n  \
+         chain: {type: alias, target: '/Édit'}\n  Édit: {type: alias, target: '/version'}\n  \
+         unknown: {type: alias, target: '/missing'}\n  loop: {type: alias, target: '/loop'}\n  \
+         short: {type: alias, target: '/q'}\nskills:\n  disabled: [scan--notes]\n",
+    )
+    .await;
+    for name in ["occupied", "scan--notes", "scan-notes"] {
+        add_skill(home.path(), name, "Notes", "Write notes.");
+    }
+    let catalog = call(&mut socket, "commands.catalog", json!({})).await;
+    let names = &catalog["result"]["canon"];
+    for missing in [
+        "/occupied",
+        "/queue",
+        "/scan-notes",
+        "/unknown",
+        "/loop",
+        "/short",
+        "/q",
+    ] {
+        assert!(names.get(missing).is_none(), "{missing}: {names}");
+    }
+    assert_eq!(names["/chain"], "/chain");
+    assert_eq!(names["/Édit"], "/Édit");
+    let completion = call(&mut socket, "complete.slash", json!({"text":"/É"})).await;
+    assert_eq!(completion["result"]["items"][0]["text"], "/Édit");
+    for name in ["occupied", "queue", "scan-notes"] {
+        let reply = call(
+            &mut socket,
+            "command.dispatch",
+            json!({"name": name,"arg":"notes"}),
+        )
+        .await;
+        assert_eq!(error(&reply).0, 4018, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn complete_slash_offers_served_names_and_subcommands() {
+    let (mut socket, _home) = start().await;
+    let complete = |text: Value| json!({"text": text});
+    let names = |reply: &Value| -> Vec<String> {
+        reply["result"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["text"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    let reply = call(&mut socket, "complete.slash", complete(json!("/re"))).await;
+    assert_eq!(reply["result"]["replace_from"], 1);
+    assert_eq!(
+        reply["result"]["items"],
+        json!([{"text": "/review-notes", "display": "/review-notes", "meta": "Review the notes"}])
+    );
+    let every = call(&mut socket, "complete.slash", complete(json!("/"))).await;
+    assert_eq!(
+        names(&every),
+        [
+            "/queue",
+            "/review-notes",
+            "/rn",
+            "/skills",
+            "/steer",
+            "/tools",
+            "/version"
+        ]
+    );
+    let queue = call(&mut socket, "complete.slash", complete(json!("/q"))).await;
+    assert_eq!(names(&queue), ["/queue"]);
+    let reply = call(&mut socket, "complete.slash", complete(json!("/SK"))).await;
+    assert_eq!(names(&reply), ["/skills"]);
+
+    // A subcommand replaces only the word being typed, counted in UTF-16 units as the client
+    // slices its input (an ideographic space is 3 bytes but 1 unit).
+    let reply = call(&mut socket, "complete.slash", complete(json!("/skills l"))).await;
+    assert_eq!(names(&reply), ["list"]);
+    assert_eq!(reply["result"]["replace_from"], 8);
+    let reply = call(
+        &mut socket,
+        "complete.slash",
+        complete(json!("/tools\u{3000}")),
+    )
+    .await;
+    assert_eq!(names(&reply), ["list"]);
+    assert_eq!(reply["result"]["replace_from"], 7);
+
+    for text in [
+        "hello",
+        "/version x",
+        "/skills list more",
+        "/nope ",
+        "/skills x\ny",
+    ] {
+        let reply = call(&mut socket, "complete.slash", complete(json!(text))).await;
+        assert_eq!(names(&reply), Vec::<String>::new(), "{text}");
+    }
+    let reply = call(&mut socket, "complete.slash", complete(json!(5))).await;
+    assert_eq!(error(&reply), (4000, "text must be a string"));
 }
