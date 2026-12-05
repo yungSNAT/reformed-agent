@@ -24,6 +24,8 @@ mod upkeep;
 #[allow(dead_code)] // the `worker` subcommand, which runs it, lands next
 mod worker;
 #[cfg(all(test, unix))]
+mod worker_finish_tests;
+#[cfg(all(test, unix))]
 mod worker_git_tests;
 #[cfg(all(test, unix))]
 mod worker_loop_tests;
