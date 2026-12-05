@@ -401,6 +401,14 @@ async fn run_main() {
     let effective_command = match effective_command {
         CliCommand::Chat(mut args) => {
             let stdin = std::io::stdin().lock();
+            let reads_stdin = args.query_file.as_deref().map_or(
+                args.query.as_deref() == Some("-"),
+                |path| path.as_os_str() == "-",
+            );
+            hermes_cli::commands::announce_stdin_prompt(
+                reads_stdin && stdin.is_terminal(),
+                std::io::stderr(),
+            );
             let (result, error_code) = match args.query_file.as_deref() {
                 Some(path) => (
                     hermes_cli::commands::read_chat_query_file(path, stdin).map(Some),

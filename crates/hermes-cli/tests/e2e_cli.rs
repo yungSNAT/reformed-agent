@@ -1367,6 +1367,9 @@ fn e2e_cli_query_file_dispatches_and_reports_input_errors() {
         .code(2);
     assert!(String::from_utf8_lossy(&missing.get_output().stderr)
         .contains("Cannot read --query-file missing.txt"));
+    fs::write(&prompt, b"\xff\xfe/\x00h\x00").unwrap();
+    let utf16 = command().arg("--query-file").arg(&prompt).assert().code(2);
+    assert!(String::from_utf8_lossy(&utf16.get_output().stderr).contains("not UTF-8 text"));
     fs::write(&prompt, b"\xef\xbb\xbf \n").unwrap();
     let blank = command().arg("--query-file").arg(&prompt).assert().code(2);
     assert!(String::from_utf8_lossy(&blank.get_output().stderr).contains("is empty"));
