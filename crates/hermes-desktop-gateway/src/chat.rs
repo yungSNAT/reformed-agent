@@ -1318,18 +1318,7 @@ impl Turn {
         let answered = match content {
             Ok(content) => {
                 messages.push(Message::user(content));
-                match self.prepare(&model, session).await {
-                    Ok((agent, offered, unfinished)) => {
-                        let run = self.answer(&agent, messages, offered, session, streamed);
-                        let answered =
-                            interrupt::unless_stopped(session, &agent.interrupt, run).await;
-                        unfinished.close(|payload| {
-                            self.emit(session, "tool.complete", payload, None);
-                        });
-                        answered
-                    }
-                    Err(error) => Err(error),
-                }
+                self.run_agent(&model, messages, session, streamed).await
             }
             Err(error) => Err(error),
         };
@@ -1397,6 +1386,24 @@ impl Turn {
             reply,
             unsaved.map(|e| format!("The reply was not saved: {e}")),
         ))
+    }
+
+    /// The turn's agent run over `messages` until it ends or the turn is stopped; a call it
+    /// started and never finished is then closed with `tool.complete`.
+    async fn run_agent(
+        &self,
+        model: &str,
+        messages: Vec<Message>,
+        session: &Arc<LiveSession>,
+        streamed: &Arc<Mutex<Streamed>>,
+    ) -> Result<AgentResult, String> {
+        let (agent, offered, unfinished) = self.prepare(model, session).await?;
+        let run = self.answer(&agent, messages, offered, session, streamed);
+        let answered = interrupt::unless_stopped(session, &agent.interrupt, run).await;
+        unfinished.close(|payload| {
+            self.emit(session, "tool.complete", payload, None);
+        });
+        answered
     }
 
     /// The turn's agent, with its tools ([`tools`]), the schemas its model is offered, and the
