@@ -451,7 +451,7 @@ export const opsCommands: SlashCommand[] = [
           ctx.guarded<SkillsReloadResponse>(r => {
             ctx.transcript.page(r.output || 'skills reloaded', 'Reload Skills')
             ctx.gateway
-              .rpc<CommandsCatalogResponse>('commands.catalog', {})
+              .rpc<CommandsCatalogResponse>('commands.catalog', { local_names: ctx.localSlashNames })
               .then(
                 ctx.guarded<CommandsCatalogResponse>(catalog => {
                   if (!catalog?.pairs) {

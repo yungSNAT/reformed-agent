@@ -6,7 +6,7 @@ describe('completionRequestForInput', () => {
   it('routes real slash commands to slash completion', () => {
     expect(completionRequestForInput('/help')).toMatchObject({
       method: 'complete.slash',
-      params: { text: '/help' },
+      params: { local_names: expect.arrayContaining(['help', 'queue', 'q']), text: '/help' },
       replaceFrom: 1
     })
   })

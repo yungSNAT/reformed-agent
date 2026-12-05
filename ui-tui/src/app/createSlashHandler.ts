@@ -1,9 +1,9 @@
-import { parseSlashCommand } from '../domain/slash.js'
+import { gatewayCommandName, parseSlashCommand } from '../domain/slash.js'
 import type { SlashExecResponse } from '../gatewayTypes.js'
 import { asCommandDispatch, rpcErrorMessage } from '../lib/rpc.js'
 
 import type { SlashHandlerContext } from './interfaces.js'
-import { findSlashCommand } from './slash/registry.js'
+import { findSlashCommand, localSlashNames } from './slash/registry.js'
 import type { SlashRunCtx } from './slash/types.js'
 import { getUiState } from './uiStore.js'
 
@@ -35,7 +35,7 @@ export function createSlashHandler(ctx: SlashHandlerContext): (cmd: string) => b
       }
     }
 
-    const runCtx: SlashRunCtx = { ...ctx, flight, guarded, guardedErr, sid, stale, ui }
+    const runCtx: SlashRunCtx = { ...ctx, flight, guarded, guardedErr, localSlashNames, sid, stale, ui }
 
     const found = findSlashCommand(parsed.name)
 
@@ -46,23 +46,23 @@ export function createSlashHandler(ctx: SlashHandlerContext): (cmd: string) => b
     }
 
     if (catalog?.canon) {
-      const needle = `/${parsed.name}`.toLowerCase()
-      const exact = Object.entries(catalog.canon).find(([alias]) => alias.toLowerCase() === needle)?.[1]
+      const needle = `/${parsed.name}`
+      const exact = Object.entries(catalog.canon).find(([alias]) => gatewayCommandName(alias) === needle)?.[1]
 
       if (exact) {
-        if (exact.toLowerCase() !== needle) {
+        if (gatewayCommandName(exact) !== needle) {
           return handler(`${exact}${argTail}`)
         }
       } else {
         const matches = [
           ...new Set(
             Object.entries(catalog.canon)
-              .filter(([alias]) => alias.startsWith(needle))
+              .filter(([alias]) => gatewayCommandName(alias).startsWith(needle))
               .map(([, canon]) => canon)
           )
         ]
 
-        if (matches.length === 1 && matches[0]!.toLowerCase() !== needle) {
+        if (matches.length === 1 && gatewayCommandName(matches[0]!) !== needle) {
           return handler(`${matches[0]}${argTail}`)
         }
 

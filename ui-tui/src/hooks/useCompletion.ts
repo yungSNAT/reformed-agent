@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 
 import type { CompletionItem } from '../app/interfaces.js'
+import { localSlashNames } from '../app/slash/registry.js'
 import { looksLikeSlashCommand } from '../domain/slash.js'
 import type { GatewayClient } from '../gatewayClient.js'
 import type { CompletionResponse } from '../gatewayTypes.js'
@@ -12,7 +13,7 @@ export function completionRequestForInput(
   input: string
 ):
   | { method: 'complete.path'; params: { word: string }; replaceFrom: number }
-  | { method: 'complete.slash'; params: { text: string }; replaceFrom: number }
+  | { method: 'complete.slash'; params: { local_names: string[]; text: string }; replaceFrom: number }
   | null {
   const isSlashCommand = looksLikeSlashCommand(input)
   const pathWord = isSlashCommand ? null : (input.match(TAB_PATH_RE)?.[1] ?? null)
@@ -28,7 +29,7 @@ export function completionRequestForInput(
   }
 
   if (isSlashCommand) {
-    return { method: 'complete.slash', params: { text: input }, replaceFrom: 1 }
+    return { method: 'complete.slash', params: { local_names: localSlashNames, text: input }, replaceFrom: 1 }
   }
 
   return {

@@ -8,7 +8,9 @@
 //! installed skills, `/queue` and `/steer`. A name taken earlier hides a later
 //! command of that name, as it does when the command runs, and a skill the security check blocks
 //! is left out and named in `warning`. The terminal UI's own commands (`/help`, `/details` and the
-//! rest) are the client's to list. Its `/q` shortcut means quit, so the menu spells out `/queue`.
+//! rest) are the client's to list. A client can supply its registry's `local_names` so a
+//! command it intercepts, or an alias that reaches one, is omitted. The terminal's `/q`
+//! shortcut means quit, so the menu spells out `/queue`.
 //!
 //! Every listed name is in `canon`, skills included: the terminal UI expands a unique prefix of a
 //! `canon` name before it sends a command, so a skill left out could be taken for a built-in
@@ -19,7 +21,7 @@ use std::collections::{BTreeMap, HashSet};
 use hermes_tools::skill_commands::installed_skill_slash_command_snapshot;
 use serde_json::{json, Map, Value};
 
-use super::{quick_alias, skill_config, split, string, Chat, RpcError};
+use super::{quick_alias, skill_config, split, string, Chat, RpcError, INVALID_PARAMS};
 
 /// Longer input is not completed: the composer's line is short, and this bounds the work.
 const MAX_TEXT: usize = 4096;
@@ -69,7 +71,23 @@ const SESSION: &[(&str, &str, &str)] = &[
 
 /// Every command this backend serves, in the order a name is resolved, and the skills the
 /// security check blocks.
-fn commands(chat: &Chat) -> (Vec<Command>, Vec<String>) {
+fn commands(
+    chat: &Chat,
+    params: &Map<String, Value>,
+) -> Result<(Vec<Command>, Vec<String>), RpcError> {
+    let mut local_names = HashSet::new();
+    if let Some(names) = params.get("local_names") {
+        let invalid = || {
+            (
+                INVALID_PARAMS,
+                "local_names must be an array of strings".into(),
+            )
+        };
+        for name in names.as_array().ok_or_else(invalid)? {
+            local_names.insert(name.as_str().ok_or_else(invalid)?.to_lowercase());
+        }
+    }
+    let is_local = |name: &str| local_names.contains(&name.trim_start_matches('/').to_lowercase());
     let mut list: Vec<Command> = Vec::new();
     let mut claimed = HashSet::from(["/q".to_string()]);
     for &(name, usage, about, sub) in BACKEND {
@@ -112,6 +130,7 @@ fn commands(chat: &Chat) -> (Vec<Command>, Vec<String>) {
         .blocked
         .into_iter()
         .map(|skill| skill.command)
+        .filter(|name| !is_local(name))
         .collect();
     claimed.extend(blocked.iter().cloned());
     for &(name, usage, about) in SESSION {
@@ -131,9 +150,22 @@ fn commands(chat: &Chat) -> (Vec<Command>, Vec<String>) {
     let quick_commands = aliases.into_iter().filter_map(|(name, target)| {
         let mut next = target;
         let mut seen = HashSet::new();
+        let mut fixed_args = Vec::new();
         loop {
-            let (word, _) = split(next);
+            let (word, arg) = split(next);
+            if is_local(&word) {
+                return None;
+            }
+            if !arg.is_empty() {
+                fixed_args.push(arg);
+            }
             if served.contains(&format!("/{word}")) {
+                // Both listings accept only no arguments or a single literal "list".
+                if matches!(word.as_str(), "skills" | "tools")
+                    && !matches!(fixed_args.as_slice(), [] | ["list"])
+                {
+                    return None;
+                }
                 break;
             }
             if word == "q" || !seen.insert(word.clone()) {
@@ -150,12 +182,13 @@ fn commands(chat: &Chat) -> (Vec<Command>, Vec<String>) {
         })
     });
     list.splice(BACKEND.len()..BACKEND.len(), quick_commands);
-    (list, blocked)
+    list.retain(|command| !is_local(&command.name));
+    Ok((list, blocked))
 }
 
 /// `commands.catalog {}`: `{pairs, categories, canon, sub, skill_count, warning?}`.
-pub(super) fn catalog(chat: &Chat, _params: &Map<String, Value>) -> Result<Value, RpcError> {
-    let (list, blocked) = commands(chat);
+pub(super) fn catalog(chat: &Chat, params: &Map<String, Value>) -> Result<Value, RpcError> {
+    let (list, blocked) = commands(chat, params)?;
     let pair = |command: &Command| json!([command.usage, command.about]);
     let mut categories: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
     for command in &list {
@@ -206,7 +239,7 @@ pub(super) fn complete(chat: &Chat, params: &Map<String, Value>) -> Result<Value
     if text.len() > MAX_TEXT || text.contains(['\n', '\r']) {
         return Ok(none);
     }
-    let (list, _) = commands(chat);
+    let (list, _) = commands(chat, params)?;
     let Some((word, rest)) = line.split_once(char::is_whitespace) else {
         let needle = line.to_ascii_lowercase();
         let mut found: Vec<&Command> = list

@@ -223,6 +223,9 @@ describe('createSlashHandler', () => {
 
     expect(rpc).toHaveBeenCalledWith('skills.reload', {})
     await vi.waitFor(() => {
+      expect(rpc).toHaveBeenCalledWith('commands.catalog', {
+        local_names: expect.arrayContaining(['queue', 'help', 'q'])
+      })
       expect(ctx.transcript.page).toHaveBeenCalledWith('42 skill(s) available', 'Reload Skills')
       expect(ctx.local.setCatalog).toHaveBeenCalledWith(
         expect.objectContaining({ canon: { '/new-skill': '/new-skill' }, pairs: [['/new-skill', 'demo']] })
@@ -506,6 +509,36 @@ describe('createSlashHandler', () => {
 
     expect(createSlashHandler(ctx)('/h')).toBe(true)
     expect(ctx.transcript.panel).toHaveBeenCalledWith(expect.any(String), expect.any(Array))
+  })
+
+  it('dispatches the Unicode spelling advertised by the gateway, including through an alias', async () => {
+    const request = vi.fn((method: string, params: Record<string, unknown>) => {
+      if (method === 'slash.exec') {
+        return Promise.reject(new Error('use command.dispatch'))
+      }
+
+      if (params.name === 'chain') {
+        return Promise.resolve({ type: 'alias', target: 'Édit' })
+      }
+
+      if (params.name === 'Édit') {
+        return Promise.resolve({ type: 'send', message: String(params.arg) })
+      }
+
+      return Promise.reject(new Error('unknown command'))
+    })
+
+    const ctx = buildCtx({
+      gateway: { ...buildGateway(), gw: { ...buildGateway().gw, request } },
+      local: { catalog: { canon: { '/chain': '/chain', '/Édit': '/Édit', '/édit': '/édit' } } }
+    })
+
+    const handle = createSlashHandler(ctx)
+
+    handle('/ÉD first')
+    await vi.waitFor(() => expect(ctx.transcript.send).toHaveBeenCalledWith('first'))
+    handle('/CHAIN second')
+    await vi.waitFor(() => expect(ctx.transcript.send).toHaveBeenCalledWith('second'))
   })
 
   it('lets exact catalog commands win over longer prefix matches', async () => {

@@ -621,6 +621,80 @@ async fn refused_names_and_unresolved_aliases_stay_out_of_the_menu() {
 }
 
 #[tokio::test]
+async fn a_client_registry_filters_the_menu_and_every_hop_to_a_local_command() {
+    let (mut socket, home) = start_config(
+        "quick_commands:\n  help: {type: alias, target: /version}\n  via: {type: alias, target: /help}\n  \
+         chain: {type: alias, target: /via}\n  later: {type: alias, target: /queue}\n  \
+         version: {type: alias, target: /queue}\n  'two words': {type: alias, target: /version}\n",
+    )
+    .await;
+    add_skill(home.path(), "queue", "A sailing queue", "Choose a boat.");
+    let direct = call(&mut socket, "commands.catalog", json!({})).await;
+    assert_eq!(direct["result"]["skill_count"], 2);
+    assert_eq!(direct["result"]["canon"]["/chain"], "/chain");
+    let local = json!(["QuEuE", "help", "skills", "tools", "steer", "q"]);
+    let menu = call(
+        &mut socket,
+        "commands.catalog",
+        json!({"local_names":local}),
+    )
+    .await;
+    let result = &menu["result"];
+    assert_eq!(result["skill_count"], 1);
+    assert_eq!(
+        result["canon"],
+        json!({"/version":"/version", "/review-notes":"/review-notes"})
+    );
+    assert_eq!(result["sub"], json!({}));
+    assert_eq!(result["pairs"].as_array().unwrap().len(), 2);
+    assert_eq!(result["categories"].as_array().unwrap().len(), 1);
+    for prefix in ["/q", "/ch", "/skills l"] {
+        let reply = call(
+            &mut socket,
+            "complete.slash",
+            json!({"local_names": local, "text": prefix}),
+        )
+        .await;
+        assert_eq!(reply["result"]["items"], json!([]));
+    }
+    for invalid in [json!({"local_names":"queue"}), json!({"local_names":[7]})] {
+        let reply = call(&mut socket, "commands.catalog", invalid).await;
+        assert_eq!(error(&reply).0, 4000);
+    }
+}
+
+#[tokio::test]
+async fn quick_aliases_offer_only_fixed_arguments_the_destination_accepts() {
+    let (mut socket, _home) = start_config(
+        "quick_commands:\n  ls: {type: alias, target: '/skills list'}\n  \
+         ls2: {type: alias, target: '/ls'}\n  double: {type: alias, target: '/ls list'}\n  \
+         unsupported: {type: alias, target: '/tools extra'}\n  later: {type: alias, target: '/queue next'}\n  \
+         notes: {type: alias, target: '/review-notes next'}\n",
+    )
+    .await;
+    let id = session(&mut socket).await;
+    let catalog = call(&mut socket, "commands.catalog", json!({})).await;
+    let names = &catalog["result"]["canon"];
+    for name in ["ls", "ls2", "later", "notes"] {
+        let key = format!("/{name}");
+        assert_eq!(names[&key], key);
+    }
+    for (alias, expanded) in [
+        ("double", "skills list list"),
+        ("unsupported", "tools extra"),
+    ] {
+        let reply = call(
+            &mut socket,
+            "slash.exec",
+            json!({"command":expanded, "session_id":id}),
+        )
+        .await;
+        assert_eq!(error(&reply).0, 4018);
+        assert!(names.get(format!("/{alias}")).is_none(), "{names}");
+    }
+}
+
+#[tokio::test]
 async fn complete_slash_offers_served_names_and_subcommands() {
     let (mut socket, _home) = start().await;
     let complete = |text: Value| json!({"text": text});
