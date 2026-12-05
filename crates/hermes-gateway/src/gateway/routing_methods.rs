@@ -14,7 +14,7 @@ impl Gateway {
         let mut current = incoming.clone();
         for drain_depth in 0..32 {
             match self
-                .route_message_once_from_sender(&current, sender)
+                .route_message_once_from_sender(&current, sender, drain_depth > 0)
                 .await?
             {
                 Some(next) => {
@@ -37,6 +37,7 @@ impl Gateway {
         &self,
         incoming: &IncomingMessage,
         sender: IncomingSender,
+        replayed: bool,
     ) -> Result<Option<IncomingMessage>, GatewayError> {
         let access_policy = self.platform_access_policy(&incoming.platform).await;
         let is_slash_command = incoming.text.trim_start().starts_with('/');
@@ -149,6 +150,24 @@ impl Gateway {
                 chat_id = incoming.chat_id,
                 message_id = incoming.message_id.as_deref().unwrap_or_default(),
                 "Duplicate platform message redelivery suppressed"
+            );
+            return Ok(None);
+        }
+
+        // A muted chat drops fresh ordinary messages before any session or agent
+        // work. A follow-up drained from the busy queue was already accepted.
+        if !is_slash_command
+            && !replayed
+            && crate::chat_mute::is_muted(
+                &hermes_config::hermes_home(),
+                &crate::chat_mute::chat_key(&incoming.platform, &incoming.chat_id),
+                crate::chat_mute::now(),
+            )
+        {
+            debug!(
+                platform = incoming.platform,
+                chat_id = incoming.chat_id,
+                "Message dropped: chat is muted"
             );
             return Ok(None);
         }
