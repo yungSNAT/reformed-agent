@@ -104,13 +104,13 @@ fn yaml_flag(value: Option<&serde_yaml::Value>, default: bool) -> bool {
 }
 
 /// Upstream's `_coerce_expires_after`: whole seconds capped at 30 days, `None`
-/// (permanent) for zero, negative and the "never" words, and 2 days for a
-/// value that is not a number. Stricter than upstream: a boolean or NaN gets
-/// the 2-day default (upstream reads `true` as 1 second and fails on NaN).
+/// (permanent) for zero, `false`, negative and the "never" words, and 2 days
+/// for a value that is not a number. Stricter than upstream: `true` or NaN
+/// gets the 2-day default (upstream reads `true` as 1 second and fails on NaN).
 fn xai_storage_expires_after(value: Option<&serde_yaml::Value>) -> Option<u64> {
     use serde_yaml::Value as Yaml;
     let seconds: i128 = match value {
-        None | Some(Yaml::Null) => return None,
+        None | Some(Yaml::Null | Yaml::Bool(false)) => return None,
         Some(Yaml::String(text)) => {
             let text = text.trim().to_lowercase();
             if matches!(
