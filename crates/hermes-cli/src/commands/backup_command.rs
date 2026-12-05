@@ -253,7 +253,7 @@ fn create(home: &Path, label: &str) -> io::Result<String> {
         file_count: files.len(),
         total_size: files.values().sum(),
         files,
-        failed: failed,
+        failed,
     };
     publish(&staging, &root.join(&id), &manifest)?;
     let mut out = format!(

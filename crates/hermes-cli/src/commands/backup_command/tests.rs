@@ -532,7 +532,7 @@ fn a_state_file_that_cannot_be_read_is_named_and_keeps_older_snapshots() {
     }
     write(&home.join("config.yaml"), "model: x\n");
     write(&home.join(".env"), MARKER);
-    fs::set_permissions(home.join(".env"), fs::Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(home.join(".env"), fs::Permissions::from_mode(0o000)).unwrap();
     let out = snapshot(home, &["create"]);
     assert!(out.contains("Could not copy these files: .env"), "{out}");
     assert!(!out.contains(MARKER));
