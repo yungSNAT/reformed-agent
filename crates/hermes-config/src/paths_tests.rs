@@ -289,7 +289,7 @@ fn an_adopted_earlier_home_is_named_with_how_to_move_it() {
         let earlier = user_home.join(EARLIER_HOME_DIR);
         with_data(&earlier);
         let notice = select_home_at_start().unwrap().unwrap();
-        assert!(notice.contains(&own.display().to_string()), "{notice}");
+        assert!(notice.contains(&own.display().to_string()));
         assert_eq!(hermes_home(), earlier);
         assert!(!needs_profile_choice());
         assert_eq!(
