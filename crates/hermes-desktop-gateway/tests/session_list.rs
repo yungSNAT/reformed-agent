@@ -389,13 +389,42 @@ async fn the_preview_is_never_an_inactive_message() {
     assert_eq!(page["sessions"][0]["preview"], "KEPT-TEXT");
 }
 
+/// A conversation compressed twice holds 2 archive rows that copy its title, platform and start;
+/// it is one entry, and that entry resumes the live turns, not the replaced ones.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_compressed_conversation_is_one_entry_that_resumes_its_live_turns() {
+    let (mut client, home) = start().await;
+    let old = vec![hermes_core::Message::user("OLD-TURN")];
+    SessionPersistence::new(home.path())
+        .persist_session_after_compression(
+            "live",
+            &[old.clone(), old],
+            &[hermes_core::Message::user("NEW-TURN")],
+            None,
+            Some("desktop"),
+            None,
+        )
+        .unwrap();
+    let page = result(&mut client, json!({})).await;
+    assert_eq!(ids(&page), ["live"]);
+    let resumed = client
+        .call(8, "session.resume", json!({"session_id": "live"}))
+        .await;
+    assert_eq!(
+        resumed["result"]["messages"][0]["text"], "NEW-TURN",
+        "{resumed}"
+    );
+    assert_eq!(resumed["result"]["message_count"], 1, "{resumed}");
+}
+
 /// Another platform's first message is another person's text: escape, bell and direction
-/// overrides go from it as they go from a title, and a line break is a space.
+/// overrides go from it as they go from a title, and a line break, a line separator or a
+/// paragraph separator is a space.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_preview_drops_control_and_direction_characters_as_a_title_does() {
     let (mut client, home) = start().await;
     let body = hermes_core::Message::user(
-        "\u{1b}[31mRED\u{1b}[0m \u{7}bell \u{202e}rtl\u{200b}\nnext\u{2028}line",
+        "\u{1b}[31mRED\u{1b}[0m \u{7}bell \u{202e}rtl\u{200b}\nnext\u{2028}line\u{2029}end",
     );
     SessionPersistence::new(home.path())
         .persist_session("controls", &[body], None, Some("cli"), None, None)
@@ -403,7 +432,7 @@ async fn the_preview_drops_control_and_direction_characters_as_a_title_does() {
     let page = result(&mut client, json!({})).await;
     assert_eq!(
         page["sessions"][0]["preview"],
-        "[31mRED[0m bell rtl nextline"
+        "[31mRED[0m bell rtl next line end"
     );
 }
 

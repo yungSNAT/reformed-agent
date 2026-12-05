@@ -43,8 +43,65 @@ fn a_page_is_newest_first_without_tool_runs_and_names_where_the_next_starts() {
     assert!(all.sessions.is_empty() && all.next_offset.is_none());
 }
 
+/// Each compression stores the replaced turns as a row ended by compression that copies the
+/// session's platform, title and start; the conversation is still one entry, the live one.
 #[test]
-fn no_database_and_no_table_are_empty_pages_and_make_nothing() {
+fn a_compressed_session_is_listed_once_as_its_live_conversation() {
+    let home = tempfile::tempdir().unwrap();
+    let store = SessionPersistence::new(home.path());
+    let old = vec![hermes_core::Message::user("OLD-TURN")];
+    store
+        .persist_session_after_compression(
+            "live",
+            &[old.clone(), old],
+            &[hermes_core::Message::user("NEW-TURN")],
+            None,
+            Some("desktop"),
+            None,
+        )
+        .unwrap();
+    let page = store.list_session_page(5, 0).unwrap();
+    assert_eq!(ids(&page), ["live"]);
+    assert_eq!(page.sessions[0].preview, "NEW-TURN");
+    assert_eq!(page.next_offset, None);
+}
+
+/// Paging is by offset, as documented: a session started between 2 page reads repeats the last
+/// entry of the first page, and one deleted between them skips an entry.
+#[test]
+fn offsets_drift_when_sessions_are_added_or_deleted_between_pages() {
+    let home = tempfile::tempdir().unwrap();
+    let store = SessionPersistence::new(home.path());
+    store
+        .persist_session("seed", &[], None, None, None, None)
+        .unwrap();
+    rusqlite::Connection::open(store.db_path())
+        .unwrap()
+        .execute("DELETE FROM sessions", [])
+        .unwrap();
+    for (id, second) in [("a", 1), ("b", 2), ("c", 3), ("d", 4)] {
+        insert(
+            &store,
+            id,
+            Some("cli"),
+            &format!("2030-12-01T10:00:0{second}+00:00"),
+            1,
+        );
+    }
+    assert_eq!(ids(&store.list_session_page(2, 0).unwrap()), ["d", "c"]);
+    insert(&store, "e", Some("cli"), "2030-12-01T10:00:05+00:00", 1);
+    assert_eq!(ids(&store.list_session_page(2, 2).unwrap()), ["c", "b"]);
+
+    assert_eq!(ids(&store.list_session_page(2, 0).unwrap()), ["e", "d"]);
+    rusqlite::Connection::open(store.db_path())
+        .unwrap()
+        .execute("DELETE FROM sessions WHERE id = 'e'", [])
+        .unwrap();
+    assert_eq!(ids(&store.list_session_page(2, 2).unwrap()), ["b", "a"]);
+}
+
+#[test]
+fn no_database_is_an_empty_page_and_makes_none_and_no_table_is_an_empty_page() {
     let home = tempfile::tempdir().unwrap();
     let store = SessionPersistence::new(home.path());
     let empty = store.list_session_page(5, 0).unwrap();

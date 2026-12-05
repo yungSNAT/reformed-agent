@@ -8,13 +8,18 @@
 //!
 //! `preview` is message text: the start of the session's first user message (at most 120
 //! characters; control characters and zero-width or direction-override ones dropped, as a
-//! title's are; white space collapsed), the one place a message leaves through this method.
+//! title's are; line and paragraph separators and white space collapsed to one space), the one
+//! place a message leaves through this method.
+//!
+//! A compressed conversation is one entry, its live session: the rows that hold the turns a
+//! compression replaced are not listed, as upstream lists a compression chain once.
 //!
 //! Who may list: every connection that passed the gateway's credential and `Origin` checks, the
 //! same as for the other session methods, wherever its client is (this machine, a Webapp
 //! browser or a remote one); there is no per-origin rule. A client can therefore list the id,
-//! title, source and preview of every session in the served home except tool runs, those of
-//! other platforms included, where before it needed a session's id to read anything of it.
+//! title, source and preview of every session in the served home whose id this gateway can
+//! open (a messaging conversation's `platform:chat` key is not such an id), tool runs aside,
+//! where before it needed a session's id to read anything of it.
 //!
 //! Differences from upstream at `ae2a81cc`, whose `limit` defaults to 20: a `limit` above 200
 //! is clamped to 200 (the picker asks for 200) and a `limit` or `offset` that is not a count
@@ -30,7 +35,8 @@
 //! counted in `next_offset`; a read that fails is refused (5000), never answered as a shorter
 //! list. The order is the stored start text, so a start time written with another offset than
 //! the store's own writers use (only an import does) can sit well away from its place by
-//! instant, the newest of several even sorting last.
+//! instant, the newest of several even sorting last. Offsets drift: a session started between 2
+//! page reads repeats the last entry of the earlier page, and one deleted skips an entry.
 
 use std::path::Path;
 
@@ -96,7 +102,8 @@ fn entry(session: SessionListing) -> Option<Value> {
     Some(json!({
         "id": session.id,
         "title": session.title.filter(|title| !title.trim().is_empty()).unwrap_or_default(),
-        "preview": visible_words(&session.preview),
+        // A title drops these as upstream's does; in a message they break a line.
+        "preview": visible_words(&session.preview.replace(['\u{2028}', '\u{2029}'], " ")),
         "started_at": started,
         "updated_at": updated,
         "message_count": session.message_count,

@@ -29,12 +29,15 @@ impl SessionPersistence {
     /// `sessions` table for the rows and, for the rows of the page only, the start of each
     /// session's first user message (an index lookup on `session_id`, then the rows of that one
     /// session up to its first user message, never every transcript), so a page costs a sort of
-    /// the session rows and `offset + limit` of them read. Tool-run sessions are left out. A row
-    /// whose fields cannot be decoded is skipped but still counted in `next_offset`, so a page
-    /// can hold fewer than `limit`; a first message that cannot be decoded loses only its
-    /// preview. A read that fails is an error, not a shorter page. A store an older build made
-    /// is brought up to date first, as the other readers do. No database file is an empty page
-    /// and none is created.
+    /// the session rows and `offset + limit` of them read. Tool-run sessions are left out, as
+    /// are the rows that hold the turns a compression replaced (`end_reason = 'compression'`),
+    /// so a compressed conversation is listed once, as its live session. A row whose fields
+    /// cannot be decoded is skipped but still counted in `next_offset`, so a page can hold fewer
+    /// than `limit`; a first message that cannot be decoded loses only its preview. A read that
+    /// fails is an error, not a shorter page. A store an older build made is brought up to date
+    /// first, and a file without the tables gets them, as the other readers do; a store whose
+    /// schema is malformed gets the one-off backup and repair they start. No database file is an
+    /// empty page and none is created.
     pub fn list_session_page(
         &self,
         limit: usize,
@@ -61,6 +64,7 @@ impl SessionPersistence {
                          WHERE m.session_id = p.id AND m.role = 'user' AND m.active = 1
                          ORDER BY m.id LIMIT 1)
                  FROM (SELECT * FROM sessions WHERE COALESCE(platform, '') <> 'tool'
+                         AND COALESCE(end_reason, '') <> 'compression'
                        ORDER BY created_at DESC, id DESC LIMIT ?1 OFFSET ?2) p
                  ORDER BY p.created_at DESC, p.id DESC",
             )
