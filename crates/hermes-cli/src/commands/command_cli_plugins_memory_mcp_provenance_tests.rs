@@ -443,5 +443,8 @@ description: d
     // A record that cannot be read fails `verify` even with no plugin to list.
     fs::remove_dir_all(&plugin_root).unwrap();
     fs::write(home.join("plugin-provenance.json"), "{").unwrap();
-    assert_config_error(plugins("verify", None).await, "the provenance record cannot be read; ");
+    assert_config_error(
+        plugins("verify", None).await,
+        "the provenance record cannot be read; 0 plugin(s) changed or not checkable and 0 missing",
+    );
 }

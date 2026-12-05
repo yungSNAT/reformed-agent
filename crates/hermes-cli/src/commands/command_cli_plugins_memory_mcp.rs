@@ -56,9 +56,8 @@ async fn handle_cli_plugins_with_registry(
                                 hermes_agent::plugin_provenance::PluginState::RecordUnreadable(_)
                             )
                     })
-                    .count()
-                    .max(usize::from(unreadable));
-                if failed + missing.len() > 0 {
+                    .count();
+                if unreadable || failed > 0 || !missing.is_empty() {
                     let record = if unreadable {
                         "the provenance record cannot be read; "
                     } else {
