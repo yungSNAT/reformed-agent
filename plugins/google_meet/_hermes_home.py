@@ -9,7 +9,6 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-
 _DATA_MARKERS = ("config.yaml", "cli-config.yaml", "gateway.json", "state.db", "auth.json", ".env", "profiles")
 """What makes a home hold a user's data, as the agent decides it."""
 
