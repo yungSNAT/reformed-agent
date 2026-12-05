@@ -255,6 +255,20 @@ fn nightly_gate_passes_every_step() {
 }
 
 #[test]
+fn nightly_gate_logs_under_the_agent_home_by_default() {
+    let sandbox = Sandbox::new();
+    let mut cmd = sandbox.command(bin());
+    cmd.args(["run-nightly-elite-gate", "--skip-pull", "--repo-root"])
+        .arg(sandbox.path("repo"));
+    let record = sandbox.record(cmd);
+    assert!(record.starts_with("exit=Some(0)"), "{record}");
+    assert!(sandbox
+        .root
+        .join("home/.reformed-agent/logs/elite-gate/nightly-elite-gate-latest.json")
+        .is_file());
+}
+
+#[test]
 fn nightly_gate_refuses_another_branch() {
     nightly("nightly_branch", &["--skip-pull"], vec![], |s| {
         s.git(&["checkout", "-q", "-b", "feature"]);

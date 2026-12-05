@@ -503,14 +503,12 @@ impl App {
         candidates.push(self.state_root.join("quorum").join("AGENTS.md"));
         // A development binary can use the contract shipped in its own checkout.
         // Packaged installations use the profile file or the explicit override.
-        if let Ok(executable) = std::env::current_exe() {
-            if let Some(root) = executable
+        candidates.extend(std::env::current_exe().ok().and_then(|executable| {
+            executable
                 .ancestors()
                 .find(|dir| dir.join("crates/hermes-cli/Cargo.toml").is_file())
-            {
-                candidates.push(root.join("docs/QUORUM_AGENTS.md"));
-            }
-        }
+                .map(|root| root.join("docs/QUORUM_AGENTS.md"))
+        }));
         for path in candidates {
             let Ok(content) = std::fs::read_to_string(&path) else {
                 continue;

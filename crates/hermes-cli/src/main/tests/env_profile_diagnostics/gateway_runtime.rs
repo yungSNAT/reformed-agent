@@ -423,6 +423,32 @@ async fn register_gateway_adapters_skips_primary_platforms_when_required_credent
 }
 
 #[tokio::test]
+async fn register_gateway_adapters_skips_weixin_without_a_usable_token() {
+    // An account without a token, and a blank token that only the extra token makes look set,
+    // which the adapter then rejects: neither stops the gateway or registers Weixin.
+    let mut without_token = make_platform(true, None);
+    without_token
+        .extra
+        .insert("account_id".to_string(), serde_json::json!("wxid_abc"));
+    let mut blank_token = without_token.clone();
+    blank_token.token = Some("   ".to_string());
+    blank_token
+        .extra
+        .insert("token".to_string(), serde_json::json!("wx-token"));
+    for weixin in [without_token, blank_token] {
+        let mut config = hermes_config::GatewayConfig::default();
+        config.platforms.insert("weixin".to_string(), weixin);
+        let gateway = make_gateway();
+        let mut sidecar_tasks = Vec::new();
+        register_gateway_adapters(&config, gateway.clone(), &mut sidecar_tasks)
+            .await
+            .expect("an unusable Weixin token should be handled gracefully");
+        assert!(gateway.adapter_names().await.is_empty());
+        assert!(sidecar_tasks.is_empty());
+    }
+}
+
+#[tokio::test]
 async fn register_gateway_adapters_registers_qqbot_and_wecom_callback() {
     let mut config = hermes_config::GatewayConfig::default();
 

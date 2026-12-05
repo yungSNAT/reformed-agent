@@ -92,7 +92,10 @@ your existing or new profile, reinstall the service with `reformed gateway insta
 To keep using your existing profile, set `HERMES_HOME` to its directory before
 installing and keep it set when starting the CLI. Both v0.22.0 and the renamed
 release recognise it. The new release also accepts `REFORMED_AGENT_HOME` when
-`HERMES_HOME` is unset. Installing a v0.22.0 archive under the new command name
+`HERMES_HOME` is unset. With neither variable set, if `~/.reformed-agent` does
+not exist and the previous default profile folder does, the CLI and the desktop
+gateway keep using the previous folder and print one line naming both folders;
+nothing is moved. Installing a v0.22.0 archive under the new command name
 retains that version's profile behaviour and welcome screen. The renamed CLI
 asks you to select a home before starting a session or service if its default
 profile has no configuration or session database. Set `HERMES_HOME` to keep your

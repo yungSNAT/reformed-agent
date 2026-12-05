@@ -347,8 +347,8 @@ mod tests {
     #[test]
     fn derived_paths_and_explicit_home() {
         let _guard = crate::managed_gateway::test_lock::lock();
-        let original = std::env::var("HERMES_HOME").ok();
-        let original_ultra = std::env::var("REFORMED_AGENT_HOME").ok();
+        let original = std::env::var_os("HERMES_HOME");
+        let original_ultra = std::env::var_os("REFORMED_AGENT_HOME");
 
         // -- Part 1: derived paths are consistent --
         std::env::set_var("HERMES_HOME", "/tmp/hermes-path-test");
@@ -381,14 +381,14 @@ mod tests {
         );
         std::env::remove_var("REFORMED_AGENT_HOME");
 
-        // Restore
-        match original {
-            Some(v) => std::env::set_var("HERMES_HOME", v),
-            None => std::env::remove_var("HERMES_HOME"),
-        }
-        match original_ultra {
-            Some(v) => std::env::set_var("REFORMED_AGENT_HOME", v),
-            None => std::env::remove_var("REFORMED_AGENT_HOME"),
+        restore_var("HERMES_HOME", original);
+        restore_var("REFORMED_AGENT_HOME", original_ultra);
+    }
+
+    fn restore_var(key: &str, value: Option<std::ffi::OsString>) {
+        match value {
+            Some(value) => std::env::set_var(key, value),
+            None => std::env::remove_var(key),
         }
     }
 
@@ -406,10 +406,7 @@ mod tests {
         std::env::remove_var("REFORMED_AGENT_HOME");
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| body(tmp.path())));
         for (key, value) in saved {
-            match value {
-                Some(value) => std::env::set_var(key, value),
-                None => std::env::remove_var(key),
-            }
+            restore_var(key, value);
         }
         if let Err(panic) = outcome {
             std::panic::resume_unwind(panic);
@@ -603,13 +600,7 @@ mod tests {
         assert_eq!(std::env::var("HERMES_HOME").unwrap(), "relative/home");
 
         std::env::remove_var(ROOT_VAR);
-        match original {
-            Some(v) => std::env::set_var("HERMES_HOME", v),
-            None => std::env::remove_var("HERMES_HOME"),
-        }
-        match original_ultra {
-            Some(v) => std::env::set_var("REFORMED_AGENT_HOME", v),
-            None => std::env::remove_var("REFORMED_AGENT_HOME"),
-        }
+        restore_var("HERMES_HOME", original);
+        restore_var("REFORMED_AGENT_HOME", original_ultra);
     }
 }

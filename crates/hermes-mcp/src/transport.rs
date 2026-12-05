@@ -2188,6 +2188,15 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn only_a_strict_server_starts_in_the_agent_home_by_default() {
+        assert_eq!(
+            sandbox_cwd(McpSandboxProfile::Strict),
+            Some(hermes_config::hermes_home())
+        );
+        assert_eq!(sandbox_cwd(McpSandboxProfile::Balanced), None);
+    }
+
+    #[test]
     fn test_parse_sandbox_profile() {
         for (input, expected, label) in [
             ("strict", McpSandboxProfile::Strict, "strict"),

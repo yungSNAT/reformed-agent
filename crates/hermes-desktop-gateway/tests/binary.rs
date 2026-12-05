@@ -344,24 +344,26 @@ fn an_earlier_default_home_is_served_whilst_the_new_one_is_absent() {
     std::fs::create_dir(&earlier).unwrap();
     std::fs::write(earlier.join("config.yaml"), "model:\n  default: m\n").unwrap();
     let mut child = Command::new(BIN)
-        .args(["--port", "0"])
+        .args(["--port", "0", "--exit-when-stdin-closes"])
         .env(TOKEN_ENV, "0123456789abcdef0123456789abcdef-given")
         .env("HOME", user.path())
         .env("USERPROFILE", user.path())
         .env_remove("HERMES_HOME")
         .env_remove("REFORMED_AGENT_HOME")
         .env_remove("HERMES_MANAGED_DIR")
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let first = BufReader::new(child.stdout.take().unwrap())
-        .lines()
-        .next()
-        .unwrap()
+    let mut first = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut first)
         .unwrap();
-    child.kill().unwrap();
-    child.wait().unwrap();
+    // A clean stop, not a kill, so the run is recorded in full.
+    drop(child.stdin.take());
+    let status = wait_exit(&mut child);
+    assert!(status.is_some_and(|s| s.success()), "{status:?}");
     let mut stderr = String::new();
     child
         .stderr
@@ -375,4 +377,37 @@ fn an_earlier_default_home_is_served_whilst_the_new_one_is_absent() {
     );
     assert!(stderr.contains("Using your existing home"), "{stderr}");
     assert!(!user.path().join(".reformed-agent").exists());
+}
+
+/// A default home linked into upstream Hermes's home is refused before anything is served,
+/// so the gateway cannot write upstream's files.
+#[cfg(unix)]
+#[test]
+fn a_default_home_linked_into_upstreams_is_refused() {
+    let user = tempfile::tempdir().unwrap();
+    let upstream = user.path().join(".hermes");
+    std::fs::create_dir(&upstream).unwrap();
+    std::fs::write(upstream.join("config.yaml"), "model:\n  default: m\n").unwrap();
+    std::os::unix::fs::symlink(&upstream, user.path().join(".reformed-agent")).unwrap();
+    let mut child = Command::new(BIN)
+        .args(["--port", "0"])
+        .env(TOKEN_ENV, "0123456789abcdef0123456789abcdef-given")
+        .env("HOME", user.path())
+        .env_remove("HERMES_HOME")
+        .env_remove("REFORMED_AGENT_HOME")
+        .env_remove("HERMES_MANAGED_DIR")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let status = wait_exit(&mut child);
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert_eq!(status.and_then(|s| s.code()), Some(1), "{stderr}");
+    assert!(stderr.contains("Refusing to start"), "{stderr}");
 }

@@ -230,6 +230,21 @@ fn audit_background_queue_detects_and_repairs_jobs() {
     assert_eq!(parsed3["ok"], true);
     assert_eq!(parsed3["totals"]["stale_running"], 0);
     assert_eq!(parsed3["totals"]["duplicate_active"], 0);
+
+    // Without --home it audits the agent's home.
+    let default_home = Command::new(bin())
+        .args(["audit-background-queue", "--report"])
+        .arg(&report_path)
+        .arg("--json")
+        .current_dir(tmp.path())
+        .env("HERMES_HOME", &home)
+        .env_remove("REFORMED_AGENT_HOME")
+        .output()
+        .unwrap();
+    assert_eq!(default_home.status.code(), Some(0));
+    let parsed4: Value = serde_json::from_slice(&default_home.stdout).unwrap();
+    assert_eq!(parsed4["home"], parsed3["home"]);
+    assert_eq!(parsed4["totals"]["files"], 3);
 }
 
 #[test]

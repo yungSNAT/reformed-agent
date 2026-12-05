@@ -727,8 +727,12 @@ fn uri_to_local_path(uri: &str, state: &UltraFeatureState) -> Option<PathBuf> {
 }
 
 async fn github_resource(kind: &str, spec: &str) -> Result<String, ToolError> {
+    github_resource_at("https://api.github.com", kind, spec).await
+}
+
+async fn github_resource_at(api: &str, kind: &str, spec: &str) -> Result<String, ToolError> {
     let (owner, repo, number) = parse_github_spec(spec)?;
-    let url = format!("https://api.github.com/repos/{owner}/{repo}/{kind}/{number}");
+    let url = format!("{api}/repos/{owner}/{repo}/{kind}/{number}");
     let mut req = reqwest::Client::new()
         .get(url)
         .header("User-Agent", "reformed-agent");
@@ -2917,6 +2921,25 @@ mod tests {
             fs::read_to_string(work.join("notes.md")).unwrap(),
             "work one\n"
         );
+    }
+
+    #[tokio::test]
+    async fn github_resources_are_requested_under_the_agents_name() {
+        use wiremock::matchers::{header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let api = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/repos/owner/repo/pulls/7"))
+            .and(header("User-Agent", "reformed-agent"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("pull request seven"))
+            .mount(&api)
+            .await;
+        let base = api.uri();
+        let read = |spec: &'static str| github_resource_at(&base, "pulls", spec);
+        assert_eq!(read("owner/repo/7").await.unwrap(), "pull request seven");
+        let missing = read("owner/repo/8").await.unwrap_err().to_string();
+        assert!(missing.contains("GitHub returned 404"), "{missing}");
     }
 
     #[tokio::test]

@@ -307,6 +307,23 @@ mod stranded_memory_tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_link_that_cannot_be_checked_locally_is_skipped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cwd = tmp.path().join("project");
+        std::fs::create_dir(&cwd).unwrap();
+        std::os::unix::fs::symlink(r"\\reference.invalid\profile", cwd.join(".reformed-agent"))
+            .unwrap();
+        let home = tmp.path().join("home/.reformed-agent");
+        assert_eq!(stranded_memory_notice(&cwd, &home), None);
+        let earlier = cwd.join(".hermes-previous");
+        std::fs::create_dir(&earlier).unwrap();
+        std::fs::write(earlier.join("mem0.json"), "{}").unwrap();
+        let notice = stranded_memory_notice(&cwd, &home).expect("notice");
+        assert!(notice.contains(&earlier.display().to_string()), "{notice}");
+    }
+
     #[test]
     fn the_stranded_memory_scan_stops_at_the_entry_budget() {
         let tmp = tempfile::tempdir().unwrap();

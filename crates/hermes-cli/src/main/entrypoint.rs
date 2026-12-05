@@ -357,12 +357,8 @@ async fn run_main() {
                         Some(provider.as_str()),
                         oneshot_auth_model_hint.as_deref(),
                     ) {
-                        if !oneshot_oauth_provider_supports_login(&login_provider) {
-                            eprintln!(
-                                "OAuth still invalid for provider '{}'. Run `reformed auth login {}` in a real terminal, then retry.",
-                                login_provider, login_provider
-                            );
-                        } else if !oneshot_login_prompt_available() {
+                        // Every provider that reaches here supports `auth login`.
+                        if !oneshot_login_prompt_available() {
                             eprintln!(
                                 "OAuth still invalid for provider '{}', but this process is not attached to an interactive terminal. Run `reformed auth login {}` in a real terminal, then retry.",
                                 login_provider, login_provider

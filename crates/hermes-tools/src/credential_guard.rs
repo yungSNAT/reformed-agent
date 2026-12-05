@@ -1485,9 +1485,22 @@ mod tests {
     #[test]
     fn historical_profile_link_requires_a_local_target() {
         let tmp = tempfile::tempdir().unwrap();
+        let notes = tmp.path().join("notes.txt");
+        let profile = tmp.path().join(".reformed-agent");
+        assert!(!is_write_denied_with_roots(
+            &notes,
+            Some(tmp.path()),
+            Some(&profile)
+        ));
         let link = tmp.path().join(".hermes-previous");
         std::os::unix::fs::symlink(r"\\reference.invalid\profile", link).unwrap();
         assert!(hermes_config::paths::protected_agent_homes(tmp.path()).is_err());
+        // Without a complete list of installations, writes stay closed.
+        assert!(is_write_denied_with_roots(
+            &notes,
+            Some(tmp.path()),
+            Some(&profile)
+        ));
     }
 
     #[test]

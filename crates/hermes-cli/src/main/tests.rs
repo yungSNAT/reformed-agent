@@ -1018,24 +1018,6 @@ mod tests {
     }
 
     #[test]
-    fn oneshot_oauth_login_repair_supports_promptable_providers() {
-        for provider in [
-            "nous",
-            "openai",
-            "openai-codex",
-            "anthropic",
-            "qwen-oauth",
-            "google-gemini-cli",
-        ] {
-            assert!(
-                oneshot_oauth_provider_supports_login(provider),
-                "{provider} should support one-shot login repair"
-            );
-        }
-        assert!(!oneshot_oauth_provider_supports_login("openrouter"));
-    }
-
-    #[test]
     fn infer_oauth_provider_from_error_message_maps_known_hosts() {
         assert_eq!(
             infer_oauth_provider_from_error_message("portal.nousresearch.com unauthorized"),
