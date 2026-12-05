@@ -492,7 +492,10 @@ async fn the_catalog_lists_exactly_what_this_backend_serves() {
     );
     // Only the alias with a target: an exec quick command runs nothing here.
     assert_eq!(rows("Quick commands"), ["/rn"]);
-    assert_eq!(rows("Session"), ["/queue <prompt>", "/steer <prompt>"]);
+    assert_eq!(
+        rows("Session"),
+        ["/queue <prompt>", "/q <prompt>", "/steer <prompt>"]
+    );
 
     // Skills are counted and listed for completion, outside the categories.
     assert_eq!(catalog["skill_count"], 1);
@@ -508,6 +511,7 @@ async fn the_catalog_lists_exactly_what_this_backend_serves() {
     assert_eq!(
         canon(&catalog),
         owned(&[
+            ("/q", "/q"),
             ("/queue", "/queue"),
             ("/review-notes", "/review-notes"),
             ("/rn", "/rn"),
@@ -559,9 +563,11 @@ async fn a_name_taken_earlier_hides_the_later_command_as_dispatch_does() {
     .await;
     assert_eq!(error(&direct).0, 4018);
     let completion = call(&mut socket, "complete.slash", json!({"text":"/q"})).await;
-    assert_eq!(completion["result"]["items"], json!([]));
+    let items = completion["result"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["text"], "/q");
 
-    // The menu offers the winning skill at /queue. The terminal reserves /q for quit.
+    // A skill wins at /queue. A direct client can still queue through /q.
     add_skill(home.path(), "version", "Not reachable", "Say a version.");
     add_skill(home.path(), "queue", "Queue things", "Make a queue.");
     let catalog = call(&mut socket, "commands.catalog", json!({})).await["result"].clone();
@@ -569,7 +575,7 @@ async fn a_name_taken_earlier_hides_the_later_command_as_dispatch_does() {
     assert!(pairs.contains(&json!(["/version", "Show the backend's version"])));
     assert!(!pairs.contains(&json!(["/version", "Not reachable"])));
     assert!(pairs.contains(&json!(["/queue", "Queue things"])));
-    assert!(catalog["canon"].get("/q").is_none());
+    assert_eq!(catalog["canon"]["/q"], "/q");
     let direct = call(
         &mut socket,
         "command.dispatch",
@@ -594,18 +600,12 @@ async fn refused_names_and_unresolved_aliases_stay_out_of_the_menu() {
     }
     let catalog = call(&mut socket, "commands.catalog", json!({})).await;
     let names = &catalog["result"]["canon"];
-    for missing in [
-        "/occupied",
-        "/queue",
-        "/scan-notes",
-        "/unknown",
-        "/loop",
-        "/short",
-        "/q",
-    ] {
+    for missing in ["/occupied", "/queue", "/scan-notes", "/unknown", "/loop"] {
         assert!(names.get(missing).is_none(), "{missing}: {names}");
     }
     assert_eq!(names["/chain"], "/chain");
+    assert_eq!(names["/short"], "/short");
+    assert_eq!(names["/q"], "/q");
     assert_eq!(names["/Édit"], "/Édit");
     let completion = call(&mut socket, "complete.slash", json!({"text":"/É"})).await;
     assert_eq!(completion["result"]["items"][0]["text"], "/Édit");
@@ -669,7 +669,8 @@ async fn quick_aliases_offer_only_fixed_arguments_the_destination_accepts() {
         "quick_commands:\n  ls: {type: alias, target: '/skills list'}\n  \
          ls2: {type: alias, target: '/ls'}\n  double: {type: alias, target: '/ls list'}\n  \
          unsupported: {type: alias, target: '/tools extra'}\n  later: {type: alias, target: '/queue next'}\n  \
-         notes: {type: alias, target: '/review-notes next'}\n",
+         notes: {type: alias, target: '/review-notes next'}\n  \
+         fixed: {type: alias, target: '/version extra'}\n  via: {type: alias, target: '/fixed'}\n",
     )
     .await;
     let id = session(&mut socket).await;
@@ -679,6 +680,8 @@ async fn quick_aliases_offer_only_fixed_arguments_the_destination_accepts() {
         let key = format!("/{name}");
         assert_eq!(names[&key], key);
     }
+    assert!(names.get("/fixed").is_none());
+    assert!(names.get("/via").is_none());
     for (alias, expanded) in [
         ("double", "skills list list"),
         ("unsupported", "tools extra"),
@@ -717,6 +720,7 @@ async fn complete_slash_offers_served_names_and_subcommands() {
     assert_eq!(
         names(&every),
         [
+            "/q",
             "/queue",
             "/review-notes",
             "/rn",
@@ -727,7 +731,7 @@ async fn complete_slash_offers_served_names_and_subcommands() {
         ]
     );
     let queue = call(&mut socket, "complete.slash", complete(json!("/q"))).await;
-    assert_eq!(names(&queue), ["/queue"]);
+    assert_eq!(names(&queue), ["/q", "/queue"]);
     let reply = call(&mut socket, "complete.slash", complete(json!("/SK"))).await;
     assert_eq!(names(&reply), ["/skills"]);
 

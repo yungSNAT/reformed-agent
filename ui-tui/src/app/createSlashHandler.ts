@@ -3,7 +3,7 @@ import type { SlashExecResponse } from '../gatewayTypes.js'
 import { asCommandDispatch, rpcErrorMessage } from '../lib/rpc.js'
 
 import type { SlashHandlerContext } from './interfaces.js'
-import { findSlashCommand, localSlashNames } from './slash/registry.js'
+import { findSlashCommand, localSlashHelp, localSlashNames } from './slash/registry.js'
 import type { SlashRunCtx } from './slash/types.js'
 import { getUiState } from './uiStore.js'
 
@@ -35,7 +35,7 @@ export function createSlashHandler(ctx: SlashHandlerContext): (cmd: string) => b
       }
     }
 
-    const runCtx: SlashRunCtx = { ...ctx, flight, guarded, guardedErr, localSlashNames, sid, stale, ui }
+    const runCtx: SlashRunCtx = { ...ctx, flight, guarded, guardedErr, localSlashHelp, localSlashNames, sid, stale, ui }
 
     const found = findSlashCommand(parsed.name)
 

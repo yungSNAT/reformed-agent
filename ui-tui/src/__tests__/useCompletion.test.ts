@@ -1,8 +1,20 @@
 import { describe, expect, it } from 'vitest'
 
+import { withLocalSlashCompletions } from '../app/slash/registry.js'
 import { completionRequestForInput } from '../hooks/useCompletion.js'
 
 describe('completionRequestForInput', () => {
+  it('offers local aliases beside remote matches and keeps subcommand replacement intact', () => {
+    const cloud = { text: '/example', display: '/example', meta: 'Remote example' }
+    const collision = { text: '/exit', display: 'Exit', meta: 'Old gateway entry' }
+    const items = withLocalSlashCompletions('/EX', [collision, cloud])
+
+    expect(items.map(item => item.text)).toEqual(['/exit', '/example'])
+    expect(items[0]?.meta).toBe('exit hermes')
+    expect(withLocalSlashCompletions('/q', []).map(item => item.text)).toEqual(expect.arrayContaining(['/q', '/quit', '/queue']))
+    expect(withLocalSlashCompletions('/skills l', [cloud])).toEqual([cloud])
+  })
+
   it('routes real slash commands to slash completion', () => {
     expect(completionRequestForInput('/help')).toMatchObject({
       method: 'complete.slash',

@@ -34,6 +34,23 @@ describe('createSlashHandler', () => {
     expect(ctx.gateway.gw.request).not.toHaveBeenCalled()
   })
 
+  it('shows terminal commands and aliases once in help alongside remote commands', () => {
+    const ctx = buildCtx({ local: { ...buildLocal(), catalog: {
+      canon: {}, categories: [
+        { name: 'Backend', pairs: [['/quit', 'remote meaning'], ['/version', 'Version']] },
+        { name: 'Old shortcuts', pairs: [['/q', 'Queue']] }
+      ], pairs: [], skillCount: 0, sub: {}
+    } as any } })
+
+    createSlashHandler(ctx)('/help')
+    const sections = ctx.transcript.panel.mock.calls[0]![1] as Array<{ title: string; rows?: [string, string][] }>
+    const rows = sections.find(section => section.title === 'TUI')!.rows!
+
+    expect(rows.map(([name]) => name)).toEqual(expect.arrayContaining(['/quit, /exit, /q', '/status', '/reload-skills, /reload_skills']))
+    expect(sections.find(section => section.title === 'Backend')?.rows).toEqual([['/version', 'Version']])
+    expect(sections.some(section => section.title === 'Old shortcuts')).toBe(false)
+  })
+
   it('routes /status to live session.status instead of slash worker', async () => {
     patchUiState({ sid: 'sid-abc' })
     const rpc = vi.fn(() => Promise.resolve({ output: 'Hermes TUI Status' }))

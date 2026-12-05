@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 
 import type { CompletionItem } from '../app/interfaces.js'
-import { localSlashNames } from '../app/slash/registry.js'
+import { localSlashNames, withLocalSlashCompletions } from '../app/slash/registry.js'
 import { looksLikeSlashCommand } from '../domain/slash.js'
 import type { GatewayClient } from '../gatewayClient.js'
 import type { CompletionResponse } from '../gatewayTypes.js'
@@ -85,7 +85,8 @@ export function useCompletion(input: string, blocked: boolean, gw: GatewayClient
 
           const r = asRpcResult<CompletionResponse>(raw)
 
-          setCompletions(r?.items ?? [])
+          const items = r?.items ?? []
+          setCompletions(request.method === 'complete.slash' ? withLocalSlashCompletions(input, items) : items)
           setCompIdx(0)
           setCompReplace(request.method === 'complete.slash' ? (r?.replace_from ?? 1) : request.replaceFrom)
         })
@@ -94,13 +95,13 @@ export function useCompletion(input: string, blocked: boolean, gw: GatewayClient
             return
           }
 
-          setCompletions([
-            {
-              text: '',
-              display: 'completion unavailable',
-              meta: e instanceof Error && e.message ? e.message : 'unavailable'
-            }
-          ])
+          const items = [{
+            text: '',
+            display: 'completion unavailable',
+            meta: e instanceof Error && e.message ? e.message : 'unavailable'
+          }]
+
+          setCompletions(request.method === 'complete.slash' ? withLocalSlashCompletions(input, items) : items)
           setCompIdx(0)
           setCompReplace(request.replaceFrom)
         })

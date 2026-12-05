@@ -5,12 +5,12 @@
 //! CLI, and `slash.exec` here refuses those. So the catalogue lists exactly what this gateway
 //! serves, in the order a name is resolved when it runs: `slash.exec`'s own commands (`/skills`,
 //! `/tools`, `/version`), then `command.dispatch`'s quick commands (aliases with a target only),
-//! installed skills, `/queue` and `/steer`. A name taken earlier hides a later
+//! installed skills, `/queue`, `/q` and `/steer`. A name taken earlier hides a later
 //! command of that name, as it does when the command runs, and a skill the security check blocks
 //! is left out and named in `warning`. The terminal UI's own commands (`/help`, `/details` and the
 //! rest) are the client's to list. A client can supply its registry's `local_names` so a
-//! command it intercepts, or an alias that reaches one, is omitted. The terminal's `/q`
-//! shortcut means quit, so the menu spells out `/queue`.
+//! command it intercepts, or an alias that reaches one, is omitted. The terminal handles
+//! `/q` as quit. A direct gateway client can use it for queue when the name is free.
 //!
 //! Every listed name is in `canon`, skills included: the terminal UI expands a unique prefix of a
 //! `canon` name before it sends a command, so a skill left out could be taken for a built-in
@@ -63,6 +63,11 @@ const SESSION: &[(&str, &str, &str)] = &[
         "Send a prompt that waits behind the running turn",
     ),
     (
+        "/q",
+        "/q <prompt>",
+        "Send a prompt that waits behind the running turn",
+    ),
+    (
         "/steer",
         "/steer <prompt>",
         "Send text as the next prompt; turns here cannot be steered",
@@ -89,7 +94,7 @@ fn commands(
     }
     let is_local = |name: &str| local_names.contains(&name.trim_start_matches('/').to_lowercase());
     let mut list: Vec<Command> = Vec::new();
-    let mut claimed = HashSet::from(["/q".to_string()]);
+    let mut claimed = HashSet::new();
     for &(name, usage, about, sub) in BACKEND {
         claimed.insert(name.to_string());
         list.push(Command {
@@ -161,14 +166,17 @@ fn commands(
             }
             if served.contains(&format!("/{word}")) {
                 // Both listings accept only no arguments or a single literal "list".
-                if matches!(word.as_str(), "skills" | "tools")
-                    && !matches!(fixed_args.as_slice(), [] | ["list"])
-                {
+                let accepts_args = match word.as_str() {
+                    "skills" | "tools" => matches!(fixed_args.as_slice(), [] | ["list"]),
+                    "version" => fixed_args.is_empty(),
+                    _ => true,
+                };
+                if !accepts_args {
                     return None;
                 }
                 break;
             }
-            if word == "q" || !seen.insert(word.clone()) {
+            if !seen.insert(word.clone()) {
                 return None;
             }
             next = quick_alias(chat.config.quick_commands.get(&word)?)?;
