@@ -12,6 +12,7 @@ mod cargo_surface_gates;
 mod chaos_harness;
 mod coverage_audit;
 mod coverage_tests;
+mod crate_layers;
 mod dashboard;
 mod decimal_limit;
 mod deep_problem_solving;
@@ -37,6 +38,7 @@ mod redteam_gate;
 mod release_readiness;
 mod release_secret_scan;
 mod report_io;
+mod rust_only_gate;
 mod rustsec_patches;
 mod script_helpers;
 mod security_release_gate;
@@ -106,6 +108,12 @@ enum Command {
     WorkstreamStatus(workstream_status::WorkstreamStatusArgs),
     /// Verify the required fork behaviour contracts by executing their exact Rust tests.
     CheckForkCarry(fork_carry::ForkCarryArgs),
+    /// Fail when the tree tracks non-Rust source or another ecosystem's manifest.
+    #[command(name = "check-rust-only")]
+    RustOnly(rust_only_gate::RustOnlyArgs),
+    /// Fail when a workspace crate depends on one in the same or a higher layer.
+    #[command(name = "check-crate-layers")]
+    CrateLayers(crate_layers::CrateLayersArgs),
     /// Generate the upstream missing patch queue.
     #[command(
         name = "generate-upstream-patch-queue",
@@ -253,6 +261,8 @@ fn main() {
         Command::SharedDiffBacklog(args) => shared_diff_backlog::run(args),
         Command::WorkstreamStatus(args) => workstream_status::run(args),
         Command::CheckForkCarry(args) => fork_carry::run(args),
+        Command::RustOnly(args) => rust_only_gate::run(args),
+        Command::CrateLayers(args) => crate_layers::run(args),
         Command::UpstreamQueue(args) => upstream_queue::run(args),
         Command::GlobalProof(args) => global_proof::run(args),
         Command::ReleaseReadiness(args) => release_readiness::run(args),
