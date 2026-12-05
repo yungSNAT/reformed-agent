@@ -156,19 +156,16 @@ impl Gateway {
 
         // A muted chat drops fresh ordinary messages before any session or agent
         // work. A follow-up drained from the busy queue was already accepted.
+        let mute_key = crate::chat_mute::chat_key(&incoming.platform, &incoming.chat_id);
         if !is_slash_command
             && !replayed
             && crate::chat_mute::is_muted(
                 &hermes_config::hermes_home(),
-                &crate::chat_mute::chat_key(&incoming.platform, &incoming.chat_id),
+                &mute_key,
                 crate::chat_mute::now(),
             )
         {
-            debug!(
-                platform = incoming.platform,
-                chat_id = incoming.chat_id,
-                "Message dropped: chat is muted"
-            );
+            debug!(chat = %mute_key, "Message dropped: chat is muted");
             return Ok(None);
         }
 

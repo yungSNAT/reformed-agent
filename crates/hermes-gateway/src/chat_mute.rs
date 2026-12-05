@@ -87,10 +87,7 @@ pub fn is_muted(home: &Path, key: &str, at: f64) -> bool {
 fn write(home: &Path, key: &str, rows: Vec<Interval>, now: f64) -> std::io::Result<()> {
     let path = store_path(home);
     let old = read(home).unwrap_or_else(|| {
-        tracing::warn!(
-            path = %path.display(),
-            "Chat mute store could not be read; rewriting it without its earlier mutes"
-        );
+        tracing::warn!(path = %path.display(), "Unreadable chat mute store replaced");
         Map::new()
     });
     let mut store = Map::new();
@@ -320,11 +317,11 @@ mod tests {
         let ignored = std::fs::write(home.join("probe"), "").is_ok();
         let reply = handle_mute(home, "a:1", "", 1.0);
         std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o755)).unwrap();
-        if ignored {
-            return;
-        }
         // Reported, not left looking lifted.
-        assert!(reply.starts_with("❌ Could not save the mute"), "{reply}");
-        assert!(is_muted(home, "a:1", 1.0));
+        assert!(
+            ignored || reply.starts_with("❌ Could not save the mute"),
+            "{reply}"
+        );
+        assert!(ignored || is_muted(home, "a:1", 1.0));
     }
 }
