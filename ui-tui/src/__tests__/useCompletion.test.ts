@@ -1,7 +1,7 @@
 import { PassThrough } from 'stream'
 
 import { renderSync } from '@hermes/ink'
-import React from 'react'
+import React, { useEffect } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 
 import type { CompletionItem } from '../app/interfaces.js'
@@ -11,17 +11,27 @@ import { completionRequestForInput, useCompletion } from '../hooks/useCompletion
 
 /** The rows `useCompletion` settles on for `input` when the gateway answers with `request`. */
 async function completionsFor(input: string, request: () => Promise<unknown>) {
-  let rows: CompletionItem[] = []
   const gw = { request: vi.fn(request) } as unknown as GatewayClient
 
+  let settle: (rows: CompletionItem[]) => void = () => {}
+  const settled = new Promise<CompletionItem[]>(resolve => (settle = resolve))
+
   const Probe = () => {
-    rows = useCompletion(input, false, gw).completions
+    const { completions } = useCompletion(input, false, gw)
+
+    useEffect(() => {
+      if (completions.length) {
+        settle(completions)
+      }
+    }, [completions])
 
     return null
   }
 
   const [stdout, stdin, stderr] = [new PassThrough(), new PassThrough(), new PassThrough()]
+
   Object.assign(stdout, { columns: 80, isTTY: false, rows: 24 })
+
   const instance = renderSync(React.createElement(Probe), {
     patchConsole: false,
     stderr: stderr as unknown as NodeJS.WriteStream,
@@ -29,7 +39,8 @@ async function completionsFor(input: string, request: () => Promise<unknown>) {
     stdout: stdout as unknown as NodeJS.WriteStream
   })
 
-  await vi.waitFor(() => expect(rows.length).toBeGreaterThan(0))
+  const rows = await settled
+
   instance.unmount()
   instance.cleanup()
 
@@ -37,6 +48,21 @@ async function completionsFor(input: string, request: () => Promise<unknown>) {
 }
 
 describe('useCompletion', () => {
+  it('passes path rows through untouched, and shows only the notice when path completion fails', async () => {
+    const file = { display: './file.md', meta: '', text: './file.md' }
+
+    expect(await completionsFor('read ./fi', () => Promise.resolve({ items: [file] }))).toEqual([file])
+    expect(await completionsFor('read ./fi', () => Promise.reject('down'))).toEqual([
+      { display: 'completion unavailable', meta: 'unavailable', text: '' }
+    ])
+  })
+
+  it('offers terminal rows when the gateway answers with no items', async () => {
+    const rows = await completionsFor('/redr', () => Promise.resolve({}))
+
+    expect(rows.map(row => row.text)).toEqual(['/redraw'])
+  })
+
   it('adds terminal rows to the gateway rows, the typed name first', async () => {
     const quick = { display: '/c', meta: 'Alias for /compress', text: '/c' }
     const rows = await completionsFor('/c', () => Promise.resolve({ items: [quick], replace_from: 1 }))

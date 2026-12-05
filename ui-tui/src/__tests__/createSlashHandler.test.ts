@@ -660,6 +660,11 @@ describe('createSlashHandler', () => {
       expect(ctx.gateway.gw.request).toHaveBeenCalledWith('slash.exec', { command: 'redr', session_id: null })
       expect(ctx.transcript.sys).not.toHaveBeenCalledWith('ui redrawn')
     }
+
+    const ctx = buildCtx({ local: { catalog: { canon: {} } } })
+
+    expect(createSlashHandler(ctx)('/zzqx')).toBe(true)
+    expect(ctx.gateway.gw.request).toHaveBeenCalledWith('slash.exec', { command: 'zzqx', session_id: null })
   })
 
   it('falls through to command.dispatch for skill commands and sends the message', async () => {

@@ -508,9 +508,12 @@ async fn the_catalog_lists_exactly_what_this_backend_serves() {
         pairs.contains(&json!(["/rn", "Alias for /review-notes"])),
         "{catalog}"
     );
+    // `/bg`, `/nt` and `/up` are refused by dispatch, so they are names but not listed.
     assert_eq!(
         canon(&catalog),
         owned(&[
+            ("/bg", "/bg"),
+            ("/nt", "/nt"),
             ("/q", "/q"),
             ("/queue", "/queue"),
             ("/review-notes", "/review-notes"),
@@ -518,9 +521,13 @@ async fn the_catalog_lists_exactly_what_this_backend_serves() {
             ("/skills", "/skills"),
             ("/steer", "/steer"),
             ("/tools", "/tools"),
+            ("/up", "/up"),
             ("/version", "/version"),
         ])
     );
+    assert!(!pairs
+        .iter()
+        .any(|pair| ["/bg", "/nt", "/up"].contains(&pair[0].as_str().unwrap())));
     assert_eq!(
         catalog["sub"],
         json!({"/skills": ["list"], "/tools": ["list"]})
@@ -774,8 +781,18 @@ async fn quick_aliases_offer_only_fixed_arguments_the_destination_accepts() {
         let key = format!("/{name}");
         assert_eq!(names[&key], key);
     }
-    assert!(names.get("/fixed").is_none());
-    assert!(names.get("/via").is_none());
+    let listed = |name: &str| {
+        catalog["result"]["pairs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|pair| pair[0] == name)
+    };
+    // Not offered, but names the terminal sends as typed.
+    for name in ["/fixed", "/via", "/double", "/unsupported"] {
+        assert_eq!(names[name], name);
+        assert!(!listed(name), "{name}");
+    }
     for (alias, expanded) in [
         ("double", "skills list list"),
         ("unsupported", "tools extra"),
@@ -786,8 +803,7 @@ async fn quick_aliases_offer_only_fixed_arguments_the_destination_accepts() {
             json!({"command":expanded, "session_id":id}),
         )
         .await;
-        assert_eq!(error(&reply).0, 4018);
-        assert!(names.get(format!("/{alias}")).is_none(), "{names}");
+        assert_eq!(error(&reply).0, 4018, "{alias}");
     }
 }
 

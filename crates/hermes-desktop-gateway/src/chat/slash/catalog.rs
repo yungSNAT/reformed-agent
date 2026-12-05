@@ -79,10 +79,10 @@ const SESSION: &[(&str, &str, &str)] = &[
 
 /// Every command this backend serves, in the order a name is resolved; the skills the security
 /// check blocks; and every name dispatch answers but the list leaves out, blocked skills included.
-fn commands(
-    chat: &Chat,
-    params: &Map<String, Value>,
-) -> Result<(Vec<Command>, Vec<String>, Vec<String>), RpcError> {
+type Found = (Vec<Command>, Vec<String>, Vec<String>);
+
+/// What the catalogue holds for this client: see [`Found`].
+fn commands(chat: &Chat, params: &Map<String, Value>) -> Result<Found, RpcError> {
     let mut local_names = HashSet::new();
     if let Some(names) = params.get("local_names") {
         let invalid = || {
