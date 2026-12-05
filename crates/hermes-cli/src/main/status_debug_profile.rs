@@ -1828,9 +1828,18 @@ async fn run_profile(
             let source = resolve_profile_yaml_path(&profiles_dir, &target)
                 .ok_or_else(|| AgentError::Config(format!("Profile '{}' not found", target)))?;
             let out = output.unwrap_or_else(|| format!("{}.profile.yaml", target));
-            tokio::fs::copy(&source, &out).await.map_err(|e| {
-                AgentError::Io(format!("copy {} -> {}: {}", source.display(), out, e))
-            })?;
+            // An existing file at the output path is refused, not overwritten.
+            std::fs::File::open(&source)
+                .and_then(|mut src| {
+                    let mut dst = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&out)?;
+                    std::io::copy(&mut src, &mut dst)
+                })
+                .map_err(|e| {
+                    AgentError::Io(format!("copy {} -> {}: {}", source.display(), out, e))
+                })?;
             println!("Exported profile '{}' to {}", target, out);
         }
         "import" => {
