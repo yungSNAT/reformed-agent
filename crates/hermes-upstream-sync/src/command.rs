@@ -51,6 +51,9 @@ pub struct Tools {
     /// parity tools, which may build them first.
     pub cargo: PathBuf,
     pub cargo_timeout: Duration,
+    /// `bash`, by name from `PATH` unless a path is given; it runs
+    /// `sync-upstream.sh` and the assist hook.
+    pub bash: PathBuf,
 }
 
 impl Tools {
@@ -74,6 +77,7 @@ impl Tools {
             timeout: TIMEOUT,
             cargo: PathBuf::from("cargo"),
             cargo_timeout: CARGO_TIMEOUT,
+            bash: PathBuf::from("bash"),
         }
     }
 }
@@ -141,11 +145,23 @@ pub fn run(
     cwd: &Path,
     timeout: Duration,
 ) -> Result<Output, WorkerError> {
+    run_with_env(program, args, cwd, timeout, &[])
+}
+
+/// [`run`] with `envs` added to the environment the child inherits.
+pub fn run_with_env(
+    program: &Path,
+    args: &[&str],
+    cwd: &Path,
+    timeout: Duration,
+    envs: &[(&str, &str)],
+) -> Result<Output, WorkerError> {
     let name = program.file_name().unwrap_or(program.as_os_str());
     let command = format!("{} {}", name.to_string_lossy(), args.first().unwrap_or(&""));
     let mut process = Command::new(program);
     process
         .args(args)
+        .envs(envs.iter().copied())
         .current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
