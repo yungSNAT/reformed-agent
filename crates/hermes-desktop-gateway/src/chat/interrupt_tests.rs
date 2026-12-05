@@ -383,3 +383,30 @@ async fn an_interrupted_turn_whose_prompt_cannot_be_saved_says_so() {
     let warning = stopped["payload"]["warning"].as_str().unwrap_or_default();
     assert!(warning.contains("was not saved"), "{stopped}");
 }
+
+/// The save error after a stop reaches the warning whole, also when it ends with its own
+/// bracket, as an operating system error does.
+#[test]
+fn a_stopped_turns_warning_keeps_the_save_errors_own_brackets() {
+    let error = format!(
+        "{} (the prompt was not saved: No space left on device (os error 28))",
+        interrupt::STOPPED
+    );
+    let payload = interrupt::stopped(&error, "par").expect("a stopped turn");
+    assert_eq!(payload["status"], "interrupted");
+    assert_eq!(
+        payload["warning"],
+        "the prompt was not saved: No space left on device (os error 28)"
+    );
+    let plain = interrupt::stopped(interrupt::STOPPED, "").expect("a stopped turn");
+    assert!(plain.get("warning").is_none(), "{plain}");
+}
+
+/// Only the stop's own error reads as a stop: another failure whose words happen to begin
+/// the same way stays an error.
+#[test]
+fn a_failure_that_only_begins_like_a_stop_is_not_one() {
+    assert!(interrupt::stopped("interrupted by the provider", "").is_none());
+    assert!(interrupt::stopped("interrupted (provider disconnected)", "").is_none());
+    assert!(interrupt::stopped("interrupted(", "").is_none());
+}

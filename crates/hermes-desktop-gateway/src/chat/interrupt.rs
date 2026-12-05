@@ -51,13 +51,22 @@ pub(super) async fn unless_stopped<T>(
     }
 }
 
-/// The `message.complete` payload of a turn that failed with `error`, when [`STOPPED`] began
-/// it: what streamed, and a warning when the prompt could not be saved.
+/// The `message.complete` payload of a turn that failed with `error`, when the error is
+/// [`STOPPED`] alone or followed by ` (<why the save failed>)`, as `Turn::ask` writes it: what
+/// streamed, and that reason whole as the warning.
 pub(super) fn stopped(error: &str, streamed: &str) -> Option<Value> {
-    let warning = error.strip_prefix(STOPPED)?.trim_matches([' ', '(', ')']);
+    let rest = error.strip_prefix(STOPPED)?;
+    let warning = match rest {
+        "" => None,
+        _ => {
+            let warning = rest.strip_prefix(" (")?.strip_suffix(')')?;
+            warning.strip_prefix("the prompt was not saved: ")?;
+            Some(warning)
+        }
+    };
     let mut payload =
         json!({"text": streamed, "status": "interrupted", "partial": !streamed.is_empty()});
-    if !warning.is_empty() {
+    if let Some(warning) = warning {
         payload["warning"] = warning.into();
     }
     Some(payload)
