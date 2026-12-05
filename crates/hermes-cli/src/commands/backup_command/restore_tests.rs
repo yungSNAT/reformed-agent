@@ -1,0 +1,145 @@
+//! Tests for the home a snapshot command resolves and for what a restore checks first.
+
+use super::tests::{created_id, fake_snapshot, read_row, sqlite_with_row, write, MARKER};
+use super::*;
+use tempfile::tempdir;
+
+#[cfg(unix)]
+#[test]
+fn a_home_reached_through_a_link_is_restored_whole() {
+    let tmp = tempdir().unwrap();
+    let (real, link) = (tmp.path().join("real"), tmp.path().join("link"));
+    write(&real.join("config.yaml"), "model: before\n");
+    drop(sqlite_with_row(&real.join("sessions.db"), "before"));
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let id = created_id(&snapshot(&link, &["create"]));
+    write(&real.join("config.yaml"), "model: after\n");
+    fs::remove_file(real.join("sessions.db")).unwrap();
+
+    assert_eq!(
+        snapshot(&link, &["restore", &id]),
+        format!("Restored 2 files from snapshot {id}.\n{RESTART}")
+    );
+    assert_eq!(
+        fs::read_to_string(real.join("config.yaml")).unwrap(),
+        "model: before\n"
+    );
+    assert_eq!(read_row(&real.join("sessions.db")), "before");
+    // A database the restore had to create is owner-only.
+    let mode = fs::metadata(real.join("sessions.db"))
+        .unwrap()
+        .permissions();
+    assert_eq!(mode.mode() & 0o777, 0o600);
+}
+
+#[test]
+fn a_missing_home_is_not_called_a_link() {
+    let tmp = tempdir().unwrap();
+    let missing = tmp.path().join("absent");
+    for args in [&["list"][..], &["create"], &["prune"], &["restore", "1"]] {
+        assert_eq!(
+            snapshot(&missing, args),
+            format!(
+                "No state snapshots: the home folder {} does not exist.",
+                missing.display()
+            ),
+            "{args:?}"
+        );
+    }
+    assert!(!missing.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_home_that_cannot_be_resolved_says_so() {
+    if unsafe { libc::geteuid() } == 0 {
+        return; // root passes any folder
+    }
+    let tmp = tempdir().unwrap();
+    let home = tmp.path().join("shut/home");
+    fs::create_dir_all(&home).unwrap();
+    fs::set_permissions(tmp.path().join("shut"), fs::Permissions::from_mode(0o000)).unwrap();
+    let out = snapshot(&home, &["list"]);
+    fs::set_permissions(tmp.path().join("shut"), fs::Permissions::from_mode(0o700)).unwrap();
+    let start = format!(
+        "Refused: the home folder {} cannot be resolved (",
+        home.display()
+    );
+    assert!(out.starts_with(&start), "{out}");
+}
+
+#[test]
+fn a_file_where_a_folder_should_be_is_refused_before_writing() {
+    let tmp = tempdir().unwrap();
+    let home = tmp.path();
+    write(&home.join("config.yaml"), "live");
+    write(&home.join("alpha"), "a file");
+    for (id, rel) in [("s", "alpha/kanban/boards.json"), ("t", "auth.json/x")] {
+        write(&home.join("auth.json"), "live");
+        fake_snapshot(home, id, &["config.yaml", rel], "restored");
+        assert_eq!(
+            restore(home, id).unwrap_err(),
+            format!("'{rel}' needs a folder where the home has a file")
+        );
+    }
+    for (live, text) in [
+        ("config.yaml", "live"),
+        ("alpha", "a file"),
+        ("auth.json", "live"),
+    ] {
+        assert_eq!(fs::read_to_string(home.join(live)).unwrap(), text);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn state_that_cannot_be_listed_is_named_and_keeps_older_snapshots() {
+    if unsafe { libc::geteuid() } == 0 {
+        return; // root reads any folder
+    }
+    let tmp = tempdir().unwrap();
+    let home = tmp.path();
+    for n in 0..DEFAULT_KEEP {
+        let id = format!("20000101-0000{n:02}");
+        fake_snapshot(home, &id, &["config.yaml"], "old");
+    }
+    write(&home.join("config.yaml"), "model: x\n");
+    write(&home.join("cron/j1.json"), MARKER);
+    write(&home.join("alpha/kanban/boards.json"), MARKER);
+    let shut = |rel: &str, mode| {
+        fs::set_permissions(home.join(rel), fs::Permissions::from_mode(mode)).unwrap()
+    };
+    shut("cron", 0o000);
+    shut("alpha", 0o000);
+    let out = snapshot(home, &["create"]);
+    shut("cron", 0o700);
+    shut("alpha", 0o700);
+    assert!(
+        out.contains("Could not copy these files: cron, alpha/kanban/boards.json."),
+        "{out}"
+    );
+    assert!(!out.contains(MARKER));
+    assert_eq!(snapshot_ids(&home.join(SNAPSHOTS)).len(), DEFAULT_KEEP + 1);
+}
+
+#[test]
+fn manifest_text_is_printed_without_control_characters() {
+    let tmp = tempdir().unwrap();
+    let home = tmp.path();
+    let escape = "\u{1b}]0;x\u{7}";
+    let dir = fake_snapshot(home, "s", &[], "");
+    let mut edited = Manifest {
+        label: Some(format!("{escape}red")),
+        ..Manifest::default()
+    };
+    edited.files.insert(format!("{escape}.json"), 1);
+    fs::write(dir.join(MANIFEST), serde_json::to_vec(&edited).unwrap()).unwrap();
+
+    let listed = snapshot(home, &["list"]);
+    assert!(listed.ends_with("  ?]0;x?red"), "{listed:?}");
+    let refused = restore(home, "s").unwrap_err();
+    assert_eq!(
+        refused,
+        "'?]0;x?.json' is not a state file a snapshot holds"
+    );
+}

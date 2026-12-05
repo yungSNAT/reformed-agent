@@ -8,7 +8,7 @@ pub(super) fn write(path: &Path, text: &str) {
     fs::write(path, text).unwrap();
 }
 
-fn sqlite_with_row(path: &Path, value: &str) -> Connection {
+pub(super) fn sqlite_with_row(path: &Path, value: &str) -> Connection {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let db = Connection::open(path).unwrap();
     db.execute_batch(
@@ -19,7 +19,7 @@ fn sqlite_with_row(path: &Path, value: &str) -> Connection {
     db
 }
 
-fn read_row(path: &Path) -> String {
+pub(super) fn read_row(path: &Path) -> String {
     Connection::open(path)
         .unwrap()
         .query_row("SELECT v FROM t", [], |row| row.get(0))

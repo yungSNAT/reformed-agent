@@ -568,6 +568,8 @@ fn run_profile(argv: Vec<String>) -> String {
 }
 
 #[cfg(test)]
+mod restore_tests;
+#[cfg(test)]
 mod state_tests;
 #[cfg(test)]
 mod tests;
