@@ -12,7 +12,7 @@ use hermes_desktop_gateway::{
 
 /// Preview: a backend Hermes Desktop can attach to with 'Connect to existing Hermes' and chat
 /// through, with the model and sessions of the Hermes home (HERMES_HOME, else ~/.hermes).
-/// Turns may use the gateway's tools; a command that needs confirmation waits for the user.
+/// Turns may use read-only tools and the terminal, where a command needing confirmation waits.
 /// The token comes from HERMES_DASHBOARD_SESSION_TOKEN; without it one is made and printed.
 /// A supplied token must be random: only its length (at least 32 characters) is checked and
 /// connection attempts are not rate limited, so prefer the generated one.

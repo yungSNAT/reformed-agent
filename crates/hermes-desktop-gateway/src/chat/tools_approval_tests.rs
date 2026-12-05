@@ -42,11 +42,11 @@ const REFUSED: &str = "requires explicit user approval";
 
 #[cfg(unix)]
 /// A file the tests ask to make world-writable, and whether it still is not.
-struct Guarded(std::path::PathBuf);
+pub(super) struct Guarded(std::path::PathBuf);
 
 #[cfg(unix)]
 impl Guarded {
-    fn new(home: &std::path::Path) -> Self {
+    pub(super) fn new(home: &std::path::Path) -> Self {
         let path = home.join("guarded");
         std::fs::write(&path, "").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -54,11 +54,11 @@ impl Guarded {
     }
 
     /// A command that needs confirmation (the default tool policy refuses any `rm` outright).
-    fn command(&self) -> String {
+    pub(super) fn command(&self) -> String {
         format!("chmod 777 {} ", self.0.display())
     }
 
-    fn untouched(&self) -> bool {
+    pub(super) fn untouched(&self) -> bool {
         let mode = std::fs::metadata(&self.0).unwrap().permissions().mode();
         mode & 0o777 == 0o600
     }

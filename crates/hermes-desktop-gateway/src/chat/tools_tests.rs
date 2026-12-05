@@ -1,8 +1,8 @@
-//! Tools in desktop turns (step G4b): a turn offers the gateway's tools, runs a safe command and
-//! reports it with `tool.start` and `tool.complete`, keeps the tools' data in the gateway's home
-//! and refuses browser calls; a stop keeps what the turn's tools already did, ends a running
-//! command, or closes a call that has not finished. Command approval is in
-//! `tools_approval_tests.rs`, which shares this scripted model.
+//! Tools in desktop turns: a turn runs a safe command and reports it with `tool.start` and
+//! `tool.complete`, and keeps the tools' data in the gateway's home; a stop keeps what the turn's
+//! tools already did, ends a running command, or closes a call that has not finished. Command
+//! approval is in `tools_approval_tests.rs` and which tools a turn is offered in
+//! `tools_offered_tests.rs`; both share this scripted model.
 // Elsewhere the scripted model's command helpers go unused.
 #![cfg_attr(not(unix), allow(dead_code))]
 
@@ -23,6 +23,8 @@ use super::*;
 pub(super) enum Reply {
     /// A call to `tool` with these JSON arguments.
     Tool(&'static str, String),
+    /// One reply that calls each of these tools, with these JSON arguments.
+    Batch(Vec<(String, String)>),
     Text(&'static str),
     /// Streams the text, then waits.
     Stall(&'static str),
@@ -55,7 +57,7 @@ impl Model {
     }
 
     /// The tool names request `n` offered.
-    fn offered(&self, n: usize) -> Vec<String> {
+    pub(super) fn offered(&self, n: usize) -> Vec<String> {
         let requests = self.requests.lock().unwrap();
         requests[n]["tools"]
             .as_array()
@@ -79,6 +81,20 @@ fn chunk(delta: Value, finish: Option<&str>) -> String {
     format!("data: {chunk}\n\n")
 }
 
+/// A streamed reply that calls each of `calls`, as name and JSON arguments.
+fn tool_calls(calls: &[(String, String)]) -> String {
+    let calls: Vec<Value> = calls
+        .iter()
+        .enumerate()
+        .map(|(n, (name, arguments))| {
+            json!({"index": n, "id": format!("call_{}", n + 1), "type": "function",
+                "function": {"name": name, "arguments": arguments}})
+        })
+        .collect();
+    let call = json!({ "tool_calls": calls });
+    chunk(call, None) + &chunk(json!({}), Some("tool_calls")) + "data: [DONE]\n\n"
+}
+
 fn answer(mut stream: TcpStream, reply: Reply, requests: Arc<Mutex<Vec<Value>>>) {
     let mut reader = BufReader::new(&stream);
     let (mut line, mut length) = (String::new(), 0);
@@ -96,11 +112,8 @@ fn answer(mut stream: TcpStream, reply: Reply, requests: Arc<Mutex<Vec<Value>>>)
         .push(serde_json::from_slice(&body).unwrap_or(Value::Null));
     let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
     let body = match &reply {
-        Reply::Tool(name, arguments) => {
-            let call = json!({"tool_calls": [{"index": 0, "id": "call_1", "type": "function",
-                "function": {"name": name, "arguments": arguments}}]});
-            chunk(call, None) + &chunk(json!({}), Some("tool_calls")) + "data: [DONE]\n\n"
-        }
+        Reply::Tool(name, arguments) => tool_calls(&[(name.to_string(), arguments.clone())]),
+        Reply::Batch(calls) => tool_calls(calls),
         Reply::Text(text) => {
             chunk(json!({"content": text}), None)
                 + &chunk(json!({}), Some("stop"))
@@ -225,29 +238,6 @@ async fn the_tools_keep_their_data_in_the_gateways_home() {
         kept.contains("g4b-todo"),
         "{kept:?}; {:?}",
         model.tool_results(1)
-    );
-}
-
-/// The browser tools are offered and refuse: no session browser is bound.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_browser_tools_refuse() {
-    let home = tempfile::tempdir().unwrap();
-    let navigate = json!({"url": "https://example.com/"}).to_string();
-    let model = model(vec![
-        Reply::Tool("browser_navigate", navigate),
-        Reply::Text("done"),
-    ]);
-    let chat = gateway(home.path(), &model.api);
-    let (conn, mut events) = canonical(1);
-    let session = create(&chat, &conn).await;
-    submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
-    turn_events(&mut events).await;
-
-    assert!(model.offered(0).contains(&"browser_navigate".to_string()));
-    let refused = last_tool_result(&model, 1);
-    assert!(
-        refused.contains("need a chat session of their own"),
-        "{refused}"
     );
 }
 

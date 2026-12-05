@@ -60,6 +60,8 @@ mod tools;
 #[cfg(test)]
 mod tools_approval_tests;
 #[cfg(test)]
+mod tools_offered_tests;
+#[cfg(test)]
 mod tools_tests;
 use admissions::{Admissions, Row};
 use canonical::{Admission, STORAGE_UNAVAILABLE};
@@ -1407,7 +1409,8 @@ impl Turn {
     }
 
     /// The turn's agent, with its tools ([`tools`]), the schemas its model is offered, and the
-    /// calls its tools start and have not finished.
+    /// calls its tools start and have not finished. The agent starts no review agent once the
+    /// turn ends: that would run the turn's tools unseen, and no stop could end it.
     async fn prepare(
         &self,
         model: &str,
@@ -1418,6 +1421,7 @@ impl Turn {
         let config = chat.turn_config(model)?;
         let mut agent_config = hermes_app_runtime::build_agent_config(&config, model);
         agent_config.session_id = Some(self.id.clone());
+        agent_config.background_review_enabled = false;
         let home = chat.home.clone();
         let agent_config = tokio::task::spawn_blocking(move || {
             AgentLoop::hydrate_stored_system_prompt_from_hermes_home(&mut agent_config, &home)

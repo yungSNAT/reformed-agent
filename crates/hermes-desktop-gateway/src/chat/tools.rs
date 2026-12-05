@@ -1,13 +1,16 @@
-//! Tools in desktop turns (step G4b): each turn is offered the gateway's built-in tools for the
-//! `desktop` platform's toolsets, with a terminal bound to this session's command approvals, and
-//! reports each call with `tool.start` and `tool.complete`.
+//! Tools in desktop turns: each turn is offered the gateway's built-in tools for the `desktop`
+//! platform's toolsets that are in [`OFFERED`], with a terminal bound to this session's command
+//! approvals, and reports each call with `tool.start` and `tool.complete`.
 //!
 //! The model chooses these calls, so this module holds these properties, each tested in
-//! `tools_tests.rs` or below:
+//! `tools_tests.rs`, `tools_approval_tests.rs`, `tools_offered_tests.rs` or below:
 //!
+//! - Only read-only tools and the bound terminal are offered ([`OFFERED`]); any other tool,
+//!   including one added later or from MCP or a plugin, is withheld, and a call to it is refused
+//!   as unknown before anything runs. The turn's agent starts no review agent once it ends.
 //! - A command that needs confirmation never runs without a grant: the terminal is bound to the
 //!   session's approvals, refuses such a command and makes it the session's pending request. The
-//!   answer (`approval.respond`) and the retry turn are step G5.
+//!   answer (`approval.respond`) and the retry turn are not built yet.
 //! - With no connection to receive `approval.request`, the command is refused outright and
 //!   nothing is pending.
 //! - A grant is one-use and bound to the exact parameters (`hermes_tools::gateway_approval`).
@@ -15,10 +18,11 @@
 //! - A session's approvals are its own: they are kept under a key made for its [`LiveSession`],
 //!   whose drop retires its scope and clears them.
 //! - `tool.start`'s `context` and `tool.complete`'s `summary` are one line without control,
-//!   zero-width or direction characters, at most 200 and 400 characters ([`shown`]).
-//!   `approval.request` carries only what `gateway_approval` shows, which is printable ASCII.
+//!   zero-width, filler, variation selector, tag or direction characters, at most 200 and 400
+//!   characters ([`shown`]); known secret values are masked in both, as the registry masks tool
+//!   output. `approval.request` carries only what `gateway_approval` shows, which is printable
+//!   ASCII.
 //! - The tools keep their own data in the gateway's home, not the process's.
-//! - The browser tools refuse: no session browser is bound yet.
 //!
 //! A stop ends a running command: the terminal gives up on it once the turn's agent is
 //! interrupted, which ends the command's process tree, and returns [`STOPPED_COMMAND`], so the
@@ -37,6 +41,7 @@ use std::sync::{Arc, Mutex};
 use hermes_agent::agent_loop::ToolRegistry as AgentTools;
 use hermes_agent::{AgentCallbacks, InterruptController};
 use hermes_config::GatewayConfig;
+use hermes_core::secret_values::mask;
 use hermes_core::{TerminalBackend, ToolError, ToolHandler, ToolSchema};
 use hermes_tools::gateway_approval::{notify_with, GatewayApprovalBinding};
 use hermes_tools::{ToolOverrides, ToolRegistry};
@@ -82,13 +87,34 @@ impl GatewayTools {
     }
 }
 
+/// The only tools a desktop turn may be offered: each is read-only, or (the terminal) bound to the
+/// session's approvals and to the stop. Any other tool, including one added later or from MCP or a
+/// plugin, is withheld: the desktop cannot yet ask about it or stop it.
+pub(super) const OFFERED: &[&str] = &[
+    "read_file",
+    "search_files",
+    "session_search",
+    "skill_view",
+    "skills_list",
+    "terminal",
+    "todo",
+    "web_search",
+];
+
+/// The schemas a turn under `config` is offered: the platform's toolsets, kept to [`OFFERED`].
+fn offered(tools: &GatewayTools, config: &GatewayConfig) -> Vec<ToolSchema> {
+    let mut offered =
+        hermes_tool_planning::resolve_platform_tool_schemas(config, PLATFORM, &tools.registry);
+    offered.retain(|schema| OFFERED.contains(&schema.name.as_str()));
+    offered
+}
+
 /// The names of the tools a turn under `config` is offered, sorted, by toolset.
 pub(super) fn offered_by_toolset(
     tools: &GatewayTools,
     config: &GatewayConfig,
 ) -> BTreeMap<String, Vec<String>> {
-    let offered =
-        hermes_tool_planning::resolve_platform_tool_schemas(config, PLATFORM, &tools.registry);
+    let offered = offered(tools, config);
     let mut by_toolset: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for schema in offered {
         let toolset = tools
@@ -148,8 +174,7 @@ pub(super) fn for_turn(
     session: &Arc<LiveSession>,
     stop: &InterruptController,
 ) -> TurnTools {
-    let offered =
-        hermes_tool_planning::resolve_platform_tool_schemas(config, PLATFORM, &tools.registry);
+    let offered = offered(tools, config);
     let (shown_turn, shown_session) = (unslotted(turn), Arc::clone(session));
     let notify = notify_with(move |prompt: String| {
         let listening = shown_turn.emit(
@@ -264,20 +289,22 @@ fn context(arguments: &Value) -> String {
         .iter()
         .find_map(|key| arguments.get(*key).and_then(Value::as_str));
     match (named, arguments) {
-        (Some(text), _) => shown(text, CONTEXT_CHARS),
+        (Some(text), _) => shown(&mask(text), CONTEXT_CHARS),
         (None, Value::Null) => String::new(),
-        (None, other) => shown(&other.to_string(), CONTEXT_CHARS),
+        (None, other) => shown(&mask(&other.to_string()), CONTEXT_CHARS),
     }
 }
 
-/// `text` on one line for a terminal, at most `limit` characters: control, zero-width and
-/// direction characters dropped and white space collapsed, so a call cannot redraw the screen or
-/// reorder what is shown.
+/// `text` on one line for a terminal, at most `limit` characters: control, zero-width, filler,
+/// variation selector, tag and direction characters dropped and white space collapsed, so a call
+/// cannot redraw the screen, hide text or reorder what is shown.
 fn shown(text: &str, limit: usize) -> String {
     let hidden = |c: &char| {
         (c.is_control() && !c.is_whitespace())
-            || matches!(c, '\u{00ad}' | '\u{061c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
-                | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+            || matches!(c, '\u{00ad}' | '\u{034f}' | '\u{061c}' | '\u{115f}' | '\u{1160}'
+                | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
+                | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
     };
     let kept: String = text.chars().filter(|c| !hidden(c)).collect();
     let line = kept.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -330,6 +357,23 @@ mod tests {
                 .count(),
             200
         );
+    }
+
+    #[test]
+    fn a_preview_drops_fillers_variation_selectors_and_tags() {
+        let hidden = "a\u{034f}\u{115f}\u{1160}\u{3164}\u{fe00}\u{fe0f}\u{fff9}\u{fffb}\u{e0001}\
+                      \u{e0041}\u{e007f}b";
+        assert_eq!(shown(hidden, CONTEXT_CHARS), "ab");
+    }
+
+    #[test]
+    fn a_preview_masks_known_secret_values() {
+        let secret = "sk-desktop-preview-7Hq2Xv9LmP4rT8wZ";
+        hermes_core::secret_values::register("DESKTOP_PREVIEW_API_KEY", secret);
+        let preview = context(&json!({"command": format!("curl -H 'Bearer {secret}' x")}));
+        assert!(!preview.contains(secret), "{preview}");
+        let bare = context(&json!({"token": secret}));
+        assert!(!bare.contains(secret), "{bare}");
     }
 
     #[test]
