@@ -316,11 +316,8 @@ async fn exercise_registry_installs(root: &Path, home: &Path) {
     // does, and removing it by its folder's name drops that record.
     let entries = || hermes_agent::plugin_provenance::load(home).unwrap().plugins;
     let folder = |key: &String| key.ends_with("field-notes");
-    assert!(
-        entries().iter().any(|(key, entry)| folder(key) && entry.name == "Mock fixture"),
-        "{:?}",
-        entries()
-    );
+    let named = entries().iter().any(|(key, entry)| folder(key) && entry.name == "Mock fixture");
+    assert!(named);
     plugins("remove", Some("field-notes")).await.unwrap();
     assert!(!entries().keys().any(folder), "{:?}", entries());
 }
