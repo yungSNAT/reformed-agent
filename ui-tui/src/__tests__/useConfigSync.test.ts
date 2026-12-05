@@ -7,7 +7,8 @@ import {
   normalizeBusyInputMode,
   normalizeIndicatorStyle,
   normalizeMouseTracking,
-  normalizeStatusBar
+  normalizeStatusBar,
+  watchDisplayConfig
 } from '../app/useConfigSync.js'
 
 describe('applyDisplay', () => {
@@ -403,20 +404,25 @@ describe('hydrateFullConfig', () => {
     )
   })
 
-  it('leaves cached voiceRecordKey untouched when the RPC fails', async () => {
+  it('preserves the last display, bell and voice binding when the RPC fails', async () => {
     const gw = { request: vi.fn(() => Promise.reject(new Error('boom'))), on: vi.fn(), off: vi.fn() } as any
     const setBell = vi.fn()
     const setVoiceRecordKey = vi.fn()
 
+    applyDisplay({ config: { display: { tui_compact: true, tui_statusbar: 'bottom' } } }, vi.fn())
     const result = await hydrateFullConfig(gw, setBell, setVoiceRecordKey)
 
-    // quietRpc() swallows the error and returns null; applyDisplay
-    // sees cfg=null and skips the voice setter (Copilot round-8).
     expect(result).toBeNull()
     expect(setVoiceRecordKey).not.toHaveBeenCalled()
-    // bell setter still fires — applyDisplay's null-cfg path applies
-    // the documented bell default (false).
-    expect(setBell).toHaveBeenCalledWith(false)
+    expect(setBell).not.toHaveBeenCalled()
+    expect($uiState.get()).toMatchObject({ compact: true, statusBar: 'bottom' })
+  })
+
+  it.each([null, {}, { config: [] }])('ignores an incomplete config response', async payload => {
+    const bell = vi.fn()
+
+    await expect(hydrateFullConfig(makeFakeGw(payload), bell)).resolves.toBeNull()
+    expect(bell).not.toHaveBeenCalled()
   })
 
   it('threads through without a voice setter (back-compat call sites)', async () => {
@@ -427,5 +433,121 @@ describe('hydrateFullConfig', () => {
     // display flags (round-2 / round-8 invariant).
     await expect(hydrateFullConfig(gw, setBell)).resolves.toBeTruthy()
     expect(setBell).toHaveBeenCalledWith(true)
+  })
+})
+
+describe('watchDisplayConfig', () => {
+  it('retries the same config revision after a failed read and reloads once', async () => {
+    vi.useFakeTimers()
+
+    let mtime = 1
+
+    const full = vi.fn()
+      .mockResolvedValueOnce({ config: { display: { bell_on_complete: true } } })
+      .mockRejectedValueOnce(new Error('unavailable'))
+      .mockResolvedValueOnce({ config: { display: { bell_on_complete: false } } })
+
+    let finishReload!: () => void
+
+    const reloading = new Promise<void>(done => {
+      finishReload = done
+    })
+
+    const reload = vi.fn(() => reloading)
+
+    const gw = { request: vi.fn((method, params) => {
+      if (method === 'reload.mcp') {
+        return reload()
+      }
+
+      return params.key === 'mtime' ? { mtime } : full()
+    }) } as any
+
+    const setBell = vi.fn()
+    const stop = watchDisplayConfig(gw, 'first', setBell)
+
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      mtime = 2
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(setBell.mock.calls).toEqual([[true]])
+      expect(reload).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(10000)
+      expect(setBell.mock.calls).toEqual([[true], [false]])
+      expect(full).toHaveBeenCalledTimes(3)
+      expect(reload).toHaveBeenCalledTimes(1)
+
+      mtime = 3
+      full.mockResolvedValueOnce({ config: { display: { bell_on_complete: true } } })
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(setBell.mock.calls).toEqual([[true], [false], [true]])
+    } finally {
+      stop()
+      finishReload()
+      vi.useRealTimers()
+    }
+  })
+
+  it('applies a display change without reconnecting servers on an unchanged MCP revision', async () => {
+    vi.useFakeTimers()
+
+    let mtime = 1
+    let revision = ''
+
+    const reload = vi.fn()
+    const bell = vi.fn()
+
+    const gw = { request: vi.fn((method, params) => {
+      if (method === 'reload.mcp') {
+        return reload()
+      }
+
+      return params.key === 'mtime' ? { mcp_rev: revision, mtime } : { config: { display: { bell_on_complete: mtime > 1 } } }
+    }) } as any
+
+    const stop = watchDisplayConfig(gw, 'session', bell)
+
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      mtime = 2
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(bell.mock.calls).toEqual([[false], [true]])
+      expect(reload).not.toHaveBeenCalled()
+
+      revision = 'changed'
+      mtime = 3
+      await vi.advanceTimersByTimeAsync(10000)
+      expect(reload).toHaveBeenCalledTimes(1)
+    } finally {
+      stop()
+      vi.useRealTimers()
+    }
+  })
+
+  it('discards a late config reply after leaving the session', async () => {
+    vi.useFakeTimers()
+
+    let resolve!: (v: unknown) => void
+
+    const full = new Promise(done => {
+      resolve = done
+    })
+
+    const gw = { request: vi.fn((_method, params) => params.key === 'mtime' ? { mtime: 1 } : full) } as any
+    const setBell = vi.fn()
+    const stop = watchDisplayConfig(gw, 'old', setBell)
+
+    try {
+      await vi.advanceTimersByTimeAsync(10000)
+      expect(gw.request).toHaveBeenCalledTimes(2)
+      stop()
+      resolve({ config: { display: { bell_on_complete: true } } })
+      await vi.advanceTimersByTimeAsync(10000)
+      expect(setBell).not.toHaveBeenCalled()
+      expect(gw.request).toHaveBeenCalledTimes(2)
+    } finally {
+      stop()
+      vi.useRealTimers()
+    }
   })
 })

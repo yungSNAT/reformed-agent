@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect } from 'react'
 
 import { resolveDetailsMode, resolveSections } from '../domain/details.js'
 import type { GatewayClient } from '../gatewayClient.js'
@@ -110,10 +110,17 @@ const _voiceRecordKeyFromConfig = (cfg: ConfigFullResponse | null): ParsedVoiceR
 export async function hydrateFullConfig(
   gw: GatewayClient,
   setBell: (v: boolean) => void,
-  setVoiceRecordKey?: (v: ParsedVoiceRecordKey) => void
+  setVoiceRecordKey?: (v: ParsedVoiceRecordKey) => void,
+  isCurrent = () => true
 ): Promise<ConfigFullResponse | null> {
   const cfg = await quietRpc<ConfigFullResponse>(gw, 'config.get', { key: 'full' })
+
+  if (!cfg || !asRpcResult(cfg.config) || !isCurrent()) {
+    return null
+  }
+
   applyDisplay(cfg, setBell, setVoiceRecordKey)
+
   return cfg
 }
 
@@ -125,16 +132,12 @@ export const applyDisplay = (
   const d = cfg?.config?.display ?? {}
 
   setBell(!!d.bell_on_complete)
-  // Only push the voice record key when the RPC actually returned a
-  // config payload. ``quietRpc()`` collapses failures to ``null``; if we
-  // reset the cached shortcut on every null we would clobber a custom
-  // binding after one transient RPC error until the next config edit
-  // (Copilot round-8 review on #19835). The mtime-poll loop advances
-  // ``mtimeRef`` before this call, so staying silent on null preserves
-  // the last-good state and lets the next successful poll refresh it.
+
+  // An explicit default display has no voice binding to apply.
   if (setVoiceRecordKey && cfg) {
     setVoiceRecordKey(_voiceRecordKeyFromConfig(cfg))
   }
+
   patchUiState({
     busyInputMode: normalizeBusyInputMode(d.busy_input_mode),
     compact: !!d.tui_compact,
@@ -151,63 +154,79 @@ export const applyDisplay = (
   })
 }
 
-export function useConfigSync({
-  gw,
-  setBellOnComplete,
-  setVoiceEnabled,
-  setVoiceRecordKey,
-  sid
-}: UseConfigSyncOptions) {
-  const mtimeRef = useRef(0)
+export function watchDisplayConfig(
+  gw: GatewayClient,
+  sid: string,
+  setBell: (v: boolean) => void,
+  setVoiceRecordKey?: (v: ParsedVoiceRecordKey) => void
+) {
+  let appliedMcpRevision: string | undefined
+  let appliedMtime: number | undefined
+  let active = true
+  let loading = false
 
-  useEffect(() => {
-    if (!sid) {
+  const refresh = async () => {
+    if (loading) {
       return
     }
 
-    // Keep startup cheap: voice.toggle status probes optional audio/STT deps and
-    // can run long enough to delay prompt.submit on the single stdio RPC pipe.
-    // Environment flags are enough to initialize the UI bit; the heavier status
-    // check still runs when the user opens /voice.
-    setVoiceEnabled(process.env.HERMES_VOICE === '1')
-    quietRpc<ConfigMtimeResponse>(gw, 'config.get', { key: 'mtime' }).then(r => {
-      mtimeRef.current = Number(r?.mtime ?? 0)
-    })
-    void hydrateFullConfig(gw, setBellOnComplete, setVoiceRecordKey)
-  }, [gw, setBellOnComplete, setVoiceEnabled, setVoiceRecordKey, sid])
+    loading = true
 
-  useEffect(() => {
-    if (!sid) {
-      return
-    }
+    try {
+      const stamp = await quietRpc<ConfigMtimeResponse>(gw, 'config.get', { key: 'mtime' })
+      const next = Number(stamp?.mtime) || 0
 
-    const id = setInterval(() => {
-      quietRpc<ConfigMtimeResponse>(gw, 'config.get', { key: 'mtime' }).then(r => {
-        const next = Number(r?.mtime ?? 0)
+      if (!active || (appliedMtime !== undefined && (!next || next === appliedMtime))) {
+        return
+      }
 
-        if (!mtimeRef.current) {
-          if (next) {
-            mtimeRef.current = next
+      const config = await hydrateFullConfig(gw, setBell, setVoiceRecordKey, () => active)
+
+      if (!config || !active) {
+        return
+      }
+
+      const revision = stamp?.mcp_rev
+
+      const reloadMcp = Boolean(appliedMtime) &&
+        (revision === undefined || appliedMcpRevision === undefined || revision !== appliedMcpRevision)
+
+      appliedMcpRevision = revision
+      appliedMtime = next
+
+      if (reloadMcp) {
+        void quietRpc<ReloadMcpResponse>(gw, 'reload.mcp', { session_id: sid, confirm: true }).then(reloaded => {
+          if (active && reloaded) {
+            turnController.pushActivity('MCP reloaded after config change')
           }
+        })
+      }
+    } finally {
+      loading = false
+    }
+  }
 
-          return
-        }
+  void refresh()
 
-        if (!next || next === mtimeRef.current) {
-          return
-        }
+  const timer = setInterval(() => void refresh(), MTIME_POLL_MS)
 
-        mtimeRef.current = next
+  return () => {
+    active = false
+    clearInterval(timer)
+  }
+}
 
-        quietRpc<ReloadMcpResponse>(gw, 'reload.mcp', { session_id: sid, confirm: true }).then(
-          r => r && turnController.pushActivity('MCP reloaded after config change')
-        )
-        void hydrateFullConfig(gw, setBellOnComplete, setVoiceRecordKey)
-      })
-    }, MTIME_POLL_MS)
+export function useConfigSync({ gw, setBellOnComplete, setVoiceEnabled, setVoiceRecordKey, sid }: UseConfigSyncOptions) {
+  useEffect(() => {
+    if (!sid) {
+      return
+    }
 
-    return () => clearInterval(id)
-  }, [gw, setBellOnComplete, setVoiceRecordKey, sid])
+    // Avoid probing optional audio dependencies on the startup RPC pipe.
+    setVoiceEnabled(process.env.HERMES_VOICE === '1')
+
+    return watchDisplayConfig(gw, sid, setBellOnComplete, setVoiceRecordKey)
+  }, [gw, setBellOnComplete, setVoiceEnabled, setVoiceRecordKey, sid])
 }
 
 export interface UseConfigSyncOptions {
