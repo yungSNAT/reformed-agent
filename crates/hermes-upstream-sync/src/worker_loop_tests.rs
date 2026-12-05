@@ -316,7 +316,7 @@ fn a_report_folder_that_cannot_be_made_claims_nothing() {
     let queue = prepare(&work, &case);
     let file = work.dir.path().join("a-file");
     fs::write(&file, "").unwrap();
-    let error = run_worker(&work.tools, &config(&file, &case), &queue, false).unwrap_err();
+    let error = run_worker(&work.tools, &config(&file, &case), &queue, true).unwrap_err();
     assert!(error.starts_with("could not create"), "{error}");
     assert_eq!(
         dumps(&rows(&work), None, false),
