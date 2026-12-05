@@ -5738,9 +5738,12 @@ dependencies = [
  "eframe",
  "egui_kittest",
  "fontdb",
+ "getrandom 0.4.3",
  "hermes-config",
  "tempfile",
+ "windows-sys 0.61.2",
  "winit",
+ "zeroize",
 ]
 
 [[package]]
