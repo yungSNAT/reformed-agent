@@ -164,10 +164,9 @@ export function watchDisplayConfig(
   let appliedRevision: number | string | undefined
   let wantedRevision: number | string | undefined
   let active = true
+  let confirmedDisplay = false
   let loading = false
   let reloading = false
-
-  const readConfig = () => hydrateFullConfig(gw, setBell, setVoiceRecordKey, () => active)
 
   const reloadServers = async () => {
     const revision = wantedRevision
@@ -199,31 +198,36 @@ export function watchDisplayConfig(
 
     try {
       const version = quietRpc<ConfigMtimeResponse>(gw, 'config.get', { key: 'mtime' })
-      let stampReady = false
-      // Apply the first display immediately. If the stamp arrives later, reread before acknowledging it.
-      const initialRead = initial ? readConfig().then(config => Boolean(config && stampReady)) : undefined
+
+      // Show an early reply without using it to acknowledge a revision.
+      if (initial) {
+        void hydrateFullConfig(gw, setBell, setVoiceRecordKey, () => active && !confirmedDisplay)
+      }
+
       const stamp = await version
-      const next = Number(stamp?.mtime) || 0
+      const mtime = Number(stamp?.mtime)
+      const revision = stamp?.mcp_rev ?? mtime
 
-      stampReady = true
-
-      if (!active || (appliedMtime !== undefined && (!next || next === appliedMtime))) {
+      if (!active || !Number.isFinite(mtime) || (mtime === appliedMtime && revision === wantedRevision)) {
         return
       }
 
-      const config = await (initialRead ?? readConfig())
+      const config = await hydrateFullConfig(gw, setBell, setVoiceRecordKey, () => {
+        confirmedDisplay = active
+
+        return active
+      })
 
       if (!config || !active) {
         return
       }
 
-      wantedRevision = stamp?.mcp_rev ?? next
-
-      if (!appliedMtime) {
-        appliedRevision = wantedRevision
+      if (appliedMtime === undefined) {
+        appliedRevision = revision
       }
 
-      appliedMtime = next
+      appliedMtime = mtime
+      wantedRevision = revision
     } finally {
       loading = false
       void reloadServers()
