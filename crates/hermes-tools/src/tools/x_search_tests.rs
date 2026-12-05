@@ -232,7 +232,7 @@ async fn x_search_flags_degraded_answers_and_cleans_untrusted_text() {
         "no citations returned despite filters: excluded_x_handles, to_date"
     );
     let output = handler(&empty, "{}")
-        .execute(json!({"query": "fixture"}))
+        .execute(json!({"query": "fixture", "from_date": "   ", "to_date": null}))
         .await
         .unwrap();
     let output: Value = serde_json::from_str(&output).unwrap();
@@ -449,6 +449,37 @@ async fn x_search_retries_server_errors_and_timeouts_within_the_bound() {
         .await;
     let message = expect_failure(handler(&garbled, "{}"), json!({"query": "q"})).await;
     assert!(message.contains("invalid JSON"), "{message}");
+}
+
+#[tokio::test]
+async fn x_search_reports_a_response_body_cut_short() {
+    // Headers promise more body than arrives; the connection then closes.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = vec![0; 65_536];
+        let _ = socket.read(&mut request).await.unwrap();
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial")
+            .await
+            .unwrap();
+    });
+    let search = XSearchHandler::new(
+        Some(XaiVideoCredentials {
+            api_key: KEY.into(),
+            base_url: format!("http://127.0.0.1:{port}/v1"),
+            source: "env".into(),
+        }),
+        settings("x_search: {retries: 0}"),
+    );
+    let message = expect_failure(search, json!({"query": "q"})).await;
+    assert!(
+        message.starts_with("Failed to read the xAI x_search response"),
+        "{message}"
+    );
+    server.await.unwrap();
 }
 
 async fn expect_failure(search: XSearchHandler, args: Value) -> String {

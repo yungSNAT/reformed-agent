@@ -150,14 +150,12 @@ impl XSearchHandler {
             if retryable && attempt < self.settings.retries {
                 attempt += 1;
                 // Status or error kind only: response bodies and headers stay out of logs.
-                tracing::warn!(
-                    "x_search attempt {attempt}/{} failed ({}); retrying",
-                    self.settings.retries + 1,
-                    sent.as_ref()
-                        .map_or("timeout or connection error".to_string(), |r| r
-                            .status()
-                            .to_string()),
-                );
+                let cause = match &sent {
+                    Ok(response) => response.status().to_string(),
+                    Err(_) => "timeout or connection error".to_string(),
+                };
+                let attempts = self.settings.retries + 1;
+                tracing::warn!("x_search attempt {attempt}/{attempts} failed ({cause}); retrying");
                 let wait = (self.settings.backoff * attempt).min(Duration::from_secs(5));
                 tokio::time::sleep(wait).await;
                 continue;
