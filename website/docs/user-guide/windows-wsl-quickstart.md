@@ -127,7 +127,7 @@ Both are real, both work, but they are **not the same filesystem** — they're b
 
 **Rule of thumb: keep everything Linux-ish inside the Linux filesystem.**
 
-- Your Reformed Agent profile (`$HERMES_HOME` when set, otherwise `~/.reformed-agent/` on the renamed release) — Linux side. The installer already does this.
+- Your Reformed Agent profile (`$HERMES_HOME` when set, otherwise `~/.reformed-agent/` on the renamed release): Linux side. The installer already does this.
 - Your git repos that you work on from WSL — Linux side (`~/code/...`, `~/projects/...`).
 - Your models, datasets, venvs — Linux side.
 

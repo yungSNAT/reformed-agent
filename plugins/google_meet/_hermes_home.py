@@ -10,14 +10,23 @@ import os
 from pathlib import Path
 
 
+_DATA_MARKERS = ("config.yaml", "cli-config.yaml", "gateway.json", "state.db", "auth.json", ".env", "profiles")
+"""What makes a home hold a user's data, as the agent decides it."""
+
+
 def get_hermes_home() -> Path:
     """Return the active Hermes home directory."""
-    for key in ("HERMES_HOME", "REFORMED_AGENT_HOME"):
-        override = os.environ.get(key, "").strip()
-        if override:
-            return Path(os.path.expandvars(override)).expanduser()
+    for key in ("HERMES_HOME", "REFORMED_AGENT_HOME", "HERMES_AGENT_ULTRA_HOME"):
+        val = os.environ.get(key, "").strip()
+        if val:
+            return Path(os.path.expandvars(val)).expanduser()
+    # As the agent selects its home at start: an install from before the rename
+    # keeps ~/.hermes-agent-ultra whilst ~/.reformed-agent holds no profile.
     root = Path.home()
-    default = root / ".reformed-agent"
-    if default.resolve().is_relative_to((root / ".hermes").resolve()):
-        raise RuntimeError("The default points into the upstream Hermes profile. Select a profile with HERMES_HOME.")
-    return default
+    home = root / ".reformed-agent"
+    earlier = root / ".hermes-agent-ultra"
+    if earlier.is_dir() and not any((home / marker).exists() for marker in _DATA_MARKERS):
+        home = earlier
+    if home.resolve().is_relative_to((root / ".hermes").resolve()):
+        raise RuntimeError(f"{home} points into the upstream Hermes profile. Select a profile with HERMES_HOME.")
+    return home

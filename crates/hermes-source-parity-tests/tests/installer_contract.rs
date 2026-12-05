@@ -875,6 +875,37 @@ fn unselected_home_waits_for_a_choice_before_bootstrap() {
     assert!(profile.join("SOUL.md").is_file());
 }
 
+#[test]
+fn an_earlier_home_is_kept_and_named_whilst_the_new_one_holds_no_profile() {
+    let fixture = InstallerFixture::new("earlier-home");
+    let run = || {
+        let output = fixture
+            .command()
+            .env_remove("HERMES_HOME")
+            .env_remove("REFORMED_AGENT_HOME")
+            .env_remove("HERMES_AGENT_ULTRA_HOME")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", output_text(&output));
+        output_text(&output)
+    };
+    let earlier = fixture.home_dir.join(".hermes-agent-ultra");
+    fs::create_dir(&earlier).unwrap();
+    let text = run();
+    assert!(
+        text.contains(&format!(
+            "set HERMES_HOME={} to keep using it",
+            earlier.display()
+        )),
+        "{text}"
+    );
+    fs::write(earlier.join("config.yaml"), "{}").unwrap();
+    let text = run();
+    assert!(!text.contains("Set HERMES_HOME to your existing"), "{text}");
+    assert!(!earlier.join("SOUL.md").exists(), "{text}");
+    assert!(!fixture.home_dir.join(".reformed-agent").exists(), "{text}");
+}
+
 #[cfg(unix)]
 #[test]
 fn implicit_profile_link_leaves_an_upstream_profile_untouched() {

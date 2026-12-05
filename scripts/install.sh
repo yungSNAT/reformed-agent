@@ -88,8 +88,8 @@ Environment variables:
   REPO                   GitHub repo slug (default: yungSNAT/reformed-agent)
   HERMES_INSTALL_DIR     Destination bin directory (explicit override)
   INSTALL_DIR            Destination bin directory (legacy alias, overridden by HERMES_INSTALL_DIR)
-  HERMES_HOME            Hermes config dir for SOUL.md bootstrap (default: $REFORMED_AGENT_HOME,
-                         else $HOME/.reformed-agent)
+  HERMES_HOME            Hermes config dir for SOUL.md bootstrap (default: $REFORMED_AGENT_HOME, then
+                         $HERMES_AGENT_ULTRA_HOME, else $HOME/.reformed-agent or an earlier $HOME/.hermes-agent-ultra)
   CANONICAL_BIN_NAME     Installed binary name (default: reformed)
   PRIMARY_BIN_NAME       Primary user-facing command symlink (default: CANONICAL_BIN_NAME)
   INSTALL_LEGACY_ALIAS   Also install the legacy hermes alias (default: false)
@@ -211,9 +211,18 @@ expand_profile_home() {
 common_home="$(expand_profile_home "$common_home")"
 explicit_home="$common_home"
 if [[ -z "$explicit_home" ]]; then
-  explicit_home="$(expand_profile_home "${REFORMED_AGENT_HOME:-}")"
+  explicit_home="$(expand_profile_home "${REFORMED_AGENT_HOME:-${HERMES_AGENT_ULTRA_HOME:-}}")"
 fi
 HERMES_HOME="${explicit_home:-$HOME/.reformed-agent}"
+# As the CLI selects its home at start: an install from before the rename keeps
+# its earlier home whilst the new one holds no profile. Nothing is moved.
+earlier_home="$HOME/.hermes-agent-ultra"
+if [[ -z "$explicit_home" && -d "$earlier_home" ]]; then
+  HERMES_HOME="$earlier_home"
+  for marker in config.yaml cli-config.yaml gateway.json state.db auth.json .env profiles; do
+    if [[ -e "$HOME/.reformed-agent/$marker" ]]; then HERMES_HOME="$HOME/.reformed-agent"; break; fi
+  done
+fi
 
 if [[ -n "${POSITIONAL_VERSION}" ]]; then
   VERSION="${POSITIONAL_VERSION}"
@@ -602,6 +611,9 @@ else
 fi
 if [[ "${profile_selected}" != true ]]; then
   echo "Set HERMES_HOME to your existing profile directory before starting the CLI, or run reformed setup to create a new profile."
+  if [[ -d "$earlier_home" ]]; then
+    echo "Your earlier home ${earlier_home} is still there; set HERMES_HOME=${earlier_home} to keep using it."
+  fi
 elif [[ -n "${explicit_home}" && ! -f "${HERMES_HOME}/SOUL.md" ]]; then
   mkdir -p "${HERMES_HOME}"
   printf '%s' "${DEFAULT_SOUL_MD}" > "${HERMES_HOME}/SOUL.md"

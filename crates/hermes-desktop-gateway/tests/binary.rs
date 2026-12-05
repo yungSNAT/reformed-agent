@@ -336,18 +336,36 @@ fn an_unchosen_default_profile_is_refused_until_it_is_set_up() {
     assert!(first.starts_with("HERMES_BACKEND_READY port="), "{first}");
 }
 
-/// An install from before the rename keeps serving its existing home, with a notice.
+/// An install from before the rename keeps serving its existing home, with a notice, whilst
+/// the new home is absent or holds no profile; every start does, and none creates the new one.
 #[test]
 fn an_earlier_default_home_is_served_whilst_the_new_one_is_absent() {
-    let user = tempfile::tempdir().unwrap();
-    let earlier = user.path().join(".hermes-agent-ultra");
-    std::fs::create_dir(&earlier).unwrap();
-    std::fs::write(earlier.join("config.yaml"), "model:\n  default: m\n").unwrap();
+    for new_home_left_by_a_lock in [false, true] {
+        let user = tempfile::tempdir().unwrap();
+        let earlier = user.path().join(".hermes-agent-ultra");
+        std::fs::create_dir(&earlier).unwrap();
+        std::fs::write(earlier.join("config.yaml"), "model:\n  default: m\n").unwrap();
+        let own = user.path().join(".reformed-agent");
+        if new_home_left_by_a_lock {
+            std::fs::create_dir(&own).unwrap();
+            std::fs::write(own.join("desktop.lock"), "").unwrap();
+        }
+        for _start in 0..2 {
+            serves_the_earlier_home(user.path());
+            assert_eq!(own.exists(), new_home_left_by_a_lock);
+            if new_home_left_by_a_lock {
+                assert_eq!(std::fs::read_dir(&own).unwrap().count(), 1);
+            }
+        }
+    }
+}
+
+fn serves_the_earlier_home(user: &std::path::Path) {
     let mut child = Command::new(BIN)
         .args(["--port", "0", "--exit-when-stdin-closes"])
         .env(TOKEN_ENV, "0123456789abcdef0123456789abcdef-given")
-        .env("HOME", user.path())
-        .env("USERPROFILE", user.path())
+        .env("HOME", user)
+        .env("USERPROFILE", user)
         .env_remove("HERMES_HOME")
         .env_remove("REFORMED_AGENT_HOME")
         .env_remove("HERMES_MANAGED_DIR")
@@ -376,7 +394,6 @@ fn an_earlier_default_home_is_served_whilst_the_new_one_is_absent() {
         "{first}\n{stderr}"
     );
     assert!(stderr.contains("Using your existing home"), "{stderr}");
-    assert!(!user.path().join(".reformed-agent").exists());
 }
 
 /// A default home linked into upstream Hermes's home is refused before anything is served,

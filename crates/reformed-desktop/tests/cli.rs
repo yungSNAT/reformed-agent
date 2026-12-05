@@ -118,6 +118,25 @@ fn an_implicit_home_linked_into_upstream_is_refused() {
     assert!(!upstream.join(instance::LOCK_FILE).exists());
 }
 
+/// An install from before the rename keeps its earlier home: the app takes its lock
+/// there, and no launch creates the new home, so the CLI and gateways still find it.
+#[test]
+fn an_earlier_home_is_used_and_the_new_one_is_not_created() {
+    let user = tempfile::tempdir().unwrap();
+    let earlier = user.path().join(".hermes-agent-ultra");
+    std::fs::create_dir(&earlier).unwrap();
+    std::fs::write(earlier.join("config.yaml"), "model:\n  default: m\n").unwrap();
+    for _launch in 0..2 {
+        let (_, log) = launch(&[
+            ("HOME", user.path().as_os_str()),
+            ("USERPROFILE", user.path().as_os_str()),
+        ]);
+        assert!(log.contains("Using your existing home"), "{log}");
+        assert!(!user.path().join(".reformed-agent").exists(), "{log}");
+        assert!(earlier.join(instance::LOCK_FILE).exists(), "{log}");
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn no_font_and_no_display_are_reported_not_a_panic() {

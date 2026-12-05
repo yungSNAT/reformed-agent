@@ -124,6 +124,9 @@ fn parse_pid_snapshot_line_parses_ppid_tty_and_command() {
 fn looks_like_interactive_hermes_process_matches_cli_and_not_gateway() {
     assert!(looks_like_interactive_hermes_process("/home/a/.cargo/bin/reformed"));
     assert!(looks_like_interactive_hermes_process("reformed chat"));
+    assert!(looks_like_interactive_hermes_process(
+        "/Users/John Smith/.local/bin/reformed chat"
+    ));
     assert!(!looks_like_interactive_hermes_process("reformed gateway run"));
     assert!(!looks_like_interactive_hermes_process("/home/a/.cargo/bin/hermes-gateway"));
     assert!(!looks_like_interactive_hermes_process("vim /src/reformed/notes.md"));
@@ -139,6 +142,7 @@ fn looks_like_gateway_process_includes_gateway_script_pattern() {
         "python hermes_cli/main.py gateway run"
     ));
     assert!(looks_like_gateway_process("hermes gateway run"));
+    assert!(looks_like_gateway_process("/usr/bin/hermes-agent-ultra gateway run"));
     assert!(looks_like_gateway_process("/home/a/.cargo/bin/reformed gateway run"));
     assert!(looks_like_gateway_process(
         "hermes-gateway --config ~/.hermes"

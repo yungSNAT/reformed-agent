@@ -23,7 +23,7 @@ use crate::tools::ultra_autonomy::ResourceGovernorInput;
 use crate::verification_evidence::verification_status;
 
 const TOOL_NAME: &str = "harness_cockpit";
-const ISSUE_702: &str = "https://api.github.com/repositories/1219295659/issues/702";
+const ISSUE_702: &str = "https://github.com/sheawinkler/hermes-agent-ultra/issues/702";
 
 const MATTPOCOCK_TAP: &str = "https://github.com/mattpocock/skills::skills";
 

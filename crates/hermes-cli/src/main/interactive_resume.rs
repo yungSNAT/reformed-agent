@@ -90,8 +90,12 @@ fn interactive_pid_snapshot(pid: u32) -> Option<InteractivePidSnapshot> {
 #[cfg(unix)]
 fn looks_like_interactive_hermes_process(command: &str) -> bool {
     let cmd = command.to_ascii_lowercase();
-    cmd.split_whitespace().next().and_then(|exe| exe.rsplit('/').next()) == Some("reformed")
-        && !cmd.contains("gateway")
+    // The executable's path may hold spaces, so its name is matched up to the first argument.
+    let runs_reformed = cmd == "reformed"
+        || cmd.starts_with("reformed ")
+        || cmd.ends_with("/reformed")
+        || cmd.contains("/reformed ");
+    runs_reformed && !cmd.contains("gateway")
 }
 
 #[cfg(unix)]

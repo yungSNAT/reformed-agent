@@ -27,7 +27,7 @@ Reformed Agent is a Rust-first autonomous agent runtime based on Hermes Agent th
 Linux and macOS (`x86_64`, `aarch64`):
 
 ```bash
-curl -fsSL https://github.com/yungSNAT/reformed-agent/releases/latest/download/install.sh -o install.sh
+curl -fsSL https://raw.githubusercontent.com/yungSNAT/reformed-agent/main/scripts/install.sh -o install.sh
 bash install.sh
 ```
 
@@ -91,11 +91,17 @@ your existing or new profile, reinstall the service with `reformed gateway insta
 
 To keep using your existing profile, set `HERMES_HOME` to its directory before
 installing and keep it set when starting the CLI. Both v0.22.0 and the renamed
-release recognise it. The new release also accepts `REFORMED_AGENT_HOME` when
-`HERMES_HOME` is unset. With neither variable set, if `~/.reformed-agent` does
-not exist and the previous default profile folder does, the CLI and the desktop
-gateway keep using the previous folder and print one line naming both folders;
-nothing is moved. Installing a v0.22.0 archive under the new command name
+release recognise it. The new release also accepts `REFORMED_AGENT_HOME`, and
+still honours the earlier `HERMES_AGENT_ULTRA_HOME`, when `HERMES_HOME` is unset.
+With no variable set, the default home is now `~/.reformed-agent`; whilst it holds
+no profile (no configuration, credentials, session database or `profiles`
+folder) and the previous default `~/.hermes-agent-ultra` exists, every command,
+`--profile` included, the desktop app, the desktop gateway, the HTTP server,
+the installers and the bundled Google helper scripts keep using the previous
+folder and print one line naming both. Nothing is moved, copied or deleted.
+Google Meet sign-ins saved by an earlier release under upstream's `~/.hermes`
+are not read; sign in again, or set `HERMES_HOME` to that folder for the plugin.
+Installing a v0.22.0 archive under the new command name
 retains that version's profile behaviour and welcome screen. The renamed CLI
 asks you to select a home before starting a session or service if its default
 profile has no configuration or session database. Set `HERMES_HOME` to keep your

@@ -21,7 +21,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $commonHome = $PSBoundParameters.ContainsKey('HermesHome') -or -not [string]::IsNullOrWhiteSpace($env:HERMES_HOME)
 if (-not $PSBoundParameters.ContainsKey('HermesHome')) {
-    foreach ($setting in @($env:HERMES_HOME, $env:REFORMED_AGENT_HOME)) {
+    foreach ($setting in @($env:HERMES_HOME, $env:REFORMED_AGENT_HOME, $env:HERMES_AGENT_ULTRA_HOME)) {
         if (-not [string]::IsNullOrWhiteSpace($setting)) {
             $HermesHome = $setting
             break
@@ -55,7 +55,7 @@ Environment variables:
   REPO                   GitHub repo slug (default: yungSNAT/reformed-agent)
   HERMES_VERSION         Release tag override (same as -Version)
   HERMES_INSTALL_DIR     Destination folder override (same as -InstallDir)
-  HERMES_HOME            Config dir override (default: $REFORMED_AGENT_HOME, else ~\.reformed-agent)
+  HERMES_HOME            Config dir override (default: $REFORMED_AGENT_HOME, then $HERMES_AGENT_ULTRA_HOME, else ~\.reformed-agent or an earlier ~\.hermes-agent-ultra)
   HERMES_RELEASE_BASE_URL
                          HTTPS folder URL (or loopback HTTP for tests) holding release assets
   HERMES_REQUIRE_SIGNATURE
@@ -434,10 +434,18 @@ if ($MyInvocation.InvocationName -ne '.') {
     }
     $resolvedInstallDir = Resolve-LocalPath -Path $rawInstallDir
     $homeRoot = if ($env:HOME) { $env:HOME } elseif ($env:USERPROFILE) { $env:USERPROFILE } else { $HOME }
+    # As the CLI selects its home at start: an install from before the rename keeps
+    # its earlier home whilst the new one holds no profile. Nothing is moved.
+    $earlierHome = Join-Path $homeRoot '.hermes-agent-ultra'
+    $newHome = Join-Path $homeRoot '.reformed-agent'
+    $newHomeHoldsData = @('config.yaml', 'cli-config.yaml', 'gateway.json', 'state.db', 'auth.json', '.env', 'profiles') |
+        Where-Object { Test-Path -LiteralPath (Join-Path $newHome $_) }
     $rawHermesHome = if (-not [string]::IsNullOrWhiteSpace($HermesHome)) {
         $HermesHome
+    } elseif ((Test-Path -PathType Container -LiteralPath $earlierHome) -and -not $newHomeHoldsData) {
+        $earlierHome
     } else {
-        Join-Path $homeRoot '.reformed-agent'
+        $newHome
     }
     $resolvedHermesHome = Resolve-LocalPath -Path $rawHermesHome
     $installLegacy = $LegacyAlias.IsPresent -or (Test-Truthy $env:INSTALL_LEGACY_ALIAS)
@@ -601,6 +609,9 @@ if ($MyInvocation.InvocationName -ne '.') {
         }
         if (-not $profileSelected) {
             Write-Output 'Set HERMES_HOME to your existing profile directory before starting the CLI, or run reformed setup to create a new profile.'
+            if (Test-Path -PathType Container -LiteralPath $earlierHome) {
+                Write-Output "Your earlier home $earlierHome is still there; set HERMES_HOME=$earlierHome to keep using it."
+            }
         } elseif ($explicitHome -and -not (Test-Path -LiteralPath $soulPath)) {
             New-Item -ItemType Directory -Force -Path $resolvedHermesHome | Out-Null
             [IO.File]::WriteAllText($soulPath, $script:DefaultSoulMd, [Text.UTF8Encoding]::new($false))

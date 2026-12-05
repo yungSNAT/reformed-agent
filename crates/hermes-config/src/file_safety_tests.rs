@@ -465,3 +465,19 @@ fn prepared_guard_matches_resolved_directory_entries() {
         )]
     );
 }
+
+/// A home folder with more entries than the probe budget is still listed: only
+/// names that could be an installation are charged.
+#[cfg(unix)]
+#[test]
+fn a_crowded_home_folder_does_not_close_every_read() {
+    let fx = fixture();
+    for n in 0..=MAX_GUARD_PROBES {
+        std::fs::File::create(fx.home.join(format!("f{n}"))).unwrap();
+    }
+    let earlier = fx.home.join(".hermes-agent-ultra");
+    std::fs::create_dir(&earlier).unwrap();
+    std::fs::write(earlier.join("state.db"), "").unwrap();
+    let homes = crate::paths::protected_agent_homes(&fx.home).unwrap();
+    assert!(homes.contains(&earlier), "{homes:?}");
+}

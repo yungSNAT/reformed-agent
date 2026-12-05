@@ -77,6 +77,17 @@ async fn run_main() {
         }
         return;
     }
+    // Before --profile, which names a folder under the home this selects, and
+    // before anything writes to it. --config-dir names the home itself.
+    if cli.config_dir.is_none() {
+        match hermes_config::select_home_at_start() {
+            Ok(notice) => notice.into_iter().for_each(|notice| eprintln!("{notice}")),
+            Err(refusal) => {
+                eprintln!("{refusal}");
+                std::process::exit(1);
+            }
+        }
+    }
     if let Some(name) = cli.profile.as_deref() {
         if cli.config_dir.is_some() {
             eprintln!("Error: --profile and --config-dir each choose the home; give one of them.");
@@ -94,17 +105,6 @@ async fn run_main() {
         std::env::set_var("HERMES_HOME", config_dir);
     }
     hermes_config::normalize_hermes_home_env();
-    if let Some(notice) = hermes_config::paths::adopt_earlier_home() {
-        eprintln!("{notice}");
-    }
-    // Before anything writes to the home; see check_implicit_home for the limit.
-    if let Err(refusal) = hermes_config::check_implicit_home() {
-        eprintln!("{refusal}");
-        std::process::exit(1);
-    }
-    if let Some(notice) = hermes_config::upstream_home_notice() {
-        eprintln!("{notice}");
-    }
     // The flag's later readers get the folder the environment now names, so a
     // quoted `~/x` is one folder for the configuration and for the state.
     if let (Some(config_dir), Ok(home)) = (cli.config_dir.as_mut(), std::env::var("HERMES_HOME")) {
@@ -217,7 +217,7 @@ async fn run_main() {
             acp_action_from_flags(args.action.clone(), args.check, args.setup, args.setup_browser, args.version).as_deref(), Some("start" | "restart")))
         || matches!(&effective_command, CliCommand::Gateway(args) if matches!(args.action.as_deref(), None | Some("run" | "start" | "restart" | "ensure" | "install")));
     if starts_session && hermes_config::paths::needs_profile_choice() {
-        eprintln!("{}", hermes_config::paths::PROFILE_CHOICE_MESSAGE);
+        eprintln!("{}", hermes_config::paths::profile_choice_message());
         std::process::exit(2);
     }
     if cli.ignore_user_config {

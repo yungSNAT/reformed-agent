@@ -126,6 +126,8 @@ fn looks_like_gateway_process(cmdline: &str) -> bool {
         "hermes_cli/main.py gateway",
         "hermes gateway",
         "reformed gateway",
+        // A gateway the earlier binary still runs on an adopted earlier home.
+        "hermes-agent-ultra gateway",
         "hermes-gateway",
         "gateway/run.py",
     ];
@@ -531,4 +533,3 @@ fn migrate_legacy_gateway_services(dry_run: bool, yes: bool) -> Result<(), Agent
         Ok(())
     }
 }
-
