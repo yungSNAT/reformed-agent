@@ -526,8 +526,18 @@ if [[ ! -x "${INSTALL_DIR}/${CANONICAL_BIN_NAME}" ]]; then
   exit 1
 fi
 
+profile_selected=false
 if [[ "${SOURCE_BIN##*/}" == hermes && -z "${explicit_home}" ]]; then
   echo "This archive uses the earlier CLI profile. Set HERMES_HOME to select a profile for both the installer and the CLI."
+elif [[ -n "${explicit_home}" || -n "${REFORMED_AGENT_HOME:-}" || "${RUN_SETUP_MODE}" == always ]]; then
+  profile_selected=true
+else
+  for marker in config.yaml cli-config.yaml gateway.json state.db auth.json; do
+    if [[ -f "${HERMES_HOME}/${marker}" ]]; then profile_selected=true; break; fi
+  done
+fi
+if [[ "${profile_selected}" != true ]]; then
+  echo "Set HERMES_HOME to your existing profile directory before starting the CLI, or run reformed-agent setup to create a new profile."
 elif [[ ! -f "${HERMES_HOME}/SOUL.md" ]]; then
   mkdir -p "${HERMES_HOME}"
   printf '%s' "${DEFAULT_SOUL_MD}" > "${HERMES_HOME}/SOUL.md"
@@ -561,7 +571,8 @@ if [[ "${PATH_GUARD_APPLIED}" == "true" ]]; then
 fi
 
 BIN_PATH="${INSTALL_DIR}/${CANONICAL_BIN_NAME}"
-if [[ -x "${BIN_PATH}" ]]; then
+if [[ "${profile_selected}" == true && -x "${BIN_PATH}" ]]; then
+  export HERMES_HOME
   case "${RUN_SETUP_MODE}" in
     always)
       run_post_install_flow "${BIN_PATH}"

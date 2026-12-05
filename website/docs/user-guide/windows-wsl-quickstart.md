@@ -99,9 +99,7 @@ The `metadata` mount option above is important — without it, files on `/mnt/c/
 
 ### Install Reformed Agent inside WSL
 
-This fork has published no release yet, so the installer builds from source and
-must run from a checkout. Once you have a WSL2 shell open with Git and a Rust
-toolchain installed (see [Prerequisites](/docs/getting-started/installation#prerequisites)):
+Run the POSIX installer from a checkout in WSL2. It uses a release archive for a supported architecture. Only a source build needs the Rust toolchain.
 
 ```bash
 git clone https://github.com/yungSNAT/reformed-agent.git
@@ -130,7 +128,7 @@ Both are real, both work, but they are **not the same filesystem** — they're b
 
 **Rule of thumb: keep everything Linux-ish inside the Linux filesystem.**
 
-- Your Hermes install (`~/.hermes/`) — Linux side. The installer already does this.
+- Your Reformed Agent profile (`$HERMES_HOME` when set, otherwise `~/.reformed-agent/` on the renamed release) — Linux side. The installer already does this.
 - Your git repos that you work on from WSL — Linux side (`~/code/...`, `~/projects/...`).
 - Your models, datasets, venvs — Linux side.
 

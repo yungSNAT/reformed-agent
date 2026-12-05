@@ -35,6 +35,52 @@ fn stdout(assertion: &assert_cmd::assert::Assert) -> &str {
 }
 
 #[test]
+fn an_empty_default_requires_a_profile_before_starting_but_help_is_available() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let refused = hermes(home)
+        .env_remove("HERMES_HOME")
+        .args(["gateway", "run"])
+        .assert()
+        .code(2);
+    assert!(String::from_utf8_lossy(&refused.get_output().stderr).contains("Choose a profile"));
+    assert!(!home.join(".reformed-agent").exists());
+    hermes(home)
+        .env_remove("HERMES_HOME")
+        .arg("--help")
+        .assert()
+        .success();
+    assert!(!home.join(".reformed-agent").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn status_and_stop_preserve_a_held_gateway_lock_without_a_valid_pid() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let lock = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .open(home.join("gateway.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    let pid = gateway_pid_path_in(home);
+    for metadata in [None, Some("invalid fixture")] {
+        if let Some(value) = metadata {
+            fs::write(&pid, value).unwrap();
+        }
+        let status = hermes(home).args(["gateway", "status"]).assert().success();
+        assert!(stdout(&status).contains("profile lock is held or unavailable"));
+        let stop = hermes(home).args(["gateway", "stop"]).assert().success();
+        assert!(stdout(&stop).contains("still holds"));
+        assert_eq!(fs::read_to_string(&pid).ok().as_deref(), metadata);
+        assert!(home.join("gateway.lock").exists());
+    }
+}
+
+#[test]
 fn gateway_status_and_stop_remove_stale_metadata_but_keep_the_lock_file() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();

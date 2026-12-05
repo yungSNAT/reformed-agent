@@ -73,6 +73,8 @@ const CREDENTIAL_FILES: &[&str] = &[
     "mem0.json",
     "supermemory.json",
     "openviking.json",
+    "contextlattice.json",
+    "hindsight/config.json",
 ];
 
 /// Credential trees under the Hermes home. `auth` holds upstream's
@@ -93,6 +95,22 @@ const CREDENTIAL_DIRS: &[&str] = &[
     "backend_migration",
     "weixin/accounts",
 ];
+
+pub(crate) fn contains_profile_data(root: &Path) -> std::io::Result<bool> {
+    for entry in std::fs::read_dir(root)? {
+        let name = entry?.file_name();
+        let name = name.to_string_lossy();
+        if ["profiles", "config.yaml", "sessions"]
+            .iter()
+            .chain(CREDENTIAL_FILES)
+            .chain(CREDENTIAL_DIRS)
+            .any(|marker| name.eq_ignore_ascii_case(marker.split('/').next().unwrap_or(marker)))
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
 
 /// Device and descriptor files whose reads never end, block or make no sense.
 const DEVICE_PATHS: &[&str] = &[
@@ -152,7 +170,7 @@ impl Default for ReadSafetyGuard {
     fn default() -> Self {
         Self::for_installations(
             &crate::paths::hermes_home(),
-            crate::paths::previous_agent_homes(&crate::paths::user_home_dir()),
+            crate::paths::protected_agent_homes(&crate::paths::user_home_dir()),
             cfg!(windows),
             cfg!(any(windows, target_os = "macos")),
             &mut DefaultInstallFs,
@@ -200,12 +218,12 @@ impl ReadSafetyGuard {
         fold_case: bool,
         fs: &mut dyn profiles::InstallFs,
     ) -> Self {
-        Self::for_installations(hermes_home, std::iter::empty(), windows, fold_case, fs)
+        Self::for_installations(hermes_home, Ok(Vec::new()), windows, fold_case, fs)
     }
 
     fn for_installations(
         active: &Path,
-        previous: impl Iterator<Item = PathBuf>,
+        previous: std::io::Result<Vec<PathBuf>>,
         windows: bool,
         fold_case: bool,
         fs: &mut dyn profiles::InstallFs,
@@ -218,7 +236,17 @@ impl ReadSafetyGuard {
             credential_bases: Vec::new(),
             incomplete_profiles_error: None,
         };
-        for home in std::iter::once(active.to_path_buf()).chain(previous.filter(|p| p != active)) {
+        let previous = match previous {
+            Ok(homes) => homes,
+            Err(error) => {
+                guard.incomplete_profiles_error =
+                    Some(format!("Cannot enumerate protected profiles: {error}"));
+                return guard;
+            }
+        };
+        for home in std::iter::once(active.to_path_buf())
+            .chain(previous.into_iter().filter(|p| p != active))
+        {
             let raw = home.to_string_lossy();
             let normalized_home = if is_nt_namespace_or_remote_unc(&raw, windows) {
                 home

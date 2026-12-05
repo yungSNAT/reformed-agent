@@ -164,28 +164,33 @@ const MEMORY_HOME_FILES: &[&str] = &[
     "byterover",
 ];
 
-/// With `HOME` unset the plugins used to read `.reformed-agent` in the
-/// working folder. A notice when that folder holds their data or configs and
-/// is not the memory home, so the data is moved rather than lost from view.
+/// Older installations could leave memory files in the working directory.
+/// Only report recognised markers. Never load data from a discovered directory.
 fn stranded_memory_notice(cwd: &std::path::Path, home: &std::path::Path) -> Option<String> {
-    let local = cwd.join(".reformed-agent");
     let same = |a: &std::path::Path, b: &std::path::Path| {
         a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
     };
-    if !local.is_dir() || same(&local, home) {
-        return None;
+    let has_memory = |dir: &std::path::Path| {
+        !same(dir, home) && MEMORY_HOME_FILES.iter().any(|name| dir.join(name).exists())
+    };
+    let mut local = cwd.join(".reformed-agent");
+    if !has_memory(&local) {
+        local = std::fs::read_dir(cwd)
+            .ok()?
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry.file_name().to_string_lossy().starts_with(".hermes-")
+                    && entry.file_type().is_ok_and(|kind| kind.is_dir())
+            })
+            .map(|entry| entry.path())
+            .find(|dir| has_memory(dir))?;
     }
-    MEMORY_HOME_FILES
-        .iter()
-        .any(|name| local.join(name).exists())
-        .then(|| {
-            format!(
+    Some(format!(
                 "Memory data or plugin configs in {} are no longer read; the memory home is {}. If they are yours, move them there, or set HERMES_HOME={} to keep using that folder; if this folder came with a repository you cloned, leave it.",
                 local.display(),
                 home.display(),
                 local.display()
-            )
-        })
+    ))
 }
 
 /// Logs the stranded memory notice the first time it applies; true when it did.
@@ -273,9 +278,9 @@ mod stranded_memory_tests {
         std::fs::create_dir_all(settings.join(".reformed-agent")).unwrap();
         std::fs::write(settings.join(".reformed-agent/byterover.json"), "{}").unwrap();
         let data = tmp.path().join("data");
-        std::fs::create_dir_all(data.join(".reformed-agent/byterover")).unwrap();
-        for cwd in [settings, data] {
-            let local = cwd.join(".reformed-agent").display().to_string();
+        std::fs::create_dir_all(data.join(".hermes-previous/byterover")).unwrap();
+        for (cwd, profile) in [(settings, ".reformed-agent"), (data, ".hermes-previous")] {
+            let local = cwd.join(profile).display().to_string();
             let notice = stranded_memory_notice(&cwd, &home).expect("notice");
             assert!(notice.contains(&local), "{notice}");
         }

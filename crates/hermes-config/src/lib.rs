@@ -7,6 +7,13 @@
 //! and sensible defaults.
 
 pub mod config;
+
+/// Project selected for ContextLattice memory and checkpoints.
+pub fn contextlattice_project(default: &str) -> String {
+    std::env::var("CONTEXTLATTICE_PROJECT")
+        .or_else(|_| std::env::var("HERMES_CONTEXTLATTICE_PROJECT"))
+        .unwrap_or_else(|_| default.to_owned())
+}
 pub mod file_identity;
 pub mod file_safety;
 pub mod loader;

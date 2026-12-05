@@ -12,7 +12,7 @@ on 4 December with unchanged byte counts.
 | Tool and version | Installed payload (bytes) | Scratch install home (bytes) |
 | --- | ---: | ---: |
 | [Reformed Agent v0.22.0](https://github.com/yungSNAT/reformed-agent/releases/tag/v0.22.0) | 43,504,416 | n/a |
-| Pre-fork build v0.22.0 | 53,130,632 | n/a |
+| [Pre-fork build v0.22.0](https://github.com/yungSNAT/reformed-agent/blob/1b1d4677e3bd705673d368c82fd9e96385798dfd/docs/installed-footprint-benchmark.md#all-4-installations) | 53,130,632 | n/a |
 | [Hermes Agent v0.23.6](https://github.com/NousResearch/hermes-agent/releases/tag/v0.23.6) | 956,133,554 | 3,103,032,091 |
 | [OpenClaw v2026.12.1](https://github.com/openclaw/openclaw/releases/tag/v2026.12.1) | 577,057,690 | 319,657,194 |
 

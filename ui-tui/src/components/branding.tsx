@@ -94,8 +94,8 @@ const TOOLSETS_MAX = 8
 export function SessionPanel({ info, sid, t }: SessionPanelProps) {
   const cols = useStdout().stdout?.columns ?? 100
   const heroLines = t.bannerHero ? parseRichMarkup(t.bannerHero) : []
-  const leftW = Math.min((artWidth(heroLines) || 30) + 4, Math.floor(cols * 0.4))
-  const wide = cols >= 90 && leftW + 40 < cols
+  const leftW = Math.min(artWidth(heroLines) + 4, Math.floor(cols * 0.4))
+  const wide = heroLines.length > 0 && cols >= 90 && leftW + 40 < cols
   const w = Math.max(20, wide ? cols - leftW - 14 : cols - 12)
   const lineBudget = Math.max(12, w - 2)
   const strip = (s: string) => (s.endsWith('_tools') ? s.slice(0, -6) : s)

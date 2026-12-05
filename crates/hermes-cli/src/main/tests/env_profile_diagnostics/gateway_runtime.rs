@@ -127,6 +127,8 @@ fn looks_like_interactive_hermes_process_matches_cli_and_not_gateway() {
         "/Users/sheawinkler/.cargo/bin/reformed-agent"
     ));
     assert!(looks_like_interactive_hermes_process("reformed-agent"));
+    assert!(!looks_like_interactive_hermes_process("editor reformed-agent"));
+    assert!(!looks_like_interactive_hermes_process("reformed-agent gateway run"));
     assert!(!looks_like_interactive_hermes_process(
         "/Users/sheawinkler/.cargo/bin/hermes-gateway"
     ));

@@ -1014,9 +1014,11 @@ async fn run_gateway(
             }
             let pid_path = gateway_pid_path_for_cli(&cli);
             if !pid_path.exists() {
-                println!(
-                    "Gateway status: not running (no PID file; start with `reformed-agent gateway start`)"
-                );
+                if gateway_still_stopping(&hermes_state_root(&cli)).is_some() {
+                    println!("Gateway status: profile lock is held or unavailable (no PID file).");
+                } else {
+                    println!("Gateway status: not running (no PID file; start with `reformed-agent gateway start`)");
+                }
                 return Ok(());
             }
             match read_gateway_pid(&pid_path) {
@@ -1037,6 +1039,9 @@ async fn run_gateway(
                         pid,
                         pid_path.display()
                     );
+                }
+                None if gateway_still_stopping(&hermes_state_root(&cli)).is_some() => {
+                    println!("Gateway status: profile lock is held or unavailable (invalid PID file).");
                 }
                 None => {
                     cleanup_stale_gateway_metadata(&pid_path);

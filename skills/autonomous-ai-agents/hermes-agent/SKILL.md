@@ -44,7 +44,7 @@ Good verification targets:
 ## Quick Start
 
 ```bash
-# Install (no release yet, so this builds from source; needs Git and a Rust toolchain)
+# Source installation (published archives are available from GitHub Releases)
 cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin reformed-agent
 
 # Interactive chat (default)

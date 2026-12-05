@@ -51,7 +51,7 @@ Recommended wizard flow:
 4. Pick model from the provider model list.
 5. Save config when prompted.
 
-Setup writes config under:
+Setup writes to the selected profile. With the renamed release's default profile the paths are:
 
 - `~/.reformed-agent/config.yaml`
 - `~/.reformed-agent/auth/`

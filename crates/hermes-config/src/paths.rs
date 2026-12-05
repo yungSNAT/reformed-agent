@@ -11,23 +11,36 @@ const DEFAULT_HOME_DIR: &str = ".reformed-agent";
 /// and keys belong to upstream, and `uninstall` removes whatever home is in use.
 const UPSTREAM_HOME_DIR: &str = ".hermes";
 
-/// Earlier fork installations may still hold protected profiles beside the current home.
-pub fn previous_agent_homes(user_home: &Path) -> impl Iterator<Item = PathBuf> {
-    std::fs::read_dir(user_home)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| {
-            entry
-                .file_name()
-                .to_string_lossy()
-                .to_ascii_lowercase()
-                .starts_with(".hermes-")
-                && entry
-                    .file_type()
-                    .is_ok_and(|kind| kind.is_dir() || kind.is_symlink())
-        })
-        .map(|entry| entry.path())
+/// Protect the canonical profile even when a different one is active, plus earlier installations.
+pub fn protected_agent_homes(user_home: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut homes = vec![user_home.join(DEFAULT_HOME_DIR)];
+    let entries = match std::fs::read_dir(user_home) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(homes),
+        entries => entries?,
+    };
+    for entry in entries {
+        let entry = entry?;
+        if !entry
+            .file_name()
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .starts_with(".hermes-")
+        {
+            continue;
+        }
+        let path = entry.path();
+        match std::fs::metadata(&path) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Ok(meta) if !meta.is_dir() => continue,
+            result => {
+                result?;
+            }
+        }
+        if crate::file_safety::contains_profile_data(&path)? {
+            homes.push(path);
+        }
+    }
+    Ok(homes)
 }
 
 /// Return the hermes home directory.
@@ -37,20 +50,35 @@ pub fn previous_agent_homes(user_home: &Path) -> impl Iterator<Item = PathBuf> {
 /// - Otherwise `~/.reformed-agent`, even when upstream's `~/.hermes`
 ///   exists; set `HERMES_HOME` to use that one.
 pub fn hermes_home() -> PathBuf {
-    if let Some(home) = env_var_path("HERMES_HOME") {
-        return home;
+    explicit_home().unwrap_or_else(|| user_home_dir().join(DEFAULT_HOME_DIR))
+}
+
+fn explicit_home() -> Option<PathBuf> {
+    env_var_path("HERMES_HOME").or_else(|| env_var_path("REFORMED_AGENT_HOME"))
+}
+
+/// An unselected, unconfigured home needs a choice before opening a session or starting a service.
+pub fn needs_profile_choice() -> bool {
+    if explicit_home().is_some() {
+        return false;
     }
-    if let Some(home) = env_var_path("REFORMED_AGENT_HOME") {
-        return home;
-    }
-    user_home_dir().join(DEFAULT_HOME_DIR)
+    let home = user_home_dir().join(DEFAULT_HOME_DIR);
+    ![
+        "config.yaml",
+        "cli-config.yaml",
+        "gateway.json",
+        "state.db",
+        "auth.json",
+    ]
+    .iter()
+    .any(|file| home.join(file).is_file())
 }
 
 /// A one-line notice for stderr when no home variable is set, this fork's own
 /// home does not exist yet and upstream Hermes's `~/.hermes` does: it names the
 /// home in use and how to point at the old one. `None` otherwise.
 pub fn upstream_home_notice() -> Option<String> {
-    if env_var_path("HERMES_HOME").is_some() || env_var_path("REFORMED_AGENT_HOME").is_some() {
+    if explicit_home().is_some() {
         return None;
     }
     let home_dir = user_home_dir();
@@ -75,7 +103,7 @@ pub fn upstream_home_notice() -> Option<String> {
 /// binary calls this once at start, before any write; library callers that
 /// bypass those entry points are not covered.
 pub fn check_implicit_home() -> Result<(), String> {
-    if env_var_path("HERMES_HOME").is_some() || env_var_path("REFORMED_AGENT_HOME").is_some() {
+    if explicit_home().is_some() {
         return Ok(());
     }
     // The same resolution as `uninstall`'s refusals.
@@ -363,6 +391,22 @@ mod tests {
         if let Err(panic) = outcome {
             std::panic::resume_unwind(panic);
         }
+    }
+
+    #[test]
+    fn an_unconfigured_default_needs_a_choice_until_a_profile_is_selected() {
+        with_clean_home(|user_home| {
+            assert!(needs_profile_choice());
+            let own = user_home.join(".reformed-agent");
+            std::fs::create_dir(&own).unwrap();
+            std::fs::write(own.join("SOUL.md"), "starter").unwrap();
+            assert!(needs_profile_choice());
+            std::fs::write(own.join("state.db"), []).unwrap();
+            assert!(!needs_profile_choice());
+            std::fs::remove_file(own.join("state.db")).unwrap();
+            std::env::set_var("REFORMED_AGENT_HOME", user_home.join("selected"));
+            assert!(!needs_profile_choice());
+        });
     }
 
     #[test]

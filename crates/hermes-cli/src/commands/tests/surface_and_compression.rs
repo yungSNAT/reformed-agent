@@ -46,6 +46,7 @@
             .await
             .expect("harness json");
         let output = latest_ui_assistant_text(&app);
+        assert!(output.contains("https://api.github.com/repositories/1219295659/issues/702"));
         assert!(output.contains("\"teach\""));
         assert!(output.contains("\"Rust dashboard OIDC loader\""));
 

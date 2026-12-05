@@ -430,7 +430,7 @@ const ENV_WRITE_DENYLIST: &[&str] = &[
     "EDITOR", "VISUAL", "PAGER", "MANPAGER", "GIT_SSH_COMMAND", "GIT_EXEC_PATH", "GIT_SHELL",
     "GIT_SSH", "GIT_ASKPASS", "SSH_ASKPASS", "SUDO_ASKPASS", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR",
     "GIT_PAGER", "GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND", "GIT_TEMPLATE_DIR", "GIT_DIR",
-    "BASH_ENV", "ENV", "ZDOTDIR", "PROMPT_COMMAND", "VIMINIT", "EXINIT", "HERMES_HOME",
+    "BASH_ENV", "ENV", "ZDOTDIR", "PROMPT_COMMAND", "VIMINIT", "EXINIT", "HERMES_HOME", "REFORMED_AGENT_HOME",
     "HERMES_PROFILE", "HERMES_CONFIG", "HERMES_ENV", "HERMES_CONFIG_PATH", "HERMES_ENV_PATH",
     "HERMES_OPTIONAL_MCPS", "HERMES_YOLO_MODE", "HERMES_ACCEPT_HOOKS", "HERMES_REDACT_SECRETS",
     "HERMES_INTERACTIVE", "HERMES_EXEC_ASK", "HERMES_GATEWAY_SESSION", "HERMES_CRON_SESSION",
@@ -468,6 +468,7 @@ pub fn env_name_writable(key: &str) -> bool {
 fn env_name_writable_on(key: &str, ignores_case: bool) -> bool {
     let policy = env_name_key_on(key, ignores_case);
     is_env_name(key)
+        && !(policy.starts_with("HERMES_") && policy.ends_with("_BIN"))
         && !ENV_WRITE_DENY_PREFIXES.iter().any(|p| policy.starts_with(p))
         && !ENV_WRITE_DENYLIST.contains(&policy.as_str())
 }

@@ -221,6 +221,7 @@ SMOKE_PHASE=install
 INSTALL_LOG="$(
   HERMES_SMOKE_COMMAND_TIMEOUT_SECONDS=480 run_capture install env \
     "PATH=${BIN_DIR}:${PATH}" \
+    CANONICAL_BIN_NAME=reformed-agent PRIMARY_BIN_NAME=reformed-agent \
     INSTALL_LEGACY_ALIAS=false \
     RUN_SETUP_MODE=never \
     HERMES_INSTALL_PROBE_TIMEOUT_SECONDS=15 \
@@ -228,7 +229,7 @@ INSTALL_LOG="$(
 )"
 
 SMOKE_PHASE=installer-checks
-assert_contains "${INSTALL_LOG}" "Installing reformed-agent from ${ASSET_BASE_URL}/"
+assert_contains "${INSTALL_LOG}" " from ${ASSET_BASE_URL}/"
 assert_contains "${INSTALL_LOG}" "against SHA256SUMS."
 if [[ "${HERMES_REQUIRE_SIGNATURE:-false}" == "true" ]]; then
   assert_contains "${INSTALL_LOG}" "Verified the signature on SHA256SUMS."

@@ -92,7 +92,35 @@ To keep using your existing profile, set `HERMES_HOME` to its directory before
 installing and keep it set when starting the CLI. Both v0.22.0 and the renamed
 release recognise it. The new release also accepts `REFORMED_AGENT_HOME` when
 `HERMES_HOME` is unset. Installing a v0.22.0 archive under the new command name
-retains that version's profile behaviour and welcome screen.
+retains that version's profile behaviour and welcome screen. The renamed CLI
+asks you to select a home before starting a session or service if its default
+profile has no configuration or session database. Set `HERMES_HOME` to keep your
+history, pass `--config-dir <directory>` for one invocation, or run
+`reformed-agent setup` to initialise the default profile.
+Docker Compose mounts the selected host directory into both services. Select
+an existing directory before running `docker compose up`.
+
+If you use ContextLattice, copy the project name from an existing checkpoint
+and set `CONTEXTLATTICE_PROJECT` to that exact value before restarting. The
+agent and Kanban will keep writing to that project. When regenerating the
+replay evidence index, pass `--checkpoint-project "$CONTEXTLATTICE_PROJECT"`
+to keep its existing retrieval topics. A new installation uses `reformed-agent`
+for checkpoints.
+
+For each repository with custom compression rules, copy its existing
+`compression-rules.json` to `.reformed-agent/compression-rules.json` in the
+repository root before restarting. Keep the original until you verify the
+rules. If an older installation stored memory in a working directory, select
+the original directory with `HERMES_HOME` to verify its contents before
+moving them to your chosen profile.
+
+The macOS webhook listener, webhook worker and nightly gate have separate
+launchd labels. Read the `Label` from their installed LaunchAgents plists and
+keep the prefix before `.upstream_webhook_listener`, `.upstream_webhook_worker`
+or `.nightly_elite_gate`. Run the corresponding status and uninstall scripts
+with that `--label-prefix` and the existing `--agents-dir`. Keep the webhook
+environment file. Check that the old jobs are unloaded before setting up the
+new defaults, or keep passing the same prefix to manage the existing jobs.
 
 To move a profile to `~/.reformed-agent`, close its running sessions first.
 Windows Credential Manager and macOS Keychain index token-store keys by
@@ -296,7 +324,7 @@ Method:
 
 - Machine: one x86_64 Linux machine (AMD Ryzen 7 4800H, 4 CPU threads available to the run, 31 GiB RAM) running CachyOS with Linux 7.3.3 and rustc 1.99.1. It was not idle: the load average was 2.46 before the runs and 2.35 after.
 - Network: none. Both tools ran in a network namespace with no interfaces up, each in its own scratch home (empty before the first run for Reformed, as the installer left it for Hermes), with no account or key.
-- Builds: Reformed was built with `cargo build --locked --release -p hermes-cli --bin reformed-agent`. Hermes was installed by its own installer (`install.sh --non-interactive --skip-browser --skip-computer-use`).
+- Builds: the [original benchmark method](https://github.com/yungSNAT/reformed-agent/blob/1b1d4677e3bd705673d368c82fd9e96385798dfd/README.md#footprint) records the target and installation commands used for these measurements. The current CLI builds with `cargo build --locked --release -p hermes-cli --bin reformed-agent`.
 - Figures: wall-clock medians of 5 cold runs (page cache dropped before each) and 10 warm runs. Peak RSS is the largest resident set of any process in the run.
 - Hermes `doctor`: it runs 44 network connectivity checks, so offline it took about 95 s and exited 1. That is not a start-up time.
 

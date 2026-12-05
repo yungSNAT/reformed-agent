@@ -586,12 +586,13 @@ fn credential_stores(
     home: Option<&Path>,
     hermes_home: Option<&Path>,
     auth_override: Option<&Path>,
-) -> Vec<(PathBuf, bool)> {
+) -> std::io::Result<Vec<(PathBuf, bool)>> {
     let (mut hermes_homes, unlisted) = hermes_home.map(profile_homes).unwrap_or_default();
     let mut unlisted_profiles: Vec<_> = unlisted.into_iter().collect();
     for previous in home
-        .into_iter()
-        .flat_map(hermes_config::paths::previous_agent_homes)
+        .map(hermes_config::paths::protected_agent_homes)
+        .transpose()?
+        .unwrap_or_default()
     {
         if !hermes_homes.contains(&previous) {
             let (profiles, unlisted) = profile_homes(&previous);
@@ -646,7 +647,7 @@ fn credential_stores(
         }))
         .flat_map(with_link)
         .map(|source| (source, true));
-    stores.chain(sources).collect()
+    Ok(stores.chain(sources).collect())
 }
 
 #[cfg(test)]
@@ -673,6 +674,7 @@ pub struct ProtectedPaths {
     /// Each path in both forms, its comparison key, and whether it is one
     /// file (`true`) or a folder protected with everything below it.
     members: Vec<(PathBuf, PathBuf, bool)>,
+    incomplete: bool,
 }
 
 impl ProtectedPaths {
@@ -693,8 +695,9 @@ impl ProtectedPaths {
 
     /// These paths and another Hermes home's stores and sources.
     pub fn and_hermes_home(mut self, hermes_home: &Path) -> Self {
-        self.members
-            .extend(Self::build(None, Some(hermes_home), None).members);
+        let other = Self::build(None, Some(hermes_home), None);
+        self.incomplete |= other.incomplete;
+        self.members.extend(other.members);
         self
     }
 
@@ -703,7 +706,12 @@ impl ProtectedPaths {
         hermes_home: Option<&Path>,
         auth_override: Option<&Path>,
     ) -> Self {
-        let mut paths = credential_stores(home, hermes_home, auth_override);
+        let Ok(mut paths) = credential_stores(home, hermes_home, auth_override) else {
+            return Self {
+                members: Vec::new(),
+                incomplete: true,
+            };
+        };
         if let Some(home) = home {
             paths.extend(
                 WRITE_DENY_HOME_EXACT
@@ -725,7 +733,10 @@ impl ProtectedPaths {
                 })
             })
             .collect();
-        Self { members }
+        Self {
+            members,
+            incomplete: false,
+        }
     }
 
     /// Both comparison keys of `path`, or None when a link in it does not
@@ -739,6 +750,9 @@ impl ProtectedPaths {
     /// Whether `path` is itself protected: a token source, or in a store.
     /// A path with a link that does not resolve counts as protected.
     pub fn contains(&self, path: &Path) -> bool {
+        if self.incomplete {
+            return true;
+        }
         let Some(keys) = Self::keys(path) else {
             return true;
         };
@@ -758,6 +772,9 @@ impl ProtectedPaths {
     /// reading the folder; a link inside it is not followed by the delete,
     /// so a store it points at is kept and is not counted.
     pub fn removed_by(&self, path: &Path) -> Option<PathBuf> {
+        if self.incomplete {
+            return Some(path.to_path_buf());
+        }
         let Some(keys) = Self::keys(path) else {
             return Some(path.to_path_buf());
         };
@@ -1447,15 +1464,30 @@ mod tests {
     }
 
     #[test]
+    fn unavailable_profile_inventory_keeps_path_protection_closed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let invalid = tmp.path().join("not-a-directory");
+        std::fs::write(&invalid, "fixture").unwrap();
+        let protected = ProtectedPaths::with_roots(Some(&invalid), Some(tmp.path()));
+        let candidate = tmp.path().join("notes");
+        assert!(protected.contains(&candidate));
+        assert!(protected.removed_by(&candidate).is_some());
+    }
+
+    #[test]
     fn protected_paths_name_what_a_delete_would_remove() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let home = tmp.path().join("home");
         let hermes_home = tmp.path().join("profile");
         let previous_home = home.join(".hermes-previous");
-        std::fs::create_dir_all(&previous_home).unwrap();
+        std::fs::create_dir_all(previous_home.join("auth")).unwrap();
         std::fs::create_dir_all(&hermes_home).unwrap();
         let unrelated_file = home.join(".hermes-backup.tar");
         std::fs::write(&unrelated_file, "fixture").unwrap();
+        let backup = home.join(".hermes-backup");
+        std::fs::create_dir(&backup).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&backup, home.join(".hermes-backup-link")).unwrap();
         let protected = ProtectedPaths::with_roots(Some(&home), Some(&hermes_home));
 
         // A store, a folder holding one, and a file inside a store.
@@ -1476,6 +1508,9 @@ mod tests {
         assert!(protected.removed_by(&previous_home).is_some());
         assert!(!protected.contains(&previous_home.join("config.yaml")));
         assert_eq!(protected.removed_by(&unrelated_file), None);
+        assert_eq!(protected.removed_by(&backup), None);
+        assert!(!protected.contains(&home.join(".hermes-backup-link/auth.json")));
+        assert!(protected.contains(&home.join(".reformed-agent/mcp-tokens/token.json")));
         // Neither, nor below a one-file source.
         assert_eq!(protected.removed_by(&tmp.path().join("project")), None);
         assert_eq!(protected.removed_by(&hermes_home.join("cache")), None);

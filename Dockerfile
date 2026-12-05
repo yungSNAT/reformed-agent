@@ -27,6 +27,7 @@ COPY --link --from=builder --chmod=0755 /app/target/release/reformed-agent /usr/
 COPY --link --from=builder --chmod=0755 /app/target/release/hermes-entrypoint /usr/local/bin/hermes-entrypoint
 COPY --link LICENSE NOTICE /usr/share/doc/reformed-agent/
 RUN chmod 0644 /usr/share/doc/reformed-agent/LICENSE /usr/share/doc/reformed-agent/NOTICE \
+    && ln -s reformed-agent /usr/local/bin/hermes \
     && groupadd -g 10000 hermes \
     && useradd -u 10000 -g 10000 -m -s /bin/sh hermes \
     && install -d -o 10000 -g 10000 -m 0755 /data

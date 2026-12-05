@@ -119,9 +119,7 @@ impl ContextLatticeConfig {
             orchestrator_url: std::env::var("CONTEXTLATTICE_ORCHESTRATOR_URL")
                 .or_else(|_| std::env::var("MEMMCP_ORCHESTRATOR_URL"))
                 .unwrap_or_else(|_| DEFAULT_ORCHESTRATOR_URL.to_string()),
-            project: std::env::var("CONTEXTLATTICE_PROJECT")
-                .or_else(|_| std::env::var("HERMES_CONTEXTLATTICE_PROJECT"))
-                .unwrap_or(project_default),
+            project: hermes_config::contextlattice_project(&project_default),
             topic_path: std::env::var("CONTEXTLATTICE_TOPIC_PATH")
                 .unwrap_or_else(|_| "runbooks/hermes".to_string()),
             agent_id: std::env::var("CONTEXTLATTICE_AGENT_ID")

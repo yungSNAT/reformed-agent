@@ -219,7 +219,7 @@ pub fn run_kanban_command(args: &[&str]) -> Result<String, AgentError> {
         "init" => {
             let Some(name) = args.get(1).copied() else {
                 return Ok(
-                    "Usage: kanban init <board-name> [project-path]\nExample: hermes kanban init alpha ~/Documents/Projects/reformed-agent"
+                    "Usage: kanban init <board-name> [project-path]\nExample: reformed-agent kanban init alpha ~/Documents/Projects/reformed-agent"
                         .to_string(),
                 );
             };
@@ -673,7 +673,7 @@ pub fn run_kanban_command(args: &[&str]) -> Result<String, AgentError> {
             Ok(checkpoint.detail)
         }
         "help" => Ok(kanban_help_text().to_string()),
-        _ => Ok("Unknown kanban action. Use `hermes kanban help`.".to_string()),
+        _ => Ok("Unknown kanban action. Use `reformed-agent kanban help`.".to_string()),
     }
 }
 
@@ -689,7 +689,7 @@ async fn handle_kanban_command(app: &mut App, args: &[&str]) -> Result<CommandRe
 }
 
 fn kanban_help_text() -> &'static str {
-    "Kanban commands:\n  hermes kanban status [board]\n  hermes kanban boards\n  hermes kanban init <name> [project-path]\n  hermes kanban use <name-or-id>\n  hermes kanban add <title> [--lane <triage|todo|doing|blocked|done>] [--priority <1..5>] [--assignee <name>] [--tenant <name>] [--depends K-0001,K-0002] [--desc <text>] [--goal] [--goal-max-turns N]\n  hermes kanban specify <task-id> | --all [--tenant <name>]\n    Sends triage titles and descriptions to the configured auxiliary provider.\n  hermes kanban attach <task-id|title> <file-path>\n  hermes kanban attachments <task-id|title>\n  hermes kanban detach <task-id|title> <attachment-id|filename>\n  hermes kanban move <task-id|title> <triage|todo|doing|blocked|done> [summary] [--force]\n  hermes kanban claim <task-id|title> [assignee]\n  hermes kanban block <task-id|title> <reason> [--force]\n  hermes kanban done <task-id|title> [summary] [--force]\n    move, block and done refuse a doing task whose dispatched worker is still running; --force acts anyway. done, and move to done, refuse a task with an unfinished dependency.\n    In a dispatched worker's process, or a process it started, they act only on that worker's own task, never while its run is live, and refuse --force; every other kanban write is refused there.\n    That guards against accidents between workers; it is not an access boundary: any process of the same OS user can act as an operator with --force.\n  hermes kanban archive-done\n  hermes kanban dispatch <task-id|title> [background-task-override]\n  hermes kanban sync\n\nInteractive alias: /kanban <command>"
+    "Kanban commands:\n  reformed-agent kanban status [board]\n  reformed-agent kanban boards\n  reformed-agent kanban init <name> [project-path]\n  reformed-agent kanban use <name-or-id>\n  reformed-agent kanban add <title> [--lane <triage|todo|doing|blocked|done>] [--priority <1..5>] [--assignee <name>] [--tenant <name>] [--depends K-0001,K-0002] [--desc <text>] [--goal] [--goal-max-turns N]\n  reformed-agent kanban specify <task-id> | --all [--tenant <name>]\n    Sends triage titles and descriptions to the configured auxiliary provider.\n  reformed-agent kanban attach <task-id|title> <file-path>\n  reformed-agent kanban attachments <task-id|title>\n  reformed-agent kanban detach <task-id|title> <attachment-id|filename>\n  reformed-agent kanban move <task-id|title> <triage|todo|doing|blocked|done> [summary] [--force]\n  reformed-agent kanban claim <task-id|title> [assignee]\n  reformed-agent kanban block <task-id|title> <reason> [--force]\n  reformed-agent kanban done <task-id|title> [summary] [--force]\n    move, block and done refuse a doing task whose dispatched worker is still running; --force acts anyway. done, and move to done, refuse a task with an unfinished dependency.\n    In a dispatched worker's process, or a process it started, they act only on that worker's own task, never while its run is live, and refuse --force; every other kanban write is refused there.\n    That guards against accidents between workers; it is not an access boundary: any process of the same OS user can act as an operator with --force.\n  reformed-agent kanban archive-done\n  reformed-agent kanban dispatch <task-id|title> [background-task-override]\n  reformed-agent kanban sync\n\nInteractive alias: /kanban <command>"
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

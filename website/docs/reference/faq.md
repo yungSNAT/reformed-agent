@@ -26,15 +26,11 @@ Hermes Agent works with any OpenAI-compatible API. Supported providers include:
 - **MiniMax** — global and China endpoints
 - **Local models** — via [Ollama](https://ollama.com/), [vLLM](https://docs.vllm.ai/), [llama.cpp](https://github.com/ggerganov/llama.cpp), [SGLang](https://github.com/sgl-project/sglang), or any OpenAI-compatible server
 
-Set your provider with `hermes model` or by editing `~/.hermes/.env`. See the [Environment Variables](./environment-variables.md) reference for all provider keys.
+Set your provider with `reformed-agent model` in the selected profile. See the [Environment Variables](./environment-variables.md) reference for all provider keys.
 
 ### Does it work on Windows?
 
-**Not natively.** Hermes Agent requires a Unix-like environment. On Windows, install [WSL2](https://learn.microsoft.com/en-us/windows/wsl/install) and run Hermes from inside it. This fork has published no release yet, so installing means building from source; with Git and a Rust toolchain installed in WSL2, run:
-
-```bash
-cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin reformed-agent
-```
+Yes. Run `.\scripts\install.ps1` from the repository in PowerShell for native Windows, or `bash scripts/install.sh` in a WSL2 checkout. Both can install a release archive. See the [Windows guide](../user-guide/windows-native.md).
 
 ### I run Hermes in WSL2. What's the best way to control my normal Windows Chrome?
 

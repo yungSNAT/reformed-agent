@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-VERSION="${1:-v0.22.0}"
+VERSION="${1:?pass the tag of a release built with reformed-agent archives}"
+if [[ "${VERSION}" == v0.22.0 ]]; then
+  echo "v0.22.0 uses the existing pinned formula and its original archive names." >&2
+  exit 2
+fi
 REPO="https://github.com/yungSNAT/reformed-agent"
 FORMULA_DIR="Formula"
 FORMULA_FILE="${FORMULA_DIR}/reformed-agent.rb"

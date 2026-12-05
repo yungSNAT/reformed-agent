@@ -89,8 +89,9 @@ fn interactive_pid_snapshot(pid: u32) -> Option<InteractivePidSnapshot> {
 
 #[cfg(unix)]
 fn looks_like_interactive_hermes_process(command: &str) -> bool {
-    let cmd = command.to_ascii_lowercase();
-    cmd.contains("reformed-agent") && !cmd.contains("gateway")
+    let mut args = command.split_whitespace();
+    let exe = args.next().and_then(|arg| Path::new(arg).file_name());
+    exe.is_some_and(|name| name == "reformed-agent") && !args.any(|arg| arg == "gateway")
 }
 
 #[cfg(unix)]

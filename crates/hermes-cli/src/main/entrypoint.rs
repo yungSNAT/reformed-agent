@@ -198,6 +198,14 @@ async fn run_main() {
         }
         return;
     }
+    let starts_session = cli.oneshot.is_some() || matches!(&effective_command,
+        CliCommand::Hermes | CliCommand::Chat(_) | CliCommand::Resume(_) | CliCommand::Up(_) |
+        CliCommand::Dashboard(_) | CliCommand::Serve(_) | CliCommand::DesktopGateway(_) | CliCommand::Acp(_))
+        || matches!(&effective_command, CliCommand::Gateway(args) if matches!(args.action.as_deref(), None | Some("run" | "start" | "restart" | "ensure" | "install")));
+    if starts_session && hermes_config::paths::needs_profile_choice() {
+        eprintln!("Choose a profile before starting Reformed Agent. Set HERMES_HOME to your existing profile directory, use --config-dir <directory>, or run reformed-agent setup to create the default profile.");
+        std::process::exit(2);
+    }
     if cli.ignore_user_config {
         std::env::set_var("HERMES_IGNORE_USER_CONFIG", "1");
     }

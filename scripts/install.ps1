@@ -565,8 +565,20 @@ if ($MyInvocation.InvocationName -ne '.') {
         Write-Output "Installed to $canonicalPath ($versionOut)"
 
         $soulPath = Join-Path $resolvedHermesHome 'SOUL.md'
+        $profileSelected = $explicitHome -or -not [string]::IsNullOrWhiteSpace($env:REFORMED_AGENT_HOME) -or $setupMode -eq 'always'
         if ($candidate -ceq 'hermes.exe' -and -not $explicitHome) {
+            $profileSelected = $false
             Write-Output 'This archive uses the earlier CLI profile. Set HERMES_HOME to select a profile for both the installer and the CLI.'
+        } elseif (-not $profileSelected) {
+            foreach ($marker in @('config.yaml', 'cli-config.yaml', 'gateway.json', 'state.db', 'auth.json')) {
+                if (Test-Path -PathType Leaf -LiteralPath (Join-Path $resolvedHermesHome $marker)) {
+                    $profileSelected = $true
+                    break
+                }
+            }
+        }
+        if (-not $profileSelected) {
+            Write-Output 'Set HERMES_HOME to your existing profile directory before starting the CLI, or run reformed-agent setup to create a new profile.'
         } elseif (-not (Test-Path -LiteralPath $soulPath)) {
             New-Item -ItemType Directory -Force -Path $resolvedHermesHome | Out-Null
             [IO.File]::WriteAllText($soulPath, $script:DefaultSoulMd, [Text.UTF8Encoding]::new($false))
@@ -584,7 +596,15 @@ if ($MyInvocation.InvocationName -ne '.') {
 
         $nonInteractiveFlag = @([Environment]::GetCommandLineArgs() | Where-Object { $_ -match '^[-/]noni(?:n(?:t(?:e(?:r(?:a(?:c(?:t(?:i(?:ve)?)?)?)?)?)?)?)?)?$' }).Count -gt 0
         $interactive = [Environment]::UserInteractive -and -not [Console]::IsInputRedirected -and -not $nonInteractiveFlag
-        Invoke-PostInstall -BinPath $canonicalPath -Mode $setupMode -Interactive $interactive
+        if ($profileSelected) {
+            $previousHomeSetting = $env:HERMES_HOME
+            try {
+                $env:HERMES_HOME = $resolvedHermesHome
+                Invoke-PostInstall -BinPath $canonicalPath -Mode $setupMode -Interactive $interactive
+            } finally {
+                $env:HERMES_HOME = $previousHomeSetting
+            }
+        }
     } finally {
         [Net.ServicePointManager]::SecurityProtocol = $savedProtocols
         Remove-Item -Recurse -Force -LiteralPath $tmp -ErrorAction SilentlyContinue

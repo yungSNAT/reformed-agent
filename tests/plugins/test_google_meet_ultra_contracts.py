@@ -28,6 +28,13 @@ def test_google_meet_imports_without_upstream_hermes_constants(tmp_path, monkeyp
 
     helper = importlib.import_module("plugins.google_meet._hermes_home")
     assert helper.get_hermes_home() == hermes_home
+    monkeypatch.delenv("HERMES_HOME")
+    monkeypatch.setenv("REFORMED_AGENT_HOME", str(tmp_path / "custom"))
+    assert helper.get_hermes_home() == tmp_path / "custom"
+    monkeypatch.delenv("REFORMED_AGENT_HOME")
+    monkeypatch.setattr(helper.Path, "home", lambda: tmp_path)
+    (tmp_path / ".hermes").mkdir()
+    assert helper.get_hermes_home() == hermes_home
 
 
 def test_google_meet_node_say_requires_text_before_active_meeting(tmp_path) -> None:

@@ -676,7 +676,7 @@ fn required_signature_refuses_a_verified_archive_without_a_binary() {
 }
 
 #[test]
-fn default_home_is_this_agents_own_not_upstreams() {
+fn unselected_home_waits_for_a_choice_before_bootstrap() {
     let fixture = InstallerFixture::new("default-home");
 
     let output = fixture
@@ -689,10 +689,24 @@ fn default_home_is_this_agents_own_not_upstreams() {
 
     assert!(output.status.success(), "{text}");
     assert!(
-        fixture.home_dir.join(".reformed-agent/SOUL.md").is_file(),
+        text.contains("Set HERMES_HOME to your existing profile"),
         "{text}"
     );
+    assert!(!fixture.home_dir.join(".reformed-agent").exists(), "{text}");
     assert!(!fixture.home_dir.join(".hermes").exists(), "{text}");
+    assert!(!fixture.invocation_log.exists(), "{text}");
+
+    let profile = fixture.home_dir.join(".reformed-agent");
+    fs::create_dir(&profile).unwrap();
+    fs::write(profile.join("config.yaml"), "{}").unwrap();
+    let output = fixture
+        .command()
+        .env_remove("HERMES_HOME")
+        .env_remove("REFORMED_AGENT_HOME")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", output_text(&output));
+    assert!(profile.join("SOUL.md").is_file());
 }
 
 #[test]

@@ -2,9 +2,10 @@
 # docker-compose.yml for Reformed Agent
 #
 # Usage:
+#   Set HERMES_HOME to an existing profile, or initialise ~/.reformed-agent first.
 #   HERMES_UID=$(id -u) HERMES_GID=$(id -g) docker compose up -d
 #
-# Set HERMES_UID / HERMES_GID to the host user that owns ~/.reformed-agent
+# Set HERMES_UID / HERMES_GID to the host user that owns the selected profile
 # so files created in the container stay writable from the host.
 #
 # Security notes:
@@ -18,8 +19,12 @@ services:
     container_name: reformed-agent
     restart: unless-stopped
     network_mode: host
-    volumes:
-      - ~/.reformed-agent:/data
+    volumes: &profile-volume
+      - type: bind
+        source: "${HERMES_HOME:-${REFORMED_AGENT_HOME:-~/.reformed-agent}}"
+        target: /data
+        bind:
+          create_host_path: false
     environment:
       - HERMES_UID=${HERMES_UID:-10000}
       - HERMES_GID=${HERMES_GID:-10000}
@@ -34,8 +39,7 @@ services:
     network_mode: host
     depends_on:
       - gateway
-    volumes:
-      - ~/.reformed-agent:/data
+    volumes: *profile-volume
     environment:
       - HERMES_UID=${HERMES_UID:-10000}
       - HERMES_GID=${HERMES_GID:-10000}

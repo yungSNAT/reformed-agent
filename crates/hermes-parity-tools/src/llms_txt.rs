@@ -212,7 +212,7 @@ fn emit_llms_index(docs: &Path, patterns: &Patterns) -> Result<String, String> {
          OpenAI-compatible endpoint."
             .into(),
         String::new(),
-        "Install from source (no release yet; needs Git and a Rust toolchain): \
+        "Source install (release archives are also available): \
          `cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli \
          --locked --bin reformed-agent`  \
          (Linux, macOS, WSL2)"

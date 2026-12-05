@@ -232,6 +232,7 @@ fn replay_indexes_only_object_domains_and_supplies_missing_fields() {
         &json(PROOF_INPUT),
         &json(QUEUE_INPUT),
         &json(SOTA_INPUT),
+        "reformed-agent",
     )
     .unwrap();
     assert_json(

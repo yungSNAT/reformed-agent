@@ -25,9 +25,8 @@ bash scripts/install.sh
 The installer detects Termux and:
 
 - installs `reformed-agent` into `$PREFIX/bin`
-- creates the shorter `reformed-agent` command
 - leaves any existing `hermes` command untouched unless `INSTALL_LEGACY_ALIAS=true` is set
-- creates `~/.hermes/SOUL.md` on first install
+- uses the profile selected for setup. The renamed release defaults to `~/.reformed-agent`; set `HERMES_HOME` to keep using an existing profile.
 
 After the installer finishes:
 
