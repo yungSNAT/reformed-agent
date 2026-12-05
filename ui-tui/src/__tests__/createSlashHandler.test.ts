@@ -251,6 +251,36 @@ describe('createSlashHandler', () => {
     expect(ctx.gateway.gw.request).not.toHaveBeenCalled()
   })
 
+  it('runs a skill added mid-session after /reload-skills, whether or not the reload succeeds', async () => {
+    const canon = { '/git': '/git', '/git-commit': '/git-commit' }
+
+    for (const reloaded of [{ output: 'Reloaded' }, null]) {
+      const rpc = vi.fn((method: string) =>
+        Promise.resolve(
+          method === 'skills.reload' ? reloaded : method === 'commands.catalog' ? { canon, pairs: [['/git', 'Git']] } : {}
+        )
+      )
+
+      const before = buildCtx({ gateway: { ...buildGateway(), rpc }, local: { catalog: { canon: { '/git-commit': '/git-commit' } } } })
+
+      createSlashHandler(before)('/reload-skills')
+      await vi.waitFor(() => expect(before.local.setCatalog).toHaveBeenCalledWith(expect.objectContaining({ canon })))
+
+      // The app builds a new handler when the catalogue changes.
+      const request = vi.fn((method: string, params?: { name?: string }) =>
+        method === 'slash.exec'
+          ? Promise.reject(new Error('use command.dispatch'))
+          : Promise.resolve({ message: 'Show the status.', name: params?.name, type: 'skill' })
+      )
+
+      const after = buildCtx({ gateway: { gw: { getLogTail: vi.fn(() => ''), request } }, local: { catalog: { canon } } })
+
+      expect(createSlashHandler(after)('/git')).toBe(true)
+      await vi.waitFor(() => expect(after.transcript.sys).toHaveBeenCalledWith('⚡ loading skill: git'))
+      expect(request).toHaveBeenCalledWith('slash.exec', { command: 'git', session_id: null })
+    }
+  })
+
   // Regressions from Copilot review on #19835: /voice output + frontend
   // binding state must both track the gateway's fresh ``record_key`` on
   // every response, or a config edit shows the new shortcut in text
@@ -650,6 +680,21 @@ describe('createSlashHandler', () => {
       expect(ctx.session.die).not.toHaveBeenCalled()
       expect(ctx.transcript.sys).not.toHaveBeenCalledWith(expect.stringMatching(/^ambiguous/))
     }
+  })
+
+  it('runs an alias target only as a full name, never as a prefix of another', async () => {
+    const request = vi.fn((method: string, params?: { name?: string }) =>
+      method === 'command.dispatch' && params?.name === 'x'
+        ? Promise.resolve({ target: 'e', type: 'alias' })
+        : Promise.reject(new Error(`unknown command: ${params?.name ?? method}`))
+    )
+
+    const ctx = buildCtx({ gateway: { gw: { getLogTail: vi.fn(() => ''), request } }, local: { catalog: { canon: { '/x': '/x' } } } })
+
+    expect(createSlashHandler(ctx)('/x')).toBe(true)
+    await vi.waitFor(() => expect(ctx.transcript.sys).toHaveBeenCalledWith('error: unknown command: e'))
+    expect(request).toHaveBeenCalledWith('slash.exec', { command: 'e', session_id: null })
+    expect(ctx.session.die).not.toHaveBeenCalled()
   })
 
   it('sends an unserved gateway name as typed, and any name while the catalogue is missing', () => {

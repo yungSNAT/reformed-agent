@@ -646,7 +646,7 @@ async fn refused_names_and_unresolved_aliases_stay_out_of_the_menu() {
 }
 
 #[tokio::test]
-async fn a_client_registry_filters_the_menu_and_every_hop_to_a_local_command() {
+async fn a_client_registry_filters_its_own_names_and_lists_aliases_that_reach_them() {
     let (mut socket, home) = start_config(
         "quick_commands:\n  help: {type: alias, target: /version}\n  via: {type: alias, target: /help}\n  \
          chain: {type: alias, target: /via}\n  later: {type: alias, target: /queue}\n  \
@@ -738,8 +738,11 @@ async fn a_quick_alias_to_a_terminal_command_is_a_name_the_terminal_sends_as_typ
 
 #[tokio::test]
 async fn skill_and_key_text_reaches_the_terminal_as_one_plain_line() {
-    let (mut socket, home) =
-        start_config("quick_commands:\n  \"x\\a\": {type: alias, target: /version}\n").await;
+    let (mut socket, home) = start_config(
+        "quick_commands:\n  \"x\\a\": {type: alias, target: /version}\n  \
+         ry: {type: alias, target: \"/review-notes \\e[31mred\\nsecond line\"}\n",
+    )
+    .await;
     let long = "w".repeat(300);
     add_skill(
         home.path(),
@@ -760,8 +763,40 @@ async fn skill_and_key_text_reaches_the_terminal_as_one_plain_line() {
         "{pairs:?}"
     );
     assert!(pairs.contains(&json!(["/long", "w".repeat(200)])));
-    let reply = call(&mut socket, "complete.slash", json!({"text": "/bel"})).await;
-    assert_eq!(reply["result"]["items"][0]["meta"], "Ring [31mred");
+    let alias = "Alias for /review-notes [31mred";
+    assert!(pairs.contains(&json!(["/ry", alias])), "{pairs:?}");
+    for (text, meta) in [("/bel", "Ring [31mred"), ("/ry", alias)] {
+        let reply = call(&mut socket, "complete.slash", json!({"text": text})).await;
+        assert_eq!(reply["result"]["items"][0]["meta"], meta, "{text}");
+    }
+}
+
+#[tokio::test]
+async fn skills_reload_lists_a_skill_added_since_the_catalogue_was_read() {
+    let (mut socket, home) = start().await;
+    add_skill(home.path(), "git-commit", "Commit", "Write the commit.");
+    let before = call(&mut socket, "commands.catalog", json!({})).await;
+    assert!(before["result"]["canon"].get("/git").is_none());
+    add_skill(home.path(), "git", "Git status", "Show the status.");
+    let reload = call(&mut socket, "skills.reload", json!({})).await;
+    let output = reload["result"]["output"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{reload}"));
+    assert!(output.contains("available=3"), "{output}");
+    assert!(output.contains("/git (git)"), "{output}");
+    let after = call(&mut socket, "commands.catalog", json!({})).await;
+    assert_eq!(after["result"]["canon"]["/git"], "/git");
+    let id = session(&mut socket).await;
+    let git = call(
+        &mut socket,
+        "command.dispatch",
+        json!({"name": "git", "arg": "", "session_id": id}),
+    )
+    .await;
+    assert_eq!(
+        (&git["result"]["type"], &git["result"]["name"]),
+        (&json!("skill"), &json!("git"))
+    );
 }
 
 #[tokio::test]
