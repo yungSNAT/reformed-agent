@@ -226,8 +226,8 @@ fn every_recorded_plugin_is_reported_once_and_any_change_fails() {
             .collect();
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), chosen.len(), "{chosen:?}: {report:?}");
-        assert_eq!(report.len(), chosen.len(), "{chosen:?}: {report:?}");
+        assert_eq!(names.len(), chosen.len(), "{chosen:?}");
+        assert_eq!(report.len(), chosen.len(), "{chosen:?}");
         let fails = report.iter().any(|(folder, entry, how)| match how {
             Accounted::Listed => check(&loaded, folder, &entry.name).state != PluginState::Verified,
             Accounted::OtherProject => false,
@@ -236,6 +236,6 @@ fn every_recorded_plugin_is_reported_once_and_any_change_fails() {
         let changed = chosen
             .iter()
             .any(|case| !matches!(case, Case::Unchanged | Case::OtherProject));
-        assert_eq!(fails, changed, "{chosen:?}: {report:?}");
+        assert_eq!(fails, changed, "{chosen:?}: {names:?}");
     }
 }

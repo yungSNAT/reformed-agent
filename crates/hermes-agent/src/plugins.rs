@@ -1041,6 +1041,11 @@ description: Fixture plugin
         )
         .unwrap();
         std::fs::remove_dir_all(root.join("removed")).unwrap();
+        // A manifest that does not parse, and one that cannot be read (a
+        // folder), are warned about and skipped.
+        std::fs::create_dir_all(root.join("malformed")).unwrap();
+        std::fs::write(root.join("malformed").join("plugin.yaml"), "name: [\n").unwrap();
+        std::fs::create_dir_all(root.join("unreadable").join("plugin.yaml")).unwrap();
 
         let states = |found: Vec<DiscoveredPlugin>| {
             let mut states: Vec<_> = found

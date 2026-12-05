@@ -377,7 +377,7 @@ fn a_removed_plugins_folder_leaves_each_recorded_plugin_missing() {
     let loaded = load(&home);
     assert!(loaded.is_ok());
     let gone = account(&loaded, &[root], &[]);
-    assert_eq!(gone.len(), 1, "{gone:?}");
+    assert_eq!(gone.len(), 1);
     assert_eq!(
         (gone[0].1.name.as_str(), gone[0].2),
         ("notes", Accounted::Missing)
