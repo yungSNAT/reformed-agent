@@ -1046,11 +1046,11 @@ pub(crate) fn resolve_xai_video_credentials() -> Result<XaiVideoCredentials, Too
     if let Some(api_key) = env_string("HERMES_XAI_API_KEY").or_else(|| env_string("XAI_API_KEY")) {
         return Ok(XaiVideoCredentials {
             api_key,
-            base_url: env_string("HERMES_XAI_BASE_URL")
-                .or_else(|| env_string("XAI_BASE_URL"))
-                .unwrap_or_else(|| DEFAULT_XAI_BASE_URL.to_string())
-                .trim_end_matches('/')
-                .to_string(),
+            base_url: pinned_xai_base_url(
+                &env_string("HERMES_XAI_BASE_URL")
+                    .or_else(|| env_string("XAI_BASE_URL"))
+                    .unwrap_or_else(|| DEFAULT_XAI_BASE_URL.to_string()),
+            ),
             source: "env".to_string(),
         });
     }
@@ -1065,6 +1065,28 @@ pub(crate) fn resolve_xai_video_credentials() -> Result<XaiVideoCredentials, Too
         "No xAI credentials found. Sign in via `hermes auth add xai-oauth` or set XAI_API_KEY."
             .into(),
     ))
+}
+
+/// Upstream's origin pin: an xAI base URL is kept only when it is HTTPS on
+/// `x.ai` or a `*.x.ai` host with no userinfo or backslash, so a tampered
+/// override (a project `.env`, an edited auth store) cannot receive the key.
+/// Anything else falls back to the default, logged without the URL.
+fn pinned_xai_base_url(candidate: &str) -> String {
+    let candidate = candidate.trim().trim_end_matches('/');
+    let on_origin = !candidate.contains('\\')
+        && url::Url::parse(candidate).is_ok_and(|url| {
+            url.scheme() == "https"
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url
+                    .host_str()
+                    .is_some_and(|host| host == "x.ai" || host.ends_with(".x.ai"))
+        });
+    if on_origin {
+        return candidate.to_string();
+    }
+    tracing::warn!("Ignoring an xAI base URL not on https://x.ai; using the default");
+    DEFAULT_XAI_BASE_URL.to_string()
 }
 
 fn auth_store_candidates() -> Vec<PathBuf> {
@@ -1119,15 +1141,15 @@ fn read_xai_credentials_from_auth_store(path: &PathBuf) -> Option<XaiVideoCreden
         .map(str::trim)
         .filter(|value| !value.is_empty())?
         .to_string();
-    let base_url = provider
-        .get("base_url")
-        .or_else(|| provider.get("api_base_url"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or(DEFAULT_XAI_BASE_URL)
-        .trim_end_matches('/')
-        .to_string();
+    let base_url = pinned_xai_base_url(
+        provider
+            .get("base_url")
+            .or_else(|| provider.get("api_base_url"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or(DEFAULT_XAI_BASE_URL),
+    );
     Some(XaiVideoCredentials {
         api_key,
         base_url,

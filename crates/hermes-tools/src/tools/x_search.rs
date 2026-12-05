@@ -26,6 +26,10 @@ const MAX_HANDLES: usize = 10;
 const MAX_ANSWER_CHARS: usize = 20_000;
 const MAX_FIELD_CHARS: usize = 2_048;
 const MAX_ERROR_CHARS: usize = 500;
+/// Response bodies past this are refused, not parsed.
+const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+/// Per channel (`citations`, `inline_citations`).
+const MAX_CITATIONS: usize = 50;
 const TRUNCATED_MARKER: &str = " [truncated]";
 
 /// The `x_search` section of config.yaml.
@@ -160,8 +164,8 @@ impl XSearchHandler {
                 tokio::time::sleep(wait).await;
                 continue;
             }
-            let redact = |text: String| clean(&text.replace(&credentials.api_key, "[redacted]"));
-            let response = sent.map_err(|err| {
+            let redact = |text: String| scrub(&text, &credentials.api_key);
+            let mut response = sent.map_err(|err| {
                 ToolError::ExecutionFailed(if err.is_timeout() {
                     format!(
                         "xAI x_search timed out after {} seconds",
@@ -172,11 +176,20 @@ impl XSearchHandler {
                 })
             })?;
             let status = response.status();
-            let text = response.text().await.map_err(|err| {
+            let mut body = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(|err| {
                 ToolError::ExecutionFailed(redact(format!(
                     "Failed to read the xAI x_search response: {err}"
                 )))
-            })?;
+            })? {
+                if body.len() + chunk.len() > MAX_RESPONSE_BYTES {
+                    return Err(ToolError::ExecutionFailed(format!(
+                        "xAI x_search response ({status}) is over {MAX_RESPONSE_BYTES} bytes"
+                    )));
+                }
+                body.extend_from_slice(&chunk);
+            }
+            let text = String::from_utf8_lossy(&body).into_owned();
             if !status.is_success() {
                 let message = capped(redact(http_error_message(&text)), MAX_ERROR_CHARS);
                 return Err(ToolError::ExecutionFailed(format!(
@@ -222,6 +235,12 @@ fn clean(text: &str) -> String {
         .collect()
 }
 
+/// Cleaned, then the key replaced: in this order a control character inside
+/// an echoed key cannot reassemble it after the replace.
+fn scrub(text: &str, key: &str) -> String {
+    clean(text).replace(key, "[redacted]")
+}
+
 fn capped(text: String, limit: usize) -> String {
     match text.char_indices().nth(limit) {
         Some((end, _)) => format!("{}{TRUNCATED_MARKER}", &text[..end]),
@@ -229,14 +248,19 @@ fn capped(text: String, limit: usize) -> String {
     }
 }
 
-/// Every string inside an untrusted value, cleaned and capped.
-fn clean_value(value: &Value) -> Value {
+/// Every string inside an untrusted value, scrubbed and capped.
+fn clean_value(value: &Value, api_key: &str) -> Value {
     match value {
-        Value::String(text) => Value::String(capped(clean(text), MAX_FIELD_CHARS)),
-        Value::Array(items) => Value::Array(items.iter().map(clean_value).collect()),
+        Value::String(text) => Value::String(capped(scrub(text, api_key), MAX_FIELD_CHARS)),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| clean_value(item, api_key))
+                .collect(),
+        ),
         Value::Object(map) => Value::Object(
             map.iter()
-                .map(|(key, value)| (key.clone(), clean_value(value)))
+                .map(|(key, value)| (key.clone(), clean_value(value, api_key)))
                 .collect(),
         ),
         other => other.clone(),
@@ -405,19 +429,23 @@ fn response_text(data: &Value) -> String {
         .join("\n\n")
 }
 
-fn inline_citations(data: &Value) -> Vec<Value> {
+fn inline_citations(data: &Value, api_key: &str) -> Vec<Value> {
     message_contents(data)
         .filter_map(|content| content.get("annotations").and_then(Value::as_array))
         .flatten()
         .filter(|annotation| annotation.get("type").and_then(Value::as_str) == Some("url_citation"))
+        .take(MAX_CITATIONS)
         .map(|annotation| {
             let field = |key: &str| annotation.get(key).cloned().unwrap_or(Value::Null);
-            clean_value(&json!({
-                "url": annotation.get("url").cloned().unwrap_or(json!("")),
-                "title": annotation.get("title").cloned().unwrap_or(json!("")),
-                "start_index": field("start_index"),
-                "end_index": field("end_index"),
-            }))
+            clean_value(
+                &json!({
+                    "url": annotation.get("url").cloned().unwrap_or(json!("")),
+                    "title": annotation.get("title").cloned().unwrap_or(json!("")),
+                    "start_index": field("start_index"),
+                    "end_index": field("end_index"),
+                }),
+                api_key,
+            )
         })
         .collect()
 }
@@ -462,9 +490,16 @@ impl ToolHandler for XSearchHandler {
         let data: Value = serde_json::from_str(&text).map_err(|err| {
             ToolError::ExecutionFailed(format!("xAI x_search returned invalid JSON: {err}"))
         })?;
-        let citations = clean_value(data.get("citations").unwrap_or(&json!([])));
-        let citations = citations.as_array().cloned().unwrap_or_default();
-        let inline = inline_citations(&data);
+        let key = credentials.api_key.as_str();
+        let citations: Vec<Value> = data
+            .get("citations")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .take(MAX_CITATIONS)
+            .map(|citation| clean_value(citation, key))
+            .collect();
+        let inline = inline_citations(&data, key);
         // xAI answers 200 from model knowledge when no post matches the
         // filters; with no citation in either channel, say so.
         let degraded = !active_filters.is_empty() && citations.is_empty() && inline.is_empty();
@@ -476,7 +511,7 @@ impl ToolHandler for XSearchHandler {
             "tool": "x_search",
             "model": self.settings.model,
             "query": query,
-            "answer": capped(clean(&response_text(&data)), MAX_ANSWER_CHARS),
+            "answer": capped(scrub(&response_text(&data), key), MAX_ANSWER_CHARS),
             "citations": citations,
             "inline_citations": inline,
             "degraded": degraded,
