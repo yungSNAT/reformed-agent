@@ -117,10 +117,12 @@ impl Gateway {
         // Recorded before the mute check, so a message dropped whilst muted is
         // still suppressed if the platform redelivers it after the unmute.
         if self.should_suppress_duplicate(incoming).await {
+            // Outside the macro, which evaluates fields only when logging.
+            let message_id = incoming.message_id.as_deref().unwrap_or_default();
             debug!(
                 platform = incoming.platform,
                 chat_id = incoming.chat_id,
-                message_id = incoming.message_id.as_deref().unwrap_or_default(),
+                message_id,
                 "Duplicate platform message redelivery suppressed"
             );
             return Ok(None);
