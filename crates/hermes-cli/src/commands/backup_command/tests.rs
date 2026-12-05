@@ -420,14 +420,13 @@ fn a_database_that_cannot_be_restored_names_itself() {
 
 #[test]
 fn export_and_import_map_to_profile_arguments() {
-    let argv = |sub: &str, args: &[&str]| profile_argv(sub, args);
-    assert_eq!(argv("export", &[]).unwrap(), ["profile", "export"]);
+    assert_eq!(profile_argv("export", &[]).unwrap(), ["profile", "export"]);
     assert_eq!(
-        argv("export", &["work", "-o", "out.yaml"]).unwrap(),
+        profile_argv("export", &["work", "-o", "out.yaml"]).unwrap(),
         ["profile", "export", "work", "--output", "out.yaml"]
     );
     assert_eq!(
-        argv("import", &["my", "file.yaml", "--name", "work"]).unwrap(),
+        profile_argv("import", &["my", "file.yaml", "--name", "work"]).unwrap(),
         ["profile", "import", "my file.yaml", "--import-name", "work"]
     );
     for (sub, args) in [
@@ -436,7 +435,7 @@ fn export_and_import_map_to_profile_arguments() {
         ("import", &[][..]),
         ("import", &["--name", "x"][..]),
     ] {
-        assert_eq!(argv(sub, args), None, "{sub} {args:?}");
+        assert_eq!(profile_argv(sub, args), None, "{sub} {args:?}");
     }
 }
 
