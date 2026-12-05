@@ -212,6 +212,9 @@ export function watchDisplayConfig(
         return
       }
 
+      // The first observed revision is what the gateway is already running.
+      appliedRevision ??= revision
+
       const config = await hydrateFullConfig(gw, setBell, setVoiceRecordKey, () => {
         confirmedDisplay = active
 
@@ -220,10 +223,6 @@ export function watchDisplayConfig(
 
       if (!config || !active) {
         return
-      }
-
-      if (appliedMtime === undefined) {
-        appliedRevision = revision
       }
 
       appliedMtime = mtime

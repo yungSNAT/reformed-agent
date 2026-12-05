@@ -466,6 +466,7 @@ describe('watchDisplayConfig', () => {
 
       return params.key === 'mtime' ? current : full()
     }) } as any
+
     const bell = vi.fn()
     const stop = watchDisplayConfig(gw, 'session', bell)
 
@@ -516,6 +517,45 @@ describe('watchDisplayConfig', () => {
       await vi.advanceTimersByTimeAsync(5000)
       expect(full).toHaveBeenCalledTimes(2)
       expect(bell).toHaveBeenLastCalledWith(false)
+    } finally {
+      stop()
+      vi.useRealTimers()
+    }
+  })
+
+  it('reloads after a new revision when the startup read could not confirm the first one', async () => {
+    vi.useFakeTimers()
+
+    let revision = 'a'
+
+    const full = vi.fn()
+      .mockResolvedValueOnce({ config: {} })
+      .mockRejectedValueOnce(new Error('unavailable'))
+      .mockResolvedValue({ config: { display: { bell_on_complete: true } } })
+
+    const reload = vi.fn().mockResolvedValue({ status: 'reloaded' })
+
+    const gw = { request: vi.fn((method, params) => {
+      if (method === 'reload.mcp') {
+        return reload()
+      }
+
+      return params.key === 'mtime' ? { mcp_rev: revision, mtime: 1 } : full()
+    }) } as any
+
+    const bell = vi.fn()
+    const stop = watchDisplayConfig(gw, 'session', bell)
+
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      expect(full).toHaveBeenCalledTimes(2)
+      expect(bell.mock.calls).toEqual([[false]])
+      expect(reload).not.toHaveBeenCalled()
+
+      revision = 'b'
+      await vi.advanceTimersByTimeAsync(10000)
+      expect(bell.mock.calls).toEqual([[false], [true]])
+      expect(reload).toHaveBeenCalledTimes(1)
     } finally {
       stop()
       vi.useRealTimers()
@@ -690,6 +730,41 @@ describe('watchDisplayConfig', () => {
       expect(gw.request).toHaveBeenCalledTimes(3)
     } finally {
       stop()
+      vi.useRealTimers()
+    }
+  })
+
+  it('discards a completed reload after leaving the session', async () => {
+    vi.useFakeTimers()
+
+    let mtime = 1
+    let finish!: (reply: { status: string }) => void
+    const pending = new Promise(done => { finish = done })
+    const reload = vi.fn(() => pending)
+
+    const gw = { request: vi.fn((method, params) => {
+      if (method === 'reload.mcp') {
+        return reload()
+      }
+
+      return params.key === 'mtime' ? { mtime } : { config: {} }
+    }) } as any
+
+    const activity = vi.spyOn(turnController, 'pushActivity').mockImplementation(() => {})
+    const stop = watchDisplayConfig(gw, 'old', vi.fn())
+
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      mtime = 2
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(reload).toHaveBeenCalledTimes(1)
+      stop()
+      finish({ status: 'reloaded' })
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(activity).not.toHaveBeenCalled()
+    } finally {
+      stop()
+      activity.mockRestore()
       vi.useRealTimers()
     }
   })
