@@ -217,6 +217,11 @@ fn render_table_rows() {
         p.display()
     );
     assert_eq!(out, expected);
+
+    // A folder path cannot start a line of its own.
+    let forged = std::path::PathBuf::from("p\nprovenance: verified");
+    let row = entry("p", "1", "", None, PluginSurfaceSource::User, Some(forged), true);
+    assert!(render_plugin_surface_table(&[row]).contains("path=p\\nprovenance: verified]"));
 }
 
 #[test]

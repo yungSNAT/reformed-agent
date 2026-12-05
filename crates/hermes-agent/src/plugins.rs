@@ -641,7 +641,10 @@ fn load_warning(name: &str, path: &Path, provenance: &Provenance, strict: bool) 
 }
 
 /// Warnings for plugins recorded inside `root` whose folder is gone.
-fn missing_warnings(record: &LoadedRecord, root: &Path) -> Vec<(std::path::PathBuf, String)> {
+pub(crate) fn missing_warnings(
+    record: &LoadedRecord,
+    root: &Path,
+) -> Vec<(std::path::PathBuf, String)> {
     plugin_provenance::missing(record, root)
         .into_iter()
         .map(|(folder, entry)| {
@@ -1084,6 +1087,10 @@ description: Fixture plugin
         assert!(warning("tampered", false)
             .unwrap()
             .contains("files differ from the record, not loaded"));
+        // A folder path cannot start a line of its own.
+        let found = plugin_provenance::check(&record, &root.join("unrecorded"), "unrecorded");
+        let forged = load_warning("p", Path::new("p\nprovenance: verified"), &found, false);
+        assert!(forged.unwrap().contains("p\\nprovenance: verified"));
         let gone = missing_warnings(&record, &root);
         assert_eq!(gone.len(), 1, "{gone:?}");
         assert!(gone[0].1.starts_with("Plugin removed recorded at "));

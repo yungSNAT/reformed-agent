@@ -361,6 +361,29 @@ fn a_recorded_plugin_discovery_does_not_list_is_unlisted_and_nothing_is_followed
     assert!(present(&root.join("alias")) && present(&gone) && !present(&root.join("none")));
 }
 
+// With the whole plugins folder gone, each plugin recorded in it is missing,
+// though the folder's own path cannot be resolved and the home is reached
+// through a link.
+#[test]
+fn a_removed_plugins_folder_leaves_each_recorded_plugin_missing() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::create_dir(tmp.path().join("real")).unwrap();
+    let home = tmp.path().join("home");
+    link("real", &home);
+    let root = home.join("plugins");
+    let notes = plugin(&root, "notes", &[("plugin.yaml", b"name: notes\n")]);
+    record(&home, &notes, "notes", None, None, None, false).unwrap();
+    fs::remove_dir_all(&root).unwrap();
+    let loaded = load(&home);
+    assert!(loaded.is_ok());
+    let gone = missing(&loaded, &root);
+    assert_eq!(gone.len(), 1, "{gone:?}");
+    assert_eq!(gone[0].1.name, "notes");
+    let warnings = crate::plugins::missing_warnings(&loaded, &root);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].1.contains("the recorded folder is gone"));
+}
+
 #[test]
 fn disabling_keeps_a_plain_marker_that_is_already_there() {
     let tmp = tempfile::tempdir().unwrap();

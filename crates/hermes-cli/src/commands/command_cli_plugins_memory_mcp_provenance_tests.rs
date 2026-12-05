@@ -55,8 +55,15 @@ fn plugin_provenance_is_recorded_listed_and_enforced() {
             "⚠ Provenance not recorded: cannot parse ",
             "move the file aside to start a new record",
             "⚠ Provenance record not changed: cannot parse ",
+            // A plugin recorded in a plugins folder that is gone is named.
+            "  • coverage-hidden [missing; path=",
         ],
     );
+    // A changed plugin in a folder that cannot be listed is named, unless
+    // this user can list any folder.
+    if !stdout.contains("skipped the unlistable folder") {
+        assert!(stdout.contains("  • coverage-hidden [not listed; changed; path="), "{stdout}");
+    }
     assert!(stdout.contains("/home/.hermes/plugins/coverage-dev"));
     // A token in a remote is never stored or shown.
     assert!(!stdout.contains("token@"), "{stdout}");
@@ -464,8 +471,20 @@ description: d
     assert_config_error(plugins("verify", None).await, "1 missing");
     plugins("list", None).await.unwrap();
 
-    // A record that cannot be read fails `verify` even with no plugin to list.
+    // With the whole plugins folder gone, each plugin recorded in it is
+    // missing, even when the Hermes home is reached through a link.
+    let real = home.with_file_name(".hermes-real");
+    fs::rename(home, &real).unwrap();
+    symlink(&real, home).unwrap();
+    fs::remove_file(home.join("plugin-provenance.json")).unwrap();
+    plugin_provenance::record(home, &hidden, "coverage-hidden", None, None, None, false).unwrap();
     fs::remove_dir_all(&plugin_root).unwrap();
+    assert_config_error(
+        plugins("verify", None).await,
+        "0 plugin(s) changed or not checkable and 1 missing",
+    );
+
+    // A record that cannot be read fails `verify` even with no plugin to list.
     fs::write(home.join("plugin-provenance.json"), "{").unwrap();
     assert_config_error(
         plugins("verify", None).await,
