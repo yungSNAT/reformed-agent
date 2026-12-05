@@ -2358,7 +2358,7 @@
     },
     "4d7f8ade3e586d83003d61be76e909f364040fba": {
       "disposition": "superseded",
-      "notes": "Upstream unsupported pip/Homebrew warning is intentionally not ported: Reformed Agent supports its own Rust installer/release artifact path, installs reformed-agent without clobbering upstream Nous hermes, and documents that coexistence in README/install contracts.",
+      "notes": "Upstream unsupported pip/Homebrew warning is intentionally not ported: Reformed Agent supports its own Rust installer/release artifact path, installs reformed without clobbering upstream Nous hermes, and documents that coexistence in README/install contracts.",
       "owner": "rust-runtime"
     },
     "4da744ef9b6182982684c6b46bd5f41569e907ee": {
@@ -5018,7 +5018,7 @@
     },
     "a911bcda18cf": {
       "disposition": "ported",
-      "notes": "Install-facing docs now point to the Ultra release installer/Cargo source install, use reformed-agent commands, remove Hermes app pip-extra recommendations, and are covered by tests/website/test_ultra_install_docs.py.",
+      "notes": "Install-facing docs now point to the Ultra release installer/Cargo source install, use reformed commands, remove Hermes app pip-extra recommendations, and are covered by tests/website/test_ultra_install_docs.py.",
       "owner": "rust-runtime"
     },
     "a919269eb5c5": {
@@ -7035,7 +7035,7 @@
     },
     "e97a4c8f3795": {
       "disposition": "ported",
-      "notes": "README.md and local Chinese README now include the upstream Nous Portal setup/status section adapted to reformed-agent command names."
+      "notes": "README.md and local Chinese README now include the upstream Nous Portal setup/status section adapted to reformed command names."
     },
     "e986e3fc689c": {
       "disposition": "superseded",

@@ -79,12 +79,12 @@ def test_release_smoke_covers_public_runtime_surfaces() -> None:
 
 def test_release_workflow_packages_canonical_binary_not_legacy_wrapper() -> None:
     text = RELEASE_WORKFLOW.read_text()
-    assert "--bin reformed-agent" in text
-    assert "binary: reformed-agent" in text
-    assert "binary: reformed-agent.exe" in text
+    assert "--bin reformed" in text
+    assert "binary: reformed" in text
+    assert "binary: reformed.exe" in text
     assert "reformed-agent-linux-x86_64.tar.gz" in text
     assert "reformed-agent-windows-x86_64.zip" in text
-    assert "release/reformed-agent dist/reformed-agent" in text
+    assert "release/reformed dist/reformed" in text
     assert "binary: hermes\n" not in text
     assert "release/hermes dist/" not in text
 

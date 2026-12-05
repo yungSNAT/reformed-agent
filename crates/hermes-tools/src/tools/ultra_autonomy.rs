@@ -1109,13 +1109,13 @@ fn recall_quality_action(params: &Value) -> Result<Value, ToolError> {
 fn service_plan_action() -> Value {
     json!({
         "status": "ok",
-        "one_command": "reformed-agent up",
+        "one_command": "reformed up",
         "equivalent_steps": [
-            "reformed-agent gateway install",
-            "reformed-agent gateway start",
-            "reformed-agent gateway status"
+            "reformed gateway install",
+            "reformed gateway start",
+            "reformed gateway status"
         ],
-        "logs": "reformed-agent logs --follow",
+        "logs": "reformed logs --follow",
         "contract": "ensure service exists, start it when supported, then print gateway status",
         "platform_notes": {
             "macos": "uses user LaunchAgent; no sudo required",

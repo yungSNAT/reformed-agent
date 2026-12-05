@@ -52,7 +52,7 @@ The repository copy of the formula is [`packaging/homebrew/reformed-agent.rb`](.
 Debian, Ubuntu, Fedora and Rocky Linux (`x86_64`, `aarch64`): from the first release after
 v0.22.0, each release also carries a `.deb` and an `.rpm` per architecture, such as
 `reformed-agent-linux-x86_64.deb` and `reformed-agent-linux-aarch64.rpm`. They are not in v0.22.0. Each is listed in
-`SHA256SUMS` and signed and attested like the archives. Each installs `reformed-agent` to
+`SHA256SUMS` and signed and attested like the archives. Each installs `reformed` to
 `/usr/bin` and puts the licence files in `/usr/share/doc/reformed-agent`:
 
 ```bash
@@ -71,7 +71,7 @@ against its signature from this repository's release workflow for that tag. Rele
 v0.22.0 are signed with cosign 3: verify them with cosign 3.0 or later, and use each
 archive's own `<archive>.sigstore.json` bundle with `cosign verify-blob --bundle`. Set
 `HERMES_REQUIRE_SIGNATURE=true` to refuse any install that cannot be verified that way.
-Both installers expose `reformed-agent` and leave any existing `hermes` command in place.
+Both installers and the default Cargo build expose `reformed`. For a source-built compatibility wrapper, select the `legacy-cli` feature and the `hermes` target explicitly.
 
 Each release archive also carries a build provenance attestation. To confirm that this
 repository's release workflow built a downloaded archive, run:
@@ -83,10 +83,11 @@ gh attestation verify reformed-agent-linux-x86_64.tar.gz --repo yungSNAT/reforme
 ### Upgrading an existing install
 
 Before installing the renamed distribution, stop any running gateway with your
-current installation's `gateway stop` command. On macOS, if you installed a
-launchd service, use that installation's `gateway uninstall` command. You can
-install the service again with `reformed-agent gateway install` after moving
-the profile to the new default path.
+current installation's `gateway stop` command. If it has a macOS launchd
+service, run that installation's `gateway uninstall` command too. For the
+published v0.22.0 binary these commands are `hermes gateway stop` and
+`hermes gateway uninstall`. After installing the renamed release and selecting
+your existing or new profile, reinstall the service with `reformed gateway install`.
 
 To keep using your existing profile, set `HERMES_HOME` to its directory before
 installing and keep it set when starting the CLI. Both v0.22.0 and the renamed
@@ -96,12 +97,12 @@ retains that version's profile behaviour and welcome screen. The renamed CLI
 asks you to select a home before starting a session or service if its default
 profile has no configuration or session database. Set `HERMES_HOME` to keep your
 history, pass `--config-dir <directory>` for one invocation, or run
-`reformed-agent setup` to initialise the default profile.
+`reformed setup` to initialise the default profile.
 For v0.22.0 use the compatible shell or PowerShell installer. The cargo-binstall
 metadata targets the first release that publishes the renamed archives and executable.
 For an older verified archive with a different root executable, pass
 `--archive-member NAME` to the shell installer or `-ArchiveMember NAME.exe`
-to the PowerShell installer. Both install it as `reformed-agent`. Set
+to the PowerShell installer. Both install it as `reformed`. Set
 `HERMES_HOME` before requesting setup with an older binary.
 Docker Compose mounts the selected host directory into both services. Select
 an existing directory before running `docker compose up`.
@@ -144,10 +145,10 @@ Keep your profile directory when removing the package.
 ### From source
 
 ```bash
-cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin reformed-agent
+cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin reformed
 ```
 
-Run `reformed-agent setup` after installing. The upstream `hermes` command can coexist with Reformed Agent.
+Run `reformed setup` after installing. The upstream `hermes` command can coexist with Reformed Agent.
 
 ### From a checkout
 
@@ -169,32 +170,32 @@ Need a shorter path? See [README_QUICKSTART.md](./README_QUICKSTART.md).
 Setup:
 
 ```bash
-reformed-agent setup
+reformed setup
 ```
 
 Interactive session:
 
 ```bash
-reformed-agent
+reformed
 ```
 
 Interactive mode is single-instance per Hermes home by default (prevents accidental parallel TUI sessions sharing the same state).  
 If you intentionally want parallel interactive sessions, run:
 
 ```bash
-HERMES_ALLOW_PARALLEL_INTERACTIVE=1 reformed-agent
+HERMES_ALLOW_PARALLEL_INTERACTIVE=1 reformed
 ```
 
 One-shot query:
 
 ```bash
-reformed-agent chat --query "summarize this repository"
+reformed chat --query "summarize this repository"
 ```
 
 A one-shot run (`-z "<prompt>"` or `chat --query`) can be capped for that run alone. `--max-turns <N>` overrides `max_turns`, `HERMES_MAX_TURNS` and `HERMES_MAX_TURNS_UNLIMITED`; `--max-cost <USD>` overrides `agent.max_session_cost_usd` and must be 0 or a positive number. 0 lifts either limit for the run (config takes 0 for the cost cap, not for `max_turns`). A command run without a query and slash commands such as `-z "/init"` refuse the flags. When a flag's limit stops the run, the reply so far is still printed and stderr names the limit:
 
 ```bash
-reformed-agent -z "fix the failing test" --max-turns 20 --max-cost 0.50
+reformed -z "fix the failing test" --max-turns 20 --max-cost 0.50
 ```
 
 | Exit code | One-shot outcome |
@@ -206,44 +207,44 @@ reformed-agent -z "fix the failing test" --max-turns 20 --max-cost 0.50
 
 The cost cap is an estimate from each reply's reported usage and the model's listed price. It is checked after each reply, so spend can pass it by up to one reply; the reply that crosses it is kept and its text, if any, is printed, and the exit code is 3 even when that reply was the complete final answer (stdout then holds the whole answer). A reply with no usage or no listed price counts as $0, so a run that moves to such a model part way can pass the cap. At 80% of the cap the run switches to the first fallback model (`fallback_model`, `fallback_models` or `HERMES_FALLBACK_MODELS`), or to `openai:gpt-4o-mini` on OpenAI when none is set. A `--max-turns` stop asks the model for a summary in one more request, which the cost cap does not count. The summary request after a tool-loop guard stop (tool calls failing turn after turn) is not counted either; it cannot follow a cost stop, so spend still passes the cap by at most one reply. A query run the flags accept starts no sub-agent: `delegate_task` returns a pending request and spends nothing. Either flag also turns off, for that run, the end-of-run memory and skill review and the running of cron jobs (due jobs and the `cronjob` tool's `run`, which is refused), as each runs its own loop, which the limits would not count. A slash command (such as `/init` or a skill command) and a `-z` run under `HERMES_ONESHOT_APP_RUNTIME` or `HERMES_QUORUM_AUTO_ARM` run in the app runtime, which can start one, so the flags refuse both. Requests a tool makes itself (`vision_analyze`, `video_analyze`, `browser_vision`, `image_generate`, `video_generate`, `text_to_speech`, `tts_premium`, `web_search`, `web_extract`, `web_crawl`, `session_search` summaries and `mixture_of_agents`) are not counted by either flag.
 
-Gateway mode, in the foreground. Without chat platforms the gateway serves only cron jobs and HTTP webhooks; `reformed-agent gateway setup` enables platforms:
+Gateway mode, in the foreground. Without chat platforms the gateway serves only cron jobs and HTTP webhooks; `reformed gateway setup` enables platforms:
 
 ```bash
-reformed-agent gateway run
+reformed gateway run
 ```
 
-On Linux and macOS, `gateway run` also serves [Hermes Desktop](https://github.com/NousResearch/hermes-agent/tree/v0.23.5/apps/desktop)'s local mode: the desktop starts and finds the local gateway, then chats over its session protocol (`hermes-gateway-v1`): new sessions, prompts with streamed replies and reopening a saved session. Turns run without tools, and a prompt sent whilst a turn runs is refused rather than queued. `gateway run` holds `gateway.lock` in the Hermes home, so a second `gateway run` for the same home exits at start-up. It listens on one 127.0.0.1 port, answers the desktop on `gateway.sock` (mode 0600) and writes `gateway_state.json`. SIGTERM stops it as Ctrl+C does. The desktop starts it with `hermes gateway ensure --json`. Local mode is off, with a warning, in a home too deep for a socket path or where `gateway.lock` cannot be locked safely (some network file systems). Creating, renaming and deleting profiles from the desktop is not served yet.
+On Linux and macOS, `gateway run` also serves [Hermes Desktop](https://github.com/NousResearch/hermes-agent/tree/v0.23.5/apps/desktop)'s local mode: the desktop starts and finds the local gateway, then chats over its session protocol (`hermes-gateway-v1`): new sessions, prompts with streamed replies and reopening a saved session. Turns run without tools, and a prompt sent whilst a turn runs is refused rather than queued. `gateway run` holds `gateway.lock` in the Hermes home, so a second `gateway run` for the same home exits at start-up. It listens on one 127.0.0.1 port, answers the desktop on `gateway.sock` (mode 0600) and writes `gateway_state.json`. SIGTERM stops it as Ctrl+C does. Upstream Hermes Desktop invokes `hermes gateway ensure --json`. To start the fork's gateway for its selected profile directly, run `reformed gateway ensure --json`. Local mode is off, with a warning, in a home too deep for a socket path or where `gateway.lock` cannot be locked safely (some network file systems). Creating, renaming and deleting profiles from the desktop is not served yet.
 
 Deep diagnostics bundle:
 
 ```bash
-reformed-agent doctor --deep --snapshot --bundle
+reformed doctor --deep --snapshot --bundle
 ```
 
 ### Migrating from Hermes
 
-`reformed-agent migrate` moves a Hermes Agent home into Reformed's:
+`reformed migrate` moves a Hermes Agent home into Reformed's:
 
 ```bash
-reformed-agent migrate                            # plan only: lists each item and writes nothing
-reformed-agent migrate --apply                    # migrate into a new home
-reformed-agent migrate --apply --into-existing    # add to a home that already exists
+reformed migrate                            # plan only: lists each item and writes nothing
+reformed migrate --apply                    # migrate into a new home
+reformed migrate --apply --into-existing    # add to a home that already exists
 ```
 
 - It reads `~/.hermes` (`%LOCALAPPDATA%\hermes` on Windows, with `HERMES_DATA_DIR_SUFFIX`) unless `--from` names another home or a profile, and writes Reformed's home unless `--to` names another.
 - It moves `config.yaml`, `.env`, the sessions in `state.db`, `memories/`, `skills/`, `SOUL.md`, `plugins/`, `cron/jobs.json` and `scripts/`. It does not move `auth.json`: sign in to each provider again.
 - It replaces nothing. An item already in the Reformed home is listed and left unchanged, and a new home is removed again if the run fails. Links are neither followed nor copied, no file content is printed, and on Unix every file written is owner-only.
 - Sessions convert as `import-hermes-sessions` converts an export. `state.db` is opened read-only; if it reports unapplied changes, stop Hermes, or start and stop it once.
-- Cron jobs are written paused, because Reformed reads schedules in UTC. Cron expressions keep their fields, so check each one's time; interval and one-off jobs keep their times; a job Reformed cannot run the same way is skipped with its reason. Start each with `reformed-agent cron resume <id>`.
+- Cron jobs are written paused, because Reformed reads schedules in UTC. Cron expressions keep their fields, so check each one's time; interval and one-off jobs keep their times; a job Reformed cannot run the same way is skipped with its reason. Start each with `reformed cron resume <id>`.
 
 ### Importing from Claude Code or Codex
 
-`reformed-agent import-agent claude-code` or `reformed-agent import-agent codex` brings that agent's setup into this home:
+`reformed import-agent claude-code` or `reformed import-agent codex` brings that agent's setup into this home:
 
 ```bash
-reformed-agent import-agent claude-code            # plan only: lists each item and writes nothing
-reformed-agent import-agent claude-code --apply    # import
-reformed-agent import-agent codex --apply          # the same for Codex
+reformed import-agent claude-code            # plan only: lists each item and writes nothing
+reformed import-agent claude-code --apply    # import
+reformed import-agent codex --apply          # the same for Codex
 ```
 
 - It reads `~/.claude` (Claude Code, with `~/.claude.json` beside it for MCP servers) or `~/.codex` (Codex, with MCP servers from `config.toml`) unless `--source` names another folder. It never reads either agent's credentials.
@@ -305,7 +306,7 @@ What Reformed has against [OpenClaw v2026.11.4](https://github.com/openclaw/open
 
 - **Base.** Reformed Agent continues Shea Winkler's Rust port from commit `c002f8c4`.
 - **Releases.** [GitHub Releases](https://github.com/yungSNAT/reformed-agent/releases) has published checksummed, cosign-signed archives for Linux x86_64/aarch64/musl, macOS x86_64/aarch64 and Windows x86_64 since [v0.22.0](https://github.com/yungSNAT/reformed-agent/releases/tag/v0.22.0). That tag includes `install.sh` and its original Homebrew formula. See [Install](#install) for the current formula.
-- **Command and home.** Run `reformed-agent`. Its default home is `~/.reformed-agent`.
+- **Command and home.** Run `reformed`. Its default home is `~/.reformed-agent`.
 - **Parity:** the [parity dashboard](./docs/parity/PARITY_DASHBOARD.md) reports the latest checked comparison against the [pinned upstream revision](./docs/parity/upstream-reference.txt). See the [slash-command divergences](./docs/parity/slash-command-divergence.json) for missing commands, the [intentional divergence rules](./docs/parity/intentional-divergence.json) for omitted files, the [shared-file backlog](./docs/parity/shared-diff-backlog.md) for deferred reviews and the [test coverage audit](./docs/parity/test-coverage-audit.md) for missing or outdated evidence. The [global parity proof](./docs/parity/global-parity-proof.md) records the release gate result and the checks that determine it.
 - **Drift:** upstream has moved since the pin. The daily [Parity Audit](https://github.com/yungSNAT/reformed-agent/actions/workflows/parity-audit.yml) run reports the current gap against upstream `main` in its job summary.
 - **Windows:** hosted CI only cross-builds for Windows. The tests of `hermes-config`, `hermes-cron`, `hermes-environments` and `hermes-tools` pass in a local Windows run (`cargo test -p hermes-config -p hermes-cron -p hermes-environments -p hermes-tools`); the other crates' tests have not been run on Windows. Local shell commands and cron scripts need a POSIX `sh` from Git for Windows or MSYS2 on PATH. They run without shell init files.
@@ -333,7 +334,7 @@ Method:
 
 - Machine: one x86_64 Linux machine (AMD Ryzen 7 4800H, 4 CPU threads available to the run, 31 GiB RAM) running CachyOS with Linux 7.3.3 and rustc 1.99.1. It was not idle: the load average was 2.46 before the runs and 2.35 after.
 - Network: none. Both tools ran in a network namespace with no interfaces up, each in its own scratch home (empty before the first run for Reformed, as the installer left it for Hermes), with no account or key.
-- Builds: the [original benchmark method](https://github.com/yungSNAT/reformed-agent/blob/1b1d4677e3bd705673d368c82fd9e96385798dfd/README.md#footprint) records the target and installation commands used for these measurements. The current CLI builds with `cargo build --locked --release -p hermes-cli --bin reformed-agent`.
+- Builds: the [original benchmark method](https://github.com/yungSNAT/reformed-agent/blob/1b1d4677e3bd705673d368c82fd9e96385798dfd/README.md#footprint) records the target and installation commands used for these measurements. The current CLI builds with `cargo build --locked --release -p hermes-cli --bin reformed`.
 - Figures: wall-clock medians of 5 cold runs (page cache dropped before each) and 10 warm runs. Peak RSS is the largest resident set of any process in the run.
 - Hermes `doctor`: it runs 44 network connectivity checks, so offline it took about 95 s and exited 1. That is not a start-up time.
 
@@ -353,8 +354,8 @@ These are start-up and size figures from 1 machine, not a general speed comparis
 ## What Reformed changes
 
 - `Reformation skin`: the default terminal theme, a palette for a pure black canvas
-- `Hermes history import`: `reformed-agent import-hermes-sessions <export.jsonl> --profile-dir <dir>` converts a Hermes JSONL session export into resumable, searchable sessions in a new profile
-- `Hermes home migration`: `reformed-agent migrate` (see [Migrating from Hermes](#migrating-from-hermes))
+- `Hermes history import`: `reformed import-hermes-sessions <export.jsonl> --profile-dir <dir>` converts a Hermes JSONL session export into resumable, searchable sessions in a new profile
+- `Hermes home migration`: `reformed migrate` (see [Migrating from Hermes](#migrating-from-hermes))
 - `Tool guard`: `security.tool_guard` names a program that speaks Claude Code's PreToolUse hook format; when it is set, local terminal commands, `write_file`, `patch` and cron scripts ask it first and run only on a clean allow (see [security.md](./website/docs/user-guide/security.md))
 - `Stream lifetime cap`: `agent.stream_max_lifetime`, ported from Hermes
 - `Pinned parity reference`: the parity gates compare against one recorded upstream revision, so a day's upstream commits cannot fail an unrelated change
@@ -436,7 +437,7 @@ Reformed Agent keeps parity work separate from intentional extensions.
 - `Memory fusion`: ContextLattice + external memory providers with scoring/fusion logic
 - `One-true-harness cockpit`: `/harness` and `harness_cockpit` unify skills, proof, OIDC, replay, objectives, onboarding, and chaos probes
 - `Ultra autonomy cockpit`: `ultra_autonomy`, `/harness autonomy`, and `harness.autonomy` expose task boards, loop detection, resource-governed subagents, ContextLattice-first memory lifecycle, channel surfaces, and objective-to-board planning
-- `One-command always-on UX`: `reformed-agent up` composes gateway service install/start/status into a single operator command
+- `One-command always-on UX`: `reformed up` composes gateway service install/start/status into a single operator command
 - `Advanced sync gates`: differential parity checks, red-team/adversarial gating, elite sync gate
 - `Operational tooling`: deep doctor snapshots, replay traces, queue-based upstream webhook sync
 - `Rust-only implementation strategy`: parity in Rust first; no direct Python runtime vendoring
@@ -446,7 +447,7 @@ Reformed Agent keeps parity work separate from intentional extensions.
 Mem0 memory setup supports cloud, self-hosted, and OSS-style endpoints:
 
 ```bash
-reformed-agent memory setup mem0 --mode selfhosted --host http://127.0.0.1:24220 -y
+reformed memory setup mem0 --mode selfhosted --host http://127.0.0.1:24220 -y
 ```
 
 Add `--api-key ...` only when the self-hosted server requires auth; Hermes writes the host to `mem0.json` and the secret to `$HERMES_HOME/.env`.
@@ -461,13 +462,13 @@ Reformed Agent still supports direct provider and per-tool keys. If you prefer o
 Fresh install path:
 
 ```bash
-reformed-agent setup --portal
+reformed setup --portal
 ```
 
 That starts Nous OAuth setup, sets Nous as the provider, and enables Tool Gateway routing. Inspect the current state with:
 
 ```bash
-reformed-agent portal info
+reformed portal info
 ```
 
 You can still bring your own keys for individual tools; gateway routing is per backend, not all-or-nothing.
@@ -479,8 +480,8 @@ Optional Sentrux MCP profile:
 Full MCP guide: [docs/mcp.md](./docs/mcp.md)
 
 ```bash
-reformed-agent mcp sentrux
-reformed-agent mcp sentrux-status
+reformed mcp sentrux
+reformed mcp sentrux-status
 ```
 
 With many MCP servers, set `mcp_tool_mode: gateway` in `config.yaml`. The model then sees one `mcp` tool that searches and calls the servers' tools, so its tool list stays the same as servers connect or change their tools, and the provider's prompt cache keeps hitting. The default, `direct`, lists every MCP tool. The mode covers the servers in `config.yaml`, not those an ACP client passes; with a tool policy allowlist, allow `mcp` as well as the MCP tools.
@@ -543,7 +544,7 @@ Key operator commands:
 
 ### Local Backends
 
-`reformed-agent setup` now includes local/self-host provider options with no mandatory API key:
+`reformed setup` now includes local/self-host provider options with no mandatory API key:
 
 - `ollama-local` (default `http://127.0.0.1:11434/v1`)
 - `llama-cpp` (default `http://127.0.0.1:8080/v1`)

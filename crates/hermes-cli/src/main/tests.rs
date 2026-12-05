@@ -34,7 +34,7 @@ mod tests {
     fn cli_for_temp_state_root(temp_root: &std::path::Path) -> Cli {
         use clap::Parser;
         Cli::parse_from([
-            "reformed-agent",
+            "reformed",
             "--config-dir",
             temp_root.to_str().expect("utf8 path"),
         ])
@@ -509,7 +509,7 @@ mod tests {
             .await
             .expect_err("unknown portal actions must fail before auth side effects");
         assert!(err.to_string().contains("Unknown portal action 'bogus'"));
-        assert!(err.to_string().contains("reformed-agent portal info"));
+        assert!(err.to_string().contains("reformed portal info"));
     }
 
     #[test]

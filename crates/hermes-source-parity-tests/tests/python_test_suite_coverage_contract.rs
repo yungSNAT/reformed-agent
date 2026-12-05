@@ -143,12 +143,12 @@ fn python_test_suite_manifest_covers_all_backlog_rows_and_references_real_tests(
 #[test]
 fn python_suite_top_level_install_packaging_contracts_are_rust_owned() {
     let install = read_text("scripts/install.sh");
-    assert!(install.contains("CANONICAL_BIN_NAME=\"${CANONICAL_BIN_NAME:-reformed-agent}\""));
+    assert!(install.contains("CANONICAL_BIN_NAME=\"${CANONICAL_BIN_NAME:-reformed}\""));
     assert!(install.contains("PRIMARY_BIN_NAME=\"${PRIMARY_BIN_NAME:-${CANONICAL_BIN_NAME}}\""));
     assert!(install.contains("INSTALL_LEGACY_ALIAS=\"${INSTALL_LEGACY_ALIAS:-false}\""));
     assert!(install.contains("-u PYTHONHOME"));
     assert!(install.contains("-u PYTHONPATH"));
-    assert!(install.contains("cargo build --locked --release -p hermes-cli --bin reformed-agent"));
+    assert!(install.contains("cargo build --locked --release --target-dir \"$build_target\" -p hermes-cli --bin reformed"));
     let legacy_gate = install
         .find("truthy_env \"${INSTALL_LEGACY_ALIAS}\"")
         .expect("legacy alias gate");
@@ -158,13 +158,13 @@ fn python_suite_top_level_install_packaging_contracts_are_rust_owned() {
     assert!(legacy_gate < legacy_link);
 
     let readme = read_text("README.md");
-    assert!(readme.contains("--bin reformed-agent"));
+    assert!(readme.contains("--bin reformed"));
     assert!(!readme.contains("--bin hermes\n"));
-    assert!(readme.contains("reformed-agent setup"));
+    assert!(readme.contains("reformed setup"));
 
     let cli_toml = read_text("crates/hermes-cli/Cargo.toml");
-    assert!(cli_toml.contains("default-run = \"reformed-agent\""));
-    assert!(cli_toml.contains("name = \"reformed-agent\""));
+    assert!(cli_toml.contains("default-run = \"reformed\""));
+    assert!(cli_toml.contains("name = \"reformed\""));
 
     let formula = read_text("scripts/generate-homebrew-formula.sh");
     for asset in [
@@ -178,7 +178,7 @@ fn python_suite_top_level_install_packaging_contracts_are_rust_owned() {
             "Homebrew formula missing asset {asset}"
         );
     }
-    assert!(formula.contains("bin.install \"reformed-agent\""));
+    assert!(formula.contains("bin.install \"reformed\""));
 }
 
 #[test]

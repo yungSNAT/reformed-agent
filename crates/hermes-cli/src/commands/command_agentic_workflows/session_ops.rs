@@ -194,7 +194,7 @@ fn render_integrations_repair_steps(
     out.push_str("------------------------\n");
     let _ = writeln!(out, "provider: {}", provider);
     if !auth_ok {
-        out.push_str("- auth: FAIL -> run `/auth status` then `/auth verify` (or `reformed-agent auth add`).\n");
+        out.push_str("- auth: FAIL -> run `/auth status` then `/auth verify` (or `reformed auth add`).\n");
     } else {
         out.push_str("- auth: PASS\n");
     }

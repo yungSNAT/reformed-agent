@@ -48,7 +48,7 @@ Optional API-key env vars are also supported if your server enforces auth:
 Run:
 
 ```bash
-reformed-agent setup
+reformed setup
 ```
 
 Pick a local provider in the provider menu. Local providers do not require OAuth and do not require an API key by default. For no-key localhost/private endpoints, Hermes uses a local no-key marker internally and does not add an authorization bearer header to OpenAI-compatible requests.
@@ -150,7 +150,7 @@ The diagnostics are also included in `/graph status`.
 Run:
 
 ```bash
-reformed-agent doctor --deep
+reformed doctor --deep
 ```
 
 Doctor prints optional reachability checks for every provider-runtime local backend endpoint listed above.

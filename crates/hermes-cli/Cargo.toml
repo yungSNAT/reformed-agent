@@ -6,9 +6,9 @@ license.workspace = true
 repository.workspace = true
 description = "CLI/TUI interface for Reformed Agent"
 autobins = false
-default-run = "reformed-agent"
+default-run = "reformed"
 
-# Release archives package the `reformed-agent` binary.
+# Release archives package the `reformed` binary.
 [package.metadata.binstall]
 pkg-fmt = "tgz"
 bin-dir = "{ bin }{ binary-ext }"
@@ -47,7 +47,7 @@ depends = ""
 section = "utils"
 priority = "optional"
 assets = [
-    ["target/release/reformed-agent", "usr/bin/", "755"],
+    ["target/release/reformed", "usr/bin/", "755"],
     ["../../NOTICE", "usr/share/doc/reformed-agent/NOTICE", "644"],
     ["../../UPSTREAM_ATTRIBUTION.md", "usr/share/doc/reformed-agent/UPSTREAM_ATTRIBUTION.md", "644"],
 ]
@@ -56,7 +56,7 @@ assets = [
 name = "reformed-agent"
 auto-req = "no"
 assets = [
-    { source = "target/release/reformed-agent", dest = "/usr/bin/reformed-agent", mode = "755" },
+    { source = "target/release/reformed", dest = "/usr/bin/reformed", mode = "755" },
     { source = "../../LICENSE", dest = "/usr/share/doc/reformed-agent/LICENSE", mode = "644", doc = true },
     { source = "../../NOTICE", dest = "/usr/share/doc/reformed-agent/NOTICE", mode = "644", doc = true },
     { source = "../../UPSTREAM_ATTRIBUTION.md", dest = "/usr/share/doc/reformed-agent/UPSTREAM_ATTRIBUTION.md", mode = "644", doc = true },
@@ -74,6 +74,7 @@ pkg-fmt = "zip"
 
 [features]
 default = ["gateway-adapters-all"]
+legacy-cli = []
 otlp = ["hermes-telemetry/otlp"]
 swarms = ["hermes-intelligence/swarms"]
 gateway-adapters-all = [
@@ -122,9 +123,10 @@ gateway-webhook = ["hermes-gateway/webhook"]
 [[bin]]
 name = "hermes"
 path = "src/bin/hermes_wrapper.rs"
+required-features = ["legacy-cli"]
 
 [[bin]]
-name = "reformed-agent"
+name = "reformed"
 path = "src/main.rs"
 
 [dependencies]

@@ -30,7 +30,7 @@ brew install local/reformed/reformed-agent
 From source:
 
 ```bash
-cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin reformed-agent
+cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin reformed
 hash -r
 ```
 
@@ -40,7 +40,7 @@ installed by upstream Hermes.
 ## 2) Run Setup Wizard
 
 ```bash
-reformed-agent setup
+reformed setup
 ```
 
 Recommended wizard flow:
@@ -59,7 +59,7 @@ Setup writes to the selected profile. With the renamed release's default profile
 ## 3) Start Interactive Session
 
 ```bash
-reformed-agent
+reformed
 ```
 
 Useful in-session commands:
@@ -73,31 +73,31 @@ Useful in-session commands:
 ## 4) Verify Runtime Health
 
 ```bash
-reformed-agent doctor --deep --snapshot
+reformed doctor --deep --snapshot
 ```
 
 Optional support bundle:
 
 ```bash
-reformed-agent doctor --deep --snapshot --bundle
+reformed doctor --deep --snapshot --bundle
 ```
 
 ## 5) Gateway Mode (Optional)
 
 Run the gateway in the foreground. Without chat platforms it serves only cron
-jobs and HTTP webhooks; `reformed-agent gateway setup` enables platforms.
+jobs and HTTP webhooks; `reformed gateway setup` enables platforms.
 
 ```bash
-reformed-agent gateway run
+reformed gateway run
 ```
 
 ## 6) Coming from Hermes Agent
 
-Preview what `reformed-agent migrate` would move from `~/.hermes`, then apply it:
+Preview what `reformed migrate` would move from `~/.hermes`, then apply it:
 
 ```bash
-reformed-agent migrate
-reformed-agent migrate --apply
+reformed migrate
+reformed migrate --apply
 ```
 
 See [Migrating from Hermes](./README.md#migrating-from-hermes) for what moves

@@ -48,7 +48,7 @@ async fn run_main() {
     if cli.oneshot.is_some() && matches!(effective_command, CliCommand::Resume(_)) {
         eprintln!(
             "Error: `resume` cannot be combined with -z/--oneshot, which starts a fresh session \
-             without the saved history. Run `reformed-agent resume <id>` in a terminal instead."
+             without the saved history. Run `reformed resume <id>` in a terminal instead."
         );
         std::process::exit(1);
     }
@@ -213,7 +213,7 @@ async fn run_main() {
             acp_action_from_flags(args.action.clone(), args.check, args.setup, args.setup_browser, args.version).as_deref(), Some("start" | "restart")))
         || matches!(&effective_command, CliCommand::Gateway(args) if matches!(args.action.as_deref(), None | Some("run" | "start" | "restart" | "ensure" | "install")));
     if starts_session && hermes_config::paths::needs_profile_choice() {
-        eprintln!("Choose a profile before starting Reformed Agent. Set HERMES_HOME to your existing profile directory, use --config-dir <directory>, or run reformed-agent setup to create the default profile.");
+        eprintln!("{}", hermes_config::paths::PROFILE_CHOICE_MESSAGE);
         std::process::exit(2);
     }
     if cli.ignore_user_config {
@@ -312,7 +312,7 @@ async fn run_main() {
                 oneshot_auth_model_hint.as_deref(),
             ) {
                 eprintln!(
-                    "Detected OAuth auth failure for provider '{}' in one-shot mode; running `reformed-agent auth verify {}` and retrying once...",
+                    "Detected OAuth auth failure for provider '{}' in one-shot mode; running `reformed auth verify {}` and retrying once...",
                     provider, provider
                 );
                 if let Err(verify_err) = run_auth(
@@ -355,19 +355,19 @@ async fn run_main() {
                     ) {
                         if !oneshot_oauth_provider_supports_login(&login_provider) {
                             eprintln!(
-                                "OAuth still invalid for provider '{}'. Run `reformed-agent auth login {}` in a real terminal, then retry.",
+                                "OAuth still invalid for provider '{}'. Run `reformed auth login {}` in a real terminal, then retry.",
                                 login_provider, login_provider
                             );
                         } else if !oneshot_login_prompt_available() {
                             eprintln!(
-                                "OAuth still invalid for provider '{}', but this process is not attached to an interactive terminal. Run `reformed-agent auth login {}` in a real terminal, then retry.",
+                                "OAuth still invalid for provider '{}', but this process is not attached to an interactive terminal. Run `reformed auth login {}` in a real terminal, then retry.",
                                 login_provider, login_provider
                             );
                         } else {
                             let force_fresh = oneshot_auth_requires_fresh_login(retry_err);
                             let freshness = if force_fresh { "fresh " } else { "" };
                             eprintln!(
-                                "OAuth still invalid for provider '{}'; launching `reformed-agent auth login {}` for a {}login and retrying once...",
+                                "OAuth still invalid for provider '{}'; launching `reformed auth login {}` for a {}login and retrying once...",
                                 login_provider, login_provider, freshness
                             );
                             if let Err(login_err) = run_oneshot_oauth_login_repair(
@@ -382,7 +382,7 @@ async fn run_main() {
                                     login_provider, login_err
                                 );
                                 eprintln!(
-                                    "Action required: run `reformed-agent auth login {}` in a real terminal, then retry this command.",
+                                    "Action required: run `reformed auth login {}` in a real terminal, then retry this command.",
                                     login_provider
                                 );
                             } else {

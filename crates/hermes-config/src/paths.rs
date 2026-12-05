@@ -48,6 +48,9 @@ fn explicit_home() -> Option<PathBuf> {
     env_var_path("HERMES_HOME").or_else(|| env_var_path("REFORMED_AGENT_HOME"))
 }
 
+/// What a binary prints when [`needs_profile_choice`] stops it.
+pub const PROFILE_CHOICE_MESSAGE: &str = "Choose a profile before starting Reformed Agent. Set HERMES_HOME to your existing profile directory, use --config-dir <directory>, or run reformed setup to create the default profile.";
+
 /// An unselected, unconfigured home needs a choice before opening a session or starting a service.
 pub fn needs_profile_choice() -> bool {
     if explicit_home().is_some() {

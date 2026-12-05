@@ -34,7 +34,7 @@ pub(super) fn candidate_targets() -> Vec<OsString> {
 
     if let Ok(current) = std::env::current_exe() {
         if let Some(dir) = current.parent() {
-            let local = dir.join(format!("reformed-agent{}", std::env::consts::EXE_SUFFIX));
+            let local = dir.join(format!("reformed{}", std::env::consts::EXE_SUFFIX));
             if local.exists() {
                 out.push(local.into_os_string());
             }
@@ -44,13 +44,13 @@ pub(super) fn candidate_targets() -> Vec<OsString> {
     {
         let cargo_bin = hermes_config::paths::user_home_dir()
             .join(".cargo/bin")
-            .join(format!("reformed-agent{}", std::env::consts::EXE_SUFFIX));
+            .join(format!("reformed{}", std::env::consts::EXE_SUFFIX));
         if cargo_bin.exists() {
             out.push(cargo_bin.into_os_string());
         }
     }
 
-    out.push(OsString::from("reformed-agent"));
+    out.push(OsString::from("reformed"));
     out
 }
 
@@ -87,7 +87,7 @@ pub(super) fn run() -> ! {
         .map(|target| run_target(target, &args))
         .collect();
     eprintln!(
-        "Failed to launch reformed-agent. Attempts: {}",
+        "Failed to launch reformed. Attempts: {}",
         launch_errors.join(" ; ")
     );
     exit(1);

@@ -52,7 +52,7 @@ def test_docker_image_keeps_code_immutable_and_state_on_data_volume() -> None:
 
     assert (
         "COPY --link --from=builder --chmod=0755 "
-        "/app/target/release/reformed-agent /usr/local/bin/reformed-agent"
+        "/app/target/release/reformed /usr/local/bin/reformed"
     ) in text
     assert "ENV HERMES_HOME=/data" in text
     assert 'VOLUME ["/data"]' in text
@@ -64,11 +64,12 @@ def test_docker_image_keeps_code_immutable_and_state_on_data_volume() -> None:
 def test_docker_image_ships_the_binary_the_launcher_runs() -> None:
     text = DOCKERFILE.read_text()
 
-    assert "-p hermes-cli --bin reformed-agent" in text
-    assert 'CMD ["reformed-agent"]' in text
+    assert "-p hermes-cli --bin reformed" in text
+    assert 'CMD ["reformed"]' in text
+    assert " /usr/local/bin/hermes " not in text
     assert (
         "COPY --link --from=builder --chmod=0755 "
-        "/app/target/release/reformed-agent /usr/local/bin/reformed-agent"
+        "/app/target/release/reformed /usr/local/bin/reformed"
     ) in text
 
 

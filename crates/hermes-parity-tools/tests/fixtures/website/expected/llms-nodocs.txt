@@ -2,7 +2,7 @@
 
 > Reformed Agent is a Rust port of Nous Research's Hermes Agent. It provides terminal chat, persistent memory, skills and a messaging gateway. Terminal commands run locally or through Docker, SSH or Singularity.
 
-Source install (release archives are also available): `cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin reformed-agent`  (Linux, macOS, WSL2)
+Source install (release archives are also available): `cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin reformed`  (Linux, macOS, WSL2)
 
 Repo: https://github.com/yungSNAT/reformed-agent
 

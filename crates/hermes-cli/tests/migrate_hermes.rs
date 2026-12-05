@@ -5,7 +5,7 @@ use assert_cmd::Command;
 const SECRET: &str = "fake-openrouter-key-0123456789";
 
 fn migrate(root: &std::path::Path, args: &[&str]) -> std::process::Output {
-    Command::cargo_bin("hermes")
+    Command::cargo_bin("reformed")
         .unwrap()
         .env("HOME", root)
         .env("USERPROFILE", root)

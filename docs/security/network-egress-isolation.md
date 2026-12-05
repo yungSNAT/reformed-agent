@@ -22,7 +22,7 @@ traffic is explicitly routed through an allowlisted path.
 ```text
 Docker network: internal, no internet
 
-  reformed-agent  <-->  dashboard
+  reformed  <-->  dashboard
           |
           v
       gateway

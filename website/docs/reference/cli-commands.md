@@ -67,13 +67,13 @@ hermes [global-options] <command> [subcommand/options]
 | `hermes plugins` | Manage Hermes Agent plugins (install, enable, disable, remove). |
 | `hermes tools` | Configure enabled tools per platform. |
 | `hermes computer-use` | Install or check the cua-driver backend (macOS Computer Use). |
-| `hermes sessions` | Browse, export, prune, rename, and delete sessions. |
+| `reformed sessions` | Browse, export, prune, rename, and delete sessions. |
 | `hermes insights` | Show token/cost/activity analytics. |
 | `hermes claw` | OpenClaw migration helpers. |
-| `reformed-agent dashboard` | Launch the web dashboard for managing config, API keys, and sessions. |
+| `reformed dashboard` | Launch the web dashboard for managing config, API keys, and sessions. |
 | `hermes profile` | Manage profiles — multiple isolated Hermes instances. |
 | `hermes completion` | Print shell completion scripts (bash/zsh/fish). |
-| `hermes version` | Show version information. |
+| `reformed version` | Show version information. |
 | `hermes update` | Pull latest code and reinstall dependencies. `--check` prints commit diff without pulling; `--backup` takes a pre-pull `HERMES_HOME` snapshot. |
 | `hermes uninstall` | Remove Hermes from the system. |
 
@@ -991,13 +991,13 @@ Subcommands:
 to use for re-running the install if the toolset toggle didn't trigger
 it (for example, on returning-user setups).
 
-## `hermes sessions`
+## `reformed sessions`
 
 ```bash
-hermes sessions [subcommand]
+reformed sessions [subcommand]
 ```
 
-With no subcommand, `hermes sessions` runs `browse` when stdin and stdout are both terminals, else `list`.
+With no subcommand, `reformed sessions` runs `browse` when stdin and stdout are both terminals, else `list`.
 
 Subcommands:
 
@@ -1073,10 +1073,10 @@ hermes claw migrate --preset user-data --overwrite
 hermes claw migrate --source /home/user/old-openclaw
 ```
 
-## `reformed-agent dashboard`
+## `reformed dashboard`
 
 ```bash
-reformed-agent dashboard [options]
+reformed dashboard [options]
 ```
 
 Launch the web dashboard-compatible local HTTP UI/API helper for managing configuration, API keys, and monitoring sessions. Reformed Agent ships this as part of the Rust runtime; do not install the app with Python extras. See [Web Dashboard](/docs/user-guide/features/web-dashboard) for full documentation.
@@ -1089,10 +1089,10 @@ Launch the web dashboard-compatible local HTTP UI/API helper for managing config
 
 ```bash
 # Default — opens browser to http://127.0.0.1:9119
-reformed-agent dashboard
+reformed dashboard
 
 # Custom port, no browser
-reformed-agent dashboard --port 8080 --no-open
+reformed dashboard --port 8080 --no-open
 ```
 
 ## `hermes profile`
@@ -1177,7 +1177,7 @@ Additional behavior:
 
 | Command | Description |
 |---------|-------------|
-| `hermes version` | Print version information. |
+| `reformed version` | Print version information. |
 | `hermes update` | Pull latest changes and reinstall dependencies. |
 | `hermes uninstall [--full] [--yes]` | Remove Hermes, optionally deleting all config/data. |
 

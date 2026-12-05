@@ -22,8 +22,8 @@
           version = "0.22.0";
           src = ./.;
           cargoLock.lockFile = ./Cargo.lock;
-          cargoBuildFlags = [ "-p" "hermes-cli" "--bin" "reformed-agent" ];
-          cargoInstallFlags = [ "--bin" "reformed-agent" ];
+          cargoBuildFlags = [ "-p" "hermes-cli" "--bin" "reformed" ];
+          cargoInstallFlags = [ "--bin" "reformed" ];
 
           nativeBuildInputs = with pkgs; [
             pkg-config
@@ -42,7 +42,7 @@
             description = "Reformed Agent – an AI agent framework";
             homepage = "https://github.com/yungSNAT/reformed-agent";
             license = licenses.mit;
-            mainProgram = "reformed-agent";
+            mainProgram = "reformed";
           };
         };
 

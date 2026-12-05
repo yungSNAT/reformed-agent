@@ -140,10 +140,10 @@ jobs:
         include:
           - target: x86_64-unknown-linux-gnu
             artifact: reformed-agent-linux-x86_64.tar.gz
-            binary: reformed-agent
+            binary: reformed
           - target: aarch64-unknown-linux-gnu
             artifact: reformed-agent-linux-aarch64.tar.gz
-            binary: reformed-agent
+            binary: reformed
             packages: true
             package-base: reformed-agent-linux-aarch64
             package-variant: gnu
@@ -152,12 +152,12 @@ jobs:
           # the gnu one.
           - target: x86_64-unknown-linux-musl
             artifact: reformed-agent-linux-x86_64-musl.tar.gz
-            binary: reformed-agent
+            binary: reformed
             packages: true
             package-base: reformed-agent-linux-x86_64
           - target: x86_64-pc-windows-gnu
             artifact: reformed-agent-windows-x86_64.zip
-            binary: reformed-agent.exe
+            binary: reformed.exe
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -168,7 +168,7 @@ jobs:
       - name: Install cross
         run: cargo install cross --locked --git https://github.com/cross-rs/cross --rev a9301e91f72bba3850460512685f6b16062015ff
       - name: Build release binary
-        run: cross build --locked --release --target ${{ matrix.target }} -p hermes-cli --bin reformed-agent
+        run: cross build --locked --release --target ${{ matrix.target }} -p hermes-cli --bin reformed
       - name: Package artifact (tar.gz)
         if: "!contains(matrix.artifact, '.zip')"
         run: |
@@ -239,12 +239,12 @@ jobs:
           rustup toolchain install
           rustup target add x86_64-apple-darwin
       - name: Build release binary
-        run: cargo build --locked --release --target ${{ matrix.target }} -p hermes-cli --bin reformed-agent
+        run: cargo build --locked --release --target ${{ matrix.target }} -p hermes-cli --bin reformed
       - name: Package artifact
         run: |
           mkdir -p dist
-          cp target/${{ matrix.target }}/release/reformed-agent dist/reformed-agent
-          tar -C dist -czf ${{ matrix.artifact }} reformed-agent
+          cp target/${{ matrix.target }}/release/reformed dist/reformed
+          tar -C dist -czf ${{ matrix.artifact }} reformed
       - name: Upload build artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -397,10 +397,10 @@ jobs:
         include:
           - runner: ubuntu-latest
             artifact: reformed-agent-linux-x86_64-musl.tar.gz
-            binary: reformed-agent
+            binary: reformed
           - runner: windows-latest
             artifact: reformed-agent-windows-x86_64.zip
-            binary: reformed-agent.exe
+            binary: reformed.exe
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     env:

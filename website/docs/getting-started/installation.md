@@ -20,13 +20,13 @@ cd reformed-agent
 bash scripts/install.sh
 ```
 
-The installer exposes one command, `reformed-agent`. Set
+The installer exposes one command, `reformed`. Set
 `INSTALL_LEGACY_ALIAS=true` to install the optional `hermes` alias.
 
 Run the first setup flow explicitly when you want it:
 
 ```bash
-reformed-agent setup
+reformed setup
 ```
 
 Or opt into setup during install:
@@ -46,7 +46,7 @@ The installer looks for a published GitHub Release binary for your platform
 first. With no release asset available, it builds from source with Cargo, which
 works only when run from a checkout with `cargo` on your PATH. It then:
 
-- installs the canonical `reformed-agent` binary
+- installs the canonical `reformed` binary
 - uses the profile selected for setup
 - runs post-install probes when setup is requested
 
@@ -54,9 +54,9 @@ works only when run from a checkout with `cargo` on your PATH. It then:
 
 | POSIX install | Binary |
 |---|---|
-| Per-user | `~/.local/bin/reformed-agent` |
-| Root | `/usr/local/bin/reformed-agent` |
-| Termux | `$PREFIX/bin/reformed-agent` |
+| Per-user | `~/.local/bin/reformed` |
+| Root | `/usr/local/bin/reformed` |
+| Termux | `$PREFIX/bin/reformed` |
 
 The renamed release uses `~/.reformed-agent` for its default profile.
 Before an upgrade, set `HERMES_HOME` to the existing profile directory in
@@ -72,18 +72,18 @@ Use the same selected profile when launching a v0.22.0 binary. For a fresh renam
 
 ```bash
 source ~/.bashrc   # or: source ~/.zshrc
-reformed-agent setup
-reformed-agent
+reformed setup
+reformed
 ```
 
 To reconfigure individual settings later, use the dedicated commands:
 
 ```bash
-reformed-agent model          # Choose your LLM provider and model
-reformed-agent tools          # Configure which tools are enabled
-reformed-agent gateway setup  # Set up messaging platforms
-reformed-agent config set     # Set individual config values
-reformed-agent setup          # Or run the full setup wizard to configure everything at once
+reformed model          # Choose your LLM provider and model
+reformed tools          # Configure which tools are enabled
+reformed gateway setup  # Set up messaging platforms
+reformed config set     # Set individual config values
+reformed setup          # Or run the full setup wizard to configure everything at once
 ```
 
 ---
@@ -101,7 +101,7 @@ ships:
 
 ```powershell
 $env:AWS_LC_SYS_PREBUILT_NASM = "1"
-cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin reformed-agent
+cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin reformed
 ```
 
 :::info
@@ -121,7 +121,7 @@ If you want to clone the repo and install from source — for contributing,
 running from a specific branch, or auditing the full build — use Cargo:
 
 ```bash
-cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin reformed-agent
+cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin reformed
 ```
 
 For contributor workflows, see the [Development Setup](../developer-guide/contributing.md#development-setup) section in the Contributing guide.
@@ -132,9 +132,9 @@ For contributor workflows, see the [Development Setup](../developer-guide/contri
 
 | Problem | Solution |
 |---------|----------|
-| `reformed-agent: command not found` | Reload your shell (`source ~/.bashrc`) or check PATH |
-| `API key not set` | Run `reformed-agent model` to configure your provider, or `reformed-agent config set OPENROUTER_API_KEY your_key` |
+| `reformed: command not found` | Reload your shell (`source ~/.bashrc`) or check PATH |
+| `API key not set` | Run `reformed model` to configure your provider, or `reformed config set OPENROUTER_API_KEY your_key` |
 | Windows MSVC build panics in `aws-lc-sys` | Install NASM, or set `AWS_LC_SYS_PREBUILT_NASM=1` and build again (see [Prerequisites](#prerequisites)) |
-| Missing config after update | Run `reformed-agent config check` then `reformed-agent config migrate` |
+| Missing config after update | Run `reformed config check` then `reformed config migrate` |
 
-For more diagnostics, run `reformed-agent doctor` — it will tell you exactly what's missing and how to fix it.
+For more diagnostics, run `reformed doctor` — it will tell you exactly what's missing and how to fix it.

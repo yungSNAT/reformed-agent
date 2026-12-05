@@ -77,6 +77,16 @@ async fn main() -> ExitCode {
         }
         _ => (new_token(), true),
     };
+    // As the CLI does before it starts a session: an upgraded install whose profile is still in
+    // its old home would otherwise be served an empty one. A child is always given its home.
+    if let Err(refusal) = hermes_config::check_implicit_home() {
+        eprintln!("{refusal}");
+        return ExitCode::FAILURE;
+    }
+    if hermes_config::paths::needs_profile_choice() {
+        eprintln!("{}", hermes_config::paths::PROFILE_CHOICE_MESSAGE);
+        return ExitCode::from(2);
+    }
     let config = match hermes_config::load_config(None) {
         Ok(config) => config,
         Err(err) => {

@@ -558,7 +558,7 @@ FROM python:3.11-slim
 
 RUN apt-get update && apt-get install -y libolm-dev && rm -rf /var/lib/apt/lists/*
 
-CMD ["reformed-agent", "gateway"]
+CMD ["reformed", "gateway"]
 ```
 
 That's the entire container. No API keys for OpenRouter, Anthropic, or any inference provider.

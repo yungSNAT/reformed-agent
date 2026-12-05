@@ -1,4 +1,4 @@
-#![cfg(unix)]
+#![cfg(all(unix, feature = "legacy-cli"))]
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -52,11 +52,11 @@ async fn legacy_wrapper_skips_itself_and_forwards_exact_arguments_to_sibling() {
     let (fixture, wrapper) = fixture(env!("CARGO_BIN_EXE_hermes"));
     let root = fixture.path();
     install_target(
-        &root.join("reformed-agent"),
+        &root.join("reformed"),
         "#!/bin/sh\nprintf '%s\\n' 'sibling' \"$@\"\nexit 23\n",
     );
     install_target(
-        &root.join("home/.cargo/bin/reformed-agent"),
+        &root.join("home/.cargo/bin/reformed"),
         "#!/bin/sh\nprintf '%s\\n' 'wrong target'\n",
     );
 
@@ -77,7 +77,7 @@ async fn legacy_wrapper_falls_back_to_the_isolated_cargo_bin_directory() {
     let (fixture, wrapper) = fixture(env!("CARGO_BIN_EXE_hermes"));
     let root = fixture.path();
     install_target(
-        &root.join("home/.cargo/bin/reformed-agent"),
+        &root.join("home/.cargo/bin/reformed"),
         "#!/bin/sh\nprintf '%s\\n' 'cargo fixture' \"$@\"\n",
     );
 
@@ -99,8 +99,8 @@ async fn wrappers_report_unusable_targets_in_attempt_order() {
         let (fixture, wrapper) = fixture(binary);
         let root = fixture.path();
         let missing = root.join("missing-override");
-        let sibling = root.join("reformed-agent");
-        let cargo = root.join("home/.cargo/bin/reformed-agent");
+        let sibling = root.join("reformed");
+        let cargo = root.join("home/.cargo/bin/reformed");
         std::fs::create_dir(&sibling).unwrap();
         std::fs::create_dir_all(&cargo).unwrap();
 
@@ -113,7 +113,7 @@ async fn wrappers_report_unusable_targets_in_attempt_order() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             assert_eq!(stderr.contains("points back to this wrapper"), ignored);
             let attempts = stderr
-                .split_once("Failed to launch reformed-agent. Attempts: ")
+                .split_once("Failed to launch reformed. Attempts: ")
                 .expect("launch attempts")
                 .1;
             let mut attempts = attempts.split(" ; ");
@@ -131,7 +131,7 @@ async fn wrappers_report_unusable_targets_in_attempt_order() {
                 .next()
                 .unwrap()
                 .starts_with(&format!("{} (", cargo.display())));
-            assert!(attempts.next().unwrap().starts_with("reformed-agent ("));
+            assert!(attempts.next().unwrap().starts_with("reformed ("));
             assert!(attempts.next().is_none());
         }
     }

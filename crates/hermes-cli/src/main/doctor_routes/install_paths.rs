@@ -33,7 +33,7 @@ fn cli_binaries_on_path(
             running_dir.get_or_insert(index);
         }
         for ext in &exts {
-            let file = dir.join(format!("reformed-agent{ext}"));
+            let file = dir.join(format!("reformed{ext}"));
             if !is_executable_file(&file) {
                 continue;
             }

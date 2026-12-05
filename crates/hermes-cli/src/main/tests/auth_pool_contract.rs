@@ -1,7 +1,7 @@
 async fn invoke_auth_fixture(args: &[&str]) -> Result<(), AgentError> {
     use clap::Parser;
     let cli = Cli::try_parse_from(
-        ["reformed-agent", "auth"]
+        ["reformed", "auth"]
             .into_iter()
             .chain(args.iter().copied()),
     )

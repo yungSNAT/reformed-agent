@@ -36,11 +36,11 @@ Pick the row that matches your goal:
 
 | Goal | Do this first | Then do this |
 |---|---|---|
-| I just want Hermes working on my machine | `reformed-agent setup` | Run a real chat and verify it responds |
-| I already know my provider | `reformed-agent model` | Save the config, then start chatting |
-| I want a bot or always-on setup | `reformed-agent gateway setup` after CLI works | Connect Telegram, Discord, Slack, or another platform |
-| I want a local or self-hosted model | `reformed-agent model` → custom endpoint | Verify the endpoint, model name, and context length |
-| I want multi-provider fallback | `reformed-agent model` first | Add routing and fallback only after the base chat works |
+| I just want Hermes working on my machine | `reformed setup` | Run a real chat and verify it responds |
+| I already know my provider | `reformed model` | Save the config, then start chatting |
+| I want a bot or always-on setup | `reformed gateway setup` after CLI works | Connect Telegram, Discord, Slack, or another platform |
+| I want a local or self-hosted model | `reformed model` → custom endpoint | Verify the endpoint, model name, and context length |
+| I want multi-provider fallback | `reformed model` first | Add routing and fallback only after the base chat works |
 
 **Rule of thumb:** if Hermes cannot complete a normal chat, do not add more features yet. Get one clean conversation working first, then layer on gateway, cron, skills, voice, or routing.
 
@@ -53,7 +53,7 @@ source. With Git and a Rust toolchain installed, run:
 
 ```bash
 # Linux / macOS / WSL2 / Android (Termux)
-cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin reformed-agent
+cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin reformed
 ```
 
 :::tip Android / Termux
@@ -74,26 +74,26 @@ For detailed installation options, prerequisites, and troubleshooting, see the [
 
 ## 2. Choose a Provider
 
-The single most important setup step. Use `reformed-agent model` to walk through the choice interactively:
+The single most important setup step. Use `reformed model` to walk through the choice interactively:
 
 ```bash
-reformed-agent model
+reformed model
 ```
 
 Good defaults:
 
 | Provider | What it is | How to set up |
 |----------|-----------|---------------|
-| **Nous Portal** | Subscription-based, zero-config | OAuth login via `reformed-agent model` |
-| **OpenAI Codex** | ChatGPT OAuth, uses Codex models | Device code auth via `reformed-agent model` |
-| **Anthropic** | Claude models directly — Max plan + extra usage credits (OAuth), or API key for pay-per-token | `reformed-agent model` → OAuth login (requires Max + extra credits), or an Anthropic API key |
+| **Nous Portal** | Subscription-based, zero-config | OAuth login via `reformed model` |
+| **OpenAI Codex** | ChatGPT OAuth, uses Codex models | Device code auth via `reformed model` |
+| **Anthropic** | Claude models directly — Max plan + extra usage credits (OAuth), or API key for pay-per-token | `reformed model` → OAuth login (requires Max + extra credits), or an Anthropic API key |
 | **OpenRouter** | Multi-provider routing across many models | Enter your API key |
 | **Z.AI** | GLM / Zhipu-hosted models | Set `GLM_API_KEY` / `ZAI_API_KEY` |
 | **Kimi / Moonshot** | Moonshot-hosted coding and chat models | Set `KIMI_API_KEY` (or the Kimi-Coding-specific `KIMI_CODING_API_KEY`) |
 | **Kimi / Moonshot China** | China-region Moonshot endpoint | Set `KIMI_CN_API_KEY` |
 | **Arcee AI** | Trinity models | Set `ARCEEAI_API_KEY` |
 | **GMI Cloud** | Multi-model direct API | Set `GMI_API_KEY` |
-| **MiniMax (OAuth)** | MiniMax-M2.7 via browser OAuth — no API key needed | `reformed-agent model` → MiniMax (OAuth) |
+| **MiniMax (OAuth)** | MiniMax-M2.7 via browser OAuth — no API key needed | `reformed model` → MiniMax (OAuth) |
 | **MiniMax** | International MiniMax endpoint | Set `MINIMAX_API_KEY` |
 | **MiniMax China** | China-region MiniMax endpoint | Set `MINIMAX_CN_API_KEY` |
 | **Alibaba Cloud** | Qwen models via DashScope | Set `DASHSCOPE_API_KEY` |
@@ -104,8 +104,8 @@ Good defaults:
 | **OpenCode Go** | $10/month subscription for open models | Set `OPENCODE_GO_API_KEY` |
 | **DeepSeek** | Direct DeepSeek API access | Set `DEEPSEEK_API_KEY` |
 | **NVIDIA NIM** | Nemotron models via build.nvidia.com or local NIM | Set `NVIDIA_API_KEY` (optional: `NVIDIA_BASE_URL`) |
-| **GitHub Copilot** | GitHub Copilot subscription (GPT-5.x, Claude, Gemini, etc.) | OAuth via `reformed-agent model`, or `COPILOT_GITHUB_TOKEN` / `GH_TOKEN` |
-| **GitHub Copilot ACP** | Copilot ACP agent backend (spawns local `copilot` CLI) | `reformed-agent model` (requires `copilot` CLI + `copilot login`) |
+| **GitHub Copilot** | GitHub Copilot subscription (GPT-5.x, Claude, Gemini, etc.) | OAuth via `reformed model`, or `COPILOT_GITHUB_TOKEN` / `GH_TOKEN` |
+| **GitHub Copilot ACP** | Copilot ACP agent backend (spawns local `copilot` CLI) | `reformed model` (requires `copilot` CLI + `copilot login`) |
 | **Vercel AI Gateway** | Vercel AI Gateway routing | Set `AI_GATEWAY_API_KEY` |
 | **Custom Endpoint** | VLLM, SGLang, Ollama, or any OpenAI-compatible API | Set base URL + API key |
 
@@ -116,7 +116,7 @@ Hermes Agent requires a model with at least **64,000 tokens** of context. Models
 :::
 
 :::tip
-You can switch providers at any time with `reformed-agent model` — no lock-in. For a full list of all supported providers and setup details, see [AI Providers](../integrations/providers.md).
+You can switch providers at any time with `reformed model` — no lock-in. For a full list of all supported providers and setup details, see [AI Providers](../integrations/providers.md).
 :::
 
 ### How settings are stored
@@ -129,9 +129,9 @@ Hermes separates secrets from normal config:
 The easiest way to set values correctly is through the CLI:
 
 ```bash
-reformed-agent config set model anthropic/claude-opus-4.6
-reformed-agent config set terminal.backend docker
-reformed-agent config set OPENROUTER_API_KEY sk-or-...
+reformed config set model anthropic/claude-opus-4.6
+reformed config set terminal.backend docker
+reformed config set OPENROUTER_API_KEY sk-or-...
 ```
 
 The right value goes to the right file automatically.
@@ -139,8 +139,8 @@ The right value goes to the right file automatically.
 ## 3. Run Your First Chat
 
 ```bash
-reformed-agent        # classic CLI
-reformed-agent --tui  # modern TUI (recommended)
+reformed        # classic CLI
+reformed --tui  # modern TUI (recommended)
 ```
 
 You'll see a welcome banner with your model, available tools, and skills. Use a prompt that's specific and easy to verify:
@@ -177,8 +177,8 @@ If that works, you're past the hardest part.
 Before moving on, make sure resume works:
 
 ```bash
-reformed-agent --continue    # Resume the most recent session
-reformed-agent -c            # Short form
+reformed --continue    # Resume the most recent session
+reformed -c            # Short form
 ```
 
 That should bring you back to the session you just had. If it doesn't, check whether you're in the same profile and whether the session actually saved. This matters later when you're juggling multiple setups or machines.
@@ -220,15 +220,15 @@ Only after the base chat works. Pick what you need:
 ### Bot or shared assistant
 
 ```bash
-reformed-agent gateway setup    # Interactive platform configuration
+reformed gateway setup    # Interactive platform configuration
 ```
 
 Connect [Telegram](/docs/user-guide/messaging/telegram), [Discord](/docs/user-guide/messaging/discord), [Slack](/docs/user-guide/messaging/slack), [WhatsApp](/docs/user-guide/messaging/whatsapp), [Signal](/docs/user-guide/messaging/signal), [Email](/docs/user-guide/messaging/email), or [Home Assistant](/docs/user-guide/messaging/homeassistant), or [Microsoft Teams](/docs/user-guide/messaging/teams).
 
 ### Automation and tools
 
-- `reformed-agent tools` — tune tool access per platform
-- `reformed-agent skills` — browse and install reusable workflows
+- `reformed tools` — tune tool access per platform
+- `reformed skills` — browse and install reusable workflows
 - Cron — only after your bot or CLI setup is stable
 
 ### Sandboxed terminal
@@ -236,21 +236,21 @@ Connect [Telegram](/docs/user-guide/messaging/telegram), [Discord](/docs/user-gu
 For safety, run the agent in a Docker container or on a remote server:
 
 ```bash
-reformed-agent config set terminal.backend docker    # Docker isolation
-reformed-agent config set terminal.backend ssh       # Remote server
+reformed config set terminal.backend docker    # Docker isolation
+reformed config set terminal.backend ssh       # Remote server
 ```
 
 ### Voice mode
 
 Voice and TTS tools ship with the Rust runtime. Configure the provider you want,
-then run `reformed-agent doctor` if audio dependencies are missing. In the CLI:
+then run `reformed doctor` if audio dependencies are missing. In the CLI:
 `/voice on`. Press `Ctrl+B` to record. See [Voice Mode](../user-guide/features/voice-mode.md).
 
 ### Skills
 
 ```bash
-reformed-agent skills search kubernetes
-reformed-agent skills install openai/skills/k8s
+reformed skills search kubernetes
+reformed skills install openai/skills/k8s
 ```
 
 Or use `/skills` inside a chat session.
@@ -272,7 +272,7 @@ mcp_servers:
 ACP support ships with Reformed Agent. Run:
 
 ```bash
-reformed-agent acp
+reformed acp
 ```
 
 See [ACP Editor Integration](../user-guide/features/acp.md).
@@ -285,23 +285,23 @@ These are the problems that waste the most time:
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| Hermes opens but gives empty or broken replies | Provider auth or model selection is wrong | Run `reformed-agent model` again and confirm provider, model, and auth |
+| Hermes opens but gives empty or broken replies | Provider auth or model selection is wrong | Run `reformed model` again and confirm provider, model, and auth |
 | Custom endpoint "works" but returns garbage | Wrong base URL, model name, or not actually OpenAI-compatible | Verify the endpoint in a separate client first |
-| Gateway starts but nobody can message it | Bot token, allowlist, or platform setup is incomplete | Re-run `reformed-agent gateway setup` and check `reformed-agent gateway status` |
-| `reformed-agent --continue` can't find old session | Switched profiles or session never saved | Check `reformed-agent sessions list` and confirm you're in the right profile |
+| Gateway starts but nobody can message it | Bot token, allowlist, or platform setup is incomplete | Re-run `reformed gateway setup` and check `reformed gateway status` |
+| `reformed --continue` can't find old session | Switched profiles or session never saved | Check `reformed sessions list` and confirm you're in the right profile |
 | Model unavailable or odd fallback behavior | Provider routing or fallback settings are too aggressive | Keep routing off until the base provider is stable |
-| `reformed-agent doctor` flags config problems | Config values are missing or stale | Fix the config, retest a plain chat before adding features |
+| `reformed doctor` flags config problems | Config values are missing or stale | Fix the config, retest a plain chat before adding features |
 
 ## Recovery Toolkit
 
 When something feels off, use this order:
 
-1. `reformed-agent doctor`
-2. `reformed-agent model`
-3. `reformed-agent setup`
-4. `reformed-agent sessions list`
-5. `reformed-agent --continue`
-6. `reformed-agent gateway status`
+1. `reformed doctor`
+2. `reformed model`
+3. `reformed setup`
+4. `reformed sessions list`
+5. `reformed --continue`
+6. `reformed gateway status`
 
 That sequence gets you from "broken vibes" back to a known state fast.
 
@@ -311,14 +311,14 @@ That sequence gets you from "broken vibes" back to a known state fast.
 
 | Command | Description |
 |---------|-------------|
-| `reformed-agent` | Start chatting |
-| `reformed-agent model` | Choose your LLM provider and model |
-| `reformed-agent tools` | Configure which tools are enabled per platform |
-| `reformed-agent setup` | Full setup wizard (configures everything at once) |
-| `reformed-agent doctor` | Diagnose issues |
-| `reformed-agent update` | Update to latest version |
-| `reformed-agent gateway` | Start the messaging gateway |
-| `reformed-agent --continue` | Resume last session |
+| `reformed` | Start chatting |
+| `reformed model` | Choose your LLM provider and model |
+| `reformed tools` | Configure which tools are enabled per platform |
+| `reformed setup` | Full setup wizard (configures everything at once) |
+| `reformed doctor` | Diagnose issues |
+| `reformed update` | Update to latest version |
+| `reformed gateway` | Start the messaging gateway |
+| `reformed --continue` | Resume last session |
 
 ## Next Steps
 

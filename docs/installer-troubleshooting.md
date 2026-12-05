@@ -2,12 +2,12 @@
 
 This guide covers common shell-install issues on macOS/Linux.
 
-## `reformed-agent: command not found`
+## `reformed: command not found`
 
 1. Verify the binary exists and is executable:
 
 ```bash
-ls -l ~/.local/bin/reformed-agent
+ls -l ~/.local/bin/reformed
 ```
 
 2. Ensure your shell PATH includes the install directory:
@@ -15,7 +15,7 @@ ls -l ~/.local/bin/reformed-agent
 ```bash
 echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
 source ~/.zshrc
-command -v reformed-agent
+command -v reformed
 command -v hermes
 ```
 
@@ -25,7 +25,7 @@ command -v hermes
 
 ```bash
 exec zsh -l
-command -v reformed-agent
+command -v reformed
 ```
 
 ## Should I `chmod` the entire repo?
@@ -36,7 +36,7 @@ Only set execute bits on files that must be executable, for example:
 
 ```bash
 chmod +x scripts/install.sh
-chmod +x ~/.local/bin/reformed-agent
+chmod +x ~/.local/bin/reformed
 ```
 
 ## Why does `ls` appear in macOS Privacy/Security as an app?
@@ -69,7 +69,7 @@ script file only.
 These arrive with the first release after v0.22.0; v0.22.0 has none. Install one with
 `sudo dpkg -i reformed-agent-linux-x86_64.deb` or `sudo rpm -U reformed-agent-linux-x86_64.rpm` (use the
 `aarch64` file on a 64-bit Arm machine); both also upgrade an installed package. The package installs
-`/usr/bin/reformed-agent` and puts the licence files in `/usr/share/doc/reformed-agent`.
+`/usr/bin/reformed` and puts the licence files in `/usr/share/doc/reformed-agent`.
 
 - `dpkg: dependency problems` or `rpm: Failed dependencies` naming `libc6` or `glibc`, on `aarch64`: that
   package needs glibc 2.39 or later (Ubuntu 24.04, Debian 13, Fedora 40, Rocky Linux 10). Older systems
@@ -79,12 +79,12 @@ These arrive with the first release after v0.22.0; v0.22.0 has none. Install one
 
 ## Can setup import keys from a Python/OpenClaw install?
 
-Yes. `reformed-agent setup` now detects common legacy `.env` locations (for example
+Yes. `reformed setup` now detects common legacy `.env` locations (for example
 `~/Documents/Projects/hermes-agent/.env` and `~/.openclaw/.env`) and offers to
 import missing keys into `~/.reformed-agent/.env`.
 
 You can also point setup at a specific `.env` source:
 
 ```bash
-HERMES_SETUP_IMPORT_ENV_PATH=/absolute/path/to/.env reformed-agent setup
+HERMES_SETUP_IMPORT_ENV_PATH=/absolute/path/to/.env reformed setup
 ```

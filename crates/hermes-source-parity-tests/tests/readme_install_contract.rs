@@ -19,7 +19,7 @@ fn readme_installs_from_this_fork() {
     assert!(text.contains("cargo install --git https://github.com/yungSNAT/reformed-agent"));
     assert!(text.contains("git clone https://github.com/yungSNAT/reformed-agent.git"));
     assert!(text.contains("bash scripts/install.sh"));
-    assert!(text.contains("--bin reformed-agent"));
+    assert!(text.contains("--bin reformed"));
     assert!(!text.contains("--bin hermes\n"));
     // Ultra's installer and source URL would install Ultra, not this fork.
     assert!(!text.contains("cargo install --git https://github.com/sheawinkler"));
@@ -43,11 +43,11 @@ fn readme_quick_start_uses_ultra_commands() {
     let text = readme();
 
     for command in [
-        "reformed-agent setup",
-        "reformed-agent",
-        r#"reformed-agent chat --query "summarize this repository""#,
-        "reformed-agent gateway run",
-        "reformed-agent doctor --deep --snapshot --bundle",
+        "reformed setup",
+        "reformed",
+        r#"reformed chat --query "summarize this repository""#,
+        "reformed gateway run",
+        "reformed doctor --deep --snapshot --bundle",
     ] {
         assert!(text.contains(command), "README lost {command:?}");
     }

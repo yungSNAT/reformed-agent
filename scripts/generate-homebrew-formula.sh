@@ -49,11 +49,11 @@ class ReformedAgent < Formula
   end
 
   def install
-    bin.install "reformed-agent"
+    bin.install "reformed"
   end
 
   test do
-    system "#{bin}/reformed-agent", "--version"
+    system "#{bin}/reformed", "--version"
   end
 end
 EOF

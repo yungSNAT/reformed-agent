@@ -45,12 +45,15 @@ else
   INSTALL_DIR_EXPLICIT=false
 fi
 # The agent's own home; upstream Hermes keeps ~/.hermes.
-explicit_home="${HERMES_HOME:-}"
+common_home="${HERMES_HOME:-}"
+[[ "$common_home" =~ [^[:space:]] ]] || common_home=""
+explicit_home="${common_home:-${REFORMED_AGENT_HOME:-}}"
+[[ "$explicit_home" =~ [^[:space:]] ]] || explicit_home=""
 archive_member=""
-HERMES_HOME="${HERMES_HOME:-${REFORMED_AGENT_HOME:-$HOME/.reformed-agent}}"
+HERMES_HOME="${explicit_home:-$HOME/.reformed-agent}"
 HERMES_RELEASE_BASE_URL="${HERMES_RELEASE_BASE_URL:-}"
 HERMES_REQUIRE_SIGNATURE="${HERMES_REQUIRE_SIGNATURE:-false}"
-CANONICAL_BIN_NAME="${CANONICAL_BIN_NAME:-reformed-agent}"
+CANONICAL_BIN_NAME="${CANONICAL_BIN_NAME:-reformed}"
 PRIMARY_BIN_NAME="${PRIMARY_BIN_NAME:-${CANONICAL_BIN_NAME}}"
 LEGACY_BIN_NAME="${LEGACY_BIN_NAME:-hermes}"
 INSTALL_LEGACY_ALIAS="${INSTALL_LEGACY_ALIAS:-false}"
@@ -91,7 +94,7 @@ Environment variables:
   INSTALL_DIR            Destination bin directory (legacy alias, overridden by HERMES_INSTALL_DIR)
   HERMES_HOME            Hermes config dir for SOUL.md bootstrap (default: $REFORMED_AGENT_HOME,
                          else $HOME/.reformed-agent)
-  CANONICAL_BIN_NAME     Installed binary name (default: reformed-agent)
+  CANONICAL_BIN_NAME     Installed binary name (default: reformed)
   PRIMARY_BIN_NAME       Primary user-facing command symlink (default: CANONICAL_BIN_NAME)
   INSTALL_LEGACY_ALIAS   Also install the legacy hermes alias (default: false)
   LEGACY_BIN_NAME        Compatibility alias symlink name when enabled (default: hermes)
@@ -154,6 +157,7 @@ while [[ $# -gt 0 ]]; do
       fi
       HERMES_HOME="$2"
       explicit_home="$2"
+      common_home="$2"
       shift 2
       ;;
     --archive-member)
@@ -485,7 +489,7 @@ if [[ -n "${DOWNLOADED_ASSET}" ]]; then
   verify_release_asset "${TMP_DIR}/${RELEASE_BIN_BASENAME}.tar.gz" "${DOWNLOADED_ASSET}"
   archive="${TMP_DIR}/${RELEASE_BIN_BASENAME}.tar.gz"
   members="$(tar -tzf "$archive")" || refuse_install "could not list release archive"
-  candidates=("${CANONICAL_BIN_NAME}" "${PRIMARY_BIN_NAME}" "${RELEASE_BIN_BASENAME}" "${LEGACY_BIN_NAME}" hermes)
+  candidates=(reformed "${CANONICAL_BIN_NAME}" "${PRIMARY_BIN_NAME}" reformed-agent "${RELEASE_BIN_BASENAME}" "${LEGACY_BIN_NAME}" hermes)
   if [[ -n "$archive_member" ]]; then candidates=("$archive_member"); fi
   for candidate in "${candidates[@]}"; do
     [[ -n "$candidate" ]] || continue
@@ -511,11 +515,13 @@ if [[ -z "${SOURCE_BIN}" ]]; then
   SOURCE_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
   if [[ -f "${SOURCE_ROOT}/Cargo.toml" ]] && command -v cargo >/dev/null 2>&1; then
     echo "Release asset not available for target (${TARGET}); building from source at ${SOURCE_ROOT}"
+    build_target="${CARGO_TARGET_DIR:-target}"
+    [[ "$build_target" == /* ]] || build_target="$SOURCE_ROOT/$build_target"
     (
-      cd "${SOURCE_ROOT}"
-      cargo build --locked --release -p hermes-cli --bin reformed-agent
+      cd "$SOURCE_ROOT"
+      cargo build --locked --release --target-dir "$build_target" -p hermes-cli --bin reformed
     )
-    SOURCE_BIN="${SOURCE_ROOT}/target/release/reformed-agent"
+    SOURCE_BIN="$build_target/release/reformed"
   else
     echo "No executable release asset found for target (${TARGET}) in repo ${REPO}." >&2
     echo "Tried assets: ${ASSET_CANDIDATES[*]}" >&2
@@ -529,8 +535,9 @@ if [[ ! -f "${SOURCE_BIN}" ]]; then
 fi
 
 earlier_profile=false
-if [[ "${SOURCE_BIN##*/}" != reformed-agent ]]; then
+if [[ "${SOURCE_BIN##*/}" != reformed && "${SOURCE_BIN##*/}" != reformed-agent ]]; then
   earlier_profile=true
+  explicit_home="$common_home"
   if [[ -z "$explicit_home" && "$RUN_SETUP_MODE" == always ]]; then
     refuse_install "set HERMES_HOME or --hermes-home before requesting setup with this archive"
   fi
@@ -554,7 +561,7 @@ fi
 profile_selected=false
 if [[ "$earlier_profile" == true && -z "${explicit_home}" ]]; then
   echo "This archive uses the earlier CLI profile. Set HERMES_HOME to select a profile for both the installer and the CLI."
-elif [[ -n "${explicit_home}" || -n "${REFORMED_AGENT_HOME:-}" || "${RUN_SETUP_MODE}" == always ]]; then
+elif [[ -n "${explicit_home}" || "${RUN_SETUP_MODE}" == always ]]; then
   profile_selected=true
 else
   for marker in config.yaml cli-config.yaml gateway.json state.db auth.json; do
@@ -562,8 +569,8 @@ else
   done
 fi
 if [[ "${profile_selected}" != true ]]; then
-  echo "Set HERMES_HOME to your existing profile directory before starting the CLI, or run reformed-agent setup to create a new profile."
-elif [[ -n "${explicit_home}${REFORMED_AGENT_HOME:-}" && ! -f "${HERMES_HOME}/SOUL.md" ]]; then
+  echo "Set HERMES_HOME to your existing profile directory before starting the CLI, or run reformed setup to create a new profile."
+elif [[ -n "${explicit_home}" && ! -f "${HERMES_HOME}/SOUL.md" ]]; then
   mkdir -p "${HERMES_HOME}"
   printf '%s' "${DEFAULT_SOUL_MD}" > "${HERMES_HOME}/SOUL.md"
   echo "Created ${HERMES_HOME}/SOUL.md (edit to customize personality)."
@@ -597,7 +604,7 @@ fi
 
 BIN_PATH="${INSTALL_DIR}/${CANONICAL_BIN_NAME}"
 if [[ "${profile_selected}" == true && -x "${BIN_PATH}" ]]; then
-  if [[ -n "${explicit_home}${REFORMED_AGENT_HOME:-}" ]]; then
+  if [[ -n "${explicit_home}" ]]; then
     export HERMES_HOME
   else
     export -n HERMES_HOME

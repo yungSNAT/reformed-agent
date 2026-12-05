@@ -55,7 +55,7 @@ fn query_is_local_slash_command_detects_prefixed_queries() {
 fn interactive_tty_error_is_actionable() {
     let msg = interactive_tty_error_message();
     assert!(msg.contains("requires a terminal"));
-    assert!(msg.contains("reformed-agent setup"));
+    assert!(msg.contains("reformed setup"));
     assert!(msg.contains("chat --query"));
     assert!(msg.contains("doctor --deep --snapshot --bundle"));
 }
@@ -123,7 +123,7 @@ fn parse_pid_snapshot_line_parses_parent_and_terminal() {
 fn darwin_process_records_retain_native_arguments() {
     use std::os::unix::ffi::OsStrExt;
     let mut data = 5_i32.to_ne_bytes().to_vec();
-    data.extend_from_slice(b"/fixture/Program Files/reformed-agent\0\0bin\0--config-dir\0/home/a b\0gateway\0run\0unrelated\0");
+    data.extend_from_slice(b"/fixture/Program Files/reformed\0\0bin\0--config-dir\0/home/a b\0gateway\0run\0unrelated\0");
     let args = darwin_process_arguments(&data).unwrap();
     assert_eq!(args.len(), 5);
     assert!(looks_like_gateway_process(&args));
@@ -140,19 +140,21 @@ fn darwin_process_records_retain_native_arguments() {
 #[test]
 fn looks_like_interactive_hermes_process_matches_cli_and_not_gateway() {
     assert!(looks_like_interactive_hermes_process(&[
-        "/tmp/Program Files/reformed-agent",
+        "/tmp/Program Files/reformed",
         "--profile",
         "gateway",
         "chat"
     ]));
+    assert!(looks_like_interactive_hermes_process(&["reformed"]));
     assert!(looks_like_interactive_hermes_process(&["reformed-agent"]));
+    assert!(looks_like_gateway_process(&["reformed-agent", "gateway", "run"]));
     let install = tempfile::tempdir().unwrap();
     let alias = install.path().join("hermes");
     assert!(!looks_like_interactive_hermes_process(&[
         alias.to_str().unwrap(),
         "chat"
     ]));
-    let canonical = install.path().join("reformed-agent");
+    let canonical = install.path().join("reformed");
     std::fs::write(&canonical, []).unwrap();
     std::os::unix::fs::symlink(canonical, &alias).unwrap();
     assert!(looks_like_interactive_hermes_process(&[
@@ -161,22 +163,36 @@ fn looks_like_interactive_hermes_process_matches_cli_and_not_gateway() {
     ]));
     assert!(!looks_like_interactive_hermes_process(&[
         "editor",
-        "reformed-agent"
+        "reformed"
     ]));
     assert!(!looks_like_interactive_hermes_process(&[
-        "reformed-agent",
+        "reformed",
         "--config-dir",
         "/tmp/with spaces",
         "gateway",
         "run"
     ]));
     assert!(!looks_like_interactive_hermes_process(&[
-        "reformed-agent",
+        "reformed",
         "chat",
         "--query",
         "gateway"
     ]));
+    assert!(looks_like_interactive_hermes_process(&["reformed", "resume", "existing"]));
     assert!(!looks_like_interactive_hermes_process(&["hermes-gateway"]));
+}
+
+#[cfg(unix)]
+#[test]
+fn portable_process_records_require_a_complete_service_invocation() {
+    use std::os::unix::ffi::OsStrExt;
+    let exe = "/opt/agent tools/reformed";
+    assert!(looks_like_gateway_process(&portable_gateway_arguments(exe, &format!("{exe} gateway run")).unwrap()));
+    assert!(portable_gateway_arguments(exe, &format!("{exe} chat --query gateway run")).is_none());
+    assert!(portable_gateway_arguments(exe, "").is_none());
+    let args = unpack_process_arguments(PathBuf::from(exe), b"original\0--config-dir\0a b\xff\0gateway\0run\0").unwrap();
+    assert_eq!(args[2].as_bytes(), b"a b\xff");
+    assert!(unpack_process_arguments(PathBuf::from(exe), b"truncated").is_none());
 }
 
 #[test]
@@ -196,7 +212,7 @@ fn looks_like_gateway_process_includes_gateway_script_pattern() {
     ]));
     assert!(looks_like_gateway_process(&["hermes", "gateway", "run"]));
     assert!(looks_like_gateway_process(&[
-        "/tmp/Program Files/reformed-agent",
+        "/tmp/Program Files/reformed",
         "--config-dir",
         "/tmp/profile home",
         "gateway",
@@ -208,6 +224,11 @@ fn looks_like_gateway_process_includes_gateway_script_pattern() {
         "~/.hermes"
     ]));
     assert!(looks_like_gateway_process(&["python", "gateway/run.py"]));
+    assert!(looks_like_gateway_process(&["python3", "/venv/bin/hermes", "gateway", "run"]));
+    for control in ["status", "setup", "stop"] {
+        assert!(!looks_like_gateway_process(&["reformed", "gateway", control]));
+        assert!(!looks_like_gateway_process(&["python3", "/venv/bin/hermes", "gateway", control]));
+    }
     assert!(!looks_like_gateway_process(&["python", "worker.py"]));
     assert!(!looks_like_gateway_process(&[
         "editor", "hermes", "gateway", "run"

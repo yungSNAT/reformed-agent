@@ -37,7 +37,7 @@ This skill is a concise operating guide, not the complete source of truth for ev
 
 Good verification targets:
 
-- CLI commands: `reformed-agent --help`, `reformed-agent <command> --help`, and `hermes_cli/main.py`
+- CLI commands: `reformed --help`, `reformed <command> --help`, and `hermes_cli/main.py`
 - User documentation: https://hermes-agent.nousresearch.com/docs/
 - Source tree: https://github.com/NousResearch/hermes-agent
 
@@ -45,22 +45,22 @@ Good verification targets:
 
 ```bash
 # Source installation (published archives are available from GitHub Releases)
-cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin reformed-agent
+cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin reformed
 
 # Interactive chat (default)
-reformed-agent
+reformed
 
 # Single query
-reformed-agent chat -q "What is the capital of France?"
+reformed chat -q "What is the capital of France?"
 
 # Setup wizard
-reformed-agent setup
+reformed setup
 
 # Change model/provider
-reformed-agent model
+reformed model
 
 # Check health
-reformed-agent doctor
+reformed doctor
 ```
 
 ---
@@ -70,7 +70,7 @@ reformed-agent doctor
 ### Global Flags
 
 ```
-reformed-agent [flags] [command]
+reformed [flags] [command]
 
   --version, -V             Show version
   --resume, -r SESSION      Resume session by ID or title
@@ -87,7 +87,7 @@ No subcommand defaults to `chat`.
 ### Chat
 
 ```
-reformed-agent chat [flags]
+reformed chat [flags]
   -q, --query TEXT          Single query, non-interactive
   -m, --model MODEL         Model (e.g. anthropic/claude-sonnet-4)
   -t, --toolsets LIST       Comma-separated toolsets
@@ -101,62 +101,62 @@ reformed-agent chat [flags]
 ### Configuration
 
 ```
-reformed-agent setup [section]      Interactive wizard (model|terminal|gateway|tools|agent)
-reformed-agent model                Interactive model/provider picker
-reformed-agent config               View current config
-reformed-agent config edit          Open config.yaml in $EDITOR
-reformed-agent config set KEY VAL   Set a config value
-reformed-agent config path          Print config.yaml path
-reformed-agent config env-path      Print .env path
-reformed-agent config check         Check for missing/outdated config
-reformed-agent config migrate       Update config with new options
-reformed-agent login [--provider P] OAuth login (nous, openai-codex)
-reformed-agent logout               Clear stored auth
-reformed-agent doctor [--fix]       Check dependencies and config
-reformed-agent status [--all]       Show component status
+reformed setup [section]      Interactive wizard (model|terminal|gateway|tools|agent)
+reformed model                Interactive model/provider picker
+reformed config               View current config
+reformed config edit          Open config.yaml in $EDITOR
+reformed config set KEY VAL   Set a config value
+reformed config path          Print config.yaml path
+reformed config env-path      Print .env path
+reformed config check         Check for missing/outdated config
+reformed config migrate       Update config with new options
+reformed login [--provider P] OAuth login (nous, openai-codex)
+reformed logout               Clear stored auth
+reformed doctor [--fix]       Check dependencies and config
+reformed status [--all]       Show component status
 ```
 
 ### Tools & Skills
 
 ```
-reformed-agent tools                Interactive tool enable/disable (curses UI)
-reformed-agent tools list           Show all tools and status
-reformed-agent tools enable NAME    Enable a toolset
-reformed-agent tools disable NAME   Disable a toolset
+reformed tools                Interactive tool enable/disable (curses UI)
+reformed tools list           Show all tools and status
+reformed tools enable NAME    Enable a toolset
+reformed tools disable NAME   Disable a toolset
 
-reformed-agent skills list          List installed skills
-reformed-agent skills search QUERY  Search the skills hub
-reformed-agent skills install ID    Install a skill (ID can be a hub identifier OR a direct https://…/SKILL.md URL; pass --name to override when frontmatter has no name)
-reformed-agent skills inspect ID    Preview without installing
-reformed-agent skills config        Enable/disable skills per platform
-reformed-agent skills check         Check for updates
-reformed-agent skills update        Update outdated skills
-reformed-agent skills uninstall N   Remove a hub skill
-reformed-agent skills publish PATH  Publish to registry
-reformed-agent skills browse        Browse all available skills
-reformed-agent skills tap add REPO  Add a GitHub repo as skill source
+reformed skills list          List installed skills
+reformed skills search QUERY  Search the skills hub
+reformed skills install ID    Install a skill (ID can be a hub identifier OR a direct https://…/SKILL.md URL; pass --name to override when frontmatter has no name)
+reformed skills inspect ID    Preview without installing
+reformed skills config        Enable/disable skills per platform
+reformed skills check         Check for updates
+reformed skills update        Update outdated skills
+reformed skills uninstall N   Remove a hub skill
+reformed skills publish PATH  Publish to registry
+reformed skills browse        Browse all available skills
+reformed skills tap add REPO  Add a GitHub repo as skill source
 ```
 
 ### MCP Servers
 
 ```
-reformed-agent mcp serve            Run Hermes as an MCP server
-reformed-agent mcp add NAME         Add an MCP server (--url or --command)
-reformed-agent mcp remove NAME      Remove an MCP server
-reformed-agent mcp list             List configured servers
-reformed-agent mcp test NAME        Test connection
-reformed-agent mcp configure NAME   Toggle tool selection
+reformed mcp serve            Run Hermes as an MCP server
+reformed mcp add NAME         Add an MCP server (--url or --command)
+reformed mcp remove NAME      Remove an MCP server
+reformed mcp list             List configured servers
+reformed mcp test NAME        Test connection
+reformed mcp configure NAME   Toggle tool selection
 ```
 
 ### Gateway (Messaging Platforms)
 
 ```
-reformed-agent gateway run          Start gateway foreground
-reformed-agent gateway install      Install as background service
-reformed-agent gateway start/stop   Control the service
-reformed-agent gateway restart      Restart the service
-reformed-agent gateway status       Check status
-reformed-agent gateway setup        Configure platforms
+reformed gateway run          Start gateway foreground
+reformed gateway install      Install as background service
+reformed gateway start/stop   Control the service
+reformed gateway restart      Restart the service
+reformed gateway status       Check status
+reformed gateway setup        Configure platforms
 ```
 
 Supported platforms: Telegram, Discord, Slack, WhatsApp, Signal, Email, SMS, Matrix, Mattermost, Home Assistant, DingTalk, Feishu, WeCom, BlueBubbles (iMessage), Weixin (WeChat), API Server, Webhooks. Open WebUI connects via the API Server adapter.
@@ -166,72 +166,72 @@ Platform docs: https://hermes-agent.nousresearch.com/docs/user-guide/messaging/
 ### Sessions
 
 ```
-reformed-agent sessions list        List recent sessions
-reformed-agent sessions browse      Interactive picker
-reformed-agent sessions export OUT  Export to JSONL
-reformed-agent sessions rename ID T Rename a session
-reformed-agent sessions delete ID   Delete a session
-reformed-agent sessions prune       Clean up old sessions (--older-than N days)
-reformed-agent sessions stats       Session store statistics
+reformed sessions list        List recent sessions
+reformed sessions browse      Interactive picker
+reformed sessions export OUT  Export to JSONL
+reformed sessions rename ID T Rename a session
+reformed sessions delete ID   Delete a session
+reformed sessions prune       Clean up old sessions (--older-than N days)
+reformed sessions stats       Session store statistics
 ```
 
 ### Cron Jobs
 
 ```
-reformed-agent cron list            List jobs (--all for disabled)
-reformed-agent cron create SCHED    Create: '30m', 'every 2h', '0 9 * * *'
-reformed-agent cron edit ID         Edit schedule, prompt, delivery
-reformed-agent cron pause/resume ID Control job state
-reformed-agent cron run ID          Trigger on next tick
-reformed-agent cron remove ID       Delete a job
-reformed-agent cron status          Scheduler status
+reformed cron list            List jobs (--all for disabled)
+reformed cron create SCHED    Create: '30m', 'every 2h', '0 9 * * *'
+reformed cron edit ID         Edit schedule, prompt, delivery
+reformed cron pause/resume ID Control job state
+reformed cron run ID          Trigger on next tick
+reformed cron remove ID       Delete a job
+reformed cron status          Scheduler status
 ```
 
 ### Webhooks
 
 ```
-reformed-agent webhook subscribe N  Create route at /webhooks/<name>
-reformed-agent webhook list         List subscriptions
-reformed-agent webhook remove NAME  Remove a subscription
-reformed-agent webhook test NAME    Send a test POST
+reformed webhook subscribe N  Create route at /webhooks/<name>
+reformed webhook list         List subscriptions
+reformed webhook remove NAME  Remove a subscription
+reformed webhook test NAME    Send a test POST
 ```
 
 ### Profiles
 
 ```
-reformed-agent profile list         List all profiles
-reformed-agent profile create NAME  Create (--clone, --clone-all, --clone-from)
-reformed-agent profile use NAME     Set sticky default
-reformed-agent profile delete NAME  Delete a profile
-reformed-agent profile show NAME    Show details
-reformed-agent profile alias NAME   Manage wrapper scripts
-reformed-agent profile rename A B   Rename a profile
-reformed-agent profile export NAME  Export to tar.gz
-reformed-agent profile import FILE  Import from archive
+reformed profile list         List all profiles
+reformed profile create NAME  Create (--clone, --clone-all, --clone-from)
+reformed profile use NAME     Set sticky default
+reformed profile delete NAME  Delete a profile
+reformed profile show NAME    Show details
+reformed profile alias NAME   Manage wrapper scripts
+reformed profile rename A B   Rename a profile
+reformed profile export NAME  Export to tar.gz
+reformed profile import FILE  Import from archive
 ```
 
 ### Credential Pools
 
 ```
-reformed-agent auth add             Interactive credential wizard
-reformed-agent auth list [PROVIDER] List pooled credentials
-reformed-agent auth remove P INDEX  Remove by provider + index
-reformed-agent auth reset PROVIDER  Clear exhaustion status
+reformed auth add             Interactive credential wizard
+reformed auth list [PROVIDER] List pooled credentials
+reformed auth remove P INDEX  Remove by provider + index
+reformed auth reset PROVIDER  Clear exhaustion status
 ```
 
 ### Other
 
 ```
-reformed-agent insights [--days N]  Usage analytics
-reformed-agent update               Update to latest version
-reformed-agent pairing list/approve/revoke  DM authorization
-reformed-agent plugins list/install/remove  Plugin management
-reformed-agent memory setup honcho  Configure Honcho memory
-reformed-agent memory setup/status/off  Memory provider config
-reformed-agent completion bash|zsh  Shell completions
-reformed-agent acp                  ACP server (IDE integration)
-reformed-agent claw migrate         Migrate from OpenClaw
-reformed-agent uninstall            Uninstall Hermes
+reformed insights [--days N]  Usage analytics
+reformed update               Update to latest version
+reformed pairing list/approve/revoke  DM authorization
+reformed plugins list/install/remove  Plugin management
+reformed memory setup honcho  Configure Honcho memory
+reformed memory setup/status/off  Memory provider config
+reformed completion bash|zsh  Shell completions
+reformed acp                  ACP server (IDE integration)
+reformed claw migrate         Migrate from OpenClaw
+reformed uninstall            Uninstall Hermes
 ```
 
 ---
@@ -356,7 +356,7 @@ Profiles use `~/.reformed-agent/profiles/<name>/` with the same layout.
 
 ### Config Sections
 
-Edit with `reformed-agent config edit` or `reformed-agent config set section.key value`.
+Edit with `reformed config edit` or `reformed config set section.key value`.
 
 | Section | Key options |
 |---------|-------------|
@@ -376,14 +376,14 @@ Full config reference: https://hermes-agent.nousresearch.com/docs/user-guide/con
 
 ### Providers
 
-20+ providers supported. Set via `reformed-agent model` or `reformed-agent setup`.
+20+ providers supported. Set via `reformed model` or `reformed setup`.
 
 | Provider | Auth | Key env var |
 |----------|------|-------------|
 | OpenRouter | API key | `OPENROUTER_API_KEY` |
 | Anthropic | API key | `ANTHROPIC_API_KEY` |
-| Nous Portal | OAuth | `reformed-agent auth` |
-| OpenAI Codex | OAuth | `reformed-agent auth` |
+| Nous Portal | OAuth | `reformed auth` |
+| OpenAI Codex | OAuth | `reformed auth` |
 | GitHub Copilot | Token | `COPILOT_GITHUB_TOKEN` |
 | Google Gemini | API key | `GOOGLE_API_KEY` or `GEMINI_API_KEY` |
 | DeepSeek | API key | `DEEPSEEK_API_KEY` |
@@ -399,7 +399,7 @@ Full config reference: https://hermes-agent.nousresearch.com/docs/user-guide/con
 | AI Gateway (Vercel) | API key | `AI_GATEWAY_API_KEY` |
 | OpenCode Zen | API key | `OPENCODE_ZEN_API_KEY` |
 | OpenCode Go | API key | `OPENCODE_GO_API_KEY` |
-| Qwen OAuth | OAuth | `reformed-agent login --provider qwen-oauth` |
+| Qwen OAuth | OAuth | `reformed login --provider qwen-oauth` |
 | Custom endpoint | Config | `model.base_url` + `model.api_key` in config.yaml |
 | GitHub Copilot ACP | External | `COPILOT_CLI_PATH` or Copilot CLI |
 
@@ -407,7 +407,7 @@ Full provider docs: https://hermes-agent.nousresearch.com/docs/integrations/prov
 
 ### Toolsets
 
-Enable/disable via `reformed-agent tools` (interactive) or `reformed-agent tools enable/disable NAME`.
+Enable/disable via `reformed tools` (interactive) or `reformed tools enable/disable NAME`.
 
 | Toolset | What it provides |
 |---------|-----------------|
@@ -465,7 +465,7 @@ Hermes injects project-level instructions into the system prompt by reading cont
 
 - **Use `.hermes.md`** when you want Hermes-specific behavior that lives above the cwd (root + subtree), or when you want rules to inherit from a parent directory. The parent walk stops at the git root, so a home-level `.hermes.md` won't leak into every project (a git repo's root is the boundary).
 - **Use `AGENTS.md`** when the same project will also be worked on by other agents (Codex, Claude Code, OpenCode). Those tools all have their own conventions for `AGENTS.md`, and the "cwd only" contract keeps the file portable.
-- **Don't put project rules in `~/.reformed-agent/AGENTS.md`** (or any other home-level location). When Hermes runs with that directory as cwd, the file loads — but only for that one directory. For cross-project context, use `SOUL.md` (in `$HERMES_HOME`, identity-only) or install a skill via `reformed-agent skills install`.
+- **Don't put project rules in `~/.reformed-agent/AGENTS.md`** (or any other home-level location). When Hermes runs with that directory as cwd, the file loads — but only for that one directory. For cross-project context, use `SOUL.md` (in `$HERMES_HOME`, identity-only) or install a skill via `reformed skills install`.
 
 ### Size and truncation
 
@@ -477,7 +477,7 @@ All context files pass through the threat-pattern scanner before reaching the sy
 
 ### Disable for one session
 
-`reformed-agent --ignore-rules` skips auto-injection of all project context files (`.hermes.md`, `AGENTS.md`, `CLAUDE.md`, `.cursorrules`) **and** `SOUL.md` identity, plus user config, plugins, and MCP servers. Use it to isolate whether a problem is your setup or Hermes itself.
+`reformed --ignore-rules` skips auto-injection of all project context files (`.hermes.md`, `AGENTS.md`, `CLAUDE.md`, `.cursorrules`) **and** `SOUL.md` identity, plus user config, plugins, and MCP servers. Use it to isolate whether a problem is your setup or Hermes itself.
 
 ### Example: a small `.hermes.md`
 
@@ -499,21 +499,21 @@ That file at `/home/me/projects/myrepo/.hermes.md` is auto-loaded when Hermes ru
 
 ## Security & Privacy Toggles
 
-Common "why is Hermes doing X to my output / tool calls / commands?" toggles — and the exact commands to change them. Most of these need a fresh session (`/reset` in chat, or start a new `reformed-agent` invocation) because they're read once at startup.
+Common "why is Hermes doing X to my output / tool calls / commands?" toggles — and the exact commands to change them. Most of these need a fresh session (`/reset` in chat, or start a new `reformed` invocation) because they're read once at startup.
 
 ### Secret redaction in tool output
 
 Secret redaction is **on by default** — tool output (terminal stdout, `read_file`, web content, subagent summaries, etc.) is scanned for strings that look like API keys, tokens, and secrets before it enters the conversation context and logs. Leave it enabled for normal use:
 
 ```bash
-reformed-agent config set security.redact_secrets true       # keep enabled globally
+reformed config set security.redact_secrets true       # keep enabled globally
 ```
 
 **Restart required.** `security.redact_secrets` is snapshotted at import time — toggling it mid-session (e.g. via `export HERMES_REDACT_SECRETS=false` from a tool call) will NOT take effect for the running process. Tell the user to change it in config from a terminal, then start a new session. This is deliberate — it prevents an LLM from flipping the toggle on itself mid-task.
 
 Disable only when you deliberately need raw credential-like strings for debugging or redactor development:
 ```bash
-reformed-agent config set security.redact_secrets false
+reformed config set security.redact_secrets false
 ```
 
 ### PII redaction in gateway messages
@@ -521,8 +521,8 @@ reformed-agent config set security.redact_secrets false
 Separate from secret redaction. When enabled, the gateway hashes user IDs and strips phone numbers from the session context before it reaches the model:
 
 ```bash
-reformed-agent config set privacy.redact_pii true    # enable
-reformed-agent config set privacy.redact_pii false   # disable (default)
+reformed config set privacy.redact_pii true    # enable
+reformed config set privacy.redact_pii false   # disable (default)
 ```
 
 ### Command approval prompts
@@ -534,12 +534,12 @@ By default (`approvals.mode: manual`), Hermes prompts the user before running sh
 - `off` — skip all approval prompts (equivalent to `--yolo`)
 
 ```bash
-reformed-agent config set approvals.mode smart       # recommended middle ground
-reformed-agent config set approvals.mode off         # bypass everything (not recommended)
+reformed config set approvals.mode smart       # recommended middle ground
+reformed config set approvals.mode off         # bypass everything (not recommended)
 ```
 
 Per-invocation bypass without changing config:
-- `reformed-agent --yolo …`
+- `reformed --yolo …`
 - `export HERMES_YOLO_MODE=1`
 
 Note: YOLO / `approvals.mode: off` does NOT turn off secret redaction. They are independent.
@@ -550,7 +550,7 @@ Some shell-hook integrations require explicit allowlisting before they fire. Man
 
 ### Disabling the web/browser/image-gen tools
 
-To keep the model away from network or media tools entirely, open `reformed-agent tools` and toggle per-platform. Takes effect on next session (`/reset`). See the Tools & Skills section above.
+To keep the model away from network or media tools entirely, open `reformed tools` and toggle per-platform. Takes effect on next session (`/reset`). See the Tools & Skills section above.
 
 ---
 
@@ -596,7 +596,7 @@ Run additional Hermes processes as fully independent subprocesses — separate s
 
 ### When to Use This vs delegate_task
 
-| | `delegate_task` | Spawning `reformed-agent` process |
+| | `delegate_task` | Spawning `reformed` process |
 |-|-----------------|--------------------------|
 | Isolation | Separate conversation, shared process | Fully independent process |
 | Duration | Minutes (bounded by parent loop) | Hours/days |
@@ -607,10 +607,10 @@ Run additional Hermes processes as fully independent subprocesses — separate s
 ### One-Shot Mode
 
 ```
-terminal(command="reformed-agent chat -q 'Research GRPO papers and write summary to ~/research/grpo.md'", timeout=300)
+terminal(command="reformed chat -q 'Research GRPO papers and write summary to ~/research/grpo.md'", timeout=300)
 
 # Background for long tasks:
-terminal(command="reformed-agent chat -q 'Set up CI/CD for ~/myapp'", background=true)
+terminal(command="reformed chat -q 'Set up CI/CD for ~/myapp'", background=true)
 ```
 
 ### Interactive PTY Mode (via tmux)
@@ -619,7 +619,7 @@ Hermes uses prompt_toolkit, which requires a real terminal. Use tmux for interac
 
 ```
 # Start
-terminal(command="tmux new-session -d -s agent1 -x 120 -y 40 'reformed-agent'", timeout=10)
+terminal(command="tmux new-session -d -s agent1 -x 120 -y 40 'reformed'", timeout=10)
 
 # Wait for startup, then send a message
 terminal(command="sleep 8 && tmux send-keys -t agent1 'Build a FastAPI auth service' Enter", timeout=15)
@@ -638,11 +638,11 @@ terminal(command="tmux send-keys -t agent1 '/exit' Enter && sleep 2 && tmux kill
 
 ```
 # Agent A: backend
-terminal(command="tmux new-session -d -s backend -x 120 -y 40 'reformed-agent -w'", timeout=10)
+terminal(command="tmux new-session -d -s backend -x 120 -y 40 'reformed -w'", timeout=10)
 terminal(command="sleep 8 && tmux send-keys -t backend 'Build REST API for user management' Enter", timeout=15)
 
 # Agent B: frontend
-terminal(command="tmux new-session -d -s frontend -x 120 -y 40 'reformed-agent -w'", timeout=10)
+terminal(command="tmux new-session -d -s frontend -x 120 -y 40 'reformed -w'", timeout=10)
 terminal(command="sleep 8 && tmux send-keys -t frontend 'Build React dashboard for user management' Enter", timeout=15)
 
 # Check progress, relay context between them
@@ -654,10 +654,10 @@ terminal(command="tmux send-keys -t frontend 'Here is the API schema from the ba
 
 ```
 # Resume most recent session
-terminal(command="tmux new-session -d -s resumed 'reformed-agent --continue'", timeout=10)
+terminal(command="tmux new-session -d -s resumed 'reformed --continue'", timeout=10)
 
 # Resume specific session
-terminal(command="tmux new-session -d -s resumed 'reformed-agent --resume 20260225_143052_a1b2c3'", timeout=10)
+terminal(command="tmux new-session -d -s resumed 'reformed --resume 20260225_143052_a1b2c3'", timeout=10)
 ```
 
 ### Tips
@@ -665,7 +665,7 @@ terminal(command="tmux new-session -d -s resumed 'reformed-agent --resume 202602
 - **Prefer `delegate_task` for quick subtasks** — less overhead than spawning a full process
 - **Use `-w` (worktree mode)** when spawning agents that edit code — prevents git conflicts
 - **Set timeouts** for one-shot mode — complex tasks can take 5-10 minutes
-- **Use `reformed-agent chat -q` for fire-and-forget** — no PTY needed
+- **Use `reformed chat -q` for fire-and-forget** — no PTY needed
 - **Use tmux for interactive sessions** — raw PTY mode has `\r` vs `\n` issues with prompt_toolkit
 - **For scheduled tasks**, use the `cronjob` tool instead of spawning — handles delivery and retry
 
@@ -696,7 +696,7 @@ Config: `delegation.*` in `config.yaml`.
 ### Cron (scheduled jobs)
 
 Durable scheduler — `cron/jobs.py` + `cron/scheduler.py`. Drive it via
-the `cronjob` tool, the `reformed-agent cron` CLI (`list`, `add`, `edit`,
+the `cronjob` tool, the `reformed cron` CLI (`list`, `add`, `edit`,
 `pause`, `resume`, `run`, `remove`), or the `/cron` slash command.
 
 - **Schedules:** duration (`"30m"`, `"2h"`), "every" phrase
@@ -720,7 +720,7 @@ Background maintenance for agent-created skills. Tracks usage, marks
 idle skills stale, archives stale ones, keeps a pre-run tar.gz backup
 so nothing is lost.
 
-- **CLI:** `reformed-agent curator <verb>` — `status`, `run`, `pause`, `resume`,
+- **CLI:** `reformed curator <verb>` — `status`, `run`, `pause`, `resume`,
   `pin`, `unpin`, `archive`, `restore`, `prune`, `backup`, `rollback`.
 - **Slash:** `/curator <subcommand>` mirrors the CLI.
 - **Scope:** only touches skills with `created_by: "agent"` provenance.
@@ -738,7 +738,7 @@ User docs: https://hermes-agent.nousresearch.com/docs/user-guide/features/curato
 ### Kanban (multi-agent work queue)
 
 Durable SQLite board for multi-profile / multi-worker collaboration.
-Users drive it via `reformed-agent kanban <verb>`; dispatcher-spawned workers
+Users drive it via `reformed kanban <verb>`; dispatcher-spawned workers
 see a focused `kanban_*` toolset gated by `HERMES_KANBAN_TASK` so the
 schema footprint is zero outside worker processes.
 
@@ -795,7 +795,7 @@ Ctrl+Enter?" This is how the Ctrl+Enter = c-j fact was established.
 
 **HTTP 400 "No models provided" on first run.** `config.yaml` was saved
 with a UTF-8 BOM (common when Windows apps write it). Re-save as UTF-8
-without BOM. `reformed-agent config edit` writes without BOM; manual edits in
+without BOM. `reformed config edit` writes without BOM; manual edits in
 Notepad are the usual culprit.
 
 ### `execute_code` / Sandbox
@@ -858,15 +858,15 @@ and logs — avoids shell-escaping backslashes in bash.
 3. In gateway: `/restart`. In CLI: exit and relaunch.
 
 ### Tool not available
-1. `reformed-agent tools` — check if toolset is enabled for your platform
+1. `reformed tools` — check if toolset is enabled for your platform
 2. Some tools need env vars (check `.env`)
 3. `/reset` after enabling tools
 
 ### Model/provider issues
-1. `reformed-agent doctor` — check config and dependencies
-2. `reformed-agent login` — re-authenticate OAuth providers
+1. `reformed doctor` — check config and dependencies
+2. `reformed login` — re-authenticate OAuth providers
 3. Check `.env` has the right API key
-4. **Copilot 403**: `gh auth login` tokens do NOT work for Copilot API. You must use the Copilot-specific OAuth device code flow via `reformed-agent model` → GitHub Copilot.
+4. **Copilot 403**: `gh auth login` tokens do NOT work for Copilot API. You must use the Copilot-specific OAuth device code flow via `reformed model` → GitHub Copilot.
 
 ### Changes not taking effect
 - **Tools/skills:** `/reset` starts a new session with updated toolset
@@ -874,9 +874,9 @@ and logs — avoids shell-escaping backslashes in bash.
 - **Code changes:** Restart the CLI or gateway process
 
 ### Skills not showing
-1. `reformed-agent skills list` — verify installed
-2. `reformed-agent skills config` — check platform enablement
-3. Load explicitly: `/skill name` or `reformed-agent -s name`
+1. `reformed skills list` — verify installed
+2. `reformed skills config` — check platform enablement
+3. Load explicitly: `/skill name` or `reformed -s name`
 
 ### Gateway issues
 Check logs first:
@@ -897,8 +897,8 @@ Common gateway problems:
 ### Auxiliary models not working
 If `auxiliary` tasks (vision, compression, session_search) fail silently, the `auto` provider can't find a backend. Either set `OPENROUTER_API_KEY` or `GOOGLE_API_KEY`, or explicitly configure each auxiliary task's provider:
 ```bash
-reformed-agent config set auxiliary.vision.provider <your_provider>
-reformed-agent config set auxiliary.vision.model <model_name>
+reformed config set auxiliary.vision.provider <your_provider>
+reformed config set auxiliary.vision.model <model_name>
 ```
 
 ---
@@ -907,20 +907,20 @@ reformed-agent config set auxiliary.vision.model <model_name>
 
 | Looking for... | Location |
 |----------------|----------|
-| Config options | `reformed-agent config edit` or [Configuration docs](https://hermes-agent.nousresearch.com/docs/user-guide/configuration) |
-| Available tools | `reformed-agent tools list` or [Tools reference](https://hermes-agent.nousresearch.com/docs/reference/tools-reference) |
+| Config options | `reformed config edit` or [Configuration docs](https://hermes-agent.nousresearch.com/docs/user-guide/configuration) |
+| Available tools | `reformed tools list` or [Tools reference](https://hermes-agent.nousresearch.com/docs/reference/tools-reference) |
 | Slash commands | `/help` in session or [Slash commands reference](https://hermes-agent.nousresearch.com/docs/reference/slash-commands) |
-| Skills catalog | `reformed-agent skills browse` or [Skills catalog](https://hermes-agent.nousresearch.com/docs/reference/skills-catalog) |
-| Provider setup | `reformed-agent model` or [Providers guide](https://hermes-agent.nousresearch.com/docs/integrations/providers) |
-| Platform setup | `reformed-agent gateway setup` or [Messaging docs](https://hermes-agent.nousresearch.com/docs/user-guide/messaging/) |
-| MCP servers | `reformed-agent mcp list` or [MCP guide](https://hermes-agent.nousresearch.com/docs/user-guide/features/mcp) |
-| Profiles | `reformed-agent profile list` or [Profiles docs](https://hermes-agent.nousresearch.com/docs/user-guide/profiles) |
-| Cron jobs | `reformed-agent cron list` or [Cron docs](https://hermes-agent.nousresearch.com/docs/user-guide/features/cron) |
-| Memory | `reformed-agent memory status` or [Memory docs](https://hermes-agent.nousresearch.com/docs/user-guide/features/memory) |
-| Env variables | `reformed-agent config env-path` or [Env vars reference](https://hermes-agent.nousresearch.com/docs/reference/environment-variables) |
-| CLI commands | `reformed-agent --help` or [CLI reference](https://hermes-agent.nousresearch.com/docs/reference/cli-commands) |
+| Skills catalog | `reformed skills browse` or [Skills catalog](https://hermes-agent.nousresearch.com/docs/reference/skills-catalog) |
+| Provider setup | `reformed model` or [Providers guide](https://hermes-agent.nousresearch.com/docs/integrations/providers) |
+| Platform setup | `reformed gateway setup` or [Messaging docs](https://hermes-agent.nousresearch.com/docs/user-guide/messaging/) |
+| MCP servers | `reformed mcp list` or [MCP guide](https://hermes-agent.nousresearch.com/docs/user-guide/features/mcp) |
+| Profiles | `reformed profile list` or [Profiles docs](https://hermes-agent.nousresearch.com/docs/user-guide/profiles) |
+| Cron jobs | `reformed cron list` or [Cron docs](https://hermes-agent.nousresearch.com/docs/user-guide/features/cron) |
+| Memory | `reformed memory status` or [Memory docs](https://hermes-agent.nousresearch.com/docs/user-guide/features/memory) |
+| Env variables | `reformed config env-path` or [Env vars reference](https://hermes-agent.nousresearch.com/docs/reference/environment-variables) |
+| CLI commands | `reformed --help` or [CLI reference](https://hermes-agent.nousresearch.com/docs/reference/cli-commands) |
 | Gateway logs | `~/.reformed-agent/logs/gateway.log` |
-| Session files | `~/.reformed-agent/sessions/` or `reformed-agent sessions browse` |
+| Session files | `~/.reformed-agent/sessions/` or `reformed sessions browse` |
 | Source code | Your Git checkout |
 
 ---

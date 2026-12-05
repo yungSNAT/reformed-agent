@@ -306,7 +306,7 @@ pub fn run_audit_cargo_build_surface(args: RepoRootOnlyArgs) -> Result<i32, Stri
     println!("## Gateway Adapter Feature Surface\n");
     println!("- Default `gateway-adapters-all` feature count: `{gateway_feature_count}`");
     println!(
-        "- Narrow gateway build path: `cargo check -p hermes-cli --bin reformed-agent --no-default-features`\n"
+        "- Narrow gateway build path: `cargo check -p hermes-cli --bin reformed --no-default-features`\n"
     );
 
     let trees: &[(&str, &[&str])] = &[

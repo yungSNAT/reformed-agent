@@ -53,7 +53,7 @@ def test_compose_mounts_the_selected_profile_in_both_services(tmp_path: Path) ->
 def test_compose_keeps_dashboard_localhost_by_default() -> None:
     text = COMPOSE.read_text()
 
-    assert 'command: ["reformed-agent", "gateway", "run"]' in text
-    assert 'command: ["reformed-agent", "dashboard", "--host", "127.0.0.1", "--no-open"]' in text
+    assert 'command: ["reformed", "gateway", "run"]' in text
+    assert 'command: ["reformed", "dashboard", "--host", "127.0.0.1", "--no-open"]' in text
     assert "# - API_SERVER_HOST=0.0.0.0" in text
     assert "# - API_SERVER_KEY=${API_SERVER_KEY}" in text

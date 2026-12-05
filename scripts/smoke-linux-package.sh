@@ -39,7 +39,7 @@ version="${2:?usage: smoke-linux-package.sh <package-file> <version>}"
 rpm_version="$(package_version "${version}")"
 deb_version="${rpm_version}-1"
 name=reformed-agent
-bin="/usr/bin/${name}"
+bin=/usr/bin/reformed
 docs="/usr/share/doc/${name}"
 export HERMES_HOME="$(mktemp -d)"
 

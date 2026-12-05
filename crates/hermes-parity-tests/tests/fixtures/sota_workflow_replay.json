@@ -131,8 +131,8 @@
           "snapshot_role": "pty_diagnostic",
           "expected_stderr_contains": [
             "interactive Hermes requires a terminal (TTY)",
-            "reformed-agent chat --query",
-            "reformed-agent doctor --deep --snapshot --bundle"
+            "reformed chat --query",
+            "reformed doctor --deep --snapshot --bundle"
           ]
         }
       ]

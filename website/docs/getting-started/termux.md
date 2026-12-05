@@ -24,15 +24,16 @@ bash scripts/install.sh
 
 The installer detects Termux and:
 
-- installs `reformed-agent` into `$PREFIX/bin`
+- installs `reformed` into `$PREFIX/bin`
 - leaves any existing `hermes` command untouched unless `INSTALL_LEGACY_ALIAS=true` is set
 - uses the profile selected for setup. The renamed release defaults to `~/.reformed-agent`; set `HERMES_HOME` to keep using an existing profile.
 
-After the installer finishes:
+For an upgrade, export `HERMES_HOME` with the absolute path to your existing profile before running the installer or CLI. For a fresh profile:
 
 ```bash
-reformed-agent doctor
-reformed-agent
+reformed setup
+reformed doctor
+reformed
 ```
 
 ## Manual Source Build
@@ -45,7 +46,7 @@ pkg install -y git rust clang make pkg-config openssl ripgrep ffmpeg
 
 git clone https://github.com/yungSNAT/reformed-agent.git
 cd reformed-agent
-cargo install --path crates/hermes-cli --locked --bin reformed-agent
+cargo install --path crates/hermes-cli --locked --bin reformed
 ```
 
 Make sure Cargo's bin directory is on your PATH:
@@ -60,19 +61,19 @@ source ~/.profile
 Configure a model:
 
 ```bash
-reformed-agent model
+reformed model
 ```
 
 Re-run the full setup wizard later:
 
 ```bash
-reformed-agent setup
+reformed setup
 ```
 
 Set keys directly when you already know the provider values:
 
 ```bash
-reformed-agent config set OPENROUTER_API_KEY sk-or-...
+reformed config set OPENROUTER_API_KEY sk-or-...
 ```
 
 ## Optional Packages
@@ -91,9 +92,9 @@ jobs.
 
 | Symptom | Action |
 |---|---|
-| `reformed-agent: command not found` | Confirm `$PREFIX/bin` or `$HOME/.cargo/bin` is on `PATH`. |
+| `reformed: command not found` | Confirm `$PREFIX/bin` or `$HOME/.cargo/bin` is on `PATH`. |
 | Source build cannot find OpenSSL | Run `pkg install openssl pkg-config` and retry. |
-| `reformed-agent doctor` reports missing `rg` or `ffmpeg` | Run `pkg install ripgrep ffmpeg`. |
+| `reformed doctor` reports missing `rg` or `ffmpeg` | Run `pkg install ripgrep ffmpeg`. |
 | Gateway stops when the phone sleeps | Disable battery optimization for Termux; Android background persistence is best-effort. |
 
 If you hit a new Android-specific issue, include:
@@ -101,5 +102,5 @@ If you hit a new Android-specific issue, include:
 - Android version
 - `termux-info`
 - `rustc --version`
-- `reformed-agent doctor`
+- `reformed doctor`
 - exact install command and full error output

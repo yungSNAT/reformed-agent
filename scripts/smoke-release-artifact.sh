@@ -23,7 +23,7 @@ Checks:
   - the installer checks the archive against SHA256SUMS (and its signature
     when HERMES_REQUIRE_SIGNATURE=true)
   - fails if the installer falls back to building from source
-  - installs reformed-agent into a temporary bin directory
+  - installs reformed into a temporary bin directory
   - leaves an existing hermes command untouched unless legacy alias is opted in
   - verifies version, setup help, auth status, memory status, route health,
     systems release/status, and one-true-harness tool registry entries
@@ -221,7 +221,6 @@ SMOKE_PHASE=install
 INSTALL_LOG="$(
   HERMES_SMOKE_COMMAND_TIMEOUT_SECONDS=480 run_capture install env \
     "PATH=${BIN_DIR}:${PATH}" \
-    CANONICAL_BIN_NAME=reformed-agent PRIMARY_BIN_NAME=reformed-agent \
     INSTALL_LEGACY_ALIAS=false \
     RUN_SETUP_MODE=never \
     HERMES_INSTALL_PROBE_TIMEOUT_SECONDS=15 \
@@ -235,12 +234,12 @@ if [[ "${HERMES_REQUIRE_SIGNATURE:-false}" == "true" ]]; then
   assert_contains "${INSTALL_LOG}" "Verified the signature on SHA256SUMS."
 fi
 assert_contains "${INSTALL_LOG}" "Legacy hermes alias not installed by default"
-assert_contains "${INSTALL_LOG}" "Installed to ${BIN_DIR}/reformed-agent"
+assert_contains "${INSTALL_LOG}" "Installed to ${BIN_DIR}/reformed"
 assert_not_contains "${INSTALL_LOG}" "building from source"
 assert_not_contains "${INSTALL_LOG}" "Release asset not available"
 
-test -x "${BIN_DIR}/reformed-agent"
-test ! -L "${BIN_DIR}/reformed-agent"
+test -x "${BIN_DIR}/reformed"
+test ! -L "${BIN_DIR}/reformed"
 SMOKE_PHASE=legacy-hermes
 LEGACY_OUT="$(run_capture legacy-hermes "${BIN_DIR}/hermes")"
 LEGACY_HERMES="$(<"${LEGACY_OUT}")"
@@ -250,49 +249,49 @@ if [[ "${LEGACY_HERMES}" != "upstream-hermes-sentinel" ]]; then
 fi
 
 SMOKE_PHASE=version
-VERSION_OUT="$(run_capture version "${BIN_DIR}/reformed-agent" --version)"
+VERSION_OUT="$(run_capture version "${BIN_DIR}/reformed" --version)"
 assert_contains "${VERSION_OUT}" "${VERSION#v}"
 
 if [[ "${RUN_SETUP_HELP}" == "true" ]]; then
   SMOKE_PHASE=setup-help
-  SETUP_HELP_OUT="$(run_capture setup-help "${BIN_DIR}/reformed-agent" setup --help)"
+  SETUP_HELP_OUT="$(run_capture setup-help "${BIN_DIR}/reformed" setup --help)"
   assert_contains "${SETUP_HELP_OUT}" "Run the interactive setup wizard"
 fi
 
 SMOKE_PHASE=auth-status
-AUTH_OUT="$(run_capture auth-status "${BIN_DIR}/reformed-agent" auth status openai)"
+AUTH_OUT="$(run_capture auth-status "${BIN_DIR}/reformed" auth status openai)"
 assert_contains "${AUTH_OUT}" "Auth status"
 assert_contains "${AUTH_OUT}" "provider='openai'"
 
 SMOKE_PHASE=memory-status
-MEMORY_OUT="$(run_capture memory-status "${BIN_DIR}/reformed-agent" memory status)"
+MEMORY_OUT="$(run_capture memory-status "${BIN_DIR}/reformed" memory status)"
 assert_contains "${MEMORY_OUT}" "Memory provider"
 
 SMOKE_PHASE=route-health
-ROUTE_HEALTH_OUT="$(run_capture route-health "${BIN_DIR}/reformed-agent" route-health show --json)"
+ROUTE_HEALTH_OUT="$(run_capture route-health "${BIN_DIR}/reformed" route-health show --json)"
 assert_contains "${ROUTE_HEALTH_OUT}" '"summary"'
 assert_contains "${ROUTE_HEALTH_OUT}" '"overall"'
 
 SMOKE_PHASE=systems-status
-SYSTEMS_OUT="$(run_capture systems-status "${BIN_DIR}/reformed-agent" systems status --json)"
+SYSTEMS_OUT="$(run_capture systems-status "${BIN_DIR}/reformed" systems status --json)"
 assert_contains "${SYSTEMS_OUT}" '"kind": "hermes.systems.status"'
 assert_contains "${SYSTEMS_OUT}" "Provider capability registry"
 assert_contains "${SYSTEMS_OUT}" "Release gate"
 
 SMOKE_PHASE=systems-release
-RELEASE_OUT="$(run_capture systems-release "${BIN_DIR}/reformed-agent" systems release --json)"
+RELEASE_OUT="$(run_capture systems-release "${BIN_DIR}/reformed" systems release --json)"
 assert_contains "${RELEASE_OUT}" '"kind": "hermes.systems.release_gate"'
 assert_contains "${RELEASE_OUT}" '"passed": true'
 
 SMOKE_PHASE=tools-list
-TOOLS_OUT="$(run_capture tools-list "${BIN_DIR}/reformed-agent" tools list)"
+TOOLS_OUT="$(run_capture tools-list "${BIN_DIR}/reformed" tools list)"
 for surface in harness_cockpit tool_policy_simulate objective_snapshot ops_snapshot integrations_snapshot auth_snapshot skills_list skill_view; do
   assert_contains "${TOOLS_OUT}" "${surface}"
 done
 
 SMOKE_PHASE=report
 INSTALL_SHA="$(sha256_file "${INSTALLER}")"
-BIN_SHA="$(sha256_file "${BIN_DIR}/reformed-agent")"
+BIN_SHA="$(sha256_file "${BIN_DIR}/reformed")"
 if [[ -n "${OUTPUT_JSON}" ]]; then
   mkdir -p "$(dirname "${OUTPUT_JSON}")"
   cat >"${OUTPUT_JSON}" <<JSON
@@ -303,8 +302,8 @@ if [[ -n "${OUTPUT_JSON}" ]]; then
   "repo": "${REPO}",
   "installer_sha256": "${INSTALL_SHA}",
   "binary_sha256": "${BIN_SHA}",
-  "canonical_bin": "${BIN_DIR}/reformed-agent",
-  "primary_bin": "${BIN_DIR}/reformed-agent",
+  "canonical_bin": "${BIN_DIR}/reformed",
+  "primary_bin": "${BIN_DIR}/reformed",
   "legacy_hermes": "${LEGACY_HERMES}"
 }
 JSON
@@ -316,8 +315,8 @@ repo=${REPO}
 temp_dir=${TMP_ROOT}
 installer_sha256=${INSTALL_SHA}
 binary_sha256=${BIN_SHA}
-canonical_bin=${BIN_DIR}/reformed-agent
-primary_bin=${BIN_DIR}/reformed-agent
+canonical_bin=${BIN_DIR}/reformed
+primary_bin=${BIN_DIR}/reformed
 legacy_hermes=${LEGACY_HERMES}
 report_json=${OUTPUT_JSON:-none}
 REPORT

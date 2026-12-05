@@ -1,4 +1,4 @@
-/// Handle `hermes doctor`.
+/// Handle `reformed doctor`.
 use hermes_core::subprocess::CommandNoWindowExt;
 
 include!("doctor_routes/elite_gate_lookup.rs");
@@ -127,7 +127,7 @@ async fn run_doctor(
     if config_dir_ok {
         println!("✓");
     } else {
-        println!("✗ (run `reformed-agent setup`)");
+        println!("✗ (run `reformed setup`)");
     }
     checks.push(serde_json::json!({
         "name": "config_dir",
@@ -141,7 +141,7 @@ async fn run_doctor(
     if config_yaml_ok {
         println!("✓");
     } else {
-        println!("✗ (run `reformed-agent setup`)");
+        println!("✗ (run `reformed setup`)");
     }
     checks.push(serde_json::json!({
         "name": "config_yaml",
@@ -161,7 +161,7 @@ async fn run_doctor(
     } else if let Some(ref p) = project_env {
         println!("✓ (using fallback {})", p.display());
     } else {
-        println!("✗ (run `reformed-agent setup`)");
+        println!("✗ (run `reformed setup`)");
     }
     checks.push(serde_json::json!({
         "name": "env_file",
@@ -176,7 +176,7 @@ async fn run_doctor(
     if soul_ok {
         println!("✓");
     } else {
-        println!("✗ (will be created by `reformed-agent setup` or installer)");
+        println!("✗ (will be created by `reformed setup` or installer)");
     }
     checks.push(serde_json::json!({
         "name": "soul_md",
@@ -633,11 +633,8 @@ fn run_doctor_self_heal(cli: &Cli) -> Vec<serde_json::Value> {
 
     let pid_path = gateway_pid_path_for_cli(cli);
     if pid_path.exists() {
-        match read_gateway_pid(&pid_path) {
-            Some(pid) if gateway_process_identity(pid).is_none() => actions.push(serde_json::json!({
-                "ok": false, "status": "warn", "detail": format!("could not verify gateway PID {pid}; retained PID file"),
-            })),
-            Some(pid) if !gateway_pid_is_alive(pid) => match std::fs::remove_file(&pid_path) {
+        match read_gateway_pid(&pid_path).map(|pid| (pid, gateway_process_identity(pid))) {
+            Some((pid, Some(false))) if gateway_still_stopping(&hermes_state_root(cli)).is_none() => match std::fs::remove_file(&pid_path) {
                 Ok(_) => actions.push(serde_json::json!({
                     "ok": true,
                     "status": "fixed",
@@ -649,10 +646,14 @@ fn run_doctor_self_heal(cli: &Cli) -> Vec<serde_json::Value> {
                     "detail": format!("remove stale pid {} failed: {}", pid_path.display(), err),
                 })),
             },
-            Some(pid) => actions.push(serde_json::json!({
+            Some((pid, Some(true))) => actions.push(serde_json::json!({
                 "ok": true,
                 "status": "noop",
                 "detail": format!("gateway pid {} is active", pid),
+            })),
+            Some((pid, _)) => actions.push(serde_json::json!({
+                "ok": false, "status": "warn",
+                "detail": format!("could not verify gateway PID {pid} or a free profile lock; retained PID file"),
             })),
             None => actions.push(serde_json::json!({
                 "ok": true,
@@ -1272,9 +1273,9 @@ fn build_doctor_support_bundle(cli: &Cli, snapshot_path: &Path) -> Result<PathBu
     build_doctor_support_bundle_with_options(cli, snapshot_path, None, false)
 }
 
-/// Handle `hermes update`.
+/// Handle `reformed update`.
 async fn run_update(_check: bool) -> Result<(), AgentError> {
-    println!("Hermes Agent v{}", env!("CARGO_PKG_VERSION"));
+    println!("Reformed Agent v{}", env!("CARGO_PKG_VERSION"));
     println!("{}", hermes_cli::update::check_for_updates().await?);
     Ok(())
 }

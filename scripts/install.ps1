@@ -5,7 +5,7 @@ param(
     [string]$Version = $(if ($env:HERMES_VERSION) { $env:HERMES_VERSION } elseif ($env:VERSION) { $env:VERSION } else { 'latest' }),
     [string]$InstallDir = $(if ($env:HERMES_INSTALL_DIR) { $env:HERMES_INSTALL_DIR } elseif ($env:INSTALL_DIR) { $env:INSTALL_DIR } else { '' }),
     [ValidateScript({ -not [string]::IsNullOrWhiteSpace($_) })]
-    [string]$HermesHome = $(if ($env:HERMES_HOME) { $env:HERMES_HOME } elseif ($env:REFORMED_AGENT_HOME) { $env:REFORMED_AGENT_HOME } else { '' }),
+    [string]$HermesHome = '',
     [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9._-]*\.exe$')]
     [string]$ArchiveMember,
     [string]$Repo = $(if ($env:REPO) { $env:REPO } else { 'yungSNAT/reformed-agent' }),
@@ -19,7 +19,16 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$explicitHome = $PSBoundParameters.ContainsKey('HermesHome') -or -not [string]::IsNullOrWhiteSpace($env:HERMES_HOME)
+$commonHome = $PSBoundParameters.ContainsKey('HermesHome') -or -not [string]::IsNullOrWhiteSpace($env:HERMES_HOME)
+if (-not $PSBoundParameters.ContainsKey('HermesHome')) {
+    foreach ($setting in @($env:HERMES_HOME, $env:REFORMED_AGENT_HOME)) {
+        if (-not [string]::IsNullOrWhiteSpace($setting)) {
+            $HermesHome = $setting
+            break
+        }
+    }
+}
+$explicitHome = -not [string]::IsNullOrWhiteSpace($HermesHome)
 
 $script:DefaultSoulMd = "You are Reformed Agent, an intelligent AI assistant. You are helpful, knowledgeable, and direct. You assist users with a wide range of tasks including answering questions, writing and editing code, analyzing information, creative work, and executing actions via your tools. You communicate clearly, admit uncertainty when appropriate, and prioritize being genuinely useful over being verbose unless otherwise directed below. Be targeted and efficient in your exploration and investigations. When the user asks for an actionable task, execute immediately: run the first concrete step with available tools, then continue until completion. Do not stop at intent-only narration such as 'I'll proceed' without performing work."
 
@@ -509,7 +518,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         $asset = $releaseAsset.Name
         $zipPath = Join-Path $tmp $asset
         $expectedHash = $releaseAsset.Hash
-        Write-Output "Installing reformed-agent from $baseUrl/$asset"
+        Write-Output "Installing reformed from $baseUrl/$asset"
         Invoke-VerifiedDownload -Url "$baseUrl/$asset" -OutFile $zipPath -LoopbackBase $loopbackBase
         $actualHash = Get-FileSha256Hex -Path $zipPath
         if ($actualHash -cne $expectedHash) {
@@ -521,7 +530,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         $stagedExe = Join-Path $tmp 'hermes-staged.exe'
         $archive = [IO.Compression.ZipFile]::OpenRead($zipPath)
         try {
-            $candidates = if ($ArchiveMember) { @($ArchiveMember) } else { @('reformed-agent.exe', 'hermes.exe') }
+            $candidates = if ($ArchiveMember) { @($ArchiveMember) } else { @('reformed.exe', 'reformed-agent.exe', 'hermes.exe') }
             $entry = $null
             foreach ($candidate in $candidates) {
                 $members = @($archive.Entries | Where-Object {
@@ -551,7 +560,8 @@ if ($MyInvocation.InvocationName -ne '.') {
             $archive.Dispose()
         }
 
-        $earlierProfile = $candidate -cne 'reformed-agent.exe'
+        $earlierProfile = $candidate -cnotin @('reformed.exe', 'reformed-agent.exe')
+        if ($earlierProfile) { $explicitHome = $commonHome }
         if ($earlierProfile -and -not $explicitHome -and $setupMode -eq 'always') {
             throw 'Refusing to install: set HERMES_HOME or -HermesHome before requesting setup with this archive.'
         }
@@ -566,18 +576,18 @@ if ($MyInvocation.InvocationName -ne '.') {
         }
         $versionOut = ($versionRes.Lines -join ' ').Trim()
 
-        $targets = @('reformed-agent.exe')
+        $targets = @('reformed.exe')
         if ($installLegacy) {
             $targets += 'hermes.exe'
         } else {
             Write-Output 'Legacy hermes.exe alias not installed by default; existing upstream hermes commands are left untouched.'
         }
         Install-BinariesWithRollback -StagedExe $stagedExe -DestDir $resolvedInstallDir -Targets $targets
-        $canonicalPath = Join-Path $resolvedInstallDir 'reformed-agent.exe'
+        $canonicalPath = Join-Path $resolvedInstallDir 'reformed.exe'
         Write-Output "Installed to $canonicalPath ($versionOut)"
 
         $soulPath = Join-Path $resolvedHermesHome 'SOUL.md'
-        $profileSelected = $explicitHome -or -not [string]::IsNullOrWhiteSpace($env:REFORMED_AGENT_HOME) -or $setupMode -eq 'always'
+        $profileSelected = $explicitHome -or $setupMode -eq 'always'
         if ($earlierProfile -and -not $explicitHome) {
             $profileSelected = $false
             Write-Output 'This archive uses the earlier CLI profile. Set HERMES_HOME to select a profile for both the installer and the CLI.'
@@ -590,8 +600,8 @@ if ($MyInvocation.InvocationName -ne '.') {
             }
         }
         if (-not $profileSelected) {
-            Write-Output 'Set HERMES_HOME to your existing profile directory before starting the CLI, or run reformed-agent setup to create a new profile.'
-        } elseif (($explicitHome -or $env:REFORMED_AGENT_HOME) -and -not (Test-Path -LiteralPath $soulPath)) {
+            Write-Output 'Set HERMES_HOME to your existing profile directory before starting the CLI, or run reformed setup to create a new profile.'
+        } elseif ($explicitHome -and -not (Test-Path -LiteralPath $soulPath)) {
             New-Item -ItemType Directory -Force -Path $resolvedHermesHome | Out-Null
             [IO.File]::WriteAllText($soulPath, $script:DefaultSoulMd, [Text.UTF8Encoding]::new($false))
             Write-Output "Created $soulPath (edit to customize personality)."
@@ -600,7 +610,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         if ($skipPathUpdate) {
             $onPath = ($env:Path -split ';' | Where-Object { $_.TrimEnd('\', '/') -ieq $resolvedInstallDir.TrimEnd('\', '/') })
             if (-not $onPath) {
-                Write-Output "PATH left unmodified; add $resolvedInstallDir to run reformed-agent from any terminal."
+                Write-Output "PATH left unmodified; add $resolvedInstallDir to run reformed from any terminal."
             }
         } else {
             Add-ToUserPath -Dir $resolvedInstallDir
@@ -611,7 +621,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         if ($profileSelected) {
             $previousHomeSetting = $env:HERMES_HOME
             try {
-                if ($explicitHome -or $env:REFORMED_AGENT_HOME) { $env:HERMES_HOME = $resolvedHermesHome }
+                if ($explicitHome) { $env:HERMES_HOME = $resolvedHermesHome }
                 Invoke-PostInstall -BinPath $canonicalPath -Mode $setupMode -Interactive $interactive
             } finally {
                 $env:HERMES_HOME = $previousHomeSetting

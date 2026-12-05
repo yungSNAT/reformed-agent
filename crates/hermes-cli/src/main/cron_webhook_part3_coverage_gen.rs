@@ -319,7 +319,7 @@
                     generate(
                         shell,
                         &mut Cli::command(),
-                        "reformed-agent",
+                        "reformed",
                         &mut expected,
                     );
                     let expected = String::from_utf8(expected).unwrap();
@@ -329,7 +329,7 @@
                         "missing {shell:?} script"
                     );
                 }
-                assert_eq!(stdout.matches("#compdef reformed-agent").count(), 2);
+                assert_eq!(stdout.matches("#compdef reformed").count(), 2);
                 assert_eq!(
                     stdout
                         .matches("_reformed_agent_model_values() {")

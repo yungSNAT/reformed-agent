@@ -20,16 +20,17 @@ fn candidate_targets_search_order_and_self_guard() {
             expected.push(
                 std::env::current_exe() // nosemgrep: rust.lang.security.current-exe.current-exe
                     .expect("locate the running probe")
-                    .with_file_name("reformed-agent")
+                    .with_file_name(format!("reformed{}", std::env::consts::EXE_SUFFIX))
                     .into_os_string(),
             );
             expected.push(
                 PathBuf::from("home")
-                    .join(".cargo/bin/reformed-agent")
+                    .join(".cargo/bin")
+                    .join(format!("reformed{}", std::env::consts::EXE_SUFFIX))
                     .into_os_string(),
             );
         }
-        expected.push(OsString::from("reformed-agent"));
+        expected.push(OsString::from("reformed"));
         assert_eq!(candidate_targets(), expected);
         println!("{PROBE_PASSED}");
         return;
@@ -47,9 +48,10 @@ fn candidate_targets_search_order_and_self_guard() {
     )
     .expect("copy the test executable");
 
-    let sibling = root.join("reformed-agent");
+    let executable = format!("reformed{}", std::env::consts::EXE_SUFFIX);
+    let sibling = root.join(&executable);
     let cargo_bin = root.join("home/.cargo/bin");
-    let home_target = cargo_bin.join("reformed-agent");
+    let home_target = cargo_bin.join(&executable);
     fs::create_dir_all(&cargo_bin).expect("create the fixture Cargo bin directory");
     fs::write(&sibling, b"").expect("create sibling fixture");
     fs::write(&home_target, b"").expect("create home fixture");
@@ -123,7 +125,7 @@ fn run_target_reports_missing_executable_and_its_path() {
         .path()
         .canonicalize()
         .expect("resolve target directory")
-        .join("missing-reformed-agent.exe");
+        .join("missing-reformed.exe");
     let prefix = format!("{} (", target.display());
     let error = run_target(target.into_os_string(), &[OsString::from("--help")]);
     let reason = error

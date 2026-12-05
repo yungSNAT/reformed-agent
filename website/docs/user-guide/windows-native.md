@@ -17,12 +17,12 @@ Run the release installer from a checkout:
 git clone https://github.com/yungSNAT/reformed-agent.git
 Set-Location reformed-agent
 .\scripts\install.ps1
-reformed-agent --version
+reformed --version
 ```
 
 For an upgrade, set `HERMES_HOME` to your existing profile before installation
 and keep it set when running the CLI. A v0.22.0 archive retains its original
-profile rules. Use `reformed-agent setup` when creating a new profile.
+profile rules. Use `reformed setup` when creating a new profile.
 
 ## WSL2
 
@@ -32,7 +32,7 @@ have separate home directories. See the [WSL2 guide](./windows-wsl-quickstart.md
 
 ## Coexistence with upstream Hermes
 
-The default install exposes `reformed-agent`. The optional `hermes` alias
+The default install exposes `reformed`. The optional `hermes` alias
 requires `-LegacyAlias` in PowerShell or `INSTALL_LEGACY_ALIAS=true` on POSIX.
 
 ## Recommended WSL2 Layout
@@ -52,7 +52,7 @@ Use `/mnt/c/...` only when you explicitly need to operate on Windows-side files.
 
 | Symptom | Action |
 |---|---|
-| `reformed-agent: command not found` | Reload your WSL shell or ensure `~/.local/bin` is on `PATH`. |
+| `reformed: command not found` | Reload your WSL shell or ensure `~/.local/bin` is on `PATH`. |
 | Terminal tools behave differently from Linux/macOS | Reproduce inside WSL2 before treating it as an Ultra bug. |
 | Need to use Windows Chrome from WSL2 | Prefer an MCP bridge such as `chrome-devtools-mcp` launched through Windows. |
 | Native Windows build fails | Use WSL2 unless you are actively working on native Windows support. |

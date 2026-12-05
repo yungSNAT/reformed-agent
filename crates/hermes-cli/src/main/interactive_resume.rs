@@ -2,9 +2,9 @@ const INTERACTIVE_SESSION_LOCK_FILE: &str = "interactive.session.lock";
 const INTERACTIVE_SESSION_LOCK_BYPASS_ENV: &str = "HERMES_ALLOW_PARALLEL_INTERACTIVE";
 
 fn interactive_tty_error_message() -> &'static str {
-    "interactive Hermes requires a terminal (TTY). Run `reformed-agent setup` first, \
-     use `reformed-agent chat --query \"...\"` for non-interactive prompts, or run \
-     `reformed-agent doctor --deep --snapshot --bundle` for diagnostics."
+    "interactive Hermes requires a terminal (TTY). Run `reformed setup` first, \
+     use `reformed chat --query \"...\"` for non-interactive prompts, or run \
+     `reformed doctor --deep --snapshot --bundle` for diagnostics."
 }
 
 fn require_interactive_tty() -> Result<(), AgentError> {
@@ -90,7 +90,7 @@ fn looks_like_interactive_hermes_process<S: AsRef<std::ffi::OsStr>>(args: &[S]) 
     if program.file_name().is_some_and(|name| name == "hermes")
         && !program
             .canonicalize()
-            .is_ok_and(|path| path.ends_with("reformed-agent"))
+            .is_ok_and(|path| path.ends_with("reformed") || path.ends_with("reformed-agent"))
     {
         return false;
     }
@@ -101,7 +101,7 @@ fn looks_like_interactive_hermes_process<S: AsRef<std::ffi::OsStr>>(args: &[S]) 
         return false;
     }
     match cli.command {
-        None | Some(CliCommand::Hermes) => true,
+        None | Some(CliCommand::Hermes | CliCommand::Resume(_)) => true,
         Some(CliCommand::Chat(chat)) => chat.query.is_none(),
         _ => false,
     }
@@ -157,7 +157,7 @@ fn reap_interactive_orphans_except(own_pid: u32) -> usize {
         let command = parts.collect::<Vec<_>>().join(" ");
         if Path::new(&command)
             .file_name()
-            .is_some_and(|name| name == "reformed-agent" || name == "hermes")
+            .is_some_and(|name| name == "reformed" || name == "reformed-agent" || name == "hermes")
             && interactive_lock_holder_is_reapable_orphan(pid)
             && reap_interactive_orphan(pid)
         {

@@ -104,7 +104,7 @@ async fn oneshot_retries_oauth_rejection_once_without_opening_login() {
         }
         assert_eq!(stderr.matches("and retrying once").count(), 1, "{stderr}");
         assert!(!stdout.contains(fixture_key) && !stderr.contains(fixture_key));
-        assert!(!stderr.contains("launching `reformed-agent auth login"));
+        assert!(!stderr.contains("launching `reformed auth login"));
         let attempts: Vec<_> = provider
             .received_requests()
             .await

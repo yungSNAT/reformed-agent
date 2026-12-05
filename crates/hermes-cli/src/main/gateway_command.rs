@@ -24,7 +24,7 @@ fn run_gateway_ensure(timeout: &str) -> ! {
 fn ensure_verdict(timeout: std::time::Duration) -> (String, i32) {
     let home = hermes_config::hermes_home();
     let mut command = std::process::Command::new(
-        std::env::current_exe().unwrap_or_else(|_| PathBuf::from("reformed-agent")),
+        std::env::current_exe().unwrap_or_else(|_| PathBuf::from("reformed")),
     );
     command
         .args(["gateway", "run", "--quiet"])
@@ -185,7 +185,7 @@ async fn run_gateway(
                     msg.push_str(&issue);
                     msg.push('\n');
                 }
-                msg.push_str("Run `reformed-agent gateway setup` or `reformed-agent auth login <provider>` to fix these issues before starting.");
+                msg.push_str("Run `reformed gateway setup` or `reformed auth login <provider>` to fix these issues before starting.");
                 return Err(AgentError::Config(msg));
             }
 
@@ -1026,12 +1026,12 @@ async fn run_gateway(
                 if gateway_still_stopping(&hermes_state_root(&cli)).is_some() {
                     println!("Gateway status: profile lock is held or unavailable (no PID file).");
                 } else {
-                    println!("Gateway status: not running (no PID file; start with `reformed-agent gateway start`)");
+                    println!("Gateway status: not running (no PID file; start with `reformed gateway start`)");
                 }
                 return Ok(());
             }
             match verified_gateway_pid_file(&pid_path)? {
-                Some(pid) if gateway_pid_is_alive(pid) => {
+                Some(pid) if gateway_pid_owns_home(&hermes_state_root(&cli), pid) => {
                     println!(
                         "Gateway status: running (PID {}, file {})",
                         pid,
@@ -1165,13 +1165,13 @@ async fn run_up(force: bool, dry_run: bool) -> Result<(), AgentError> {
         println!("Gateway service started.");
     } else {
         println!(
-            "Gateway service start is not available on this platform; use `reformed-agent gateway start` for foreground runtime."
+            "Gateway service start is not available on this platform; use `reformed gateway start` for foreground runtime."
         );
     }
     if let Some(service_state) = gateway_service_status()? {
         println!("{service_state}");
     }
-    println!("Use `reformed-agent logs --follow` for runtime logs.");
+    println!("Use `reformed logs --follow` for runtime logs.");
     Ok(())
 }
 
@@ -1655,7 +1655,7 @@ async fn run_gateway_setup(cli: &Cli) -> Result<(), AgentError> {
     println!();
     println!("Gateway setup complete.");
     println!("Config saved: {}", cfg_path.display());
-    println!("Next step: `reformed-agent gateway start`");
+    println!("Next step: `reformed gateway start`");
     Ok(())
 }
 

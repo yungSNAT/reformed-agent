@@ -97,14 +97,15 @@ The `metadata` mount option above is important — without it, files on `/mnt/c/
 
 ### Install Reformed Agent inside WSL
 
-Run the POSIX installer from a checkout in WSL2. It uses a release archive for a supported architecture. Only a source build needs the Rust toolchain.
+Run the POSIX installer from a checkout in WSL2. It uses a release archive for a supported architecture. Only a source build needs the Rust toolchain. For an upgrade, export `HERMES_HOME` with the absolute path to your existing profile first. For a fresh profile, complete setup before opening a session.
 
 ```bash
 git clone https://github.com/yungSNAT/reformed-agent.git
 cd reformed-agent
 bash scripts/install.sh
 source ~/.bashrc
-reformed-agent
+reformed setup
+reformed
 ```
 
 The installer treats WSL2 as plain Linux — nothing WSL-specific is needed. See [Installation](/docs/getting-started/installation) for the full layout.

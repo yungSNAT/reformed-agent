@@ -965,7 +965,7 @@ fn run_completion(shell: Option<String>) -> Result<(), AgentError> {
         _ => CompletionShell::Zsh,
     };
     let mut out = Vec::new();
-    generate(sh, &mut cmd, "reformed-agent", &mut out);
+    generate(sh, &mut cmd, "reformed", &mut out);
     if sh == CompletionShell::Zsh {
         let script = String::from_utf8(out).map_err(|e| AgentError::Config(e.to_string()))?;
         std::io::stdout()
@@ -993,17 +993,12 @@ fn enhance_zsh_provider_completion(mut script: String) -> String {
         r#"
 
 _reformed_agent_completion_binary() {
-    local cmd="${words[1]:-reformed-agent}"
+    local cmd="${words[1]:-reformed}"
     if command -v "$cmd" >/dev/null 2>&1; then
         echo "$cmd"
         return
     fi
-    for cmd in reformed-agent hermes; do
-        if command -v "$cmd" >/dev/null 2>&1; then
-            echo "$cmd"
-            return
-        fi
-    done
+    command -v reformed
 }
 
 _reformed_agent_model_values() {

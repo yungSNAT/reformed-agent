@@ -30,7 +30,7 @@ services:
       - HERMES_GID=${HERMES_GID:-10000}
       # - API_SERVER_HOST=0.0.0.0
       # - API_SERVER_KEY=${API_SERVER_KEY}
-    command: ["reformed-agent", "gateway", "run"]
+    command: ["reformed", "gateway", "run"]
 
   dashboard:
     image: reformed-agent
@@ -43,4 +43,4 @@ services:
     environment:
       - HERMES_UID=${HERMES_UID:-10000}
       - HERMES_GID=${HERMES_GID:-10000}
-    command: ["reformed-agent", "dashboard", "--host", "127.0.0.1", "--no-open"]
+    command: ["reformed", "dashboard", "--host", "127.0.0.1", "--no-open"]

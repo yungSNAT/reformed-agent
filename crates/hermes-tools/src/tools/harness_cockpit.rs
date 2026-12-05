@@ -543,7 +543,7 @@ fn autonomy_surfaces() -> Vec<Value> {
         json!({"surface": "ultra_autonomy resource_plan", "purpose": "resource-aware subagent concurrency admission", "sample": resource_plan}),
         json!({"surface": "ultra_autonomy memory_lifecycle", "purpose": "ContextLattice-first hot/warm/archive memory projection", "sample": memory}),
         json!({"surface": "ultra_autonomy memory_resolve", "purpose": "memory reinforcement/conflict resolution with provenance notes"}),
-        json!({"surface": "ultra_autonomy service_plan", "purpose": "one-command service UX contract for reformed-agent up"}),
+        json!({"surface": "ultra_autonomy service_plan", "purpose": "one-command service UX contract for reformed up"}),
         json!({"surface": "ultra_autonomy channel_surface", "purpose": "CLI/dashboard/gateway/Telegram status, skill, and permission surface map"}),
         json!({"surface": "ultra_autonomy events", "purpose": "dashboard/gateway SSE-style event envelopes for board and memory changes"}),
     ]

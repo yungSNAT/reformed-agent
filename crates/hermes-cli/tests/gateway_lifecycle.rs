@@ -7,7 +7,7 @@ use std::{fs, path::Path, time::Duration};
 fn hermes(home: &Path) -> Command {
     let managed = home.join("managed");
     fs::create_dir_all(&managed).unwrap();
-    let mut cmd = Command::new(cargo_bin!("hermes"));
+    let mut cmd = Command::new(cargo_bin!("reformed"));
     cmd.env_clear()
         .env("HOME", home)
         .env("USERPROFILE", home)
@@ -73,11 +73,14 @@ fn an_empty_default_requires_a_profile_before_starting_but_help_is_available() {
     assert!(!home.join(".reformed-agent").exists());
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, feature = "legacy-cli"))]
 #[test]
 fn the_compatibility_executable_finds_its_installed_sibling_without_path() {
     let dir = tempfile::tempdir().unwrap();
-    let version = hermes(dir.path())
+    let version = Command::new(cargo_bin!("hermes"))
+        .env_clear()
+        .env("SystemRoot", std::env::var_os("SystemRoot").unwrap())
+        .env("USERPROFILE", dir.path())
         .env_remove("HOME")
         .env_remove("HERMES_HOME")
         .env("PATH", dir.path())
@@ -112,6 +115,11 @@ fn status_and_stop_preserve_a_held_gateway_lock_without_a_valid_pid() {
         assert_eq!(fs::read_to_string(&pid).ok().as_deref(), metadata);
         assert!(home.join("gateway.lock").exists());
     }
+    let stale = i32::MAX.to_string();
+    fs::write(&pid, &stale).unwrap();
+    let doctor = hermes(home).args(["doctor", "--self-heal"]).assert();
+    assert!(stdout(&doctor).contains("retained PID file"));
+    assert_eq!(fs::read_to_string(&pid).unwrap(), stale);
 }
 
 #[test]

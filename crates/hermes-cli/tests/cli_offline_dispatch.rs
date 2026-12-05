@@ -878,8 +878,8 @@ async fn offline_up_explains_linux_service_fallback_and_dry_run() {
         (
             &["up"][..],
             [
-                "use `reformed-agent gateway start` for foreground runtime",
-                "Use `reformed-agent logs --follow` for runtime logs.",
+                "use `reformed gateway start` for foreground runtime",
+                "Use `reformed logs --follow` for runtime logs.",
             ],
         ),
     ] {

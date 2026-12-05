@@ -23,7 +23,7 @@ Install a published binary from the [installation guide](/docs/getting-started/i
 **Linux / macOS / WSL2**
 
 ```bash
-cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin reformed-agent
+cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin reformed
 ```
 
 **Windows** supports the [native PowerShell installer](/docs/user-guide/windows-native) and the Linux command above under WSL2.

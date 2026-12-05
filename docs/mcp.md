@@ -3,19 +3,19 @@
 Reformed Agent supports MCP in both directions:
 
 - MCP client mode: connect Reformed Agent to external MCP servers and expose their tools to the runtime.
-- MCP server mode: run `reformed-agent mcp serve` so another MCP client can call Reformed Agent tools over stdio.
+- MCP server mode: run `reformed mcp serve` so another MCP client can call Reformed Agent tools over stdio.
 
-The implementation is Rust-native in `crates/hermes-mcp` and is surfaced through `reformed-agent mcp ...` commands.
+The implementation is Rust-native in `crates/hermes-mcp` and is surfaced through `reformed mcp ...` commands.
 
 ## Client Configuration
 
 Add MCP servers with the CLI:
 
 ```bash
-reformed-agent mcp add filesystem --command npx --parallel-tools
-reformed-agent mcp add remote-api --url https://example.com/mcp
-reformed-agent mcp list
-reformed-agent mcp test remote-api
+reformed mcp add filesystem --command npx --parallel-tools
+reformed mcp add remote-api --url https://example.com/mcp
+reformed mcp list
+reformed mcp test remote-api
 ```
 
 The CLI keeps `mcp_servers.json` and `config.yaml` synchronized under the Hermes home directory.
@@ -54,7 +54,7 @@ message per line, as the MCP specification's stdio transport frames it, then the
 initialize handshake. Set `stdio_mode: standard_stdio` to also discover support
 for MCP 2026-07-28 first; if discovery is unsupported or the server stays silent,
 Hermes tries initialize on the same process. Set `stdio_mode: legacy_framed` for
-a server that only reads Content-Length headers, such as `reformed-agent mcp serve`
+a server that only reads Content-Length headers, such as `reformed mcp serve`
 (also run as `hermes mcp serve`) built before 24 November 2026. Until then the
 default was `legacy_framed`, so an entry for such a server now needs that line.
 
@@ -63,7 +63,7 @@ with an error naming the `stdio_mode` to set. A server that stays silent instead
 fails at the connect timeout, and that error names the setting too. Blank lines
 between messages are skipped.
 
-`reformed-agent mcp serve` answers either framing: it judges the client's framing
+`reformed mcp serve` answers either framing: it judges the client's framing
 from its first message and replies in kind.
 
 ```yaml
@@ -180,7 +180,7 @@ Use `SamplingConfig { enabled: false, .. }` for untrusted servers.
 Run Reformed Agent as an MCP stdio server:
 
 ```bash
-reformed-agent mcp serve
+reformed mcp serve
 ```
 
 Example MCP client config:
@@ -189,7 +189,7 @@ Example MCP client config:
 {
   "mcpServers": {
     "reformed-agent": {
-      "command": "reformed-agent",
+      "command": "reformed",
       "args": ["mcp", "serve"]
     }
   }
@@ -203,9 +203,9 @@ The server exposes Reformed Agent tool definitions through MCP `tools/list` and 
 Reformed Agent includes a convenience profile for the Sentrux MCP backend:
 
 ```bash
-reformed-agent mcp sentrux
-reformed-agent mcp sentrux-status
-reformed-agent mcp sentrux-remove
+reformed mcp sentrux
+reformed mcp sentrux-status
+reformed mcp sentrux-remove
 ```
 
 This configures the Sentrux MCP command in both JSON and YAML config surfaces and marks it as safe for parallel tool calls.

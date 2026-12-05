@@ -130,7 +130,7 @@ esac
             r#"#!/usr/bin/env sh
 if [ -n "${HERMES_TEST_ARCHIVE_FILE:-}" ]; then PATH="${PATH#*:}" exec tar "$@"; fi
 : > "${HERMES_FAKE_TAR_MARK:?}"
-name=reformed-agent
+name=reformed
 [ "${HERMES_FAKE_ARCHIVE:-}" = "legacy" ] && name=hermes
 case "$1" in
   -tzf)
@@ -270,11 +270,11 @@ echo fixture-diagnostic-canary >&2
 bash -c 'sleep 4; : > "$HERMES_SMOKE_LATE_FILE"'
 SENTINEL
 chmod +x "$bin/hermes"
-cp "$bin/hermes" "$bin/reformed-agent"
-echo "Installing reformed-agent from ${HERMES_RELEASE_BASE_URL}/fixture"
+cp "$bin/hermes" "$bin/reformed"
+echo "Installing reformed from ${HERMES_RELEASE_BASE_URL}/fixture"
 echo "Checksum verified against SHA256SUMS."
 echo "Legacy hermes alias not installed by default"
-echo "Installed to $bin/reformed-agent"
+echo "Installed to $bin/reformed"
 "#,
     )
     .expect("write staged installer");
@@ -385,8 +385,8 @@ fn default_install_preserves_existing_upstream_hermes_command() {
         text.contains("Legacy hermes alias not installed by default; existing upstream hermes commands are left untouched."),
         "{text}"
     );
-    assert!(fixture.install_dir.join("reformed-agent").is_file());
-    assert!(!fixture.install_dir.join("reformed-agent").is_symlink());
+    assert!(fixture.install_dir.join("reformed").is_file());
+    assert!(!fixture.install_dir.join("reformed").is_symlink());
     assert!(
         fs::symlink_metadata(&upstream_hermes)
             .expect("upstream hermes remains")
@@ -435,10 +435,7 @@ fn assert_refused(fixture: &InstallerFixture, output: &Output, reason: &str) {
     assert!(text.contains("Refusing to install:"), "{text}");
     assert!(text.contains(reason), "{text}");
     assert!(!fixture.tar_mark.exists(), "tar ran: {text}");
-    assert!(
-        !fixture.install_dir.join("reformed-agent").exists(),
-        "{text}"
-    );
+    assert!(!fixture.install_dir.join("reformed").exists(), "{text}");
     assert!(!text.contains("building from source"), "{text}");
 }
 
@@ -454,6 +451,65 @@ fn archive_is_checked_against_sha256sums_before_extraction() {
     assert!(fixture.tar_mark.exists(), "{text}");
 }
 
+#[cfg(unix)]
+#[test]
+fn source_fallback_installs_the_binary_from_the_requested_target_directory() {
+    let fixture = InstallerFixture::new("source-target");
+    let target = fixture.root.join("custom target");
+    write_executable(
+        &fixture.tools_dir.join("cargo"),
+        r#"#!/bin/sh
+set -eu
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = --target-dir ]; then
+        [ "$2" = "$CARGO_TARGET_DIR" ] || exit 2
+        mkdir -p "$2/release"
+        printf '#!/bin/sh\n# just built\nexit 0\n' > "$2/release/reformed"
+        exit 0
+    fi
+    shift
+done
+exit 3
+"#,
+    )
+    .unwrap();
+    let output = fixture
+        .command()
+        .arg("--skip-setup")
+        .env("CARGO_TARGET_DIR", &target)
+        .env("HERMES_FAKE_ARCHIVE", "missing")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", output_text(&output));
+    assert_eq!(
+        fs::read(target.join("release/reformed")).unwrap(),
+        fs::read(fixture.install_dir.join("reformed")).unwrap()
+    );
+}
+
+#[test]
+fn blank_home_settings_use_the_first_nonblank_profile() {
+    let fixture = InstallerFixture::new("home-priority");
+    let secondary = fixture.root.join("selected");
+    let unset = fixture
+        .command()
+        .env("HERMES_HOME", " \t")
+        .env("REFORMED_AGENT_HOME", " \t")
+        .output()
+        .unwrap();
+    assert!(unset.status.success(), "{}", output_text(&unset));
+    assert!(!fixture.home_dir.join(".reformed-agent").exists());
+    let selected = fixture
+        .command()
+        .env("HERMES_HOME", " \t")
+        .env("REFORMED_AGENT_HOME", &secondary)
+        .output()
+        .unwrap();
+    assert!(selected.status.success(), "{}", output_text(&selected));
+    assert!(secondary.join("SOUL.md").is_file());
+    assert!(!fixture.home_dir.join(".reformed-agent").exists());
+}
+
 #[test]
 fn verified_earlier_archives_install_under_the_new_command() {
     let fixture = InstallerFixture::new("earlier-archive");
@@ -465,9 +521,9 @@ fn verified_earlier_archives_install_under_the_new_command() {
     let text = output_text(&output);
     assert!(output.status.success(), "{text}");
     assert!(text.contains("against SHA256SUMS."), "{text}");
-    assert!(fixture.install_dir.join("reformed-agent").is_file());
+    assert!(fixture.install_dir.join("reformed").is_file());
     assert!(!fixture.install_dir.join("hermes").exists());
-    let installed = fixture.install_dir.join("reformed-agent");
+    let installed = fixture.install_dir.join("reformed");
     fs::write(&installed, "existing binary").unwrap();
     let output = fixture
         .command()
@@ -513,7 +569,7 @@ fn verified_archive_member_installs_only_the_selected_executable() {
             output_text(&output)
         );
         assert_eq!(
-            fs::read_to_string(fixture.install_dir.join("reformed-agent")).unwrap(),
+            fs::read_to_string(fixture.install_dir.join("reformed")).unwrap(),
             script
         );
         assert!(!fixture.install_dir.join(name).exists());
@@ -523,7 +579,7 @@ fn verified_archive_member_installs_only_the_selected_executable() {
 #[cfg(unix)]
 #[test]
 fn published_archive_members_install_automatically_under_the_canonical_name() {
-    for name in ["reformed-agent", "hermes"] {
+    for name in ["reformed", "reformed-agent", "hermes"] {
         let fixture = InstallerFixture::new(name);
         let archive = fixture.root.join("release.tar.gz");
         let script = format!("#!/bin/sh\n# {name}\nexit 0\n");
@@ -549,7 +605,7 @@ fn published_archive_members_install_automatically_under_the_canonical_name() {
             .unwrap();
         assert!(output.status.success(), "{}", output_text(&output));
         assert_eq!(
-            fs::read_to_string(fixture.install_dir.join("reformed-agent")).unwrap(),
+            fs::read_to_string(fixture.install_dir.join("reformed")).unwrap(),
             script
         );
         assert!(!fixture.install_dir.join("hermes").exists());
@@ -751,10 +807,7 @@ fn required_signature_refuses_a_verified_archive_without_a_binary() {
     assert!(text.contains("no signed release archive"), "{text}");
     assert!(!text.contains("building from source"), "{text}");
     assert!(!cargo_mark.exists(), "{text}");
-    assert!(
-        !fixture.install_dir.join("reformed-agent").exists(),
-        "{text}"
-    );
+    assert!(!fixture.install_dir.join("reformed").exists(), "{text}");
 }
 
 #[test]
@@ -844,7 +897,7 @@ fn powershell_installer_enforces_security_and_coexistence_contracts() {
         "cosign",
         "release\\.yml@refs/tags/",
         ".reformed-agent",
-        "reformed-agent.exe",
+        "reformed.exe",
         "Legacy hermes.exe alias not installed by default",
     ] {
         assert!(

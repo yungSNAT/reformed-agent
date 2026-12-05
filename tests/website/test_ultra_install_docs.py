@@ -86,8 +86,8 @@ def test_install_docs_use_ultra_commands_and_coexistence_contract() -> None:
     assert FORK_CLONE in install
     assert "bash scripts/install.sh" in install
     assert FORK_CARGO_INSTALL in quickstart or FORK_CLONE in quickstart
-    assert "reformed-agent setup" in install
-    assert "reformed-agent model" in quickstart
+    assert "reformed setup" in install
+    assert "reformed model" in quickstart
     assert "INSTALL_LEGACY_ALIAS=true" in install
     assert "yungSNAT/reformed-agent" in llms_generator
 

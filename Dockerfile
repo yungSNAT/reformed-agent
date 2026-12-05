@@ -12,7 +12,7 @@ COPY --link crates crates
 COPY --link third_party third_party
 
 # hermes-cli's default features enable every gateway platform adapter.
-RUN cargo build --release --locked -p hermes-cli --bin reformed-agent -p hermes-entrypoint --bin hermes-entrypoint
+RUN cargo build --release --locked -p hermes-cli --bin reformed -p hermes-entrypoint --bin hermes-entrypoint
 
 # ----- Runtime stage -----
 FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
@@ -23,11 +23,10 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates tini gosu \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --link --from=builder --chmod=0755 /app/target/release/reformed-agent /usr/local/bin/reformed-agent
+COPY --link --from=builder --chmod=0755 /app/target/release/reformed /usr/local/bin/reformed
 COPY --link --from=builder --chmod=0755 /app/target/release/hermes-entrypoint /usr/local/bin/hermes-entrypoint
 COPY --link LICENSE NOTICE /usr/share/doc/reformed-agent/
 RUN chmod 0644 /usr/share/doc/reformed-agent/LICENSE /usr/share/doc/reformed-agent/NOTICE \
-    && ln -s reformed-agent /usr/local/bin/hermes \
     && groupadd -g 10000 hermes \
     && useradd -u 10000 -g 10000 -m -s /bin/sh hermes \
     && install -d -o 10000 -g 10000 -m 0755 /data
@@ -36,4 +35,4 @@ ENV HERMES_HOME=/data
 VOLUME ["/data"]
 
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/hermes-entrypoint"]
-CMD ["reformed-agent"]
+CMD ["reformed"]
