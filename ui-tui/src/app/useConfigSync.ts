@@ -160,12 +160,37 @@ export function watchDisplayConfig(
   setBell: (v: boolean) => void,
   setVoiceRecordKey?: (v: ParsedVoiceRecordKey) => void
 ) {
-  let appliedMcpRevision: string | undefined
   let appliedMtime: number | undefined
+  let appliedRevision: number | string | undefined
+  let wantedRevision: number | string | undefined
   let active = true
   let loading = false
+  let reloading = false
 
-  const refresh = async () => {
+  const readConfig = () => hydrateFullConfig(gw, setBell, setVoiceRecordKey, () => active)
+
+  const reloadServers = async () => {
+    const revision = wantedRevision
+
+    if (!active || reloading || revision === undefined || revision === appliedRevision) {
+      return
+    }
+
+    reloading = true
+
+    try {
+      const reply = await quietRpc<ReloadMcpResponse>(gw, 'reload.mcp', { session_id: sid, confirm: true })
+
+      if (active && reply?.status === 'reloaded') {
+        appliedRevision = revision
+        turnController.pushActivity('MCP reloaded after config change')
+      }
+    } finally {
+      reloading = false
+    }
+  }
+
+  const refresh = async (initial = false) => {
     if (loading) {
       return
     }
@@ -173,40 +198,39 @@ export function watchDisplayConfig(
     loading = true
 
     try {
-      const stamp = await quietRpc<ConfigMtimeResponse>(gw, 'config.get', { key: 'mtime' })
+      const version = quietRpc<ConfigMtimeResponse>(gw, 'config.get', { key: 'mtime' })
+      let stampReady = false
+      // Apply the first display immediately. If the stamp arrives later, reread before acknowledging it.
+      const initialRead = initial ? readConfig().then(config => Boolean(config && stampReady)) : undefined
+      const stamp = await version
       const next = Number(stamp?.mtime) || 0
+
+      stampReady = true
 
       if (!active || (appliedMtime !== undefined && (!next || next === appliedMtime))) {
         return
       }
 
-      const config = await hydrateFullConfig(gw, setBell, setVoiceRecordKey, () => active)
+      const config = await (initialRead ?? readConfig())
 
       if (!config || !active) {
         return
       }
 
-      const revision = stamp?.mcp_rev
+      wantedRevision = stamp?.mcp_rev ?? next
 
-      const reloadMcp = Boolean(appliedMtime) &&
-        (revision === undefined || appliedMcpRevision === undefined || revision !== appliedMcpRevision)
-
-      appliedMcpRevision = revision
-      appliedMtime = next
-
-      if (reloadMcp) {
-        void quietRpc<ReloadMcpResponse>(gw, 'reload.mcp', { session_id: sid, confirm: true }).then(reloaded => {
-          if (active && reloaded) {
-            turnController.pushActivity('MCP reloaded after config change')
-          }
-        })
+      if (!appliedMtime) {
+        appliedRevision = wantedRevision
       }
+
+      appliedMtime = next
     } finally {
       loading = false
+      void reloadServers()
     }
   }
 
-  void refresh()
+  void refresh(true)
 
   const timer = setInterval(() => void refresh(), MTIME_POLL_MS)
 

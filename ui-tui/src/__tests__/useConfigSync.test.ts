@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { turnController } from '../app/turnController.js'
 import { $uiState, resetUiState } from '../app/uiStore.js'
 import {
   applyDisplay,
@@ -425,6 +426,15 @@ describe('hydrateFullConfig', () => {
     expect(bell).not.toHaveBeenCalled()
   })
 
+  it('applies the defaults for an explicit empty configuration', async () => {
+    const bell = vi.fn()
+
+    applyDisplay({ config: { display: { tui_compact: true, tui_statusbar: 'bottom' } } }, vi.fn())
+    await expect(hydrateFullConfig(makeFakeGw({ config: {} }), bell)).resolves.toEqual({ config: {} })
+    expect(bell).toHaveBeenCalledWith(false)
+    expect($uiState.get()).toMatchObject({ compact: false, statusBar: 'top' })
+  })
+
   it('threads through without a voice setter (back-compat call sites)', async () => {
     const gw = makeFakeGw({ config: { display: { bell_on_complete: true } } })
     const setBell = vi.fn()
@@ -437,6 +447,32 @@ describe('hydrateFullConfig', () => {
 })
 
 describe('watchDisplayConfig', () => {
+  it('applies the first display before a slow timestamp and verifies the newer snapshot', async () => {
+    vi.useFakeTimers()
+
+    let stamp!: (value: { mtime: number }) => void
+    const version = new Promise(done => { stamp = done })
+
+    const full = vi.fn()
+      .mockResolvedValueOnce({ config: { display: { bell_on_complete: true } } })
+      .mockResolvedValueOnce({ config: {} })
+
+    const gw = { request: vi.fn((_method, params) => params.key === 'mtime' ? version : full()) } as any
+    const bell = vi.fn()
+    const stop = watchDisplayConfig(gw, 'session', bell)
+
+    try {
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(bell.mock.calls).toEqual([[true]])
+      stamp({ mtime: 2 })
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(bell.mock.calls).toEqual([[true], [false]])
+    } finally {
+      stop()
+      vi.useRealTimers()
+    }
+  })
+
   it('retries the same config revision after a failed read and reloads once', async () => {
     vi.useFakeTimers()
 
@@ -481,6 +517,7 @@ describe('watchDisplayConfig', () => {
       full.mockResolvedValueOnce({ config: { display: { bell_on_complete: true } } })
       await vi.advanceTimersByTimeAsync(5000)
       expect(setBell.mock.calls).toEqual([[true], [false], [true]])
+      expect(reload).toHaveBeenCalledTimes(1)
     } finally {
       stop()
       finishReload()
@@ -494,7 +531,7 @@ describe('watchDisplayConfig', () => {
     let mtime = 1
     let revision = ''
 
-    const reload = vi.fn()
+    const reload = vi.fn().mockResolvedValue({ status: 'reloaded' })
     const bell = vi.fn()
 
     const gw = { request: vi.fn((method, params) => {
@@ -520,6 +557,51 @@ describe('watchDisplayConfig', () => {
       expect(reload).toHaveBeenCalledTimes(1)
     } finally {
       stop()
+      vi.useRealTimers()
+    }
+  })
+
+  it('retries a refused reload and coalesces later changes until it finishes', async () => {
+    vi.useFakeTimers()
+
+    let mtime = 1
+    let finish!: (value: { status: string }) => void
+    const pending = new Promise(done => { finish = done })
+
+    const reload = vi.fn()
+      .mockResolvedValueOnce({ status: 'refused' })
+      .mockReturnValueOnce(pending)
+      .mockResolvedValue({ status: 'reloaded' })
+
+    const gw = { request: vi.fn((method, params) => {
+      if (method === 'reload.mcp') {
+        return reload()
+      }
+
+      return params.key === 'mtime' ? { mcp_rev: String(mtime), mtime } : { config: {} }
+    }) } as any
+
+    const activity = vi.spyOn(turnController, 'pushActivity').mockImplementation(() => {})
+    const stop = watchDisplayConfig(gw, 'session', vi.fn())
+
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      mtime = 2
+      await vi.advanceTimersByTimeAsync(10000)
+      expect(reload).toHaveBeenCalledTimes(2)
+      expect(activity).not.toHaveBeenCalled()
+      mtime = 3
+      await vi.advanceTimersByTimeAsync(5000)
+      mtime = 4
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(reload).toHaveBeenCalledTimes(2)
+      finish({ status: 'reloaded' })
+      await vi.advanceTimersByTimeAsync(10000)
+      expect(reload).toHaveBeenCalledTimes(3)
+      expect(activity).toHaveBeenCalledTimes(2)
+    } finally {
+      stop()
+      activity.mockRestore()
       vi.useRealTimers()
     }
   })
