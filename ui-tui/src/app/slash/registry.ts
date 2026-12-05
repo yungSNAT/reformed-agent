@@ -1,3 +1,4 @@
+import { gatewayCommandName } from '../../domain/slash.js'
 import type { CompletionItem } from '../interfaces.js'
 
 import { coreCommands } from './commands/core.js'
@@ -41,5 +42,11 @@ export function withLocalSlashCompletions(input: string, remote: CompletionItem[
     text: `/${name}`
   }))
 
-  return [...local, ...remote.filter(item => !findSlashCommand(item.text.replace(/^\//, '')))]
+  // Enter takes the first row, so the row the input already names comes first.
+  const typed = gatewayCommandName(input)
+  const named = (item: CompletionItem) => Number(gatewayCommandName(item.text) === typed)
+
+  return [...local, ...remote.filter(item => !findSlashCommand(item.text.replace(/^\//, '')))].sort(
+    (a, b) => named(b) - named(a)
+  )
 }

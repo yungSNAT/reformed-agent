@@ -592,7 +592,8 @@ async fn refused_names_and_unresolved_aliases_stay_out_of_the_menu() {
         "quick_commands:\n  queue: {type: alias, target: '/'}\n  occupied: {type: exec}\n  \
          chain: {type: alias, target: '/Édit'}\n  Édit: {type: alias, target: '/version'}\n  \
          unknown: {type: alias, target: '/missing'}\n  loop: {type: alias, target: '/loop'}\n  \
-         short: {type: alias, target: '/q'}\nskills:\n  disabled: [scan--notes]\n",
+         short: {type: alias, target: '/q'}\n  'a/b': {type: alias, target: '/version'}\n  \
+         spaced: {type: alias, target: '/ x'}\nskills:\n  disabled: [scan--notes]\n",
     )
     .await;
     for name in ["occupied", "scan--notes", "scan-notes"] {
@@ -600,16 +601,26 @@ async fn refused_names_and_unresolved_aliases_stay_out_of_the_menu() {
     }
     let catalog = call(&mut socket, "commands.catalog", json!({})).await;
     let names = &catalog["result"]["canon"];
-    for missing in ["/occupied", "/queue", "/scan-notes", "/unknown", "/loop"] {
+    for missing in [
+        "/occupied",
+        "/queue",
+        "/scan-notes",
+        "/unknown",
+        "/loop",
+        "/a/b",
+        "/spaced",
+    ] {
         assert!(names.get(missing).is_none(), "{missing}: {names}");
     }
+    let completion = call(&mut socket, "complete.slash", json!({"text":"/a"})).await;
+    assert_eq!(completion["result"]["items"], json!([]));
     assert_eq!(names["/chain"], "/chain");
     assert_eq!(names["/short"], "/short");
     assert_eq!(names["/q"], "/q");
     assert_eq!(names["/Édit"], "/Édit");
     let completion = call(&mut socket, "complete.slash", json!({"text":"/É"})).await;
     assert_eq!(completion["result"]["items"][0]["text"], "/Édit");
-    for name in ["occupied", "queue", "scan-notes"] {
+    for name in ["occupied", "queue", "scan-notes", "spaced"] {
         let reply = call(
             &mut socket,
             "command.dispatch",

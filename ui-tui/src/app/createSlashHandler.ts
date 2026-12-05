@@ -54,12 +54,14 @@ export function createSlashHandler(ctx: SlashHandlerContext): (cmd: string) => b
           return handler(`${exact}${argTail}`)
         }
       } else {
+        // The gateway leaves this terminal's commands out of `canon`, so they join the test here.
         const matches = [
-          ...new Set(
-            Object.entries(catalog.canon)
+          ...new Set([
+            ...Object.entries(catalog.canon)
               .filter(([alias]) => gatewayCommandName(alias).startsWith(needle))
-              .map(([, canon]) => canon)
-          )
+              .map(([, canon]) => canon),
+            ...localSlashNames.filter(name => `/${name}`.startsWith(needle)).map(name => `/${findSlashCommand(name)!.name}`)
+          ])
         ]
 
         if (matches.length === 1 && gatewayCommandName(matches[0]!) !== needle) {

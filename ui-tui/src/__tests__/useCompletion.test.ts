@@ -15,6 +15,14 @@ describe('completionRequestForInput', () => {
     expect(withLocalSlashCompletions('/skills l', [cloud])).toEqual([cloud])
   })
 
+  it('puts the row the input already names first, so Enter runs it', () => {
+    const quick = { text: '/sc', display: '/sc', meta: 'Quick alias' }
+
+    expect(withLocalSlashCompletions('/reload', [])[0]?.text).toBe('/reload')
+    expect(withLocalSlashCompletions('/RELOAD', [])[0]?.text).toBe('/reload')
+    expect(withLocalSlashCompletions('/sc', [quick])[0]).toEqual(quick)
+  })
+
   it('routes real slash commands to slash completion', () => {
     expect(completionRequestForInput('/help')).toMatchObject({
       method: 'complete.slash',

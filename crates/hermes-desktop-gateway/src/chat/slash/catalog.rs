@@ -107,10 +107,11 @@ fn commands(
     }
     let mut aliases = Vec::new();
     for (key, quick) in &chat.config.quick_commands {
-        // `command.dispatch` looks a quick command up by the typed name in lower case.
+        // `command.dispatch` looks a quick command up by the typed name in lower case. The
+        // terminal sends `/a/b` as a prompt, so a key with a slash anywhere is left out.
         let reachable = !key.is_empty()
             && *key == key.to_ascii_lowercase()
-            && !key.starts_with('/')
+            && !key.contains('/')
             && !key.contains(char::is_whitespace);
         let name = format!("/{key}");
         if reachable && claimed.insert(name.clone()) {

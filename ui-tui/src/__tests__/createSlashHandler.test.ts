@@ -597,6 +597,17 @@ describe('createSlashHandler', () => {
     expect(ctx.gateway.gw.request).not.toHaveBeenCalled()
   })
 
+  it('counts terminal commands the catalogue leaves out when expanding a prefix', () => {
+    const ctx = buildCtx({ local: { catalog: { canon: { '/stencil': '/stencil' } } } })
+    const handle = createSlashHandler(ctx)
+
+    expect(handle('/ste hello')).toBe(true)
+    expect(ctx.transcript.sys).toHaveBeenCalledWith('ambiguous command: /stencil, /steer')
+    expect(handle('/redr')).toBe(true)
+    expect(ctx.transcript.sys).toHaveBeenCalledWith('ui redrawn')
+    expect(ctx.gateway.gw.request).not.toHaveBeenCalled()
+  })
+
   it('falls through to command.dispatch for skill commands and sends the message', async () => {
     const skillMessage = 'Use this skill to do X.\n\n## Steps\n1. First step'
 
