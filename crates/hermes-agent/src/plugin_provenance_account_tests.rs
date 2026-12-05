@@ -50,6 +50,8 @@ fn a_plugins_folder_linked_to_a_removed_folder_leaves_each_plugin_missing() {
         accounted(&home, &[root]),
         [("notes".to_string(), Accounted::Missing)]
     );
+    // Discovery warns about it too.
+    assert_eq!(crate::plugins::missing_warnings(&load(&home)).len(), 1);
 }
 
 // On Windows the folder of a removed `.hermes` cannot be resolved, so its
@@ -120,11 +122,15 @@ fn another_projects_plugin_is_not_checked_unless_it_is_gone() {
             ("theirs".to_string(), Accounted::OtherProject),
         ]
     );
+    // Gone, it is missing wherever it was recorded, and `remove` drops it
+    // from any folder.
     fs::remove_dir_all(&theirs).unwrap();
     assert_eq!(
         accounted(&home, &roots)[2],
         ("theirs".to_string(), Accounted::Missing)
     );
+    assert_eq!(forget(&home, "theirs", None), Ok(1));
+    assert_eq!(accounted(&home, &roots).len(), 2);
 }
 
 /// What happens to one recorded plugin after it is recorded.

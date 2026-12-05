@@ -8,9 +8,11 @@
 //! into a new folder and [`replace`]s the old one with it.
 //!
 //! The record is `<HERMES_HOME>/plugin-provenance.json`, keyed by the plugin
-//! folder's path. A recorded key is only tested for existence, and only when it
-//! lies directly inside a plugin folder being scanned. The one recorded string
-//! put to use is the source, which `update` gives to git to clone.
+//! folder's path. Each recorded key is tested for existence, and `verify`
+//! fingerprints, without running anything, a folder that is there but no
+//! scanned plugins folder listed, unless it is another project's ([`account`]).
+//! The one recorded string put to use is the source, which `update` gives to
+//! git to clone.
 
 use std::collections::{BTreeMap, HashSet};
 use std::io;
@@ -224,121 +226,137 @@ pub fn check(record: &LoadedRecord, plugin_dir: &Path, name: &str) -> Provenance
             entry: moved.map(|(_, entry)| entry.clone()),
         };
     };
-    // Files that cannot be read, and a link anywhere, count as changed.
-    let matches = fingerprint(plugin_dir).is_ok_and(|found| found == entry.fingerprint);
-    let state = match (entry.local, matches) {
-        (false, true) => PluginState::Verified,
-        (false, false) => PluginState::Changed,
-        (true, true) => PluginState::Local,
-        (true, false) => PluginState::LocalEdited,
-    };
     Provenance {
-        state,
+        state: checked(entry, plugin_dir),
         entry: Some(entry.clone()),
     }
 }
 
-/// Recorded plugins directly inside `root` whose folder is gone.
-pub fn missing(record: &LoadedRecord, root: &Path) -> Vec<(PathBuf, ProvenanceEntry)> {
-    record.as_ref().map_or_else(
-        |_| Vec::new(),
-        |record| {
-            gone(record, root)
-                .map(|(folder, entry)| (PathBuf::from(folder), entry.clone()))
-                .collect()
-        },
-    )
-}
-
-/// Recorded plugins whose folder is directly inside `root` and for which `wanted`
-/// holds.
-fn inside<'a>(
-    record: &'a ProvenanceRecord,
-    root: &Path,
-    wanted: impl Fn(&Path) -> bool + 'a,
-) -> impl Iterator<Item = (&'a String, &'a ProvenanceEntry)> + 'a {
-    let root = PathBuf::from(fold(&root_key(root)));
-    record.plugins.iter().filter(move |(folder, _)| {
-        let folder = Path::new(folder.as_str());
-        folder
-            .parent()
-            .is_some_and(|parent| Path::new(&fold(&parent.to_string_lossy())) == root.as_path())
-            && wanted(folder)
-    })
-}
-
-fn gone<'a>(
-    record: &'a ProvenanceRecord,
-    root: &Path,
-) -> impl Iterator<Item = (&'a String, &'a ProvenanceEntry)> + 'a {
-    inside(record, root, |folder| !files::present(folder))
-}
-
-/// Recorded plugins directly inside `root` whose folder is there (a link
-/// included) but is none of `listed`, the folders discovery listed in `root`,
-/// each with its state checked by its recorded path. Discovery leaves out a
-/// folder whose manifest is gone, a link, a folder or not valid, a folder that
-/// is a link, one it could not read from `root`, and one whose name it read in
-/// another spelling than the record's; whatever the reason, the record says
-/// the plugin should be there.
-pub fn unlisted(
-    record: &LoadedRecord,
-    root: &Path,
-    listed: &[PathBuf],
-) -> Vec<(PathBuf, ProvenanceEntry, PluginState)> {
-    let Ok(inner) = record else {
-        return Vec::new();
-    };
-    let listed: Vec<String> = listed.iter().map(|folder| key(folder)).collect();
-    inside(inner, root, files::present)
-        .filter(|(folder, _)| !listed.iter().any(|seen| same(seen, folder)))
-        .map(|(folder, entry)| {
-            let folder = PathBuf::from(folder);
-            let state = check(record, &folder, &entry.name).state;
-            (folder, entry.clone(), state)
-        })
-        .collect()
+/// The state of the files in `folder` against `entry`. Files that cannot be
+/// read, and a link anywhere, count as changed.
+pub fn checked(entry: &ProvenanceEntry, folder: &Path) -> PluginState {
+    let matches = fingerprint(folder).is_ok_and(|found| found == entry.fingerprint);
+    match (entry.local, matches) {
+        (false, true) => PluginState::Verified,
+        (false, false) => PluginState::Changed,
+        (true, true) => PluginState::Local,
+        (true, false) => PluginState::LocalEdited,
+    }
 }
 
 /// How [`account`] reports one recorded plugin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Accounted {
+    /// One of the listed folders, which is checked and shown as a plugin.
     Listed,
+    /// Its recorded path is not there.
     Missing,
+    /// Its recorded path is there, but no scanned plugins folder listed it.
     NotListed,
+    /// There, in another project's plugins folder: not checked by this run.
     OtherProject,
 }
 
-/// The recorded plugins reported for the plugins folders `roots`, whose
-/// listed folders are `listed`, as `verify` reports them today.
+/// Every recorded plugin, each reported exactly once, so `verify` can give an
+/// all-clear only when it has accounted for the whole record. `roots` are the
+/// plugins folders scanned and `listed` the plugin folders listed in them.
+///
+/// In order: a plugin whose key is that of a listed folder is
+/// [`Accounted::Listed`]; else one whose recorded path is not there, probed
+/// without following a final link, is [`Accounted::Missing`], wherever it was
+/// recorded; else one recorded in a `.hermes/plugins` folder that is none of
+/// `roots` in any spelling is [`Accounted::OtherProject`], whose plugins this
+/// run does not load; else it is [`Accounted::NotListed`]. Only `OtherProject`
+/// passes `verify` unchecked. Whether a plugins folder still resolves, or how
+/// it is spelt, never decides whether a plugin is reported: it can only keep
+/// a plugin that is there from being taken for another project's.
 pub fn account(
     record: &LoadedRecord,
     roots: &[PathBuf],
     listed: &[PathBuf],
 ) -> Vec<(PathBuf, ProvenanceEntry, Accounted)> {
-    let Ok(inner) = record else {
+    let Ok(record) = record else {
         return Vec::new();
     };
-    let keys: Vec<String> = listed.iter().map(|folder| key(folder)).collect();
-    let mut out: Vec<_> = inner
+    let listed: Vec<String> = listed.iter().map(|folder| key(folder)).collect();
+    let scanned: Vec<String> = roots
+        .iter()
+        .flat_map(|root| spellings(root))
+        .map(|root| fold(&root.to_string_lossy()))
+        .collect();
+    record
         .plugins
         .iter()
-        .filter(|(folder, _)| keys.iter().any(|seen| same(seen, folder)))
-        .map(|(folder, entry)| (PathBuf::from(folder), entry.clone(), Accounted::Listed))
-        .collect();
-    for root in roots {
-        out.extend(
-            missing(record, root)
-                .into_iter()
-                .map(|(folder, entry)| (folder, entry, Accounted::Missing)),
-        );
-        out.extend(
-            unlisted(record, root, listed)
-                .into_iter()
-                .map(|(folder, entry, _)| (folder, entry, Accounted::NotListed)),
-        );
-    }
-    out
+        .map(|(folder, entry)| {
+            let path = PathBuf::from(folder);
+            let how = if listed.iter().any(|seen| same(seen, folder)) {
+                Accounted::Listed
+            } else if !files::present(&path) {
+                Accounted::Missing
+            } else if another_project(&path, &scanned) {
+                Accounted::OtherProject
+            } else {
+                Accounted::NotListed
+            };
+            (path, entry.clone(), how)
+        })
+        .collect()
+}
+
+/// Whether `folder` is in a `.hermes/plugins` folder that is none of
+/// `scanned`, folded spellings of the plugins folders scanned.
+fn another_project(folder: &Path, scanned: &[String]) -> bool {
+    let named = |path: Option<&Path>, name: &str| {
+        path.and_then(Path::file_name)
+            .is_some_and(|found| same(&found.to_string_lossy(), name))
+    };
+    let parent = folder.parent();
+    named(parent, "plugins")
+        && named(parent.and_then(Path::parent), ".hermes")
+        && parent.is_some_and(|parent| {
+            let parent = fold(&parent.to_string_lossy());
+            !scanned
+                .iter()
+                .any(|root| Path::new(root) == Path::new(&parent))
+        })
+}
+
+/// `root` spelt through each of its ancestors that resolves: that ancestor
+/// resolved, then the rest of the path by name. A record key of a plugin
+/// recorded in `root` starts with one of these unless a link on its path has
+/// since changed.
+fn spellings(root: &Path) -> Vec<PathBuf> {
+    let path = lexical(root);
+    path.ancestors()
+        .filter_map(|above| {
+            let rest = path.strip_prefix(above).ok()?;
+            let resolved = std::fs::canonicalize(above).ok()?;
+            Some(if rest.as_os_str().is_empty() {
+                resolved
+            } else {
+                resolved.join(rest)
+            })
+        })
+        .collect()
+}
+
+/// Recorded plugins directly inside `root`, a folder that is there, whose
+/// folder is gone.
+fn gone<'a>(
+    record: &'a ProvenanceRecord,
+    root: &Path,
+) -> impl Iterator<Item = (&'a String, &'a ProvenanceEntry)> + 'a {
+    let root = std::fs::canonicalize(root)
+        .ok()
+        .map(|root| fold(&root.to_string_lossy()));
+    record.plugins.iter().filter(move |(folder, _)| {
+        let folder = Path::new(folder.as_str());
+        root.as_ref().is_some_and(|root| {
+            folder.parent().is_some_and(|parent| {
+                Path::new(&fold(&parent.to_string_lossy())) == Path::new(root)
+            })
+        }) && !files::present(folder)
+    })
 }
 
 /// Record a plugin folder's current files. `source` defaults to the folder's
@@ -460,25 +478,24 @@ fn replace_with(
     Ok(entry)
 }
 
-/// Drop the record of each plugin whose folder directly inside `root` is gone
-/// and which is called `name`, ignoring ASCII case, or whose folder is
-/// `folder`. Returns how many were dropped.
-pub fn forget(
-    hermes_dir: &Path,
-    root: &Path,
-    name: &str,
-    folder: Option<&Path>,
-) -> Result<usize, String> {
+/// Drop the record of each plugin whose recorded folder is gone and which is
+/// called `name`, ignoring ASCII case, or whose folder is `folder`, wherever
+/// it was recorded, so `remove` can clear every plugin [`account`] reports
+/// missing. Returns how many were dropped.
+pub fn forget(hermes_dir: &Path, name: &str, folder: Option<&Path>) -> Result<usize, String> {
     if !record_path(hermes_dir).exists() {
         return Ok(0);
     }
     let folder = folder.map(key);
     let mut dropped = 0;
     change_record(hermes_dir, |record| {
-        dropped = drop_gone(record, root, |key, entry| {
-            entry.name.eq_ignore_ascii_case(name)
-                || folder.as_deref().is_some_and(|folder| same(key, folder))
+        let before = record.plugins.len();
+        record.plugins.retain(|key, entry| {
+            files::present(Path::new(key))
+                || !(entry.name.eq_ignore_ascii_case(name)
+                    || folder.as_deref().is_some_and(|folder| same(key, folder)))
         });
+        dropped = before - record.plugins.len();
         dropped > 0
     })?;
     Ok(dropped)
@@ -567,16 +584,6 @@ fn key(plugin_dir: &Path) -> String {
         .zip(path.file_name())
         .and_then(|(parent, name)| Some(std::fs::canonicalize(parent).ok()?.join(name)));
     resolved.unwrap_or(path).to_string_lossy().into_owned()
-}
-
-/// A plugin folder's parent spelt as in [`key`], and spelt as [`key`] spells
-/// a folder when it cannot be resolved (it is gone).
-fn root_key(root: &Path) -> String {
-    let path = lexical(root);
-    std::fs::canonicalize(&path).map_or_else(
-        |_| key(&path),
-        |resolved| resolved.to_string_lossy().into_owned(),
-    )
 }
 
 /// Whether 2 keys name one folder: equal once case is folded where file

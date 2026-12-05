@@ -160,6 +160,15 @@ fn head_names_a_commit_without_running_git() {
     assert_eq!(head_commit(&git), "ref: ../outside");
 }
 
+/// The recorded plugins [`account`] reports missing when `root` is scanned.
+fn missing(record: &LoadedRecord, root: &Path) -> Vec<(PathBuf, ProvenanceEntry)> {
+    account(record, &[root.to_path_buf()], &[])
+        .into_iter()
+        .filter(|(_, _, how)| *how == Accounted::Missing)
+        .map(|(folder, entry, _)| (folder, entry))
+        .collect()
+}
+
 #[test]
 fn a_moved_plugin_stays_changed_and_its_old_folder_is_missing() {
     let tmp = tempfile::tempdir().unwrap();
@@ -184,13 +193,17 @@ fn a_moved_plugin_stays_changed_and_its_old_folder_is_missing() {
         fs::rename(&moved, &notes).unwrap();
     }
 
-    // The recorded folder is reported as missing, only under its own root.
+    // The recorded folder is reported as missing, whichever plugins folders
+    // are scanned.
     let moved = root.join("notes2");
     fs::rename(&notes, &moved).unwrap();
     let gone = missing(&load(&home), &root);
     assert_eq!(gone.len(), 1, "{gone:?}");
     assert_eq!(gone[0].1.name, "notes");
-    assert!(missing(&load(&home), &tmp.path().join("elsewhere")).is_empty());
+    assert_eq!(
+        missing(&load(&home), &tmp.path().join("elsewhere")).len(),
+        1
+    );
     assert!(missing(&Err("unreadable".into()), &root).is_empty());
     let other = plugin(&root, "other", &[("plugin.yaml", b"name: other\n")]);
     assert_eq!(
@@ -208,17 +221,17 @@ fn a_moved_plugin_stays_changed_and_its_old_folder_is_missing() {
     assert_eq!(load(&home).unwrap().plugins.len(), 1);
 
     // `forget` drops only the record of a plugin whose folder is gone.
-    assert_eq!(forget(&home, &root, "notes", None), Ok(0));
+    assert_eq!(forget(&home, "notes", None), Ok(0));
     fs::remove_dir_all(&moved).unwrap();
-    assert_eq!(forget(&home, &root, "NOTES", None), Ok(1));
+    assert_eq!(forget(&home, "NOTES", None), Ok(1));
     assert!(load(&home).unwrap().plugins.is_empty());
     fs::write(record_path(&home), "{").unwrap();
-    assert!(forget(&home, &root, "notes", None)
+    assert!(forget(&home, "notes", None)
         .unwrap_err()
         .contains("move the file aside"));
     // Without a record there is nothing to forget, and nothing is written.
     let fresh = tmp.path().join("fresh");
-    assert_eq!(forget(&fresh, &root, "notes", None), Ok(0));
+    assert_eq!(forget(&fresh, "notes", None), Ok(0));
     assert!(!fresh.exists());
 }
 
@@ -300,8 +313,9 @@ fn a_recorded_plugin_renamed_to_an_equal_spelling_is_still_checked() {
             .iter()
             .any(|folder| !check(&loaded, folder, "p").state.loads(false));
         let caught = rows
-            || !missing(&loaded, &root).is_empty()
-            || !unlisted(&loaded, &root, &listed).is_empty();
+            || account(&loaded, std::slice::from_ref(&root), &listed)
+                .iter()
+                .any(|(_, _, how)| matches!(how, Accounted::Missing | Accounted::NotListed));
         assert!(caught, "{from:?} to {to:?}: {listed:?}");
     }
 }

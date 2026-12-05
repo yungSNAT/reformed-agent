@@ -606,12 +606,12 @@ fn discover_with_policy(
             PluginDiscoverySource::Project,
         ));
     }
-    for (root, source) in roots {
-        for (folder, warning) in missing_warnings(&record, &root) {
-            if plugin_provenance::first_report(&folder, &PluginState::Missing) {
-                tracing::warn!("{warning}");
-            }
+    for (folder, warning) in missing_warnings(&record) {
+        if plugin_provenance::first_report(&folder, &PluginState::Missing) {
+            tracing::warn!("{warning}");
         }
+    }
+    for (root, source) in roots {
         scan_plugin_root(&root, source, &record, strict, &mut discovered);
     }
     discovered
@@ -640,14 +640,13 @@ fn load_warning(name: &str, path: &Path, provenance: &Provenance, strict: bool) 
     ))
 }
 
-/// Warnings for plugins recorded inside `root` whose folder is gone.
-pub(crate) fn missing_warnings(
-    record: &LoadedRecord,
-    root: &Path,
-) -> Vec<(std::path::PathBuf, String)> {
-    plugin_provenance::missing(record, root)
+/// Warnings for recorded plugins whose folder is gone, wherever they were
+/// recorded: the plugins `verify` reports missing.
+pub(crate) fn missing_warnings(record: &LoadedRecord) -> Vec<(std::path::PathBuf, String)> {
+    plugin_provenance::account(record, &[], &[])
         .into_iter()
-        .map(|(folder, entry)| {
+        .filter(|(_, _, how)| *how == plugin_provenance::Accounted::Missing)
+        .map(|(folder, entry, _)| {
             let name = entry.name.clone();
             let provenance = Provenance {
                 state: PluginState::Missing,
@@ -656,7 +655,7 @@ pub(crate) fn missing_warnings(
             let warning = format!(
                 "Plugin {} recorded at {}: {}",
                 plugin_provenance::shown(&name),
-                folder.display(),
+                plugin_provenance::shown(&folder.to_string_lossy()),
                 provenance.describe(&name, &folder)
             );
             (folder, warning)
@@ -754,7 +753,7 @@ fn scan_plugin_root(
                 Err(e) => {
                     tracing::warn!(
                         "Failed to parse plugin.yaml at {}: {}",
-                        manifest_path.display(),
+                        plugin_provenance::shown(&manifest_path.to_string_lossy()),
                         e
                     );
                 }
@@ -762,7 +761,7 @@ fn scan_plugin_root(
             Err(e) => {
                 tracing::warn!(
                     "Failed to read plugin.yaml at {}: {}",
-                    manifest_path.display(),
+                    plugin_provenance::shown(&manifest_path.to_string_lossy()),
                     e
                 );
             }
@@ -1091,7 +1090,7 @@ description: Fixture plugin
         let found = plugin_provenance::check(&record, &root.join("unrecorded"), "unrecorded");
         let forged = load_warning("p", Path::new("p\nprovenance: verified"), &found, false);
         assert!(forged.unwrap().contains("p\\nprovenance: verified"));
-        let gone = missing_warnings(&record, &root);
+        let gone = missing_warnings(&record);
         assert_eq!(gone.len(), 1, "{gone:?}");
         assert!(gone[0].1.starts_with("Plugin removed recorded at "));
         assert!(gone[0].1.contains("the recorded folder is gone"));

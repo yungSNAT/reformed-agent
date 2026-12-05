@@ -112,20 +112,69 @@ fn an_entry_or_folder_that_cannot_be_read_fails_verify() {
     ];
     let gathered = gather(entries.into_iter());
     assert_eq!(gathered, (vec![dir.path().join("a")], Some("injected".to_string())));
-    let lines = root_lines(&no_record(dir.path()), dir.path(), gathered);
+    let listings = [(dir.path().to_path_buf(), PluginSurfaceSource::User, gathered)];
+    let (lines, note) = record_lines(&no_record(dir.path()), &listings, &[]);
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].contains("cannot be listed (injected)"), "{lines:?}");
+    assert_eq!(note, None);
     assert_eq!(root_entries(&dir.path().join("none")), (Vec::new(), None));
     let file = dir.path().join("file");
     std::fs::write(&file, "").unwrap();
     assert!(root_entries(&file).1.is_some());
+    // A link to a folder that is gone cannot be listed either.
+    #[cfg(unix)]
+    {
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(dir.path().join("gone"), &link).unwrap();
+        assert!(root_entries(&link).1.is_some());
+    }
+}
+
+// Each recorded plugin that no row shows is a line that fails `verify`, but
+// another project's, which a note counts.
+#[test]
+fn record_lines_report_each_recorded_plugin_no_row_shows() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let root = home.join("plugins");
+    let make = |root: &Path, name: &str| {
+        let folder = root.join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        let manifest = format!("name: {name}\nversion: '1'\ndescription: d\n");
+        std::fs::write(folder.join("plugin.yaml"), manifest).unwrap();
+        folder
+    };
+    let theirs = dir.path().join("theirs").join(".hermes").join("plugins");
+    let plugins = [
+        (make(&root, "row"), "row"),
+        (make(&root, "gone"), "gone"),
+        (make(&dir.path().join("loose"), "hidden"), "hidden"),
+        (make(&theirs, "theirs"), "theirs"),
+    ];
+    for (folder, name) in &plugins {
+        hermes_agent::plugin_provenance::record(&home, folder, name, None, None, None, false)
+            .unwrap();
+    }
+    std::fs::remove_dir_all(&plugins[1].0).unwrap();
+    let record = no_record(&home);
+    let listings = [(root.clone(), PluginSurfaceSource::User, root_entries(&root))];
+    let rows = surface_rows(&record, &listings);
+    assert_eq!(rows.len(), 1);
+    let (lines, note) = record_lines(&record, &listings, &rows);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].starts_with("  • gone [missing; path="), "{lines:?}");
+    assert!(lines[1].starts_with("  • hidden [not listed; verified; path="), "{lines:?}");
+    assert_eq!(
+        note.as_deref(),
+        Some("  1 recorded plugin(s) of another project not checked: run `hermes plugins verify` in that project with HERMES_ENABLE_PROJECT_PLUGINS on")
+    );
 }
 
 #[test]
 fn scan_missing_root_is_empty() {
     let dir = tempfile::tempdir().unwrap();
     let missing = dir.path().join("does-not-exist");
-    assert!(scan_plugin_manifest_root(&missing, PluginSurfaceSource::User, &no_record(dir.path())).is_empty());
+    assert!(scan_plugin_manifest_root(&root_entries(&missing).0, PluginSurfaceSource::User, &no_record(dir.path())).is_empty());
 }
 
 #[test]
@@ -157,7 +206,7 @@ fn scan_root_collects_valid_manifests() {
     let parses = serde_yaml::from_str::<PluginManifest>(alpha_yaml).is_ok()
         && serde_yaml::from_str::<PluginManifest>(beta_yaml).is_ok();
 
-    let mut rows = scan_plugin_manifest_root(root, PluginSurfaceSource::Project, &no_record(dir.path()));
+    let mut rows = scan_plugin_manifest_root(&root_entries(root).0, PluginSurfaceSource::Project, &no_record(dir.path()));
     rows.sort_by(|a, b| a.name.cmp(&b.name));
     if !parses {
         assert!(rows.is_empty());

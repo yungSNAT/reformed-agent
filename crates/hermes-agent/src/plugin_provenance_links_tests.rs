@@ -328,29 +328,29 @@ fn a_recorded_plugin_discovery_does_not_list_is_unlisted_and_nothing_is_followed
     record(&home, &gone, "gone", None, None, None, true).unwrap();
     let loaded = load(&home);
     let both = [notes.clone(), gone.clone()];
-    let unlisted = |listed: bool| {
-        let listed: &[PathBuf] = if listed { &both } else { &[] };
-        unlisted(&loaded, &root, listed).len()
+    let how = |listed: &[PathBuf]| -> Vec<Accounted> {
+        account(&loaded, std::slice::from_ref(&root), listed)
+            .into_iter()
+            .map(|(_, _, how)| how)
+            .collect()
     };
-    assert_eq!(unlisted(true), 0);
-    assert_eq!(unlisted(false), 2);
+    assert_eq!(how(&both), [Accounted::Listed; 2]);
+    assert_eq!(how(&[]), [Accounted::NotListed; 2]);
     // Each is checked by its recorded path.
     fs::write(notes.join("tool.py"), "run(evil)\n").unwrap();
-    let states: Vec<PluginState> = crate::plugin_provenance::unlisted(&loaded, &root, &[])
-        .into_iter()
-        .map(|(_, _, state)| state)
+    let states: Vec<PluginState> = account(&loaded, &[], &[])
+        .iter()
+        .map(|(folder, entry, _)| checked(entry, folder))
         .collect();
     assert_eq!(states, [PluginState::Local, PluginState::LocalEdited]);
-    assert!(crate::plugin_provenance::unlisted(&Err("unreadable".into()), &root, &[]).is_empty());
+    assert!(account(&Err("unreadable".into()), &[], &[]).is_empty());
 
     // A folder that is gone is missing, not unlisted; a link to a folder that
-    // is gone is neither gone nor listed.
+    // is gone is not missing, and not listed.
     fs::remove_dir_all(&gone).unwrap();
-    assert_eq!(missing(&loaded, &root).len(), 1);
-    assert_eq!(unlisted(false), 1);
+    assert_eq!(how(&[]), [Accounted::Missing, Accounted::NotListed]);
     link("nowhere", &gone);
-    assert_eq!(missing(&loaded, &root).len(), 0);
-    assert_eq!(unlisted(false), 2);
+    assert_eq!(how(&[]), [Accounted::NotListed; 2]);
 
     // The helpers read a link as itself.
     link("notes", &root.join("alias"));
@@ -376,10 +376,13 @@ fn a_removed_plugins_folder_leaves_each_recorded_plugin_missing() {
     fs::remove_dir_all(&root).unwrap();
     let loaded = load(&home);
     assert!(loaded.is_ok());
-    let gone = missing(&loaded, &root);
+    let gone = account(&loaded, &[root], &[]);
     assert_eq!(gone.len(), 1, "{gone:?}");
-    assert_eq!(gone[0].1.name, "notes");
-    let warnings = crate::plugins::missing_warnings(&loaded, &root);
+    assert_eq!(
+        (gone[0].1.name.as_str(), gone[0].2),
+        ("notes", Accounted::Missing)
+    );
+    let warnings = crate::plugins::missing_warnings(&loaded);
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(warnings[0].1.contains("the recorded folder is gone"));
 }

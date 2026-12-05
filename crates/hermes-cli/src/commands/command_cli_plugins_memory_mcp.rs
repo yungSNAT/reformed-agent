@@ -35,16 +35,17 @@ async fn handle_cli_plugins_with_registry(
             run_plugins_interactive_toggle()?;
         }
         Some("list") | Some("verify") => {
-            let rows = discover_plugin_surface(true);
-            let missing = missing_plugin_lines();
+            let record = hermes_agent::plugin_provenance::load(&hermes_config::hermes_home());
+            let listings = listings();
+            let rows = surface_rows(&record, &listings);
+            let (missing, others) = record_lines(&record, &listings, &rows);
             println!("Plugin surface ({} entries):", rows.len());
             println!("{}", render_plugin_surface_table(&rows));
-            for line in &missing {
+            for line in missing.iter().chain(&others) {
                 println!("{line}");
             }
             if action.as_deref() == Some("verify") {
-                let unreadable =
-                    hermes_agent::plugin_provenance::load(&hermes_config::hermes_home()).is_err();
+                let unreadable = record.is_err();
                 let failed = rows
                     .iter()
                     .filter(|row| {
@@ -434,15 +435,10 @@ async fn handle_cli_plugins_with_registry(
             } else {
                 println!("Plugin '{}' not found.", shown(&plugin_name));
             }
-            let root = target
-                .as_deref()
-                .and_then(Path::parent)
-                .unwrap_or(&plugins_dir);
             // By the removed folder too, as a typed folder name need not be
             // the manifest's name that the record holds.
             match hermes_agent::plugin_provenance::forget(
                 &hermes_config::hermes_home(),
-                root,
                 &plugin_name,
                 target.as_deref(),
             ) {
@@ -622,7 +618,7 @@ async fn handle_cli_plugins_with_registry(
                 _ => {
                     let folders: Vec<String> = named
                         .iter()
-                        .map(|(_, path)| path.display().to_string())
+                        .map(|(_, path)| shown(&path.to_string_lossy()))
                         .collect();
                     return Err(hermes_core::AgentError::Config(format!(
                         "{} plugins are named '{}' ({}); rename one so the name picks one folder",
