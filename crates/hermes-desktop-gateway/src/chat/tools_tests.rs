@@ -205,7 +205,7 @@ impl Guarded {
     fn new(home: &std::path::Path) -> Self {
         let path = home.join("guarded");
         std::fs::write(&path, "").unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         Self(path)
     }
 
@@ -216,7 +216,7 @@ impl Guarded {
 
     fn untouched(&self) -> bool {
         let mode = std::fs::metadata(&self.0).unwrap().permissions().mode();
-        mode & 0o777 == 0o644
+        mode & 0o777 == 0o600
     }
 }
 
