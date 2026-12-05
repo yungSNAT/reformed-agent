@@ -5,7 +5,7 @@
 //!
 //! Served keys: `project` (the working folder a new chat would use and its git branch), `full`,
 //! `mtime`, `busy`, `reasoning`, `daybreak`, `prompt`, `skin`, `details_mode`, `thinking_mode`,
-//! `density`, `theme`, `statusbar` and `mouse`. Other keys are refused as unknown, the approval
+//! `density`, `theme`, `indicator`, `statusbar` and `mouse`. Other keys are refused as unknown, the approval
 //! mode among them: the approval policy that backs it is not served here yet.
 //!
 //! Two answers can name host data, so each is bounded here:
@@ -59,9 +59,17 @@ fn value(home: &Path, key: &str, cwd: &str) -> Result<Value, RpcError> {
         "mtime" => return Ok(json!({ "mtime": mtime(&path), "mcp_rev": "" })),
         _ => {}
     }
-    let config = hermes_config::loader::load_effective_config_yaml_value(&path)
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({}));
+    // The terminal keeps the settings it last applied through a failed full read, so a file
+    // that does not parse is reported, never answered as a home with nothing set.
+    let config = if key == "full" {
+        hermes_config::try_load_effective_config_yaml_value(&path).map_err(|err| {
+            tracing::warn!("config.get full: {err}");
+            (READ_FAILED, "config.yaml could not be read".to_owned())
+        })?
+    } else {
+        hermes_config::loader::load_effective_config_yaml_value(&path)
+    };
+    let config = config.filter(Value::is_object).unwrap_or_else(|| json!({}));
     let (display, agent) = (&section(&config, "display"), &section(&config, "agent"));
     Ok(match key {
         "full" => json!({ "config": client_config(&config) }),
@@ -83,6 +91,9 @@ fn value(home: &Path, key: &str, cwd: &str) -> Result<Value, RpcError> {
             json!({ "value": if compact { "on" } else { "off" } })
         }
         "theme" => json!({ "value": word(display, "tui_theme", "auto", THEMES) }),
+        "indicator" => {
+            json!({ "value": word(display, "tui_status_indicator", "kaomoji", INDICATORS) })
+        }
         "statusbar" => json!({ "value": statusbar(display.get("tui_statusbar")) }),
         "mouse" => json!({ "value": mouse(config.get("display")) }),
         _ => return Err((UNKNOWN_KEY, format!("unknown config key: {key}"))),
@@ -93,6 +104,7 @@ const BUSY: &[&str] = &["queue", "steer", "interrupt"];
 const DETAILS: &[&str] = &["hidden", "collapsed", "expanded"];
 const THINKING: &[&str] = &["collapsed", "truncated", "full"];
 const THEMES: &[&str] = &["auto", "light", "dark"];
+const INDICATORS: &[&str] = &["ascii", "emoji", "kaomoji", "unicode"];
 const STATUSBAR: &[&str] = &["off", "top", "bottom"];
 
 fn string<'a>(params: &'a Map<String, Value>, key: &str) -> Result<&'a str, RpcError> {
