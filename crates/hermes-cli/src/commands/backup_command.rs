@@ -38,6 +38,7 @@ const PRUNE_USAGE: &str =
     "Usage: /backup snapshot prune [N], where N is how many snapshots to keep";
 const SNAPSHOTS: &str = "state-snapshots";
 const MANIFEST: &str = "manifest.json";
+const READ: OpenFlags = OpenFlags::SQLITE_OPEN_READ_ONLY;
 /// Where `restore` stages files, inside `state-snapshots`; hidden from `list` and `prune`.
 const RESTORE_STAGING: &str = ".restore.partial";
 const DEFAULT_KEEP: usize = 20;
@@ -388,14 +389,14 @@ fn copy_one(src: &Path, dst: &Path, db: bool) -> io::Result<u64> {
         return io::copy(&mut File::open(src)?, &mut private_file(dst)?);
     }
     private_file(dst)?;
-    db_into(src, dst, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    db_into(src, READ, dst, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     Ok(fs::metadata(dst)?.len())
 }
 
-/// Copies the database at `from` over the one at `to`, opened with `flags`.
-fn db_into(from: &Path, to: &Path, flags: OpenFlags) -> io::Result<()> {
-    Connection::open_with_flags(from, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .and_then(|source| whole_db(&source, &mut Connection::open_with_flags(to, flags)?))
+/// Copies the database at `from` over the one at `to`, each opened with its flags.
+fn db_into(from: &Path, from_flags: OpenFlags, to: &Path, to_flags: OpenFlags) -> io::Result<()> {
+    Connection::open_with_flags(from, from_flags)
+        .and_then(|source| whole_db(&source, &mut Connection::open_with_flags(to, to_flags)?))
         .map_err(io::Error::other)
 }
 
@@ -589,7 +590,10 @@ fn stage(plan: &[Item], staging: &Path) -> Result<(), String> {
                 }),
             })
             .and_then(|()| match *db && dst.exists() {
-                true => copy_one(dst, &old, true).map(drop),
+                // Read-write, so closing it removes the `-wal` and `-shm` files reading made.
+                true => private_file(&old).and_then(|_| {
+                    db_into(dst, live_flags(), &old, OpenFlags::SQLITE_OPEN_READ_WRITE)
+                }),
                 false => Ok(()),
             })
             .map_err(|e| format!("'{}' could not be staged ({e})", printable(rel)))?;
@@ -618,7 +622,7 @@ fn move_one((rel, _, dst, db): &Item, staging: &Path) -> io::Result<Option<PathB
         })
         .and_then(|()| fault("move", rel))
         .and_then(|()| match db {
-            true => db_into(&new, dst, live_flags()),
+            true => db_into(&new, READ, dst, live_flags()),
             false => fs::rename(&new, dst),
         });
     if moved.is_err() {
@@ -640,7 +644,7 @@ fn undo_one((rel, _, dst, db): &Item, staging: &Path, made: Option<&Path>) -> io
     let undone = match (old.exists(), db) {
         (false, _) => fs::remove_file(dst),
         (true, false) => fs::rename(&old, dst),
-        (true, true) => db_into(&old, dst, live_flags()),
+        (true, true) => db_into(&old, READ, dst, live_flags()),
     };
     remove_made(dst, made);
     undone
