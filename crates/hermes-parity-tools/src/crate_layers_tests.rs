@@ -117,8 +117,9 @@ fn the_rule_file_reports_each_bad_line() {
 #[test]
 fn metadata_keeps_workspace_edges_and_marks_dev_ones() {
     let json = r#"{"packages":[
-        {"name":"a","dependencies":[{"name":"serde","kind":null},{"name":"b","kind":null},{"name":"b","kind":"dev"}]},
-        {"name":"b","dependencies":[{"name":"a","kind":"build"}]}]}"#;
+        {"name":"a","manifest_path":"/w/a/Cargo.toml","dependencies":[
+            {"name":"serde","kind":null},{"name":"b","kind":null,"path":"/w/b"},{"name":"b","kind":"dev"}]},
+        {"name":"b","manifest_path":"/w/b/Cargo.toml","dependencies":[{"name":"a","kind":"build"}]}]}"#;
     let g = parse_graph(json).unwrap();
     assert_eq!(g.crates.len(), 2);
     let kinds: Vec<_> = g.edges.iter().map(|e| (&*e.from, &*e.to, e.dev)).collect();
@@ -134,11 +135,11 @@ fn metadata_keeps_workspace_edges_and_marks_dev_ones() {
 #[test]
 fn a_path_dependency_outside_the_workspace_is_a_problem() {
     let json = r#"{"packages":[
-        {"name":"a","dependencies":[
+        {"name":"a","manifest_path":"/w/a/Cargo.toml","dependencies":[
             {"name":"x","kind":null,"path":"/w/x"},
             {"name":"y","kind":"dev","path":"/w/y"},
             {"name":"serde","kind":null,"path":null}]},
-        {"name":"b","dependencies":[]}]}"#;
+        {"name":"b","manifest_path":"/w/b/Cargo.toml","dependencies":[]}]}"#;
     let (problems, _) = check(&parse_graph(json).unwrap(), &rules("layer low\na\nb\n"));
     assert_eq!(
         problems,

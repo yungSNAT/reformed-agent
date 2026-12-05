@@ -30,6 +30,7 @@ struct Metadata {
 #[derive(Deserialize)]
 struct Package {
     name: String,
+    manifest_path: PathBuf,
     dependencies: Vec<Dependency>,
 }
 
@@ -37,7 +38,7 @@ struct Package {
 struct Dependency {
     name: String,
     kind: Option<String>,
-    path: Option<String>,
+    path: Option<PathBuf>,
 }
 
 /// One dependency between 2 workspace crates.
@@ -114,12 +115,21 @@ pub(crate) fn parse_graph(json: &str) -> Result<Graph, String> {
     let metadata: Metadata =
         serde_json::from_str(json).map_err(|error| format!("bad cargo metadata: {error}"))?;
     let crates: BTreeSet<String> = metadata.packages.iter().map(|p| p.name.clone()).collect();
+    let member_dirs: BTreeSet<_> = metadata
+        .packages
+        .iter()
+        .filter_map(|package| package.manifest_path.parent())
+        .collect();
     let mut edges = Vec::new();
     let mut outside = Vec::new();
     for package in &metadata.packages {
         for dependency in &package.dependencies {
             let dev = dependency.kind.as_deref() == Some("dev");
-            if crates.contains(&dependency.name) {
+            let member = match dependency.path.as_deref() {
+                Some(path) => member_dirs.contains(path),
+                None => crates.contains(&dependency.name),
+            };
+            if member {
                 edges.push(Edge {
                     from: package.name.clone(),
                     to: dependency.name.clone(),

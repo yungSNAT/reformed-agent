@@ -98,7 +98,7 @@ fn problems_are_counted_in_the_plural() {
 
 #[test]
 fn a_path_crate_outside_the_workspace_fails() {
-    let dir = scratch("layer low\ncore_a\napp_b\n");
+    let dir = scratch("layer low\napp_b\nlayer high\ncore_a\n");
     let root = dir.path();
     write(
         root,
@@ -109,18 +109,18 @@ fn a_path_crate_outside_the_workspace_fails() {
         root,
         "core_a/Cargo.toml",
         "[package]\nname = \"core_a\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
-         [dependencies]\nx = { path = \"../x\" }\n",
+         [dependencies]\napp_b = { path = \"../x\" }\n",
     );
     write(
         root,
         "x/Cargo.toml",
-        "[package]\nname = \"x\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        "[package]\nname = \"app_b\"\nversion = \"0.2.0\"\nedition = \"2021\"\n",
     );
     write(root, "x/src/lib.rs", "");
     let (code, out) = on_scratch(&dir);
     assert_eq!(code, Some(1), "{out}");
     assert!(
-        out.contains("core_a: path dependency x is outside the workspace"),
+        out.contains("core_a: path dependency app_b is outside the workspace"),
         "{out}"
     );
 }
