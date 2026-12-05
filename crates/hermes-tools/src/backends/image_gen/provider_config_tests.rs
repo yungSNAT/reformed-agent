@@ -122,6 +122,9 @@ fn assert_xai_image_config(home: &Path) {
     model: grok-imagine-image-quality
     resolution: 2K
     base_url: https://edit.fixture.invalid/v1/
+    storage:
+      public_url: "no"
+      expires_after: 3600
 "#;
     let path = home.join("config.yaml");
     std::fs::write(
@@ -139,6 +142,15 @@ fn assert_xai_image_config(home: &Path) {
     assert_eq!(backend.config.resolution(), "2k");
     assert_eq!(backend.config.base_url, "https://edit.fixture.invalid/v1");
     assert_eq!(backend.config.source, "config");
+    assert_eq!(
+        backend.config.storage,
+        XaiImagineStorage {
+            enabled: true,
+            public_url: false,
+            expires_after: Some(3600),
+            notice_marker: home.join("state").join("image_gen_xai_storage_notice_seen"),
+        }
+    );
     assert_eq!(
         backend.config.api_key.as_deref(),
         Some("fixture-image-value")

@@ -1042,7 +1042,7 @@ fn env_string(name: &str) -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
-fn resolve_xai_video_credentials() -> Result<XaiVideoCredentials, ToolError> {
+pub(crate) fn resolve_xai_video_credentials() -> Result<XaiVideoCredentials, ToolError> {
     if let Some(api_key) = env_string("HERMES_XAI_API_KEY").or_else(|| env_string("XAI_API_KEY")) {
         return Ok(XaiVideoCredentials {
             api_key,

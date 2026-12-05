@@ -224,6 +224,18 @@ fn register_builtin_tools_with_data_dir(
         "🕸️",
         vec![],
     );
+    {
+        let handler = crate::tools::x_search::XSearchHandler::from_env();
+        let configured = handler.is_configured();
+        reg_with_check(
+            registry,
+            "x_search",
+            Arc::new(handler),
+            "🐦",
+            vec!["XAI_API_KEY".into()],
+            Arc::new(move || configured),
+        );
+    }
 
     // -- Terminal ------------------------------------------------------------
     reg_with_check(

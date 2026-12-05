@@ -478,7 +478,7 @@ impl ImageGenBackend for XaiImageGenBackend {
             )));
         }
         let is_edit = !sources.is_empty();
-        let (url, body, model) = if is_edit {
+        let (url, mut body, model) = if is_edit {
             let fields = xai_image_fields(&mut sources)?;
             (
                 self.edits_url(),
@@ -497,6 +497,10 @@ impl ImageGenBackend for XaiImageGenBackend {
                 self.config.model.clone(),
             )
         };
+        if let Some(options) = self.config.storage.request_options() {
+            body["storage_options"] = options;
+        }
+        let storage_notice = self.config.storage.take_notice();
         let response = self
             .client
             .post(url)
@@ -569,10 +573,19 @@ impl ImageGenBackend for XaiImageGenBackend {
         if let Some(usage) = data.get("usage") {
             response["usage"] = usage.clone();
         }
+        response["storage_enabled"] = json!(self.config.storage.enabled);
+        if let Some(notice) = storage_notice {
+            response["storage_notice"] = json!(notice);
+        }
         if let Some(file_output) = first.get("file_output") {
             response["file_output"] = file_output.clone();
             if let Some(public_url) = file_output.get("public_url") {
                 response["public_url"] = public_url.clone();
+            }
+            for key in XAI_STORAGE_FILE_OUTPUT_KEYS {
+                if let Some(value) = file_output.get(key) {
+                    response[key] = value.clone();
+                }
             }
         }
         Ok(response.to_string())
