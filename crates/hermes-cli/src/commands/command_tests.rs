@@ -1647,6 +1647,8 @@ note the fixtures"));
     mod ops_control_contract;
     #[cfg(unix)]
     mod evidence_reports_contract;
+    #[cfg(unix)]
+    mod backup_contract;
     mod runtime_parity_ops;
     mod skill_model_policy;
 
