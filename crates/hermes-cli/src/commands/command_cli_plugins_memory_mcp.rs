@@ -59,8 +59,13 @@ async fn handle_cli_plugins_with_registry(
                     .count()
                     .max(usize::from(unreadable));
                 if failed + missing.len() > 0 {
+                    let record = if unreadable {
+                        "the provenance record cannot be read; "
+                    } else {
+                        ""
+                    };
                     return Err(hermes_core::AgentError::Config(format!(
-                        "{failed} plugin(s) changed or not checkable and {} missing or unlisted since they were recorded; see the list above",
+                        "{record}{failed} plugin(s) changed or not checkable and {} missing or unlisted since they were recorded; see the list above",
                         missing.len()
                     )));
                 }
