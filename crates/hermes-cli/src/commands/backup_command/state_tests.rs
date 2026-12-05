@@ -1,5 +1,6 @@
 //! Tests for what a snapshot holds and for the failure paths of `create` and `restore`.
 
+use super::put_back::FAULTS;
 use super::tests::{created_id, fake_snapshot, read_row, sqlite_with_row, write, MARKER};
 use super::*;
 use tempfile::tempdir;
