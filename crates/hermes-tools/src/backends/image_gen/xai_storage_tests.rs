@@ -34,7 +34,11 @@ fn xai_storage_settings_coerce_values_as_upstream_does() {
     ] {
         let yaml = format!("xai: {{storage: {{enabled: {flag}, public_url: {flag}}}}}");
         let storage = storage_from(&yaml, home);
-        assert_eq!((storage.enabled, storage.public_url), (expected, expected), "{flag}");
+        assert_eq!(
+            (storage.enabled, storage.public_url),
+            (expected, expected),
+            "{flag}"
+        );
     }
 
     let day = 24 * 60 * 60;
@@ -52,7 +56,10 @@ fn xai_storage_settings_coerce_values_as_upstream_does() {
         ("' 7200 '", Some(7200)),
         ("'+60'", Some(60)),
         ("99999999", Some(30 * day)),
-        ("'99999999999999999999999999999999999999999'", Some(30 * day)),
+        (
+            "'99999999999999999999999999999999999999999'",
+            Some(30 * day),
+        ),
         ("18446744073709551615", Some(30 * day)),
         ("'two days'", Some(2 * day)),
         ("'1.5'", Some(2 * day)),
@@ -99,8 +106,14 @@ fn xai_storage_notice_shows_once_per_home_and_names_the_retention() {
     let home = tempfile::tempdir().unwrap();
     let storage = XaiImagineStorage::from_image_gen_config(None, home.path());
     let notice = storage.take_notice().unwrap();
-    assert!(notice.contains("public URL without an automatic expiry."), "{notice}");
-    assert!(notice.contains("`image_gen.xai.storage.enabled: false`"), "{notice}");
+    assert!(
+        notice.contains("public URL without an automatic expiry."),
+        "{notice}"
+    );
+    assert!(
+        notice.contains("`image_gen.xai.storage.enabled: false`"),
+        "{notice}"
+    );
     assert!(storage.notice_marker.is_file());
     assert_eq!(storage.take_notice(), None);
 

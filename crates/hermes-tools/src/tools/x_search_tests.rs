@@ -26,7 +26,9 @@ fn handler(server: &MockServer, yaml: &str) -> XSearchHandler {
 }
 
 fn days_from_today(days: i64) -> String {
-    let today = jiff::Timestamp::now().to_zoned(jiff::tz::TimeZone::UTC).date();
+    let today = jiff::Timestamp::now()
+        .to_zoned(jiff::tz::TimeZone::UTC)
+        .date();
     today
         .checked_add(jiff::Span::new().days(days))
         .unwrap()
@@ -157,7 +159,10 @@ async fn x_search_sends_filters_and_returns_inline_citations() {
     assert_eq!(output["model"], "grok-fixture");
     assert_eq!(output["query"], "rust release");
     assert_eq!(output["answer"], "Rust shipped.\n\nMore.");
-    assert_eq!(output["citations"], json!(["https://x.com/rustlang/status/1"]));
+    assert_eq!(
+        output["citations"],
+        json!(["https://x.com/rustlang/status/1"])
+    );
     assert_eq!(
         output["inline_citations"],
         json!([{"url": "https://x.com/rustlang/status/1", "title": "Release",
@@ -192,8 +197,13 @@ async fn x_search_flags_degraded_answers_and_cleans_untrusted_text() {
     let answer = output["answer"].as_str().unwrap();
     assert!(answer.starts_with("[31mred\nline\ttab xxx"), "{answer:.40}");
     assert!(answer.ends_with(TRUNCATED_MARKER));
-    assert_eq!(answer.chars().count(), MAX_ANSWER_CHARS + TRUNCATED_MARKER.chars().count());
-    assert!(!answer.chars().any(|c| c.is_control() && c != '\n' && c != '\t'));
+    assert_eq!(
+        answer.chars().count(),
+        MAX_ANSWER_CHARS + TRUNCATED_MARKER.chars().count()
+    );
+    assert!(!answer
+        .chars()
+        .any(|c| c.is_control() && c != '\n' && c != '\t'));
     assert_eq!(output["citations"], json!(["https://x.com/b", 7]));
     assert_eq!(output["inline_citations"][0]["url"], "https://x.com/a]8;;");
     assert_eq!(output["inline_citations"][0]["title"], "title");
@@ -205,7 +215,9 @@ async fn x_search_flags_degraded_answers_and_cleans_untrusted_text() {
         .mount(&empty)
         .await;
     let output = handler(&empty, "{}")
-        .execute(json!({"query": "fixture", "excluded_x_handles": ["spam"], "to_date": "2020-01-01"}))
+        .execute(
+            json!({"query": "fixture", "excluded_x_handles": ["spam"], "to_date": "2020-01-01"}),
+        )
         .await
         .unwrap();
     let output: Value = serde_json::from_str(&output).unwrap();
@@ -231,24 +243,54 @@ async fn x_search_refuses_invalid_input_before_any_request() {
     let cases = [
         (json!({}), "query is required"),
         (json!({"query": "  "}), "query is required"),
-        (json!({"query": "q", "from_date": "2026-1-05"}), "from_date must be YYYY-MM-DD"),
-        (json!({"query": "q", "to_date": "2026-02-30"}), "to_date must be YYYY-MM-DD"),
-        (json!({"query": "q", "to_date": "+02026-02-03"}), "to_date must be YYYY-MM-DD"),
-        (json!({"query": "q", "from_date": 20260101}), "from_date must be YYYY-MM-DD"),
+        (
+            json!({"query": "q", "from_date": "2026-1-05"}),
+            "from_date must be YYYY-MM-DD",
+        ),
+        (
+            json!({"query": "q", "to_date": "2026-02-30"}),
+            "to_date must be YYYY-MM-DD",
+        ),
+        (
+            json!({"query": "q", "to_date": "+02026-02-03"}),
+            "to_date must be YYYY-MM-DD",
+        ),
+        (
+            json!({"query": "q", "from_date": 20260101}),
+            "from_date must be YYYY-MM-DD",
+        ),
         (
             json!({"query": "q", "from_date": "2026-01-05", "to_date": "2026-01-04"}),
             "from_date (2026-01-05) must be on or before to_date (2026-01-04)",
         ),
-        (json!({"query": "q", "from_date": tomorrow}), "is in the future"),
-        (json!({"query": "q", "allowed_x_handles": eleven}), "at most 10 handles"),
-        (json!({"query": "q", "allowed_x_handles": ["bad handle"]}), "not a valid X handle"),
-        (json!({"query": "q", "excluded_x_handles": ["a-b"]}), "not a valid X handle"),
+        (
+            json!({"query": "q", "from_date": tomorrow}),
+            "is in the future",
+        ),
+        (
+            json!({"query": "q", "allowed_x_handles": eleven}),
+            "at most 10 handles",
+        ),
+        (
+            json!({"query": "q", "allowed_x_handles": ["bad handle"]}),
+            "not a valid X handle",
+        ),
+        (
+            json!({"query": "q", "excluded_x_handles": ["a-b"]}),
+            "not a valid X handle",
+        ),
         (
             json!({"query": "q", "excluded_x_handles": ["sixteen_chars_xx"]}),
             "not a valid X handle",
         ),
-        (json!({"query": "q", "allowed_x_handles": "rustlang"}), "must be a list"),
-        (json!({"query": "q", "allowed_x_handles": [7]}), "must be a list"),
+        (
+            json!({"query": "q", "allowed_x_handles": "rustlang"}),
+            "must be a list",
+        ),
+        (
+            json!({"query": "q", "allowed_x_handles": [7]}),
+            "must be a list",
+        ),
         (
             json!({"query": "q", "allowed_x_handles": ["a"], "excluded_x_handles": ["b"]}),
             "cannot be used together",
@@ -275,7 +317,10 @@ async fn x_search_refuses_invalid_input_before_any_request() {
     assert!(!unconfigured.is_configured());
     match unconfigured.execute(json!({"query": "q"})).await {
         Err(ToolError::ExecutionFailed(message)) => {
-            assert!(message.contains("No xAI credentials available"), "{message}")
+            assert!(
+                message.contains("No xAI credentials available"),
+                "{message}"
+            )
         }
         other => panic!("{other:?}"),
     }
@@ -306,13 +351,21 @@ async fn x_search_retries_server_errors_and_timeouts_within_the_bound() {
     let failing = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(
-            ResponseTemplate::new(500).set_body_json(json!({"code": "overloaded", "error": "try later"})),
+            ResponseTemplate::new(500)
+                .set_body_json(json!({"code": "overloaded", "error": "try later"})),
         )
         .expect(2)
         .mount(&failing)
         .await;
-    let message = expect_failure(handler(&failing, "x_search: {retries: 1}"), json!({"query": "q"})).await;
-    assert!(message.contains("500") && message.contains("overloaded: try later"), "{message}");
+    let message = expect_failure(
+        handler(&failing, "x_search: {retries: 1}"),
+        json!({"query": "q"}),
+    )
+    .await;
+    assert!(
+        message.contains("500") && message.contains("overloaded: try later"),
+        "{message}"
+    );
     failing.verify().await;
 
     let refused = MockServer::start().await;
@@ -325,6 +378,27 @@ async fn x_search_retries_server_errors_and_timeouts_within_the_bound() {
     assert!(message.contains("slow down"), "{message}");
     refused.verify().await;
 
+    for (body, expected) in [
+        (
+            json!({"error": {"message": "nested"}}),
+            r#"{"message":"nested"}"#,
+        ),
+        (json!({"code": "bad_request"}), r#"{"code":"bad_request"}"#),
+        (
+            json!({"code": "denied", "error": "denied by policy"}),
+            "): denied by policy",
+        ),
+        (json!(["not", "an", "object"]), r#"["not","an","object"]"#),
+    ] {
+        let rejecting = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(body))
+            .mount(&rejecting)
+            .await;
+        let message = expect_failure(handler(&rejecting, "{}"), json!({"query": "q"})).await;
+        assert!(message.ends_with(expected), "{message}");
+    }
+
     let slow = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(
@@ -335,7 +409,11 @@ async fn x_search_retries_server_errors_and_timeouts_within_the_bound() {
         .expect(2)
         .mount(&slow)
         .await;
-    let message = expect_failure(handler(&slow, "x_search: {retries: 1}"), json!({"query": "q"})).await;
+    let message = expect_failure(
+        handler(&slow, "x_search: {retries: 1}"),
+        json!({"query": "q"}),
+    )
+    .await;
     assert!(message.contains("timed out after"), "{message}");
     slow.verify().await;
 
@@ -371,10 +449,10 @@ async fn x_search_keeps_the_key_out_of_errors_and_stays_on_the_configured_host()
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/v1/responses"))
-        .respond_with(
-            ResponseTemplate::new(401)
-                .set_body_string(format!("bad token Bearer {KEY}\u{1b}[0m {}", "y".repeat(900))),
-        )
+        .respond_with(ResponseTemplate::new(401).set_body_string(format!(
+            "bad token Bearer {KEY}\u{1b}[0m {}",
+            "y".repeat(900)
+        )))
         .expect(1)
         .mount(&server)
         .await;
@@ -392,10 +470,10 @@ async fn x_search_keeps_the_key_out_of_errors_and_stays_on_the_configured_host()
         .await;
     let redirecting = MockServer::start().await;
     Mock::given(method("POST"))
-        .respond_with(
-            ResponseTemplate::new(307)
-                .insert_header("location", format!("{}/v1/responses", elsewhere.uri()).as_str()),
-        )
+        .respond_with(ResponseTemplate::new(307).insert_header(
+            "location",
+            format!("{}/v1/responses", elsewhere.uri()).as_str(),
+        ))
         .expect(1)
         .mount(&redirecting)
         .await;

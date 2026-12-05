@@ -1,3 +1,552 @@
+//! `x_search`: read-only search of public X posts through the `x_search` tool
+//! of xAI's Responses API (upstream `plugins/web/xai/x_search.py`).
+//!
+//! Filters are checked before any request, because xAI accepts malformed
+//! dates silently and bills the call. Everything the service returns is
+//! untrusted: control characters are removed and the answer is capped.
+
+use std::time::Duration;
+
+use async_trait::async_trait;
+use indexmap::IndexMap;
+use reqwest::{redirect, Client};
+use serde_json::{json, Value};
+
+use crate::backends::video_gen::XaiVideoCredentials;
+use hermes_core::{tool_schema, JsonSchema, ToolError, ToolHandler, ToolSchema};
+
+const DEFAULT_X_SEARCH_MODEL: &str = "grok-4.5";
+const DEFAULT_X_SEARCH_TIMEOUT_SECS: u64 = 180;
+const MIN_X_SEARCH_TIMEOUT_SECS: u64 = 30;
+const DEFAULT_X_SEARCH_RETRIES: u32 = 2;
+/// Upstream sets no ceiling on `x_search.retries`; each retry is a billed call.
+const MAX_X_SEARCH_RETRIES: u32 = 5;
+const X_SEARCH_REASONING_EFFORTS: [&str; 4] = ["low", "medium", "high", "xhigh"];
+const MAX_HANDLES: usize = 10;
+const MAX_ANSWER_CHARS: usize = 20_000;
+const MAX_FIELD_CHARS: usize = 2_048;
+const MAX_ERROR_CHARS: usize = 500;
+const TRUNCATED_MARKER: &str = " [truncated]";
+
+/// The `x_search` section of config.yaml.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct XSearchSettings {
+    model: String,
+    /// Lower-cased as configured; checked on each call, as upstream does.
+    reasoning_effort: Option<String>,
+    timeout: Duration,
+    retries: u32,
+    /// The wait before retry `n` is `backoff * n`, at most 5 seconds.
+    backoff: Duration,
+}
+
+impl XSearchSettings {
+    fn from_config_root(root: Option<&serde_yaml::Value>) -> Self {
+        let section = root
+            .and_then(|root| root.get("x_search"))
+            .filter(|section| section.is_mapping());
+        let field = |key: &str| section.and_then(|section| section.get(key));
+        let model = field("model")
+            .and_then(serde_yaml::Value::as_str)
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+            .unwrap_or(DEFAULT_X_SEARCH_MODEL);
+        let reasoning_effort = field("reasoning_effort")
+            .filter(|value| !value.is_null())
+            .map(|value| match value.as_str() {
+                Some(text) => text.trim().to_lowercase(),
+                None => serde_yaml::to_string(value)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_lowercase(),
+            })
+            .filter(|effort| !effort.is_empty());
+        let timeout = yaml_whole_number(field("timeout_seconds"))
+            .map_or(DEFAULT_X_SEARCH_TIMEOUT_SECS, |secs| {
+                secs.max(MIN_X_SEARCH_TIMEOUT_SECS as i64) as u64
+            });
+        let retries = yaml_whole_number(field("retries")).map_or(DEFAULT_X_SEARCH_RETRIES, |n| {
+            n.clamp(0, i64::from(MAX_X_SEARCH_RETRIES)) as u32
+        });
+        Self {
+            model: model.to_string(),
+            reasoning_effort,
+            timeout: Duration::from_secs(timeout),
+            retries,
+            backoff: Duration::from_millis(1_500),
+        }
+    }
+}
+
+/// Python's `int(value)` for a YAML number or numeric string.
+fn yaml_whole_number(value: Option<&serde_yaml::Value>) -> Option<i64> {
+    match value? {
+        serde_yaml::Value::Number(number) => number
+            .as_i64()
+            .or_else(|| number.as_f64().map(|value| value as i64)),
+        serde_yaml::Value::String(text) => text.trim().parse().ok(),
+        _ => None,
+    }
+}
+
+/// The `x_search` tool over the xAI Responses API.
+pub struct XSearchHandler {
+    client: Client,
+    credentials: Option<XaiVideoCredentials>,
+    settings: XSearchSettings,
+}
+
+impl XSearchHandler {
+    /// Credentials come from the shared xAI lookup (API key first, then the
+    /// signed-in auth store); settings from config.yaml.
+    pub fn from_env() -> Self {
+        Self::new(
+            crate::backends::video_gen::resolve_xai_video_credentials().ok(),
+            XSearchSettings::from_config_root(
+                crate::backends::image_gen::load_config_yaml_root().as_ref(),
+            ),
+        )
+    }
+
+    fn new(credentials: Option<XaiVideoCredentials>, settings: XSearchSettings) -> Self {
+        // No redirects: the query and key go to the configured base URL only.
+        // Like `Client::new`, this panics only if the TLS backend cannot start.
+        let client = Client::builder()
+            .redirect(redirect::Policy::none())
+            .build()
+            .expect("the HTTP client builds");
+        Self {
+            client,
+            credentials,
+            settings,
+        }
+    }
+
+    pub fn is_configured(&self) -> bool {
+        self.credentials.is_some()
+    }
+
+    async fn post_with_retries(
+        &self,
+        credentials: &XaiVideoCredentials,
+        payload: &Value,
+    ) -> Result<String, ToolError> {
+        let url = format!("{}/responses", credentials.base_url);
+        let mut attempt = 0;
+        loop {
+            let sent = self
+                .client
+                .post(&url)
+                .bearer_auth(&credentials.api_key)
+                .header("User-Agent", "hermes-agent/x_search")
+                .timeout(self.settings.timeout)
+                .json(payload)
+                .send()
+                .await;
+            let retryable = match &sent {
+                Ok(response) => response.status().is_server_error(),
+                Err(err) => err.is_timeout() || err.is_connect(),
+            };
+            if retryable && attempt < self.settings.retries {
+                attempt += 1;
+                // Status or error kind only: response bodies and headers stay out of logs.
+                tracing::warn!(
+                    "x_search attempt {attempt}/{} failed ({}); retrying",
+                    self.settings.retries + 1,
+                    sent.as_ref()
+                        .map_or("timeout or connection error".to_string(), |r| r
+                            .status()
+                            .to_string()),
+                );
+                let wait = (self.settings.backoff * attempt).min(Duration::from_secs(5));
+                tokio::time::sleep(wait).await;
+                continue;
+            }
+            let redact = |text: String| clean(&text.replace(&credentials.api_key, "[redacted]"));
+            let response = sent.map_err(|err| {
+                ToolError::ExecutionFailed(if err.is_timeout() {
+                    format!(
+                        "xAI x_search timed out after {} seconds",
+                        self.settings.timeout.as_secs()
+                    )
+                } else {
+                    redact(format!("xAI x_search request failed: {err}"))
+                })
+            })?;
+            let status = response.status();
+            let text = response.text().await.map_err(|err| {
+                ToolError::ExecutionFailed(redact(format!(
+                    "Failed to read the xAI x_search response: {err}"
+                )))
+            })?;
+            if !status.is_success() {
+                let message = capped(redact(http_error_message(&text)), MAX_ERROR_CHARS);
+                return Err(ToolError::ExecutionFailed(format!(
+                    "xAI x_search failed ({status}): {message}"
+                )));
+            }
+            return Ok(text);
+        }
+    }
+}
+
+/// Upstream's `_http_error_message`: `code: error` from a JSON body, else the text.
+fn http_error_message(text: &str) -> String {
+    let Ok(Value::Object(body)) = serde_json::from_str::<Value>(text) else {
+        return if text.trim().is_empty() {
+            "empty response body".to_string()
+        } else {
+            text.trim().to_string()
+        };
+    };
+    let field = |key: &str| match body.get(key) {
+        Some(Value::String(text)) => text.trim().to_string(),
+        Some(Value::Null) | None => String::new(),
+        Some(other) => other.to_string(),
+    };
+    let (code, error) = (field("code"), field("error"));
+    let message = if error.is_empty() {
+        Value::Object(body.clone()).to_string()
+    } else {
+        error
+    };
+    if !code.is_empty() && !message.contains(&code) {
+        format!("{code}: {message}")
+    } else {
+        message
+    }
+}
+
+/// Untrusted text with control characters other than newline and tab removed.
+fn clean(text: &str) -> String {
+    text.chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .collect()
+}
+
+fn capped(text: String, limit: usize) -> String {
+    match text.char_indices().nth(limit) {
+        Some((end, _)) => format!("{}{TRUNCATED_MARKER}", &text[..end]),
+        None => text,
+    }
+}
+
+/// Every string inside an untrusted value, cleaned and capped.
+fn clean_value(value: &Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(capped(clean(text), MAX_FIELD_CHARS)),
+        Value::Array(items) => Value::Array(items.iter().map(clean_value).collect()),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(key, value)| (key.clone(), clean_value(value)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+fn invalid(message: impl Into<String>) -> ToolError {
+    ToolError::InvalidParams(message.into())
+}
+
+/// Trimmed handles without their leading `@`, blanks dropped. Stricter than
+/// upstream: each must be an X username (1 to 15 letters, digits or `_`).
+fn handles(params: &Value, field: &str) -> Result<Vec<String>, ToolError> {
+    let items = match params.get(field) {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(items)) => items,
+        Some(_) => return Err(invalid(format!("{field} must be a list of X handles"))),
+    };
+    let mut handles = Vec::new();
+    for item in items {
+        let handle = item
+            .as_str()
+            .ok_or_else(|| invalid(format!("{field} must be a list of X handles")))?
+            .trim()
+            .trim_start_matches('@');
+        if handle.is_empty() {
+            continue;
+        }
+        if handle.len() > 15
+            || !handle
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            return Err(invalid(format!(
+                "{field}: {:?} is not a valid X handle",
+                clean(handle)
+            )));
+        }
+        handles.push(handle.to_string());
+    }
+    if handles.len() > MAX_HANDLES {
+        return Err(invalid(format!(
+            "{field} supports at most {MAX_HANDLES} handles"
+        )));
+    }
+    Ok(handles)
+}
+
+/// A trimmed `YYYY-MM-DD` date, or `None` when blank. Stricter than upstream,
+/// which also accepts unpadded months and days.
+fn date(params: &Value, field: &str) -> Result<Option<(String, jiff::civil::Date)>, ToolError> {
+    let raw = match params.get(field) {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::String(text)) => text.trim(),
+        Some(other) => return Err(invalid(format!("{field} must be YYYY-MM-DD (got {other})"))),
+    };
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let shaped = raw.len() == 10
+        && raw.bytes().enumerate().all(|(i, b)| {
+            if i == 4 || i == 7 {
+                b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        });
+    match raw.parse::<jiff::civil::Date>() {
+        Ok(parsed) if shaped => Ok(Some((raw.to_string(), parsed))),
+        _ => Err(invalid(format!(
+            "{field} must be YYYY-MM-DD (got {:?})",
+            clean(raw)
+        ))),
+    }
+}
+
+/// The `x_search` tool definition and the names of the narrowing filters in it.
+fn x_search_tool_def(params: &Value) -> Result<(Value, Vec<&'static str>), ToolError> {
+    let allowed = handles(params, "allowed_x_handles")?;
+    let excluded = handles(params, "excluded_x_handles")?;
+    if !allowed.is_empty() && !excluded.is_empty() {
+        return Err(invalid(
+            "allowed_x_handles and excluded_x_handles cannot be used together",
+        ));
+    }
+    let from = date(params, "from_date")?;
+    let to = date(params, "to_date")?;
+    if let (Some((_, from)), Some((_, to))) = (&from, &to) {
+        if from > to {
+            return Err(invalid(format!(
+                "from_date ({from}) must be on or before to_date ({to})"
+            )));
+        }
+    }
+    let today = jiff::Timestamp::now()
+        .to_zoned(jiff::tz::TimeZone::UTC)
+        .date();
+    if let Some((_, from)) = &from {
+        if *from > today {
+            return Err(invalid(format!(
+                "from_date ({from}) is in the future; X Search only indexes past posts \
+                 (today UTC is {today})"
+            )));
+        }
+    }
+
+    let mut tool = json!({"type": "x_search"});
+    let mut active = Vec::new();
+    for (key, value) in [
+        (
+            "allowed_x_handles",
+            (!allowed.is_empty()).then(|| json!(allowed)),
+        ),
+        (
+            "excluded_x_handles",
+            (!excluded.is_empty()).then(|| json!(excluded)),
+        ),
+        ("from_date", from.map(|(raw, _)| json!(raw))),
+        ("to_date", to.map(|(raw, _)| json!(raw))),
+    ] {
+        if let Some(value) = value {
+            tool[key] = value;
+            active.push(key);
+        }
+    }
+    for key in ["enable_image_understanding", "enable_video_understanding"] {
+        if params.get(key).and_then(Value::as_bool) == Some(true) {
+            tool[key] = json!(true);
+        }
+    }
+    Ok((tool, active))
+}
+
+fn message_contents(data: &Value) -> impl Iterator<Item = &Value> {
+    data.get("output")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|item| item.get("type").and_then(Value::as_str) == Some("message"))
+        .filter_map(|item| item.get("content").and_then(Value::as_array))
+        .flatten()
+}
+
+fn response_text(data: &Value) -> String {
+    let text = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+    let output_text = text(data.get("output_text"));
+    if !output_text.is_empty() {
+        return output_text;
+    }
+    message_contents(data)
+        .filter(|content| {
+            matches!(
+                content.get("type").and_then(Value::as_str),
+                Some("output_text" | "text")
+            )
+        })
+        .map(|content| text(content.get("text")))
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn inline_citations(data: &Value) -> Vec<Value> {
+    message_contents(data)
+        .filter_map(|content| content.get("annotations").and_then(Value::as_array))
+        .flatten()
+        .filter(|annotation| annotation.get("type").and_then(Value::as_str) == Some("url_citation"))
+        .map(|annotation| {
+            let field = |key: &str| annotation.get(key).cloned().unwrap_or(Value::Null);
+            clean_value(&json!({
+                "url": annotation.get("url").cloned().unwrap_or(json!("")),
+                "title": annotation.get("title").cloned().unwrap_or(json!("")),
+                "start_index": field("start_index"),
+                "end_index": field("end_index"),
+            }))
+        })
+        .collect()
+}
+
+#[async_trait]
+impl ToolHandler for XSearchHandler {
+    async fn execute(&self, params: Value) -> Result<String, ToolError> {
+        let query = params
+            .get("query")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|query| !query.is_empty())
+            .ok_or_else(|| invalid("query is required for x_search"))?;
+        let credentials = self.credentials.as_ref().ok_or_else(|| {
+            ToolError::ExecutionFailed(
+                "No xAI credentials available. Run `hermes auth add xai-oauth` to sign in, \
+                 or set XAI_API_KEY."
+                    .into(),
+            )
+        })?;
+        let (tool, active_filters) = x_search_tool_def(&params)?;
+        if let Some(effort) = &self.settings.reasoning_effort {
+            if !X_SEARCH_REASONING_EFFORTS.contains(&effort.as_str()) {
+                return Err(invalid(format!(
+                    "x_search.reasoning_effort must be one of: {} (got {:?})",
+                    X_SEARCH_REASONING_EFFORTS.join(", "),
+                    clean(effort)
+                )));
+            }
+        }
+
+        let mut payload = json!({
+            "model": self.settings.model,
+            "input": [{"role": "user", "content": query}],
+            "tools": [tool],
+            "store": false,
+        });
+        if let Some(effort) = &self.settings.reasoning_effort {
+            payload["reasoning"] = json!({"effort": effort});
+        }
+        let text = self.post_with_retries(credentials, &payload).await?;
+        let data: Value = serde_json::from_str(&text).map_err(|err| {
+            ToolError::ExecutionFailed(format!("xAI x_search returned invalid JSON: {err}"))
+        })?;
+        let citations = clean_value(data.get("citations").unwrap_or(&json!([])));
+        let citations = citations.as_array().cloned().unwrap_or_default();
+        let inline = inline_citations(&data);
+        // xAI answers 200 from model knowledge when no post matches the
+        // filters; with no citation in either channel, say so.
+        let degraded = !active_filters.is_empty() && citations.is_empty() && inline.is_empty();
+        Ok(json!({
+            "success": true,
+            "provider": "xai",
+            "credential_source": credentials.source,
+            "tool": "x_search",
+            "model": self.settings.model,
+            "query": query,
+            "answer": capped(clean(&response_text(&data)), MAX_ANSWER_CHARS),
+            "citations": citations,
+            "inline_citations": inline,
+            "degraded": degraded,
+            "degraded_reason": degraded.then(|| format!(
+                "no citations returned despite filters: {}",
+                active_filters.join(", ")
+            )),
+        })
+        .to_string())
+    }
+
+    fn schema(&self) -> ToolSchema {
+        let mut props = IndexMap::new();
+        props.insert(
+            "query".into(),
+            json!({"type": "string", "description": "What to look up on X."}),
+        );
+        for (key, description) in [
+            (
+                "allowed_x_handles",
+                "Optional list of X handles to include exclusively (max 10).",
+            ),
+            (
+                "excluded_x_handles",
+                "Optional list of X handles to exclude (max 10).",
+            ),
+        ] {
+            props.insert(
+                key.into(),
+                json!({"type": "array", "items": {"type": "string"}, "description": description}),
+            );
+        }
+        for (key, description) in [
+            ("from_date", "Optional start date in YYYY-MM-DD format."),
+            ("to_date", "Optional end date in YYYY-MM-DD format."),
+        ] {
+            props.insert(
+                key.into(),
+                json!({"type": "string", "description": description}),
+            );
+        }
+        for (key, description) in [
+            (
+                "enable_image_understanding",
+                "Whether xAI should analyze images attached to matching X posts.",
+            ),
+            (
+                "enable_video_understanding",
+                "Whether xAI should analyze videos attached to matching X posts.",
+            ),
+        ] {
+            props.insert(
+                key.into(),
+                json!({"type": "boolean", "description": description, "default": false}),
+            );
+        }
+        tool_schema(
+            "x_search",
+            "Search X (Twitter) posts, profiles and threads via xAI's built-in X Search. \
+             Read-only discovery only: use this for current discussion, reactions, or claims \
+             on public X rather than general web pages. Do not use it to post, reply, like, DM, \
+             upload media, delete, or inspect the user's authenticated X account; those require \
+             a separate authenticated X API surface outside this tool. Available when xAI \
+             credentials are configured (SuperGrok OAuth or XAI_API_KEY).",
+            JsonSchema::object(props, vec!["query".into()]),
+        )
+    }
+}
+
 #[cfg(test)]
 #[path = "x_search_tests.rs"]
 mod tests;
