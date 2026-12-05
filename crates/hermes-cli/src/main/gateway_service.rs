@@ -1,4 +1,4 @@
-/// Config/state root shared by CLI, `hermes gateway`, cron, and `webhooks.json`.
+/// Config/state root shared by CLI, `reformed gateway`, cron, and `webhooks.json`.
 fn hermes_state_root(cli: &Cli) -> PathBuf {
     state_dir(cli.config_dir.as_deref().map(Path::new))
 }
@@ -125,7 +125,7 @@ fn looks_like_gateway_process(cmdline: &str) -> bool {
         "hermes_cli.main gateway",
         "hermes_cli/main.py gateway",
         "hermes gateway",
-        "hermes-agent-ultra gateway",
+        "reformed gateway",
         "hermes-gateway",
         "gateway/run.py",
     ];
@@ -225,7 +225,7 @@ fn gateway_pid_terminate(_pid: u32) -> std::io::Result<()> {
 
 #[cfg(target_os = "macos")]
 fn gateway_launchd_label() -> &'static str {
-    "com.hermes_agent_ultra.gateway"
+    "com.reformed_agent.gateway"
 }
 
 #[cfg(target_os = "macos")]

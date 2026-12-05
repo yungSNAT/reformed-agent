@@ -21,8 +21,8 @@ fn main() -> ExitCode {
         eprintln!("{refusal}");
         return ExitCode::FAILURE;
     }
-    // The agent's own resolution: HERMES_HOME, HERMES_AGENT_ULTRA_HOME, then
-    // ~/.hermes-agent-ultra.
+    // The agent's own resolution: HERMES_HOME, REFORMED_AGENT_HOME, then
+    // ~/.reformed-agent.
     let _lock = match instance::acquire(&hermes_config::hermes_home()) {
         Ok(lock) => lock,
         Err(err) => {

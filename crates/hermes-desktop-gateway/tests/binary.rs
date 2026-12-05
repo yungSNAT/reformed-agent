@@ -83,9 +83,17 @@ fn refuses_a_token_that_is_not_unicode() {
     assert!(stderr.contains("not valid Unicode"), "{stderr}");
 }
 
+/// The binary, serving the profile at `home`.
+fn serving(home: &tempfile::TempDir) -> Command {
+    let mut cmd = Command::new(BIN);
+    cmd.env("HERMES_HOME", home.path());
+    cmd
+}
+
 /// Starts the binary, returns the port from its first readiness line, then stops it.
 fn ready_port(token: Option<&str>) -> (u16, String) {
-    let mut cmd = Command::new(BIN);
+    let home = tempfile::tempdir().unwrap();
+    let mut cmd = serving(&home);
     cmd.args(["--port", "0"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -141,7 +149,8 @@ fn without_a_token_it_makes_one_and_prints_it_once() {
 /// while a keep-alive HTTP connection stays open.
 #[test]
 fn stops_when_its_launchers_stdin_pipe_closes() {
-    let mut child = Command::new(BIN)
+    let home = tempfile::tempdir().unwrap();
+    let mut child = serving(&home)
         .args(["--port", "0", "--exit-when-stdin-closes"])
         .env(TOKEN_ENV, "0123456789abcdef0123456789abcdef-given")
         .stdin(Stdio::piped())
@@ -188,7 +197,8 @@ fn stops_when_its_launchers_stdin_pipe_closes() {
 /// the gateway still exits 0 without leaving a listener behind.
 #[test]
 fn stops_cleanly_when_pipes_close_before_readiness() {
-    let mut child = Command::new(BIN)
+    let home = tempfile::tempdir().unwrap();
+    let mut child = serving(&home)
         .args(["--port", "0", "--exit-when-stdin-closes"])
         .env(TOKEN_ENV, "0123456789abcdef0123456789abcdef-given")
         .stdin(Stdio::piped())
@@ -209,7 +219,8 @@ fn stops_cleanly_when_pipes_close_before_readiness() {
 /// Without the flag a closed standard input (`nohup`, a service manager) changes nothing.
 #[test]
 fn keeps_serving_after_stdin_closes_without_the_flag() {
-    let mut child = Command::new(BIN)
+    let home = tempfile::tempdir().unwrap();
+    let mut child = serving(&home)
         .args(["--port", "0"])
         .env(TOKEN_ENV, "0123456789abcdef0123456789abcdef-given")
         .stdin(Stdio::null())
@@ -250,11 +261,118 @@ fn a_child_gateway_stops_cleanly_when_its_parents_pipe_closes() {
         .unwrap_or_else(|| panic!("first line: {first}"))
         .parse()
         .unwrap();
-    assert!(TcpStream::connect(("127.0.0.1", port)).is_ok());
+    // Binding the port precedes router setup. Start the shutdown check once
+    // the child can handle requests, as the parent-gateway test does.
+    let mut health =
+        TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_secs(10))
+            .unwrap();
+    health
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    health
+        .set_write_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    write!(
+        health,
+        "GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut response = String::new();
+    BufReader::new(health).read_line(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
     drop(child.stdin.take());
     let status = wait_exit(&mut child);
     assert!(
         status.is_some_and(|s| s.success()),
         "child gateway did not exit cleanly when stdin closed: {status:?}"
     );
+}
+
+/// Like the CLI, it serves no unchosen profile: with no home variable set and nothing
+/// configured in the default home (an upgraded install whose profile is still in its old
+/// home), it asks for a choice instead of serving an empty profile.
+#[test]
+fn an_unchosen_default_profile_is_refused_until_it_is_set_up() {
+    let user = tempfile::tempdir().unwrap();
+    let start = || {
+        Command::new(BIN)
+            .args(["--port", "0"])
+            .env(TOKEN_ENV, "0123456789abcdef0123456789abcdef-given")
+            .env("HOME", user.path())
+            .env("USERPROFILE", user.path())
+            .env_remove("HERMES_HOME")
+            .env_remove("REFORMED_AGENT_HOME")
+            .env_remove("HERMES_MANAGED_DIR")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let mut child = start();
+    let status = wait_exit(&mut child);
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert_eq!(status.and_then(|s| s.code()), Some(2), "{stderr}");
+    assert!(stderr.contains("Choose a profile"), "{stderr}");
+    assert!(
+        !user.path().join(".reformed-agent").exists(),
+        "nothing was written"
+    );
+
+    // Once the default profile is set up, it is served.
+    let own = user.path().join(".reformed-agent");
+    std::fs::create_dir(&own).unwrap();
+    std::fs::write(own.join("config.yaml"), "model:\n  default: m\n").unwrap();
+    let mut child = start();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let first = lines.next().unwrap().unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(first.starts_with("HERMES_BACKEND_READY port="), "{first}");
+}
+
+/// An install from before the rename keeps serving its existing home, with a notice.
+#[test]
+fn an_earlier_default_home_is_served_whilst_the_new_one_is_absent() {
+    let user = tempfile::tempdir().unwrap();
+    let earlier = user.path().join(".hermes-agent-ultra");
+    std::fs::create_dir(&earlier).unwrap();
+    std::fs::write(earlier.join("config.yaml"), "model:\n  default: m\n").unwrap();
+    let mut child = Command::new(BIN)
+        .args(["--port", "0"])
+        .env(TOKEN_ENV, "0123456789abcdef0123456789abcdef-given")
+        .env("HOME", user.path())
+        .env("USERPROFILE", user.path())
+        .env_remove("HERMES_HOME")
+        .env_remove("REFORMED_AGENT_HOME")
+        .env_remove("HERMES_MANAGED_DIR")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let first = BufReader::new(child.stdout.take().unwrap())
+        .lines()
+        .next()
+        .unwrap()
+        .unwrap();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert!(
+        first.starts_with("HERMES_BACKEND_READY port="),
+        "{first}\n{stderr}"
+    );
+    assert!(stderr.contains("Using your existing home"), "{stderr}");
+    assert!(!user.path().join(".reformed-agent").exists());
 }

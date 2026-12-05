@@ -55,7 +55,7 @@ fn query_is_local_slash_command_detects_prefixed_queries() {
 fn interactive_tty_error_is_actionable() {
     let msg = interactive_tty_error_message();
     assert!(msg.contains("requires a terminal"));
-    assert!(msg.contains("hermes-ultra setup"));
+    assert!(msg.contains("reformed setup"));
     assert!(msg.contains("chat --query"));
     assert!(msg.contains("doctor --deep --snapshot --bundle"));
 }
@@ -113,23 +113,21 @@ fn interactive_session_lock_guard_rejects_live_pid() {
 #[cfg(unix)]
 #[test]
 fn parse_pid_snapshot_line_parses_ppid_tty_and_command() {
-    let snap = parse_pid_snapshot_line("1 ?? /Users/sheawinkler/.cargo/bin/hermes-agent-ultra")
-        .expect("snapshot");
+    let snap = parse_pid_snapshot_line("1 ?? /home/a/.cargo/bin/reformed").expect("snapshot");
     assert_eq!(snap.ppid, 1);
     assert_eq!(snap.tty, "??");
-    assert!(snap.command.contains("hermes-agent-ultra"));
+    assert!(snap.command.ends_with("/reformed"));
 }
 
 #[cfg(unix)]
 #[test]
 fn looks_like_interactive_hermes_process_matches_cli_and_not_gateway() {
-    assert!(looks_like_interactive_hermes_process(
-        "/Users/sheawinkler/.cargo/bin/hermes-agent-ultra"
-    ));
-    assert!(looks_like_interactive_hermes_process("hermes-ultra"));
-    assert!(!looks_like_interactive_hermes_process(
-        "/Users/sheawinkler/.cargo/bin/hermes-gateway"
-    ));
+    assert!(looks_like_interactive_hermes_process("/home/a/.cargo/bin/reformed"));
+    assert!(looks_like_interactive_hermes_process("reformed chat"));
+    assert!(!looks_like_interactive_hermes_process("reformed gateway run"));
+    assert!(!looks_like_interactive_hermes_process("/home/a/.cargo/bin/hermes-gateway"));
+    assert!(!looks_like_interactive_hermes_process("vim /src/reformed/notes.md"));
+    assert!(!looks_like_interactive_hermes_process(""));
 }
 
 #[test]
@@ -141,6 +139,7 @@ fn looks_like_gateway_process_includes_gateway_script_pattern() {
         "python hermes_cli/main.py gateway run"
     ));
     assert!(looks_like_gateway_process("hermes gateway run"));
+    assert!(looks_like_gateway_process("/home/a/.cargo/bin/reformed gateway run"));
     assert!(looks_like_gateway_process(
         "hermes-gateway --config ~/.hermes"
     ));

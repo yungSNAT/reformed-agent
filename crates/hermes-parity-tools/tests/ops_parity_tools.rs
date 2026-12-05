@@ -1579,7 +1579,7 @@ fn ultra_feature_gate_uses_one_target_directory_and_stops_on_failure() {
         &mock_bin.join("cargo"),
         r#"#!/bin/sh
 set -eu
-printf '%s|%s\n' "$CARGO_TARGET_DIR" "$*" >> "$FIXTURE_CALLS"
+printf '%s|%s\n' "${CARGO_TARGET_DIR:-}" "$*" >> "$FIXTURE_CALLS"
 if [ -n "$FIXTURE_FAILURE" ] && [ "${4:-}" = "$FIXTURE_FAILURE" ]; then
     exit 7
 fi
@@ -1623,7 +1623,7 @@ fi
         let expected_target = if custom_target {
             target.to_str().unwrap()
         } else {
-            "/Volumes/wd_black/hermes-agent-ultra/target"
+            ""
         };
         let log = fs::read_to_string(calls).unwrap();
         let expected: Vec<_> = steps[..steps_run]

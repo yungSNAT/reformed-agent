@@ -394,16 +394,13 @@ fn status(name: &'static str, extra: &[&str], setup: fn(&Sandbox)) {
 
 fn status_logs(s: &Sandbox) {
     let out: String = (1..=40).map(|i| format!("out line {i}\n")).collect();
+    s.write("home/.reformed-agent/logs/elite-gate-launchd.out.log", &out);
     s.write(
-        "home/.hermes-agent-ultra/logs/elite-gate-launchd.out.log",
-        &out,
-    );
-    s.write(
-        "home/.hermes-agent-ultra/logs/elite-gate-launchd.err.log",
+        "home/.reformed-agent/logs/elite-gate-launchd.err.log",
         "e1\ne2\ne3",
     );
     s.write(
-        "home/.hermes-agent-ultra/logs/elite-gate/nightly-elite-gate-latest.json",
+        "home/.reformed-agent/logs/elite-gate/nightly-elite-gate-latest.json",
         "{\n  \"ok\": true\n}\n",
     );
 }
@@ -464,7 +461,7 @@ fn uninstall(name: &'static str, setup: fn(&Sandbox)) {
 fn uninstall_removes_the_plist() {
     uninstall("uninstall_present", |s| {
         s.write(
-            "home/Library/LaunchAgents/com.hermes_agent_ultra.nightly_elite_gate.plist",
+            "home/Library/LaunchAgents/com.reformed_agent.nightly_elite_gate.plist",
             "<plist/>\n",
         );
     });

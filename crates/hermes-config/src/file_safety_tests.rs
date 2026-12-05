@@ -158,6 +158,24 @@ fn a_missing_relative_path_is_allowed_through_the_default_home() {
 }
 
 #[test]
+fn a_different_active_profile_keeps_the_documented_sibling_store_private() {
+    let fx = fixture();
+    let sibling = fx.home.join(".reformed-agent-work");
+    std::fs::create_dir_all(sibling.join("mcp-tokens")).unwrap();
+    let guard = ReadSafetyGuard::for_installations(
+        &fx.outside,
+        crate::paths::protected_agent_homes(&fx.home),
+        cfg!(windows),
+        FOLD_CASE,
+        &mut DefaultInstallFs,
+    );
+    assert!(guard
+        .read_block_error(&sibling.join("mcp-tokens/fixture.json"))
+        .is_some());
+    assert!(guard.read_block_error(&sibling.join("notes.txt")).is_none());
+}
+
+#[test]
 fn refuses_this_forks_own_credential_stores() {
     let fx = fixture();
     for name in [

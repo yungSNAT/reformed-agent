@@ -460,7 +460,7 @@ impl VideoGenerateBackend for XaiVideoGenBackend {
     async fn generate_video(&self, request: VideoGenerateRequest) -> Result<String, ToolError> {
         let credentials = self.credentials.as_ref().ok_or_else(|| {
             ToolError::ExecutionFailed(
-                "No xAI credentials found. Sign in via `hermes auth add xai-oauth` or set XAI_API_KEY.".into(),
+                "No xAI credentials found. Sign in via `reformed auth add xai-oauth` or set XAI_API_KEY.".into(),
             )
         })?;
 
@@ -1062,7 +1062,7 @@ fn resolve_xai_video_credentials() -> Result<XaiVideoCredentials, ToolError> {
     }
 
     Err(ToolError::ExecutionFailed(
-        "No xAI credentials found. Sign in via `hermes auth add xai-oauth` or set XAI_API_KEY."
+        "No xAI credentials found. Sign in via `reformed auth add xai-oauth` or set XAI_API_KEY."
             .into(),
     ))
 }
@@ -1074,7 +1074,7 @@ fn auth_store_candidates() -> Vec<PathBuf> {
     }
     candidates.push(hermes_config::paths::auth_json_path());
     if let Some(home) = user_home_dir() {
-        candidates.push(home.join(".hermes-agent-ultra").join("auth.json"));
+        candidates.push(home.join(".reformed-agent").join("auth.json"));
         candidates.push(home.join(".hermes").join("auth.json"));
     }
 

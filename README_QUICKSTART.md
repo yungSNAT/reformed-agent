@@ -22,14 +22,15 @@ Homebrew (macOS and Linux):
 
 ```bash
 test -d "$(brew --repository local/reformed)/Formula" || brew tap-new --no-git local/reformed
-curl -fsSL https://github.com/yungSNAT/reformed-agent/releases/latest/download/hermes-agent-ultra.rb -o "$(brew --repository local/reformed)/Formula/hermes-agent-ultra.rb"
-brew install local/reformed/hermes-agent-ultra
+curl -fsSL https://github.com/yungSNAT/reformed-agent/releases/latest/download/reformed-agent.rb -o "$(brew --repository local/reformed)/Formula/reformed-agent.rb" ||
+  curl -fsSL https://raw.githubusercontent.com/yungSNAT/reformed-agent/main/packaging/homebrew/reformed-agent.rb -o "$(brew --repository local/reformed)/Formula/reformed-agent.rb"
+brew install local/reformed/reformed-agent
 ```
 
 From source:
 
 ```bash
-cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin hermes-agent-ultra --bin hermes-ultra
+cargo install --git https://github.com/yungSNAT/reformed-agent hermes-cli --locked --bin reformed
 hash -r
 ```
 
@@ -39,7 +40,7 @@ installed by upstream Hermes.
 ## 2) Run Setup Wizard
 
 ```bash
-hermes-ultra setup
+reformed setup
 ```
 
 Recommended wizard flow:
@@ -50,15 +51,15 @@ Recommended wizard flow:
 4. Pick model from the provider model list.
 5. Save config when prompted.
 
-Setup writes config under:
+Setup writes to the selected profile. With the renamed release's default profile the paths are:
 
-- `~/.hermes-agent-ultra/config.yaml`
-- `~/.hermes-agent-ultra/auth/`
+- `~/.reformed-agent/config.yaml`
+- `~/.reformed-agent/auth/`
 
 ## 3) Start Interactive Session
 
 ```bash
-hermes-ultra
+reformed
 ```
 
 Useful in-session commands:
@@ -72,31 +73,31 @@ Useful in-session commands:
 ## 4) Verify Runtime Health
 
 ```bash
-hermes-ultra doctor --deep --snapshot
+reformed doctor --deep --snapshot
 ```
 
 Optional support bundle:
 
 ```bash
-hermes-ultra doctor --deep --snapshot --bundle
+reformed doctor --deep --snapshot --bundle
 ```
 
 ## 5) Gateway Mode (Optional)
 
 Run the gateway in the foreground. Without chat platforms it serves only cron
-jobs and HTTP webhooks; `hermes-ultra gateway setup` enables platforms.
+jobs and HTTP webhooks; `reformed gateway setup` enables platforms.
 
 ```bash
-hermes-ultra gateway run
+reformed gateway run
 ```
 
 ## 6) Coming from Hermes Agent
 
-Preview what `hermes-ultra migrate` would move from `~/.hermes`, then apply it:
+Preview what `reformed migrate` would move from `~/.hermes`, then apply it:
 
 ```bash
-hermes-ultra migrate
-hermes-ultra migrate --apply
+reformed migrate
+reformed migrate --apply
 ```
 
 See [Migrating from Hermes](./README.md#migrating-from-hermes) for what moves

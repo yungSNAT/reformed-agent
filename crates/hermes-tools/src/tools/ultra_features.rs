@@ -731,7 +731,7 @@ async fn github_resource(kind: &str, spec: &str) -> Result<String, ToolError> {
     let url = format!("https://api.github.com/repos/{owner}/{repo}/{kind}/{number}");
     let mut req = reqwest::Client::new()
         .get(url)
-        .header("User-Agent", "hermes-agent-ultra");
+        .header("User-Agent", "reformed-agent");
     if let Ok(token) = std::env::var("GITHUB_TOKEN").or_else(|_| std::env::var("GH_TOKEN")) {
         if !token.trim().is_empty() {
             req = req.bearer_auth(token);
@@ -1370,7 +1370,7 @@ fn dap_initialize_packet() -> String {
         "seq":1,
         "type":"request",
         "command":"initialize",
-        "arguments":{"adapterID":"hermes-debug-probe","clientID":"hermes-agent-ultra","clientName":"Reformed Agent","linesStartAt1":true,"columnsStartAt1":true,"supportsVariableType":true,"supportsRunInTerminalRequest":false}
+        "arguments":{"adapterID":"hermes-debug-probe","clientID":"reformed-agent","clientName":"Reformed Agent","linesStartAt1":true,"columnsStartAt1":true,"supportsVariableType":true,"supportsRunInTerminalRequest":false}
     }).to_string();
     format!("Content-Length: {}\r\n\r\n{}", body.len(), body)
 }
@@ -3149,7 +3149,7 @@ mod tests {
             &[
                 ("HOME", Some(&home)),
                 ("HERMES_HOME", Some(&profile)),
-                ("HERMES_AGENT_ULTRA_HOME", None),
+                ("REFORMED_AGENT_HOME", None),
                 ("HERMES_WRITE_SAFE_ROOT", None),
             ],
             || {
@@ -3212,7 +3212,7 @@ mod tests {
             &[
                 ("HOME", Some(&home)),
                 ("HERMES_HOME", Some(&profile)),
-                ("HERMES_AGENT_ULTRA_HOME", None),
+                ("REFORMED_AGENT_HOME", None),
                 ("HERMES_WRITE_SAFE_ROOT", None),
             ],
             || {

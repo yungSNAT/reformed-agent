@@ -88,6 +88,7 @@ jobs:
       - name: Tests
         run: |
           cargo nextest run --locked --workspace --no-fail-fast
+          cargo test --locked -p hermes-cli --features legacy-cli --test legacy_wrapper --test gateway_lifecycle
           cargo test --workspace --locked --doc
       - name: Verify fork carry contracts
         run: cargo run --locked -q -p hermes-parity-tools -- check-fork-carry
