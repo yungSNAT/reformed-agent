@@ -1,6 +1,6 @@
-//! Slash commands and pasted text: `slash.exec`, `command.dispatch` and `paste.collapse`
-//! (upstream tui_gateway/methods_tools.py and methods_complete.py); the catalogue and its
-//! completion are in `catalog`.
+//! Slash commands and pasted text: `slash.exec`, `command.dispatch`, `skills.reload` and
+//! `paste.collapse` (upstream tui_gateway/methods_tools.py and methods_complete.py); the
+//! catalogue and its completion are in `catalog`.
 //!
 //! The CLI's own slash commands run against the interactive CLI and cannot be reached from
 //! here, so `slash.exec` answers a few itself and refuses the rest with 4018, which sends both
@@ -41,8 +41,16 @@ pub(super) const METHODS: &[(&str, Handler)] = &[
     ("command.dispatch", |r| {
         Box::pin(blocking(r, command_dispatch))
     }),
+    ("skills.reload", |r| Box::pin(blocking(r, skills_reload))),
     ("paste.collapse", |r| Box::pin(blocking(r, paste_collapse))),
 ];
+
+/// `skills.reload {}`: `{output}`, the installed skills now. Skills are read from disk whenever
+/// a name is resolved, so nothing is cached to clear; the terminal reads the catalogue after this.
+fn skills_reload(chat: &Chat, _: &Map<String, Value>) -> Result<Value, RpcError> {
+    let snapshot = installed_skill_slash_command_snapshot(&skill_config(chat));
+    Ok(json!({"output": render_skill_slash_command_snapshot(&snapshot)}))
+}
 
 /// Upstream's codes: an empty command or paste, and a command this backend cannot run.
 const EMPTY: i64 = 4004;

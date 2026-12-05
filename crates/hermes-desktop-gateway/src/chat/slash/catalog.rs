@@ -9,10 +9,11 @@
 //! command of that name, as it does when the command runs, and a skill the security check blocks
 //! is left out and named in `warning`. The terminal UI's own commands (`/help`, `/details` and the
 //! rest) are the client's to list. A client can supply its registry's `local_names` so a
-//! command it intercepts, or an alias that reaches one, is omitted. The terminal handles
-//! `/q` as quit. A direct gateway client can use it for queue when the name is free.
+//! command it intercepts is omitted. The terminal handles `/q` as quit. A direct gateway client
+//! can use it for queue when the name is free.
 //!
-//! Every name `command.dispatch` answers is in `canon`, skills included, listed or not: the
+//! Every name `command.dispatch` answers is in `canon` (a skill's slug written with underscores
+//! excepted), skills included, listed or not: the
 //! terminal UI sends a `canon` name as typed and expands a unique prefix of one, so a name left
 //! out could be taken for another command (`/ste` for `/steer`). An alias whose chain reaches a
 //! client's own command is listed, as dispatch answers it with that command's name. A quick
@@ -193,7 +194,7 @@ fn commands(chat: &Chat, params: &Map<String, Value>) -> Result<Found, RpcError>
         Some(Command {
             usage: name.clone(),
             name,
-            about: format!("Alias for /{target}"),
+            about: format!("Alias for /{}", one_line(target)),
             category: Some("Quick commands"),
             sub: &[],
         })
@@ -209,8 +210,8 @@ fn commands(chat: &Chat, params: &Map<String, Value>) -> Result<Found, RpcError>
     Ok((list, blocked, unlisted))
 }
 
-/// A skill's description as the terminal shows it: the first line, without control characters,
-/// at most 200 characters.
+/// A skill's description or an alias's target as the terminal shows it: the first line, without
+/// control characters, at most 200 characters.
 fn one_line(text: &str) -> String {
     let line = text.lines().next().unwrap_or_default();
     line.chars().filter(|c| !c.is_control()).take(200).collect()

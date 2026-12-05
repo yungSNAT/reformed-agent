@@ -12,7 +12,8 @@ export function createSlashHandler(ctx: SlashHandlerContext): (cmd: string) => b
   const { catalog } = ctx.local
   const { page, send, sys } = ctx.transcript
 
-  const handler = (cmd: string): boolean => {
+  // `viaAlias`: an alias's target runs only as a full name, as it did before the catalogue.
+  const handler = (cmd: string, viaAlias = false): boolean => {
     const flight = ++ctx.slashFlightRef.current
     const ui = getUiState()
     const sid = ui.sid
@@ -53,7 +54,7 @@ export function createSlashHandler(ctx: SlashHandlerContext): (cmd: string) => b
         if (gatewayCommandName(exact) !== needle) {
           return handler(`${exact}${argTail}`)
         }
-      } else {
+      } else if (!viaAlias) {
         // The gateway leaves this terminal's commands out of `canon`, so they join the test here.
         const local = localSlashNames.filter(name => `/${name}`.startsWith(needle))
 
@@ -109,7 +110,7 @@ export function createSlashHandler(ctx: SlashHandlerContext): (cmd: string) => b
             }
 
             if (d.type === 'alias') {
-              return handler(`/${d.target}${argTail}`)
+              return handler(`/${d.target}${argTail}`, true)
             }
 
             if (d.type === 'skill') {
