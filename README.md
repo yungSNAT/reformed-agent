@@ -48,6 +48,25 @@ brew install local/reformed/hermes-agent-ultra
 
 The repository copy of the formula is [`packaging/homebrew/hermes-agent.rb`](./packaging/homebrew/hermes-agent.rb).
 
+Debian, Ubuntu, Fedora and Rocky Linux (`x86_64`, `aarch64`): from the first release after
+v0.22.0, each release also carries a `.deb` and an `.rpm` per architecture, such as
+`hermes-linux-x86_64.deb` and `hermes-linux-aarch64.rpm`. They are not in v0.22.0. Each is listed in
+`SHA256SUMS` and signed and attested like the archives. Each installs `hermes-agent-ultra` to
+`/usr/bin` and, in the `.deb`, the `hermes-ultra` command as a link to it, with the licence
+files in `/usr/share/doc/hermes-agent-ultra`:
+
+```bash
+sudo dpkg -i hermes-linux-x86_64.deb     # Debian, Ubuntu (installs or upgrades)
+sudo rpm -U hermes-linux-x86_64.rpm      # Fedora, Rocky Linux, RHEL
+```
+
+The `x86_64` packages hold the static musl build, so they install on any glibc (tested on Debian 12 and 13,
+Rocky Linux 9, Fedora 42). The `aarch64` packages hold the glibc build, which needs glibc 2.39 or later
+(Ubuntu 24.04, Debian 13, Fedora 40, Rocky Linux 10), and declare it. Check the file against `SHA256SUMS` first, as for an archive. Remove it with
+`sudo dpkg --purge hermes-agent-ultra` or `sudo rpm -e hermes-agent-ultra`. The packages
+run no scripts. The `.rpm` does not add `hermes-ultra` (RPM metadata here has no links): run
+`hermes-agent-ultra`, or use the installer, which adds it.
+
 Before unpacking a release asset, both `install.sh` and [`scripts/install.ps1`](./scripts/install.ps1)
 verify it against the release's `SHA256SUMS` and, when `cosign` is on `PATH`, verify `SHA256SUMS`
 against its signature from this repository's release workflow for that tag. Releases after
@@ -242,6 +261,8 @@ What Reformed has against [OpenClaw v2026.11.4](https://github.com/openclaw/open
 Reformed Agent v0.22.0 had the smallest installed payload of the 4 Linux builds in the
 [28 November 2026 footprint benchmark](docs/installed-footprint-benchmark.md). Its 41.49 MiB
 executable was 18.1% smaller than the next smallest build.
+
+On 4 December 2026 its release download was 19,111,557 bytes against 110,172,279 for a comparable Rust rewrite, its installed size 43,238,136 against 266,899,713 bytes, and its gateway answered health in 0.0617 s warm against 0.1863 s, using 23,268 KiB against 41,876 KiB. See the [gateway comparison](docs/installed-footprint-benchmark.md#release-download-install-and-gateway-start-against-a-comparable-rust-rewrite) for the method and caveats.
 
 Measured on 13 November 2026 against Hermes Agent v0.23.1 and on 15 November 2026 against OpenClaw v2026.11.3.
 

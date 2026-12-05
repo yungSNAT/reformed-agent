@@ -54,6 +54,29 @@ jobs:
           cargo run --locked -q -p hermes-parity-tools -- generate-shared-diff-backlog --local-ref HEAD --no-fetch --upstream-branch parity-reference
           cargo run --locked -q -p hermes-parity-tools -- generate-upstream-patch-queue --local-ref HEAD --max-commits 0 --upstream-branch parity-reference --no-fetch
           cargo run --locked -q -p hermes-parity-tools -- generate-global-parity-proof
+      # Scans the tracked tree. Every run except one on the default branch reads the allow list
+      # from the default branch, so an entry and the file it allows cannot land together and
+      # a pull request cannot choose its own list by choosing its base.
+      - name: Rust-only gate
+        env:
+          DEFAULT: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ "$GITHUB_REF" = "refs/heads/$DEFAULT" ]; then
+            cargo run --locked -q -p hermes-parity-tools -- check-rust-only
+          else
+            git fetch --no-tags --depth=1 origin "+refs/heads/$DEFAULT:refs/remotes/origin/$DEFAULT"
+            cargo run --locked -q -p hermes-parity-tools -- check-rust-only --allow-from "origin/$DEFAULT"
+          fi
+      # The file is read from the tree, so a change to it can carry the edge it permits. Make that
+      # change loud on every run except one on the default branch.
+      - name: Crate layers
+        env:
+          DEFAULT: ${{ github.event.repository.default_branch }}
+        run: |
+          cargo run --locked -q -p hermes-parity-tools -- check-crate-layers
+          if [ "$GITHUB_REF" != "refs/heads/$DEFAULT" ] && ! git diff --quiet "origin/$DEFAULT" -- .github/crate-layers; then
+            echo "::warning file=.github/crate-layers::This change edits the crate layers: check each moved crate and exception."
+          fi
       - name: Format check
         run: cargo fmt --all --check
       - name: Clippy Warning Gate
@@ -147,11 +170,20 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The desktop app's start-up test draws one frame under Xvfb with Mesa's
+      # software drivers; every other test ignores the display.
+      - name: Install a virtual display
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends xvfb libegl1 libgl1-mesa-dri libxkbcommon-x11-0 mesa-vulkan-drivers
       - name: Run the tests with line coverage
         id: measure_coverage
         shell: bash
+        env:
+          # The desktop app's first-frame tests fail, not skip, without a display.
+          REFORMED_TEST_REQUIRE_DISPLAY: '1'
         run: |
-          cargo llvm-cov --locked --workspace --no-fail-fast --lcov --output-path coverage-rust.lcov \
+          xvfb-run -a cargo llvm-cov --locked --workspace --no-fail-fast --lcov --output-path coverage-rust.lcov \
             2>&1 | tee "$RUNNER_TEMP/reformed-coverage.log"
       - name: Identify invalid LLVM raw profiles
         if: ${{ failure() && steps.measure_coverage.outcome == 'failure' }}
@@ -366,12 +398,18 @@ jobs:
           REFORMED_TEST_REQUIRE_LIVE_REFUSING_MEMBER: '1'
         run: >-
           cargo llvm-cov --locked --no-fail-fast --remap-path-prefix --lcov --output-path coverage-rust-macos.lcov
-          -p hermes-environments -p hermes-mcp
+          -p hermes-environments -p hermes-mcp -p reformed-desktop -p hermes-upstream-sync
       - name: Native documentation tests
         if: ${{ !cancelled() && (steps.macos_coverage.outcome == 'success' || steps.macos_coverage.outcome == 'failure') }}
         env:
           REFORMED_TEST_REQUIRE_LIVE_REFUSING_MEMBER: '1'
         run: cargo test --locked --no-fail-fast --doc -p hermes-environments -p hermes-mcp
+      # The login keychain of a hosted runner is unlocked and the test binary made the item it
+      # reads, so no access dialog appears; the time limit ends the step if one ever does.
+      - name: Token store key in Keychain
+        if: ${{ !cancelled() }}
+        timeout-minutes: 5
+        run: cargo test --locked -p hermes-auth --test real_credential_store -- --ignored
       - name: Keep the macOS coverage reports
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -427,6 +465,51 @@ jobs:
           npm run build --prefix packages/hermes-ink
           npm test -- src/__tests__/gatewayClient.test.ts
 
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Drafts leave out the macOS leg, as for the macOS jobs above.
+        runner: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.draft && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      HERMES_HOME: ${{ github.workspace }}/../desktop-home
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install a virtual display
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends xvfb libegl1 libgl1-mesa-dri libxkbcommon-x11-0 mesa-vulkan-drivers
+      - name: Desktop app tests
+        env:
+          REFORMED_TEST_REQUIRE_DISPLAY: '1'
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}cargo test --locked -p reformed-desktop
+      - name: Desktop app clippy
+        run: cargo clippy --locked -p reformed-desktop --all-targets -- -D warnings
+      # Reports which graphics back end wgpu chose on this runner.
+      - name: First frame
+        timeout-minutes: 3
+        shell: bash
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}target/debug/reformed-desktop --exit-after-first-frame
+      # A report for now, not a gate; pushes to main only, as it costs minutes.
+      - name: Release binary size
+        if: runner.os == 'Linux' && github.ref == 'refs/heads/main'
+        run: |
+          cargo build --locked --release -p reformed-desktop
+          size=$(stat -c %s target/release/reformed-desktop)
+          echo "reformed-desktop release binary: $size bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+
   # Process trees, command lines, program lookup and file access lists differ
   # on Windows; the cross build above compiles for Windows but runs nothing
   # there.
@@ -457,11 +540,24 @@ jobs:
         run: >-
           cargo llvm-cov --locked --no-fail-fast --remap-path-prefix --lcov --output-path coverage-rust-windows.lcov
           -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py
+          -p reformed-desktop
       - name: Native documentation tests
         if: ${{ !cancelled() && (steps.windows_coverage.outcome == 'success' || steps.windows_coverage.outcome == 'failure') }}
         run: >-
           cargo test --locked --no-fail-fast --doc
           -p hermes-config -p hermes-core -p hermes-environments -p hermes-mcp -p hermes-parity-tools -p hermes-py
+      - name: Token store key in Credential Manager
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: cargo test --locked -p hermes-auth --test real_credential_store -- --ignored
+      # Without debug assertions the crate is built as a release build is, so the test sets no
+      # setting and fails if the shipped default is not the credential store.
+      - name: Token store key in Credential Manager by default
+        if: ${{ !cancelled() }}
+        timeout-minutes: 10
+        run: >-
+          cargo test --locked -p hermes-auth --test real_credential_store
+          --config profile.dev.package.hermes-auth.debug-assertions=false -- --ignored
       - name: Keep the Windows coverage report
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

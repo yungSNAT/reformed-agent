@@ -216,6 +216,67 @@ async fn send_file_and_image_url_fail_on_missing_file() {
 }
 
 #[tokio::test]
+async fn callback_media_failures_report_the_failing_stage() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let file = dir.path().join("wattle.pdf");
+    std::fs::write(&file, b"media fixture").expect("write fixture");
+
+    for (upload, send_attempts, expected) in [
+        (
+            ResponseTemplate::new(503).set_body_string("upload unavailable"),
+            0,
+            "WeCom callback upload error: upload unavailable",
+        ),
+        (
+            ResponseTemplate::new(200).set_body_string("invalid JSON"),
+            0,
+            "WeCom callback upload parse failed",
+        ),
+        (
+            ResponseTemplate::new(200).set_body_json(serde_json::json!({})),
+            0,
+            "No media_id in WeCom callback response",
+        ),
+        (
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({"media_id": "fixture-media"})),
+            1,
+            "WeCom callback media send error: delivery unavailable",
+        ),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/media/upload"))
+            .and(query_param("access_token", "cached-token"))
+            .respond_with(upload)
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(path("/message/send"))
+            .respond_with(ResponseTemplate::new(503).set_body_string("delivery unavailable"))
+            .expect(send_attempts)
+            .mount(&server)
+            .await;
+        let mut adapter = adapter_with_cached_token().await;
+        adapter.api_base = server.uri();
+        adapter.client = Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .expect("loopback client");
+
+        let error = err_text(
+            adapter
+                .send_file("ww_test:alice", file.to_str().expect("path"), None)
+                .await,
+        );
+        assert!(error.contains(expected), "{error}");
+        assert!(!error.contains("cached-token"), "{error}");
+        server.verify().await;
+    }
+}
+
+#[tokio::test]
 async fn edit_message_is_noop() {
     let adapter = adapter_with_cached_token().await;
     assert!(adapter.edit_message("c", "m", "t").await.is_ok());
@@ -235,6 +296,59 @@ async fn start_and_stop_toggle_running() {
     adapter.stop().await.expect("stop");
     assert!(!adapter.is_running());
     assert!(adapter.shutdown_tx.read().await.is_none());
+}
+
+#[tokio::test]
+async fn started_callback_listener_delivers_signed_message_once_and_stops() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let app = make_app("receipt-app", "ww_test", 1);
+    let xml = concat!(
+        "<xml><FromUserName>fixture-sender</FromUserName><MsgType>text</MsgType>",
+        "<Content>Filing receipt ready</Content><MsgId>fixture-receipt</MsgId></xml>",
+    );
+    let request = post_request(&app, 1, xml);
+    let adapter = WeComCallbackAdapter::new(make_config("127.0.0.1", addr.port(), vec![app]))
+        .expect("adapter");
+    let (tx, mut rx) = mpsc::channel(2);
+    adapter.set_inbound_sender(tx).await;
+    let task = adapter
+        .spawn_listener(std::future::ready(Ok(listener)))
+        .await;
+    let started = adapter.is_running() && adapter.shutdown_tx.read().await.is_some();
+    let replies = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut replies = Vec::with_capacity(2);
+        for _ in 0..2 {
+            let mut client = TcpStream::connect(addr).await?;
+            client.write_all(&request).await?;
+            client.shutdown().await?;
+            let mut reply = String::new();
+            client.read_to_string(&mut reply).await?;
+            replies.push(reply);
+        }
+        Ok::<_, std::io::Error>(replies)
+    })
+    .await;
+    adapter.stop().await.expect("stop");
+    tokio::time::timeout(Duration::from_secs(10), task)
+        .await
+        .expect("the stopped adapter closes its listener")
+        .expect("listener task");
+    assert!(started);
+    assert!(!adapter.is_running());
+    assert!(adapter.shutdown_tx.read().await.is_none());
+    for reply in replies.expect("complete both callback requests").unwrap() {
+        assert!(reply.starts_with("HTTP/1.1 200 OK"), "{reply}");
+        assert!(reply.ends_with("success"), "{reply}");
+    }
+    let message = rx.try_recv().expect("one callback is dispatched");
+    assert_eq!(message.platform, "wecom_callback");
+    assert_eq!(message.chat_id, "ww_test:fixture-sender");
+    assert_eq!(message.user_id, "fixture-sender");
+    assert_eq!(message.message_id.as_deref(), Some("fixture-receipt"));
+    assert_eq!(message.text, "Filing receipt ready");
+    assert_eq!(rx.try_recv().unwrap_err(), mpsc::error::TryRecvError::Empty);
 }
 
 #[tokio::test]

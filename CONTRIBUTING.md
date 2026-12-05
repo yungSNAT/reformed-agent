@@ -19,6 +19,8 @@ hermes --version
 hermes doctor --deep --snapshot
 ```
 
+A debug build (`cargo build`, `cargo run`, `cargo test`) keeps the OAuth token store's sealing key in `tokens.key` beside the store unless `HERMES_TOKEN_STORE_CREDENTIAL_STORE=on`, so tests never write to your credential store. A release build (the `cargo install` above) follows the platform default and keeps the key in Credential Manager on Windows. Using both on one Windows home moves the key between the two places each time you switch builds, and the store keeps opening; set the setting to `on` for the debug build to share the credential store instead.
+
 ## Development Workflow
 
 - Branch from `main` and open a pull request for repository changes.
@@ -63,6 +65,20 @@ If your change touches parity governance artifacts, regenerate and commit the af
 
 For upstream parity ports, inspect the upstream source first, then implement the Rust equivalent in the relevant crate. Add or update tests and fixtures when behavior is comparable. Keep intentional divergence documented through the parity queue and surface-coverage allowlists rather than hiding it in code comments.
 
+## Rust-only policy
+
+The `Rust-only gate` step of the `test` job scans every file tracked at the head of a pull request, on pushes to `main` and on manual runs, and fails when the tree holds another language's source. It protects pull requests into branches that already hold `.github/rust-only-allow`; the change that introduced the list was judged by its own copy. It fails for each file that is a manifest or lockfile of another ecosystem (such as `package.json`, `pyproject.toml`, `requirements*.txt`, `go.mod` or `.gitmodules`), has a source extension of another language (`py`, `ts`, `sh` and so on, matched in any case, including a wrapped name such as `tool.py.in`), or starts with a `#!` line, whatever the interpreter. A `#![` attribute at the top of a Rust file does not count. Because it scans the tree, an edit, a rename or a file the change never touched fails like a new one. Any error (no `git`, an unreadable file, a path that is not UTF-8, a malformed allow list) also fails the gate, as does a submodule (a gitlink).
+
+To resolve a failure, port the file to Rust. If it cannot be ported yet, list it in `.github/rust-only-allow`: one entry per line, either an exact repository path or a directory prefix ending in `/`. There are no wildcards, and a `#` starts a comment only at the start of a line. The gate reads that file from the default branch, so an entry added in a pull request does not cover the file it was added for. To allow a new file, add the entry in one pull request and land it, then add the file in the next. An entry that covers no file yet is reported as a note and does not fail the gate. An entry fails only when the change removes the last file it covered, so remove the entry in the pull request that ports or deletes that file. Removing or narrowing an entry takes effect in the same pull request, and each added entry is reported as a notice.
+
+The gate does not look inside files for other languages, and it does not treat HTML, CSS, SQL or data files as source. The extension, name and manifest lists are fixed tables in `crates/hermes-parity-tools/src/rust_only_gate.rs`. It cannot stop a pull request that changes the workflow or the tool itself. Run it locally (it reads the index and the working files) with `cargo run -q -p hermes-parity-tools -- check-rust-only`, adding `--allow-from origin/main` to read the allow list from `main` as a pull request run does.
+
 ## Release Contributions
 
 Release PRs should update release notes under `docs/releases/`, keep `Cargo.toml` workspace version accurate, pass the checks above, and tag only from a clean `main` after CI passes.
+
+## Crate layers
+
+`.github/crate-layers` lists the workspace crates in layers, from the foundation (`hermes-core`) up to the programs, and the `Crate layers` step of the `test` job fails when a crate depends on one in the same or a higher layer (normal and build dependencies; dev-dependencies are only noted). The layers keep low-level crates free of the agent, gateway and CLI code, and keep the direction of dependencies a decision: Cargo refuses a cycle, but not a crate reaching sideways or up. The step also fails on a normal or build dependency on a path crate that is not a workspace member, since its own dependencies are not checked.
+
+To add a crate, list it in the lowest layer above all its dependencies; the step also fails on a workspace crate the file does not list and on a listed crate that no longer exists. If a dependency really must point up or sideways, prefer moving a crate. Otherwise add `allow <crate> -> <dependency> # reason` to the file, which needs the owner's review; an exception that matches no dependency fails, so remove it when the dependency goes. Run it locally with `cargo run -q -p hermes-parity-tools -- check-crate-layers`.

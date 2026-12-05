@@ -114,17 +114,22 @@ pub async fn connect(addr: SocketAddr) -> Client {
         .await
         .unwrap();
     let mut client = Client { socket };
-    assert_eq!(client.next_json().await["params"]["type"], "gateway.ready");
+    assert_eq!(
+        client.next_json("gateway.ready").await["params"]["type"],
+        "gateway.ready"
+    );
     client
 }
 
 impl Client {
-    pub async fn next_json(&mut self) -> Value {
+    async fn next_json(&mut self, waiting_for: &str) -> Value {
         loop {
             let frame = tokio::time::timeout(Duration::from_secs(20), self.socket.next())
                 .await
-                .expect("no frame within 20 seconds")
-                .expect("socket closed");
+                .unwrap_or_else(|_| {
+                    panic!("no frame within 20 seconds while waiting for {waiting_for}")
+                })
+                .unwrap_or_else(|| panic!("socket closed while waiting for {waiting_for}"));
             match frame.unwrap() {
                 Message::Text(text) => return serde_json::from_str(&text).unwrap(),
                 Message::Ping(_) | Message::Pong(_) => continue,
@@ -141,7 +146,7 @@ impl Client {
             .await
             .unwrap();
         loop {
-            let frame = self.next_json().await;
+            let frame = self.next_json(method).await;
             if frame["method"] != "event" {
                 assert_eq!(frame["id"], id, "{frame}");
                 return frame;
@@ -168,10 +173,12 @@ impl Client {
             .send(Message::text(request.to_string()))
             .await
             .unwrap();
+        let mut waiting_for = "prompt.submit reply";
         loop {
-            let frame = self.next_json().await;
+            let frame = self.next_json(waiting_for).await;
             if frame["id"] == 2 {
                 assert!(frame.get("error").is_none(), "{frame}");
+                waiting_for = "message.complete";
             }
             if frame["params"]["type"] == "message.complete" {
                 assert_eq!(frame["params"]["session_id"], session);
@@ -225,6 +232,16 @@ pub async fn start_providers(
 /// `config_yaml` (each `BASE_URL` in it the scripted model's) and whose `.env` is `env` (each
 /// `MODEL_URL` in it the same): `load_config` sets the process environment.
 pub async fn start_home(config_yaml: &str, env: &str) -> (tempfile::TempDir, Client, Seen) {
+    start_home_as(config_yaml, env, false).await
+}
+
+/// [`start_home`], for a gateway that is its client's private child when `private_launch`:
+/// its loopback token connection then holds the host-read capability.
+pub async fn start_home_as(
+    config_yaml: &str,
+    env: &str,
+    private_launch: bool,
+) -> (tempfile::TempDir, Client, Seen) {
     let (model_addr, seen) = model_server().await;
     let home = tempfile::tempdir().unwrap();
     let url = format!("http://{model_addr}/v1");
@@ -234,10 +251,14 @@ pub async fn start_home(config_yaml: &str, env: &str) -> (tempfile::TempDir, Cli
     let config = hermes_config::load_config(home.path().to_str()).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    let mut chat = hermes_desktop_gateway::Chat::new(config);
+    if private_launch {
+        chat = chat.with_private_launch();
+    }
     tokio::spawn(hermes_desktop_gateway::serve(
         listener,
         TOKEN.to_string(),
-        hermes_desktop_gateway::Chat::new(config),
+        chat,
     ));
     (home, connect(addr).await, seen)
 }
