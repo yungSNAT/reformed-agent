@@ -12,17 +12,26 @@
 //! Where the port differs from the script:
 //!
 //! - Where the script raised and stopped the worker with the row left
-//!   `processing` for good, the port records an outcome. A sync run past
-//!   its timeout, sync output that is not UTF-8, and a report that cannot
-//!   be read or is not UTF-8 or a check error (a `git`, `gh` or `cargo` run
-//!   past its timeout, output that is not UTF-8, a file not written) after a
-//!   sync that failed, are each a failed attempt, retried and then `dead` as
-//!   a failing sync is; the attempt's error is the row's `last_error`. After
-//!   a sync that finished (exit 0, or a `conflict` or `risk_blocked`
-//!   report), the same errors end the row with the sync's own status (`done`
-//!   for exit 0) and `<outcome>; check_error=<error>` as its note, so the
-//!   sync, which opens a branch and a PR or issue on each run, never runs
-//!   twice for one delivery.
+//!   `processing` for good, the port records an outcome. Whether the sync
+//!   finished is fixed once its exit status is known: exit 0, or a
+//!   `conflict` or `risk_blocked` report. A finished sync ends the row with
+//!   its own status (`done` for exit 0) whatever fails after it (its output
+//!   cannot be decoded or collected, its report cannot be read, a check
+//!   fails, the hook fails), so the sync, which opens a branch and a PR or
+//!   issue on each run, never runs twice for one delivery; a report or
+//!   check error is added to the note as `check_error=<error>`. After exit
+//!   0 the checks run even when the report cannot be read, with the outcome
+//!   `unknown`. A sync that did not finish (not started, killed at its
+//!   timeout, any other exit, or a report that cannot be read after a
+//!   non-zero exit), or a check error after it, is a failed attempt,
+//!   retried and then `dead`; the attempt's error is the row's
+//!   `last_error`.
+//! - The sync's output is decoded lossily (an invalid byte becomes
+//!   U+FFFD), where the script raised. A failed sync's `last_error` is the
+//!   last 1,000 characters of its own output (stdout, a newline, stderr)
+//!   once control characters other than newline and tab are removed; the
+//!   script kept them. That text is whatever the sync printed, paths
+//!   included.
 //! - A row whose delivery id is not a safe file name is `dead` before any
 //!   command runs, and the hook does not run for it, where the script ran
 //!   the sync and then joined the id into a report path.
@@ -32,6 +41,13 @@
 //!   script would have run is `dead` here.
 //! - The assist hook past its 120 s limit has its whole process group
 //!   killed, where the script killed only `bash`.
+//! - The sync runs with empty standard input and past its timeout has its
+//!   whole process group killed, where the script's child inherited
+//!   standard input and only it was killed. A report whose modification
+//!   time cannot be read is passed over when the newest is sought, where
+//!   the script raised. A row made `dead` when claimed runs no hook.
+//!   `run_worker` can return at the first empty poll (for tests). The
+//!   upkeep check's own differences are in `upkeep.rs`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -40,7 +56,7 @@ use std::time::Duration;
 
 use hermes_py::{path_str, str_of, strip, Py};
 
-use crate::command::{run, run_with_env, Tools};
+use crate::command::{newlines, run_ended, run_with_env, Tools, WorkerError};
 use crate::drift::{maybe_check_cli_surface_drift, truthy, DriftCheck};
 use crate::event::{valid_delivery_id, SyncEvent};
 use crate::git::git_ref_exists;
@@ -79,6 +95,8 @@ pub struct WorkerConfig {
     pub sync: SyncOptions,
     /// Trimmed; `None` when empty.
     pub assist_cmd: Option<String>,
+    /// How long the assist hook may run: [`HOOK_TIMEOUT`].
+    pub hook_timeout: Duration,
     pub parity_drift_enabled: bool,
     pub parity_upstream_ref: String,
     pub parity_parent_issue: i64,
@@ -105,11 +123,17 @@ const LINE_BREAKS: [char; 10] = [
     '\n', '\r', '\x0b', '\x0c', '\x1c', '\x1d', '\x1e', '\u{85}', '\u{2028}', '\u{2029}',
 ];
 
-/// What one sync run returned.
+/// A sync whose exit status is known.
 struct SyncRun {
     code: i32,
     output: String,
     report_path: String,
+    /// The report's outcome, or why it could not be read.
+    outcome: Result<String, String>,
+    /// The row's status when the sync finished: `done` after exit 0, else
+    /// a `conflict` or `risk_blocked` report's. Set from the exit status
+    /// and the report alone, before any later step, and never undone.
+    finished: Option<String>,
 }
 
 /// The `sync-upstream.sh` command line, after `bash`.
@@ -196,8 +220,11 @@ fn newest_report(report_dir: &str) -> String {
     newest.map_or_else(String::new, |(_, path)| path_str(&path))
 }
 
-/// `run_sync_for_event`: the exit code, stdout and stderr joined by a
-/// newline, and the report the run named (else the newest one).
+/// `run_sync_for_event`: the exit code, stdout and stderr decoded lossily
+/// and joined by a newline (a stream that could not be read gives its
+/// error instead), the report the run named (else the newest one), its
+/// outcome and whether the sync finished. `Err` only when the exit status
+/// is not known: not started, killed at its timeout, or not waited for.
 fn run_sync(
     tools: &Tools,
     root: &Path,
@@ -215,8 +242,11 @@ fn run_sync(
         ),
     );
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let out = run(&tools.bash, &args, root, options.timeout).map_err(|e| e.to_string())?;
-    let output = format!("{}\n{}", out.stdout, out.stderr);
+    let lossy = |bytes: Vec<u8>| Some(newlines(&String::from_utf8_lossy(&bytes)));
+    let out = run_ended(&tools.bash, &args, root, options.timeout, &[], lossy)
+        .map_err(|e| e.to_string())?;
+    let text = |stream: Result<String, WorkerError>| stream.unwrap_or_else(|e| e.to_string());
+    let output = format!("{}\n{}", text(out.stdout), text(out.stderr));
     let named = output
         .split(LINE_BREAKS)
         .map(strip)
@@ -227,15 +257,25 @@ fn run_sync(
     let report_path = named
         .filter(|path| !path.is_empty())
         .unwrap_or_else(|| newest_report(report_dir));
+    let outcome = report_status(&report_path);
+    let finished = match &outcome {
+        _ if out.code == 0 => Some("done".to_string()),
+        Ok(outcome) if outcome == "conflict" || outcome == "risk_blocked" => Some(outcome.clone()),
+        _ => None,
+    };
     Ok(SyncRun {
         code: out.code,
         output,
         report_path,
+        outcome,
+        finished,
     })
 }
 
 /// `maybe_run_assist_hook`: `bash -lc <hook>` with the event in its
-/// environment; a failure is logged, as the script logged it.
+/// environment. A hook that cannot start, runs past its limit or prints
+/// output that is not UTF-8 is logged, as the script logged an exception;
+/// its exit code is not checked, as the script's `check=False`.
 fn run_assist_hook(
     tools: &Tools,
     config: &WorkerConfig,
@@ -258,7 +298,7 @@ fn run_assist_hook(
         &tools.bash,
         &["-lc", hook],
         &config.repo_root,
-        HOOK_TIMEOUT,
+        config.hook_timeout,
         &envs,
     );
     if let Err(error) = ran {
@@ -266,11 +306,14 @@ fn run_assist_hook(
     }
 }
 
-/// The last `n` characters of `text`.
+/// The last `n` characters of `text` once control characters other than
+/// newline and tab are removed.
 fn tail(text: &str, n: usize) -> String {
-    text.chars()
-        .skip(text.chars().count().saturating_sub(n))
-        .collect()
+    let kept: Vec<char> = text
+        .chars()
+        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+        .collect();
+    kept[kept.len().saturating_sub(n)..].iter().collect()
 }
 
 /// `detected` when the check's result has drift, else `none`.
@@ -293,9 +336,9 @@ fn state_path(config: &WorkerConfig, report_dir: &str) -> String {
 
 /// One attempt: `Ok((status, note))` when it ends the row, `Err(error)`
 /// when it failed. `report` is set as soon as the sync names one. A sync
-/// that finished (exit 0, or a `conflict` or `risk_blocked` report) is
-/// never run again: a check that fails after it ends the row with the
-/// sync's own status and the error in the note.
+/// that finished ends the row with its own status whatever fails after
+/// it: a report that cannot be read or a check that fails is added to the
+/// note as `check_error=`, so the sync never runs twice for one delivery.
 fn attempt(
     tools: &Tools,
     config: &WorkerConfig,
@@ -306,39 +349,48 @@ fn attempt(
     let report_dir = path_str(&root.join(".sync-reports"));
     let sync = run_sync(tools, root, &report_dir, event, &config.sync)?;
     report.clone_from(&sync.report_path);
-    let mut outcome = "unknown".to_string();
-    match checks(tools, config, event, &sync, &report_dir, &mut outcome) {
-        Err(error) if sync.code == 0 || outcome == "risk_blocked" || outcome == "conflict" => {
-            log(
-                Level::Error,
-                &format!(
-                    "check failed after the sync for delivery={}: {error}",
-                    event.delivery_id
-                ),
-            );
-            let status = if sync.code == 0 { "done" } else { &outcome };
-            Ok((
-                status.to_string(),
-                format!("{outcome}; check_error={error}"),
-            ))
+    let checked = checks(tools, config, event, &sync, &report_dir);
+    let Some(status) = sync.finished else {
+        return checked;
+    };
+    let (note, check_error) = match checked {
+        Ok((_, note)) => (note, None),
+        Err(error) => {
+            let outcome = sync.outcome.clone().unwrap_or_else(|_| "unknown".into());
+            (outcome, Some(error))
         }
-        ended => ended,
+    };
+    let errors: Vec<String> = sync.outcome.err().into_iter().chain(check_error).collect();
+    if errors.is_empty() {
+        return Ok((status, note));
     }
+    let error = errors.join("; ");
+    log(
+        Level::Error,
+        &format!(
+            "failed after the sync finished for delivery={}: {error}",
+            event.delivery_id
+        ),
+    );
+    Ok((status, format!("{note}; check_error={error}")))
 }
 
-/// The report's outcome, into `outcome`, then the checks that follow the
-/// sync and the row's status and note.
+/// The checks that follow the sync, then the row's status and note. After
+/// exit 0 they run even when the report cannot be read, with the outcome
+/// `unknown`.
 fn checks(
     tools: &Tools,
     config: &WorkerConfig,
     event: &SyncEvent,
     sync: &SyncRun,
     report_dir: &str,
-    outcome: &mut String,
 ) -> Result<(String, String), String> {
     let root = config.repo_root.as_path();
-    *outcome = report_status(&sync.report_path)?;
-    let outcome = outcome.clone();
+    let outcome = match &sync.outcome {
+        Ok(outcome) => outcome.clone(),
+        Err(_) if sync.code == 0 => "unknown".to_string(),
+        Err(error) => return Err(error.clone()),
+    };
     let text = |error: crate::command::WorkerError| error.to_string();
     let state = state_path(config, report_dir);
     let upkeep = UpkeepCheck {
@@ -407,8 +459,9 @@ fn checks(
     Err(tail(&sync.output, 1000))
 }
 
-/// Runs one claimed row and records its outcome, so the row never stays
-/// `processing` unless the queue itself cannot be written.
+/// Runs one claimed row and records its outcome. As in the script, the row
+/// stays `processing` if the worker is killed before that write or the
+/// write fails, and a kill after it loses the hook.
 pub fn process(
     tools: &Tools,
     config: &WorkerConfig,

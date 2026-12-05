@@ -422,9 +422,8 @@ fn writes_stay_in_the_report_folder() {
     let not_a_folder = work.bin().join("git");
     let error = drift(&work.tools, root.path(), &not_a_folder, &spec).unwrap_err();
     assert!(matches!(error, WorkerError::Write { .. }), "{error}");
-    let path = not_a_folder.join("cli-surface-drift-d-2.json");
-    let message = format!("{}: not written: ", path.display());
-    assert!(error.to_string().starts_with(&message), "{error}");
+    let message = "cli-surface-drift-d-2.json: not written: ";
+    assert!(error.to_string().starts_with(message), "{error}");
     assert_eq!(tree(work.dir.path()), before);
 
     drift(&work.tools, root.path(), &work.reports(), &spec).unwrap();

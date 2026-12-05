@@ -7,9 +7,12 @@ as gen_worker_git.py builds it. The settings are the `worker` flags as
 argparse names them: the inputs' `base`, then the case's `settings`; summary
 publishing is off, as the port has none yet. A fake `bash` comes first on
 PATH with the logging `git`, the fake `gh` and the fake `cargo`: its nth sync
-run writes `bash-<n>-report` into the report folder (and names it when
-`named`), prints `stdout` and `stderr` and exits with `code`; an assist hook
-run logs the 6 variables the hook is given. A case records the rows after
+run dates the reports already there to 2000, writes `bash-<n>-report` into
+the report folder (and names it when `named`), prints `stdout` and `stderr`
+and exits with `code` (the Rust tests also use `hang`, `hold`, which exits 0
+with its output still held open, and `signal`); an assist hook run logs the
+6 variables the hook is given (and for the Rust tests hangs or fails when
+the hook is `hang` or `bad`). A case records the rows after
 the run (or that the script raised, leaving them as they were), and every
 command run. A case where the script raised gives, under `port`, the rows
 the port must leave instead: each such row is a deliberate difference.
@@ -45,16 +48,21 @@ BASH = base._LOG + (
     '  printf \'%s\\0\' 6 hook "$(pwd -P)" "$UPSTREAM_SYNC_DELIVERY_ID" "$UPSTREAM_SYNC_REPOSITORY" '
     '"$UPSTREAM_SYNC_REF" "$UPSTREAM_SYNC_AFTER_SHA" "$UPSTREAM_SYNC_OUTCOME" '
     '"$UPSTREAM_SYNC_REPORT_PATH" >> "$d/log"\n'
+    '  case "$2" in hang) exec sleep 30;; bad) printf \'\\377\\n\'; exit 1;; esac\n'
     '  exit 0\nfi\n'
     'n=$(($(cat "$d/b" 2>/dev/null || echo 0) + 1))\necho $n > "$d/b"\n'
     'r=; p=; for a; do [ "$p" = --report-dir ] && r=$a; p=$a; done\n'
     'if [ -f "$d/bash-$n-report" ]; then\n'
-    '  mkdir -p "$r"; cp "$d/bash-$n-report" "$r/upstream-sync-$n.txt"\n'
+    '  mkdir -p "$r"; touch -c -t 200001010000 "$r"/upstream-sync-*.txt\n'
+    '  cp "$d/bash-$n-report" "$r/upstream-sync-$n.txt"\n'
     '  if [ -f "$d/bash-$n-named" ]; then echo "[sync-upstream] Report: $r/upstream-sync-$n.txt"; fi\n'
     'fi\n'
     'cat "$d/bash-$n-out" 2>/dev/null\ncat "$d/bash-$n-err" >&2 2>/dev/null\n'
     'code=0\n{ read -r code < "$d/bash-$n-code"; } 2>/dev/null\n'
-    '[ "$code" = hang ] && exec sleep 30\nexit "$code"\n'
+    '[ "$code" = hang ] && exec sleep 30\n'
+    '[ "$code" = hold ] && { sleep 30 & exit 0; }\n'
+    '[ "$code" = signal ] && kill -KILL $$\n'
+    'exit "$code"\n'
 )
 
 
