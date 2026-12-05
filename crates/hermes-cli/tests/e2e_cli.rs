@@ -1336,7 +1336,7 @@ fn e2e_cli_query_file_dispatches_and_reports_input_errors() {
     let prompt = dir.path().join("my prompt.txt");
     fs::write(&prompt, b"\xef\xbb\xbf/help\r\n").unwrap();
     let command = || {
-        let mut cmd = Command::cargo_bin("hermes").expect("hermes binary");
+        let mut cmd = Command::cargo_bin("reformed").expect("reformed binary");
         cmd.current_dir(dir.path())
             .env("HERMES_HOME", dir.path())
             .arg("chat");
