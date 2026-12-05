@@ -26,11 +26,16 @@ pub fn advice(verb: &str, flag: &str, name: &str, folder: &Path) -> String {
 }
 
 /// `text` as it can be printed: control characters, an escape sequence's
-/// first byte among them, shown as escapes.
+/// first byte among them, and the bidirectional controls that reorder text
+/// around them, shown as escapes.
 pub fn shown(text: &str) -> String {
     text.chars()
         .map(|c| {
-            if c.is_control() {
+            let bidirectional = matches!(
+                c,
+                '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+            );
+            if c.is_control() || bidirectional {
                 c.escape_default().to_string()
             } else {
                 c.to_string()

@@ -208,17 +208,17 @@ fn a_moved_plugin_stays_changed_and_its_old_folder_is_missing() {
     assert_eq!(load(&home).unwrap().plugins.len(), 1);
 
     // `forget` drops only the record of a plugin whose folder is gone.
-    assert_eq!(forget(&home, &root, "notes"), Ok(0));
+    assert_eq!(forget(&home, &root, "notes", None), Ok(0));
     fs::remove_dir_all(&moved).unwrap();
-    assert_eq!(forget(&home, &root, "NOTES"), Ok(1));
+    assert_eq!(forget(&home, &root, "NOTES", None), Ok(1));
     assert!(load(&home).unwrap().plugins.is_empty());
     fs::write(record_path(&home), "{").unwrap();
-    assert!(forget(&home, &root, "notes")
+    assert!(forget(&home, &root, "notes", None)
         .unwrap_err()
         .contains("move the file aside"));
     // Without a record there is nothing to forget, and nothing is written.
     let fresh = tmp.path().join("fresh");
-    assert_eq!(forget(&fresh, &root, "notes"), Ok(0));
+    assert_eq!(forget(&fresh, &root, "notes", None), Ok(0));
     assert!(!fresh.exists());
 }
 
@@ -301,10 +301,7 @@ fn a_recorded_plugin_renamed_to_an_equal_spelling_is_still_checked() {
             .any(|folder| !check(&loaded, folder, "p").state.loads(false));
         let caught = rows
             || !missing(&loaded, &root).is_empty()
-            || !unlisted(&loaded, &root, |folder| {
-                plain_dir(folder) && read_text(&folder.join("plugin.yaml")).is_ok()
-            })
-            .is_empty();
+            || !unlisted(&loaded, &root, &listed).is_empty();
         assert!(caught, "{from:?} to {to:?}: {listed:?}");
     }
 }

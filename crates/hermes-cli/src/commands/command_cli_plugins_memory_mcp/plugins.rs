@@ -64,20 +64,41 @@ fn listed(path: &Path) -> Option<PluginManifest> {
         .and_then(|content| serde_yaml::from_str(&content).ok())
 }
 
+/// The entries of `root`, and the first error met listing it; a `root` that is
+/// not there has none.
+fn root_entries(root: &Path) -> (Vec<PathBuf>, Option<String>) {
+    if !root.exists() {
+        return (Vec::new(), None);
+    }
+    match std::fs::read_dir(root) {
+        Ok(entries) => gather(entries.map(|entry| entry.map(|entry| entry.path()))),
+        Err(error) => (Vec::new(), Some(error.to_string())),
+    }
+}
+
+/// The paths among `entries`, and the first error among them.
+fn gather(
+    entries: impl Iterator<Item = std::io::Result<PathBuf>>,
+) -> (Vec<PathBuf>, Option<String>) {
+    let (mut paths, mut problem) = (Vec::new(), None);
+    for entry in entries {
+        match entry {
+            Ok(path) => paths.push(path),
+            Err(error) => {
+                problem.get_or_insert(error.to_string());
+            }
+        }
+    }
+    (paths, problem)
+}
+
 fn scan_plugin_manifest_root(
     root: &Path,
     source: PluginSurfaceSource,
     record: &hermes_agent::plugin_provenance::LoadedRecord,
 ) -> Vec<PluginSurfaceEntry> {
     let mut out = Vec::new();
-    if !root.exists() {
-        return out;
-    }
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return out;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
+    for path in root_entries(root).0 {
         let Some(manifest) = listed(&path) else {
             continue;
         };
@@ -156,7 +177,8 @@ fn plugin_folder(plugins_dir: &Path, name: &str) -> Option<PathBuf> {
     })
 }
 
-/// A listing line for each recorded plugin whose folder or manifest is gone.
+/// A line for each thing `verify` fails on beyond the listed plugins, in each
+/// plugins folder.
 fn missing_plugin_lines() -> Vec<String> {
     let record = hermes_agent::plugin_provenance::load(&hermes_config::hermes_home());
     let project = hermes_config::env_var_enabled("HERMES_ENABLE_PROJECT_PLUGINS")
@@ -169,36 +191,56 @@ fn missing_plugin_lines() -> Vec<String> {
     roots
         .iter()
         .flatten()
-        .flat_map(|root| {
-            let gone = hermes_agent::plugin_provenance::missing(&record, root)
-                .into_iter()
-                .map(|(folder, entry)| {
-                    let name = entry.name.clone();
-                    let provenance = hermes_agent::plugin_provenance::Provenance {
-                        state: hermes_agent::plugin_provenance::PluginState::Missing,
-                        entry: Some(entry),
-                    };
-                    format!(
-                        "  \u{2022} {} [missing; path={}]\n    provenance: {}",
-                        shown(&name),
-                        folder.display(),
-                        provenance.describe(&name, &folder)
-                    )
-                });
-            let unlisted = hermes_agent::plugin_provenance::unlisted(&record, root, |folder| {
-                listed(folder).is_some()
-            })
-                .into_iter()
-                .map(|(folder, entry)| {
-                    format!(
-                        "  \u{2022} {} [not listed; path={}]\n    provenance: recorded, but its folder or plugin.yaml is now missing, a link, unreadable or not valid; restore it, or reinstall the plugin",
-                        shown(&entry.name),
-                        folder.display()
-                    )
-                });
-            gone.chain(unlisted).collect::<Vec<_>>()
-        })
+        .flat_map(|root| root_lines(&record, root, root_entries(root)))
         .collect()
+}
+
+/// The lines for `root`, given its entries and the first error met listing
+/// them: that error, each recorded plugin whose folder is gone, and each one
+/// that is there but not listed, checked by its recorded path. Every recorded
+/// plugin directly inside `root` is thus either a listed row or a line here.
+fn root_lines(
+    record: &hermes_agent::plugin_provenance::LoadedRecord,
+    root: &Path,
+    (entries, problem): (Vec<PathBuf>, Option<String>),
+) -> Vec<String> {
+    let problem = problem.map(|error| {
+        format!(
+            "  \u{2022} {} cannot be listed ({}); each recorded plugin in it is checked by its recorded path",
+            root.display(),
+            shown(&error)
+        )
+    });
+    let gone = hermes_agent::plugin_provenance::missing(record, root)
+        .into_iter()
+        .map(|(folder, entry)| {
+            let name = entry.name.clone();
+            let provenance = hermes_agent::plugin_provenance::Provenance {
+                state: hermes_agent::plugin_provenance::PluginState::Missing,
+                entry: Some(entry),
+            };
+            format!(
+                "  \u{2022} {} [missing; path={}]\n    provenance: {}",
+                shown(&name),
+                folder.display(),
+                provenance.describe(&name, &folder)
+            )
+        });
+    let seen: Vec<PathBuf> = entries
+        .into_iter()
+        .filter(|path| listed(path).is_some())
+        .collect();
+    let unlisted = hermes_agent::plugin_provenance::unlisted(record, root, &seen)
+        .into_iter()
+        .map(|(folder, entry, state)| {
+            format!(
+                "  \u{2022} {} [not listed; {}; path={}]\n    provenance: recorded, but not listed: its folder or plugin.yaml is now missing, a link, unreadable or not valid, the plugins folder cannot be listed, or the folder was renamed; restore it, or reinstall the plugin",
+                shown(&entry.name),
+                state.label(),
+                folder.display()
+            )
+        });
+    problem.into_iter().chain(gone).chain(unlisted).collect()
 }
 
 fn render_plugin_surface_table(rows: &[PluginSurfaceEntry]) -> String {

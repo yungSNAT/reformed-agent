@@ -64,7 +64,7 @@ async fn handle_cli_plugins_with_registry(
                         ""
                     };
                     return Err(hermes_core::AgentError::Config(format!(
-                        "{record}{failed} plugin(s) changed or not checkable and {} missing or unlisted since they were recorded; see the list above",
+                        "{record}{failed} plugin(s) changed or not checkable and {} missing, unlisted or in a folder that cannot be listed; see the list above",
                         missing.len()
                     )));
                 }
@@ -394,9 +394,11 @@ async fn handle_cli_plugins_with_registry(
                                 let commit = staged_commit(&staged.dir).await.ok();
                                 place_plugin(&staged, &target)?;
                                 println!("  ✓ Plugin '{}' v{} installed.", shown(&plugin_name), shown(version));
+                                // Named as its manifest names it, as every other install records it.
+                                let named = listed(&target).map_or(plugin_name, |manifest| manifest.name);
                                 record_plugin_provenance(
                                     &target,
-                                    &plugin_name,
+                                    &named,
                                     Some(&url),
                                     false,
                                     commit.as_deref(),
@@ -436,10 +438,13 @@ async fn handle_cli_plugins_with_registry(
                 .as_deref()
                 .and_then(Path::parent)
                 .unwrap_or(&plugins_dir);
+            // By the removed folder too, as a typed folder name need not be
+            // the manifest's name that the record holds.
             match hermes_agent::plugin_provenance::forget(
                 &hermes_config::hermes_home(),
                 root,
                 &plugin_name,
+                target.as_deref(),
             ) {
                 Ok(0) => {}
                 Ok(count) => println!(
@@ -504,6 +509,12 @@ async fn handle_cli_plugins_with_registry(
                                         "record", " --local", &name, &path
                                     )
                                 );
+                                continue;
+                            }
+                            // Recording an unrecorded checkout pins it with no
+                            // commit, which update refuses below.
+                            (hermes_agent::plugin_provenance::PluginState::Unrecorded, _) => {
+                                println!("    Skipped: unrecorded; not verified; reinstall it from its source to update it.");
                                 continue;
                             }
                             _ => {

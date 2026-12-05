@@ -278,7 +278,7 @@ fn a_hostile_plugin_cannot_use_links_names_or_a_missing_manifest() {
             "provenance: unrecorded; not verified; run `hermes plugins record <name>` for the plugin whose folder is \"",
             "odd$(id)`id`\"q\\n\\u{1b}[31m",
             "developed in place: update it yourself, then run `hermes plugins record coverage-space --local`.",
-            "[not listed; path=",
+            "[not listed; local-edited; path=",
             "coverage-dangling v1 [disabled;",
         ],
     );
@@ -392,7 +392,7 @@ description: d
             1 => fs::create_dir(&manifest_file).unwrap(),
             _ => fs::write(&manifest_file, "name: [").unwrap(),
         }
-        assert_config_error(plugins("verify", None).await, "1 missing or unlisted");
+        assert_config_error(plugins("verify", None).await, "1 missing, unlisted or in a folder that cannot be listed");
         plugins("list", None).await.unwrap();
         if case == 1 {
             fs::remove_dir(&manifest_file).unwrap();
@@ -454,7 +454,7 @@ description: d
     if listable {
         println!("skipped the unlistable folder: this user can list any folder");
     } else {
-        assert_config_error(result, "missing or unlisted");
+        assert_config_error(result, "in a folder that cannot be listed");
     }
     fs::remove_file(hidden.join("tool.py")).unwrap();
     plugins("verify", None).await.unwrap();

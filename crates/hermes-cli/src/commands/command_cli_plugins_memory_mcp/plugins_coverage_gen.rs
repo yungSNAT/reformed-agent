@@ -100,6 +100,27 @@ fn coerce_kind_large_file_only_probes_prefix() {
     );
 }
 
+// An entry that cannot be read is kept as a problem, never dropped, and is a
+// line that fails `verify`; so is a folder that cannot be listed at all.
+#[test]
+fn an_entry_or_folder_that_cannot_be_read_fails_verify() {
+    let dir = tempfile::tempdir().unwrap();
+    let entries = [
+        Ok(dir.path().join("a")),
+        Err(std::io::Error::other("injected")),
+        Err(std::io::Error::other("later")),
+    ];
+    let gathered = gather(entries.into_iter());
+    assert_eq!(gathered, (vec![dir.path().join("a")], Some("injected".to_string())));
+    let lines = root_lines(&no_record(dir.path()), dir.path(), gathered);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("cannot be listed (injected)"), "{lines:?}");
+    assert_eq!(root_entries(&dir.path().join("none")), (Vec::new(), None));
+    let file = dir.path().join("file");
+    std::fs::write(&file, "").unwrap();
+    assert!(root_entries(&file).1.is_some());
+}
+
 #[test]
 fn scan_missing_root_is_empty() {
     let dir = tempfile::tempdir().unwrap();

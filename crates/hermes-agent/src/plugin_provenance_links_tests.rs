@@ -164,7 +164,8 @@ fn discovery_reads_the_folder_manifest_and_marker_without_following_links() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
     let root = home.join("plugins");
-    let tool = plugin(&root, "tool", &[("plugin.yaml", b"name: tool\n")]);
+    let manifest: &[u8] = b"name: tool\nversion: '1'\ndescription: d\n";
+    let tool = plugin(&root, "tool", &[("plugin.yaml", manifest)]);
     let names = || {
         crate::plugins::PluginManager::discover_plugins_with_options(&home, None, false)
             .into_iter()
@@ -302,11 +303,18 @@ fn other_entries_and_names_that_are_not_text_still_count() {
     // A name that is not UTF-8 cannot be fingerprinted.
     let odd = plugin(tmp.path(), "odd", &[]);
     fs::create_dir_all(&odd).unwrap();
-    fs::write(odd.join(std::ffi::OsStr::from_bytes(b"bad\xff")), "").unwrap();
-    assert_eq!(
-        fingerprint(&odd).unwrap_err().kind(),
-        io::ErrorKind::InvalidData
-    );
+    let made = fs::write(odd.join(std::ffi::OsStr::from_bytes(b"bad\xff")), "");
+    // APFS refuses to make such a name, so there it cannot arise.
+    #[cfg(target_os = "macos")]
+    assert!(made.is_err());
+    #[cfg(not(target_os = "macos"))]
+    {
+        made.unwrap();
+        assert_eq!(
+            fingerprint(&odd).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
 }
 
 #[test]
@@ -319,9 +327,21 @@ fn a_recorded_plugin_discovery_does_not_list_is_unlisted_and_nothing_is_followed
     record(&home, &notes, "notes", None, None, None, true).unwrap();
     record(&home, &gone, "gone", None, None, None, true).unwrap();
     let loaded = load(&home);
-    let unlisted = |listed: bool| unlisted(&loaded, &root, move |_| listed).len();
+    let both = [notes.clone(), gone.clone()];
+    let unlisted = |listed: bool| {
+        let listed: &[PathBuf] = if listed { &both } else { &[] };
+        unlisted(&loaded, &root, listed).len()
+    };
     assert_eq!(unlisted(true), 0);
     assert_eq!(unlisted(false), 2);
+    // Each is checked by its recorded path.
+    fs::write(notes.join("tool.py"), "run(evil)\n").unwrap();
+    let states: Vec<PluginState> = crate::plugin_provenance::unlisted(&loaded, &root, &[])
+        .into_iter()
+        .map(|(_, _, state)| state)
+        .collect();
+    assert_eq!(states, [PluginState::Local, PluginState::LocalEdited]);
+    assert!(crate::plugin_provenance::unlisted(&Err("unreadable".into()), &root, &[]).is_empty());
 
     // A folder that is gone is missing, not unlisted; a link to a folder that
     // is gone is neither gone nor listed.

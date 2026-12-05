@@ -211,7 +211,7 @@ pub fn check(record: &LoadedRecord, plugin_dir: &Path, name: &str) -> Provenance
             }
         }
     };
-    let Some(entry) = record.plugins.get(&key(plugin_dir)) else {
+    let Some(entry) = entry_at(record, &key(plugin_dir)) else {
         // A recorded plugin moved to another folder beside it stays refused.
         let root = plugin_dir.parent().unwrap_or(plugin_dir);
         let moved = gone(record, root).find(|(_, entry)| entry.name == name);
@@ -257,10 +257,13 @@ fn inside<'a>(
     root: &Path,
     wanted: impl Fn(&Path) -> bool + 'a,
 ) -> impl Iterator<Item = (&'a String, &'a ProvenanceEntry)> + 'a {
-    let root = PathBuf::from(root_key(root));
+    let root = PathBuf::from(fold(&root_key(root)));
     record.plugins.iter().filter(move |(folder, _)| {
         let folder = Path::new(folder.as_str());
-        folder.parent() == Some(root.as_path()) && wanted(folder)
+        folder
+            .parent()
+            .is_some_and(|parent| Path::new(&fold(&parent.to_string_lossy())) == root.as_path())
+            && wanted(folder)
     })
 }
 
@@ -272,24 +275,29 @@ fn gone<'a>(
 }
 
 /// Recorded plugins directly inside `root` whose folder is there (a link
-/// included) but which `listed` says discovery does not list: the manifest is
-/// gone, a link, a folder or not valid, or the folder itself is a link. The
-/// plugin changed, though discovery no longer sees it.
+/// included) but is none of `listed`, the folders discovery listed in `root`,
+/// each with its state checked by its recorded path. Discovery leaves out a
+/// folder whose manifest is gone, a link, a folder or not valid, a folder that
+/// is a link, one it could not read from `root`, and one whose name it read in
+/// another spelling than the record's; whatever the reason, the record says
+/// the plugin should be there.
 pub fn unlisted(
     record: &LoadedRecord,
     root: &Path,
-    listed: impl Fn(&Path) -> bool,
-) -> Vec<(PathBuf, ProvenanceEntry)> {
-    record.as_ref().map_or_else(
-        |_| Vec::new(),
-        |record| {
-            inside(record, root, |folder| {
-                files::present(folder) && !listed(folder)
-            })
-            .map(|(folder, entry)| (PathBuf::from(folder), entry.clone()))
-            .collect()
-        },
-    )
+    listed: &[PathBuf],
+) -> Vec<(PathBuf, ProvenanceEntry, PluginState)> {
+    let Ok(inner) = record else {
+        return Vec::new();
+    };
+    let listed: Vec<String> = listed.iter().map(|folder| key(folder)).collect();
+    inside(inner, root, files::present)
+        .filter(|(folder, _)| !listed.iter().any(|seen| same(seen, folder)))
+        .map(|(folder, entry)| {
+            let folder = PathBuf::from(folder);
+            let state = check(record, &folder, &entry.name).state;
+            (folder, entry.clone(), state)
+        })
+        .collect()
 }
 
 /// Record a plugin folder's current files. `source` defaults to the folder's
@@ -319,8 +327,8 @@ pub fn record(
     };
     let root = plugin_dir.parent().unwrap_or(plugin_dir);
     change_record(hermes_dir, |record| {
-        drop_gone(record, root, name);
-        record.plugins.insert(key(plugin_dir), entry.clone());
+        drop_gone(record, root, |_, gone| gone.name.eq_ignore_ascii_case(name));
+        put(record, key(plugin_dir), entry.clone());
         true
     })?;
     Ok(entry)
@@ -388,7 +396,7 @@ fn replace_with(
     let placed = moved(fresh, plugin_dir).and_then(|()| {
         in_place = true;
         change_record(hermes_dir, |record| {
-            record.plugins.insert(key(plugin_dir), entry.clone());
+            put(record, key(plugin_dir), entry.clone());
             true
         })
     });
@@ -411,23 +419,39 @@ fn replace_with(
     Ok(entry)
 }
 
-/// Drop the record of each plugin called `name`, ignoring ASCII case, whose
-/// folder directly inside `root` is gone. Returns how many were dropped.
-pub fn forget(hermes_dir: &Path, root: &Path, name: &str) -> Result<usize, String> {
+/// Drop the record of each plugin whose folder directly inside `root` is gone
+/// and which is called `name`, ignoring ASCII case, or whose folder is
+/// `folder`. Returns how many were dropped.
+pub fn forget(
+    hermes_dir: &Path,
+    root: &Path,
+    name: &str,
+    folder: Option<&Path>,
+) -> Result<usize, String> {
     if !record_path(hermes_dir).exists() {
         return Ok(0);
     }
+    let folder = folder.map(key);
     let mut dropped = 0;
     change_record(hermes_dir, |record| {
-        dropped = drop_gone(record, root, name);
+        dropped = drop_gone(record, root, |key, entry| {
+            entry.name.eq_ignore_ascii_case(name)
+                || folder.as_deref().is_some_and(|folder| same(key, folder))
+        });
         dropped > 0
     })?;
     Ok(dropped)
 }
 
-fn drop_gone(record: &mut ProvenanceRecord, root: &Path, name: &str) -> usize {
+/// Drop each recorded plugin whose folder directly inside `root` is gone and
+/// for which `which` holds.
+fn drop_gone(
+    record: &mut ProvenanceRecord,
+    root: &Path,
+    which: impl Fn(&str, &ProvenanceEntry) -> bool,
+) -> usize {
     let stale: Vec<String> = gone(record, root)
-        .filter(|(_, entry)| entry.name.eq_ignore_ascii_case(name))
+        .filter(|(folder, entry)| which(folder, entry))
         .map(|(folder, _)| folder.clone())
         .collect();
     for folder in &stale {
@@ -493,36 +517,55 @@ fn lexical(path: &Path) -> PathBuf {
 
 /// Record key of a plugin folder: its parent resolved through links, so any
 /// spelling of the Hermes home gives the same key, then the folder's own name
-/// (the folder may itself be a link). Case is folded where file systems
-/// usually ignore it, so a rename by case keeps the key.
+/// (the folder may itself be a link). The key is the path as spelt, so it can
+/// be probed on any volume; keys are compared with [`same`].
 fn key(plugin_dir: &Path) -> String {
     let path = lexical(plugin_dir);
     let resolved = path
         .parent()
         .zip(path.file_name())
         .and_then(|(parent, name)| Some(std::fs::canonicalize(parent).ok()?.join(name)));
-    fold(resolved.unwrap_or(path).to_string_lossy().into_owned())
+    resolved.unwrap_or(path).to_string_lossy().into_owned()
 }
 
 /// A plugin folder's parent spelt as in [`key`].
 fn root_key(root: &Path) -> String {
     let path = lexical(root);
-    fold(
-        std::fs::canonicalize(&path)
-            .unwrap_or(path)
-            .to_string_lossy()
-            .into_owned(),
-    )
+    std::fs::canonicalize(&path)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Whether 2 keys name one folder: equal once case is folded where file
+/// systems usually ignore it, so a rename by case keeps the entry.
+fn same(a: &str, b: &str) -> bool {
+    fold(a) == fold(b)
+}
+
+/// The entry whose key is the [`same`] as `key`.
+fn entry_at<'a>(record: &'a ProvenanceRecord, key: &str) -> Option<&'a ProvenanceEntry> {
+    record
+        .plugins
+        .iter()
+        .find(|(folder, _)| same(folder, key))
+        .map(|(_, entry)| entry)
+}
+
+/// Record `entry` under `key`, in place of any entry under the [`same`] key.
+fn put(record: &mut ProvenanceRecord, key: String, entry: ProvenanceEntry) {
+    record.plugins.retain(|folder, _| !same(folder, &key));
+    record.plugins.insert(key, entry);
 }
 
 #[cfg(any(windows, target_os = "macos"))]
-fn fold(text: String) -> String {
+fn fold(text: &str) -> String {
     text.to_lowercase()
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn fold(text: String) -> String {
-    text
+fn fold(text: &str) -> String {
+    text.to_string()
 }
 
 /// Whether `git_ref` is a plain branch, tag or commit name, such as `main`,

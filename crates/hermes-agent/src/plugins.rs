@@ -678,17 +678,17 @@ fn scan_plugin_root(
 
     for entry in entries.filter_map(|e| e.ok()) {
         let path = entry.path();
-        if !path.is_dir() {
+        if !plugin_provenance::plain_dir(&path) {
             continue;
         }
 
         let manifest_path = path.join("plugin.yaml");
-        if !manifest_path.exists() {
+        if !plugin_provenance::present(&manifest_path) {
             continue;
         }
 
         let disabled_marker = path.join(".disabled");
-        if disabled_marker.exists() {
+        if plugin_provenance::present(&disabled_marker) {
             tracing::debug!("Skipping disabled plugin: {}", path.display());
             continue;
         }
