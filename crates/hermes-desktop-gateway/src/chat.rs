@@ -1374,9 +1374,9 @@ impl Turn {
             .await
             .and_then(|saved| saved)
             .err();
+        // Stopped where the agent could end: what it did is saved with the prompt, in the form
+        // `interrupt::stopped` reads.
         if stopped {
-            // Stopped where the agent could end: what it did is saved with the prompt, in the
-            // form `interrupt::stopped` reads.
             return Err(match unsaved {
                 None => interrupt::STOPPED.to_string(),
                 Some(e) => format!("{} (the prompt was not saved: {e})", interrupt::STOPPED),
