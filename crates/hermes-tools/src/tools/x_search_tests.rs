@@ -214,13 +214,17 @@ async fn x_search_flags_degraded_answers_and_cleans_untrusted_text() {
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"output": []})))
         .mount(&empty)
         .await;
-    let output = handler(&empty, "{}")
+    let mut stored = credentials(&empty);
+    stored.source = "/fixture/home/auth.json".into();
+    let output = XSearchHandler::new(Some(stored), settings("{}"))
         .execute(
             json!({"query": "fixture", "excluded_x_handles": ["spam"], "to_date": "2020-01-01"}),
         )
         .await
         .unwrap();
+    assert!(!output.contains("/fixture/home"), "{output}");
     let output: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(output["credential_source"], "auth-store");
     assert_eq!(output["answer"], "");
     assert_eq!(output["degraded"], true);
     assert_eq!(
@@ -420,10 +424,20 @@ async fn x_search_retries_server_errors_and_timeouts_within_the_bound() {
     let capped = handler(&slow, "x_search: {retries: 1000}");
     assert_eq!(capped.settings.retries, MAX_X_SEARCH_RETRIES);
 
-    let closed = MockServer::start().await;
-    let mut gone = handler(&closed, "x_search: {retries: 1}");
-    drop(closed);
-    gone.settings.timeout = Duration::from_secs(2);
+    // A port nothing listens on (dropped wiremock servers stay pooled and open).
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let gone = XSearchHandler::new(
+        Some(XaiVideoCredentials {
+            api_key: KEY.into(),
+            base_url: format!("http://127.0.0.1:{port}/v1"),
+            source: "env".into(),
+        }),
+        settings("x_search: {retries: 1}"),
+    );
     let message = expect_failure(gone, json!({"query": "q"})).await;
     assert!(message.contains("xAI x_search request failed"), "{message}");
 

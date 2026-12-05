@@ -473,7 +473,8 @@ impl ToolHandler for XSearchHandler {
         Ok(json!({
             "success": true,
             "provider": "xai",
-            "credential_source": credentials.source,
+            // The auth-store source is a file path; keep it out of the result.
+            "credential_source": if credentials.source == "env" { "env" } else { "auth-store" },
             "tool": "x_search",
             "model": self.settings.model,
             "query": query,
