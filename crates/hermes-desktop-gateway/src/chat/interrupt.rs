@@ -43,8 +43,9 @@ impl Chat {
     }
 }
 
-/// How long a stopped agent has to end where it can keep what it did.
-const GRACE: Duration = Duration::from_millis(300);
+/// How long a stopped agent has to end where it can keep what it did. Ending runs its session
+/// end (the memory flush), which on a loaded machine took over 300 ms.
+const GRACE: Duration = Duration::from_secs(1);
 
 /// Runs `work`, the turn's agent run, until it ends or `session`'s turn is stopped. A stop
 /// interrupts the agent through `agent` and gives it [`GRACE`] to return what it did; otherwise
