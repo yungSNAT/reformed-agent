@@ -431,10 +431,11 @@ async fn decrypt_bridge_reports_process_output_and_timeout_errors() {
     }
     let pid: u32 = std::fs::read_to_string(pid_file).unwrap().parse().unwrap();
     assert!(pid > 1);
-    let still_present = std::process::Command::new("/bin/sh")
+    let still_present = tokio::process::Command::new("/bin/sh")
         .args(["-c", "kill -0 \"$1\"", "matrix-bridge", &pid.to_string()])
         .stderr(std::process::Stdio::null())
         .status()
+        .await
         .unwrap()
         .success();
     assert!(
