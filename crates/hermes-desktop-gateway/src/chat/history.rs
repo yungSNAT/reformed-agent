@@ -42,6 +42,8 @@ pub(super) const METHODS: &[(&str, Handler)] = &[
 ];
 
 async fn saved_title(chat: &Chat, id: String) -> Result<Option<String>, RpcError> {
+    // A request may be dropped on its first poll. Admit it before scheduling the store read.
+    tokio::task::yield_now().await;
     chat.with_store(move |store| store.get_session_title(&id))
         .await
         .and_then(|read| read.map_err(|e| e.to_string()))
