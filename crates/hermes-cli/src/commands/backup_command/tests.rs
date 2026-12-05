@@ -91,7 +91,16 @@ fn snapshots_are_written_only_under_state_snapshots_and_never_print_secrets() {
     let snap = home.join(SNAPSHOTS).join(&id);
     let manifest = read_manifest(&snap).unwrap();
     let files: Vec<_> = manifest.files.keys().map(String::as_str).collect();
-    assert_eq!(files, [".env", "auth.json", "config.yaml", "cron/j1.json"]);
+    assert_eq!(
+        files,
+        [
+            ".env",
+            "auth.json",
+            "config.yaml",
+            "cron/j1.json",
+            "cron/runs/r1.json"
+        ]
+    );
     assert_eq!(fs::read_to_string(snap.join(".env")).unwrap(), MARKER);
     assert!(fs::read_dir(home.join(SNAPSHOTS))
         .unwrap()
