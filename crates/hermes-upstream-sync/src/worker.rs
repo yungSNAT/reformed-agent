@@ -9,16 +9,29 @@
 //! Not here yet: summary publishing and the `worker` subcommand. The loop
 //! does what the script does with `--disable-summary-publish`.
 //!
-//! Where the port differs from the script, each where the script raised and
-//! stopped the worker with the row left `processing` for good: a sync run
-//! past its timeout, sync output or a report that is not UTF-8, a report
-//! that cannot be read, and an error from any check (a `git`, `gh` or
-//! `cargo` run past its timeout, output that is not UTF-8, a file not
-//! written) are each a failed attempt, retried and then `dead` as a failing
-//! sync is; the attempt's error is the row's `last_error`. A row whose
-//! delivery id is not a safe file name is `dead` before any command runs,
-//! and the hook does not run for it, where the script ran the sync and then
-//! joined the id into a report path.
+//! Where the port differs from the script:
+//!
+//! - Where the script raised and stopped the worker with the row left
+//!   `processing` for good, the port records an outcome. A sync run past
+//!   its timeout, sync output that is not UTF-8, and a report that cannot
+//!   be read or is not UTF-8 or a check error (a `git`, `gh` or `cargo` run
+//!   past its timeout, output that is not UTF-8, a file not written) after a
+//!   sync that failed, are each a failed attempt, retried and then `dead` as
+//!   a failing sync is; the attempt's error is the row's `last_error`. After
+//!   a sync that finished (exit 0, or a `conflict` or `risk_blocked`
+//!   report), the same errors end the row with the sync's own status (`done`
+//!   for exit 0) and `<outcome>; check_error=<error>` as its note, so the
+//!   sync, which opens a branch and a PR or issue on each run, never runs
+//!   twice for one delivery.
+//! - A row whose delivery id is not a safe file name is `dead` before any
+//!   command runs, and the hook does not run for it, where the script ran
+//!   the sync and then joined the id into a report path.
+//! - A queued payload that `hermes_py::loads` rejects is `dead` when claimed
+//!   (see `SqliteQueue::claim_next`). That includes a lone surrogate escape
+//!   such as `"\ud800"`, which Python's `json.loads` accepts, so a row the
+//!   script would have run is `dead` here.
+//! - The assist hook past its 120 s limit has its whole process group
+//!   killed, where the script killed only `bash`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -279,7 +292,10 @@ fn state_path(config: &WorkerConfig, report_dir: &str) -> String {
 }
 
 /// One attempt: `Ok((status, note))` when it ends the row, `Err(error)`
-/// when it failed. `report` is set as soon as the sync names one.
+/// when it failed. `report` is set as soon as the sync names one. A sync
+/// that finished (exit 0, or a `conflict` or `risk_blocked` report) is
+/// never run again: a check that fails after it ends the row with the
+/// sync's own status and the error in the note.
 fn attempt(
     tools: &Tools,
     config: &WorkerConfig,
@@ -290,12 +306,44 @@ fn attempt(
     let report_dir = path_str(&root.join(".sync-reports"));
     let sync = run_sync(tools, root, &report_dir, event, &config.sync)?;
     report.clone_from(&sync.report_path);
-    let outcome = report_status(&sync.report_path)?;
+    let mut outcome = "unknown".to_string();
+    match checks(tools, config, event, &sync, &report_dir, &mut outcome) {
+        Err(error) if sync.code == 0 || outcome == "risk_blocked" || outcome == "conflict" => {
+            log(
+                Level::Error,
+                &format!(
+                    "check failed after the sync for delivery={}: {error}",
+                    event.delivery_id
+                ),
+            );
+            let status = if sync.code == 0 { "done" } else { &outcome };
+            Ok((
+                status.to_string(),
+                format!("{outcome}; check_error={error}"),
+            ))
+        }
+        ended => ended,
+    }
+}
+
+/// The report's outcome, into `outcome`, then the checks that follow the
+/// sync and the row's status and note.
+fn checks(
+    tools: &Tools,
+    config: &WorkerConfig,
+    event: &SyncEvent,
+    sync: &SyncRun,
+    report_dir: &str,
+    outcome: &mut String,
+) -> Result<(String, String), String> {
+    let root = config.repo_root.as_path();
+    *outcome = report_status(&sync.report_path)?;
+    let outcome = outcome.clone();
     let text = |error: crate::command::WorkerError| error.to_string();
-    let state = state_path(config, &report_dir);
+    let state = state_path(config, report_dir);
     let upkeep = UpkeepCheck {
         repo_root: root,
-        report_dir: &report_dir,
+        report_dir,
         event,
         enabled: config.upkeep_enabled,
         labels: &config.upkeep_labels,
@@ -313,7 +361,7 @@ fn attempt(
         let now = (config.now)();
         let drift = DriftCheck {
             repo_root: root,
-            report_dir: &report_dir,
+            report_dir,
             event,
             upstream_ref: if known {
                 after
@@ -330,7 +378,7 @@ fn attempt(
         let now = (config.now)();
         let global = GlobalCheck {
             repo_root: root,
-            report_dir: &report_dir,
+            report_dir,
             event,
             parent_issue: config.global_parity_parent_issue,
             open_parity_issue: config.open_global_parity_issue,

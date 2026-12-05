@@ -142,6 +142,10 @@ impl SqliteQueue {
                 // A row that cannot be read is dead at once, where the
                 // script left it `processing` and stopped; the claim moves
                 // on to the next row.
+                crate::log(
+                    crate::Level::Error,
+                    &format!("queued row {id} is dead: {error}"),
+                );
                 tx.execute(
                     "UPDATE queue_events SET status='dead', attempts=?1, last_error=?2, updated_at=?3 WHERE id=?4",
                     params![attempts, error, now, id],

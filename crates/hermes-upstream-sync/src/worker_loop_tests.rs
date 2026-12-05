@@ -163,7 +163,7 @@ fn the_loop_does_what_the_script_did() {
     let Some(Py::List(cases)) = FIXTURE.get("cases") else {
         panic!("no cases")
     };
-    assert_eq!(cases.len(), 9);
+    assert_eq!(cases.len(), 11);
     for (n, case) in cases.iter().enumerate() {
         let (work, root) = run_case(case);
         let expected = case.get("expected").unwrap();
@@ -212,7 +212,7 @@ fn a_sync_past_its_timeout_is_a_failed_attempt_and_the_row_ends_dead() {
     run_worker(&work.tools, &config, &queue, true).unwrap();
     assert!(started.elapsed() < Duration::from_secs(20));
     let rows = aliased(&rows(&work), root.path());
-    let error = "bash <repo>/scripts/sync-upstream.sh: killed after 0.3 s";
+    let error = "bash sync-upstream.sh: killed after 0.3 s";
     assert_eq!(rows, format!(r#"[[1, "d-1", "dead", 2, "{error}"]]"#));
     let hooks: Vec<_> = work.log().into_iter().filter(|e| e[0] == "hook").collect();
     assert_eq!(hooks.len(), 1);
@@ -280,9 +280,8 @@ fn an_unsafe_delivery_id_is_dead_before_any_command() {
     }
 }
 
-/// (e) A sync that cannot start and a check that fails are each a failed
-/// attempt: retried, then `dead`, with the hook told even when the hook
-/// itself cannot start.
+/// (e) A sync that cannot start is a failed attempt: retried, then `dead`,
+/// with the hook told even when the hook itself cannot start.
 #[test]
 fn a_failure_before_or_after_the_sync_is_a_failed_attempt() {
     let case = loop_case("d-1", r#""assist_cmd": "notify""#, "", "");
@@ -293,17 +292,48 @@ fn a_failure_before_or_after_the_sync_is_a_failed_attempt() {
     run_worker(&work.tools, &config(root.path(), &case), &queue, true).unwrap();
     let got = aliased(&rows(&work), root.path());
     assert!(got.starts_with(r#"[[1, "d-1", "dead", 2, ""#), "{got}");
-    assert!(
-        got.contains("scripts/sync-upstream.sh: not started"),
-        "{got}"
-    );
+    assert!(got.contains("bash sync-upstream.sh: not started"), "{got}");
+}
 
-    let settings = r#""disable_upkeep_commit_queue": false"#;
-    let gh = r#", "gh": {"stdout": {"hex": "ff0a"}, "code": 0}"#;
-    let (work, root) = run_case(&loop_case("d-1", settings, "", gh));
-    let rows = aliased(&rows(&work), root.path());
-    let error = "gh issue: output is not UTF-8";
-    assert_eq!(rows, format!(r#"[[1, "d-1", "dead", 2, "{error}"]]"#));
+/// (h) A check that fails after a sync that finished ends the row with the
+/// sync's own status and the error in the note; the sync, which publishes
+/// on each run, is never run again for the delivery.
+#[test]
+fn a_check_error_after_a_finished_sync_never_reruns_it() {
+    let settings = r#""assist_cmd": "notify", "disable_upkeep_commit_queue": false"#;
+    let bad_gh = r#", "gh": {"stdout": {"hex": "ff0a"}, "code": 0}"#;
+    let gh_error = "gh issue: output is not UTF-8";
+    let not_utf8 = "report upstream-sync-1.txt: invalid utf-8 sequence of 1 bytes from index 0";
+    for (plans, gh, want, hook) in [
+        (
+            "",
+            bad_gh,
+            format!("done\", 1, \"unknown; check_error={gh_error}"),
+            None,
+        ),
+        (
+            r#""1": {"report": "status: conflict\n", "named": true, "code": 1}"#,
+            bad_gh,
+            format!("conflict\", 1, \"conflict; check_error={gh_error}"),
+            Some("conflict"),
+        ),
+        (
+            r#""1": {"report": {"hex": "ff0a"}, "named": true}"#,
+            "",
+            format!("done\", 1, \"unknown; check_error={not_utf8}"),
+            None,
+        ),
+    ] {
+        let (work, root) = run_case(&loop_case("d-1", settings, plans, gh));
+        let rows = aliased(&rows(&work), root.path());
+        assert_eq!(rows, format!(r#"[[1, "d-1", "{want}"]]"#));
+        let log = work.log();
+        let syncs = log.iter().filter(|e| e[0] == "bash" && e[2] != "-lc");
+        assert_eq!(syncs.count(), 1, "{rows}");
+        let hooks: Vec<_> = log.iter().filter(|e| e[0] == "hook").collect();
+        assert_eq!(hooks.iter().map(|e| e[6].as_str()).next(), hook, "{rows}");
+        assert!(hooks.len() <= 1, "{rows}");
+    }
 }
 
 /// (f) A report folder that cannot be made stops the loop before any row
@@ -353,7 +383,7 @@ fn the_loop_waits_for_a_row_queued_later() {
         bash: work.tools.bash.clone(),
     };
     let queue = SqliteQueue::open(&db).unwrap();
-    std::thread::spawn(move || run_worker(&tools, &config, &queue, false));
+    let worker = std::thread::spawn(move || run_worker(&tools, &config, &queue, false));
     std::thread::sleep(Duration::from_millis(200));
     let conn = Connection::open(&db).unwrap();
     conn.execute("UPDATE queue_events SET status='pending'", [])
@@ -367,6 +397,7 @@ fn the_loop_waits_for_a_row_queued_later() {
         assert!(started.elapsed() < Duration::from_secs(20), "{}", status());
         std::thread::sleep(Duration::from_millis(20));
     }
-    // The worker thread is left polling; the folders stay until the process ends.
-    std::mem::forget((work, root));
+    // The loop has no stop but an error: a dropped table ends it.
+    conn.execute("DROP TABLE queue_events", []).unwrap();
+    assert!(worker.join().unwrap().is_err());
 }

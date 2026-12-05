@@ -87,8 +87,9 @@ pub fn find(name: &str, path: Option<OsString>) -> Option<PathBuf> {
     which::which_in(name, path, ".").ok()
 }
 
-/// Why a step could not finish. Messages name the program and its
-/// subcommand only, never the other arguments or the environment.
+/// Why a step could not finish. Messages name the program and its first
+/// argument, each by file name only, never the other arguments or the
+/// environment.
 #[derive(Debug)]
 pub enum WorkerError {
     /// Not started: not found, not executable, or an argument holding NUL.
@@ -157,7 +158,14 @@ pub fn run_with_env(
     envs: &[(&str, &str)],
 ) -> Result<Output, WorkerError> {
     let name = program.file_name().unwrap_or(program.as_os_str());
-    let command = format!("{} {}", name.to_string_lossy(), args.first().unwrap_or(&""));
+    // A path (the sync script's) is named by its file name, so no local
+    // folder reaches an error.
+    let first = args.first().map_or(String::new(), |arg| {
+        Path::new(arg)
+            .file_name()
+            .map_or_else(|| arg.to_string(), |n| n.to_string_lossy().into_owned())
+    });
+    let command = format!("{} {first}", name.to_string_lossy());
     let mut process = Command::new(program);
     process
         .args(args)
