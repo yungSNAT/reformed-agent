@@ -55,15 +55,8 @@ fn plugin_provenance_is_recorded_listed_and_enforced() {
             "⚠ Provenance not recorded: cannot parse ",
             "move the file aside to start a new record",
             "⚠ Provenance record not changed: cannot parse ",
-            // A plugin recorded in a plugins folder that is gone is named.
-            "  • coverage-hidden [missing; path=",
         ],
     );
-    // A changed plugin in a folder that cannot be listed is named, unless
-    // this user can list any folder.
-    if !stdout.contains("skipped the unlistable folder") {
-        assert!(stdout.contains("  • coverage-hidden [not listed; changed; path="), "{stdout}");
-    }
     assert!(stdout.contains("/home/.hermes/plugins/coverage-dev"));
     // A token in a remote is never stored or shown.
     assert!(!stdout.contains("token@"), "{stdout}");
@@ -287,8 +280,14 @@ fn a_hostile_plugin_cannot_use_links_names_or_a_missing_manifest() {
             "developed in place: update it yourself, then run `hermes plugins record coverage-space --local`.",
             "[not listed; local-edited; path=",
             "coverage-dangling v1 [disabled;",
+            // A plugin recorded in a plugins folder that is gone is named.
+            "  • coverage-hidden [missing; path=",
         ],
     );
+    // A changed plugin in a folder that cannot be listed is named, unless
+    // this user can list any folder.
+    let skipped = stdout.contains("skipped the unlistable folder");
+    assert!(skipped || stdout.contains("  • coverage-hidden [not listed; changed; path="), "{stdout}");
     assert!(!stdout.contains("record odd"), "{stdout}");
     assert!(!stdout.contains("record coverage space"), "{stdout}");
 }
