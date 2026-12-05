@@ -1098,3 +1098,6 @@ mod provider_config_tests;
 
 #[cfg(test)]
 mod provider_response_tests;
+
+#[cfg(test)]
+mod xai_storage_tests;
