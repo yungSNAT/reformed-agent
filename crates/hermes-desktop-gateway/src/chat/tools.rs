@@ -368,12 +368,13 @@ mod tests {
 
     #[test]
     fn a_preview_masks_known_secret_values() {
-        let secret = "sk-desktop-preview-7Hq2Xv9LmP4rT8wZ";
-        hermes_core::secret_values::register("DESKTOP_PREVIEW_API_KEY", secret);
-        let preview = context(&json!({"command": format!("curl -H 'Bearer {secret}' x")}));
-        assert!(!preview.contains(secret), "{preview}");
-        let bare = context(&json!({"token": secret}));
-        assert!(!bare.contains(secret), "{bare}");
+        // Made at run time: a random value the registry takes as a secret.
+        let value = uuid::Uuid::new_v4().simple().to_string();
+        hermes_core::secret_values::register("DESKTOP_PREVIEW_API_KEY", &value);
+        let preview = context(&json!({"command": format!("curl -H 'Bearer {value}' x")}));
+        assert!(!preview.contains(&value), "{preview}");
+        let bare = context(&json!({"token": value}));
+        assert!(!bare.contains(&value), "{bare}");
     }
 
     #[test]
