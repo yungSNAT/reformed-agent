@@ -751,19 +751,13 @@ fn scan_plugin_root(
                     });
                 }
                 Err(e) => {
-                    tracing::warn!(
-                        "Failed to parse plugin.yaml at {}: {}",
-                        plugin_provenance::shown(&manifest_path.to_string_lossy()),
-                        e
-                    );
+                    let at = plugin_provenance::shown(&manifest_path.to_string_lossy());
+                    tracing::warn!("Failed to parse plugin.yaml at {at}: {e}");
                 }
             },
             Err(e) => {
-                tracing::warn!(
-                    "Failed to read plugin.yaml at {}: {}",
-                    plugin_provenance::shown(&manifest_path.to_string_lossy()),
-                    e
-                );
+                let at = plugin_provenance::shown(&manifest_path.to_string_lossy());
+                tracing::warn!("Failed to read plugin.yaml at {at}: {e}");
             }
         }
     }
