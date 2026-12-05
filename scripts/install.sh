@@ -484,22 +484,22 @@ done
 if [[ -n "${DOWNLOADED_ASSET}" ]]; then
   verify_release_asset "${TMP_DIR}/${RELEASE_BIN_BASENAME}.tar.gz" "${DOWNLOADED_ASSET}"
   archive="${TMP_DIR}/${RELEASE_BIN_BASENAME}.tar.gz"
-  if [[ -n "$archive_member" ]]; then
-    member_info="$(tar -tvzf "$archive" -- "$archive_member")" || refuse_install "archive member not found: $archive_member"
+  members="$(tar -tzf "$archive")" || refuse_install "could not list release archive"
+  candidates=("${CANONICAL_BIN_NAME}" "${PRIMARY_BIN_NAME}" "${RELEASE_BIN_BASENAME}" "${LEGACY_BIN_NAME}" hermes)
+  if [[ -n "$archive_member" ]]; then candidates=("$archive_member"); fi
+  for candidate in "${candidates[@]}"; do
+    [[ -n "$candidate" ]] || continue
+    entry="$(awk -v name="$candidate" '$0 == name || $0 == "./" name' <<< "$members")"
+    [[ -n "$entry" ]] || continue
+    [[ "$entry" != *$'\n'* ]] || refuse_install "archive member must be one regular file"
+    member_info="$(tar -tvzf "$archive" -- "$entry")" || refuse_install "could not inspect archive member"
     [[ "$member_info" == -* && "$member_info" != *$'\n'* ]] || refuse_install "archive member must be one regular file"
     mkdir "${TMP_DIR}/selected"
-    SOURCE_BIN="${TMP_DIR}/selected/${archive_member}"
-    tar -xOzf "$archive" -- "$archive_member" > "$SOURCE_BIN"
+    SOURCE_BIN="${TMP_DIR}/selected/${candidate}"
+    tar -xOzf "$archive" -- "$entry" > "$SOURCE_BIN"
     [[ -s "$SOURCE_BIN" ]] || refuse_install "empty archive member"
-  else
-    tar -xzf "$archive" -C "${TMP_DIR}"
-    for candidate in "${CANONICAL_BIN_NAME}" "${PRIMARY_BIN_NAME}" "${RELEASE_BIN_BASENAME}" "${LEGACY_BIN_NAME}" hermes; do
-      if [[ -f "${TMP_DIR}/${candidate}" ]]; then
-        SOURCE_BIN="${TMP_DIR}/${candidate}"
-        break
-      fi
-    done
-  fi
+    break
+  done
 fi
 
 if [[ -z "${SOURCE_BIN}" ]]; then

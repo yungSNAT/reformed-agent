@@ -16,7 +16,6 @@ ls -l ~/.local/bin/reformed-agent
 echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
 source ~/.zshrc
 command -v reformed-agent
-command -v reformed-agent
 command -v hermes
 ```
 
@@ -37,7 +36,6 @@ Only set execute bits on files that must be executable, for example:
 
 ```bash
 chmod +x scripts/install.sh
-chmod +x ~/.local/bin/reformed-agent
 chmod +x ~/.local/bin/reformed-agent
 ```
 

@@ -129,30 +129,24 @@ esac
             &tools_dir.join("tar"),
             r#"#!/usr/bin/env sh
 if [ -n "${HERMES_TEST_ARCHIVE_FILE:-}" ]; then PATH="${PATH#*:}" exec tar "$@"; fi
-outdir=""
-while [ "$#" -gt 0 ]; do
-  if [ "$1" = "-C" ]; then
-    outdir="$2"
-    shift 2
-  else
-    shift
-  fi
-done
-if [ -z "$outdir" ]; then
-  exit 2
-fi
 : > "${HERMES_FAKE_TAR_MARK:?}"
-mkdir -p "$outdir"
-# An archive that holds no recognised binary.
-[ -n "${HERMES_FAKE_TAR_EMPTY:-}" ] && exit 0
 name=reformed-agent
 [ "${HERMES_FAKE_ARCHIVE:-}" = "legacy" ] && name=hermes
-cat > "$outdir/$name" <<'BIN'
+case "$1" in
+  -tzf)
+    [ -n "${HERMES_FAKE_TAR_EMPTY:-}" ] || printf '%s\n' "$name"
+    ;;
+  -tvzf) [ "$4" = "$name" ] && printf '%s\n' "-rwxr-xr-x $name" ;;
+  -xOzf)
+    [ "$4" = "$name" ] || exit 2
+    cat <<'BIN'
 #!/usr/bin/env sh
 printf '%s\n' "$*" >> "${HERMES_FAKE_BIN_LOG:?}"
 exit 0
 BIN
-chmod +x "$outdir/$name"
+    ;;
+  *) exit 2 ;;
+esac
 "#,
         )
         .expect("write fake tar");
@@ -523,6 +517,42 @@ fn verified_archive_member_installs_only_the_selected_executable() {
             script
         );
         assert!(!fixture.install_dir.join(name).exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn published_archive_members_install_automatically_under_the_canonical_name() {
+    for name in ["reformed-agent", "hermes"] {
+        let fixture = InstallerFixture::new(name);
+        let archive = fixture.root.join("release.tar.gz");
+        let script = format!("#!/bin/sh\n# {name}\nexit 0\n");
+        fs::write(fixture.root.join(name), &script).unwrap();
+        assert!(Command::new("tar")
+            .arg("-czf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&fixture.root)
+            .arg(name)
+            .status()
+            .unwrap()
+            .success());
+        let output = fixture
+            .command()
+            .arg("--skip-setup")
+            .env("HERMES_TEST_ARCHIVE_FILE", &archive)
+            .env(
+                "HERMES_FAKE_ARCHIVE",
+                if name == "hermes" { "legacy" } else { "" },
+            )
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", output_text(&output));
+        assert_eq!(
+            fs::read_to_string(fixture.install_dir.join("reformed-agent")).unwrap(),
+            script
+        );
+        assert!(!fixture.install_dir.join("hermes").exists());
     }
 }
 

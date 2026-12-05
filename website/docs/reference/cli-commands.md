@@ -70,7 +70,7 @@ hermes [global-options] <command> [subcommand/options]
 | `hermes sessions` | Browse, export, prune, rename, and delete sessions. |
 | `hermes insights` | Show token/cost/activity analytics. |
 | `hermes claw` | OpenClaw migration helpers. |
-| `hermes dashboard` | Launch the web dashboard for managing config, API keys, and sessions. |
+| `reformed-agent dashboard` | Launch the web dashboard for managing config, API keys, and sessions. |
 | `hermes profile` | Manage profiles — multiple isolated Hermes instances. |
 | `hermes completion` | Print shell completion scripts (bash/zsh/fish). |
 | `hermes version` | Show version information. |
@@ -1073,10 +1073,10 @@ hermes claw migrate --preset user-data --overwrite
 hermes claw migrate --source /home/user/old-openclaw
 ```
 
-## `hermes dashboard`
+## `reformed-agent dashboard`
 
 ```bash
-hermes dashboard [options]
+reformed-agent dashboard [options]
 ```
 
 Launch the web dashboard-compatible local HTTP UI/API helper for managing configuration, API keys, and monitoring sessions. Reformed Agent ships this as part of the Rust runtime; do not install the app with Python extras. See [Web Dashboard](/docs/user-guide/features/web-dashboard) for full documentation.
@@ -1089,10 +1089,10 @@ Launch the web dashboard-compatible local HTTP UI/API helper for managing config
 
 ```bash
 # Default — opens browser to http://127.0.0.1:9119
-hermes dashboard
+reformed-agent dashboard
 
 # Custom port, no browser
-hermes dashboard --port 8080 --no-open
+reformed-agent dashboard --port 8080 --no-open
 ```
 
 ## `hermes profile`

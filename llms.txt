@@ -5,7 +5,9 @@
 > It aims for functional parity with NousResearch's Hermes Agent.
 
 Releases carry checksummed, cosign-signed archives for Linux, macOS and Windows.
-Run `reformed-agent`. Its default profile root is `~/.reformed-agent`. Tools that
+Run `reformed-agent setup` for a new profile in the renamed release, then `reformed-agent`.
+The renamed release defaults to `~/.reformed-agent`. For v0.22.0 or an upgrade,
+set `HERMES_HOME` to the selected profile before installing and launching. Tools that
 call another program, such as FFmpeg or `npx`, still need it.
 
 ## Start

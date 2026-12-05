@@ -113,6 +113,7 @@ pub(crate) fn contains_profile_data(
         Err(e) => return Err(e),
     };
     for entry in entries {
+        budget.visit_profile_entry()?;
         let name = entry?.file_name();
         let name = name.to_string_lossy();
         for marker in ["profiles", "cli-config.yaml", "gateway.json", "state.db"]
@@ -181,6 +182,15 @@ impl Default for ReadChainBudget {
 }
 
 impl ReadChainBudget {
+    pub(crate) fn visit_profile_entry(&mut self) -> std::io::Result<()> {
+        if self.0.take_probe() {
+            return Ok(());
+        }
+        Err(std::io::Error::other(
+            "profile inventory entry budget exceeded",
+        ))
+    }
+
     pub fn new(hops_left: usize, probes_left: usize) -> Self {
         Self(ChainBudget::new(hops_left, probes_left))
     }

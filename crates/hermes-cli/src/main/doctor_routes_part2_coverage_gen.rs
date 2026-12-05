@@ -277,15 +277,15 @@ async fn deep_doctor_reports_gateway_health_pid_and_replay_integrity() {
     assert_eq!(empty["count"], 0);
     assert_eq!(empty["summaries"], json!([]));
 
-    let pid = std::process::id();
     let pid_path = gateway_pid_path_for_cli(&cli);
-    install_shell_fixture(
-        "ps",
-        &format!(
-            r#"test "$*" = '-p {pid} -o command=' || exit 1
-printf '%s\n' 'reformed-agent gateway'"#
-        ),
-    );
+    let fake = tempfile::tempdir().unwrap();
+    let executable = fake.path().join("hermes-gateway");
+    std::fs::copy("/bin/sleep", &executable).unwrap();
+    let mut fixture_child = std::process::Command::new(executable)
+        .arg("30")
+        .spawn()
+        .unwrap();
+    let pid = fixture_child.id();
     write_fixture(&pid_path, pid.to_string());
     let replay = hermes_state_root(&cli).join("logs/replay");
     fs::create_dir_all(replay.join("ignore-directory")).unwrap();
@@ -301,6 +301,8 @@ printf '%s\n' 'reformed-agent gateway'"#
         .await
         .unwrap();
     let snapshot = json!({"checks": checks});
+    let _ = fixture_child.kill();
+    fixture_child.wait().unwrap();
     let active_pid = snapshot_check(&snapshot, "gateway_pid");
     assert_eq!(active_pid["ok"], true);
     assert_eq!(active_pid["pid"], pid);
@@ -830,10 +832,7 @@ fn install_check_names_earlier_copies_and_tolerates_odd_path_entries() {
     write_executable_fixture(&dir("early").join("reformed-agent"), "");
     write_executable_fixture(&dir("run").join("reformed-agent"), "");
     write_executable_fixture(&dir("later").join("reformed-agent"), "");
-    let running = dir("run")
-        .join("reformed-agent")
-        .canonicalize()
-        .unwrap();
+    let running = dir("run").join("reformed-agent").canonicalize().unwrap();
     let path = std::env::join_paths([
         PathBuf::new(),
         dir("early"),

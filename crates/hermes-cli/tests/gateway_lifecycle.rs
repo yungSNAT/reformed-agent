@@ -45,16 +45,25 @@ fn an_empty_default_requires_a_profile_before_starting_but_help_is_available() {
         .code(2);
     assert!(String::from_utf8_lossy(&refused.get_output().stderr).contains("Choose a profile"));
     assert!(!home.join(".reformed-agent").exists());
+    let diagnostic = hermes(home)
+        .env_remove("HERMES_HOME")
+        .args(["acp", "--check"])
+        .assert()
+        .success();
+    assert!(stdout(&diagnostic).contains("ACP check OK"));
+    assert!(!home.join(".reformed-agent").exists());
     let selected = home.join("selected profile");
     fs::create_dir(&selected).unwrap();
-    let check = hermes(home)
+    let started = hermes(home)
         .env_remove("HERMES_HOME")
         .arg("--config-dir")
         .arg(&selected)
-        .args(["acp", "check"])
+        .args(["acp", "start"])
+        .write_stdin("")
         .assert()
         .success();
-    assert!(stdout(&check).contains("ACP check OK"));
+    assert!(String::from_utf8_lossy(&started.get_output().stderr).contains("Starting ACP server"));
+    assert!(selected.join("cron").is_dir());
     assert!(!home.join(".reformed-agent").exists());
     hermes(home)
         .env_remove("HERMES_HOME")
@@ -62,6 +71,20 @@ fn an_empty_default_requires_a_profile_before_starting_but_help_is_available() {
         .assert()
         .success();
     assert!(!home.join(".reformed-agent").exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn the_compatibility_executable_finds_its_installed_sibling_without_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let version = hermes(dir.path())
+        .env_remove("HOME")
+        .env_remove("HERMES_HOME")
+        .env("PATH", dir.path())
+        .arg("--version")
+        .assert()
+        .success();
+    assert!(stdout(&version).contains(env!("CARGO_PKG_VERSION")));
 }
 
 #[cfg(unix)]

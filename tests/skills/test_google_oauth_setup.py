@@ -291,6 +291,23 @@ class TestHermesConstantsFallback:
         monkeypatch.setenv("REFORMED_AGENT_HOME", str(tmp_path / "existing"))
         assert module.get_hermes_home() == tmp_path / "existing"
 
+    def test_implicit_linked_profile_requires_explicit_selection(self, monkeypatch, tmp_path):
+        target = tmp_path / ".hermes" / "profiles" / "work"
+        target.mkdir(parents=True)
+        default = tmp_path / ".reformed-agent"
+        try:
+            default.symlink_to(target, target_is_directory=True)
+        except OSError as error:
+            pytest.skip(f"directory links unavailable: {error}")
+        monkeypatch.delenv("HERMES_HOME", raising=False)
+        monkeypatch.delenv("REFORMED_AGENT_HOME", raising=False)
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        module = self._load_helper(monkeypatch)
+        with pytest.raises(RuntimeError, match="Select a profile"):
+            module.get_hermes_home()
+        monkeypatch.setenv("HERMES_HOME", str(default))
+        assert module.get_hermes_home() == default
+
     def test_fallback_ignores_empty_hermes_home(self, monkeypatch):
         """Empty/whitespace HERMES_HOME is treated as unset."""
         monkeypatch.setenv("HERMES_HOME", "  ")

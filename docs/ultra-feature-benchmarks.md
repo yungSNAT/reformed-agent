@@ -16,7 +16,7 @@ The benchmark is intentionally deterministic and local. It does not require GitH
 ## Run
 
 ```sh
-CARGO_TARGET_DIR=/Volumes/wd_black/reformed-agent/target cargo run --locked -q -p hermes-parity-tools -- run-ultra-feature-benchmarks
+cargo run --locked -q -p hermes-parity-tools -- run-ultra-feature-benchmarks
 ```
 
 The script runs focused Rust tests for the ultra-feature harness and then checks formatting for the Rust workspace.

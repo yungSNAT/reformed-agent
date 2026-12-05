@@ -119,7 +119,7 @@ fn cleanup_stale_gateway_metadata(pid_path: &Path) {
 
 /// Use the CLI's parser so an option value named "gateway" cannot select a service.
 #[cfg(any(unix, test))]
-fn native_process_cli<S: AsRef<str>>(args: &[S]) -> Option<Cli> {
+fn native_process_cli<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> Option<Cli> {
     let exe = Path::new(args.first()?.as_ref()).file_name()?.to_str()?;
     if !matches!(exe, "reformed-agent" | "hermes") {
         return None;
@@ -128,7 +128,7 @@ fn native_process_cli<S: AsRef<str>>(args: &[S]) -> Option<Cli> {
 }
 
 #[cfg(any(unix, test))]
-fn looks_like_gateway_process<S: AsRef<str>>(args: &[S]) -> bool {
+fn looks_like_gateway_process<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> bool {
     if let Some(cli) = native_process_cli(args) {
         return matches!(cli.command, Some(CliCommand::Gateway(_)));
     }
@@ -150,84 +150,121 @@ fn looks_like_gateway_process<S: AsRef<str>>(args: &[S]) -> bool {
         return false;
     }
     match args.next() {
-        Some("-m") => args.next() == Some("hermes_cli.main") && args.next() == Some("gateway"),
+        Some(module) if module == "-m" => {
+            args.next().is_some_and(|s| s == "hermes_cli.main")
+                && args.next().is_some_and(|s| s == "gateway")
+        }
         Some(script) if Path::new(script).ends_with("hermes_cli/main.py") => {
-            args.next() == Some("gateway")
+            args.next().is_some_and(|s| s == "gateway")
         }
         Some(script) => Path::new(script).ends_with("gateway/run.py"),
         None => false,
     }
 }
 
-#[cfg(target_os = "linux")]
-fn process_arguments(pid: u32) -> Option<Vec<String>> {
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn process_arguments(pid: u32) -> Option<Vec<std::ffi::OsString>> {
     use std::os::unix::ffi::OsStrExt;
     let base = PathBuf::from(format!("/proc/{pid}"));
     let exe = std::fs::read_link(base.join("exe")).ok()?;
     let cmdline = std::fs::read(base.join("cmdline")).ok()?;
-    let mut words = cmdline.strip_suffix(&[0])?.split(|b| *b == 0);
-    let first = Path::new(std::ffi::OsStr::from_bytes(words.next()?));
-    // The optional alias points to this binary. An upstream executable named
-    // hermes has its own lifecycle and must not be reaped as an interactive CLI.
-    let program = if first.file_name()?.to_str()? == "hermes"
-        && exe.file_name()?.to_str()? == "reformed-agent"
-    {
-        exe.to_str()?
-    } else {
-        first.to_str()?
-    };
-    let mut args = vec![program.to_owned()];
-    for word in words {
-        args.push(std::str::from_utf8(word).ok()?.to_owned());
-    }
-    Some(args)
-}
-
-// BSD ps exposes the executable separately from the displayed argument list.
-#[cfg(all(unix, not(target_os = "linux")))]
-fn process_arguments(pid: u32) -> Option<Vec<String>> {
-    let field = |name| {
-        let result = std::process::Command::new("ps")
-            .args(["-ww", "-p", &pid.to_string(), "-o", name])
-            .output()
-            .ok()?;
-        result
-            .status
-            .success()
-            .then(|| String::from_utf8_lossy(&result.stdout).trim().to_owned())
-    };
-    let exe = field("comm=")?;
-    let display = field("command=")?;
-    let leaf = Path::new(&exe).file_name()?.to_str()?;
-    let tail = [&*exe, leaf].into_iter().find_map(|prefix| {
-        let tail = display.strip_prefix(prefix)?;
-        (tail.is_empty() || tail.starts_with(char::is_whitespace)).then_some(tail)
-    })?;
-    let program = std::fs::canonicalize(&exe)
-        .ok()
-        .filter(|p| p.file_name().is_some_and(|s| s == "reformed-agent"))
-        .unwrap_or_else(|| PathBuf::from(exe));
+    let mut args = cmdline.strip_suffix(&[0])?.split(|byte| *byte == 0);
+    args.next()?;
     Some(
-        std::iter::once(program.to_str()?.to_owned())
-            .chain(tail.split_whitespace().map(str::to_owned))
+        std::iter::once(exe.into_os_string())
+            .chain(args.map(|arg| std::ffi::OsStr::from_bytes(arg).to_owned()))
             .collect(),
     )
 }
 
+/// Darwin's KERN_PROCARGS2 starts with argc and a padded executable path.
+/// Decode exactly argc argument strings, preserving spaces and non-UTF-8 paths.
+#[cfg(any(target_os = "macos", all(unix, test)))]
+fn darwin_process_arguments(bytes: &[u8]) -> Option<Vec<std::ffi::OsString>> {
+    use std::os::unix::ffi::OsStrExt;
+    let (count, data) = bytes.split_at_checked(size_of::<libc::c_int>())?;
+    let count = usize::try_from(libc::c_int::from_ne_bytes(count.try_into().ok()?)).ok()?;
+    let end = data.iter().position(|byte| *byte == 0)?;
+    let exe = Path::new(std::ffi::OsStr::from_bytes(&data[..end]));
+    let first = end + data[end..].iter().position(|byte| *byte != 0)?;
+    let mut data = &data[first..];
+    let mut args = Vec::new();
+    for i in 0..count {
+        let end = data.iter().position(|byte| *byte == 0)?;
+        if i == 0 {
+            args.push(
+                exe.canonicalize()
+                    .unwrap_or_else(|_| exe.to_owned())
+                    .into_os_string(),
+            );
+        } else {
+            args.push(std::ffi::OsStr::from_bytes(&data[..end]).to_owned());
+        }
+        data = &data[end + 1..];
+    }
+    (!args.is_empty()).then_some(args)
+}
+
+#[cfg(target_os = "macos")]
+fn process_arguments(pid: u32) -> Option<Vec<std::ffi::OsString>> {
+    let mut mib = [
+        libc::CTL_KERN,
+        libc::KERN_PROCARGS2,
+        i32::try_from(pid).ok()?,
+    ];
+    // SAFETY: sysconf has no pointer arguments. ARG_MAX bounds the kernel's reply.
+    let mut size = usize::try_from(unsafe { libc::sysconf(libc::_SC_ARG_MAX) }).ok()?;
+    let mut data = vec![0_u8; size];
+    // SAFETY: mib has 3 integers, data has size writable bytes and the null
+    // new-value pointer makes this a read-only query.
+    let result = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            data.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if result != 0 {
+        return None;
+    }
+    darwin_process_arguments(data.get(..size)?)
+}
+
+#[cfg(all(
+    unix,
+    not(any(target_os = "linux", target_os = "android", target_os = "macos"))
+))]
+fn process_arguments(_pid: u32) -> Option<Vec<std::ffi::OsString>> {
+    None
+}
+
 #[cfg(unix)]
-fn gateway_pid_is_alive(pid: u32) -> bool {
-    if unsafe { libc::kill(pid as libc::pid_t, 0) != 0 } {
-        return false;
+fn gateway_process_identity(pid: u32) -> Option<bool> {
+    if !process_pid_is_alive(pid) {
+        return Some(false);
     }
-    match process_arguments(pid) {
-        Some(args) => looks_like_gateway_process(&args),
-        None => true,
-    }
+    process_arguments(pid).map(|args| looks_like_gateway_process(&args))
 }
 
 #[cfg(not(unix))]
-fn gateway_pid_is_alive(_pid: u32) -> bool {
-    false
+fn gateway_process_identity(_pid: u32) -> Option<bool> {
+    Some(false)
+}
+
+fn gateway_pid_is_alive(pid: u32) -> bool {
+    gateway_process_identity(pid) == Some(true)
+}
+
+fn verified_gateway_pid_file(path: &Path) -> Result<Option<u32>, AgentError> {
+    match read_gateway_pid(path) {
+        Some(pid) if gateway_process_identity(pid).is_none() => Err(AgentError::Config(format!(
+            "Cannot verify gateway PID {pid}. Its PID file has been retained."
+        ))),
+        pid => Ok(pid),
+    }
 }
 
 /// Whether `pid`, read from `gateway.pid`, is the gateway running for `home`, so `gateway stop`

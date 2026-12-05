@@ -399,7 +399,7 @@ docker run hello-world
 hermes gateway status
 
 # Start the gateway
-hermes gateway start
+reformed-agent gateway start
 
 # Check logs for errors
 cat ~/.hermes/logs/gateway.log | tail -50
@@ -444,7 +444,7 @@ lsof -i :8080
 reformed-agent config show
 ```
 
-#### WSL: Gateway keeps disconnecting or `hermes gateway start` fails
+#### WSL: Gateway keeps disconnecting or `reformed-agent gateway start` fails
 
 **Cause:** WSL's systemd support is unreliable. Many WSL2 installations don't have systemd enabled, and even when enabled, services may not survive WSL restarts or Windows idle shutdowns.
 
@@ -452,14 +452,14 @@ reformed-agent config show
 
 ```bash
 # Option 1: Direct foreground (simplest)
-hermes gateway run
+reformed-agent gateway run
 
 # Option 2: Persistent via tmux (survives terminal close)
-tmux new -s hermes 'hermes gateway run'
+tmux new -s hermes 'reformed-agent gateway run'
 # Reattach later: tmux attach -t hermes
 
 # Option 3: Background via nohup
-nohup hermes gateway run > ~/.hermes/logs/gateway.log 2>&1 &
+nohup reformed-agent gateway run > ~/.hermes/logs/gateway.log 2>&1 &
 ```
 
 If you want to try systemd anyway, make sure it's enabled:
@@ -476,7 +476,7 @@ If you want to try systemd anyway, make sure it's enabled:
 
 :::tip Auto-start on Windows boot
 For reliable auto-start, use Windows Task Scheduler to launch WSL + the gateway on login:
-1. Create a task that runs `wsl -d Ubuntu -- bash -lc 'hermes gateway run'`
+1. Create a task that runs `wsl -d Ubuntu -- bash -lc 'reformed-agent gateway run'`
 2. Set it to trigger on user logon
 :::
 
@@ -488,7 +488,7 @@ For reliable auto-start, use Windows Task Scheduler to launch WSL + the gateway 
 
 ```bash
 hermes gateway install    # Re-snapshots your current PATH
-hermes gateway start      # Detects the updated plist and reloads
+reformed-agent gateway start      # Detects the updated plist and reloads
 ```
 
 You can verify the plist has the correct PATH:

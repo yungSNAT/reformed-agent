@@ -16,4 +16,8 @@ def get_hermes_home() -> Path:
         override = os.environ.get(key, "").strip()
         if override:
             return Path(os.path.expandvars(override)).expanduser()
-    return Path.home() / ".reformed-agent"
+    root = Path.home()
+    default = root / ".reformed-agent"
+    if default.resolve().is_relative_to((root / ".hermes").resolve()):
+        raise RuntimeError("The default points into the upstream Hermes profile. Select a profile with HERMES_HOME.")
+    return default

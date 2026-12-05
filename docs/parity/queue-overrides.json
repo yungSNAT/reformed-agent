@@ -2358,7 +2358,7 @@
     },
     "4d7f8ade3e586d83003d61be76e909f364040fba": {
       "disposition": "superseded",
-      "notes": "Upstream unsupported pip/Homebrew warning is intentionally not ported: Reformed Agent supports its own Rust installer/release artifact path, installs reformed-agent/reformed-agent without clobbering upstream Nous hermes, and documents that coexistence in README/install contracts.",
+      "notes": "Upstream unsupported pip/Homebrew warning is intentionally not ported: Reformed Agent supports its own Rust installer/release artifact path, installs reformed-agent without clobbering upstream Nous hermes, and documents that coexistence in README/install contracts.",
       "owner": "rust-runtime"
     },
     "4da744ef9b6182982684c6b46bd5f41569e907ee": {

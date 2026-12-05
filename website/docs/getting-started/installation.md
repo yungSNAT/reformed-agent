@@ -32,7 +32,7 @@ reformed-agent setup
 Or opt into setup during install:
 
 ```bash
-bash scripts/install.sh --setup
+HERMES_HOME=/absolute/path/to/your/profile bash scripts/install.sh --setup
 ```
 
 :::tip Windows users
@@ -68,11 +68,12 @@ Set `HERMES_INSTALL_DIR` or pass `--dir` to choose a different binary directory.
 
 ### After Installation
 
-Reload your shell and start chatting:
+Use the same selected profile when launching a v0.22.0 binary. For a fresh renamed release, run setup once before starting chat:
 
 ```bash
 source ~/.bashrc   # or: source ~/.zshrc
-reformed-agent       # Start chatting!
+reformed-agent setup
+reformed-agent
 ```
 
 To reconfigure individual settings later, use the dedicated commands:

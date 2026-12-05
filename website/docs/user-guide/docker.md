@@ -147,6 +147,8 @@ docker run -d \
   reformed-agent reformed-agent gateway run
 ```
 
+Each container has its own network namespace. For inbound access, publish a different host port for each profile.
+
 Why separate containers over profiles in Docker:
 
 - **Isolation** — each container has its own filesystem, process table, and resource limits. A crash, dependency change, or runaway session in one profile can't affect another.
@@ -163,7 +165,6 @@ services:
     image: reformed-agent
     container_name: reformed-agent-work
     restart: unless-stopped
-    network_mode: host
     volumes:
       - ~/.reformed-agent-work:/data
     environment:
@@ -175,7 +176,6 @@ services:
     image: reformed-agent
     container_name: reformed-agent-personal
     restart: unless-stopped
-    network_mode: host
     volumes:
       - ~/.reformed-agent-personal:/data
     environment:
@@ -299,11 +299,19 @@ Set `container` to its name. Run the following in a shell on the Docker host. It
   profile=$(docker inspect --format '{{range .Mounts}}{{if and (eq .Destination "/data") (eq .Type "bind")}}{{.Source}}{{end}}{{end}}' "$container")
   [ -n "$profile" ] && [ -d "$profile" ] || { echo 'Cannot find the existing /data bind mount' >&2; exit 1; }
   docker build -t reformed-agent .
+  replacement="reformed-agent-upgrade-$(date +%s)-$$"
+  docker container ls -a --format '{{.Names}}' | grep -Fxq "$replacement" && { echo 'Replacement name already in use' >&2; exit 1; }
   docker stop "$container"
-  docker run -d --name reformed-agent-upgrade --restart unless-stopped --network host \
+  if ! docker run -d --name "$replacement" --restart unless-stopped --network host \
     --mount "type=bind,source=$profile,target=/data" \
     -e HERMES_UID="$(id -u)" -e HERMES_GID="$(id -g)" \
-    reformed-agent reformed-agent gateway run
+    reformed-agent reformed-agent gateway run ||
+    [ "$(docker inspect --format '{{.State.Status}}' "$replacement")" != running ]; then
+    docker stop "$replacement" >/dev/null 2>&1 || true
+    docker start "$container"
+    exit 1
+  fi
+  echo "Replacement gateway: $replacement"
 )
 ```
 

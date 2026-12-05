@@ -198,9 +198,19 @@ async fn run_main() {
         }
         return;
     }
-    let starts_session = cli.oneshot.is_some() || matches!(&effective_command,
-        CliCommand::Hermes | CliCommand::Chat(_) | CliCommand::Resume(_) | CliCommand::Up(_) |
-        CliCommand::Dashboard(_) | CliCommand::Serve(_) | CliCommand::DesktopGateway(_) | CliCommand::Acp(_))
+    let starts_session = cli.oneshot.is_some()
+        || matches!(
+            &effective_command,
+            CliCommand::Hermes
+                | CliCommand::Chat(_)
+                | CliCommand::Resume(_)
+                | CliCommand::Up(_)
+                | CliCommand::Dashboard(_)
+                | CliCommand::Serve(_)
+                | CliCommand::DesktopGateway(_)
+        )
+        || matches!(&effective_command, CliCommand::Acp(args) if matches!(
+            acp_action_from_flags(args.action.clone(), args.check, args.setup, args.setup_browser, args.version).as_deref(), Some("start" | "restart")))
         || matches!(&effective_command, CliCommand::Gateway(args) if matches!(args.action.as_deref(), None | Some("run" | "start" | "restart" | "ensure" | "install")));
     if starts_session && hermes_config::paths::needs_profile_choice() {
         eprintln!("Choose a profile before starting Reformed Agent. Set HERMES_HOME to your existing profile directory, use --config-dir <directory>, or run reformed-agent setup to create the default profile.");
@@ -432,18 +442,16 @@ async fn run_main() {
             if let Some(prompt) = query.clone() {
                 match handle_local_slash_query(cli.clone(), &prompt).await {
                     Ok(true) => Ok(()),
-                    Ok(false) => {
-                        hermes_cli::commands::handle_cli_chat(
-                            query,
-                            preload_skill,
-                            yolo,
-                            global_model_override.clone(),
-                            global_provider_override.clone(),
-                            global_allow_tools_override,
-                        )
-                        .await
-                        .map(exit_on_run_limit)
-                    }
+                    Ok(false) => hermes_cli::commands::handle_cli_chat(
+                        query,
+                        preload_skill,
+                        yolo,
+                        global_model_override.clone(),
+                        global_provider_override.clone(),
+                        global_allow_tools_override,
+                    )
+                    .await
+                    .map(exit_on_run_limit),
                     Err(err) => Err(err),
                 }
             } else {

@@ -112,12 +112,28 @@ fn interactive_session_lock_guard_rejects_live_pid() {
 
 #[cfg(unix)]
 #[test]
-fn parse_pid_snapshot_line_parses_ppid_tty_and_command() {
-    let snap = parse_pid_snapshot_line("1 ?? /Users/sheawinkler/.cargo/bin/reformed-agent")
-        .expect("snapshot");
+fn parse_pid_snapshot_line_parses_parent_and_terminal() {
+    let snap = parse_pid_snapshot_line("1 ??").expect("snapshot");
     assert_eq!(snap.ppid, 1);
     assert_eq!(snap.tty, "??");
-    assert!(snap.command.contains("reformed-agent"));
+}
+
+#[cfg(unix)]
+#[test]
+fn darwin_process_records_retain_native_arguments() {
+    use std::os::unix::ffi::OsStrExt;
+    let mut data = 5_i32.to_ne_bytes().to_vec();
+    data.extend_from_slice(b"/fixture/Program Files/reformed-agent\0\0bin\0--config-dir\0/home/a b\0gateway\0run\0unrelated\0");
+    let args = darwin_process_arguments(&data).unwrap();
+    assert_eq!(args.len(), 5);
+    assert!(looks_like_gateway_process(&args));
+    let mut raw = 2_i32.to_ne_bytes().to_vec();
+    raw.extend_from_slice(b"/fixture/other\0app\0\xff\0");
+    assert_eq!(
+        darwin_process_arguments(&raw).unwrap()[1].as_bytes(),
+        &[255]
+    );
+    assert!(darwin_process_arguments(&raw[..raw.len() - 1]).is_none());
 }
 
 #[cfg(unix)]

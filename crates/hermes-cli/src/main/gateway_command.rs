@@ -109,10 +109,11 @@ async fn run_gateway(
             }
             let pid_path = gateway_pid_path_for_cli(&cli);
             let home = hermes_state_root(&cli);
-            let signalled =
-                read_gateway_pid(&pid_path).filter(|&pid| gateway_pid_owns_home(&home, pid));
+            let signalled = verified_gateway_pid_file(&pid_path)?
+                .filter(|&pid| gateway_pid_owns_home(&home, pid));
             if let Some(pid) = signalled {
-                let _ = gateway_pid_terminate(pid);
+                gateway_pid_terminate(pid)
+                    .map_err(|e| AgentError::Io(format!("Cannot stop gateway PID {pid}: {e}")))?;
                 cleanup_stale_gateway_metadata(&pid_path);
                 println!("Stopped existing gateway process {}.", pid);
             }
@@ -216,7 +217,7 @@ async fn run_gateway(
             };
 
             let pid_path = gateway_pid_path_for_cli(&cli);
-            if let Some(pid) = read_gateway_pid(&pid_path) {
+            if let Some(pid) = verified_gateway_pid_file(&pid_path)? {
                 if gateway_pid_owns_home(&hermes_state_root(&cli), pid) {
                     println!(
                         "Gateway already appears to be running (PID {}, file {}). Stop it first or remove a stale PID file.",
@@ -420,17 +421,20 @@ async fn run_gateway(
                             &ctx.platform,
                             ctx.tool_progress.as_deref(),
                         );
-                        let friendly_tool_labels =
-                            config.display.friendly_tool_labels_enabled();
+                        let friendly_tool_labels = config.display.friendly_tool_labels_enabled();
                         let tool_progress_seen = Arc::new(Mutex::new(HashSet::<String>::new()));
                         let gateway_for_tool_progress = gateway_for_review.clone();
                         let platform_for_tool_progress = ctx.platform.clone();
                         let chat_for_tool_progress = ctx.chat_id.clone();
                         let on_tool_start: ToolStartCallback =
                             Box::new(move |name: &str, args: &serde_json::Value| {
-                                let preview =
-                                    build_tool_label_from_value(name, args, 60, friendly_tool_labels)
-                                        .unwrap_or_default();
+                                let preview = build_tool_label_from_value(
+                                    name,
+                                    args,
+                                    60,
+                                    friendly_tool_labels,
+                                )
+                                .unwrap_or_default();
                                 let mut event = serde_json::json!({
                                     "phase": "start",
                                     "name": name,
@@ -449,13 +453,14 @@ async fn run_gateway(
                                 ) {
                                     if let Some(message) =
                                         build_gateway_tool_progress_message_with_labels(
-                                        &platform_for_tool_progress,
-                                        name,
-                                        args,
-                                        &tool_progress_mode,
-                                        60,
-                                        friendly_tool_labels,
-                                    ) {
+                                            &platform_for_tool_progress,
+                                            name,
+                                            args,
+                                            &tool_progress_mode,
+                                            60,
+                                            friendly_tool_labels,
+                                        )
+                                    {
                                         let gw = gateway_for_tool_progress.clone();
                                         let platform = platform_for_tool_progress.clone();
                                         let chat_id = chat_for_tool_progress.clone();
@@ -670,17 +675,20 @@ async fn run_gateway(
                             &ctx.platform,
                             ctx.tool_progress.as_deref(),
                         );
-                        let friendly_tool_labels =
-                            config.display.friendly_tool_labels_enabled();
+                        let friendly_tool_labels = config.display.friendly_tool_labels_enabled();
                         let tool_progress_seen = Arc::new(Mutex::new(HashSet::<String>::new()));
                         let gateway_for_tool_progress = gateway_for_review.clone();
                         let platform_for_tool_progress = ctx.platform.clone();
                         let chat_for_tool_progress = ctx.chat_id.clone();
                         let on_tool_start: ToolStartCallback =
                             Box::new(move |name: &str, args: &serde_json::Value| {
-                                let preview =
-                                    build_tool_label_from_value(name, args, 60, friendly_tool_labels)
-                                        .unwrap_or_default();
+                                let preview = build_tool_label_from_value(
+                                    name,
+                                    args,
+                                    60,
+                                    friendly_tool_labels,
+                                )
+                                .unwrap_or_default();
                                 let mut event = serde_json::json!({
                                     "phase": "start",
                                     "name": name,
@@ -699,13 +707,14 @@ async fn run_gateway(
                                 ) {
                                     if let Some(message) =
                                         build_gateway_tool_progress_message_with_labels(
-                                        &platform_for_tool_progress,
-                                        name,
-                                        args,
-                                        &tool_progress_mode,
-                                        60,
-                                        friendly_tool_labels,
-                                    ) {
+                                            &platform_for_tool_progress,
+                                            name,
+                                            args,
+                                            &tool_progress_mode,
+                                            60,
+                                            friendly_tool_labels,
+                                        )
+                                    {
                                         let gw = gateway_for_tool_progress.clone();
                                         let platform = platform_for_tool_progress.clone();
                                         let chat_id = chat_for_tool_progress.clone();
@@ -1021,7 +1030,7 @@ async fn run_gateway(
                 }
                 return Ok(());
             }
-            match read_gateway_pid(&pid_path) {
+            match verified_gateway_pid_file(&pid_path)? {
                 Some(pid) if gateway_pid_is_alive(pid) => {
                     println!(
                         "Gateway status: running (PID {}, file {})",
@@ -1041,7 +1050,9 @@ async fn run_gateway(
                     );
                 }
                 None if gateway_still_stopping(&hermes_state_root(&cli)).is_some() => {
-                    println!("Gateway status: profile lock is held or unavailable (invalid PID file).");
+                    println!(
+                        "Gateway status: profile lock is held or unavailable (invalid PID file)."
+                    );
                 }
                 None => {
                     cleanup_stale_gateway_metadata(&pid_path);
@@ -1056,7 +1067,7 @@ async fn run_gateway(
             }
             let pid_path = gateway_pid_path_for_cli(&cli);
             let still_stopping = || gateway_still_stopping(&hermes_state_root(&cli));
-            let Some(pid) = read_gateway_pid(&pid_path) else {
+            let Some(pid) = verified_gateway_pid_file(&pid_path)? else {
                 println!(
                     "{}",
                     still_stopping().unwrap_or_else(|| {

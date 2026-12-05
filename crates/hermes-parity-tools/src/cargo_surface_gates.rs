@@ -519,10 +519,6 @@ pub fn run_openhuman_p0_p1_gate(args: RepoRootOnlyArgs) -> Result<i32, String> {
 
 pub fn run_ultra_feature_benchmarks(args: RepoRootOnlyArgs) -> Result<i32, String> {
     let repo_root = resolve_repo_root(&args.repo_root)?;
-    let target_dir = std::env::var("CARGO_TARGET_DIR")
-        .ok()
-        .filter(|v| !v.is_empty())
-        .unwrap_or_else(|| "/Volumes/wd_black/reformed-agent/target".to_string());
 
     let steps: &[&[&str]] = &[
         &[
@@ -543,7 +539,7 @@ pub fn run_ultra_feature_benchmarks(args: RepoRootOnlyArgs) -> Result<i32, Strin
     ];
 
     for step in steps {
-        let code = run_cargo_inherit(&repo_root, step, Some(&target_dir))?;
+        let code = run_cargo_inherit(&repo_root, step, None)?;
         if code != 0 {
             return Ok(code);
         }

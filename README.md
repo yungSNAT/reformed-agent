@@ -97,6 +97,8 @@ asks you to select a home before starting a session or service if its default
 profile has no configuration or session database. Set `HERMES_HOME` to keep your
 history, pass `--config-dir <directory>` for one invocation, or run
 `reformed-agent setup` to initialise the default profile.
+For v0.22.0 use the compatible shell or PowerShell installer. The cargo-binstall
+metadata targets the first release that publishes the renamed archives and executable.
 For an older verified archive with a different root executable, pass
 `--archive-member NAME` to the shell installer or `-ArchiveMember NAME.exe`
 to the PowerShell installer. Both install it as `reformed-agent`. Set

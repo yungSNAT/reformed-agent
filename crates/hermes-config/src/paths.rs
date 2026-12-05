@@ -20,13 +20,10 @@ pub fn protected_agent_homes(user_home: &Path) -> std::io::Result<Vec<PathBuf>> 
         entries => entries?,
     };
     for entry in entries {
+        budget.visit_profile_entry()?;
         let entry = entry?;
-        if !entry
-            .file_name()
-            .to_string_lossy()
-            .to_ascii_lowercase()
-            .starts_with(".hermes-")
-        {
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if !name.starts_with(".hermes-") && !name.starts_with(".reformed-agent-") {
             continue;
         }
         let path = entry.path();
@@ -367,7 +364,7 @@ mod tests {
     fn with_clean_home(body: impl FnOnce(&Path)) {
         let _guard = crate::managed_gateway::test_lock::lock();
         let saved: Vec<(&str, Option<std::ffi::OsString>)> =
-            ["HOME", "HERMES_HOME", "REFORMED_AGENT_HOME"]
+            ["HOME", "USERPROFILE", "HERMES_HOME", "REFORMED_AGENT_HOME"]
                 .into_iter()
                 .map(|key| (key, std::env::var_os(key)))
                 .collect();
@@ -385,6 +382,15 @@ mod tests {
         if let Err(panic) = outcome {
             std::panic::resume_unwind(panic);
         }
+    }
+
+    #[test]
+    fn the_profile_uses_userprofile_when_home_is_absent() {
+        with_clean_home(|user_home| {
+            std::env::remove_var("HOME");
+            std::env::set_var("USERPROFILE", user_home);
+            assert_eq!(hermes_home(), user_home.join(".reformed-agent"));
+        });
     }
 
     #[test]

@@ -83,7 +83,7 @@ fn interactive_pid_snapshot(pid: u32) -> Option<InteractivePidSnapshot> {
 }
 
 #[cfg(unix)]
-fn looks_like_interactive_hermes_process<S: AsRef<str>>(args: &[S]) -> bool {
+fn looks_like_interactive_hermes_process<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> bool {
     let Some(program) = args.first().map(|arg| Path::new(arg.as_ref())) else {
         return false;
     };

@@ -1497,6 +1497,8 @@ mod tests {
         let hermes_home = tmp.path().join("profile");
         let previous_home = home.join(".hermes-previous");
         std::fs::create_dir_all(previous_home.join("auth")).unwrap();
+        let sibling = home.join(".reformed-agent-work");
+        std::fs::create_dir_all(sibling.join("mcp-tokens")).unwrap();
         std::fs::create_dir_all(&hermes_home).unwrap();
         let unrelated_file = home.join(".hermes-backup.tar");
         std::fs::write(&unrelated_file, "fixture").unwrap();
@@ -1520,6 +1522,8 @@ mod tests {
         assert!(protected.contains(&hermes_home.join("Mem0.json")));
         assert!(protected.contains(&home.join(".ssh/config")));
         assert!(protected.contains(&previous_home.join("Auth.json")));
+        assert!(protected.contains(&sibling.join("mcp-tokens/key.json")));
+        assert!(protected.removed_by(&sibling).is_some());
         assert!(protected.contains(&previous_home.join("auth/tokens.json")));
         assert!(protected.contains(&previous_home.join("Mem0.json")));
         assert!(protected.removed_by(&previous_home).is_some());

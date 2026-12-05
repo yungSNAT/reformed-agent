@@ -11,7 +11,7 @@ Hermes Agent ships with 8 external memory provider plugins that give the agent p
 ## Quick Start
 
 ```bash
-hermes memory setup      # interactive picker + configuration
+reformed-agent memory setup      # interactive picker + configuration
 hermes memory status     # check what's active
 hermes memory off        # disable external provider
 ```
@@ -63,10 +63,10 @@ AI-native cross-session user modeling with dialectic reasoning, session-scoped c
 
 **Setup Wizard:**
 ```bash
-hermes memory setup        # select "honcho" — runs the Honcho-specific post-setup
+reformed-agent memory setup        # select "honcho" — runs the Honcho-specific post-setup
 ```
 
-The legacy `hermes honcho setup` command still works (it now redirects to `hermes memory setup`), but is only registered after Honcho is selected as the active memory provider.
+The legacy `hermes honcho setup` command still works (it now redirects to `reformed-agent memory setup`), but is only registered after Honcho is selected as the active memory provider.
 
 **Config:** `$HERMES_HOME/honcho.json` (profile-local) or `~/.honcho/config.json` (global). Resolution order: `$HERMES_HOME/honcho.json` > `~/.hermes/honcho.json` > `~/.honcho/config.json`. See the [config reference](https://github.com/hermes-ai/hermes-agent/blob/main/plugins/memory/honcho/README.md) and the [Honcho integration guide](https://docs.honcho.dev/v3/guides/integrations/hermes).
 
@@ -280,9 +280,9 @@ pip install openviking
 openviking-server
 
 # Then configure Hermes
-hermes memory setup    # select "openviking"
+reformed-agent memory setup    # select "openviking"
 # Or manually:
-hermes config set memory.provider openviking
+reformed-agent config set memory.provider openviking
 echo "OPENVIKING_ENDPOINT=http://localhost:1933" >> ~/.hermes/.env
 ```
 
@@ -308,9 +308,9 @@ Server-side LLM fact extraction with semantic search, reranking, and automatic d
 
 **Setup:**
 ```bash
-hermes memory setup    # select "mem0"
+reformed-agent memory setup    # select "mem0"
 # Or manually:
-hermes config set memory.provider mem0
+reformed-agent config set memory.provider mem0
 echo "MEM0_API_KEY=your-key" >> ~/.hermes/.env
 ```
 
@@ -340,10 +340,10 @@ Long-term memory with knowledge graph, entity resolution and multi-strategy retr
 
 **Setup:**
 ```bash
-hermes memory setup    # select "hindsight"
+reformed-agent memory setup    # select "hindsight"
 # Or manually (cloud):
-hermes config set memory.provider hindsight
-echo "HINDSIGHT_API_KEY=your-key" >> ~/.reformed-agent/.env
+reformed-agent config set memory.provider hindsight
+echo "HINDSIGHT_API_KEY=your-key" >> "${HERMES_HOME:-${REFORMED_AGENT_HOME:-$HOME/.reformed-agent}}/.env"
 ```
 
 Manual local-external configuration:
@@ -414,9 +414,9 @@ Local SQLite fact store with FTS5 full-text search, trust scoring, and HRR (Holo
 
 **Setup:**
 ```bash
-hermes memory setup    # select "holographic"
+reformed-agent memory setup    # select "holographic"
 # Or manually:
-hermes config set memory.provider holographic
+reformed-agent config set memory.provider holographic
 ```
 
 **Config:** `config.yaml` under `plugins.hermes-memory-store`
@@ -450,9 +450,9 @@ Cloud memory API with hybrid search (Vector + BM25 + Reranking), 7 memory types,
 
 **Setup:**
 ```bash
-hermes memory setup    # select "retaindb"
+reformed-agent memory setup    # select "retaindb"
 # Or manually:
-hermes config set memory.provider retaindb
+reformed-agent config set memory.provider retaindb
 echo "RETAINDB_API_KEY=your-key" >> ~/.hermes/.env
 ```
 
@@ -477,9 +477,9 @@ Persistent memory via the `brv` CLI — hierarchical knowledge tree with tiered 
 curl -fsSL https://byterover.dev/install.sh | sh
 
 # Then configure Hermes
-hermes memory setup    # select "byterover"
+reformed-agent memory setup    # select "byterover"
 # Or manually:
-hermes config set memory.provider byterover
+reformed-agent config set memory.provider byterover
 ```
 
 **Key features:**
@@ -504,9 +504,9 @@ Semantic long-term memory with profile recall, semantic search, explicit memory 
 
 **Setup:**
 ```bash
-hermes memory setup    # select "supermemory"
+reformed-agent memory setup    # select "supermemory"
 # Or manually:
-hermes config set memory.provider supermemory
+reformed-agent config set memory.provider supermemory
 echo 'SUPERMEMORY_API_KEY=***' >> ~/.hermes/.env
 ```
 
