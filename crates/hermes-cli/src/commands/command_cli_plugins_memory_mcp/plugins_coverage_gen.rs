@@ -17,7 +17,15 @@ fn entry(
         source,
         path,
         enabled,
+        provenance: hermes_agent::plugin_provenance::Provenance {
+            state: hermes_agent::plugin_provenance::PluginState::Unrecorded,
+            entry: None,
+        },
     }
+}
+
+fn no_record(dir: &Path) -> hermes_agent::plugin_provenance::LoadedRecord {
+    hermes_agent::plugin_provenance::load(dir)
 }
 
 #[test]
@@ -92,11 +100,32 @@ fn coerce_kind_large_file_only_probes_prefix() {
     );
 }
 
+// An entry that cannot be read is kept as a problem, never dropped, and is a
+// line that fails `verify`; so is a folder that cannot be listed at all.
+#[test]
+fn an_entry_or_folder_that_cannot_be_read_fails_verify() {
+    let dir = tempfile::tempdir().unwrap();
+    let entries = [
+        Ok(dir.path().join("a")),
+        Err(std::io::Error::other("injected")),
+        Err(std::io::Error::other("later")),
+    ];
+    let gathered = gather(entries.into_iter());
+    assert_eq!(gathered, (vec![dir.path().join("a")], Some("injected".to_string())));
+    let lines = root_lines(&no_record(dir.path()), dir.path(), gathered);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("cannot be listed (injected)"), "{lines:?}");
+    assert_eq!(root_entries(&dir.path().join("none")), (Vec::new(), None));
+    let file = dir.path().join("file");
+    std::fs::write(&file, "").unwrap();
+    assert!(root_entries(&file).1.is_some());
+}
+
 #[test]
 fn scan_missing_root_is_empty() {
     let dir = tempfile::tempdir().unwrap();
     let missing = dir.path().join("does-not-exist");
-    assert!(scan_plugin_manifest_root(&missing, PluginSurfaceSource::User).is_empty());
+    assert!(scan_plugin_manifest_root(&missing, PluginSurfaceSource::User, &no_record(dir.path())).is_empty());
 }
 
 #[test]
@@ -128,7 +157,7 @@ fn scan_root_collects_valid_manifests() {
     let parses = serde_yaml::from_str::<PluginManifest>(alpha_yaml).is_ok()
         && serde_yaml::from_str::<PluginManifest>(beta_yaml).is_ok();
 
-    let mut rows = scan_plugin_manifest_root(root, PluginSurfaceSource::Project);
+    let mut rows = scan_plugin_manifest_root(root, PluginSurfaceSource::Project, &no_record(dir.path()));
     rows.sort_by(|a, b| a.name.cmp(&b.name));
     if !parses {
         assert!(rows.is_empty());
@@ -184,10 +213,15 @@ fn render_table_rows() {
     ];
     let out = render_plugin_surface_table(&rows);
     let expected = format!(
-        "  • alpha v1.0 [enabled; source=user, kind=exclusive; path={}]\n    Alpha desc\n  • beta vunknown [disabled; source=project; path=-]",
+        "  • alpha v1.0 [enabled; source=user, kind=exclusive; path={}]\n    Alpha desc\n    provenance: unrecorded; not verified; run `hermes plugins record alpha` to record it\n  • beta vunknown [disabled; source=project; path=-]\n    provenance: unrecorded; not verified; run `hermes plugins record beta` to record it",
         p.display()
     );
     assert_eq!(out, expected);
+
+    // A folder path cannot start a line of its own.
+    let forged = std::path::PathBuf::from("p\nprovenance: verified");
+    let row = entry("p", "1", "", None, PluginSurfaceSource::User, Some(forged), true);
+    assert!(render_plugin_surface_table(&[row]).contains("path=p\\nprovenance: verified]"));
 }
 
 #[test]
@@ -294,6 +328,31 @@ fn git_host_allowlist_checks() {
 }
 
 #[test]
+fn a_failed_swap_keeps_the_folder_holding_the_old_copy_and_removes_any_other() {
+    let staged = |old: bool| {
+        let folder = tempfile::Builder::new()
+            .prefix(".plugin-fetch-")
+            .tempdir()
+            .unwrap();
+        let dir = folder.path().join("plugin");
+        if old {
+            std::fs::create_dir(dir.with_extension("old")).unwrap();
+        }
+        StagedPlugin { folder, dir }
+    };
+    let holding = staged(true);
+    let holding_folder = holding.folder.path().to_path_buf();
+    report_failed_update(holding, "cannot move it back");
+    assert!(holding_folder.join("plugin.old").is_dir());
+    std::fs::remove_dir_all(&holding_folder).unwrap();
+
+    let empty = staged(false);
+    let empty_folder = empty.folder.path().to_path_buf();
+    report_failed_update(empty, "cannot clone");
+    assert!(!empty_folder.exists());
+}
+
+#[test]
 fn short_sha_truncates() {
     assert_eq!(short_sha("0123456789abcdef"), "01234567");
     assert_eq!(short_sha("abc"), "abc");
@@ -395,4 +454,69 @@ fn git_checkout_ref_fails_for_missing_repo() {
     if err.starts_with("git ") {
         assert!(err.contains("deadbeef"));
     }
+}
+
+/// Real Git, not the mock: a ref is checked out as the commit that was fetched,
+/// even when the default tree holds a file named like the ref.
+#[cfg(unix)]
+#[test]
+fn git_checkout_ref_checks_out_the_fetched_commit_with_real_git() {
+    let tmp = tempfile::tempdir().unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(dir)
+            .env("HOME", tmp.path())
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    let source = tmp.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    git(&source, &["init", "-q", "-b", "main"]);
+    std::fs::write(source.join("release"), "default\n").unwrap();
+    git(&source, &["add", "."]);
+    git(&source, &["commit", "-qm", "default"]);
+    git(&source, &["checkout", "-qb", "release"]);
+    git(&source, &["rm", "-qf", "release"]);
+    std::fs::write(source.join("notes"), "release\n").unwrap();
+    git(&source, &["add", "."]);
+    git(&source, &["commit", "-qm", "release"]);
+    git(&source, &["tag", "-a", "v1", "-m", "v1"]);
+    let released = git(&source, &["rev-parse", "release"]);
+    git(&source, &["checkout", "-q", "main"]);
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    for git_ref in ["release", "v1"] {
+        let clone = tmp.path().join(format!("clone-{git_ref}"));
+        git(
+            tmp.path(),
+            &[
+                "clone",
+                "-q",
+                "--depth",
+                "1",
+                "--",
+                &format!("file://{}", source.display()),
+                &clone.to_string_lossy(),
+            ],
+        );
+        rt.block_on(git_checkout_ref(&clone, git_ref)).unwrap();
+        assert_eq!(git(&clone, &["rev-parse", "HEAD"]), released, "{git_ref}");
+        assert!(clone.join("notes").is_file() && !clone.join("release").exists());
+    }
+    // A ref the source does not have fails at the fetch.
+    let clone = tmp.path().join("clone-missing");
+    git(
+        tmp.path(),
+        &["clone", "-q", "--depth", "1", "--", &format!("file://{}", source.display()), &clone.to_string_lossy()],
+    );
+    let error = rt.block_on(git_checkout_ref(&clone, "nosuchref")).unwrap_err();
+    assert!(error.starts_with("git fetch origin nosuchref"), "{error}");
 }

@@ -74,7 +74,7 @@ fn assert_output(stdout: &str, expected: &[&str]) {
 }
 
 async fn plugins(action: &str, name: Option<&str>) -> Result<(), AgentError> {
-    handle_cli_plugins(Some(action.into()), name.map(str::to_owned), None, false).await
+    handle_cli_plugins(Some(action.into()), name.map(str::to_owned), None, false, false).await
 }
 
 async fn memory(
@@ -130,6 +130,12 @@ async fn isolated_worker() {
         "plugins-install-registry" => exercise_registry_installs(&root, &home).await,
         #[cfg(unix)]
         "plugins-update-git" => exercise_git_updates(&root, &home).await,
+        #[cfg(unix)]
+        "plugins-provenance" => exercise_provenance(&root, &home).await,
+        #[cfg(unix)]
+        "plugins-refs" => exercise_refs(&root, &home).await,
+        #[cfg(unix)]
+        "plugins-hostile" => exercise_hostile(&root, &home).await,
         other => panic!("unexpected coverage case: {other}"),
     }
     assert_eq!(env::current_dir().unwrap(), root);
@@ -352,3 +358,4 @@ async fn exercise_memory_state(home: &Path) {
 }
 
 include!("command_cli_plugins_memory_mcp_part2_coverage_gen.rs");
+include!("command_cli_plugins_memory_mcp_provenance_tests.rs");
