@@ -24,6 +24,7 @@ futures = { workspace = true }
 hermes-config = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+skrifa = "0.49"
 thiserror = { workspace = true }
 tokio = { workspace = true }
 # The locked version logs each frame's text at `trace` level; a later one also logs the whole
