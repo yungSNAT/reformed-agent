@@ -1,28 +1,106 @@
 //! Tests for what a snapshot holds and for the failure paths of `create` and `restore`.
 
-use super::tests::{created_id, fake_snapshot, write, MARKER};
+use super::tests::{created_id, fake_snapshot, read_row, sqlite_with_row, write, MARKER};
 use super::*;
 use tempfile::tempdir;
 
+/// Every path in `home` outside `state-snapshots` with its bytes, or a database's row when `rows`.
+fn state_of(home: &Path, rows: bool) -> BTreeMap<String, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    let mut dirs = vec![home.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for path in fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()) {
+            let rel = path.strip_prefix(home).unwrap().to_string_lossy();
+            let rel = rel.replace('\\', "/");
+            if rel == SNAPSHOTS {
+                continue;
+            }
+            let value = if path.is_dir() {
+                dirs.push(path.clone());
+                b"folder".to_vec()
+            } else if rows && rel.ends_with(".db") {
+                read_row(&path).into_bytes()
+            } else {
+                fs::read(&path).unwrap()
+            };
+            out.insert(rel, value);
+        }
+    }
+    out
+}
+
+fn set_faults(faults: &[(&'static str, &str)]) {
+    let faults = faults.iter().map(|(s, r)| (*s, r.to_string())).collect();
+    FAULTS.set(faults);
+}
+
 #[test]
-fn a_write_that_fails_after_the_checks_names_its_file() {
+fn a_restore_that_fails_at_any_file_changes_nothing() {
     let tmp = tempdir().unwrap();
     let home = tmp.path();
-    // A file where the kanban folder should be: the checks pass, making the folder fails.
-    write(&home.join("alpha"), "a file");
-    fake_snapshot(
-        home,
-        "s",
-        &["alpha/kanban/boards.json", "config.yaml"],
-        "restored",
-    );
-    let out = restore(home, "s").unwrap_err();
+    for rel in [
+        ".env",
+        "config.yaml",
+        "alpha/kanban/boards.json",
+        "cron/j1.json",
+    ] {
+        write(&home.join(rel), &format!("{rel} as snapshotted"));
+    }
+    drop(sqlite_with_row(
+        &home.join("memory_store.db"),
+        "as snapshotted",
+    ));
+    drop(sqlite_with_row(
+        &home.join("retaindb_queue.db"),
+        "as snapshotted",
+    ));
+    let id = created_id(&snapshot(home, &["create"]));
+    let snapshotted = state_of(home, true);
+    // The live home: changed files, a missing folder and a missing database.
+    for rel in [".env", "config.yaml", "cron/j1.json"] {
+        write(&home.join(rel), "live");
+    }
+    fs::remove_dir_all(home.join("alpha")).unwrap();
+    fs::remove_file(home.join("retaindb_queue.db")).unwrap();
+    let live = Connection::open(home.join("memory_store.db")).unwrap();
+    live.execute("UPDATE t SET v = 'live'", []).unwrap();
+    drop(live);
+    let (bytes, rows) = (state_of(home, false), state_of(home, true));
+    let staging = home.join(SNAPSHOTS).join(RESTORE_STAGING);
+
+    // Plain files move first, then databases, so a fault at each file covers every position.
+    let files = read_manifest(&home.join(SNAPSHOTS).join(&id))
+        .unwrap()
+        .files;
+    assert_eq!(files.len(), 6);
+    for step in ["stage", "move"] {
+        for rel in files.keys() {
+            set_faults(&[(step, rel)]);
+            let out = restore(home, &id).unwrap_err();
+            assert!(out.ends_with("nothing in the home was changed"), "{out}");
+            assert!(!staging.exists(), "{step} {rel}");
+            // A database put back through SQLite has the same rows but a new schema counter.
+            match step {
+                "stage" => assert_eq!(state_of(home, false), bytes, "{step} {rel}"),
+                _ => assert_eq!(state_of(home, true), rows, "{step} {rel}"),
+            }
+        }
+    }
+
+    // When a moved file cannot be put back either, the error says so and the copy is kept.
+    set_faults(&[("move", "retaindb_queue.db"), ("undo", "config.yaml")]);
+    let out = restore(home, &id).unwrap_err();
     assert!(
-        out.starts_with("'alpha/kanban/boards.json' could not be restored (")
-            && out.ends_with("0 of 2 files were restored before it"),
+        out.contains("these restored files could not be put back: config.yaml."),
         "{out}"
     );
-    assert!(!home.join("config.yaml").exists());
+    assert_eq!(fs::read(staging.join("old/config.yaml")).unwrap(), b"live");
+
+    // The next restore removes that staging folder and completes.
+    set_faults(&[]);
+    assert!(restore(home, &id).unwrap().starts_with("Restored 6 files"));
+    assert!(!staging.exists());
+    assert_eq!(state_of(home, true), snapshotted);
 }
 
 #[test]

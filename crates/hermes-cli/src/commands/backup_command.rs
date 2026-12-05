@@ -8,7 +8,8 @@
 //! - `restore` takes only an id `list` shows, and checks the whole snapshot before it writes
 //!   anything: every path must name a state file and stay below the snapshot folder and the home
 //!   ([`hermes_config::join_confined`] refuses drives, devices, `..` and links), and every database
-//!   must pass SQLite's quick check.
+//!   must pass SQLite's quick check. It then stages every file and moves them in only when all
+//!   are staged, so a restore that fails changes nothing.
 //! - `list`, `prune` and `restore` refuse a linked `state-snapshots`; `create` refuses to write
 //!   through one and removes its staging folder when it fails.
 //! - `restore` refuses whilst a gateway owns the home.
@@ -37,6 +38,8 @@ const PRUNE_USAGE: &str =
     "Usage: /backup snapshot prune [N], where N is how many snapshots to keep";
 const SNAPSHOTS: &str = "state-snapshots";
 const MANIFEST: &str = "manifest.json";
+/// Where `restore` stages files, inside `state-snapshots`; hidden from `list` and `prune`.
+const RESTORE_STAGING: &str = ".restore.partial";
 const DEFAULT_KEEP: usize = 20;
 /// Printed after a restore: a running terminal UI or gateway keeps what it loaded before.
 const RESTART: &str =
@@ -127,6 +130,24 @@ fn snapshot(home: &Path, args: &[&str]) -> String {
     let action = args.first().map(|s| s.to_ascii_lowercase());
     let rest = args.get(1..).unwrap_or_default();
     let action = action.as_deref().unwrap_or("list");
+    // Resolved once, so every later check and open agrees: on Unix SQLite's no-follow open
+    // refuses a link anywhere in a path, including above the home.
+    let home = match fs::canonicalize(home) {
+        Ok(home) => home,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return format!(
+                "No state snapshots: the home folder {} does not exist.",
+                home.display()
+            )
+        }
+        Err(e) => {
+            return format!(
+                "Refused: the home folder {} cannot be resolved ({e}).",
+                home.display()
+            )
+        }
+    };
+    let home = home.as_path();
     if action == "create" {
         return create(home, &rest.join(" "))
             .unwrap_or_else(|e| format!("Snapshot not created: {e}"));
@@ -190,11 +211,12 @@ fn list(root: &Path) -> String {
     for (n, id) in ids.iter().enumerate() {
         let m = read_manifest(&root.join(id)).unwrap_or_default();
         out.push_str(&format!(
-            "\n  {:>3}  {id:<35} {:>5} files {:>12} bytes  {}",
+            "\n  {:>3}  {:<35} {:>5} files {:>12} bytes  {}",
             n + 1,
+            printable(id),
             m.file_count,
             m.total_size,
-            m.label.unwrap_or_default()
+            printable(&m.label.unwrap_or_default())
         ));
     }
     out
@@ -303,11 +325,16 @@ fn copy_state(home: &Path, staging: &Path) -> (BTreeMap<String, u64>, Vec<String
     let mut failed = Vec::new();
     for rel in state_entries() {
         let rel = rel.as_str();
-        let Ok(meta) = fs::metadata(home.join(rel)) else {
-            continue;
+        let meta = match fs::metadata(home.join(rel)) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                failed.push(rel.to_string());
+                continue;
+            }
         };
         let entries = if meta.is_dir() {
-            walk(&home.join(rel), rel)
+            walk(&home.join(rel), rel, &mut failed)
         } else {
             meta.is_file()
                 .then(|| rel.to_string())
@@ -329,36 +356,47 @@ fn copy_state(home: &Path, staging: &Path) -> (BTreeMap<String, u64>, Vec<String
 }
 
 /// Regular files under `dir` as `rel/...` paths, skipping links and any `workspaces/` or
-/// `attachments/` folder.
-fn walk(dir: &Path, rel: &str) -> Vec<String> {
+/// `attachments/` folder. A folder that cannot be listed is added to `failed`.
+fn walk(dir: &Path, rel: &str, failed: &mut Vec<String>) -> Vec<String> {
     let mut out = Vec::new();
-    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+    let listed = fs::read_dir(dir).and_then(|entries| {
+        entries
+            .map(|entry| entry.and_then(|e| Ok((e.file_type()?, e))))
+            .collect::<io::Result<Vec<_>>>()
+    });
+    let Ok(listed) = listed else {
+        failed.push(rel.to_string());
+        return out;
+    };
+    for (kind, entry) in listed {
         let name = entry.file_name().to_string_lossy().into_owned();
         let child = format!("{rel}/{name}");
-        match entry.file_type() {
-            Ok(t) if t.is_dir() && name != "workspaces" && name != "attachments" => {
-                out.extend(walk(&entry.path(), &child))
-            }
-            Ok(t) if t.is_file() => out.push(child),
-            _ => {}
+        if kind.is_dir() && name != "workspaces" && name != "attachments" {
+            out.extend(walk(&entry.path(), &child, failed));
+        } else if kind.is_file() {
+            out.push(child);
         }
     }
     out
 }
 
-/// Copies one file into the snapshot, a database through SQLite's online backup so an open WAL
-/// is captured consistently. Returns the copy's size.
+/// Copies one file, a database through SQLite's online backup so an open WAL is captured
+/// consistently. The copy is a new file, owner-only from creation on Unix. Returns its size.
 fn copy_one(src: &Path, dst: &Path, db: bool) -> io::Result<u64> {
     private_dir(dst.parent().unwrap_or(dst))?;
     if !db {
         return io::copy(&mut File::open(src)?, &mut private_file(dst)?);
     }
-    Connection::open_with_flags(src, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .and_then(|source| whole_db(&source, &mut Connection::open(dst)?))
-        .map_err(io::Error::other)?;
-    #[cfg(unix)]
-    fs::set_permissions(dst, fs::Permissions::from_mode(0o600))?;
+    private_file(dst)?;
+    db_into(src, dst, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     Ok(fs::metadata(dst)?.len())
+}
+
+/// Copies the database at `from` over the one at `to`, opened with `flags`.
+fn db_into(from: &Path, to: &Path, flags: OpenFlags) -> io::Result<()> {
+    Connection::open_with_flags(from, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .and_then(|source| whole_db(&source, &mut Connection::open_with_flags(to, flags)?))
+        .map_err(io::Error::other)
 }
 
 /// Copies the whole of `from` into `to` in one backup step, so a busy writer cannot keep
@@ -404,8 +442,9 @@ fn private_file(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
-/// Restores every file a snapshot lists, or refuses before writing any. `id` must be one `list`
-/// shows, or its number there.
+/// Restores every file a snapshot lists, or changes nothing. `id` must be one `list` shows, or
+/// its number there. Every check runs first; then every file is staged (see [`stage`]), and only
+/// when all are staged are they moved into the home, putting back what was moved if one fails.
 fn restore(home: &Path, id: &str) -> Result<String, String> {
     let root = confined(home, SNAPSHOTS)?;
     let ids = snapshot_ids(&root);
@@ -429,33 +468,36 @@ fn restore(home: &Path, id: &str) -> Result<String, String> {
     let mut plan = Vec::new();
     for rel in manifest.files.keys() {
         let (src, dst) = (confined(&snapshot, rel)?, confined(home, rel)?);
+        let shown = printable(rel);
         let under = |entry: &String| {
             rel.strip_prefix(entry.as_str())
                 .is_some_and(|tail| tail.is_empty() || tail.starts_with('/'))
         };
         if !entries.iter().any(under) {
-            return Err(format!("'{rel}' is not a state file a snapshot holds"));
+            return Err(format!("'{shown}' is not a state file a snapshot holds"));
         }
         if !src.is_file() || fs::symlink_metadata(&dst).is_ok_and(|m| !m.is_file()) {
             return Err(format!(
-                "'{rel}' is missing from the snapshot or is not a file in the home"
+                "'{shown}' is missing from the snapshot or is not a file in the home"
+            ));
+        }
+        // `join_confined` refused links, so `is_file` sees the home's own entries.
+        let mut parents = dst.ancestors().skip(1).take_while(|dir| *dir != home);
+        if parents.any(Path::is_file) {
+            return Err(format!(
+                "'{shown}' needs a folder where the home has a file"
             ));
         }
         let db = rel.ends_with(".db");
         if db {
             sound_db(&src)
-                .map_err(|e| format!("'{rel}' in the snapshot is not a sound database ({e})"))?;
+                .map_err(|e| format!("'{shown}' in the snapshot is not a sound database ({e})"))?;
         }
-        plan.push((rel, src, dst, db));
+        plan.push((rel.as_str(), src, dst, db));
     }
-    for (done, (rel, src, dst, db)) in plan.iter().enumerate() {
-        put_back(src, dst, *db).map_err(|e| {
-            format!(
-                "'{rel}' could not be restored ({e}); {done} of {} files were restored before it",
-                plan.len()
-            )
-        })?;
-    }
+    // Databases go last: putting one back is the move most likely to fail.
+    plan.sort_by_key(|item| item.3);
+    put_back_all(&plan, &confined(&root, RESTORE_STAGING)?)?;
     Ok(format!(
         "Restored {} files from snapshot {id}.\n{RESTART}",
         plan.len()
@@ -473,24 +515,168 @@ fn sound_db(path: &Path) -> Result<(), String> {
 /// `base/rel` for a `rel` of plain names that stays below `base`; see
 /// [`hermes_config::join_confined`].
 fn confined(base: &Path, rel: &str) -> Result<PathBuf, String> {
-    hermes_config::join_confined(base, rel).ok_or_else(|| format!("refused unsafe path '{rel}'"))
+    hermes_config::join_confined(base, rel)
+        .ok_or_else(|| format!("refused unsafe path '{}'", printable(rel)))
 }
 
-/// Writes one snapshot file over the home's copy: a database through SQLite's backup API into
-/// the live file (opened without following a link), any other file atomically and owner-only.
-fn put_back(src: &Path, dst: &Path, db: bool) -> io::Result<()> {
-    new_dirs(dst.parent().unwrap_or(dst))?;
-    if db {
-        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
-            | OpenFlags::SQLITE_OPEN_CREATE
-            | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-        let source = OpenFlags::SQLITE_OPEN_READ_ONLY;
-        return Connection::open_with_flags(dst, flags)
-            .and_then(|mut live| whole_db(&Connection::open_with_flags(src, source)?, &mut live))
-            .map_err(io::Error::other);
+/// `text` with control characters, which could drive the terminal, shown as `?`.
+fn printable(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { '?' } else { c })
+        .collect()
+}
+
+/// One file a restore puts back: its manifest path, its snapshot copy, its home path and whether
+/// it is a database.
+type Item<'a> = (&'a str, PathBuf, PathBuf, bool);
+
+/// Stages `plan` in `staging`, then moves it into the home. A failure while staging changes
+/// nothing in the home; a failure while moving puts back what was already moved from the copies
+/// kept in `staging/old/`. Only when that too fails does the staging folder stay, and the error
+/// names the files left restored.
+fn put_back_all(plan: &[Item], staging: &Path) -> Result<(), String> {
+    // A restore that was killed leaves this folder; nothing else removes it.
+    let _ = fs::remove_dir_all(staging);
+    if let Err(e) = stage(plan, staging) {
+        let _ = fs::remove_dir_all(staging);
+        return Err(format!("{e}; nothing in the home was changed"));
     }
-    hermes_config::atomic_write_owner_only(dst, &fs::read(src)?)
-        .map_err(|e| io::Error::other(e.to_string()))
+    let mut made = Vec::new();
+    for (n, item) in plan.iter().enumerate() {
+        match move_one(item, staging) {
+            Ok(dir) => made.push(dir),
+            Err(e) => {
+                let stuck: Vec<_> = plan[..n]
+                    .iter()
+                    .zip(&made)
+                    .rev()
+                    .filter(|(item, dir)| undo_one(item, staging, dir.as_deref()).is_err())
+                    .map(|(item, _)| printable(item.0))
+                    .collect();
+                let rel = printable(item.0);
+                if !stuck.is_empty() {
+                    return Err(format!(
+                        "'{rel}' could not be restored ({e}), and these restored files could not \
+                         be put back: {}. The home's earlier copies are in {} until the next restore.",
+                        stuck.join(", "),
+                        staging.join("old").display()
+                    ));
+                }
+                let _ = fs::remove_dir_all(staging);
+                return Err(format!(
+                    "'{rel}' could not be restored ({e}); the {n} files moved before it were put \
+                     back, so nothing in the home was changed"
+                ));
+            }
+        }
+    }
+    let _ = fs::remove_dir_all(staging);
+    Ok(())
+}
+
+/// Copies each snapshot file to `staging/new/<rel>`, owner-only, and each live database it
+/// replaces to `staging/old/<rel>`, so every copy that can fail runs before the home changes.
+fn stage(plan: &[Item], staging: &Path) -> Result<(), String> {
+    for (rel, src, dst, db) in plan {
+        let (new, old) = (staging.join("new").join(rel), staging.join("old").join(rel));
+        fault("stage", rel)
+            .and_then(|()| private_dir(old.parent().unwrap_or(&old)))
+            .and_then(|()| match db {
+                true => copy_one(src, &new, true).map(drop),
+                false => private_dir(new.parent().unwrap_or(&new)).and_then(|()| {
+                    hermes_config::atomic_write_owner_only(&new, &fs::read(src)?)
+                        .map_err(|e| io::Error::other(e.to_string()))
+                }),
+            })
+            .and_then(|()| match *db && dst.exists() {
+                true => copy_one(dst, &old, true).map(drop),
+                false => Ok(()),
+            })
+            .map_err(|e| format!("'{}' could not be staged ({e})", printable(rel)))?;
+    }
+    Ok(())
+}
+
+/// Moves one staged file into the home: a plain file by rename, after moving the home's copy to
+/// `staging/old/`; a database through SQLite's backup API into the live file, which on Unix is
+/// opened without following a link and, when new, is created owner-only. Returns the highest
+/// folder it had to create. On failure it undoes its own change.
+fn move_one((rel, _, dst, db): &Item, staging: &Path) -> io::Result<Option<PathBuf>> {
+    let (new, old) = (staging.join("new").join(rel), staging.join("old").join(rel));
+    let made = dst
+        .ancestors()
+        .skip(1)
+        .take_while(|dir| !dir.exists())
+        .last();
+    let made = made.map(Path::to_path_buf);
+    let existed = dst.exists();
+    let moved = new_dirs(dst.parent().unwrap_or(dst))
+        .and_then(|()| match (db, existed) {
+            (true, false) => private_file(dst).map(drop),
+            (false, true) => fs::rename(dst, &old),
+            _ => Ok(()),
+        })
+        .and_then(|()| fault("move", rel))
+        .and_then(|()| match db {
+            true => db_into(&new, dst, live_flags()),
+            false => fs::rename(&new, dst),
+        });
+    if moved.is_err() {
+        // A failed backup step leaves the live database as it was; anything else goes back.
+        let _ = match (db, existed) {
+            (false, true) => fs::rename(&old, dst),
+            (_, false) => fs::remove_file(dst),
+            (true, true) => Ok(()),
+        };
+        remove_made(dst, made.as_deref());
+    }
+    moved.map(|()| made)
+}
+
+/// Puts back what [`move_one`] replaced: the home's earlier copy, or no file where there was none.
+fn undo_one((rel, _, dst, db): &Item, staging: &Path, made: Option<&Path>) -> io::Result<()> {
+    fault("undo", rel)?;
+    let old = staging.join("old").join(rel);
+    let undone = match (old.exists(), db) {
+        (false, _) => fs::remove_file(dst),
+        (true, false) => fs::rename(&old, dst),
+        (true, true) => db_into(&old, dst, live_flags()),
+    };
+    remove_made(dst, made);
+    undone
+}
+
+/// How a live database is opened to be written: read-write and, on Unix, never through a link.
+fn live_flags() -> OpenFlags {
+    OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW
+}
+
+/// Removes the empty folders from `dst`'s parent up to `top`, the highest one a move created.
+fn remove_made(dst: &Path, top: Option<&Path>) {
+    let Some(top) = top else { return };
+    for dir in dst.ancestors().skip(1) {
+        let _ = fs::remove_dir(dir);
+        if dir == top {
+            break;
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// `(step, file)` pairs a test makes fail: `stage`, `move` or `undo`.
+    static FAULTS: std::cell::RefCell<Vec<(&'static str, String)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Fails `step` for `rel` when a test asked for it; always `Ok` outside tests.
+fn fault(step: &str, rel: &str) -> io::Result<()> {
+    #[cfg(test)]
+    if FAULTS.with_borrow(|faults| faults.iter().any(|(s, r)| *s == step && r == rel)) {
+        return Err(io::Error::other("injected fault"));
+    }
+    let _ = (step, rel);
+    Ok(())
 }
 
 /// Whether a gateway owns `home`: its `gateway.lock` is held (one that cannot be tested counts as
