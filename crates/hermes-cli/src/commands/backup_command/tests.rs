@@ -59,9 +59,9 @@ fn snapshots_are_written_only_under_state_snapshots_and_never_print_secrets() {
         &format!("{{\"token\":\"{MARKER}\"}}"),
     );
     write(&home.join("config.yaml"), "model: x\n");
-    write(&home.join("kanban/boards/b1/board.json"), "{}");
-    write(&home.join("kanban/boards/b1/workspaces/scratch.txt"), "big");
-    write(&home.join("kanban/boards/b1/attachments/a.txt"), "big");
+    write(&home.join("cron/j1.json"), "{}");
+    write(&home.join("cron/workspaces/scratch.txt"), "big");
+    write(&home.join("cron/attachments/a.txt"), "big");
     write(&home.join("unlisted.txt"), "not state");
     let before: Vec<_> = fs::read_dir(home)
         .unwrap()
@@ -90,15 +90,7 @@ fn snapshots_are_written_only_under_state_snapshots_and_never_print_secrets() {
     let snap = home.join(SNAPSHOTS).join(&id);
     let manifest = read_manifest(&snap).unwrap();
     let files: Vec<_> = manifest.files.keys().map(String::as_str).collect();
-    assert_eq!(
-        files,
-        [
-            ".env",
-            "auth.json",
-            "config.yaml",
-            "kanban/boards/b1/board.json"
-        ]
-    );
+    assert_eq!(files, [".env", "auth.json", "config.yaml", "cron/j1.json"]);
     assert_eq!(fs::read_to_string(snap.join(".env")).unwrap(), MARKER);
     assert!(fs::read_dir(home.join(SNAPSHOTS))
         .unwrap()
@@ -110,7 +102,7 @@ fn snapshots_are_written_only_under_state_snapshots_and_never_print_secrets() {
         let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&home.join(SNAPSHOTS)), 0o700);
         assert_eq!(mode(&snap), 0o700);
-        assert_eq!(mode(&snap.join("kanban/boards/b1")), 0o700);
+        assert_eq!(mode(&snap.join("cron")), 0o700);
         for rel in files.iter().copied().chain([MANIFEST]) {
             assert_eq!(mode(&snap.join(rel)), 0o600, "{rel}");
         }
@@ -149,10 +141,10 @@ fn databases_are_copied_through_the_sqlite_backup_api() {
     let tmp = tempdir().unwrap();
     let home = tmp.path();
     // The row lives only in the open WAL, so a plain file copy would lose it.
-    let _live = sqlite_with_row(&home.join("state.db"), "from the wal");
+    let _live = sqlite_with_row(&home.join("sessions.db"), "from the wal");
     let out = snapshot(home, &["create"]);
     let snap = home.join(SNAPSHOTS).join(created_id(&out));
-    assert_eq!(read_row(&snap.join("state.db")), "from the wal");
+    assert_eq!(read_row(&snap.join("sessions.db")), "from the wal");
 }
 
 #[test]
@@ -167,21 +159,21 @@ fn a_failed_database_copy_keeps_older_snapshots() {
             "old",
         );
     }
-    write(&home.join("state.db"), "not a database");
+    write(&home.join("sessions.db"), "not a database");
     assert!(snapshot(home, &["create"]).starts_with("Snapshot aborted"));
 
     write(&home.join("config.yaml"), "model: x\n");
     let out = snapshot(home, &["create"]);
     assert!(
-        out.contains("Could not copy these databases: state.db"),
+        out.contains("Could not copy these files: sessions.db"),
         "{out}"
     );
     assert_eq!(snapshot_ids(&home.join(SNAPSHOTS)).len(), DEFAULT_KEEP + 2);
     let manifest = read_manifest(&home.join(SNAPSHOTS).join(created_id(&out))).unwrap();
-    assert_eq!(manifest.failed_dbs, ["state.db"]);
-    assert!(!manifest.files.contains_key("state.db"));
+    assert_eq!(manifest.failed, ["sessions.db"]);
+    assert!(!manifest.files.contains_key("sessions.db"));
 
-    fs::remove_file(home.join("state.db")).unwrap();
+    fs::remove_file(home.join("sessions.db")).unwrap();
     snapshot(home, &["create", "again"]);
     let ids = snapshot_ids(&home.join(SNAPSHOTS));
     assert_eq!(ids.len(), DEFAULT_KEEP);
@@ -214,31 +206,32 @@ fn restore_puts_back_files_and_databases() {
     let tmp = tempdir().unwrap();
     let home = tmp.path();
     write(&home.join("config.yaml"), "model: before\n");
-    drop(sqlite_with_row(&home.join("cron/executions.db"), "before"));
+    write(&home.join("alpha/kanban/boards.json"), "{}");
+    drop(sqlite_with_row(&home.join("memory_store.db"), "before"));
     let id = created_id(&snapshot(home, &["create"]));
     write(&home.join("config.yaml"), "model: after\n");
-    let live = Connection::open(home.join("cron/executions.db")).unwrap();
+    fs::remove_dir_all(home.join("alpha")).unwrap();
+    let live = Connection::open(home.join("memory_store.db")).unwrap();
     live.execute("UPDATE t SET v = 'after'", []).unwrap();
 
     assert!(snapshot(home, &["restore"]).ends_with(&format!("Most recent: {id}")));
     assert_eq!(
         snapshot(home, &["restore", &id]),
-        format!("Restored 2 files from snapshot {id}.")
+        format!("Restored 3 files from snapshot {id}.\n{RESTART}")
     );
     assert_eq!(
         fs::read_to_string(home.join("config.yaml")).unwrap(),
         "model: before\n"
     );
-    assert_eq!(read_row(&home.join("cron/executions.db")), "before");
+    assert_eq!(read_row(&home.join("memory_store.db")), "before");
     #[cfg(unix)]
-    assert_eq!(
-        fs::metadata(home.join("config.yaml"))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777,
-        0o600
-    );
+    {
+        let mode = |p: &str| fs::metadata(home.join(p)).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode("config.yaml"), 0o600);
+        // Folders the restore had to make are owner-only too.
+        assert_eq!(mode("alpha"), 0o700);
+        assert_eq!(mode("alpha/kanban"), 0o700);
+    }
     assert!(snapshot(home, &["restore", "9"]).contains("there is no snapshot number 9"));
     assert!(snapshot(home, &["bogus"]).starts_with("Unknown snapshot subcommand 'bogus'."));
 }
@@ -253,11 +246,13 @@ fn restore_refuses_ids_that_leave_the_snapshot_folder() {
         &home.join("manifest.json"),
         &serde_json::to_string(&Manifest::default()).unwrap(),
     );
-    for id in ["a/b", "..\\x", ".", ".."] {
+    // Only a folder `list` shows can be restored, so no id can name a path: a drive (`C:`,
+    // `C:name`) would replace the whole path on Windows.
+    for id in ["a/b", "..\\x", ".", "..", "C:", "C:name", "absent"] {
         let out = snapshot(home, &["restore", id]);
         assert_eq!(
             out,
-            format!("Snapshot not restored: invalid snapshot id '{id}'")
+            format!("Snapshot not restored: there is no snapshot '{id}'")
         );
     }
     assert_eq!(
@@ -278,7 +273,7 @@ fn restore_refuses_unsafe_manifest_paths_before_writing_anything() {
         "./x",
         "",
     ] {
-        fake_snapshot(&home, "s", &["config.yaml", "zz.json", bad], "restored");
+        fake_snapshot(&home, "s", &["config.yaml", "todos.json", bad], "restored");
         let out = restore(&home, "s").unwrap_err();
         assert_eq!(out, format!("refused unsafe path '{bad}'"));
         assert_eq!(
@@ -305,9 +300,25 @@ fn restore_refuses_unsafe_manifest_paths_before_writing_anything() {
         fs::read_to_string(home.join("config.yaml")).unwrap(),
         "live"
     );
-    assert!(restore(&home, "absent")
-        .unwrap_err()
-        .starts_with("cannot read manifest.json"));
+    fs::remove_dir_all(home.join(SNAPSHOTS)).unwrap();
+
+    // Only state files may be written: a snapshot from elsewhere cannot plant a hook or skill.
+    fake_snapshot(&home, "s", &["config.yaml", "hooks/run.sh"], "restored");
+    assert_eq!(
+        restore(&home, "s").unwrap_err(),
+        "'hooks/run.sh' is not a state file a snapshot holds"
+    );
+    // A manifest that lists nothing is refused, not reported as a restore.
+    fake_snapshot(&home, "e", &[], "");
+    assert_eq!(
+        restore(&home, "e").unwrap_err(),
+        "snapshot e lists no files"
+    );
+    assert_eq!(
+        fs::read_to_string(home.join("config.yaml")).unwrap(),
+        "live"
+    );
+    assert!(!home.join("hooks").exists());
 }
 
 #[cfg(unix)]
@@ -348,10 +359,7 @@ fn restore_refuses_links_in_the_home_or_the_snapshot() {
         home.join(SNAPSHOTS).join("u"),
     )
     .unwrap();
-    assert_eq!(
-        restore(&home, "u").unwrap_err(),
-        "refused unsafe path 'state-snapshots/u'"
-    );
+    assert_eq!(restore(&home, "u").unwrap_err(), "there is no snapshot 'u'");
     let manifest = home.join(SNAPSHOTS).join("t").join(MANIFEST);
     fs::remove_file(&manifest).unwrap();
     symlink(outside.join("secret.txt"), &manifest).unwrap();
@@ -401,7 +409,16 @@ fn restore_refuses_whilst_a_gateway_owns_the_home() {
     );
     assert_eq!(
         restore(home, "s").unwrap(),
-        "Restored 1 files from snapshot s."
+        format!("Restored 1 files from snapshot s.\n{RESTART}")
+    );
+
+    // Off Unix `hermes gateway stop` cannot tell a live gateway from a stale pid file and
+    // deletes the file, so the user is sent to end the process instead.
+    assert!(gateway_refusal(true).contains("`hermes gateway stop`"));
+    let other = gateway_refusal(false);
+    assert!(
+        !other.contains("gateway stop") && other.contains("end the gateway process"),
+        "{other}"
     );
 }
 
@@ -409,12 +426,16 @@ fn restore_refuses_whilst_a_gateway_owns_the_home() {
 fn a_database_that_cannot_be_restored_names_itself() {
     let tmp = tempdir().unwrap();
     let home = tmp.path();
-    fake_snapshot(home, "s", &["config.yaml", "state.db"], "not a database");
+    write(&home.join("config.yaml"), "live");
+    fake_snapshot(home, "s", &["config.yaml", "sessions.db"], "not a database");
     let out = restore(home, "s").unwrap_err();
     assert!(
-        out.starts_with("'state.db' could not be restored (")
-            && out.ends_with("1 of 2 files were restored before it"),
+        out.starts_with("'sessions.db' in the snapshot is not a sound database ("),
         "{out}"
+    );
+    assert_eq!(
+        fs::read_to_string(home.join("config.yaml")).unwrap(),
+        "live"
     );
 }
 
@@ -466,4 +487,78 @@ fn a_taken_snapshot_id_gets_the_next_free_suffix() {
     fs::create_dir(tmp.path().join("20261206-010203")).unwrap();
     fs::write(tmp.path().join("20261206-010203-2"), "").unwrap();
     assert_eq!(free_id(tmp.path(), "20261206-010203"), "20261206-010203-3");
+}
+
+#[test]
+fn a_failed_publish_leaves_no_staging_folder() {
+    let tmp = tempdir().unwrap();
+    let (staging, taken) = (tmp.path().join(".s.partial"), tmp.path().join("s"));
+    write(&staging.join(".env"), MARKER);
+    write(&taken.join("other.txt"), "x");
+    assert!(publish(&staging, &taken, &Manifest::default()).is_err());
+    assert!(!staging.exists());
+    assert_eq!(fs::read_dir(&taken).unwrap().count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn list_prune_and_restore_do_not_follow_a_linked_snapshot_folder() {
+    let tmp = tempdir().unwrap();
+    let (home, outside) = (tmp.path().join("home"), tmp.path().join("outside"));
+    fake_snapshot(&outside, "20000101-000000", &["config.yaml"], "x");
+    fs::create_dir_all(&home).unwrap();
+    std::os::unix::fs::symlink(outside.join(SNAPSHOTS), home.join(SNAPSHOTS)).unwrap();
+    for args in [&["list"][..], &["prune", "0"], &["restore", "1"]] {
+        assert_eq!(snapshot(&home, args), LINKED_ROOT, "{args:?}");
+    }
+    assert!(outside.join(SNAPSHOTS).join("20000101-000000").is_dir());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_state_file_that_cannot_be_read_is_named_and_keeps_older_snapshots() {
+    if unsafe { libc::geteuid() } == 0 {
+        return; // root reads any file
+    }
+    let tmp = tempdir().unwrap();
+    let home = tmp.path();
+    for n in 0..DEFAULT_KEEP {
+        fake_snapshot(
+            home,
+            &format!("20000101-0000{n:02}"),
+            &["config.yaml"],
+            "old",
+        );
+    }
+    write(&home.join("config.yaml"), "model: x\n");
+    write(&home.join(".env"), MARKER);
+    fs::set_permissions(home.join(".env"), fs::Permissions::from_mode(0)).unwrap();
+    let out = snapshot(home, &["create"]);
+    assert!(out.contains("Could not copy these files: .env"), "{out}");
+    assert!(!out.contains(MARKER));
+    assert_eq!(snapshot_ids(&home.join(SNAPSHOTS)).len(), DEFAULT_KEEP + 1);
+}
+
+#[tokio::test]
+async fn sessions_and_cron_jobs_round_trip_in_the_default_layout() {
+    use hermes_cron::JobPersistence;
+    let tmp = tempdir().unwrap();
+    let home = tmp.path();
+    let sessions = hermes_agent::session_persistence::SessionPersistence::new(home);
+    sessions.set_meta("probe", "before").unwrap();
+    let cron = hermes_cron::FileJobPersistence::with_dir(home.join("cron"));
+    let job = hermes_cron::CronJob::new("0 * * * *", "probe");
+    cron.save_job(&job).await.unwrap();
+
+    let id = created_id(&snapshot(home, &["create"]));
+    sessions.set_meta("probe", "after").unwrap();
+    cron.delete_job(&job.id).await.unwrap();
+    assert!(snapshot(home, &["restore", &id]).starts_with("Restored"));
+
+    assert_eq!(
+        sessions.get_meta("probe").unwrap().as_deref(),
+        Some("before")
+    );
+    let jobs = cron.load_jobs().await.unwrap();
+    assert_eq!(jobs.iter().map(|j| &j.id).collect::<Vec<_>>(), [&job.id]);
 }

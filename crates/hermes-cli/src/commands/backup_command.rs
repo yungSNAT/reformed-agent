@@ -34,6 +34,12 @@ const PRUNE_USAGE: &str =
 const SNAPSHOTS: &str = "state-snapshots";
 const MANIFEST: &str = "manifest.json";
 const DEFAULT_KEEP: usize = 20;
+/// Printed after a restore: a running terminal UI or gateway keeps what it loaded before.
+const RESTART: &str =
+    "Restart the terminal UI and any gateway on this home so they load the restored state.";
+/// Printed when `state-snapshots` is a symlink, junction or file rather than a plain folder.
+const LINKED_ROOT: &str =
+    "Refused: state-snapshots in this home is a link or not a plain folder, so it is not read.";
 /// Upstream's `_QUICK_STATE_FILES`. Folders are copied whole, less `workspaces/` and
 /// `attachments/`, which can be large and are regenerable.
 const STATE_FILES: &[&str] = &[
@@ -69,7 +75,7 @@ struct Manifest {
     total_size: u64,
     /// Home-relative `/` path to size in bytes.
     files: BTreeMap<String, u64>,
-    failed_dbs: Vec<String>,
+    failed: Vec<String>,
 }
 
 pub(super) fn handle_backup_command(
@@ -216,15 +222,14 @@ fn create(home: &Path, label: &str) -> io::Result<String> {
         file_count: files.len(),
         total_size: files.values().sum(),
         files,
-        failed_dbs: failed,
+        failed: failed,
     };
-    serde_json::to_writer_pretty(private_file(&staging.join(MANIFEST))?, &manifest)?;
-    fs::rename(&staging, root.join(&id))?;
+    publish(&staging, &root.join(&id), &manifest)?;
     let mut out = format!(
         "State snapshot created: {id} ({} files, {} bytes)\nRestore with: /backup snapshot restore {id}",
         manifest.file_count, manifest.total_size
     );
-    match manifest.failed_dbs.as_slice() {
+    match manifest.failed.as_slice() {
         [] => {
             prune(&root, DEFAULT_KEEP);
         }
@@ -234,6 +239,12 @@ fn create(home: &Path, label: &str) -> io::Result<String> {
         )),
     }
     Ok(out)
+}
+
+/// Writes the manifest into `staging` and renames it to `dst`.
+fn publish(staging: &Path, dst: &Path, manifest: &Manifest) -> io::Result<()> {
+    serde_json::to_writer_pretty(private_file(&staging.join(MANIFEST))?, manifest)?;
+    fs::rename(staging, dst)
 }
 
 /// `base`, else `base-2`, `base-3` and so on: the first name not taken in `root`.
@@ -355,7 +366,7 @@ fn restore(home: &Path, id: &str) -> Result<String, String> {
         return Err(format!("invalid snapshot id '{id}'"));
     }
     if gateway_owns(home) {
-        return Err("a gateway owns this home; stop it with `hermes gateway stop` first".into());
+        return Err(gateway_refusal(cfg!(unix)));
     }
     let snapshot = confined(home, &format!("{SNAPSHOTS}/{id}"))?;
     let manifest = read_manifest(&snapshot)?;
@@ -380,24 +391,10 @@ fn restore(home: &Path, id: &str) -> Result<String, String> {
     Ok(format!("Restored {} files from snapshot {id}.", plan.len()))
 }
 
-/// `base/rel` for a `rel` of plain names. A root, prefix, `.` or `..` component, an empty `rel`
-/// or a symlink at any step below `base` is refused: links are never followed.
+/// `base/rel` for a `rel` of plain names that stays below `base`; see
+/// [`hermes_config::join_confined`].
 fn confined(base: &Path, rel: &str) -> Result<PathBuf, String> {
-    let refused = || Err(format!("refused unsafe path '{rel}'"));
-    let mut path = base.to_path_buf();
-    for part in Path::new(rel).components() {
-        let Component::Normal(name) = part else {
-            return refused();
-        };
-        path.push(name);
-        if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
-            return refused();
-        }
-    }
-    if path == base {
-        return refused();
-    }
-    Ok(path)
+    hermes_config::join_confined(base, rel).ok_or_else(|| format!("refused unsafe path '{rel}'"))
 }
 
 /// Writes one snapshot file over the home's copy: a database through SQLite's backup API into
@@ -424,6 +421,11 @@ fn gateway_owns(home: &Path) -> bool {
         return true;
     }
     hermes_config::gateway_pid_path_in(home).exists()
+}
+
+/// Why a restore is refused whilst a gateway owns the home, and what to do.
+fn gateway_refusal(_unix: bool) -> String {
+    "a gateway owns this home; stop it with `hermes gateway stop` first".into()
 }
 
 /// `profile export|import` arguments for `/backup export [profile] [-o <file>]` or

@@ -7,6 +7,7 @@
 //! and sensible defaults.
 
 pub mod config;
+pub mod confined_path;
 pub mod file_identity;
 pub mod file_safety;
 pub mod loader;
@@ -36,6 +37,7 @@ pub use config::{
     ToolsSettings, VertexConfig, WebConfig, WebsiteBlocklistConfig, DEFAULT_TOOL_OUTPUT_MAX_BYTES,
     DEFAULT_TOOL_OUTPUT_MAX_LINES, DEFAULT_TOOL_OUTPUT_MAX_LINE_LENGTH,
 };
+pub use confined_path::join_confined;
 pub use file_identity::{file_identity, file_identity_from_file, FileIdentity};
 pub use loader::{
     apply_user_config_patch, atomic_json_write, atomic_json_write_pretty, atomic_write_bytes,
