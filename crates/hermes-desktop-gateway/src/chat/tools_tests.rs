@@ -2,15 +2,24 @@
 //! reports it with `tool.start` and `tool.complete`; a command that needs confirmation is refused
 //! and waits for approval only when a listening connection was shown it; and a stop keeps what
 //! the turn's tools already did, or ends a running command.
+//!
+//! The command tests run on Unix only: they use `chmod`, and a Windows path holds backslashes,
+//! which an approval prompt refuses to show.
+// Elsewhere the scripted model's command helpers go unused.
+#![cfg_attr(not(unix), allow(dead_code))]
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::sync::Mutex;
 
 use hermes_tools::gateway_approval::{self, Resolution};
 use tokio::sync::mpsc::UnboundedReceiver;
 
-use super::admissions_tests::{canonical, create, gateway, next_event, submit};
+#[cfg(unix)]
+use super::admissions_tests::next_event;
+use super::admissions_tests::{canonical, create, gateway, submit};
 use super::*;
 
 /// One scripted model reply.
@@ -128,6 +137,7 @@ fn terminal(command: &str) -> Reply {
     Reply::Tool("terminal", json!({ "command": command }).to_string())
 }
 
+#[cfg(unix)]
 /// The key `session`'s command approvals are kept under.
 fn approval_key(chat: &Chat, session: &str) -> String {
     chat.lock_sessions()
@@ -137,6 +147,7 @@ fn approval_key(chat: &Chat, session: &str) -> String {
         .to_string()
 }
 
+#[cfg(unix)]
 /// Approves `session`'s pending request, as its one user (`desktop`).
 fn approve(chat: &Chat, session: &str) -> Resolution {
     gateway_approval::approve(&approval_key(chat, session), "desktop")
@@ -147,6 +158,7 @@ fn last_tool_result(model: &Model, n: usize) -> String {
     model.tool_results(n).pop().unwrap_or_default()
 }
 
+#[cfg(unix)]
 /// What `gateway_approval` tells the model about a command it refused.
 const REFUSED: &str = "requires explicit user approval";
 
@@ -166,6 +178,7 @@ async fn turn_events(events: &mut UnboundedReceiver<Outgoing>) -> Vec<Value> {
     seen
 }
 
+#[cfg(unix)]
 /// Waits until `done` holds, for up to 10 seconds.
 async fn until(what: &str, done: impl Fn() -> bool) {
     for _ in 0..500 {
@@ -177,23 +190,22 @@ async fn until(what: &str, done: impl Fn() -> bool) {
     panic!("{what} within 10 s");
 }
 
+#[cfg(unix)]
 /// The rows saved for `session`, tool results included.
 fn saved(home: &std::path::Path, session: &str) -> Vec<Message> {
     SessionPersistence::new(home).load_session(session).unwrap()
 }
 
+#[cfg(unix)]
 /// A file the tests ask to make world-writable, and whether it still is not.
 struct Guarded(std::path::PathBuf);
 
+#[cfg(unix)]
 impl Guarded {
     fn new(home: &std::path::Path) -> Self {
         let path = home.join("guarded");
         std::fs::write(&path, "").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        }
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         Self(path)
     }
 
@@ -203,14 +215,8 @@ impl Guarded {
     }
 
     fn untouched(&self) -> bool {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&self.0).unwrap().permissions().mode();
-            mode & 0o777 == 0o644
-        }
-        #[cfg(not(unix))]
-        self.0.exists()
+        let mode = std::fs::metadata(&self.0).unwrap().permissions().mode();
+        mode & 0o777 == 0o644
     }
 }
 
@@ -250,6 +256,7 @@ async fn a_safe_command_runs_and_is_reported_by_tool_start_and_tool_complete() {
     assert!(model.tool_results(1).iter().any(|r| r.contains("g4b-ran")));
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_command_that_needs_confirmation_is_refused_and_waits_for_approval() {
     let home = tempfile::tempdir().unwrap();
@@ -317,6 +324,7 @@ async fn a_grant_runs_its_command_once_and_only_with_the_same_parameters() {
     gateway_approval::clear(&approval_key(&chat, &session));
 }
 
+#[cfg(unix)]
 /// A grant made before a turn began lapses when that turn ends, even unused.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_grant_lapses_when_a_turn_that_began_after_it_ends() {
@@ -347,6 +355,7 @@ async fn a_grant_lapses_when_a_turn_that_began_after_it_ends() {
     gateway_approval::clear(&approval_key(&chat, &session));
 }
 
+#[cfg(unix)]
 /// One session's grant is never used by another session's turn.
 #[tokio::test(flavor = "multi_thread")]
 async fn one_sessions_grant_is_not_used_by_another_session() {
@@ -458,6 +467,7 @@ async fn the_browser_tools_refuse() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turn_with_no_listening_connection_refuses_the_command_outright() {
     let home = tempfile::tempdir().unwrap();
