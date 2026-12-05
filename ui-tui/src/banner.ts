@@ -74,4 +74,8 @@ export const logo = (c: ThemeColors, customLogo?: string): Line[] =>
 
 export const artWidth = (lines: Line[]) => lines.reduce((m, [, t]) => Math.max(m, t.length), 0)
 
+// Leave room for the brand name, prompt and status beneath the artwork.
+export const logoFits = (lines: Line[], columns: number, rows: number) =>
+  columns >= artWidth(lines) && rows >= lines.length + 4
+
 type Line = [string, string]

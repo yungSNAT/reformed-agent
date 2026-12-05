@@ -16,6 +16,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+$explicitHome = $PSBoundParameters.ContainsKey('HermesHome') -or -not [string]::IsNullOrWhiteSpace($env:HERMES_HOME)
 
 $script:DefaultSoulMd = "You are Reformed Agent, an intelligent AI assistant. You are helpful, knowledgeable, and direct. You assist users with a wide range of tasks including answering questions, writing and editing code, analyzing information, creative work, and executing actions via your tools. You communicate clearly, admit uncertainty when appropriate, and prioritize being genuinely useful over being verbose unless otherwise directed below. Be targeted and efficient in your exploration and investigations. When the user asks for an actionable task, execute immediately: run the first concrete step with available tools, then continue until completion. Do not stop at intent-only narration such as 'I'll proceed' without performing work."
 
@@ -563,9 +564,11 @@ if ($MyInvocation.InvocationName -ne '.') {
         $canonicalPath = Join-Path $resolvedInstallDir 'reformed-agent.exe'
         Write-Output "Installed to $canonicalPath ($versionOut)"
 
-        New-Item -ItemType Directory -Force -Path $resolvedHermesHome | Out-Null
         $soulPath = Join-Path $resolvedHermesHome 'SOUL.md'
-        if (-not (Test-Path -LiteralPath $soulPath)) {
+        if ($candidate -ceq 'hermes.exe' -and -not $explicitHome) {
+            Write-Output 'This archive uses the earlier CLI profile. Set HERMES_HOME to select a profile for both the installer and the CLI.'
+        } elseif (-not (Test-Path -LiteralPath $soulPath)) {
+            New-Item -ItemType Directory -Force -Path $resolvedHermesHome | Out-Null
             [IO.File]::WriteAllText($soulPath, $script:DefaultSoulMd, [Text.UTF8Encoding]::new($false))
             Write-Output "Created $soulPath (edit to customize personality)."
         }

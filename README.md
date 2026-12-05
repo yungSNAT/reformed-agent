@@ -88,8 +88,11 @@ launchd service, use that installation's `gateway uninstall` command. You can
 install the service again with `reformed-agent gateway install` after moving
 the profile to the new default path.
 
-To keep using your existing profile directory, set `REFORMED_AGENT_HOME` to
-that path before running the installer. `HERMES_HOME` takes precedence when set.
+To keep using your existing profile, set `HERMES_HOME` to its directory before
+installing and keep it set when starting the CLI. Both v0.22.0 and the renamed
+release recognise it. The new release also accepts `REFORMED_AGENT_HOME` when
+`HERMES_HOME` is unset. Installing a v0.22.0 archive under the new command name
+retains that version's profile behaviour and welcome screen.
 
 To move a profile to `~/.reformed-agent`, close its running sessions first.
 Windows Credential Manager and macOS Keychain index token-store keys by
@@ -264,7 +267,7 @@ What Reformed has against [OpenClaw v2026.11.4](https://github.com/openclaw/open
 ## Status
 
 - **Base.** Reformed Agent continues Shea Winkler's Rust port from commit `c002f8c4`.
-- **Releases:** published on [GitHub Releases](https://github.com/yungSNAT/reformed-agent/releases) from [`v0.22.0`](https://github.com/yungSNAT/reformed-agent/releases/tag/v0.22.0) with checksummed, cosign-signed prebuilt archives (Linux x86_64/aarch64/musl, macOS x86_64/aarch64, Windows x86_64), `install.sh` and `reformed-agent.rb` (see [Install](#install)).
+- **Releases.** [GitHub Releases](https://github.com/yungSNAT/reformed-agent/releases) has published checksummed, cosign-signed archives for Linux x86_64/aarch64/musl, macOS x86_64/aarch64 and Windows x86_64 since [v0.22.0](https://github.com/yungSNAT/reformed-agent/releases/tag/v0.22.0). That tag includes `install.sh` and its original Homebrew formula. See [Install](#install) for the current formula.
 - **Command and home.** Run `reformed-agent`. Its default home is `~/.reformed-agent`.
 - **Parity:** the [parity dashboard](./docs/parity/PARITY_DASHBOARD.md) reports the latest checked comparison against the [pinned upstream revision](./docs/parity/upstream-reference.txt). See the [slash-command divergences](./docs/parity/slash-command-divergence.json) for missing commands, the [intentional divergence rules](./docs/parity/intentional-divergence.json) for omitted files, the [shared-file backlog](./docs/parity/shared-diff-backlog.md) for deferred reviews and the [test coverage audit](./docs/parity/test-coverage-audit.md) for missing or outdated evidence. The [global parity proof](./docs/parity/global-parity-proof.md) records the release gate result and the checks that determine it.
 - **Drift:** upstream has moved since the pin. The daily [Parity Audit](https://github.com/yungSNAT/reformed-agent/actions/workflows/parity-audit.yml) run reports the current gap against upstream `main` in its job summary.

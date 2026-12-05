@@ -22,7 +22,8 @@ Homebrew (macOS and Linux):
 
 ```bash
 test -d "$(brew --repository local/reformed)/Formula" || brew tap-new --no-git local/reformed
-curl -fsSL https://github.com/yungSNAT/reformed-agent/releases/latest/download/reformed-agent.rb -o "$(brew --repository local/reformed)/Formula/reformed-agent.rb"
+curl -fsSL https://github.com/yungSNAT/reformed-agent/releases/latest/download/reformed-agent.rb -o "$(brew --repository local/reformed)/Formula/reformed-agent.rb" ||
+  curl -fsSL https://raw.githubusercontent.com/yungSNAT/reformed-agent/main/packaging/homebrew/reformed-agent.rb -o "$(brew --repository local/reformed)/Formula/reformed-agent.rb"
 brew install local/reformed/reformed-agent
 ```
 

@@ -45,6 +45,7 @@ else
   INSTALL_DIR_EXPLICIT=false
 fi
 # The agent's own home; upstream Hermes keeps ~/.hermes.
+explicit_home="${HERMES_HOME:-}"
 HERMES_HOME="${HERMES_HOME:-${REFORMED_AGENT_HOME:-$HOME/.reformed-agent}}"
 HERMES_RELEASE_BASE_URL="${HERMES_RELEASE_BASE_URL:-}"
 HERMES_REQUIRE_SIGNATURE="${HERMES_REQUIRE_SIGNATURE:-false}"
@@ -150,6 +151,7 @@ while [[ $# -gt 0 ]]; do
         exit 1
       fi
       HERMES_HOME="$2"
+      explicit_home="$2"
       shift 2
       ;;
     --*)
@@ -524,8 +526,10 @@ if [[ ! -x "${INSTALL_DIR}/${CANONICAL_BIN_NAME}" ]]; then
   exit 1
 fi
 
-mkdir -p "${HERMES_HOME}"
-if [[ ! -f "${HERMES_HOME}/SOUL.md" ]]; then
+if [[ "${SOURCE_BIN##*/}" == hermes && -z "${explicit_home}" ]]; then
+  echo "This archive uses the earlier CLI profile. Set HERMES_HOME to select a profile for both the installer and the CLI."
+elif [[ ! -f "${HERMES_HOME}/SOUL.md" ]]; then
+  mkdir -p "${HERMES_HOME}"
   printf '%s' "${DEFAULT_SOUL_MD}" > "${HERMES_HOME}/SOUL.md"
   echo "Created ${HERMES_HOME}/SOUL.md (edit to customize personality)."
 fi

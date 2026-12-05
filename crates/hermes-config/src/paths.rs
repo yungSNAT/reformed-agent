@@ -11,6 +11,25 @@ const DEFAULT_HOME_DIR: &str = ".reformed-agent";
 /// and keys belong to upstream, and `uninstall` removes whatever home is in use.
 const UPSTREAM_HOME_DIR: &str = ".hermes";
 
+/// Earlier fork installations may still hold protected profiles beside the current home.
+pub fn previous_agent_homes(user_home: &Path) -> impl Iterator<Item = PathBuf> {
+    std::fs::read_dir(user_home)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .starts_with(".hermes-")
+                && entry
+                    .file_type()
+                    .is_ok_and(|kind| kind.is_dir() || kind.is_symlink())
+        })
+        .map(|entry| entry.path())
+}
+
 /// Return the hermes home directory.
 ///
 /// - If the `HERMES_HOME` environment variable is set, use that.

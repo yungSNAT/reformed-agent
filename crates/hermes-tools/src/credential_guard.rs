@@ -587,7 +587,18 @@ fn credential_stores(
     hermes_home: Option<&Path>,
     auth_override: Option<&Path>,
 ) -> Vec<(PathBuf, bool)> {
-    let (hermes_homes, unlisted_profiles) = hermes_home.map(profile_homes).unwrap_or_default();
+    let (mut hermes_homes, unlisted) = hermes_home.map(profile_homes).unwrap_or_default();
+    let mut unlisted_profiles: Vec<_> = unlisted.into_iter().collect();
+    for previous in home
+        .into_iter()
+        .flat_map(hermes_config::paths::previous_agent_homes)
+    {
+        if !hermes_homes.contains(&previous) {
+            let (profiles, unlisted) = profile_homes(&previous);
+            hermes_homes.extend(profiles);
+            unlisted_profiles.extend(unlisted);
+        }
+    }
     let profile_stores = hermes_homes.iter().flat_map(|hermes_home| {
         // Include known stores even when the directory cannot be listed.
         let auth = hermes_home.join("auth");
@@ -613,21 +624,6 @@ fn credential_stores(
             .iter()
             .map(move |folder| home.join(folder))
     });
-    // A renamed installation can leave earlier agent homes beside the new home.
-    let other_agent_tokens = home
-        .into_iter()
-        .filter_map(|home| std::fs::read_dir(home).ok())
-        .flatten()
-        .flatten()
-        .filter(|entry| {
-            entry
-                .file_name()
-                .to_string_lossy()
-                .to_ascii_lowercase()
-                .starts_with(".hermes-")
-                && entry.path().is_dir()
-        })
-        .map(|entry| entry.path().join("auth.json"));
     let stores = auth_override
         .map(Path::to_path_buf)
         .into_iter()
@@ -643,7 +639,6 @@ fn credential_stores(
                 .iter()
                 .map(move |source| home.join(source))
         })
-        .chain(other_agent_tokens)
         .chain(hermes_homes.iter().flat_map(|hermes_home| {
             HERMES_HOME_TOKEN_SOURCES
                 .iter()
@@ -1476,6 +1471,8 @@ mod tests {
         assert!(protected.contains(&hermes_home.join("Mem0.json")));
         assert!(protected.contains(&home.join(".ssh/config")));
         assert!(protected.contains(&previous_home.join("Auth.json")));
+        assert!(protected.contains(&previous_home.join("auth/tokens.json")));
+        assert!(protected.contains(&previous_home.join("Mem0.json")));
         assert!(protected.removed_by(&previous_home).is_some());
         assert!(!protected.contains(&previous_home.join("config.yaml")));
         assert_eq!(protected.removed_by(&unrelated_file), None);

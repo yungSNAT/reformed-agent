@@ -39,7 +39,7 @@ on every row below except processes, where both ran 1.
 
 | Item | Archive | Bytes | SHA-256 |
 | --- | --- | ---: | --- |
-| Reformed Agent v0.22.0 | `reformed-agent-linux-x86_64.tar.gz` | 19,111,557 | `76b1fc251a1314fc30ca9a6b78708071d214a3709fa8a563378126d70b781afc` |
+| Reformed Agent v0.22.0 | `hermes-linux-x86_64.tar.gz` | 19,111,557 | `76b1fc251a1314fc30ca9a6b78708071d214a3709fa8a563378126d70b781afc` |
 | mercury-hermes-rust-rewrite v0.2.0-main.477 | `Hermes-linux-x86_64.tar.gz` | 110,172,279 | `b7bb023d779698c45d0a9f88a9ff92970a1358c0699d616c6769bb818fa9554a` |
 | mercury-hermes-rust-rewrite v0.2.0-main.477 | `Hermes-linux-amd64.deb` | 87,161,462 | `36f2e1f501f4ef42d35c718978949d4985ad0cd37414dd720de9c193f0b7f481` |
 
@@ -109,7 +109,7 @@ ships, not between equal feature sets.
 - The other tool's system libraries are a cost of running it, not part of its archive. They are counted in their own
   row and not in the installed bytes.
 - Reformed Agent v0.22.0 needed its home folder to exist before the gateway would start: with an empty home it exited
-  with `Configuration error: Desktop local runtime: cannot resolve the Hermes home .../.reformed-agent: No such file or directory`.
+  because the desktop runtime could not resolve the profile directory used by that release.
   The runs created that folder empty first. This is fixed on `main` since and not yet released. The other tool needed
   no such step.
 - The other tool's gateway was given a data folder with `--data-dir`; Reformed Agent used its default home under the

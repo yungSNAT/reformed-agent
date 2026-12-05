@@ -2,7 +2,7 @@ import { Box, Text, useStdout } from '@hermes/ink'
 import { useEffect, useState } from 'react'
 import unicodeSpinners from 'unicode-animations'
 
-import { artWidth, logo, parseRichMarkup } from '../banner.js'
+import { artWidth, logo, logoFits, parseRichMarkup } from '../banner.js'
 import { flat } from '../lib/text.js'
 import type { Theme } from '../theme.js'
 import type { PanelSection, SessionInfo } from '../types.js'
@@ -40,12 +40,12 @@ export function ArtLines({ lines }: { lines: [string, string][] }) {
 }
 
 export function Banner({ t }: { t: Theme }) {
-  const cols = useStdout().stdout?.columns ?? 80
+  const { stdout } = useStdout()
   const logoLines = logo(t.color, t.bannerLogo || undefined)
 
   return (
     <Box flexDirection="column" marginBottom={1}>
-      {cols >= artWidth(logoLines) && <ArtLines lines={logoLines} />}
+      {logoFits(logoLines, stdout?.columns ?? 80, stdout?.rows ?? 24) && <ArtLines lines={logoLines} />}
       <Text bold color={t.color.primary}>
         {t.brand.name}
       </Text>

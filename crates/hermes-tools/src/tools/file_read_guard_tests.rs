@@ -85,6 +85,8 @@ fn read_file_refuses_hermes_home_stores_by_direct_tilde_and_relative_paths() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let home = tmp.path().join("home");
     let hermes_home = home.join(".reformed-agent");
+    let previous = home.join(".hermes-previous");
+    touch(&previous.join("mcp-tokens/server.json"));
     for rel in [
         "auth.json",
         "mcp-tokens/server.json",
@@ -103,6 +105,13 @@ fn read_file_refuses_hermes_home_stores_by_direct_tilde_and_relative_paths() {
         ("HERMES_HOME", Some(hermes_home.as_path())),
         ("TERMINAL_CWD", Some(hermes_home.as_path())),
     ];
+
+    let (result, calls) = run_read(
+        &env,
+        previous.join("mcp-tokens/server.json").to_str().unwrap(),
+    );
+    assert!(result.unwrap_err().to_string().contains("Access denied"));
+    assert_eq!(calls, 0);
 
     for rel in [
         "auth.json",

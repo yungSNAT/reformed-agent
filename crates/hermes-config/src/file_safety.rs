@@ -150,10 +150,12 @@ pub struct ReadSafetyGuard {
 
 impl Default for ReadSafetyGuard {
     fn default() -> Self {
-        Self::for_home(
+        Self::for_installations(
             &crate::paths::hermes_home(),
+            crate::paths::previous_agent_homes(&crate::paths::user_home_dir()),
             cfg!(windows),
             cfg!(any(windows, target_os = "macos")),
+            &mut DefaultInstallFs,
         )
     }
 }
@@ -163,6 +165,7 @@ impl ReadSafetyGuard {
         Self::default()
     }
 
+    #[cfg(test)]
     fn for_home(hermes_home: &Path, windows: bool, fold_case: bool) -> Self {
         Self::for_home_with(hermes_home, windows, fold_case, &mut DefaultInstallFs)
     }
@@ -190,23 +193,44 @@ impl ReadSafetyGuard {
         Ok((hub_bases, credential_bases))
     }
 
+    #[cfg(test)]
     fn for_home_with(
         hermes_home: &Path,
         windows: bool,
         fold_case: bool,
         fs: &mut dyn profiles::InstallFs,
     ) -> Self {
-        let raw = hermes_home.to_string_lossy();
-        let normalized_home = if is_nt_namespace_or_remote_unc(&raw, windows) {
-            hermes_home.to_path_buf()
-        } else {
-            local_drive_spelling(&raw, windows)
-        };
+        Self::for_installations(hermes_home, std::iter::empty(), windows, fold_case, fs)
+    }
+
+    fn for_installations(
+        active: &Path,
+        previous: impl Iterator<Item = PathBuf>,
+        windows: bool,
+        fold_case: bool,
+        fs: &mut dyn profiles::InstallFs,
+    ) -> Self {
         let mut budget = ChainBudget::new(MAX_GUARD_HOPS, MAX_GUARD_PROBES);
-        let (homes, mut incomplete_profiles_error) =
-            install_homes_with(&normalized_home, windows, fold_case, &mut budget, fs);
-        let (mut hub_bases, mut credential_bases) = (Vec::new(), Vec::new());
-        if incomplete_profiles_error.is_none() {
+        let mut guard = Self {
+            windows,
+            fold_case,
+            hub_bases: Vec::new(),
+            credential_bases: Vec::new(),
+            incomplete_profiles_error: None,
+        };
+        for home in std::iter::once(active.to_path_buf()).chain(previous.filter(|p| p != active)) {
+            let raw = home.to_string_lossy();
+            let normalized_home = if is_nt_namespace_or_remote_unc(&raw, windows) {
+                home
+            } else {
+                local_drive_spelling(&raw, windows)
+            };
+            let (homes, error) =
+                install_homes_with(&normalized_home, windows, fold_case, &mut budget, fs);
+            if error.is_some() {
+                guard.incomplete_profiles_error = error;
+                break;
+            }
             match Self::resolve_protected_bases(
                 &homes,
                 &homes[0],
@@ -216,19 +240,16 @@ impl ReadSafetyGuard {
                 fs,
             ) {
                 Ok((hubs, creds)) => {
-                    hub_bases = hubs;
-                    credential_bases = creds;
+                    guard.hub_bases.extend(hubs);
+                    guard.credential_bases.extend(creds);
                 }
-                Err(err) => incomplete_profiles_error = Some(err),
+                Err(err) => {
+                    guard.incomplete_profiles_error = Some(err);
+                    break;
+                }
             }
         }
-        Self {
-            windows,
-            fold_case,
-            hub_bases,
-            credential_bases,
-            incomplete_profiles_error,
-        }
+        guard
     }
 
     /// Validate `path` using a shared traversal `budget` bounded per-path to
