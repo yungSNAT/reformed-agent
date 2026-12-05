@@ -1,3 +1,5 @@
+import { stringWidth } from '@hermes/ink'
+
 import type { ThemeColors } from './theme.js'
 
 const RICH_RE = /\[(?:bold\s+)?(?:dim\s+)?(#(?:[0-9a-fA-F]{3,8}))\]([\s\S]*?)(\[\/\])/g
@@ -72,7 +74,7 @@ const colorize = (art: string[], gradient: readonly number[], c: ThemeColors): L
 export const logo = (c: ThemeColors, customLogo?: string): Line[] =>
   customLogo ? parseRichMarkup(customLogo) : colorize(LOGO_ART, LOGO_GRADIENT, c)
 
-export const artWidth = (lines: Line[]) => lines.reduce((m, [, t]) => Math.max(m, t.length), 0)
+export const artWidth = (lines: Line[]) => lines.reduce((m, [, t]) => Math.max(m, stringWidth(t)), 0)
 
 // Leave room for the brand name, prompt and status beneath the artwork.
 export const logoFits = (lines: Line[], columns: number, rows: number) =>

@@ -434,7 +434,10 @@ impl ReplayRecorder {
             };
         }
         let sid = if session_id.trim().is_empty() {
-            format!("session-{}", jiff::Timestamp::now().strftime("%Y%m%dT%H%M%SZ"))
+            format!(
+                "session-{}",
+                jiff::Timestamp::now().strftime("%Y%m%dT%H%M%SZ")
+            )
         } else {
             session_id
                 .chars()
@@ -799,18 +802,7 @@ fn default_route_learning_home(config: &AgentConfig) -> PathBuf {
         .hermes_home
         .as_deref()
         .map(PathBuf::from)
-        .or_else(|| std::env::var("HERMES_HOME").ok().map(PathBuf::from))
-        .or_else(|| {
-            std::env::var("REFORMED_AGENT_HOME")
-                .ok()
-                .map(PathBuf::from)
-        })
-        .or_else(|| {
-            std::env::var("HOME")
-                .ok()
-                .map(|home| PathBuf::from(home).join(".reformed-agent"))
-        })
-        .unwrap_or_else(|| PathBuf::from(".reformed-agent"))
+        .unwrap_or_else(hermes_config::hermes_home)
 }
 
 fn route_learning_state_path(config: &AgentConfig) -> PathBuf {

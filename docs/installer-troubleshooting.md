@@ -81,7 +81,7 @@ These arrive with the first release after v0.22.0; v0.22.0 has none. Install one
 
 ## Can setup import keys from a Python/OpenClaw install?
 
-Yes. `reformed-agent setup` (or `hermes setup`) now detects common legacy `.env` locations (for example
+Yes. `reformed-agent setup` now detects common legacy `.env` locations (for example
 `~/Documents/Projects/hermes-agent/.env` and `~/.openclaw/.env`) and offers to
 import missing keys into `~/.reformed-agent/.env`.
 

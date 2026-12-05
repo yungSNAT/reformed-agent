@@ -117,36 +117,101 @@ fn cleanup_stale_gateway_metadata(pid_path: &Path) {
     let _ = std::fs::remove_file(pid_path);
 }
 
-// Only the Unix `gateway_pid_is_alive` and its test call this.
+/// Use the CLI's parser so an option value named "gateway" cannot select a service.
 #[cfg(any(unix, test))]
-fn looks_like_gateway_process(cmdline: &str) -> bool {
-    let cmdline = cmdline.to_ascii_lowercase();
-    const PATTERNS: &[&str] = &[
-        "hermes_cli.main gateway",
-        "hermes_cli/main.py gateway",
-        "hermes gateway",
-        "reformed-agent gateway",
-        "hermes-gateway",
-        "gateway/run.py",
-    ];
-    PATTERNS.iter().any(|pattern| cmdline.contains(pattern))
-}
-
-#[cfg(unix)]
-fn gateway_pid_commandline(pid: u32) -> Option<String> {
-    let output = std::process::Command::new("ps")
-        .args(["-p", &pid.to_string(), "-o", "command="])
-        .output()
-        .ok()?;
-    if !output.status.success() {
+fn native_process_cli<S: AsRef<str>>(args: &[S]) -> Option<Cli> {
+    let exe = Path::new(args.first()?.as_ref()).file_name()?.to_str()?;
+    if !matches!(exe, "reformed-agent" | "hermes") {
         return None;
     }
-    let cmdline = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if cmdline.is_empty() {
-        None
-    } else {
-        Some(cmdline)
+    Cli::try_parse_from(args.iter().map(|arg| arg.as_ref())).ok()
+}
+
+#[cfg(any(unix, test))]
+fn looks_like_gateway_process<S: AsRef<str>>(args: &[S]) -> bool {
+    if let Some(cli) = native_process_cli(args) {
+        return matches!(cli.command, Some(CliCommand::Gateway(_)));
     }
+    let mut args = args.iter().map(|arg| arg.as_ref());
+    let Some(exe) = args
+        .next()
+        .and_then(|s| Path::new(s).file_name())
+        .and_then(|s| s.to_str())
+    else {
+        return false;
+    };
+    if exe == "hermes-gateway" {
+        return true;
+    }
+    if !exe
+        .strip_prefix("python")
+        .is_some_and(|v| v.chars().all(|c| c.is_ascii_digit() || c == '.'))
+    {
+        return false;
+    }
+    match args.next() {
+        Some("-m") => args.next() == Some("hermes_cli.main") && args.next() == Some("gateway"),
+        Some(script) if Path::new(script).ends_with("hermes_cli/main.py") => {
+            args.next() == Some("gateway")
+        }
+        Some(script) => Path::new(script).ends_with("gateway/run.py"),
+        None => false,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn process_arguments(pid: u32) -> Option<Vec<String>> {
+    use std::os::unix::ffi::OsStrExt;
+    let base = PathBuf::from(format!("/proc/{pid}"));
+    let exe = std::fs::read_link(base.join("exe")).ok()?;
+    let cmdline = std::fs::read(base.join("cmdline")).ok()?;
+    let mut words = cmdline.strip_suffix(&[0])?.split(|b| *b == 0);
+    let first = Path::new(std::ffi::OsStr::from_bytes(words.next()?));
+    // The optional alias points to this binary. An upstream executable named
+    // hermes has its own lifecycle and must not be reaped as an interactive CLI.
+    let program = if first.file_name()?.to_str()? == "hermes"
+        && exe.file_name()?.to_str()? == "reformed-agent"
+    {
+        exe.to_str()?
+    } else {
+        first.to_str()?
+    };
+    let mut args = vec![program.to_owned()];
+    for word in words {
+        args.push(std::str::from_utf8(word).ok()?.to_owned());
+    }
+    Some(args)
+}
+
+// BSD ps exposes the executable separately from the displayed argument list.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn process_arguments(pid: u32) -> Option<Vec<String>> {
+    let field = |name| {
+        let result = std::process::Command::new("ps")
+            .args(["-ww", "-p", &pid.to_string(), "-o", name])
+            .output()
+            .ok()?;
+        result
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&result.stdout).trim().to_owned())
+    };
+    let exe = field("comm=")?;
+    let display = field("command=")?;
+    let leaf = Path::new(&exe).file_name()?.to_str()?;
+    let tail = [&*exe, leaf].into_iter().find_map(|prefix| {
+        let tail = display.strip_prefix(prefix)?;
+        (tail.is_empty() || tail.starts_with(char::is_whitespace)).then_some(tail)
+    })?;
+    let program = std::fs::canonicalize(&exe)
+        .ok()
+        .filter(|p| p.file_name().is_some_and(|s| s == "reformed-agent"))
+        .unwrap_or_else(|| PathBuf::from(exe));
+    Some(
+        std::iter::once(program.to_str()?.to_owned())
+            .chain(tail.split_whitespace().map(str::to_owned))
+            .collect(),
+    )
 }
 
 #[cfg(unix)]
@@ -154,8 +219,8 @@ fn gateway_pid_is_alive(pid: u32) -> bool {
     if unsafe { libc::kill(pid as libc::pid_t, 0) != 0 } {
         return false;
     }
-    match gateway_pid_commandline(pid) {
-        Some(cmdline) => looks_like_gateway_process(&cmdline),
+    match process_arguments(pid) {
+        Some(args) => looks_like_gateway_process(&args),
         None => true,
     }
 }
@@ -531,4 +596,3 @@ fn migrate_legacy_gateway_services(dry_run: bool, yes: bool) -> Result<(), Agent
         Ok(())
     }
 }
-

@@ -210,8 +210,12 @@ services:
     container_name: reformed-agent
     restart: unless-stopped
     network_mode: host
-    volumes:
-      - ~/.reformed-agent:/data
+    volumes: &profile-volume
+      - type: bind
+        source: "${HERMES_HOME:-${REFORMED_AGENT_HOME:-~/.reformed-agent}}"
+        target: /data
+        bind:
+          create_host_path: false
     environment:
       - HERMES_UID=${HERMES_UID:-10000}
       - HERMES_GID=${HERMES_GID:-10000}
@@ -224,15 +228,14 @@ services:
     network_mode: host
     depends_on:
       - gateway
-    volumes:
-      - ~/.reformed-agent:/data
+    volumes: *profile-volume
     environment:
       - HERMES_UID=${HERMES_UID:-10000}
       - HERMES_GID=${HERMES_GID:-10000}
     command: ["reformed-agent", "dashboard", "--host", "127.0.0.1", "--no-open"]
 ```
 
-Start with `HERMES_UID=$(id -u) HERMES_GID=$(id -g) docker compose up -d` and view logs with `docker compose logs -f`.
+Set `HERMES_HOME` to the existing host profile directory. Start with `HERMES_UID=$(id -u) HERMES_GID=$(id -g) docker compose up -d` and view logs with `docker compose logs -f`.
 
 ## Resource limits
 
@@ -281,25 +284,30 @@ Do not override the image entrypoint unless you keep `/usr/local/bin/hermes-entr
 
 ## Upgrading
 
-Rebuild or pull the updated image and recreate the container. Your data directory is untouched.
+Identify the gateway you are upgrading and check which host directory it mounts at `/data`.
 
 ```sh
-docker build -t reformed-agent .
-docker rm -f reformed-agent
-docker run -d \
-  --name reformed-agent \
-  --restart unless-stopped \
-  --network host \
-  -v ~/.reformed-agent:/data \
-  reformed-agent reformed-agent gateway run
+docker ps -a --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}'
 ```
 
-Or with Docker Compose:
+Set `container` to its name. Run the following in a shell on the Docker host. It stops the existing gateway only after finding its bind mount and building the image. The stopped container stays available for rollback.
 
 ```sh
-docker compose pull
-docker compose up -d
+(
+  set -eu
+  container=YOUR_EXISTING_GATEWAY
+  profile=$(docker inspect --format '{{range .Mounts}}{{if and (eq .Destination "/data") (eq .Type "bind")}}{{.Source}}{{end}}{{end}}' "$container")
+  [ -n "$profile" ] && [ -d "$profile" ] || { echo 'Cannot find the existing /data bind mount' >&2; exit 1; }
+  docker build -t reformed-agent .
+  docker stop "$container"
+  docker run -d --name reformed-agent-upgrade --restart unless-stopped --network host \
+    --mount "type=bind,source=$profile,target=/data" \
+    -e HERMES_UID="$(id -u)" -e HERMES_GID="$(id -g)" \
+    reformed-agent reformed-agent gateway run
+)
 ```
+
+Use the UID, GID and other gateway options from the existing deployment. If the current service uses Compose, identify its existing Compose project and bind mount the same way. Set `HERMES_HOME` to that absolute host path, then run `docker compose up -d --build` in that project.
 
 ## Skills and credential files
 

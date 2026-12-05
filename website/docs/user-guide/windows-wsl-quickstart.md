@@ -7,9 +7,7 @@ sidebar_position: 2
 
 # Windows (WSL2) Guide
 
-Reformed Agent's supported Windows path is WSL2. This page covers that
-path; native Windows is currently an experimental Rust source-build route
-documented in the [Windows guide](./windows-native.md).
+Use this guide to run Reformed Agent inside WSL2. To install the native Windows binary using PowerShell, follow the [Windows guide](./windows-native.md).
 
 **When to pick WSL2 over native:**
 - You want to use the dashboard's embedded terminal (`/chat` tab) — that pane requires a POSIX PTY and is WSL2-only.

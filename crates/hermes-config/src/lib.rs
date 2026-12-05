@@ -8,11 +8,10 @@
 
 pub mod config;
 
-/// Project selected for ContextLattice memory and checkpoints.
-pub fn contextlattice_project(default: &str) -> String {
-    std::env::var("CONTEXTLATTICE_PROJECT")
-        .or_else(|_| std::env::var("HERMES_CONTEXTLATTICE_PROJECT"))
-        .unwrap_or_else(|_| default.to_owned())
+/// Project selected for agent and Kanban checkpoints, independent of plugin memory.
+pub fn contextlattice_checkpoint_project() -> String {
+    std::env::var("HERMES_CONTEXTLATTICE_CHECKPOINT_PROJECT")
+        .unwrap_or_else(|_| "reformed-agent".to_string())
 }
 pub mod file_identity;
 pub mod file_safety;

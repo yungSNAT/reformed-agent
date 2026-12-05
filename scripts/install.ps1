@@ -4,7 +4,10 @@ param(
     [Parameter(Position = 0)]
     [string]$Version = $(if ($env:HERMES_VERSION) { $env:HERMES_VERSION } elseif ($env:VERSION) { $env:VERSION } else { 'latest' }),
     [string]$InstallDir = $(if ($env:HERMES_INSTALL_DIR) { $env:HERMES_INSTALL_DIR } elseif ($env:INSTALL_DIR) { $env:INSTALL_DIR } else { '' }),
+    [ValidateScript({ -not [string]::IsNullOrWhiteSpace($_) })]
     [string]$HermesHome = $(if ($env:HERMES_HOME) { $env:HERMES_HOME } elseif ($env:REFORMED_AGENT_HOME) { $env:REFORMED_AGENT_HOME } else { '' }),
+    [ValidatePattern('^[a-zA-Z0-9][a-zA-Z0-9._-]*\.exe$')]
+    [string]$ArchiveMember,
     [string]$Repo = $(if ($env:REPO) { $env:REPO } else { 'yungSNAT/reformed-agent' }),
     [string]$ReleaseBaseUrl = $(if ($env:HERMES_RELEASE_BASE_URL) { $env:HERMES_RELEASE_BASE_URL } else { '' }),
     [switch]$LegacyAlias,
@@ -32,6 +35,7 @@ Options:
   -Version TAG           Release tag to install (default: latest)
   -InstallDir PATH       Destination folder (default: %LOCALAPPDATA%\Programs\ReformedAgent)
   -HermesHome PATH       Hermes home directory for SOUL.md bootstrap (default: ~\.reformed-agent)
+  -ArchiveMember NAME    Select one root executable from a verified archive
   -LegacyAlias           Also install legacy hermes.exe alias (default: off)
   -NoModifyPath          Do not add -InstallDir to user PATH
   -Setup                 Run post-install verification probes (doctor, auth status)
@@ -517,14 +521,18 @@ if ($MyInvocation.InvocationName -ne '.') {
         $stagedExe = Join-Path $tmp 'hermes-staged.exe'
         $archive = [IO.Compression.ZipFile]::OpenRead($zipPath)
         try {
-            $candidates = @('reformed-agent.exe', 'hermes.exe')
+            $candidates = if ($ArchiveMember) { @($ArchiveMember) } else { @('reformed-agent.exe', 'hermes.exe') }
             $entry = $null
             foreach ($candidate in $candidates) {
-                $match = $archive.Entries | Where-Object {
+                $members = @($archive.Entries | Where-Object {
                     $_.FullName -ceq $candidate -and $_.FullName -notmatch '[/\\]' -and $_.FullName -notmatch '\.\.'
-                } | Select-Object -First 1
-                if ($match) {
-                    $entry = $match
+                })
+                if ($members.Count -gt 1) { throw "Refusing to install: ambiguous archive member $candidate." }
+                if ($members.Count -eq 1) {
+                    $entry = $members[0]
+                    if (($entry.ExternalAttributes -band 0x10) -ne 0 -or (($entry.ExternalAttributes -shr 16) -band 0xF000) -notin @(0,0x8000) -or $entry.Length -eq 0) {
+                        throw "Refusing to install: $candidate is not a regular executable file."
+                    }
                     break
                 }
             }
@@ -543,6 +551,10 @@ if ($MyInvocation.InvocationName -ne '.') {
             $archive.Dispose()
         }
 
+        $earlierProfile = $candidate -cne 'reformed-agent.exe'
+        if ($earlierProfile -and -not $explicitHome -and $setupMode -eq 'always') {
+            throw 'Refusing to install: set HERMES_HOME or -HermesHome before requesting setup with this archive.'
+        }
         $versionRes = Invoke-NativeCaptured -FilePath $stagedExe -ArgumentList @('--version')
         if ($versionRes.ExitCode -ne 0) {
             foreach ($line in $versionRes.Lines) {
@@ -566,7 +578,7 @@ if ($MyInvocation.InvocationName -ne '.') {
 
         $soulPath = Join-Path $resolvedHermesHome 'SOUL.md'
         $profileSelected = $explicitHome -or -not [string]::IsNullOrWhiteSpace($env:REFORMED_AGENT_HOME) -or $setupMode -eq 'always'
-        if ($candidate -ceq 'hermes.exe' -and -not $explicitHome) {
+        if ($earlierProfile -and -not $explicitHome) {
             $profileSelected = $false
             Write-Output 'This archive uses the earlier CLI profile. Set HERMES_HOME to select a profile for both the installer and the CLI.'
         } elseif (-not $profileSelected) {
@@ -579,7 +591,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         }
         if (-not $profileSelected) {
             Write-Output 'Set HERMES_HOME to your existing profile directory before starting the CLI, or run reformed-agent setup to create a new profile.'
-        } elseif (-not (Test-Path -LiteralPath $soulPath)) {
+        } elseif (($explicitHome -or $env:REFORMED_AGENT_HOME) -and -not (Test-Path -LiteralPath $soulPath)) {
             New-Item -ItemType Directory -Force -Path $resolvedHermesHome | Out-Null
             [IO.File]::WriteAllText($soulPath, $script:DefaultSoulMd, [Text.UTF8Encoding]::new($false))
             Write-Output "Created $soulPath (edit to customize personality)."
@@ -599,7 +611,7 @@ if ($MyInvocation.InvocationName -ne '.') {
         if ($profileSelected) {
             $previousHomeSetting = $env:HERMES_HOME
             try {
-                $env:HERMES_HOME = $resolvedHermesHome
+                if ($explicitHome -or $env:REFORMED_AGENT_HOME) { $env:HERMES_HOME = $resolvedHermesHome }
                 Invoke-PostInstall -BinPath $canonicalPath -Mode $setupMode -Interactive $interactive
             } finally {
                 $env:HERMES_HOME = $previousHomeSetting

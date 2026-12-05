@@ -1,5 +1,5 @@
 # Reformed Agent CLI configuration example
-# Copy to ~/.reformed-agent/config.yaml or ~/.hermes/config.yaml and edit.
+# Copy to config.yaml in the selected profile (default ~/.reformed-agent).
 # Environment variables and managed profile overlays can still override these values.
 
 # Keep the default model dynamic; provider routing resolves the concrete model at runtime.

@@ -167,8 +167,14 @@ fn store_key(path: &Path) -> PathBuf {
 /// hub token (`hub_token`). A store, or a file in `auth/`, that links
 /// elsewhere is denied where it points, too. `config.yaml` stays writable, as upstream keeps its
 /// control files (upstream #45947).
-const WRITE_DENY_HERMES_HOME_PREFIX: &[&str] =
-    &[".env", "auth.json", "auth", "mcp_auth.json", "hub_token"];
+const WRITE_DENY_HERMES_HOME_PREFIX: &[&str] = &[
+    ".env",
+    "auth.json",
+    "auth",
+    "mcp_auth.json",
+    "mcp-tokens",
+    "hub_token",
+];
 
 // ---------------------------------------------------------------------------
 // Content secret patterns
@@ -1475,6 +1481,15 @@ mod tests {
         assert!(protected.removed_by(&candidate).is_some());
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn historical_profile_link_requires_a_local_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let link = tmp.path().join(".hermes-previous");
+        std::os::unix::fs::symlink(r"\\reference.invalid\profile", link).unwrap();
+        assert!(hermes_config::paths::protected_agent_homes(tmp.path()).is_err());
+    }
+
     #[test]
     fn protected_paths_name_what_a_delete_would_remove() {
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -1487,6 +1502,7 @@ mod tests {
         std::fs::write(&unrelated_file, "fixture").unwrap();
         let backup = home.join(".hermes-backup");
         std::fs::create_dir(&backup).unwrap();
+        std::fs::write(backup.join("config.yaml"), "description: ordinary backup").unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(&backup, home.join(".hermes-backup-link")).unwrap();
         let protected = ProtectedPaths::with_roots(Some(&home), Some(&hermes_home));

@@ -848,16 +848,7 @@ fn memory_fusion_trace_enabled() -> bool {
 }
 
 fn memory_fusion_trace_path() -> PathBuf {
-    let home = std::env::var("HERMES_HOME")
-        .ok()
-        .or_else(|| std::env::var("REFORMED_AGENT_HOME").ok())
-        .or_else(|| {
-            std::env::var("HOME")
-                .ok()
-                .map(|h| format!("{h}/.reformed-agent"))
-        })
-        .unwrap_or_else(|| ".reformed-agent".to_string());
-    PathBuf::from(home)
+    hermes_config::hermes_home()
         .join("logs")
         .join("memory-fusion-trace.jsonl")
 }

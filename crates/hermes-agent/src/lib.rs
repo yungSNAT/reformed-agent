@@ -167,21 +167,26 @@ const MEMORY_HOME_FILES: &[&str] = &[
 /// Older installations could leave memory files in the working directory.
 /// Only report recognised markers. Never load data from a discovered directory.
 fn stranded_memory_notice(cwd: &std::path::Path, home: &std::path::Path) -> Option<String> {
-    let same = |a: &std::path::Path, b: &std::path::Path| {
-        a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
-    };
-    let has_memory = |dir: &std::path::Path| {
-        !same(dir, home) && MEMORY_HOME_FILES.iter().any(|name| dir.join(name).exists())
+    let mut budget = hermes_config::file_safety::ReadChainBudget::default();
+    let active = budget.local_profile_path(home).ok()?;
+    let mut has_memory = |dir: &std::path::Path| {
+        let Ok(target) = budget.local_profile_path(dir) else {
+            return false;
+        };
+        target != active
+            && target.is_dir()
+            && MEMORY_HOME_FILES.iter().any(|name| {
+                budget
+                    .local_profile_path(&target.join(name))
+                    .is_ok_and(|file| file.exists())
+            })
     };
     let mut local = cwd.join(".reformed-agent");
     if !has_memory(&local) {
         local = std::fs::read_dir(cwd)
             .ok()?
             .filter_map(Result::ok)
-            .filter(|entry| {
-                entry.file_name().to_string_lossy().starts_with(".hermes-")
-                    && entry.file_type().is_ok_and(|kind| kind.is_dir())
-            })
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(".hermes-"))
             .map(|entry| entry.path())
             .find(|dir| has_memory(dir))?;
     }
@@ -279,6 +284,16 @@ mod stranded_memory_tests {
         std::fs::write(settings.join(".reformed-agent/byterover.json"), "{}").unwrap();
         let data = tmp.path().join("data");
         std::fs::create_dir_all(data.join(".hermes-previous/byterover")).unwrap();
+        #[cfg(unix)]
+        {
+            let project = tmp.path().join("linked");
+            std::fs::create_dir(&project).unwrap();
+            let link = project.join(".hermes-previous");
+            std::os::unix::fs::symlink(data.join(".hermes-previous"), &link).unwrap();
+            assert!(stranded_memory_notice(&project, &home)
+                .unwrap()
+                .contains(&link.display().to_string()));
+        }
         for (cwd, profile) in [(settings, ".reformed-agent"), (data, ".hermes-previous")] {
             let local = cwd.join(profile).display().to_string();
             let notice = stranded_memory_notice(&cwd, &home).expect("notice");

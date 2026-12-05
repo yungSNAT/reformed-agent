@@ -14,7 +14,8 @@ const UPSTREAM_HOME_DIR: &str = ".hermes";
 /// Protect the canonical profile even when a different one is active, plus earlier installations.
 pub fn protected_agent_homes(user_home: &Path) -> std::io::Result<Vec<PathBuf>> {
     let mut homes = vec![user_home.join(DEFAULT_HOME_DIR)];
-    let entries = match std::fs::read_dir(user_home) {
+    let mut budget = crate::file_safety::ReadChainBudget::default();
+    let entries = match std::fs::read_dir(budget.local_profile_path(user_home)?) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(homes),
         entries => entries?,
     };
@@ -29,15 +30,8 @@ pub fn protected_agent_homes(user_home: &Path) -> std::io::Result<Vec<PathBuf>> 
             continue;
         }
         let path = entry.path();
-        match std::fs::metadata(&path) {
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-            Ok(meta) if !meta.is_dir() => continue,
-            result => {
-                result?;
-            }
-        }
-        if crate::file_safety::contains_profile_data(&path)? {
-            homes.push(path);
+        if crate::file_safety::contains_profile_data(&path, &mut budget)? {
+            homes.push(user_home.join(entry.file_name()));
         }
     }
     Ok(homes)

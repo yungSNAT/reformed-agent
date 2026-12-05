@@ -97,15 +97,19 @@ asks you to select a home before starting a session or service if its default
 profile has no configuration or session database. Set `HERMES_HOME` to keep your
 history, pass `--config-dir <directory>` for one invocation, or run
 `reformed-agent setup` to initialise the default profile.
+For an older verified archive with a different root executable, pass
+`--archive-member NAME` to the shell installer or `-ArchiveMember NAME.exe`
+to the PowerShell installer. Both install it as `reformed-agent`. Set
+`HERMES_HOME` before requesting setup with an older binary.
 Docker Compose mounts the selected host directory into both services. Select
 an existing directory before running `docker compose up`.
 
 If you use ContextLattice, copy the project name from an existing checkpoint
-and set `CONTEXTLATTICE_PROJECT` to that exact value before restarting. The
+and set `HERMES_CONTEXTLATTICE_CHECKPOINT_PROJECT` to that exact value before restarting. The
 agent and Kanban will keep writing to that project. When regenerating the
-replay evidence index, pass `--checkpoint-project "$CONTEXTLATTICE_PROJECT"`
+replay evidence index, pass `--checkpoint-project "$HERMES_CONTEXTLATTICE_CHECKPOINT_PROJECT"`
 to keep its existing retrieval topics. A new installation uses `reformed-agent`
-for checkpoints.
+for checkpoints. The memory plugin keeps its own `CONTEXTLATTICE_PROJECT` setting.
 
 For each repository with custom compression rules, copy its existing
 `compression-rules.json` to `.reformed-agent/compression-rules.json` in the
@@ -117,10 +121,13 @@ moving them to your chosen profile.
 The macOS webhook listener, webhook worker and nightly gate have separate
 launchd labels. Read the `Label` from their installed LaunchAgents plists and
 keep the prefix before `.upstream_webhook_listener`, `.upstream_webhook_worker`
-or `.nightly_elite_gate`. Run the corresponding status and uninstall scripts
-with that `--label-prefix` and the existing `--agents-dir`. Keep the webhook
-environment file. Check that the old jobs are unloaded before setting up the
-new defaults, or keep passing the same prefix to manage the existing jobs.
+or `.nightly_elite_gate`. Check the webhook jobs with `status-upstream-webhook-launchd.sh
+--label-prefix <prefix> --log-dir <existing-logs>`. For removal, use
+`uninstall-upstream-webhook-launchd.sh --label-prefix <prefix> --agents-dir <existing-plists>`.
+Keep the environment file. Check the nightly job separately with its status
+and uninstall scripts and the same prefix and agents directory. Confirm the old
+jobs are unloaded before setup. Pass the existing `--env-file` and `--log-dir`
+to webhook setup to retain the configuration and logs.
 
 To move a profile to `~/.reformed-agent`, close its running sessions first.
 Windows Credential Manager and macOS Keychain index token-store keys by
@@ -264,7 +271,7 @@ What Reformed has against [Hermes Agent v0.23.1](https://github.com/NousResearch
 | --- | --- | --- |
 | Runtime | One Rust binary; no Python or Node.js ([Footprint](#footprint)) | Python 3.14, Node.js, npm, pnpm, ripgrep and FFmpeg, from its installer ([README](https://github.com/NousResearch/hermes-agent/blob/v0.23.1/README.md?plain=1#L53-L55)) |
 | Start-up and size | 35.5 ms cold `--version`; 59.7 MB binary ([Footprint](#footprint)) | 881 ms cold `--version`; 901.6 MB install directory ([Footprint](#footprint)) |
-| Install | Prebuilt release binaries (Linux, macOS and Windows) via [`scripts/install.sh`](./scripts/install.sh), [`scripts/install.ps1`](./scripts/install.ps1) and [Homebrew formula](https://github.com/yungSNAT/reformed-agent/releases/latest/download/reformed-agent.rb), plus `cargo install` from source; no Termux APT repository or MSIX package ([Install](#install)) | One-line installers for Linux, macOS, WSL2 and Windows, a Termux APT repository and an MSIX package ([README](https://github.com/NousResearch/hermes-agent/blob/v0.23.1/README.md?plain=1#L35-L61)) |
+| Install | Prebuilt release binaries (Linux, macOS and Windows) via [`scripts/install.sh`](./scripts/install.sh), [`scripts/install.ps1`](./scripts/install.ps1) and [Homebrew formula](#install), plus `cargo install` from source; no Termux APT repository or MSIX package ([Install](#install)) | One-line installers for Linux, macOS, WSL2 and Windows, a Termux APT repository and an MSIX package ([README](https://github.com/NousResearch/hermes-agent/blob/v0.23.1/README.md?plain=1#L35-L61)) |
 | Desktop app | None | Hermes Desktop ([`apps/desktop`](https://github.com/NousResearch/hermes-agent/tree/v0.23.1/apps/desktop)) |
 | Terminal UI | Yes, on Ratatui ([`hermes-cli/src/tui`](./crates/hermes-cli/src/tui)) | Yes ([README](https://github.com/NousResearch/hermes-agent/blob/v0.23.1/README.md?plain=1#L24)) |
 | Chat platforms | 17 built in: BlueBubbles, DingTalk, Discord, Email, Feishu, Home Assistant, Matrix, Mattermost, ntfy, QQ Bot, Signal, Slack, SMS, Telegram, WeCom, Weixin and WhatsApp ([`platforms`](./crates/hermes-gateway/src/platforms), enabled by [`gateway-adapters-all`](./crates/hermes-cli/Cargo.toml)) | 26 bundled, adding A2A, Buzz, Google Chat, IRC, LINE, Photon, Raft, SimpleX, Teams and WhatsApp Cloud ([`plugins/platforms`](https://github.com/NousResearch/hermes-agent/tree/v0.23.1/plugins/platforms)); Home Assistant is an official plugin ([catalogue](https://github.com/NousResearch/hermes-agent/blob/v0.23.1/plugin-catalog/homeassistant.yaml)) |

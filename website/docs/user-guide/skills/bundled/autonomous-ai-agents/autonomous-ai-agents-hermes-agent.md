@@ -233,7 +233,7 @@ reformed-agent insights [--days N]  Usage analytics
 reformed-agent update               Update to latest version
 reformed-agent pairing list/approve/revoke  DM authorization
 reformed-agent plugins list/install/remove  Plugin management
-reformed-agent honcho setup/status  Honcho memory integration (requires honcho plugin)
+reformed-agent memory setup honcho  Configure Honcho memory
 reformed-agent memory setup/status/off  Memory provider config
 reformed-agent completion bash|zsh  Shell completions
 reformed-agent acp                  ACP server (IDE integration)
@@ -296,7 +296,7 @@ The registry of record is `hermes_cli/commands.py` — every consumer
 /toolsets            List toolsets (CLI)
 /skills              Search/install skills (CLI)
 /skill <name>        Load a skill into session
-/reload-skills       Re-scan ~/.hermes/skills/ for added/removed skills
+/reload-skills       Re-scan ~/.reformed-agent/skills/ for added/removed skills
 /reload              Reload .env variables into the running session (CLI)
 /reload-mcp          Reload MCP servers
 /cron                Manage cron jobs (CLI)
@@ -350,16 +350,16 @@ The registry of record is `hermes_cli/commands.py` — every consumer
 ## Key Paths & Config
 
 ```
-~/.hermes/config.yaml       Main configuration
-~/.hermes/.env              API keys and secrets
+~/.reformed-agent/config.yaml       Main configuration
+~/.reformed-agent/.env              API keys and secrets
 $HERMES_HOME/skills/        Installed skills
-~/.hermes/sessions/         Session transcripts
-~/.hermes/logs/             Gateway and error logs
-~/.hermes/auth.json         OAuth tokens and credential pools
-~/.hermes/hermes-agent/     Source code (if git-installed)
+~/.reformed-agent/sessions/         Session transcripts
+~/.reformed-agent/logs/             Gateway and error logs
+~/.reformed-agent/auth.json         OAuth tokens and credential pools
+Your Git checkout           Source code (if built locally)
 ```
 
-Profiles use `~/.hermes/profiles/<name>/` with the same layout.
+Profiles use `~/.reformed-agent/profiles/<name>/` with the same layout.
 
 ### Config Sections
 
@@ -504,7 +504,7 @@ Note: YOLO / `approvals.mode: off` does NOT turn off secret redaction. They are 
 
 ### Shell hooks allowlist
 
-Some shell-hook integrations require explicit allowlisting before they fire. Managed via `~/.hermes/shell-hooks-allowlist.json` — prompted interactively the first time a hook wants to run.
+Some shell-hook integrations require explicit allowlisting before they fire. Managed via `~/.reformed-agent/shell-hooks-allowlist.json` — prompted interactively the first time a hook wants to run.
 
 ### Disabling the web/browser/image-gen tools
 
@@ -685,7 +685,7 @@ so nothing is lost.
   Bundled + hub-installed skills are off-limits. **Never deletes** —
   max destructive action is archive. Pinned skills are exempt from
   every auto-transition and every LLM review pass.
-- **Telemetry:** sidecar at `~/.hermes/skills/.usage.json` holds
+- **Telemetry:** sidecar at `~/.reformed-agent/skills/.usage.json` holds
   per-skill `use_count`, `view_count`, `patch_count`,
   `last_activity_at`, `state`, `pinned`.
 
@@ -839,7 +839,7 @@ and logs — avoids shell-escaping backslashes in bash.
 ### Gateway issues
 Check logs first:
 ```bash
-grep -i "failed to send\|error" ~/.hermes/logs/gateway.log | tail -20
+grep -i "failed to send\|error" ~/.reformed-agent/logs/gateway.log | tail -20
 ```
 
 Common gateway problems:
@@ -877,9 +877,9 @@ reformed-agent config set auxiliary.vision.model <model_name>
 | Memory | `reformed-agent memory status` or [Memory docs](https://hermes-agent.nousresearch.com/docs/user-guide/features/memory) |
 | Env variables | `reformed-agent config env-path` or [Env vars reference](https://hermes-agent.nousresearch.com/docs/reference/environment-variables) |
 | CLI commands | `reformed-agent --help` or [CLI reference](https://hermes-agent.nousresearch.com/docs/reference/cli-commands) |
-| Gateway logs | `~/.hermes/logs/gateway.log` |
-| Session files | `~/.hermes/sessions/` or `reformed-agent sessions browse` |
-| Source code | `~/.hermes/hermes-agent/` |
+| Gateway logs | `~/.reformed-agent/logs/gateway.log` |
+| Session files | `~/.reformed-agent/sessions/` or `reformed-agent sessions browse` |
+| Source code | Your Git checkout |
 
 ---
 
@@ -912,7 +912,7 @@ hermes-agent/
 ```
 <!-- ascii-guard-ignore-end -->
 
-Config: `~/.hermes/config.yaml` (settings), `~/.hermes/.env` (API keys).
+Config: `~/.reformed-agent/config.yaml` (settings), `~/.reformed-agent/.env` (API keys).
 
 ### Adding a Tool (3 files)
 
@@ -971,7 +971,7 @@ python -m pytest tests/ -o 'addopts=' -q   # Full suite
 python -m pytest tests/tools/ -q            # Specific area
 ```
 
-- Tests auto-redirect `HERMES_HOME` to temp dirs — never touch real `~/.hermes/`
+- Tests auto-redirect `HERMES_HOME` to temp dirs — never touch real `~/.reformed-agent/`
 - Run full suite before pushing any change
 - Use `-o 'addopts='` to clear any baked-in pytest flags
 

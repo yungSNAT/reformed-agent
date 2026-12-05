@@ -33,7 +33,7 @@ pub struct AuditBackgroundQueueArgs {
 
 fn resolve_home(home_arg: &str) -> Result<PathBuf, String> {
     if home_arg.is_empty() {
-        resolve_argument(&py::expanduser("~/.reformed-agent")?)
+        resolve_argument(&hermes_config::hermes_home())
     } else {
         resolve_argument(&py::expanduser(home_arg)?)
     }

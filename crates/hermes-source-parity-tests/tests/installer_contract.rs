@@ -99,7 +99,7 @@ mkdir -p "$(dirname "$out")"
 case "$url" in
   */SHA256SUMS)
     [ "${HERMES_FAKE_SUMS:-}" = "missing" ] && exit 22
-    sum="$(printf 'fake-archive\n' | { sha256sum 2>/dev/null || shasum -a 256; } | awk '{print $1}')"
+    sum="$({ if [ -n "${HERMES_TEST_ARCHIVE_FILE:-}" ]; then cat "$HERMES_TEST_ARCHIVE_FILE"; else printf 'fake-archive\n'; fi; } | { sha256sum 2>/dev/null || shasum -a 256; } | awk '{print $1}')"
     [ "${HERMES_FAKE_SUMS:-}" = "wrong" ] && sum="0000000000000000000000000000000000000000000000000000000000000000"
     : > "$out"
     name=reformed-agent
@@ -118,7 +118,7 @@ case "$url" in
     case "${HERMES_FAKE_ARCHIVE:-}:$url" in
       legacy:*/reformed-agent-*.tar.gz) exit 22 ;;
     esac
-    printf 'fake-archive\n' > "$out"
+    if [ -n "${HERMES_TEST_ARCHIVE_FILE:-}" ]; then cp "$HERMES_TEST_ARCHIVE_FILE" "$out"; else printf 'fake-archive\n' > "$out"; fi
     ;;
 esac
 "#,
@@ -128,6 +128,7 @@ esac
         write_executable(
             &tools_dir.join("tar"),
             r#"#!/usr/bin/env sh
+if [ -n "${HERMES_TEST_ARCHIVE_FILE:-}" ]; then PATH="${PATH#*:}" exec tar "$@"; fi
 outdir=""
 while [ "$#" -gt 0 ]; do
   if [ "$1" = "-C" ]; then
@@ -472,6 +473,57 @@ fn verified_earlier_archives_install_under_the_new_command() {
     assert!(text.contains("against SHA256SUMS."), "{text}");
     assert!(fixture.install_dir.join("reformed-agent").is_file());
     assert!(!fixture.install_dir.join("hermes").exists());
+    let installed = fixture.install_dir.join("reformed-agent");
+    fs::write(&installed, "existing binary").unwrap();
+    let output = fixture
+        .command()
+        .arg("--setup")
+        .env("HERMES_FAKE_ARCHIVE", "legacy")
+        .env_remove("HERMES_HOME")
+        .env("REFORMED_AGENT_HOME", fixture.root.join("new-release-only"))
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "{}", output_text(&output));
+    assert!(output_text(&output).contains("set HERMES_HOME or --hermes-home"));
+    assert_eq!(fs::read_to_string(installed).unwrap(), "existing binary");
+}
+
+#[cfg(unix)]
+#[test]
+fn verified_archive_member_installs_only_the_selected_executable() {
+    let fixture = InstallerFixture::new("selected-member");
+    let name = "earlier-command";
+    let archive = fixture.root.join("release.tar.gz");
+    let script = "#!/bin/sh\nexit 0\n";
+    fs::write(fixture.root.join(name), script).unwrap();
+    for entries in [vec![name], vec![name, name]] {
+        assert!(Command::new("tar")
+            .arg("-czf")
+            .arg(&archive)
+            .arg("-C")
+            .arg(&fixture.root)
+            .args(&entries)
+            .status()
+            .unwrap()
+            .success());
+        let output = fixture
+            .command()
+            .args(["--archive-member", name, "--skip-setup"])
+            .env("HERMES_TEST_ARCHIVE_FILE", &archive)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.success(),
+            entries.len() == 1,
+            "{}",
+            output_text(&output)
+        );
+        assert_eq!(
+            fs::read_to_string(fixture.install_dir.join("reformed-agent")).unwrap(),
+            script
+        );
+        assert!(!fixture.install_dir.join(name).exists());
+    }
 }
 
 #[test]
@@ -706,7 +758,34 @@ fn unselected_home_waits_for_a_choice_before_bootstrap() {
         .output()
         .unwrap();
     assert!(output.status.success(), "{}", output_text(&output));
+    assert!(!profile.join("SOUL.md").exists());
+    let output = fixture
+        .command()
+        .arg("--hermes-home")
+        .arg(&profile)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", output_text(&output));
     assert!(profile.join("SOUL.md").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn implicit_profile_link_leaves_an_upstream_profile_untouched() {
+    let fixture = InstallerFixture::new("linked-profile");
+    let upstream = fixture.home_dir.join(".hermes");
+    fs::create_dir(&upstream).unwrap();
+    fs::write(upstream.join("config.yaml"), "{}").unwrap();
+    std::os::unix::fs::symlink(&upstream, fixture.home_dir.join(".reformed-agent")).unwrap();
+    let output = fixture
+        .command()
+        .env_remove("HERMES_HOME")
+        .env_remove("REFORMED_AGENT_HOME")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", output_text(&output));
+    assert!(!upstream.join("SOUL.md").exists());
+    assert!(!fixture.invocation_log.exists());
 }
 
 #[test]

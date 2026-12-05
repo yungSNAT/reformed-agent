@@ -46,6 +46,7 @@ else
 fi
 # The agent's own home; upstream Hermes keeps ~/.hermes.
 explicit_home="${HERMES_HOME:-}"
+archive_member=""
 HERMES_HOME="${HERMES_HOME:-${REFORMED_AGENT_HOME:-$HOME/.reformed-agent}}"
 HERMES_RELEASE_BASE_URL="${HERMES_RELEASE_BASE_URL:-}"
 HERMES_REQUIRE_SIGNATURE="${HERMES_REQUIRE_SIGNATURE:-false}"
@@ -81,6 +82,7 @@ Options:
   --skip-setup           Skip post-install setup flow
   --dir PATH             Install directory for binaries/symlink (explicit override)
   --hermes-home PATH     Hermes home directory for SOUL.md bootstrap
+  --archive-member NAME  Select one root executable from a verified archive
   -h, --help             Show this help
 
 Environment variables:
@@ -146,12 +148,17 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --hermes-home)
-      if [[ $# -lt 2 ]]; then
+      if [[ -z "${2:-}" || ! "$2" =~ [^[:space:]] ]]; then
         echo "--hermes-home requires a value" >&2
         exit 1
       fi
       HERMES_HOME="$2"
       explicit_home="$2"
+      shift 2
+      ;;
+    --archive-member)
+      archive_member="${2:?--archive-member requires a root executable name}"
+      [[ "$archive_member" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]] || { echo "Invalid archive member" >&2; exit 2; }
       shift 2
       ;;
     --*)
@@ -476,16 +483,27 @@ done
 
 if [[ -n "${DOWNLOADED_ASSET}" ]]; then
   verify_release_asset "${TMP_DIR}/${RELEASE_BIN_BASENAME}.tar.gz" "${DOWNLOADED_ASSET}"
-  tar -xzf "${TMP_DIR}/${RELEASE_BIN_BASENAME}.tar.gz" -C "${TMP_DIR}"
-  for candidate in "${CANONICAL_BIN_NAME}" "${PRIMARY_BIN_NAME}" "${RELEASE_BIN_BASENAME}" "${LEGACY_BIN_NAME}" hermes; do
-    if [[ -f "${TMP_DIR}/${candidate}" ]]; then
-      SOURCE_BIN="${TMP_DIR}/${candidate}"
-      break
-    fi
-  done
+  archive="${TMP_DIR}/${RELEASE_BIN_BASENAME}.tar.gz"
+  if [[ -n "$archive_member" ]]; then
+    member_info="$(tar -tvzf "$archive" -- "$archive_member")" || refuse_install "archive member not found: $archive_member"
+    [[ "$member_info" == -* && "$member_info" != *$'\n'* ]] || refuse_install "archive member must be one regular file"
+    mkdir "${TMP_DIR}/selected"
+    SOURCE_BIN="${TMP_DIR}/selected/${archive_member}"
+    tar -xOzf "$archive" -- "$archive_member" > "$SOURCE_BIN"
+    [[ -s "$SOURCE_BIN" ]] || refuse_install "empty archive member"
+  else
+    tar -xzf "$archive" -C "${TMP_DIR}"
+    for candidate in "${CANONICAL_BIN_NAME}" "${PRIMARY_BIN_NAME}" "${RELEASE_BIN_BASENAME}" "${LEGACY_BIN_NAME}" hermes; do
+      if [[ -f "${TMP_DIR}/${candidate}" ]]; then
+        SOURCE_BIN="${TMP_DIR}/${candidate}"
+        break
+      fi
+    done
+  fi
 fi
 
 if [[ -z "${SOURCE_BIN}" ]]; then
+  [[ -z "$archive_member" ]] || refuse_install "no verified release archive for --archive-member"
   if truthy_env "${HERMES_REQUIRE_SIGNATURE}"; then
     refuse_install "HERMES_REQUIRE_SIGNATURE is set but there is no signed release archive for ${TARGET} in ${VERSION}, and a source build carries no signature."
   fi
@@ -510,6 +528,13 @@ if [[ ! -f "${SOURCE_BIN}" ]]; then
   exit 1
 fi
 
+earlier_profile=false
+if [[ "${SOURCE_BIN##*/}" != reformed-agent ]]; then
+  earlier_profile=true
+  if [[ -z "$explicit_home" && "$RUN_SETUP_MODE" == always ]]; then
+    refuse_install "set HERMES_HOME or --hermes-home before requesting setup with this archive"
+  fi
+fi
 install -m 0755 "${SOURCE_BIN}" "${INSTALL_DIR}/${CANONICAL_BIN_NAME}"
 if [[ "${PRIMARY_BIN_NAME}" != "${CANONICAL_BIN_NAME}" ]]; then
   ln -sfn "${CANONICAL_BIN_NAME}" "${INSTALL_DIR}/${PRIMARY_BIN_NAME}"
@@ -527,7 +552,7 @@ if [[ ! -x "${INSTALL_DIR}/${CANONICAL_BIN_NAME}" ]]; then
 fi
 
 profile_selected=false
-if [[ "${SOURCE_BIN##*/}" == hermes && -z "${explicit_home}" ]]; then
+if [[ "$earlier_profile" == true && -z "${explicit_home}" ]]; then
   echo "This archive uses the earlier CLI profile. Set HERMES_HOME to select a profile for both the installer and the CLI."
 elif [[ -n "${explicit_home}" || -n "${REFORMED_AGENT_HOME:-}" || "${RUN_SETUP_MODE}" == always ]]; then
   profile_selected=true
@@ -538,7 +563,7 @@ else
 fi
 if [[ "${profile_selected}" != true ]]; then
   echo "Set HERMES_HOME to your existing profile directory before starting the CLI, or run reformed-agent setup to create a new profile."
-elif [[ ! -f "${HERMES_HOME}/SOUL.md" ]]; then
+elif [[ -n "${explicit_home}${REFORMED_AGENT_HOME:-}" && ! -f "${HERMES_HOME}/SOUL.md" ]]; then
   mkdir -p "${HERMES_HOME}"
   printf '%s' "${DEFAULT_SOUL_MD}" > "${HERMES_HOME}/SOUL.md"
   echo "Created ${HERMES_HOME}/SOUL.md (edit to customize personality)."
@@ -572,7 +597,11 @@ fi
 
 BIN_PATH="${INSTALL_DIR}/${CANONICAL_BIN_NAME}"
 if [[ "${profile_selected}" == true && -x "${BIN_PATH}" ]]; then
-  export HERMES_HOME
+  if [[ -n "${explicit_home}${REFORMED_AGENT_HOME:-}" ]]; then
+    export HERMES_HOME
+  else
+    export -n HERMES_HOME
+  fi
   case "${RUN_SETUP_MODE}" in
     always)
       run_post_install_flow "${BIN_PATH}"

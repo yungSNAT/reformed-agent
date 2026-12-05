@@ -234,7 +234,7 @@ pub enum CliCommand {
     /// Generate shell completion scripts.
     Completion(CompletionArgs),
 
-    /// Uninstall helper (removes this agent's home: ~/.reformed-agent unless HERMES_HOME is set).
+    /// Remove the selected profile. HERMES_HOME takes precedence over REFORMED_AGENT_HOME, then ~/.reformed-agent.
     Uninstall(UninstallArgs),
 
     /// Lumio API Gateway login and setup.

@@ -96,17 +96,43 @@ const CREDENTIAL_DIRS: &[&str] = &[
     "weixin/accounts",
 ];
 
-pub(crate) fn contains_profile_data(root: &Path) -> std::io::Result<bool> {
-    for entry in std::fs::read_dir(root)? {
+pub(crate) fn contains_profile_data(
+    root: &Path,
+    budget: &mut ReadChainBudget,
+) -> std::io::Result<bool> {
+    let entries = match std::fs::read_dir(budget.local_profile_path(root)?) {
+        Ok(entries) => entries,
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return Ok(false)
+        }
+        Err(e) => return Err(e),
+    };
+    for entry in entries {
         let name = entry?.file_name();
         let name = name.to_string_lossy();
-        if ["profiles", "config.yaml", "sessions"]
+        for marker in ["profiles", "cli-config.yaml", "gateway.json", "state.db"]
             .iter()
             .chain(CREDENTIAL_FILES)
             .chain(CREDENTIAL_DIRS)
-            .any(|marker| name.eq_ignore_ascii_case(marker.split('/').next().unwrap_or(marker)))
         {
-            return Ok(true);
+            if name.eq_ignore_ascii_case(marker) {
+                return Ok(true);
+            }
+            let Some((first, rest)) = marker.split_once('/') else {
+                continue;
+            };
+            if name.eq_ignore_ascii_case(first)
+                && budget
+                    .local_profile_path(&root.join(name.as_ref()).join(rest))?
+                    .try_exists()?
+            {
+                return Ok(true);
+            }
         }
     }
     Ok(false)
@@ -148,9 +174,27 @@ const PROC_SUFFIXES: &[&str] = &[
 /// (such as bounding aggregate symlink work across a directory listing).
 pub struct ReadChainBudget(ChainBudget);
 
+impl Default for ReadChainBudget {
+    fn default() -> Self {
+        Self::new(MAX_GUARD_HOPS, MAX_GUARD_PROBES)
+    }
+}
+
 impl ReadChainBudget {
     pub fn new(hops_left: usize, probes_left: usize) -> Self {
         Self(ChainBudget::new(hops_left, probes_left))
+    }
+
+    /// Resolve a profile path locally before inspecting its metadata.
+    pub fn local_profile_path(&mut self, path: &Path) -> std::io::Result<PathBuf> {
+        resolve_checked_chain(
+            path,
+            cfg!(windows),
+            &mut self.0,
+            &mut DefaultInstallFs,
+            "profile path",
+        )
+        .map_err(std::io::Error::other)
     }
 }
 

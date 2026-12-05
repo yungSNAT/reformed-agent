@@ -123,31 +123,79 @@ fn parse_pid_snapshot_line_parses_ppid_tty_and_command() {
 #[cfg(unix)]
 #[test]
 fn looks_like_interactive_hermes_process_matches_cli_and_not_gateway() {
-    assert!(looks_like_interactive_hermes_process(
-        "/Users/sheawinkler/.cargo/bin/reformed-agent"
-    ));
-    assert!(looks_like_interactive_hermes_process("reformed-agent"));
-    assert!(!looks_like_interactive_hermes_process("editor reformed-agent"));
-    assert!(!looks_like_interactive_hermes_process("reformed-agent gateway run"));
-    assert!(!looks_like_interactive_hermes_process(
-        "/Users/sheawinkler/.cargo/bin/hermes-gateway"
-    ));
+    assert!(looks_like_interactive_hermes_process(&[
+        "/tmp/Program Files/reformed-agent",
+        "--profile",
+        "gateway",
+        "chat"
+    ]));
+    assert!(looks_like_interactive_hermes_process(&["reformed-agent"]));
+    let install = tempfile::tempdir().unwrap();
+    let alias = install.path().join("hermes");
+    assert!(!looks_like_interactive_hermes_process(&[
+        alias.to_str().unwrap(),
+        "chat"
+    ]));
+    let canonical = install.path().join("reformed-agent");
+    std::fs::write(&canonical, []).unwrap();
+    std::os::unix::fs::symlink(canonical, &alias).unwrap();
+    assert!(looks_like_interactive_hermes_process(&[
+        alias.to_str().unwrap(),
+        "chat"
+    ]));
+    assert!(!looks_like_interactive_hermes_process(&[
+        "editor",
+        "reformed-agent"
+    ]));
+    assert!(!looks_like_interactive_hermes_process(&[
+        "reformed-agent",
+        "--config-dir",
+        "/tmp/with spaces",
+        "gateway",
+        "run"
+    ]));
+    assert!(!looks_like_interactive_hermes_process(&[
+        "reformed-agent",
+        "chat",
+        "--query",
+        "gateway"
+    ]));
+    assert!(!looks_like_interactive_hermes_process(&["hermes-gateway"]));
 }
 
 #[test]
 fn looks_like_gateway_process_includes_gateway_script_pattern() {
-    assert!(looks_like_gateway_process(
-        "python -m hermes_cli.main gateway run"
-    ));
-    assert!(looks_like_gateway_process(
-        "python hermes_cli/main.py gateway run"
-    ));
-    assert!(looks_like_gateway_process("hermes gateway run"));
-    assert!(looks_like_gateway_process(
-        "hermes-gateway --config ~/.hermes"
-    ));
-    assert!(looks_like_gateway_process("python gateway/run.py"));
-    assert!(!looks_like_gateway_process("python worker.py"));
+    assert!(looks_like_gateway_process(&[
+        "python",
+        "-m",
+        "hermes_cli.main",
+        "gateway",
+        "run"
+    ]));
+    assert!(looks_like_gateway_process(&[
+        "python3",
+        "hermes_cli/main.py",
+        "gateway",
+        "run"
+    ]));
+    assert!(looks_like_gateway_process(&["hermes", "gateway", "run"]));
+    assert!(looks_like_gateway_process(&[
+        "/tmp/Program Files/reformed-agent",
+        "--config-dir",
+        "/tmp/profile home",
+        "gateway",
+        "run"
+    ]));
+    assert!(looks_like_gateway_process(&[
+        "hermes-gateway",
+        "--config",
+        "~/.hermes"
+    ]));
+    assert!(looks_like_gateway_process(&["python", "gateway/run.py"]));
+    assert!(!looks_like_gateway_process(&["python", "worker.py"]));
+    assert!(!looks_like_gateway_process(&[
+        "editor", "hermes", "gateway", "run"
+    ]));
 }
 
 /// `gateway stop` may read the pid file whilst a run writes it: the run replaces the file whole,
@@ -163,7 +211,10 @@ fn write_gateway_pid_replaces_the_file_whole() {
     write_gateway_pid(&pid_path, 222).expect("write pid");
     let mut old = String::new();
     reader.read_to_string(&mut old).expect("read");
-    assert_eq!(old, "111\n", "the file a reader holds was rewritten in place");
+    assert_eq!(
+        old, "111\n",
+        "the file a reader holds was rewritten in place"
+    );
     assert_eq!(read_gateway_pid(&pid_path), Some(222));
     let names: Vec<_> = std::fs::read_dir(tmp.path())
         .expect("list")

@@ -55,7 +55,6 @@ fn process_pid_is_alive(_pid: u32) -> bool {
 struct InteractivePidSnapshot {
     ppid: u32,
     tty: String,
-    command: String,
 }
 
 #[cfg(unix)]
@@ -67,17 +66,13 @@ fn parse_pid_snapshot_line(line: &str) -> Option<InteractivePidSnapshot> {
     let mut parts = trimmed.split_whitespace();
     let ppid = parts.next()?.parse::<u32>().ok()?;
     let tty = parts.next()?.to_string();
-    let command = parts.collect::<Vec<_>>().join(" ");
-    if command.is_empty() {
-        return None;
-    }
-    Some(InteractivePidSnapshot { ppid, tty, command })
+    Some(InteractivePidSnapshot { ppid, tty })
 }
 
 #[cfg(unix)]
 fn interactive_pid_snapshot(pid: u32) -> Option<InteractivePidSnapshot> {
     let output = std::process::Command::new("ps")
-        .args(["-p", &pid.to_string(), "-o", "ppid=,tty=,command="])
+        .args(["-p", &pid.to_string(), "-o", "ppid=,tty="])
         .output()
         .ok()?;
     if !output.status.success() {
@@ -88,10 +83,28 @@ fn interactive_pid_snapshot(pid: u32) -> Option<InteractivePidSnapshot> {
 }
 
 #[cfg(unix)]
-fn looks_like_interactive_hermes_process(command: &str) -> bool {
-    let mut args = command.split_whitespace();
-    let exe = args.next().and_then(|arg| Path::new(arg).file_name());
-    exe.is_some_and(|name| name == "reformed-agent") && !args.any(|arg| arg == "gateway")
+fn looks_like_interactive_hermes_process<S: AsRef<str>>(args: &[S]) -> bool {
+    let Some(program) = args.first().map(|arg| Path::new(arg.as_ref())) else {
+        return false;
+    };
+    if program.file_name().is_some_and(|name| name == "hermes")
+        && !program
+            .canonicalize()
+            .is_ok_and(|path| path.ends_with("reformed-agent"))
+    {
+        return false;
+    }
+    let Some(cli) = native_process_cli(args) else {
+        return false;
+    };
+    if cli.oneshot.is_some() {
+        return false;
+    }
+    match cli.command {
+        None | Some(CliCommand::Hermes) => true,
+        Some(CliCommand::Chat(chat)) => chat.query.is_none(),
+        _ => false,
+    }
 }
 
 #[cfg(unix)]
@@ -102,9 +115,9 @@ fn interactive_lock_holder_is_reapable_orphan(pid: u32) -> bool {
     };
     // Reap only obvious abandoned interactive agents:
     // orphaned from shell (ppid=1) and detached from a terminal.
-    looks_like_interactive_hermes_process(&snapshot.command)
-        && snapshot.ppid == 1
+    snapshot.ppid == 1
         && (snapshot.tty == "??" || snapshot.tty == "?")
+        && process_arguments(pid).is_some_and(|args| looks_like_interactive_hermes_process(&args))
 }
 
 #[cfg(unix)]
@@ -122,7 +135,7 @@ fn reap_interactive_orphan(pid: u32) -> bool {
 #[cfg(unix)]
 fn reap_interactive_orphans_except(own_pid: u32) -> usize {
     let output = match std::process::Command::new("ps")
-        .args(["-axo", "pid=,ppid=,command="])
+        .args(["-axo", "pid=,ppid=,comm="])
         .output()
     {
         Ok(output) if output.status.success() => output,
@@ -142,7 +155,12 @@ fn reap_interactive_orphans_except(own_pid: u32) -> usize {
             continue;
         }
         let command = parts.collect::<Vec<_>>().join(" ");
-        if looks_like_interactive_hermes_process(&command) && reap_interactive_orphan(pid) {
+        if Path::new(&command)
+            .file_name()
+            .is_some_and(|name| name == "reformed-agent" || name == "hermes")
+            && interactive_lock_holder_is_reapable_orphan(pid)
+            && reap_interactive_orphan(pid)
+        {
             reaped = reaped.saturating_add(1);
         }
     }

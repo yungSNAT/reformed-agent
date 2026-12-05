@@ -49,6 +49,8 @@ describe('DEFAULT_THEME', () => {
     expect(logoFits(cross, 80, 24)).toBe(true)
     expect(logoFits(cross, 80, 12)).toBe(false)
     expect(logoFits(cross, 20, 24)).toBe(false)
+    expect(logoFits([['red', '界界']], 3, 5)).toBe(false)
+    expect(logoFits([['red', '界界']], 4, 5)).toBe(true)
   })
 
   it('has brand defaults', async () => {

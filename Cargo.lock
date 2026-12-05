@@ -2992,6 +2992,7 @@ version = "0.22.0"
 dependencies = [
  "clap",
  "fancy-regex",
+ "hermes-config",
  "hermes-py",
  "jiff",
  "regex",
