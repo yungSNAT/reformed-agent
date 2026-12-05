@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
-
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 COMPOSE = REPO_ROOT / "docker-compose.yml"
@@ -28,7 +27,9 @@ def test_compose_uses_the_canonical_image_and_profile_volume() -> None:
 
 def test_compose_mounts_the_selected_profile_in_both_services(tmp_path: Path) -> None:
     docker = shutil.which("docker")
-    if docker is None or subprocess.run([docker, "compose", "version"], capture_output=True).returncode:
+    if docker is None or subprocess.run(
+        [docker, "compose", "version"], capture_output=True, check=False, timeout=15
+    ).returncode:
         pytest.skip("Docker Compose is unavailable")
     env = {**os.environ, "HOME": str(tmp_path), "USERPROFILE": str(tmp_path), "DOCKER_CONFIG": str(tmp_path)}
     env.pop("REFORMED_AGENT_HOME", None)

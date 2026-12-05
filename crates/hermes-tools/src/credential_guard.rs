@@ -919,13 +919,11 @@ fn may_have_single_link_alias(
 fn is_hard_link_to_protected_file(
     path: &Path,
     home: Option<&Path>,
-    hermes_home: Option<&Path>,
-    auth_override: Option<&Path>,
+    stores: Vec<(PathBuf, bool)>,
 ) -> bool {
     let Some(target) = hermes_config::file_identity(path) else {
         return false;
     };
-    let stores = credential_stores(home, hermes_home, auth_override);
     let exact_home_files = home.into_iter().flat_map(|home| {
         WRITE_DENY_HOME_EXACT
             .iter()
@@ -1060,11 +1058,14 @@ fn is_expanded_write_denied(
     }
 
     let form_keys = forms.each_ref().map(|form| store_key(form));
-    for (store, exact) in credential_stores(home, hermes_home, auth_override) {
-        for store_form in root_forms(&store) {
+    let Ok(stores) = credential_stores(home, hermes_home, auth_override) else {
+        return true;
+    };
+    for (store, exact) in &stores {
+        for store_form in root_forms(store) {
             let store_form = store_key(&store_form);
             if form_keys.iter().any(|form| {
-                if exact {
+                if *exact {
                     *form == store_form
                 } else {
                     form.starts_with(&store_form)
@@ -1075,7 +1076,7 @@ fn is_expanded_write_denied(
         }
     }
 
-    if is_hard_link_to_protected_file(&forms[1], home, hermes_home, auth_override) {
+    if is_hard_link_to_protected_file(&forms[1], home, stores) {
         return true;
     }
 
