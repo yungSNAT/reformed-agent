@@ -648,7 +648,7 @@ describe('createSlashHandler', () => {
       await vi.waitFor(() => expect(ctx.gateway.rpc).toHaveBeenCalledWith('session.compress', { session_id: null }))
       expect(ctx.gateway.gw.request).toHaveBeenCalledWith('command.dispatch', { arg: '', name, session_id: null })
       expect(ctx.session.die).not.toHaveBeenCalled()
-      expect(ctx.transcript.sys).not.toHaveBeenCalled()
+      expect(ctx.transcript.sys).not.toHaveBeenCalledWith(expect.stringMatching(/^ambiguous/))
     }
   })
 

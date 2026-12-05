@@ -12,9 +12,12 @@
 //! command it intercepts, or an alias that reaches one, is omitted. The terminal handles
 //! `/q` as quit. A direct gateway client can use it for queue when the name is free.
 //!
-//! Every listed name is in `canon`, skills included: the terminal UI expands a unique prefix of a
-//! `canon` name before it sends a command, so a skill left out could be taken for a built-in
-//! (`/ste` for `/steer`).
+//! Every name `command.dispatch` answers is in `canon`, skills included, listed or not: the
+//! terminal UI sends a `canon` name as typed and expands a unique prefix of one, so a name left
+//! out could be taken for another command (`/ste` for `/steer`). An alias whose chain reaches a
+//! client's own command is listed, as dispatch answers it with that command's name. A quick
+//! command dispatch refuses (an exec, a missing target) or a blocked skill is in `canon` but not
+//! listed, and completes only when typed in full, so Enter keeps it.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -74,12 +77,12 @@ const SESSION: &[(&str, &str, &str)] = &[
     ),
 ];
 
-/// Every command this backend serves, in the order a name is resolved, and the skills the
-/// security check blocks.
+/// Every command this backend serves, in the order a name is resolved; the skills the security
+/// check blocks; and every name dispatch answers but the list leaves out, blocked skills included.
 fn commands(
     chat: &Chat,
     params: &Map<String, Value>,
-) -> Result<(Vec<Command>, Vec<String>), RpcError> {
+) -> Result<(Vec<Command>, Vec<String>, Vec<String>), RpcError> {
     let mut local_names = HashSet::new();
     if let Some(names) = params.get("local_names") {
         let invalid = || {
@@ -106,14 +109,19 @@ fn commands(
         });
     }
     let mut aliases = Vec::new();
+    let mut keys = Vec::new();
     for (key, quick) in &chat.config.quick_commands {
         // `command.dispatch` looks a quick command up by the typed name in lower case. The
-        // terminal sends `/a/b` as a prompt, so a key with a slash anywhere is left out.
+        // terminal sends `/a/b` as a prompt, so a key with a slash anywhere is left out, as is
+        // one a terminal could not show.
         let reachable = !key.is_empty()
             && *key == key.to_ascii_lowercase()
             && !key.contains('/')
-            && !key.contains(char::is_whitespace);
+            && !key.contains(|c: char| c.is_whitespace() || c.is_control());
         let name = format!("/{key}");
+        if reachable {
+            keys.push(name.clone());
+        }
         if reachable && claimed.insert(name.clone()) {
             if let Some(target) = quick_alias(quick) {
                 aliases.push((name, target));
@@ -126,7 +134,7 @@ fn commands(
             list.push(Command {
                 usage: skill.command.clone(),
                 name: skill.command,
-                about: skill.description,
+                about: one_line(&skill.description),
                 category: None,
                 sub: &[],
             });
@@ -151,7 +159,7 @@ fn commands(
         }
     }
     // An alias can chain through other aliases. Offer it only when it reaches a backend
-    // command. Clients can still dispatch their own aliases directly.
+    // command or one the client runs itself.
     let served: HashSet<_> = list.iter().map(|command| command.name.clone()).collect();
     let quick_commands = aliases.into_iter().filter_map(|(name, target)| {
         let mut next = target;
@@ -160,7 +168,7 @@ fn commands(
         loop {
             let (word, arg) = split(next);
             if is_local(&word) {
-                return None;
+                break;
             }
             if !arg.is_empty() {
                 fixed_args.push(arg);
@@ -192,12 +200,25 @@ fn commands(
     });
     list.splice(BACKEND.len()..BACKEND.len(), quick_commands);
     list.retain(|command| !is_local(&command.name));
-    Ok((list, blocked))
+    let listed: HashSet<_> = list.iter().map(|command| command.name.clone()).collect();
+    let unlisted = keys
+        .into_iter()
+        .chain(blocked.iter().cloned())
+        .filter(|name| !listed.contains(name) && !is_local(name))
+        .collect();
+    Ok((list, blocked, unlisted))
+}
+
+/// A skill's description as the terminal shows it: the first line, without control characters,
+/// at most 200 characters.
+fn one_line(text: &str) -> String {
+    let line = text.lines().next().unwrap_or_default();
+    line.chars().filter(|c| !c.is_control()).take(200).collect()
 }
 
 /// `commands.catalog {}`: `{pairs, categories, canon, sub, skill_count, warning?}`.
 pub(super) fn catalog(chat: &Chat, params: &Map<String, Value>) -> Result<Value, RpcError> {
-    let (list, blocked) = commands(chat, params)?;
+    let (list, blocked, unlisted) = commands(chat, params)?;
     let pair = |command: &Command| json!([command.usage, command.about]);
     let mut categories: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
     for command in &list {
@@ -211,7 +232,9 @@ pub(super) fn catalog(chat: &Chat, params: &Map<String, Value>) -> Result<Value,
         .collect();
     let canon: Map<String, Value> = list
         .iter()
-        .map(|command| (command.name.clone(), Value::from(command.name.as_str())))
+        .map(|command| &command.name)
+        .chain(&unlisted)
+        .map(|name| (name.clone(), Value::from(name.as_str())))
         .collect();
     let sub: Map<String, Value> = list
         .iter()
@@ -248,7 +271,7 @@ pub(super) fn complete(chat: &Chat, params: &Map<String, Value>) -> Result<Value
     if text.len() > MAX_TEXT || text.contains(['\n', '\r']) {
         return Ok(none);
     }
-    let (list, _) = commands(chat, params)?;
+    let (list, _, unlisted) = commands(chat, params)?;
     let Some((word, rest)) = line.split_once(char::is_whitespace) else {
         let needle = line.to_ascii_lowercase();
         let mut found: Vec<&Command> = list
@@ -256,10 +279,16 @@ pub(super) fn complete(chat: &Chat, params: &Map<String, Value>) -> Result<Value
             .filter(|command| command.name[1..].starts_with(&needle))
             .collect();
         found.sort_by(|a, b| a.name.cmp(&b.name));
-        let items: Vec<Value> = found
+        let mut items: Vec<Value> = found
             .iter()
             .map(|c| json!({"text": c.name, "display": c.name, "meta": c.about}))
             .collect();
+        // A name dispatch answers but the menu leaves out completes only in full, so the row
+        // the client puts first, and Enter takes, is the typed name.
+        let typed = format!("/{needle}");
+        if unlisted.contains(&typed) {
+            items.push(json!({"text": typed, "display": typed, "meta": ""}));
+        }
         return Ok(json!({"items": items, "replace_from": 1}));
     };
     let arg = rest.trim_start();

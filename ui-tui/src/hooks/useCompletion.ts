@@ -101,7 +101,8 @@ export function useCompletion(input: string, blocked: boolean, gw: GatewayClient
             meta: e instanceof Error && e.message ? e.message : 'unavailable'
           }]
 
-          setCompletions(request.method === 'complete.slash' ? withLocalSlashCompletions(input, items) : items)
+          // The notice stays first: Enter sends what was typed, which may be a gateway name.
+          setCompletions(request.method === 'complete.slash' ? [...items, ...withLocalSlashCompletions(input, [])] : items)
           setCompIdx(0)
           setCompReplace(request.replaceFrom)
         })

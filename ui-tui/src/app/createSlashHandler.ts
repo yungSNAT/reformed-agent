@@ -55,17 +55,20 @@ export function createSlashHandler(ctx: SlashHandlerContext): (cmd: string) => b
         }
       } else {
         // The gateway leaves this terminal's commands out of `canon`, so they join the test here.
+        const local = localSlashNames.filter(name => `/${name}`.startsWith(needle))
+
         const matches = [
           ...new Set([
             ...Object.entries(catalog.canon)
               .filter(([alias]) => gatewayCommandName(alias).startsWith(needle))
               .map(([, canon]) => canon),
-            ...localSlashNames.filter(name => `/${name}`.startsWith(needle)).map(name => `/${findSlashCommand(name)!.name}`)
+            ...local.map(name => `/${findSlashCommand(name)!.name}`)
           ])
         ]
 
         if (matches.length === 1 && gatewayCommandName(matches[0]!) !== needle) {
-          return handler(`${matches[0]}${argTail}`)
+          // A lone terminal alias runs under its own name, which `/new` reads.
+          return handler(`${local.length === 1 ? `/${local[0]}` : matches[0]}${argTail}`)
         }
 
         if (matches.length > 1) {
