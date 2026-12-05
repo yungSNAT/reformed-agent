@@ -7,7 +7,7 @@
 //! (`<platform>:<chat_id>`) holds its recent `[start, end]` intervals in Unix
 //! seconds, where a null end is indefinite. Reads never fail: a missing,
 //! unreadable or corrupt store reads as nothing muted, so a broken file can
-//! never silence every chat.
+//! never silence every chat. The next `/mute` logs a warning and replaces it.
 
 use std::path::{Path, PathBuf};
 
@@ -34,14 +34,22 @@ fn store_path(home: &Path) -> PathBuf {
     home.join(STORE_FILE)
 }
 
-fn load(home: &Path) -> Map<String, Value> {
-    match std::fs::read_to_string(store_path(home))
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-    {
-        Some(Value::Object(store)) => store,
-        _ => Map::new(),
+/// The store; `None` when one exists but cannot be read as a JSON object.
+fn read(home: &Path) -> Option<Map<String, Value>> {
+    match std::fs::read_to_string(store_path(home)) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(Map::new()),
+        result => match result
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+        {
+            Some(Value::Object(store)) => Some(store),
+            _ => None,
+        },
     }
+}
+
+fn load(home: &Path) -> Map<String, Value> {
+    read(home).unwrap_or_default()
 }
 
 /// The entry's intervals; malformed rows are skipped and a non-numeric end
@@ -77,8 +85,16 @@ pub fn is_muted(home: &Path, key: &str, at: f64) -> bool {
 /// Saves `rows` for `key`, dropping every interval that closed more than the
 /// retention period before `now` and every chat left without one.
 fn write(home: &Path, key: &str, rows: Vec<Interval>, now: f64) -> std::io::Result<()> {
+    let path = store_path(home);
+    let old = read(home).unwrap_or_else(|| {
+        tracing::warn!(
+            path = %path.display(),
+            "Chat mute store could not be read; rewriting it without its earlier mutes"
+        );
+        Map::new()
+    });
     let mut store = Map::new();
-    let others = load(home)
+    let others = old
         .into_iter()
         .filter(|(name, _)| name != key)
         .map(|(name, entry)| (name, intervals(Some(&entry))));
@@ -92,11 +108,8 @@ fn write(home: &Path, key: &str, rows: Vec<Interval>, now: f64) -> std::io::Resu
             store.insert(name, json!({ "intervals": kept }));
         }
     }
-    std::fs::create_dir_all(home)?;
-    let path = store_path(home);
-    let staged = path.with_extension("json.tmp");
-    std::fs::write(&staged, serde_json::to_vec_pretty(&Value::Object(store))?)?;
-    std::fs::rename(staged, path)
+    hermes_config::atomic_json_write_pretty(&path, &Value::Object(store))
+        .map_err(std::io::Error::other)
 }
 
 /// Mutes `key` from `at`, indefinitely or for `seconds`. A mute already live
@@ -273,18 +286,45 @@ mod tests {
             "an unreadable end is indefinite"
         );
         assert!(!is_muted(home, "b:2", 1.0));
+        // A write over a broken store logs a warning and starts from nothing.
+        std::fs::write(store_path(home), "not json").unwrap();
+        set_mute(home, "c:3", None, 0.0).unwrap();
+        assert!(is_muted(home, "c:3", 0.0));
+        // A store that exists but cannot be read at all reads as nothing muted.
+        std::fs::remove_file(store_path(home)).unwrap();
+        std::fs::create_dir(store_path(home)).unwrap();
+        assert!(!is_muted(home, "c:3", 0.0));
     }
 
     #[test]
     fn a_store_that_cannot_be_written_is_reported() {
         let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        // A home below a file can be neither read nor written.
+        let home = file.join("home");
+        assert!(handle_mute(&home, "a:1", "", 1.0).starts_with("❌ Could not save the mute"));
+        assert!(handle_mute(&home, "a:1", "5m", 1.0).starts_with("❌ Could not save the mute"));
+        assert!(now() > 0.0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_live_mute_that_cannot_be_lifted_is_reported() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path();
         set_mute(home, "a:1", None, 0.0).unwrap();
-        std::fs::create_dir(home.join(".chat_mutes.json.tmp")).unwrap();
-        // A live mute that cannot be lifted is reported, not left looking lifted.
-        assert!(handle_mute(home, "a:1", "", 1.0).starts_with("❌ Could not save the mute"));
-        assert!(handle_mute(home, "a:1", "5m", 1.0).starts_with("❌ Could not save the mute"));
+        std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o555)).unwrap();
+        // Root ignores the mode, so there is nothing to test.
+        let ignored = std::fs::write(home.join("probe"), "").is_ok();
+        let reply = handle_mute(home, "a:1", "", 1.0);
+        std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if ignored {
+            return;
+        }
+        // Reported, not left looking lifted.
+        assert!(reply.starts_with("❌ Could not save the mute"), "{reply}");
         assert!(is_muted(home, "a:1", 1.0));
-        assert!(now() > 0.0);
     }
 }
