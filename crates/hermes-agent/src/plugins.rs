@@ -635,7 +635,7 @@ fn load_warning(name: &str, path: &Path, provenance: &Provenance, strict: bool) 
     Some(format!(
         "Plugin {} at {}: {}{refused}",
         plugin_provenance::shown(name),
-        path.display(),
+        plugin_provenance::shown(&path.to_string_lossy()),
         provenance.describe(name, path)
     ))
 }

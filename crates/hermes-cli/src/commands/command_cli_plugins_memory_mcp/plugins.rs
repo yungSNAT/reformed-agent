@@ -257,7 +257,7 @@ fn render_plugin_surface_table(rows: &[PluginSurfaceEntry]) -> String {
         let path = row
             .path
             .as_deref()
-            .map(|p| p.display().to_string())
+            .map(|p| shown(&p.to_string_lossy()))
             .unwrap_or_else(|| "-".to_string());
         let version = if row.version.trim().is_empty() {
             "unknown".to_string()

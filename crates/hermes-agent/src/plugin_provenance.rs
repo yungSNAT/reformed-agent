@@ -528,13 +528,14 @@ fn key(plugin_dir: &Path) -> String {
     resolved.unwrap_or(path).to_string_lossy().into_owned()
 }
 
-/// A plugin folder's parent spelt as in [`key`].
+/// A plugin folder's parent spelt as in [`key`], and spelt as [`key`] spells
+/// a folder when it cannot be resolved (it is gone).
 fn root_key(root: &Path) -> String {
     let path = lexical(root);
-    std::fs::canonicalize(&path)
-        .unwrap_or(path)
-        .to_string_lossy()
-        .into_owned()
+    std::fs::canonicalize(&path).map_or_else(
+        |_| key(&path),
+        |resolved| resolved.to_string_lossy().into_owned(),
+    )
 }
 
 /// Whether 2 keys name one folder: equal once case is folded where file
