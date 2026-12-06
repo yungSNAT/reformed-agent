@@ -192,6 +192,8 @@ fn a_moved_plugin_stays_changed_and_its_old_folder_is_missing() {
         assert_eq!(found.entry.unwrap().name, "notes");
         if renamed == "notes2" {
             assert!(held_by_missing(&load(&home), &moved, "notes"));
+            // The manifest name, like the typed one, ignores ASCII case.
+            assert!(held_by_missing(&load(&home), &moved, "Notes"));
         }
         fs::rename(&moved, &notes).unwrap();
         // Changed under its own record: not held by another's.

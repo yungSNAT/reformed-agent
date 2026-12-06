@@ -130,5 +130,15 @@ async fn exercise_remove_gone(root: &Path, home: &Path) {
         assert!(!installed.exists());
         assert_eq!(load(home).unwrap().plugins.len(), 1);
         assert_config_error(plugins("verify", None).await, "1 missing");
+
+        // With no installed plugin of that name left, a record pass that
+        // cannot write still ends the run with the error and keeps the entry.
+        mode(home, 0o555);
+        let failed = plugins("remove", Some("notes")).await;
+        mode(home, 0o755);
+        assert_io_error(failed, "was not removed, as the provenance record could not be changed");
+        assert_eq!(load(home).unwrap().plugins.len(), 1);
+        plugins("remove", Some("notes")).await.unwrap();
+        assert!(load(home).unwrap().plugins.is_empty());
     }
 }
