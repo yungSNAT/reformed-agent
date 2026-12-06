@@ -18,13 +18,15 @@ const XAI_STORAGE_FILE_OUTPUT_KEYS: [&str; 5] = [
 /// by default, unlike upstream: with no settings the request carries no
 /// `storage_options`, so xAI keeps nothing at our request and makes no public
 /// link. `public_url: true` turns storage on with a public link;
-/// `enabled: true` alone stores privately.
+/// `enabled: true` alone stores privately. With storage on, `expires_after`
+/// must choose the retention (seconds, or `never`), or nothing is sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct XaiImagineStorage {
     enabled: bool,
     public_url: bool,
-    /// Seconds; `None` keeps the file with no automatic expiry. An error is a
-    /// setting xAI would refuse, reported on the call.
+    /// Seconds; `None` keeps the file with no automatic expiry (`never`). An
+    /// error is a missing choice or a setting xAI would refuse, reported on
+    /// the call when storage is on.
     expires_after: Result<Option<u64>, String>,
 }
 
@@ -42,9 +44,16 @@ impl XaiImagineStorage {
                 Some(seconds) if seconds < XAI_STORAGE_MIN_EXPIRES_AFTER_SECS => Err(format!(
                     "image_gen.xai.storage.expires_after is {seconds} seconds; xAI needs at \
                      least {XAI_STORAGE_MIN_EXPIRES_AFTER_SECS} seconds (1 hour). Set \
-                     {XAI_STORAGE_MIN_EXPIRES_AFTER_SECS} or more, or remove it for no expiry."
+                     {XAI_STORAGE_MIN_EXPIRES_AFTER_SECS} or more, or `never` for no expiry."
                 )),
-                seconds => Ok(seconds),
+                Some(seconds) => Ok(Some(seconds)),
+                None if is_never(field("expires_after")) => Ok(None),
+                None => Err(format!(
+                    "image_gen.xai.storage.expires_after must be set when storage is on: a \
+                     number of seconds from {XAI_STORAGE_MIN_EXPIRES_AFTER_SECS} (1 hour) to \
+                     {XAI_STORAGE_MAX_EXPIRES_AFTER_SECS} (30 days), or `never` to keep images \
+                     with no expiry. Nothing was sent."
+                )),
             },
         }
     }
@@ -82,10 +91,8 @@ impl XaiImagineStorage {
                 let plural = if days == 1.0 { "" } else { "s" };
                 format!("Kept for about {} day{plural}.", short_number(days))
             }
-            _ => format!(
-                "Kept with no expiry; set `image_gen.xai.storage.expires_after` \
-                 ({XAI_STORAGE_MIN_EXPIRES_AFTER_SECS} seconds or more) to make it expire."
-            ),
+            _ => "Kept with no expiry, as `image_gen.xai.storage.expires_after: never` asks."
+                .to_string(),
         };
         let (kept, billed, no_link) = if self.public_url {
             (
@@ -107,6 +114,13 @@ impl XaiImagineStorage {
     }
 }
 
+/// The one explicit word for keeping stored images with no expiry.
+fn is_never(value: Option<&serde_yaml::Value>) -> bool {
+    value
+        .and_then(serde_yaml::Value::as_str)
+        .is_some_and(|text| text.trim().eq_ignore_ascii_case("never"))
+}
+
 /// Upstream's `_coerce_bool`: a YAML boolean, or one of its on and off words.
 fn yaml_flag(value: Option<&serde_yaml::Value>, default: bool) -> bool {
     match value {
@@ -121,8 +135,9 @@ fn yaml_flag(value: Option<&serde_yaml::Value>, default: bool) -> bool {
 }
 
 /// Upstream's `_coerce_expires_after`: whole seconds capped at 30 days, `None`
-/// (permanent) for zero, `false`, negative and the "never" words, and 2 days
-/// for a value that is not a number. Stricter than upstream: `true` or NaN
+/// (upstream's permanent) for zero, `false`, negative and the "never" words,
+/// and 2 days for a value that is not a number. Here only `never` then
+/// counts as a choice of no expiry (`is_never`). Stricter than upstream: `true` or NaN
 /// gets the 2-day default (upstream reads `true` as 1 second and fails on NaN).
 fn xai_storage_expires_after(value: Option<&serde_yaml::Value>) -> Option<u64> {
     use serde_yaml::Value as Yaml;

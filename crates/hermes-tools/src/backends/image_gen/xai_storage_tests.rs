@@ -122,7 +122,10 @@ fn xai_storage_request_options_follow_the_settings() {
         "xai: {storage: {enabled: true, expires_after: permanent}}",
     ] {
         assert_eq!(
-            storage_from(yaml).request_options().unwrap_err().to_string(),
+            storage_from(yaml)
+                .request_options()
+                .unwrap_err()
+                .to_string(),
             ToolError::ExecutionFailed(retention_unset()).to_string(),
             "{yaml}"
         );
