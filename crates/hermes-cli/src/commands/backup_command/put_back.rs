@@ -1,10 +1,14 @@
 //! `/backup snapshot restore`: the checks, then staging and moving the files in.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OpenFlags};
+
+/// Held, in `state-snapshots`, for the length of a restore.
+const RESTORE_LOCK: &str = ".restore.lock";
 
 use super::{
     confined, copy_one, db_into, gateway_owns, gateway_refusal, new_dirs, printable, private_dir,
@@ -26,19 +30,47 @@ pub(super) fn restore(home: &Path, id: &str) -> Result<String, String> {
         Ok(n) => format!("there is no snapshot number {n}"),
         Err(_) => format!("there is no snapshot '{id}'"),
     })?;
+    // One restore per home at a time; the system drops the lock when the process ends.
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(confined(&root, RESTORE_LOCK)?)
+        .map_err(|e| format!("the restore lock could not be opened ({e})"))?;
+    lock.try_lock()
+        .map_err(|_| "another restore of this home is running; nothing was changed".to_string())?;
     if gateway_owns(home) {
         return Err(gateway_refusal(cfg!(unix)));
     }
     let snapshot = confined(&root, id)?;
     let manifest = read_manifest(&snapshot)?;
     if manifest.files.is_empty() {
-        return Err(format!("snapshot {id} lists no files"));
+        return Err(format!("snapshot {} lists no files", printable(id)));
     }
     let entries = state_entries();
     let mut plan = Vec::new();
-    for rel in manifest.files.keys() {
-        let (src, dst) = (confined(&snapshot, rel)?, confined(home, rel)?);
-        let shown = printable(rel);
+    let mut seen = HashMap::new();
+    for key in manifest.files.keys() {
+        let (src, dst) = (confined(&snapshot, key)?, confined(home, key)?);
+        let shown = printable(key);
+        // The join keeps only the names, so `cron//j.json` is `cron/j.json`: use that form, and
+        // refuse 2 keys for one file (on Windows and macOS disks names usually ignore case).
+        let rel = Path::new(key)
+            .iter()
+            .map(|c| c.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/");
+        let folded = dst.to_string_lossy();
+        let folded = match cfg!(any(windows, target_os = "macos")) {
+            true => folded.to_lowercase(),
+            false => folded.into_owned(),
+        };
+        if let Some(first) = seen.insert(folded, key) {
+            return Err(format!(
+                "'{}' and '{shown}' name the same file",
+                printable(first)
+            ));
+        }
         let under = |entry: &String| {
             rel.strip_prefix(entry.as_str())
                 .is_some_and(|tail| tail.is_empty() || tail.starts_with('/'))
@@ -63,14 +95,15 @@ pub(super) fn restore(home: &Path, id: &str) -> Result<String, String> {
             sound_db(&src)
                 .map_err(|e| format!("'{shown}' in the snapshot is not a sound database ({e})"))?;
         }
-        plan.push((rel.as_str(), src, dst, db));
+        plan.push((rel, src, dst, db));
     }
     // Databases go last: putting one back is the move most likely to fail.
     plan.sort_by_key(|item| item.3);
     put_back_all(&plan, &confined(&root, RESTORE_STAGING)?)?;
     Ok(format!(
-        "Restored {} files from snapshot {id}.\n{RESTART}",
-        plan.len()
+        "Restored {} files from snapshot {}.\n{RESTART}",
+        plan.len(),
+        printable(id)
     ))
 }
 
@@ -84,14 +117,24 @@ fn sound_db(path: &Path) -> Result<(), String> {
 
 /// One file a restore puts back: its manifest path, its snapshot copy, its home path and whether
 /// it is a database.
-type Item<'a> = (&'a str, PathBuf, PathBuf, bool);
+type Item = (String, PathBuf, PathBuf, bool);
 
 /// Stages `plan` in `staging`, then moves it into the home. A failure while staging changes
 /// nothing in the home; a failure while moving puts back what was already moved from the copies
 /// kept in `staging/old/`. Only when that too fails does the staging folder stay, and the error
-/// names the files left restored.
+/// names the files left restored; later restores then refuse until the user removes it.
 fn put_back_all(plan: &[Item], staging: &Path) -> Result<(), String> {
-    // A restore that was killed leaves this folder; nothing else removes it.
+    // A restore that was killed or could not undo itself leaves this folder, and its `old/` may
+    // hold the only copy of a replaced file.
+    if holds_files(&staging.join("old")) {
+        return Err(format!(
+            "an earlier restore did not finish, and {} may hold the only copies of files it \
+             replaced. Put back any you need, delete {}, then restore again; nothing in the home \
+             was changed",
+            staging.join("old").display(),
+            staging.display()
+        ));
+    }
     let _ = fs::remove_dir_all(staging);
     if let Err(e) = stage(plan, staging) {
         let _ = fs::remove_dir_all(staging);
@@ -101,33 +144,61 @@ fn put_back_all(plan: &[Item], staging: &Path) -> Result<(), String> {
     for (n, item) in plan.iter().enumerate() {
         match move_one(item, staging) {
             Ok(dir) => made.push(dir),
-            Err(e) => {
+            Err((e, undo)) => {
                 let stuck: Vec<_> = plan[..n]
                     .iter()
                     .zip(&made)
                     .rev()
                     .filter(|(item, dir)| undo_one(item, staging, dir.as_deref()).is_err())
-                    .map(|(item, _)| printable(item.0))
+                    .map(|(item, _)| printable(&item.0))
                     .collect();
-                let rel = printable(item.0);
-                if !stuck.is_empty() {
-                    return Err(format!(
-                        "'{rel}' could not be restored ({e}), and these restored files could not \
-                         be put back: {}. The home's earlier copies are in {} until the next restore.",
-                        stuck.join(", "),
-                        staging.join("old").display()
-                    ));
-                }
-                let _ = fs::remove_dir_all(staging);
+                let rel = printable(&item.0);
+                let held = staging.join("old");
+                let head = match undo {
+                    None if stuck.is_empty() => {
+                        let _ = fs::remove_dir_all(staging);
+                        return Err(format!(
+                            "'{rel}' could not be restored ({e}); the {n} files moved before it \
+                             were put back, so nothing in the home was changed"
+                        ));
+                    }
+                    None => format!("'{rel}' could not be restored ({e})"),
+                    Some(u) if held.join(&item.0).exists() => format!(
+                        "'{rel}' could not be restored ({e}) or put back ({u}), so the home has none"
+                    ),
+                    Some(u) => format!(
+                        "'{rel}' could not be restored ({e}) or removed again ({u}), so the home \
+                         has one it did not have"
+                    ),
+                };
+                let tail = match stuck.is_empty() {
+                    true => String::new(),
+                    false => format!(
+                        ", and these restored files could not be put back: {}",
+                        stuck.join(", ")
+                    ),
+                };
                 return Err(format!(
-                    "'{rel}' could not be restored ({e}); the {n} files moved before it were put \
-                     back, so nothing in the home was changed"
+                    "{head}{tail}. The home's earlier copies are kept in {}; delete {} once \
+                     nothing in it is needed, as restores refuse until then.",
+                    held.display(),
+                    staging.display()
                 ));
             }
         }
     }
     let _ = fs::remove_dir_all(staging);
     Ok(())
+}
+
+/// Whether `dir` holds anything but folders; a folder that cannot be read counts as holding files.
+fn holds_files(dir: &Path) -> bool {
+    match fs::read_dir(dir) {
+        Err(e) => e.kind() != io::ErrorKind::NotFound,
+        Ok(entries) => entries
+            .flatten()
+            .any(|e| !e.file_type().is_ok_and(|t| t.is_dir()) || holds_files(&e.path())),
+    }
 }
 
 /// Copies each snapshot file to `staging/new/<rel>`, owner-only, and each live database it
@@ -156,8 +227,12 @@ fn stage(plan: &[Item], staging: &Path) -> Result<(), String> {
 /// Moves one staged file into the home: a plain file by rename, after moving the home's copy to
 /// `staging/old/`; a database through SQLite's backup API into the live file, which on Unix is
 /// opened without following a link and, when new, is created owner-only. Returns the highest
-/// folder it had to create. On failure it undoes its own change.
-fn move_one((rel, _, dst, db): &Item, staging: &Path) -> io::Result<Option<PathBuf>> {
+/// folder it had to create. On failure it undoes its own change and returns both errors, the
+/// second only when that undo failed too.
+fn move_one(
+    (rel, _, dst, db): &Item,
+    staging: &Path,
+) -> Result<Option<PathBuf>, (io::Error, Option<io::Error>)> {
     let (new, old) = (staging.join("new").join(rel), staging.join("old").join(rel));
     let made = dst
         .ancestors()
@@ -177,16 +252,17 @@ fn move_one((rel, _, dst, db): &Item, staging: &Path) -> io::Result<Option<PathB
             true => db_into(&new, READ, dst, live_flags()),
             false => fs::rename(&new, dst),
         });
-    if moved.is_err() {
+    if let Err(e) = moved {
         // A failed backup step leaves the live database as it was; anything else goes back.
-        let _ = match (db, existed) {
-            (false, true) => fs::rename(&old, dst),
-            (_, false) => fs::remove_file(dst),
-            (true, true) => Ok(()),
-        };
+        let undone = fault("undo", rel).and_then(|()| match (db, existed) {
+            (false, true) if old.exists() => fs::rename(&old, dst),
+            (_, false) if dst.exists() => fs::remove_file(dst),
+            _ => Ok(()),
+        });
         remove_made(dst, made.as_deref());
+        return Err((e, undone.err()));
     }
-    moved.map(|()| made)
+    Ok(made)
 }
 
 /// Puts back what [`move_one`] replaced: the home's earlier copy, or no file where there was none.

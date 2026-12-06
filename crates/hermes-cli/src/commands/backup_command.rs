@@ -165,7 +165,7 @@ fn snapshot(home: &Path, args: &[&str]) -> String {
                 "Usage: /backup snapshot restore <id|number>{}",
                 snapshot_ids(&root)
                     .first()
-                    .map(|id| format!("\nMost recent: {id}"))
+                    .map(|id| format!("\nMost recent: {}", printable(id)))
                     .unwrap_or_default()
             ),
         },
