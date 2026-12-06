@@ -1111,4 +1111,170 @@ mod tests {
         );
         assert_eq!(compressor.compression_count(), 1);
     }
+
+    // ---------- re-stating the unfinished request ----------
+
+    const REQUEST: &str = "  Rename every `foo` to `bar`,\n  then run the tests.\n";
+
+    fn restatement_compressor() -> (ContextCompressor, Arc<CannedSummaryProvider>) {
+        let provider = CannedSummaryProvider::new("Goal: keep going.");
+        let cfg = CompressorConfig {
+            context_length: 20_000,
+            threshold_percent: 0.5,
+            protect_first_n: 2,
+            protect_last_n: 2,
+            ..quiet_config()
+        };
+        (ContextCompressor::new(cfg, aux_with_provider(provider.clone())), provider)
+    }
+
+    fn tool_rounds(messages: &mut Vec<Message>, ids: std::ops::Range<usize>) {
+        for i in ids {
+            let id = format!("call_{i}");
+            messages.push(assistant_with_tool_call(&id, "read_file", "{}"));
+            messages.push(tool_msg(&id, &"x".repeat(4_000)));
+        }
+    }
+
+    /// An earlier finished exchange, then `request` followed only by tool
+    /// rounds, so the request falls outside the kept tail.
+    fn inflight_session(request: &str) -> Vec<Message> {
+        let mut messages = vec![
+            msg(MessageRole::System, "sys"),
+            msg(MessageRole::User, "kickoff"),
+            msg(MessageRole::Assistant, "Kickoff handled."),
+            msg(MessageRole::User, request),
+        ];
+        tool_rounds(&mut messages, 0..4);
+        messages
+    }
+
+    fn restated(text: &str) -> Message {
+        Message::user(format!("{INFLIGHT_TASK_REPLAY_HEADER}\n{text}"))
+    }
+
+    fn restatement_rows(messages: &[Message]) -> usize {
+        messages
+            .iter()
+            .filter(|m| {
+                m.content
+                    .as_deref()
+                    .is_some_and(|c| c.contains(INFLIGHT_TASK_REPLAY_HEADER))
+            })
+            .count()
+    }
+
+    #[tokio::test]
+    async fn compression_restates_an_unfinished_request_verbatim_after_the_tail() {
+        let (mut compressor, _) = restatement_compressor();
+        let input = inflight_session(REQUEST);
+        let tail_end = input.last().cloned();
+
+        let out = compressor.compress(input, None).await;
+
+        assert_eq!(out.last(), Some(&restated(REQUEST)));
+        assert_eq!(out.get(out.len() - 2), tail_end.as_ref());
+        assert_eq!(restatement_rows(&out), 1);
+    }
+
+    #[tokio::test]
+    async fn compression_restates_a_request_kept_only_in_the_protected_head() {
+        let (mut compressor, _) = restatement_compressor();
+        let mut input = vec![msg(MessageRole::System, "sys"), msg(MessageRole::User, REQUEST)];
+        tool_rounds(&mut input, 0..5);
+
+        let out = compressor.compress(input, None).await;
+
+        assert_eq!(out[1].content.as_deref(), Some(REQUEST));
+        assert_eq!(out.last(), Some(&restated(REQUEST)));
+    }
+
+    #[tokio::test]
+    async fn compression_does_not_restate_a_request_inside_the_kept_tail() {
+        let (mut compressor, _) = restatement_compressor();
+        let mut input = vec![msg(MessageRole::System, "sys"), msg(MessageRole::User, "kickoff")];
+        for i in 0..3 {
+            input.push(msg(MessageRole::Assistant, &format!("answer {i} {}", "y".repeat(4_000))));
+            input.push(msg(MessageRole::User, &format!("question {i}")));
+        }
+        input.push(msg(MessageRole::User, REQUEST));
+        input.push(assistant_with_tool_call("call_t", "read_file", "{}"));
+        input.push(tool_msg("call_t", "short"));
+
+        let out = compressor.compress(input, None).await;
+
+        let copies = out
+            .iter()
+            .filter(|m| m.content.as_deref().is_some_and(|c| c.contains(REQUEST)))
+            .count();
+        assert_eq!(copies, 1);
+        assert_eq!(restatement_rows(&out), 0);
+        assert_eq!(out.last().and_then(|m| m.content.as_deref()), Some("short"));
+    }
+
+    #[tokio::test]
+    async fn compression_does_not_restate_an_answered_request() {
+        let (mut compressor, _) = restatement_compressor();
+        let mut input = inflight_session(REQUEST);
+        input.push(msg(MessageRole::Assistant, "All renamed and the tests pass."));
+        input.push(msg(MessageRole::Assistant, ""));
+
+        let out = compressor.compress(input, None).await;
+
+        assert_eq!(restatement_rows(&out), 0);
+    }
+
+    #[tokio::test]
+    async fn a_second_compaction_keeps_one_unstacked_restatement() {
+        let (mut compressor, _) = restatement_compressor();
+        let mut first = compressor.compress(inflight_session(REQUEST), None).await;
+        assert_eq!(first.last(), Some(&restated(REQUEST)));
+        tool_rounds(&mut first, 10..14);
+
+        let second = compressor.compress(first, None).await;
+
+        assert_eq!(restatement_rows(&second), 1);
+        assert_eq!(second.last(), Some(&restated(REQUEST)));
+        assert_eq!(compressor.compression_count(), 2);
+    }
+
+    #[tokio::test]
+    async fn compression_never_restates_a_handoff_summary_as_a_request() {
+        let (mut compressor, _) = restatement_compressor();
+        let mut input = vec![
+            msg(MessageRole::System, "sys"),
+            msg(MessageRole::User, "kickoff"),
+            msg(MessageRole::Assistant, "Kickoff handled."),
+            msg(MessageRole::User, &with_summary_prefix("OLD-HANDOFF-BODY")),
+        ];
+        tool_rounds(&mut input, 0..4);
+
+        let out = compressor.compress(input, None).await;
+
+        assert_eq!(restatement_rows(&out), 0);
+    }
+
+    #[tokio::test]
+    async fn compression_restates_nothing_for_a_blank_request() {
+        let (mut compressor, _) = restatement_compressor();
+
+        let out = compressor.compress(inflight_session(" \n "), None).await;
+
+        assert_eq!(restatement_rows(&out), 0);
+    }
+
+    #[tokio::test]
+    async fn summary_redaction_still_covers_a_restated_request() {
+        let request = "Deploy with api_key=SECRETVALUE123 now";
+        let (mut compressor, provider) = restatement_compressor();
+        let mut first = compressor.compress(inflight_session(request), None).await;
+        tool_rounds(&mut first, 10..14);
+
+        let second = compressor.compress(first, None).await;
+
+        let prompt = provider.last_prompt().expect("summary prompt");
+        assert!(prompt.contains(INFLIGHT_TASK_REPLAY_HEADER), "restated row summarised");
+        assert!(!prompt.contains("SECRETVALUE123"));
+        assert_eq!(second.last(), Some(&restated(request)));
+    }
 }

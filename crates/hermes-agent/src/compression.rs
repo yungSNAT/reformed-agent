@@ -43,6 +43,13 @@ pub const SUMMARY_PREFIX: &str =
 /// iterative updates don't accumulate prefixes.
 pub const LEGACY_SUMMARY_PREFIX: &str = "[CONTEXT SUMMARY]:";
 
+/// Frame opening the copy of an unfinished request that compaction re-states
+/// after the handoff, so the model keeps the exact wording. Same bytes as the
+/// upstream project's frame; a user row opening with it is that copy.
+const INFLIGHT_TASK_REPLAY_HEADER: &str =
+    "[STILL IN PROGRESS — this is the active request, restated after the \
+     compaction boundary because it was not finished yet. Continue it; do not start over.]";
+
 /// Placeholder substituted for old, oversized tool results.
 pub const PRUNED_TOOL_PLACEHOLDER: &str = "[Old tool output cleared to save context space]";
 
@@ -871,7 +878,15 @@ Write only the summary body. Do not include any preamble or prefix."
         }
 
         self.compression_count += 1;
-        let compressed = self.sanitize_tool_pairs(compressed);
+        let mut compressed = self.sanitize_tool_pairs(compressed);
+        // A request still being worked on outside the kept tail would survive
+        // only as summary prose: re-state it, as typed, after everything else.
+        if let Some(row) = inflight_user_task(&messages)
+            .filter(|&i| i < compress_end)
+            .and_then(|i| restated_request(&messages[i]))
+        {
+            compressed.push(row);
+        }
 
         if !self.config.quiet_mode {
             let new_estimate = estimate_messages_tokens(&compressed);
@@ -938,6 +953,45 @@ fn is_summary_handoff_message(msg: &Message) -> bool {
         .as_deref()
         .and_then(summary_body_from_handoff)
         .is_some()
+}
+
+/// Index of the newest user row when it still awaits an answer: no assistant
+/// reply with text follows it, only tool rounds or empty assistant rows. A
+/// handoff summary as the newest user row yields `None`: its text is not a
+/// request.
+fn inflight_user_task(messages: &[Message]) -> Option<usize> {
+    let idx = messages.iter().rposition(|m| m.role == MessageRole::User)?;
+    if is_summary_handoff_message(&messages[idx]) {
+        return None;
+    }
+    for msg in messages[idx + 1..].iter().rev() {
+        if msg.role != MessageRole::Assistant
+            || msg.tool_calls.as_ref().is_some_and(|t| !t.is_empty())
+        {
+            break;
+        }
+        if msg.content.as_deref().is_some_and(|c| !c.trim().is_empty()) {
+            return None;
+        }
+    }
+    Some(idx)
+}
+
+/// A fresh user row holding the frame and the request byte for byte: the
+/// text after the last frame and its newline, so repeated compactions never
+/// stack frames. `None` when no request text is left.
+fn restated_request(msg: &Message) -> Option<Message> {
+    let content = msg.content.as_deref()?;
+    let text = match content.rsplit_once(INFLIGHT_TASK_REPLAY_HEADER) {
+        Some((_, rest)) => rest.strip_prefix('\n').unwrap_or(rest),
+        None => content,
+    };
+    if text.trim().is_empty() {
+        return None;
+    }
+    Some(Message::user(format!(
+        "{INFLIGHT_TASK_REPLAY_HEADER}\n{text}"
+    )))
 }
 
 fn redact_sensitive_summary_text(raw: &str) -> String {
