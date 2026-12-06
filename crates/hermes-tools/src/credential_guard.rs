@@ -170,7 +170,8 @@ fn store_key(path: &Path) -> PathBuf {
 /// OAuth file (`auth/`); MCP server tokens (`mcp_auth.json`) and the skills
 /// hub token (`hub_token`). A store, or a file in `auth/`, that links
 /// elsewhere is denied where it points, too. `config.yaml` stays writable, as upstream keeps its
-/// control files (upstream #45947).
+/// control files (upstream #45947). The plugin provenance record and its lock
+/// are denied too: the file tools must not re-pin a plugin.
 const WRITE_DENY_HERMES_HOME_PREFIX: &[&str] = &[
     ".env",
     "auth.json",
@@ -178,6 +179,8 @@ const WRITE_DENY_HERMES_HOME_PREFIX: &[&str] = &[
     "mcp_auth.json",
     "mcp-tokens",
     "hub_token",
+    "plugin-provenance.json",
+    "plugin-provenance.json.lock",
 ];
 
 // ---------------------------------------------------------------------------
@@ -1975,6 +1978,8 @@ mod tests {
             "mcp_auth.json",
             "hub_token",
             "auth.json",
+            "plugin-provenance.json",
+            "plugin-provenance.json.lock",
         ] {
             assert!(denied(&hermes_home.join(rel)), "{rel} was writable");
         }

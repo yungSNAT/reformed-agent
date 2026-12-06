@@ -322,7 +322,7 @@ What Reformed has against [Hermes Agent v0.23.1](https://github.com/NousResearch
 | Documentation | This README and the guides under [Documentation](#documentation), in the repository; no published site | A site at [hermes-agent.nousresearch.com/docs](https://hermes-agent.nousresearch.com/docs/) |
 | Licence | MIT for the fork's contributions ([LICENSE](./LICENSE)) | MIT ([LICENSE](https://github.com/NousResearch/hermes-agent/blob/v0.23.1/LICENSE)) |
 
-Slash-command and surface parity is measured against upstream v0.23.5, the pinned revision; see [Status](#status).
+Slash-command and surface parity is measured against upstream v0.23.6, the pinned revision; see [Status](#status).
 
 ## Against OpenClaw
 
@@ -430,8 +430,10 @@ The parity governance tests use pytest 9.2.0. Set `PARITY_PYTHON` to the
 Python executable for that environment if it differs from `python3`.
 
 ```bash
-CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-target} bash scripts/run-repo-ci.sh
+CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-target} cargo run --locked -q -p hermes-parity-tools -- run-repo-ci
 ```
+
+Run it on Linux; it is not supported on Windows.
 
 The Rust toolchain is pinned in [`rust-toolchain.toml`](./rust-toolchain.toml). See [docs/demo.md](./docs/demo.md) for the one-command demo/readiness path.
 

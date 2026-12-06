@@ -640,3 +640,104 @@ fn a_variable_that_chooses_what_a_launch_runs_is_never_written() {
         assert!(!env_name_writable_on(&name.to_ascii_lowercase(), true), "{name}");
     }
 }
+
+/// The start-up-only switch is matched as each platform compares names, and
+/// the `.env` writer never writes it.
+#[test]
+fn the_start_up_only_switch_is_matched_in_any_case_where_names_ignore_it() {
+    let key = "HERMES_REQUIRE_RECORDED_PLUGINS";
+    for (name, windows, unix) in [
+        (key, true, true),
+        ("Hermes_Require_Recorded_Plugins", true, false),
+        ("HERMES_REQUIRE_RECORDED_PLUGINS_X", false, false),
+    ] {
+        assert_eq!(startup_only_on(name, true), windows, "{name}");
+        assert_eq!(startup_only_on(name, false), unix, "{name}");
+        assert_eq!(env_name_writable_on(name, true), !windows, "{name}");
+        assert_eq!(env_name_writable_on(name, false), !unix, "{name}");
+    }
+}
+
+#[test]
+fn dotenv_files_never_set_or_change_the_recorded_plugins_switch() {
+    use tempfile::tempdir;
+
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let key = "HERMES_REQUIRE_RECORDED_PLUGINS";
+    let neighbour = "FAKE_SWITCH_NEIGHBOUR";
+    let home = tempdir().expect("home tempdir");
+    let env = home.path().join(".env");
+    // The exact name, and the same name in another letter case, which Windows
+    // reads as the same variable.
+    for spelling in [key, "Hermes_Require_Recorded_Plugins"] {
+        let reset = |value: Option<&str>| {
+            // SAFETY: test process serialises env mutation via ENV_LOCK.
+            unsafe {
+                match value {
+                    Some(value) => std::env::set_var(key, value),
+                    None => std::env::remove_var(key),
+                }
+                std::env::remove_var(neighbour);
+            }
+        };
+        // Each loader path: the home `.env` (through `load_dotenv_in`), a file
+        // loaded over the environment (home and managed `.env`) and one that
+        // only fills gaps (project `.env`), in each direction.
+        for (start, line) in [(Some("1"), "0"), (None, "1")] {
+            std::fs::write(&env, format!("{spelling}={line}\n{neighbour}=set\n"))
+                .expect("write env");
+            reset(start);
+            load_dotenv_in(home.path());
+            assert_eq!(std::env::var(key).ok().as_deref(), start, "{spelling}");
+            assert_eq!(std::env::var(neighbour).ok().as_deref(), Some("set"));
+            for override_existing in [true, false] {
+                reset(start);
+                load_dotenv_file(&env, override_existing);
+                assert_eq!(
+                    std::env::var(key).ok().as_deref(),
+                    start,
+                    "{spelling} {override_existing}"
+                );
+            }
+            reset(None);
+            let values = dotenv_values_in(home.path());
+            assert!(
+                !values
+                    .keys()
+                    .any(|name| name.eq_ignore_ascii_case(key) && cfg!(windows)
+                        || name == key),
+                "{spelling}: {values:?}"
+            );
+        }
+    }
+    // SAFETY: test process serialises env mutation via ENV_LOCK.
+    unsafe {
+        std::env::remove_var(key);
+        std::env::remove_var(neighbour);
+        std::env::remove_var("Hermes_Require_Recorded_Plugins");
+    }
+}
+
+#[test]
+fn load_config_keeping_env_reads_the_home_without_loading_its_env_file() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let home = tempfile::tempdir().expect("home tempdir");
+    std::fs::write(home.path().join(".env"), "KEEPING_ENV_TEST_KEY=from-file\n").expect("env");
+    std::fs::write(home.path().join("config.yaml"), "model:\n  default: kept-model\n")
+        .expect("config");
+    set_test_env("KEEPING_ENV_TEST_KEY", "from-host");
+
+    let config = load_config_keeping_env(Some(home.path().to_str().unwrap())).expect("config");
+    assert_eq!(config.model.as_deref(), Some("kept-model"));
+    assert_eq!(
+        std::env::var("KEEPING_ENV_TEST_KEY").as_deref(),
+        Ok("from-host")
+    );
+    // `load_config` still loads it, the home's file overriding the shell's value.
+    load_config(Some(home.path().to_str().unwrap())).expect("config");
+    assert_eq!(
+        std::env::var("KEEPING_ENV_TEST_KEY").as_deref(),
+        Ok("from-file")
+    );
+    remove_test_env("KEEPING_ENV_TEST_KEY");
+}

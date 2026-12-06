@@ -355,6 +355,7 @@ jobs:
         run: |
           cargo test --locked -p hermes-config --lib check_implicit_home
           cargo test --locked -p hermes-cli -p hermes-http -p hermes-eval --test linked_home
+          cargo test --locked -p hermes-cli --lib backup_command
 
   # Process, environment and path behaviour that differs on macOS, such as the
   # write guard's /private/var/folders allowance; the macOS jobs above only
@@ -420,6 +421,10 @@ jobs:
             coverage-rust-macos-reply.lcov
           if-no-files-found: error
           retention-days: 1
+      # Plugin records fold case and meet other name rules on macOS volumes.
+      - name: Plugin provenance tests
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p hermes-agent --lib plugin_provenance
 
   desktop-gateway:
     strategy:
@@ -562,3 +567,7 @@ jobs:
           path: coverage-rust-windows.lcov
           if-no-files-found: error
           retention-days: 1
+      # Plugin records fold case and meet reparse points on Windows.
+      - name: Plugin provenance tests
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p hermes-agent --lib plugin_provenance
