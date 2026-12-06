@@ -38,7 +38,8 @@ fn set_faults(faults: &[(&'static str, &str)]) {
 #[test]
 fn a_restore_that_fails_at_any_file_changes_nothing() {
     let tmp = tempdir().unwrap();
-    let home = tmp.path();
+    // Resolved as `snapshot` resolves it: on macOS a temporary folder sits behind a link.
+    let home = &fs::canonicalize(tmp.path()).unwrap();
     for rel in [
         ".env",
         "config.yaml",
@@ -97,16 +98,38 @@ fn a_restore_that_fails_at_any_file_changes_nothing() {
     );
     assert_eq!(fs::read(staging.join("old/config.yaml")).unwrap(), b"live");
 
-    // When a move cannot undo itself either, the file's state is named and the staging folder
-    // with the earlier copy is kept: a file moved aside, then a database created.
-    let held = staging.join("old");
+    // Until the user deletes that folder, as after a killed restore, every restore refuses and
+    // leaves it and the home as they are.
+    let (held, home_now) = (staging.join("old"), state_of(home, false));
+    let kept = format!(
+        "The home's earlier copies are kept in {}; delete {} once nothing in it is needed, as \
+         restores refuse until then.",
+        held.display(),
+        staging.display()
+    );
+    set_faults(&[]);
+    assert_eq!(
+        restore(home, &id).unwrap_err(),
+        format!(
+            "an earlier restore did not finish, and {} may hold the only copies of files it \
+             replaced. Put back any you need, delete {}, then restore again; nothing in the home \
+             was changed",
+            held.display(),
+            staging.display()
+        )
+    );
+    assert_eq!(fs::read(held.join("config.yaml")).unwrap(), b"live");
+    assert_eq!(state_of(home, false), home_now);
+    fs::remove_dir_all(&staging).unwrap();
+
+    // When a move cannot undo itself either, both errors and the file's state are named and the
+    // earlier copy is kept: a file moved aside, then a database created.
     set_faults(&[("move", "config.yaml"), ("undo", "config.yaml")]);
     assert_eq!(
         restore(home, &id).unwrap_err(),
         format!(
             "'config.yaml' could not be restored (injected fault) or put back (injected fault), \
-             so the home has none. The home's earlier copies are in {} until the next restore.",
-            held.display()
+             so the home has none. {kept}"
         )
     );
     assert!(!home.join("config.yaml").exists());
@@ -114,21 +137,20 @@ fn a_restore_that_fails_at_any_file_changes_nothing() {
         fs::read(held.join("config.yaml")).unwrap(),
         b"config.yaml as snapshotted"
     );
+    fs::remove_dir_all(&staging).unwrap();
     set_faults(&[("move", "retaindb_queue.db"), ("undo", "retaindb_queue.db")]);
     assert_eq!(
         restore(home, &id).unwrap_err(),
         format!(
             "'retaindb_queue.db' could not be restored (injected fault) or removed again \
-             (injected fault), so the home has one it did not have. The home's earlier copies \
-             are in {} until the next restore.",
-            held.display()
+             (injected fault), so the home has one it did not have. {kept}"
         )
     );
     assert!(home.join("retaindb_queue.db").exists());
-    assert!(held.exists());
+    assert!(held.join("memory_store.db").exists());
+    fs::remove_dir_all(&staging).unwrap();
 
-    // The next restore removes that staging folder and completes. It goes through `snapshot`,
-    // which resolves the home: on macOS a temporary folder sits behind the `/var` link.
+    // Then a restore completes.
     set_faults(&[]);
     let out = snapshot(home, &["restore", &id]);
     assert!(out.starts_with("Restored 6 files"), "{out}");

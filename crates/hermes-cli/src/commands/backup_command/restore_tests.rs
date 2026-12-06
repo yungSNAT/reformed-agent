@@ -164,6 +164,31 @@ fn manifest_text_is_printed_without_control_characters() {
 }
 
 #[test]
+fn a_second_restore_of_one_home_is_refused_whilst_one_runs() {
+    let tmp = tempdir().unwrap();
+    let home = tmp.path();
+    write(&home.join("config.yaml"), "live");
+    fake_snapshot(home, "s", &["config.yaml"], "restored");
+    // Another process's restore, as the lock sees it: a second open file holding the lock.
+    let running = fs::File::create(home.join(SNAPSHOTS).join(".restore.lock")).unwrap();
+    running.lock().unwrap();
+    assert_eq!(
+        restore(home, "s").unwrap_err(),
+        "another restore of this home is running; nothing was changed"
+    );
+    assert_eq!(
+        fs::read_to_string(home.join("config.yaml")).unwrap(),
+        "live"
+    );
+    drop(running);
+    assert!(restore(home, "s").is_ok());
+    assert_eq!(
+        fs::read_to_string(home.join("config.yaml")).unwrap(),
+        "restored"
+    );
+}
+
+#[test]
 fn two_manifest_keys_for_one_file_are_refused_before_writing() {
     let tmp = tempdir().unwrap();
     let home = tmp.path();
