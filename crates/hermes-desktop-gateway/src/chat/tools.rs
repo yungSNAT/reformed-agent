@@ -5,14 +5,16 @@
 //! The model chooses these calls, so this module holds these properties, each tested in
 //! `tools_tests.rs`, `tools_approval_tests.rs`, `tools_offered_tests.rs` or below:
 //!
-//! - Only the read-only tools in [`OFFERED`] and the bound terminal are offered; any other tool,
-//!   including one added later or from MCP or a plugin, is withheld, and a call to it is refused
-//!   as unknown before anything runs. The turn's agent starts no review agent once it ends.
+//! - Only the tools in [`OFFERED`] (read-only tools, a to-do list and the bound terminal) are
+//!   offered; any other tool, including one added later or from MCP or a plugin, is withheld, and
+//!   a call to it is refused as unknown before anything runs. The turn's agent starts no review
+//!   agent once it ends.
 //! - Confirmation is selective, as in the CLI: only a command matching the approval patterns
 //!   needs one, and any other command runs at once. One that needs it never runs without a grant:
 //!   the terminal is bound to the session's approvals, refuses such a command and makes it the
 //!   session's pending request. The answer (`approval.respond`) and the retry turn are not built
-//!   yet.
+//!   yet. A command that runs without a prompt is not behind `read_file`'s guards: it can read
+//!   any file the account can read, credential files included.
 //! - With no connection to receive `approval.request`, the command is refused outright and
 //!   nothing is pending.
 //! - A grant is one-use and bound to the exact parameters (`hermes_tools::gateway_approval`).
@@ -31,6 +33,9 @@
 //! agent can end with the call and that result kept. Other tools run until they return. The
 //! terminal is offered without `background`, and a background command is refused
 //! ([`NO_BACKGROUND`]): a stop could not end it, and nothing in the desktop can list or end it.
+//! The refusal covers the `background` parameter and the terminal's own checks cover a trailing
+//! `&`, `nohup`, `setsid` and `disown`; a foreground command that starts a process inside itself
+//! (`sleep 600 >/dev/null 2>&1 & echo started`) passes both, and a stop does not end that process.
 //!
 //! The agent reports a call by name and arguments only, starting each batch's calls before they
 //! run and finishing them afterwards in call order; a call's `tool_id` pairs its 2 events by name
@@ -95,9 +100,10 @@ impl GatewayTools {
     }
 }
 
-/// The only tools a desktop turn may be offered: each is read-only, or (the terminal) bound to the
-/// session's approvals and to the stop. Any other tool, including one added later or from MCP or a
-/// plugin, is withheld: the desktop cannot yet ask about it or stop it. Read-only is not enough:
+/// The only tools a desktop turn may be offered: each is read-only, keeps only its own list in the
+/// gateway's home (`todo`), or (the terminal) is bound to the session's approvals and to the stop.
+/// Any other tool, including one added later or from MCP or a plugin, is withheld: the desktop
+/// cannot yet ask about it or stop it. Read-only is not enough:
 /// `search_files` is withheld until it applies `read_file`'s credential and file protections, and
 /// `session_search` until sending session text to a summariser needs explicit consent (the
 /// registry is built without it, so starting a session opens no sessions database).

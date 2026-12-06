@@ -1,4 +1,4 @@
-//! Which tools a desktop turn is offered: only the read-only tools and the terminal, which is
+//! Which tools a desktop turn is offered: only the allowlisted tools and the terminal, which is
 //! bound to the session's approvals and to the stop. Every other registered tool is withheld, and
 //! a call the model makes to one anyway is refused before anything runs. A turn starts no review
 //! agent once it ends.
@@ -10,7 +10,7 @@ use super::tools_approval_tests::Guarded;
 use super::tools_tests::{model, turn_events, Reply};
 use super::*;
 
-/// What a desktop turn is offered: read-only tools, and the terminal.
+/// What a desktop turn is offered: read-only tools, a to-do list and the terminal.
 const OFFERED: &[&str] = &[
     "read_file",
     "skill_view",
@@ -133,9 +133,9 @@ async fn each_registered_tool_is_offered_or_withheld_by_name() {
     assert_eq!(sorted(super::tools::OFFERED), sorted(OFFERED));
 }
 
-/// The model is offered exactly the read-only tools and the terminal, with the default toolsets.
+/// The model is offered exactly the allowlisted tools, with the default toolsets.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_turn_is_offered_only_read_only_tools_and_the_bound_terminal() {
+async fn a_turn_is_offered_exactly_the_allowlist() {
     let home = tempfile::tempdir().unwrap();
     let model = model(vec![Reply::Text("done")]);
     let chat = gateway(home.path(), &model.api);
