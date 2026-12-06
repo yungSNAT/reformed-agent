@@ -3,8 +3,9 @@
 //! the sessions database the CLI uses.
 //!
 //! Turns run the configured model with the gateway's tools for the `desktop` platform's
-//! toolsets ([`tools`]): the terminal holds a command that needs confirmation for the session's
-//! approval, and each call is reported with `tool.start` and `tool.complete`. Besides what its
+//! toolsets ([`tools`]): the terminal holds a command that needs confirmation (only one matching
+//! the approval patterns does) for the session's approval, and each call is reported with
+//! `tool.start` and `tool.complete`. Besides what its
 //! tools write, a request writes only an attachment under `<working folder>/.hermes/attachments`
 //! and an image (`image.attach_bytes`) under `<home>/images`, which the next prompt sends the
 //! model. The agent expands a prompt's `@file:` references, confined to the working folder, so

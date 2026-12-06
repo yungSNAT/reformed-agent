@@ -15,7 +15,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 #[cfg(unix)]
 use super::admissions_tests::next_event;
-use super::admissions_tests::{canonical, create, gateway, submit};
+use super::admissions_tests::{canonical, create, gateway, submit, CLOSED};
 use super::*;
 
 /// One scripted model reply.
@@ -239,6 +239,18 @@ async fn the_tools_keep_their_data_in_the_gateways_home() {
         "{kept:?}; {:?}",
         model.tool_results(1)
     );
+}
+
+/// Starting a session opens no sessions database: building the tools would otherwise create its
+/// tables and index on the request's worker, waiting up to 30 s on another writer's lock.
+#[tokio::test]
+async fn a_session_starts_without_opening_the_sessions_database() {
+    let home = tempfile::tempdir().unwrap();
+    let chat = gateway(home.path(), CLOSED);
+    let (conn, _events) = canonical(1);
+    create(&chat, &conn).await;
+
+    assert!(!home.path().join("sessions.db").exists());
 }
 
 /// A stop between the model's chunks lets the agent end where it can keep what it did: the

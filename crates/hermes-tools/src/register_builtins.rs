@@ -115,6 +115,7 @@ pub fn register_builtin_tools_with_browser(
         skill_provider,
         hermes_data_dir(),
         browser,
+        true,
     );
 }
 
@@ -147,13 +148,15 @@ pub fn browser_tool_handlers(browser: SharedBrowser) -> [(Arc<dyn ToolHandler>, 
 
 /// [`register_builtin_tools_with_browser`], keeping the tools' own data (autonomy and feature
 /// state) under `data_dir` instead of the process's Hermes home: for a host that serves a home
-/// other than its process's, such as the desktop gateway.
+/// other than its process's, such as the desktop gateway. Without `session_search`, nothing
+/// opens `<data_dir>/sessions.db`, which registering that tool creates and may index.
 pub fn register_builtin_tools_with_data_dir(
     registry: &ToolRegistry,
     terminal_backend: Arc<dyn TerminalBackend>,
     skill_provider: Arc<dyn SkillProvider>,
     data_dir: PathBuf,
     browser: SharedBrowser,
+    session_search: bool,
 ) {
     fn reg(
         registry: &ToolRegistry,
@@ -499,7 +502,7 @@ pub fn register_builtin_tools_with_data_dir(
     );
 
     // -- Session search ------------------------------------------------------
-    {
+    if session_search {
         let db_path = data_dir.join("sessions.db");
         if let Ok(backend) = crate::backends::session_search::SqliteSessionSearchBackend::new(
             &db_path.to_string_lossy(),
@@ -1048,6 +1051,7 @@ pub(crate) mod tests {
             Arc::new(MockSkillProvider),
             data_dir,
             SharedBrowser::lazy(crate::backends::browser::browser_backend_from_env),
+            true,
         );
         let mut names: Vec<String> = registry
             .list_tools()

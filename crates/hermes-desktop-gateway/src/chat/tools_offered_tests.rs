@@ -13,8 +13,6 @@ use super::*;
 /// What a desktop turn is offered: read-only tools, and the terminal.
 const OFFERED: &[&str] = &[
     "read_file",
-    "search_files",
-    "session_search",
     "skill_view",
     "skills_list",
     "terminal",
@@ -67,6 +65,7 @@ const WITHHELD: &[&str] = &[
     "raw_trace_control",
     "replay_trace_control",
     "runbook_control",
+    "search_files",
     "send_message",
     "skill_manage",
     "spotify_albums",
@@ -211,4 +210,38 @@ async fn a_long_turn_starts_no_review_agent_after_it_ends() {
         "{second:?}"
     );
     assert_eq!(model.count(), 12, "a request the turns did not make");
+}
+
+/// File search (without `read_file`'s file protections) and session search (which can send
+/// session text to a summariser) are not offered, and a call the model makes to either anyway is
+/// refused before anything runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn file_and_session_search_are_not_offered_and_a_call_to_either_is_refused() {
+    let home = tempfile::tempdir().unwrap();
+    let searches = ["search_files", "session_search"];
+    let arguments = json!({"pattern": "x", "query": "x"}).to_string();
+    let calls = searches
+        .iter()
+        .map(|name| (name.to_string(), arguments.clone()))
+        .collect();
+    let model = model(vec![Reply::Batch(calls), Reply::Text("done")]);
+    let chat = gateway(home.path(), &model.api);
+    let (conn, mut events) = canonical(1);
+    let session = create(&chat, &conn).await;
+    submit(&chat, &conn, &session, "U1", "s-1").await.unwrap();
+    let seen = turn_events(&mut events).await;
+
+    let offered = model.offered(0);
+    assert!(
+        offered
+            .iter()
+            .all(|name| !searches.contains(&name.as_str())),
+        "{offered:?}"
+    );
+    let results = model.tool_results(1);
+    assert_eq!(results.len(), 2, "{results:?}");
+    for result in &results {
+        assert!(result.contains("does not exist"), "{result}");
+    }
+    assert!(seen.iter().all(|e| e["type"] != "tool.start"), "{seen:?}");
 }

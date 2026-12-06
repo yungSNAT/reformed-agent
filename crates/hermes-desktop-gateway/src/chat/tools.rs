@@ -5,12 +5,14 @@
 //! The model chooses these calls, so this module holds these properties, each tested in
 //! `tools_tests.rs`, `tools_approval_tests.rs`, `tools_offered_tests.rs` or below:
 //!
-//! - Only read-only tools and the bound terminal are offered ([`OFFERED`]); any other tool,
+//! - Only the read-only tools in [`OFFERED`] and the bound terminal are offered; any other tool,
 //!   including one added later or from MCP or a plugin, is withheld, and a call to it is refused
 //!   as unknown before anything runs. The turn's agent starts no review agent once it ends.
-//! - A command that needs confirmation never runs without a grant: the terminal is bound to the
-//!   session's approvals, refuses such a command and makes it the session's pending request. The
-//!   answer (`approval.respond`) and the retry turn are not built yet.
+//! - Confirmation is selective, as in the CLI: only a command matching the approval patterns
+//!   needs one, and any other command runs at once. One that needs it never runs without a grant:
+//!   the terminal is bound to the session's approvals, refuses such a command and makes it the
+//!   session's pending request. The answer (`approval.respond`) and the retry turn are not built
+//!   yet.
 //! - With no connection to receive `approval.request`, the command is refused outright and
 //!   nothing is pending.
 //! - A grant is one-use and bound to the exact parameters (`hermes_tools::gateway_approval`).
@@ -20,8 +22,8 @@
 //! - `tool.start`'s `context` and `tool.complete`'s `summary` are one line without control,
 //!   zero-width, filler, variation selector, tag or direction characters (the ranges in
 //!   [`shown`]), at most 200 and 400 characters; known secret values are masked in both, after
-//!   those characters are dropped, as the registry masks tool output. `approval.request` carries only what `gateway_approval` shows, which is printable
-//!   ASCII.
+//!   those characters are dropped, as the registry masks tool output. `approval.request` carries
+//!   only what `gateway_approval` shows, which is printable ASCII.
 //! - The tools keep their own data in the gateway's home, not the process's.
 //!
 //! A stop ends a running command: the terminal gives up on it once the turn's agent is
@@ -87,6 +89,7 @@ impl GatewayTools {
             skills,
             chat.home.clone(),
             hermes_tools::unbound_browser(),
+            false,
         );
         Self { registry, terminal }
     }
@@ -94,11 +97,12 @@ impl GatewayTools {
 
 /// The only tools a desktop turn may be offered: each is read-only, or (the terminal) bound to the
 /// session's approvals and to the stop. Any other tool, including one added later or from MCP or a
-/// plugin, is withheld: the desktop cannot yet ask about it or stop it.
+/// plugin, is withheld: the desktop cannot yet ask about it or stop it. Read-only is not enough:
+/// `search_files` is withheld until it applies `read_file`'s credential and file protections, and
+/// `session_search` until sending session text to a summariser needs explicit consent (the
+/// registry is built without it, so starting a session opens no sessions database).
 pub(super) const OFFERED: &[&str] = &[
     "read_file",
-    "search_files",
-    "session_search",
     "skill_view",
     "skills_list",
     "terminal",
