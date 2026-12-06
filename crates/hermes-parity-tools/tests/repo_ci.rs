@@ -58,7 +58,7 @@ fn full_run_fetches_then_runs_every_gate_and_passes() {
     assert!(lines[1].contains(
         "fetch --no-tags --depth=1 upstream +abc123:refs/remotes/upstream/parity-reference"
     ));
-    assert_eq!(lines[2], "cargo nextest --version");
+    assert!(lines.iter().any(|l| l == "cargo nextest --version"));
     assert!(lines
         .iter()
         .any(|l| l == "cargo nextest run --locked --workspace --no-fail-fast"));

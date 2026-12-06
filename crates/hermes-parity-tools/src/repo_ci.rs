@@ -111,8 +111,27 @@ fn tool(rest: &[&str]) -> Argv {
     command
 }
 
+/// The workspace tests: nextest when it is installed, plain `cargo test` otherwise.
+fn workspace_tests(nextest: bool) -> Vec<Argv> {
+    if nextest {
+        vec![
+            argv(&[
+                "cargo",
+                "nextest",
+                "run",
+                "--locked",
+                "--workspace",
+                "--no-fail-fast",
+            ]),
+            argv(&["cargo", "test", "--workspace", "--locked", "--doc"]),
+        ]
+    } else {
+        vec![argv(&["cargo", "test", "--workspace"])]
+    }
+}
+
 /// Every step after the upstream refresh, in order.
-fn steps(upstream_ref: &str, nextest: bool) -> Vec<Argv> {
+fn steps(upstream_ref: &str) -> Vec<Argv> {
     let mut plan = vec![
         argv(&["bash", "scripts/run-python-parity-governance-tests.sh"]),
         tool(&[
@@ -175,19 +194,8 @@ fn steps(upstream_ref: &str, nextest: bool) -> Vec<Argv> {
         ]),
         argv(&["bash", "scripts/check-runtime-placeholders.sh"]),
     ];
-    if nextest {
-        plan.push(argv(&[
-            "cargo",
-            "nextest",
-            "run",
-            "--locked",
-            "--workspace",
-            "--no-fail-fast",
-        ]));
-        plan.push(argv(&["cargo", "test", "--workspace", "--locked", "--doc"]));
-    } else {
-        plan.push(argv(&["cargo", "test", "--workspace"]));
-    }
+    // Empty marker: the workspace tests, chosen when this point is reached.
+    plan.push(Vec::new());
     plan.extend([
         tool(&["check-fork-carry"]),
         argv(&["cargo", "test", "-p", "hermes-parity-tests"]),
@@ -293,11 +301,18 @@ fn execute(config: &Config, out: &mut dyn Write, runner: &mut Runner) -> i32 {
             return code;
         }
     }
-    let nextest = runner(&argv(&["cargo", "nextest", "--version"]), true) == 0;
-    for step in steps(&upstream_ref, nextest) {
-        let code = run_step(&step, out, runner);
-        if code != 0 {
-            return code;
+    for step in steps(&upstream_ref) {
+        let batch = if step.is_empty() {
+            let nextest = runner(&argv(&["cargo", "nextest", "--version"]), true) == 0;
+            workspace_tests(nextest)
+        } else {
+            vec![step]
+        };
+        for command in batch {
+            let code = run_step(&command, out, runner);
+            if code != 0 {
+                return code;
+            }
         }
     }
     let _ = write!(out, "\n[repo-ci] PASS\n");
@@ -397,10 +412,18 @@ mod tests {
             seen[1],
             "git -C /repo fetch --no-tags --depth=1 upstream +abc123:refs/remotes/upstream/parity-reference"
         );
-        assert_eq!(seen[2], "cargo nextest --version");
         assert_eq!(
-            seen[3],
+            seen[2],
             "bash scripts/run-python-parity-governance-tests.sh"
+        );
+        let probe = seen
+            .iter()
+            .position(|line| line == "cargo nextest --version")
+            .unwrap();
+        assert_eq!(seen[probe - 1], "bash scripts/check-runtime-placeholders.sh");
+        assert_eq!(
+            seen[probe + 1],
+            "cargo nextest run --locked --workspace --no-fail-fast"
         );
         assert!(seen.contains(&"cargo test --workspace --locked --doc".to_string()));
         assert!(!seen.contains(&"cargo test --workspace".to_string()));
@@ -454,12 +477,12 @@ mod tests {
 
     #[test]
     fn gates_receive_the_upstream_ref_and_branch() {
-        let plan = steps("fork/parity-reference", true);
+        let plan = steps("fork/parity-reference");
         let lines: Vec<String> = plan.iter().map(|step| step.join(" ")).collect();
         assert!(lines.contains(&"cargo run --locked -q -p hermes-parity-tools -- generate-workstream-status --upstream-ref fork/parity-reference --no-fetch".to_string()));
         assert!(lines.contains(&"cargo run --locked -q -p hermes-parity-tools -- generate-parity-matrix --local-ref HEAD --upstream-branch parity-reference --no-fetch".to_string()));
         assert!(lines.contains(&"cargo run --locked -q -p hermes-parity-tools -- run-upstream-surface-coverage-gate --repo-root . --upstream-ref fork/parity-reference --local-ref HEAD".to_string()));
-        assert_eq!(plan.len(), 27);
+        assert_eq!(plan.len(), 26);
     }
 
     #[test]
