@@ -115,6 +115,7 @@ pub fn register_builtin_tools_with_browser(
         skill_provider,
         hermes_data_dir(),
         browser,
+        true,
     );
 }
 
@@ -145,12 +146,17 @@ pub fn browser_tool_handlers(browser: SharedBrowser) -> [(Arc<dyn ToolHandler>, 
     ]
 }
 
-fn register_builtin_tools_with_data_dir(
+/// [`register_builtin_tools_with_browser`], keeping the tools' own data (autonomy and feature
+/// state) under `data_dir` instead of the process's Hermes home: for a host that serves a home
+/// other than its process's, such as the desktop gateway. Without `session_search`, nothing
+/// opens `<data_dir>/sessions.db`, which registering that tool creates and may index.
+pub fn register_builtin_tools_with_data_dir(
     registry: &ToolRegistry,
     terminal_backend: Arc<dyn TerminalBackend>,
     skill_provider: Arc<dyn SkillProvider>,
     data_dir: PathBuf,
     browser: SharedBrowser,
+    session_search: bool,
 ) {
     fn reg(
         registry: &ToolRegistry,
@@ -224,6 +230,18 @@ fn register_builtin_tools_with_data_dir(
         "🕸️",
         vec![],
     );
+    {
+        let handler = crate::tools::x_search::XSearchHandler::from_env();
+        let configured = handler.is_configured();
+        reg_with_check(
+            registry,
+            "x_search",
+            Arc::new(handler),
+            "🐦",
+            vec!["XAI_API_KEY".into()],
+            Arc::new(move || configured),
+        );
+    }
 
     // -- Terminal ------------------------------------------------------------
     reg_with_check(
@@ -496,7 +514,7 @@ fn register_builtin_tools_with_data_dir(
     );
 
     // -- Session search ------------------------------------------------------
-    {
+    if session_search {
         let db_path = data_dir.join("sessions.db");
         if let Ok(backend) = crate::backends::session_search::SqliteSessionSearchBackend::new(
             &db_path.to_string_lossy(),
@@ -1037,7 +1055,7 @@ pub(crate) mod tests {
         names
     }
 
-    fn registered_all_names_with_data_dir(data_dir: PathBuf) -> Vec<String> {
+    fn registered_all_names_with_data_dir(data_dir: PathBuf, session_search: bool) -> Vec<String> {
         let registry = ToolRegistry::new();
         register_builtin_tools_with_data_dir(
             &registry,
@@ -1045,6 +1063,7 @@ pub(crate) mod tests {
             Arc::new(MockSkillProvider),
             data_dir,
             SharedBrowser::lazy(crate::backends::browser::browser_backend_from_env),
+            session_search,
         );
         let mut names: Vec<String> = registry
             .list_tools()
@@ -1417,7 +1436,7 @@ pub(crate) mod tests {
         let _home = EnvGuard::set("HOME", home.path().to_string_lossy().as_ref());
         let _hermes_home =
             EnvGuard::set("HERMES_HOME", hermes_home.path().to_string_lossy().as_ref());
-        let names = registered_all_names_with_data_dir(hermes_home.path().to_path_buf());
+        let names = registered_all_names_with_data_dir(hermes_home.path().to_path_buf(), true);
 
         assert!(names.contains(&"terminal".to_string()));
         assert!(names.contains(&"process".to_string()));
@@ -1432,6 +1451,24 @@ pub(crate) mod tests {
         );
     }
 
+    /// Built without `session_search` (as the desktop gateway builds it), the registry lacks the
+    /// tool and creates no sessions database.
+    #[test]
+    fn builtin_registry_without_session_search_opens_no_sessions_database() {
+        let _global_env = hermes_config::managed_gateway::test_lock::lock();
+        let _lock = lock_env();
+        let home = tempfile::tempdir().expect("temp home");
+        let hermes_home = tempfile::tempdir().expect("temp hermes home");
+        let _home = EnvGuard::set("HOME", home.path().to_string_lossy().as_ref());
+        let _hermes_home =
+            EnvGuard::set("HERMES_HOME", hermes_home.path().to_string_lossy().as_ref());
+        let names = registered_all_names_with_data_dir(hermes_home.path().to_path_buf(), false);
+
+        assert!(names.contains(&"terminal".to_string()));
+        assert!(!names.contains(&"session_search".to_string()));
+        assert!(!hermes_home.path().join("sessions.db").exists());
+    }
+
     /// The fork has no trainer or model behind RL training, so no tool may
     /// offer it: the old rl_* tools reported simulated runs and canned
     /// inference as real.
@@ -1442,7 +1479,7 @@ pub(crate) mod tests {
         let hermes_home = tempfile::tempdir().expect("temp hermes home");
         let _hermes_home =
             EnvGuard::set("HERMES_HOME", hermes_home.path().to_string_lossy().as_ref());
-        let names = registered_all_names_with_data_dir(hermes_home.path().to_path_buf());
+        let names = registered_all_names_with_data_dir(hermes_home.path().to_path_buf(), true);
         let rl: Vec<_> = names
             .iter()
             .filter(|name| name.starts_with("rl_"))
@@ -1462,6 +1499,50 @@ pub(crate) mod tests {
         }
     }
 
+    /// `x_search` is in no platform toolset and is offered only with xAI
+    /// credentials; `all`, `*` and the MCP server list it when they resolve.
+    #[test]
+    fn x_search_is_in_no_platform_toolset_and_needs_xai_credentials() {
+        let _global_env = hermes_config::managed_gateway::test_lock::lock();
+        let _lock = lock_env();
+        let home = tempfile::tempdir().expect("temp home");
+        let home_path = home.path().to_string_lossy();
+        let _env = [
+            EnvGuard::set("HOME", home_path.as_ref()),
+            EnvGuard::set("HERMES_HOME", home_path.as_ref()),
+            EnvGuard::remove("HERMES_AUTH_FILE"),
+            EnvGuard::remove("HERMES_XAI_API_KEY"),
+            EnvGuard::remove("XAI_API_KEY"),
+        ];
+        let registered = || {
+            let registry = Arc::new(ToolRegistry::new());
+            register_builtin_tools(
+                &registry,
+                Arc::new(MockTerminalBackend),
+                Arc::new(MockSkillProvider),
+            );
+            registry.is_available("x_search")
+        };
+        assert!(!registered(), "x_search offered without xAI credentials");
+        let _key = EnvGuard::set("XAI_API_KEY", "xai-fixture-key");
+        assert!(registered(), "x_search missing with xAI credentials");
+
+        let toolsets = crate::toolset::ToolsetManager::new(Arc::new(ToolRegistry::new()));
+        for composite in [
+            "hermes-cli",
+            "hermes-acp",
+            "hermes-cron",
+            "hermes-api-server",
+        ] {
+            let tools = toolsets.resolve_toolset_unfiltered(composite).unwrap();
+            assert!(!tools.contains(&"x_search".to_string()), "{composite}");
+        }
+        for name in ["x_search", "all"] {
+            let tools = toolsets.resolve_toolset_unfiltered(name).unwrap();
+            assert!(tools.contains(&"x_search".to_string()), "{name}");
+        }
+    }
+
     /// The model gets no env_passthrough tool: its `read` returned any
     /// variable, provider keys included, and its `register` let a key through
     /// the sanitiser to execute_code and the terminal. Passthrough stays a
@@ -1473,7 +1554,7 @@ pub(crate) mod tests {
         let hermes_home = tempfile::tempdir().expect("temp hermes home");
         let _hermes_home =
             EnvGuard::set("HERMES_HOME", hermes_home.path().to_string_lossy().as_ref());
-        let names = registered_all_names_with_data_dir(hermes_home.path().to_path_buf());
+        let names = registered_all_names_with_data_dir(hermes_home.path().to_path_buf(), true);
         assert!(!names.iter().any(|name| name == "env_passthrough"));
 
         let toolsets = crate::toolset::ToolsetManager::new(Arc::new(ToolRegistry::new()));

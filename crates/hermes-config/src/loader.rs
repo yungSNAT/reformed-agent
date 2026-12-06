@@ -836,6 +836,7 @@ fn opens_block_scalar(trimmed: &str) -> bool {
 /// - `$HERMES_HOME/.env` overrides stale shell-exported values.
 /// - `./.env` is sanitized and loaded as a fallback source.
 /// - When user env exists, project env only fills missing keys.
+/// - No file sets a [`STARTUP_ONLY_ENV`] key.
 pub fn load_dotenv() {
     load_dotenv_in(&paths::hermes_home());
 }
@@ -866,13 +867,41 @@ fn load_dotenv_in(home: &Path) {
     }
 }
 
+/// Switches only the environment Hermes starts with may set: no `.env` file
+/// sets, changes or clears them.
+pub const STARTUP_ONLY_ENV: &[&str] = &[REQUIRE_RECORDED_PLUGINS_ENV];
+/// Makes plugin discovery load only recorded plugins whose files match.
+pub const REQUIRE_RECORDED_PLUGINS_ENV: &str = "HERMES_REQUIRE_RECORDED_PLUGINS";
+
+/// `.env` assignments in `contents`, without the [`STARTUP_ONLY_ENV`] keys in
+/// any letter case where variable names ignore it. Each dropped key is
+/// logged as a warning.
+fn dotenv_assignments(contents: &str) -> impl Iterator<Item = (&str, &str)> {
+    contents
+        .lines()
+        .filter_map(dotenv_assignment)
+        .filter(|(key, _)| {
+            let startup_only = startup_only_on(key, cfg!(windows));
+            if startup_only {
+                tracing::warn!("{key} in a .env file is ignored: only the environment Hermes starts with sets it");
+            }
+            !startup_only
+        })
+}
+
+/// Whether `key` names a [`STARTUP_ONLY_ENV`] switch, comparing as a platform
+/// whose variable names ignore case does when `ignores_case`.
+fn startup_only_on(key: &str, ignores_case: bool) -> bool {
+    STARTUP_ONLY_ENV.contains(&env_name_key_on(key, ignores_case).as_str())
+}
+
 fn load_dotenv_file(path: &Path, override_existing: bool) {
     let contents = match std::fs::read_to_string(path) {
         Ok(c) => c,
         Err(_) => return,
     };
 
-    for (key, value) in contents.lines().filter_map(dotenv_assignment) {
+    for (key, value) in dotenv_assignments(&contents) {
         let value = strip_quotes(value.trim());
         if override_existing || std::env::var(key).is_err() {
             // SAFETY: called during startup/config loading.
@@ -993,6 +1022,11 @@ fn env_truthy(name: &str) -> bool {
     })
 }
 
+/// Whether this run ignores the user's config files (`--ignore-user-config`).
+pub fn user_config_ignored() -> bool {
+    env_truthy("HERMES_IGNORE_USER_CONFIG")
+}
+
 /// Whether the most recent [`load_config`] in this process skipped the managed scope's
 /// `config.yaml`: one it could not read, parse, take as a mapping or convert, or whose overlay
 /// did not deserialise or validate. A missing file, or one naming nothing, is not skipped.
@@ -1109,7 +1143,7 @@ fn read_config_yaml_as_json(path: &Path) -> Option<serde_json::Value> {
 /// narrow subsystems can keep reading upstream-compatible keys that the typed
 /// config model does not own, while still honoring administrator-pinned leaves.
 pub fn load_effective_config_yaml_value(path: &Path) -> Option<serde_json::Value> {
-    let user = if env_truthy("HERMES_IGNORE_USER_CONFIG") {
+    let user = if user_config_ignored() {
         None
     } else {
         read_config_yaml_as_json(path)
@@ -1122,7 +1156,7 @@ pub fn load_effective_config_yaml_value(path: &Path) -> Option<serde_json::Value
 pub fn try_load_effective_config_yaml_value(
     path: &Path,
 ) -> Result<Option<serde_json::Value>, String> {
-    let user = if env_truthy("HERMES_IGNORE_USER_CONFIG") {
+    let user = if user_config_ignored() {
         None
     } else {
         try_read_config_yaml_as_json(path)?
@@ -1162,7 +1196,15 @@ pub fn load_config(home_dir: Option<&str>) -> Result<GatewayConfig, ConfigError>
         Some(home) => load_dotenv_in(Path::new(home)),
         None => load_dotenv(),
     }
+    load_config_keeping_env(home_dir)
+}
 
+/// [`load_config`] without loading any `.env` into the process environment,
+/// which start-up has already done: for a read after start-up, such as a tool
+/// reading its settings, which must not change values the host manages (the
+/// desktop gateway tracks key changes apart from the environment, and a later
+/// `.env` load would bring back a key it removed).
+pub fn load_config_keeping_env(home_dir: Option<&str>) -> Result<GatewayConfig, ConfigError> {
     // Determine effective hermes home
     let effective_home = home_dir
         .map(|s| s.to_string())
@@ -1172,7 +1214,7 @@ pub fn load_config(home_dir: Option<&str>) -> Result<GatewayConfig, ConfigError>
     let config_yaml_path = Path::new(&effective_home).join("config.yaml");
     let cli_config_yaml_path = Path::new(&effective_home).join("cli-config.yaml");
     let gateway_json_path = Path::new(&effective_home).join("gateway.json");
-    let ignore_user_config = env_truthy("HERMES_IGNORE_USER_CONFIG");
+    let ignore_user_config = user_config_ignored();
 
     // Start from defaults
     let mut config = GatewayConfig::default();
