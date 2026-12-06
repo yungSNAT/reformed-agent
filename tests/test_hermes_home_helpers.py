@@ -39,6 +39,7 @@ STATES = [
     ("earlier home and a new one with data", both_with_data, {}, NEW),
     ("only the new home", lambda u: with_data(u / NEW), {}, NEW),
     ("neither", lambda u: None, {}, NEW),
+    ("an empty earlier home", lambda u: (u / EARLIER).mkdir(), {}, NEW),
     ("the earlier variable set", lambda u: with_data(u / EARLIER), {"HERMES_AGENT_ULTRA_HOME": "chosen"}, "chosen"),
 ]
 

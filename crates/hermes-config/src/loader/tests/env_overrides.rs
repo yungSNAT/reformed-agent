@@ -623,6 +623,7 @@ fn a_variable_that_chooses_what_a_launch_runs_is_never_written() {
         "REFORMED_AGENT_BIN",
         "HERMES_WRAPPER_BIN",
         "REFORMED_AGENT_HOME",
+        "HERMES_AGENT_ULTRA_HOME",
         "HERMES_CUA_DRIVER_CMD",
         "PIPER_BINARY",
         "SINGULARITY_BINARY",

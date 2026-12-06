@@ -133,6 +133,21 @@ fn looks_like_interactive_hermes_process_matches_cli_and_not_gateway() {
     assert!(!looks_like_interactive_hermes_process(""));
 }
 
+/// `gateway status`, `stop` and `uninstall` find a service the earlier release installed under
+/// its own label, and prefer this binary's.
+#[test]
+fn the_installed_gateway_launchd_service_includes_the_earlier_label() {
+    let agents = tempfile::tempdir().expect("tempdir");
+    let own = agents.path().join("com.reformed_agent.gateway.plist");
+    let earlier = agents.path().join("com.hermes_agent_ultra.gateway.plist");
+    let found = || installed_gateway_launchd(agents.path());
+    assert_eq!(found(), (own.clone(), "com.reformed_agent.gateway"));
+    std::fs::write(&earlier, "").unwrap();
+    assert_eq!(found(), (earlier, "com.hermes_agent_ultra.gateway"));
+    std::fs::write(&own, "").unwrap();
+    assert_eq!(found(), (own, "com.reformed_agent.gateway"));
+}
+
 #[test]
 fn looks_like_gateway_process_includes_gateway_script_pattern() {
     assert!(looks_like_gateway_process(

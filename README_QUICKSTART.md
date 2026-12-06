@@ -7,7 +7,7 @@ This guide is the fastest path from install to a working interactive session.
 Prebuilt binaries (Linux and macOS, `x86_64` / `aarch64`):
 
 ```bash
-curl -fsSL https://github.com/yungSNAT/reformed-agent/releases/latest/download/install.sh -o install.sh
+curl -fsSL https://raw.githubusercontent.com/yungSNAT/reformed-agent/main/scripts/install.sh -o install.sh
 bash install.sh
 ```
 

@@ -95,10 +95,10 @@ release recognise it. The new release also accepts `REFORMED_AGENT_HOME`, and
 still honours the earlier `HERMES_AGENT_ULTRA_HOME`, when `HERMES_HOME` is unset.
 With no variable set, the default home is now `~/.reformed-agent`; whilst it holds
 no profile (no configuration, credentials, session database or `profiles`
-folder) and the previous default `~/.hermes-agent-ultra` exists, every command,
+folder) and the previous default `~/.hermes-agent-ultra` holds one, every command,
 `--profile` included, the desktop app, the desktop gateway, the HTTP server,
 the installers and the bundled Google helper scripts keep using the previous
-folder and print one line naming both. Nothing is moved, copied or deleted.
+folder, and every binary prints one line naming both. Nothing is moved, copied or deleted.
 Google Meet sign-ins saved by an earlier release under upstream's `~/.hermes`
 are not read; sign in again, or set `HERMES_HOME` to that folder for the plugin.
 Installing a v0.22.0 archive under the new command name

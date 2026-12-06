@@ -1,6 +1,6 @@
 # Upstream Attribution and Ownership
 
-Reformed Agent continues Shea Winkler's Rust port from commit `c002f8c4` (`v0.22.0`).
+Reformed Agent continues Shea Winkler's Rust port (`sheawinkler/hermes-agent-ultra`) from commit `c002f8c4` (`v0.22.0`).
 The canonical upstream reference is `NousResearch/hermes-agent`.
 
 ## Credit and Provenance

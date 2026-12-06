@@ -142,7 +142,7 @@ fn with_data(home: &Path) {
 #[test]
 fn the_home_is_selected_once_at_start_for_every_state() {
     type Row = (&'static str, fn(&Path), &'static str);
-    let rows: [Row; 9] = [
+    let rows: [Row; 10] = [
         (
             "only the earlier home",
             |h| with_data(&h.join(EARLIER_HOME_DIR)),
@@ -156,7 +156,7 @@ fn the_home_is_selected_once_at_start_for_every_state() {
                 std::fs::write(h.join(DEFAULT_HOME_DIR).join("desktop.lock"), "").unwrap();
                 std::fs::create_dir(h.join(DEFAULT_HOME_DIR).join("logs")).unwrap();
             },
-            ".hermes-agent-ultra (HERMES_HOME set) with notice",
+            ".hermes-agent-ultra (HERMES_HOME set) with notice to move the new one aside",
         ),
         (
             "earlier home and a new one with data",
@@ -180,6 +180,11 @@ fn the_home_is_selected_once_at_start_for_every_state() {
             ".reformed-agent",
         ),
         ("neither", |_| {}, ".reformed-agent"),
+        (
+            "an empty earlier home",
+            |h| std::fs::create_dir(h.join(EARLIER_HOME_DIR)).unwrap(),
+            ".reformed-agent",
+        ),
         (
             "the earlier name as a file",
             |h| std::fs::write(h.join(EARLIER_HOME_DIR), "").unwrap(),
@@ -239,10 +244,15 @@ fn the_home_is_selected_once_at_start_for_every_state() {
                     } else {
                         ""
                     },
-                    if notice.is_some_and(|n| n.contains(&earlier) && !n.contains('\n')) {
-                        " with notice"
-                    } else {
-                        ""
+                    match notice {
+                        Some(n) if n.contains(&earlier) && !n.contains('\n') => {
+                            if n.contains("aside") {
+                                " with notice to move the new one aside"
+                            } else {
+                                " with notice"
+                            }
+                        }
+                        _ => "",
                     },
                 ),
                 Err(refusal) if refusal.contains(&earlier) => {

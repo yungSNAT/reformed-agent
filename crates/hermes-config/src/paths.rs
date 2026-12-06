@@ -143,7 +143,7 @@ fn earlier_home_hint() -> String {
 ///
 /// An explicit `HERMES_HOME`, `REFORMED_AGENT_HOME` or `HERMES_AGENT_ULTRA_HOME`
 /// wins. Else `~/.reformed-agent` when it holds data; else the earlier
-/// `~/.hermes-agent-ultra` when it exists (adopted); else `~/.reformed-agent`.
+/// `~/.hermes-agent-ultra` when it holds data (adopted); else `~/.reformed-agent`.
 /// A home chosen any way but `HERMES_HOME` or `REFORMED_AGENT_HOME` is put in
 /// `HERMES_HOME` for this process and its children, which read that variable.
 /// Nothing is moved, copied or deleted.
@@ -165,14 +165,19 @@ pub fn select_home_at_start() -> Result<Option<String>, String> {
     let home_dir = user_home_dir();
     let own = home_dir.join(DEFAULT_HOME_DIR);
     let earlier = home_dir.join(EARLIER_HOME_DIR);
-    if holds_data(&own) || !earlier.is_dir() {
+    if holds_data(&own) || !holds_data(&earlier) {
         refuse_upstream_link(&own, &earlier_home_hint())?;
         return Ok(upstream_home_notice(&own));
     }
     refuse_upstream_link(&earlier, "")?;
     std::env::set_var("HERMES_HOME", &earlier);
+    let move_aside = if own.exists() {
+        format!(", after moving the existing {} aside", own.display())
+    } else {
+        String::new()
+    };
     Ok(Some(format!(
-        "Using your existing home {} because {} holds no profile. To move it, stop Reformed Agent and rename the folder to {} (see 'Upgrading an existing install' in the README first if your keys are in Keychain or Credential Manager), or set HERMES_HOME to keep this one.",
+        "Using your existing home {} because {} holds no profile. To move it, stop Reformed Agent and rename the folder to {}{move_aside} (see 'Upgrading an existing install' in the README first if your keys are in Keychain or Credential Manager), or set HERMES_HOME to keep this one.",
         earlier.display(),
         own.display(),
         own.display()

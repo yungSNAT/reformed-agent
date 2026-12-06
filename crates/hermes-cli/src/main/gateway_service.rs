@@ -225,9 +225,34 @@ fn gateway_pid_terminate(_pid: u32) -> std::io::Result<()> {
     ))
 }
 
+/// The launchd label this binary installs, then the one releases before the rename installed.
+#[cfg(any(target_os = "macos", test))]
+const GATEWAY_LAUNCHD_LABELS: [&str; 2] = ["com.reformed_agent.gateway", "com.hermes_agent_ultra.gateway"];
+
 #[cfg(target_os = "macos")]
 fn gateway_launchd_label() -> &'static str {
-    "com.reformed_agent.gateway"
+    GATEWAY_LAUNCHD_LABELS[0]
+}
+
+/// The installed gateway service's plist in `agents` and its label: this binary's, else the one
+/// an earlier release installed, so `gateway status`, `stop` and `uninstall` still find it.
+/// This binary's when neither is installed.
+#[cfg(any(target_os = "macos", test))]
+fn installed_gateway_launchd(agents: &Path) -> (PathBuf, &'static str) {
+    let plist = |label: &str| agents.join(format!("{label}.plist"));
+    GATEWAY_LAUNCHD_LABELS
+        .into_iter()
+        .find(|label| plist(label).exists())
+        .map_or_else(
+            || (plist(GATEWAY_LAUNCHD_LABELS[0]), GATEWAY_LAUNCHD_LABELS[0]),
+            |label| (plist(label), label),
+        )
+}
+
+#[cfg(target_os = "macos")]
+fn installed_gateway_launchd_service() -> Option<(PathBuf, &'static str)> {
+    let agents = dirs::home_dir()?.join("Library").join("LaunchAgents");
+    Some(installed_gateway_launchd(&agents))
 }
 
 #[cfg(target_os = "macos")]
@@ -347,7 +372,7 @@ fn install_gateway_service(force: bool, dry_run: bool) -> Result<(), AgentError>
 fn uninstall_gateway_service(dry_run: bool) -> Result<(), AgentError> {
     #[cfg(target_os = "macos")]
     {
-        let Some(plist_path) = gateway_launchd_plist_path() else {
+        let Some((plist_path, _)) = installed_gateway_launchd_service() else {
             return Err(AgentError::Io(
                 "unable to resolve launchd plist path".into(),
             ));
@@ -402,7 +427,7 @@ fn try_start_gateway_service() -> Result<bool, AgentError> {
 fn try_stop_gateway_service() -> Result<bool, AgentError> {
     #[cfg(target_os = "macos")]
     {
-        let Some(plist_path) = gateway_launchd_plist_path() else {
+        let Some((plist_path, _)) = installed_gateway_launchd_service() else {
             return Ok(false);
         };
         if !plist_path.exists() {
@@ -443,26 +468,19 @@ fn try_restart_gateway_service() -> Result<bool, AgentError> {
 fn gateway_service_status() -> Result<Option<String>, AgentError> {
     #[cfg(target_os = "macos")]
     {
-        let Some(plist_path) = gateway_launchd_plist_path() else {
+        let Some((plist_path, label)) = installed_gateway_launchd_service() else {
             return Ok(None);
         };
         if !plist_path.exists() {
             return Ok(Some("Gateway service: not installed".to_string()));
         }
-        let label = format!("{}/{}", launchd_target(), gateway_launchd_label());
         let out = std::process::Command::new("launchctl")
-            .args(["print", &label])
+            .args(["print", &format!("{}/{label}", launchd_target())])
             .output()
             .map_err(|e| AgentError::Io(format!("launchctl print: {e}")))?;
-        if out.status.success() {
-            return Ok(Some(format!(
-                "Gateway service: installed (launchd label {}, running)",
-                gateway_launchd_label()
-            )));
-        }
+        let state = if out.status.success() { "running" } else { "stopped" };
         Ok(Some(format!(
-            "Gateway service: installed (launchd label {}, stopped)",
-            gateway_launchd_label()
+            "Gateway service: installed (launchd label {label}, {state})"
         )))
     }
     #[cfg(not(target_os = "macos"))]

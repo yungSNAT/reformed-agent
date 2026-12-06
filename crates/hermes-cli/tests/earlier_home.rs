@@ -71,7 +71,7 @@ fn home_in_use(user: &Path, form: &[&str], earlier_var: bool) -> String {
 #[test]
 fn every_invocation_form_finds_the_home_each_state_selects() {
     type State = (&'static str, fn(&Path), bool, [&'static str; 3]);
-    let states: [State; 6] = [
+    let states: [State; 7] = [
         (
             "only the earlier home",
             |u| with_data(&u.join(EARLIER)),
@@ -113,6 +113,12 @@ fn every_invocation_form_finds_the_home_each_state_selects() {
             ["chosen", "chosen/profiles/work", "chosen"],
         ),
         ("neither", |_| {}, false, [NEW, "missing", NEW]),
+        (
+            "an empty earlier home",
+            |u| std::fs::create_dir(u.join(EARLIER)).unwrap(),
+            false,
+            [NEW, "missing", NEW],
+        ),
     ];
     let forms: [&[&str]; 3] = [&[], &["--profile", "work"], &["--profile", "default"]];
     let mut wrong = Vec::new();

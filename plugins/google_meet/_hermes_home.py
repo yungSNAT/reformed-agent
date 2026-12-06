@@ -20,11 +20,14 @@ def get_hermes_home() -> Path:
         if val:
             return Path(os.path.expandvars(val)).expanduser()
     # As the agent selects its home at start: an install from before the rename
-    # keeps ~/.hermes-agent-ultra whilst ~/.reformed-agent holds no profile.
+    # keeps ~/.hermes-agent-ultra when it holds a profile and ~/.reformed-agent does not.
     root = Path.home()
     home = root / ".reformed-agent"
     earlier = root / ".hermes-agent-ultra"
-    if earlier.is_dir() and not any((home / marker).exists() for marker in _DATA_MARKERS):
+    def holds_data(folder: Path) -> bool:
+        return any((folder / marker).exists() for marker in _DATA_MARKERS)
+
+    if holds_data(earlier) and not holds_data(home):
         home = earlier
     if home.resolve().is_relative_to((root / ".hermes").resolve()):
         raise RuntimeError(f"{home} points into the upstream Hermes profile. Select a profile with HERMES_HOME.")
