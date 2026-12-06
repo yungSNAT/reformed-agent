@@ -420,7 +420,10 @@ mod tests {
             .iter()
             .position(|line| line == "cargo nextest --version")
             .unwrap();
-        assert_eq!(seen[probe - 1], "bash scripts/check-runtime-placeholders.sh");
+        assert_eq!(
+            seen[probe - 1],
+            "bash scripts/check-runtime-placeholders.sh"
+        );
         assert_eq!(
             seen[probe + 1],
             "cargo nextest run --locked --workspace --no-fail-fast"
