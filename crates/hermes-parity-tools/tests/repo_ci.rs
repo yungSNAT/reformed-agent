@@ -54,33 +54,48 @@ fn full_run_fetches_then_runs_every_gate_and_passes() {
     assert_eq!(output.status.code(), Some(0));
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(stdout.ends_with("\n[repo-ci] PASS\n"), "{stdout}");
-    assert!(stdout.contains(
-        "\n[repo-ci] bash scripts/run-python-parity-governance-tests.sh\n"
+    assert!(stdout.contains("\n[repo-ci] bash scripts/run-python-parity-governance-tests.sh\n"));
+    assert!(lines[1].contains(
+        "fetch --no-tags --depth=1 upstream +abc123:refs/remotes/upstream/parity-reference"
     ));
-    assert!(lines[1].contains("fetch --no-tags --depth=1 upstream +abc123:refs/remotes/upstream/parity-reference"));
     assert_eq!(lines[2], "cargo nextest --version");
-    assert!(lines.iter().any(|l| l == "cargo nextest run --locked --workspace --no-fail-fast"));
+    assert!(lines
+        .iter()
+        .any(|l| l == "cargo nextest run --locked --workspace --no-fail-fast"));
     assert_eq!(lines.len(), 30);
 }
 
 #[test]
 fn a_missing_remote_is_added_and_missing_nextest_uses_plain_tests() {
     let dir = tempfile::tempdir().unwrap();
-    let (output, lines) = run(dir.path(), &[], &[("STUB_NO_REMOTE", "1"), ("STUB_NO_NEXTEST", "1")]);
+    let (output, lines) = run(
+        dir.path(),
+        &[],
+        &[("STUB_NO_REMOTE", "1"), ("STUB_NO_NEXTEST", "1")],
+    );
     assert_eq!(output.status.code(), Some(0));
-    assert!(lines[1].contains("remote add upstream https://github.com/NousResearch/hermes-agent.git"));
+    assert!(
+        lines[1].contains("remote add upstream https://github.com/NousResearch/hermes-agent.git")
+    );
     assert!(lines.iter().any(|l| l == "cargo test --workspace"));
 }
 
 #[test]
 fn the_flag_skips_the_fetch_and_reports_the_ignored_ref() {
     let dir = tempfile::tempdir().unwrap();
-    let (output, lines) = run(dir.path(), &["--skip-upstream-fetch"], &[("UPSTREAM_REF", "x")]);
+    let (output, lines) = run(
+        dir.path(),
+        &["--skip-upstream-fetch"],
+        &[("UPSTREAM_REF", "x")],
+    );
     assert_eq!(output.status.code(), Some(0));
     let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.starts_with("[repo-ci] skipping upstream fetch; using upstream/parity-reference as-is\n"));
-    assert!(String::from_utf8(output.stderr).unwrap().contains("UPSTREAM_REF is ignored"));
-    assert!(lines.iter().all(|l| !l.contains("fetch")));
+    assert!(stdout
+        .starts_with("[repo-ci] skipping upstream fetch; using upstream/parity-reference as-is\n"));
+    assert!(String::from_utf8(output.stderr)
+        .unwrap()
+        .contains("UPSTREAM_REF is ignored"));
+    assert!(lines.iter().all(|l| !l.starts_with("git ")));
 }
 
 #[test]
@@ -105,5 +120,7 @@ fn an_unknown_argument_exits_2_and_a_missing_tool_exits_127() {
         .output()
         .unwrap();
     assert_eq!(bare.status.code(), Some(127));
-    assert!(String::from_utf8(bare.stderr).unwrap().contains("run-repo-ci: bash"));
+    assert!(String::from_utf8(bare.stderr)
+        .unwrap()
+        .contains("run-repo-ci: bash"));
 }

@@ -13,7 +13,8 @@ const BRANCH: &str = "parity-reference";
 const PIN: &str = "docs/parity/upstream-reference.txt";
 
 #[derive(Args, Debug)]
-#[command(after_help = "Run the repository-local CI contract. This is the authoritative gate for local\n\
+#[command(
+    after_help = "Run the repository-local CI contract. This is the authoritative gate for local\n\
 changes; hosted GitHub Actions are a convenience mirror when they run.\n\n\
 The parity gates compare against one pinned upstream revision, recorded in\n\
 docs/parity/upstream-reference.txt and fetched as upstream/parity-reference, so\n\
@@ -27,7 +28,8 @@ UPSTREAM_REMOTE        Upstream remote name (default: upstream).\n  \
 UPSTREAM_URL           Upstream remote URL (default: NousResearch/hermes-agent).\n  \
 UPSTREAM_REVISION      Upstream commit or branch to gate against (default: the\n                         \
 pinned revision; use main to measure current drift).\n  \
-SKIP_UPSTREAM_FETCH    true/false; use the existing upstream/parity-reference.")]
+SKIP_UPSTREAM_FETCH    true/false; use the existing upstream/parity-reference."
+)]
 pub struct RepoCiArgs {
     /// Use the existing upstream/parity-reference instead of fetching it.
     #[arg(long)]
@@ -96,7 +98,15 @@ fn argv(parts: &[&str]) -> Argv {
 }
 
 fn tool(rest: &[&str]) -> Argv {
-    let mut command = argv(&["cargo", "run", "--locked", "-q", "-p", "hermes-parity-tools", "--"]);
+    let mut command = argv(&[
+        "cargo",
+        "run",
+        "--locked",
+        "-q",
+        "-p",
+        "hermes-parity-tools",
+        "--",
+    ]);
     command.extend(rest.iter().map(|part| (*part).to_string()));
     command
 }
@@ -105,24 +115,75 @@ fn tool(rest: &[&str]) -> Argv {
 fn steps(upstream_ref: &str, nextest: bool) -> Vec<Argv> {
     let mut plan = vec![
         argv(&["bash", "scripts/run-python-parity-governance-tests.sh"]),
-        tool(&["generate-parity-matrix", "--local-ref", "HEAD", "--upstream-branch", BRANCH, "--no-fetch"]),
-        tool(&["generate-workstream-status", "--upstream-ref", upstream_ref, "--no-fetch"]),
+        tool(&[
+            "generate-parity-matrix",
+            "--local-ref",
+            "HEAD",
+            "--upstream-branch",
+            BRANCH,
+            "--no-fetch",
+        ]),
+        tool(&[
+            "generate-workstream-status",
+            "--upstream-ref",
+            upstream_ref,
+            "--no-fetch",
+        ]),
         tool(&["generate-test-intent-mapping"]),
-        tool(&["validate-intentional-divergence", "--check", "--allow-warnings", "--upstream-ref", upstream_ref, "--no-fetch"]),
+        tool(&[
+            "validate-intentional-divergence",
+            "--check",
+            "--allow-warnings",
+            "--upstream-ref",
+            upstream_ref,
+            "--no-fetch",
+        ]),
         tool(&["generate-test-coverage-audit"]),
         tool(&["generate-test-coverage-audit", "--check"]),
         tool(&["generate-adapter-matrix"]),
-        tool(&["generate-shared-diff-backlog", "--local-ref", "HEAD", "--no-fetch", "--upstream-branch", BRANCH]),
-        tool(&["generate-upstream-patch-queue", "--local-ref", "HEAD", "--max-commits", "0", "--upstream-branch", BRANCH, "--no-fetch"]),
+        tool(&[
+            "generate-shared-diff-backlog",
+            "--local-ref",
+            "HEAD",
+            "--no-fetch",
+            "--upstream-branch",
+            BRANCH,
+        ]),
+        tool(&[
+            "generate-upstream-patch-queue",
+            "--local-ref",
+            "HEAD",
+            "--max-commits",
+            "0",
+            "--upstream-branch",
+            BRANCH,
+            "--no-fetch",
+        ]),
         tool(&["generate-global-parity-proof"]),
         tool(&["generate-release-readiness-summary", "--check"]),
         argv(&["cargo", "fmt", "--all", "--check"]),
         argv(&["bash", "scripts/clippy-warning-gate.sh", "--check"]),
-        argv(&["cargo", "test", "-p", "hermes-source-parity-tests", "--test", "rust_module_size_policy", "--", "--nocapture"]),
+        argv(&[
+            "cargo",
+            "test",
+            "-p",
+            "hermes-source-parity-tests",
+            "--test",
+            "rust_module_size_policy",
+            "--",
+            "--nocapture",
+        ]),
         argv(&["bash", "scripts/check-runtime-placeholders.sh"]),
     ];
     if nextest {
-        plan.push(argv(&["cargo", "nextest", "run", "--locked", "--workspace", "--no-fail-fast"]));
+        plan.push(argv(&[
+            "cargo",
+            "nextest",
+            "run",
+            "--locked",
+            "--workspace",
+            "--no-fail-fast",
+        ]));
         plan.push(argv(&["cargo", "test", "--workspace", "--locked", "--doc"]));
     } else {
         plan.push(argv(&["cargo", "test", "--workspace"]));
@@ -130,13 +191,49 @@ fn steps(upstream_ref: &str, nextest: bool) -> Vec<Argv> {
     plan.extend([
         tool(&["check-fork-carry"]),
         argv(&["cargo", "test", "-p", "hermes-parity-tests"]),
-        argv(&["cargo", "test", "-p", "hermes-source-parity-tests", "--test", "cli_command_contract"]),
-        argv(&["cargo", "test", "-p", "hermes-protocol-parity-tests", "--test", "protocol_differential_contracts"]),
-        tool(&["run-upstream-slash-parity-gate", "--upstream-ref", upstream_ref]),
-        tool(&["run-upstream-surface-coverage-gate", "--repo-root", ".", "--upstream-ref", upstream_ref, "--local-ref", "HEAD"]),
-        argv(&["cargo", "test", "-p", "hermes-source-parity-tests", "--test", "global_parity_governance"]),
+        argv(&[
+            "cargo",
+            "test",
+            "-p",
+            "hermes-source-parity-tests",
+            "--test",
+            "cli_command_contract",
+        ]),
+        argv(&[
+            "cargo",
+            "test",
+            "-p",
+            "hermes-protocol-parity-tests",
+            "--test",
+            "protocol_differential_contracts",
+        ]),
+        tool(&[
+            "run-upstream-slash-parity-gate",
+            "--upstream-ref",
+            upstream_ref,
+        ]),
+        tool(&[
+            "run-upstream-surface-coverage-gate",
+            "--repo-root",
+            ".",
+            "--upstream-ref",
+            upstream_ref,
+            "--local-ref",
+            "HEAD",
+        ]),
+        argv(&[
+            "cargo",
+            "test",
+            "-p",
+            "hermes-source-parity-tests",
+            "--test",
+            "global_parity_governance",
+        ]),
     ]);
-    for script in ["scripts/upstream_webhook_sync.py", "scripts/publish_automation_summary.py"] {
+    for script in [
+        "scripts/upstream_webhook_sync.py",
+        "scripts/publish_automation_summary.py",
+    ] {
         plan.push(argv(&["python3", "-m", "py_compile", script]));
     }
     plan
@@ -153,18 +250,44 @@ fn run_step(command: &[String], out: &mut dyn Write, runner: &mut Runner) -> i32
 fn execute(config: &Config, out: &mut dyn Write, runner: &mut Runner) -> i32 {
     let upstream_ref = config.upstream_ref();
     if config.skip_fetch {
-        let _ = writeln!(out, "[repo-ci] skipping upstream fetch; using {upstream_ref} as-is");
+        let _ = writeln!(
+            out,
+            "[repo-ci] skipping upstream fetch; using {upstream_ref} as-is"
+        );
     } else {
         let root = config.root.display().to_string();
-        let has_remote = runner(&argv(&["git", "-C", &root, "remote", "get-url", &config.remote]), true) == 0;
+        let has_remote = runner(
+            &argv(&["git", "-C", &root, "remote", "get-url", &config.remote]),
+            true,
+        ) == 0;
         if !has_remote {
-            let code = runner(&argv(&["git", "-C", &root, "remote", "add", &config.remote, &config.url]), false);
+            let code = runner(
+                &argv(&[
+                    "git",
+                    "-C",
+                    &root,
+                    "remote",
+                    "add",
+                    &config.remote,
+                    &config.url,
+                ]),
+                false,
+            );
             if code != 0 {
                 return code;
             }
         }
         let refspec = format!("+{}:refs/remotes/{upstream_ref}", config.revision);
-        let fetch = argv(&["git", "-C", &root, "fetch", "--no-tags", "--depth=1", &config.remote, &refspec]);
+        let fetch = argv(&[
+            "git",
+            "-C",
+            &root,
+            "fetch",
+            "--no-tags",
+            "--depth=1",
+            &config.remote,
+            &refspec,
+        ]);
         let code = run_step(&fetch, out, runner);
         if code != 0 {
             return code;
@@ -216,7 +339,12 @@ pub fn run(args: RepoCiArgs) -> Result<i32, String> {
         .canonicalize()
         .map_err(|error| format!("{}: {error}", root.display()))?;
     let get = |name: &str| std::env::var(name).ok();
-    let config = config(&root, args.skip_upstream_fetch, &get, &mut std::io::stderr())?;
+    let config = config(
+        &root,
+        args.skip_upstream_fetch,
+        &get,
+        &mut std::io::stderr(),
+    )?;
     let mut out = std::io::stdout();
     let code = execute(&config, &mut out, &mut |command, quiet| {
         let _ = std::io::stdout().flush();
@@ -239,7 +367,12 @@ mod tests {
         }
     }
 
-    fn drive(config: &Config, fail_on: Option<&str>, no_remote: bool, nextest: bool) -> (i32, Vec<String>, String) {
+    fn drive(
+        config: &Config,
+        fail_on: Option<&str>,
+        no_remote: bool,
+        nextest: bool,
+    ) -> (i32, Vec<String>, String) {
         let mut seen: Vec<String> = Vec::new();
         let mut out = Vec::new();
         let code = execute(config, &mut out, &mut |command, _quiet| {
@@ -269,10 +402,16 @@ mod tests {
             "git -C /repo fetch --no-tags --depth=1 upstream +abc123:refs/remotes/upstream/parity-reference"
         );
         assert_eq!(seen[2], "cargo nextest --version");
-        assert_eq!(seen[3], "bash scripts/run-python-parity-governance-tests.sh");
+        assert_eq!(
+            seen[3],
+            "bash scripts/run-python-parity-governance-tests.sh"
+        );
         assert!(seen.contains(&"cargo test --workspace --locked --doc".to_string()));
         assert!(!seen.contains(&"cargo test --workspace".to_string()));
-        assert_eq!(seen.last().unwrap(), "python3 -m py_compile scripts/publish_automation_summary.py");
+        assert_eq!(
+            seen.last().unwrap(),
+            "python3 -m py_compile scripts/publish_automation_summary.py"
+        );
         assert!(out.starts_with("\n[repo-ci] git -C /repo fetch"));
         assert!(out.ends_with("\n[repo-ci] PASS\n"));
     }
@@ -281,7 +420,10 @@ mod tests {
     fn adds_a_missing_remote_before_fetching() {
         let (code, seen, _) = drive(&cfg(false), None, true, true);
         assert_eq!(code, 0);
-        assert_eq!(seen[1], "git -C /repo remote add upstream https://example.invalid/up.git");
+        assert_eq!(
+            seen[1],
+            "git -C /repo remote add upstream https://example.invalid/up.git"
+        );
         assert!(seen[2].starts_with("git -C /repo fetch"));
     }
 
@@ -298,8 +440,10 @@ mod tests {
     fn skip_fetch_uses_the_existing_ref_and_plain_tests_without_nextest() {
         let (code, seen, out) = drive(&cfg(true), None, false, false);
         assert_eq!(code, 0);
-        assert!(out.starts_with("[repo-ci] skipping upstream fetch; using upstream/parity-reference as-is\n"));
-        assert!(seen.iter().all(|line| !line.contains("fetch")));
+        assert!(out.starts_with(
+            "[repo-ci] skipping upstream fetch; using upstream/parity-reference as-is\n"
+        ));
+        assert!(seen.iter().all(|line| !line.starts_with("git ")));
         assert!(seen.contains(&"cargo test --workspace".to_string()));
         assert!(!seen.iter().any(|line| line.contains("nextest run")));
     }
@@ -330,7 +474,10 @@ mod tests {
         let mut err = Vec::new();
         let none = |_: &str| None;
         let base = config(dir.path(), false, &none, &mut err).unwrap();
-        assert_eq!((base.revision.as_str(), base.remote.as_str()), ("abcd", "upstream"));
+        assert_eq!(
+            (base.revision.as_str(), base.remote.as_str()),
+            ("abcd", "upstream")
+        );
         assert_eq!(base.url, "https://github.com/NousResearch/hermes-agent.git");
         assert!(!base.skip_fetch && err.is_empty());
 
@@ -343,9 +490,18 @@ mod tests {
             _ => None,
         };
         let custom = config(dir.path(), false, &env, &mut err).unwrap();
-        assert_eq!((custom.revision.as_str(), custom.remote.as_str(), custom.url.as_str()), ("main", "upstream", "u"));
+        assert_eq!(
+            (
+                custom.revision.as_str(),
+                custom.remote.as_str(),
+                custom.url.as_str()
+            ),
+            ("main", "upstream", "u")
+        );
         assert!(custom.skip_fetch);
-        assert!(String::from_utf8(err).unwrap().contains("UPSTREAM_REF is ignored"));
+        assert!(String::from_utf8(err)
+            .unwrap()
+            .contains("UPSTREAM_REF is ignored"));
 
         let flag = config(dir.path(), true, &none, &mut Vec::new()).unwrap();
         assert!(flag.skip_fetch);
@@ -364,14 +520,23 @@ mod tests {
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
         assert_eq!(spawn(here, &argv(&[&cargo, "--version"]), true), 0);
         assert_eq!(spawn(here, &argv(&[&cargo, "--no-such-flag-xyz"]), true), 1);
-        assert_eq!(spawn(here, &argv(&["definitely-not-a-command-xyz"]), true), 127);
-        assert_eq!(spawn(here, &argv(&["definitely-not-a-command-xyz"]), false), 127);
+        assert_eq!(
+            spawn(here, &argv(&["definitely-not-a-command-xyz"]), true),
+            127
+        );
+        assert_eq!(
+            spawn(here, &argv(&["definitely-not-a-command-xyz"]), false),
+            127
+        );
     }
 
     #[cfg(unix)]
     #[test]
     fn a_signalled_step_reports_128_plus_the_signal() {
         let here = Path::new(env!("CARGO_MANIFEST_DIR"));
-        assert_eq!(spawn(here, &argv(&["sh", "-c", "kill -TERM $$"]), true), 143);
+        assert_eq!(
+            spawn(here, &argv(&["sh", "-c", "kill -TERM $$"]), true),
+            143
+        );
     }
 }
