@@ -610,7 +610,7 @@ pub fn process(
 
 /// `worker --recover`: settles each row a worker left `processing`. The
 /// caller holds the queue's lock, so no worker runs. When a row has a sync
-/// recorded and the report folder cannot be read, it changes nothing and
+/// recorded and the report folder cannot be opened, it changes nothing and
 /// fails, as it could not tell a sync that reached GitHub from one that did
 /// not. The sync's recorded process group, if still running, is ended
 /// first. A row whose sync wrote no report since the claim goes back to

@@ -323,8 +323,9 @@ once the cause is fixed. It:
    `.lock` added, and recovery takes it alone. The Python worker takes no
    lock, so stop it first.
 2. Refuses, changing no row and signalling no process, when a row has a
-   sync recorded and `<repo-root>/.sync-reports` cannot be read or does not
-   exist. The worker makes that folder before its first claim, so its
+   sync recorded and `<repo-root>/.sync-reports` cannot be opened or does
+   not exist (a folder that opens but fails part-way through being read
+   ends the row as in step 5). The worker makes that folder before its first claim, so its
    absence means `--repo-root` names another folder or the folder was
    removed. Give the checkout the worker ran in. If the folder was removed,
    recreating it empty makes every recorded sync count as having written
@@ -365,7 +366,12 @@ of their hooks short and exits 143 or 130.
 Limits: a process the sync started that left its process group (`setsid`)
 is not tracked. The checks after the sync (CLI and global parity drift,
 upkeep issues) are not tracked either, but a row whose sync got that far
-wrote a report and is never run again. A `--repo-root` naming another
+wrote a report and is never run again. Start times are compared to the
+second, and before each signal recovery reads again only whether the group
+still has members: a group that took the sync's id within that second, or
+between that read and the signal once the sync's group had ended, would be
+signalled. Either needs the system's process ids to come round to the same
+number in that time. A `--repo-root` naming another
 checkout that has its own `.sync-reports` is not detected. The worker
 itself, outside recovery, still retries a sync it killed at its timeout
 or could not wait for, even after that sync wrote its report, so such a

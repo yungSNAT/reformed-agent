@@ -431,10 +431,14 @@ pub fn leader_start(pid: u32) -> Result<String, String> {
 
 /// Ends the group that `pgid` led from `started`, if it runs: SIGTERM, then
 /// SIGKILL after [`STOP_GRACE`]. A group is taken as the sync's only when
-/// its leader runs with the start time recorded, so no other group is
-/// signalled. `Ok(Some(reason))`, with nothing signalled, when the group
-/// runs but that cannot be told: a leader with another start time (a later
-/// process that took the id, or a clock stepped since the record), or
+/// its leader runs with the start time recorded, to the second. Before each
+/// signal only whether the group still has members is read again, so
+/// another group is signalled only if it took the id within that second, or
+/// between that read and the signal once the sync's group had ended; either
+/// needs process ids to come round to the same number. `Ok(Some(reason))`,
+/// with nothing signalled, when the group runs but that cannot be told: a
+/// leader with another start time (a later process that took the id, or a
+/// clock stepped since the record), or
 /// members without their leader (the sync's, or a later group's once the
 /// sync's had ended). `Err` when it still runs after both signals.
 pub fn stop_group(pgid: u32, started: &str) -> Result<Option<String>, String> {
