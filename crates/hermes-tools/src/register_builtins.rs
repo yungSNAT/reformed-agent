@@ -501,21 +501,9 @@ pub fn register_builtin_tools_with_data_dir(
     // -- Session search ------------------------------------------------------
     {
         let db_path = data_dir.join("sessions.db");
-        let probe_at = std::time::Instant::now();
-        let opened = crate::backends::session_search::SqliteSessionSearchBackend::new(
+        if let Ok(backend) = crate::backends::session_search::SqliteSessionSearchBackend::new(
             &db_path.to_string_lossy(),
-        );
-        {
-            use std::io::Write;
-            let _ = writeln!(
-                std::io::stderr(),
-                "PROBE {:>8.3}s tools.session_search ok={} [{}]",
-                probe_at.elapsed().as_secs_f64(),
-                opened.is_ok(),
-                std::thread::current().name().unwrap_or("?")
-            );
-        }
-        if let Ok(backend) = opened {
+        ) {
             reg(
                 registry,
                 "session_search",

@@ -630,9 +630,7 @@ impl Chat {
         let cwd = std::env::current_dir()
             .map(|dir| dir.display().to_string())
             .unwrap_or_default();
-        let probe_at = std::time::Instant::now();
         let tools = tools::offered_by_toolset(self.gateway_tools(), &self.config);
-        probe("session_info", probe_at, &self.home);
         json!({"model": self.model().unwrap_or_default(), "tools": tools, "skills": {}, "cwd": cwd})
     }
 
@@ -1246,7 +1244,6 @@ impl Turn {
         let streamed = Arc::new(Mutex::new(Streamed::default()));
         let started = std::time::Instant::now();
         let asked = self.ask(text, images, session, &streamed).await;
-        probe("turn.ask", started, &self.chat.home);
         // A command approval granted before this turn began lapses with it.
         gateway_approval::end_turn(session.approval_key(), started);
         let payload = match asked {
@@ -1266,9 +1263,7 @@ impl Turn {
                 })
             }
         };
-        let probe_home = self.chat.home.clone();
         self.finish(session, payload).await;
-        probe("turn.finish", started, &probe_home);
     }
 
     /// Ends the turn with `payload`: records its outcome, then sends `message.complete`.
@@ -1424,12 +1419,9 @@ impl Turn {
         session: &Arc<LiveSession>,
         streamed: &Arc<Mutex<Streamed>>,
     ) -> Result<AgentResult, String> {
-        let probe_at = std::time::Instant::now();
         let (agent, offered, unfinished) = self.prepare(model, session).await?;
-        probe("turn.prepare", probe_at, &self.chat.home);
         let run = self.answer(&agent, messages, offered, session, streamed);
         let answered = interrupt::unless_stopped(session, &agent.interrupt, run).await;
-        probe("turn.agent", probe_at, &self.chat.home);
         unfinished.close(|payload| {
             self.emit(session, "tool.complete", payload, None);
         });
@@ -1445,7 +1437,6 @@ impl Turn {
         session: &Arc<LiveSession>,
     ) -> Result<(AgentLoop, Vec<ToolSchema>, tools::Unfinished), String> {
         let chat = &self.chat;
-        let probe_at = std::time::Instant::now();
         // The gateway's configuration, with a key changed since start-up.
         let config = chat.turn_config(model)?;
         let mut agent_config = hermes_app_runtime::build_agent_config(&config, model);
@@ -1459,12 +1450,9 @@ impl Turn {
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
-        probe("prepare.hydrated", probe_at, &chat.home);
         let provider = hermes_provider_runtime::build_provider(&config, model);
-        probe("prepare.provider", probe_at, &chat.home);
         let stop = InterruptController::new();
         let turn_tools = tools::for_turn(chat.gateway_tools(), &config, self, session, &stop);
-        probe("prepare.for_turn", probe_at, &chat.home);
         let tools = Arc::new(turn_tools.agent);
         let mut agent = AgentLoop::with_interrupt(agent_config, tools, provider, stop);
         agent.callbacks = Arc::new(turn_tools.callbacks);
@@ -1507,19 +1495,6 @@ fn without_blank_reply(messages: &mut Vec<Message>) {
     if blank {
         messages.pop();
     }
-}
-
-/// Timing probe for a hosted run (throwaway).
-pub(crate) fn probe(what: &str, since: std::time::Instant, home: &std::path::Path) {
-    use std::io::Write;
-    let thread = std::thread::current();
-    let _ = writeln!(
-        std::io::stderr(),
-        "PROBE {:>8.3}s {what} home={} [{}]",
-        since.elapsed().as_secs_f64(),
-        home.file_name().unwrap_or_default().to_string_lossy(),
-        thread.name().unwrap_or("?")
-    );
 }
 
 fn streamed_text(streamed: &Mutex<Streamed>) -> String {
