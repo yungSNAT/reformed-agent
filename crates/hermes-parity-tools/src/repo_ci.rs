@@ -339,12 +339,8 @@ pub fn run(args: RepoCiArgs) -> Result<i32, String> {
         .canonicalize()
         .map_err(|error| format!("{}: {error}", root.display()))?;
     let get = |name: &str| std::env::var(name).ok();
-    let config = config(
-        &root,
-        args.skip_upstream_fetch,
-        &get,
-        &mut std::io::stderr(),
-    )?;
+    let mut err = std::io::stderr();
+    let config = config(&root, args.skip_upstream_fetch, &get, &mut err)?;
     let mut out = std::io::stdout();
     let code = execute(&config, &mut out, &mut |command, quiet| {
         let _ = std::io::stdout().flush();
@@ -481,13 +477,18 @@ mod tests {
         assert_eq!(base.url, "https://github.com/NousResearch/hermes-agent.git");
         assert!(!base.skip_fetch && err.is_empty());
 
-        let env = |name: &str| match name {
-            "UPSTREAM_REVISION" => Some("main".to_string()),
-            "UPSTREAM_REMOTE" => Some(String::new()),
-            "UPSTREAM_URL" => Some("u".to_string()),
-            "SKIP_UPSTREAM_FETCH" => Some("true".to_string()),
-            "UPSTREAM_REF" => Some("x".to_string()),
-            _ => None,
+        let table = [
+            ("UPSTREAM_REVISION", "main"),
+            ("UPSTREAM_REMOTE", ""),
+            ("UPSTREAM_URL", "u"),
+            ("SKIP_UPSTREAM_FETCH", "true"),
+            ("UPSTREAM_REF", "x"),
+        ];
+        let env = |name: &str| {
+            table
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| (*value).to_string())
         };
         let custom = config(dir.path(), false, &env, &mut err).unwrap();
         assert_eq!(
