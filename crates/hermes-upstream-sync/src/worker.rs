@@ -16,6 +16,34 @@
 //! row whose sync finished keeps its own status, and the loop returns
 //! without claiming another row.
 //!
+//! Recovering a row left `processing`: as in the script, a worker ended by
+//! `SIGKILL`, a crash or a power loss, or whose write of the outcome fails,
+//! leaves its claimed row `processing`, and no worker claims it again. The
+//! sync may have pushed a branch and opened a PR or issue before that. With
+//! the `sqlite3` shell, and the queue file from `--sqlite-path`:
+//!
+//! 1. Stop every worker on that queue file; none may run during recovery.
+//! 2. List the rows: `SELECT id, delivery_id, after_sha, attempts,
+//!    updated_at FROM queue_events WHERE status='processing';`
+//! 3. For each row, look for what its sync published: a sync branch or PR
+//!    for its `after_sha` (`gh pr list --state all --search <after_sha>`)
+//!    or a report in `.sync-reports` written after `updated_at`.
+//! 4. If the sync published, end the row: `UPDATE queue_events SET
+//!    status='done', last_error='recovered by hand: published' WHERE
+//!    id=<id> AND status='processing';`. If not, run it again: `UPDATE
+//!    queue_events SET status='pending', last_error='recovered by hand:
+//!    rerun' WHERE id=<id> AND status='processing';`. The status guard
+//!    makes each statement change nothing once the row has another status,
+//!    so a row never gets a second outcome.
+//! 5. Start the worker.
+//!
+//! There is no lease: a `processing` row is never reclaimed by itself, as a
+//! worker cannot tell a dead claim from a sync still running (one attempt
+//! has no fixed bound once the checks run), and rerunning a sync that
+//! published opens a second branch and PR. Unattended use needs a lease
+//! with a heartbeat and a check for what the sync published; see the PR's
+//! known limits.
+//!
 //! Where the port differs from the script:
 //!
 //! - Where the script raised and stopped the worker with the row left

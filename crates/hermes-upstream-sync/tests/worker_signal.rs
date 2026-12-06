@@ -62,19 +62,29 @@ fn alive(pid: &str) -> bool {
         .success()
 }
 
-/// Starts the worker in `mode`, waits for `ready`, sends `signal` and
-/// gives the exit code, the row and the runs logged.
-fn stopped(mode: &str, signal: &str, ready: &str) -> (Option<i32>, (String, i64, String), String) {
-    let dir = tempfile::tempdir().unwrap();
-    let bin = dir.path().join("bin");
-    let root = dir.path().join("repo");
+type Stopped = (Option<i32>, (String, i64, String), String);
+
+/// [`stopped_in`] a new folder.
+fn stopped(mode: &str, signal: &str, ready: &str) -> Stopped {
+    stopped_in(tempfile::tempdir().unwrap().path(), mode, signal, ready)
+}
+
+/// Starts the worker in `dir` in `mode` (queuing one delivery the first
+/// time), waits for `ready`, sends `signal` and gives the exit code, the
+/// row and the runs logged. After `KILL` the test ends the grandchild.
+fn stopped_in(dir: &Path, mode: &str, signal: &str, ready: &str) -> Stopped {
+    let bin = dir.join("bin");
+    let root = dir.join("repo");
     fs::create_dir_all(&bin).unwrap();
     fs::create_dir_all(&root).unwrap();
     fs::write(bin.join("bash"), BASH).unwrap();
     fs::set_permissions(bin.join("bash"), fs::Permissions::from_mode(0o700)).unwrap();
     fs::write(bin.join("mode"), mode).unwrap();
-    let db = dir.path().join("q.db");
-    queue(&db);
+    let _ = fs::remove_file(bin.join("grandchild.pid"));
+    let db = dir.join("q.db");
+    if !db.exists() {
+        queue(&db);
+    }
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let mut worker = Command::new(BIN)
         .arg("worker")
@@ -127,6 +137,15 @@ fn stopped(mode: &str, signal: &str, ready: &str) -> (Option<i32>, (String, i64,
         std::thread::sleep(Duration::from_millis(20));
     };
     std::thread::sleep(Duration::from_millis(100));
+    if signal == "KILL" {
+        // Nothing the worker does survives SIGKILL: its children run on.
+        assert!(alive(grandchild));
+        Command::new("kill")
+            .args(["-KILL", grandchild])
+            .status()
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+    }
     assert!(!alive(grandchild), "the grandchild outlived the worker");
     let row = Connection::open(&db)
         .unwrap()
@@ -167,6 +186,42 @@ fn a_signal_after_a_finished_sync_keeps_its_status() {
     assert_eq!(status, Some(143));
     assert_eq!((row.as_str(), attempts), ("conflict", 1), "{error}");
     assert_eq!(runs, "sync\nhook\n");
+}
+
+/// The recovery `worker.rs` documents for a row left `processing`: put it
+/// back to run again. The status guard makes it a no-op once the row has
+/// any other status.
+const RERUN: &str = "UPDATE queue_events SET status='pending', last_error='recovered by hand: rerun' WHERE id=1 AND status='processing'";
+
+/// A worker killed with SIGKILL mid-sync leaves its row `processing`; the
+/// documented recovery runs it once more, and repeating the recovery after
+/// the row has ended changes nothing, so the row keeps one outcome.
+#[test]
+fn a_row_left_processing_by_a_kill_is_recovered_as_documented() {
+    let dir = tempfile::tempdir().unwrap();
+    let (status, (row, attempts, _), runs) = stopped_in(dir.path(), "hang", "KILL", "sync");
+    assert_eq!(status, None);
+    assert_eq!(
+        (row.as_str(), attempts, runs.as_str()),
+        ("processing", 1, "sync\n")
+    );
+    let db = dir.path().join("q.db");
+    assert_eq!(
+        Connection::open(&db).unwrap().execute(RERUN, []).unwrap(),
+        1
+    );
+    let (_, (row, attempts, _), runs) = stopped_in(dir.path(), "conflict", "TERM", "hook");
+    assert_eq!((row.as_str(), attempts), ("conflict", 2));
+    assert_eq!(runs, "sync\nsync\nhook\n");
+    assert_eq!(
+        Connection::open(&db).unwrap().execute(RERUN, []).unwrap(),
+        0
+    );
+    let ended: String = Connection::open(&db)
+        .unwrap()
+        .query_row("SELECT status FROM queue_events", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(ended, "conflict");
 }
 
 /// A worker that fails without a signal exits 1 with the reason.
