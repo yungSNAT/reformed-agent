@@ -248,6 +248,12 @@ fn move_one(
     staging: &Path,
 ) -> Result<Option<PathBuf>, (io::Error, Option<io::Error>)> {
     let (new, old) = (staging.join("new").join(rel), staging.join("old").join(rel));
+    // Only another key the disk treats as this name (case or Unicode forms) has put a file here;
+    // moving this one aside would overwrite that key's kept original.
+    if !*db && fs::symlink_metadata(&old).is_ok() {
+        let e = "another manifest path names the same file";
+        return Err((io::Error::new(io::ErrorKind::AlreadyExists, e), None));
+    }
     let made = dst
         .ancestors()
         .skip(1)
@@ -323,4 +329,36 @@ fn fault(step: &str, rel: &str) -> io::Result<()> {
     }
     let _ = (step, rel);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_whose_earlier_copy_is_already_kept_is_not_moved_aside() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (dst, staging) = (tmp.path().join("home/cron/a.json"), tmp.path().join("s"));
+        // As after a first key moved `cron/A.json` aside on a disk that ignores case.
+        for (path, text) in [
+            (&dst, "restored A"),
+            (&staging.join("old/cron/a.json"), "original"),
+            (&staging.join("new/cron/a.json"), "restored a"),
+        ] {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let item = (
+            "cron/a.json".to_string(),
+            PathBuf::new(),
+            dst.clone(),
+            false,
+        );
+        let (e, undo) = move_one(&item, &staging).unwrap_err();
+        assert_eq!(e.to_string(), "another manifest path names the same file");
+        assert!(undo.is_none());
+        let kept = fs::read_to_string(staging.join("old/cron/a.json")).unwrap();
+        assert_eq!(kept, "original");
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "restored A");
+    }
 }
