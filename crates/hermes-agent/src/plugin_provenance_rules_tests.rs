@@ -191,8 +191,8 @@ fn a_moved_plugin_stays_changed_and_its_old_folder_is_missing() {
         assert_eq!(found.state, PluginState::Changed, "{renamed}");
         assert_eq!(found.entry.unwrap().name, "notes");
         if renamed == "notes2" {
-            assert!(held_by_missing(&load(&home), &moved, "notes"));
-            // The manifest name, like the typed one, ignores ASCII case.
+            // The manifest name, like the typed one, ignores ASCII case (the
+            // command-line test covers the exact spelling).
             assert!(held_by_missing(&load(&home), &moved, "Notes"));
         }
         fs::rename(&moved, &notes).unwrap();
