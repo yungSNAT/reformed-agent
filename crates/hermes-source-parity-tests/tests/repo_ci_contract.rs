@@ -1,8 +1,23 @@
-//! The local CI runner (`scripts/run-repo-ci.sh`) mirrors the hosted
+//! The local CI runner (`run-repo-ci` in hermes-parity-tools) mirrors the hosted
 //! workflow's gates, and both compare against the pinned upstream revision.
 
 use std::fs;
 use std::path::PathBuf;
+
+const RUNNER: &str = "crates/hermes-parity-tools/src/repo_ci.rs";
+
+/// The runner builds each command from quoted pieces, so every piece of the CI command must appear there.
+fn assert_runner_has(source: &str, command: &str) {
+    let pieces = command
+        .strip_prefix("cargo run --locked -q -p hermes-parity-tools -- ")
+        .unwrap_or(command);
+    for piece in pieces.split_whitespace() {
+        assert!(
+            source.contains(&format!("\"{piece}\"")),
+            "run-repo-ci lacks {piece:?} of: {command}"
+        );
+    }
+}
 
 fn read(path: &str) -> String {
     let full = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -15,10 +30,10 @@ fn read(path: &str) -> String {
 
 #[test]
 fn repo_ci_runner_exists_and_declares_authority() {
-    let text = read("scripts/run-repo-ci.sh");
+    let text = read(RUNNER);
     assert!(text.contains("repository-local CI contract"));
     assert!(text.contains("hosted GitHub Actions are a convenience mirror"));
-    assert!(text.contains("+${UPSTREAM_REVISION}:refs/remotes/${UPSTREAM_REF}"));
+    assert!(text.contains("refs/remotes/"));
     assert!(text.contains("[repo-ci] PASS"));
 }
 
@@ -31,7 +46,7 @@ fn parity_gates_use_the_pinned_upstream_revision() {
         .chars()
         .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
 
-    let script = read("scripts/run-repo-ci.sh");
+    let script = read(RUNNER);
     let workflow = read(".github/workflows/ci.yml");
     assert!(script.contains("docs/parity/upstream-reference.txt"));
     assert!(workflow.contains("docs/parity/upstream-reference.txt"));
@@ -69,7 +84,7 @@ fn scheduled_audit_builds_proof_from_single_revision_pair_before_readiness() {
 
 #[test]
 fn repo_ci_runner_covers_workflow_test_job_gates() {
-    let script = read("scripts/run-repo-ci.sh");
+    let script = read(RUNNER);
     let workflow = read(".github/workflows/ci.yml");
     for command in [
         "bash scripts/run-python-parity-governance-tests.sh",
@@ -97,7 +112,7 @@ fn repo_ci_runner_covers_workflow_test_job_gates() {
         "cargo run --locked -q -p hermes-parity-tools -- run-upstream-surface-coverage-gate --repo-root . --upstream-ref",
     ] {
         assert!(workflow.contains(command), "ci.yml lacks: {command}");
-        assert!(script.contains(command), "run-repo-ci.sh lacks: {command}");
+        assert_runner_has(&script, command);
     }
 }
 
@@ -106,7 +121,7 @@ fn readme_names_repo_ci_as_gold_standard() {
     let text = read("README.md");
     assert!(text.contains("Repo-local CI is the authoritative gate"));
     assert!(text.contains("GitHub Actions are a hosted mirror"));
-    assert!(text.contains("bash scripts/run-repo-ci.sh"));
+    assert!(text.contains("-p hermes-parity-tools -- run-repo-ci"));
 }
 
 #[test]
