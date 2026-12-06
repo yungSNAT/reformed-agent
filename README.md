@@ -115,7 +115,7 @@ installing and keep it set when starting the CLI. Both v0.22.0 and the renamed
 release recognise it. The new release also accepts `REFORMED_AGENT_HOME`, and
 still honours the earlier `HERMES_AGENT_ULTRA_HOME`, when `HERMES_HOME` is unset.
 With no variable set, the default home is now `~/.reformed-agent`; whilst it holds
-no profile (no configuration, credentials, session database or `profiles`
+no profile (no `config.yaml`, `cli-config.yaml`, `gateway.json`, `state.db`, `auth.json`, `.env` or `profiles`
 folder) and the previous default `~/.hermes-agent-ultra` holds one, every command,
 `--profile` included, the desktop app, the desktop gateway, the HTTP server,
 the installers and the bundled Google helper scripts keep using the previous
