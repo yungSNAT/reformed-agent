@@ -1005,6 +1005,10 @@ mod tests {
         std::fs::write(home.path().join("elsewhere.yaml"), "name: odd\n").unwrap();
         std::os::unix::fs::symlink(home.path().join("elsewhere.yaml"), odd.join("plugin.yaml"))
             .unwrap();
+        // The parse warning too: a manifest that is not a map.
+        let bad = home.path().join("plugins").join("bad\nINJECTED");
+        std::fs::create_dir_all(&bad).unwrap();
+        std::fs::write(bad.join("plugin.yaml"), "\"bad\\u202e\\nname\"\n").unwrap();
         let log = home.path().join("warnings.log");
         let subscriber = tracing_subscriber::fmt()
             .without_time()
@@ -1021,6 +1025,13 @@ mod tests {
             "{warnings:?}"
         );
         assert!(!warnings.contains("odd\nINJECTED"), "{warnings:?}");
+        assert!(
+            warnings.contains("Failed to parse plugin.yaml at ")
+                && warnings.contains("bad\\nINJECTED/plugin.yaml: invalid type: string"),
+            "{warnings:?}"
+        );
+        assert!(!warnings.contains("bad\nINJECTED"), "{warnings:?}");
+        assert!(!warnings.contains('\u{202e}'), "{warnings:?}");
     }
 
     #[test]

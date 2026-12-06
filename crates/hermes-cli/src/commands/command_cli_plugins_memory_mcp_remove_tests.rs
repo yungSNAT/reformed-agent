@@ -22,7 +22,7 @@ fn removing_a_missing_plugin_keeps_an_installed_one_of_that_name() {
 }
 
 async fn exercise_remove_gone(root: &Path, home: &Path) {
-    use hermes_agent::plugin_provenance::{load, record};
+    use hermes_agent::plugin_provenance::{check, load, record, PluginState};
     let make = |dir: &Path| {
         fs::create_dir_all(dir).unwrap();
         fs::write(dir.join("plugin.yaml"), "name: notes\nversion: '1'\ndescription: d\n").unwrap();
@@ -56,6 +56,25 @@ async fn exercise_remove_gone(root: &Path, home: &Path) {
     assert!(load(home).unwrap().plugins.is_empty());
     plugins("verify", None).await.unwrap();
 
+    // A recorded plugin altered and renamed beside itself stays `changed`:
+    // `remove` drops no record and removes no folder until it is reviewed
+    // and recorded, which drops the gone entry beside it.
+    make(&installed);
+    let renamed = home.join("plugins").join("notes2");
+    fs::rename(&installed, &renamed).unwrap();
+    fs::write(renamed.join("extra.txt"), "altered").unwrap();
+    assert_config_error(plugins("remove", Some("notes")).await, "no record of its own");
+    assert!(renamed.join("extra.txt").exists());
+    assert_eq!(load(home).unwrap().plugins.len(), 1);
+    assert_eq!(check(&load(home), &renamed, "notes").state, PluginState::Changed);
+    assert_config_error(plugins("verify", None).await, "1 plugin(s) changed or not checkable and 1 missing");
+    plugins("record", Some("notes")).await.unwrap();
+    assert_eq!(check(&load(home), &renamed, "notes").state, PluginState::Verified);
+    assert_eq!(load(home).unwrap().plugins.len(), 1);
+    plugins("remove", Some("notes")).await.unwrap();
+    assert!(!renamed.exists());
+    assert!(load(home).unwrap().plugins.is_empty());
+
     // An entry whose folder cannot be probed is kept, and nothing is removed.
     #[cfg(unix)]
     {
@@ -86,5 +105,30 @@ async fn exercise_remove_gone(root: &Path, home: &Path) {
         assert_io_error(failed, "Failed to remove plugin");
         assert_eq!(load(home).unwrap().plugins.len(), 2);
         assert!(plugins("verify", None).await.is_err());
+
+        // A run whose record pass cannot write ends with the error and
+        // removes no folder, as `verify`'s advice says. The lock file is
+        // there already, so only the write fails.
+        make(&installed);
+        fs::remove_dir_all(root.join("locked")).unwrap();
+        mode(home, 0o555);
+        let failed = plugins("remove", Some("notes")).await;
+        mode(home, 0o755);
+        assert_io_error(failed, "was not removed, as the provenance record could not be changed");
+        assert!(installed.join("plugin.yaml").exists());
+        assert!(installed.join("stuck").join("file").exists());
+        assert_eq!(load(home).unwrap().plugins.len(), 2);
+
+        // A record write that fails after the folder is removed leaves its
+        // entry, which `verify` then reports missing.
+        plugins("remove", Some("notes")).await.unwrap();
+        assert_eq!(load(home).unwrap().plugins.len(), 1);
+        mode(home, 0o555);
+        let removed = plugins("remove", Some("notes")).await;
+        mode(home, 0o755);
+        removed.unwrap();
+        assert!(!installed.exists());
+        assert_eq!(load(home).unwrap().plugins.len(), 1);
+        assert_config_error(plugins("verify", None).await, "1 missing");
     }
 }

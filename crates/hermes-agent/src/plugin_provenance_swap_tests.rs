@@ -39,6 +39,17 @@ fn a_failed_roll_back_says_where_the_old_copy_is() {
             "{error}"
         );
         assert_eq!(fs::read_to_string(old.join("mine.txt")).unwrap(), "mine\n");
+        // What is left fails `verify`: the fresh tree against the old entry
+        // after move 3, no plugin folder after move 4.
+        if failing == 3 {
+            assert!(!fresh.exists());
+            assert_eq!(
+                check(&load(&home), &notes, "notes").state,
+                PluginState::Changed
+            );
+        } else {
+            assert!(!notes.exists());
+        }
     }
 }
 
