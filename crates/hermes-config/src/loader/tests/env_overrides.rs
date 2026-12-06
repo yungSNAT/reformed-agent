@@ -714,3 +714,27 @@ fn dotenv_files_never_set_or_change_the_recorded_plugins_switch() {
         std::env::remove_var("Hermes_Require_Recorded_Plugins");
     }
 }
+
+#[test]
+fn load_config_keeping_env_reads_the_home_without_loading_its_env_file() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let home = tempfile::tempdir().expect("home tempdir");
+    std::fs::write(home.path().join(".env"), "KEEPING_ENV_TEST_KEY=from-file\n").expect("env");
+    std::fs::write(home.path().join("config.yaml"), "model:\n  default: kept-model\n")
+        .expect("config");
+    set_test_env("KEEPING_ENV_TEST_KEY", "from-host");
+
+    let config = load_config_keeping_env(Some(home.path().to_str().unwrap())).expect("config");
+    assert_eq!(config.model.as_deref(), Some("kept-model"));
+    assert_eq!(
+        std::env::var("KEEPING_ENV_TEST_KEY").as_deref(),
+        Ok("from-host")
+    );
+    // `load_config` still loads it, the home's file overriding the shell's value.
+    load_config(Some(home.path().to_str().unwrap())).expect("config");
+    assert_eq!(
+        std::env::var("KEEPING_ENV_TEST_KEY").as_deref(),
+        Ok("from-file")
+    );
+    remove_test_env("KEEPING_ENV_TEST_KEY");
+}
