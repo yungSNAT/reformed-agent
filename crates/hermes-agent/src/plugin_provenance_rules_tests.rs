@@ -235,6 +235,26 @@ fn a_moved_plugin_stays_changed_and_its_old_folder_is_missing() {
     assert!(!fresh.exists());
 }
 
+// Only 'not found' shows a recorded folder is gone: one that cannot be
+// probed keeps its record.
+#[cfg(unix)]
+#[test]
+fn forget_keeps_a_plugin_whose_folder_cannot_be_probed() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let root = tmp.path().join("plugins");
+    let notes = plugin(&root, "notes", &[("plugin.yaml", b"name: notes\n")]);
+    record(&home, &notes, "notes", None, None, None, false).unwrap();
+    let mode = |bits| fs::set_permissions(&root, fs::Permissions::from_mode(bits)).unwrap();
+    mode(0o000);
+    let unprobed = fs::symlink_metadata(&notes).is_err();
+    let result = forget(&home, "notes", None);
+    mode(0o755);
+    assert!(result.is_ok());
+    assert_eq!(load(&home).unwrap().plugins.len(), 1, "probe failed: {unprobed}");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_linked_spelling_of_the_hermes_home_finds_the_same_entry() {

@@ -992,6 +992,32 @@ mod tests {
         assert_eq!(entries[0].1, path.join("valid"));
     }
 
+    // The error beside a path is escaped too, so a folder name cannot start
+    // a log line of its own.
+    #[cfg(unix)]
+    #[test]
+    fn plugin_discovery_warnings_escape_the_error_text() {
+        let home = tempfile::tempdir().unwrap();
+        let odd = home.path().join("plugins").join("odd\nINJECTED");
+        std::fs::create_dir_all(&odd).unwrap();
+        std::fs::write(home.path().join("elsewhere.yaml"), "name: odd\n").unwrap();
+        std::os::unix::fs::symlink(home.path().join("elsewhere.yaml"), odd.join("plugin.yaml"))
+            .unwrap();
+        let log = home.path().join("warnings.log");
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_ansi(false)
+            .with_target(false)
+            .with_writer(std::sync::Mutex::new(std::fs::File::create(&log).unwrap()))
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            PluginManager::discover_plugins(home.path())
+        });
+        let warnings = std::fs::read_to_string(&log).unwrap();
+        assert!(warnings.contains("odd\\nINJECTED/plugin.yaml is a link"), "{warnings:?}");
+        assert!(!warnings.contains("odd\nINJECTED"), "{warnings:?}");
+    }
+
     #[test]
     fn plugin_discovery_refuses_changed_plugins_and_marks_the_rest() {
         let home = tempfile::tempdir().unwrap();

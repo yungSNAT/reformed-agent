@@ -136,6 +136,7 @@ async fn isolated_worker() {
         "plugins-refs" => exercise_refs(&root, &home).await,
         #[cfg(unix)]
         "plugins-hostile" => exercise_hostile(&root, &home).await,
+        "plugins-remove-gone" => exercise_remove_gone(&root, &home).await,
         other => panic!("unexpected coverage case: {other}"),
     }
     assert_eq!(env::current_dir().unwrap(), root);
@@ -359,3 +360,4 @@ async fn exercise_memory_state(home: &Path) {
 
 include!("command_cli_plugins_memory_mcp_part2_coverage_gen.rs");
 include!("command_cli_plugins_memory_mcp_provenance_tests.rs");
+include!("command_cli_plugins_memory_mcp_remove_tests.rs");

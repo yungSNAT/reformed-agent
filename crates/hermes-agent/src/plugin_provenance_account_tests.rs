@@ -71,6 +71,29 @@ fn a_project_plugin_whose_hermes_folder_is_removed_is_missing() {
     );
 }
 
+// Where a folder cannot be resolved, the record holds it as spelt; a plugin
+// recorded so in a scanned plugins folder is still that folder's.
+#[test]
+fn a_plugin_recorded_as_spelt_in_a_scanned_folder_is_not_another_projects() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home");
+    let root = tmp.path().join("project").join(".hermes").join("plugins");
+    let notes = plugin(&root, "notes", &[("plugin.yaml", b"name: notes\n")]);
+    record(&home, &notes, "notes", None, None, None, false).unwrap();
+    let spelt = lexical(&notes).to_string_lossy().into_owned();
+    change_record(&home, |record| {
+        let entry = record.plugins.pop_first().unwrap().1;
+        record.plugins.insert(spelt, entry);
+        true
+    })
+    .unwrap();
+    fs::remove_file(notes.join("plugin.yaml")).unwrap();
+    assert_eq!(
+        accounted(&home, &[root]),
+        [("notes".to_string(), Accounted::NotListed)]
+    );
+}
+
 #[test]
 fn a_recorded_plugins_folder_replaced_by_a_link_leaves_its_plugins_not_listed() {
     let tmp = tempfile::tempdir().unwrap();
