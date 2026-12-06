@@ -123,6 +123,7 @@ fn assert_xai_image_config(home: &Path) {
     resolution: 2K
     base_url: https://edit.fixture.invalid/v1/
     storage:
+      enabled: true
       public_url: "no"
       expires_after: 3600
 "#;
@@ -148,7 +149,6 @@ fn assert_xai_image_config(home: &Path) {
             enabled: true,
             public_url: false,
             expires_after: Ok(Some(3600)),
-            notice_marker: home.join("state").join("image_gen_xai_storage_notice_seen"),
         }
     );
     assert_eq!(

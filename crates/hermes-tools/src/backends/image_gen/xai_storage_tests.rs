@@ -4,13 +4,13 @@ use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 fn storage_from(yaml: &str) -> XaiImagineStorage {
     let image_gen: serde_yaml::Value = serde_yaml::from_str(yaml).unwrap();
-    XaiImagineStorage::from_image_gen_config(Some(&image_gen), Path::new("fixture-home"))
+    XaiImagineStorage::from_image_gen_config(Some(&image_gen))
 }
 
 #[test]
 fn xai_storage_settings_coerce_values_as_upstream_does() {
     // Unlike upstream, storage and public links are off unless asked for.
-    let defaults = XaiImagineStorage::from_image_gen_config(None, Path::new("fixture-home"));
+    let defaults = XaiImagineStorage::from_image_gen_config(None);
     assert!(!defaults.enabled && !defaults.public_url);
     assert_eq!(defaults.expires_after, Ok(None));
     for yaml in ["xai: 3", "xai: {storage: [1]}", "provider: xai", "{}"] {
@@ -41,7 +41,10 @@ fn xai_storage_settings_coerce_values_as_upstream_does() {
     for (yaml, expected) in [
         ("xai: {storage: {public_url: true}}", (true, true)),
         ("xai: {storage: {enabled: true}}", (true, false)),
-        ("xai: {storage: {enabled: false, public_url: true}}", (false, true)),
+        (
+            "xai: {storage: {enabled: false, public_url: true}}",
+            (false, true),
+        ),
     ] {
         let storage = storage_from(yaml);
         assert_eq!((storage.enabled, storage.public_url), expected, "{yaml}");
@@ -91,7 +94,11 @@ fn xai_storage_settings_coerce_values_as_upstream_does() {
 #[test]
 fn xai_storage_request_options_follow_the_settings() {
     for yaml in ["{}", "xai: {storage: {enabled: false, public_url: true}}"] {
-        assert_eq!(storage_from(yaml).request_options().unwrap(), None, "{yaml}");
+        assert_eq!(
+            storage_from(yaml).request_options().unwrap(),
+            None,
+            "{yaml}"
+        );
     }
 
     let public = storage_from("xai: {storage: {public_url: true}}")

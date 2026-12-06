@@ -1,8 +1,9 @@
-// xAI Imagine storage: the `storage_options` request field and the one-time
+// xAI Imagine storage: the `storage_options` request field and the storage
 // notice, from `image_gen.xai.storage` in config.yaml (upstream
 // `plugins/image_gen/xai/storage.py`).
 
 const XAI_STORAGE_SAFE_EXPIRES_AFTER_SECS: u64 = 2 * 24 * 60 * 60;
+/// xAI's documented minimum for `storage_options.expires_after` (1 hour).
 const XAI_STORAGE_MIN_EXPIRES_AFTER_SECS: u64 = 60 * 60;
 const XAI_STORAGE_MAX_EXPIRES_AFTER_SECS: u64 = 30 * 24 * 60 * 60;
 const XAI_STORAGE_FILE_OUTPUT_KEYS: [&str; 5] = [
@@ -13,8 +14,11 @@ const XAI_STORAGE_FILE_OUTPUT_KEYS: [&str; 5] = [
     "storage_error",
 ];
 
-/// Whether xAI keeps generated images and serves them at a reusable public
-/// URL. On by default, so images outlive xAI's short-lived download links.
+/// Whether xAI keeps generated images and serves them at a public URL. Off
+/// by default, unlike upstream: with no settings the request carries no
+/// `storage_options`, so xAI keeps nothing at our request and makes no public
+/// link. `public_url: true` turns storage on with a public link;
+/// `enabled: true` alone stores privately.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct XaiImagineStorage {
     enabled: bool,
@@ -22,26 +26,26 @@ pub struct XaiImagineStorage {
     /// Seconds; `None` keeps the file with no automatic expiry. An error is a
     /// setting xAI would refuse, reported on the call.
     expires_after: Result<Option<u64>, String>,
-    notice_marker: PathBuf,
 }
 
 impl XaiImagineStorage {
-    fn from_image_gen_config(image_gen: Option<&serde_yaml::Value>, home: &Path) -> Self {
+    fn from_image_gen_config(image_gen: Option<&serde_yaml::Value>) -> Self {
         let storage = image_gen
             .and_then(|section| yaml_get(section, "xai"))
             .and_then(|xai| yaml_get(xai, "storage"));
         let field = |key| storage.and_then(|storage| yaml_get(storage, key));
+        let public_url = yaml_flag(field("public_url"), false);
         Self {
-            enabled: yaml_flag(field("enabled"), true),
-            public_url: yaml_flag(field("public_url"), true),
+            enabled: yaml_flag(field("enabled"), public_url),
+            public_url,
             expires_after: match xai_storage_expires_after(field("expires_after")) {
                 Some(seconds) if seconds < XAI_STORAGE_MIN_EXPIRES_AFTER_SECS => Err(format!(
                     "image_gen.xai.storage.expires_after is {seconds} seconds; xAI needs at \
-                     least 3600 seconds (1 hour). Set 3600 or more, or remove it for no expiry."
+                     least {XAI_STORAGE_MIN_EXPIRES_AFTER_SECS} seconds (1 hour). Set \
+                     {XAI_STORAGE_MIN_EXPIRES_AFTER_SECS} or more, or remove it for no expiry."
                 )),
                 seconds => Ok(seconds),
             },
-            notice_marker: home.join("state").join("image_gen_xai_storage_notice_seen"),
         }
     }
 
@@ -66,44 +70,40 @@ impl XaiImagineStorage {
         Ok(Some(options))
     }
 
+    /// What xAI keeps under the settings in force, returned with every image
+    /// stored; `None` when storage is off.
     fn notice_text(&self) -> Option<String> {
         if !self.enabled {
             return None;
         }
-        let kept = if self.public_url {
-            "and gives it a public link that anyone with the link can open"
-        } else {
-            "(no public link)"
-        };
         let retention = match self.expires_after {
             Ok(Some(seconds)) => {
                 let days = seconds as f64 / 86_400.0;
                 let plural = if days == 1.0 { "" } else { "s" };
-                format!("for about {} day{plural}", short_number(days))
+                format!("Kept for about {} day{plural}.", short_number(days))
             }
-            _ => "with no expiry".to_string(),
+            _ => format!(
+                "Kept with no expiry; set `image_gen.xai.storage.expires_after` \
+                 ({XAI_STORAGE_MIN_EXPIRES_AFTER_SECS} seconds or more) to make it expire."
+            ),
+        };
+        let (kept, billed, no_link) = if self.public_url {
+            (
+                "and gives it a public link that anyone with the link can open",
+                "stored files and public links",
+                "`image_gen.xai.storage.public_url: false` for no public link, or ",
+            )
+        } else {
+            (
+                "in your xAI file storage, with no public link",
+                "stored files",
+                "",
+            )
         };
         Some(format!(
-            "xAI Imagine storage is on: xAI keeps each generated image {kept}, {retention}. \
-             xAI may bill for stored files and public links. Set \
-             `image_gen.xai.storage.expires_after` (3600 seconds or more) to make stored \
-             images expire, or turn storage off with `image_gen.xai.storage.enabled: false`."
+            "xAI keeps this image {kept}. {retention} xAI may bill for {billed}. Set \
+             {no_link}`image_gen.xai.storage.enabled: false` to stop storing images."
         ))
-    }
-
-    /// The notice the first time storage is used in this home, after which a
-    /// marker file suppresses it. If the marker cannot be written the notice
-    /// shows again next time, as upstream's does.
-    fn take_notice(&self) -> Option<String> {
-        let notice = self.notice_text()?;
-        if self.notice_marker.exists() {
-            return None;
-        }
-        if let Some(dir) = self.notice_marker.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let _ = std::fs::write(&self.notice_marker, format!("{}\n", jiff::Timestamp::now()));
-        Some(notice)
     }
 }
 

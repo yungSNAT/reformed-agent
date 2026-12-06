@@ -573,8 +573,7 @@ impl ImageGenBackend for XaiImageGenBackend {
             response["usage"] = usage.clone();
         }
         response["storage_enabled"] = json!(self.config.storage.enabled);
-        // Only a request that succeeded uses up the one-time notice.
-        if let Some(notice) = self.config.storage.take_notice() {
+        if let Some(notice) = self.config.storage.notice_text() {
             response["storage_notice"] = json!(notice);
         }
         if let Some(file_output) = first.get("file_output") {
