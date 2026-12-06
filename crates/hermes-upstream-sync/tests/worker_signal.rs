@@ -168,3 +168,23 @@ fn a_signal_after_a_finished_sync_keeps_its_status() {
     assert_eq!((row.as_str(), attempts), ("conflict", 1), "{error}");
     assert_eq!(runs, "sync\nhook\n");
 }
+
+/// A worker that fails without a signal exits 1 with the reason.
+#[test]
+fn a_worker_that_cannot_start_its_loop_exits_1() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("not-a-folder");
+    fs::write(&root, "").unwrap();
+    let out = Command::new(BIN)
+        .arg("worker")
+        .arg("--repo-root")
+        .arg(&root)
+        .arg("--sqlite-path")
+        .arg(dir.path().join("q.db"))
+        .env_remove("UPSTREAM_SYNC_BACKEND")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("could not create"), "{stderr}");
+}

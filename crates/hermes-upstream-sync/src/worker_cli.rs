@@ -319,7 +319,8 @@ pub fn config(args: &WorkerArgs, assist_env: Option<String>) -> WorkerConfig {
 }
 
 /// Sets `stop` and records the signal's number on the first SIGTERM or
-/// SIGINT; later ones are ignored, as the stop is already bounded.
+/// SIGINT. Tokio keeps its handlers installed for the life of the process,
+/// so a later signal is ignored; the stop is already bounded.
 #[cfg(unix)]
 fn watch_signals(
     stop: Arc<std::sync::atomic::AtomicBool>,
@@ -348,7 +349,6 @@ fn watch_signals(
             caught.store(number, Ordering::SeqCst);
             stop.store(true, Ordering::SeqCst);
             log(Level::Warning, &format!("{name} received: stopping"));
-            std::future::pending::<()>().await;
         });
     });
     Ok(())
