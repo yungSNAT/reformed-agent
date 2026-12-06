@@ -1,5 +1,5 @@
 use super::xai_storage_tests::{
-    expiry_refusal, is_storage_filename, retention_unset, storage_from,
+    expiry_refusal, is_storage_filename, retention_unset, storage_from, storage_refusal,
 };
 use super::*;
 use wiremock::matchers::{header, method, path};
@@ -293,6 +293,13 @@ async fn xai_storage_unclear_settings_send_nothing() {
             "{yaml}: {message}"
         );
     }
+    let backend = storage_backend(&server, home.path(), "xai: {storage: true}");
+    let message = backend
+        .generate(prompt_request("Fixture"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains(&storage_refusal()), "{message}");
     assert!(server.received_requests().await.unwrap().is_empty());
 }
 
@@ -347,4 +354,160 @@ async fn xai_storage_notice_is_logged_before_the_request_is_sent() {
         assert_eq!(log.matches(notice).count(), sent_before + 1, "{log}");
     }
     server.verify().await;
+}
+
+const LAYERS_FIXTURE_HOME: &str = "HERMES_XAI_STORAGE_LAYERS_FIXTURE_HOME";
+
+/// Runs `test` again in a child process whose config.yaml asks for a public
+/// link with no expiry, under the managed config `managed` (no managed scope
+/// when `None`) and, when `ignore_user` is set, `--ignore-user-config`.
+async fn in_layered_child(test: &str, managed: Option<&str>, ignore_user: bool) {
+    let fixture = tempfile::tempdir().unwrap();
+    let home = fixture.path().canonicalize().unwrap();
+    std::fs::write(
+        home.join("config.yaml"),
+        "image_gen:\n  xai:\n    storage: {enabled: true, public_url: true, expires_after: never}\n",
+    )
+    .unwrap();
+    let managed_dir = home.join("managed");
+    if let Some(managed) = managed {
+        std::fs::create_dir(&managed_dir).unwrap();
+        std::fs::write(managed_dir.join("config.yaml"), managed).unwrap();
+    }
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
+    child
+        .args(["--exact", &format!("{module}::{test}")])
+        .kill_on_drop(true)
+        .env_clear()
+        .current_dir(&home)
+        .env(LAYERS_FIXTURE_HOME, &home)
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("HERMES_HOME", &home);
+    if managed.is_some() {
+        child.env("HERMES_MANAGED_DIR", managed_dir);
+    }
+    if ignore_user {
+        child.env("HERMES_IGNORE_USER_CONFIG", "1");
+    }
+    // Joining leaves an absolute path as it is and anchors a relative
+    // coverage profile path to this process's working folder.
+    for key in ["SystemRoot", "LLVM_PROFILE_FILE"] {
+        if let Some(value) = std::env::var_os(key) {
+            child.env(key, std::env::current_dir().unwrap().join(value));
+        }
+    }
+    let output = tokio::time::timeout(Duration::from_secs(15), child.output())
+        .await
+        .expect("storage layers fixture exits")
+        .expect("launch storage layers fixture");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed;"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// In the child: the backend as tool registration builds it, sending to
+/// `server`.
+fn layered_backend(server: &MockServer) -> XaiImageGenBackend {
+    let mut config = XaiImageGenConfig::new(Some("local-image-fixture".into()), "env");
+    config.base_url = format!("{}/v1", server.uri());
+    let mut backend = XaiImageGenBackend::new(config);
+    backend.client = Client::builder().no_proxy().build().unwrap();
+    backend
+}
+
+/// In the child: the `storage_options` of one image request.
+async fn storage_options_sent() -> Value {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{"file_output": {"public_url": "https://images.fixture.invalid/a.png"}}]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    layered_backend(&server)
+        .generate(prompt_request("Fixture"))
+        .await
+        .unwrap();
+    storage_options(&server.received_requests().await.unwrap()[0])
+}
+
+/// `--ignore-user-config` keeps the ignored file's storage settings out of
+/// the request.
+#[tokio::test]
+async fn xai_storage_ignored_user_config_sends_no_storage_options() {
+    if std::env::var_os(LAYERS_FIXTURE_HOME).is_some() {
+        assert_eq!(storage_options_sent().await, Value::Null);
+        return;
+    }
+    in_layered_child(
+        "xai_storage_ignored_user_config_sends_no_storage_options",
+        None,
+        true,
+    )
+    .await;
+}
+
+/// A managed `enabled: false` wins over the user's `enabled: true`.
+#[tokio::test]
+async fn xai_storage_managed_off_wins_over_the_user_config() {
+    if std::env::var_os(LAYERS_FIXTURE_HOME).is_some() {
+        assert_eq!(storage_options_sent().await, Value::Null);
+        return;
+    }
+    in_layered_child(
+        "xai_storage_managed_off_wins_over_the_user_config",
+        Some("image_gen:\n  xai:\n    storage:\n      enabled: false\n"),
+        false,
+    )
+    .await;
+}
+
+/// A managed `public_url: false` wins: the image is stored with no public link.
+#[tokio::test]
+async fn xai_storage_managed_no_public_link_wins_over_the_user_config() {
+    if std::env::var_os(LAYERS_FIXTURE_HOME).is_some() {
+        let options = storage_options_sent().await;
+        assert_eq!(options["public_url"], false, "{options}");
+        assert!(is_storage_filename(&options["filename"]), "{options}");
+        return;
+    }
+    in_layered_child(
+        "xai_storage_managed_no_public_link_wins_over_the_user_config",
+        Some("image_gen:\n  xai:\n    storage:\n      public_url: false\n"),
+        false,
+    )
+    .await;
+}
+
+/// A managed config that cannot be read may hold an 'off', so the user's
+/// storage settings do not stand alone: every call is refused unsent.
+#[tokio::test]
+async fn xai_storage_unreadable_managed_config_sends_nothing() {
+    if std::env::var_os(LAYERS_FIXTURE_HOME).is_some() {
+        let server = MockServer::start().await;
+        let message = layered_backend(&server)
+            .generate(prompt_request("Fixture"))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            message.contains("image_gen.xai.storage cannot be read: Invalid YAML in ")
+                && message.ends_with("Nothing was sent."),
+            "{message}"
+        );
+        assert!(server.received_requests().await.unwrap().is_empty());
+        return;
+    }
+    in_layered_child(
+        "xai_storage_unreadable_managed_config_sends_nothing",
+        Some("image_gen: [\n"),
+        false,
+    )
+    .await;
 }

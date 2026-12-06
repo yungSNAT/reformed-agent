@@ -27,7 +27,7 @@ fn xai_storage_is_off_without_settings() {
     for yaml in [
         "{}",
         "xai: 3",
-        "xai: {storage: [1]}",
+        "xai: {storage: ~}",
         "provider: xai",
         "xai: {storage: {enabled: ~, public_url: null}}",
         "xai: {storage: {enabled: false, public_url: true}}",
@@ -44,6 +44,20 @@ fn xai_storage_is_off_without_settings() {
         plan_from("xai: {storage: {enabled: true, expires_after: 3600}}"),
         stored(false, Some(3600))
     );
+}
+
+/// A `storage` that is present but not a mapping is unclear, so refused.
+#[test]
+fn xai_storage_that_is_not_a_mapping_is_refused() {
+    for yaml in [
+        "xai: {storage: true}",
+        "xai: {storage: on}",
+        "xai: {storage: [1]}",
+        "xai: {storage: 3600}",
+        "xai: {storage: ''}",
+    ] {
+        assert_eq!(plan_from(yaml), Err(storage_refusal()), "{yaml}");
+    }
 }
 
 /// `enabled` and `public_url` take a YAML boolean or one of the words for
@@ -224,6 +238,12 @@ pub(super) fn retention_unset() -> String {
     "image_gen.xai.storage.expires_after must be set when storage is on: a number of seconds \
      from 3600 (1 hour) to 2592000 (30 days), or `never` to keep images with no expiry. \
      Nothing was sent."
+        .to_string()
+}
+
+pub(super) fn storage_refusal() -> String {
+    "image_gen.xai.storage must be a mapping of enabled, public_url and expires_after, or left \
+     out. Nothing was sent."
         .to_string()
 }
 
