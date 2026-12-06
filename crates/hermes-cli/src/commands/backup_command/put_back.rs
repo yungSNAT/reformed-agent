@@ -60,11 +60,9 @@ pub(super) fn restore(home: &Path, id: &str) -> Result<String, String> {
             .map(|c| c.to_string_lossy())
             .collect::<Vec<_>>()
             .join("/");
-        let folded = dst.to_string_lossy();
-        let folded = match cfg!(any(windows, target_os = "macos")) {
-            true => folded.to_lowercase(),
-            false => folded.into_owned(),
-        };
+        let folded = dst.to_string_lossy().into_owned();
+        #[cfg(any(windows, target_os = "macos"))]
+        let folded = folded.to_lowercase();
         if let Some(first) = seen.insert(folded, key) {
             return Err(format!(
                 "'{}' and '{shown}' name the same file",
