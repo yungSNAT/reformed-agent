@@ -62,9 +62,10 @@ the unpacked folder:
 $base = 'https://github.com/yungSNAT/reformed-agent/releases/download/v0.22.0'
 curl.exe -fsSL -O "$base/hermes-windows-x86_64.zip" -O "$base/SHA256SUMS"
 $hash = (Get-FileHash hermes-windows-x86_64.zip).Hash
-if (-not (Select-String SHA256SUMS -Pattern "^$hash  hermes-windows-x86_64\.zip$" -Quiet)) { throw 'SHA256 mismatch' }
-Expand-Archive hermes-windows-x86_64.zip -DestinationPath reformed-agent-v0.22.0
-.\reformed-agent-v0.22.0\hermes.exe --version
+if ($LASTEXITCODE -eq 0 -and (Select-String SHA256SUMS -Pattern "^$hash  hermes-windows-x86_64\.zip$" -Quiet)) {
+  Expand-Archive hermes-windows-x86_64.zip -DestinationPath reformed-agent-v0.22.0
+  .\reformed-agent-v0.22.0\hermes.exe --version
+} else { throw 'Download or SHA256 check failed' }
 ```
 
 The release workflow ran these version checks on every archive before
