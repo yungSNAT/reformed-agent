@@ -1,8 +1,19 @@
 use super::*;
 
+/// The storage for an `image_gen` section in config.yaml, read as tool
+/// registration reads it: checked as YAML, then through the shared loader's
+/// JSON, so a file the loader cannot read leaves storage off.
 pub(super) fn storage_from(yaml: &str) -> XaiImagineStorage {
-    let image_gen: serde_yaml::Value = serde_yaml::from_str(yaml).unwrap();
-    XaiImagineStorage::from_image_gen_config(Some(&image_gen))
+    let effective = serde_yaml::from_str::<Value>(yaml).ok();
+    let layer = serde_yaml::from_str::<serde_yaml::Value>(yaml)
+        .ok()
+        .map(|section| {
+            serde_yaml::Value::Mapping([("image_gen".into(), section)].into_iter().collect())
+        });
+    XaiImagineStorage::from_layers(
+        effective.map(|section| json!({ "image_gen": section })),
+        [layer, None],
+    )
 }
 
 fn plan_from(yaml: &str) -> Result<Option<XaiStoragePlan>, String> {

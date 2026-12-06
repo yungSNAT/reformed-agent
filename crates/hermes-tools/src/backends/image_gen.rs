@@ -887,7 +887,7 @@ impl XaiImageGenConfig {
             model: resolve_xai_image_model(),
             resolution: resolve_xai_image_resolution(),
             output_dir: hermes_config::hermes_home().join("cache").join("images"),
-            storage: XaiImagineStorage::from_image_gen_config(load_image_gen_config().as_ref()),
+            storage: XaiImagineStorage::from_effective_config(),
         }
     }
 

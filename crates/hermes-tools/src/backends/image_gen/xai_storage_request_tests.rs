@@ -304,9 +304,19 @@ async fn xai_storage_unclear_settings_send_nothing() {
 }
 
 /// The storage notice is logged before each request leaves, so the user is
-/// told what xAI is asked to keep even when the call then fails.
+/// told what xAI is asked to keep even when the call then fails. It runs
+/// alone in a child process: a test sending beside it can leave the log
+/// line's callsite disabled for this thread's subscriber.
 #[tokio::test]
 async fn xai_storage_notice_is_logged_before_the_request_is_sent() {
+    if std::env::var_os(CHILD_FIXTURE_HOME).is_none() {
+        return in_child(
+            "xai_storage_notice_is_logged_before_the_request_is_sent",
+            None,
+            false,
+        )
+        .await;
+    }
     let server = MockServer::start().await;
     let home = tempfile::tempdir().unwrap();
     let log_path = home.path().join("notice.log");
@@ -356,12 +366,12 @@ async fn xai_storage_notice_is_logged_before_the_request_is_sent() {
     server.verify().await;
 }
 
-const LAYERS_FIXTURE_HOME: &str = "HERMES_XAI_STORAGE_LAYERS_FIXTURE_HOME";
+const CHILD_FIXTURE_HOME: &str = "HERMES_XAI_STORAGE_CHILD_FIXTURE_HOME";
 
-/// Runs `test` again in a child process whose config.yaml asks for a public
-/// link with no expiry, under the managed config `managed` (no managed scope
-/// when `None`) and, when `ignore_user` is set, `--ignore-user-config`.
-async fn in_layered_child(test: &str, managed: Option<&str>, ignore_user: bool) {
+/// Runs `test` again, alone, in a child process whose config.yaml asks for a
+/// public link with no expiry, under the managed config `managed` (no managed
+/// scope when `None`) and, when `ignore_user` is set, `--ignore-user-config`.
+async fn in_child(test: &str, managed: Option<&str>, ignore_user: bool) {
     let fixture = tempfile::tempdir().unwrap();
     let home = fixture.path().canonicalize().unwrap();
     std::fs::write(
@@ -381,7 +391,7 @@ async fn in_layered_child(test: &str, managed: Option<&str>, ignore_user: bool) 
         .kill_on_drop(true)
         .env_clear()
         .current_dir(&home)
-        .env(LAYERS_FIXTURE_HOME, &home)
+        .env(CHILD_FIXTURE_HOME, &home)
         .env("HOME", &home)
         .env("USERPROFILE", &home)
         .env("HERMES_HOME", &home);
@@ -400,8 +410,8 @@ async fn in_layered_child(test: &str, managed: Option<&str>, ignore_user: bool) 
     }
     let output = tokio::time::timeout(Duration::from_secs(15), child.output())
         .await
-        .expect("storage layers fixture exits")
-        .expect("launch storage layers fixture");
+        .expect("storage fixture exits")
+        .expect("launch storage fixture");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
         output.status.success() && stdout.contains("1 passed;"),
@@ -441,11 +451,11 @@ async fn storage_options_sent() -> Value {
 /// the request.
 #[tokio::test]
 async fn xai_storage_ignored_user_config_sends_no_storage_options() {
-    if std::env::var_os(LAYERS_FIXTURE_HOME).is_some() {
+    if std::env::var_os(CHILD_FIXTURE_HOME).is_some() {
         assert_eq!(storage_options_sent().await, Value::Null);
         return;
     }
-    in_layered_child(
+    in_child(
         "xai_storage_ignored_user_config_sends_no_storage_options",
         None,
         true,
@@ -456,11 +466,11 @@ async fn xai_storage_ignored_user_config_sends_no_storage_options() {
 /// A managed `enabled: false` wins over the user's `enabled: true`.
 #[tokio::test]
 async fn xai_storage_managed_off_wins_over_the_user_config() {
-    if std::env::var_os(LAYERS_FIXTURE_HOME).is_some() {
+    if std::env::var_os(CHILD_FIXTURE_HOME).is_some() {
         assert_eq!(storage_options_sent().await, Value::Null);
         return;
     }
-    in_layered_child(
+    in_child(
         "xai_storage_managed_off_wins_over_the_user_config",
         Some("image_gen:\n  xai:\n    storage:\n      enabled: false\n"),
         false,
@@ -471,13 +481,13 @@ async fn xai_storage_managed_off_wins_over_the_user_config() {
 /// A managed `public_url: false` wins: the image is stored with no public link.
 #[tokio::test]
 async fn xai_storage_managed_no_public_link_wins_over_the_user_config() {
-    if std::env::var_os(LAYERS_FIXTURE_HOME).is_some() {
+    if std::env::var_os(CHILD_FIXTURE_HOME).is_some() {
         let options = storage_options_sent().await;
         assert_eq!(options["public_url"], false, "{options}");
         assert!(is_storage_filename(&options["filename"]), "{options}");
         return;
     }
-    in_layered_child(
+    in_child(
         "xai_storage_managed_no_public_link_wins_over_the_user_config",
         Some("image_gen:\n  xai:\n    storage:\n      public_url: false\n"),
         false,
@@ -489,7 +499,7 @@ async fn xai_storage_managed_no_public_link_wins_over_the_user_config() {
 /// storage settings do not stand alone: every call is refused unsent.
 #[tokio::test]
 async fn xai_storage_unreadable_managed_config_sends_nothing() {
-    if std::env::var_os(LAYERS_FIXTURE_HOME).is_some() {
+    if std::env::var_os(CHILD_FIXTURE_HOME).is_some() {
         let server = MockServer::start().await;
         let message = layered_backend(&server)
             .generate(prompt_request("Fixture"))
@@ -504,7 +514,7 @@ async fn xai_storage_unreadable_managed_config_sends_nothing() {
         assert!(server.received_requests().await.unwrap().is_empty());
         return;
     }
-    in_layered_child(
+    in_child(
         "xai_storage_unreadable_managed_config_sends_nothing",
         Some("image_gen: [\n"),
         false,

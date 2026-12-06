@@ -1,5 +1,5 @@
 // xAI Imagine storage: the `storage_options` request field and the storage
-// notice, from `image_gen.xai.storage` in config.yaml (upstream
+// notice, from `image_gen.xai.storage` in the effective configuration (upstream
 // `plugins/image_gen/xai/storage.py`).
 
 /// xAI's documented minimum for `storage_options.expires_after` (1 hour).
@@ -14,8 +14,9 @@ const XAI_STORAGE_FILE_OUTPUT_KEYS: [&str; 5] = [
 ];
 
 /// Whether xAI keeps generated images and serves them at a public URL, from
-/// `image_gen.xai.storage`. The settings are read once, when tools are
-/// registered, so a change applies after a restart.
+/// `image_gen.xai.storage` in the effective configuration (config.yaml unless
+/// ignored, under the managed config). The settings are read once, when tools
+/// are registered, so a change applies after a restart.
 ///
 /// Off by default, unlike upstream: with no settings the request carries no
 /// `storage_options`, so xAI keeps nothing at our request and makes no public
@@ -25,7 +26,8 @@ const XAI_STORAGE_FILE_OUTPUT_KEYS: [&str; 5] = [
 /// enabled/disabled (any case, surrounding spaces ignored). With storage on,
 /// `expires_after` must choose the retention: whole seconds from 3600 to
 /// 2592000, or exactly `never` for no expiry. A setting that is present but
-/// not one of its accepted forms refuses every call before anything is sent.
+/// not one of its accepted forms, or a `storage` that is not a mapping,
+/// refuses every call before anything is sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct XaiImagineStorage {
     /// `Ok(None)` when storage is off; an error names the setting to fix.
@@ -41,10 +43,66 @@ struct XaiStoragePlan {
 }
 
 impl XaiImagineStorage {
+    /// From the effective configuration, as the shared loader builds it:
+    /// config.yaml unless `--ignore-user-config`, with the managed config laid
+    /// over it, so an 'off' in either wins. A managed config that cannot be
+    /// read refuses every call rather than leave the user's settings standing.
+    fn from_effective_config() -> Self {
+        let path = hermes_config::paths::config_path();
+        let read = || hermes_config::load_effective_config_yaml_value(&path);
+        let layers = match hermes_config::managed_scope_dir() {
+            Some(dir) => {
+                hermes_config::managed_config::with_managed_config(&dir, read).and_then(|root| {
+                    Ok((root, hermes_config::managed_config::managed_config_yaml(&dir)?))
+                })
+            }
+            None => Ok((read(), None)),
+        };
+        match layers {
+            Ok((effective, managed)) => {
+                let user = (!hermes_config::user_config_ignored())
+                    .then(load_config_yaml_root)
+                    .flatten();
+                Self::from_layers(effective, [user, managed])
+            }
+            Err(problem) => Self {
+                plan: Err(format!(
+                    "image_gen.xai.storage cannot be read: {problem}. Nothing was sent."
+                )),
+            },
+        }
+    }
+
+    /// The storage the effective configuration asks for, unless a layer that
+    /// applies is unclear as YAML: the loader reads through JSON, which turns
+    /// `.nan` and `.inf` into null, that is, left out.
+    fn from_layers(
+        effective: Option<serde_json::Value>,
+        layers: [Option<serde_yaml::Value>; 2],
+    ) -> Self {
+        for layer in layers.iter().flatten() {
+            let checked = Self::from_image_gen_config(yaml_get(layer, "image_gen"));
+            if checked.plan.is_err() {
+                return checked;
+            }
+        }
+        let image_gen =
+            effective.and_then(|root| serde_yaml::to_value(root.get("image_gen")?).ok());
+        Self::from_image_gen_config(image_gen.as_ref())
+    }
+
     fn from_image_gen_config(image_gen: Option<&serde_yaml::Value>) -> Self {
         let storage = image_gen
             .and_then(|section| yaml_get(section, "xai"))
-            .and_then(|xai| yaml_get(xai, "storage"));
+            .and_then(|xai| yaml_get(xai, "storage"))
+            .filter(|storage| !storage.is_null());
+        if storage.is_some_and(|storage| !storage.is_mapping()) {
+            return Self {
+                plan: Err("image_gen.xai.storage must be a mapping of enabled, public_url and \
+                           expires_after, or left out. Nothing was sent."
+                    .to_string()),
+            };
+        }
         let field = |key| storage.and_then(|storage| yaml_get(storage, key));
         Self {
             plan: xai_storage_plan(
