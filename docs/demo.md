@@ -1,6 +1,8 @@
 # Reformed Agent Demo And Readiness Path
 
-The source checks exercise a checkout. The release smoke installs the published archive for a selected tag, including v0.22.0.
+Reformed Agent has published no release yet, so the proof path that works today
+is the source tree one. The release artefact smoke further down is inherited
+from Hermes Agent Ultra and applies once this fork publishes a release.
 
 ## Source Tree Confidence Path
 
