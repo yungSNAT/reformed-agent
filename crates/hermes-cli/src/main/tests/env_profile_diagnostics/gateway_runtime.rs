@@ -158,6 +158,7 @@ fn looks_like_gateway_process_includes_gateway_script_pattern() {
     ));
     assert!(looks_like_gateway_process("hermes gateway run"));
     assert!(looks_like_gateway_process("/usr/bin/hermes-agent-ultra gateway run"));
+    assert!(looks_like_gateway_process("/home/a/.local/bin/hermes-ultra gateway run"));
     assert!(looks_like_gateway_process("/home/a/.cargo/bin/reformed gateway run"));
     assert!(looks_like_gateway_process(
         "hermes-gateway --config ~/.hermes"

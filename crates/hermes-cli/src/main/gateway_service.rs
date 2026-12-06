@@ -126,8 +126,10 @@ fn looks_like_gateway_process(cmdline: &str) -> bool {
         "hermes_cli/main.py gateway",
         "hermes gateway",
         "reformed gateway",
-        // A gateway the earlier binary still runs on an adopted earlier home.
+        // A gateway the earlier binary still runs on an adopted earlier home, under either
+        // name its installers put on PATH.
         "hermes-agent-ultra gateway",
+        "hermes-ultra gateway",
         "hermes-gateway",
         "gateway/run.py",
     ];

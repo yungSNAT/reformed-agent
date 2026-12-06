@@ -94,7 +94,13 @@ shell installer and Homebrew formula installed `hermes-agent-ultra` and
 Hermes's command, and would stop or uninstall upstream's gateway. If you
 installed another way (a release archive copied by hand, `cargo install` or
 `cargo binstall`), check the name first: `command -v <name>` shows the file it
-runs and `<name> --version` should print `Reformed Agent 0.22.0`. After installing the renamed release and selecting
+runs and `<name> --version` should print `Reformed Agent 0.22.0`.
+v0.22.0's `gateway stop` does not recognise a gateway started as
+`hermes-ultra gateway run`: it reports the process as not running and removes
+its PID file. Stop such a gateway with Ctrl+C in its terminal, or with
+`kill "$(cat ~/.hermes-agent-ultra/gateway.pid)"` before running `gateway stop`;
+the renamed release's `reformed gateway stop` recognises it.
+After installing the renamed release and selecting
 your existing or new profile, reinstall the service with `reformed gateway install`.
 If a service installed by v0.22.0 is still there, `reformed gateway status`,
 `reformed gateway stop` and `reformed gateway uninstall` act on it.
