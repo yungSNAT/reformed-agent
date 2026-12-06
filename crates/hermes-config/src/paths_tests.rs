@@ -142,7 +142,7 @@ fn with_data(home: &Path) {
 #[test]
 fn the_home_is_selected_once_at_start_for_every_state() {
     type Row = (&'static str, fn(&Path), &'static str);
-    let rows: [Row; 10] = [
+    let rows: [Row; 11] = [
         (
             "only the earlier home",
             |h| with_data(&h.join(EARLIER_HOME_DIR)),
@@ -206,6 +206,14 @@ fn the_home_is_selected_once_at_start_for_every_state() {
             },
             "chosen",
         ),
+        (
+            "adoption declined by naming the new home",
+            |h| {
+                with_data(&h.join(EARLIER_HOME_DIR));
+                std::env::set_var("REFORMED_AGENT_HOME", h.join(DEFAULT_HOME_DIR));
+            },
+            ".reformed-agent",
+        ),
     ];
     #[cfg(unix)]
     let linked: [Row; 2] = [
@@ -245,7 +253,14 @@ fn the_home_is_selected_once_at_start_for_every_state() {
                         ""
                     },
                     match notice {
-                        Some(n) if n.contains(&earlier) && !n.contains('\n') => {
+                        Some(n)
+                            if n.contains(&earlier)
+                                && n.contains(&format!(
+                                    "set REFORMED_AGENT_HOME={} for one run of reformed setup",
+                                    h.join(DEFAULT_HOME_DIR).display()
+                                ))
+                                && !n.contains('\n') =>
+                        {
                             if n.contains("aside") {
                                 " with notice to move the new one aside"
                             } else {

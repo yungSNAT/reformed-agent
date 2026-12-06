@@ -9,33 +9,52 @@ fn gateway_launchd_label() -> &'static str {
     GATEWAY_LAUNCHD_LABELS[0]
 }
 
-/// The installed gateway service's plist in `agents` and its label: this binary's, else the one
-/// an earlier release installed, so `gateway status`, `stop` and `uninstall` still find it.
-/// This binary's when neither is installed.
+/// The earlier release's plist in `agents` when it is installed and the selected `home` is the
+/// earlier release's home (`earlier_home`), which that service runs on. `None` for any other
+/// home, so this binary never acts on a service that belongs to another install.
 #[cfg(any(target_os = "macos", test))]
-fn installed_gateway_launchd(agents: &Path) -> (PathBuf, &'static str) {
-    let plist = |label: &str| agents.join(format!("{label}.plist"));
-    GATEWAY_LAUNCHD_LABELS
-        .into_iter()
-        .find(|label| plist(label).exists())
-        .map_or_else(
-            || (plist(GATEWAY_LAUNCHD_LABELS[0]), GATEWAY_LAUNCHD_LABELS[0]),
-            |label| (plist(label), label),
-        )
+fn earlier_gateway_launchd(agents: &Path, home: &Path, earlier_home: &Path) -> Option<PathBuf> {
+    let resolve = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let plist = agents.join(format!("{}.plist", GATEWAY_LAUNCHD_LABELS[1]));
+    (resolve(home) == resolve(earlier_home) && plist.exists()).then_some(plist)
+}
+
+/// The plist and label `gateway status`, `stop` and `uninstall` act on: this binary's, else the
+/// earlier release's when [`earlier_gateway_launchd`] finds it for the selected `home`.
+#[cfg(any(target_os = "macos", test))]
+fn installed_gateway_launchd(agents: &Path, home: &Path, earlier_home: &Path) -> (PathBuf, &'static str) {
+    let own = agents.join(format!("{}.plist", GATEWAY_LAUNCHD_LABELS[0]));
+    match earlier_gateway_launchd(agents, home, earlier_home) {
+        Some(earlier) if !own.exists() => (earlier, GATEWAY_LAUNCHD_LABELS[1]),
+        _ => (own, GATEWAY_LAUNCHD_LABELS[0]),
+    }
+}
+
+/// The plist `gateway install` writes, or a refusal when the earlier release's service runs on
+/// the selected `home`: 2 services would then run on one home.
+#[cfg(any(target_os = "macos", test))]
+fn gateway_launchd_install_plist(agents: &Path, home: &Path, earlier_home: &Path) -> Result<PathBuf, String> {
+    match earlier_gateway_launchd(agents, home, earlier_home) {
+        Some(earlier) => Err(format!(
+            "The earlier release's gateway service {} runs on this home; remove it with `reformed gateway uninstall` before installing this one.",
+            earlier.display()
+        )),
+        None => Ok(agents.join(format!("{}.plist", GATEWAY_LAUNCHD_LABELS[0]))),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn gateway_launch_agents() -> Option<PathBuf> {
+    Some(dirs::home_dir()?.join("Library").join("LaunchAgents"))
 }
 
 #[cfg(target_os = "macos")]
 fn installed_gateway_launchd_service() -> Option<(PathBuf, &'static str)> {
-    let agents = dirs::home_dir()?.join("Library").join("LaunchAgents");
-    Some(installed_gateway_launchd(&agents))
+    let agents = gateway_launch_agents()?;
+    Some(installed_gateway_launchd(&agents, &hermes_home(), &hermes_config::paths::earlier_home()))
 }
 
 #[cfg(target_os = "macos")]
 fn gateway_launchd_plist_path() -> Option<PathBuf> {
-    let home = dirs::home_dir()?;
-    Some(
-        home.join("Library")
-            .join("LaunchAgents")
-            .join(format!("{}.plist", gateway_launchd_label())),
-    )
+    Some(gateway_launch_agents()?.join(format!("{}.plist", gateway_launchd_label())))
 }

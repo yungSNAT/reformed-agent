@@ -261,11 +261,17 @@ fn launchctl_bootstrap(plist: &Path) -> Result<(), AgentError> {
 fn install_gateway_service(force: bool, dry_run: bool) -> Result<(), AgentError> {
     #[cfg(target_os = "macos")]
     {
-        let Some(plist_path) = gateway_launchd_plist_path() else {
+        let Some(agents) = gateway_launch_agents() else {
             return Err(AgentError::Io(
                 "unable to resolve launchd plist path".into(),
             ));
         };
+        let plist_path = gateway_launchd_install_plist(
+            &agents,
+            &hermes_home(),
+            &hermes_config::paths::earlier_home(),
+        )
+        .map_err(AgentError::Config)?;
         if plist_path.exists() && !force {
             println!(
                 "Gateway service already installed at {} (use --force to overwrite).",

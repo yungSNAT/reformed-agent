@@ -77,10 +77,12 @@ install the v0.22.0 binary under the name `reformed`; it keeps v0.22.0's home
 `~/.hermes-agent-ultra` and welcome screen. For a source-built compatibility wrapper, select the `legacy-cli` feature and the `hermes` target explicitly.
 
 Each release archive also carries a build provenance attestation. To confirm that this
-repository's release workflow built a downloaded archive, run:
+repository's release workflow built a downloaded archive, run the command below with that
+archive's name. v0.22.0's Linux archive is `hermes-linux-x86_64.tar.gz`; from the first
+release with the new names it is `reformed-agent-linux-x86_64.tar.gz`:
 
 ```bash
-gh attestation verify reformed-agent-linux-x86_64.tar.gz --repo yungSNAT/reformed-agent
+gh attestation verify hermes-linux-x86_64.tar.gz --repo yungSNAT/reformed-agent
 ```
 
 ### Upgrading an existing install
@@ -102,8 +104,11 @@ its PID file. Stop such a gateway with Ctrl+C in its terminal, or with
 the renamed release's `reformed gateway stop` recognises it.
 After installing the renamed release and selecting
 your existing or new profile, reinstall the service with `reformed gateway install`.
-If a service installed by v0.22.0 is still there, `reformed gateway status`,
-`reformed gateway stop` and `reformed gateway uninstall` act on it.
+If a service installed by v0.22.0 is still there and the selected home is
+`~/.hermes-agent-ultra` (the home that service runs on), `reformed gateway status`,
+`reformed gateway stop` and `reformed gateway uninstall` act on it, and
+`reformed gateway install` refuses until it is removed. From any other home they
+act only on the renamed release's own service.
 
 To keep using your existing profile, set `HERMES_HOME` to its directory before
 installing and keep it set when starting the CLI. Both v0.22.0 and the renamed
@@ -115,6 +120,10 @@ folder) and the previous default `~/.hermes-agent-ultra` holds one, every comman
 `--profile` included, the desktop app, the desktop gateway, the HTTP server,
 the installers and the bundled Google helper scripts keep using the previous
 folder, and every binary prints one line naming both. Nothing is moved, copied or deleted.
+To decline this and start a separate profile, complete `reformed setup` once with
+`REFORMED_AGENT_HOME` set to `~/.reformed-agent`
+(`REFORMED_AGENT_HOME=~/.reformed-agent reformed setup` in a POSIX shell); later
+commands then use the new home without the variable.
 Google Meet sign-ins saved by an earlier release under upstream's `~/.hermes`
 are not read; sign in again, or set `HERMES_HOME` to that folder for the plugin.
 Installing a v0.22.0 archive under the new command name

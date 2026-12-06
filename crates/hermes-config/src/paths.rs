@@ -104,6 +104,11 @@ fn upstream_home_notice(own: &Path) -> Option<String> {
 /// existing install on its data.
 const EARLIER_HOME_DIR: &str = ".hermes-agent-ultra";
 
+/// `~/.hermes-agent-ultra`, this fork's default home before the rename.
+pub fn earlier_home() -> PathBuf {
+    user_home_dir().join(EARLIER_HOME_DIR)
+}
+
 /// What makes a home hold a user's data: configuration, credentials, the state
 /// database or profiles. A folder that only a lock file or one launch created
 /// holds none of these.
@@ -125,7 +130,7 @@ fn holds_data(home: &Path) -> bool {
 
 /// ` Your earlier home ...` when `~/.hermes-agent-ultra` exists, else empty.
 fn earlier_home_hint() -> String {
-    let earlier = user_home_dir().join(EARLIER_HOME_DIR);
+    let earlier = earlier_home();
     if earlier.is_dir() {
         format!(
             " Your earlier home {} is still there; set HERMES_HOME={} to keep using it.",
@@ -164,7 +169,7 @@ pub fn select_home_at_start() -> Result<Option<String>, String> {
     }
     let home_dir = user_home_dir();
     let own = home_dir.join(DEFAULT_HOME_DIR);
-    let earlier = home_dir.join(EARLIER_HOME_DIR);
+    let earlier = earlier_home();
     if holds_data(&own) || !holds_data(&earlier) {
         refuse_upstream_link(&own, &earlier_home_hint())?;
         return Ok(upstream_home_notice(&own));
@@ -177,8 +182,9 @@ pub fn select_home_at_start() -> Result<Option<String>, String> {
         String::new()
     };
     Ok(Some(format!(
-        "Using your existing home {} because {} holds no profile. To move it, stop Reformed Agent and rename the folder to {}{move_aside} (see 'Upgrading an existing install' in the README first if your keys are in Keychain or Credential Manager), or set HERMES_HOME to keep this one.",
+        "Using your existing home {} because {} holds no profile. To move it, stop Reformed Agent and rename the folder to {}{move_aside} (see 'Upgrading an existing install' in the README first if your keys are in Keychain or Credential Manager), or set HERMES_HOME to keep this one. To start a separate profile instead, set REFORMED_AGENT_HOME={} for one run of reformed setup.",
         earlier.display(),
+        own.display(),
         own.display(),
         own.display()
     )))
