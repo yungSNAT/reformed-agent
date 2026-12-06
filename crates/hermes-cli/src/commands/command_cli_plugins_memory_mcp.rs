@@ -473,8 +473,7 @@ async fn handle_cli_plugins_with_registry(
             // be read gave no such advice, and the folder goes as before.
             let gone = forget(None);
             match (&target, &gone) {
-                (Some(_), Err(error))
-                    if hermes_agent::plugin_provenance::load(&home).is_ok() =>
+                (_, Err(error)) if hermes_agent::plugin_provenance::load(&home).is_ok() =>
                 {
                     return Err(hermes_core::AgentError::Io(format!(
                         "Plugin '{}' was not removed, as the provenance record could not be changed: {}",

@@ -218,7 +218,7 @@ pub fn check(record: &LoadedRecord, plugin_dir: &Path, name: &str) -> Provenance
     let Some(entry) = entry_at(record, &key(plugin_dir)) else {
         // A recorded plugin moved to another folder beside it stays refused.
         let root = plugin_dir.parent().unwrap_or(plugin_dir);
-        let moved = gone(record, root).find(|(_, entry)| entry.name == name);
+        let moved = gone(record, root).find(|(_, entry)| entry.name.eq_ignore_ascii_case(name));
         return Provenance {
             state: if moved.is_some() {
                 PluginState::Changed

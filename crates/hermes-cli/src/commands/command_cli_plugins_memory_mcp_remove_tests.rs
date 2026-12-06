@@ -75,6 +75,19 @@ async fn exercise_remove_gone(root: &Path, home: &Path) {
     assert!(!renamed.exists());
     assert!(load(home).unwrap().plugins.is_empty());
 
+    // So does one whose new manifest name differs from the record's in case.
+    make(&installed);
+    fs::rename(&installed, &renamed).unwrap();
+    fs::write(renamed.join("plugin.yaml"), "name: Notes\nversion: '1'\ndescription: d\n").unwrap();
+    assert_config_error(plugins("remove", Some("notes")).await, "no record of its own");
+    assert!(renamed.join("plugin.yaml").exists());
+    assert_eq!(load(home).unwrap().plugins.len(), 1);
+    assert_eq!(check(&load(home), &renamed, "Notes").state, PluginState::Changed);
+    plugins("record", Some("notes")).await.unwrap();
+    plugins("remove", Some("notes")).await.unwrap();
+    assert!(!renamed.exists());
+    assert!(load(home).unwrap().plugins.is_empty());
+
     // An entry whose folder cannot be probed is kept, and nothing is removed.
     #[cfg(unix)]
     {
