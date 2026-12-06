@@ -12,7 +12,7 @@ fn xai_storage_settings_coerce_values_as_upstream_does() {
     // Unlike upstream, storage and public links are off unless asked for.
     let defaults = XaiImagineStorage::from_image_gen_config(None);
     assert!(!defaults.enabled && !defaults.public_url);
-    assert_eq!(defaults.expires_after, Ok(None));
+    assert_eq!(defaults.expires_after, Err(retention_unset()));
     for yaml in ["xai: 3", "xai: {storage: [1]}", "provider: xai", "{}"] {
         assert_eq!(storage_from(yaml), defaults, "{yaml}");
     }
@@ -51,15 +51,30 @@ fn xai_storage_settings_coerce_values_as_upstream_does() {
     }
 
     let day = 24 * 60 * 60;
+    // Retention is a deliberate choice: `never` for no expiry, or seconds.
+    // Silence, and upstream's other words for permanent, choose nothing.
+    for ttl in [
+        "~",
+        "0",
+        "-5",
+        "0.9",
+        "permanent",
+        "forever",
+        "none",
+        "''",
+        "false",
+        "'-99999999999999999999999999999999999999999'",
+    ] {
+        let yaml = format!("xai: {{storage: {{expires_after: {ttl}}}}}");
+        assert_eq!(
+            storage_from(&yaml).expires_after,
+            Err(retention_unset()),
+            "{ttl}"
+        );
+    }
     for (ttl, expected) in [
-        ("~", None),
-        ("0", None),
-        ("-5", None),
-        ("0.9", None),
+        ("never", None),
         ("' Never '", None),
-        ("permanent", None),
-        ("''", None),
-        ("'-99999999999999999999999999999999999999999'", None),
         ("3600", Some(3600)),
         ("' 7200 '", Some(7200)),
         ("99999999", Some(30 * day)),
@@ -71,7 +86,6 @@ fn xai_storage_settings_coerce_values_as_upstream_does() {
         ("'two days'", Some(2 * day)),
         ("'1.5'", Some(2 * day)),
         ("true", Some(2 * day)),
-        ("false", None),
         ("[3600]", Some(2 * day)),
         (".nan", Some(2 * day)),
     ] {
@@ -101,13 +115,27 @@ fn xai_storage_request_options_follow_the_settings() {
         );
     }
 
-    let public = storage_from("xai: {storage: {public_url: true}}")
+    // Storage on with no retention chosen fails before a request is built.
+    for yaml in [
+        "xai: {storage: {public_url: true}}",
+        "xai: {storage: {enabled: true}}",
+        "xai: {storage: {enabled: true, expires_after: permanent}}",
+    ] {
+        assert_eq!(
+            storage_from(yaml).request_options().unwrap_err().to_string(),
+            ToolError::ExecutionFailed(retention_unset()).to_string(),
+            "{yaml}"
+        );
+    }
+
+    let public = storage_from("xai: {storage: {public_url: true, expires_after: never}}")
         .request_options()
         .unwrap()
         .unwrap();
     assert_eq!(public["public_url"], true);
     assert!(public.get("expires_after").is_none());
     assert!(is_storage_filename(&public["filename"]), "{public}");
+    assert_eq!(public.as_object().unwrap().len(), 2);
 
     let expiring = storage_from("xai: {storage: {enabled: on, expires_after: 86400}}")
         .request_options()
@@ -116,6 +144,14 @@ fn xai_storage_request_options_follow_the_settings() {
     assert_eq!(expiring["public_url"], false);
     assert_eq!(expiring["expires_after"], 86400);
     assert_eq!(expiring.as_object().unwrap().len(), 3);
+}
+
+/// The refusal when storage is on and `expires_after` chooses nothing.
+fn retention_unset() -> String {
+    "image_gen.xai.storage.expires_after must be set when storage is on: a number of seconds \
+     from 3600 (1 hour) to 2592000 (30 days), or `never` to keep images with no expiry. \
+     Nothing was sent."
+        .to_string()
 }
 
 fn is_storage_filename(name: &Value) -> bool {
@@ -127,19 +163,19 @@ fn is_storage_filename(name: &Value) -> bool {
 /// is made, the expiry or its absence, and nothing when storage is off.
 #[test]
 fn xai_storage_notice_matches_the_settings() {
-    let public = storage_from("xai: {storage: {public_url: true}}")
+    let public = storage_from("xai: {storage: {public_url: true, expires_after: never}}")
         .notice_text()
         .unwrap();
     for part in [
         "xAI keeps this image and gives it a public link that anyone with the link can open.",
-        "Kept with no expiry; set `image_gen.xai.storage.expires_after` (3600 seconds or more)",
+        "Kept with no expiry, as `image_gen.xai.storage.expires_after: never` asks.",
         "`image_gen.xai.storage.public_url: false`",
         "`image_gen.xai.storage.enabled: false`",
     ] {
         assert!(public.contains(part), "{part}: {public}");
     }
 
-    let private = storage_from("xai: {storage: {enabled: true}}")
+    let private = storage_from("xai: {storage: {enabled: true, expires_after: 86400}}")
         .notice_text()
         .unwrap();
     assert!(
@@ -219,6 +255,7 @@ async fn xai_generation_and_edit_request_storage_and_report_the_notice_each_time
         is_storage_filename(&options["filename"])
             && options["public_url"] == false
             && options["expires_after"] == 172800
+            && options.as_object().unwrap().len() == 3
     };
     Mock::given(method("POST"))
         .and(path("/v1/images/generations"))
@@ -294,32 +331,69 @@ async fn xai_generation_without_storage_sends_no_storage_options() {
     }
 }
 
-/// `public_url: true` asks xAI for a public link, and the result says so.
+/// A deliberate public link, expiring or explicitly permanent, sends exactly
+/// those options, and the notice says so.
 #[tokio::test]
 async fn xai_generation_with_public_url_requests_a_public_link() {
+    for (ttl, expected, retention) in [
+        ("86400", json!(86400), "Kept for about 1 day."),
+        ("never", Value::Null, "Kept with no expiry"),
+    ] {
+        let server = MockServer::start().await;
+        let home = tempfile::tempdir().unwrap();
+        let backend = storage_backend(
+            &server,
+            home.path(),
+            &format!("xai: {{storage: {{public_url: true, expires_after: {ttl}}}}}"),
+        );
+        Mock::given(method("POST"))
+            .and(path("/v1/images/generations"))
+            .and(move |req: &Request| {
+                let options = storage_options(req);
+                options["public_url"] == true
+                    && options.get("expires_after").cloned().unwrap_or(Value::Null) == expected
+                    && options.as_object().unwrap().len() == 2 + usize::from(!expected.is_null())
+            })
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "data": [{"file_output": {"public_url": "https://images.fixture.invalid/a.png"}}]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let output: Value =
+            serde_json::from_str(&backend.generate(prompt_request("Fixture")).await.unwrap())
+                .unwrap();
+        assert_eq!(output["public_url"], "https://images.fixture.invalid/a.png");
+        let notice = output["storage_notice"].as_str().unwrap();
+        assert!(
+            notice.contains("a public link that anyone with the link can open")
+                && notice.contains(retention),
+            "{ttl}: {notice}"
+        );
+        server.verify().await;
+    }
+}
+
+/// Storage on with no retention chosen is refused before anything is sent,
+/// for a public link and for private storage, generation and edit alike.
+#[tokio::test]
+async fn xai_storage_without_a_chosen_retention_sends_nothing() {
     let server = MockServer::start().await;
     let home = tempfile::tempdir().unwrap();
-    let backend = storage_backend(&server, home.path(), "xai: {storage: {public_url: true}}");
-    Mock::given(method("POST"))
-        .and(path("/v1/images/generations"))
-        .and(|req: &Request| {
-            let options = storage_options(req);
-            options["public_url"] == true && options.get("expires_after").is_none()
-        })
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "data": [{"file_output": {"public_url": "https://images.fixture.invalid/a.png"}}]
-        })))
-        .expect(1)
-        .mount(&server)
-        .await;
-    let output: Value =
-        serde_json::from_str(&backend.generate(prompt_request("Fixture")).await.unwrap()).unwrap();
-    assert_eq!(output["public_url"], "https://images.fixture.invalid/a.png");
-    assert!(output["storage_notice"]
-        .as_str()
-        .unwrap()
-        .contains("a public link that anyone with the link can open"));
-    server.verify().await;
+    for yaml in [
+        "xai: {storage: {public_url: true}}",
+        "xai: {storage: {enabled: true}}",
+        "xai: {storage: {enabled: true, public_url: true, expires_after: 0}}",
+    ] {
+        let backend = storage_backend(&server, home.path(), yaml);
+        let mut edit = prompt_request("Edit the fixture");
+        edit.image_url = Some("https://images.fixture.invalid/source.png".into());
+        for request in [prompt_request("Fixture"), edit] {
+            let message = backend.generate(request).await.unwrap_err().to_string();
+            assert!(message.contains(&retention_unset()), "{yaml}: {message}");
+        }
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
 }
 
 /// xAI's minimum expiry is 3600 seconds: 3599 fails the call before anything
