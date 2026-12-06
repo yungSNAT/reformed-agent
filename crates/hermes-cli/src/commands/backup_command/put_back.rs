@@ -1,7 +1,7 @@
 //! `/backup snapshot restore`: the checks, then staging and moving the files in.
 
 use std::collections::HashMap;
-use std::fs;
+use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -9,6 +9,8 @@ use rusqlite::{Connection, OpenFlags};
 
 /// Held, in `state-snapshots`, for the length of a restore.
 const RESTORE_LOCK: &str = ".restore.lock";
+/// Written in the staging folder once every file is staged, before the first move.
+const MOVING: &str = "moving";
 
 use super::{
     confined, copy_one, db_into, gateway_owns, gateway_refusal, new_dirs, printable, private_dir,
@@ -130,9 +132,12 @@ type Item = (String, PathBuf, PathBuf, bool);
 /// kept in `staging/old/`. Only when that too fails does the staging folder stay, and the error
 /// names the files left restored; later restores then refuse until the user removes it.
 fn put_back_all(plan: &[Item], staging: &Path) -> Result<(), String> {
-    // A restore that was killed or could not undo itself leaves this folder, and its `old/` may
-    // hold the only copy of a replaced file.
-    if holds_files(&staging.join("old")) {
+    // A restore that was killed or could not undo itself leaves this folder. Without the marker
+    // it stopped whilst staging, so `old/` holds only copies of live databases and the folder
+    // goes; with it, `old/` may hold the only copy of a replaced file.
+    let moving = fs::symlink_metadata(staging.join(MOVING));
+    let began = !matches!(moving, Err(e) if e.kind() == io::ErrorKind::NotFound);
+    if began && holds_files(&staging.join("old")) {
         return Err(format!(
             "an earlier restore did not finish, and {} may hold the only copies of files it \
              replaced. Put back any you need, delete {}, then restore again; nothing in the home \
@@ -208,7 +213,8 @@ fn holds_files(dir: &Path) -> bool {
 }
 
 /// Copies each snapshot file to `staging/new/<rel>`, owner-only, and each live database it
-/// replaces to `staging/old/<rel>`, so every copy that can fail runs before the home changes.
+/// replaces to `staging/old/<rel>`, so every copy that can fail runs before the home changes;
+/// then writes the [`MOVING`] marker, which tells a later restore that the home may have changed.
 fn stage(plan: &[Item], staging: &Path) -> Result<(), String> {
     for (rel, src, dst, db) in plan {
         let (new, old) = (staging.join("new").join(rel), staging.join("old").join(rel));
@@ -227,7 +233,9 @@ fn stage(plan: &[Item], staging: &Path) -> Result<(), String> {
             })
             .map_err(|e| format!("'{}' could not be staged ({e})", printable(rel)))?;
     }
-    Ok(())
+    fault("stage", MOVING)
+        .and_then(|()| File::create(staging.join(MOVING))?.sync_all())
+        .map_err(|e| format!("the restore could not begin ({e})"))
 }
 
 /// Moves one staged file into the home: a plain file by rename, after moving the home's copy to
