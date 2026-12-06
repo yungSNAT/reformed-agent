@@ -239,6 +239,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cli_backup_leaves_out_state_snapshots() {
+        let _guard = test_env_lock::lock_async().await;
+        let tmp = tempdir().expect("tempdir");
+        let hermes_home = tmp.path().join("hermes-home");
+        let fake_home = tmp.path().join("home");
+        std::fs::create_dir_all(hermes_home.join("state-snapshots/s")).expect("snapshots");
+        std::fs::create_dir_all(hermes_home.join("cron")).expect("cron");
+        std::fs::create_dir_all(&fake_home).expect("fake home");
+        std::fs::write(hermes_home.join("config.yaml"), "model: dynamic").expect("config");
+        std::fs::write(hermes_home.join("cron/jobs.json"), "[]").expect("jobs");
+        std::fs::write(hermes_home.join("state-snapshots/s/.env"), "A=1").expect("snapshot");
+        let _home_guard = TempHomeGuard::new(&hermes_home);
+        let _unix_home = EnvVarGuard::set("HOME", &fake_home);
+        let _openviking_endpoint = EnvVarGuard::remove("OPENVIKING_ENDPOINT");
+        let _hindsight_mode = EnvVarGuard::remove("HINDSIGHT_MODE");
+        let archive = tmp.path().join("backup.tar.gz");
+
+        handle_cli_backup(Some(archive.to_string_lossy().to_string()))
+            .await
+            .expect("backup");
+
+        let entries = tar_gz_entry_names(&archive);
+        for kept in [
+            "hermes",
+            "hermes/config.yaml",
+            "hermes/cron",
+            "hermes/cron/jobs.json",
+        ] {
+            assert!(
+                entries
+                    .iter()
+                    .any(|entry| entry.trim_end_matches('/') == kept),
+                "{entries:?}"
+            );
+        }
+        assert!(
+            !entries
+                .iter()
+                .any(|entry| entry.contains("state-snapshots")),
+            "{entries:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn cli_backup_import_round_trips_openviking_external_state() {
         let _guard = test_env_lock::lock_async().await;
         let tmp = tempdir().expect("tempdir");

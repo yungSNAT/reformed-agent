@@ -159,6 +159,46 @@ fn a_restore_that_fails_at_any_file_changes_nothing() {
 }
 
 #[test]
+fn a_restore_stopped_whilst_staging_does_not_block_the_next() {
+    let tmp = tempdir().unwrap();
+    let home = &fs::canonicalize(tmp.path()).unwrap();
+    write(&home.join("config.yaml"), "as snapshotted");
+    drop(sqlite_with_row(
+        &home.join("memory_store.db"),
+        "as snapshotted",
+    ));
+    let id = created_id(&snapshot(home, &["create"]));
+    write(&home.join("config.yaml"), "live");
+    // What a restore killed whilst staging leaves: staged files and a live database's copy.
+    let staging = home.join(SNAPSHOTS).join(RESTORE_STAGING);
+    write(&staging.join("new/config.yaml"), "as snapshotted");
+    write(
+        &staging.join("old/memory_store.db"),
+        "copy of the live database",
+    );
+
+    let out = restore(home, &id).unwrap();
+    assert!(out.starts_with("Restored 2 files"), "{out}");
+    assert_eq!(
+        fs::read_to_string(home.join("config.yaml")).unwrap(),
+        "as snapshotted"
+    );
+    assert!(!staging.exists());
+
+    // Failing to write the marker is a staging failure: nothing moves and the folder goes.
+    write(&home.join("config.yaml"), "live");
+    let before = state_of(home, false);
+    set_faults(&[("stage", "moving")]);
+    assert_eq!(
+        restore(home, &id).unwrap_err(),
+        "the restore could not begin (injected fault); nothing in the home was changed"
+    );
+    set_faults(&[]);
+    assert_eq!(state_of(home, false), before);
+    assert!(!staging.exists());
+}
+
+#[test]
 fn a_failed_publish_leaves_no_staging_folder() {
     let tmp = tempdir().unwrap();
     let (staging, taken) = (tmp.path().join(".s.partial"), tmp.path().join("s"));

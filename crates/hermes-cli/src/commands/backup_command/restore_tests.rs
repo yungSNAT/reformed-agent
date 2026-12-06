@@ -180,6 +180,8 @@ fn a_second_restore_of_one_home_is_refused_whilst_one_runs() {
         fs::read_to_string(home.join("config.yaml")).unwrap(),
         "live"
     );
+    // Unlocked explicitly: closing alone may not release it whilst another test forks a child.
+    running.unlock().unwrap();
     drop(running);
     assert!(restore(home, "s").is_ok());
     assert_eq!(
