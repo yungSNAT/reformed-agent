@@ -71,7 +71,10 @@ against its signature from this repository's release workflow for that tag. Rele
 v0.22.0 are signed with cosign 3: verify them with cosign 3.0 or later, and use each
 archive's own `<archive>.sigstore.json` bundle with `cosign verify-blob --bundle`. Set
 `HERMES_REQUIRE_SIGNATURE=true` to refuse any install that cannot be verified that way.
-Both installers and the default Cargo build expose `reformed`. For a source-built compatibility wrapper, select the `legacy-cli` feature and the `hermes` target explicitly.
+Both installers and the default Cargo build expose `reformed`. Until the first
+release with the new names, the installers and the Homebrew commands above
+install the v0.22.0 binary under the name `reformed`; it keeps v0.22.0's home
+`~/.hermes-agent-ultra` and welcome screen. For a source-built compatibility wrapper, select the `legacy-cli` feature and the `hermes` target explicitly.
 
 Each release archive also carries a build provenance attestation. To confirm that this
 repository's release workflow built a downloaded archive, run:
@@ -84,9 +87,14 @@ gh attestation verify reformed-agent-linux-x86_64.tar.gz --repo yungSNAT/reforme
 
 Before installing the renamed distribution, stop any running gateway with your
 current installation's `gateway stop` command. If it has a macOS launchd
-service, run that installation's `gateway uninstall` command too. For the
-published v0.22.0 binary these commands are `hermes gateway stop` and
-`hermes gateway uninstall`. After installing the renamed release and selecting
+service, run that installation's `gateway uninstall` command too. The v0.22.0
+shell installer and Homebrew formula installed `hermes-agent-ultra` and
+`hermes-ultra`, so for them these commands are `hermes-ultra gateway stop` and
+`hermes-ultra gateway uninstall`. Do not assume `hermes`: it may be upstream
+Hermes's command, and would stop or uninstall upstream's gateway. If you
+installed another way (a release archive copied by hand, `cargo install` or
+`cargo binstall`), check the name first: `command -v <name>` shows the file it
+runs and `<name> --version` should print `Reformed Agent 0.22.0`. After installing the renamed release and selecting
 your existing or new profile, reinstall the service with `reformed gateway install`.
 If a service installed by v0.22.0 is still there, `reformed gateway status`,
 `reformed gateway stop` and `reformed gateway uninstall` act on it.
