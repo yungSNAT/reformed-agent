@@ -19,7 +19,7 @@ def test_compose_uses_the_canonical_image_and_profile_volume() -> None:
 
     assert "image: reformed-agent" in text
     assert "container_name: reformed-agent" in text
-    assert 'source: "${HERMES_HOME:-${REFORMED_AGENT_HOME:-~/.reformed-agent}}"' in text
+    assert 'source: "${HERMES_HOME:-${REFORMED_AGENT_HOME:-${HERMES_AGENT_ULTRA_HOME:-~/.reformed-agent}}}"' in text
     assert "target: /data" in text
     assert "HERMES_UID=${HERMES_UID:-10000}" in text
     assert "HERMES_GID=${HERMES_GID:-10000}" in text

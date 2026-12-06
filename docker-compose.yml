@@ -21,7 +21,7 @@ services:
     network_mode: host
     volumes: &profile-volume
       - type: bind
-        source: "${HERMES_HOME:-${REFORMED_AGENT_HOME:-~/.reformed-agent}}"
+        source: "${HERMES_HOME:-${REFORMED_AGENT_HOME:-${HERMES_AGENT_ULTRA_HOME:-~/.reformed-agent}}}"
         target: /data
         bind:
           create_host_path: false
