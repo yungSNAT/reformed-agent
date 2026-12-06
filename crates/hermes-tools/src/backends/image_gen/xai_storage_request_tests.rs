@@ -373,16 +373,19 @@ const CHILD_FIXTURE_HOME: &str = "HERMES_XAI_STORAGE_CHILD_FIXTURE_HOME";
 /// scope when `None`) and, when `ignore_user` is set, `--ignore-user-config`.
 async fn in_child(test: &str, managed: Option<&str>, ignore_user: bool) {
     let fixture = tempfile::tempdir().unwrap();
-    let home = fixture.path().canonicalize().unwrap();
-    std::fs::write(
+    let home = tokio::fs::canonicalize(fixture.path()).await.unwrap();
+    tokio::fs::write(
         home.join("config.yaml"),
         "image_gen:\n  xai:\n    storage: {enabled: true, public_url: true, expires_after: never}\n",
     )
+    .await
     .unwrap();
     let managed_dir = home.join("managed");
     if let Some(managed) = managed {
-        std::fs::create_dir(&managed_dir).unwrap();
-        std::fs::write(managed_dir.join("config.yaml"), managed).unwrap();
+        tokio::fs::create_dir(&managed_dir).await.unwrap();
+        tokio::fs::write(managed_dir.join("config.yaml"), managed)
+            .await
+            .unwrap();
     }
     let (_, module) = module_path!().split_once("::").unwrap();
     let mut child = tokio::process::Command::new(std::env::current_exe().unwrap());
