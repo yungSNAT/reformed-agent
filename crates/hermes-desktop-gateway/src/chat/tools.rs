@@ -75,6 +75,7 @@ pub(super) struct GatewayTools {
 
 impl GatewayTools {
     pub(super) fn new(chat: &Chat) -> Self {
+        let probe_at = std::time::Instant::now();
         let terminal = hermes_environments::BackendManager::new(chat.config.terminal.clone())
             .terminal_backend();
         let store = Arc::new(hermes_skills::FileSkillStore::new(chat.skills_root()));
@@ -88,6 +89,7 @@ impl GatewayTools {
             chat.home.clone(),
             hermes_tools::unbound_browser(),
         );
+        super::probe("tools.registry", probe_at, &chat.home);
         Self { registry, terminal }
     }
 }

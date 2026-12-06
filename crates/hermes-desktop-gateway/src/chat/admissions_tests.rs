@@ -51,6 +51,7 @@ pub(super) fn canonical(id: u64) -> (Conn, UnboundedReceiver<Outgoing>) {
 }
 
 pub(super) async fn create(chat: &Arc<Chat>, conn: &Conn) -> String {
+    let probe_at = std::time::Instant::now();
     let snapshot = chat
         .call(
             conn,
@@ -59,6 +60,7 @@ pub(super) async fn create(chat: &Arc<Chat>, conn: &Conn) -> String {
         )
         .await
         .unwrap();
+    super::probe("session.create", probe_at, &chat.home);
     snapshot["session_id"].as_str().unwrap().to_string()
 }
 
