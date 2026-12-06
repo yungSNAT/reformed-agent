@@ -1104,3 +1104,6 @@ mod provider_response_tests;
 
 #[cfg(test)]
 mod xai_storage_tests;
+
+#[cfg(test)]
+mod xai_storage_request_tests;
