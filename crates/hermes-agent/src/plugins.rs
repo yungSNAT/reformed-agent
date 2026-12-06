@@ -752,11 +752,13 @@ fn scan_plugin_root(
                 }
                 Err(e) => {
                     let at = plugin_provenance::shown(&manifest_path.to_string_lossy());
+                    let e = plugin_provenance::shown(&e.to_string());
                     tracing::warn!("Failed to parse plugin.yaml at {at}: {e}");
                 }
             },
             Err(e) => {
                 let at = plugin_provenance::shown(&manifest_path.to_string_lossy());
+                let e = plugin_provenance::shown(&e.to_string());
                 tracing::warn!("Failed to read plugin.yaml at {at}: {e}");
             }
         }
@@ -1014,7 +1016,10 @@ mod tests {
             PluginManager::discover_plugins(home.path())
         });
         let warnings = std::fs::read_to_string(&log).unwrap();
-        assert!(warnings.contains("odd\\nINJECTED/plugin.yaml is a link"), "{warnings:?}");
+        assert!(
+            warnings.contains("odd\\nINJECTED/plugin.yaml is a link"),
+            "{warnings:?}"
+        );
         assert!(!warnings.contains("odd\nINJECTED"), "{warnings:?}");
     }
 

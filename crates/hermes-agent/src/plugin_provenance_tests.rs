@@ -484,7 +484,7 @@ fn descriptions_name_the_state_source_and_next_command() {
     );
     assert_eq!(
         with(PluginState::Missing, Some(&entry)),
-        "missing; from https://github.com/example/p.git @ 01234567; the recorded folder is gone; reinstall it, or run `hermes plugins remove p` to drop its record"
+        "missing; from https://github.com/example/p.git @ 01234567; the recorded folder is gone; reinstall it, or run `hermes plugins remove p` to drop its record; that run removes no installed plugin"
     );
     // A name that is not one plain word is never put in a command.
     assert_eq!(

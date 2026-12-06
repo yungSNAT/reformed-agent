@@ -138,7 +138,7 @@ impl Provenance {
                 run("record", "")
             ),
             PluginState::Missing => format!(
-                "{label}{origin}; the recorded folder is gone; reinstall it, or {} to drop its record",
+                "{label}{origin}; the recorded folder is gone; reinstall it, or {} to drop its record; that run removes no installed plugin",
                 run("remove", "")
             ),
             PluginState::Unrecorded => {
@@ -387,24 +387,37 @@ fn replace_with(
 /// Drop the record of each plugin whose recorded folder is gone and which is
 /// called `name`, ignoring ASCII case, or whose folder is `folder`, wherever
 /// it was recorded, so `remove` can clear every plugin [`account`] reports
-/// missing. Returns how many were dropped.
-pub fn forget(hermes_dir: &Path, name: &str, folder: Option<&Path>) -> Result<usize, String> {
+/// missing. Only 'not found' shows a folder is gone: one that cannot be
+/// probed for another reason keeps its record. Returns how many were dropped
+/// and how many were kept so.
+pub fn forget(
+    hermes_dir: &Path,
+    name: &str,
+    folder: Option<&Path>,
+) -> Result<(usize, usize), String> {
     if !record_path(hermes_dir).exists() {
-        return Ok(0);
+        return Ok((0, 0));
     }
     let folder = folder.map(key);
-    let mut dropped = 0;
+    let (mut dropped, mut kept) = (0, 0);
     change_record(hermes_dir, |record| {
         let before = record.plugins.len();
         record.plugins.retain(|key, entry| {
-            files::present(Path::new(key))
-                || !(entry.name.eq_ignore_ascii_case(name)
-                    || folder.as_deref().is_some_and(|folder| same(key, folder)))
+            let named = entry.name.eq_ignore_ascii_case(name)
+                || folder.as_deref().is_some_and(|folder| same(key, folder));
+            match std::fs::symlink_metadata(key) {
+                Err(error) if named && error.kind() == std::io::ErrorKind::NotFound => false,
+                Err(_) if named => {
+                    kept += 1;
+                    true
+                }
+                _ => true,
+            }
         });
         dropped = before - record.plugins.len();
         dropped > 0
     })?;
-    Ok(dropped)
+    Ok((dropped, kept))
 }
 
 /// Drop each recorded plugin whose folder directly inside `root` is gone and

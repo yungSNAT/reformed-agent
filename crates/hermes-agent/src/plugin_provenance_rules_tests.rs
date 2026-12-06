@@ -221,9 +221,9 @@ fn a_moved_plugin_stays_changed_and_its_old_folder_is_missing() {
     assert_eq!(load(&home).unwrap().plugins.len(), 1);
 
     // `forget` drops only the record of a plugin whose folder is gone.
-    assert_eq!(forget(&home, "notes", None), Ok(0));
+    assert_eq!(forget(&home, "notes", None), Ok((0, 0)));
     fs::remove_dir_all(&moved).unwrap();
-    assert_eq!(forget(&home, "NOTES", None), Ok(1));
+    assert_eq!(forget(&home, "NOTES", None), Ok((1, 0)));
     assert!(load(&home).unwrap().plugins.is_empty());
     fs::write(record_path(&home), "{").unwrap();
     assert!(forget(&home, "notes", None)
@@ -231,7 +231,7 @@ fn a_moved_plugin_stays_changed_and_its_old_folder_is_missing() {
         .contains("move the file aside"));
     // Without a record there is nothing to forget, and nothing is written.
     let fresh = tmp.path().join("fresh");
-    assert_eq!(forget(&fresh, "notes", None), Ok(0));
+    assert_eq!(forget(&fresh, "notes", None), Ok((0, 0)));
     assert!(!fresh.exists());
 }
 
@@ -251,8 +251,14 @@ fn forget_keeps_a_plugin_whose_folder_cannot_be_probed() {
     let unprobed = fs::symlink_metadata(&notes).is_err();
     let result = forget(&home, "notes", None);
     mode(0o755);
-    assert!(result.is_ok());
-    assert_eq!(load(&home).unwrap().plugins.len(), 1, "probe failed: {unprobed}");
+    if unprobed {
+        assert_eq!(result, Ok((0, 1)));
+    }
+    assert_eq!(
+        load(&home).unwrap().plugins.len(),
+        1,
+        "probe failed: {unprobed}"
+    );
 }
 
 #[cfg(unix)]

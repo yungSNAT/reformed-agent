@@ -427,28 +427,52 @@ async fn handle_cli_plugins_with_registry(
             })?;
             let target = plugin_folder(&plugins_dir, &plugin_name)
                 .filter(|target| hermes_agent::plugin_provenance::present(target));
-            if let Some(target) = &target {
-                tokio::fs::remove_dir_all(target).await.map_err(|e| {
-                    hermes_core::AgentError::Io(format!("Failed to remove plugin: {}", e))
-                })?;
-                println!("Plugin '{}' removed.", shown(&plugin_name));
-            } else {
-                println!("Plugin '{}' not found.", shown(&plugin_name));
-            }
-            // By the removed folder too, as a typed folder name need not be
-            // the manifest's name that the record holds.
-            match hermes_agent::plugin_provenance::forget(
-                &hermes_config::hermes_home(),
-                &plugin_name,
-                target.as_deref(),
-            ) {
-                Ok(0) => {}
-                Ok(count) => println!(
-                    "  Dropped the provenance record of {} missing plugin(s) named '{}'.",
-                    count,
+            let home = hermes_config::hermes_home();
+            let forget = |folder: Option<&Path>| {
+                let result = hermes_agent::plugin_provenance::forget(&home, &plugin_name, folder);
+                match &result {
+                    Ok((dropped, kept)) => {
+                        if *dropped > 0 {
+                            println!(
+                                "  Dropped the provenance record of {} missing plugin(s) named '{}'.",
+                                dropped,
+                                shown(&plugin_name)
+                            );
+                        }
+                        if *kept > 0 {
+                            println!(
+                                "  Kept the provenance record of {} plugin(s) named '{}' whose recorded folder cannot be checked, so is not known to be gone.",
+                                kept,
+                                shown(&plugin_name)
+                            );
+                        }
+                    }
+                    Err(error) => println!("  \u{26a0} Provenance record not changed: {}", error),
+                }
+                result
+            };
+            // Records of that name whose folder is gone go first, and a run
+            // that finds any removes no folder, so following `verify`'s advice
+            // for a missing plugin never removes one still installed.
+            let gone = forget(None);
+            let missing = matches!(gone, Ok((dropped, kept)) if dropped + kept > 0);
+            match &target {
+                Some(_) if missing => println!(
+                    "  Plugin '{}' was not removed, as a recorded plugin of that name was missing; run the command again to remove it once none is.",
                     shown(&plugin_name)
                 ),
-                Err(error) => println!("  \u{26a0} Provenance record not changed: {}", error),
+                Some(target) => {
+                    tokio::fs::remove_dir_all(target).await.map_err(|e| {
+                        hermes_core::AgentError::Io(format!("Failed to remove plugin: {}", e))
+                    })?;
+                    println!("Plugin '{}' removed.", shown(&plugin_name));
+                    // By the removed folder too, as a typed folder name need
+                    // not be the manifest's name that the record holds.
+                    if gone.is_ok() {
+                        let _ = forget(Some(target));
+                    }
+                }
+                None => println!("Plugin '{}' not found.", shown(&plugin_name)),
             }
         }
         Some("update") => {

@@ -81,21 +81,20 @@ fn another_project(folder: &Path, scanned: &[String]) -> bool {
         })
 }
 
-/// `root` spelt through each of its ancestors that resolves: that ancestor
-/// resolved, then the rest of the path by name. A record key of a plugin
-/// recorded in `root` starts with one of these unless a link on its path has
-/// since changed.
+/// `root` as spelt, and spelt through each of its ancestors that resolves:
+/// that ancestor resolved, then the rest of the path by name. A record key of
+/// a plugin recorded in `root` starts with one of these unless a link on its
+/// path has since changed; as spelt is the key where nothing resolves.
 fn spellings(root: &Path) -> Vec<PathBuf> {
     let path = lexical(root);
-    path.ancestors()
-        .filter_map(|above| {
-            let rest = path.strip_prefix(above).ok()?;
-            let resolved = std::fs::canonicalize(above).ok()?;
-            Some(if rest.as_os_str().is_empty() {
-                resolved
-            } else {
-                resolved.join(rest)
-            })
+    let resolved = path.ancestors().filter_map(|above| {
+        let rest = path.strip_prefix(above).ok()?;
+        let resolved = std::fs::canonicalize(above).ok()?;
+        Some(if rest.as_os_str().is_empty() {
+            resolved
+        } else {
+            resolved.join(rest)
         })
-        .collect()
+    });
+    std::iter::once(path.clone()).chain(resolved).collect()
 }

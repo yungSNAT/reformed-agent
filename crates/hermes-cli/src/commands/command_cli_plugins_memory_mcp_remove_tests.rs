@@ -9,7 +9,7 @@ fn removing_a_missing_plugin_keeps_an_installed_one_of_that_name() {
         &[
             "run `hermes plugins remove notes` to drop its record; that run removes no installed plugin",
             "  Dropped the provenance record of 1 missing plugin(s) named 'notes'.",
-            "  Plugin 'notes' was not removed: this run only dropped records; run the command again to remove it.",
+            "  Plugin 'notes' was not removed, as a recorded plugin of that name was missing",
             "Plugin 'notes' removed.",
             "  Dropped the provenance record of 2 missing plugin(s) named 'notes'.",
         ],

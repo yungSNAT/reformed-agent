@@ -152,7 +152,7 @@ fn another_projects_plugin_is_not_checked_unless_it_is_gone() {
         accounted(&home, &roots)[2],
         ("theirs".to_string(), Accounted::Missing)
     );
-    assert_eq!(forget(&home, "theirs", None), Ok(1));
+    assert_eq!(forget(&home, "theirs", None), Ok((1, 0)));
     assert_eq!(accounted(&home, &roots).len(), 2);
 }
 
