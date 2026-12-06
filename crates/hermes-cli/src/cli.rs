@@ -905,7 +905,7 @@ pub struct PluginsArgs {
     /// Allow clone from hosts outside the default allowlist (high risk).
     #[arg(long)]
     pub allow_untrusted_git_host: bool,
-    /// With `record`: mark a plugin you develop in place, so your edits keep loading.
+    /// With `record`: mark a plugin you develop in place, so your edits show as `local-edited`, not `changed`.
     #[arg(long)]
     pub local: bool,
 }
