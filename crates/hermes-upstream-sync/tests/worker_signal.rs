@@ -152,7 +152,10 @@ fn stopped_in(dir: &Path, mode: &str, signal: &str, ready: &str) -> Stopped {
         .query_row(
             "SELECT status, attempts, last_error FROM queue_events",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| {
+                let error: Option<String> = r.get(2)?;
+                Ok((r.get(0)?, r.get(1)?, error.unwrap_or_default()))
+            },
         )
         .unwrap();
     (status.code(), row, runs())
