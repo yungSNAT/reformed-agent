@@ -185,6 +185,12 @@ fn a_restore_stopped_whilst_staging_does_not_block_the_next() {
     );
     assert!(!staging.exists());
 
+    // A folder with the marker but no earlier copies holds nothing to keep, so it goes too.
+    write(&home.join("config.yaml"), "live");
+    write(&staging.join("moving"), "");
+    assert!(restore(home, &id).is_ok());
+    assert!(!staging.exists());
+
     // Failing to write the marker is a staging failure: nothing moves and the folder goes.
     write(&home.join("config.yaml"), "live");
     let before = state_of(home, false);
