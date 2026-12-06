@@ -312,11 +312,19 @@ Settle every such row with one command, given the worker's own flags (at
 least `--repo-root`, `--sqlite-path` and the assist hook):
 
 ```bash
-cargo run --locked -q -p hermes-upstream-sync -- worker --recover   --repo-root .   --sqlite-path .sync-queue/upstream-events.db
+cargo run --locked -q -p hermes-upstream-sync -- worker --recover \
+  --repo-root . \
+  --sqlite-path .sync-queue/upstream-events.db
 ```
 
 It exits 0 once every row is settled, else 1 with the reason; run it again
-once the cause is fixed. It:
+once the cause is fixed. Exit 0 does not mean no sync runs: a group left
+running (step 3) still ends its row `dead` with exit 0. Run it in the
+worker's PID namespace on the worker's host (`docker exec` into the
+worker's container, not a new container): from another namespace or host
+it cannot see the sync's group, takes the sync as ended and can put its
+row back to `pending` whilst that sync still runs, so both can publish.
+It:
 
 1. Refuses to start while a `hermes-upstream-sync worker` runs on the
    queue: workers share a lock on the file named by `--sqlite-path` with
@@ -325,8 +333,8 @@ once the cause is fixed. It:
 2. Refuses, changing no row and signalling no process, when a row has a
    sync recorded and `<repo-root>/.sync-reports` cannot be opened or does
    not exist (a folder that opens but fails part-way through being read
-   ends the row as in step 5). The worker makes that folder before its first claim, so its
-   absence means `--repo-root` names another folder or the folder was
+   ends the row as in step 5). The worker makes that folder before its
+   first claim, so its absence means `--repo-root` names another folder or the folder was
    removed. Give the checkout the worker ran in. If the folder was removed,
    recreating it empty makes every recorded sync count as having written
    no report: do that only after checking each row's delivery as in step 5.
@@ -353,26 +361,39 @@ once the cause is fixed. It:
    group it cannot tell is the sync's, and a row with no sync recorded
    (left by the Python worker, or by a worker killed before it recorded the
    sync or that failed to record it). Check the `chore/upstream-sync-*`
-   branches, PRs and issues before queueing that delivery again. A row with no sync recorded, or
-   with a group left running, may still have a sync running: find it with
-   `pgrep -af sync-upstream` (or `ps -o pid,lstart,args -g <group>` for the
-   group named in the error) and end it before a worker starts.
+   branches, PRs and issues before queueing that delivery again. A row
+   with no sync recorded may still have a sync running: find it with
+   `pgrep -af sync-upstream`. A row with a group left running may still
+   have that group's processes running: list them with
+   `pgrep -g <group>` for the group named in the error (Linux and macOS;
+   `ps -o pid,lstart,args -p <pid>` shows one in detail). End them before
+   a worker starts.
 
 Each outcome write changes a row only while it is `processing`, so running
 the command again never gives a row a second outcome. A SIGTERM or SIGINT
-during recovery does not stop it: it settles the remaining rows, cuts each
-of their hooks short and exits 143 or 130.
+sent to recovery's process alone does not stop it: it settles the remaining
+rows, cuts each of their hooks short and exits 143 or 130. Ctrl+C at a
+terminal also reaches the `ps` and `kill` processes recovery runs, which
+share its process group: if the signal ends a `ps` that is reading the process
+list, recovery exits 1 and leaves the remaining rows `processing` for the
+next run.
 
 Limits: a process the sync started that left its process group (`setsid`)
 is not tracked. The checks after the sync (CLI and global parity drift,
 upkeep issues) are not tracked either, but a row whose sync got that far
-wrote a report and is never run again. Start times are compared to the
-second, and before each signal recovery reads again only whether the group
-still has members: a group that took the sync's id within that second, or
-between that read and the signal once the sync's group had ended, would be
-signalled. Either needs the system's process ids to come round to the same
-number in that time. A `--repo-root` naming another
-checkout that has its own `.sync-reports` is not detected. The worker
+wrote a report and is never run again. The leader's start time is checked
+once, to the second. Every later read asks only whether a group of that id
+has members, so until the SIGKILL (up to about 5 s later) recovery takes
+any group holding the id as the sync's: if the sync's group ends and a new
+group gets the id between any 2 of those reads or between a read and a
+signal (each gap at most a 50 ms wait plus one process listing), that
+group is signalled. A new leader that took the id within the recorded
+second also passes the check, as does one started as long after that
+second as the clock has since been stepped back. Each case needs the
+system's process ids to come round to the same number in that time.
+Recovery sees only the processes of its own PID namespace and host (see
+above). A `--repo-root` naming another checkout that has its own
+`.sync-reports` is not detected. The worker
 itself, outside recovery, still retries a sync it killed at its timeout
 or could not wait for, even after that sync wrote its report, so such a
 row can open a second branch and PR. Recovery is run by hand: there is no

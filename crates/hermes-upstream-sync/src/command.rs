@@ -431,16 +431,20 @@ pub fn leader_start(pid: u32) -> Result<String, String> {
 
 /// Ends the group that `pgid` led from `started`, if it runs: SIGTERM, then
 /// SIGKILL after [`STOP_GRACE`]. A group is taken as the sync's only when
-/// its leader runs with the start time recorded, to the second. Before each
-/// signal only whether the group still has members is read again, so
-/// another group is signalled only if it took the id within that second, or
-/// between that read and the signal once the sync's group had ended; either
-/// needs process ids to come round to the same number. `Ok(Some(reason))`,
-/// with nothing signalled, when the group runs but that cannot be told: a
-/// leader with another start time (a later process that took the id, or a
-/// clock stepped since the record), or
-/// members without their leader (the sync's, or a later group's once the
-/// sync's had ended). `Err` when it still runs after both signals.
+/// its leader runs with the start time recorded, to the second, and that is
+/// checked once. Every later read asks only whether a group of that id has
+/// members, so until the SIGKILL (up to about 5 s later) another group is
+/// signalled if the sync's group ends and a new group gets the id between
+/// any 2 of those reads or between a read and a signal (each gap at most a
+/// 50 ms wait plus one `ps` run). A new leader that took the id within the
+/// recorded second also passes the check, as does one started as long after
+/// that second as the clock has since been stepped back. Each case needs
+/// process ids to come round to the same number in that time.
+/// `Ok(Some(reason))`, with nothing signalled, when the group runs but that
+/// cannot be told: a leader with another start time (a later process that
+/// took the id, or a clock stepped since the record), or members without
+/// their leader (the sync's, or a later group's once the sync's had ended).
+/// `Err` when it still runs after both signals.
 pub fn stop_group(pgid: u32, started: &str) -> Result<Option<String>, String> {
     let members = group(pgid)?;
     match members.iter().find(|(pid, _)| *pid == pgid) {
