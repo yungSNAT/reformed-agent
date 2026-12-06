@@ -515,13 +515,11 @@ pub(crate) fn effect(report_dir: &Path, claimed: &str) -> Option<String> {
 }
 
 /// The name of an `upstream-sync-*.txt` in `report_dir` modified at or
-/// after `since`; a folder that does not exist has none.
+/// after `since`. A folder that does not exist is an error: the worker
+/// makes it before its first claim, so its absence means another folder
+/// was named or this one was removed, and says nothing about the sync.
 fn report_since(report_dir: &Path, since: SystemTime) -> io::Result<Option<String>> {
-    let entries = match fs::read_dir(report_dir) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        entries => entries?,
-    };
-    for entry in entries {
+    for entry in fs::read_dir(report_dir)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
         let report = name.starts_with("upstream-sync-") && name.ends_with(".txt");
@@ -611,21 +609,32 @@ pub fn process(
 }
 
 /// `worker --recover`: settles each row a worker left `processing`. The
-/// caller holds the queue's lock, so no worker runs. The sync's recorded
-/// process group, if still running, is ended first. A row whose sync wrote
-/// no report since the claim goes back to `pending` with its attempt
-/// counted; any other (a report, or no group recorded) is `dead` with its
+/// caller holds the queue's lock, so no worker runs. When a row has a sync
+/// recorded and the report folder cannot be read, it changes nothing and
+/// fails, as it could not tell a sync that reached GitHub from one that did
+/// not. The sync's recorded process group, if still running, is ended
+/// first. A row whose sync wrote no report since the claim goes back to
+/// `pending` with its attempt counted; any other (a report, no group
+/// recorded, or a group it cannot tell is the sync's) is `dead` with its
 /// outcome unknown, and the hook runs once for it.
 pub fn recover(tools: &Tools, config: &WorkerConfig, queue: &SqliteQueue) -> Result<(), String> {
     let report_dir = config.repo_root.join(".sync-reports");
-    for stranded in queue.processing()? {
+    let stranded = queue.processing()?;
+    if stranded.iter().any(|row| row.sync.is_some()) {
+        fs::read_dir(&report_dir).map_err(|e| {
+            format!(
+                "no row was changed: the sync reports folder {} cannot be read ({e}), so whether a sync reached GitHub cannot be told; give --repo-root the checkout the worker ran in",
+                report_dir.display()
+            )
+        })?;
+    }
+    for stranded in stranded {
         let event = &stranded.event;
         let row = format!("row {} (delivery={})", stranded.id, event.delivery_id);
         let unknown = match &stranded.sync {
-            Some((pgid, started)) => {
-                stop_group(*pgid, started).map_err(|e| format!("{row}: {e}"))?;
-                effect(&report_dir, &stranded.claimed)
-            }
+            Some((pgid, started)) => stop_group(*pgid, started)
+                .map_err(|e| format!("{row}: {e}"))?
+                .or_else(|| effect(&report_dir, &stranded.claimed)),
             None => Some("no sync was recorded for the attempt, so one may still run".into()),
         };
         let Some(reason) = unknown else {

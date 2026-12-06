@@ -79,10 +79,14 @@ fn alive(pid: &str) -> bool {
 /// attempt allowed and `hook` as the assist hook; the queue is made the
 /// first time.
 fn worker(dir: &Path, hook: &str) -> Command {
+    worker_at(dir, &dir.join("repo"), hook)
+}
+
+/// [`worker`] with `root` as its `--repo-root`.
+fn worker_at(dir: &Path, root: &Path, hook: &str) -> Command {
     let bin = dir.join("bin");
-    let root = dir.join("repo");
     fs::create_dir_all(&bin).unwrap();
-    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(root).unwrap();
     fs::write(bin.join("bash"), BASH).unwrap();
     fs::set_permissions(bin.join("bash"), fs::Permissions::from_mode(0o700)).unwrap();
     let db = dir.join("q.db");
@@ -94,7 +98,7 @@ fn worker(dir: &Path, hook: &str) -> Command {
     command
         .arg("worker")
         .arg("--repo-root")
-        .arg(&root)
+        .arg(root)
         .arg("--sqlite-path")
         .arg(&db)
         .args(["--max-attempts", "1", "--assist-cmd", hook])
@@ -114,7 +118,8 @@ struct Running {
 }
 
 /// Starts the worker in `dir` with the sync in `mode`, and waits until
-/// `ready` has run and started its grandchild.
+/// `ready` has run and started its grandchild and, for a sync, until the
+/// worker has recorded the sync's group.
 fn start(dir: &Path, mode: &str, ready: &str) -> Running {
     let bin = dir.join("bin");
     let mut command = worker(dir, "hold");
@@ -126,7 +131,10 @@ fn start(dir: &Path, mode: &str, ready: &str) -> Running {
         .spawn()
         .unwrap();
     let began = Instant::now();
-    while !(runs(dir).ends_with(&format!("{ready}\n")) && bin.join("grandchild.pid").exists()) {
+    while !(runs(dir).ends_with(&format!("{ready}\n"))
+        && bin.join("grandchild.pid").exists()
+        && (ready != "sync" || recorded(&dir.join("q.db"))))
+    {
         assert!(began.elapsed() < Duration::from_secs(60), "never started");
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -188,6 +196,17 @@ fn row(db: &Path) -> (String, i64, String) {
             },
         )
         .unwrap()
+}
+
+/// Whether the queue's row has a sync recorded.
+fn recorded(db: &Path) -> bool {
+    Connection::open(db)
+        .and_then(|conn| {
+            conn.query_row("SELECT sync_pgid IS NOT NULL FROM queue_events", [], |r| {
+                r.get(0)
+            })
+        })
+        .unwrap_or(false)
 }
 
 fn runs(dir: &Path) -> String {
@@ -373,20 +392,13 @@ fn recovery_ends_a_row_with_no_recorded_sync_as_dead() {
     assert_eq!(runs(dir.path()), "hook\n");
 }
 
-/// A recorded group whose id now belongs to another process (its leader
-/// started at another time) is the sync's group ended: recovery leaves
-/// that process alone, and with no report folder the row runs again.
-#[test]
-fn recovery_leaves_a_process_that_reused_the_group_id_alone() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("q.db");
-    worker(dir.path(), "quick");
-    let mut other = Command::new("sleep")
-        .arg("30")
-        .process_group(0)
-        .spawn()
-        .unwrap();
-    let conn = Connection::open(&db).unwrap();
+/// Leaves the queue's row `processing` as a killed worker would, with
+/// `pgid` recorded as its sync's group and a leader start time no process
+/// has, and makes the report folder.
+fn strand(dir: &Path, pgid: u32) {
+    worker(dir, "quick");
+    fs::create_dir_all(dir.join("repo/.sync-reports")).unwrap();
+    let conn = Connection::open(dir.join("q.db")).unwrap();
     conn.execute_batch(
         "ALTER TABLE queue_events ADD COLUMN sync_pgid INTEGER;
          ALTER TABLE queue_events ADD COLUMN sync_started TEXT;",
@@ -396,16 +408,142 @@ fn recovery_leaves_a_process_that_reused_the_group_id_alone() {
         "UPDATE queue_events SET status='processing', attempts=1,
            updated_at='2026-12-06T00:00:00+00:00', sync_pgid=?1,
            sync_started='Thu Jan  1 00:00:00 1970'",
-        [other.id()],
+        [pgid],
     )
     .unwrap();
+}
+
+/// A recorded group led by a process that started at another time is a
+/// later process that took the id, or the sync seen through a clock stepped
+/// since the record: recovery cannot tell which, so it signals nothing and
+/// ends the row `dead` with its outcome unknown, never running it again.
+#[test]
+fn recovery_leaves_a_leader_with_another_start_time_running_and_the_row_dead() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut other = Command::new("sleep")
+        .arg("30")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    strand(dir.path(), other.id());
     let (code, stderr) = recover(dir.path());
-    assert_eq!(code, Some(0), "{stderr}");
-    assert!(alive(&other.id().to_string()));
+    let left = alive(&other.id().to_string());
     other.kill().unwrap();
     other.wait().unwrap();
-    assert_eq!(row(&db).0, "pending");
-    assert_eq!(runs(dir.path()), "");
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(
+        left,
+        "recovery signalled a group it could not tell was the sync's"
+    );
+    let (status, _, error) = row(&dir.path().join("q.db"));
+    assert_eq!(status, "dead");
+    let pid = other.id();
+    assert!(
+        error.starts_with(&format!(
+            "outcome unknown, not run again: process {pid} leads its group but started at "
+        )) && error.contains(", not at Thu Jan  1 00:00:00 1970 as recorded, so whether it is the sync cannot be told; it was left running"),
+        "{error}"
+    );
+    assert_eq!(runs(dir.path()), "hook\n");
+}
+
+/// A recorded group whose leader has exited whilst a member runs on is the
+/// sync's only if the group never emptied; once it had, a later group could
+/// have taken the id. Recovery signals nothing and ends the row `dead`.
+#[test]
+fn recovery_leaves_a_group_without_its_leader_running_and_the_row_dead() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut leader = Command::new("sleep")
+        .arg("30")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let mut member = Command::new("sleep")
+        .arg("30")
+        .process_group(i32::try_from(leader.id()).unwrap())
+        .spawn()
+        .unwrap();
+    leader.kill().unwrap();
+    leader.wait().unwrap();
+    strand(dir.path(), leader.id());
+    let (code, stderr) = recover(dir.path());
+    let left = member.try_wait().unwrap().is_none();
+    member.kill().unwrap();
+    member.wait().unwrap();
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(
+        left,
+        "recovery signalled a group it could not tell was the sync's"
+    );
+    let (status, _, error) = row(&dir.path().join("q.db"));
+    assert_eq!(status, "dead");
+    assert_eq!(
+        error,
+        format!(
+            "outcome unknown, not run again: process group {} runs without its leader, so whether it is the sync's cannot be told; it was left running; check the upstream sync branches, PRs and issues before queueing it again",
+            leader.id()
+        )
+    );
+    assert_eq!(runs(dir.path()), "hook\n");
+}
+
+/// When a row has a sync recorded and the report folder cannot be read
+/// (removed, unreadable, or another `--repo-root` given), recovery cannot
+/// tell a sync that reached GitHub from one that did not: it exits 1 having
+/// changed no row and signalled no process. Given the folder, it ends the
+/// sync and runs the row again.
+#[test]
+fn recovery_changes_nothing_when_the_report_folder_cannot_be_read() {
+    for case in ["missing", "unreadable", "wrong root"] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("q.db");
+        let reports = dir.path().join("repo/.sync-reports");
+        let mut running = start(dir.path(), "hang", "sync");
+        signal(&mut running, "KILL");
+        let (root, error) = match case {
+            "missing" => {
+                fs::remove_dir_all(&reports).unwrap();
+                (
+                    dir.path().join("repo"),
+                    "No such file or directory (os error 2)",
+                )
+            }
+            "unreadable" => {
+                fs::set_permissions(&reports, fs::Permissions::from_mode(0o000)).unwrap();
+                (dir.path().join("repo"), "Permission denied (os error 13)")
+            }
+            _ => (
+                dir.path().join("elsewhere"),
+                "No such file or directory (os error 2)",
+            ),
+        };
+        let out = worker_at(dir.path(), &root, "quick")
+            .arg("--recover")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{case}: {stderr}");
+        assert!(
+            stderr.contains(&format!(
+                "no row was changed: the sync reports folder {} cannot be read ({error}), so whether a sync reached GitHub cannot be told; give --repo-root the checkout the worker ran in",
+                root.join(".sync-reports").display()
+            )),
+            "{case}: {stderr}"
+        );
+        assert!(alive(&running.grandchild), "{case}: the sync was signalled");
+        assert_eq!(
+            row(&db),
+            ("processing".to_string(), 1, String::new()),
+            "{case}"
+        );
+        fs::create_dir_all(&reports).unwrap();
+        fs::set_permissions(&reports, fs::Permissions::from_mode(0o700)).unwrap();
+        let (code, stderr) = recover(dir.path());
+        assert_eq!(code, Some(0), "{case}: {stderr}");
+        assert!(!alive(&running.grandchild), "{case}");
+        assert_eq!(row(&db).0, "pending", "{case}");
+        assert_eq!(runs(dir.path()), "sync\n", "{case}");
+    }
 }
 
 /// A worker that fails without a signal exits 1 with the reason.

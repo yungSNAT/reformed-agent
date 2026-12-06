@@ -429,25 +429,35 @@ pub fn leader_start(pid: u32) -> Result<String, String> {
         .ok_or(format!("process {pid} is not running"))
 }
 
-/// Whether a process of the group that `pgid` led from `started` still
-/// runs. No process id is given out whilst a group of that id has a
-/// process, so a group whose leader is gone is still the sync's; a leader
-/// that started at another time is a later process that took the id after
-/// the sync's group ended.
-pub fn group_running(pgid: u32, started: &str) -> Result<bool, String> {
+/// Ends the group that `pgid` led from `started`, if it runs: SIGTERM, then
+/// SIGKILL after [`STOP_GRACE`]. A group is taken as the sync's only when
+/// its leader runs with the start time recorded, so no other group is
+/// signalled. `Ok(Some(reason))`, with nothing signalled, when the group
+/// runs but that cannot be told: a leader with another start time (a later
+/// process that took the id, or a clock stepped since the record), or
+/// members without their leader (the sync's, or a later group's once the
+/// sync's had ended). `Err` when it still runs after both signals.
+pub fn stop_group(pgid: u32, started: &str) -> Result<Option<String>, String> {
     let members = group(pgid)?;
-    Ok(match members.iter().find(|(pid, _)| *pid == pgid) {
-        Some((_, start)) => start == started,
-        None => !members.is_empty(),
-    })
-}
-
-/// Ends the group [`group_running`] identifies: SIGTERM, then SIGKILL after
-/// [`STOP_GRACE`]. `Err` when it still runs after both.
-pub fn stop_group(pgid: u32, started: &str) -> Result<(), String> {
+    match members.iter().find(|(pid, _)| *pid == pgid) {
+        Some((_, start)) if start != started => {
+            return Ok(Some(format!(
+                "process {pgid} leads its group but started at {start}, not at {started} as recorded, so whether it is the sync cannot be told; it was left running"
+            )));
+        }
+        None if !members.is_empty() => {
+            return Ok(Some(format!(
+                "process group {pgid} runs without its leader, so whether it is the sync's cannot be told; it was left running"
+            )));
+        }
+        _ => {}
+    }
+    // Once the leader is seen, any member left is the sync's: a group's id
+    // is not given out again whilst a process of it runs.
+    let running = || group(pgid).map(|members| !members.is_empty());
     for signal in ["TERM", "KILL"] {
-        if !group_running(pgid, started)? {
-            return Ok(());
+        if !running()? {
+            return Ok(None);
         }
         log(
             Level::Warning,
@@ -457,15 +467,13 @@ pub fn stop_group(pgid: u32, started: &str) -> Result<(), String> {
             .args([format!("-{signal}"), "--".into(), format!("-{pgid}")])
             .status();
         let until = Instant::now() + STOP_GRACE;
-        while group_running(pgid, started)? && Instant::now() < until {
+        while running()? && Instant::now() < until {
             thread::sleep(Duration::from_millis(50));
         }
     }
-    (!group_running(pgid, started)?)
-        .then_some(())
-        .ok_or(format!(
-            "process group {pgid}, a sync left running, did not end"
-        ))
+    (!running()?).then_some(None).ok_or(format!(
+        "process group {pgid}, a sync left running, did not end"
+    ))
 }
 
 /// Reads a pipe to its end on its own thread, so a child that fills one

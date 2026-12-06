@@ -177,8 +177,8 @@ fn a_sync_that_finished_before_the_stop_keeps_its_status() {
 }
 
 /// Recovery assumes an effect it cannot rule out: when the claim time or
-/// the report folder cannot be read, or a report is as new as the claim.
-/// Another run's older report, or no report folder, is no effect.
+/// the report folder cannot be read (a file, or no folder at all), or a
+/// report is as new as the claim. Another run's older report is no effect.
 #[test]
 fn an_effect_that_cannot_be_ruled_out_is_assumed() {
     let dir = tempfile::tempdir().unwrap();
@@ -188,7 +188,7 @@ fn an_effect_that_cannot_be_ruled_out_is_assumed() {
     let seen = |dir: &std::path::Path, claimed: &str| effect(dir, claimed).unwrap_or_default();
     assert!(seen(&file, &now).starts_with("its reports cannot be read"));
     assert!(seen(dir.path(), "now").starts_with("its claim time \"now\""));
-    assert_eq!(effect(&dir.path().join("none"), &now), None);
+    assert!(seen(&dir.path().join("none"), &now).starts_with("its reports cannot be read"));
     fs::write(dir.path().join("other.txt"), "").unwrap();
     assert_eq!(effect(dir.path(), &now), None);
     fs::write(dir.path().join("upstream-sync-1.txt"), "").unwrap();

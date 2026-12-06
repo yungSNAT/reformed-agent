@@ -192,7 +192,9 @@ impl SqliteQueue {
     }
 
     /// Each outcome write changes a row only while it is `processing`, and
-    /// says whether it did, so a row never gets a second outcome.
+    /// says whether it did, so a row never gets a second outcome. It also
+    /// clears the recorded sync, so a later claim by the script (which does
+    /// not clear it) never inherits this attempt's process group.
     pub fn mark_done(&self, id: i64, status: &str, note: Option<&str>) -> Result<bool, String> {
         self.set_status(id, status, note)
     }
@@ -201,7 +203,8 @@ impl SqliteQueue {
     /// attempt the worker's own stop cut short is not counted.
     pub fn release(&self, id: i64, attempts: i64, note: &str) -> Result<bool, String> {
         self.write(
-            "UPDATE queue_events SET status='pending', attempts=?1, last_error=?2, updated_at=?3 WHERE id=?4 AND status='processing'",
+            "UPDATE queue_events SET status='pending', attempts=?1, last_error=?2, updated_at=?3,
+               sync_pgid=NULL, sync_started=NULL WHERE id=?4 AND status='processing'",
             params![attempts, note, hermes_py::utc_isoformat(), id],
         )
     }
@@ -271,7 +274,8 @@ impl SqliteQueue {
 
     fn set_status(&self, id: i64, status: &str, note: Option<&str>) -> Result<bool, String> {
         self.write(
-            "UPDATE queue_events SET status=?1, last_error=?2, updated_at=?3 WHERE id=?4 AND status='processing'",
+            "UPDATE queue_events SET status=?1, last_error=?2, updated_at=?3,
+               sync_pgid=NULL, sync_started=NULL WHERE id=?4 AND status='processing'",
             params![status, note, hermes_py::utc_isoformat(), id],
         )
     }
@@ -367,6 +371,32 @@ mod tests {
         assert!(queue.mark_retry_or_dead(item.id, 2, 2, "x").unwrap());
         assert!(!queue.mark_done(item.id, "done", None).unwrap());
         assert!(queue.processing().unwrap().is_empty());
+    }
+
+    /// A row this worker released or settled, then claimed by the script
+    /// (which leaves the sync columns as they are), has no sync recorded.
+    #[test]
+    fn a_script_claim_after_an_outcome_inherits_no_sync() {
+        let scratch = tempfile::tempdir().unwrap();
+        let queue = SqliteQueue::open(&scratch.path().join("q.db")).unwrap();
+        queue.enqueue(&push_event("d"), "h").unwrap();
+        let script_claim = || {
+            queue
+                .write("UPDATE queue_events SET status='processing'", [])
+                .unwrap()
+        };
+        let settle: [&dyn Fn(i64) -> bool; 2] =
+            [&|id| queue.release(id, 1, "again").unwrap(), &|id| {
+                queue.mark_retry_or_dead(id, 1, 2, "x").unwrap()
+            }];
+        for settle in settle {
+            let item = queue.claim_next().unwrap().unwrap();
+            assert!(queue.record_sync(item.id, 42, "start").unwrap());
+            assert!(settle(item.id));
+            assert!(script_claim());
+            assert_eq!(queue.processing().unwrap()[0].sync, None);
+            assert!(queue.release(item.id, 0, "reset").unwrap());
+        }
     }
 
     // tests/test_upstream_webhook_queues.py::test_sqlite_persists_delivery_and_stops_after_retry_limit
