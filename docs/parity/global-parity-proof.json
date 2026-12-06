@@ -230,7 +230,7 @@
       "unverified_cases": 0
     }
   },
-  "generated_at_utc": "2026-12-01T20:57:39.247310+00:00",
+  "generated_at_utc": "2026-12-05T16:30:29.223177+00:00",
   "gpar_completion": {
     "GPAR-01": true,
     "GPAR-02": true,
@@ -273,12 +273,12 @@
     "min_deep_problem_solving_superiority_cases": 10.0,
     "min_deep_problem_solving_total_cases": 10.0,
     "min_sota_harness_domain_coverage_ratio": 1.0,
-    "min_test_coverage_tracked_behavior_ratio": 0.0653,
+    "min_test_coverage_tracked_behavior_ratio": 0.0672,
     "min_test_intent_mapping_ratio": 1.0
   },
   "program": {
     "epic_issue": 19,
-    "project_name": "Hermes Ultra Parity Program",
+    "project_name": "Reformed Agent Parity Program",
     "upstream_ref": "upstream/main",
     "upstream_repo": "NousResearch/hermes-agent"
   },
@@ -314,7 +314,7 @@
         "status": "pass"
       },
       {
-        "actual": 0.0653,
+        "actual": 0.0672,
         "limit": 1.0,
         "metric": "min_test_coverage_tracked_behavior_ratio",
         "status": "fail"
@@ -519,10 +519,10 @@
     },
     "summary": {
       "coverage_manifest_deferred_entries": 140,
-      "coverage_manifest_entries": 495,
-      "coverage_manifest_entries_with_valid_rust_tests": 23,
+      "coverage_manifest_entries": 496,
+      "coverage_manifest_entries_with_valid_rust_tests": 24,
       "coverage_manifest_not_rechecked_entries": 332,
-      "covered_behavior_rows": 33,
+      "covered_behavior_rows": 34,
       "divergence_errors": 0,
       "divergence_review_overdue": 0,
       "divergence_unowned": 0,
@@ -532,8 +532,8 @@
       "test_intent_mapping_ratio": 1.0,
       "test_intents_mapped": 10,
       "test_intents_total": 10,
-      "tracked_behavior_coverage_ratio": 0.0653,
-      "tracked_behavior_rows": 505
+      "tracked_behavior_coverage_ratio": 0.0672,
+      "tracked_behavior_rows": 506
     }
   },
   "ws_legacy_states": {
