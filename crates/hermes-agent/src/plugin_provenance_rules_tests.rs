@@ -190,7 +190,12 @@ fn a_moved_plugin_stays_changed_and_its_old_folder_is_missing() {
         let found = check(&load(&home), &moved, "notes");
         assert_eq!(found.state, PluginState::Changed, "{renamed}");
         assert_eq!(found.entry.unwrap().name, "notes");
+        if renamed == "notes2" {
+            assert!(held_by_missing(&load(&home), &moved, "notes"));
+        }
         fs::rename(&moved, &notes).unwrap();
+        // Changed under its own record: not held by another's.
+        assert!(!held_by_missing(&load(&home), &notes, "notes"));
     }
 
     // The recorded folder is reported as missing, whichever plugins folders

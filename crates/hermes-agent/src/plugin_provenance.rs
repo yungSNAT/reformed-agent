@@ -234,6 +234,16 @@ pub fn check(record: &LoadedRecord, plugin_dir: &Path, name: &str) -> Provenance
     }
 }
 
+/// Whether `plugin_dir`, whose manifest calls it `name`, has no record of its
+/// own and is [`check`]ed `changed` against the record of a plugin of that
+/// name whose folder beside it is gone.
+pub fn held_by_missing(record: &LoadedRecord, plugin_dir: &Path, name: &str) -> bool {
+    record
+        .as_ref()
+        .is_ok_and(|loaded| entry_at(loaded, &key(plugin_dir)).is_none())
+        && check(record, plugin_dir, name).state == PluginState::Changed
+}
+
 /// The state of the files in `folder` against `entry`. Files that cannot be
 /// read, and a link anywhere, count as changed.
 pub fn checked(entry: &ProvenanceEntry, folder: &Path) -> PluginState {

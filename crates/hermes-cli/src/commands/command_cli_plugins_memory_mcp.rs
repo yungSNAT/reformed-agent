@@ -428,6 +428,21 @@ async fn handle_cli_plugins_with_registry(
             let target = plugin_folder(&plugins_dir, &plugin_name)
                 .filter(|target| hermes_agent::plugin_provenance::present(target));
             let home = hermes_config::hermes_home();
+            // Dropping the record that holds a renamed plugin `changed` would
+            // leave it `unrecorded`, so such a plugin is reviewed and recorded
+            // first, which drops that record.
+            let record = hermes_agent::plugin_provenance::load(&home);
+            if let Some((named, path)) = plugins_named(&plugin_name).into_iter().find(|(named, path)| {
+                hermes_agent::plugin_provenance::held_by_missing(&record, path, named)
+            }) {
+                return Err(hermes_core::AgentError::Config(format!(
+                    "Nothing was removed and no record dropped: plugin '{}' in {} has no record of its own and reads {}, which drops the record of the missing plugin of that name beside it",
+                    shown(&named),
+                    shown(&path.to_string_lossy()),
+                    hermes_agent::plugin_provenance::check(&record, &path, &named)
+                        .describe(&named, &path)
+                )));
+            }
             let forget = |folder: Option<&Path>| {
                 let result = hermes_agent::plugin_provenance::forget(&home, &plugin_name, folder);
                 match &result {
@@ -452,16 +467,31 @@ async fn handle_cli_plugins_with_registry(
                 result
             };
             // Records of that name whose folder is gone go first, and a run
-            // that finds any removes no folder, so following `verify`'s advice
-            // for a missing plugin never removes one still installed.
+            // that finds any, or whose record is read but cannot be changed,
+            // removes no folder, so following `verify`'s advice for a missing
+            // plugin never removes one still installed. A record that cannot
+            // be read gave no such advice, and the folder goes as before.
             let gone = forget(None);
-            let missing = matches!(gone, Ok((dropped, kept)) if dropped + kept > 0);
-            match &target {
-                Some(_) if missing => println!(
-                    "  Plugin '{}' was not removed, as a recorded plugin of that name was missing; run the command again to remove it once none is.",
-                    shown(&plugin_name)
+            match (&target, &gone) {
+                (Some(_), Err(error))
+                    if hermes_agent::plugin_provenance::load(&home).is_ok() =>
+                {
+                    return Err(hermes_core::AgentError::Io(format!(
+                        "Plugin '{}' was not removed, as the provenance record could not be changed: {}",
+                        shown(&plugin_name),
+                        error
+                    )));
+                }
+                (Some(_), Ok((dropped, kept))) if dropped + kept > 0 => println!(
+                    "  Plugin '{}' was not removed, as a recorded plugin of that name was missing{}; run the command again to remove it once none is.",
+                    shown(&plugin_name),
+                    if *kept > 0 {
+                        " or its recorded folder cannot be checked, and a record kept so blocks the removal until that folder can be checked"
+                    } else {
+                        ""
+                    }
                 ),
-                Some(target) => {
+                (Some(target), _) => {
                     tokio::fs::remove_dir_all(target).await.map_err(|e| {
                         hermes_core::AgentError::Io(format!("Failed to remove plugin: {}", e))
                     })?;
@@ -472,7 +502,7 @@ async fn handle_cli_plugins_with_registry(
                         let _ = forget(Some(target));
                     }
                 }
-                None => println!("Plugin '{}' not found.", shown(&plugin_name)),
+                (None, _) => println!("Plugin '{}' not found.", shown(&plugin_name)),
             }
         }
         Some("update") => {
