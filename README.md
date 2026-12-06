@@ -88,6 +88,8 @@ service, run that installation's `gateway uninstall` command too. For the
 published v0.22.0 binary these commands are `hermes gateway stop` and
 `hermes gateway uninstall`. After installing the renamed release and selecting
 your existing or new profile, reinstall the service with `reformed gateway install`.
+If a service installed by v0.22.0 is still there, `reformed gateway status`,
+`reformed gateway stop` and `reformed gateway uninstall` act on it.
 
 To keep using your existing profile, set `HERMES_HOME` to its directory before
 installing and keep it set when starting the CLI. Both v0.22.0 and the renamed
