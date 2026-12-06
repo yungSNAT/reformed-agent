@@ -28,7 +28,9 @@ UPSTREAM_REMOTE        Upstream remote name (default: upstream).\n  \
 UPSTREAM_URL           Upstream remote URL (default: NousResearch/hermes-agent).\n  \
 UPSTREAM_REVISION      Upstream commit or branch to gate against (default: the\n                         \
 pinned revision; use main to measure current drift).\n  \
-SKIP_UPSTREAM_FETCH    true/false; use the existing upstream/parity-reference."
+SKIP_UPSTREAM_FETCH    true/false; use the existing upstream/parity-reference.\n\n\
+Runs on Linux and macOS. It is not supported on Windows.",
+    args_override_self = true
 )]
 pub struct RepoCiArgs {
     /// Use the existing upstream/parity-reference instead of fetching it.
@@ -343,7 +345,12 @@ fn spawn(root: &Path, command: &[String], quiet: bool) -> i32 {
             if !quiet {
                 eprintln!("run-repo-ci: {}: {error}", command[0]);
             }
-            127
+            // As the shell: 127 when the command is not found, 126 when it cannot run.
+            if error.kind() == std::io::ErrorKind::NotFound {
+                127
+            } else {
+                126
+            }
         }
     }
 }

@@ -32,9 +32,20 @@ fn run(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> (Output, Vec<String>)
         .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
         .env("STUB_LOG", &log)
         .env("STUB_ROOT", root.canonicalize().unwrap())
-        .env_remove("SKIP_UPSTREAM_FETCH")
-        .env_remove("UPSTREAM_REF")
         .env("UPSTREAM_REVISION", "abc123");
+    // `run-repo-ci` runs these tests itself, so a variable the runner or the
+    // stubs read must not leak in from the caller's environment.
+    for name in [
+        "SKIP_UPSTREAM_FETCH",
+        "UPSTREAM_REF",
+        "UPSTREAM_REMOTE",
+        "UPSTREAM_URL",
+        "STUB_FAIL",
+        "STUB_NO_NEXTEST",
+        "STUB_NO_REMOTE",
+    ] {
+        command.env_remove(name);
+    }
     for (key, value) in env {
         command.env(key, value);
     }
@@ -85,7 +96,8 @@ fn the_flag_skips_the_fetch_and_reports_the_ignored_ref() {
     let dir = tempfile::tempdir().unwrap();
     let (output, lines) = run(
         dir.path(),
-        &["--skip-upstream-fetch"],
+        // Repeating the flag is accepted, as the script accepted it.
+        &["--skip-upstream-fetch", "--skip-upstream-fetch"],
         &[("UPSTREAM_REF", "x")],
     );
     assert_eq!(output.status.code(), Some(0));
@@ -116,6 +128,7 @@ fn an_unknown_argument_exits_2_and_a_missing_tool_exits_127() {
 
     let bare = Command::new(env!("CARGO_BIN_EXE_hermes-parity-tools"))
         .args(["run-repo-ci", "--skip-upstream-fetch"])
+        .env_clear()
         .env("PATH", dir.path().join("empty"))
         .output()
         .unwrap();

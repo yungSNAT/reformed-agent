@@ -75,9 +75,8 @@ def test_release_readiness_summary_uses_public_artifacts_only() -> None:
 def test_repo_ci_runs_readiness_summary_after_global_parity_proof() -> None:
     text = RUN_REPO_CI.read_text()
     proof = text.index('"generate-global-parity-proof"')
-    summary = text.index('"generate-release-readiness-summary"')
+    summary = text.index('"generate-release-readiness-summary", "--check"')
     assert proof < summary
-    assert '"--check"' in text[summary:]
 
 
 def test_parity_audit_reports_live_drift_without_gating_on_it() -> None:

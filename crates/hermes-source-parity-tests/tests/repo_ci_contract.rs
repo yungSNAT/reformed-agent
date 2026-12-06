@@ -1,23 +1,12 @@
 //! The local CI runner (`run-repo-ci` in hermes-parity-tools) mirrors the hosted
 //! workflow's gates, and both compare against the pinned upstream revision.
+//! That the runner runs every hosted `test`-job gate, whole and in the old
+//! script's order, is tested beside it in hermes-parity-tools (`repo_ci_tests.rs`).
 
 use std::fs;
 use std::path::PathBuf;
 
 const RUNNER: &str = "crates/hermes-parity-tools/src/repo_ci.rs";
-
-/// The runner builds each command from quoted pieces, so every piece of the CI command must appear there.
-fn assert_runner_has(source: &str, command: &str) {
-    let pieces = command
-        .strip_prefix("cargo run --locked -q -p hermes-parity-tools -- ")
-        .unwrap_or(command);
-    for piece in pieces.split_whitespace() {
-        assert!(
-            source.contains(&format!("\"{piece}\"")),
-            "run-repo-ci lacks {piece:?} of: {command}"
-        );
-    }
-}
 
 fn read(path: &str) -> String {
     let full = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -33,7 +22,7 @@ fn repo_ci_runner_exists_and_declares_authority() {
     let text = read(RUNNER);
     assert!(text.contains("repository-local CI contract"));
     assert!(text.contains("hosted GitHub Actions are a convenience mirror"));
-    assert!(text.contains("refs/remotes/"));
+    assert!(text.contains(r#""+{}:refs/remotes/{upstream_ref}""#));
     assert!(text.contains("[repo-ci] PASS"));
 }
 
@@ -80,40 +69,6 @@ fn scheduled_audit_builds_proof_from_single_revision_pair_before_readiness() {
     }
     assert!(remaining.contains(".sync-reports/parity-audit-snapshot.json"));
     assert!(remaining.contains(".sync-reports/fork-carry-contracts.md"));
-}
-
-#[test]
-fn repo_ci_runner_covers_workflow_test_job_gates() {
-    let script = read(RUNNER);
-    let workflow = read(".github/workflows/ci.yml");
-    for command in [
-        "bash scripts/run-python-parity-governance-tests.sh",
-        "cargo run --locked -q -p hermes-parity-tools -- generate-parity-matrix --local-ref HEAD",
-        "cargo run --locked -q -p hermes-parity-tools -- generate-workstream-status",
-        "cargo run --locked -q -p hermes-parity-tools -- generate-test-intent-mapping",
-        "cargo run --locked -q -p hermes-parity-tools -- generate-test-coverage-audit --check",
-        "cargo run --locked -q -p hermes-parity-tools -- generate-adapter-matrix",
-        "cargo run --locked -q -p hermes-parity-tools -- validate-intentional-divergence --check --allow-warnings",
-        "cargo run --locked -q -p hermes-parity-tools -- generate-shared-diff-backlog --local-ref HEAD --no-fetch",
-        "cargo run --locked -q -p hermes-parity-tools -- generate-upstream-patch-queue --local-ref HEAD --max-commits 0",
-        "cargo run --locked -q -p hermes-parity-tools -- generate-global-parity-proof",
-        "cargo fmt --all --check",
-        "bash scripts/clippy-warning-gate.sh --check",
-        "cargo test -p hermes-source-parity-tests --test rust_module_size_policy -- --nocapture",
-        "bash scripts/check-runtime-placeholders.sh",
-        "cargo nextest run --locked --workspace --no-fail-fast",
-        "cargo test --workspace --locked --doc",
-        "cargo run --locked -q -p hermes-parity-tools -- check-fork-carry",
-        "cargo test -p hermes-parity-tests",
-        "cargo test -p hermes-source-parity-tests --test cli_command_contract",
-        "cargo test -p hermes-protocol-parity-tests --test protocol_differential_contracts",
-        "cargo test -p hermes-source-parity-tests --test global_parity_governance",
-        "cargo run --locked -q -p hermes-parity-tools -- run-upstream-slash-parity-gate --upstream-ref",
-        "cargo run --locked -q -p hermes-parity-tools -- run-upstream-surface-coverage-gate --repo-root . --upstream-ref",
-    ] {
-        assert!(workflow.contains(command), "ci.yml lacks: {command}");
-        assert_runner_has(&script, command);
-    }
 }
 
 #[test]
