@@ -129,6 +129,8 @@ fn an_unknown_argument_exits_2_and_a_missing_tool_exits_127() {
     let bare = Command::new(env!("CARGO_BIN_EXE_hermes-parity-tools"))
         .args(["run-repo-ci", "--skip-upstream-fetch"])
         .env_clear()
+        // Under coverage the child writes its profile where the caller says.
+        .envs(Some("LLVM_PROFILE_FILE").zip(std::env::var_os("LLVM_PROFILE_FILE")))
         .env("PATH", dir.path().join("empty"))
         .output()
         .unwrap();

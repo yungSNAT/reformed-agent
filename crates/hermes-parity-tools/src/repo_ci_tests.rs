@@ -112,6 +112,47 @@ fn runs_exactly_the_old_scripts_calls_in_order() {
     assert_eq!(calls(&cfg(true), false, true), split(&SCRIPT_CALLS[2..]));
 }
 
+#[test]
+fn a_non_default_remote_and_url_reach_every_call_that_names_them() {
+    let fork = Config {
+        remote: "fork".into(),
+        url: "https://example.invalid/fork.git".into(),
+        ..cfg(false)
+    };
+    let mut expected = split(&SCRIPT_CALLS);
+    for token in expected.iter_mut().flatten() {
+        if *token == "upstream" {
+            *token = "fork".into();
+        } else {
+            *token = token.replace("upstream/parity-reference", "fork/parity-reference");
+        }
+    }
+    expected.insert(
+        1,
+        split(&["git -C /repo remote add fork https://example.invalid/fork.git"]).remove(0),
+    );
+    assert_eq!(calls(&fork, true, true), expected);
+}
+
+#[test]
+fn windows_is_refused_before_any_step() {
+    assert!(check_platform("windows")
+        .unwrap_err()
+        .contains("not supported on Windows"));
+    assert_eq!(check_platform("linux"), Ok(()));
+    assert_eq!(check_platform("macos"), Ok(()));
+}
+
+#[cfg(windows)]
+#[test]
+fn run_exits_with_the_refusal_on_windows() {
+    let error = run(RepoCiArgs {
+        skip_upstream_fetch: true,
+    })
+    .unwrap_err();
+    assert!(error.contains("not supported on Windows"));
+}
+
 /// The gates of the hosted `test` job, each of which the runner must run whole.
 const HOSTED_GATES: [&str; 23] = [
     "bash scripts/run-python-parity-governance-tests.sh",

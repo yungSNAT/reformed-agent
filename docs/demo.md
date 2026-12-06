@@ -8,6 +8,7 @@ from Hermes Agent Ultra and applies once this fork publishes a release.
 
 Repo-local CI is the gold standard. Hosted GitHub Actions can mirror this, but
 the repo-owned command is the artifact to trust when hosted CI is unavailable.
+Run `run-repo-ci` on Linux; it is not supported on Windows.
 
 ```bash
 CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-target} cargo run --locked -q -p hermes-parity-tools -- run-repo-ci

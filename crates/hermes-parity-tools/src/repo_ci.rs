@@ -29,7 +29,8 @@ UPSTREAM_URL           Upstream remote URL (default: NousResearch/hermes-agent).
 UPSTREAM_REVISION      Upstream commit or branch to gate against (default: the\n                         \
 pinned revision; use main to measure current drift).\n  \
 SKIP_UPSTREAM_FETCH    true/false; use the existing upstream/parity-reference.\n\n\
-Runs on Linux and macOS. It is not supported on Windows.",
+Tested on Linux; written for macOS too, but no CI job runs it there. Not\n\
+supported on Windows, where it exits with an error before any step.",
     args_override_self = true
 )]
 pub struct RepoCiArgs {
@@ -355,7 +356,16 @@ fn spawn(root: &Path, command: &[String], quiet: bool) -> i32 {
     }
 }
 
+/// Windows is refused before any step: see the after-help.
+fn check_platform(os: &str) -> Result<(), String> {
+    if os == "windows" {
+        return Err("run-repo-ci: not supported on Windows; run it on Linux.".to_string());
+    }
+    Ok(())
+}
+
 pub fn run(args: RepoCiArgs) -> Result<i32, String> {
+    check_platform(std::env::consts::OS)?;
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let root = root
         .canonicalize()
