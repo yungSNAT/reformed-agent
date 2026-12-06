@@ -1,5 +1,6 @@
 //! Tests for the home a snapshot command resolves and for what a restore checks first.
 
+use super::state_tests::state_of;
 use super::tests::{created_id, fake_snapshot, read_row, sqlite_with_row, write, MARKER};
 use super::*;
 use tempfile::tempdir;
@@ -142,4 +143,54 @@ fn manifest_text_is_printed_without_control_characters() {
         refused,
         "'?]0;x?.json' is not a state file a snapshot holds"
     );
+
+    // Snapshot folder names too, where the system allows such a name.
+    #[cfg(unix)]
+    {
+        let (empty, full) = (format!("z{escape}"), format!("y{escape}"));
+        fake_snapshot(home, &empty, &[], "");
+        fake_snapshot(home, &full, &["config.yaml"], "restored");
+        let usage = snapshot(home, &["restore"]);
+        assert!(usage.ends_with("\nMost recent: z?]0;x?"), "{usage:?}");
+        assert_eq!(
+            restore(home, &empty).unwrap_err(),
+            "snapshot z?]0;x? lists no files"
+        );
+        assert_eq!(
+            restore(home, &full).unwrap(),
+            format!("Restored 1 files from snapshot y?]0;x?.\n{RESTART}")
+        );
+    }
+}
+
+#[test]
+fn two_manifest_keys_for_one_file_are_refused_before_writing() {
+    let tmp = tempdir().unwrap();
+    let home = tmp.path();
+    write(&home.join("config.yaml"), "live");
+    write(&home.join("cron/j.json"), "live");
+    drop(sqlite_with_row(&home.join("sessions.db"), "live"));
+    let before = state_of(home, false);
+    for (id, first, second) in [
+        ("s", "cron//j.json", "cron/j.json"),
+        ("t", "cron/./j.json", "cron/j.json"),
+        ("u", "sessions.db", "sessions.db/"),
+    ] {
+        let dir = fake_snapshot(home, id, &["config.yaml"], "restored");
+        match first.ends_with(".db") {
+            true => drop(sqlite_with_row(&dir.join(first), "restored")),
+            false => write(&dir.join(second), "restored"),
+        }
+        let mut manifest = read_manifest(&dir).unwrap();
+        manifest
+            .files
+            .extend([(first.to_string(), 1), (second.to_string(), 1)]);
+        fs::write(dir.join(MANIFEST), serde_json::to_vec(&manifest).unwrap()).unwrap();
+        assert_eq!(
+            restore(home, id).unwrap_err(),
+            format!("'{first}' and '{second}' name the same file")
+        );
+        assert_eq!(state_of(home, false), before, "{id}");
+        assert!(!home.join(SNAPSHOTS).join(RESTORE_STAGING).exists());
+    }
 }

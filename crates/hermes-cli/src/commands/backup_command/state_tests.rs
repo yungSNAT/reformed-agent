@@ -6,7 +6,7 @@ use super::*;
 use tempfile::tempdir;
 
 /// Every path in `home` outside `state-snapshots` with its bytes, or a database's row when `rows`.
-fn state_of(home: &Path, rows: bool) -> BTreeMap<String, Vec<u8>> {
+pub(super) fn state_of(home: &Path, rows: bool) -> BTreeMap<String, Vec<u8>> {
     let mut out = BTreeMap::new();
     let mut dirs = vec![home.to_path_buf()];
     while let Some(dir) = dirs.pop() {
@@ -96,6 +96,36 @@ fn a_restore_that_fails_at_any_file_changes_nothing() {
         "{out}"
     );
     assert_eq!(fs::read(staging.join("old/config.yaml")).unwrap(), b"live");
+
+    // When a move cannot undo itself either, the file's state is named and the staging folder
+    // with the earlier copy is kept: a file moved aside, then a database created.
+    let held = staging.join("old");
+    set_faults(&[("move", "config.yaml"), ("undo", "config.yaml")]);
+    assert_eq!(
+        restore(home, &id).unwrap_err(),
+        format!(
+            "'config.yaml' could not be restored (injected fault) or put back (injected fault), \
+             so the home has none. The home's earlier copies are in {} until the next restore.",
+            held.display()
+        )
+    );
+    assert!(!home.join("config.yaml").exists());
+    assert_eq!(
+        fs::read(held.join("config.yaml")).unwrap(),
+        b"config.yaml as snapshotted"
+    );
+    set_faults(&[("move", "retaindb_queue.db"), ("undo", "retaindb_queue.db")]);
+    assert_eq!(
+        restore(home, &id).unwrap_err(),
+        format!(
+            "'retaindb_queue.db' could not be restored (injected fault) or removed again \
+             (injected fault), so the home has one it did not have. The home's earlier copies \
+             are in {} until the next restore.",
+            held.display()
+        )
+    );
+    assert!(home.join("retaindb_queue.db").exists());
+    assert!(held.exists());
 
     // The next restore removes that staging folder and completes. It goes through `snapshot`,
     // which resolves the home: on macOS a temporary folder sits behind the `/var` link.
