@@ -146,9 +146,10 @@ fn assert_xai_image_config(home: &Path) {
     assert_eq!(
         backend.config.storage,
         XaiImagineStorage {
-            enabled: true,
-            public_url: false,
-            expires_after: Ok(Some(3600)),
+            plan: Ok(Some(XaiStoragePlan {
+                public_url: false,
+                expires_after: Some(3600),
+            })),
         }
     );
     assert_eq!(

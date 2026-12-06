@@ -497,8 +497,12 @@ impl ImageGenBackend for XaiImageGenBackend {
                 self.config.model.clone(),
             )
         };
-        if let Some(options) = self.config.storage.request_options()? {
-            body["storage_options"] = options;
+        let storage = self.config.storage.plan()?;
+        if let Some(plan) = storage {
+            body["storage_options"] = plan.request_options();
+            // Before the send, so a call that fails afterwards has still told
+            // the user what xAI was asked to keep.
+            tracing::warn!("{}", plan.notice_text());
         }
         let response = self
             .client
@@ -572,9 +576,9 @@ impl ImageGenBackend for XaiImageGenBackend {
         if let Some(usage) = data.get("usage") {
             response["usage"] = usage.clone();
         }
-        response["storage_enabled"] = json!(self.config.storage.enabled);
-        if let Some(notice) = self.config.storage.notice_text() {
-            response["storage_notice"] = json!(notice);
+        response["storage_enabled"] = json!(storage.is_some());
+        if let Some(plan) = storage {
+            response["storage_notice"] = json!(plan.notice_text());
         }
         if let Some(file_output) = first.get("file_output") {
             response["file_output"] = file_output.clone();
