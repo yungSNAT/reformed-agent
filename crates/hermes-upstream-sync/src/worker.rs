@@ -16,33 +16,13 @@
 //! row whose sync finished keeps its own status, and the loop returns
 //! without claiming another row.
 //!
-//! Recovering a row left `processing`: as in the script, a worker ended by
-//! `SIGKILL`, a crash or a power loss, or whose write of the outcome fails,
-//! leaves its claimed row `processing`, and no worker claims it again. The
-//! sync may have pushed a branch and opened a PR or issue before that. With
-//! the `sqlite3` shell, and the queue file from `--sqlite-path`:
-//!
-//! 1. Stop every worker on that queue file; none may run during recovery.
-//! 2. List the rows: `SELECT id, delivery_id, after_sha, attempts,
-//!    updated_at FROM queue_events WHERE status='processing';`
-//! 3. For each row, look for what its sync published: a sync branch or PR
-//!    for its `after_sha` (`gh pr list --state all --search <after_sha>`)
-//!    or a report in `.sync-reports` written after `updated_at`.
-//! 4. If the sync published, end the row: `UPDATE queue_events SET
-//!    status='done', last_error='recovered by hand: published' WHERE
-//!    id=<id> AND status='processing';`. If not, run it again: `UPDATE
-//!    queue_events SET status='pending', last_error='recovered by hand:
-//!    rerun' WHERE id=<id> AND status='processing';`. The status guard
-//!    makes each statement change nothing once the row has another status,
-//!    so a row never gets a second outcome.
-//! 5. Start the worker.
-//!
-//! There is no lease: a `processing` row is never reclaimed by itself, as a
-//! worker cannot tell a dead claim from a sync still running (one attempt
-//! has no fixed bound once the checks run), and rerunning a sync that
-//! published opens a second branch and PR. Unattended use needs a lease
-//! with a heartbeat and a check for what the sync published; see the PR's
-//! known limits.
+//! A stop after the sync wrote its report leaves the row `processing`, as
+//! the sync may already have reached GitHub. Such a row, and one left by a
+//! worker ended by `SIGKILL`, a crash or a failed outcome write, is settled
+//! by [`recover`] (`worker --recover`, described in
+//! `docs/upstream-webhook-sync.md`). Each outcome write changes a row only
+//! while it is `processing`, so a row never gets a second outcome. There is
+//! no lease: no worker reclaims a `processing` row by itself.
 //!
 //! Where the port differs from the script:
 //!
@@ -85,14 +65,17 @@
 //!   upkeep check's own differences are in `upkeep.rs`.
 
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use hermes_py::{path_str, str_of, strip, Py};
 
-use crate::command::{newlines, run_ended, run_with_env, Tools, WorkerError};
+use crate::command::{
+    leader_start, newlines, run_ended, run_with_env, stop_group, Tools, WorkerError,
+};
 use crate::drift::{maybe_check_cli_surface_drift, truthy, DriftCheck};
 use crate::event::{valid_delivery_id, SyncEvent};
 use crate::git::git_ref_exists;
@@ -263,12 +246,14 @@ fn newest_report(report_dir: &str) -> String {
 /// error instead), the report the run named (else the newest one), its
 /// outcome and whether the sync finished. `Err` only when the exit status
 /// is not known: not started, killed at its timeout, or not waited for.
+/// `spawned` is given the sync's process id once it starts.
 fn run_sync(
     tools: &Tools,
     root: &Path,
     report_dir: &str,
     event: &SyncEvent,
     options: &SyncOptions,
+    spawned: &dyn Fn(u32),
 ) -> Result<SyncRun, String> {
     let args = sync_args(root, report_dir, options);
     let after: String = event.after_sha.chars().take(12).collect();
@@ -289,6 +274,7 @@ fn run_sync(
         &[],
         &tools.stop,
         lossy,
+        spawned,
     )
     .map_err(|e| e.to_string())?;
     let text = |stream: Result<String, WorkerError>| stream.unwrap_or_else(|e| e.to_string());
@@ -391,10 +377,11 @@ fn attempt(
     config: &WorkerConfig,
     event: &SyncEvent,
     report: &mut String,
+    spawned: &dyn Fn(u32),
 ) -> Result<(String, String), String> {
     let root = config.repo_root.as_path();
     let report_dir = path_str(&root.join(".sync-reports"));
-    let sync = run_sync(tools, root, &report_dir, event, &config.sync)?;
+    let sync = run_sync(tools, root, &report_dir, event, &config.sync, spawned)?;
     report.clone_from(&sync.report_path);
     let checked = checks(tools, config, event, &sync, &report_dir);
     let Some(status) = sync.finished else {
@@ -506,11 +493,53 @@ fn checks(
     Err(tail(&sync.output, 1000))
 }
 
-/// Runs one claimed row and records its outcome. A row whose attempt failed
-/// once the worker was stopped goes back to `pending` with the claim's
-/// attempt taken back. As in the script, the row stays `processing` if the
-/// worker is killed (`SIGKILL`) before that write or the write fails, and a
-/// kill after it loses the hook.
+/// Why the attempt claimed at `claimed` may have had an effect outside the
+/// worker, or `None` when it had none: its sync wrote no report in
+/// `report_dir`. The sync writes its report's header before any step that
+/// reaches GitHub (an issue, a push or a PR), so a report since the claim
+/// is the first sign of one. The 2 s margin covers file systems that keep
+/// whole seconds.
+pub(crate) fn effect(report_dir: &Path, claimed: &str) -> Option<String> {
+    let Ok(claimed) = claimed.parse::<jiff::Timestamp>() else {
+        return Some(format!("its claim time {claimed:?} cannot be read"));
+    };
+    let since = u64::try_from(claimed.as_second() - 2).unwrap_or(0);
+    let since = SystemTime::UNIX_EPOCH + Duration::from_secs(since);
+    match report_since(report_dir, since) {
+        Ok(None) => None,
+        Ok(Some(name)) => Some(format!(
+            "its sync wrote the report {name}, so it may have opened an issue, pushed a branch or opened a PR"
+        )),
+        Err(error) => Some(format!("its reports cannot be read: {error}")),
+    }
+}
+
+/// The name of an `upstream-sync-*.txt` in `report_dir` modified at or
+/// after `since`; a folder that does not exist has none.
+fn report_since(report_dir: &Path, since: SystemTime) -> io::Result<Option<String>> {
+    let entries = match fs::read_dir(report_dir) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        entries => entries?,
+    };
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let report = name.starts_with("upstream-sync-") && name.ends_with(".txt");
+        if report && entry.metadata()?.modified()? >= since {
+            return Ok(Some(name));
+        }
+    }
+    Ok(None)
+}
+
+/// Runs one claimed row and records its outcome. The sync's process group
+/// is recorded in the row when it starts, for [`recover`]. A row whose
+/// attempt failed once the worker was stopped goes back to `pending` with
+/// the claim's attempt taken back, unless its sync wrote a report: that row
+/// stays `processing` for [`recover`] and the worker fails. As in the
+/// script, the row stays `processing` if the worker is killed (`SIGKILL`)
+/// before the outcome is written, and a kill after it loses the hook. A
+/// failed outcome write is an error naming the row.
 pub fn process(
     tools: &Tools,
     config: &WorkerConfig,
@@ -518,29 +547,50 @@ pub fn process(
     item: &QueueItem,
 ) -> Result<(), String> {
     let event = &item.event;
+    let row = format!("row {} (delivery={})", item.id, event.delivery_id);
+    let unwritten =
+        |error: String| format!("{row} is still processing: its outcome was not written: {error}");
     if !valid_delivery_id(&event.delivery_id) {
         let error = format!(
             "delivery id {:?} is not a safe file name",
             event.delivery_id
         );
         log(Level::Error, &error);
-        return queue.mark_done(item.id, "dead", Some(&error));
+        return queue
+            .mark_done(item.id, "dead", Some(&error))
+            .map(drop)
+            .map_err(unwritten);
     }
+    let claimed = hermes_py::utc_isoformat();
+    // A record that fails leaves the row with no group, which recovery reads
+    // as an outcome it cannot know.
+    let record = |pid| {
+        let _ = leader_start(pid).and_then(|start| queue.record_sync(item.id, pid, &start));
+    };
     let mut report = String::new();
-    match attempt(tools, config, event, &mut report) {
+    match attempt(tools, config, event, &mut report, &record) {
         Ok((status, note)) => {
-            queue.mark_done(item.id, &status, Some(&note))?;
-            if status != "done" {
+            let written = queue.mark_done(item.id, &status, Some(&note));
+            if written.map_err(unwritten)? && status != "done" {
                 run_assist_hook(tools, config, event, &report, &status);
             }
         }
         Err(error) if tools.stop.load(Ordering::SeqCst) => {
+            if let Some(reason) = effect(&config.repo_root.join(".sync-reports"), &claimed) {
+                return Err(format!(
+                    "{row} is still processing: the worker stopped its sync, and {reason}; run `worker --recover` once no worker runs"
+                ));
+            }
             let note = format!("not counted: the worker stopped during the attempt: {error}");
-            log(
-                Level::Warning,
-                &format!("delivery={} is pending again: {note}", event.delivery_id),
-            );
-            queue.release(item.id, item.attempts - 1, &note)?;
+            if queue
+                .release(item.id, item.attempts - 1, &note)
+                .map_err(unwritten)?
+            {
+                log(
+                    Level::Warning,
+                    &format!("{row} is pending again, its attempt not counted"),
+                );
+            }
         }
         Err(error) => {
             log(
@@ -550,10 +600,46 @@ pub fn process(
                     item.attempts, event.delivery_id
                 ),
             );
-            queue.mark_retry_or_dead(item.id, item.attempts, config.max_attempts, &error)?;
-            if item.attempts >= config.max_attempts {
+            let written =
+                queue.mark_retry_or_dead(item.id, item.attempts, config.max_attempts, &error);
+            if written.map_err(unwritten)? && item.attempts >= config.max_attempts {
                 run_assist_hook(tools, config, event, &report, "dead");
             }
+        }
+    }
+    Ok(())
+}
+
+/// `worker --recover`: settles each row a worker left `processing`. The
+/// caller holds the queue's lock, so no worker runs. The sync's recorded
+/// process group, if still running, is ended first. A row whose sync wrote
+/// no report since the claim goes back to `pending` with its attempt
+/// counted; any other (a report, or no group recorded) is `dead` with its
+/// outcome unknown, and the hook runs once for it.
+pub fn recover(tools: &Tools, config: &WorkerConfig, queue: &SqliteQueue) -> Result<(), String> {
+    let report_dir = config.repo_root.join(".sync-reports");
+    for stranded in queue.processing()? {
+        let event = &stranded.event;
+        let row = format!("row {} (delivery={})", stranded.id, event.delivery_id);
+        let unknown = match &stranded.sync {
+            Some((pgid, started)) => {
+                stop_group(*pgid, started).map_err(|e| format!("{row}: {e}"))?;
+                effect(&report_dir, &stranded.claimed)
+            }
+            None => Some("no sync was recorded for the attempt, so one may still run".into()),
+        };
+        let Some(reason) = unknown else {
+            let note = "recovered: its sync wrote no report, so it had no effect; run again";
+            queue.release(stranded.id, stranded.attempts, note)?;
+            log(Level::Warning, &format!("{row} is pending again: {note}"));
+            continue;
+        };
+        let note = format!(
+            "outcome unknown, not run again: {reason}; check the upstream sync branches, PRs and issues before queueing it again"
+        );
+        if queue.mark_done(stranded.id, "dead", Some(&note))? {
+            log(Level::Warning, &format!("{row} is dead: {note}"));
+            run_assist_hook(tools, config, event, "", "dead");
         }
     }
     Ok(())

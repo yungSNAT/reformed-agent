@@ -181,7 +181,7 @@ pub fn run_with_env(
     stop: &AtomicBool,
 ) -> Result<Output, WorkerError> {
     let strict = |bytes| String::from_utf8(bytes).ok().map(|text| newlines(&text));
-    let ended = run_ended(program, args, cwd, timeout, envs, stop, strict)?;
+    let ended = run_ended(program, args, cwd, timeout, envs, stop, strict, &|_| {})?;
     Ok(Output {
         success: ended.success,
         code: ended.code,
@@ -206,8 +206,10 @@ pub struct Ended {
 }
 
 /// [`run_with_env`] with each stream decoded by `decode` (`None`: not
-/// UTF-8). Once the exit status is known it is kept: output that cannot be
-/// read or decoded is an error in its stream, not in the result.
+/// UTF-8), and `spawned` given the child's process id once it starts. Once
+/// the exit status is known it is kept: output that cannot be read or
+/// decoded is an error in its stream, not in the result.
+#[allow(clippy::too_many_arguments)] // the sync alone passes `spawned`
 pub fn run_ended(
     program: &Path,
     args: &[&str],
@@ -216,6 +218,7 @@ pub fn run_ended(
     envs: &[(&str, &str)],
     stop: &AtomicBool,
     decode: impl Fn(Vec<u8>) -> Option<String>,
+    spawned: &dyn Fn(u32),
 ) -> Result<Ended, WorkerError> {
     let name = program.file_name().unwrap_or(program.as_os_str());
     // A path (the sync script's) is named by its file name, so no local
@@ -240,6 +243,7 @@ pub fn run_ended(
         command: command.clone(),
         error,
     })?;
+    spawned(child.id());
     let stdout = drain(child.stdout.take());
     let stderr = drain(child.stderr.take());
     let deadline = Instant::now() + timeout;
@@ -269,6 +273,10 @@ pub fn run_ended(
         let not_utf8 = || WorkerError::NotUtf8 {
             command: command.clone(),
         };
+        // Here and at the timeout below the child is already reaped, so the
+        // group id is still taken only whilst a process of the group runs
+        // (as one holding the pipe usually does); one that left the group
+        // could let the id be reused before this kill.
         match collect(&command, &stream, deadline, stop) {
             None if stop.load(Ordering::SeqCst) => {
                 kill_tree(&mut child);
@@ -376,6 +384,88 @@ fn kill_tree(child: &mut Child) -> Option<ExitStatus> {
         .status();
     let _ = child.kill();
     child.wait().ok()
+}
+
+/// How long recovery waits for a stranded sync's group after SIGTERM, and
+/// again after SIGKILL.
+pub const STOP_GRACE: Duration = Duration::from_secs(5);
+
+/// Each process in group `pgid` (above 1) with its start time, read by
+/// `ps` in UTC and the C locale, so two readings of one process match.
+#[cfg(unix)]
+pub fn group(pgid: u32) -> Result<Vec<(u32, String)>, String> {
+    let out = Command::new("ps")
+        .args(["-A", "-o", "pgid=,pid=,lstart="])
+        .env("LC_ALL", "C")
+        .env("TZ", "UTC")
+        .stdin(Stdio::null())
+        .output()
+        .ok()
+        .filter(|out| out.status.success())
+        .ok_or("the process list could not be read with ps")?;
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let group: u32 = words.next()?.parse().ok()?;
+            let pid: u32 = words.next()?.parse().ok()?;
+            (pgid > 1 && group == pgid).then(|| (pid, words.collect::<Vec<_>>().join(" ")))
+        })
+        .collect())
+}
+
+/// No process groups elsewhere: a sync's group is never recorded.
+#[cfg(not(unix))]
+pub fn group(_: u32) -> Result<Vec<(u32, String)>, String> {
+    Err("process groups are not read on this system".to_string())
+}
+
+/// The start time of `pid`, which leads its own group.
+pub fn leader_start(pid: u32) -> Result<String, String> {
+    group(pid)?
+        .into_iter()
+        .find(|(member, _)| *member == pid)
+        .map(|(_, start)| start)
+        .ok_or(format!("process {pid} is not running"))
+}
+
+/// Whether a process of the group that `pgid` led from `started` still
+/// runs. No process id is given out whilst a group of that id has a
+/// process, so a group whose leader is gone is still the sync's; a leader
+/// that started at another time is a later process that took the id after
+/// the sync's group ended.
+pub fn group_running(pgid: u32, started: &str) -> Result<bool, String> {
+    let members = group(pgid)?;
+    Ok(match members.iter().find(|(pid, _)| *pid == pgid) {
+        Some((_, start)) => start == started,
+        None => !members.is_empty(),
+    })
+}
+
+/// Ends the group [`group_running`] identifies: SIGTERM, then SIGKILL after
+/// [`STOP_GRACE`]. `Err` when it still runs after both.
+pub fn stop_group(pgid: u32, started: &str) -> Result<(), String> {
+    for signal in ["TERM", "KILL"] {
+        if !group_running(pgid, started)? {
+            return Ok(());
+        }
+        log(
+            Level::Warning,
+            &format!("sending SIG{signal} to process group {pgid}, a sync left running"),
+        );
+        let _ = Command::new("kill")
+            .args([format!("-{signal}"), "--".into(), format!("-{pgid}")])
+            .status();
+        let until = Instant::now() + STOP_GRACE;
+        while group_running(pgid, started)? && Instant::now() < until {
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+    (!group_running(pgid, started)?)
+        .then_some(())
+        .ok_or(format!(
+            "process group {pgid}, a sync left running, did not end"
+        ))
 }
 
 /// Reads a pipe to its end on its own thread, so a child that fills one

@@ -297,6 +297,58 @@ Summary publishing behavior:
 - If ContextLattice is unavailable, worker falls back to GitHub issue comment (if configured).
 - If GitHub fallback is unavailable, worker appends summary to local fallback log path.
 
+## Recovering a Row Left `processing`
+
+The worker marks a delivery `processing` while its sync runs. No worker
+claims such a row again, and it stays `processing` when:
+
+- the worker was killed with `SIGKILL`, crashed or lost power;
+- the worker could not write the outcome (it exits 1 and names the row);
+- the Rust worker was stopped (SIGTERM or SIGINT) after its sync wrote its
+  report: by then the sync may have opened an issue, pushed a branch or
+  opened a PR, so the row is not put back (it exits 1 and names the row).
+
+Settle every such row with one command, given the worker's own flags (at
+least `--repo-root`, `--sqlite-path` and the assist hook):
+
+```bash
+cargo run --locked -q -p hermes-upstream-sync -- worker --recover   --repo-root .   --sqlite-path .sync-queue/upstream-events.db
+```
+
+It exits 0 once every row is settled, else 1 with the reason; run it again
+once the cause is fixed. It:
+
+1. Refuses to start while a `hermes-upstream-sync worker` runs on the
+   queue: workers share a lock on the file named by `--sqlite-path` with
+   `.lock` added, and recovery takes it alone. The Python worker takes no
+   lock, so stop it first.
+2. Ends the sync each attempt started, if it still runs. The worker
+   records the sync's process group and its leader's start time when the
+   sync starts; recovery sends the group SIGTERM, then SIGKILL after 5 s,
+   and fails if it still runs. A group whose id now belongs to a process
+   that started at another time is left alone, as the sync's has ended.
+3. Puts a row back to `pending` only when its sync had no effect: it wrote
+   no `upstream-sync-*.txt` in `.sync-reports` since the claim. The sync
+   writes its report's header before any step that reaches GitHub. The
+   attempt stays counted.
+4. Otherwise ends the row `dead`, with `outcome unknown, not run again:`
+   and the reason as its error, and runs the assist hook once with the
+   outcome `dead`. That covers a report since the claim, a claim time or
+   report folder it cannot read, and a row with no sync recorded (left by
+   the Python worker, or by a worker killed between the claim and the
+   sync's start). Check the `chore/upstream-sync-*` branches, PRs and
+   issues before queueing that delivery again.
+
+Each outcome write changes a row only while it is `processing`, so running
+the command again never gives a row a second outcome.
+
+Limits: a process the sync started that left its process group (`setsid`)
+is not tracked. The checks after the sync (CLI and global parity drift,
+upkeep issues) are not tracked either, but a row whose sync got that far
+wrote a report and is never run again. Recovery is run by hand: there is
+no lease, so unattended use needs a person or supervisor to run it after a
+worker dies.
+
 ## Reliability Notes
 
 - Keep strict risk gate enabled for unattended runs.

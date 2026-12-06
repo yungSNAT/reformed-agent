@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 
-use crate::worker::{run_worker, WorkerConfig};
+use crate::worker::{effect, run_worker, WorkerConfig};
 use crate::worker_git_tests::{case, repository, work, Work};
 use crate::worker_loop_tests::{config, prepare};
 
@@ -174,6 +174,26 @@ fn a_sync_that_finished_before_the_stop_keeps_its_status() {
         assert!(error.starts_with(note), "{settings}: {error}");
         assert_eq!(runs(&work).0, 1, "{settings}");
     }
+}
+
+/// Recovery assumes an effect it cannot rule out: when the claim time or
+/// the report folder cannot be read, or a report is as new as the claim.
+/// Another run's older report, or no report folder, is no effect.
+#[test]
+fn an_effect_that_cannot_be_ruled_out_is_assumed() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("reports");
+    fs::write(&file, "").unwrap();
+    let now = hermes_py::utc_isoformat();
+    let seen = |dir: &std::path::Path, claimed: &str| effect(dir, claimed).unwrap_or_default();
+    assert!(seen(&file, &now).starts_with("its reports cannot be read"));
+    assert!(seen(dir.path(), "now").starts_with("its claim time \"now\""));
+    assert_eq!(effect(&dir.path().join("none"), &now), None);
+    fs::write(dir.path().join("other.txt"), "").unwrap();
+    assert_eq!(effect(dir.path(), &now), None);
+    fs::write(dir.path().join("upstream-sync-1.txt"), "").unwrap();
+    assert!(seen(dir.path(), &now).contains("wrote the report upstream-sync-1.txt"));
+    assert_eq!(effect(dir.path(), "2999-01-01T00:00:00+00:00"), None);
 }
 
 /// (s3) A loop waiting between empty polls returns soon after the stop,

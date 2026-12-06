@@ -17,18 +17,22 @@
 //!
 //! On Unix, SIGTERM and SIGINT set [`Tools::stop`] (see `worker.rs` for
 //! what the loop then does) and the worker exits with 128 plus the signal's
-//! number. On Windows no signal is watched: Ctrl+C ends the worker as the
+//! number, or 1 when it fails, a row then left `processing` named in its
+//! error. Workers share a lock on the file beside the queue (its name
+//! with `.lock` added) and `--recover` takes it alone, so recovery never
+//! runs beside a worker of this program. On Windows no signal is watched: Ctrl+C ends the worker as the
 //! system ends any console program, and a running child is not stopped by
 //! the worker.
 
-use std::path::PathBuf;
+use std::fs::File;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use crate::command::Tools;
 use crate::queue::SqliteQueue;
-use crate::worker::{run_worker, SyncOptions, WorkerConfig, HOOK_TIMEOUT};
+use crate::worker::{recover, run_worker, SyncOptions, WorkerConfig, HOOK_TIMEOUT};
 use crate::Backend;
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -135,6 +139,10 @@ pub struct WorkerArgs {
     pub upkeep_commit_state_path: String,
     #[arg(long, default_value_t = 40)]
     pub upkeep_commit_max_per_event: i64,
+    /// Settle the rows a stopped or killed worker left `processing`, then
+    /// exit. Refused while a worker runs on the queue.
+    #[arg(long)]
+    pub recover: bool,
 }
 
 /// `command` with the `worker` defaults the script read from the
@@ -354,7 +362,26 @@ fn watch_signals(
     Ok(())
 }
 
-/// Runs the worker until it is stopped or fails.
+/// The queue's lock file, held shared by a worker and alone by recovery;
+/// it is let go when the process ends, however it ends.
+fn lock(sqlite_path: &Path, alone: bool) -> Result<File, String> {
+    let mut path = sqlite_path.as_os_str().to_owned();
+    path.push(".lock");
+    let file = File::options().create(true).append(true).open(&path);
+    let file = file.map_err(|e| format!("the queue's lock file cannot be opened: {e}"))?;
+    let held = if alone {
+        file.try_lock()
+    } else {
+        file.try_lock_shared()
+    };
+    held.map_err(|e| {
+        format!("the queue's lock is held: a recovery runs only when no worker does ({e})")
+    })?;
+    Ok(file)
+}
+
+/// Runs the worker until it is stopped or fails, or with `--recover`
+/// settles the rows left `processing`. A failure outranks a signal.
 pub fn run(args: &WorkerArgs) -> Result<(), (u8, String)> {
     let tools = Tools::from_env();
     let caught = Arc::new(AtomicI32::new(0));
@@ -362,10 +389,16 @@ pub fn run(args: &WorkerArgs) -> Result<(), (u8, String)> {
     watch_signals(Arc::clone(&tools.stop), Arc::clone(&caught)).map_err(|e| (1, e))?;
     let config = config(args, std::env::var("UPSTREAM_SYNC_ASSIST_CMD").ok());
     let queue = SqliteQueue::open(&args.sqlite_path).map_err(|e| (1, e))?;
-    let result = run_worker(&tools, &config, &queue, false).map_err(|e| (1, e));
-    match caught.load(Ordering::SeqCst) {
-        0 => result,
-        number => Err((
+    let _lock = lock(&args.sqlite_path, args.recover).map_err(|e| (1, e))?;
+    let result = if args.recover {
+        recover(&tools, &config, &queue)
+    } else {
+        run_worker(&tools, &config, &queue, false)
+    };
+    match (result, caught.load(Ordering::SeqCst)) {
+        (Err(error), _) => Err((1, error)),
+        (Ok(()), 0) => Ok(()),
+        (Ok(()), number) => Err((
             128 + u8::try_from(number).unwrap_or(0),
             format!("stopped by signal {number}"),
         )),
