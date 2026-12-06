@@ -435,3 +435,120 @@ async fn xai_storage_expiry_minimum_is_enforced_locally() {
     minimum.generate(prompt_request("Fixture")).await.unwrap();
     server.verify().await;
 }
+
+/// A storage setting that is present but not one of its accepted forms
+/// refuses the call before anything is sent: it never falls back to a
+/// default that stores, publishes or keeps the image longer.
+#[tokio::test]
+async fn xai_storage_unclear_settings_send_nothing() {
+    let server = MockServer::start().await;
+    let home = tempfile::tempdir().unwrap();
+    for (yaml, setting) in [
+        (
+            "xai: {storage: {enabled: 0, public_url: true, expires_after: never}}",
+            "enabled",
+        ),
+        (
+            "xai: {storage: {enabled: disable, public_url: true, expires_after: never}}",
+            "enabled",
+        ),
+        (
+            "xai: {storage: {enabled: flase, public_url: true, expires_after: 86400}}",
+            "enabled",
+        ),
+        (
+            "xai: {storage: {public_url: 1, expires_after: 86400}}",
+            "public_url",
+        ),
+        (
+            "xai: {storage: {enabled: true, public_url: maybe, expires_after: 86400}}",
+            "public_url",
+        ),
+        (
+            "xai: {storage: {public_url: true, expires_after: 1h}}",
+            "expires_after",
+        ),
+        (
+            "xai: {storage: {public_url: true, expires_after: '3600.0'}}",
+            "expires_after",
+        ),
+        (
+            "xai: {storage: {public_url: true, expires_after: 2592001}}",
+            "expires_after",
+        ),
+        (
+            "xai: {storage: {enabled: true, expires_after: [3600]}}",
+            "expires_after",
+        ),
+        (
+            "xai: {storage: {public_url: true, expires_after: ' Never '}}",
+            "expires_after",
+        ),
+    ] {
+        let backend = storage_backend(&server, home.path(), yaml);
+        let message = backend
+            .generate(prompt_request("Fixture"))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            message.contains(&format!("image_gen.xai.storage.{setting} must be"))
+                && message.ends_with("Nothing was sent."),
+            "{yaml}: {message}"
+        );
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+/// The storage notice is logged before each request leaves, so the user is
+/// told what xAI is asked to keep even when the call then fails.
+#[tokio::test]
+async fn xai_storage_notice_is_logged_before_the_request_is_sent() {
+    let server = MockServer::start().await;
+    let home = tempfile::tempdir().unwrap();
+    let log_path = home.path().join("notice.log");
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(std::sync::Mutex::new(
+            std::fs::File::create(&log_path).unwrap(),
+        ))
+        .with_ansi(false)
+        .finish();
+    let _logging = tracing::subscriber::set_default(subscriber);
+    let logged_at_send = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = logged_at_send.clone();
+    let log = log_path.clone();
+    Mock::given(method("POST"))
+        .respond_with(move |req: &Request| {
+            seen.lock()
+                .unwrap()
+                .push(std::fs::read_to_string(&log).unwrap());
+            if req.url.path().ends_with("/edits") {
+                ResponseTemplate::new(500)
+            } else {
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "data": [{"file_output": {"public_url": "https://images.fixture.invalid/a.png"}}]
+                }))
+            }
+        })
+        .expect(2)
+        .mount(&server)
+        .await;
+    let backend = storage_backend(
+        &server,
+        home.path(),
+        "xai: {storage: {public_url: true, expires_after: 86400}}",
+    );
+    backend.generate(prompt_request("Fixture")).await.unwrap();
+    let mut edit = prompt_request("Edit the fixture");
+    edit.image_url = Some("https://images.fixture.invalid/source.png".into());
+    backend.generate(edit).await.unwrap_err();
+
+    let notice = "This request asks xAI to keep the image and give it a public link that \
+                  anyone with the link can open. Kept for about 1 day.";
+    let logged = logged_at_send.lock().unwrap().clone();
+    assert_eq!(logged.len(), 2);
+    for (sent_before, log) in logged.iter().enumerate() {
+        assert_eq!(log.matches(notice).count(), sent_before + 1, "{log}");
+    }
+    server.verify().await;
+}
