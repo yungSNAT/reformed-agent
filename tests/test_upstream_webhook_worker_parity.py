@@ -3,8 +3,11 @@
 worker-pure.json: each case's expected value is what
 scripts/upstream_webhook_sync.py returns; a case without one is a call the
 script raises on. worker-git.json: what the script returns, runs and writes
-for each Git, `gh` and drift case, as its generator records it. The Rust
-port in crates/hermes-upstream-sync checks the same files.
+for each Git, `gh` and drift case, as its generator records it.
+worker-state.json: the same for the upkeep issues and the global parity
+check. worker-loop.json: the queue rows worker_loop leaves and the commands
+it runs for each case. The Rust port in crates/hermes-upstream-sync checks
+the same files.
 """
 
 from __future__ import annotations
@@ -30,6 +33,14 @@ def _load_module():
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)  # type: ignore[assignment]
     return module
+
+
+def _generator(name: str):
+    spec = importlib.util.spec_from_file_location(name, FIXTURES / f"{name}.py")
+    assert spec and spec.loader
+    generator = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(generator)  # type: ignore[assignment]
+    return generator
 
 
 def _report_path(directory: Path, spec: dict) -> str:
@@ -65,10 +76,7 @@ class WorkerParityTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "posix", "the fake gh is a POSIX shell script")
     def test_the_script_still_runs_and_writes_what_the_git_fixture_records(self):
-        spec = importlib.util.spec_from_file_location("gen_worker_git", FIXTURES / "gen_worker_git.py")
-        assert spec and spec.loader
-        generator = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(generator)  # type: ignore[assignment]
+        generator = _generator("gen_worker_git")
         inputs = json.loads((FIXTURES / "worker-git.inputs.json").read_text(encoding="utf-8"))
         fixture = json.loads((FIXTURES / "worker-git.json").read_text(encoding="utf-8"))
         rebuilt = generator.build(inputs)
@@ -77,6 +85,30 @@ class WorkerParityTests(unittest.TestCase):
         self.assertEqual(len(rebuilt["cases"]), len(fixture["cases"]))
         for got, want in zip(rebuilt["cases"], fixture["cases"]):
             with self.subTest(fn=want["fn"], args=want["args"]):
+                self.assertEqual(got, want)
+
+    @unittest.skipUnless(os.name == "posix", "the fake gh and cargo are POSIX shell scripts")
+    def test_the_script_still_does_what_the_state_fixture_records(self):
+        generator = _generator("gen_worker_state")
+        inputs = json.loads((FIXTURES / "worker-state.inputs.json").read_text(encoding="utf-8"))
+        fixture = json.loads((FIXTURES / "worker-state.json").read_text(encoding="utf-8"))
+        rebuilt = generator.build(inputs)
+        self.assertEqual(len(rebuilt["cases"]), len(fixture["cases"]))
+        for got, want in zip(rebuilt["cases"], fixture["cases"]):
+            with self.subTest(fn=want["fn"], args=want["args"]):
+                self.assertEqual(got, want)
+
+    @unittest.skipUnless(os.name == "posix", "the fake bash, gh and cargo are POSIX shell scripts")
+    def test_the_script_still_does_what_the_loop_fixture_records(self):
+        generator = _generator("gen_worker_loop")
+        inputs = json.loads((FIXTURES / "worker-loop.inputs.json").read_text(encoding="utf-8"))
+        fixture = json.loads((FIXTURES / "worker-loop.json").read_text(encoding="utf-8"))
+        rebuilt = generator.build(inputs)
+        self.assertEqual(rebuilt["bash"], fixture["bash"])
+        self.assertEqual(rebuilt["base"], fixture["base"])
+        self.assertEqual(len(rebuilt["cases"]), len(fixture["cases"]))
+        for got, want in zip(rebuilt["cases"], fixture["cases"]):
+            with self.subTest(events=want["events"]):
                 self.assertEqual(got, want)
 
 

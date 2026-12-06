@@ -56,8 +56,8 @@ v0.22.0, each release also carries a `.deb` and an `.rpm` per architecture, such
 files in `/usr/share/doc/hermes-agent-ultra`:
 
 ```bash
-sudo dpkg -i hermes-linux-x86_64.deb     # Debian, Ubuntu
-sudo rpm -i hermes-linux-x86_64.rpm      # Fedora, Rocky Linux, RHEL
+sudo dpkg -i hermes-linux-x86_64.deb     # Debian, Ubuntu (installs or upgrades)
+sudo rpm -U hermes-linux-x86_64.rpm      # Fedora, Rocky Linux, RHEL
 ```
 
 The `x86_64` packages hold the static musl build, so they install on any glibc (tested on Debian 12 and 13,
@@ -135,7 +135,9 @@ One-shot query:
 hermes-ultra chat --query "summarize this repository"
 ```
 
-A one-shot run (`-z "<prompt>"` or `chat --query`) can be capped for that run alone. `--max-turns <N>` overrides `max_turns`, `HERMES_MAX_TURNS` and `HERMES_MAX_TURNS_UNLIMITED`; `--max-cost <USD>` overrides `agent.max_session_cost_usd` and must be 0 or a positive number. 0 lifts either limit for the run (config takes 0 for the cost cap, not for `max_turns`). A command run without a query and slash commands such as `-z "/init"` refuse the flags. When a flag's limit stops the run, the reply so far is still printed and stderr names the limit:
+`chat --query-file <path>` reads the prompt from a UTF-8 file of at most 4 MiB, and `--query-file -` reads it from standard input, so a long prompt stays off the command line.
+
+A one-shot run (`-z "<prompt>"`, `chat --query` or `chat --query-file`) can be capped for that run alone. `--max-turns <N>` overrides `max_turns`, `HERMES_MAX_TURNS` and `HERMES_MAX_TURNS_UNLIMITED`; `--max-cost <USD>` overrides `agent.max_session_cost_usd` and must be 0 or a positive number. 0 lifts either limit for the run (config takes 0 for the cost cap, not for `max_turns`). A command run without a query and slash commands such as `-z "/init"` refuse the flags. When a flag's limit stops the run, the reply so far is still printed and stderr names the limit:
 
 ```bash
 hermes-ultra -z "fix the failing test" --max-turns 20 --max-cost 0.50
