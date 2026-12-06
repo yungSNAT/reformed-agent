@@ -6,8 +6,15 @@
 //! the last attempt makes it `dead`. The assist hook runs after a
 //! `conflict`, `risk_blocked` or `dead` outcome.
 //!
-//! Not here yet: summary publishing and the `worker` subcommand. The loop
-//! does what the script does with `--disable-summary-publish`.
+//! Not here yet: summary publishing. The loop does what the script does
+//! with `--disable-summary-publish`.
+//!
+//! Stopping (new; the script had no stop and a signal killed it with the
+//! row left `processing` and its children running): once [`Tools::stop`]
+//! is set, the running child's process group is killed, a row whose sync
+//! did not finish goes back to `pending` with its attempt not counted, a
+//! row whose sync finished keeps its own status, and the loop returns
+//! without claiming another row.
 //!
 //! Where the port differs from the script:
 //!
@@ -51,8 +58,9 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hermes_py::{path_str, str_of, strip, Py};
 
@@ -70,6 +78,7 @@ use crate::{log, Level};
 pub const HOOK_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The `sync-upstream.sh` flags the worker passes on.
+#[derive(Debug)]
 pub struct SyncOptions {
     pub strategy: String,
     pub allow_risk_paths: bool,
@@ -88,6 +97,7 @@ pub struct SyncOptions {
 }
 
 /// The worker's settings, as the script's flags give them.
+#[derive(Debug)]
 pub struct WorkerConfig {
     pub repo_root: PathBuf,
     pub poll_interval: Duration,
@@ -243,8 +253,16 @@ fn run_sync(
     );
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let lossy = |bytes: Vec<u8>| Some(newlines(&String::from_utf8_lossy(&bytes)));
-    let out = run_ended(&tools.bash, &args, root, options.timeout, &[], lossy)
-        .map_err(|e| e.to_string())?;
+    let out = run_ended(
+        &tools.bash,
+        &args,
+        root,
+        options.timeout,
+        &[],
+        &tools.stop,
+        lossy,
+    )
+    .map_err(|e| e.to_string())?;
     let text = |stream: Result<String, WorkerError>| stream.unwrap_or_else(|e| e.to_string());
     let output = format!("{}\n{}", text(out.stdout), text(out.stderr));
     let named = output
@@ -300,6 +318,7 @@ fn run_assist_hook(
         &config.repo_root,
         config.hook_timeout,
         &envs,
+        &tools.stop,
     );
     if let Err(error) = ran {
         log(Level::Warning, &format!("assist hook failed: {error}"));
@@ -459,9 +478,11 @@ fn checks(
     Err(tail(&sync.output, 1000))
 }
 
-/// Runs one claimed row and records its outcome. As in the script, the row
-/// stays `processing` if the worker is killed before that write or the
-/// write fails, and a kill after it loses the hook.
+/// Runs one claimed row and records its outcome. A row whose attempt failed
+/// once the worker was stopped goes back to `pending` with the claim's
+/// attempt taken back. As in the script, the row stays `processing` if the
+/// worker is killed (`SIGKILL`) before that write or the write fails, and a
+/// kill after it loses the hook.
 pub fn process(
     tools: &Tools,
     config: &WorkerConfig,
@@ -485,6 +506,14 @@ pub fn process(
                 run_assist_hook(tools, config, event, &report, &status);
             }
         }
+        Err(error) if tools.stop.load(Ordering::SeqCst) => {
+            let note = format!("not counted: the worker stopped during the attempt: {error}");
+            log(
+                Level::Warning,
+                &format!("delivery={} is pending again: {note}", event.delivery_id),
+            );
+            queue.release(item.id, item.attempts - 1, &note)?;
+        }
         Err(error) => {
             log(
                 Level::Warning,
@@ -502,8 +531,9 @@ pub fn process(
     Ok(())
 }
 
-/// `worker_loop`: claims and runs rows for ever, sleeping between empty
-/// polls; with `stop_when_empty` it returns at the first empty poll.
+/// `worker_loop`: claims and runs rows until [`Tools::stop`] is set,
+/// sleeping between empty polls; with `stop_when_empty` it returns at the
+/// first empty poll.
 pub fn run_worker(
     tools: &Tools,
     config: &WorkerConfig,
@@ -513,11 +543,18 @@ pub fn run_worker(
     let report_dir = config.repo_root.join(".sync-reports");
     fs::create_dir_all(&report_dir)
         .map_err(|e| format!("could not create {}: {e}", report_dir.display()))?;
-    loop {
+    let stopped = || tools.stop.load(Ordering::SeqCst);
+    while !stopped() {
         match queue.claim_next()? {
             Some(item) => process(tools, config, queue, &item)?,
             None if stop_when_empty => return Ok(()),
-            None => thread::sleep(config.poll_interval),
+            None => {
+                let until = Instant::now() + config.poll_interval;
+                while !stopped() && Instant::now() < until {
+                    thread::sleep(Duration::from_millis(50).min(config.poll_interval));
+                }
+            }
         }
     }
+    Ok(())
 }

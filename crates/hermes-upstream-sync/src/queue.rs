@@ -15,7 +15,6 @@ pub trait Publisher: Send + Sync {
 }
 
 #[derive(Debug, PartialEq)]
-#[allow(dead_code)] // claimed by the worker, which lands next
 pub struct QueueItem {
     pub id: i64,
     pub attempts: i64,
@@ -56,7 +55,6 @@ CREATE INDEX IF NOT EXISTS idx_queue_events_status_created ON queue_events(statu
 const BODY_HASH_COLUMN: &str = "ALTER TABLE queue_events ADD COLUMN body_sha256 TEXT";
 const BODY_HASH_INDEX: &str = "CREATE UNIQUE INDEX IF NOT EXISTS idx_queue_events_body_sha256 ON queue_events(body_sha256) WHERE body_sha256 IS NOT NULL";
 
-#[allow(dead_code)] // the worker's side lands next
 impl SqliteQueue {
     pub fn open(path: &Path) -> Result<SqliteQueue, String> {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -170,6 +168,18 @@ impl SqliteQueue {
 
     pub fn mark_done(&self, id: i64, status: &str, note: Option<&str>) -> Result<(), String> {
         self.set_status(id, status, note)
+    }
+
+    /// Back to `pending` with `attempts` and `note` as its error: an
+    /// attempt the worker's own stop cut short is not counted.
+    pub fn release(&self, id: i64, attempts: i64, note: &str) -> Result<(), String> {
+        self.connect()?
+            .execute(
+                "UPDATE queue_events SET status='pending', attempts=?1, last_error=?2, updated_at=?3 WHERE id=?4",
+                params![attempts, note, hermes_py::utc_isoformat(), id],
+            )
+            .map(drop)
+            .map_err(db_error)
     }
 
     /// Back to `pending`, or `dead` once `attempts` reaches `max_attempts`.
@@ -425,5 +435,51 @@ mod tests {
         assert_eq!((status.as_str(), attempts), ("dead", 1));
         assert!(error.starts_with("queued payload 1 is not JSON"), "{error}");
         assert!(queue.claim_next().unwrap().is_none());
+    }
+
+    /// Workers sharing one queue file never claim the same row: each claim
+    /// reads and marks its row in one write transaction.
+    #[test]
+    fn two_workers_never_claim_one_row() {
+        let scratch = tempfile::tempdir().unwrap();
+        let db = scratch.path().join("queue.sqlite");
+        let queue = SqliteQueue::open(&db).unwrap();
+        for n in 0..40 {
+            assert!(queue
+                .enqueue(&push_event(&format!("d-{n}")), &n.to_string())
+                .unwrap());
+        }
+        let workers: Vec<_> = (0..4)
+            .map(|_| {
+                let queue = SqliteQueue::open(&db).unwrap();
+                std::thread::spawn(move || {
+                    let mut ids = vec![];
+                    while let Some(item) = queue.claim_next().unwrap() {
+                        ids.push(item.id);
+                    }
+                    ids
+                })
+            })
+            .collect();
+        let mut ids: Vec<i64> = workers
+            .into_iter()
+            .flat_map(|w| w.join().unwrap())
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, (1..=40).collect::<Vec<i64>>());
+    }
+
+    /// A released row is `pending` again with the attempts and note given.
+    #[test]
+    fn a_released_row_is_pending_with_its_attempts_restored() {
+        let scratch = tempfile::tempdir().unwrap();
+        let queue = SqliteQueue::open(&scratch.path().join("q.sqlite")).unwrap();
+        assert!(queue.enqueue(&push_event("d-1"), "d-1").unwrap());
+        let item = queue.claim_next().unwrap().unwrap();
+        queue
+            .release(item.id, item.attempts - 1, "stopped")
+            .unwrap();
+        let again = queue.claim_next().unwrap().unwrap();
+        assert_eq!((again.id, again.attempts), (item.id, 1));
     }
 }
