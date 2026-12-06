@@ -39,10 +39,18 @@ pub(super) fn restore(home: &Path, id: &str) -> Result<String, String> {
         .map_err(|e| format!("the restore lock could not be opened ({e})"))?;
     lock.try_lock()
         .map_err(|_| "another restore of this home is running; nothing was changed".to_string())?;
+    let out = restore_locked(home, &root, id);
+    // Released here rather than on close, as a process started meanwhile can share the file.
+    let _ = lock.unlock();
+    out
+}
+
+/// [`restore`] once the id is known and the lock is held.
+fn restore_locked(home: &Path, root: &Path, id: &str) -> Result<String, String> {
     if gateway_owns(home) {
         return Err(gateway_refusal(cfg!(unix)));
     }
-    let snapshot = confined(&root, id)?;
+    let snapshot = confined(root, id)?;
     let manifest = read_manifest(&snapshot)?;
     if manifest.files.is_empty() {
         return Err(format!("snapshot {} lists no files", printable(id)));
@@ -97,7 +105,7 @@ pub(super) fn restore(home: &Path, id: &str) -> Result<String, String> {
     }
     // Databases go last: putting one back is the move most likely to fail.
     plan.sort_by_key(|item| item.3);
-    put_back_all(&plan, &confined(&root, RESTORE_STAGING)?)?;
+    put_back_all(&plan, &confined(root, RESTORE_STAGING)?)?;
     Ok(format!(
         "Restored {} files from snapshot {}.\n{RESTART}",
         plan.len(),
