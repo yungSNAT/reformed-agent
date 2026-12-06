@@ -63,11 +63,11 @@ async fn exercise_remove_gone(root: &Path, home: &Path) {
         make(&installed);
         make(&project("locked"));
         let locked = root.join("locked").join(".hermes").join("plugins");
-        let mode = |bits| fs::set_permissions(&locked, fs::Permissions::from_mode(bits)).unwrap();
-        mode(0o000);
+        let mode = |path: &Path, bits| fs::set_permissions(path, fs::Permissions::from_mode(bits)).unwrap();
+        mode(&locked, 0o000);
         let unprobed = fs::symlink_metadata(locked.join("notes")).is_err();
         plugins("remove", Some("notes")).await.unwrap();
-        mode(0o755);
+        mode(&locked, 0o755);
         assert_eq!(installed.exists(), unprobed);
         assert_eq!(load(home).unwrap().plugins.len(), if unprobed { 2 } else { 1 });
         if !unprobed {
@@ -80,9 +80,9 @@ async fn exercise_remove_gone(root: &Path, home: &Path) {
         let stuck = installed.join("stuck");
         fs::create_dir(&stuck).unwrap();
         fs::write(stuck.join("file"), "fixture").unwrap();
-        fs::set_permissions(&stuck, fs::Permissions::from_mode(0o555)).unwrap();
+        mode(&stuck, 0o555);
         let failed = plugins("remove", Some("notes")).await;
-        fs::set_permissions(&stuck, fs::Permissions::from_mode(0o755)).unwrap();
+        mode(&stuck, 0o755);
         assert_io_error(failed, "Failed to remove plugin");
         assert_eq!(load(home).unwrap().plugins.len(), 2);
         assert!(plugins("verify", None).await.is_err());
