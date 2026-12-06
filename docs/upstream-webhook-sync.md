@@ -386,11 +386,13 @@ once, to the second. Every later read asks only whether a group of that id
 has members, so until the SIGKILL (up to about 5 s later) recovery takes
 any group holding the id as the sync's: if the sync's group ends and a new
 group gets the id between any 2 of those reads or between a read and a
-signal (each gap at most a 50 ms wait plus one process listing), that
-group is signalled. A new leader that took the id within the recorded
-second also passes the check, as does one started as long after that
-second as the clock has since been stepped back. Each case needs the
-system's process ids to come round to the same number in that time.
+signal (between 2 reads, a 50 ms wait and one process listing; between
+a read and a signal, a log line and the launch of `kill`; none has a hard
+bound under load), that group is signalled. A new leader that took the
+id within the recorded second also passes the check, as does one started
+as long after that second as the clock has since been stepped back. Each
+case needs the system's process ids to come round to the same number in
+that time.
 Recovery sees only the processes of its own PID namespace and host (see
 above). A `--repo-root` naming another checkout that has its own
 `.sync-reports` is not detected. The worker

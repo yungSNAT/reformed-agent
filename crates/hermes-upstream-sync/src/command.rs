@@ -24,9 +24,11 @@
 //! the timeout.
 //!
 //! Once [`Tools::stop`] is set (the `worker` subcommand sets it on SIGTERM
-//! or SIGINT), a running child's group is killed within a few milliseconds
-//! and the run ends with [`WorkerError::Stopped`]; a child that had already
-//! exited keeps its exit status.
+//! or SIGINT), a running child's group is killed once the flag is next
+//! checked (every 5 ms whilst the runner waits for the child and every 50 ms
+//! whilst it waits for the child's output) and the run ends with
+//! [`WorkerError::Stopped`]; a child that had already exited keeps its exit
+//! status.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -435,11 +437,13 @@ pub fn leader_start(pid: u32) -> Result<String, String> {
 /// checked once. Every later read asks only whether a group of that id has
 /// members, so until the SIGKILL (up to about 5 s later) another group is
 /// signalled if the sync's group ends and a new group gets the id between
-/// any 2 of those reads or between a read and a signal (each gap at most a
-/// 50 ms wait plus one `ps` run). A new leader that took the id within the
-/// recorded second also passes the check, as does one started as long after
-/// that second as the clock has since been stepped back. Each case needs
-/// process ids to come round to the same number in that time.
+/// any 2 of those reads or between a read and a signal (between 2 reads, a
+/// 50 ms wait and one `ps` run; between a read and a signal, a log line and
+/// the launch of `kill`; none has a hard bound under load). A new leader
+/// that took the id within the recorded second also passes the check, as
+/// does one started as long after that second as the clock has since been
+/// stepped back. Each case needs process ids to come round to the same
+/// number in that time.
 /// `Ok(Some(reason))`, with nothing signalled, when the group runs but that
 /// cannot be told: a leader with another start time (a later process that
 /// took the id, or a clock stepped since the record), or members without
@@ -460,8 +464,9 @@ pub fn stop_group(pgid: u32, started: &str) -> Result<Option<String>, String> {
         }
         _ => {}
     }
-    // Once the leader is seen, any member left is the sync's: a group's id
-    // is not given out again whilst a process of it runs.
+    // Here the group was empty or its leader ran with the recorded start
+    // time. Later reads ask only whether the group has members, so they can
+    // see a later group that took the id (see above).
     let running = || group(pgid).map(|members| !members.is_empty());
     for signal in ["TERM", "KILL"] {
         if !running()? {
