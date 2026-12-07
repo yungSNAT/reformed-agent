@@ -139,3 +139,63 @@ fn yolo_session_is_private_only_where_one_person_owns_the_session() {
         );
     }
 }
+
+// The gateway command fills only the platforms' `admin_users`, so /approve and /deny must
+// accept a platform admin as /yolo does, and still refuse a member.
+#[tokio::test]
+async fn approve_and_deny_accept_a_platform_admin_and_refuse_a_member() {
+    let mut dm = DmManager::with_pair_behavior();
+    dm.authorize_user("fixture-member");
+    dm.authorize_user("fixture-platform-admin");
+    let (gw, sent) = yolo_gateway(dm).await;
+    let mut policies = HashMap::new();
+    policies.insert(
+        "test".to_string(),
+        PlatformAccessPolicy {
+            admin_users: ["fixture-platform-admin".to_string()].into(),
+            ..PlatformAccessPolicy::default()
+        },
+    );
+    gw.set_platform_access_policies(policies).await;
+    let command = |user_id: &str, text: &str| IncomingMessage {
+        text: text.into(),
+        ..yolo_from(user_id, "approve-gate", true)
+    };
+    let reply = |message: IncomingMessage| {
+        let (gw, sent) = (&gw, &sent);
+        async move {
+            gw.route_message(&message).await.unwrap();
+            sent.lock().unwrap().last().unwrap().1.clone()
+        }
+    };
+
+    for (text, refusal) in [
+        (
+            "/approve fixture-newcomer",
+            "🚫 /approve requires admin privileges.",
+        ),
+        (
+            "/deny fixture-member",
+            "🚫 /deny requires admin privileges.",
+        ),
+    ] {
+        assert_eq!(reply(command("fixture-member", text)).await, refusal);
+    }
+    assert!(!gw.dm_manager.read().await.is_authorized("fixture-newcomer"));
+    assert!(gw.dm_manager.read().await.is_authorized("fixture-member"));
+
+    assert_eq!(
+        reply(command(
+            "fixture-platform-admin",
+            "/approve fixture-newcomer"
+        ))
+        .await,
+        "✅ User 'fixture-newcomer' has been approved for DM access."
+    );
+    assert!(gw.dm_manager.read().await.is_authorized("fixture-newcomer"));
+    assert_eq!(
+        reply(command("fixture-platform-admin", "/deny fixture-newcomer")).await,
+        "⛔ User 'fixture-newcomer' has been removed from DM allowlist."
+    );
+    assert!(!gw.dm_manager.read().await.is_authorized("fixture-newcomer"));
+}

@@ -561,9 +561,7 @@ impl Gateway {
                 Ok(true)
             }
             GatewayCommandResult::ApproveUser { user_id } => {
-                let mut dm = self.dm_manager.write().await;
-                if !dm.is_admin(&incoming.user_id) {
-                    drop(dm);
+                if !self.is_gateway_admin(incoming).await {
                     self.send_message(
                         &incoming.platform,
                         &incoming.chat_id,
@@ -573,8 +571,7 @@ impl Gateway {
                     .await?;
                     return Ok(true);
                 }
-                dm.authorize_user(user_id.clone());
-                drop(dm);
+                self.dm_manager.write().await.authorize_user(user_id.clone());
                 self.send_message(
                     &incoming.platform,
                     &incoming.chat_id,
@@ -585,9 +582,7 @@ impl Gateway {
                 Ok(true)
             }
             GatewayCommandResult::DenyUser { user_id } => {
-                let mut dm = self.dm_manager.write().await;
-                if !dm.is_admin(&incoming.user_id) {
-                    drop(dm);
+                if !self.is_gateway_admin(incoming).await {
                     self.send_message(
                         &incoming.platform,
                         &incoming.chat_id,
@@ -597,8 +592,7 @@ impl Gateway {
                     .await?;
                     return Ok(true);
                 }
-                dm.deauthorize_user(&user_id);
-                drop(dm);
+                self.dm_manager.write().await.deauthorize_user(&user_id);
                 self.send_message(
                     &incoming.platform,
                     &incoming.chat_id,
