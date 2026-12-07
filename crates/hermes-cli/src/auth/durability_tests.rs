@@ -249,3 +249,19 @@ async fn nous_refresh_saves_the_rotated_token_before_a_mistyped_field_fails() {
         Some("fixture-rotated-refresh")
     );
 }
+
+#[tokio::test]
+async fn nous_refresh_without_a_rotated_token_keeps_the_old_one_and_saves_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _auth = AuthFile::at(&tmp.path().join("auth.json")).await;
+    let server = portal_answering(json!({ "access_token": "fixture-new-access" })).await;
+    let mut state = nous_state(server.uri());
+
+    refresh_nous_access_token(&mut state, &client())
+        .await
+        .unwrap();
+
+    assert_eq!(state.access_token, "fixture-new-access");
+    assert_eq!(state.refresh_token.as_deref(), Some("fixture-old-refresh"));
+    assert!(!tmp.path().join("auth.json").exists());
+}
