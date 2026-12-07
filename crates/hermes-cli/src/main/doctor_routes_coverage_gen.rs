@@ -380,14 +380,16 @@ fn bundle_debug_report_is_redacted() {
     let snapshot = write_doctor_snapshot(&cli, &json!({}), None).unwrap();
     write_fixture(
         &root.join("logs/hermes.log"),
-        b"GET https://example.invalid/cb?access_token=doctorsecret999\n",
+        b"GET https://example.invalid/cb?ws_ticket=doctorticket999&access_token=doctorsecret999\n",
     );
 
     let bundle = build_doctor_support_bundle(&cli, &snapshot).unwrap();
     let entries = bundle_entries(&bundle);
     let report = String::from_utf8_lossy(&entries["doctor/debug-report.md"]);
-    assert!(report.contains("access_token="), "{report}");
     assert!(!report.contains("doctorsecret999"), "{report}");
+    // Only the strict debug redaction masks a ticket, and as `***`.
+    assert!(report.contains("ws_ticket=***"), "{report}");
+    assert!(!report.contains("doctorticket999"), "{report}");
 }
 
 // The child's PATH holds only its own `bin` folder, so no `which` is on it:
