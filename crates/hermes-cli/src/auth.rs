@@ -1130,9 +1130,7 @@ pub async fn resolve_nous_runtime_credentials(
     // Held through the read, the exchange and the saves, so callers in this and other processes
     // spend each single-use refresh token once and read the one a peer has just saved.
     let store = auth_json_path();
-    if let Some(dir) = store.parent() {
-        let _ = tokio::fs::create_dir_all(dir).await;
-    }
+    let _ = tokio::fs::create_dir_all(store.parent().unwrap_or(Path::new(""))).await;
     let _store_lock = hermes_auth::lock_store_file(&store).await?;
     let mut state = read_nous_auth_state()?.ok_or_else(|| {
         AgentError::AuthFailed("Hermes is not logged into Nous Portal. Run `hermes portal`.".into())
