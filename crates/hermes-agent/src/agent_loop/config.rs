@@ -97,6 +97,16 @@ type UnsavedOAuthCredentials =
 /// these are the only copy until a write succeeds.
 static UNSAVED_OAUTH_CREDENTIALS: Mutex<UnsavedOAuthCredentials> = Mutex::new(BTreeMap::new());
 
+/// By store path and provider key: the latest access tokens this process has
+/// read from that store, kept credentials included, oldest first. After a
+/// 401, only a credential listed here is swapped for a newer token another
+/// process stored.
+static STORE_ISSUED_OAUTH_TOKENS: Mutex<BTreeMap<(PathBuf, String), VecDeque<String>>> =
+    Mutex::new(BTreeMap::new());
+
+/// How many access tokens `STORE_ISSUED_OAUTH_TOKENS` keeps for each entry.
+const STORE_ISSUED_TOKENS_KEPT: usize = 4;
+
 /// Held across each read, exchange and write of `tokens.json`, with the
 /// `tokens.json.lock` file lock for other processes, so that one refresh
 /// token is exchanged once. hermes-auth's `FileTokenStore` (the CLI login)

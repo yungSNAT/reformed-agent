@@ -173,6 +173,80 @@
         )
     }
 
+    /// Another process's write of the Anthropic entry.
+    fn store_anthropic_token(home: &tempfile::TempDir, access: &str, refresh: &str, expires: &str) {
+        let store = serde_json::json!({
+            "anthropic": {
+                "provider": "anthropic",
+                "access_token": access,
+                "refresh_token": refresh,
+                "token_type": "Bearer",
+                "expires_at": expires
+            }
+        });
+        std::fs::write(home.path().join("auth").join("tokens.json"), store.to_string())
+            .expect("other writer");
+    }
+
+    /// Makes a folder writable again when dropped, so a test that fails
+    /// whilst it is read-only leaves its temporary folder deletable.
+    #[cfg(unix)]
+    struct WritableAgain(PathBuf);
+
+    #[cfg(unix)]
+    impl WritableAgain {
+        fn restore(&self) {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700))
+                .expect("make the auth folder writable again");
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for WritableAgain {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    /// Answers the token request for `refresh` with `access` and
+    /// `new_refresh`, first making `dir` read-only: the write check before the
+    /// exchange passes and the store write after it fails. The guard makes
+    /// `dir` writable again.
+    #[cfg(unix)]
+    async fn read_only_from_the_exchange(
+        server: &wiremock::MockServer,
+        dir: &Path,
+        refresh: &str,
+        access: &str,
+        new_refresh: &str,
+    ) -> WritableAgain {
+        use std::os::unix::fs::PermissionsExt;
+        use wiremock::matchers::{body_string_contains, method};
+        use wiremock::{Mock, ResponseTemplate};
+
+        let guard = WritableAgain(dir.to_path_buf());
+        let dir = dir.to_path_buf();
+        let minted = serde_json::json!({
+            "access_token": access,
+            "refresh_token": new_refresh,
+            "token_type": "Bearer",
+            "expires_in": 3600
+        });
+        Mock::given(method("POST"))
+            .and(body_string_contains(format!("refresh_token={refresh}")))
+            .respond_with(move |_: &wiremock::Request| {
+                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500))
+                    .expect("make the auth folder read-only");
+                ResponseTemplate::new(200).set_body_json(&minted)
+            })
+            .with_priority(1)
+            .mount(server)
+            .await;
+        guard
+    }
+
     async fn token_requests(server: &wiremock::MockServer) -> usize {
         server
             .received_requests()
@@ -309,6 +383,89 @@
     }
 
     #[tokio::test]
+    async fn unauthorized_store_token_another_process_renewed_is_replaced_without_a_refresh() {
+        let (home, server, cfg) = anthropic_oauth_fixture("old-access").await;
+        let provider = UnauthorizedUntilRefreshed::new("old-access", "other-access");
+        let agent = AgentLoop::new(cfg, Arc::new(ToolRegistry::new()), provider.clone());
+        // The turn start reads the store the provider's token came from; then
+        // another process renews it.
+        agent.refresh_oauth_store_tokens_if_needed().await;
+        store_anthropic_token(&home, "other-access", "other-refresh", "2099-01-01T00:00:00Z");
+
+        let resp = agent
+            .call_llm_with_retry(&user_context(), &[], None, None)
+            .await
+            .expect("the replay sends the token the other process stored");
+
+        assert_eq!(resp.message.content.as_deref(), Some("ok"));
+        assert_eq!(provider.sent_keys(), ["old-access", "other-access"]);
+        assert_eq!(token_requests(&server).await, 0);
+        assert_eq!(
+            stored_anthropic_token(&home),
+            ("other-access".to_string(), "other-refresh".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn unauthorized_store_token_renewed_to_an_expired_one_is_refreshed_from_it() {
+        use wiremock::matchers::{body_string_contains, method};
+        use wiremock::{Mock, ResponseTemplate};
+
+        let (home, server, cfg) = anthropic_oauth_fixture("old-access").await;
+        Mock::given(method("POST"))
+            .and(body_string_contains("refresh_token=other-refresh"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "newer-access",
+                "refresh_token": "newer-refresh",
+                "token_type": "Bearer",
+                "expires_in": 3600
+            })))
+            .mount(&server)
+            .await;
+        let provider = UnauthorizedUntilRefreshed::new("old-access", "newer-access");
+        let agent = AgentLoop::new(cfg, Arc::new(ToolRegistry::new()), provider.clone());
+        agent.refresh_oauth_store_tokens_if_needed().await;
+        // Another process stored a token that has expired since.
+        store_anthropic_token(&home, "other-access", "other-refresh", "2000-01-01T00:00:00Z");
+
+        let resp = agent
+            .call_llm_with_retry(&user_context(), &[], None, None)
+            .await
+            .expect("the replay sends a token refreshed from the stored one");
+
+        assert_eq!(resp.message.content.as_deref(), Some("ok"));
+        assert_eq!(provider.sent_keys(), ["old-access", "newer-access"]);
+        assert_eq!(token_requests(&server).await, 1);
+        assert_eq!(
+            stored_anthropic_token(&home),
+            ("newer-access".to_string(), "newer-refresh".to_string())
+        );
+    }
+
+    #[test]
+    fn store_issued_tokens_keep_only_the_latest_few_per_entry() {
+        let home = tempfile::tempdir().expect("store folder");
+        let path = home.path().join("tokens.json");
+        let read = |access: &str| {
+            let store = serde_json::json!({"anthropic": {"access_token": access}});
+            AgentLoop::oauth_store_entries(&path, &store.to_string()).expect("store entries");
+        };
+        let issued = |access: &str| AgentLoop::store_issued_oauth_token(&path, "anthropic", access);
+
+        for n in 0..=STORE_ISSUED_TOKENS_KEPT {
+            read(&format!("capped-access-{n}"));
+        }
+        // Reading the current token again, as each turn does, drops nothing.
+        read(&format!("capped-access-{STORE_ISSUED_TOKENS_KEPT}"));
+
+        assert!(!issued("capped-access-0"), "the oldest token is dropped");
+        for n in 1..=STORE_ISSUED_TOKENS_KEPT {
+            assert!(issued(&format!("capped-access-{n}")), "token {n} is kept");
+        }
+        assert!(!AgentLoop::store_issued_oauth_token(&path, "openai", "capped-access-1"));
+    }
+
+    #[tokio::test]
     async fn unauthorized_after_refresh_ends_the_call_without_a_second_refresh() {
         let (_home, server, cfg) = anthropic_oauth_fixture("old-access").await;
         let provider = UnauthorizedUntilRefreshed::new("old-access", "never-accepted");
@@ -388,15 +545,16 @@
         let agent = AgentLoop::new(alias_cfg, Arc::new(ToolRegistry::new()), provider.clone());
         let second_agent = AgentLoop::new(cfg, Arc::new(ToolRegistry::new()), provider);
 
-        // Neither a write in place nor a new file beside it can succeed.
+        // Once the token request is in, neither a write in place nor a new
+        // file beside it can succeed.
         let store = auth_dir.join("tokens.json");
         std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o400))
             .expect("make the store read-only");
-        std::fs::set_permissions(&auth_dir, std::fs::Permissions::from_mode(0o500))
-            .expect("make the auth folder read-only");
+        let writable =
+            read_only_from_the_exchange(&server, &auth_dir, "old-refresh", "new-access", "new-refresh")
+                .await;
         let result = agent.call_llm_with_retry(&user_context(), &[], None, None).await;
-        std::fs::set_permissions(&auth_dir, std::fs::Permissions::from_mode(0o700))
-            .expect("make the auth folder writable again");
+        writable.restore();
         std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o600))
             .expect("make the store writable again");
 
@@ -420,19 +578,17 @@
     /// process write `later`, then runs the next turn's store step.
     #[cfg(unix)]
     async fn kept_token_meets_a_writer(later: serde_json::Value) -> tempfile::TempDir {
-        use std::os::unix::fs::PermissionsExt;
-
-        let (home, _server, cfg) = anthropic_oauth_fixture("old-access").await;
+        let (home, server, cfg) = anthropic_oauth_fixture("old-access").await;
         let auth_dir = home.path().join("auth");
         let provider = UnauthorizedUntilRefreshed::new("old-access", "new-access");
         let agent = AgentLoop::new(cfg, Arc::new(ToolRegistry::new()), provider.clone());
 
-        std::fs::set_permissions(&auth_dir, std::fs::Permissions::from_mode(0o500))
-            .expect("make the auth folder read-only");
+        let writable =
+            read_only_from_the_exchange(&server, &auth_dir, "old-refresh", "new-access", "new-refresh")
+                .await;
         let result = agent.call_llm_with_retry(&user_context(), &[], None, None).await;
         std::fs::write(auth_dir.join("tokens.json"), later.to_string()).expect("other writer");
-        std::fs::set_permissions(&auth_dir, std::fs::Permissions::from_mode(0o700))
-            .expect("make the auth folder writable again");
+        writable.restore();
         result.expect("the refreshed token is used although it was not stored");
 
         agent.refresh_oauth_store_tokens_if_needed().await;
@@ -481,32 +637,28 @@
     #[cfg(unix)]
     #[tokio::test]
     async fn second_exchange_that_cannot_be_stored_is_kept_too() {
-        use std::os::unix::fs::PermissionsExt;
-        use wiremock::matchers::{body_string_contains, method};
-        use wiremock::{Mock, ResponseTemplate};
-
         let (home, server, cfg) = anthropic_oauth_fixture("old-access").await;
-        Mock::given(method("POST"))
-            .and(body_string_contains("refresh_token=new-refresh"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "access_token": "newer-access",
-                "refresh_token": "newer-refresh",
-                "token_type": "Bearer",
-                "expires_in": 3600
-            })))
-            .mount(&server)
-            .await;
         let auth_dir = home.path().join("auth");
+        let writable =
+            read_only_from_the_exchange(&server, &auth_dir, "old-refresh", "new-access", "new-refresh")
+                .await;
+        let _also_writable = read_only_from_the_exchange(
+            &server,
+            &auth_dir,
+            "new-refresh",
+            "newer-access",
+            "newer-refresh",
+        )
+        .await;
         let provider = UnauthorizedUntilRefreshed::new("old-access", "never-accepted");
         let agent = AgentLoop::new(cfg, Arc::new(ToolRegistry::new()), provider.clone());
 
-        std::fs::set_permissions(&auth_dir, std::fs::Permissions::from_mode(0o500))
-            .expect("make the auth folder read-only");
-        // Each call refreshes once: old to new, then new to newer.
+        // Each call refreshes once: old to new, then new to newer. Each
+        // exchange leaves the folder read-only, so neither result is written.
         let first = agent.call_llm_with_retry(&user_context(), &[], None, None).await;
+        writable.restore();
         let second = agent.call_llm_with_retry(&user_context(), &[], None, None).await;
-        std::fs::set_permissions(&auth_dir, std::fs::Permissions::from_mode(0o700))
-            .expect("make the auth folder writable again");
+        writable.restore();
         assert!(first.is_err() && second.is_err());
         assert_eq!(
             provider.sent_keys(),
@@ -540,6 +692,31 @@
         assert_eq!(stored_anthropic_token(&home).0, "new-access");
     }
 
+    /// Refreshes after a 401 whilst `holder` holds the store lock for 300 ms,
+    /// and checks that no token request goes out until it is released.
+    async fn refresh_waits_for(
+        holder: std::fs::File,
+        server: &wiremock::MockServer,
+        cfg: AgentConfig,
+    ) {
+        let provider = UnauthorizedUntilRefreshed::new("old-access", "new-access");
+        let agent = AgentLoop::new(cfg, Arc::new(ToolRegistry::new()), provider.clone());
+
+        let release = async {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            let before = token_requests(server).await;
+            holder.unlock().expect("release the store lock");
+            before
+        };
+        let ctx = user_context();
+        let (result, exchanged_while_held) =
+            tokio::join!(agent.call_llm_with_retry(&ctx, &[], None, None), release);
+
+        assert_eq!(exchanged_while_held, 0);
+        result.expect("the refresh goes ahead once the lock is released");
+        assert_eq!(token_requests(server).await, 1);
+    }
+
     #[tokio::test]
     async fn refresh_waits_while_another_process_holds_the_store_lock() {
         let (home, server, cfg) = anthropic_oauth_fixture("old-access").await;
@@ -552,22 +729,50 @@
             .open(home.path().join("auth").join("tokens.json.lock"))
             .expect("lock file");
         holder.lock().expect("hold the store lock");
+        refresh_waits_for(holder, &server, cfg).await;
+    }
+
+    #[tokio::test]
+    async fn refresh_waits_for_a_lock_taken_through_hermes_auth() {
+        let (home, server, cfg) = anthropic_oauth_fixture("old-access").await;
+        let store = std::fs::canonicalize(home.path().join("auth").join("tokens.json"))
+            .expect("resolved store");
+        let holder = hermes_auth::lock_resolved_store(&store)
+            .await
+            .expect("hold the store lock");
+        refresh_waits_for(holder, &server, cfg).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn store_folder_that_cannot_be_written_stops_the_exchange_and_backs_off() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (home, server, cfg) = anthropic_oauth_fixture("old-access").await;
+        let auth_dir = home.path().join("auth");
         let provider = UnauthorizedUntilRefreshed::new("old-access", "new-access");
         let agent = AgentLoop::new(cfg, Arc::new(ToolRegistry::new()), provider.clone());
+        let writable = WritableAgain(auth_dir.clone());
 
-        let release = async {
-            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-            let before = token_requests(&server).await;
-            holder.unlock().expect("release the store lock");
-            before
-        };
-        let ctx = user_context();
-        let (result, exchanged_while_held) =
-            tokio::join!(agent.call_llm_with_retry(&ctx, &[], None, None), release);
+        std::fs::set_permissions(&auth_dir, std::fs::Permissions::from_mode(0o500))
+            .expect("make the auth folder read-only");
+        let refused = agent.call_llm_with_retry(&user_context(), &[], None, None).await;
+        writable.restore();
+        let err = refused.expect_err("the 401 stands without room to store a new token");
+        assert!(err.to_string().contains("401"), "{err}");
+        assert_eq!(token_requests(&server).await, 0);
 
-        assert_eq!(exchanged_while_held, 0);
-        result.expect("the refresh goes ahead once the lock is released");
-        assert_eq!(token_requests(&server).await, 1);
+        // The failed check backs off the next refresh, as a failed exchange does.
+        agent
+            .call_llm_with_retry(&user_context(), &[], None, None)
+            .await
+            .expect_err("the back-off holds");
+        assert_eq!(provider.sent_keys(), ["old-access", "old-access"]);
+        assert_eq!(token_requests(&server).await, 0);
+        assert_eq!(
+            stored_anthropic_token(&home),
+            ("old-access".to_string(), "old-refresh".to_string())
+        );
     }
 
     #[cfg(unix)]
@@ -822,21 +1027,20 @@
 
         assert!(writable || cfg!(unix), "only a Unix folder mode refuses the write");
         #[cfg(unix)]
-        let set_mode = |mode| {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&auth_dir, std::fs::Permissions::from_mode(mode))
-                .expect("set the auth folder's mode");
+        let read_only = if writable {
+            None
+        } else {
+            Some(
+                read_only_from_the_exchange(&server, &auth_dir, &stored_refresh, &access, &refresh)
+                    .await,
+            )
         };
-        #[cfg(unix)]
-        if !writable {
-            set_mode(0o500);
-        }
         let minted = oauth
             .refresh_oauth_store_entry(&locked, "anthropic", &entries["anthropic"])
             .await;
         #[cfg(unix)]
-        if !writable {
-            set_mode(0o700);
+        if let Some(read_only) = read_only {
+            read_only.restore();
             assert_eq!(stored_anthropic_token(&home).1, stored_refresh, "the write failed");
         }
         assert_eq!(minted.as_deref(), Some(access.as_str()));

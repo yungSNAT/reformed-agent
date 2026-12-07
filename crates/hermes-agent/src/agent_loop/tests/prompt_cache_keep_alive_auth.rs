@@ -177,6 +177,25 @@
     }
 
     #[tokio::test]
+    async fn a_keep_alive_takes_up_a_token_another_process_stored_without_a_refresh() {
+        use crate::context::cache_keep_alive::{warm, KeepAliveStop};
+
+        let (home, server, cfg) = anthropic_oauth_fixture("old-access").await;
+        let provider = KeyedCacheProvider::new("old-access", "other-access");
+        let request = keep_alive_request(provider.clone(), cfg);
+        // The turn read the store the provider's token came from; whilst the
+        // session idled, another process renewed it.
+        request.oauth.refresh_oauth_store_tokens_if_needed().await;
+        store_anthropic_token(&home, "other-access", "other-refresh", "2099-01-01T00:00:00Z");
+
+        let stop = warm("ka-auth-other-process", request, &quick_plan(1, Duration::from_secs(60))).await;
+
+        assert_eq!(stop, KeepAliveStop::PingsSpent);
+        assert_eq!(provider.sent_keys(), ["old-access", "other-access"]);
+        assert_eq!(token_requests(&server).await, 0);
+    }
+
+    #[tokio::test]
     async fn a_keep_alive_cancelled_during_its_renewal_sends_nothing_more() {
         use crate::context::cache_keep_alive::{arm, cancel, forget, remember};
         use wiremock::matchers::method;

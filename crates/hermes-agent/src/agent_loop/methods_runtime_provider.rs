@@ -267,8 +267,7 @@ impl AgentLoop {
         let provider_key = Self::oauth_store_provider_key(provider)?;
         let path = std::fs::canonicalize(self.auth_tokens_path()).ok()?;
         let raw = std::fs::read_to_string(&path).ok()?;
-        let mut entries = Self::parse_oauth_store(&raw)?;
-        Self::overlay_unsaved_oauth_credentials(&path, &mut entries);
+        let entries = Self::oauth_store_entries(&path, &raw)?;
         let cred = entries.get(provider_key)?;
         if cred.access_token.trim().is_empty() {
             return None;
@@ -355,7 +354,9 @@ impl OAuthRefresher {
     /// is the stored OAuth access token for `provider_name`, exchanges its
     /// refresh token once, stores the result and makes `provider` send the
     /// new token; when another caller has done so for `provider` since the
-    /// request went out, only replays. Returns whether to send it again.
+    /// request went out, only replays; when another process has stored a
+    /// newer token in place of one this process read from the store, makes
+    /// `provider` send that. Returns whether to send it again.
     pub(crate) async fn refresh_oauth_store_after_unauthorized(
         &self,
         provider_name: &str,
@@ -381,7 +382,17 @@ impl OAuthRefresher {
             return false;
         }
         if current.access_token != sent {
-            return provider.active_credential().as_deref() == Some(current.access_token.as_str());
+            if provider.active_credential().as_deref() == Some(current.access_token.as_str()) {
+                return true;
+            }
+            // A key from elsewhere, such as the environment, keeps its 401.
+            if !AgentLoop::store_issued_oauth_token(&store.path, provider_key, sent) {
+                return false;
+            }
+            // One that has expired too is refreshed below, not sent.
+            if current.expires_at.is_none_or(|exp| exp > Timestamp::now()) {
+                return provider.replace_credential(&current.access_token);
+            }
         }
         if !self.can_attempt_oauth_refresh(provider_key) {
             return false;
@@ -405,22 +416,7 @@ impl OAuthRefresher {
     async fn lock_oauth_store(&self) -> Option<LockedOAuthStore> {
         let process_lock = OAUTH_STORE_LOCK.lock().await;
         let path = tokio::fs::canonicalize(&self.tokens_path).await.ok()?;
-        let mut lock_path = path.as_os_str().to_os_string();
-        lock_path.push(".lock");
-        let locked = tokio::task::spawn_blocking(move || {
-            let file = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(&lock_path)?;
-            file.lock()?;
-            Ok::<_, std::io::Error>(file)
-        })
-        .await
-        .map_err(|e| std::io::Error::other(e.to_string()))
-        .and_then(|locked| locked);
-        match locked {
+        match lock_resolved_store(&path).await {
             Ok(file_lock) => Some(LockedOAuthStore {
                 path,
                 _file_lock: file_lock,
@@ -439,9 +435,40 @@ impl AgentLoop {
     /// written in place of its entry.
     async fn read_oauth_store(path: &Path) -> Option<HashMap<String, OAuthStoreCredential>> {
         let raw = tokio::fs::read_to_string(path).await.ok()?;
-        let mut entries = Self::parse_oauth_store(&raw)?;
+        Self::oauth_store_entries(path, &raw)
+    }
+
+    /// `raw`, read from the store at `path`, parsed with each kept credential
+    /// in place of its entry. Each access token in it is remembered as one
+    /// this store issued, up to the latest few for each entry.
+    fn oauth_store_entries(
+        path: &Path,
+        raw: &str,
+    ) -> Option<HashMap<String, OAuthStoreCredential>> {
+        let mut entries = Self::parse_oauth_store(raw)?;
         Self::overlay_unsaved_oauth_credentials(path, &mut entries);
+        if let Ok(mut issued) = STORE_ISSUED_OAUTH_TOKENS.lock() {
+            for (key, credential) in &entries {
+                let tokens = issued.entry((path.to_path_buf(), key.clone())).or_default();
+                if !tokens.contains(&credential.access_token) {
+                    tokens.push_back(credential.access_token.clone());
+                    if tokens.len() > STORE_ISSUED_TOKENS_KEPT {
+                        tokens.pop_front();
+                    }
+                }
+            }
+        }
         Some(entries)
+    }
+
+    /// Whether `token` was read from the store at `path` as `key`'s.
+    fn store_issued_oauth_token(path: &Path, key: &str, token: &str) -> bool {
+        let entry = (path.to_path_buf(), key.to_string());
+        STORE_ISSUED_OAUTH_TOKENS.lock().is_ok_and(|issued| {
+            issued
+                .get(&entry)
+                .is_some_and(|tokens| tokens.iter().any(|t| t == token))
+        })
     }
 
     /// `tokens.json` parsed, with every token in it registered for
@@ -536,15 +563,22 @@ impl OAuthRefresher {
     ) -> Option<String> {
         let refresh_token = current.refresh_token.as_deref()?;
         let (token_url, client_id) = self.oauth_refresh_config(provider_key)?;
-        let refreshed = match self
-            .exchange_oauth_refresh_token(
+        // A single-use refresh token is spent only with room to store its
+        // successor; a write that fails after this check keeps it in memory.
+        let probe = store.path.clone();
+        let exchanged = async {
+            tokio::task::spawn_blocking(move || probe_auth_store_write(&probe))
+                .await
+                .map_err(|e| AgentError::Io(e.to_string()))??;
+            self.exchange_oauth_refresh_token(
                 provider_key,
                 token_url.as_str(),
                 client_id.as_str(),
                 refresh_token,
             )
             .await
-        {
+        };
+        let refreshed = match exchanged.await {
             Ok(v) => v,
             Err(e) => {
                 self.mark_oauth_refresh_failure(provider_key);
