@@ -447,17 +447,19 @@ impl AgentLoop {
     ) -> Option<HashMap<String, OAuthStoreCredential>> {
         let mut entries = Self::parse_oauth_store(raw)?;
         Self::overlay_unsaved_oauth_credentials(path, &mut entries);
-        if let Ok(mut issued) = STORE_ISSUED_OAUTH_TOKENS.lock() {
-            for (key, credential) in &entries {
-                let tokens = issued.entry((path.to_path_buf(), key.clone())).or_default();
-                if !tokens.contains(&credential.access_token) {
-                    tokens.push_back(credential.access_token.clone());
-                    if tokens.len() > STORE_ISSUED_TOKENS_KEPT {
-                        tokens.pop_front();
-                    }
+        let mut issued = STORE_ISSUED_OAUTH_TOKENS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (key, credential) in &entries {
+            let tokens = issued.entry((path.to_path_buf(), key.clone())).or_default();
+            if !tokens.contains(&credential.access_token) {
+                tokens.push_back(credential.access_token.clone());
+                if tokens.len() > STORE_ISSUED_TOKENS_KEPT {
+                    tokens.pop_front();
                 }
             }
         }
+        drop(issued);
         Some(entries)
     }
 
