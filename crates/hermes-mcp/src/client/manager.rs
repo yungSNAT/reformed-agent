@@ -567,10 +567,8 @@ impl McpManager {
                         && !client.uses_modern_protocol()
                         && is_stale_transport_error(&err)
                     {
-                        warn!(
-                            "MCP stale transport detected on '{}' ({}); reconnecting, resend: {}",
-                            server_name, err, !sent
-                        );
+                        let resend = !sent;
+                        warn!("MCP stale transport detected on '{server_name}' ({err}); reconnecting, resend: {resend}");
                         (managed.config.clone(), sent.then_some(err))
                     } else {
                         return Err(err);
