@@ -184,7 +184,7 @@ mod tests {
     fn redacted_without(input: &str, secrets: &[&str]) -> String {
         let out = redact_debug_report(input);
         for secret in secrets {
-            assert!(!out.contains(secret), "{secret} leaked: {out}");
+            assert!(!out.contains(secret), "a secret leaked: {out}");
         }
         out
     }

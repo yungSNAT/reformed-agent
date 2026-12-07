@@ -171,7 +171,7 @@ fn mcp_status_masks_servers_named_after_their_urls() {
         "{status}"
     );
     for secret in ["tok@", "token=abc", "token=def"] {
-        assert!(!status.contains(secret), "{secret} leaked:\n{status}");
+        assert!(!status.contains(secret), "a URL secret leaked:\n{status}");
     }
 }
 
