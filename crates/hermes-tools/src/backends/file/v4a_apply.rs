@@ -9,7 +9,7 @@ use hermes_core::ToolError;
 use serde_json::{json, Value};
 
 use super::LocalPatchBackend;
-use crate::credential_guard::{detect_added_secret_across, local_write_path, CredentialGuard};
+use crate::credential_guard::{detect_added_secret, local_write_path, CredentialGuard};
 use crate::tools::file::{file_edit_lock, PatchBackend};
 use crate::v4a_patch::{
     hunk_to_search_replace, parse_v4a_patch, Hunk, OperationType, PatchOperation,
@@ -166,13 +166,13 @@ pub(crate) async fn apply_local(
 }
 
 /// A file as the patch leaves it: the path that names it, the read it
-/// started from with that file's identity, and its planned text (None:
-/// absent).
+/// started from, its planned text (None: absent) and the text its secrets are
+/// judged against: what it held, or what a Move brought it.
 struct Planned {
     path: String,
     read: Option<hermes_config::NoFollowRead>,
-    identity: Option<hermes_config::FileIdentity>,
     content: Option<String>,
+    baseline: String,
 }
 
 fn apply_planned(
@@ -185,17 +185,12 @@ fn apply_planned(
         .filter_map(|op| plan(op, &mut files).err())
         .collect();
     // As the replace mode does, judge whole files, so a secret completed
-    // across a hunk's edge is caught. Counting across all files lets moved
-    // content count as already there; no match spans 2 files.
-    let before: Vec<&str> = files
+    // across a hunk's edge is caught; and each file apart, so a secret dropped
+    // from one cannot hide one written into another.
+    let found = files
         .values()
-        .filter_map(|file| file.read.as_ref().map(|read| read.content.as_str()))
-        .collect();
-    let after: Vec<&str> = files
-        .values()
-        .filter_map(|file| file.content.as_deref())
-        .collect();
-    if let Some(found) = detect_added_secret_across(&before, &after) {
+        .find_map(|file| detect_added_secret(&file.baseline, file.content.as_deref()?));
+    if let Some(found) = found {
         errors.push(format!(
             "Write denied: content contains detected secret ({found})"
         ));
@@ -289,9 +284,14 @@ fn plan(op: &PatchOperation, files: &mut BTreeMap<PathBuf, Planned>) -> Result<(
                     "{new_path}: destination already exists; move would overwrite"
                 ));
             }
-            let moved = load(files, path)?.content.take();
+            let source = load(files, path)?;
+            let moved = source.content.take();
             let moved = moved.ok_or_else(|| format!("{path}: source file not found for move"))?;
-            load(files, new_path)?.content = Some(moved);
+            // The secrets go with the text, so they count as held only where it lands.
+            let baseline = std::mem::take(&mut source.baseline);
+            let destination = load(files, new_path)?;
+            destination.content = Some(moved);
+            destination.baseline = baseline;
         }
     }
     Ok(())
@@ -302,10 +302,6 @@ fn plan(op: &PatchOperation, files: &mut BTreeMap<PathBuf, Planned>) -> Result<(
 /// as upstream re-checks before each write.
 fn commit(file: Planned) -> Result<(), String> {
     let path = Path::new(&file.path);
-    // The read holds the file open, so no new file can take its identity.
-    let still_read = hermes_config::file_identity(path)
-        .zip(file.identity)
-        .is_some_and(|(now, read)| now.same_file(&read));
     match (file.content, file.read) {
         // Only a confirmed absence is free: any other error refuses too.
         (Some(_), None) if !matches!(std::fs::symlink_metadata(path), Err(e) if e.kind() == std::io::ErrorKind::NotFound) => {
@@ -318,10 +314,11 @@ fn commit(file: Planned) -> Result<(), String> {
             hermes_config::atomic_write_bytes_no_follow(path, content.as_bytes(), read)
                 .map_err(|e| e.to_string())
         }
-        (None, _) if !still_read => {
-            Err("the file changed after the patch read it; not deleting it".into())
-        }
-        (None, _) => std::fs::remove_file(path).map_err(|e| e.to_string()),
+        (None, read) => read
+            .map_or(Ok(()), |read| {
+                hermes_config::remove_file_no_follow(path, read)
+            })
+            .map_err(|e| e.to_string()),
     }
 }
 
@@ -363,8 +360,8 @@ fn read_planned(path: &str) -> Result<Planned, String> {
     let absent = Planned {
         path: path.to_owned(),
         read: None,
-        identity: None,
         content: None,
+        baseline: String::new(),
     };
     match std::fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(absent),
@@ -373,8 +370,8 @@ fn read_planned(path: &str) -> Result<Planned, String> {
             let read = hermes_config::read_regular_file_no_follow(Path::new(path))
                 .map_err(|e| format!("{path}: {e}"))?;
             Ok(Planned {
-                identity: hermes_config::file_identity(Path::new(path)),
                 content: Some(read.content.clone()),
+                baseline: read.content.clone(),
                 read: Some(read),
                 ..absent
             })

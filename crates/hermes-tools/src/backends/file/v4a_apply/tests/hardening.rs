@@ -54,6 +54,53 @@ fn a_secret_spanning_two_files_cannot_hide_one_written_into_a_third() {
 }
 
 #[test]
+fn a_secret_dropped_from_one_file_cannot_hide_it_written_into_another() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (a, b) = (tmp.path().join("a.txt"), tmp.path().join("b.txt"));
+    std::fs::write(&a, "key = sk-1234567890abcdefghij").unwrap();
+    std::fs::write(&b, "key = sk-1234567890__X__").unwrap();
+
+    let err = v4a(&[
+        &header("Delete", &a),
+        &header("Update", &b),
+        "-__X__",
+        "+abcdefghij",
+    ])
+    .expect_err("b.txt gains the key a.txt held")
+    .to_string();
+    assert!(err.contains("detected secret"), "{err}");
+    assert_eq!(read(&a), "key = sk-1234567890abcdefghij");
+    assert_eq!(read(&b), "key = sk-1234567890__X__");
+}
+
+#[test]
+fn a_moved_secret_is_held_only_where_it_lands() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (from, to) = (tmp.path().join("from.txt"), tmp.path().join("to.txt"));
+    std::fs::write(&from, "key = sk-1234567890abcdefghij").unwrap();
+    let moved = format!("*** Move File: {} -> {}", from.display(), to.display());
+
+    // Completing the key again at the old name would hold it twice.
+    let err = v4a(&[
+        &moved,
+        &header("Add", &from),
+        "+key = sk-1234567890__X__",
+        &header("Update", &from),
+        "-__X__",
+        "+abcdefghij",
+    ])
+    .expect_err("from.txt regains a key that moved away")
+    .to_string();
+    assert!(err.contains("detected secret"), "{err}");
+    assert!(!to.exists());
+
+    v4a(&[&moved, &header("Update", &to), "+note"])
+        .expect("the moved key is one to.txt already holds");
+    assert_eq!(read(&to), "key = sk-1234567890abcdefghij\nnote\n");
+    assert!(!from.exists());
+}
+
+#[test]
 fn a_relative_path_lands_under_the_terminal_folder() {
     let tmp = tempfile::tempdir().unwrap();
     let work = tmp.path().join("proj");
@@ -109,7 +156,7 @@ fn commit_touches_only_the_files_the_plan_saw() {
     std::fs::write(&swap, "swapped in").unwrap();
     std::fs::rename(&swap, &doomed).unwrap();
     let err = commit(planned).expect_err("the file was swapped after the read");
-    assert!(err.contains("changed after the patch read it"), "{err}");
+    assert!(err.contains("changed concurrently"), "{err}");
     assert_eq!(read(&doomed), "swapped in");
 }
 

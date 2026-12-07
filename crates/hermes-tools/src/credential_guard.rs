@@ -1208,23 +1208,17 @@ pub fn detect_secrets(content: &str) -> Option<&'static str> {
 /// Detect secrets introduced or changed in `after` compared to `before`, so
 /// pre-existing matches elsewhere in a file cannot mask a newly completed one.
 pub fn detect_added_secret(before: &str, after: &str) -> Option<&'static str> {
-    detect_added_secret_across(&[before], &[after])
-}
-
-/// As [`detect_added_secret`] over several files, counting matches file by
-/// file: a pattern that spans whitespace must never match across 2 files.
-pub fn detect_added_secret_across(before: &[&str], after: &[&str]) -> Option<&'static str> {
     use std::collections::HashMap;
 
     let mut before_counts: HashMap<(&'static str, &str), usize> = HashMap::new();
     for (name, regex) in SECRET_PATTERNS.iter() {
-        for matched in before.iter().flat_map(|text| regex.find_iter(text)) {
+        for matched in regex.find_iter(before) {
             *before_counts.entry((*name, matched.as_str())).or_insert(0) += 1;
         }
     }
     for (name, regex) in SECRET_PATTERNS.iter() {
         let mut seen: HashMap<&str, usize> = HashMap::new();
-        for matched in after.iter().flat_map(|text| regex.find_iter(text)) {
+        for matched in regex.find_iter(after) {
             let text = matched.as_str();
             let count = seen.entry(text).or_insert(0);
             *count += 1;
