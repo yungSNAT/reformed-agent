@@ -50,15 +50,19 @@ struct Wrapper {
     positionals: usize,
 }
 
-const fn bare(name: &'static str) -> Wrapper {
-    Wrapper {
-        name,
-        short: "",
-        long: &[],
-        query_short: "",
-        query_long: &[],
-        positionals: 0,
-    }
+// A macro, not a `const fn`: only the compiler evaluates it, so it leaves no
+// runtime code that coverage would count as never run.
+macro_rules! bare {
+    ($name:literal) => {
+        Wrapper {
+            name: $name,
+            short: "",
+            long: &[],
+            query_short: "",
+            query_long: &[],
+            positionals: 0,
+        }
+    };
 }
 
 const WRAPPERS: &[Wrapper] = &[
@@ -81,54 +85,54 @@ const WRAPPERS: &[Wrapper] = &[
         ],
         query_short: "lvK",
         query_long: &["list", "validate", "remove-timestamp"],
-        ..bare("sudo")
+        ..bare!("sudo")
     },
     Wrapper {
         short: "uCa",
         long: &["unset", "chdir", "argv0"],
         query_short: "S",
         query_long: &["split-string"],
-        ..bare("env")
+        ..bare!("env")
     },
     Wrapper {
         short: "a",
-        ..bare("exec")
+        ..bare!("exec")
     },
     Wrapper {
         short: "auC",
-        ..bare("doas")
+        ..bare!("doas")
     },
     Wrapper {
         query_short: "vV",
-        ..bare("command")
+        ..bare!("command")
     },
-    bare("builtin"),
+    bare!("builtin"),
     // Its words joined are code; read as words, `eval reboot` at least.
-    bare("eval"),
-    bare("nohup"),
-    bare("setsid"),
-    bare("unbuffer"),
+    bare!("eval"),
+    bare!("nohup"),
+    bare!("setsid"),
+    bare!("unbuffer"),
     // bash's `time` keyword (`time -p`) and GNU time (`/usr/bin/time -o f`).
     Wrapper {
         short: "fo",
         long: &["format", "output"],
-        ..bare("time")
+        ..bare!("time")
     },
     Wrapper {
         short: "po",
         long: &["pid", "output"],
-        ..bare("prlimit")
+        ..bare!("prlimit")
     },
     Wrapper {
         short: "wE",
         long: &["wait", "timeout", "conflict-exit-code"],
         positionals: 1,
-        ..bare("flock")
+        ..bare!("flock")
     },
     Wrapper {
         short: "ScehpstT",
         query_short: "rx",
-        ..bare("screen")
+        ..bare!("screen")
     },
 ];
 
