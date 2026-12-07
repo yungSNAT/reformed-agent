@@ -54,6 +54,10 @@ pub(super) struct Word {
     pub computed: bool,
     /// Holds a quote or a backslash, so it cannot be a reserved word.
     pub quoted: bool,
+    /// Holds an unquoted `*`, `?`, `[` or `{` outside arithmetic, which the
+    /// shell may expand into other words (`re{boot,}`, `rebo?t`); `[`, `[[`
+    /// and `{` alone are words of their own.
+    pub pattern: bool,
 }
 
 #[derive(Debug)]
@@ -164,6 +168,7 @@ struct Builder {
     value: Vec<u8>,
     computed: bool,
     quoted: bool,
+    pattern: bool,
     /// Inside `${...}`, whose text is not part of the value.
     muted: usize,
 }
@@ -375,6 +380,7 @@ impl Lexer<'_> {
                 b'`' => self.backtick(&mut word),
                 _ => {
                     let len = self.char_len();
+                    word.pattern |= !arith && matches!(b, b'*' | b'?' | b'[' | b'{');
                     word.push(&self.bytes[self.pos..self.pos + len]);
                     self.pos += len;
                 }
@@ -408,6 +414,7 @@ impl Lexer<'_> {
             value,
             computed: word.computed,
             quoted: word.quoted,
+            pattern: word.pattern && !matches!(&self.src[start..self.pos], "[" | "[[" | "{"),
         }));
     }
 

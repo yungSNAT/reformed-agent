@@ -18,11 +18,14 @@
 //! block more; text these lines cannot hold is refused: nesting deeper than
 //! the lexer or carrier limits, an opaque reading that may hide a command
 //! (a here-document's delimiter or body misplaced, quotes in `"${...}"`) and
-//! opaque text inside backticks (where bash removes a level of escapes first).
+//! opaque text inside backticks (where bash removes a level of escapes first)
+//! and a glob or brace the shell may expand into another program or option
+//! (`re{boot,}`, `/sbin/rebo?t`), outside a `case` pattern or an array.
 //!
 //! Out of scope: wrappers outside `WRAPPERS` (`nice`, `timeout`, `xargs`),
-//! `su -c`, `flock -c`, `env -S`, the code `eval` joins from its words and
-//! code a shell reads from a here-document.
+//! `su -c`, `flock -c`, `env -S`, the code `eval` joins from its words,
+//! code a shell reads from a here-document, a program named by a variable
+//! and zsh's short forms (`for i (1) cmd`, `if [[ c ]] cmd`).
 
 use super::lexer::{complete_tokens, Frame, Op, Token, Word};
 use super::{is_assignment, CommandName, MAX_CARRIER_DEPTH, PIPE_SHELL_NAMES};
@@ -30,10 +33,30 @@ use super::{is_assignment, CommandName, MAX_CARRIER_DEPTH, PIPE_SHELL_NAMES};
 const TOO_DEEP: &str = "shell code nested too deep to check";
 const UNREADABLE: &str = "shell code too nested or ambiguous to check";
 const BACKTICKS: &str = "escapes inside backticks too unclear to check";
+const EXPANDED: &str = "a glob or brace may expand into another command";
 
-/// Unquoted words that may come before a command's program.
+/// Unquoted words that may come before a command's program: bash's reserved
+/// words, fish's `and`, `or`, `not` and `begin`, and zsh's precommand
+/// modifiers.
 const RESERVED: &[&str] = &[
-    "{", "if", "while", "until", "then", "do", "else", "elif", "!", "coproc", "function",
+    "{",
+    "if",
+    "while",
+    "until",
+    "then",
+    "do",
+    "else",
+    "elif",
+    "!",
+    "coproc",
+    "function",
+    "and",
+    "or",
+    "not",
+    "begin",
+    "noglob",
+    "nocorrect",
+    "-",
 ];
 
 /// A wrapper that runs its trailing words as a command.
@@ -128,6 +151,11 @@ const WRAPPERS: &[Wrapper] = &[
         long: &["wait", "timeout", "conflict-exit-code"],
         positionals: 1,
         ..bare!("flock")
+    },
+    // zsh's `repeat N cmd`.
+    Wrapper {
+        positionals: 1,
+        ..bare!("repeat")
     },
     Wrapper {
         short: "ScehpstT",
@@ -310,6 +338,31 @@ struct Simple<'t> {
     skip: bool,
     /// The frame it is read in; `None` at the top.
     frame: Option<Frame>,
+    /// The frame is an array's elements (`a=(*.txt)`), which do not run.
+    array: bool,
+}
+
+/// Whether the operator first in `tokens` ends a `case` pattern: a `)`,
+/// perhaps after more `|` alternatives.
+fn ends_pattern(text: &str, tokens: &[Token]) -> bool {
+    tokens
+        .chunks(2)
+        .find_map(|pair| match pair {
+            [Token::Op { op: Op::Pipe, .. }, Token::Word(_)] => None,
+            [Token::Op {
+                op: Op::Terminator,
+                at,
+            }, ..] => Some(text[*at..].starts_with(')')),
+            _ => Some(false),
+        })
+        .unwrap_or(false)
+}
+
+/// Whether a word other than an assignment holds a glob or brace.
+fn expands(text: &str, words: &[&Word]) -> bool {
+    words
+        .iter()
+        .any(|word| word.pattern && !is_assignment(&text[word.start..word.end]))
 }
 
 /// Each simple command `command` runs, one line each, or the reason it
@@ -324,7 +377,7 @@ fn read(text: &str, depth: usize, lines: &mut Vec<String>) -> Result<(), &'stati
     let tokens = complete_tokens(text).ok_or(UNREADABLE)?;
     let mut current = Simple::default();
     let mut outer = Vec::new();
-    for token in &tokens {
+    for (index, token) in tokens.iter().enumerate() {
         match token {
             Token::Word(word) => {
                 if !std::mem::take(&mut current.skip) {
@@ -337,15 +390,17 @@ fn read(text: &str, depth: usize, lines: &mut Vec<String>) -> Result<(), &'stati
             } => {
                 current.skip = false;
                 let words = std::mem::take(&mut current.words);
-                add_command(text, &words, depth, lines)?;
+                let data = current.array || ends_pattern(text, &tokens[index..]);
+                add_command(text, &words, data, depth, lines)?;
             }
             Token::Op { .. } => current.skip = true,
             // Arithmetic frames are read too: bash runs `((reboot) )` as
             // subshells, and arithmetic words match no pattern.
-            Token::Open { frame, .. } => outer.push(std::mem::replace(
+            Token::Open { frame, at, .. } => outer.push(std::mem::replace(
                 &mut current,
                 Simple {
                     frame: Some(*frame),
+                    array: *frame == Frame::Subshell && text[..*at].ends_with('='),
                     ..Simple::default()
                 },
             )),
@@ -356,7 +411,7 @@ fn read(text: &str, depth: usize, lines: &mut Vec<String>) -> Result<(), &'stati
                     // (anything else is a syntax error); its body follows.
                     current.words.clear();
                 }
-                add_command(text, &inner.words, depth, lines)?;
+                add_command(text, &inner.words, inner.array, depth, lines)?;
             }
             // The lexer does not model backticks nested in backticks.
             Token::Opaque
@@ -369,15 +424,18 @@ fn read(text: &str, depth: usize, lines: &mut Vec<String>) -> Result<(), &'stati
             Token::Body { .. } | Token::Opaque => {}
         }
     }
-    add_command(text, &current.words, depth, lines)
+    add_command(text, &current.words, false, depth, lines)
 }
 
 /// Adds one simple command's lines: its words, then its words from the
 /// program on when reserved words, wrappers or assignments come first. A
-/// shell's `-c` code is read in turn.
+/// shell's `-c` code is read in turn. `data`: the words are a `case`
+/// pattern or an array's elements, which the shell does not expand into a
+/// command.
 fn add_command(
     text: &str,
     words: &[&Word],
+    data: bool,
     depth: usize,
     lines: &mut Vec<String>,
 ) -> Result<(), &'static str> {
@@ -386,6 +444,9 @@ fn add_command(
     }
     let mut commands = Vec::new();
     let start = program(text, words, &mut commands);
+    if !data && expands(text, &words[..start.map_or(words.len(), |at| at + 1)]) {
+        return Err(EXPANDED);
+    }
     let line = |from: usize| {
         words[from..]
             .iter()
@@ -407,6 +468,9 @@ fn add_command(
         return Ok(());
     }
     let args = &words[at + 1..];
+    if expands(text, args) {
+        return Err(EXPANDED);
+    }
     let codes = if name.is(&["fish"]) {
         fish_code(args)
     } else {

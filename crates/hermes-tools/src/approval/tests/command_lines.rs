@@ -406,3 +406,48 @@ fn quoted_data_keeps_its_quotes() {
     // An unquoted body line ending in `\` may join the delimiter: refused.
     assert_hardline(&["cat <<EOF\nx\\\nEOF\nkill -9 '-1'\nEOF"]);
 }
+
+#[test]
+fn globs_and_braces_that_may_name_another_command_fail_closed() {
+    for command in [
+        "{reboot,}",
+        "re{boot,}",
+        "/usr/sbin/rebo?*",
+        "/sbin/re[b]oot",
+        "rebo?t; ls",
+        "(rebo?t)",
+        "{env,reboot}",
+        "env -{u,x} reboot",
+        "sh {-c,reboot}",
+        "bash -c 'rebo?t'",
+    ] {
+        assert_eq!(
+            pipe_shell::command_lines::command_lines(command),
+            Err("a glob or brace may expand into another command"),
+            "{command:?}"
+        );
+    }
+    // Words after a program, in a `case` pattern or in an array are data.
+    assert_no_hardline(&[
+        "ls *.rs {a,b}",
+        "FILES=*.rs cargo test",
+        "[ -f x ] && [[ -f y ]]",
+        "case x in\n*.rs) echo rs;;\na*|b?) echo ab;;\nesac",
+        "files=(*.rs\n[ab]*)",
+        "echo $(( a[1] * 2 ))",
+    ]);
+}
+
+#[test]
+fn fish_keywords_and_zsh_modifiers_before_a_program_are_skipped() {
+    assert_hardline(&[
+        "true; and reboot",
+        "false; or reboot",
+        "not reboot",
+        "begin reboot; end",
+        "noglob reboot",
+        "nocorrect reboot",
+        "- reboot",
+        "repeat 3 reboot",
+    ]);
+}
