@@ -1185,7 +1185,8 @@ fn build_doctor_support_bundle_with_options(
         deterministic,
     )?;
 
-    let report = collect_debug_report(cli, 200)?;
+    // The bundle is made to be handed to someone else, as a shared report is.
+    let report = debug_redaction::redact_debug_report(&collect_debug_report(cli, 200)?);
     append_bundle_bytes(
         &mut tar,
         "doctor/debug-report.md",

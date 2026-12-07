@@ -371,6 +371,25 @@ fn default_bundle_contains_logs_and_signed_replay_manifest() {
     assert_eq!(fs::read(blocker).unwrap(), b"keep");
 }
 
+#[test]
+fn bundle_debug_report_is_redacted() {
+    let Some(cli) = isolated_cli("bundle_debug_report_is_redacted", &[]) else {
+        return;
+    };
+    let root = hermes_state_root(&cli);
+    let snapshot = write_doctor_snapshot(&cli, &json!({}), None).unwrap();
+    write_fixture(
+        &root.join("logs/hermes.log"),
+        b"GET https://example.invalid/cb?access_token=doctorsecret999\n",
+    );
+
+    let bundle = build_doctor_support_bundle(&cli, &snapshot).unwrap();
+    let entries = bundle_entries(&bundle);
+    let report = String::from_utf8_lossy(&entries["doctor/debug-report.md"]);
+    assert!(report.contains("access_token="), "{report}");
+    assert!(!report.contains("doctorsecret999"), "{report}");
+}
+
 // The child's PATH holds only its own `bin` folder, so no `which` is on it:
 // doctor must find an external tool by searching PATH itself, as Windows
 // needs (R5687).

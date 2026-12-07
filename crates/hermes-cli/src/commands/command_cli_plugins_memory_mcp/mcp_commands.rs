@@ -107,7 +107,7 @@ pub async fn handle_cli_mcp(
                 for entry in &config.servers {
                     println!(
                         "  • {} — {}  [{}; enabled:{}; parallel_tool_calls:{}; keepalive:{}]",
-                        entry.name,
+                        crate::mcp_config::redact_display(&entry.name),
                         entry.transport_display(),
                         entry.transport_kind().as_str(),
                         if entry.enabled { "on" } else { "off" },
@@ -170,7 +170,10 @@ pub async fn handle_cli_mcp(
                 let yaml_url = Some(srv.to_string());
                 (srv.to_string(), entry, None, yaml_url, parallel_tools)
             };
-            println!("Adding MCP server: {}", entry_name);
+            println!(
+                "Adding MCP server: {}",
+                crate::mcp_config::redact_display(&entry_name)
+            );
             let mut servers: serde_json::Value = if mcp_config_path.exists() {
                 let content = tokio::fs::read_to_string(&mcp_config_path)
                     .await
@@ -196,14 +199,16 @@ pub async fn handle_cli_mcp(
                 None,
                 false,
             )?;
+            // A legacy `--server <url>` entry is named after its URL.
+            let shown_name = crate::mcp_config::redact_display(&entry_name);
             println!(
                 "MCP server '{}' added to {}",
-                entry_name,
+                shown_name,
                 mcp_config_path.display()
             );
             println!(
                 "Synced MCP server '{}' into {}",
-                entry_name,
+                shown_name,
                 config_dir.join("config.yaml").display()
             );
         }
@@ -276,7 +281,10 @@ pub async fn handle_cli_mcp(
                     "Missing server name. Usage: hermes mcp test <name>".into(),
                 )
             })?;
-            println!("Testing MCP server: {}...", srv);
+            println!(
+                "Testing MCP server: {}...",
+                crate::mcp_config::redact_display(&srv)
+            );
             let Some(config) = load_mcp_config_if_exists(&mcp_config_path)? else {
                 println!("No MCP config found.");
                 return Ok(());
@@ -286,7 +294,7 @@ pub async fn handle_cli_mcp(
                     for warning in &entry.warnings {
                         println!("Warning: {warning}");
                     }
-                    println!("  Server: {}", srv);
+                    println!("  Server: {}", crate::mcp_config::redact_display(&srv));
                     println!("  Transport: {}", entry.transport_kind().as_str());
                     println!("  Target: {}", entry.transport_display());
                     println!("  Enabled: {}", entry.enabled);
@@ -314,13 +322,17 @@ pub async fn handle_cli_mcp(
                             .await
                         {
                             Ok(resp) => println!("  Status: {} (reachable)", resp.status()),
-                            Err(e) => println!("  Status: unreachable ({})", e),
+                            // The error would otherwise print the unredacted URL.
+                            Err(e) => println!("  Status: unreachable ({})", e.without_url()),
                         }
                     } else {
                         println!("  Status: stdio transport (not testable via HTTP)");
                     }
                 }
-                None => println!("Server '{}' not found in MCP config.", srv),
+                None => println!(
+                    "Server '{}' not found in MCP config.",
+                    crate::mcp_config::redact_display(&srv)
+                ),
             }
         }
         "configure" => {
@@ -338,14 +350,20 @@ pub async fn handle_cli_mcp(
                     for warning in &entry.warnings {
                         println!("Warning: {warning}");
                     }
-                    println!("Current config for '{}':", srv);
+                    println!(
+                        "Current config for '{}':",
+                        crate::mcp_config::redact_display(&srv)
+                    );
                     println!(
                         "{}",
-                        serde_json::to_string_pretty(entry).unwrap_or_default()
+                        serde_json::to_string_pretty(&entry.redacted()).unwrap_or_default()
                     );
                     println!("\nEdit {} to modify settings.", mcp_config_path.display());
                 }
-                None => println!("Server '{}' not found.", srv),
+                None => println!(
+                    "Server '{}' not found.",
+                    crate::mcp_config::redact_display(&srv)
+                ),
             }
         }
         "login" => {

@@ -1,0 +1,133 @@
+use super::{redact_display, redact_words};
+
+#[test]
+fn redact_display_masks_userinfo_and_secret_named_values() {
+    assert_eq!(
+        redact_display("https://user:p@ss@mcp.example.com/mcp"),
+        "https://***@mcp.example.com/mcp"
+    );
+    assert_eq!(
+        redact_display("https://tok123@mcp.example.com/mcp"),
+        "https://***@mcp.example.com/mcp"
+    );
+    assert_eq!(
+        redact_display("https://mcp.example.com/mcp?transport=sse&x-api-key=abc"),
+        "https://mcp.example.com/mcp?transport=sse&x-api-key=***"
+    );
+    assert_eq!(redact_display("--opt=api_key=abc"), "--opt=api_key=***");
+    assert_eq!(redact_display("X-Api-Key: abc"), "X-Api-Key: ***");
+    assert_eq!(
+        redact_display("--api-key-file=/run/key"),
+        "--api-key-file=/run/key"
+    );
+}
+
+#[test]
+fn redact_display_keeps_addresses_and_ports_but_masks_tokens_beside_them() {
+    assert_eq!(
+        redact_display("http://127.0.0.1:8080/mcp?token=abc123&transport=sse"),
+        "http://127.0.0.1:8080/mcp?token=***&transport=sse"
+    );
+    assert_eq!(
+        redact_display("https://user:pw@10.0.0.5/mcp"),
+        "https://***@10.0.0.5/mcp"
+    );
+    assert_eq!(redact_display("10.1.2.3:9000"), "10.1.2.3:9000");
+    assert_eq!(redact_display("--host=127.0.0.1"), "--host=127.0.0.1");
+}
+
+#[test]
+fn redact_display_masks_an_address_that_may_be_part_of_a_secret() {
+    // The bearer token swallows its stand-in, so the marks no longer
+    // line up with the addresses.
+    let out = redact_display("Authorization: Bearer 10.0.0.1 http://10.0.0.2/mcp");
+    assert!(!out.contains("10.0.0.1"), "{out}");
+    // A stand-in already in the text would take the swallowed address.
+    let out = redact_display("\u{E000} Authorization: Bearer 10.0.0.1");
+    assert!(!out.contains("10.0.0.1"), "{out}");
+    assert_eq!(redact_display("API_KEY=10.0.0.1"), "API_KEY=***");
+    // A rule that wants 4 or more characters still sees the stand-in.
+    let out = redact_display("pwd: 10.0.0.1");
+    assert!(!out.contains("10.0.0.1"), "{out}");
+}
+
+#[test]
+fn redact_display_masks_a_header_or_flag_value_to_its_end() {
+    for (input, shown) in [
+        ("Authorization: Basic dXNlcjpwYXNz", "Authorization: ***"),
+        ("Authorization : Bearer abc", "Authorization : ***"),
+        ("Cookie: sid=a; csrf=b", "Cookie: ***"),
+        ("--password=p#ss&x", "--password=***"),
+        ("MCP_TOKEN=abc ./server", "MCP_TOKEN=***"),
+        (
+            "AUTHORIZATION=Bearer 0123456789abcdef0123456789abcdef",
+            "AUTHORIZATION=***",
+        ),
+        ("Authorization=Bearer x", "Authorization=***"),
+        (r#"{"notionToken":"ntn_abc123"}"#, r#"{"notionToken":***"#),
+    ] {
+        assert_eq!(redact_display(input), shown, "{input}");
+    }
+}
+
+#[test]
+fn redact_display_masks_signature_and_encoded_query_names() {
+    for (input, shown) in [
+        (
+            "https://acct.blob.core.windows.net/mcp?sv=1&sig=abc",
+            "https://acct.blob.core.windows.net/mcp?sv=1&sig=***",
+        ),
+        (
+            "https://mcp.example.com/mcp?X-Goog-Signature=abc",
+            "https://mcp.example.com/mcp?X-Goog-Signature=***",
+        ),
+        (
+            "https://mcp.example.com/mcp?%74oken=abc",
+            "https://mcp.example.com/mcp?%74oken=***",
+        ),
+        (
+            "https://mcp.example.com/mcp?access_token[]=x",
+            "https://mcp.example.com/mcp?access_token[]=***",
+        ),
+    ] {
+        assert_eq!(redact_display(input), shown, "{input}");
+    }
+}
+
+#[test]
+fn redact_display_walks_a_long_chain_of_pairs_without_recursing() {
+    let chain = "a=".repeat(50_000);
+    let out = redact_display(&format!("{chain}token=abc"));
+    assert!(out == format!("{chain}token=***"), "chain not redacted");
+}
+
+#[test]
+fn redact_words_masks_the_value_after_a_secret_flag() {
+    assert_eq!(
+        redact_words(["--token", "abc123", "--api-key-file", "/run/key", "-y"]),
+        ["--token", "***", "--api-key-file", "/run/key", "-y"]
+    );
+    assert_eq!(
+        redact_words(["--token", "\"abc\"", "./server"]),
+        ["--token", "***", "./server"]
+    );
+}
+
+#[test]
+fn redact_words_masks_a_quoted_value_split_on_spaces() {
+    assert_eq!(
+        redact_words("npx server --password \"two words\" -y".split_whitespace()),
+        ["npx", "server", "--password", "***", "***", "-y"]
+    );
+    assert_eq!(
+        redact_words("mcp-remote --header \"Authorization: Bearer abc\" -y".split_whitespace()),
+        [
+            "mcp-remote",
+            "--header",
+            "\"Authorization:***",
+            "***",
+            "***",
+            "-y"
+        ]
+    );
+}
