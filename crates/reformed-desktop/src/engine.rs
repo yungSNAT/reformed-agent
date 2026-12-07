@@ -1,4 +1,4 @@
-//! The engine supervisor: starts `hermes desktop-gateway --private` as the app's own child, hands
+//! The engine supervisor: starts `reformed desktop-gateway --private` as the app's own child, hands
 //! over its address and a token, restarts it when it stops, and makes sure it does not outlive the
 //! app. No window code lives here: the state is plain data for the view to read.
 //!
@@ -35,7 +35,7 @@ pub type Log = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// Everything needed to start the engine.
 pub struct Config {
-    /// The `hermes` program.
+    /// The `reformed` program.
     pub engine: PathBuf,
     /// The Hermes home the engine serves, and the folder it runs in: never the folder the app
     /// was started from, whose `.env` the engine would read as its own settings.
@@ -72,8 +72,12 @@ impl Config {
 
     /// The engine beside the running app (see [`locate`]), serving `home`.
     pub fn discover(home: &Path) -> Result<Config, String> {
-        let exe = std::env::current_exe()
-            .map_err(|err| format!("The app cannot find where it is installed: {err}"))?;
+        Self::discover_from(std::env::current_exe(), home)
+    }
+
+    /// Resolves the engine beside `exe` (see [`Config::discover`]).
+    pub fn discover_from(exe: std::io::Result<PathBuf>, home: &Path) -> Result<Config, String> {
+        let exe = exe.map_err(|err| format!("The app cannot find where it is installed: {err}"))?;
         let exe = resolve(&exe)?;
         let fallbacks: Vec<PathBuf> = find::FALLBACKS.iter().map(PathBuf::from).collect();
         Ok(Config::new(locate(&exe, &fallbacks)?, home.to_owned()))

@@ -99,8 +99,14 @@ impl Running {
 
     /// Ends the process if it is still running and says how it ended.
     pub(super) fn reap(&mut self) -> String {
-        let _ = self.child.kill();
-        match self.child.wait().ok().and_then(|status| status.code()) {
+        let status = match self.child.try_wait() {
+            Ok(Some(status)) => Ok(status),
+            _ => {
+                let _ = self.child.kill();
+                self.child.wait()
+            }
+        };
+        match status.ok().and_then(|status| status.code()) {
             Some(code) => format!("exit code {code}"),
             None => "ended by the system".to_owned(),
         }
@@ -135,7 +141,16 @@ pub(super) fn start(
         stdin,
         _job: None,
     };
-    running._job = Some(Job::attach(&running.child)?);
+    #[cfg(windows)]
+    match Job::attach(&running.child) {
+        Ok(job) => running._job = Some(job),
+        Err(_) if running.ended() => {}
+        Err(err) => return Err(err),
+    }
+    #[cfg(not(windows))]
+    {
+        running._job = Some(Job::attach(&running.child)?);
+    }
     // A failed write means the engine is already gone; its end is reported by `Closed`.
     if let Some(stdin) = running.stdin.as_mut() {
         let _ = stdin.write_all(token.expose().as_bytes());

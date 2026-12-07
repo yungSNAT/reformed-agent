@@ -16,7 +16,7 @@ impl ZeroizeOnDrop for Token {}
 impl Token {
     pub fn generate() -> io::Result<Token> {
         let mut bytes = Zeroizing::new([0u8; 32]);
-        getrandom::fill(&mut *bytes).map_err(|err| io::Error::other(err.to_string()))?;
+        getrandom::fill(&mut *bytes).map_err(io::Error::other)?;
         let mut hex = Zeroizing::new(String::with_capacity(64));
         for byte in bytes.iter() {
             let _ = write!(hex, "{byte:02x}");

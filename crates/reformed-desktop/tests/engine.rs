@@ -106,7 +106,7 @@ fn an_app_started_through_a_link_looks_beside_the_real_program() {
     let (real, links) = (dir.path().join("real"), dir.path().join("links"));
     std::fs::create_dir(&real).unwrap();
     std::fs::create_dir(&links).unwrap();
-    let name = "hermes";
+    let name = "reformed";
     std::fs::write(real.join("reformed-desktop"), b"").unwrap();
     std::fs::write(real.join(name), b"").unwrap();
     // Whatever stands beside the link is not the engine.
@@ -130,12 +130,21 @@ fn spans_read_as_plain_seconds() {
 
 #[test]
 fn discovery_looks_beside_the_running_program() {
-    // No `hermes` stands beside a test binary, so this is the plain refusal (or, where the
+    // No `reformed` stands beside a test binary, so this is the plain refusal (or, where the
     // package path exists, a real file).
     match Config::discover(Path::new("/home")) {
         Ok(config) => assert!(config.engine.is_file()),
         Err(message) => assert!(message.contains("reformed"), "{message}"),
     }
+    let err = Config::discover_from(
+        Err(std::io::Error::other("missing exe")),
+        Path::new("/home"),
+    )
+    .err()
+    .expect("missing exe should fail");
+    assert!(err.contains("cannot find where it is installed"), "{err}");
+    let default_cfg = Config::new(PathBuf::from("reformed"), PathBuf::from("/home"));
+    (default_cfg.log)("engine default log check");
 }
 
 #[test]

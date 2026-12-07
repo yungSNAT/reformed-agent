@@ -12,13 +12,16 @@ pub(super) const FALLBACKS: &[&str] = &[];
 
 /// The app's own executable with its symlinks followed, so a launch through a link looks beside
 /// the real program and not beside the link. (Windows gives the real path already.)
+#[cfg(windows)]
 pub fn resolve(exe: &Path) -> Result<PathBuf, String> {
-    let real = if cfg!(windows) {
-        Ok(exe.to_owned())
-    } else {
-        std::fs::canonicalize(exe)
-    };
-    real.map_err(|err| {
+    Ok(exe.to_owned())
+}
+
+/// The app's own executable with its symlinks followed, so a launch through a link looks beside
+/// the real program and not beside the link.
+#[cfg(not(windows))]
+pub fn resolve(exe: &Path) -> Result<PathBuf, String> {
+    std::fs::canonicalize(exe).map_err(|err| {
         format!(
             "The app cannot find where it is installed ({}): {err}",
             exe.display()

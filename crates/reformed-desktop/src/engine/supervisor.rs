@@ -103,7 +103,7 @@ enum Outcome {
 
 struct Shared {
     state: Mutex<EngineState>,
-    on_change: Box<dyn Fn(&EngineState) + Send + Sync>,
+    on_change: Arc<dyn Fn(&EngineState) + Send + Sync>,
 }
 
 impl Shared {
@@ -135,7 +135,7 @@ impl Supervisor {
         let (events, inbox) = channel();
         let shared = Arc::new(Shared {
             state: Mutex::new(EngineState::Starting),
-            on_change: Box::new(move |state| on_change(state)),
+            on_change,
         });
         let thread = {
             let (shared, events) = (Arc::clone(&shared), events.clone());
@@ -224,14 +224,14 @@ fn attempt(
     shared: &Shared,
     run: u64,
 ) -> Result<Outcome, Outcome> {
-    match probe_version(config).map_err(|err| fatal("The engine could not be started", err))? {
+    let fail = |err: std::io::Error| fatal("The engine could not be started", err);
+    match probe_version(config).map_err(fail)? {
         Probe::Match => {}
         Probe::Refused(reason) => return Err(Outcome::Fatal(reason)),
         Probe::NoAnswer(reason) => return Ok(Outcome::Exited(reason)),
     }
-    let token = Token::generate().map_err(|err| fatal("The system's random source failed", err))?;
-    let mut running = start(config, &token, run, events)
-        .map_err(|err| fatal("The engine could not be started", err))?;
+    let token = Token::generate().map_err(fail)?;
+    let mut running = start(config, &token, run, events).map_err(fail)?;
     let deadline = Instant::now() + config.ready_deadline;
     let port = loop {
         match inbox.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
@@ -268,7 +268,6 @@ fn attempt(
             Ok(Event::Lost(from)) if from == run => {
                 // The engine serves one connection and stops by itself when it ends: let it.
                 running.stop(config.grace);
-                running.reap();
                 return Ok(Outcome::Exited(
                     "The connection to the engine was lost".to_owned(),
                 ));
