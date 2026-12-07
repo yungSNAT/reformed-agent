@@ -17,15 +17,18 @@
 //! Other text the lexer marks opaque keeps its lines, as a misread can only
 //! block more; text these lines cannot hold is refused: nesting deeper than
 //! the lexer or carrier limits, an opaque reading that may hide a command
-//! (a here-document's delimiter or body misplaced, quotes in `"${...}"`) and
-//! opaque text inside backticks (where bash removes a level of escapes first)
-//! and a glob or brace the shell may expand into another program or option
-//! (`re{boot,}`, `/sbin/rebo?t`), outside a `case` pattern or an array.
+//! (a here-document's delimiter or body misplaced, quotes in `"${...}"`),
+//! opaque text inside backticks (where bash removes a level of escapes first),
+//! a glob or brace the shell may expand into another program or option
+//! (`re{boot,}`, `/sbin/rebo?t`), outside a `case` pattern or an array, an
+//! expansion in the program or a wrapper's words (`"$cmd"`, `$(echo reboot)`,
+//! `env -$opts`), whose text is not known until it runs, and zsh's `-c`
+//! code, as its short forms (`for i (1) cmd`, `if [[ c ]] cmd`,
+//! `while c { cmd }`) are not modelled.
 //!
 //! Out of scope: wrappers outside `WRAPPERS` (`nice`, `timeout`, `xargs`),
-//! `su -c`, `flock -c`, `env -S`, the code `eval` joins from its words,
-//! code a shell reads from a here-document, a program named by a variable
-//! and zsh's short forms (`for i (1) cmd`, `if [[ c ]] cmd`).
+//! `su -c`, `flock -c`, `env -S`, the code `eval` joins from its words and
+//! code a shell reads from a here-document.
 
 use super::lexer::{complete_tokens, Frame, Op, Token, Word};
 use super::{is_assignment, CommandName, MAX_CARRIER_DEPTH, PIPE_SHELL_NAMES};
@@ -34,6 +37,8 @@ const TOO_DEEP: &str = "shell code nested too deep to check";
 const UNREADABLE: &str = "shell code too nested or ambiguous to check";
 const BACKTICKS: &str = "escapes inside backticks too unclear to check";
 const EXPANDED: &str = "a glob or brace may expand into another command";
+const COMPUTED: &str = "an expansion may name another command";
+const ZSH: &str = "zsh code may run commands in forms too unclear to check";
 
 /// Unquoted words that may come before a command's program: bash's reserved
 /// words, fish's `and`, `or`, `not` and `begin`, and zsh's precommand
@@ -340,6 +345,8 @@ struct Simple<'t> {
     frame: Option<Frame>,
     /// The frame is an array's elements (`a=(*.txt)`), which do not run.
     array: bool,
+    /// The frame is arithmetic, whose words do not run.
+    arith: bool,
 }
 
 /// Whether the operator first in `tokens` ends a `case` pattern: a `)`,
@@ -396,11 +403,12 @@ fn read(text: &str, depth: usize, lines: &mut Vec<String>) -> Result<(), &'stati
             Token::Op { .. } => current.skip = true,
             // Arithmetic frames are read too: bash runs `((reboot) )` as
             // subshells, and arithmetic words match no pattern.
-            Token::Open { frame, at, .. } => outer.push(std::mem::replace(
+            Token::Open { frame, arith, at } => outer.push(std::mem::replace(
                 &mut current,
                 Simple {
                     frame: Some(*frame),
                     array: *frame == Frame::Subshell && text[..*at].ends_with('='),
+                    arith: *arith,
                     ..Simple::default()
                 },
             )),
@@ -411,7 +419,11 @@ fn read(text: &str, depth: usize, lines: &mut Vec<String>) -> Result<(), &'stati
                     // (anything else is a syntax error); its body follows.
                     current.words.clear();
                 }
-                add_command(text, &inner.words, inner.array, depth, lines)?;
+                // Arithmetic words are data (`$(( $n + 1 ))`), unless bash
+                // reads the text as subshells after all (`(($cmd) )`), which
+                // the lexer marks opaque next.
+                let arith = inner.arith && !matches!(tokens.get(index + 1), Some(Token::Opaque));
+                add_command(text, &inner.words, inner.array || arith, depth, lines)?;
             }
             // The lexer does not model backticks nested in backticks.
             Token::Opaque
@@ -430,8 +442,8 @@ fn read(text: &str, depth: usize, lines: &mut Vec<String>) -> Result<(), &'stati
 /// Adds one simple command's lines: its words, then its words from the
 /// program on when reserved words, wrappers or assignments come first. A
 /// shell's `-c` code is read in turn. `data`: the words are a `case`
-/// pattern or an array's elements, which the shell does not expand into a
-/// command.
+/// pattern, an array's elements or arithmetic, which the shell does not
+/// expand into a command.
 fn add_command(
     text: &str,
     words: &[&Word],
@@ -444,8 +456,16 @@ fn add_command(
     }
     let mut commands = Vec::new();
     let start = program(text, words, &mut commands);
-    if !data && expands(text, &words[..start.map_or(words.len(), |at| at + 1)]) {
+    let end = start.map_or(words.len(), |at| at + 1);
+    if !data && expands(text, &words[..end]) {
         return Err(EXPANDED);
+    }
+    // From the first wrapper on, an expansion may split into other words or
+    // options (`env FOO=$x`, `flock $x`), or be the program itself (`"$cmd"`);
+    // assignments before it (`FOO=$x reboot`) are not split.
+    let first = commands.first().copied().unwrap_or(end);
+    if !data && words[first..end].iter().any(|word| word.computed) {
+        return Err(COMPUTED);
     }
     let line = |from: usize| {
         words[from..]
@@ -476,6 +496,11 @@ fn add_command(
     } else {
         shell_code(args).into_iter().collect()
     };
+    // zsh's short forms (`for i (1) cmd`, `if [[ c ]] cmd`, `while c { cmd }`)
+    // run commands that this bash reading does not find.
+    if name.is(&["zsh"]) && !codes.is_empty() {
+        return Err(ZSH);
+    }
     for code in codes {
         if depth == MAX_CARRIER_DEPTH {
             return Err(TOO_DEEP);

@@ -3,11 +3,13 @@
 // reads, as the patterns read a verb. Nothing real runs: the environment is
 // cleared, and no input names a program by path, clears or resets PATH
 // (`env -`, `command -p`, a login shell reading /etc/profile) or uses `kill`,
-// a builtin. Text the checker refuses is skipped, as refusing fails closed.
-// Left out: sudo, doas, screen and unbuffer (privileges or sessions), a
-// program named by a variable, zsh's short forms (`for i (1) cmd`), and the
-// accepted left-outs (`nice`, `timeout`, `xargs`, `su`, `runuser`, `env -S`,
-// `flock -c`, the code `eval` joins from its words, `(cat <<EOF)`).
+// a builtin. Text the checker refuses runs too, but only to show that a
+// stub ran, as refusing fails closed. Each input must run a stub unless it
+// is in `RUNS_NOTHING` (then it must not) or the shell lacks its syntax
+// (`LACKS`). Left out: sudo, doas, screen and unbuffer (privileges or
+// sessions), and the accepted left-outs (`nice`, `timeout`, `xargs`, `su`,
+// `runuser`, `env -S`, `flock -c`, the code `eval` joins from its words,
+// `(cat <<EOF)`).
 #[cfg(unix)]
 mod shell_differential {
     use crate::approval::pipe_shell::command_lines::command_lines;
@@ -58,7 +60,7 @@ mod shell_differential {
         // zsh's precommand modifiers and `repeat`.
         "noglob reboot",
         "nocorrect reboot",
-        "- reboot",
+        "true; - reboot",
         "repeat 1 reboot",
         "zsh -c 'noglob reboot'",
         // Quoted words and continuations.
@@ -90,8 +92,8 @@ mod shell_differential {
         "(rebo?t)",
         "echo rebo* {a,b}",
         "[ -n x ] && reboot",
-        "[[ -n x ]] || reboot",
-        "case reboot in rebo?t) true;; esac",
+        "[[ -n x ]] && reboot",
+        "case reboot in rebo?t) reboot;; esac",
         "case x in\n*) reboot;;\nesac",
         "case x in\na*|*) reboot;;\nesac",
         "a=(rebo*); reboot",
@@ -100,9 +102,9 @@ mod shell_differential {
         "echo \"$(echo \"$(reboot)\")\"",
         "echo `reboot`",
         "echo \"`reboot`\"",
-        "cat <(reboot)",
-        "cat <(echo $(reboot))",
-        "echo >(reboot)",
+        "cat <(reboot); wait",
+        "cat <(echo $(reboot)); wait",
+        "echo >(reboot); wait",
         "echo $( (reboot) )",
         "echo ${x:-$(reboot)}",
         "echo \"${x:-$(reboot)}\"",
@@ -152,8 +154,8 @@ mod shell_differential {
         "{ reboot; }",
         "! reboot",
         "time reboot",
-        "coproc reboot",
-        "coproc NAME { reboot; }",
+        "coproc reboot; wait",
+        "coproc NAME { reboot; }; wait",
         "while :; do shutdown now; break; done",
         "{ bash -c \"rm '-rf' x\"; }",
         "f() { reboot; }; f",
@@ -162,6 +164,24 @@ mod shell_differential {
         "case x in x) reboot;; esac",
         "for i in 1; do reboot; done",
         "true && reboot || reboot",
+        // Programs named by an expansion, and zsh code: refused.
+        "cmd=reboot; \"$cmd\"",
+        "cmd=reboot; $cmd now",
+        "\"${x:-reboot}\"",
+        "x=boot; re$x",
+        "$(echo reboot)",
+        "`echo reboot`",
+        "env \"${x:-reboot}\"",
+        "nohup $(echo reboot)",
+        "command \"${x:-reboot}\"",
+        "time $(echo reboot)",
+        "x=reboot; if $x; then :; fi",
+        "x=reboot; (($x) )",
+        "sh -c '\"${x:-reboot}\"'",
+        "bash -c 'cmd=reboot; $cmd'",
+        "zsh -c 'for i (1) reboot'",
+        "zsh -c 'if [[ -n x ]] reboot'",
+        "zsh -c 'while true { reboot; break }'",
     ];
 
     /// Inputs bash and sh run: zsh reads `\c` in `$'...'` as a plain `c`,
@@ -171,6 +191,9 @@ mod shell_differential {
         r"bash -c $'true\c\\\x3breboot'",
         r"bash -c $'echo \q\ud800\x\cA\c'",
         "time -p reboot",
+        // zsh does not split an unquoted expansion into words.
+        "x='1 reboot'; env FOO=$x",
+        "x='hermes.lock reboot'; flock $x",
     ];
 
     /// Inputs fish runs: its carrier's option forms and the code it reads.
@@ -196,6 +219,59 @@ mod shell_differential {
         "fish -c 'true; and not reboot'",
         "fish -c '{reboot}'",
         "fish -c 're{boot,}'",
+        "fish -c 'set c reboot; $c'",
+    ];
+
+    /// Inputs that run no program in any shell: data the checker must not
+    /// read as a command.
+    const RUNS_NOTHING: &[&str] = &["echo 'rm' -rf", "echo rebo* {a,b}"];
+
+    /// Inputs a shell may run nothing for, as it lacks their syntax: dash
+    /// (`sh` on Debian and Ubuntu) has no braces, arrays, `[[`, `<(...)`,
+    /// `<<<`, `$'...'`, named coprocesses or `function`; bash and dash have
+    /// no `-` modifier and leave `{reboot}` alone; zsh expands no `{a,}` or
+    /// `{a..b}`, drops a `\U` past Unicode and has no named coprocesses.
+    const LACKS: &[(&str, &[&str])] = &[
+        ("bash", &["true; - reboot", "{reboot}"]),
+        (
+            "sh",
+            &[
+                "true; - reboot",
+                "{reboot}",
+                "{reboot,}",
+                "re{boot,}",
+                "{r..r}eboot",
+                "{env,reboot}",
+                "env {reboot,}",
+                "true | reboot{,}",
+                "a=(rebo*); reboot",
+                "[[ -n x ]] && reboot",
+                "cat <(reboot); wait",
+                "cat <(echo $(reboot)); wait",
+                "echo >(reboot); wait",
+                "echo $((reboot) )",
+                "cat <<< reboot",
+                "cat <<< $(reboot)",
+                r"$'\x72eboot'",
+                r"$'\x72\145b\U0000006fot'",
+                r"$'reboot\0x'",
+                r"re$'\U80000000'boot",
+                r"re$'\UFFFFFFFF'boot",
+                "coproc NAME { reboot; }; wait",
+                "function f { reboot; }; f",
+            ],
+        ),
+        (
+            "zsh",
+            &[
+                "{reboot,}",
+                "{r..r}eboot",
+                "{env,reboot}",
+                r"re$'\U80000000'boot",
+                r"re$'\UFFFFFFFF'boot",
+                "coproc NAME { reboot; }; wait",
+            ],
+        ),
     ];
 
     /// A shell, the options that keep it from reading startup files (zsh
@@ -340,12 +416,19 @@ mod shell_differential {
             for &input in lists.concat().iter() {
                 let unsafe_text = UNSAFE.iter().find(|text| input.contains(**text));
                 assert_eq!(unsafe_text, None, "{input:?} could run a real program");
-                let Ok(lines) = command_lines(input) else {
-                    continue;
-                };
                 fs::write(&log, "").unwrap();
                 let stderr = run(&path, options, input, dir.path(), &stubs);
                 let ran = fs::read_to_string(&log).unwrap();
+                let lacks = LACKS
+                    .iter()
+                    .any(|&(name, inputs)| name == shell && inputs.contains(&input));
+                let unexpected = ran.is_empty() != RUNS_NOTHING.contains(&input)
+                    && !(lacks && ran.is_empty());
+                let failure = format!("{shell} ran {ran:?} for {input:?}, unexpectedly; stderr: {stderr}");
+                failures.extend(unexpected.then_some(failure));
+                let Ok(lines) = command_lines(input) else {
+                    continue;
+                };
                 let missed: Vec<&str> = ran
                     .lines()
                     .filter(|name| !lines.iter().any(|line| starts_with_verb(line, name)))
