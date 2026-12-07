@@ -2,11 +2,14 @@
 //! streamed back as `message.start`, `message.delta` and `message.complete` events, saved to
 //! the sessions database the CLI uses.
 //!
-//! Turns run the configured model with no tools, so no request can run a command, and the only
-//! files one writes are an attachment under `<working folder>/.hermes/attachments` and an image
-//! (`image.attach_bytes`) under `<home>/images`, which the next prompt sends the model. The agent
-//! expands a prompt's `@file:` references, confined to the working folder, so the model reads
-//! an attachment's text. Tool calls and their approval prompts come with a later change.
+//! Turns run the configured model with the gateway's tools for the `desktop` platform's
+//! toolsets ([`tools`]): the terminal holds a command that needs confirmation (only one matching
+//! the approval patterns does) for the session's approval, and each call is reported with
+//! `tool.start` and `tool.complete`. Besides what its
+//! tools write, a request writes only an attachment under `<working folder>/.hermes/attachments`
+//! and an image (`image.attach_bytes`) under `<home>/images`, which the next prompt sends the
+//! model. The agent expands a prompt's `@file:` references, confined to the working folder, so
+//! the model reads an attachment's text. Answering an approval comes with a later change.
 //!
 //! Every connection that creates, resumes or prompts a session gets its events (see
 //! [`session`]); a prompt sent during a turn waits for it.
@@ -18,13 +21,13 @@ use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use hermes_agent::agent_loop::ToolRegistry;
-use hermes_agent::{AgentLoop, SessionPersistence};
+use hermes_agent::{AgentLoop, InterruptController, SessionPersistence};
 use hermes_config::GatewayConfig;
-use hermes_core::{AgentResult, Message, MessageRole, StreamChunk};
+use hermes_core::{AgentResult, Message, MessageRole, StreamChunk, ToolSchema};
+use hermes_tools::gateway_approval;
 use serde_json::{json, Map, Value};
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -32,17 +35,39 @@ use tokio::time::Instant;
 
 use crate::attach::{ImageError, StagedImage, MAX_IMAGE_BYTES};
 
+mod admissions;
+pub use admissions::forget as forget_admissions;
+pub use admissions::is_store_file as is_admissions_file;
+#[cfg(test)]
+mod admissions_order_tests;
+#[cfg(test)]
+mod admissions_restart_tests;
+#[cfg(test)]
+mod admissions_tests;
 mod canonical;
 mod history;
 mod host;
 mod images;
+mod interrupt;
+#[cfg(test)]
+mod interrupt_tests;
 mod model;
 mod oneshot;
 pub(crate) mod profiles;
 mod relay;
 mod session;
+mod session_list;
+mod setup_status;
 mod slash;
-use canonical::Admission;
+mod tools;
+#[cfg(test)]
+mod tools_approval_tests;
+#[cfg(test)]
+mod tools_offered_tests;
+#[cfg(test)]
+mod tools_tests;
+use admissions::{Admissions, Row};
+use canonical::{Admission, STORAGE_UNAVAILABLE};
 pub(crate) use session::LiveSession;
 use session::{Admitted, Budget, Next, Queued, Refused, MAX_STAGED_BYTES, MAX_STAGED_IMAGES};
 
@@ -170,12 +195,16 @@ const AREAS: &[&[(&str, Handler)]] = &[
     METHODS,
     history::METHODS,
     images::METHODS,
+    interrupt::METHODS,
     model::METHODS,
     oneshot::METHODS,
     profiles::METHODS,
     relay::METHODS,
     slash::METHODS,
     host::METHODS,
+    session_list::METHODS,
+    setup_status::METHODS,
+    crate::config_get::METHODS,
 ];
 
 /// The methods served on both wires.
@@ -273,6 +302,9 @@ const MAX_SESSION_ID: usize = 128;
 /// Most `session.create` request ids remembered, so a retried create gets its session back.
 const CREATE_RECORDS: usize = 1024;
 
+/// The owner of a prompt recovered at start-up: no connection sent it to this process.
+const NO_CONNECTION: u64 = u64::MAX;
+
 /// The model, the sessions database and the live sessions.
 pub struct Chat {
     config: GatewayConfig,
@@ -294,6 +326,10 @@ pub struct Chat {
     /// Key variables changed since start-up (`model.save_key`, `model.disconnect`,
     /// `reload.env`).
     keys: model::Keys,
+    /// Where prompts are recorded, once this gateway owns its home's ([`Chat::claim_admissions`]).
+    admissions: OnceLock<Arc<Admissions>>,
+    /// The tools turns are offered, built when first needed.
+    tools: OnceLock<tools::GatewayTools>,
 }
 
 /// The reply streamed so far and its length in UTF-16 units, the desktop's offsets.
@@ -371,12 +407,92 @@ impl Chat {
             replay_epoch: uuid::Uuid::new_v4().simple().to_string().into(),
             keys: model::Keys::at_start_up(&home),
             home,
+            admissions: OnceLock::new(),
+            tools: OnceLock::new(),
         }
     }
 
     /// Identifies this process's event numbering (`gateway.ready`'s `replay_epoch`).
     pub(crate) fn replay_epoch(&self) -> &str {
         &self.replay_epoch
+    }
+
+    /// Records this home's prompts from now on, unless another gateway does, and runs the
+    /// ones a gateway before this one left waiting (see [`admissions`]). A gateway that does
+    /// not own the home, or cannot recover its store, keeps its prompts in memory only.
+    pub(crate) fn claim_admissions(self: &Arc<Self>) {
+        let store = match Admissions::claim(&self.home) {
+            Ok(store) => Arc::new(store),
+            Err(error) => {
+                return tracing::warn!("desktop prompts are kept in memory only: {error}");
+            }
+        };
+        // A store that cannot be recovered stays as it is, so a prompt sent now cannot be
+        // recorded ahead of the ones it left waiting.
+        let rows = match store.recover() {
+            Ok(rows) => rows,
+            Err(error) => {
+                return tracing::warn!("prompts are kept in memory only, recovery failed: {error}");
+            }
+        };
+        tidy(&store);
+        let _ = self.admissions.set(store);
+        self.requeue(rows);
+    }
+
+    /// Makes each session with recovered admissions live again, on the model its waiting
+    /// prompts were recorded to run on, and starts a runner for each with prompts waiting.
+    fn requeue(self: &Arc<Self>, rows: Vec<Row>) {
+        let mut sessions: HashMap<String, Vec<Row>> = HashMap::new();
+        for row in rows {
+            sessions
+                .entry(row.session_id.clone())
+                .or_default()
+                .push(row);
+        }
+        for (id, rows) in sessions {
+            // `config.set model` keeps every waiting prompt's model the session's choice.
+            let model = rows
+                .iter()
+                .rfind(|row| row.status == "queued")
+                .and_then(|row| row.model.clone());
+            let (mut admitted, mut generation) = (0, 0);
+            let (mut unknown, mut queue) = (Vec::new(), VecDeque::new());
+            for row in rows {
+                admitted = admitted.max(row.sequence);
+                generation = generation.max(row.highest);
+                let admission = row.canonical.then(|| {
+                    let mut admission = Admission::new(
+                        self,
+                        row.admission_id.clone(),
+                        row.input_id,
+                        row.text.clone(),
+                    );
+                    admission.sequence = row.sequence;
+                    admission.generation = row.generation.unwrap_or_default();
+                    admission
+                });
+                if row.status == "unknown" {
+                    unknown.extend(admission);
+                } else {
+                    queue.push_back(Queued {
+                        owner: NO_CONNECTION,
+                        text: row.text,
+                        images: row.images.unwrap_or_default(),
+                        admission: admission.map(Box::new),
+                        receipt: row.admission_id,
+                    });
+                }
+            }
+            let session = self.new_session();
+            session.set_model(model);
+            let waiting = session.recover(admitted, generation, unknown, queue);
+            self.lock_sessions()
+                .insert(id.clone(), Arc::clone(&session));
+            if waiting {
+                self.drain(&id, session, None);
+            }
+        }
     }
 
     fn new_session(&self) -> Arc<LiveSession> {
@@ -469,22 +585,29 @@ impl Chat {
     /// Whether a turn can reach a model: one is configured and its provider has a key, or
     /// needs none (a local endpoint). The desktop keeps its set-up screen up until this is ok.
     fn runtime_check(&self) -> Value {
-        let Some(model) = self.model() else {
-            return json!({"ok": false, "error": "No model is configured: run `hermes model`."});
-        };
-        let config = match self.turn_config(model) {
-            Ok(config) => config,
-            Err(error) => return json!({"ok": false, "error": error}),
-        };
+        match self.readiness() {
+            Ok((provider, model)) => json!({"ok": true, "provider": provider, "model": model}),
+            Err(Unready::NoModel) => {
+                json!({"ok": false, "error": "No model is configured: run `hermes model`."})
+            }
+            Err(Unready::KeyRemoved(error)) => json!({"ok": false, "error": error}),
+            Err(Unready::NoKey(provider)) => json!({
+                "ok": false,
+                "error": format!("No API key for provider '{provider}'."),
+                "provider": provider,
+            }),
+        }
+    }
+
+    /// The provider and model a turn would use, or why it cannot reach one yet.
+    fn readiness(&self) -> Result<(String, String), Unready> {
+        let model = self.model().ok_or(Unready::NoModel)?;
+        let config = self.turn_config(model).map_err(Unready::KeyRemoved)?;
         let route = hermes_provider_runtime::provider_runtime_diagnostic(&config, model);
         if route.api_key_present || route.local_no_key_allowed {
-            json!({"ok": true, "provider": route.requested_provider, "model": route.model})
+            Ok((route.requested_provider, route.model))
         } else {
-            json!({
-                "ok": false,
-                "provider": route.requested_provider,
-                "error": format!("No API key for provider '{}'.", route.requested_provider),
-            })
+            Err(Unready::NoKey(route.requested_provider))
         }
     }
 
@@ -502,12 +625,19 @@ impl Chat {
         })
     }
 
-    /// A session's `info`: the model, no tools or skills, and the working folder.
+    /// A session's `info`: the model, the tools its turns are offered by toolset, no skills, and
+    /// the working folder.
     fn session_info(&self) -> Value {
         let cwd = std::env::current_dir()
             .map(|dir| dir.display().to_string())
             .unwrap_or_default();
-        json!({"model": self.model().unwrap_or_default(), "tools": {}, "skills": {}, "cwd": cwd})
+        let tools = tools::offered_by_toolset(self.gateway_tools(), &self.config);
+        json!({"model": self.model().unwrap_or_default(), "tools": tools, "skills": {}, "cwd": cwd})
+    }
+
+    /// The tools turns are offered, built when first needed.
+    fn gateway_tools(&self) -> &tools::GatewayTools {
+        self.tools.get_or_init(|| tools::GatewayTools::new(self))
     }
 
     /// Stages a file the desktop sends as a `data_url` (upstream's reply shape). A `path`
@@ -654,8 +784,6 @@ impl Chat {
     /// the session, `conn` included, stamped with `admission` on the canonical wire. An idle
     /// session starts the turn now; a busy one runs it after the turns before it (upstream's
     /// `queue` busy mode: our turns cannot be redirected).
-    // shortcut: a waiting prompt is held in memory only, so it is lost if the gateway exits
-    // before it runs (upstream saves its user row when it is accepted).
     fn start_turn(
         self: &Arc<Self>,
         id: &str,
@@ -670,14 +798,27 @@ impl Chat {
         // The prompt takes every image staged so far; one staged after it waits for the next
         // prompt.
         let images = std::mem::take(&mut *session.images());
+        let receipt = admission.as_ref().map_or_else(
+            || uuid::Uuid::new_v4().simple().to_string(),
+            |admission| admission.id.clone(),
+        );
         let prompt = Queued {
             owner: conn.id,
             text,
             images,
             admission: admission.map(Box::new),
+            receipt,
         };
         let slot = || Arc::clone(&self.turns).try_acquire_owned().ok();
-        let (refused, prompt) = match session.admit(slot, prompt) {
+        // Written under the session's lock, which `config.set model` takes to record its
+        // choice: the model read here is the one the session has when the prompt is recorded.
+        let record = |prompt: &Queued, sequence, generation| match self.admissions.get() {
+            Some(store) => {
+                store.insert(id, prompt, sequence, generation, session.model().as_deref())
+            }
+            None => Ok(()),
+        };
+        let (refused, prompt) = match blocking(|| session.admit(slot, prompt, record)) {
             Ok(Admitted::Start {
                 generation,
                 sequence,
@@ -704,6 +845,14 @@ impl Chat {
                 SESSION_BUSY,
                 "session busy: its queue of prompts is full; send again when a turn ends".into(),
             ),
+            Refused::Store(error) => {
+                // The store's message can name a path: it stays in the log.
+                tracing::warn!("a desktop prompt was not recorded: {error}");
+                (
+                    STORAGE_UNAVAILABLE,
+                    "storage_unavailable: the prompt was not recorded".into(),
+                )
+            }
         })
     }
 
@@ -726,15 +875,7 @@ impl Chat {
             let mut next = first;
             loop {
                 if let Some((prompt, slot)) = next.take() {
-                    let turn = Turn {
-                        chat: Arc::clone(&chat),
-                        id: id.clone(),
-                        turn_id: uuid::Uuid::new_v4().simple().to_string(),
-                        slot: Some(Arc::new(slot)),
-                        owner: prompt.owner,
-                        admission: prompt.admission.map(|admission| *admission),
-                    };
-                    turn.run(prompt.text, prompt.images, &session).await;
+                    chat.run_turn(&id, &session, prompt, slot).await;
                 }
                 let mut slot = None;
                 next = loop {
@@ -751,11 +892,89 @@ impl Chat {
                         },
                     }
                 };
-                if next.is_none() {
+                let Some((prompt, slot)) = next.take() else {
                     break;
+                };
+                // Recorded as started before it runs, so a gateway that stops during the turn
+                // is never taken to have left it waiting.
+                match chat
+                    .record(&prompt.receipt, "started", prompt.generation())
+                    .await
+                {
+                    Ok(()) => next = Some((prompt, slot)),
+                    Err(error) => {
+                        tracing::warn!("a desktop prompt's start was not recorded: {error}");
+                        let payload =
+                            not_run("the prompt was not run: its start was not recorded".into());
+                        chat.turn(&id, &prompt, None)
+                            .finish(&session, payload)
+                            .await;
+                    }
                 }
             }
         });
+    }
+
+    /// A turn for session `id`'s `prompt`, holding `slot`.
+    fn turn(
+        self: &Arc<Self>,
+        id: &str,
+        prompt: &Queued,
+        slot: Option<OwnedSemaphorePermit>,
+    ) -> Turn {
+        Turn {
+            chat: Arc::clone(self),
+            id: id.to_string(),
+            turn_id: uuid::Uuid::new_v4().simple().to_string(),
+            slot: slot.map(Arc::new),
+            owner: prompt.owner,
+            admission: prompt.admission.as_deref().cloned(),
+            receipt: prompt.receipt.clone(),
+        }
+    }
+
+    /// Runs `prompt` as session `id`'s turn in a task of its own, so a turn that panics ends
+    /// with its outcome recorded and an error event, and the session's runner goes on.
+    async fn run_turn(
+        self: &Arc<Self>,
+        id: &str,
+        session: &Arc<LiveSession>,
+        prompt: Queued,
+        slot: OwnedSemaphorePermit,
+    ) {
+        let turn = self.turn(id, &prompt, Some(slot));
+        let report = Turn {
+            slot: None,
+            ..turn.clone()
+        };
+        let task = tokio::spawn(turn.run(prompt.text, prompt.images, Arc::clone(session)));
+        if task.await.is_err() {
+            let payload = not_run("the turn stopped unexpectedly".into());
+            report.finish(session, payload).await;
+        }
+    }
+
+    /// Moves the admission recorded as `receipt` to `status`, when this gateway records them.
+    async fn record(
+        &self,
+        receipt: &str,
+        status: &'static str,
+        generation: Option<u64>,
+    ) -> Result<(), String> {
+        let Some(store) = self.admissions.get().cloned() else {
+            return Ok(());
+        };
+        let receipt = receipt.to_string();
+        // Not behind the sessions database's writes: the admissions are a database of their own.
+        tokio::task::spawn_blocking(move || {
+            store.set(&receipt, status, generation)?;
+            if status != "started" {
+                tidy(&store);
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
 
     /// Holds `session` (id `id`) idle for a change to its saved rows, such as an undo, that a
@@ -839,6 +1058,27 @@ impl Chat {
             })
             .collect();
         Some(Ok(messages))
+    }
+}
+
+/// Drops settled admissions past their keeping; a failure is logged, as the prompts are safe.
+fn tidy(store: &Admissions) {
+    if let Err(error) = store.prune() {
+        tracing::warn!("settled desktop prompts were not pruned: {error}");
+    }
+}
+
+/// The `message.complete` payload of a turn that ended with `error` and no reply.
+fn not_run(error: String) -> Value {
+    json!({"text": "", "status": "error", "error": error, "partial": false})
+}
+
+/// Runs `work`, which blocks, letting the multi-threaded runtime move this thread's other tasks
+/// meanwhile.
+fn blocking<T>(work: impl FnOnce() -> T) -> T {
+    match tokio::runtime::Handle::current().runtime_flavor() {
+        tokio::runtime::RuntimeFlavor::MultiThread => tokio::task::block_in_place(work),
+        _ => work(),
     }
 }
 
@@ -932,6 +1172,15 @@ fn wake_status() -> Value {
     })
 }
 
+/// Why a turn cannot reach a model yet.
+enum Unready {
+    NoModel,
+    /// A key that was there at start-up has been removed; the text says so.
+    KeyRemoved(String),
+    /// The provider named has no key and needs one.
+    NoKey(String),
+}
+
 /// Session ids are this gateway's UUIDs or the CLI's; anything else names no session.
 fn valid_session_id(id: &str) -> bool {
     !id.is_empty()
@@ -941,6 +1190,7 @@ fn valid_session_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+#[derive(Clone)]
 struct Turn {
     chat: Arc<Chat>,
     id: String,
@@ -951,25 +1201,29 @@ struct Turn {
     owner: u64,
     /// Set on the canonical wire.
     admission: Option<Admission>,
+    /// Its admission's row in the store.
+    receipt: String,
 }
 
 impl Turn {
+    /// Sends the event to the session's connections; the number it reached.
     fn emit(
         &self,
         session: &LiveSession,
         kind: &str,
         payload: Value,
         slot: Option<Arc<OwnedSemaphorePermit>>,
-    ) {
+    ) -> usize {
         let mut params = json!({"type": kind, "session_id": self.id, "payload": payload});
         if let Some(admission) = &self.admission {
             admission.stamp(&mut params);
         }
         // With no connection left the turn still runs and is saved.
-        session.publish(params, slot.map(|slot| (self.owner, slot)));
+        session.publish(params, slot.map(|slot| (self.owner, slot)))
     }
 
-    async fn run(mut self, text: String, images: Vec<StagedImage>, session: &Arc<LiveSession>) {
+    async fn run(self, text: String, images: Vec<StagedImage>, session: Arc<LiveSession>) {
+        let session = &session;
         self.emit(
             session,
             "message.start",
@@ -984,26 +1238,52 @@ impl Turn {
                 None,
             );
         }
+        #[cfg(test)]
+        if text == admissions_tests::PANIC_TURN {
+            panic!("a turn that panics");
+        }
         let streamed = Arc::new(Mutex::new(Streamed::default()));
-        let mut payload = match self.ask(text, images, session, &streamed).await {
+        let started = std::time::Instant::now();
+        let asked = self.ask(text, images, session, &streamed).await;
+        // A command approval granted before this turn began lapses with it.
+        gateway_approval::end_turn(session.approval_key(), started);
+        let payload = match asked {
             Ok((reply, None)) => json!({"text": reply, "status": "complete"}),
             Ok((reply, Some(warning))) => {
                 json!({"text": reply, "status": "complete", "warning": warning})
             }
             Err(error) => {
                 let streamed = streamed_text(&streamed);
-                json!({
-                    "text": streamed,
-                    "status": "error",
-                    "error": error,
-                    "partial": !streamed.is_empty(),
+                interrupt::stopped(&error, &streamed).unwrap_or_else(|| {
+                    json!({
+                        "text": streamed,
+                        "status": "error",
+                        "error": error,
+                        "partial": !streamed.is_empty(),
+                    })
                 })
             }
         };
+        self.finish(session, payload).await;
+    }
+
+    /// Ends the turn with `payload`: records its outcome, then sends `message.complete`.
+    async fn finish(mut self, session: &LiveSession, mut payload: Value) {
+        let outcome = if payload["status"] == "complete" {
+            "completed"
+        } else {
+            "failed"
+        };
+        if let Err(error) = self.chat.record(&self.receipt, outcome, None).await {
+            // Left `started`: a gateway that starts again reports it `unknown`.
+            tracing::warn!("the outcome of a desktop turn was not recorded: {error}");
+        }
         session.end_turn();
         let slot = self.slot.take();
         match &self.admission {
-            None => self.emit(session, "message.complete", payload, slot),
+            None => {
+                self.emit(session, "message.complete", payload, slot);
+            }
             Some(admission) => {
                 admission.complete(&mut payload);
                 self.emit(session, "message.complete", payload, None);
@@ -1061,7 +1341,7 @@ impl Turn {
         let answered = match content {
             Ok(content) => {
                 messages.push(Message::user(content));
-                self.answer(&model, messages, session, streamed).await
+                self.run_agent(&model, messages, session, streamed).await
             }
             Err(error) => Err(error),
         };
@@ -1101,9 +1381,13 @@ impl Turn {
                 keep_words(replaced);
             }
         }
+        let stopped = result.interrupted;
+        if stopped {
+            without_blank_reply(&mut result.messages);
+        }
         let reply = hermes_app_runtime::assistant_reply_from_result(&result);
         let id = self.id.clone();
-        let warning = self
+        let unsaved = self
             .chat
             .write_store(move |store| {
                 store
@@ -1112,24 +1396,53 @@ impl Turn {
             })
             .await
             .and_then(|saved| saved)
-            .err()
-            .map(|e| format!("The reply was not saved: {e}"));
-        Ok((reply, warning))
+            .err();
+        // Stopped where the agent could end: what it did is saved with the prompt, in the form
+        // `interrupt::stopped` reads.
+        if stopped {
+            return Err(match unsaved {
+                None => interrupt::STOPPED.to_string(),
+                Some(e) => format!("{} (the prompt was not saved: {e})", interrupt::STOPPED),
+            });
+        }
+        Ok((
+            reply,
+            unsaved.map(|e| format!("The reply was not saved: {e}")),
+        ))
     }
 
-    /// One tool-less agent run over `messages`, streaming the reply as it comes.
-    async fn answer(
+    /// The turn's agent run over `messages` until it ends or the turn is stopped; a call it
+    /// started and never finished is then closed with `tool.complete`.
+    async fn run_agent(
         &self,
         model: &str,
         messages: Vec<Message>,
         session: &Arc<LiveSession>,
         streamed: &Arc<Mutex<Streamed>>,
     ) -> Result<AgentResult, String> {
+        let (agent, offered, unfinished) = self.prepare(model, session).await?;
+        let run = self.answer(&agent, messages, offered, session, streamed);
+        let answered = interrupt::unless_stopped(session, &agent.interrupt, run).await;
+        unfinished.close(|payload| {
+            self.emit(session, "tool.complete", payload, None);
+        });
+        answered
+    }
+
+    /// The turn's agent, with its tools ([`tools`]), the schemas its model is offered, and the
+    /// calls its tools start and have not finished. The agent starts no review agent once the
+    /// turn ends: that would run the turn's tools unseen, and no stop could end it.
+    async fn prepare(
+        &self,
+        model: &str,
+        session: &Arc<LiveSession>,
+    ) -> Result<(AgentLoop, Vec<ToolSchema>, tools::Unfinished), String> {
         let chat = &self.chat;
         // The gateway's configuration, with a key changed since start-up.
         let config = chat.turn_config(model)?;
         let mut agent_config = hermes_app_runtime::build_agent_config(&config, model);
         agent_config.session_id = Some(self.id.clone());
+        agent_config.background_review_enabled = false;
         let home = chat.home.clone();
         let agent_config = tokio::task::spawn_blocking(move || {
             AgentLoop::hydrate_stored_system_prompt_from_hermes_home(&mut agent_config, &home)
@@ -1139,8 +1452,23 @@ impl Turn {
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
         let provider = hermes_provider_runtime::build_provider(&config, model);
-        let agent = AgentLoop::new(agent_config, Arc::new(ToolRegistry::new()), provider);
+        let stop = InterruptController::new();
+        let turn_tools = tools::for_turn(chat.gateway_tools(), &config, self, session, &stop);
+        let tools = Arc::new(turn_tools.agent);
+        let mut agent = AgentLoop::with_interrupt(agent_config, tools, provider, stop);
+        agent.callbacks = Arc::new(turn_tools.callbacks);
+        Ok((agent, turn_tools.offered, turn_tools.unfinished))
+    }
 
+    /// `agent`'s run over `messages`, offering `offered` and streaming the reply as it comes.
+    async fn answer(
+        &self,
+        agent: &AgentLoop,
+        messages: Vec<Message>,
+        offered: Vec<ToolSchema>,
+        session: &Arc<LiveSession>,
+        streamed: &Arc<Mutex<Streamed>>,
+    ) -> Result<AgentResult, String> {
         let delta = DeltaSink {
             id: self.id.clone(),
             turn_id: self.turn_id.clone(),
@@ -1151,9 +1479,22 @@ impl Turn {
         let on_chunk: Box<dyn Fn(StreamChunk) + Send + Sync> =
             Box::new(move |chunk| delta.send(chunk));
         agent
-            .run_stream(messages, Some(Vec::new()), Some(on_chunk))
+            .run_stream(messages, Some(offered), Some(on_chunk))
             .await
             .map_err(|e| e.to_string())
+    }
+}
+
+/// Drops the blank reply a stopped agent can end with (stopped before the model sent anything),
+/// so the session keeps no empty message.
+fn without_blank_reply(messages: &mut Vec<Message>) {
+    let blank = messages.last().is_some_and(|m| {
+        m.role == MessageRole::Assistant
+            && m.content.as_deref().unwrap_or_default().trim().is_empty()
+            && m.tool_calls.as_ref().is_none_or(Vec::is_empty)
+    });
+    if blank {
+        messages.pop();
     }
 }
 

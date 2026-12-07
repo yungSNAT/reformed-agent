@@ -1,5 +1,5 @@
-//! Local mode: the runtime `hermes gateway run` hosts for Hermes Desktop on this machine, and the
-//! discovery `hermes gateway ensure` runs (upstream v0.23.2 gateway/control_socket.py,
+//! Local mode: the runtime `reformed gateway run` hosts for Hermes Desktop on this machine, and the
+//! discovery `reformed gateway ensure` runs (upstream v0.23.2 gateway/control_socket.py,
 //! hermes_cli/gateway_runtime.py and gateway_runtime_cli.py; the desktop's side is
 //! apps/desktop/electron/local-gateway.ts).
 //!
@@ -452,12 +452,19 @@ pub fn start(home: &Path, chat: Chat) -> Result<LocalRuntime, String> {
     Ok(runtime)
 }
 
-/// Claims `home` for one runtime without serving it yet. While claimed and unserved, ensure
+/// Claims `home` for one runtime without serving it yet, creating it owner-only when it does not
+/// exist. While claimed and unserved, ensure
 /// waits, so a host can finish starting (say, write the pid file `gateway stop` reads) before
 /// [`LocalRuntime::serve`] makes it ready.
 /// None when `gateway.lock` cannot be used safely (see the warning logged): the host then runs
 /// without local mode.
 pub fn claim(home: &Path) -> Result<Option<LocalRuntime>, String> {
+    // A machine with no profile yet has no home: create it owner-only. An existing home is
+    // left as it is (`check_home` and `claim_lock` judge it).
+    if !home.exists() {
+        hermes_config::create_dir_owner_only(home)
+            .map_err(|e| format!("cannot create the Hermes home {}: {e}", home.display()))?;
+    }
     let home = std::fs::canonicalize(home)
         .map_err(|e| format!("cannot resolve the Hermes home {}: {e}", home.display()))?;
     let Some(lock) = claim_lock(&home)? else {
@@ -501,6 +508,7 @@ impl LocalRuntime {
         let extras = Extras {
             home: Some(home.clone()),
             webapp: Some(Arc::clone(&webapp)),
+            private: None,
         };
         let app = router(Auth::Native(Arc::clone(&tickets)), port, chat, extras)
             .into_make_service_with_connect_info::<std::net::SocketAddr>();
@@ -667,7 +675,7 @@ impl Control {
     }
 }
 
-/// `hermes gateway ensure`'s answer (upstream `GatewayDiscovery` and its JSON).
+/// `reformed gateway ensure`'s answer (upstream `GatewayDiscovery` and its JSON).
 #[derive(Debug)]
 pub struct Verdict {
     state: &'static str,
@@ -970,7 +978,7 @@ fn connect_control(home: &Path) -> Result<std::os::unix::net::UnixStream, Unreac
         return Err(Unreachable::Refused(
             "unsafe_control_permissions",
             format!(
-                "{} must be a socket owned by uid {} with mode 600 (found uid {}, mode {:o}): remove it, then run hermes gateway restart",
+                "{} must be a socket owned by uid {} with mode 600 (found uid {}, mode {:o}): remove it, then run reformed gateway restart",
                 path.display(),
                 own_uid(),
                 meta.uid(),
@@ -1213,6 +1221,61 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn discovery_reports_an_unusable_home() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("file");
+        std::fs::write(&file, "fixture").unwrap();
+
+        for (home, message) in [
+            (root.path().join("missing"), "cannot read the Hermes home"),
+            (file, "is not a directory"),
+        ] {
+            assert!(
+                matches!(
+                    super::discover(&home),
+                    super::Discovery::Found(verdict)
+                        if verdict.state == "inaccessible"
+                            && verdict.reason_code == Some("unsafe_control_permissions")
+                            && verdict.detail.as_deref().is_some_and(|detail| detail.contains(message))
+                            && verdict.endpoint.is_none()
+                ),
+                "expected an inaccessible verdict for {home:?} with detail {message:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn ensure_reports_a_missing_home() {
+        let root = tempfile::tempdir().unwrap();
+        let verdict = super::ensure(
+            &root.path().join("missing"),
+            std::time::Duration::ZERO,
+            std::process::Command::new(root.path().join("gateway")),
+        );
+
+        assert_eq!(verdict.state, "inaccessible");
+        assert_eq!(verdict.reason_code, Some("invalid_home"));
+        assert!(verdict.detail.is_some_and(|detail| !detail.is_empty()));
+        assert!(verdict.endpoint.is_none());
+    }
+
+    #[test]
+    fn discovery_keeps_waiting_for_a_silent_listener() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::UnixListener;
+
+        let home = tempfile::tempdir_in("/tmp").unwrap();
+        let path = home.path().join(super::SOCKET);
+        let _listener = UnixListener::bind(&path).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        assert!(matches!(
+            super::discover(home.path()),
+            super::Discovery::Starting
+        ));
+    }
+
+    #[test]
     fn publishing_state_replaces_stale_json_and_records_the_new_file() {
         use std::os::unix::fs::PermissionsExt;
 
@@ -1337,6 +1400,12 @@ mod tests {
             (
                 "api_origin",
                 json!("http://127.0.0.1"),
+                "inaccessible",
+                Some("invalid_api_origin"),
+            ),
+            (
+                "api_origin",
+                json!("127.0.0.1:9000"),
                 "inaccessible",
                 Some("invalid_api_origin"),
             ),

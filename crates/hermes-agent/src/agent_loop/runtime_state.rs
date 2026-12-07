@@ -121,7 +121,7 @@ fn maybe_nous_401_diagnostic(
         .unwrap_or_else(|| {
             dirs::home_dir()
                 .unwrap_or_else(|| PathBuf::from("."))
-                .join(".hermes-agent-ultra")
+                .join(".reformed-agent")
         })
         .join("auth.json");
 
@@ -147,8 +147,29 @@ fn is_unauthorized_error(err: &str) -> bool {
         .is_some_and(|at| err[at + PREFIX.len()..].starts_with("401 "))
 }
 
+/// True when `code` stands alone in `lower` as an HTTP status, not as part of
+/// a longer number (`50312`, `1.503`, `1,503`), an identifier (`req_503a`) or
+/// a `host:port`. The provider errors are plain text, so the text is all
+/// there is to read.
+fn has_status_code(lower: &str, code: &str) -> bool {
+    let bytes = lower.as_bytes();
+    let at = |i: Option<usize>| i.and_then(|i| bytes.get(i)).copied();
+    let is_word = |b: Option<u8>| b.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_');
+    let is_digit = |b: Option<u8>| b.is_some_and(|b| b.is_ascii_digit());
+    lower.match_indices(code).any(|(start, _)| {
+        let end = start + code.len();
+        let (before, before2) = (at(start.checked_sub(1)), at(start.checked_sub(2)));
+        let (after, after2) = (at(Some(end)), at(Some(end + 1)));
+        let in_number = (matches!(before, Some(b'.' | b',')) && is_digit(before2))
+            || (matches!(after, Some(b'.' | b',')) && is_digit(after2));
+        let is_port = before == Some(b':') && (is_word(before2) || before2 == Some(b']'));
+        !(is_word(before) || is_word(after) || in_number || is_port)
+    })
+}
+
 fn classify_error(err: &str) -> ErrorClass {
     let lower = err.to_lowercase();
+    let status = |code| has_status_code(&lower, code);
     let model_not_found = lower.contains("model not found")
         || lower.contains("invalid model")
         || lower.contains("no such model")
@@ -157,18 +178,18 @@ fn classify_error(err: &str) -> ErrorClass {
         lower.contains("privacy guardrail") || lower.contains("openrouter privacy");
 
     if lower.contains("rate limit")
-        || lower.contains("429")
+        || status("429")
         || lower.contains("too many")
         || lower.contains("throttlingexception")
     {
         ErrorClass::RateLimit
-    } else if lower.contains("404") || lower.contains("not found") {
+    } else if status("404") || lower.contains("not found") {
         if model_not_found || openrouter_privacy_guardrail {
             ErrorClass::Fatal
         } else {
             ErrorClass::Retryable
         }
-    } else if lower.contains("413")
+    } else if status("413")
         || lower.contains("payload too large")
         || lower.contains("request too large")
         || lower.contains("context length")
@@ -181,16 +202,16 @@ fn classify_error(err: &str) -> ErrorClass {
         || lower.contains("reduce the length")
     {
         ErrorClass::ContextOverflow
-    } else if lower.contains("401")
-        || lower.contains("403")
+    } else if status("401")
+        || status("403")
         || lower.contains("unauthorized")
         || lower.contains("authentication")
     {
         ErrorClass::Auth
     } else if has_ssl_transient_phrase(&lower)
-        || lower.contains("500")
-        || lower.contains("502")
-        || lower.contains("503")
+        || status("500")
+        || status("502")
+        || status("503")
         || lower.contains("timeout")
         || lower.contains("connection")
         || lower.contains("disconnected")
@@ -419,13 +440,7 @@ impl ReplayRecorder {
             .hermes_home
             .as_deref()
             .map(PathBuf::from)
-            .or_else(|| std::env::var("HERMES_HOME").ok().map(PathBuf::from))
-            .or_else(|| {
-                std::env::var("HOME")
-                    .ok()
-                    .map(|home| PathBuf::from(home).join(".hermes-agent-ultra"))
-            })
-            .unwrap_or_else(|| PathBuf::from(".hermes-agent-ultra"));
+            .unwrap_or_else(hermes_config::hermes_home);
         let dir = root.join("logs").join("replay");
         if std::fs::create_dir_all(&dir).is_err() {
             return Self {
@@ -434,7 +449,10 @@ impl ReplayRecorder {
             };
         }
         let sid = if session_id.trim().is_empty() {
-            format!("session-{}", jiff::Timestamp::now().strftime("%Y%m%dT%H%M%SZ"))
+            format!(
+                "session-{}",
+                jiff::Timestamp::now().strftime("%Y%m%dT%H%M%SZ")
+            )
         } else {
             session_id
                 .chars()
@@ -799,18 +817,7 @@ fn default_route_learning_home(config: &AgentConfig) -> PathBuf {
         .hermes_home
         .as_deref()
         .map(PathBuf::from)
-        .or_else(|| std::env::var("HERMES_HOME").ok().map(PathBuf::from))
-        .or_else(|| {
-            std::env::var("HERMES_AGENT_ULTRA_HOME")
-                .ok()
-                .map(PathBuf::from)
-        })
-        .or_else(|| {
-            std::env::var("HOME")
-                .ok()
-                .map(|home| PathBuf::from(home).join(".hermes-agent-ultra"))
-        })
-        .unwrap_or_else(|| PathBuf::from(".hermes-agent-ultra"))
+        .unwrap_or_else(hermes_config::hermes_home)
 }
 
 fn route_learning_state_path(config: &AgentConfig) -> PathBuf {

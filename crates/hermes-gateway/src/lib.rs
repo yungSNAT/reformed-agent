@@ -14,6 +14,7 @@ pub mod adapter;
 pub mod agent_cache;
 pub mod background;
 pub mod channel_directory;
+pub mod chat_mute;
 pub mod commands;
 pub mod delivery;
 pub mod dm;
@@ -34,6 +35,13 @@ pub mod stream;
 pub mod tool_backends;
 pub mod voice;
 pub mod voice_mixer;
+
+#[cfg(test)]
+#[allow(
+    dead_code,
+    reason = "adapter suites that use it sit behind platform features"
+)]
+mod conformance;
 
 // Re-export core types from hermes-core
 pub use hermes_core::errors::GatewayError;

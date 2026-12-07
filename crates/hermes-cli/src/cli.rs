@@ -23,16 +23,16 @@ pub enum CliCommand {
     /// Show or set the current model.
     ///
     /// Examples:
-    ///   hermes model                    — show current model
-    ///   hermes model openai:gpt-4o      — switch to gpt-4o via openai provider
+    ///   reformed model                    — show current model
+    ///   reformed model openai:gpt-4o      — switch to gpt-4o via openai provider
     Model(ModelArgs),
 
     /// List or manage available tools.
     ///
     /// Examples:
-    ///   hermes tools                    — list all registered tools
-    ///   hermes tools enable web_search  — enable a specific tool
-    ///   hermes tools disable bash       — disable a specific tool
+    ///   reformed tools                    — list all registered tools
+    ///   reformed tools enable web_search  — enable a specific tool
+    ///   reformed tools disable bash       — disable a specific tool
     Tools(ToolsArgs),
 
     /// Manage the Computer Use cua-driver backend.
@@ -42,16 +42,16 @@ pub enum CliCommand {
     /// Configuration management.
     ///
     /// Examples:
-    ///   hermes config                   — show full configuration
-    ///   hermes config get model         — get a specific config key
-    ///   hermes config set model gpt-4o  — set a config key
+    ///   reformed config                   — show full configuration
+    ///   reformed config get model         — get a specific config key
+    ///   reformed config set model gpt-4o  — set a config key
     Config(ConfigArgs),
 
     /// Start or manage the gateway server.
     ///
     /// Examples:
-    ///   hermes gateway start            — start the gateway
-    ///   hermes gateway status           — check gateway status
+    ///   reformed gateway start            — start the gateway
+    ///   reformed gateway status           — check gateway status
     Gateway(GatewayArgs),
 
     /// Ensure the always-on Hermes service surface is installed/running when supported.
@@ -63,9 +63,9 @@ pub enum CliCommand {
     /// Nous Portal OAuth setup and status.
     ///
     /// Examples:
-    ///   hermes portal          — run Nous Portal device-code login
-    ///   hermes portal setup    — run Nous Portal device-code login
-    ///   hermes portal info     — show Nous Portal auth status
+    ///   reformed portal          — run Nous Portal device-code login
+    ///   reformed portal setup    — run Nous Portal device-code login
+    ///   reformed portal info     — show Nous Portal auth status
     Portal(PortalArgs),
 
     /// Nous Portal billing overview and explicit-confirmation billing actions.
@@ -119,24 +119,32 @@ pub enum CliCommand {
     /// Start the headless dashboard-compatible HTTP API helper.
     Serve(DashboardArgs),
 
+    /// Serve the desktop gateway as the private child of a desktop app.
+    ///
+    /// The app starts this with a pipe as standard input and writes the session token, at
+    /// least 32 characters of visible ASCII (no space or control character), as its first line. The gateway listens on 127.0.0.1 on a free
+    /// port, prints the port on standard output, serves one connection, and stops when that
+    /// connection ends or the pipe closes.
+    DesktopGateway(DesktopGatewayArgs),
+
     /// Debug diagnostics and support report helpers.
     Debug(DebugArgs),
 
     /// Show recent logs.
     ///
     /// Examples:
-    ///   hermes logs              — show last 20 log entries
-    ///   hermes logs 50           — show last 50 log entries
-    ///   hermes logs --follow     — tail logs in real-time
+    ///   reformed logs              — show last 20 log entries
+    ///   reformed logs 50           — show last 50 log entries
+    ///   reformed logs --follow     — tail logs in real-time
     Logs(LogsArgs),
 
     /// Profile management (list, switch, create).
     ///
     /// Examples:
-    ///   hermes profile              — show current profile
-    ///   hermes profile list         — list all profiles
-    ///   hermes profile create work  — create a new profile named "work"
-    ///   hermes profile switch work  — switch to the "work" profile
+    ///   reformed profile              — show current profile
+    ///   reformed profile list         — list all profiles
+    ///   reformed profile create work  — create a new profile named "work"
+    ///   reformed profile switch work  — switch to the "work" profile
     Profile(ProfileArgs),
 
     /// Authentication management.
@@ -226,16 +234,16 @@ pub enum CliCommand {
     /// Generate shell completion scripts.
     Completion(CompletionArgs),
 
-    /// Uninstall helper (removes this agent's home: ~/.hermes-agent-ultra unless HERMES_HOME is set).
+    /// Remove the selected profile. HERMES_HOME takes precedence over REFORMED_AGENT_HOME, then ~/.reformed-agent.
     Uninstall(UninstallArgs),
 
     /// Lumio API Gateway login and setup.
     ///
     /// Examples:
-    ///   hermes lumio                    — login to Lumio via OAuth
-    ///   hermes lumio --model gpt-4o     — login and set model
-    ///   hermes lumio logout             — remove saved Lumio token
-    ///   hermes lumio status             — show current Lumio login status
+    ///   reformed lumio                    — login to Lumio via OAuth
+    ///   reformed lumio --model gpt-4o     — login and set model
+    ///   reformed lumio logout             — remove saved Lumio token
+    ///   reformed lumio status             — show current Lumio login status
     Lumio(LumioArgs),
 
     /// Reserved external command surface.
@@ -366,7 +374,7 @@ pub struct PortalArgs {
 
 #[derive(Debug, Clone, Args)]
 pub struct BillingArgs {
-    /// Billing action and arguments. Use `hermes billing help`.
+    /// Billing action and arguments. Use `reformed billing help`.
     #[arg(
         value_name = "ARGS",
         trailing_var_arg = true,
@@ -547,13 +555,20 @@ pub struct SessionEvalArgs {
 
 #[derive(Debug, Clone, Args)]
 pub struct KanbanArgs {
-    /// Kanban action and arguments. Use `hermes kanban help`.
+    /// Kanban action and arguments. Use `reformed kanban help`.
     #[arg(
         value_name = "ARGS",
         trailing_var_arg = true,
         allow_hyphen_values = true
     )]
     pub args: Vec<String>,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct DesktopGatewayArgs {
+    /// Required: the token comes from standard input and the gateway serves its launcher alone.
+    #[arg(long, required = true)]
+    pub private: bool,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -855,6 +870,9 @@ pub struct ChatArgs {
     /// Single-shot query (non-interactive); `-` reads it from standard input.
     #[arg(short, long)]
     pub query: Option<String>,
+    /// Read a single query from a UTF-8 file, or from standard input with `-`.
+    #[arg(long, value_name = "PATH", conflicts_with = "query")]
+    pub query_file: Option<std::path::PathBuf>,
     /// Preload a skill before chatting.
     #[arg(long)]
     pub preload_skill: Option<String>,
@@ -885,7 +903,7 @@ pub struct SkillsArgs {
 
 #[derive(Debug, Clone, Args)]
 pub struct PluginsArgs {
-    /// Action: install/update/remove/list/enable/disable/inspect
+    /// Action: install/update/remove/list/enable/disable/inspect/record/verify
     pub action: Option<String>,
     /// Plugin name.
     pub name: Option<String>,
@@ -895,6 +913,9 @@ pub struct PluginsArgs {
     /// Allow clone from hosts outside the default allowlist (high risk).
     #[arg(long)]
     pub allow_untrusted_git_host: bool,
+    /// With `record`: mark a plugin you develop in place, so your edits show as `local-edited`, not `changed`.
+    #[arg(long)]
+    pub local: bool,
 }
 
 #[derive(Debug, Clone, Args)]
@@ -1075,7 +1096,7 @@ pub struct ImportHermesSessionsArgs {
 
 #[derive(Debug, Clone, Args)]
 pub struct MigrateArgs {
-    /// Hermes home to read [default: ~/.hermes, or %LOCALAPPDATA%\hermes on Windows].
+    /// Source profile directory (default: the upstream Hermes home).
     #[arg(long)]
     pub from: Option<std::path::PathBuf>,
     /// Reformed home to write [default: this home].
@@ -1139,13 +1160,13 @@ pub struct LumioArgs {
 /// Reformed Agent CLI.
 #[derive(Debug, Clone, Parser)]
 #[command(
-    name = "hermes-agent-ultra",
+    name = "reformed",
     display_name = "Reformed Agent",
     version,
     about = "Reformed Agent · Printing press 2.0",
     long_about = "Reformed Agent is an autonomous AI agent that can use tools, execute code, \
                   and interact with various platforms. Start an interactive session with \
-                  `hermes-agent-ultra` (or legacy alias `hermes`) or use subcommands for \
+                  `reformed` (or legacy alias `hermes`) or use subcommands for \
                   specific tasks."
 )]
 pub struct Cli {

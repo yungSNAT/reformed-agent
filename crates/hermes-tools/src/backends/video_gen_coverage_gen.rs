@@ -68,10 +68,7 @@ fn isolated_home(test_name: &str, settings: &[(&str, &str)]) -> Option<PathBuf> 
         .env("XDG_CONFIG_HOME", home.join("config"))
         .env("APPDATA", home.join("config"))
         .env("LOCALAPPDATA", home.join("local"))
-        .env(
-            "HERMES_AUTH_FILE",
-            home.join(".hermes-agent-ultra/auth.json"),
-        )
+        .env("HERMES_AUTH_FILE", home.join(".reformed-agent/auth.json"))
         .envs(settings.iter().copied())
         .output()
         .unwrap();
@@ -117,17 +114,17 @@ fn video_coverage_config_in_isolated_home() {
     assert!(auth_store_candidates().is_empty());
     assert_eq!(
         execution_error(XaiVideoGenBackend::from_env_or_auth_store()),
-        "No xAI credentials found. Sign in via `hermes auth add xai-oauth` or set XAI_API_KEY."
+        "No xAI credentials found. Sign in via `reformed auth add xai-oauth` or set XAI_API_KEY."
     );
 
-    let preferred = home.join(".hermes-agent-ultra/auth.json");
+    let preferred = home.join(".reformed-agent/auth.json");
     let legacy = home.join(".hermes/auth.json");
     for file in [&preferred, &legacy] {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     }
     std::fs::write(
         &preferred,
-        r#"{"providers":{"xai-oauth":{"access_token":"  preferred  ","api_base_url":"https://example.invalid/v1///"}}}"#,
+        r#"{"providers":{"xai-oauth":{"access_token":"  preferred  ","api_base_url":"https://eu.api.x.ai/v1///"}}}"#,
     )
     .unwrap();
     std::fs::write(&legacy, r#"{"providers":{"xai":{"api_key":"legacy"}}}"#).unwrap();
@@ -138,7 +135,7 @@ fn video_coverage_config_in_isolated_home() {
         backend.credentials(),
         Some(&XaiVideoCredentials {
             api_key: "preferred".into(),
-            base_url: "https://example.invalid/v1".into(),
+            base_url: "https://eu.api.x.ai/v1".into(),
             source: preferred.display().to_string(),
         })
     );
@@ -405,7 +402,7 @@ fn fal_at(origin: String) -> FalVideoGenBackend {
 fn xai_at(base_url: String) -> XaiVideoGenBackend {
     XaiVideoGenBackend {
         client: loopback_client(),
-        credentials: Some(XaiVideoCredentials {
+        credentials: Ok(XaiVideoCredentials {
             api_key: "test-xai-token".into(),
             base_url,
             source: "env".into(),

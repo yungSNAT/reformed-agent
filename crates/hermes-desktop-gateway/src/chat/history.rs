@@ -1,5 +1,6 @@
 //! A session for a second window or a reconnecting client, on the legacy wire: `session.resume`
-//! (attach to a live or saved session) and `session.title` (read or set its title), as
+//! (attach to a live or saved session), `session.title` (read or set its title) and
+//! `session.status` (inspect a live session), as
 //! upstream's tui_gateway/methods_session.py answers them.
 //!
 //! Differences from upstream at `ae2a81cc`: resume serves a live session or its saved rows
@@ -34,8 +35,56 @@ const TITLE_INVALID: i64 = 4022;
 const RESUME_STORAGE: i64 = 5000;
 const TITLE_STORAGE: i64 = 5007;
 
-pub(super) const METHODS: &[(&str, Handler)] =
-    &[("session.resume", resume), ("session.title", title)];
+pub(super) const METHODS: &[(&str, Handler)] = &[
+    ("session.resume", resume),
+    ("session.title", title),
+    ("session.status", status),
+];
+
+async fn saved_title(chat: &Chat, id: String) -> Result<Option<String>, RpcError> {
+    // A request may be dropped on its first poll. Admit it before scheduling the store read.
+    tokio::task::yield_now().await;
+    chat.with_store(move |store| store.get_session_title(&id))
+        .await
+        .and_then(|read| read.map_err(|e| e.to_string()))
+        .map_err(|e| (TITLE_STORAGE, e))
+}
+
+/// Both clients render the output directly. The configured model is the choice for the
+/// session's next turn. The title is optional, including when its store cannot be read.
+fn status(req: Request) -> Reply {
+    Box::pin(async move {
+        let id = match req.params.get("session_id") {
+            Some(Value::String(id)) => id.as_str(),
+            None | Some(Value::Null) => "",
+            Some(_) => return Err((INVALID_PARAMS, "session_id must be a string".into())),
+        };
+        let live = req
+            .chat
+            .lock_sessions()
+            .get(id)
+            .cloned()
+            .ok_or_else(|| (SESSION_NOT_FOUND, "session not found".into()))?;
+        let title = saved_title(&req.chat, id.to_owned())
+            .await
+            .ok()
+            .flatten()
+            .and_then(|title| clean_title(&title).ok())
+            .filter(|title| !title.is_empty())
+            .map(|title| format!("\nTitle: {title}"))
+            .unwrap_or_default();
+        let selected = live.model();
+        let model = selected
+            .as_deref()
+            .or_else(|| req.chat.model())
+            .unwrap_or("not configured");
+        let ((running, _, _), _) = live.status(id);
+        let state = if running { "Yes" } else { "No" };
+        Ok(
+            json!({"output": format!("Session ID: {id}{title}\nConfigured model: {model}\nAgent Running: {state}")}),
+        )
+    })
+}
 
 fn session_id(params: &Map<String, Value>) -> Result<String, RpcError> {
     match params.get("session_id") {
@@ -121,13 +170,7 @@ fn title(req: Request) -> Reply {
             return Err((SESSION_NOT_FOUND, "session not found".into()));
         }
         let Some(given) = req.params.get("title") else {
-            let key = id.clone();
-            let title = req
-                .chat
-                .with_store(move |store| store.get_session_title(&key))
-                .await
-                .and_then(|read| read.map_err(|e| e.to_string()))
-                .map_err(|e| (TITLE_STORAGE, e))?;
+            let title = saved_title(&req.chat, id.clone()).await?;
             return Ok(json!({"title": title.unwrap_or_default(), "session_key": id}));
         };
         let title = match given {
@@ -165,21 +208,28 @@ fn title(req: Request) -> Reply {
 }
 
 /// Upstream's longest title, in characters (hermes_state.py `MAX_TITLE_LENGTH`).
-const MAX_TITLE_CHARS: usize = 100;
+pub(super) const MAX_TITLE_CHARS: usize = 100;
 
-/// `title` as upstream's `sanitize_title` stores it: without ASCII controls (tab and line
-/// breaks count as whitespace) or zero-width, bidi-override, object-replacement and annotation
-/// characters, each run of whitespace one space, trimmed; longer than [`MAX_TITLE_CHARS`] is
-/// refused with 4022.
-fn clean_title(title: &str) -> Result<String, RpcError> {
+/// `text` without C0, DEL or C1 controls (tab, line breaks and U+0085 count as whitespace) or
+/// zero-width, bidi-override, object-replacement and annotation characters, each run of
+/// whitespace one space, trimmed: how a title is stored and how a listing shows a title, a
+/// source and the start of a message.
+pub(super) fn visible_words(text: &str) -> String {
     let invisible = |c: &char| {
         matches!(c,
-            '\u{0}'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{7f}'
+            '\u{0}'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}'
+            | '\u{7f}'..='\u{84}' | '\u{86}'..='\u{9f}'
             | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}'
             | '\u{feff}' | '\u{fff9}'..='\u{fffc}')
     };
-    let kept: String = title.chars().filter(|c| !invisible(c)).collect();
-    let cleaned = kept.split_whitespace().collect::<Vec<_>>().join(" ");
+    let kept: String = text.chars().filter(|c| !invisible(c)).collect();
+    kept.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// `title` as upstream's `sanitize_title` stores it ([`visible_words`]); longer than
+/// [`MAX_TITLE_CHARS`] is refused with 4022.
+fn clean_title(title: &str) -> Result<String, RpcError> {
+    let cleaned = visible_words(title);
     let length = cleaned.chars().count();
     if length > MAX_TITLE_CHARS {
         return Err((

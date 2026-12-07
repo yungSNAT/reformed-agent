@@ -60,9 +60,7 @@ fn home_dir() -> Option<PathBuf> {
 }
 
 fn hermes_home_dir() -> Option<PathBuf> {
-    std::env::var_os("HERMES_HOME")
-        .or_else(|| std::env::var_os("HERMES_AGENT_ULTRA_HOME"))
-        .map(PathBuf::from)
+    hermes_config::paths::explicit_home()
 }
 
 fn current_username() -> Option<String> {
@@ -861,5 +859,52 @@ mod login_wrapper_size_tests {
             .unwrap();
         assert_eq!(output.exit_code, 0, "stderr={}", output.stderr);
         assert_eq!(output.stdout.trim(), "70000");
+    }
+}
+
+#[cfg(test)]
+mod named_home_tests {
+    use super::*;
+
+    #[test]
+    fn named_home_accepts_each_login_variable() {
+        const EXPECTED_HOME: &str = "HERMES_TEST_NAMED_HOME_FIXTURE";
+        const USER: &str = "wattle-fixture";
+        if let Some(expected) = std::env::var_os(EXPECTED_HOME) {
+            let home = PathBuf::from(expected);
+            assert_eq!(resolve_path(&format!("~{USER}")).unwrap(), home);
+            assert_eq!(
+                resolve_path(&format!("~{USER}/notes.txt")).unwrap(),
+                home.join("notes.txt")
+            );
+            return;
+        }
+
+        let home = tempfile::tempdir().expect("fixture home");
+        // Keep the isolated child runs in the parent coverage report.
+        let profile = std::env::var_os("LLVM_PROFILE_FILE");
+        let qualified = concat!(module_path!(), "::named_home_accepts_each_login_variable");
+        let (_, test) = qualified.split_once("::").expect("test name");
+        for (login, home_var) in [
+            ("USER", "HOME"),
+            ("LOGNAME", "HOME"),
+            ("USERNAME", "USERPROFILE"),
+        ] {
+            let child = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args(["--exact", test])
+                .env_clear()
+                .envs(profile.iter().map(|file| ("LLVM_PROFILE_FILE", file)))
+                .envs([("USER", " "), ("LOGNAME", " "), ("USERNAME", " ")])
+                .env(login, USER)
+                .env(home_var, home.path())
+                .env(EXPECTED_HOME, home.path())
+                .output()
+                .expect("run named-home test");
+            let stdout = String::from_utf8_lossy(&child.stdout);
+            assert!(
+                child.status.success() && stdout.contains("1 passed"),
+                "{login}: {stdout}"
+            );
+        }
     }
 }

@@ -56,7 +56,7 @@ async fn apply_installs_a_verified_release_atomically_and_keeps_a_rollback_copy(
 
     let report = updater(&server, cosign).apply(&exe).await.unwrap();
     for expected in [
-        "Updated Hermes v1.4.2 to v1.5.0",
+        "Updated Reformed Agent v1.4.2 to v1.5.0",
         "hermes-agent-ultra.previous; to roll back",
         "Running gateways and sessions keep using the old binary until they are restarted",
         "hermes is a separate file and was not updated",
@@ -283,7 +283,7 @@ async fn files_changed_on_disk_after_verification_change_nothing_installed() {
     let (_dir, exe) = installed();
     let report = updater(&server, cosign).apply(&exe).await.unwrap();
     assert!(
-        report.contains("Updated Hermes v1.4.2 to v1.5.0"),
+        report.contains("Updated Reformed Agent v1.4.2 to v1.5.0"),
         "{report}"
     );
     assert_eq!(std::fs::read(&exe).unwrap(), NEW);

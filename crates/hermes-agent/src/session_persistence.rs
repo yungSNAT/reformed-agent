@@ -835,7 +835,7 @@ impl SessionPersistence {
     }
 
     /// Create using default home resolution:
-    /// `HERMES_HOME` → `HERMES_AGENT_ULTRA_HOME` → `~/.hermes-agent-ultra`,
+    /// `HERMES_HOME` → `REFORMED_AGENT_HOME` → `~/.reformed-agent`,
     /// never upstream's `~/.hermes`.
     pub fn default_home() -> Self {
         Self::new(crate::memory_plugins::default_hermes_home())
@@ -1403,10 +1403,15 @@ impl Drop for BudgetLock {
 }
 
 include!("session_persistence/session_io.rs");
+include!("session_persistence/session_list.rs");
 
 #[cfg(test)]
 #[path = "session_persistence/empty_snapshot_tests.rs"]
 mod empty_snapshot_tests;
+
+#[cfg(test)]
+#[path = "session_persistence/session_list_tests.rs"]
+mod session_list_tests;
 
 #[cfg(test)]
 #[path = "session_persistence/metadata_tests.rs"]

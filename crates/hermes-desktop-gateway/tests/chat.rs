@@ -88,7 +88,8 @@ async fn start(pieces: Vec<&'static str>, delay: Duration) -> Started {
 }
 
 /// As [`start`], with the gateway's socket write timeout when given and `extra_config` appended
-/// to `config.yaml`.
+/// to `config.yaml`. Its turns are offered no tools (`platform_toolsets` turns the desktop's
+/// off): these tests follow the turn itself, and `chat/tools_tests.rs` its tools.
 async fn start_with(
     pieces: Vec<&'static str>,
     delay: Duration,
@@ -116,7 +117,8 @@ async fn start_with(
         format!(
             "model:\n  default: mock-model\n  provider: mock\nproviders:\n  mock:\n    \
              api: http://{model_addr}/v1\n    name: Mock\n    api_mode: chat_completions\n    \
-             key_env: DESKTOP_CHAT_TEST_KEY\n    models:\n      mock-model: {{}}\n{extra_config}"
+             key_env: DESKTOP_CHAT_TEST_KEY\n    models:\n      mock-model: {{}}\n\
+             platform_toolsets:\n  desktop: []\n{extra_config}"
         ),
     )
     .unwrap();
@@ -305,8 +307,9 @@ async fn a_turn_streams_its_reply_and_is_saved() {
     assert_eq!(complete["status"], "complete");
     assert_eq!(complete["text"], "Hello wörld 😀!");
 
-    // The model was asked once, saw the user's words and was offered no tools. The reply
-    // lacks the prompt's `U1-x7`, which the agent re-asks for only when tools are offered.
+    // The model was asked once, saw the user's words and was offered no tools (this
+    // configuration turns them off). The reply lacks the prompt's `U1-x7`, which the agent
+    // re-asks for only when tools are offered.
     let requests = started.requests.lock().unwrap().clone();
     assert_eq!(requests.len(), 1, "{requests:?}");
     let first = &requests[0];
@@ -747,11 +750,15 @@ async fn stalled_turn(addr: SocketAddr) -> (PlainSocket, String) {
 fn open_saved_reply_db(started: &Started) -> rusqlite::Connection {
     let store = hermes_agent::SessionPersistence::new(started.home.path());
     store.ensure_db().expect("initialise test session database");
-    rusqlite::Connection::open_with_flags(
+    let db = rusqlite::Connection::open_with_flags(
         store.db_path(),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
-    .expect("open test session database for reading")
+    .expect("open test session database for reading");
+    // The gateway writes whilst this polls; wait out its locks as its own connections do.
+    db.busy_timeout(Duration::from_secs(30))
+        .expect("set busy timeout");
+    db
 }
 
 async fn wait_for_saved_reply(db: &rusqlite::Connection, session: &str) {
@@ -1291,6 +1298,74 @@ async fn events_since_replays_what_a_client_missed() {
         )
         .await;
     assert_eq!(bad["error"]["code"], -32602, "{bad}");
+}
+
+#[tokio::test]
+async fn session_status_reports_the_requested_sessions_model_title_and_running_turn() {
+    let started = start_with(
+        vec!["done"],
+        Duration::ZERO,
+        None,
+        "agent:\n  code_index_enabled: false\n",
+    )
+    .await;
+    let held = started.gate.acquire_many(GATE_PERMITS).await.unwrap();
+    let mut client = connect(started.addr).await;
+    let active = client.create().await;
+    let idle = client.create().await;
+    let read = |id: &str| json!({"session_id": id});
+    let model = client
+        .call(
+            2,
+            "config.set",
+            json!({"session_id": idle, "key": "model", "value": "other-model"}),
+        )
+        .await;
+    assert!(model.get("error").is_none(), "{model}");
+    let title = client
+        .call(
+            3,
+            "session.title",
+            json!({"session_id": idle, "title": "Trip plans"}),
+        )
+        .await;
+    assert!(title.get("error").is_none(), "{title}");
+    let submitted = client.submit(4, &active, "hello").await;
+    assert_eq!(submitted["result"]["status"], "streaming", "{submitted}");
+    let running = client.call(5, "session.status", read(&active)).await;
+    assert_eq!(
+        running["result"],
+        json!({"output":format!("Session ID: {active}\nConfigured model: mock:mock-model\nAgent Running: Yes")}),
+        "{running}"
+    );
+    let other = client.call(6, "session.status", read(&idle)).await;
+    assert_eq!(
+        other["result"],
+        json!({"output":format!("Session ID: {idle}\nTitle: Trip plans\nConfigured model: other-model\nAgent Running: No")}),
+        "{other}"
+    );
+    drop(held);
+    client.turn_events(&active).await;
+    let done = client.call(7, "session.status", read(&active)).await;
+    assert!(done["result"]["output"]
+        .as_str()
+        .unwrap()
+        .ends_with("Agent Running: No"));
+}
+
+#[tokio::test]
+async fn session_status_refuses_unknown_and_malformed_ids() {
+    let started = start(vec!["done"], Duration::ZERO).await;
+    let mut client = connect(started.addr).await;
+    for (params, code) in [
+        (json!({}), 4001),
+        (json!({"session_id":null}), 4001),
+        (json!({"session_id":"missing"}), 4001),
+        (json!({"session_id":3}), 4000),
+    ] {
+        let reply = client.call(2, "session.status", params).await;
+        assert_eq!(reply["error"]["code"], code, "{reply}");
+    }
 }
 
 /// `session.title` reads and sets a live session's title, which a later turn keeps; it refuses

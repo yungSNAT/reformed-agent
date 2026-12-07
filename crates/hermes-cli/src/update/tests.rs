@@ -35,7 +35,12 @@ fn tar_gz(entries: &[(&str, tar::EntryType, u64, &[u8])]) -> Vec<u8> {
 }
 
 fn binary_archive(data: &[u8]) -> Vec<u8> {
-    tar_gz(&[("hermes", tar::EntryType::Regular, data.len() as u64, data)])
+    tar_gz(&[(
+        PACKAGED_NAME,
+        tar::EntryType::Regular,
+        data.len() as u64,
+        data,
+    )])
 }
 
 fn sums(archive: &[u8]) -> Vec<u8> {
@@ -274,14 +279,17 @@ fn extraction_takes_only_the_one_regular_hermes_file() {
             "unexpected entry \"README\"",
         ),
         (
-            tar_gz(&[("hermes", Regular, oversized, EMPTY)]),
+            tar_gz(&[(PACKAGED_NAME, Regular, oversized, EMPTY)]),
             "unexpected entry",
         ),
         (
-            tar_gz(&[("hermes", Regular, 3, BAD), ("hermes", Regular, 3, BAD)]),
+            tar_gz(&[
+                (PACKAGED_NAME, Regular, 3, BAD),
+                (PACKAGED_NAME, Regular, 3, BAD),
+            ]),
             "unexpected entry",
         ),
-        (tar_gz(&[]), "has no hermes binary"),
+        (tar_gz(&[]), "has no reformed binary"),
         (b"not gzip".to_vec(), "archive is damaged"),
     ] {
         let mut out = tempfile::tempfile().unwrap();

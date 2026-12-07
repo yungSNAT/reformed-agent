@@ -22,7 +22,7 @@ const DEFAULT_REPO: &str = "yungSNAT/reformed-agent";
 /// Names the repository the check-only `update` asks about; `--apply` refuses it.
 const REPO_VARIABLE: &str = "HERMES_UPDATE_REPO";
 /// The executable's name inside every release archive.
-const PACKAGED_NAME: &str = "hermes";
+const PACKAGED_NAME: &str = "reformed";
 const MAX_RELEASE_BYTES: usize = 1 << 20;
 const MAX_SUMS_BYTES: usize = 64 << 10;
 const MAX_BUNDLE_BYTES: usize = 1 << 20;
@@ -30,15 +30,15 @@ const MAX_ARCHIVE_BYTES: usize = 256 << 20;
 const MAX_REDIRECTS: usize = 10;
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
-const ASSET: Option<&str> = Some("hermes-linux-x86_64.tar.gz");
+const ASSET: Option<&str> = Some("reformed-agent-linux-x86_64.tar.gz");
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "musl"))]
-const ASSET: Option<&str> = Some("hermes-linux-x86_64-musl.tar.gz");
+const ASSET: Option<&str> = Some("reformed-agent-linux-x86_64-musl.tar.gz");
 #[cfg(all(target_os = "linux", target_arch = "aarch64", target_env = "gnu"))]
-const ASSET: Option<&str> = Some("hermes-linux-aarch64.tar.gz");
+const ASSET: Option<&str> = Some("reformed-agent-linux-aarch64.tar.gz");
 #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-const ASSET: Option<&str> = Some("hermes-macos-x86_64.tar.gz");
+const ASSET: Option<&str> = Some("reformed-agent-macos-x86_64.tar.gz");
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-const ASSET: Option<&str> = Some("hermes-macos-aarch64.tar.gz");
+const ASSET: Option<&str> = Some("reformed-agent-macos-aarch64.tar.gz");
 #[cfg(not(any(
     all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"),
     all(target_os = "linux", target_arch = "x86_64", target_env = "musl"),
@@ -72,7 +72,7 @@ pub async fn check_for_updates() -> Result<String, AgentError> {
     let url = format!("https://api.github.com/repos/{}/releases/latest", repo);
 
     let client = reqwest::Client::builder()
-        .user_agent(format!("hermes-agent-ultra/{}", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("reformed-agent/{}", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| AgentError::Io(e.to_string()))?;
 
@@ -114,12 +114,12 @@ async fn check_release(request: reqwest::RequestBuilder, repo: &str) -> Result<S
 
     if remote == current {
         Ok(format!(
-            "Hermes v{} is up to date with the latest release of {repo}, {} ({}).",
+            "Reformed Agent v{} is up to date with the latest release of {repo}, {} ({}).",
             current, rel.tag_name, rel.html_url
         ))
     } else {
         Ok(format!(
-            "Hermes local version: {}\n\
+            "Reformed Agent local version: {}\n\
              Latest release of {repo}: {} ({}), {}\n\
              See {} for release notes and install instructions.",
             current,
@@ -134,7 +134,7 @@ async fn check_release(request: reqwest::RequestBuilder, repo: &str) -> Result<S
 const COSIGN_MISSING: &str = "cosign is not on PATH, so the release signature cannot be \
      checked and nothing was installed. Install cosign 3.1.3 or later \
      (https://docs.sigstore.dev/cosign/system_config/installation/) and run \
-     `hermes-ultra update --apply` again, or reinstall with scripts/install.sh.";
+     `reformed update --apply` again, or reinstall with scripts/install.sh.";
 
 fn refused(reason: impl std::fmt::Display) -> AgentError {
     AgentError::Io(format!("Refusing to update: {reason}"))
@@ -265,7 +265,7 @@ impl Updater {
         )
         .await?;
         Ok(format!(
-            "Updated Hermes v{} to {tag} at {}.\nThe previous binary is kept at {}; \
+            "Updated Reformed Agent v{} to {tag} at {}.\nThe previous binary is kept at {}; \
              to roll back, move it back over {}.\nRunning gateways and sessions keep \
              using the old binary until they are restarted.{}",
             self.current,
@@ -304,7 +304,7 @@ impl Updater {
         };
         if newest == current {
             return Ok(Err(format!(
-                "Hermes v{} is already the latest release ({tag}); nothing changed.",
+                "Reformed Agent v{} is already the latest release ({tag}); nothing changed.",
                 self.current
             )));
         }

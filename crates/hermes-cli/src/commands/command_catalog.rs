@@ -76,6 +76,10 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/tt", "Alias for /timetravel"),
     ("/snapshot", "Create/list snapshot checkpoints"),
     ("/snap", "Alias for /snapshot"),
+    (
+        "/backup",
+        "State snapshots and profile files (`snapshot [list|create [label]|restore <id>|prune [N]]`, `export`, `import`)",
+    ),
     ("/rollback", "List rollback checkpoints"),
     (
         "/diff",
@@ -352,6 +356,10 @@ pub const SLASH_COMMANDS: &[(&str, &str)] = &[
     ("/copy", "Copy latest assistant message (if supported)"),
     ("/paste", "Attach clipboard payload (if supported)"),
     ("/gquota", "Show Google quota hint (if configured)"),
+    (
+        "/mute",
+        "Silence a messaging chat until /mute again (`/mute [duration]`, gateway only)",
+    ),
     ("/sethome", "Set home channel/session marker"),
     ("/set-home", "Alias for /sethome"),
     ("/restart", "Restart current interactive session"),
@@ -886,7 +894,7 @@ async fn fetch_hermes_skills_index(
 ) -> Result<Vec<HermesSkillsIndexEntry>, AgentError> {
     let resp = request
         .header("Accept", "application/json")
-        .header("User-Agent", "hermes-agent-ultra")
+        .header("User-Agent", "reformed-agent")
         .timeout(std::time::Duration::from_secs(25))
         .send()
         .await
@@ -1375,7 +1383,7 @@ fn github_request(client: &reqwest::Client, url: &str, accept: &str) -> reqwest:
     let mut req = client
         .get(url)
         .header("Accept", accept)
-        .header("User-Agent", "hermes-agent-ultra");
+        .header("User-Agent", "reformed-agent");
     if let Ok(token) = std::env::var("GITHUB_TOKEN")
         .or_else(|_| std::env::var("GH_TOKEN"))
         .map(|v| v.trim().to_string())

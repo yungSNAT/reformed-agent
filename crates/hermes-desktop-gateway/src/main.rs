@@ -6,13 +6,15 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use hermes_desktop_gateway::{
-    new_token, serve, serve_child, serve_with_profiles, Chat, ChildGateways, MIN_TOKEN_LEN,
-    TOKEN_ENV,
+    announce_ready, new_token, serve, serve_child, serve_with_profiles, Chat, ChildGateways,
+    MIN_TOKEN_LEN, TOKEN_ENV,
 };
 
 /// Preview: a backend Hermes Desktop can attach to with 'Connect to existing Hermes' and chat
-/// through, with the model and sessions of the Hermes home (HERMES_HOME, else ~/.hermes).
-/// Replies use no tools.
+/// through, using Reformed Agent's model and sessions. The profile root defaults to
+/// ~/.reformed-agent. HERMES_HOME takes precedence over REFORMED_AGENT_HOME.
+/// Turns may use read-only tools, a to-do list and the terminal, where a command needing
+/// confirmation waits.
 /// The token comes from HERMES_DASHBOARD_SESSION_TOKEN; without it one is made and printed.
 /// A supplied token must be random: only its length (at least 32 characters) is checked and
 /// connection attempts are not rate limited, so prefer the generated one.
@@ -76,6 +78,19 @@ async fn main() -> ExitCode {
         }
         _ => (new_token(), true),
     };
+    // As the CLI does before it starts a session: an upgraded install whose profile is still in
+    // its old home would otherwise be served an empty one. A child is always given its home.
+    match hermes_config::select_home_at_start() {
+        Ok(notice) => notice.into_iter().for_each(|notice| eprintln!("{notice}")),
+        Err(refusal) => {
+            eprintln!("{refusal}");
+            return ExitCode::FAILURE;
+        }
+    }
+    if hermes_config::paths::needs_profile_choice() {
+        eprintln!("{}", hermes_config::paths::profile_choice_message());
+        return ExitCode::from(2);
+    }
     let config = match hermes_config::load_config(None) {
         Ok(config) => config,
         Err(err) => {
@@ -103,11 +118,7 @@ async fn main() -> ExitCode {
         eprintln!("  token: {token}");
     }
     // Hermes Desktop's launcher reads the port from these lines.
-    let mut stdout = std::io::stdout().lock();
-    let announced = writeln!(stdout, "HERMES_BACKEND_READY port={}", addr.port())
-        .and_then(|()| writeln!(stdout, "HERMES_DASHBOARD_READY port={}", addr.port()))
-        .and_then(|()| stdout.flush());
-    drop(stdout);
+    let announced = announce_ready(&mut std::io::stdout().lock(), addr.port());
     if let Err(err) = announced {
         if args.exit_when_stdin_closes && err.kind() == std::io::ErrorKind::BrokenPipe {
             return ExitCode::SUCCESS;

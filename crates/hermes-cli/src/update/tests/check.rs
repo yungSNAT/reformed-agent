@@ -57,7 +57,7 @@ async fn release_check_names_the_repository_it_checked() {
                 "tag_name": format!(" v{current} "),
                 "html_url": release_url,
             })),
-            format!("Hermes v{current} is up to date with the latest release of {repo}"),
+            format!("Reformed Agent v{current} is up to date with the latest release of {repo}"),
         ),
         (
             "/different",

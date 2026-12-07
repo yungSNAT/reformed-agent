@@ -330,7 +330,7 @@
         .expect("upstream policy");
         let _home = EnvVarGuard::set("HOME", &tmp.path().to_string_lossy());
         let _hermes_home = EnvVarGuard::remove("HERMES_HOME");
-        let _ultra_home = EnvVarGuard::remove("HERMES_AGENT_ULTRA_HOME");
+        let _ultra_home = EnvVarGuard::remove("REFORMED_AGENT_HOME");
         let _verifier = EnvVarGuard::remove("HERMES_CLAIM_VERIFIER_ENABLED");
         let agent = AgentLoop::new(
             AgentConfig::default(),
@@ -338,7 +338,7 @@
             Arc::new(DummyProvider),
         );
 
-        let own = tmp.path().join(".hermes-agent-ultra");
+        let own = tmp.path().join(".reformed-agent");
         let checks = [
             (
                 "hook spills",
@@ -489,15 +489,50 @@
     }
 
     #[test]
-    fn delegation_spawning_paused_honors_env_toggle() {
-        std::env::remove_var("HERMES_DELEGATION_PAUSED");
+    fn delegation_limits_keep_non_delegation_calls_in_order() {
+        const PAUSED: &str = "HERMES_DELEGATION_PAUSED";
+        let _lock = env_test_lock();
+        let _unset = EnvVarGuard::remove(PAUSED);
         assert!(!delegation_spawning_paused());
-        std::env::set_var("HERMES_DELEGATION_PAUSED", "1");
-        assert!(delegation_spawning_paused());
-        std::env::set_var("HERMES_DELEGATION_PAUSED", "true");
-        assert!(delegation_spawning_paused());
-        std::env::set_var("HERMES_DELEGATION_PAUSED", "0");
-        assert!(!delegation_spawning_paused());
+
+        let mut config = AgentConfig {
+            max_concurrent_delegates: 1,
+            ..AgentConfig::default()
+        };
+        let _home = isolate_route_learning_home(&mut config);
+        let agent = AgentLoop::new(
+            config,
+            Arc::new(ToolRegistry::new()),
+            Arc::new(DummyProvider),
+        );
+        let requested = [
+            ("first-delegate", "delegate_task"),
+            ("summary", "summarize"),
+            ("second-delegate", "delegate_task"),
+            ("status", "check_status"),
+        ]
+        .map(|(id, name)| ToolCall {
+            id: id.into(),
+            function: hermes_core::FunctionCall {
+                name: name.into(),
+                arguments: "{}".into(),
+            },
+            extra_content: None,
+        });
+
+        for (value, paused) in [("1", true), ("true", true), ("0", false)] {
+            let _toggle = EnvVarGuard::set(PAUSED, value);
+            assert_eq!(delegation_spawning_paused(), paused);
+            let mut calls = requested.to_vec();
+            agent.cap_delegates(&mut calls);
+            let ids: Vec<_> = calls.iter().map(|call| call.id.as_str()).collect();
+            let expected: &[&str] = if paused {
+                &["summary", "status"]
+            } else {
+                &["first-delegate", "summary", "status"]
+            };
+            assert_eq!(ids, expected);
+        }
     }
 
     #[test]
@@ -583,6 +618,36 @@
             "The input exceeds the context window",
         ] {
             assert_eq!(classify_error(err), ErrorClass::ContextOverflow, "{err}");
+        }
+    }
+
+    #[test]
+    fn classify_error_reads_status_codes_as_whole_tokens() {
+        for (err, want) in [
+            // A number that merely contains a code is not that status.
+            ("upstream http://127.0.0.1:50312/v1 rejected the request", ErrorClass::Fatal),
+            ("proxy at host.internal:40412 refused the body", ErrorClass::Fatal),
+            ("bad gateway config for localhost:503", ErrorClass::Fatal),
+            ("request id 1429 failed validation", ErrorClass::Fatal),
+            ("payload of 5000 bytes rejected", ErrorClass::Fatal),
+            ("bad request issued 20260429T104130Z", ErrorClass::Fatal),
+            ("quota id 4011 exceeded", ErrorClass::Fatal),
+            ("client v1.403.2 rejected the schema", ErrorClass::Fatal),
+            ("body of 1,502 items rejected", ErrorClass::Fatal),
+            ("request req_8f404ab rejected", ErrorClass::Fatal),
+            ("HTTP 401 from http://[::1]:4290/v1", ErrorClass::Auth),
+            // A real status still classifies.
+            ("HTTP 503", ErrorClass::Retryable),
+            ("status: 429", ErrorClass::RateLimit),
+            ("upstream replied (404)", ErrorClass::Retryable),
+            ("503 Service Unavailable", ErrorClass::Retryable),
+            (r#"{"error":{"status":500}}"#, ErrorClass::Retryable),
+            ("API error 403 Forbidden", ErrorClass::Auth),
+            ("HTTP 413.", ErrorClass::ContextOverflow),
+            ("status=502", ErrorClass::Retryable),
+            ("API error 429, slow down", ErrorClass::RateLimit),
+        ] {
+            assert_eq!(classify_error(err), want, "{err}");
         }
     }
 
@@ -746,7 +811,7 @@
     #[test]
     fn exploratory_hint_enabled_for_repo_exploration_intent() {
         let msgs = vec![Message::user(
-            "Deeply audit /Users/sheawinkler/Documents/Projects/hermes-agent-ultra/crates/hermes-agent/src/agent_loop.rs and diagnose root cause.",
+            "Deeply audit /Users/sheawinkler/Documents/Projects/reformed-agent/crates/hermes-agent/src/agent_loop.rs and diagnose root cause.",
         )];
         let hint = exploratory_problem_solving_system_hint(&msgs).expect("hint should exist");
         assert!(hint.contains("Exploratory problem-solving protocol active"));
@@ -756,7 +821,7 @@
     #[test]
     fn exploratory_hint_disabled_for_non_exploratory_repo_intent() {
         let msgs = vec![Message::user(
-            "Implement this fix directly in /Users/sheawinkler/Documents/Projects/hermes-agent-ultra/src/main.rs.",
+            "Implement this fix directly in /Users/sheawinkler/Documents/Projects/reformed-agent/src/main.rs.",
         )];
         assert!(exploratory_problem_solving_system_hint(&msgs).is_none());
     }

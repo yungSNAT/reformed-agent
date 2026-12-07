@@ -11,7 +11,7 @@ use super::{refused, MAX_REDIRECTS};
 pub(super) fn client(hosts: &[String], https_only: bool) -> Result<reqwest::Client, AgentError> {
     let hosts = hosts.to_vec();
     reqwest::Client::builder()
-        .user_agent(format!("hermes-agent-ultra/{}", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("reformed-agent/{}", env!("CARGO_PKG_VERSION")))
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(600))
         .redirect(reqwest::redirect::Policy::custom(move |attempt| {

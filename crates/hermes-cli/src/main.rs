@@ -166,6 +166,7 @@ include!("main/entrypoint.rs");
 include!("main/interactive_resume.rs");
 include!("main/tools_config.rs");
 include!("main/gateway_service.rs");
+include!("main/gateway_launchd.rs");
 include!("main/gateway_command.rs");
 include!("main/gateway_access.rs");
 include!("main/gateway_adapters.rs");
@@ -175,6 +176,7 @@ include!("main/cron_webhook.rs");
 include!("main/setup_flow.rs");
 include!("main/doctor_routes.rs");
 include!("main/status_debug_profile.rs");
+include!("main/desktop_gateway.rs");
 #[cfg(all(test, unix))]
 mod isolated_test_profile;
 

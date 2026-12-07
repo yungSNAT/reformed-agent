@@ -7,6 +7,12 @@
 //! and sensible defaults.
 
 pub mod config;
+
+/// Project selected for agent and Kanban checkpoints, independent of plugin memory.
+pub fn contextlattice_checkpoint_project() -> String {
+    std::env::var("HERMES_CONTEXTLATTICE_CHECKPOINT_PROJECT")
+        .unwrap_or_else(|_| "reformed-agent".to_string())
+}
 pub mod file_identity;
 pub mod file_safety;
 pub mod loader;
@@ -40,11 +46,12 @@ pub use file_identity::{file_identity, file_identity_from_file, FileIdentity};
 pub use loader::{
     apply_user_config_patch, atomic_json_write, atomic_json_write_pretty, atomic_write_bytes,
     atomic_write_bytes_no_follow, atomic_write_owner_only, atomic_yaml_write, dotenv_assignment,
-    load_config, load_effective_config_yaml_value, load_prefill_messages,
+    load_config, load_config_keeping_env, load_effective_config_yaml_value, load_prefill_messages,
     load_prefill_messages_file, load_user_config_file, managed_scope_dir,
     read_regular_file_no_follow, resolve_credential_link_target, resolve_prefill_messages_file,
     resolve_prefill_messages_path, resolve_symlink_target, save_config_yaml, set_user_config_value,
-    user_config_field_display, validate_config, ConfigError, ConfigSetResult, NoFollowRead,
+    try_load_effective_config_yaml_value, user_config_field_display, user_config_ignored,
+    validate_config, ConfigError, ConfigSetResult, NoFollowRead,
 };
 pub use managed_gateway::{
     build_vendor_gateway_url, coerce_modal_mode, env_var_enabled, get_tool_gateway_scheme,
@@ -62,10 +69,13 @@ pub use managed_node::{
 pub use merge::{deep_merge, merge_configs};
 pub use owner_only::create_dir_owner_only;
 pub use paths::{
-    check_implicit_home, cli_config_path, config_path, cron_dir, env_path, gateway_json_path,
-    gateway_pid_path, gateway_pid_path_in, hermes_home, memory_path, normalize_hermes_home_env,
-    sessions_dir, skills_dir, state_dir, upstream_home_notice, user_home_dir, user_path,
+    cli_config_path, config_path, cron_dir, env_path, gateway_json_path, gateway_pid_path,
+    gateway_pid_path_in, hermes_home, memory_path, normalize_hermes_home_env, select_home_at_start,
+    sessions_dir, skills_dir, state_dir, user_home_dir, user_path,
 };
 pub use platform::{PlatformConfig, UnauthorizedDmBehavior};
 pub use session::{DailyReset, IdleReset, SessionConfig, SessionResetPolicy, SessionType};
 pub use streaming::StreamingConfig;
+
+pub mod confined_path;
+pub use confined_path::join_confined;

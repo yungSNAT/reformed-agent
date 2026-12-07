@@ -35,7 +35,7 @@ impl EnvScope {
             "HERMES_ENABLE_NOUS_MANAGED_TOOLS",
             "HERMES_TASK_ID",
             "HERMES_HOME",
-            "HERMES_AGENT_ULTRA_HOME",
+            "REFORMED_AGENT_HOME",
             "TOOL_GATEWAY_USER_TOKEN",
             "TOOL_GATEWAY_DOMAIN",
             "TOOL_GATEWAY_SCHEME",
@@ -356,11 +356,15 @@ async fn managed_browser_session_reuses_attempt_id_until_creation_is_rejected() 
                     json!({"error":{"message":"Managed session creation already in progress"}}),
                 ),
                 2 => ResponseTemplate::new(400).set_body_string("fixture request rejected"),
+                3 => ResponseTemplate::new(409).set_body_string("fixture unknown conflict"),
+                4 => ResponseTemplate::new(201).set_body_string("{"),
+                5 => ResponseTemplate::new(201).set_body_json(json!({"cdpUrl":cdp_url})),
+                6 => ResponseTemplate::new(201).set_body_json(json!({"id":"fixture"})),
                 _ => ResponseTemplate::new(201)
                     .set_body_json(json!({"id":"fixture","cdpUrl":cdp_url})),
             },
         )
-        .expect(4)
+        .expect(8)
         .mount(&server)
         .await;
     Mock::given(method("PATCH"))
@@ -380,17 +384,22 @@ async fn managed_browser_session_reuses_attempt_id_until_creation_is_rejected() 
     });
     backend.client = reqwest::Client::builder().no_proxy().build().unwrap();
     tokio::time::timeout(Duration::from_secs(10), async {
-        for (status, detail) in [
+        for (context, detail) in [
             ("503", "fixture service unavailable"),
             ("409", "already in progress"),
             ("400", "fixture request rejected"),
+            ("409", "fixture unknown conflict"),
+            ("Failed to parse Browser Use response:", "EOF"),
+            ("Browser Use response", "missing session id"),
+            ("Browser Use response", "missing cdpUrl"),
         ] {
-            let error = backend
-                .session_cdp_url()
-                .await
-                .expect_err("creation rejected");
-            assert!(matches!(error, ToolError::ExecutionFailed(message)
-                if message.contains(status) && message.contains(detail)));
+            let result = backend.session_cdp_url().await;
+            assert!(
+                matches!(&result, Err(ToolError::ExecutionFailed(message))
+                    if message.contains(context) && message.contains(detail)),
+                "{result:?}",
+            );
+            assert!(backend.session.lock().await.is_none());
         }
         assert_eq!(backend.session_cdp_url().await.unwrap(), cdp_url);
         assert_eq!(backend.session_cdp_url().await.unwrap(), cdp_url);
@@ -401,7 +410,7 @@ async fn managed_browser_session_reuses_attempt_id_until_creation_is_rejected() 
     .expect("managed session lifecycle deadline");
 
     let requests = server.received_requests().await.expect("recorded requests");
-    assert_eq!(requests.len(), 5);
+    assert_eq!(requests.len(), 9);
     let key = |index: usize| {
         requests[index]
             .headers
@@ -411,7 +420,12 @@ async fn managed_browser_session_reuses_attempt_id_until_creation_is_rejected() 
     assert_eq!(key(0), key(1));
     assert_eq!(key(1), key(2));
     assert_ne!(key(2), key(3));
-    assert!(requests[4].headers.get("x-idempotency-key").is_none());
+    assert_ne!(key(3), key(4));
+    assert_eq!(key(4), key(5));
+    // A parseable reply completes an attempt even when its fields are incomplete.
+    assert_ne!(key(5), key(6));
+    assert_ne!(key(6), key(7));
+    assert!(requests[8].headers.get("x-idempotency-key").is_none());
     server.verify().await;
 }
 
@@ -1795,6 +1809,29 @@ async fn cdp_screenshot_saves_png_under_hermes_cache() {
 }
 
 #[tokio::test]
+async fn cdp_screenshot_rejects_missing_or_invalid_data() {
+    for (reply, reason) in [
+        (json!({}), "returned no data"),
+        (json!({"data": "not base64!"}), "returned invalid base64"),
+    ] {
+        let (http, mut commands) = spawn_local_cdp(answer_all(reply)).await;
+        let backend = CdpBrowserBackend::new(http.uri());
+
+        let error = backend
+            .screenshot()
+            .await
+            .expect_err("invalid screenshot reply");
+
+        assert!(
+            matches!(&error, ToolError::ExecutionFailed(message) if message.contains(reason)),
+            "{error}"
+        );
+        let (_, command) = commands.recv().await.expect("screenshot command");
+        assert_eq!(command["method"], "Page.captureScreenshot");
+    }
+}
+
+#[tokio::test]
 async fn cdp_screenshot_accepts_a_reply_larger_than_16_mib() {
     let _scope = EnvScope::new();
     let home = tempfile::tempdir().expect("temp hermes home");
@@ -2480,6 +2517,35 @@ async fn cdp_discovery(status: u16, body: Value) -> wiremock::MockServer {
         .mount(&discovery)
         .await;
     discovery
+}
+
+#[tokio::test]
+async fn cdp_discovery_resolves_a_bare_websocket_endpoint_over_http() {
+    let expected = "ws://127.0.0.1:9222/devtools/browser/PUBLIC-example";
+    let discovery = cdp_discovery(200, json!({"webSocketDebuggerUrl": expected})).await;
+    let endpoint = discovery.uri().replacen("http://", "ws://", 1);
+    let client = reqwest::Client::new();
+
+    let resolved = resolve_cdp_ws_url(&client, &endpoint)
+        .await
+        .map_err(CdpFailure::message)
+        .expect("browser WebSocket from discovery");
+
+    assert_eq!(resolved, expected);
+    discovery.verify().await;
+}
+
+#[tokio::test]
+async fn cdp_discovery_rejects_a_blank_websocket_url() {
+    let discovery = cdp_discovery(200, json!({"webSocketDebuggerUrl": " \t "})).await;
+    let client = reqwest::Client::new();
+
+    let error = resolve_cdp_ws_url(&client, &discovery.uri())
+        .await
+        .expect_err("blank WebSocket discovery result");
+
+    assert!(error.message().contains("no webSocketDebuggerUrl"));
+    discovery.verify().await;
 }
 
 #[tokio::test]

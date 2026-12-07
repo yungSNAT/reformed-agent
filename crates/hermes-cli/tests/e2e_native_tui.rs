@@ -458,6 +458,41 @@ llm_providers:
         .expect("wait for isolated CLI")
         .success());
     assert_eq!(terminal_flags(&terminal), initial_flags);
+
+    let saved = std::fs::read(&config).unwrap();
+    for (select_provider, confirm_model) in [(false, false), (true, false), (true, true)] {
+        let (mut child, mut terminal, initial_flags) = start_in_pty(
+            sandbox.path(),
+            &["--ignore-rules", "--oneshot", "/model"],
+            false,
+        );
+        read_until(&mut terminal, "❯ local-test".as_bytes()).await;
+        if select_provider {
+            terminal.write_all(b"\r").unwrap();
+            read_until(&mut terminal, "❯ fixture-b".as_bytes()).await;
+        }
+        if confirm_model {
+            terminal.write_all(b"k").unwrap();
+            read_until(&mut terminal, "❯ fixture-a".as_bytes()).await;
+            terminal.write_all(b"\r").unwrap();
+            read_until(&mut terminal, b"Model switched to: local-test:fixture-a").await;
+        } else {
+            terminal.write_all(b"q").unwrap();
+            read_until(&mut terminal, b"Model switch cancelled.").await;
+        }
+        assert!(timeout(Duration::from_secs(10), child.wait())
+            .await
+            .expect("one-shot model picker shutdown timeout")
+            .expect("wait for isolated CLI")
+            .success());
+        assert_eq!(terminal_flags(&terminal), initial_flags);
+        if !confirm_model {
+            assert_eq!(std::fs::read(&config).unwrap(), saved);
+        }
+    }
+    let persisted: serde_yaml::Value =
+        serde_yaml::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+    assert_eq!(persisted["model"]["default"].as_str(), Some("fixture-a"));
 }
 
 #[tokio::test]
@@ -929,6 +964,67 @@ async fn native_tui_plan_controls_set_depth_and_block_an_unsupported_task() {
         .expect("wait for isolated CLI")
         .success());
     assert_eq!(terminal_flags(&terminal), initial_flags);
+}
+
+#[tokio::test]
+async fn acp_setup_checks_browser_dependencies_after_consent() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let home = sandbox.path().join("hermes");
+    std::fs::create_dir(&home).unwrap();
+    let providers: serde_json::Map<_, _> = hermes_cli::model_switch::curated_provider_slugs()
+        .into_iter()
+        .map(|provider| {
+            (
+                provider.to_string(),
+                json!({"discover_models": false, "models": ["fixture-model"]}),
+            )
+        })
+        .collect();
+    std::fs::write(
+        home.join("config.yaml"),
+        json!({"model": "openai:fixture-model", "llm_providers": providers}).to_string(),
+    )
+    .unwrap();
+
+    let setup = ["acp", "--setup"];
+    let confirmed = ["acp", "--setup", "--yes"];
+    let missing_node = "ACP browser setup requires node dependency command";
+    for (reply, success) in [(&b"\r"[..], true), (&b"YES\r"[..], false)] {
+        let mut command = isolated_pty_command(sandbox.path(), &setup, false);
+        command.env("PATH", sandbox.path());
+        let (mut child, mut terminal, _) = start_command_in_pty(command);
+        let output = read_until(&mut terminal, b"Set up ACP browser tools now? [y/N]").await;
+        assert!(String::from_utf8_lossy(&output).contains("Current model: openai:fixture-model"));
+        terminal.write_all(reply).unwrap();
+        if !success {
+            read_until(&mut terminal, missing_node.as_bytes()).await;
+        }
+        let status = timeout(Duration::from_secs(10), child.wait())
+            .await
+            .expect("ACP setup exit timed out")
+            .unwrap();
+        assert_eq!(status.success(), success);
+    }
+
+    for (args, success) in [(setup.as_slice(), true), (confirmed.as_slice(), false)] {
+        let mut command = isolated_pty_command(sandbox.path(), args, false);
+        command.env("PATH", sandbox.path());
+        let output = timeout(Duration::from_secs(10), command.output())
+            .await
+            .expect("non-interactive ACP setup timed out")
+            .unwrap();
+        assert_eq!(output.status.success(), success, "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("Current model: openai:fixture-model"),
+            "{output:?}"
+        );
+        if !success {
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains(missing_node),
+                "{output:?}"
+            );
+        }
+    }
 }
 
 #[tokio::test]
