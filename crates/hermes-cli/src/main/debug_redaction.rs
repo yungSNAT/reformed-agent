@@ -37,10 +37,10 @@ const AUTH_PARAMS: &[&str] = &[
 static URL_USERINFO_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"//[^/\s?#"]+@"#).unwrap());
 static RAW_URL_PARAM_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"([?#&;])([A-Za-z0-9_.~+%\-\[\]]+)=[^?#&;\s"'<>]*"#).unwrap());
-// `%25` prefixes the double-encoded forms a URL nested in an encoded redirect carries.
+// `%25` prefixes, at any depth, the encoded forms a URL nested in an encoded redirect carries.
 static ENCODED_SEP_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)%(?:25)?(?:3f|23|26|3b)").unwrap());
-static ENCODED_EQ_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)%(?:25)?3d|=").unwrap());
+    LazyLock::new(|| Regex::new(r"(?i)%(?:25)*(?:3f|23|26|3b)").unwrap());
+static ENCODED_EQ_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)%(?:25)*3d|=").unwrap());
 static FREE_BEARER_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(Bearer|Basic)(\s+)([A-Za-z0-9._~+/=-]+(?::[A-Za-z0-9._~+/=-]+)*)").unwrap()
 });
@@ -381,16 +381,36 @@ mod tests {
             "mail ops@example.com",
         ]
         .join("\n");
-        redacted_without(
-            &text,
-            &[
-                "AbCdEfGhIjKlMnOpQrStUv",
-                "StUv@",
-                "eyJzdWIiOiIxMjM0NTY3ODkwIn0",
-                "c2lnbmF0dXJlUXp4",
-                "hunter2",
-                "ops@example.com",
-            ],
+        let out = redact_debug_report(&text);
+        assert_eq!(
+            out,
+            [
+                "key [REDACTED_EMAIL] failed",
+                "token [REDACTED_EMAIL]",
+                "[REDACTED_PASSWORD]",
+                "mail [REDACTED_EMAIL]",
+            ]
+            .join("\n")
+        );
+    }
+
+    #[test]
+    fn redacts_url_params_encoded_at_any_depth_but_keeps_benign_ones() {
+        let text = [
+            "https://host.invalid/?r=x%25253Ftoken%25253DcanaryLeakQzx",
+            "https://host.invalid/?r=x%2525253Fticket%2525253DcanaryDeepQzx",
+            "https://host.invalid/?r=x%25253Fpage%25253D2&b=%2525",
+        ]
+        .join("\n");
+        let out = redacted_without(&text, &["canaryLeakQzx", "canaryDeepQzx"]);
+        assert_eq!(
+            out,
+            [
+                "https://host.invalid/?r=x%25253Ftoken%25253D%25252A%25252A%25252A",
+                "https://host.invalid/?r=x%2525253Fticket%2525253D%2525252A%2525252A%2525252A",
+                "https://host.invalid/?r=x%25253Fpage%25253D2&b=%2525",
+            ]
+            .join("\n")
         );
     }
 
