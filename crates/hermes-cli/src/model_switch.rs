@@ -1130,8 +1130,8 @@ mod tests {
                 "nousresearch/hermes-3-llama-3.1-405b".to_string(),
                 "nousresearch/hermes-4-405b".to_string(),
                 "nousresearch/hermes-4-70b".to_string(),
-                "xiaomi/mimo-v2.5-pro".to_string(),
                 "tencent/hy3-preview".to_string(),
+                "amazon/ergo-1.0".to_string(),
                 "anthropic/claude-sonnet-4.5".to_string()
             ]),
             "nous list should keep curated models first"
