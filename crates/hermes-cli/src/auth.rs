@@ -1131,7 +1131,7 @@ pub async fn resolve_nous_runtime_credentials(
     // spend each single-use refresh token once and read the one a peer has just saved.
     let store = auth_json_path();
     if let Some(dir) = store.parent() {
-        let _ = std::fs::create_dir_all(dir);
+        let _ = tokio::fs::create_dir_all(dir).await;
     }
     let _store_lock = hermes_auth::lock_store_file(&store).await?;
     let mut state = read_nous_auth_state()?.ok_or_else(|| {
