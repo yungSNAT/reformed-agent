@@ -929,6 +929,19 @@ mod tests {
     #[test]
     fn list_toolsets_omits_wildcard_aliases() {
         let registry = ToolRegistry::new();
+        let schema = tool_schema("mcp_all_ping", "MCP ping", JsonSchema::new("object"));
+        registry.register(
+            "mcp_all_ping",
+            "mcp-all",
+            schema,
+            Arc::new(EchoHandler),
+            Arc::new(|| true),
+            vec![],
+            false,
+            "MCP ping",
+            "x",
+            None,
+        );
         registry.register_toolset_alias("all", "mcp-all");
         registry.register_toolset_alias("*", "mcp-all");
         registry.register_toolset_alias("docs", "mcp-docs");
