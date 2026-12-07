@@ -1223,8 +1223,9 @@ pub struct HttpSseTransport {
     session_id: Option<String>,
     /// Protocol version agreed with the server.
     protocol_version: Option<&'static str>,
-    /// Read timeout used for SSE and POST responses.
-    sse_read_timeout: Duration,
+    /// Read timeout for SSE and POST responses; never below the tool call
+    /// timeout, so a long call is not cut off by its own HTTP request.
+    pub(crate) sse_read_timeout: Duration,
     /// Connect timeout used for initial SSE handshake.
     connect_timeout: Duration,
     /// The largest message a reply or event may hold.
@@ -1256,7 +1257,8 @@ impl HttpSseTransport {
             legacy_events: SseResponseFinder::default(),
             session_id: None,
             protocol_version: None,
-            sse_read_timeout: mcp_sse_read_timeout(),
+            sse_read_timeout: mcp_sse_read_timeout()
+                .max(crate::client::mcp_call_timeout_duration()),
             connect_timeout: mcp_sse_connect_timeout(),
             max_message_bytes: max_message_bytes_from_env(),
         }
