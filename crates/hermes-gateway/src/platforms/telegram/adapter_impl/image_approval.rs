@@ -66,12 +66,23 @@ impl TelegramAdapter {
         message_thread_id: Option<i64>,
     ) -> Result<Vec<i64>, GatewayError> {
         let approval_id = self.approval_counter.fetch_add(1, Ordering::SeqCst);
+        // Only a tap from this chat may answer the card. An `@username` target has no numeric id
+        // to compare, so its card cannot be answered by a tap (fail closed).
+        let card_chat = Self::split_gateway_chat_thread(chat_id)
+            .0
+            .trim()
+            .parse::<i64>()
+            .ok();
         self.approval_state
             .lock()
             .map_err(|_| GatewayError::Platform("telegram approval state poisoned".to_string()))?
             .insert(
                 approval_id,
-                (request.session_key.clone(), request.request_id.clone()),
+                (
+                    request.session_key.clone(),
+                    request.request_id.clone(),
+                    card_chat,
+                ),
             );
 
         let command = truncate_chars(&request.command, 1800);
@@ -113,18 +124,25 @@ impl TelegramAdapter {
 
     pub async fn handle_approval_callback(
         &self,
-        callback_query_id: &str,
-        callback_data: &str,
+        query: &CallbackQuery,
     ) -> Result<bool, GatewayError> {
-        let Some((choice, approval_id)) = parse_approval_callback(callback_data) else {
+        let callback_query_id = query.id.as_str();
+        let Some((choice, approval_id)) = query.data.as_deref().and_then(parse_approval_callback)
+        else {
             return Ok(false);
         };
-        let card = self
-            .approval_state
-            .lock()
-            .map_err(|_| GatewayError::Platform("telegram approval state poisoned".to_string()))?
-            .remove(&approval_id);
-        let Some((session_key, request_id)) = card else {
+        // Telegram omits the tapped message in DM Topics. Such a tap can only be tied to the
+        // tapper's own direct chat, whose id is their user id; group and channel ids are
+        // negative, so it never matches a card sent there. Approval ids are unique, so a match
+        // is the one pending card for that chat.
+        let tap_chat = query
+            .message
+            .as_ref()
+            .map_or(query.from.id, |msg| msg.chat.id);
+        let card = self.take_approval_card(approval_id, tap_chat)?;
+        // A tap from another chat gets the same answer as a stale card and leaves the
+        // approval pending, so it learns nothing about cards it cannot answer.
+        let Some((session_key, request_id, _)) = card else {
             self.answer_callback_query(callback_query_id, Some("Approval already resolved"), true)
                 .await?;
             return Ok(true);
@@ -140,6 +158,22 @@ impl TelegramAdapter {
         self.answer_callback_query(callback_query_id, Some(answer), false)
             .await?;
         Ok(true)
+    }
+
+    /// Removes and returns the pending card only when it was sent to `tap_chat`.
+    fn take_approval_card(
+        &self,
+        approval_id: u64,
+        tap_chat: i64,
+    ) -> Result<Option<(String, String, Option<i64>)>, GatewayError> {
+        let mut state = self
+            .approval_state
+            .lock()
+            .map_err(|_| GatewayError::Platform("telegram approval state poisoned".to_string()))?;
+        let bound = state
+            .get(&approval_id)
+            .is_some_and(|(_, _, card_chat)| *card_chat == Some(tap_chat));
+        Ok(bound.then(|| state.remove(&approval_id)).flatten())
     }
 
     // -----------------------------------------------------------------------

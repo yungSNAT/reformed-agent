@@ -123,21 +123,19 @@ impl TelegramAdapter {
                             continue;
                         };
 
-                        if let (Some(callback_id), Some(callback_data)) =
-                            (&msg.callback_query_id, &msg.callback_data)
-                        {
-                            if callback_data.starts_with("approval:") {
-                                if let Err(err) = self
-                                    .handle_approval_callback(callback_id, callback_data)
-                                    .await
-                                {
-                                    tracing::warn!(
-                                        "Failed to handle telegram approval callback: {}",
-                                        err
-                                    );
-                                }
-                                continue;
+                        if let Some(query) = update.callback_query.as_ref().filter(|query| {
+                            query
+                                .data
+                                .as_deref()
+                                .is_some_and(|data| data.starts_with("approval:"))
+                        }) {
+                            if let Err(err) = self.handle_approval_callback(query).await {
+                                tracing::warn!(
+                                    "Failed to handle telegram approval callback: {}",
+                                    err
+                                );
                             }
+                            continue;
                         }
 
                         if batch_delay.is_zero() || !telegram_should_batch_text(&msg) {
