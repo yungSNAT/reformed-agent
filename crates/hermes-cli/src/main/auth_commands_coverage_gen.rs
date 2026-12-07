@@ -157,7 +157,7 @@ async fn codex_refresh_sends_nothing_when_its_store_cannot_be_written() {
 
     let result =
         refresh_oauth_store_credential("openai-codex", &cred, &blocker.join("tokens.json")).await;
-    assert!(matches!(result, Err(AgentError::Io(_))), "{result:?}");
+    assert!(matches!(result, Err(AgentError::Io(_))));
     assert!(server.received_requests().await.unwrap().is_empty());
 }
 
