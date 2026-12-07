@@ -330,3 +330,19 @@ fn a_store_saved_with_a_byte_order_mark_loads() {
 
     assert!(store.providers.contains_key("nous"));
 }
+
+#[tokio::test]
+async fn nous_refresh_without_a_rotated_token_keeps_the_old_one_and_saves_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _auth = AuthFile::at(&tmp.path().join("auth.json")).await;
+    let server = portal_answering(json!({ "access_token": "fixture-new-access" })).await;
+    let mut state = nous_state(server.uri());
+
+    refresh_nous_access_token(&mut state, &client())
+        .await
+        .unwrap();
+
+    assert_eq!(state.access_token, "fixture-new-access");
+    assert_eq!(state.refresh_token.as_deref(), Some("fixture-old-refresh"));
+    assert!(!tmp.path().join("auth.json").exists());
+}
