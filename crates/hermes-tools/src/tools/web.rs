@@ -256,10 +256,10 @@ fn withhold_blocklisted_pages(output: String) -> Result<String, ToolError> {
     if !value.is_object() {
         return Ok(output);
     }
-    let policy = crate::website_policy::load_website_blocklist(None).map_err(|e| {
+    let policy = crate::website_policy::load_website_access_policy(None).map_err(|e| {
         ToolError::ExecutionFailed(format!("Blocked: website blocklist could not be read: {e}"))
     })?;
-    if !policy.enabled {
+    if !policy.is_active() {
         return Ok(output);
     }
     let Some(pages) = value.get_mut("results").and_then(Value::as_array_mut) else {
@@ -314,7 +314,7 @@ fn page_urls(page: &Value) -> impl Iterator<Item = &str> + '_ {
 /// one the blocklist refuses.
 fn withheld_page_error(
     page: &Value,
-    policy: &crate::website_policy::WebsiteBlocklistPolicy,
+    policy: &crate::website_policy::WebsiteAccessPolicy,
 ) -> Option<Value> {
     if page_urls(page).next().is_none() {
         return Some(json!({
@@ -333,7 +333,7 @@ fn withheld_page_error(
         }));
     }
     let block = page_urls(page)
-        .find_map(|url| crate::website_policy::check_website_access_with_policy(url, policy))?;
+        .find_map(|url| crate::website_policy::check_website_access_policy(url, policy))?;
     Some(json!({
         "url": block.url,
         "error": format!("Blocked: '{}' matches website blocklist rule '{}'", block.url, block.rule),

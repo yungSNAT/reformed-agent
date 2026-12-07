@@ -393,10 +393,10 @@ fn check_url_fetch_allowed(url: &str) -> Result<(), ToolError> {
     check_website_blocklist(url)
 }
 
-/// Refuses a host on `security.website_blocklist`. Fails closed when the
-/// blocklist cannot be read.
+/// Refuses a URL violating `security.website_policy`, `security.website_blocklist`
+/// or `security.website_allowlist`. Fails closed when the policy cannot be read.
 pub(crate) fn check_website_blocklist(url: &str) -> Result<(), ToolError> {
-    match crate::website_policy::check_website_access(url, None) {
+    match crate::website_policy::check_website_policy(url, None) {
         Ok(None) => Ok(()),
         Ok(Some(block)) => Err(ToolError::ExecutionFailed(format!(
             "Blocked: '{}' matches website blocklist rule '{}'",

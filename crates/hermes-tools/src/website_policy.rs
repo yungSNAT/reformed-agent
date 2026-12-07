@@ -32,7 +32,7 @@ pub struct WebsiteBlockRule {
     pub pattern: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct WebsiteBlocklistPolicy {
     pub enabled: bool,
     pub rules: Vec<WebsiteBlockRule>,
@@ -43,6 +43,27 @@ impl WebsiteBlocklistPolicy {
         json!({
             "enabled": self.enabled,
             "rules": self.rules.iter().map(|rule| json!({"pattern": rule.pattern})).collect::<Vec<_>>(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WebsiteAccessPolicy {
+    pub blocklist: WebsiteBlocklistPolicy,
+    pub allowlist: WebsiteBlocklistPolicy,
+    pub require_https: bool,
+}
+
+impl WebsiteAccessPolicy {
+    pub fn is_active(&self) -> bool {
+        self.require_https || self.blocklist.enabled || self.allowlist.enabled
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "blocklist": self.blocklist.to_json(),
+            "allowlist": self.allowlist.to_json(),
+            "require_https": self.require_https,
         })
     }
 }
@@ -67,6 +88,12 @@ impl WebsiteAccessBlock {
 pub fn load_website_blocklist(
     config_path: Option<&Path>,
 ) -> Result<WebsiteBlocklistPolicy, WebsitePolicyError> {
+    Ok(load_website_access_policy(config_path)?.blocklist)
+}
+
+pub fn load_website_access_policy(
+    config_path: Option<&Path>,
+) -> Result<WebsiteAccessPolicy, WebsitePolicyError> {
     let path = config_path
         .map(Path::to_path_buf)
         .unwrap_or_else(hermes_config::config_path);
@@ -83,7 +110,7 @@ pub fn load_website_blocklist(
         None
     };
     // With the managed scope laid over it, as `load_config` reads it, so a
-    // blocklist the administrator pins applies and the profile cannot lift it.
+    // policy the administrator pins applies and the profile cannot lift it.
     let root = match hermes_config::managed_scope_dir() {
         Some(dir) => {
             // The overlay reads the profile as JSON, so a profile it cannot
@@ -107,49 +134,74 @@ pub fn load_website_blocklist(
         None => user.map(|(_, root)| root),
     };
     let Some(serde_yaml::Value::Mapping(root)) = root else {
-        return Ok(WebsiteBlocklistPolicy {
-            enabled: false,
-            rules: Vec::new(),
-        });
+        return Ok(WebsiteAccessPolicy::default());
     };
 
     let Some(security) = mapping_get(&root, "security") else {
-        return Ok(WebsiteBlocklistPolicy {
-            enabled: false,
-            rules: Vec::new(),
-        });
+        return Ok(WebsiteAccessPolicy::default());
     };
     let serde_yaml::Value::Mapping(security) = security else {
         return Err(WebsitePolicyError::new("security must be a mapping"));
     };
-    let Some(blocklist) = mapping_get(security, "website_blocklist") else {
-        return Ok(WebsiteBlocklistPolicy {
-            enabled: false,
-            rules: Vec::new(),
-        });
+
+    let blocklist = parse_domain_list_section(security, "website_blocklist")?;
+    let allowlist = parse_domain_list_section(security, "website_allowlist")?;
+    let require_https = parse_require_https(security)?;
+
+    Ok(WebsiteAccessPolicy {
+        blocklist,
+        allowlist,
+        require_https,
+    })
+}
+
+fn parse_require_https(security: &serde_yaml::Mapping) -> Result<bool, WebsitePolicyError> {
+    let Some(section) = mapping_get(security, "website_policy") else {
+        return Ok(false);
     };
-    let serde_yaml::Value::Mapping(blocklist) = blocklist else {
+    let serde_yaml::Value::Mapping(section) = section else {
         return Err(WebsitePolicyError::new(
-            "security.website_blocklist must be a mapping",
+            "security.website_policy must be a mapping",
         ));
     };
+    match mapping_get(section, "require_https") {
+        Some(serde_yaml::Value::Bool(value)) => Ok(*value),
+        Some(_) => Err(WebsitePolicyError::new(
+            "security.website_policy.require_https must be a boolean",
+        )),
+        None => Ok(false),
+    }
+}
 
-    let enabled = match mapping_get(blocklist, "enabled") {
+fn parse_domain_list_section(
+    security: &serde_yaml::Mapping,
+    key: &str,
+) -> Result<WebsiteBlocklistPolicy, WebsitePolicyError> {
+    let Some(section) = mapping_get(security, key) else {
+        return Ok(WebsiteBlocklistPolicy::default());
+    };
+    let serde_yaml::Value::Mapping(section) = section else {
+        return Err(WebsitePolicyError::new(format!(
+            "security.{key} must be a mapping"
+        )));
+    };
+
+    let enabled = match mapping_get(section, "enabled") {
         Some(serde_yaml::Value::Bool(value)) => *value,
         Some(_) => {
-            return Err(WebsitePolicyError::new(
-                "security.website_blocklist.enabled must be a boolean",
-            ))
+            return Err(WebsitePolicyError::new(format!(
+                "security.{key}.enabled must be a boolean"
+            )))
         }
         None => false,
     };
 
     let mut rules = Vec::new();
-    if let Some(domains) = mapping_get(blocklist, "domains") {
+    if let Some(domains) = mapping_get(section, "domains") {
         let serde_yaml::Value::Sequence(domains) = domains else {
-            return Err(WebsitePolicyError::new(
-                "security.website_blocklist.domains must be a list",
-            ));
+            return Err(WebsitePolicyError::new(format!(
+                "security.{key}.domains must be a list"
+            )));
         };
         for domain in domains {
             if let Some(rule) = domain.as_str().and_then(normalize_domain_rule) {
@@ -158,11 +210,11 @@ pub fn load_website_blocklist(
         }
     }
 
-    if let Some(shared_files) = mapping_get(blocklist, "shared_files") {
+    if let Some(shared_files) = mapping_get(section, "shared_files") {
         let serde_yaml::Value::Sequence(shared_files) = shared_files else {
-            return Err(WebsitePolicyError::new(
-                "security.website_blocklist.shared_files must be a list",
-            ));
+            return Err(WebsitePolicyError::new(format!(
+                "security.{key}.shared_files must be a list"
+            )));
         };
         for shared in shared_files {
             let Some(path) = shared.as_str().map(PathBuf::from) else {
@@ -178,10 +230,7 @@ pub fn load_website_blocklist(
                     }
                 }
                 Err(err) => {
-                    tracing::warn!(
-                        "Skipping unreadable website blocklist {}: {err}",
-                        path.display()
-                    );
+                    tracing::warn!("Skipping unreadable {key} {}: {err}", path.display());
                 }
             }
         }
@@ -197,6 +246,53 @@ pub fn check_website_access(
 ) -> Result<Option<WebsiteAccessBlock>, WebsitePolicyError> {
     let policy = load_website_blocklist(config_path)?;
     Ok(check_website_access_with_policy(url, &policy))
+}
+
+pub fn check_website_policy(
+    url: &str,
+    config_path: Option<&Path>,
+) -> Result<Option<WebsiteAccessBlock>, WebsitePolicyError> {
+    let policy = load_website_access_policy(config_path)?;
+    Ok(check_website_access_policy(url, &policy))
+}
+
+pub fn check_website_access_policy(
+    url: &str,
+    policy: &WebsiteAccessPolicy,
+) -> Option<WebsiteAccessBlock> {
+    if policy.require_https {
+        let is_https = Url::parse(url)
+            .ok()
+            .is_some_and(|parsed| parsed.scheme().eq_ignore_ascii_case("https"));
+        if !is_https {
+            return Some(WebsiteAccessBlock {
+                url: url.to_string(),
+                host: url_host(url).unwrap_or_default(),
+                rule: "require_https".to_string(),
+            });
+        }
+    }
+    if let Some(block) = check_website_access_with_policy(url, &policy.blocklist) {
+        return Some(block);
+    }
+    if policy.allowlist.enabled {
+        let host = url_host(url);
+        let allowed = host.as_deref().is_some_and(|h| {
+            policy
+                .allowlist
+                .rules
+                .iter()
+                .any(|rule| domain_rule_matches(h, &rule.pattern))
+        });
+        if !allowed {
+            return Some(WebsiteAccessBlock {
+                url: url.to_string(),
+                host: host.unwrap_or_default(),
+                rule: "not_in_allowlist".to_string(),
+            });
+        }
+    }
+    None
 }
 
 pub fn check_website_access_with_policy(
@@ -505,5 +601,82 @@ security:
 
         let _managed = ManagedDir::set(managed.path());
         assert!(load_website_blocklist(Some(&config)).is_err());
+    }
+
+    #[test]
+    fn website_access_policy_enforces_https_allowlist_and_blocklist_precedence() {
+        let _env = test_lock::lock();
+        let tmp = tempfile::tempdir().unwrap();
+        let allow_file = tmp.path().join("allow.txt");
+        std::fs::write(&allow_file, "# allowed\n*.trusted.org\n").unwrap();
+        let config = tmp.path().join("config.yaml");
+        std::fs::write(
+            &config,
+            format!(
+                "security:\n  website_policy:\n    require_https: true\n  website_allowlist:\n    enabled: true\n    domains:\n      - docs.example.com\n    shared_files:\n      - {}\n  website_blocklist:\n    enabled: true\n    domains:\n      - bad.trusted.org\n",
+                allow_file.display()
+            ),
+        )
+        .unwrap();
+
+        let policy = load_website_access_policy(Some(&config)).unwrap();
+        assert!(policy.is_active());
+        assert_eq!(policy.to_json()["require_https"], json!(true));
+        assert!(
+            check_website_policy("https://docs.example.com/guide", Some(&config))
+                .unwrap()
+                .is_none()
+        );
+        assert!(check_website_access_policy("https://api.trusted.org/v1", &policy).is_none());
+
+        let http_block =
+            check_website_access_policy("http://docs.example.com/guide", &policy).unwrap();
+        assert_eq!(http_block.rule, "require_https");
+
+        let denied_override =
+            check_website_access_policy("https://bad.trusted.org/x", &policy).unwrap();
+        assert_eq!(denied_override.rule, "bad.trusted.org");
+
+        let unlisted = check_website_access_policy("https://other.example.net/x", &policy).unwrap();
+        assert_eq!(unlisted.rule, "not_in_allowlist");
+
+        let invalid_url = check_website_access_policy("not a url", &policy).unwrap();
+        assert_eq!(invalid_url.rule, "require_https");
+    }
+
+    #[test]
+    fn website_access_policy_rejects_invalid_website_policy_and_empty_allowlist_fails_closed() {
+        let _env = test_lock::lock();
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config.yaml");
+        for bad in [
+            "security:\n  website_policy: bad\n",
+            "security:\n  website_policy:\n    require_https: yes_str\n",
+            "security:\n  website_allowlist: bad\n",
+        ] {
+            std::fs::write(&config, bad).unwrap();
+            assert!(load_website_access_policy(Some(&config)).is_err());
+        }
+
+        std::fs::write(
+            &config,
+            "security:\n  website_policy: {}\n  website_allowlist:\n    enabled: true\n    domains: []\n",
+        )
+        .unwrap();
+        let policy = load_website_access_policy(Some(&config)).unwrap();
+        assert!(!policy.require_https);
+        assert!(policy.is_active());
+        assert_eq!(
+            check_website_access_policy("https://example.com/", &policy)
+                .unwrap()
+                .rule,
+            "not_in_allowlist"
+        );
+        assert_eq!(
+            check_website_access_policy("not a url", &policy)
+                .unwrap()
+                .rule,
+            "not_in_allowlist"
+        );
     }
 }
