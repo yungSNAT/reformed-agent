@@ -102,10 +102,10 @@ mod windows {
             let mut resumed = false;
             while has {
                 if entry.th32OwnerProcessID == pid {
-                    // SAFETY: `entry.th32ThreadID` is an OS thread ID owned by `pid`.
+                    let tid = entry.th32ThreadID;
+                    // SAFETY: `tid` is an OS thread ID owned by `pid`.
                     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-                    let thread =
-                        unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
+                    let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, tid) };
                     check(!thread.is_null())?;
                     // SAFETY: `thread` is a live handle with `THREAD_SUSPEND_RESUME` rights; closed once below.
                     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
