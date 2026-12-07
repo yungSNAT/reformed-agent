@@ -80,7 +80,10 @@ impl McpServerEntry {
         let args = command.split_off(command_words.len());
         Self {
             name: redact_display(&self.name),
-            command: self.command.as_ref().map(|_| command.join(" ")),
+            command: self
+                .command
+                .as_deref()
+                .map(|original| replace_words(original, &command)),
             args,
             env: self
                 .env
@@ -108,6 +111,26 @@ impl McpServerEntry {
             parts.join(" ")
         }
     }
+}
+
+/// `original` with each whitespace-separated word replaced by the next of
+/// `shown`, so the spacing around and inside quoted arguments stays.
+fn replace_words(original: &str, shown: &[String]) -> String {
+    let mut out = String::with_capacity(original.len());
+    let mut rest = original;
+    for word in shown {
+        let start = rest
+            .find(|c: char| !c.is_whitespace())
+            .unwrap_or(rest.len());
+        let len = rest[start..]
+            .find(char::is_whitespace)
+            .unwrap_or(rest.len() - start);
+        out.push_str(&rest[..start]);
+        out.push_str(word);
+        rest = &rest[start + len..];
+    }
+    out.push_str(rest);
+    out
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -372,6 +395,26 @@ mod tests {
         assert_eq!(
             cmd,
             "env MCP_TOKEN=*** ./server https://api.example.com/mcp?token=***"
+        );
+    }
+
+    #[test]
+    fn redacted_keeps_the_spacing_of_the_command() {
+        let cfg = parse_mcp_config_json(
+            r#"{
+              "plain": {"command": "python -c 'print(\"two  words\")'"},
+              "secret": {"command": "env   MCP_TOKEN=canary  ./server"}
+            }"#,
+        )
+        .expect("valid config");
+        let command = |name: &str| cfg.get(name).expect("entry").redacted().command;
+        assert_eq!(
+            command("plain").as_deref(),
+            Some(r#"python -c 'print("two  words")'"#)
+        );
+        assert_eq!(
+            command("secret").as_deref(),
+            Some("env   MCP_TOKEN=***  ./server")
         );
     }
 
