@@ -92,14 +92,60 @@ fn save_auth_store(path: &Path, store: &AuthStore) -> Result<(), AgentError> {
     write_owner_only_atomic(path, &raw)
 }
 
+/// Takes the exclusive lock `hermes-auth`'s token store uses: `<resolved store>.lock`, beside a
+/// linked store's target. Released when the returned file drops.
+fn lock_auth_store(path: &Path) -> Result<std::fs::File, AgentError> {
+    let refused = |e: std::io::Error| {
+        AgentError::Io(format!(
+            "cannot lock the auth store {}: {e}",
+            path.display()
+        ))
+    };
+    let mut lock_path = hermes_config::resolve_credential_link_target(path)
+        .map_err(refused)?
+        .into_os_string();
+    lock_path.push(".lock");
+    let lock_path = PathBuf::from(lock_path);
+    lock_path
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&lock_path)
+        })
+        .and_then(|file| file.lock().map(|()| file))
+        .map_err(refused)
+}
+
+/// Loads the store at `path`, applies `change` and saves it when `change` returns true, all
+/// under the store lock, so concurrent saves keep each other's updates. Returns whether it
+/// saved. Never call it around a network request: other saves wait on the lock.
+fn update_auth_store(
+    path: &Path,
+    change: impl FnOnce(&mut AuthStore) -> bool,
+) -> Result<bool, AgentError> {
+    let _lock = lock_auth_store(path)?;
+    let mut store = load_auth_store(path)?;
+    if !change(&mut store) {
+        return Ok(false);
+    }
+    store.updated_at = Some(hermes_core::time::now_rfc3339());
+    save_auth_store(path, &store)?;
+    Ok(true)
+}
+
 pub fn save_provider_auth_state(provider: &str, state: Value) -> Result<PathBuf, AgentError> {
     let provider = provider.trim().to_ascii_lowercase();
     let path = auth_json_path();
-    let mut store = load_auth_store(&path)?;
-    store.providers.insert(provider.clone(), state);
-    store.active_provider = Some(provider);
-    store.updated_at = Some(hermes_core::time::now_rfc3339());
-    save_auth_store(&path, &store)?;
+    update_auth_store(&path, |store| {
+        store.providers.insert(provider.clone(), state);
+        store.active_provider = Some(provider);
+        true
+    })?;
     Ok(path)
 }
 
@@ -127,17 +173,12 @@ pub fn read_provider_auth_state(provider: &str) -> Result<Option<Value>, AgentEr
 
 pub fn clear_provider_auth_state(provider: &str) -> Result<bool, AgentError> {
     let provider = provider.trim().to_ascii_lowercase();
-    let path = auth_json_path();
-    let mut store = load_auth_store(&path)?;
-    let removed = store.providers.remove(&provider).is_some();
-    if store.active_provider.as_deref() == Some(provider.as_str()) {
-        store.active_provider = None;
-    }
-    if removed {
-        store.updated_at = Some(hermes_core::time::now_rfc3339());
-        save_auth_store(&path, &store)?;
-    }
-    Ok(removed)
+    update_auth_store(&auth_json_path(), |store| {
+        if store.active_provider.as_deref() == Some(provider.as_str()) {
+            store.active_provider = None;
+        }
+        store.providers.remove(&provider).is_some()
+    })
 }
 
 pub fn save_nous_auth_state(state: &NousAuthState) -> Result<PathBuf, AgentError> {

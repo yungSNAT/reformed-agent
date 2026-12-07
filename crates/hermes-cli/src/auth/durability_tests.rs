@@ -249,3 +249,84 @@ async fn nous_refresh_saves_the_rotated_token_before_a_mistyped_field_fails() {
         Some("fixture-rotated-refresh")
     );
 }
+
+fn add_provider(path: &Path, name: &str) -> Result<bool, AgentError> {
+    update_auth_store(path, |store| {
+        store
+            .providers
+            .insert(name.to_string(), json!({"name": name}));
+        true
+    })
+}
+
+// A save that read the store before another process's save would write over that save.
+#[test]
+fn a_store_update_waits_for_the_lock_and_keeps_the_holders_save() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("auth.json");
+    add_provider(&path, "first").unwrap();
+    let held = std::fs::File::open(tmp.path().join("auth.json.lock")).unwrap();
+    held.lock().unwrap();
+
+    let (done, finished) = std::sync::mpsc::channel();
+    let waiting = {
+        let path = path.clone();
+        std::thread::spawn(move || {
+            let saved = add_provider(&path, "second");
+            done.send(()).unwrap();
+            saved
+        })
+    };
+    assert_eq!(
+        finished.recv_timeout(Duration::from_millis(300)),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout),
+        "the update did not wait for the lock"
+    );
+    let mut store = load_auth_store(&path).unwrap();
+    store.providers.insert("holder".to_string(), json!({}));
+    save_auth_store(&path, &store).unwrap();
+    drop(held);
+
+    finished.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(waiting.join().unwrap().unwrap());
+    let providers = load_auth_store(&path).unwrap().providers;
+    for name in ["first", "holder", "second"] {
+        assert!(providers.contains_key(name), "{name} was lost");
+    }
+}
+
+#[test]
+fn a_store_update_refuses_a_store_it_cannot_lock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let blocker = tmp.path().join("not-a-directory");
+    std::fs::write(&blocker, "").unwrap();
+
+    let err = add_provider(&blocker.join("auth.json"), "first").unwrap_err();
+
+    assert!(
+        matches!(&err, AgentError::Io(message) if message.contains("cannot lock the auth store")),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn an_update_that_changes_nothing_does_not_save() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("auth.json");
+
+    assert!(!update_auth_store(&path, |_| false).unwrap());
+
+    assert!(!path.exists());
+}
+
+// Editors such as Notepad can save a byte order mark.
+#[test]
+fn a_store_saved_with_a_byte_order_mark_loads() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("auth.json");
+    std::fs::write(&path, "\u{feff}{\"providers\": {\"nous\": {}}}").unwrap();
+
+    let store = load_auth_store(&path).unwrap();
+
+    assert!(store.providers.contains_key("nous"));
+}
