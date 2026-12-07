@@ -290,6 +290,8 @@ mod tests {
             "curl -s \\\n  host $HOST\n",
             "printf \"%s\\n\" x \\\n  host \"$name\"\n",
             "echo a\\ b \\\n  host $v\n",
+            // `&>` redirects; it does not end the command.
+            "echo x &>/dev/null \\\n  host $v\n",
         ] {
             assert!(dns_exfil_lines(script).is_empty(), "{script}");
         }
