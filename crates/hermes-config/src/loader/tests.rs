@@ -1113,6 +1113,52 @@ fn write_no_follow_refuses_a_file_recreated_after_the_read() {
 }
 
 #[test]
+fn remove_no_follow_removes_only_the_file_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("notes.txt");
+    std::fs::write(&path, "before").unwrap();
+    let names = || std::fs::read_dir(dir.path()).unwrap().count();
+
+    // A file swapped in after the read is put back, not removed.
+    let read = read_regular_file_no_follow(&path).unwrap();
+    std::fs::write(dir.path().join("swap"), "swapped").unwrap();
+    std::fs::rename(dir.path().join("swap"), &path).unwrap();
+    let err = remove_file_no_follow(&path, read).unwrap_err().to_string();
+    assert!(err.contains("changed concurrently"), "{err}");
+    assert!(!err.contains("it is now at"), "{err}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "swapped");
+    assert_eq!(names(), 1);
+
+    // One that cannot be linked back, as a folder, stays under its private name.
+    let read = read_regular_file_no_follow(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let err = remove_file_no_follow(&path, read).unwrap_err().to_string();
+    assert!(err.contains("it is now at"), "{err}");
+    let aside = std::fs::read_dir(dir.path())
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    assert!(aside.file_type().unwrap().is_dir());
+    assert!(err.contains(aside.path().to_str().unwrap()), "{err}");
+    std::fs::rename(aside.path(), &path).unwrap();
+    std::fs::remove_dir(&path).unwrap();
+
+    std::fs::write(&path, "read").unwrap();
+    let read = read_regular_file_no_follow(&path).unwrap();
+    remove_file_no_follow(&path, read).unwrap();
+    assert_eq!(names(), 0);
+    std::fs::write(&path, "gone").unwrap();
+    let read = read_regular_file_no_follow(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert!(
+        remove_file_no_follow(&path, read).is_err(),
+        "nothing to remove"
+    );
+}
+
+#[test]
 fn no_follow_read_and_write_refuse_a_directory() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();

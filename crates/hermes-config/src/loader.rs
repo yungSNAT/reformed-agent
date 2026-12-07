@@ -166,6 +166,31 @@ pub fn atomic_write_bytes_no_follow(
     )
 }
 
+/// Remove the file `read` opened, and no other. The entry at `path` is first
+/// renamed to a private name beside it, so a file swapped in after the read is
+/// caught there rather than removed: it is put back without replacing anything
+/// written to `path` since or, where that fails, left under the private name
+/// the error gives.
+pub fn remove_file_no_follow(path: &Path, read: NoFollowRead) -> Result<(), ConfigError> {
+    let aside = atomic_temp_path(path)?;
+    std::fs::rename(path, &aside).map_err(io_to_config_error)?;
+    // As for a write, the held file must still carry the ID too (FAT).
+    let same = crate::file_identity::file_identity_no_follow(&aside) == Some(read.identity)
+        && crate::file_identity_from_file(&read.open) == Some(read.identity);
+    drop(read.open);
+    if same {
+        return std::fs::remove_file(&aside).map_err(io_to_config_error);
+    }
+    let kept = match std::fs::hard_link(&aside, path).and_then(|()| std::fs::remove_file(&aside)) {
+        Ok(()) => String::new(),
+        Err(err) => format!("; it is now at {} ({err})", aside.display()),
+    };
+    Err(ConfigError::ParseError(format!(
+        "target file changed concurrently at {}; not removing it{kept}",
+        path.display()
+    )))
+}
+
 /// A regular file read by [`read_regular_file_no_follow`].
 ///
 /// It keeps the file open until the write's last check: a filesystem may give
