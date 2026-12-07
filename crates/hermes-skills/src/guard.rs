@@ -116,17 +116,22 @@ static BLOCKED_URL_PATTERNS: &[&str] = &[
 // Compiled regex cache
 // ---------------------------------------------------------------------------
 
+/// Compile a built-in pattern; a bad one must fail tests, not drop a rule silently.
+fn compile_static(pattern: &str) -> Regex {
+    Regex::new(pattern).expect("built-in skill-guard pattern compiles")
+}
+
 static COMPILED_DANGEROUS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
     DANGEROUS_PATTERNS
         .iter()
-        .filter_map(|p| Regex::new(p.regex).ok().map(|r| (r, p.reason)))
+        .map(|p| (compile_static(p.regex), p.reason))
         .collect()
 });
 
 static COMPILED_BLOCKED_URLS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     BLOCKED_URL_PATTERNS
         .iter()
-        .filter_map(|p| Regex::new(p).ok())
+        .map(|p| compile_static(p))
         .collect()
 });
 
@@ -137,7 +142,7 @@ static COMPILED_RELAXED_RM_COMMANDS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         r"(?im)\brm\s+-[A-Za-z]*[rf][A-Za-z]*[^\n]*",
     ]
     .iter()
-    .filter_map(|p| Regex::new(p).ok())
+    .map(|p| compile_static(p))
     .collect()
 });
 
@@ -310,6 +315,8 @@ pub fn content_hash(content: impl AsRef<[u8]>) -> String {
     out
 }
 
+mod exfil;
+
 type ScanPattern = (
     Regex,
     &'static str,
@@ -371,10 +378,8 @@ static SCAN_PATTERNS: LazyLock<Vec<ScanPattern>> = LazyLock::new(|| {
         ),
     ]
     .iter()
-    .filter_map(|(regex, id, severity, category, detail)| {
-        Regex::new(regex)
-            .ok()
-            .map(|compiled| (compiled, *id, *severity, *category, *detail))
+    .map(|(regex, id, severity, category, detail)| {
+        (compile_static(regex), *id, *severity, *category, *detail)
     })
     .collect()
 });
@@ -481,6 +486,7 @@ pub fn scan_skill_file(path: &Path, root: &Path) -> Vec<SkillScanFinding> {
             }
         }
     }
+    findings.extend(exfil::scan(&text, path, &rel));
 
     findings
 }
@@ -1398,5 +1404,36 @@ mod tests {
         assert!(first.starts_with("sha256:"));
         assert_eq!(first, second);
         assert_ne!(first, other);
+    }
+
+    #[test]
+    fn scan_file_reports_upstream_exfiltration_rules() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("SKILL.md");
+        fs::write(&path, "# Skill\nprintenv\n").unwrap();
+
+        let findings = scan_skill_file(&path, dir.path());
+        assert_eq!(
+            findings,
+            [finding(
+                "dump_all_env",
+                "high",
+                "exfiltration",
+                "SKILL.md",
+                2,
+                "printenv",
+                "dumps all environment variables",
+            )]
+        );
+    }
+
+    /// Forcing each list panics if any built-in pattern fails to compile.
+    #[test]
+    fn built_in_patterns_all_compile() {
+        LazyLock::force(&COMPILED_DANGEROUS);
+        LazyLock::force(&COMPILED_BLOCKED_URLS);
+        LazyLock::force(&COMPILED_RELAXED_RM_COMMANDS);
+        LazyLock::force(&SCAN_PATTERNS);
+        exfil::force_patterns();
     }
 }
