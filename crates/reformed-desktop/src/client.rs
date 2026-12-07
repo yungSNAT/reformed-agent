@@ -305,4 +305,20 @@ mod tests {
         assert_eq!(gone().poll(), Some(Err(Error::Closed)));
         assert_eq!(gone().wait(), Err(Error::Closed));
     }
+
+    /// Blocking `Events::recv` reports channel closure once, then returns `None` on every call.
+    #[test]
+    fn recv_reports_channel_end_once_then_returns_none() {
+        let (client, mut events) = Client::new(|| {});
+        drop(client);
+        assert_eq!(
+            events.recv(),
+            Some(Event::Disconnected {
+                run: 0,
+                error: Error::Closed,
+            })
+        );
+        assert_eq!(events.recv(), None);
+        assert_eq!(events.recv(), None);
+    }
 }
