@@ -1148,7 +1148,9 @@ mod tests {
     use super::*;
     use hermes_core::{AgentError, CommandOutput};
 
-    struct MockBackend;
+    /// Counts its writes.
+    #[derive(Default)]
+    struct MockBackend(std::sync::atomic::AtomicUsize);
     #[async_trait]
     impl TerminalBackend for MockBackend {
         async fn execute_command(
@@ -1174,6 +1176,7 @@ mod tests {
             Ok(format!("contents of {}", path))
         }
         async fn write_file(&self, _path: &str, _content: &str) -> Result<(), AgentError> {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(())
         }
         async fn file_exists(&self, _path: &str) -> Result<bool, AgentError> {
@@ -1183,7 +1186,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_read_file_handler() {
-        let handler = ReadFileHandler::new(Arc::new(MockBackend));
+        let handler = ReadFileHandler::new(Arc::new(MockBackend::default()));
         let result = handler
             .execute(json!({"path": "/tmp/test.txt"}))
             .await
@@ -1193,7 +1196,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_write_file_handler() {
-        let handler = WriteFileHandler::new(Arc::new(MockBackend));
+        let handler = WriteFileHandler::new(Arc::new(MockBackend::default()));
         let result = handler
             .execute(json!({"path": "/tmp/test.txt", "content": "hello"}))
             .await
@@ -1203,14 +1206,14 @@ mod tests {
 
     #[tokio::test]
     async fn test_read_file_schema() {
-        let handler = ReadFileHandler::new(Arc::new(MockBackend));
+        let handler = ReadFileHandler::new(Arc::new(MockBackend::default()));
         let schema = handler.schema();
         assert_eq!(schema.name, "read_file");
     }
 
     #[tokio::test]
     async fn test_write_file_schema() {
-        let handler = WriteFileHandler::new(Arc::new(MockBackend));
+        let handler = WriteFileHandler::new(Arc::new(MockBackend::default()));
         let schema = handler.schema();
         assert_eq!(schema.name, "write_file");
     }
@@ -1322,7 +1325,7 @@ mod tests {
 
     #[tokio::test]
     async fn read_file_handler_rejects_device_paths_before_backend_io() {
-        let handler = ReadFileHandler::new(Arc::new(MockBackend));
+        let handler = ReadFileHandler::new(Arc::new(MockBackend::default()));
         let err = handler
             .execute(json!({"path": "/dev/zero"}))
             .await
@@ -1394,7 +1397,7 @@ mod tests {
 
     #[tokio::test]
     async fn write_file_handler_rejects_internal_read_status_text() {
-        let handler = WriteFileHandler::new(Arc::new(MockBackend));
+        let handler = WriteFileHandler::new(Arc::new(MockBackend::default()));
         let err = handler
             .execute(json!({"path": "/tmp/out.txt", "content": READ_DEDUP_STATUS_MESSAGE}))
             .await
@@ -1485,7 +1488,7 @@ mod tests {
             None => std::env::remove_var("TERMINAL_ENV"),
         }
         let backend: Arc<dyn TerminalBackend> = match terminal {
-            None => Arc::new(MockBackend),
+            None => Arc::new(MockBackend::default()),
             Some(_) => Arc::new(DiskBackend),
         };
         let result = tokio::runtime::Builder::new_current_thread()
@@ -1692,7 +1695,8 @@ mod tests {
     #[test]
     fn read_file_schema_offers_tail_reads_and_listings() {
         let schema =
-            serde_json::to_string(&ReadFileHandler::new(Arc::new(MockBackend)).schema()).unwrap();
+            serde_json::to_string(&ReadFileHandler::new(Arc::new(MockBackend::default())).schema())
+                .unwrap();
         assert!(
             schema.contains("negative reads the last N lines"),
             "{schema}"
@@ -1891,7 +1895,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn write_and_patch_refuse_pseudo_filesystem_paths_before_backend_io() {
-        let write = WriteFileHandler::new(Arc::new(MockBackend));
+        let writer = Arc::new(MockBackend::default());
+        let write = WriteFileHandler::new(writer.clone());
         let backend = Arc::new(CountingPatch::default());
         let patch = PatchHandler::new(backend.clone());
         let rt = tokio::runtime::Runtime::new().unwrap();
@@ -1914,6 +1919,8 @@ mod tests {
             );
         });
         assert_eq!(backend.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+        // The /dev/shm write alone reached the backend.
+        assert_eq!(writer.0.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     /// A patch that read the file before a parallel write must not put the
