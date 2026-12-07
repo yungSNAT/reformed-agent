@@ -250,24 +250,36 @@ impl ToolHandler for WebExtractHandler {
 /// then recomputed. Output without `results` is a single page (Firecrawl, the
 /// built-in extractor) and is judged the same way as a whole.
 fn withhold_blocklisted_pages(output: String) -> Result<String, ToolError> {
-    let Ok(mut value) = serde_json::from_str::<Value>(&output) else {
-        return Ok(output);
-    };
-    if !value.is_object() {
-        return Ok(output);
-    }
     let policy = crate::website_policy::load_website_access_policy(None).map_err(|e| {
         ToolError::ExecutionFailed(format!("Blocked: website blocklist could not be read: {e}"))
     })?;
     if !policy.is_active() {
         return Ok(output);
     }
-    let Some(pages) = value.get_mut("results").and_then(Value::as_array_mut) else {
+    let Ok(mut value) = serde_json::from_str::<Value>(&output) else {
+        return to_json(&json!({
+            "error": "Withheld: response could not be inspected against the website blocklist",
+        }));
+    };
+    if !value.is_object() {
+        return to_json(&json!({
+            "error": "Withheld: response could not be inspected against the website blocklist",
+        }));
+    }
+    let has_nonempty_results = value
+        .get("results")
+        .and_then(Value::as_array)
+        .is_some_and(|pages| !pages.is_empty());
+    if !has_nonempty_results {
         return match withheld_page_error(&value, &policy) {
             Some(error) => to_json(&error),
             None => Ok(output),
         };
-    };
+    }
+    let pages = value
+        .get_mut("results")
+        .and_then(Value::as_array_mut)
+        .expect("checked to be a non-empty array");
     let mut kept = Vec::with_capacity(pages.len());
     let mut withheld = false;
     for page in pages.iter_mut() {
@@ -322,10 +334,11 @@ fn withheld_page_error(
         }));
     }
     if let Some(url) = page_urls(page).find(|url| {
-        url::Url::parse(url)
-            .ok()
-            .and_then(|parsed| parsed.host_str().map(str::is_empty))
-            .unwrap_or(true)
+        super::url_safety::authority_ambiguity(url, true).is_some()
+            || url::Url::parse(url)
+                .ok()
+                .and_then(|parsed| parsed.host_str().map(str::is_empty))
+                .unwrap_or(true)
     }) {
         return Some(json!({
             "url": url,
@@ -709,5 +722,54 @@ mod tests {
         let handler = WebSearchHandler::new(Box::new(MockSearchBackend));
         let result = handler.execute(json!({})).await;
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn withhold_blocklisted_pages_fails_closed_on_ambiguous_empty_results_and_non_json() {
+        let _lock = hermes_config::managed_gateway::test_lock::lock();
+        let tmp = tempfile::tempdir().unwrap();
+        let prev = std::env::var_os("HERMES_HOME");
+        std::env::set_var("HERMES_HOME", tmp.path());
+
+        // Inactive policy passes non-JSON through unchanged.
+        assert_eq!(
+            withhold_blocklisted_pages("plain text".into()).unwrap(),
+            "plain text"
+        );
+
+        std::fs::write(
+            tmp.path().join("config.yaml"),
+            "security:\n  website_policy:\n    require_https: true\n  website_allowlist:\n    enabled: true\n    domains:\n      - allowed.example\n",
+        )
+        .unwrap();
+
+        // Non-JSON and non-object JSON fail closed when a policy is active.
+        let non_json = withhold_blocklisted_pages("plain text".into()).unwrap();
+        assert!(non_json.contains("Withheld:"), "{non_json}");
+        let non_obj = withhold_blocklisted_pages("[]".into()).unwrap();
+        assert!(non_obj.contains("Withheld:"), "{non_obj}");
+
+        // Empty results array falls through to top-level URL validation.
+        let empty_results = withhold_blocklisted_pages(
+            r#"{"content":"secret","metadata":{"url":"https://evil.example/x"},"results":[]}"#
+                .into(),
+        )
+        .unwrap();
+        assert!(empty_results.contains("Blocked:"), "{empty_results}");
+        assert!(!empty_results.contains("secret"), "{empty_results}");
+
+        // Backslash authority differential is withheld.
+        let ambiguous = withhold_blocklisted_pages(
+            r#"{"results":[{"url":"https://allowed.example\\@evil.example/path","content":"secret"}]}"#
+                .into(),
+        )
+        .unwrap();
+        assert!(ambiguous.contains("Withheld:"), "{ambiguous}");
+        assert!(!ambiguous.contains("secret"), "{ambiguous}");
+
+        match prev {
+            Some(v) => std::env::set_var("HERMES_HOME", v),
+            None => std::env::remove_var("HERMES_HOME"),
+        }
     }
 }

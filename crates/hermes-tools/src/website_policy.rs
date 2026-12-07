@@ -88,12 +88,33 @@ impl WebsiteAccessBlock {
 pub fn load_website_blocklist(
     config_path: Option<&Path>,
 ) -> Result<WebsiteBlocklistPolicy, WebsitePolicyError> {
-    Ok(load_website_access_policy(config_path)?.blocklist)
+    let Some(security) = load_security_mapping(config_path)? else {
+        return Ok(WebsiteBlocklistPolicy::default());
+    };
+    parse_domain_list_section(&security, "website_blocklist")
 }
 
 pub fn load_website_access_policy(
     config_path: Option<&Path>,
 ) -> Result<WebsiteAccessPolicy, WebsitePolicyError> {
+    let Some(security) = load_security_mapping(config_path)? else {
+        return Ok(WebsiteAccessPolicy::default());
+    };
+
+    let blocklist = parse_domain_list_section(&security, "website_blocklist")?;
+    let allowlist = parse_domain_list_section(&security, "website_allowlist")?;
+    let require_https = parse_require_https(&security)?;
+
+    Ok(WebsiteAccessPolicy {
+        blocklist,
+        allowlist,
+        require_https,
+    })
+}
+
+fn load_security_mapping(
+    config_path: Option<&Path>,
+) -> Result<Option<serde_yaml::Mapping>, WebsitePolicyError> {
     let path = config_path
         .map(Path::to_path_buf)
         .unwrap_or_else(hermes_config::config_path);
@@ -134,25 +155,16 @@ pub fn load_website_access_policy(
         None => user.map(|(_, root)| root),
     };
     let Some(serde_yaml::Value::Mapping(root)) = root else {
-        return Ok(WebsiteAccessPolicy::default());
+        return Ok(None);
     };
 
     let Some(security) = mapping_get(&root, "security") else {
-        return Ok(WebsiteAccessPolicy::default());
+        return Ok(None);
     };
     let serde_yaml::Value::Mapping(security) = security else {
         return Err(WebsitePolicyError::new("security must be a mapping"));
     };
-
-    let blocklist = parse_domain_list_section(security, "website_blocklist")?;
-    let allowlist = parse_domain_list_section(security, "website_allowlist")?;
-    let require_https = parse_require_https(security)?;
-
-    Ok(WebsiteAccessPolicy {
-        blocklist,
-        allowlist,
-        require_https,
-    })
+    Ok(Some(security.clone()))
 }
 
 fn parse_require_https(security: &serde_yaml::Mapping) -> Result<bool, WebsitePolicyError> {
@@ -324,7 +336,13 @@ fn normalize_domain_rule(input: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let host = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+    let host = if trimmed
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+        || trimmed
+            .get(..8)
+            .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+    {
         Url::parse(trimmed)
             .ok()
             .and_then(|url| url.host_str().map(ToString::to_string))?
@@ -609,15 +627,20 @@ security:
         let tmp = tempfile::tempdir().unwrap();
         let allow_file = tmp.path().join("allow.txt");
         std::fs::write(&allow_file, "# allowed\n*.trusted.org\n").unwrap();
+        let missing_file = tmp.path().join("missing-allow.txt");
         let config = tmp.path().join("config.yaml");
         std::fs::write(
             &config,
             format!(
-                "security:\n  website_policy:\n    require_https: true\n  website_allowlist:\n    enabled: true\n    domains:\n      - docs.example.com\n    shared_files:\n      - {}\n  website_blocklist:\n    enabled: true\n    domains:\n      - bad.trusted.org\n",
-                allow_file.display()
+                "security:\n  website_policy:\n    require_https: true\n  website_allowlist:\n    enabled: true\n    domains:\n      - HTTPS://docs.example.com/path\n    shared_files:\n      - {}\n      - {}\n  website_blocklist:\n    enabled: true\n    domains:\n      - bad.trusted.org\n",
+                allow_file.display(),
+                missing_file.display()
             ),
         )
         .unwrap();
+
+        let absent = load_website_access_policy(Some(&tmp.path().join("absent.yaml"))).unwrap();
+        assert!(!absent.is_active());
 
         let policy = load_website_access_policy(Some(&config)).unwrap();
         assert!(policy.is_active());
@@ -674,6 +697,69 @@ security:
         );
         assert_eq!(
             check_website_access_policy("not a url", &policy)
+                .unwrap()
+                .rule,
+            "not_in_allowlist"
+        );
+    }
+
+    #[test]
+    fn legacy_blocklist_loader_ignores_invalid_new_policy_sections() {
+        let _env = test_lock::lock();
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("config.yaml");
+        std::fs::write(
+            &config,
+            "security:\n  website_blocklist:\n    enabled: true\n    domains:\n      - blocked.example\n  website_allowlist: invalid\n  website_policy: bad\n",
+        )
+        .unwrap();
+        let blocklist = load_website_blocklist(Some(&config)).unwrap();
+        assert!(blocklist.enabled);
+        assert!(
+            check_website_access("https://blocked.example/x", Some(&config))
+                .unwrap()
+                .is_some()
+        );
+        assert!(load_website_access_policy(Some(&config)).is_err());
+    }
+
+    #[test]
+    fn managed_scope_pins_require_https_and_allowlist_over_profile() {
+        let _env = test_lock::lock();
+        let tmp = tempfile::tempdir().unwrap();
+        let managed = tmp.path().join("managed");
+        std::fs::create_dir_all(&managed).unwrap();
+        let shared = managed.join("allow.txt");
+        std::fs::write(&shared, "*.managed.example\n").unwrap();
+        std::fs::write(
+            managed.join("config.yaml"),
+            format!(
+                "security:\n  website_policy:\n    require_https: true\n  website_allowlist:\n    enabled: true\n    domains:\n      - pinned.example\n    shared_files:\n      - {}\n",
+                shared.display()
+            ),
+        )
+        .unwrap();
+        let profile = tmp.path().join("profile.yaml");
+        std::fs::write(
+            &profile,
+            "security:\n  website_policy:\n    require_https: false\n  website_allowlist:\n    enabled: false\n    domains:\n      - other.example\n",
+        )
+        .unwrap();
+
+        let _managed = ManagedDir::set(&managed);
+        let policy = load_website_access_policy(Some(&profile)).unwrap();
+        assert!(policy.require_https);
+        assert!(policy.allowlist.enabled);
+        assert!(check_website_access_policy("https://pinned.example/", &policy).is_none());
+        assert!(check_website_access_policy("https://sub.managed.example/", &policy).is_none());
+        assert_eq!(
+            check_website_access_policy("http://pinned.example/", &policy)
+                .unwrap()
+                .rule,
+            "require_https"
+        );
+        assert_eq!(
+            check_website_access_policy("https://other.example/", &policy)
                 .unwrap()
                 .rule,
             "not_in_allowlist"
