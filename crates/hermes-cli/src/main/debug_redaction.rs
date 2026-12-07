@@ -184,7 +184,7 @@ mod tests {
     fn redacted_without(input: &str, secrets: &[&str]) -> String {
         let out = redact_debug_report(input);
         for secret in secrets {
-            assert!(!out.contains(secret), "{secret} leaked: {out}");
+            assert!(!out.contains(secret), "a secret leaked: {out}");
         }
         out
     }
@@ -222,7 +222,7 @@ mod tests {
     fn redacts_url_params_userinfo_and_secret_config_keys() {
         let text = [
             "GET https://api.example.test/items?pageToken=pageTokenQzx&page=2&api_key_value=keyValueQzx",
-            "clone https://deploy:userinfoPassQzx@git.example.test/repo",
+            "clone https://deploy:userinfoPassQzx@git.example.com/repo",
             "open https://ci.example.test/x%3Fflag then %3FapiKey=encodedRawEqQzx",
             "model.max_tokens: 4096",
             "{'api_key': 'opaqueBoundaryKeyABC123456789'}",
@@ -242,7 +242,7 @@ mod tests {
             ],
         );
         assert!(out.contains("page=2"));
-        assert!(out.contains("//***:***@git.example.test/repo"));
+        assert!(out.contains("//***:***@git.example.com/repo"));
         assert!(out.contains("x%3Fflag then"));
         assert!(out.contains("model.max_tokens: 4096"));
         assert!(out.contains("{'api_key': '[REDACTED]'}"));

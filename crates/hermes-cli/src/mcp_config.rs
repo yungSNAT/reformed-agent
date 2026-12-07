@@ -274,7 +274,7 @@ pub fn load_mcp_config_if_exists(path: &Path) -> Result<Option<McpConfig>, Agent
 
 #[cfg(test)]
 mod tests {
-    use super::{load_mcp_config, parse_mcp_config_json, McpTransportKind};
+    use super::{load_mcp_config, parse_mcp_config_json, redact, McpTransportKind};
 
     #[test]
     fn parses_object_config_and_warns_when_url_and_command_conflict() {

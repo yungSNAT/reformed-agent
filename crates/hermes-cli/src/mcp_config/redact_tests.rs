@@ -29,7 +29,7 @@ fn redact_display_keeps_addresses_and_ports_but_masks_tokens_beside_them() {
         "http://127.0.0.1:8080/mcp?token=***&transport=sse"
     );
     assert_eq!(
-        redact_display("https://user:pw@10.0.0.5/mcp"),
+        redact_display("https://u:p@10.0.0.5/mcp"),
         "https://***@10.0.0.5/mcp"
     );
     assert_eq!(redact_display("10.1.2.3:9000"), "10.1.2.3:9000");
