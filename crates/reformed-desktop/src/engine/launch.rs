@@ -18,9 +18,13 @@ const LOG_BYTES: usize = 64 * 1024;
 /// A console program started by a window app must not flash a console window.
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// Start the gateway suspended on Windows so it joins the kill-on-close job before running.
+#[cfg(windows)]
+const CREATE_SUSPENDED: u32 = 0x0000_0004;
 
 /// The engine with `tail` as its arguments, in the scrubbed environment: only what
-/// [`child_env`] names, plus `config.extra_env`. The token is never an argument or a variable.
+/// [`child_env`] names, plus `config.extra_env`, with `HERMES_HOME` always pinned to
+/// `config.home`. The token is never an argument or a variable.
 /// It runs in the home, which the app serves, and not in the folder the app was started from.
 fn command(config: &Config, tail: &[&str]) -> Command {
     let mut command = Command::new(&config.engine);
@@ -30,7 +34,8 @@ fn command(config: &Config, tail: &[&str]) -> Command {
         .args(tail)
         .env_clear()
         .envs(child_env(std::env::vars_os(), &config.home))
-        .envs(config.extra_env.iter().cloned());
+        .envs(config.extra_env.iter().cloned())
+        .env("HERMES_HOME", &config.home);
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_NO_WINDOW);
     command
@@ -128,7 +133,13 @@ pub(super) fn start(
     run: u64,
     events: &Sender<Event>,
 ) -> std::io::Result<Running> {
-    let mut child = command(config, &["desktop-gateway", "--private"])
+    let mut cmd = command(config, &["desktop-gateway", "--private"]);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(
+        &mut cmd,
+        CREATE_NO_WINDOW | CREATE_SUSPENDED,
+    );
+    let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -142,10 +153,9 @@ pub(super) fn start(
         _job: None,
     };
     #[cfg(windows)]
-    match Job::attach(&running.child) {
-        Ok(job) => running._job = Some(job),
-        Err(_) if running.ended() => {}
-        Err(err) => return Err(err),
+    {
+        running._job = Some(Job::attach(&running.child)?);
+        Job::resume(&running.child)?;
     }
     #[cfg(not(windows))]
     {
@@ -217,7 +227,8 @@ impl Lines {
             return;
         }
         let line = redact(line, &self.token);
-        self.left = self.left.saturating_sub(line.len() + 1);
-        (self.log)(&format!("engine: {line}"));
+        let kept = &line[..line.floor_char_boundary(self.left)];
+        self.left = self.left.saturating_sub(kept.len() + 1);
+        (self.log)(&format!("engine: {kept}"));
     }
 }

@@ -28,6 +28,27 @@ fn closing_the_job_ends_the_child_and_a_finished_child_cannot_join_one() {
 
     // A process that has ended cannot be assigned: the error is the operating system's.
     assert!(Job::attach(&child).is_err());
+    assert!(Job::resume(&child).is_err());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_suspended_child_joins_the_job_before_running_and_dies_with_it() {
+    use std::os::windows::process::CommandExt;
+    const CREATE_SUSPENDED: u32 = 0x0000_0004;
+
+    let mut cmd = fixture();
+    cmd.arg("hang").creation_flags(CREATE_SUSPENDED);
+    let mut child = cmd.spawn().unwrap();
+    let job = Job::attach(&child).unwrap();
+    Job::resume(&child).unwrap();
+    assert!(child.try_wait().unwrap().is_none());
+    drop(job);
+    let end = Instant::now() + Duration::from_secs(10);
+    while child.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < end, "the resumed child outlived its job");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[cfg(not(windows))]

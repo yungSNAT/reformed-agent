@@ -48,7 +48,7 @@ winit = { version = "0.30.13", default-features = false, features = ["x11"] }
 
 # The kill-on-close job object around the engine.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [dev-dependencies]
 # The real gateway, in the process, for tests/gateway.rs; its scripted model needs axum.
