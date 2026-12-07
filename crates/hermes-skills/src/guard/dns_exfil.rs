@@ -128,6 +128,8 @@ impl ShellWords {
 
     fn bare(&mut self, chars: &[char], i: usize) -> usize {
         let ch = chars[i];
+        // `&>` redirects; a lone `&` ends the command.
+        let redirect = matches!(ch, '<' | '>') || (ch == '&' && chars.get(i + 1) == Some(&'>'));
         match ch {
             '\\' => {
                 self.add(chars.get(i + 1).copied());
@@ -147,8 +149,7 @@ impl ShellWords {
                 self.broken = true;
                 chars.len()
             }
-            // `|`, not `||`: the guard is lowered once per alternative, and a short circuit leaves `<` and `>` an unreachable branch.
-            '<' | '>' | '&' if (ch != '&') | (chars.get(i + 1) == Some(&'>')) => {
+            _ if redirect => {
                 // A file-descriptor number (`2>`) belongs to the redirect, not the words.
                 let fd = !self.word.is_empty() && self.word.chars().all(char::is_numeric);
                 if !fd {
