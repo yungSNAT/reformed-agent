@@ -735,6 +735,36 @@ impl TeamsMeetingPipeline {
         job: &mut TeamsMeetingPipelineJob,
         payload: &TeamsMeetingSummaryPayload,
     ) -> TeamsPipelineResult<()> {
+        // An enabled sink with no writer would be skipped silently; refuse
+        // before writing anything so no sink gets a partial delivery.
+        for (sink, config, writer_missing) in [
+            (
+                TeamsSinkKind::Notion,
+                &self.config.notion,
+                self.notion_writer.is_none(),
+            ),
+            (
+                TeamsSinkKind::Linear,
+                &self.config.linear,
+                self.linear_writer.is_none(),
+            ),
+            (
+                TeamsSinkKind::Teams,
+                &self.config.teams_delivery,
+                self.teams_sender.is_none(),
+            ),
+        ] {
+            let enabled = config.as_ref().is_some_and(|config| {
+                parse_bool(config.as_object().and_then(|o| o.get("enabled")), false)
+            });
+            if enabled && writer_missing {
+                return Err(TeamsPipelineError::Sink(format!(
+                    "{} delivery is enabled but no {} writer is available",
+                    sink.as_str(),
+                    sink.as_str()
+                )));
+            }
+        }
         if let (Some(config), Some(writer)) = (&self.config.notion, &self.notion_writer) {
             if parse_bool(config.as_object().and_then(|o| o.get("enabled")), false) {
                 job.status = "writing_notion".into();

@@ -392,6 +392,47 @@ async fn recording_fallback_uses_transcriber_and_sinks() {
 }
 
 #[tokio::test]
+async fn an_enabled_sink_without_a_writer_fails_instead_of_skipping() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Arc::new(TeamsPipelineStore::new(tmp.path().join("store.json")).unwrap());
+    let graph = Arc::new(MockGraph::default());
+    *graph.recordings.lock().unwrap() = vec![artifact("recording", "rec-1")];
+    *graph.recording_bytes.lock().unwrap() = b"recording bytes".to_vec();
+    let summarizer = Arc::new(CountingSummarizer {
+        count: AtomicUsize::new(0),
+    });
+    let pipeline = pipeline(
+        graph,
+        store,
+        summarizer,
+        TeamsPipelineConfig {
+            notion: Some(json!({"enabled": true, "database_id": "db-1"})),
+            teams_delivery: Some(json!({"enabled": true, "channel_id": "channel-1"})),
+            ..TeamsPipelineConfig::default()
+        },
+    )
+    .with_notion_writer(Arc::new(MockSink));
+
+    let job = pipeline
+        .run_notification(json!({
+            "id": "notif-no-sender",
+            "changeType": "updated",
+            "resource": "communications/onlineMeetings/meeting-789",
+            "resourceData": {"id": "meeting-789"}
+        }))
+        .await
+        .unwrap();
+
+    assert_eq!(job.status, "failed");
+    assert_eq!(
+        job.error_info.get("message").and_then(Value::as_str),
+        Some(
+            "Teams pipeline sink error: teams delivery is enabled but no teams writer is available"
+        )
+    );
+}
+
+#[tokio::test]
 async fn missing_transcript_and_recording_schedules_retry() {
     let tmp = tempfile::tempdir().unwrap();
     let store = Arc::new(TeamsPipelineStore::new(tmp.path().join("store.json")).unwrap());
