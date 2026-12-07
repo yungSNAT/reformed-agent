@@ -142,7 +142,7 @@ fn lexer_nesting_past_its_limit_fails_closed() {
 fn opaque_readings_that_may_hide_a_command_fail_closed() {
     for command in [
         "cat <<$X\n$X\nreboot",
-        "cat <<`X`\n`X`\nreboot",
+        "cat <<`X`\n`X`\nr''eboot",
         "cat <<EOF $(\nr''eboot\n)\nhi\nEOF",
         "echo \"${a:-'$(r''eboot)'}\"",
     ] {
@@ -152,6 +152,11 @@ fn opaque_readings_that_may_hide_a_command_fail_closed() {
             "{command:?}"
         );
     }
+    // The raw text already reads a bare verb after a backtick.
+    assert_eq!(
+        hardline_reason("cat <<`X`\n`X`\nreboot", false),
+        Some("host shutdown/reboot/halt")
+    );
     assert_no_hardline(&["echo \"${a:-'x'}\"", "cat <<EOF\nhi\nEOF"]);
 }
 
