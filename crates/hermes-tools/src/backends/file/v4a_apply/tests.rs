@@ -403,3 +403,28 @@ fn a_v4a_path_that_is_not_utf8_is_refused() {
     assert!(err.to_string().contains("UTF-8"), "{err}");
     assert!(!work.join("notes.txt").exists());
 }
+
+#[test]
+fn a_v4a_patch_applies_when_the_terminal_backend_is_remote() {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = tmp.path().join("a.txt");
+    let body = format!("*** Begin Patch\n{}\n+x\n*** End Patch", header("Add", &a));
+    let handler = PatchHandler::new(Arc::new(LocalPatchBackend::new()));
+
+    // A remote terminal tracks no local reads, so no path is tracked.
+    let result = crate::test_env::with_env(
+        &[
+            ("HERMES_WRITE_SAFE_ROOT", None),
+            ("TERMINAL_CWD", None),
+            ("TERMINAL_ENV", Some(Path::new("docker"))),
+        ],
+        || {
+            tokio::runtime::Runtime::new()
+                .unwrap()
+                .block_on(handler.execute(json!({ "patch": body })))
+        },
+    );
+
+    result.expect("the patch applies");
+    assert_eq!(read(&a), "x");
+}

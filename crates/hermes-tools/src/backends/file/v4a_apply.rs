@@ -312,9 +312,9 @@ fn commit(file: Planned) -> Result<(), String> {
             Err("a file appeared there after the patch was checked; not overwriting it".into())
         }
         (Some(content), read) => {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
+            path.parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .map_err(|e| e.to_string())?;
             hermes_config::atomic_write_bytes_no_follow(path, content.as_bytes(), read)
                 .map_err(|e| e.to_string())
         }
