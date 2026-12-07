@@ -213,3 +213,24 @@ fn a_continuation_written_after_selection_keeps_its_lineage() {
     assert_eq!(parent_of(&conn, "late").as_deref(), Some("mid"));
     assert_eq!(parent_of(&conn, "mid").as_deref(), Some("anc"));
 }
+
+#[test]
+fn an_error_other_than_a_lock_after_committed_batches_fails_the_prune() {
+    let (_tmp, sp, conn) = store();
+    insert_stale_sessions(&conn, 120);
+
+    let error = sp
+        .prune_sessions_in_batches(RETENTION_DAYS, 50, |index, prune_conn| {
+            if index == 1 {
+                prune_conn.execute_batch("PRAGMA query_only = ON").unwrap();
+            }
+        })
+        .unwrap_err();
+
+    assert!(
+        error.to_string().contains("Failed to prune sessions"),
+        "{error}"
+    );
+    // The batch committed before the error stays deleted.
+    assert_eq!(session_ids(&conn).len(), 70);
+}

@@ -1260,10 +1260,10 @@ impl SessionPersistence {
     ) -> rusqlite::Result<Vec<Vec<String>>> {
         let stale: HashSet<&str> = session_ids.iter().map(String::as_str).collect();
         // Only compression edges join a lineage; branches and subagents prune on their own.
-        let mut stmt = conn.prepare(
+        let edges =
             "SELECT c.id, p.id FROM sessions c JOIN sessions p ON p.id = c.parent_session_id
-             WHERE p.end_reason = 'compression'",
-        )?;
+             WHERE p.end_reason = 'compression'";
+        let mut stmt = conn.prepare(edges)?;
         let parents = stmt
             .query_map([], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
