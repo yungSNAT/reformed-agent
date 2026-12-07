@@ -19,7 +19,7 @@ use hermes_core::{
     StreamChunk, StreamDelta, ToolCall, ToolCallDelta, ToolSchema, UsageStats,
 };
 
-use crate::credential_pool::{CredentialPool, ReplacedKey};
+use crate::credential_pool::{mark_if_rate_limited, CredentialPool, ReplacedKey};
 use crate::provider::{
     build_provider_http_client, codex_cloudflare_headers, is_openai_dynamic_model_alias,
     OPENAI_CODEX_BASE_URL, OPENAI_CODEX_DYNAMIC_WIRE_MODEL,
@@ -196,17 +196,9 @@ impl CodexProvider {
         }
     }
 
-    fn update_rate_limit(
-        &self,
-        api_key: &str,
-        status: reqwest::StatusCode,
-        headers: &reqwest::header::HeaderMap,
-    ) {
+    fn update_rate_limit(&self, headers: &reqwest::header::HeaderMap) {
         if let Some(ref tracker) = self.rate_limiter {
             tracker.update_from_headers(headers);
-        }
-        if let Some(ref pool) = self.credential_pool {
-            pool.mark_if_rate_limited(api_key, status, headers);
         }
     }
 
@@ -571,7 +563,13 @@ impl LlmProvider for CodexProvider {
             .await
             .map_err(|e| AgentError::LlmApi(format!("HTTP request failed: {e}")))?;
 
-        self.update_rate_limit(&api_key, resp.status(), resp.headers());
+        self.update_rate_limit(resp.headers());
+        mark_if_rate_limited(
+            self.credential_pool.as_deref(),
+            &api_key,
+            resp.status(),
+            resp.headers(),
+        );
 
         if !resp.status().is_success() {
             let status = resp.status();
@@ -642,7 +640,8 @@ impl LlmProvider for CodexProvider {
                 }
             };
 
-            provider.update_rate_limit(&api_key, resp.status(), resp.headers());
+            provider.update_rate_limit(resp.headers());
+            mark_if_rate_limited(provider.credential_pool.as_deref(), &api_key, resp.status(), resp.headers());
 
             let mut events = match SseEvents::open(resp).await {
                 Ok(events) => events,

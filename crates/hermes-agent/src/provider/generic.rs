@@ -144,17 +144,9 @@ impl GenericProvider {
     }
 
     /// Update rate limit state from response headers.
-    fn update_rate_limit(
-        &self,
-        api_key: &str,
-        status: reqwest::StatusCode,
-        headers: &reqwest::header::HeaderMap,
-    ) {
+    fn update_rate_limit(&self, headers: &reqwest::header::HeaderMap) {
         if let Some(ref tracker) = self.rate_limiter {
             tracker.update_from_headers(headers);
-        }
-        if let Some(ref pool) = self.credential_pool {
-            pool.mark_if_rate_limited(api_key, status, headers);
         }
     }
 
@@ -923,7 +915,8 @@ impl LlmProvider for GenericProvider {
             .send_with_dead_connection_recovery(&url, &api_key, &body)
             .await?;
 
-        self.update_rate_limit(&api_key, resp.status(), resp.headers());
+        self.update_rate_limit(resp.headers());
+        mark_if_rate_limited(self.credential_pool.as_deref(), &api_key, resp.status(), resp.headers());
         self.capture_nous_credits_headers(resp.headers());
 
         if let Some(limit) = self.completion_response_limit {
@@ -997,7 +990,8 @@ impl LlmProvider for GenericProvider {
                 }
             };
 
-            provider.update_rate_limit(&api_key, resp.status(), resp.headers());
+            provider.update_rate_limit(resp.headers());
+            mark_if_rate_limited(provider.credential_pool.as_deref(), &api_key, resp.status(), resp.headers());
             provider.capture_nous_credits_headers(resp.headers());
 
             let mut events = match SseEvents::open(resp).await {
