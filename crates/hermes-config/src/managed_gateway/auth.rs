@@ -275,19 +275,14 @@ mod tests {
 
     impl Drop for AuthGuard {
         fn drop(&mut self) {
-            match self.original_home.take() {
-                Some(v) => std::env::set_var("HERMES_HOME", v),
-                None => std::env::remove_var("HERMES_HOME"),
-            }
-            match self.original_token.take() {
-                Some(v) => std::env::set_var(TOKEN_OVERRIDE_ENV, v),
-                None => std::env::remove_var(TOKEN_OVERRIDE_ENV),
-            }
-            match self.original_auth_file.take() {
-                Some(v) => std::env::set_var(AUTH_FILE_ENV, v),
-                None => std::env::remove_var(AUTH_FILE_ENV),
-            }
+            restore_var("HERMES_HOME", self.original_home.take());
+            restore_var(TOKEN_OVERRIDE_ENV, self.original_token.take());
+            restore_var(AUTH_FILE_ENV, self.original_auth_file.take());
         }
+    }
+
+    fn restore_var(key: &str, value: Option<String>) {
+        value.map_or_else(|| std::env::remove_var(key), |v| std::env::set_var(key, v));
     }
 
     fn iso_seconds_from_now(secs: i64) -> String {
