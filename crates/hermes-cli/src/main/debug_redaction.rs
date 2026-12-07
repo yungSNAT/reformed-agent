@@ -70,8 +70,10 @@ static PREFIX_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
             r#"(?i)({f}(?:\s*=\s*|\s+))(?:{QUOTED}|['"][^\n]*|(?:{MASKED}|[^\s,}}\]'"])+)"#
         ),
         format!(r#"(?i)(--header\s+(?:{h})\s+){SCHEME}(?:{MASKED}|[^\s,}}\]])+"#),
+        // A URL parameter the URL pass already masked ends at its separator, so the
+        // parameters after it (`&page=2`) stay and are still scanned.
         format!(
-            r#"(?i)(\b[A-Za-z0-9_.-]*(?:api[_-]?key|access[_-]?key|private[_-]?key|secret[_-]?key|token|secret|password|passwd|credentials?|secret[_-]?(?:value|input)|key[_-]?material|bearer){q}?\s*[:=]\s*)(?:{QUOTED}|(?:{MASKED}|[^\s,}}\]'"])+)"#
+            r#"(?i)(\b[A-Za-z0-9_.-]*(?:api[_-]?key|access[_-]?key|private[_-]?key|secret[_-]?key|token|secret|password|passwd|credentials?|secret[_-]?(?:value|input)|key[_-]?material|bearer){q}?\s*[:=]\s*)(?:{QUOTED}|(?P<masked>(?:\*\*\*|{MASKED})[&#;])|(?:{MASKED}|[^\s,}}\]'"])+)"#
         ),
     ]
     .iter()
@@ -91,10 +93,13 @@ pub(crate) fn redact_debug_report(report: &str) -> String {
     for re in PREFIX_PATTERNS.iter() {
         text = re
             .replace_all(&text, |c: &Captures| {
+                if c.name("masked").is_some() {
+                    return c[0].to_string();
+                }
                 // `"`, `'` or `\"`: the value up to its opening quote.
                 let quote = c.get(2).map_or("", |m| {
                     let value = m.as_str();
-                    &value[..=value.find(|ch: char| ch == '"' || ch == '\'').unwrap_or(0)]
+                    &value[..=value.find(['"', '\'']).unwrap_or(0)]
                 });
                 format!("{}{quote}{REDACTED}{quote}", &c[1])
             })
@@ -241,7 +246,7 @@ mod tests {
                 "envKey",
             ],
         );
-        assert!(out.contains("page=2"));
+        assert!(out.contains("?pageToken=***&page=2&api_key_value=***"));
         assert!(out.contains("//***:***@git.example.com/repo"));
         assert!(out.contains("x%3Fflag then"));
         assert!(out.contains("model.max_tokens: 4096"));
