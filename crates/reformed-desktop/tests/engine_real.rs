@@ -9,15 +9,13 @@ use std::time::{Duration, Instant};
 
 use reformed_desktop::engine::{Config, EngineState, Supervisor};
 
-/// `hermes` and the engine it starts, beside the test's own target folder; None when only this
-/// crate was built.
+/// `reformed`, beside the test's own target folder; None when only this crate was built.
 fn built_engine() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let debug = exe.parent()?.parent()?;
     let suffix = std::env::consts::EXE_SUFFIX;
-    let engine = debug.join(format!("hermes-agent-ultra{suffix}"));
-    let launcher = debug.join(format!("hermes{suffix}"));
-    (engine.is_file() && launcher.is_file()).then_some(launcher)
+    let engine = debug.join(format!("reformed{suffix}"));
+    engine.is_file().then_some(engine)
 }
 
 #[test]
@@ -26,9 +24,9 @@ fn the_real_engine_runs_under_the_supervisor_and_ends_with_it() {
         // CI that builds the workspace sets this, so a missing engine fails rather than skips.
         assert!(
             std::env::var_os("REFORMED_TEST_REQUIRE_ENGINE").is_none(),
-            "the hermes binaries are not built"
+            "the reformed binary is not built"
         );
-        eprintln!("skipped: the hermes binaries are not built (build the workspace)");
+        eprintln!("skipped: the reformed binary is not built (build the workspace)");
         return;
     };
     let home = tempfile::tempdir().unwrap();

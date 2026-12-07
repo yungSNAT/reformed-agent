@@ -162,10 +162,10 @@ fn main() {
 fn version(mode: &str, args: &[String]) {
     let own = env!("CARGO_PKG_VERSION");
     match mode {
-        "wrong-version" => println!("hermes-agent-ultra {}", args[1]),
+        "wrong-version" => println!("reformed {}", args[1]),
         "bad-version" => println!("no number here"),
         "hang" => forever(),
-        _ => println!("hermes-agent-ultra {own}"),
+        _ => println!("reformed {own}"),
     }
 }
 

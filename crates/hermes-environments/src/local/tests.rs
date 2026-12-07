@@ -468,6 +468,10 @@ fn compound_background_rewrite_only_wraps_top_level_chain_tails() {
             "printf '%s' $(printf a && printf b) && printf done &",
             "printf '%s' $(printf a && printf b) && { printf done & }",
         ),
+        (
+            "printf '%s' a\\\" && \tprintf 'wattle' &  ",
+            "printf '%s' a\\\" && \t{ printf 'wattle' & }  ",
+        ),
     ] {
         assert_eq!(rewrite_compound_background(input), expected, "{input}");
     }
@@ -726,14 +730,28 @@ async fn test_plain_shell_background_child_does_not_hang_foreground_collection()
 #[tokio::test]
 async fn test_foreground_collection_preserves_multibyte_utf8_boundaries() {
     let backend = LocalBackend::new(10, 100_000);
-    let command = "python3 -c 'import sys; sys.stdout.buffer.write(chr(0x65e5).encode(\"utf-8\") * 10000); sys.stdout.buffer.write(b\"\\n\")'";
+    let dir = tempfile::tempdir().unwrap();
+    let mut contents = "\u{65e5}".repeat(10_000);
+    contents.push('\n');
+    std::fs::write(dir.path().join("utf8.txt"), &contents).unwrap();
+
     let output = backend
-        .execute_command(command, Some(10), None, false, false)
+        .execute_command(
+            "cat utf8.txt",
+            Some(10),
+            Some(dir.path().to_str().unwrap()),
+            false,
+            false,
+        )
         .await
         .unwrap();
     assert_eq!(output.exit_code, 0);
-    assert_eq!(output.stdout.matches('\u{65e5}').count(), 10_000);
-    assert!(!output.stdout.contains("binary output detected"));
+    assert!(
+        output.stdout == contents,
+        "UTF-8 stdout differed from the fixture ({} captured bytes, {} expected)",
+        output.stdout.len(),
+        contents.len()
+    );
 }
 
 #[tokio::test]
@@ -805,6 +823,32 @@ async fn test_write_and_read_file() {
     // Cleanup
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_dir(&dir);
+}
+
+#[tokio::test]
+async fn test_write_file_reports_a_conflicting_parent() {
+    let directory = tempdir().unwrap();
+    let parent = directory.path().join("occupied");
+    tokio::fs::write(&parent, "original").await.unwrap();
+    let target = parent.join("child.txt");
+    let backend = clean_test_backend();
+    let error = backend
+        .write_file(target.to_str().unwrap(), "replacement")
+        .await
+        .unwrap_err();
+
+    let AgentError::Io(message) = error else {
+        panic!("expected a parent directory error, got {error}");
+    };
+    assert!(
+        message.contains("Failed to create parent directory"),
+        "{message}"
+    );
+    assert!(message.contains(target.to_str().unwrap()), "{message}");
+    assert_eq!(
+        tokio::fs::read_to_string(&parent).await.unwrap(),
+        "original"
+    );
 }
 
 #[tokio::test]
@@ -1542,6 +1586,50 @@ async fn test_an_unseen_exit_is_reaped_only_outside_a_held_signal_lock() {
     assert!(child.try_wait().unwrap().is_some());
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn test_reaping_a_running_shell_releases_the_signal_lock() {
+    use std::future::{poll_fn, Future};
+    use std::process::Stdio;
+    use std::task::Poll;
+    use std::time::Duration;
+
+    let mut child = TokioCommand::new("sh")
+        .arg("-c")
+        .arg("read -r _ || exit 0")
+        .stdin(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let pid = child.id().expect("child pid");
+    let stdin = child.stdin.take().expect("child stdin");
+    let lock = Arc::new(AsyncMutex::new(()));
+    let reaping = reap_under_lock(&lock, || child.try_wait());
+    tokio::pin!(reaping);
+    poll_fn(|context| {
+        assert!(reaping.as_mut().poll(context).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    assert!(
+        lock.try_lock().is_ok(),
+        "a running shell kept the signal lock"
+    );
+
+    drop(stdin);
+    let guard = tokio::time::timeout(Duration::from_secs(5), reaping)
+        .await
+        .expect("shell should exit after EOF")
+        .expect("reaping should return the signal lock");
+    assert!(lock.try_lock().is_err(), "reaping did not hold the lock");
+    drop(guard);
+
+    let unreaped = tokio::time::timeout(Duration::from_secs(2), process_tree::wait_unreaped(pid))
+        .await
+        .expect("an already reaped child should report immediately");
+    assert!(!unreaped);
+}
+
 /// A failed check gives the lock back: the child's state is unknown, and the
 /// waiter's blocking reap must not hold up `kill_process`.
 #[cfg(unix)]
@@ -2277,19 +2365,28 @@ async fn non_pty_background_descendant_keeps_output_after_parent_exits() {
 #[cfg(unix)]
 #[tokio::test]
 async fn wait_process_deadline_overlapping_reader_drain_reports_exited() {
-    let backend = Arc::new(clean_test_backend());
+    use std::future::{poll_fn, Future};
+    use std::task::Poll;
+    use std::time::{Duration, Instant};
+
+    let backend = clean_test_backend();
+    let dir = tempfile::tempdir().unwrap();
     let started = backend
         .execute_command(
-            "({ sleep 2.2; echo drain-tail; } </dev/null &); echo STARTED; read -r _",
+            concat!(
+                r#"({ attempts=0; while [ ! -f release-readers ] && [ "$attempts" -lt 160 ]; do "#,
+                r#"sleep 0.05; attempts=$((attempts + 1)); done; "#,
+                "if [ -f release-readers ]; then echo drain-tail; fi; } </dev/null &); ",
+                "echo STARTED; read -r _",
+            ),
             Some(10),
-            None,
+            Some(dir.path().to_str().unwrap()),
             true,
             false,
         )
         .await
         .unwrap();
     let session_id = started_session_id(&started);
-
     wait_for_process_log(
         &backend,
         &session_id,
@@ -2298,27 +2395,37 @@ async fn wait_process_deadline_overlapping_reader_drain_reports_exited() {
     )
     .await;
 
-    let wait_start = std::time::Instant::now();
-    let trigger_backend = Arc::clone(&backend);
-    let trigger_id = session_id.clone();
-    let trigger = tokio::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(850)).await;
-        let wrote = trigger_backend
-            .write_process_stdin(&trigger_id, "go\n")
-            .await
-            .unwrap();
-        assert_eq!(wrote["status"], "ok", "{wrote}");
-    });
+    let wait_start = Instant::now();
+    let waiting = assert_wait_exited(&backend, &session_id, 1);
+    tokio::pin!(waiting);
+    // Arm the deadline before releasing the shell, then observe its exit before polling again.
+    poll_fn(|context| {
+        assert!(waiting.as_mut().poll(context).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(850)).await;
+    let wrote = backend
+        .write_process_stdin(&session_id, "go\n")
+        .await
+        .unwrap();
+    assert_eq!(wrote["status"], "ok", "{wrote}");
+    let mut exited = backend.get_session(&session_id).unwrap().exited_rx.clone();
+    let _ = tokio::time::timeout(Duration::from_secs(5), exited.wait_for(|seen| *seen))
+        .await
+        .expect("parent shell did not exit")
+        .expect("exit watcher closed");
 
-    assert_wait_exited(&backend, &session_id, 1).await;
+    tokio::time::timeout(Duration::from_secs(2), waiting)
+        .await
+        .expect("wait_process blocked on the descendant reader");
     let elapsed = wait_start.elapsed();
-    trigger.await.unwrap();
     assert!(
-        elapsed >= std::time::Duration::from_millis(950)
-            && elapsed < std::time::Duration::from_millis(1800),
-        "wait_process did not overlap deadline with drain window: {elapsed:?}"
+        elapsed >= Duration::from_millis(950),
+        "wait_process skipped the drain window: {elapsed:?}"
     );
 
+    std::fs::write(dir.path().join("release-readers"), b"").unwrap();
     let drained = wait_for_process_log(
         &backend,
         &session_id,

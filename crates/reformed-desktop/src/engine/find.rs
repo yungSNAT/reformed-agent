@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 /// Absolute paths tried after the folder beside the app: where the Linux packages put the
 /// engine (a fixed location, not a search).
 #[cfg(target_os = "linux")]
-pub(super) const FALLBACKS: &[&str] = &["/usr/bin/hermes-agent-ultra"];
+pub(super) const FALLBACKS: &[&str] = &["/usr/bin/reformed"];
 #[cfg(not(target_os = "linux"))]
 pub(super) const FALLBACKS: &[&str] = &[];
 
@@ -36,7 +36,7 @@ pub fn locate(exe: &Path, fallbacks: &[PathBuf]) -> Result<PathBuf, String> {
         ));
     }
     let suffix = std::env::consts::EXE_SUFFIX;
-    let installed = format!("hermes-agent-ultra{suffix}");
+    let installed = format!("reformed{suffix}");
     let alias = format!("hermes{suffix}");
     let dir = exe.parent().unwrap_or(exe);
     [dir.join(&installed), dir.join(&alias)]
@@ -53,7 +53,7 @@ pub fn locate(exe: &Path, fallbacks: &[PathBuf]) -> Result<PathBuf, String> {
 
 /// Names the child needs to run and to reach the network and the desktop, compared without
 /// regard to case (Windows names have none). Provider keys are not here: the engine reads its
-/// own saved keys from the home. `HERMES_ULTRA_BIN` and `HERMES_DASHBOARD_SESSION_TOKEN` are
+/// own saved keys from the home. `REFORMED_AGENT_BIN` and `HERMES_DASHBOARD_SESSION_TOKEN` are
 /// left out on purpose, the first because it redirects the `hermes` launcher.
 const PASSED: &[&str] = &[
     "PATH",

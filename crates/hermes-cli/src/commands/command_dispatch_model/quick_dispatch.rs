@@ -257,6 +257,7 @@ async fn dispatch_slash_command(
         "/branch" => handle_branch_command(app, args),
         "/timetravel" => handle_timetravel_command(app, args),
         "/snapshot" => handle_snapshot_command(app, args),
+        "/backup" => backup_command::handle_backup_command(app, args),
         "/rollback" => handle_rollback_command(app, args),
         "/diff" => diff_command::handle_diff_command(app, args).await,
         "/queue" => handle_queue_command(app, args),
@@ -266,6 +267,13 @@ async fn dispatch_slash_command(
         "/review" => review_command::handle_review_command(app, args),
         "/subgoal" => handle_subgoal_command(app, args),
         "/sethome" => handle_sethome_command(app, args),
+        "/mute" => {
+            emit_command_output(
+                app,
+                "/mute silences messaging chats served by `reformed gateway run`; send it in the chat to mute.",
+            );
+            Ok(CommandResult::Handled)
+        }
         "/evolve" => handle_ops_evolve_command(app, args).await,
         "/objective" => handle_objective_command(app, args),
         "/harness" => handle_harness_command(app, args),
@@ -613,7 +621,7 @@ fn handle_toolcards_command(app: &mut App, args: &[&str]) -> Result<CommandResul
     let action = args.first().copied().unwrap_or("help");
     let msg = match action {
         "export" => {
-            "Tool-card export is handled by the interactive TUI modal loop. In TUI, run `/toolcards export` to write `~/.hermes-agent-ultra/logs/toolcards-export.txt`.".to_string()
+            "Tool-card export is handled by the interactive TUI modal loop. In TUI, run `/toolcards export` to write `~/.reformed-agent/logs/toolcards-export.txt`.".to_string()
         }
         _ => "Tool-card controls:\n  /toolcards export   Export current tool-card transcript".to_string(),
     };

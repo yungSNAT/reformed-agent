@@ -12,6 +12,7 @@ async fn image_provider_selection_preserves_scoped_settings() {
             "fal"
         );
         assert_openai_image_config(&home);
+        assert_openai_image_tier_fallbacks(&home);
         assert_xai_image_config(&home);
         assert_nous_image_config(&home);
         assert_krea_image_config(&home);
@@ -93,6 +94,27 @@ fn assert_openai_image_config(home: &Path) {
     assert_eq!(config.output_dir, home.join("cache/images"));
 }
 
+fn assert_openai_image_tier_fallbacks(home: &Path) {
+    std::fs::write(
+        home.join("config.yaml"),
+        r#"image_gen:
+  model: gpt-image-2-high
+  openai:
+    model: unavailable-fixture-tier
+  openai-codex:
+    model: unavailable-fixture-tier
+"#,
+    )
+    .unwrap();
+
+    let openai = OpenAiImageGenConfig::new(None);
+    assert_eq!(openai.model(), "gpt-image-2-high");
+    assert_eq!(openai.quality(), "high");
+    let codex = OpenAICodexImageGenConfig::new(None);
+    assert_eq!(codex.tier_id(), "gpt-image-2-high");
+    assert_eq!(codex.quality(), "high");
+}
+
 fn assert_xai_image_config(home: &Path) {
     let yaml = r#"image_gen:
   provider: grok
@@ -100,6 +122,10 @@ fn assert_xai_image_config(home: &Path) {
     model: grok-imagine-image-quality
     resolution: 2K
     base_url: https://edit.fixture.invalid/v1/
+    storage:
+      enabled: true
+      public_url: "no"
+      expires_after: 3600
 "#;
     let path = home.join("config.yaml");
     std::fs::write(
@@ -117,6 +143,15 @@ fn assert_xai_image_config(home: &Path) {
     assert_eq!(backend.config.resolution(), "2k");
     assert_eq!(backend.config.base_url, "https://edit.fixture.invalid/v1");
     assert_eq!(backend.config.source, "config");
+    assert_eq!(
+        backend.config.storage,
+        XaiImagineStorage {
+            plan: Ok(Some(XaiStoragePlan {
+                public_url: false,
+                expires_after: Some(3600),
+            })),
+        }
+    );
     assert_eq!(
         backend.config.api_key.as_deref(),
         Some("fixture-image-value")

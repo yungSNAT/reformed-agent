@@ -57,14 +57,13 @@ fn the_engine_is_the_sibling_of_the_app_or_a_named_fallback_and_nothing_else() {
 
     let missing = locate(&exe, none).unwrap_err();
     assert!(missing.contains(&name), "{missing}");
-    assert!(missing.contains("hermes-agent-ultra"), "{missing}");
+    assert!(missing.contains("reformed"), "{missing}");
     assert!(missing.contains("next to this app"), "{missing}");
     assert!(!missing.contains("PATH"), "{missing}");
 
-    let installed = dir.path().join(format!(
-        "hermes-agent-ultra{}",
-        std::env::consts::EXE_SUFFIX
-    ));
+    let installed = dir
+        .path()
+        .join(format!("reformed{}", std::env::consts::EXE_SUFFIX));
     std::fs::write(&installed, b"").unwrap();
     assert_eq!(locate(&exe, none).unwrap(), installed);
 
@@ -135,7 +134,7 @@ fn discovery_looks_beside_the_running_program() {
     // package path exists, a real file).
     match Config::discover(Path::new("/home")) {
         Ok(config) => assert!(config.engine.is_file()),
-        Err(message) => assert!(message.contains("hermes"), "{message}"),
+        Err(message) => assert!(message.contains("reformed"), "{message}"),
     }
 }
 
@@ -151,7 +150,7 @@ fn only_named_variables_reach_the_child_and_the_home_is_set() {
         ("OPENAI_API_KEY", "secret"),
         ("AWS_SECRET_ACCESS_KEY", "secret"),
         ("HERMES_DASHBOARD_SESSION_TOKEN", "secret"),
-        ("HERMES_ULTRA_BIN", "/tmp/other"),
+        ("REFORMED_AGENT_BIN", "/tmp/other"),
         ("HERMES_HOME", "/elsewhere"),
         ("RUST_LOG", "trace"),
     ]
@@ -198,23 +197,20 @@ fn the_ready_line_names_a_usable_port() {
 
 #[test]
 fn the_engine_must_report_the_apps_version() {
-    assert_eq!(
-        judge_version("hermes-agent-ultra 0.22.0\n", "0.22.0"),
-        Ok(())
-    );
+    assert_eq!(judge_version("reformed 0.22.0\n", "0.22.0"), Ok(()));
     assert_eq!(
         judge_version("Reformed Agent 0.22.0\r\nmore", "0.22.0"),
         Ok(())
     );
-    let older = judge_version("hermes-agent-ultra 0.21.9", "0.22.0").unwrap_err();
+    let older = judge_version("reformed 0.21.9", "0.22.0").unwrap_err();
     assert!(
         older.contains("0.21.9") && older.contains("0.22.0"),
         "{older}"
     );
     assert!(older.contains("Update the engine"), "{older}");
-    let newer = judge_version("hermes-agent-ultra 0.23.0", "0.22.0").unwrap_err();
+    let newer = judge_version("reformed 0.23.0", "0.22.0").unwrap_err();
     assert!(newer.contains("Update Reformed Agent Desktop"), "{newer}");
-    let other = judge_version("hermes-agent-ultra 0.22.0-rc1", "0.22.0").unwrap_err();
+    let other = judge_version("reformed 0.22.0-rc1", "0.22.0").unwrap_err();
     assert!(other.contains("0.22.0-rc1"), "{other}");
     for unreadable in ["", "\n", "no number here", "x 1.2"] {
         let message = judge_version(unreadable, "0.22.0").unwrap_err();

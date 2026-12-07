@@ -191,6 +191,81 @@ fn load_config_managed_overlay_normalizes_root_model_string() {
     clear_managed_scope_test_env();
 }
 
+/// A managed `model.provider` keeps the user's model under the managed provider; a managed
+/// model replaces the user's, and with no user model the managed provider stands alone.
+#[test]
+fn load_config_managed_model_provider_keeps_the_users_model() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let cases = [
+        ("model: my-model\n", "model:\n  provider: openrouter\n", "openrouter:my-model"),
+        (
+            "model:\n  provider: anthropic\n  default: claude-x\n",
+            "model:\n  provider: openrouter\n",
+            "openrouter:claude-x",
+        ),
+        (
+            "model: my-model\n",
+            "model:\n  provider: openrouter\n  default: managed-model\n",
+            "openrouter:managed-model",
+        ),
+        (
+            "model:\n  provider: anthropic\n  default: claude-x\n",
+            "model:\n  provider: openrouter\n  default: managed-model\n",
+            "openrouter:managed-model",
+        ),
+        ("max_turns: 7\n", "model:\n  provider: openrouter\n", "openrouter:"),
+    ];
+    let mut models = Vec::new();
+    for (user, managed_yaml, _) in cases {
+        clear_managed_scope_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let managed = tempfile::tempdir().unwrap();
+        std::fs::write(home.path().join("config.yaml"), user).unwrap();
+        std::fs::write(managed.path().join("config.yaml"), managed_yaml).unwrap();
+        set_test_env("HERMES_HOME", home.path());
+        set_test_env("HERMES_MANAGED_DIR", managed.path());
+        let cfg = load_config(Some(home.path().to_string_lossy().as_ref())).unwrap();
+        models.push(cfg.model.unwrap_or_default());
+    }
+    clear_managed_scope_test_env();
+
+    let expected: Vec<String> = cases.iter().map(|(_, _, model)| model.to_string()).collect();
+    assert_eq!(models, expected);
+}
+
+/// The raw effective config keeps the user's model, bare or as a block, under a managed
+/// provider named alone.
+#[test]
+fn effective_config_managed_model_provider_keeps_the_users_model() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_managed_scope_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let managed = tempfile::tempdir().unwrap();
+    let user_config = home.path().join("config.yaml");
+    std::fs::write(
+        managed.path().join("config.yaml"),
+        "model:\n  provider: openrouter\n",
+    )
+    .unwrap();
+    set_test_env("HERMES_MANAGED_DIR", managed.path());
+
+    std::fs::write(&user_config, "model: my-model\n").unwrap();
+    let bare = load_effective_config_yaml_value(&user_config);
+    std::fs::write(
+        &user_config,
+        "model:\n  provider: anthropic\n  default: claude-x\n",
+    )
+    .unwrap();
+    let block = load_effective_config_yaml_value(&user_config);
+    clear_managed_scope_test_env();
+
+    assert_eq!(bare, Some(serde_json::json!({"model": "openrouter:my-model"})));
+    assert_eq!(
+        block,
+        Some(serde_json::json!({"model": {"provider": "openrouter", "default": "claude-x"}}))
+    );
+}
+
 #[test]
 fn load_config_managed_overlay_is_fail_open_on_malformed_yaml() {
     use tempfile::tempdir;
@@ -302,6 +377,43 @@ fn effective_config_keeps_the_managed_overlay_when_user_yaml_is_unusable() {
     clear_managed_scope_test_env();
 
     assert_eq!(results, vec![Some(serde_json::json!({"max_turns": 24})); 4]);
+}
+
+/// The strict read fails only a user file that exists and cannot be read or parsed; absent,
+/// blank, commented and non-mapping files read as an empty user layer, as the plain read does.
+#[test]
+fn try_effective_config_fails_only_a_user_file_that_cannot_be_read() {
+    let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_managed_scope_test_env();
+    let home = tempfile::tempdir().unwrap();
+    let managed = tempfile::tempdir().unwrap();
+    let user_config = home.path().join("config.yaml");
+    std::fs::write(managed.path().join("config.yaml"), "max_turns: 24\n").unwrap();
+    set_test_env("HERMES_MANAGED_DIR", managed.path());
+
+    std::fs::write(&user_config, "max_turns: [unclosed\n").unwrap();
+    let broken = try_load_effective_config_yaml_value(&user_config);
+    std::fs::remove_file(&user_config).unwrap();
+    std::fs::create_dir(&user_config).unwrap();
+    let unreadable = try_load_effective_config_yaml_value(&user_config);
+    std::fs::remove_dir(&user_config).unwrap();
+    let mut read = vec![try_load_effective_config_yaml_value(&user_config)];
+    for content in ["", "# nothing set yet\n", "- old-item\n", "skin: mono\n"] {
+        std::fs::write(&user_config, content).unwrap();
+        read.push(try_load_effective_config_yaml_value(&user_config));
+    }
+    std::fs::write(&user_config, "max_turns: [unclosed\n").unwrap();
+    set_test_env("HERMES_IGNORE_USER_CONFIG", "1");
+    read.push(try_load_effective_config_yaml_value(&user_config));
+    clear_managed_scope_test_env();
+
+    assert!(broken.unwrap_err().starts_with("Failed to parse "));
+    assert!(unreadable.unwrap_err().starts_with("Failed to read "));
+    let managed_only = Ok(Some(serde_json::json!({"max_turns": 24})));
+    let with_skin = Ok(Some(serde_json::json!({"max_turns": 24, "skin": "mono"})));
+    let mut expected = vec![managed_only.clone(); 4];
+    expected.extend([with_skin, managed_only]);
+    assert_eq!(read, expected);
 }
 
 #[test]

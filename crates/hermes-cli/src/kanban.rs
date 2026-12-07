@@ -13,8 +13,8 @@ pub use attachments::{
     add_attachment_to_task, attachments_root, remove_attachment_from_task, task_attachments_dir,
 };
 pub use specify::specify_kanban;
-pub(crate) use store::lock_store;
 pub use store::{kanban_store_path, load_store, save_store};
+pub(crate) use store::{kanban_store_path_in, lock_store};
 pub use tools::{
     check_cli_lifecycle, check_cli_verb, kanban_tool_names, offer_kanban_worker_tools,
     register_kanban_tools, KanbanWorkerBinding, ENV_WORKER_SCOPE, KANBAN_TOOLSET,
@@ -538,7 +538,7 @@ fn write_contextlattice_checkpoint(
 ) -> Result<(), String> {
     let url = format!("{}/memory/write", contextlattice_orchestrator_url());
     let payload = json!({
-        "projectName": "hermes-agent-ultra",
+        "projectName": hermes_config::contextlattice_checkpoint_project(),
         "fileName": file_name,
         "topicPath": topic_path,
         "content": content,
