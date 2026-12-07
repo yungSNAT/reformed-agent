@@ -58,19 +58,19 @@ fn a_secret_dropped_from_one_file_cannot_hide_it_written_into_another() {
     let tmp = tempfile::tempdir().unwrap();
     let (a, b) = (tmp.path().join("a.txt"), tmp.path().join("b.txt"));
     std::fs::write(&a, "key = sk-1234567890abcdefghij").unwrap();
-    std::fs::write(&b, "key = sk-1234567890__X__").unwrap();
+    std::fs::write(&b, "key = sk-1234567890__SPLIT__").unwrap();
 
     let err = v4a(&[
         &header("Delete", &a),
         &header("Update", &b),
-        "-__X__",
+        "-__SPLIT__",
         "+abcdefghij",
     ])
     .expect_err("b.txt gains the key a.txt held")
     .to_string();
     assert!(err.contains("detected secret"), "{err}");
     assert_eq!(read(&a), "key = sk-1234567890abcdefghij");
-    assert_eq!(read(&b), "key = sk-1234567890__X__");
+    assert_eq!(read(&b), "key = sk-1234567890__SPLIT__");
 }
 
 #[test]
@@ -84,9 +84,9 @@ fn a_moved_secret_is_held_only_where_it_lands() {
     let err = v4a(&[
         &moved,
         &header("Add", &from),
-        "+key = sk-1234567890__X__",
+        "+key = sk-1234567890__SPLIT__",
         &header("Update", &from),
-        "-__X__",
+        "-__SPLIT__",
         "+abcdefghij",
     ])
     .expect_err("from.txt regains a key that moved away")
