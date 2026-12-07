@@ -7,6 +7,10 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// How long a key sits out after HTTP 429 without a numeric `Retry-After`;
+/// the same TTL `hermes-intelligence` gives a 429-exhausted key.
+const RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(3600);
+
 /// Manages multiple API keys with round-robin selection and rate-limit tracking.
 #[derive(Debug)]
 pub struct CredentialPool {
@@ -130,6 +134,24 @@ impl CredentialPool {
                     break;
                 }
             }
+        }
+    }
+
+    /// Skip `key` after an HTTP 429, for `Retry-After` seconds when the
+    /// server gives them.
+    pub fn mark_if_rate_limited(
+        &self,
+        key: &str,
+        status: reqwest::StatusCode,
+        headers: &reqwest::header::HeaderMap,
+    ) {
+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            let cooldown = headers
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.trim().parse().ok())
+                .map_or(RATE_LIMIT_COOLDOWN, Duration::from_secs);
+            self.mark_rate_limited(key, cooldown);
         }
     }
 
@@ -305,6 +327,35 @@ mod tests {
         assert_eq!(pooled.active(Some(&pool), "old-token"), None);
         assert!(!pooled.replace(Some(&pool), "new-token"));
         assert_eq!(pooled.effective(Some(&pool), "old-token"), "pool-key");
+    }
+
+    #[test]
+    fn a_429_benches_the_key_and_other_statuses_do_not() {
+        use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
+        use reqwest::StatusCode;
+
+        let pool = CredentialPool::new(vec!["key-a".into(), "key-b".into()]);
+        let mut retry_now = HeaderMap::new();
+        retry_now.insert(RETRY_AFTER, HeaderValue::from_static("0"));
+        pool.mark_if_rate_limited("key-a", StatusCode::TOO_MANY_REQUESTS, &retry_now);
+        pool.mark_if_rate_limited(
+            "key-b",
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &HeaderMap::new(),
+        );
+        assert_eq!(
+            pool.get_key(),
+            "key-a",
+            "Retry-After: 0 frees the key at once"
+        );
+
+        pool.mark_if_rate_limited("key-b", StatusCode::TOO_MANY_REQUESTS, &HeaderMap::new());
+        assert_eq!(pool.get_key(), "key-a");
+        assert_eq!(
+            pool.get_key(),
+            "key-a",
+            "key-b sits out the default cooldown"
+        );
     }
 
     #[test]

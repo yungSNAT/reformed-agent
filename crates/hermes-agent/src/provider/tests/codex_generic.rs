@@ -354,3 +354,37 @@ fn openai_codex_provider_applies_request_timeout_seconds() {
         Some(Duration::from_secs(60))
     );
 }
+
+#[tokio::test]
+async fn generic_and_anthropic_bench_a_pooled_key_that_gets_429() {
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(429))
+        .mount(&server)
+        .await;
+    let messages = [Message::user("Read the fixture")];
+
+    let pool = Arc::new(CredentialPool::new(vec!["key-a".into(), "key-b".into()]));
+    let generic = GenericProvider::new(server.uri(), "unused", "fixture-model")
+        .with_credential_pool(pool.clone());
+    assert!(generic
+        .chat_completion(&messages, &[], None, None, None, None)
+        .await
+        .is_err());
+    assert_eq!(pool.get_key(), "key-b");
+    assert_eq!(pool.get_key(), "key-b", "the 429 key stays out of rotation");
+
+    let pool = Arc::new(CredentialPool::new(vec!["key-a".into(), "key-b".into()]));
+    let anthropic = AnthropicProvider::new("unused")
+        .with_base_url(server.uri())
+        .with_credential_pool(pool.clone());
+    assert!(anthropic
+        .chat_completion(&messages, &[], None, None, None, None)
+        .await
+        .is_err());
+    assert_eq!(pool.get_key(), "key-b");
+    assert_eq!(pool.get_key(), "key-b", "the 429 key stays out of rotation");
+}

@@ -921,7 +921,7 @@ async fn generic_provider_waits_only_while_the_response_budget_is_exhausted() {
         .with_rate_limiter(tracker.clone());
     let mut headers = HeaderMap::new();
     headers.insert("x-ratelimit-remaining", HeaderValue::from_static("0"));
-    provider.update_rate_limit(&headers);
+    provider.update_rate_limit("", reqwest::StatusCode::OK, &headers);
     assert_eq!(tracker.remaining(), Some(0));
 
     let exhausted_at = tokio::time::Instant::now();
@@ -929,7 +929,7 @@ async fn generic_provider_waits_only_while_the_response_budget_is_exhausted() {
     assert!(exhausted_at.elapsed() >= Duration::from_secs(1));
 
     headers.insert("x-ratelimit-remaining", HeaderValue::from_static("1"));
-    provider.update_rate_limit(&headers);
+    provider.update_rate_limit("", reqwest::StatusCode::OK, &headers);
     assert_eq!(tracker.remaining(), Some(1));
     let resumed_at = tokio::time::Instant::now();
     provider.check_rate_limit().await;

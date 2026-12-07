@@ -196,9 +196,17 @@ impl CodexProvider {
         }
     }
 
-    fn update_rate_limit(&self, headers: &reqwest::header::HeaderMap) {
+    fn update_rate_limit(
+        &self,
+        api_key: &str,
+        status: reqwest::StatusCode,
+        headers: &reqwest::header::HeaderMap,
+    ) {
         if let Some(ref tracker) = self.rate_limiter {
             tracker.update_from_headers(headers);
+        }
+        if let Some(ref pool) = self.credential_pool {
+            pool.mark_if_rate_limited(api_key, status, headers);
         }
     }
 
@@ -563,7 +571,7 @@ impl LlmProvider for CodexProvider {
             .await
             .map_err(|e| AgentError::LlmApi(format!("HTTP request failed: {e}")))?;
 
-        self.update_rate_limit(resp.headers());
+        self.update_rate_limit(&api_key, resp.status(), resp.headers());
 
         if !resp.status().is_success() {
             let status = resp.status();
@@ -634,7 +642,7 @@ impl LlmProvider for CodexProvider {
                 }
             };
 
-            provider.update_rate_limit(resp.headers());
+            provider.update_rate_limit(&api_key, resp.status(), resp.headers());
 
             let mut events = match SseEvents::open(resp).await {
                 Ok(events) => events,
@@ -731,6 +739,30 @@ fn responses_usage(u: &Value) -> UsageStats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn codex_benches_a_pooled_key_that_gets_429() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(429))
+            .mount(&server)
+            .await;
+        let pool = Arc::new(CredentialPool::new(vec!["key-a".into(), "key-b".into()]));
+        let provider = CodexProvider::new("unused")
+            .with_base_url(server.uri())
+            .with_credential_pool(pool.clone());
+
+        let messages = [Message::user("Read the fixture")];
+        assert!(provider
+            .chat_completion(&messages, &[], None, None, None, None)
+            .await
+            .is_err());
+        assert_eq!(pool.get_key(), "key-b");
+        assert_eq!(pool.get_key(), "key-b", "the 429 key stays out of rotation");
+    }
 
     #[test]
     fn codex_provider_request_timeout_seconds_configures_client() {

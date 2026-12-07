@@ -324,7 +324,7 @@ impl LlmProvider for OpenRouterProvider {
             .send_with_dead_connection_recovery(&url, &api_key, &body)
             .await?;
 
-        provider.update_rate_limit(resp.headers());
+        provider.update_rate_limit(&api_key, resp.status(), resp.headers());
 
         if !resp.status().is_success() {
             let status = resp.status();
