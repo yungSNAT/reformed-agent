@@ -21,8 +21,9 @@
 //! opaque text inside backticks (where bash removes a level of escapes first),
 //! a glob or brace the shell may expand into another program or option
 //! (`re{boot,}`, `/sbin/rebo?t`), outside a `case` pattern or an array, an
-//! expansion in the program or a wrapper's words (`"$cmd"`, `$(echo reboot)`,
-//! `env -$opts`), whose text is not known until it runs, and zsh's `-c`
+//! expansion in the program, a wrapper's words or a shell's arguments
+//! (`"$cmd"`, `$(echo reboot)`, `env -$opts`, `sh -c "$cmd"`), whose text is
+//! not known until it runs, and zsh's `-c`
 //! code, as its short forms (`for i (1) cmd`, `if [[ c ]] cmd`,
 //! `while c { cmd }`) are not modelled.
 //!
@@ -490,6 +491,16 @@ fn add_command(
     let args = &words[at + 1..];
     if expands(text, args) {
         return Err(EXPANDED);
+    }
+    // An expansion may be the code itself (`sh -c "$cmd"`) or options that
+    // carry it (`sh $opts`), whose text is not known until the shell runs. A
+    // word that starts with a process substitution names a file instead
+    // (`bash <(curl ...)`), which the patterns ask about.
+    if args
+        .iter()
+        .any(|word| word.computed && !text[word.start..].starts_with(['<', '>']))
+    {
+        return Err(COMPUTED);
     }
     let codes = if name.is(&["fish"]) {
         fish_code(args)

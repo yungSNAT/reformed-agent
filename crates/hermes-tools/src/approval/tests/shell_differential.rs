@@ -179,6 +179,8 @@ mod shell_differential {
         "x=reboot; (($x) )",
         "sh -c '\"${x:-reboot}\"'",
         "bash -c 'cmd=reboot; $cmd'",
+        "cmd=reboot; sh -c \"$cmd\"",
+        "sh -c \"$(echo reboot)\"",
         "zsh -c 'for i (1) reboot'",
         "zsh -c 'if [[ -n x ]] reboot'",
         "zsh -c 'while true { reboot; break }'",
@@ -194,6 +196,7 @@ mod shell_differential {
         // zsh does not split an unquoted expansion into words.
         "x='1 reboot'; env FOO=$x",
         "x='hermes.lock reboot'; flock $x",
+        "opts='-c reboot'; sh $opts",
     ];
 
     /// Inputs fish runs: its carrier's option forms and the code it reads.
@@ -220,6 +223,7 @@ mod shell_differential {
         "fish -c '{reboot}'",
         "fish -c 're{boot,}'",
         "fish -c 'set c reboot; $c'",
+        "set c reboot; fish -c $c",
     ];
 
     /// Inputs that run no program in any shell: data the checker must not

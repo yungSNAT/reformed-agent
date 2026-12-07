@@ -461,6 +461,13 @@ fn an_expansion_in_a_program_or_wrapper_word_fails_closed() {
         "! $cmd",
         "sh -c '\"$cmd\"'",
         "bash -c 'sudo $(echo reboot)'",
+        "cmd=reboot; sh -c \"$cmd\"",
+        "sh -c \"$(printf reboot)\"",
+        "sudo bash -c \"reboot $x\"",
+        "sh $opts",
+        "bash -c 'echo \"$1\"' _ \"$x\"",
+        "fish -c \"$cmd\"",
+        "fish --command=$cmd",
         "(($cmd) )",
         "echo $(($cmd) )",
     ] {
@@ -483,6 +490,7 @@ fn an_expansion_in_a_program_or_wrapper_word_fails_closed() {
         "a=($x $y)",
         "(( $# > 1 )) && echo many",
         "echo $(( $n + 1 ))",
+        "sh -c 'echo \"$HOME\"'",
     ]);
 }
 
