@@ -330,7 +330,7 @@ async fn mouse_status_validation_and_both_setting_forms_update_consistently() {
     ) else {
         return;
     };
-    let _restore_mouse = crate::test_env_lock::EnvGuard::remove("HERMES_TUI_MOUSE");
+    let _restore_mouse = crate::test_env_lock::EnvGuard::set("HERMES_TUI_MOUSE", "0");
     let mut app = test_app().await;
     app.set_mouse_enabled(false);
 

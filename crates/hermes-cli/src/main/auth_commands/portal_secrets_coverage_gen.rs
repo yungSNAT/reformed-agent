@@ -19,7 +19,7 @@ fn cli_in(dir: &Path) -> Cli {
 
 fn config_msg(r: Result<(), AgentError>) -> String {
     let Err(AgentError::Config(m)) = r else {
-        panic!("expected a config error, got {r:?}");
+        panic!("expected a config error");
     };
     m
 }
