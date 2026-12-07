@@ -13,7 +13,7 @@ use regex::Regex;
 use crate::nightly_elite_gate::{absolute_arg, home_dir, repo_root_arg};
 use crate::sync_upstream::exit_code;
 
-const DEFAULT_PREFIX: &str = "com.hermes_agent_ultra";
+const DEFAULT_PREFIX: &str = "com.reformed_agent";
 
 #[derive(Args, Debug)]
 pub struct InstallArgs {
@@ -26,7 +26,7 @@ pub struct InstallArgs {
     /// LaunchAgents directory (default: ~/Library/LaunchAgents)
     #[arg(long)]
     agents_dir: Option<String>,
-    /// Log directory (default: ~/.hermes-agent-ultra/logs)
+    /// Log directory (default: ~/.reformed-agent/logs)
     #[arg(long)]
     log_dir: Option<String>,
     /// Run hour, 0 to 23
@@ -45,7 +45,7 @@ pub struct StatusArgs {
     /// launchd label prefix
     #[arg(long, default_value = DEFAULT_PREFIX)]
     label_prefix: String,
-    /// Log directory (default: ~/.hermes-agent-ultra/logs)
+    /// Log directory (default: ~/.reformed-agent/logs)
     #[arg(long)]
     log_dir: Option<String>,
     /// Number of log lines to show
@@ -88,7 +88,7 @@ fn agents_dir(raw: Option<&str>) -> Result<String, String> {
 fn log_dir(raw: Option<&str>) -> Result<String, String> {
     match raw {
         Some(dir) => absolute_arg("--log-dir", dir),
-        None => Ok(format!("{}/.hermes-agent-ultra/logs", home_dir()?)),
+        None => Ok(format!("{}/.reformed-agent/logs", home_dir()?)),
     }
 }
 

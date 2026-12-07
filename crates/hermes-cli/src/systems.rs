@@ -409,27 +409,27 @@ fn build_status_report_for_source_root(
             id: 1,
             system: "MCP bridge".to_string(),
             status: source_file_status(source_root, "crates/hermes-mcp/src/server.rs"),
-            command: "hermes systems mcp conformance --json".to_string(),
+            command: "reformed systems mcp conformance --json".to_string(),
             evidence: vec![
                 "crates/hermes-mcp/src/server.rs handles initialize/tools/resources/prompts/ping".to_string(),
-                "hermes mcp serve starts the stdio MCP server".to_string(),
+                "reformed mcp serve starts the stdio MCP server".to_string(),
             ],
         },
         SystemItem {
             id: 2,
             system: "ACP bridge".to_string(),
             status: source_file_status(source_root, "crates/hermes-acp/src/handler.rs"),
-            command: "hermes systems acp conformance --json".to_string(),
+            command: "reformed systems acp conformance --json".to_string(),
             evidence: vec![
                 "crates/hermes-acp/src/protocol.rs defines lifecycle/session/prompt/tool methods".to_string(),
-                "hermes acp start runs the stdio ACP server".to_string(),
+                "reformed acp start runs the stdio ACP server".to_string(),
             ],
         },
         SystemItem {
             id: 3,
             system: "Replay trace".to_string(),
             status: "implemented".to_string(),
-            command: "hermes systems replay --json".to_string(),
+            command: "reformed systems replay --json".to_string(),
             evidence: vec![
                 format!("replay log directory: {}", replay_dir.display()),
                 "/raw trace verify and /raw trace export validate existing session replay logs".to_string(),
@@ -439,7 +439,7 @@ fn build_status_report_for_source_root(
             id: 4,
             system: "Agent handoff".to_string(),
             status: "implemented".to_string(),
-            command: "hermes systems handoff --json".to_string(),
+            command: "reformed systems handoff --json".to_string(),
             evidence: vec![
                 format!("gateway request queue: {}", handoff_dir.display()),
                 "kanban_complete(summary, metadata) stores structured run handoffs".to_string(),
@@ -449,14 +449,14 @@ fn build_status_report_for_source_root(
             id: 5,
             system: "Provider capability registry".to_string(),
             status: "implemented".to_string(),
-            command: "hermes systems providers --json".to_string(),
+            command: "reformed systems providers --json".to_string(),
             evidence: vec![format!("{} provider ids registered", known_providers().len())],
         },
         SystemItem {
             id: 6,
             system: "Release gate".to_string(),
             status: source_file_status(source_root, ".github/workflows/release.yml"),
-            command: "hermes systems release --json".to_string(),
+            command: "reformed systems release --json".to_string(),
             evidence: vec![
                 ".github/workflows/release.yml runs security gate, cross-builds, signing, and publishing".to_string(),
                 "hermes-parity-tools provides the local release security gate".to_string(),
@@ -466,10 +466,10 @@ fn build_status_report_for_source_root(
             id: 7,
             system: "Execution provenance".to_string(),
             status: "implemented".to_string(),
-            command: "hermes systems provenance --json".to_string(),
+            command: "reformed systems provenance --json".to_string(),
             evidence: vec![
                 format!("local provenance key path: {}", provenance_key.display()),
-                "hermes verify-provenance and hermes rotate-provenance-key are CLI commands".to_string(),
+                "reformed verify-provenance and reformed rotate-provenance-key are CLI commands".to_string(),
             ],
         },
     ];
@@ -561,7 +561,7 @@ fn build_release_gate_report_for_source_root(source_root: Option<&Path>) -> Rele
             "cargo test -p hermes-mcp".to_string(),
             "cargo test -p hermes-acp".to_string(),
             SECURITY_RELEASE_GATE_COMMAND.to_string(),
-            "cargo run -p hermes-cli --bin hermes-agent-ultra -- systems status --json".to_string(),
+            "cargo run -p hermes-cli --bin reformed -- systems status --json".to_string(),
         ],
     }
 }
@@ -731,11 +731,11 @@ pub fn build_agent_card() -> Value {
             "provenanceVerification": true
         },
         "interfaces": {
-            "mcp": {"transport": "stdio", "command": "hermes mcp serve"},
-            "acp": {"transport": "stdio", "command": "hermes acp start"},
+            "mcp": {"transport": "stdio", "command": "reformed mcp serve"},
+            "acp": {"transport": "stdio", "command": "reformed acp start"},
             "replay": {"command": "/raw trace verify"},
-            "handoff": {"command": "/handoff <platform>", "queue": "~/.hermes-agent-ultra/handoff_requests"},
-            "provenance": {"verify": "hermes verify-provenance <artifact>", "rotate": "hermes rotate-provenance-key"}
+            "handoff": {"command": "/handoff <platform>", "queue": "~/.reformed-agent/handoff_requests"},
+            "provenance": {"verify": "reformed verify-provenance <artifact>", "rotate": "reformed rotate-provenance-key"}
         },
         "wellKnown": {
             "agentCard": AGENT_CARD_PATH,
@@ -1102,12 +1102,12 @@ pub fn build_capability_matrix() -> Value {
         "provider_count": providers.len(),
         "providers": providers,
         "tool_surfaces": [
-            {"surface":"mcp", "status":"implemented", "command":"hermes mcp serve"},
-            {"surface":"acp", "status":"implemented", "command":"hermes acp start"},
+            {"surface":"mcp", "status":"implemented", "command":"reformed mcp serve"},
+            {"surface":"acp", "status":"implemented", "command":"reformed acp start"},
             {"surface":"terminal", "status":"implemented", "command":"interactive tool policy"},
-            {"surface":"gateway", "status":"implemented", "command":"hermes gateway status"},
-            {"surface":"cron", "status":"implemented", "command":"hermes cron list"},
-            {"surface":"webhook", "status":"implemented", "command":"hermes webhook list"},
+            {"surface":"gateway", "status":"implemented", "command":"reformed gateway status"},
+            {"surface":"cron", "status":"implemented", "command":"reformed cron list"},
+            {"surface":"webhook", "status":"implemented", "command":"reformed webhook list"},
             {"surface":"replay_trace", "status":"implemented", "command":"/raw trace verify"}
         ]
     })
@@ -1138,7 +1138,7 @@ pub fn build_handoff_report(state: &Path) -> Result<HandoffReport, AgentError> {
         existing_surfaces: vec![
             "/handoff <platform> queues gateway pickup requests".to_string(),
             "kanban_complete(summary, metadata) stores structured run handoffs".to_string(),
-            "hermes kanban complete <id> --summary ... --metadata ... closes human-managed tasks with handoff data".to_string(),
+            "reformed kanban complete <id> --summary ... --metadata ... closes human-managed tasks with handoff data".to_string(),
         ],
     })
 }
@@ -1208,8 +1208,8 @@ pub fn build_provenance_report(state: &Path) -> ProvenanceReport {
         release_workflow: workflow.display().to_string(),
         release_workflow_signs_artifacts: workflow_raw.contains("cosign sign-blob"),
         commands: vec![
-            "hermes rotate-provenance-key --json".to_string(),
-            "hermes verify-provenance <artifact> --strict --json".to_string(),
+            "reformed rotate-provenance-key --json".to_string(),
+            "reformed verify-provenance <artifact> --strict --json".to_string(),
         ],
     }
 }
@@ -1328,12 +1328,12 @@ mod tests {
         assert_eq!(
             card.pointer("/interfaces/mcp/command")
                 .and_then(Value::as_str),
-            Some("hermes mcp serve")
+            Some("reformed mcp serve")
         );
         assert_eq!(
             card.pointer("/interfaces/acp/command")
                 .and_then(Value::as_str),
-            Some("hermes acp start")
+            Some("reformed acp start")
         );
         let (status, content_type, body) = agent_card_response_for_path(AGENT_CARD_PATH);
         assert_eq!(status, 200);

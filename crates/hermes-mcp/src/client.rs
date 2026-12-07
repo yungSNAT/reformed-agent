@@ -25,7 +25,7 @@ use tracing::{debug, info, warn};
 use hermes_tools::ToolRegistry;
 
 use crate::auth::McpAuthProvider;
-use crate::transport::{hermes_home_dir, HttpSseTransport, McpTransport, StdioTransport};
+use crate::transport::{HttpSseTransport, McpTransport, StdioTransport};
 use crate::McpError;
 
 // ---------------------------------------------------------------------------
@@ -599,7 +599,7 @@ fn is_stale_transport_error(err: &McpError) -> bool {
 }
 
 fn mcp_image_cache_dir() -> PathBuf {
-    hermes_home_dir().join("cache").join("images")
+    hermes_config::hermes_home().join("cache").join("images")
 }
 
 fn mcp_image_extension_for_mime_type(mime_type: &str) -> &'static str {

@@ -9,7 +9,7 @@ fn opt(v: &str) -> Option<String> {
 /// Builds a `Cli` whose state root, secret vault and auth pool all live under `dir`,
 /// so the real home directory is never touched.
 fn cli_in(dir: &Path) -> Cli {
-    let cli = Cli::try_parse_from(["hermes-ultra", "--config-dir", &*dir.to_string_lossy()])
+    let cli = Cli::try_parse_from(["reformed", "--config-dir", &*dir.to_string_lossy()])
         .expect("parse --config-dir");
     assert!(secret_vault_path_for_cli(&cli).starts_with(dir));
     assert!(auth_pool_path_for_cli(&cli).starts_with(dir));
