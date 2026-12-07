@@ -223,6 +223,7 @@ impl Queue<'_> {
         let python_only = python_test_only(&files);
         let guarded = python_only && !self.allow_python_tests;
         let rust_primary = rust_primary_surface_only(&files);
+        let unshipped = unshipped_surface_only(&files);
         let equivalent = self.patch_equivalent.contains(&commit.sha);
         // A SHA override outranks a citation, and one that leaves the commit pending
         // reopens it, so a reverted port can be put back in the queue.
@@ -251,7 +252,7 @@ impl Queue<'_> {
                 ))
             } else if rust_primary {
                 Some(("superseded", "rust-primary parity policy: upstream Python runtime surface commit is covered by Rust-native architecture and tracked via Rust gates".to_owned(), "rust_primary_surface_guard"))
-            } else if unshipped_surface_only(&files) {
+            } else if unshipped {
                 Some((
                     "superseded",
                     "unshipped surface: upstream desktop app, plugin catalogue or contributor record commit has nothing to port".to_owned(),
@@ -277,14 +278,10 @@ impl Queue<'_> {
                 rule = applied_rule;
             }
         }
-        // Only the runtime guard settles a commit nobody has looked at.
-        let needs_review = disposition.status == "pending"
-            || (disposition.status == "superseded"
-                && rust_primary
-                && !python_only
-                && !decided
-                && !cited
-                && !equivalent);
+        // Only a decision, or a rule about the files a commit touches, settles it. The
+        // runtime guard, a subject pattern (upstream writes the subject), a mirrored-file
+        // match and a status carried from an earlier report all leave it to be looked at.
+        let needs_review = !(decided || cited || equivalent || guarded || unshipped);
         let ticket = classify_ticket(&files);
         Ok(Row {
             sha: commit.sha,

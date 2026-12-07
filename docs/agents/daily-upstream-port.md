@@ -54,8 +54,11 @@ when each one that still does is listed for a maintainer with the reason.
 
    ```bash
    git diff "$(jq -r .synced_commit docs/parity/upstream-cursor.json)" \
-     upstream/parity-audit -- gateway/
+     upstream/parity-audit -- <the group's paths>
    ```
+
+   A commit can touch paths outside its group. Read the whole of each commit
+   (`git show <sha>`) before you decide it.
 
    Take groups that touch approval, redaction or authentication first, then
    the oldest.

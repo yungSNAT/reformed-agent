@@ -358,7 +358,8 @@ fn check_blobs_and_row_precedence(root: &Path) {
         row.disposition.notes,
         "all touched files in incoming already mirror main"
     );
-    assert!(!row.needs_review);
+    // A path missing from both sides also mirrors, so a mirror match settles nothing.
+    assert!(row.needs_review);
 
     let row = queue
         .row(queue_commit(&changed, "Incoming docs", &[incoming_doc]))
@@ -366,6 +367,17 @@ fn check_blobs_and_row_precedence(root: &Path) {
     assert_eq!(row.disposition.status, "pending");
     assert_eq!(row.rule, "default_pending");
     assert!(row.disposition.notes.is_empty());
+    assert!(row.needs_review);
+
+    // Upstream writes the subject, so a subject pattern does not settle a commit.
+    let row = queue
+        .row(queue_commit(
+            "nit",
+            "review(docs): wording",
+            &[incoming_doc],
+        ))
+        .unwrap();
+    assert_eq!(row.disposition.status, "superseded");
     assert!(row.needs_review);
 
     check_review_of_runtime_guard_rows(root, &queue, runtime_path);
@@ -379,7 +391,7 @@ fn check_blobs_and_row_precedence(root: &Path) {
         .unwrap();
     assert!(row.python_only);
     assert!(!row.guarded);
-    assert_eq!(row.needs_review, row.disposition.status == "pending");
+    assert!(row.needs_review);
     // Allowing Python tests disables only the dedicated test guard.
     let rust_primary = rust_primary_surface_only(&[incoming_test.to_owned()]);
     assert_eq!(row.rust_primary, rust_primary);
@@ -523,7 +535,8 @@ fn check_run_with_local_remote(sandbox: &Path) {
     assert_eq!(summary["total_commits"], 1);
     assert_eq!(summary["patch_equivalent_count"], 0);
     assert_eq!(summary["overrides_path"], "queue-overrides.json");
-    assert_eq!(summary["needs_review"], 0);
+    // The row's status is carried from the prior report, which settles nothing.
+    assert_eq!(summary["needs_review"], 1);
     assert_eq!(summary["by_disposition"], json!({"ported": 1}));
     let rows = report["commits"].as_array().unwrap();
     assert_eq!(rows.len(), 1);
