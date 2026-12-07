@@ -676,6 +676,8 @@ impl McpTransport for StdioTransport {
         enforce_message_size(body.len(), max_message_bytes)?;
         trace!("Sending MCP message: {} bytes", body.len());
 
+        // A failed write or flush leaves the frame without its final byte, so the server cannot
+        // have read the request; the client may then resend it.
         if !self.standard_framing {
             let header = format!("Content-Length: {}\r\n\r\n", body.len());
             stdin
@@ -1854,6 +1856,30 @@ pub(super) mod tests {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         panic!("stdio MCP child {pid} still running after its transport was dropped");
+    }
+
+    // The child reads part of a frame larger than any pipe buffer, then exits: the send fails
+    // after bytes were written, and what was written stops short of the closing newline.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stdio_send_failing_after_a_partial_write_leaves_the_frame_unfinished() {
+        let dir = tempfile::tempdir().unwrap();
+        let received = dir.path().join("received");
+        let args = [
+            format!("of={}", received.display()),
+            "bs=1000".to_string(),
+            "count=70".to_string(),
+        ];
+        let mut transport =
+            StdioTransport::new("dd", &args, &HashMap::new(), false).with_standard_framing();
+        transport.start().await.unwrap();
+
+        let frame = serde_json::json!({ "pad": "x".repeat(200_000) });
+        assert!(transport.send(frame).await.is_err());
+
+        let bytes = std::fs::read(&received).unwrap();
+        assert!(!bytes.is_empty());
+        assert!(!bytes.contains(&b'\n'));
     }
 
     #[test]
