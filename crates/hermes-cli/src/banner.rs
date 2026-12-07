@@ -47,25 +47,11 @@ mod tests {
     fn assert_valid_symmetric_cross(art: &str, expected_width: u16, expected_height: u16) {
         let lines: Vec<&str> = art.lines().collect();
         assert_eq!(lines.len(), usize::from(expected_height));
-        for (row, line) in lines.iter().enumerate() {
-            assert_eq!(
-                line.len(),
-                usize::from(expected_width),
-                "row {} width mismatch",
-                row + 1
-            );
-            assert!(
-                line.bytes().all(|b| (0x20..=0x7E).contains(&b)),
-                "row {} contains non-printable ASCII",
-                row + 1
-            );
+        for line in &lines {
+            assert_eq!(line.len(), usize::from(expected_width));
+            assert!(line.bytes().all(|b| (0x20..=0x7E).contains(&b)));
             let mirrored: String = line.chars().rev().map(mirror_char).collect();
-            assert_eq!(
-                *line,
-                mirrored,
-                "row {} is not horizontally symmetric",
-                row + 1
-            );
+            assert_eq!(*line, mirrored);
         }
     }
 
