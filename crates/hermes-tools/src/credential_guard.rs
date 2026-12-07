@@ -72,6 +72,13 @@ const WRITE_DENY_PREFIX_ABSOLUTE: &[&str] = &[
 /// resolved form of every temporary path would otherwise hit the
 /// `/private/var` deny.
 const WRITE_ALLOW_UNDER_DENIED_PREFIX: &[&str] = &["/private/var/folders", "/private/var/tmp"];
+/// Device and kernel pseudo-filesystems: a write there drives a device or the
+/// kernel rather than storing a file. Compared by `store_key`, so a case
+/// spelling cannot step around them.
+const WRITE_DENY_PSEUDO_FS: &[&str] = &["/dev", "/proc", "/sys"];
+/// Ordinary tmpfs scratch under `/dev`. Compared exactly, as folding case
+/// would widen an exemption; a link in it is judged by where it leads.
+const WRITE_ALLOW_PSEUDO_FS: &str = "/dev/shm";
 const WRITE_DENY_HOME_EXACT: &[&str] = &[
     ".netrc",
     ".bashrc",
@@ -302,6 +309,13 @@ impl CredentialGuard {
     /// Returns `Err(ToolError)` if the target is a protected file or if the
     /// content contains detectable secrets (when content scanning is enabled).
     pub fn check_write_access(&self, path: &Path, content: &str) -> Result<(), ToolError> {
+        if is_pseudo_fs_write(path) {
+            return Err(ToolError::ExecutionFailed(format!(
+                "Write denied: '{}' is a device or kernel pseudo-filesystem path. \
+                 Use the terminal tool if you need to write to a device or kernel file.",
+                path.display()
+            )));
+        }
         if is_write_denied(path) {
             return Err(ToolError::ExecutionFailed(format!(
                 "Write denied: '{}' is a protected system or credential path",
@@ -392,6 +406,23 @@ pub fn local_write_path(path: &Path) -> Option<PathBuf> {
         .map(PathBuf::from);
     let path = expand_home(&path, backend_home.as_deref())?;
     Some(std::path::absolute(&path).unwrap_or(path))
+}
+
+/// Whether the write to `path` lands under `/dev`, `/proc` or `/sys`, as
+/// written or as its links resolve, for a refusal that names the reason. A
+/// path that cannot be judged is left to `is_write_denied`, which refuses it.
+fn is_pseudo_fs_write(path: &Path) -> bool {
+    local_write_path(path)
+        .and_then(|path| path_forms(&path))
+        .is_some_and(|forms| forms.iter().any(|form| is_pseudo_fs_form(form)))
+}
+
+fn is_pseudo_fs_form(form: &Path) -> bool {
+    let key = store_key(form);
+    WRITE_DENY_PSEUDO_FS
+        .iter()
+        .any(|root| key.starts_with(store_key(Path::new(root))))
+        && !form.starts_with(WRITE_ALLOW_PSEUDO_FS)
 }
 
 fn judge_write(path: &Path, safe_root: Option<&Path>) -> bool {
@@ -1000,9 +1031,10 @@ fn is_expanded_write_denied(
     };
 
     for form in &forms {
-        if WRITE_DENY_EXACT_ABSOLUTE
-            .iter()
-            .any(|candidate| form == Path::new(candidate))
+        if is_pseudo_fs_form(form)
+            || WRITE_DENY_EXACT_ABSOLUTE
+                .iter()
+                .any(|candidate| form == Path::new(candidate))
         {
             return true;
         }
@@ -1146,17 +1178,23 @@ pub fn detect_secrets(content: &str) -> Option<&'static str> {
 /// Detect secrets introduced or changed in `after` compared to `before`, so
 /// pre-existing matches elsewhere in a file cannot mask a newly completed one.
 pub fn detect_added_secret(before: &str, after: &str) -> Option<&'static str> {
+    detect_added_secret_across(&[before], &[after])
+}
+
+/// As [`detect_added_secret`] over several files, counting matches file by
+/// file: a pattern that spans whitespace must never match across 2 files.
+pub fn detect_added_secret_across(before: &[&str], after: &[&str]) -> Option<&'static str> {
     use std::collections::HashMap;
 
     let mut before_counts: HashMap<(&'static str, &str), usize> = HashMap::new();
     for (name, regex) in SECRET_PATTERNS.iter() {
-        for matched in regex.find_iter(before) {
+        for matched in before.iter().flat_map(|text| regex.find_iter(text)) {
             *before_counts.entry((*name, matched.as_str())).or_insert(0) += 1;
         }
     }
     for (name, regex) in SECRET_PATTERNS.iter() {
         let mut seen: HashMap<&str, usize> = HashMap::new();
-        for matched in regex.find_iter(after) {
+        for matched in after.iter().flat_map(|text| regex.find_iter(text)) {
             let text = matched.as_str();
             let count = seen.entry(text).or_insert(0);
             *count += 1;
@@ -2390,6 +2428,80 @@ mod tests {
             Some(&home),
             None
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_deny_refuses_device_and_kernel_pseudo_filesystems() {
+        let denied = |path: &str| is_write_denied_with_roots(Path::new(path), None, None);
+        for path in [
+            "/dev/null",
+            "/dev/zero",
+            "/proc/sysrq-trigger",
+            "/proc/sys/vm/drop_caches",
+            "/sys/kernel/debug",
+            "/dev",
+            "/DEV/sda",
+            // The `/dev/shm` exemption covers nothing else.
+            "/dev/shmx",
+            "/dev/shm/../null",
+            "//dev/shm/../../dev/sda",
+            "/dev/mqueue/q",
+        ] {
+            assert!(denied(path), "{path} should be denied");
+        }
+        // A relative path that climbs from the working folder into `/proc`.
+        assert!(denied(
+            format!("{}proc/sysrq-trigger", "../".repeat(64)).as_str()
+        ));
+        for path in ["/dev/shm/hermes-scratch.txt", "/devices/x", "/sysroot/x"] {
+            assert!(!denied(path), "{path} should be allowed");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_deny_follows_links_into_pseudo_filesystems() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        for (name, target) in [
+            ("alias", "/dev/null"),
+            ("devdir", "/dev"),
+            ("pts", "/dev/pts"),
+        ] {
+            std::os::unix::fs::symlink(target, tmp.path().join(name)).expect("symlink");
+        }
+        // `pts` dangles where there is no `/dev/pts` (macOS), and is refused as unjudgeable.
+        assert!(is_write_denied_with_roots(
+            &tmp.path().join("pts/../null"),
+            None,
+            None
+        ));
+        // `devdir/new` is a move or write into `/dev` through a linked folder.
+        for name in ["alias", "devdir/new"] {
+            let path = tmp.path().join(name);
+            assert!(is_write_denied_with_roots(&path, None, None), "{name}");
+            let err = CredentialGuard::path_only()
+                .check_write_access(&path, "")
+                .expect_err(name);
+            assert!(
+                err.to_string()
+                    .contains("device or kernel pseudo-filesystem"),
+                "{err}"
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn write_deny_keeps_dev_shm_writable_but_not_its_links_to_devices() {
+        let scratch = tempfile::tempdir_in("/dev/shm").expect("/dev/shm scratch");
+        std::os::unix::fs::symlink("/dev/null", scratch.path().join("nl")).expect("symlink");
+        std::os::unix::fs::symlink("/dev/pts", scratch.path().join("pts")).expect("symlink");
+        let denied =
+            |name: &str| is_write_denied_with_roots(&scratch.path().join(name), None, None);
+        assert!(!denied("notes.txt"));
+        assert!(denied("nl"));
+        assert!(denied("pts/../null"));
     }
 
     #[cfg(unix)]

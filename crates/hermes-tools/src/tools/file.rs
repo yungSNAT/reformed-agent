@@ -850,6 +850,19 @@ pub trait PatchBackend: Send + Sync {
         new_string: &str,
         replace_all: bool,
     ) -> Result<String, ToolError>;
+
+    /// Apply parsed V4A operations, all or nothing, adding each path changed
+    /// to `written`, also when a later one fails. Refused unless the backend
+    /// applies them where it patches, so none lands on the host by default.
+    async fn apply_v4a(
+        &self,
+        _operations: &[crate::v4a_patch::PatchOperation],
+        _written: &mut Vec<String>,
+    ) -> Result<String, ToolError> {
+        Err(ToolError::ExecutionFailed(
+            "this patch backend does not support V4A patches".into(),
+        ))
+    }
 }
 
 /// Tool for patching files with fuzzy matching (find-and-replace).
@@ -866,6 +879,10 @@ impl PatchHandler {
 #[async_trait]
 impl ToolHandler for PatchHandler {
     async fn execute(&self, params: Value) -> Result<String, ToolError> {
+        use crate::backends::file::v4a_apply;
+        if let Some(body) = v4a_apply::v4a_body(&params)? {
+            return v4a_apply::execute(self.backend.as_ref(), &params, body).await;
+        }
         let path = params
             .get("path")
             .and_then(|v| v.as_str())
@@ -944,11 +961,22 @@ impl ToolHandler for PatchHandler {
             "description": "Replace all occurrences instead of requiring a unique match (default: false)",
             "default": false
         }));
+        props.insert("mode".into(), json!({
+            "type": "string",
+            "enum": ["replace", "patch"],
+            "description": "'replace' (default): path + old_string + new_string. 'patch': a V4A patch in `patch`.",
+            "default": "replace"
+        }));
+        props.insert("patch".into(), json!({
+            "type": "string",
+            "description": "V4A patch, sent instead of path, old_string and new_string. Format:\n*** Begin Patch\n*** Update File: path/to/file\n@@ context hint @@\n context line\n-removed line\n+added line\n*** End Patch"
+        }));
 
+        // Neither shape's fields are required on their own: a V4A call sends only `patch`.
         tool_schema(
             "patch",
-            "Apply targeted find-and-replace edits to a file using fuzzy matching. Minor whitespace/indentation differences won't break matching.",
-            JsonSchema::object(props, vec!["path".into(), "old_string".into()]),
+            "Apply targeted find-and-replace edits to a file using fuzzy matching. Minor whitespace/indentation differences won't break matching. For multi-file or bulk edits, send only `patch` instead: a V4A patch that can update, add, delete and move files; nothing is written unless every operation applies.",
+            JsonSchema::object(props, Vec::new()),
         )
     }
 }
@@ -1857,6 +1885,34 @@ mod tests {
 
         let err = result.expect_err("the patch was applied");
         assert!(err.to_string().contains("Write denied"), "{err}");
+        assert_eq!(backend.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_and_patch_refuse_pseudo_filesystem_paths_before_backend_io() {
+        let write = WriteFileHandler::new(Arc::new(MockBackend));
+        let backend = Arc::new(CountingPatch::default());
+        let patch = PatchHandler::new(backend.clone());
+        let rt = tokio::runtime::Runtime::new().unwrap();
+
+        crate::test_env::with_env(&[("HERMES_WRITE_SAFE_ROOT", None)], || {
+            for path in ["/dev/null", "/proc/sysrq-trigger", "/sys/kernel/debug"] {
+                let wrote = rt.block_on(write.execute(json!({"path": path, "content": "x"})));
+                let patched = rt.block_on(
+                    patch.execute(json!({"path": path, "old_string": "a", "new_string": "b"})),
+                );
+                for err in [wrote.expect_err(path), patched.expect_err(path)] {
+                    let err = err.to_string();
+                    assert!(err.contains("device or kernel pseudo-filesystem"), "{err}");
+                }
+            }
+            let scratch = json!({"path": "/dev/shm/hermes-scratch.txt", "content": "x"});
+            assert!(
+                rt.block_on(write.execute(scratch)).is_ok(),
+                "/dev/shm stays writable"
+            );
+        });
         assert_eq!(backend.0.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
