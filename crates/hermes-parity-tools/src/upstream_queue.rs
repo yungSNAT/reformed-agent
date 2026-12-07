@@ -122,11 +122,8 @@ fn equivalent_patches(root: &Path, local: &str, upstream: &str) -> Result<HashSe
 /// anything upstream can reach, so history merged in from another branch never counts.
 fn cited_shas(root: &Path, local: &str, upstream: &str) -> Result<HashSet<String>, String> {
     let ours = format!("{upstream}..{local}");
-    let messages = git_text(
-        root,
-        &["log", "--first-parent", &ours, "--format=%B"],
-        false,
-    )?;
+    let log = ["log", "--first-parent", &ours, "--format=%B"];
+    let messages = git_text(root, &log, false)?;
     let citation = Regex::new(r"(?im)^[ \t]*(?:[-*][ \t]+)?upstream[ \t]+([0-9a-f]{40})[ \t\r]*$")
         .expect("valid citation pattern");
     Ok(citation
