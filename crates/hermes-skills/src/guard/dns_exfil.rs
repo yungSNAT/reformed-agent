@@ -147,7 +147,8 @@ impl ShellWords {
                 self.broken = true;
                 chars.len()
             }
-            '<' | '>' | '&' if ch != '&' || chars.get(i + 1) == Some(&'>') => {
+            // `|`, not `||`: the guard is lowered once per alternative, and a short circuit leaves `<` and `>` an unreachable branch.
+            '<' | '>' | '&' if (ch != '&') | (chars.get(i + 1) == Some(&'>')) => {
                 // A file-descriptor number (`2>`) belongs to the redirect, not the words.
                 let fd = !self.word.is_empty() && self.word.chars().all(char::is_numeric);
                 if !fd {
