@@ -640,11 +640,6 @@ fn check_cursor_and_citations(sandbox: &Path) {
     );
     let unrelated = git_ok(&local, &["rev-parse", "HEAD"]);
 
-    assert_eq!(
-        cited_shas(&local, "main").unwrap(),
-        HashSet::from([plain_cited.clone(), bullet_cited.clone()])
-    );
-
     let args = |no_fetch: bool, cursor: &str, advance_cursor: bool| UpstreamQueueArgs {
         repo_root: local.to_str().unwrap().to_owned(),
         local_ref: "main".to_owned(),
@@ -681,6 +676,10 @@ fn check_cursor_and_citations(sandbox: &Path) {
 
     // Without a cursor file the whole range is listed, as before.
     assert_eq!(run(args(false, cursor_file, false)).unwrap(), 0);
+    assert_eq!(
+        cited_shas(&local, "main", "upstream/main").unwrap(),
+        HashSet::from([plain_cited.clone(), bullet_cited.clone()])
+    );
     let full = report();
     assert_eq!(
         shas(&full),
@@ -785,7 +784,7 @@ fn check_cursor_on_merged_history(sandbox: &Path) {
     let local = sandbox.join("local");
 
     init_repo(&remote);
-    commit_file(&remote, "docs/root.txt", b"root\n", "Root");
+    let root = commit_file(&remote, "docs/root.txt", b"root\n", "Root");
     // A side branch that starts before the cursor and merges after it.
     git_ok(&remote, &["switch", "--quiet", "-c", "side"]);
     let side = commit_file(&remote, "tests/test_side.py", b"side\n", "Side test");
@@ -834,6 +833,46 @@ fn check_cursor_on_merged_history(sandbox: &Path) {
     // The settled side commit does not descend from the cursor, so the cursor stays.
     assert_eq!(run(args(true)).unwrap(), 0);
     assert_eq!(read_cursor(&cursor_path).unwrap(), Some(cursor));
+
+    // A citation that upstream wrote is not a port, even once local history contains it.
+    git_ok(&remote, &["switch", "--quiet", "-c", "cite", &root]);
+    commit_file(
+        &remote,
+        "docs/cite.txt",
+        b"cite\n",
+        &format!("Upstream note\n\nupstream {after}"),
+    );
+    git_ok(&remote, &["switch", "--quiet", "main"]);
+    git_ok(
+        &remote,
+        &["merge", "--quiet", "--no-ff", "-m", "Merge cite", "cite"],
+    );
+    git_ok(
+        &local,
+        &["fetch", "--quiet", remote.to_str().unwrap(), "cite"],
+    );
+    git_ok(
+        &local,
+        &[
+            "merge",
+            "--quiet",
+            "--allow-unrelated-histories",
+            "-m",
+            "Merge upstream history",
+            "FETCH_HEAD",
+        ],
+    );
+    assert_eq!(run(args(false)).unwrap(), 0);
+    let report: Value =
+        serde_json::from_slice(&fs::read(local.join("queue.json")).unwrap()).unwrap();
+    let row = report["commits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["sha"] == after.as_str())
+        .unwrap();
+    assert_eq!(row["disposition"], "pending");
+    assert_eq!(row["needs_review"], true);
 }
 
 #[test]

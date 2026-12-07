@@ -117,9 +117,11 @@ fn equivalent_patches(root: &Path, local: &str, upstream: &str) -> Result<HashSe
 }
 
 /// A line reading `upstream <full sha>` in a local commit message records a port of that
-/// upstream commit. A passing mention inside a sentence does not.
-fn cited_shas(root: &Path, local: &str) -> Result<HashSet<String>, String> {
-    let messages = git_text(root, &["log", local, "--format=%B"], false)?;
+/// upstream commit. A passing mention inside a sentence does not, and neither does a
+/// message upstream wrote: only commits upstream cannot reach are read.
+fn cited_shas(root: &Path, local: &str, upstream: &str) -> Result<HashSet<String>, String> {
+    let ours = format!("{upstream}..{local}");
+    let messages = git_text(root, &["log", &ours, "--format=%B"], false)?;
     let citation = Regex::new(r"(?im)^[ \t]*(?:[-*][ \t]+)?upstream[ \t]+([0-9a-f]{40})[ \t\r]*$")
         .expect("valid citation pattern");
     Ok(citation
@@ -428,7 +430,7 @@ pub fn run(args: UpstreamQueueArgs) -> Result<i32, String> {
         args.max_commits.count
     };
     let patch_equivalent = equivalent_patches(&root, local, &upstream)?;
-    let cited = cited_shas(&root, local)?;
+    let cited = cited_shas(&root, local, &upstream)?;
     let overrides = Overrides::load(&overrides_path);
     let queue = Queue {
         root: &root,
