@@ -266,15 +266,19 @@ fn withhold_blocklisted_pages(output: String) -> Result<String, ToolError> {
             "error": "Withheld: response could not be inspected against the website blocklist",
         }));
     }
-    let has_nonempty_results = value
-        .get("results")
-        .and_then(Value::as_array)
-        .is_some_and(|pages| !pages.is_empty());
-    if !has_nonempty_results {
-        return match withheld_page_error(&value, &policy) {
-            Some(error) => to_json(&error),
-            None => Ok(output),
-        };
+    match value.get("results") {
+        Some(Value::Array(pages)) if !pages.is_empty() => {}
+        None | Some(Value::Array(_)) => {
+            return match withheld_page_error(&value, &policy) {
+                Some(error) => to_json(&error),
+                None => Ok(output),
+            };
+        }
+        Some(_) => {
+            return to_json(&json!({
+                "error": "Withheld: response could not be inspected against the website blocklist",
+            }));
+        }
     }
     let pages = value
         .get_mut("results")
@@ -334,7 +338,7 @@ fn withheld_page_error(
         }));
     }
     if let Some(url) = page_urls(page).find(|url| {
-        super::url_safety::authority_ambiguity(url, true).is_some()
+        super::url_safety::authority_ambiguity(url, false).is_some()
             || url::Url::parse(url)
                 .ok()
                 .and_then(|parsed| parsed.host_str().map(str::is_empty))
@@ -726,10 +730,7 @@ mod tests {
 
     #[test]
     fn withhold_blocklisted_pages_fails_closed_on_ambiguous_empty_results_and_non_json() {
-        let _lock = hermes_config::managed_gateway::test_lock::lock();
-        let tmp = tempfile::tempdir().unwrap();
-        let prev = std::env::var_os("HERMES_HOME");
-        std::env::set_var("HERMES_HOME", tmp.path());
+        let home = IsolatedHome::new();
 
         // Inactive policy passes non-JSON through unchanged.
         assert_eq!(
@@ -738,7 +739,7 @@ mod tests {
         );
 
         std::fs::write(
-            tmp.path().join("config.yaml"),
+            home._dir.path().join("config.yaml"),
             "security:\n  website_policy:\n    require_https: true\n  website_allowlist:\n    enabled: true\n    domains:\n      - allowed.example\n",
         )
         .unwrap();
@@ -749,6 +750,18 @@ mod tests {
         let non_obj = withhold_blocklisted_pages("[]".into()).unwrap();
         assert!(non_obj.contains("Withheld:"), "{non_obj}");
 
+        // Non-array results fails closed even when top-level URL is allowed.
+        let non_array_results = withhold_blocklisted_pages(
+            r#"{"url":"https://allowed.example/","content":"secret","results":{"url":"https://blocked.example/","content":"secret"}}"#
+                .into(),
+        )
+        .unwrap();
+        assert!(
+            non_array_results.contains("Withheld:"),
+            "{non_array_results}"
+        );
+        assert!(!non_array_results.contains("secret"), "{non_array_results}");
+
         // Empty results array falls through to top-level URL validation.
         let empty_results = withhold_blocklisted_pages(
             r#"{"content":"secret","metadata":{"url":"https://evil.example/x"},"results":[]}"#
@@ -758,7 +771,7 @@ mod tests {
         assert!(empty_results.contains("Blocked:"), "{empty_results}");
         assert!(!empty_results.contains("secret"), "{empty_results}");
 
-        // Backslash authority differential is withheld.
+        // Backslash authority differential and percent-encoded host are withheld.
         let ambiguous = withhold_blocklisted_pages(
             r#"{"results":[{"url":"https://allowed.example\\@evil.example/path","content":"secret"}]}"#
                 .into(),
@@ -767,9 +780,15 @@ mod tests {
         assert!(ambiguous.contains("Withheld:"), "{ambiguous}");
         assert!(!ambiguous.contains("secret"), "{ambiguous}");
 
-        match prev {
-            Some(v) => std::env::set_var("HERMES_HOME", v),
-            None => std::env::remove_var("HERMES_HOME"),
-        }
+        let encoded_host = withhold_blocklisted_pages(
+            r#"{"results":[{"url":"https://%61llowed.example/path","content":"secret"}]}"#.into(),
+        )
+        .unwrap();
+        assert!(encoded_host.contains("Withheld:"), "{encoded_host}");
+        assert!(!encoded_host.contains("secret"), "{encoded_host}");
+
+        // Unreadable policy config fails closed with an error.
+        std::fs::write(home._dir.path().join("config.yaml"), "security: [oops\n").unwrap();
+        assert!(withhold_blocklisted_pages("{}".into()).is_err());
     }
 }
