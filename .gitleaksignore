@@ -66,3 +66,8 @@ fd76830cc553625030df46400f012575cf905d9e:hermes_cli/copilot_auth.py:generic-api-
 # Fixture credentials ("fixture-..." values and loopback hosts) that the e2e test gateway_cli_setup_persists_platform_specific_fields writes through gateway setup and reads back from a temporary home.
 266298f8ebc6ab3314f4b7c29c370f37b3334ca1:crates/hermes-cli/tests/e2e_gateway_process.rs:generic-password:294
 266298f8ebc6ab3314f4b7c29c370f37b3334ca1:crates/hermes-cli/tests/e2e_gateway_process.rs:generic-password:303
+
+# Half-key placeholders ("sk-1234567890" plus a marker a hunk replaces) in V4A per-file secret tests; a later commit renamed the marker.
+adc820354a9258a7242fb6ea1597b9def269f99d:crates/hermes-tools/src/backends/file/v4a_apply/tests/hardening.rs:generic-api-key:61
+adc820354a9258a7242fb6ea1597b9def269f99d:crates/hermes-tools/src/backends/file/v4a_apply/tests/hardening.rs:generic-api-key:73
+adc820354a9258a7242fb6ea1597b9def269f99d:crates/hermes-tools/src/backends/file/v4a_apply/tests/hardening.rs:generic-api-key:87
