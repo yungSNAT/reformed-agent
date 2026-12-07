@@ -100,6 +100,14 @@ Pull request checks do not read the cursor. Before merging a change to
 `docs/parity/upstream-cursor.json`, run step 2 from `main` with that pull
 request's overrides applied and confirm it writes the same commit.
 
+## Lessons from the first run
+
+- A security port (approval, redaction, authentication) needs an independent
+  adversarial review before it merges, and usually takes 2 to 3 rounds.
+- Give each port worker that reviewer's checklist before it starts.
+- Run one heavy build at a time.
+- A partial port gets a `ported` override whose note says what was left.
+
 ## Report
 
 End the decisions pull request's description with:
