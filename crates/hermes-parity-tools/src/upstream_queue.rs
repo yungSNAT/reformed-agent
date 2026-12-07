@@ -118,10 +118,15 @@ fn equivalent_patches(root: &Path, local: &str, upstream: &str) -> Result<HashSe
 
 /// A line reading `upstream <full sha>` in a local commit message records a port of that
 /// upstream commit. A passing mention inside a sentence does not, and neither does a
-/// message upstream wrote: only commits upstream cannot reach are read.
+/// message written elsewhere: only the local ref's own first-parent line is read, less
+/// anything upstream can reach, so history merged in from another branch never counts.
 fn cited_shas(root: &Path, local: &str, upstream: &str) -> Result<HashSet<String>, String> {
     let ours = format!("{upstream}..{local}");
-    let messages = git_text(root, &["log", &ours, "--format=%B"], false)?;
+    let messages = git_text(
+        root,
+        &["log", "--first-parent", &ours, "--format=%B"],
+        false,
+    )?;
     let citation = Regex::new(r"(?im)^[ \t]*(?:[-*][ \t]+)?upstream[ \t]+([0-9a-f]{40})[ \t\r]*$")
         .expect("valid citation pattern");
     Ok(citation
