@@ -1,29 +1,5 @@
 use super::*;
-
-use std::ffi::OsString;
-
-struct EnvRestore(Vec<(&'static str, Option<OsString>)>);
-
-impl EnvRestore {
-    fn capture(keys: &[&'static str]) -> Self {
-        EnvRestore(
-            keys.iter()
-                .map(|key| (*key, std::env::var_os(key)))
-                .collect(),
-        )
-    }
-}
-
-impl Drop for EnvRestore {
-    fn drop(&mut self) {
-        for (key, value) in &self.0 {
-            match value {
-                Some(value) => std::env::set_var(key, value),
-                None => std::env::remove_var(key),
-            }
-        }
-    }
-}
+use crate::test_env_lock::EnvGuard;
 
 fn config_with_provider_model(provider: &str, model: &str) -> GatewayConfig {
     let mut config = GatewayConfig::default();
@@ -118,13 +94,14 @@ fn default_pet_settings_reads_environment() {
         return;
     }
 
-    let _restore = EnvRestore::capture(&[
+    let _restore = [
         "HERMES_PET",
         "HERMES_PET_SPECIES",
         "HERMES_PET_MOOD",
         "HERMES_PET_DOCK",
         "HERMES_PET_TICK_MS",
-    ]);
+    ]
+    .map(EnvGuard::remove);
 
     std::env::set_var("HERMES_PET", "yes");
     std::env::set_var("HERMES_PET_SPECIES", "cat");
@@ -172,7 +149,7 @@ fn persist_pet_settings_reports_io_failures() {
         return;
     }
 
-    let _restore = EnvRestore::capture(&["HERMES_HOME"]);
+    let _restore = ["HERMES_HOME"].map(EnvGuard::remove);
 
     // Directory creation failure: home lives beneath a regular file.
     let file = tempfile::NamedTempFile::new().expect("temp file");
@@ -180,15 +157,10 @@ fn persist_pet_settings_reports_io_failures() {
     std::env::set_var("HERMES_HOME", &bad_home);
     assert_eq!(pet_settings_path(), bad_home.join("pet.json"));
     let err = persist_pet_settings(&PetSettings::default()).expect_err("must fail");
-    match err {
-        AgentError::Io(msg) => {
-            assert!(
-                msg.contains("Failed to create pet settings directory"),
-                "unexpected message: {msg}"
-            );
-        }
-        other => panic!("unexpected error: {other:?}"),
-    }
+    assert!(
+        matches!(err, AgentError::Io(ref m) if m.contains("Failed to create pet settings directory")),
+        "{err:?}"
+    );
 
     // Write failure: pet.json is a directory.
     let dir = tempfile::tempdir().expect("temp dir");
@@ -196,38 +168,14 @@ fn persist_pet_settings_reports_io_failures() {
     std::env::set_var("HERMES_HOME", dir.path());
     assert_eq!(pet_settings_path(), dir.path().join("pet.json"));
     let err = persist_pet_settings(&PetSettings::default()).expect_err("must fail");
-    match err {
-        AgentError::Io(msg) => {
-            assert!(
-                msg.contains("Failed to persist pet settings"),
-                "unexpected message: {msg}"
-            );
-        }
-        other => panic!("unexpected error: {other:?}"),
-    }
+    assert!(
+        matches!(err, AgentError::Io(ref m) if m.contains("Failed to persist pet settings")),
+        "{err:?}"
+    );
 }
 
-/// Re-runs one test of this module alone in a child test process with the isolation marker set,
-/// because these tests change process-wide state. Returns true in the parent (which then returns)
-/// once the child passed, and false inside the child, which runs the test body.
+/// Runs `test` of this module alone in a child test process; see
+/// [`crate::test_env_lock::run_isolated`].
 fn run_isolated(test: &str) -> bool {
-    if std::env::var_os("HERMES_COVERAGE_GEN_ISOLATED").is_some() {
-        return false;
-    }
-    let path = format!("{}::{test}", module_path!());
-    let name = path
-        .split_once("::")
-        .map_or(path.as_str(), |(_, rest)| rest);
-    let out = std::process::Command::new(std::env::current_exe().expect("test binary")) // nosemgrep: rust.lang.security.current-exe.current-exe
-        .args([name, "--exact", "--test-threads=1", "--nocapture"])
-        .env("HERMES_COVERAGE_GEN_ISOLATED", "1")
-        .output()
-        .expect("run the isolated test");
-    assert!(
-        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-        "isolated test {name} failed:\n{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    true
+    crate::test_env_lock::run_isolated(module_path!(), test)
 }

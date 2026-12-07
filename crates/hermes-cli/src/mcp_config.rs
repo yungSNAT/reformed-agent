@@ -252,6 +252,22 @@ mod tests {
     }
 
     #[test]
+    fn stored_entry_without_transport_defaults_enabled_and_shows_unconfigured() {
+        let entry: super::McpServerEntry =
+            serde_json::from_str(r#"{"name": "bare"}"#).expect("stored entry");
+        assert!(entry.enabled);
+        assert_eq!(entry.transport_kind(), McpTransportKind::Stdio);
+        assert_eq!(entry.transport_display(), "(unconfigured)");
+    }
+
+    #[test]
+    fn rejects_blank_server_name() {
+        let err = parse_mcp_config_json(r#"{"  ": {"command": "npx"}}"#)
+            .expect_err("blank name should fail");
+        assert_eq!(err, "MCP server name must not be empty");
+    }
+
+    #[test]
     fn rejects_missing_transport() {
         let err = parse_mcp_config_json(r#"{"broken": {"enabled": true}}"#)
             .expect_err("missing transport should fail");

@@ -1251,34 +1251,12 @@ fn claim_has_scope(value: Option<&Value>, needle: &str) -> bool {
 mod tests {
     use super::*;
     use crate::auth::{save_nous_auth_state, DEFAULT_NOUS_CLIENT_ID, DEFAULT_NOUS_INFERENCE_URL};
-    use crate::test_env_lock;
+    use crate::test_env_lock::{self, EnvGuard};
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     use serde_json::json;
     use tempfile::tempdir;
     use wiremock::matchers::{body_json, header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
-
-    struct EnvVarGuard {
-        key: &'static str,
-        previous: Option<String>,
-    }
-
-    impl EnvVarGuard {
-        fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-            let previous = std::env::var(key).ok();
-            std::env::set_var(key, value);
-            Self { key, previous }
-        }
-    }
-
-    impl Drop for EnvVarGuard {
-        fn drop(&mut self) {
-            match self.previous.take() {
-                Some(value) => std::env::set_var(self.key, value),
-                None => std::env::remove_var(self.key),
-            }
-        }
-    }
 
     fn sample_state(access_token: String, portal_base_url: String) -> NousAuthState {
         NousAuthState {
@@ -1465,11 +1443,11 @@ mod tests {
     async fn cli_and_slash_reject_charge_status_without_exposing_payload() {
         let _guard = test_env_lock::lock_async().await;
         let tmp = tempdir().expect("tempdir");
-        let _hermes_home = EnvVarGuard::set("HERMES_HOME", tmp.path());
-        let _home = EnvVarGuard::set("HOME", tmp.path());
-        let _auth_file = EnvVarGuard::set("HERMES_AUTH_FILE", tmp.path().join("auth.json"));
+        let _hermes_home = EnvGuard::set("HERMES_HOME", tmp.path());
+        let _home = EnvGuard::set("HOME", tmp.path());
+        let _auth_file = EnvGuard::set("HERMES_AUTH_FILE", tmp.path().join("auth.json"));
         let _nous_oauth =
-            EnvVarGuard::set("HERMES_NOUS_OAUTH_FILE", tmp.path().join("nous_oauth.json"));
+            EnvGuard::set("HERMES_NOUS_OAUTH_FILE", tmp.path().join("nous_oauth.json"));
         let server = MockServer::start().await;
         save_nous_auth_state(&sample_state("access".into(), server.uri())).expect("save state");
         Mock::given(method("GET"))
@@ -1523,15 +1501,15 @@ mod tests {
     #[tokio::test]
     async fn charge_submission_requires_a_single_verified_acknowledgement() {
         let _guard = test_env_lock::lock_async().await;
-        let _no_proxy = EnvVarGuard::set("NO_PROXY", "127.0.0.1");
+        let _no_proxy = EnvGuard::set("NO_PROXY", "127.0.0.1");
         let tmp = tempdir().expect("tempdir");
-        let _hermes_home = EnvVarGuard::set("HERMES_HOME", tmp.path());
-        let _home = EnvVarGuard::set("HOME", tmp.path());
-        let _auth_file = EnvVarGuard::set("HERMES_AUTH_FILE", tmp.path().join("auth.json"));
+        let _hermes_home = EnvGuard::set("HERMES_HOME", tmp.path());
+        let _home = EnvGuard::set("HOME", tmp.path());
+        let _auth_file = EnvGuard::set("HERMES_AUTH_FILE", tmp.path().join("auth.json"));
         let _nous_oauth =
-            EnvVarGuard::set("HERMES_NOUS_OAUTH_FILE", tmp.path().join("nous_oauth.json"));
+            EnvGuard::set("HERMES_NOUS_OAUTH_FILE", tmp.path().join("nous_oauth.json"));
         let server = MockServer::start().await;
-        let _portal = EnvVarGuard::set("HERMES_PORTAL_BASE_URL", server.uri());
+        let _portal = EnvGuard::set("HERMES_PORTAL_BASE_URL", server.uri());
         save_nous_auth_state(&sample_state("access".into(), server.uri())).expect("save state");
 
         let mut bounded_body = r#"{"chargeId":"fixture-charge"}"#.to_string();
@@ -1648,15 +1626,15 @@ mod tests {
     #[tokio::test]
     async fn charge_submission_keeps_the_original_destination_and_key() {
         let _guard = test_env_lock::lock_async().await;
-        let _no_proxy = EnvVarGuard::set("NO_PROXY", "127.0.0.1");
+        let _no_proxy = EnvGuard::set("NO_PROXY", "127.0.0.1");
         let tmp = tempdir().expect("tempdir");
-        let _hermes_home = EnvVarGuard::set("HERMES_HOME", tmp.path());
-        let _home = EnvVarGuard::set("HOME", tmp.path());
-        let _auth_file = EnvVarGuard::set("HERMES_AUTH_FILE", tmp.path().join("auth.json"));
+        let _hermes_home = EnvGuard::set("HERMES_HOME", tmp.path());
+        let _home = EnvGuard::set("HOME", tmp.path());
+        let _auth_file = EnvGuard::set("HERMES_AUTH_FILE", tmp.path().join("auth.json"));
         let _nous_oauth =
-            EnvVarGuard::set("HERMES_NOUS_OAUTH_FILE", tmp.path().join("nous_oauth.json"));
+            EnvGuard::set("HERMES_NOUS_OAUTH_FILE", tmp.path().join("nous_oauth.json"));
         let server = MockServer::start().await;
-        let _portal = EnvVarGuard::set("HERMES_PORTAL_BASE_URL", server.uri());
+        let _portal = EnvGuard::set("HERMES_PORTAL_BASE_URL", server.uri());
         let other = MockServer::start().await;
         save_nous_auth_state(&sample_state("access".into(), server.uri())).expect("save state");
         Mock::given(path(CHARGE_PATH))
@@ -1692,7 +1670,7 @@ mod tests {
         );
 
         for component in ["?attempt=1", "#example"] {
-            let _invalid_portal = EnvVarGuard::set(
+            let _invalid_portal = EnvGuard::set(
                 "HERMES_PORTAL_BASE_URL",
                 format!("{}{component}", server.uri()),
             );
@@ -1746,16 +1724,16 @@ mod tests {
         use tokio::net::TcpListener;
 
         let _guard = test_env_lock::lock_async().await;
-        let _no_proxy = EnvVarGuard::set("NO_PROXY", "127.0.0.1");
+        let _no_proxy = EnvGuard::set("NO_PROXY", "127.0.0.1");
         let tmp = tempdir().expect("tempdir");
-        let _hermes_home = EnvVarGuard::set("HERMES_HOME", tmp.path());
-        let _home = EnvVarGuard::set("HOME", tmp.path());
-        let _auth_file = EnvVarGuard::set("HERMES_AUTH_FILE", tmp.path().join("auth.json"));
+        let _hermes_home = EnvGuard::set("HERMES_HOME", tmp.path());
+        let _home = EnvGuard::set("HOME", tmp.path());
+        let _auth_file = EnvGuard::set("HERMES_AUTH_FILE", tmp.path().join("auth.json"));
         let _nous_oauth =
-            EnvVarGuard::set("HERMES_NOUS_OAUTH_FILE", tmp.path().join("nous_oauth.json"));
+            EnvGuard::set("HERMES_NOUS_OAUTH_FILE", tmp.path().join("nous_oauth.json"));
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("listen");
         let portal = format!("http://{}", listener.local_addr().expect("local address"));
-        let _portal = EnvVarGuard::set("HERMES_PORTAL_BASE_URL", &portal);
+        let _portal = EnvGuard::set("HERMES_PORTAL_BASE_URL", &portal);
         save_nous_auth_state(&sample_state("access".into(), portal)).expect("save state");
 
         let receive = tokio::spawn(tokio::time::timeout(Duration::from_secs(5), async move {
@@ -1816,11 +1794,11 @@ mod tests {
     async fn auto_reload_acknowledges_a_confirmed_update_without_provider_details() {
         let _guard = test_env_lock::lock_async().await;
         let tmp = tempdir().expect("tempdir");
-        let _hermes_home = EnvVarGuard::set("HERMES_HOME", tmp.path());
-        let _home = EnvVarGuard::set("HOME", tmp.path());
-        let _auth_file = EnvVarGuard::set("HERMES_AUTH_FILE", tmp.path().join("auth.json"));
+        let _hermes_home = EnvGuard::set("HERMES_HOME", tmp.path());
+        let _home = EnvGuard::set("HOME", tmp.path());
+        let _auth_file = EnvGuard::set("HERMES_AUTH_FILE", tmp.path().join("auth.json"));
         let _nous_oauth =
-            EnvVarGuard::set("HERMES_NOUS_OAUTH_FILE", tmp.path().join("nous_oauth.json"));
+            EnvGuard::set("HERMES_NOUS_OAUTH_FILE", tmp.path().join("nous_oauth.json"));
         let server = MockServer::start().await;
         save_nous_auth_state(&sample_state("access".into(), server.uri())).expect("save state");
 
@@ -1919,9 +1897,9 @@ mod tests {
     #[tokio::test]
     async fn client_maps_state_and_charge_contracts() {
         let _guard = test_env_lock::lock_async().await;
-        let _no_proxy = EnvVarGuard::set("NO_PROXY", "127.0.0.1");
+        let _no_proxy = EnvGuard::set("NO_PROXY", "127.0.0.1");
         let server = MockServer::start().await;
-        let _portal = EnvVarGuard::set("HERMES_PORTAL_BASE_URL", server.uri());
+        let _portal = EnvGuard::set("HERMES_PORTAL_BASE_URL", server.uri());
         Mock::given(method("GET"))
             .and(path("/api/billing/state"))
             .and(header("authorization", "Bearer access"))
@@ -1957,7 +1935,7 @@ mod tests {
     async fn charge_status_timeout_reports_the_cause_without_the_request_url() {
         let _guard = test_env_lock::lock_async().await;
         let server = MockServer::start().await;
-        let _portal = EnvVarGuard::set("HERMES_PORTAL_BASE_URL", server.uri());
+        let _portal = EnvGuard::set("HERMES_PORTAL_BASE_URL", server.uri());
         Mock::given(method("GET"))
             .and(path("/api/billing/charge/private-charge-fixture"))
             .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(1)))
@@ -1992,9 +1970,9 @@ mod tests {
     #[tokio::test]
     async fn client_maps_typed_error_envelopes() {
         let _guard = test_env_lock::lock_async().await;
-        let _no_proxy = EnvVarGuard::set("NO_PROXY", "127.0.0.1");
+        let _no_proxy = EnvGuard::set("NO_PROXY", "127.0.0.1");
         let server = MockServer::start().await;
-        let _portal = EnvVarGuard::set("HERMES_PORTAL_BASE_URL", server.uri());
+        let _portal = EnvGuard::set("HERMES_PORTAL_BASE_URL", server.uri());
         Mock::given(method("POST"))
             .and(path("/api/billing/charge"))
             .respond_with(ResponseTemplate::new(403).set_body_json(json!({
@@ -2099,11 +2077,11 @@ mod tests {
     async fn handle_billing_overview_fails_open_when_logged_out() {
         let _guard = test_env_lock::lock_async().await;
         let tmp = tempdir().expect("tempdir");
-        let _hermes_home = EnvVarGuard::set("HERMES_HOME", tmp.path());
-        let _home = EnvVarGuard::set("HOME", tmp.path());
-        let _auth_file = EnvVarGuard::set("HERMES_AUTH_FILE", tmp.path().join("auth.json"));
+        let _hermes_home = EnvGuard::set("HERMES_HOME", tmp.path());
+        let _home = EnvGuard::set("HOME", tmp.path());
+        let _auth_file = EnvGuard::set("HERMES_AUTH_FILE", tmp.path().join("auth.json"));
         let _nous_oauth =
-            EnvVarGuard::set("HERMES_NOUS_OAUTH_FILE", tmp.path().join("nous_oauth.json"));
+            EnvGuard::set("HERMES_NOUS_OAUTH_FILE", tmp.path().join("nous_oauth.json"));
         let out = handle_billing_args(&[]).await.expect("overview");
         assert!(out.contains("Not logged into Nous Portal"));
     }
@@ -2112,11 +2090,11 @@ mod tests {
     async fn handle_charge_requires_explicit_confirmation() {
         let _guard = test_env_lock::lock_async().await;
         let tmp = tempdir().expect("tempdir");
-        let _hermes_home = EnvVarGuard::set("HERMES_HOME", tmp.path());
-        let _home = EnvVarGuard::set("HOME", tmp.path());
-        let _auth_file = EnvVarGuard::set("HERMES_AUTH_FILE", tmp.path().join("auth.json"));
+        let _hermes_home = EnvGuard::set("HERMES_HOME", tmp.path());
+        let _home = EnvGuard::set("HOME", tmp.path());
+        let _auth_file = EnvGuard::set("HERMES_AUTH_FILE", tmp.path().join("auth.json"));
         let _nous_oauth =
-            EnvVarGuard::set("HERMES_NOUS_OAUTH_FILE", tmp.path().join("nous_oauth.json"));
+            EnvGuard::set("HERMES_NOUS_OAUTH_FILE", tmp.path().join("nous_oauth.json"));
         save_nous_auth_state(&sample_state(
             "access".into(),
             "https://portal.example".to_string(),

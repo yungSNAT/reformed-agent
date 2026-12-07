@@ -63,12 +63,10 @@ fn handle_unknown_action_returns_config_error_with_help() {
         Some("bogus-action".to_string()),
         false,
     ));
-    match result {
-        Err(hermes_core::AgentError::Config(msg)) => {
-            assert!(msg.starts_with("Unknown cloudflare action 'bogus-action'.\n"));
-            assert!(msg.contains(cloudflare_help()));
-        }
-        Err(_) => panic!("expected AgentError::Config variant"),
-        Ok(()) => panic!("expected error for unknown action"),
-    }
+    assert!(
+        matches!(&result, Err(hermes_core::AgentError::Config(msg))
+            if msg.starts_with("Unknown cloudflare action 'bogus-action'.\n")
+                && msg.contains(cloudflare_help())),
+        "{result:?}"
+    );
 }

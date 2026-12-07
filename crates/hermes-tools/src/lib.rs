@@ -85,7 +85,6 @@ pub use tools::image_gen::{
     ImageGenBackend, ImageGenCapabilities, ImageGenerateHandler, ImageGenerateRequest,
 };
 pub use tools::integrations_snapshot::IntegrationsSnapshotHandler;
-pub use tools::managed_tool_gateway::ManagedToolGatewayHandler;
 pub use tools::memory::{MemoryBackend, MemoryHandler};
 pub use tools::messaging::{MessagingBackend, SendMessageHandler};
 pub use tools::mixture_of_agents::MixtureOfAgentsHandler;
@@ -137,7 +136,7 @@ pub use backends::clarify::SignalClarifyBackend;
 pub use backends::code_execution::LocalCodeExecutionBackend;
 pub use backends::computer_use::CuaDriverBackend;
 pub use backends::cronjob::SignalCronjobBackend;
-pub use backends::delegation::{RpcDelegationBackend, SignalDelegationBackend};
+pub use backends::delegation::SignalDelegationBackend;
 pub use backends::file::{LocalPatchBackend, LocalSearchBackend};
 pub use backends::homeassistant::HaRestBackend;
 pub use backends::image_gen::{

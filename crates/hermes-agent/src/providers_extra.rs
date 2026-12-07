@@ -30,16 +30,7 @@ fn openrouter_compatible_extra_body(extra_body: Option<&Value>) -> Option<Value>
     // Nous' inference API is OpenRouter-compatible. Use the documented
     // cross-provider reasoning object instead of leaking provider-specific or
     // Hermes-local control keys into the request body.
-    if !cleaned.contains_key("reasoning") {
-        if let Some(effort) = cleaned.remove("reasoning_effort") {
-            cleaned.insert(
-                "reasoning".to_string(),
-                serde_json::json!({ "effort": effort }),
-            );
-        }
-    } else {
-        cleaned.remove("reasoning_effort");
-    }
+    crate::provider::fold_reasoning_effort(&mut cleaned);
 
     Some(Value::Object(cleaned))
 }
@@ -410,15 +401,6 @@ impl CopilotProvider {
             responses: self.responses.with_model(model),
             ..self
         }
-    }
-
-    pub fn with_base_url(mut self, url: impl Into<String>) -> Self {
-        self.inner = self.inner.with_base_url(url);
-        self.responses = self.responses.with_base_url(self.inner.base_url.clone());
-        if self.catalog.is_some() {
-            self.catalog = CopilotCatalog::for_base_url(&self.inner.base_url);
-        }
-        self
     }
 
     /// Reconcile requested reasoning effort against the account's catalogue.

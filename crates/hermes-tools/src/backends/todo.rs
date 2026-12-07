@@ -3,7 +3,7 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 use crate::tools::todo::TodoBackend;
 use hermes_core::ToolError;
@@ -65,10 +65,7 @@ impl TodoBackend for FileTodoBackend {
         description: Option<&str>,
         priority: Option<&str>,
     ) -> Result<String, ToolError> {
-        let mut items = self
-            .items
-            .lock()
-            .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?;
+        let mut items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
         let id = uuid::Uuid::new_v4().to_string();
         let item = TodoItem {
             id: id.clone(),
@@ -91,10 +88,7 @@ impl TodoBackend for FileTodoBackend {
         status: Option<&str>,
         priority: Option<&str>,
     ) -> Result<String, ToolError> {
-        let mut items = self
-            .items
-            .lock()
-            .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?;
+        let mut items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
         let item = items
             .iter_mut()
             .find(|i| i.id == id)
@@ -118,10 +112,7 @@ impl TodoBackend for FileTodoBackend {
     }
 
     async fn list(&self, status: Option<&str>) -> Result<String, ToolError> {
-        let items = self
-            .items
-            .lock()
-            .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?;
+        let items = self.items.lock().unwrap_or_else(PoisonError::into_inner);
         let filtered: Vec<&TodoItem> = match status {
             Some(s) => items.iter().filter(|i| i.status == s).collect(),
             None => items.iter().collect(),

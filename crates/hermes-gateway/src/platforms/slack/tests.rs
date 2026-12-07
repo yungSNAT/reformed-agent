@@ -27,30 +27,6 @@ fn slack_test_config() -> SlackConfig {
 // --- Original tests (preserved) ---
 
 #[test]
-fn split_message_short() {
-    let chunks = split_message("hello", 4000);
-    assert_eq!(chunks, vec!["hello"]);
-}
-
-#[test]
-fn split_message_long() {
-    let text = "a".repeat(5000);
-    let chunks = split_message(&text, 4000);
-    assert_eq!(chunks.len(), 2);
-    assert_eq!(chunks[0].len(), 4000);
-    assert_eq!(chunks[1].len(), 1000);
-}
-
-#[test]
-fn split_message_multi_byte_text_cuts_on_character_boundaries() {
-    // 3-byte characters with no newline: 4000 falls inside a character.
-    let text = "日本語".repeat(2000);
-    let chunks = split_message(&text, 4000);
-    assert_eq!(chunks.concat(), text);
-    assert!(chunks.iter().all(|c| c.len() <= 4000));
-}
-
-#[test]
 fn parse_event_message() {
     let env = SocketModeEnvelope {
         envelope_type: "events_api".into(),
@@ -1020,10 +996,4 @@ fn context_elements_serialize() {
         .clone();
     assert_eq!(elems.len(), 3);
     assert_eq!(elems[0]["type"], "mrkdwn");
-}
-
-#[test]
-fn split_message_at_newline_boundary() {
-    let text = format!("{}\n{}", "a".repeat(3999), "b".repeat(100));
-    assert_eq!(split_message(&text, 4000).len(), 2);
 }

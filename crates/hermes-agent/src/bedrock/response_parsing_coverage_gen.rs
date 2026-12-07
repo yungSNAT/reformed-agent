@@ -11,17 +11,11 @@ mod bedrock {
             }
 
             fn expect_err<T>(result: Result<T, AgentError>) -> AgentError {
-                match result {
-                    Ok(_) => panic!("expected an error"),
-                    Err(err) => err,
-                }
+                result.err().unwrap_or_else(|| panic!("expected an error"))
             }
 
             fn expect_ok<T>(result: Result<T, AgentError>) -> T {
-                match result {
-                    Ok(value) => value,
-                    Err(_) => panic!("expected success"),
-                }
+                result.unwrap_or_else(|_| panic!("expected success"))
             }
 
             fn str_header(name: &str, value: &str) -> Vec<u8> {
@@ -246,10 +240,8 @@ mod bedrock {
                 let headers = str_header(":event-type", "messageStop");
                 let mut buf = build_frame(&headers, br#"{"stopReason":"end_turn"}"#);
                 buf.push(0xAA);
-                let message = match expect_ok(take_aws_event_stream_message(&mut buf)) {
-                    Some(m) => m,
-                    None => panic!("expected a message"),
-                };
+                let message =
+                    expect_ok(take_aws_event_stream_message(&mut buf)).expect("expected a message");
                 assert_eq!(buf, vec![0xAA]);
                 assert_eq!(
                     message.headers.get(":event-type").map(String::as_str),

@@ -299,8 +299,6 @@ async fn run_resume(cli: Cli, requested_session_id: Option<String>) -> Result<()
     if let Some(model) = payload.model.clone().filter(|m| !m.trim().is_empty()) {
         if model != app.current_model {
             app.switch_model(&model);
-        } else {
-            app.current_model = model;
         }
     }
 

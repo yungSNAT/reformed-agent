@@ -1,3 +1,8 @@
+use crate::platforms::helpers::{
+    image_extension_from_content_type, image_fallback_text, normalized_image_content_type,
+    remote_image_file_name,
+};
+
 #[test]
 fn guess_chat_variants() {
     let acc = "bot-acc";

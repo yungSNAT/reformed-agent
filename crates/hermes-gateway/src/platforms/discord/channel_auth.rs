@@ -73,15 +73,11 @@ pub struct DiscordChannelControls {
     #[serde(default)]
     pub free_response_channels: BTreeSet<String>,
     /// Global auto-thread toggle. Defaults to true to match upstream behavior.
-    #[serde(default = "default_true_channel_control")]
+    #[serde(default = "crate::gateway::default_true")]
     pub auto_thread: bool,
     /// Require explicit mentions even in participated/free-response threads.
     #[serde(default)]
     pub thread_require_mention: bool,
-}
-
-fn default_true_channel_control() -> bool {
-    true
 }
 
 impl Default for DiscordChannelControls {

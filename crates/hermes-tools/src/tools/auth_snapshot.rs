@@ -406,60 +406,25 @@ fn env_nonempty(key: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Mutex, OnceLock};
-
     use tempfile::tempdir;
 
     use super::*;
 
-    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        LOCK.get_or_init(|| Mutex::new(())).lock().unwrap()
-    }
-
-    struct EnvGuard {
-        key: &'static str,
-        old: Option<String>,
-    }
-
-    impl EnvGuard {
-        fn set(key: &'static str, value: &str) -> Self {
-            let old = std::env::var(key).ok();
-            unsafe {
-                std::env::set_var(key, value);
-            }
-            Self { key, old }
-        }
-
-        fn remove(key: &'static str) -> Self {
-            let old = std::env::var(key).ok();
-            unsafe {
-                std::env::remove_var(key);
-            }
-            Self { key, old }
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            unsafe {
-                if let Some(value) = &self.old {
-                    std::env::set_var(self.key, value);
-                } else {
-                    std::env::remove_var(self.key);
-                }
-            }
-        }
-    }
-
     #[test]
     fn status_reports_credential_presence_without_secret_value() {
-        let _lock = env_lock();
-        let _provider = EnvGuard::set("HERMES_AUTH_DEFAULT_PROVIDER", "openrouter");
-        let _key = EnvGuard::set("OPENROUTER_API_KEY", "sk-secret-should-not-appear");
-        let _pool = EnvGuard::remove("HERMES_AUTH_PROVIDER_POOL");
-
-        let raw = auth_status_snapshot(None, None, false).to_string();
+        let env = [
+            (
+                "HERMES_AUTH_DEFAULT_PROVIDER",
+                Some(Path::new("openrouter")),
+            ),
+            (
+                "OPENROUTER_API_KEY",
+                Some(Path::new("sk-secret-should-not-appear")),
+            ),
+            ("HERMES_AUTH_PROVIDER_POOL", None),
+        ];
+        let raw =
+            crate::test_env::with_env(&env, || auth_status_snapshot(None, None, false).to_string());
         let payload: Value = serde_json::from_str(&raw).expect("json");
         assert_eq!(payload["provider"], "openrouter");
         assert_eq!(payload["credential"]["present"], true);
@@ -552,53 +517,50 @@ mod tests {
 
     #[test]
     fn credential_checks_the_variables_runs_read() {
-        let _lock = env_lock();
-        let _cleared: Vec<EnvGuard> = [
-            "GLM_API_KEY",
-            "ZAI_API_KEY",
-            "Z_AI_API_KEY",
-            "TOKENHUB_API_KEY",
-            "DASHSCOPE_API_KEY",
-            "HF_TOKEN",
-        ]
-        .into_iter()
-        .map(EnvGuard::remove)
-        .collect();
-        // Names runs never read do not count.
-        let _zhipu = EnvGuard::set("ZHIPU_API_KEY", "fake-zhipu");
-        let _tencent = EnvGuard::set("TENCENT_TOKENHUB_API_KEY", "fake-tencent");
-        let _qwen = EnvGuard::set("QWEN_API_KEY", "fake-qwen");
-        let _hf = EnvGuard::set("HUGGINGFACE_API_KEY", "fake-hf");
-        for provider in ["zai", "tencent-tokenhub", "qwen", "huggingface"] {
-            assert_eq!(
-                credential_snapshot(provider)["present"],
-                false,
-                "{provider}"
-            );
-        }
-        // The names runs read first do.
-        let _glm = EnvGuard::set("GLM_API_KEY", "fake-glm");
-        let _tokenhub = EnvGuard::set("TOKENHUB_API_KEY", "fake-tokenhub");
-        for provider in ["zai", "glm", "tencent-tokenhub"] {
-            assert_eq!(credential_snapshot(provider)["present"], true, "{provider}");
-        }
+        let env = [
+            ("GLM_API_KEY", None),
+            ("ZAI_API_KEY", None),
+            ("Z_AI_API_KEY", None),
+            ("TOKENHUB_API_KEY", None),
+            ("DASHSCOPE_API_KEY", None),
+            ("HF_TOKEN", None),
+            // Names runs never read do not count.
+            ("ZHIPU_API_KEY", Some(Path::new("fake-zhipu"))),
+            ("TENCENT_TOKENHUB_API_KEY", Some(Path::new("fake-tencent"))),
+            ("QWEN_API_KEY", Some(Path::new("fake-qwen"))),
+            ("HUGGINGFACE_API_KEY", Some(Path::new("fake-hf"))),
+        ];
+        crate::test_env::with_env(&env, || {
+            for provider in ["zai", "tencent-tokenhub", "qwen", "huggingface"] {
+                assert_eq!(
+                    credential_snapshot(provider)["present"],
+                    false,
+                    "{provider}"
+                );
+            }
+            // The names runs read first do.
+            std::env::set_var("GLM_API_KEY", "fake-glm");
+            std::env::set_var("TOKENHUB_API_KEY", "fake-tokenhub");
+            for provider in ["zai", "glm", "tencent-tokenhub"] {
+                assert_eq!(credential_snapshot(provider)["present"], true, "{provider}");
+            }
+        });
     }
 
     #[test]
     fn model_hint_infers_provider_when_default_is_absent() {
-        let _lock = env_lock();
-        let _provider = EnvGuard::remove("HERMES_AUTH_DEFAULT_PROVIDER");
-        let _pool = EnvGuard::remove("HERMES_AUTH_PROVIDER_POOL");
-        let _model = EnvGuard::set("HERMES_MODEL", "anthropic:claude-sonnet-4");
-
-        let payload = auth_status_snapshot(None, None, false);
+        let env = [
+            ("HERMES_AUTH_DEFAULT_PROVIDER", None),
+            ("HERMES_AUTH_PROVIDER_POOL", None),
+            ("HERMES_MODEL", Some(Path::new("anthropic:claude-sonnet-4"))),
+        ];
+        let payload = crate::test_env::with_env(&env, || auth_status_snapshot(None, None, false));
         assert_eq!(payload["provider"], "anthropic");
         assert_eq!(payload["oauth"]["supported"], true);
     }
 
     #[test]
     fn gate_manifest_override_blocks_old_runtime() {
-        let _lock = env_lock();
         let temp = tempdir().expect("tempdir");
         let manifest = temp.path().join("oauth-manifest.json");
         std::fs::write(
@@ -610,12 +572,10 @@ mod tests {
 }"#,
         )
         .expect("write manifest");
-        let _manifest = EnvGuard::set(
-            "HERMES_OAUTH_GATE_MANIFEST_PATH",
-            manifest.to_str().expect("utf8 path"),
+        let oauth = crate::test_env::with_env(
+            &[("HERMES_OAUTH_GATE_MANIFEST_PATH", Some(&manifest))],
+            || oauth_gate_snapshot("nous"),
         );
-
-        let oauth = oauth_gate_snapshot("nous");
         assert_eq!(oauth["supported"], true);
         assert_eq!(oauth["gate"]["ok"], false);
         assert!(oauth["gate"]["detail"]
@@ -626,12 +586,7 @@ mod tests {
 
     #[test]
     fn status_reports_oauth_state_presence_without_secret_value() {
-        let _global_env = hermes_config::managed_gateway::test_lock::lock();
-        let _lock = env_lock();
         let temp = tempdir().expect("tempdir");
-        let _home = EnvGuard::set("HERMES_HOME", temp.path().to_string_lossy().as_ref());
-        let _provider = EnvGuard::set("HERMES_AUTH_DEFAULT_PROVIDER", "nous");
-        let _pool = EnvGuard::remove("HERMES_AUTH_PROVIDER_POOL");
         std::fs::write(
             temp.path().join("auth.json"),
             r#"{
@@ -645,7 +600,13 @@ mod tests {
         )
         .expect("write auth store");
 
-        let raw = auth_status_snapshot(None, None, false).to_string();
+        let env = [
+            ("HERMES_HOME", Some(temp.path())),
+            ("HERMES_AUTH_DEFAULT_PROVIDER", Some(Path::new("nous"))),
+            ("HERMES_AUTH_PROVIDER_POOL", None),
+        ];
+        let raw =
+            crate::test_env::with_env(&env, || auth_status_snapshot(None, None, false).to_string());
         let payload: Value = serde_json::from_str(&raw).expect("json");
         assert_eq!(payload["provider"], "nous");
         assert_eq!(payload["auth_store"]["present"], true);

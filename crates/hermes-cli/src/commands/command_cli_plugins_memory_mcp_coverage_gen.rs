@@ -93,17 +93,17 @@ fn confirmed() -> MemorySetupCliOptions {
 }
 
 fn assert_config_error(result: Result<(), AgentError>, expected: &str) {
-    match result {
-        Err(AgentError::Config(message)) => assert!(message.contains(expected), "{message}"),
-        other => panic!("expected configuration error containing {expected:?}, got {other:?}"),
-    }
+    assert!(
+        matches!(result, Err(AgentError::Config(ref m)) if m.contains(expected)),
+        "{result:?}"
+    );
 }
 
 fn assert_io_error(result: Result<(), AgentError>, expected: &str) {
-    match result {
-        Err(AgentError::Io(message)) => assert!(message.contains(expected), "{message}"),
-        other => panic!("expected I/O error containing {expected:?}, got {other:?}"),
-    }
+    assert!(
+        matches!(result, Err(AgentError::Io(ref m)) if m.contains(expected)),
+        "{result:?}"
+    );
 }
 
 #[tokio::test]

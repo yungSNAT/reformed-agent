@@ -298,10 +298,6 @@ pub async fn login(open_browser: bool) -> LoginResult {
                     }
                     return;
                 }
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(std::time::Duration::from_millis(200));
-                    continue;
-                }
                 Err(_) => {
                     std::thread::sleep(std::time::Duration::from_millis(200));
                     continue;

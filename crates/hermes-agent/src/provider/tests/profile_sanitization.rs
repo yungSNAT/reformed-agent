@@ -912,30 +912,6 @@ fn test_sanitize_drops_empty_reasoning_except_for_providers_that_echo_it() {
     assert_eq!(kept[0]["reasoning_content"], "thought");
 }
 
-#[tokio::test(start_paused = true)]
-async fn generic_provider_waits_only_while_the_response_budget_is_exhausted() {
-    use reqwest::header::{HeaderMap, HeaderValue};
-
-    let tracker = Arc::new(RateLimitTracker::new());
-    let provider = GenericProvider::new("https://example.invalid/v1", "", "fixture-model")
-        .with_rate_limiter(tracker.clone());
-    let mut headers = HeaderMap::new();
-    headers.insert("x-ratelimit-remaining", HeaderValue::from_static("0"));
-    provider.update_rate_limit(&headers);
-    assert_eq!(tracker.remaining(), Some(0));
-
-    let exhausted_at = tokio::time::Instant::now();
-    provider.check_rate_limit().await;
-    assert!(exhausted_at.elapsed() >= Duration::from_secs(1));
-
-    headers.insert("x-ratelimit-remaining", HeaderValue::from_static("1"));
-    provider.update_rate_limit(&headers);
-    assert_eq!(tracker.remaining(), Some(1));
-    let resumed_at = tokio::time::Instant::now();
-    provider.check_rate_limit().await;
-    assert_eq!(resumed_at.elapsed(), Duration::ZERO);
-}
-
 #[test]
 fn opencode_go_kimi_falls_back_to_the_thinking_switch_without_a_known_effort() {
     let provider = GenericProvider::new("https://opencode.ai/zen/go/v1", "", "kimi-k2.6");

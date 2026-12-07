@@ -738,16 +738,10 @@ fn parse_explicit_github_skill(spec: &str) -> Option<(String, Option<String>, St
         if segments.len() >= 5 && segments[2] == "tree" {
             let branch = segments[3].to_string();
             let path = segments[4..].join("/");
-            if path.is_empty() {
-                return None;
-            }
             return Some((repo, Some(branch), path));
         }
         if segments.len() > 2 {
             let path = segments[2..].join("/");
-            if path.is_empty() {
-                return None;
-            }
             return Some((repo, None, path));
         }
         return None;
@@ -757,9 +751,6 @@ fn parse_explicit_github_skill(spec: &str) -> Option<(String, Option<String>, St
     if segments.len() >= 3 {
         let repo = format!("{}/{}", segments[0], segments[1]);
         let path = segments[2..].join("/");
-        if path.is_empty() {
-            return None;
-        }
         return Some((repo, None, path));
     }
 

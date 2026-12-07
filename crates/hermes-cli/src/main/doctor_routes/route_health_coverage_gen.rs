@@ -123,13 +123,9 @@ fn route_health_tier_score_bands() {
 fn load_state_missing_file_returns_empty() {
     let dir = tempfile::tempdir().expect("tempdir");
     let p = dir.path().join("missing.json");
-    match load_route_learning_state_for_cli(&p) {
-        Ok(state) => {
-            assert_eq!(state.schema_version, 1);
-            assert!(state.entries.is_empty());
-        }
-        Err(_) => panic!("expected ok"),
-    }
+    let state = load_route_learning_state_for_cli(&p).expect("expected ok");
+    assert_eq!(state.schema_version, 1);
+    assert!(state.entries.is_empty());
 }
 
 #[test]
@@ -150,17 +146,13 @@ fn load_state_parses_valid_file() {
         }
     });
     std::fs::write(&p, serde_json::to_string(&body).expect("ser")).expect("write");
-    match load_route_learning_state_for_cli(&p) {
-        Ok(state) => {
-            assert_eq!(state.saved_at_unix_ms, 5);
-            assert_eq!(state.entries.len(), 1);
-            let s = state.entries.get("openai/gpt").expect("entry");
-            assert_eq!(s.samples, 7);
-            assert_eq!(s.updated_at_unix_ms, 42);
-            assert_eq!(s.consecutive_failures, 1);
-        }
-        Err(_) => panic!("expected ok"),
-    }
+    let state = load_route_learning_state_for_cli(&p).expect("expected ok");
+    assert_eq!(state.saved_at_unix_ms, 5);
+    assert_eq!(state.entries.len(), 1);
+    let s = state.entries.get("openai/gpt").expect("entry");
+    assert_eq!(s.samples, 7);
+    assert_eq!(s.updated_at_unix_ms, 42);
+    assert_eq!(s.consecutive_failures, 1);
 }
 
 #[test]
@@ -168,10 +160,8 @@ fn load_state_invalid_json_is_config_error() {
     let dir = tempfile::tempdir().expect("tempdir");
     let p = dir.path().join("route-learning.json");
     std::fs::write(&p, "not json {").expect("write");
-    match load_route_learning_state_for_cli(&p) {
-        Err(AgentError::Config(msg)) => assert!(msg.contains("parse")),
-        _ => panic!("expected config error"),
-    }
+    let result = load_route_learning_state_for_cli(&p);
+    assert!(matches!(result, Err(AgentError::Config(ref m)) if m.contains("parse")));
 }
 
 #[test]
@@ -179,10 +169,8 @@ fn load_state_directory_is_io_error() {
     let dir = tempfile::tempdir().expect("tempdir");
     let p = dir.path().join("subdir");
     std::fs::create_dir_all(&p).expect("mkdir");
-    match load_route_learning_state_for_cli(&p) {
-        Err(AgentError::Io(msg)) => assert!(msg.contains("read")),
-        _ => panic!("expected io error"),
-    }
+    let result = load_route_learning_state_for_cli(&p);
+    assert!(matches!(result, Err(AgentError::Io(ref m)) if m.contains("read")));
 }
 
 #[test]
@@ -290,34 +278,30 @@ fn autotune_plan_no_routes() {
 fn run_route_learning_rejects_unknown_action() {
     let err = run_route_learning(test_cli(), Some("  Bogus ".to_string()), false)
         .expect_err("should fail");
-    match err {
-        AgentError::Config(msg) => {
-            assert!(msg.contains("route-learning: unsupported action 'bogus'"))
-        }
-        _ => panic!("expected config error"),
-    }
+    assert!(
+        matches!(err, AgentError::Config(ref m) if m.contains("route-learning: unsupported action 'bogus'")),
+        "{err:?}"
+    );
 }
 
 #[test]
 fn run_route_health_rejects_unknown_action() {
     let err =
         run_route_health(test_cli(), Some("nope".to_string()), true).expect_err("should fail");
-    match err {
-        AgentError::Config(msg) => assert!(msg.contains("route-health: unsupported action 'nope'")),
-        _ => panic!("expected config error"),
-    }
+    assert!(
+        matches!(err, AgentError::Config(ref m) if m.contains("route-health: unsupported action 'nope'")),
+        "{err:?}"
+    );
 }
 
 #[test]
 fn run_route_autotune_rejects_unknown_action() {
     let err = run_route_autotune(test_cli(), Some("WHAT".to_string()), false, false, false)
         .expect_err("should fail");
-    match err {
-        AgentError::Config(msg) => {
-            assert!(msg.contains("route-autotune: unsupported action 'what'"))
-        }
-        _ => panic!("expected config error"),
-    }
+    assert!(
+        matches!(err, AgentError::Config(ref m) if m.contains("route-autotune: unsupported action 'what'")),
+        "{err:?}"
+    );
 }
 
 #[test]
@@ -326,10 +310,10 @@ fn run_incident_pack_missing_snapshot_errors() {
     let missing = dir.path().join("no-such-snapshot.json");
     let err = run_incident_pack(test_cli(), Some(missing.display().to_string()), None, false)
         .expect_err("should fail");
-    match err {
-        AgentError::Config(msg) => assert!(msg.contains("incident-pack snapshot not found")),
-        _ => panic!("expected config error"),
-    }
+    assert!(
+        matches!(err, AgentError::Config(ref m) if m.contains("incident-pack snapshot not found")),
+        "{err:?}"
+    );
 }
 
 #[test]

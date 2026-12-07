@@ -10,10 +10,8 @@ fn resolve_model_for_gateway(default_model: &str, ctx: &GatewayRuntimeContext) -
     }
 
     if let Some(provider) = &ctx.provider {
-        if default_model.contains(':') {
-            if let Some((_, model_part)) = default_model.split_once(':') {
-                return format!("{}:{}", provider, model_part);
-            }
+        if let Some((_, model_part)) = default_model.split_once(':') {
+            return format!("{}:{}", provider, model_part);
         }
         return format!("{}:{}", provider, default_model);
     }

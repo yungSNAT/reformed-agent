@@ -100,10 +100,6 @@ fn is_blocked_ipv4(ip: &Ipv4Addr) -> bool {
         || ip.is_broadcast()
 }
 
-fn mapped_ipv4(ip: &Ipv6Addr) -> Option<Ipv4Addr> {
-    ip.to_ipv4_mapped()
-}
-
 /// The IPv4 address an IPv6 address delivers to: IPv4-mapped and
 /// IPv4-compatible (`::ffff:a.b.c.d`, `::a.b.c.d`), NAT64's well-known prefix
 /// (`64:ff9b::/96`, RFC 6052) or 6to4 (`2002::/16`, RFC 3056).
@@ -181,7 +177,7 @@ fn qq_multimedia_benchmark_exception(host: &str, scheme: &str, ip: &IpAddr) -> b
     }
     match ip {
         IpAddr::V4(v4) => is_benchmark_ipv4(v4),
-        IpAddr::V6(v6) => mapped_ipv4(v6).as_ref().is_some_and(is_benchmark_ipv4),
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().as_ref().is_some_and(is_benchmark_ipv4),
     }
 }
 

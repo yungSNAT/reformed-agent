@@ -25,7 +25,7 @@ async fn handle_connection(
         let resp = json_http_response(
             HTTP_BAD_REQUEST,
             &api_error("Invalid HTTP request", "invalid_request_error", 400),
-        )?;
+        );
         writer.write_all(resp.as_bytes()).await?;
         return Ok(());
     };
@@ -60,7 +60,7 @@ async fn handle_connection(
             let resp = json_http_response(
                 HTTP_UNAUTHORIZED,
                 &api_error("Unauthorized", "auth_error", 401),
-            )?;
+            );
             writer.write_all(resp.as_bytes()).await?;
             return Ok(());
         }
@@ -85,7 +85,7 @@ async fn handle_connection(
                     "object": "hermes.run",
                     "status": record.status,
                 });
-                let resp = json_http_response(HTTP_OK, &body)?;
+                let resp = json_http_response(HTTP_OK, &body);
                 writer.write_all(resp.as_bytes()).await?;
             } else if let Some(waiter) = run_cancels.read().await.pending.get(run_id).cloned() {
                 waiter.notify_waiters();
@@ -95,13 +95,13 @@ async fn handle_connection(
                     "object": "hermes.run",
                     "status": "stopping"
                 });
-                let resp = json_http_response(HTTP_OK, &body)?;
+                let resp = json_http_response(HTTP_OK, &body);
                 writer.write_all(resp.as_bytes()).await?;
             } else {
                 let resp = json_http_response(
                     HTTP_NOT_FOUND,
                     &api_error("Run not found", "not_found", 404),
-                )?;
+                );
                 writer.write_all(resp.as_bytes()).await?;
             }
             return Ok(());
@@ -111,7 +111,7 @@ async fn handle_connection(
     match (method, path) {
         ("GET", "/health") | ("GET", "/") => {
             let body = serde_json::json!({"status":"ok","adapter":"api-server"});
-            let resp = json_http_response(HTTP_OK, &body)?;
+            let resp = json_http_response(HTTP_OK, &body);
             writer.write_all(resp.as_bytes()).await?;
         }
         ("GET", "/health/detailed") | ("GET", "/v1/health") => {
@@ -120,38 +120,36 @@ async fn handle_connection(
                 "adapter": "api-server",
                 "features": capabilities_response_body()["features"].clone(),
             });
-            let resp = json_http_response(HTTP_OK, &body)?;
+            let resp = json_http_response(HTTP_OK, &body);
             writer.write_all(resp.as_bytes()).await?;
         }
         ("GET", "/v1/models") => {
-            let resp = json_http_response(HTTP_OK, &models_response_body())?;
+            let resp = json_http_response(HTTP_OK, &models_response_body());
             writer.write_all(resp.as_bytes()).await?;
         }
         ("GET", "/v1/capabilities") => {
-            let resp = json_http_response(HTTP_OK, &capabilities_response_body())?;
+            let resp = json_http_response(HTTP_OK, &capabilities_response_body());
             writer.write_all(resp.as_bytes()).await?;
         }
         ("GET", "/v1/skills") => {
-            let _category_filter = query_param(query, "category");
-            let resp = json_http_response(HTTP_OK, &skills_response_body())?;
+            let resp = json_http_response(HTTP_OK, &skills_response_body());
             writer.write_all(resp.as_bytes()).await?;
         }
         ("GET", "/v1/toolsets") => {
-            let _enabled_filter = query_param(query, "enabled");
-            let resp = json_http_response(HTTP_OK, &toolsets_response_body())?;
+            let resp = json_http_response(HTTP_OK, &toolsets_response_body());
             writer.write_all(resp.as_bytes()).await?;
         }
         ("GET", _) if path.starts_with("/v1/responses/") => {
             let response_id = path.trim_start_matches("/v1/responses/");
             let stored = response_store.write().await.get(response_id);
             if let Some(stored) = stored {
-                let resp = json_http_response(HTTP_OK, &stored.response)?;
+                let resp = json_http_response(HTTP_OK, &stored.response);
                 writer.write_all(resp.as_bytes()).await?;
             } else {
                 let resp = json_http_response(
                     HTTP_NOT_FOUND,
                     &api_error("Response not found", "not_found", 404),
-                )?;
+                );
                 writer.write_all(resp.as_bytes()).await?;
             }
         }
@@ -164,13 +162,13 @@ async fn handle_connection(
                     "object": "response.deleted",
                     "deleted": true,
                 });
-                let resp = json_http_response(HTTP_OK, &body)?;
+                let resp = json_http_response(HTTP_OK, &body);
                 writer.write_all(resp.as_bytes()).await?;
             } else {
                 let resp = json_http_response(
                     HTTP_NOT_FOUND,
                     &api_error("Response not found", "not_found", 404),
-                )?;
+                );
                 writer.write_all(resp.as_bytes()).await?;
             }
         }
@@ -180,12 +178,12 @@ async fn handle_connection(
                 boolish_query_param(query, "include_disabled"),
             )
             .await;
-            let resp = json_http_response(status, &body)?;
+            let resp = json_http_response(status, &body);
             writer.write_all(resp.as_bytes()).await?;
         }
         ("POST", "/api/jobs") => {
             let (status, body) = api_jobs_create_response(cron_scheduler.clone(), body_bytes).await;
-            let resp = json_http_response(status, &body)?;
+            let resp = json_http_response(status, &body);
             writer.write_all(resp.as_bytes()).await?;
         }
         ("GET", _) if parse_api_job_path(path).is_some() => {
@@ -200,7 +198,7 @@ async fn handle_connection(
                 }),
             )
             .await;
-            let resp = json_http_response(status, &body)?;
+            let resp = json_http_response(status, &body);
             writer.write_all(resp.as_bytes()).await?;
         }
         ("PATCH", _) if parse_api_job_path(path).is_some() => {
@@ -216,7 +214,7 @@ async fn handle_connection(
                 }),
             )
             .await;
-            let resp = json_http_response(status, &body)?;
+            let resp = json_http_response(status, &body);
             writer.write_all(resp.as_bytes()).await?;
         }
         ("DELETE", _) if parse_api_job_path(path).is_some() => {
@@ -231,7 +229,7 @@ async fn handle_connection(
                 }),
             )
             .await;
-            let resp = json_http_response(status, &body)?;
+            let resp = json_http_response(status, &body);
             writer.write_all(resp.as_bytes()).await?;
         }
         ("POST", _) if parse_api_job_action_path(path).is_some() => {
@@ -247,14 +245,14 @@ async fn handle_connection(
                 }),
             )
             .await;
-            let resp = json_http_response(status, &body)?;
+            let resp = json_http_response(status, &body);
             writer.write_all(resp.as_bytes()).await?;
         }
         ("POST", "/api/cron/fire") => {
             let (status, body) =
                 api_cron_fire_response(cron_scheduler.clone(), auth_header.as_deref(), body_bytes)
                     .await;
-            let resp = json_http_response(status, &body)?;
+            let resp = json_http_response(status, &body);
             writer.write_all(resp.as_bytes()).await?;
         }
         ("POST", "/v1/runs") => {
@@ -272,7 +270,7 @@ async fn handle_connection(
                                 "invalid_request_error",
                                 400,
                             ),
-                        )?;
+                        );
                         writer.write_all(resp.as_bytes()).await?;
                         return Ok(());
                     }
@@ -288,7 +286,7 @@ async fn handle_connection(
                                 "invalid_request_error",
                                 400,
                             ),
-                        )?;
+                        );
                         writer.write_all(resp.as_bytes()).await?;
                         return Ok(());
                     }
@@ -341,7 +339,7 @@ async fn handle_connection(
                             reason: "Accepted",
                         },
                         &body,
-                    )?;
+                    );
                     writer.write_all(resp.as_bytes()).await?;
                 }
                 Err(e) => {
@@ -352,7 +350,7 @@ async fn handle_connection(
                             "invalid_request_error",
                             400,
                         ),
-                    )?;
+                    );
                     writer.write_all(resp.as_bytes()).await?;
                 }
             }
@@ -369,7 +367,7 @@ async fn handle_connection(
                 let resp = json_http_response(
                     HTTP_NOT_FOUND,
                     &api_error("Run not found", "not_found", 404),
-                )?;
+                );
                 writer.write_all(resp.as_bytes()).await?;
             }
         }
@@ -377,13 +375,13 @@ async fn handle_connection(
             let run_id = parse_get_run_path(path).expect("guard checked path");
             let record = run_store.read().await.get(run_id);
             if let Some(record) = record {
-                let resp = json_http_response(HTTP_OK, &run_response_body(&record))?;
+                let resp = json_http_response(HTTP_OK, &run_response_body(&record));
                 writer.write_all(resp.as_bytes()).await?;
             } else {
                 let resp = json_http_response(
                     HTTP_NOT_FOUND,
                     &api_error("Run not found", "not_found", 404),
-                )?;
+                );
                 writer.write_all(resp.as_bytes()).await?;
             }
         }
@@ -393,7 +391,7 @@ async fn handle_connection(
                 let resp = json_http_response(
                     HTTP_NOT_FOUND,
                     &api_error("Run not found", "not_found", 404),
-                )?;
+                );
                 writer.write_all(resp.as_bytes()).await?;
                 return Ok(());
             }
@@ -406,7 +404,7 @@ async fn handle_connection(
                     let resp = json_http_response(
                         HTTP_CONFLICT,
                         &api_error("Run has no pending approval", "approval_not_pending", 409),
-                    )?;
+                    );
                     writer.write_all(resp.as_bytes()).await?;
                 }
                 Err(e) => {
@@ -417,7 +415,7 @@ async fn handle_connection(
                             "invalid_request_error",
                             400,
                         ),
-                    )?;
+                    );
                     writer.write_all(resp.as_bytes()).await?;
                 }
             }
@@ -439,7 +437,7 @@ async fn handle_connection(
                                 "invalid_request_error",
                                 400,
                             ),
-                        )?;
+                        );
                         writer.write_all(resp.as_bytes()).await?;
                         return Ok(());
                     }
@@ -471,7 +469,7 @@ async fn handle_connection(
                     {
                         Ok(reply) => reply,
                         Err((status, body)) => {
-                            let resp = json_http_response(status, &body)?;
+                            let resp = json_http_response(status, &body);
                             writer.write_all(resp.as_bytes()).await?;
                             return Ok(());
                         }
@@ -532,7 +530,7 @@ async fn handle_connection(
                             "invalid_request_error",
                             400,
                         ),
-                    )?;
+                    );
                     writer.write_all(resp.as_bytes()).await?;
                 }
             }
@@ -554,7 +552,7 @@ async fn handle_connection(
                             let resp = json_http_response(
                                 HTTP_NOT_FOUND,
                                 &api_error("Previous response not found", "not_found", 404),
-                            )?;
+                            );
                             writer.write_all(resp.as_bytes()).await?;
                             return Ok(());
                         }
@@ -582,7 +580,7 @@ async fn handle_connection(
                                 "invalid_request_error",
                                 400,
                             ),
-                        )?;
+                        );
                         writer.write_all(resp.as_bytes()).await?;
                         return Ok(());
                     }
@@ -618,7 +616,7 @@ async fn handle_connection(
                     {
                         Ok(reply) => reply,
                         Err((status, body)) => {
-                            let resp = json_http_response(status, &body)?;
+                            let resp = json_http_response(status, &body);
                             writer.write_all(resp.as_bytes()).await?;
                             return Ok(());
                         }
@@ -656,7 +654,7 @@ async fn handle_connection(
                         let data = format!("data: {}\n\ndata: [DONE]\n\n", response);
                         writer.write_all(data.as_bytes()).await?;
                     } else {
-                        let resp = json_http_response(HTTP_OK, &response)?;
+                        let resp = json_http_response(HTTP_OK, &response);
                         writer.write_all(resp.as_bytes()).await?;
                     }
                 }
@@ -668,14 +666,14 @@ async fn handle_connection(
                             "invalid_request_error",
                             400,
                         ),
-                    )?;
+                    );
                     writer.write_all(resp.as_bytes()).await?;
                 }
             }
         }
         _ => {
             let resp =
-                json_http_response(HTTP_NOT_FOUND, &api_error("Not found", "not_found", 404))?;
+                json_http_response(HTTP_NOT_FOUND, &api_error("Not found", "not_found", 404));
             writer.write_all(resp.as_bytes()).await?;
         }
     }

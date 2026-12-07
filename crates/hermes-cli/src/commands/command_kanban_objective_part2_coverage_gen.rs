@@ -82,7 +82,7 @@ fn task_depth_profiles_apply_runtime_budgets() {
         "HERMES_PERF_GOV_LATENCY_CRITICAL_MS",
         "HERMES_REPO_REVIEW_BUDGET_PROFILE",
     ];
-    let _restore = RestoreEnvironment::capture(&KEYS);
+    let _restore = KEYS.map(crate::test_env_lock::EnvGuard::remove);
     assert_eq!(current_task_depth_profile(), TaskDepthProfile::Balanced);
 
     for (profile, expected) in [
@@ -231,7 +231,8 @@ fn graph_settings_prefer_current_names_and_fall_back_to_legacy_names() {
     const LEGACY_URL: &str = "MEMMCP_ORCHESTRATOR_URL";
     const CURRENT_KEY: &str = "CONTEXTLATTICE_API_KEY";
     const LEGACY_KEY: &str = "MEMMCP_API_KEY";
-    let _restore = RestoreEnvironment::capture(&[CURRENT_URL, LEGACY_URL, CURRENT_KEY, LEGACY_KEY]);
+    let _restore = [CURRENT_URL, LEGACY_URL, CURRENT_KEY, LEGACY_KEY]
+        .map(crate::test_env_lock::EnvGuard::remove);
 
     assert_eq!(contextlattice_base_url_for_graph(), "http://127.0.0.1:8075");
     assert_eq!(contextlattice_api_key_for_graph(), None);
@@ -307,25 +308,8 @@ async fn graph_diagnostics_report_rejected_urls_without_network() {
     );
 }
 
-/// Re-runs one test of this module alone in a child test process with the isolation marker set,
-/// because these tests change process-wide state. Returns true in the parent (which then returns)
-/// once the child passed, and false inside the child, which runs the test body.
+/// Runs `test` of this module alone in a child test process; see
+/// [`crate::test_env_lock::run_isolated`].
 fn run_isolated(test: &str) -> bool {
-    if std::env::var_os("HERMES_COVERAGE_GEN_ISOLATED").is_some() {
-        return false;
-    }
-    let path = format!("{}::{test}", module_path!());
-    let name = path.split_once("::").map_or(path.as_str(), |(_, rest)| rest);
-    let out = std::process::Command::new(std::env::current_exe().expect("test binary")) // nosemgrep: rust.lang.security.current-exe.current-exe
-        .args([name, "--exact", "--test-threads=1", "--nocapture"])
-        .env("HERMES_COVERAGE_GEN_ISOLATED", "1")
-        .output()
-        .expect("run the isolated test");
-    assert!(
-        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-        "isolated test {name} failed:\n{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    true
+    crate::test_env_lock::run_isolated(module_path!(), test)
 }

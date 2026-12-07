@@ -33,11 +33,6 @@ impl DiscordAdapter {
         })
     }
 
-    /// Get a reference to the configuration.
-    pub fn config(&self) -> &DiscordConfig {
-        &self.config
-    }
-
     pub fn channel_controls(&self) -> &DiscordChannelControls {
         &self.config.channel_controls
     }
@@ -87,16 +82,15 @@ impl DiscordAdapter {
         &self,
         message_ids: impl IntoIterator<Item = impl AsRef<str>>,
     ) {
-        match self.non_conversational_messages.lock() {
-            Ok(mut tracker) => {
-                if let Err(err) = tracker.mark_many(message_ids) {
-                    debug!(
-                        error = %err,
-                        "failed to persist Discord non-conversational message IDs"
-                    );
-                }
-            }
-            Err(_) => debug!("discord non-conversational tracker lock poisoned"),
+        let mut tracker = self
+            .non_conversational_messages
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Err(err) = tracker.mark_many(message_ids) {
+            debug!(
+                error = %err,
+                "failed to persist Discord non-conversational message IDs"
+            );
         }
     }
 
@@ -137,10 +131,7 @@ impl DiscordAdapter {
         let Some(threshold) = self.liveness_threshold() else {
             return;
         };
-        let Ok(mut slot) = self.liveness_task.lock() else {
-            debug!("discord liveness task lock poisoned");
-            return;
-        };
+        let mut slot = self.liveness_task.lock().unwrap_or_else(|e| e.into_inner());
         if slot.as_ref().is_some_and(|task| !task.is_finished()) {
             return;
         }
@@ -157,10 +148,7 @@ impl DiscordAdapter {
 
     fn stop_liveness_probe(&self) {
         self.liveness_failed.store(false, Ordering::SeqCst);
-        let Ok(mut slot) = self.liveness_task.lock() else {
-            debug!("discord liveness task lock poisoned");
-            return;
-        };
+        let mut slot = self.liveness_task.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(task) = slot.take() {
             task.abort();
         }

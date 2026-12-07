@@ -213,83 +213,83 @@ impl App {
         let mut note: Option<String> = None;
 
         match provider.as_str() {
-            "nous" => match resolve_nous_runtime_credentials(
-                force_refresh,
-                true,
-                NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
-                DEFAULT_NOUS_AGENT_KEY_MIN_TTL_SECONDS,
-            )
-            .await
-            {
-                Ok(creds) => {
+            "nous" => {
+                let creds = match resolve_nous_runtime_credentials(
+                    force_refresh,
+                    true,
+                    NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
+                    DEFAULT_NOUS_AGENT_KEY_MIN_TTL_SECONDS,
+                )
+                .await
+                {
+                    Ok(creds) => Some(creds),
+                    Err(e) => {
+                        if force_refresh && Self::nous_refresh_contention_error(&e) {
+                            match resolve_nous_runtime_credentials(
+                                false,
+                                true,
+                                NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
+                                DEFAULT_NOUS_AGENT_KEY_MIN_TTL_SECONDS,
+                            )
+                            .await
+                            {
+                                Ok(creds) => {
+                                    rotated |= Self::apply_nous_runtime_credentials(&creds);
+                                    note = Some(
+                                        "Nous refresh busy; reused cached runtime credential"
+                                            .to_string(),
+                                    );
+                                }
+                                Err(cache_err) => {
+                                    Self::emit_lifecycle_event(
+                                        &self.stream_handle_shared,
+                                        format!(
+                                            "warning: Nous cached credential hydration failed after refresh contention ({cache_err})"
+                                        ),
+                                    );
+                                }
+                            }
+                        }
+                        if Self::auth_error_requires_nous_login(&e)
+                            && self
+                                .attempt_interactive_nous_login("credential missing or invalid")
+                                .await
+                        {
+                            match resolve_nous_runtime_credentials(
+                                true,
+                                true,
+                                NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
+                                DEFAULT_NOUS_AGENT_KEY_MIN_TTL_SECONDS,
+                            )
+                            .await
+                            {
+                                Ok(creds) => Some(creds),
+                                Err(err) => {
+                                    Self::emit_lifecycle_event(
+                                        &self.stream_handle_shared,
+                                        format!("warning: Nous credential refresh skipped ({err})"),
+                                    );
+                                    None
+                                }
+                            }
+                        } else {
+                            if !rotated && note.is_none() {
+                                Self::emit_lifecycle_event(
+                                    &self.stream_handle_shared,
+                                    format!("warning: Nous credential refresh skipped ({e})"),
+                                );
+                            }
+                            None
+                        }
+                    }
+                };
+                if let Some(creds) = creds {
                     rotated |= Self::apply_nous_runtime_credentials(&creds);
                     if rotated {
                         note = Some("refreshed Nous runtime credential".to_string());
                     }
                 }
-                Err(e) => {
-                    if force_refresh && Self::nous_refresh_contention_error(&e) {
-                        match resolve_nous_runtime_credentials(
-                            false,
-                            true,
-                            NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
-                            DEFAULT_NOUS_AGENT_KEY_MIN_TTL_SECONDS,
-                        )
-                        .await
-                        {
-                            Ok(creds) => {
-                                rotated |= Self::apply_nous_runtime_credentials(&creds);
-                                note = Some(
-                                    "Nous refresh busy; reused cached runtime credential"
-                                        .to_string(),
-                                );
-                            }
-                            Err(cache_err) => {
-                                Self::emit_lifecycle_event(
-                                    &self.stream_handle_shared,
-                                    format!(
-                                        "warning: Nous cached credential hydration failed after refresh contention ({cache_err})"
-                                    ),
-                                );
-                            }
-                        }
-                    }
-                    if Self::auth_error_requires_nous_login(&e)
-                        && self
-                            .attempt_interactive_nous_login("credential missing or invalid")
-                            .await
-                    {
-                        match resolve_nous_runtime_credentials(
-                            true,
-                            true,
-                            NOUS_ACCESS_TOKEN_REFRESH_SKEW_SECONDS,
-                            DEFAULT_NOUS_AGENT_KEY_MIN_TTL_SECONDS,
-                        )
-                        .await
-                        {
-                            Ok(creds) => {
-                                rotated |= Self::apply_nous_runtime_credentials(&creds);
-                                if rotated {
-                                    note = Some("refreshed Nous runtime credential".to_string());
-                                }
-                            }
-                            Err(err) => {
-                                Self::emit_lifecycle_event(
-                                    &self.stream_handle_shared,
-                                    format!("warning: Nous credential refresh skipped ({err})"),
-                                );
-                            }
-                        }
-                    } else {
-                        if !rotated && note.is_none() {
-                            Self::emit_lifecycle_event(
-                                &self.stream_handle_shared,
-                                format!("warning: Nous credential refresh skipped ({e})"),
-                            );
-                        }
-                    }
-                }
-            },
+            }
             "qwen-oauth" => match resolve_qwen_runtime_credentials(
                 force_refresh,
                 true,

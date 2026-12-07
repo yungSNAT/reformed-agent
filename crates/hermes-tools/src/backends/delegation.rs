@@ -1,9 +1,7 @@
-//! Delegation backends: in-process signal vs HTTP RPC.
+//! Delegation backend: an in-process signal.
 //!
 //! [`SignalDelegationBackend`] returns a JSON envelope for the agent loop to
-//! interpret (spawn / route locally). [`RpcDelegationBackend`] POSTs JSON to
-//! a user-provided HTTP endpoint and returns the response body as the tool
-//! result — use when a remote worker implements delegation.
+//! interpret (spawn / route locally).
 
 use async_trait::async_trait;
 use serde_json::json;
@@ -83,58 +81,6 @@ impl DelegationBackend for SignalDelegationBackend {
             "status": if background { "background_pending" } else { "pending" },
         })
         .to_string())
-    }
-}
-
-/// Delegation backend that forwards requests to an RPC endpoint.
-pub struct RpcDelegationBackend {
-    endpoint: String,
-    client: reqwest::Client,
-}
-
-impl RpcDelegationBackend {
-    pub fn new(endpoint: impl Into<String>) -> Self {
-        Self {
-            endpoint: endpoint.into(),
-            client: reqwest::Client::new(),
-        }
-    }
-}
-
-#[async_trait]
-impl DelegationBackend for RpcDelegationBackend {
-    async fn delegate(
-        &self,
-        task: &str,
-        context: Option<&str>,
-        toolset: Option<&str>,
-        model: Option<&str>,
-        child_depth: Option<u32>,
-        max_depth: Option<u32>,
-        parent_budget_remaining_usd: Option<f64>,
-        background: Option<bool>,
-    ) -> Result<String, ToolError> {
-        let payload = json!({
-            "task": task,
-            "context": context,
-            "toolset": toolset,
-            "model": model,
-            "child_depth": child_depth,
-            "max_depth": max_depth,
-            "parent_budget_remaining_usd": parent_budget_remaining_usd,
-            "background": background.unwrap_or(false),
-        });
-        let resp = self
-            .client
-            .post(&self.endpoint)
-            .json(&payload)
-            .send()
-            .await
-            .map_err(|e| ToolError::ExecutionFailed(format!("RPC delegation failed: {}", e)))?;
-        let text = resp.text().await.map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed reading RPC response: {}", e))
-        })?;
-        Ok(text)
     }
 }
 

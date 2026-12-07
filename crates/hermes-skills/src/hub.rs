@@ -1091,6 +1091,47 @@ mod tests {
     }
 
     #[test]
+    fn clawhub_file_refs_skip_blank_paths_and_other_shapes() {
+        assert!(clawhub_file_refs(&serde_json::json!({})).is_empty());
+        assert!(clawhub_file_refs(&serde_json::json!({"files": "SKILL.md"})).is_empty());
+
+        let array_payload = serde_json::json!({
+            "files": [
+                {"path": "  ", "content": "blank"},
+                {"content": "no path"},
+                {"name": "notes.md", "content": 3}
+            ]
+        });
+        assert_eq!(
+            clawhub_file_refs(&array_payload),
+            vec![ClawHubFileRef {
+                path: "notes.md".to_string(),
+                content: None,
+                raw_url: None,
+            }]
+        );
+
+        let object_payload = serde_json::json!({"files": {" ": "blank", "data.bin": 7}});
+        assert_eq!(
+            clawhub_file_refs(&object_payload),
+            vec![ClawHubFileRef {
+                path: "data.bin".to_string(),
+                content: None,
+                raw_url: None,
+            }]
+        );
+    }
+
+    #[test]
+    fn clawhub_latest_version_falls_back_to_the_versions_list() {
+        let payload = serde_json::json!({
+            "latestVersion": {"version": "  "},
+            "versions": [{"version": "0.9.0"}]
+        });
+        assert_eq!(clawhub_latest_version(&payload).as_deref(), Some("0.9.0"));
+    }
+
+    #[test]
     fn test_default_hub_url() {
         assert_eq!(DEFAULT_HUB_URL, "https://agentskills.io/api/v1");
     }

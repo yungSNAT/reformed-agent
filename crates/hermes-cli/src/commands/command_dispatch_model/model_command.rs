@@ -86,10 +86,6 @@ async fn handle_model_command(app: &mut App, args: &[&str]) -> Result<CommandRes
         ModelSwitchRequest::PickProviderThenModel => {
             emit_command_output(app, format!("Current model: {}", app.current_model));
             let providers: Vec<String> = known_providers.clone();
-            if providers.is_empty() {
-                emit_command_output(app, "No providers are registered for selection.");
-                return Ok(CommandResult::Handled);
-            }
             let (current_provider, _) = split_provider_model(&app.current_model);
             let default_provider_index = providers
                 .iter()

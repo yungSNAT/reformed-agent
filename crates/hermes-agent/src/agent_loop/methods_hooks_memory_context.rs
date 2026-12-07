@@ -452,14 +452,7 @@ impl AgentLoop {
     }
 
     fn runtime_skills_tier_bypass_enabled() -> bool {
-        std::env::var("HERMES_SKILLS_TIER_BYPASS")
-            .ok()
-            .is_some_and(|v| {
-                matches!(
-                    v.trim().to_ascii_lowercase().as_str(),
-                    "1" | "true" | "yes" | "on"
-                )
-            })
+        hermes_config::env_var_enabled("HERMES_SKILLS_TIER_BYPASS")
     }
 
     fn skill_trust_score(cmd: &str, name: &str, description: &str) -> i32 {

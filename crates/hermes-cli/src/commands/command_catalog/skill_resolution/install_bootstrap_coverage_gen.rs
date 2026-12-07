@@ -1,8 +1,5 @@
 use super::*;
-
-use std::sync::{Mutex, MutexGuard};
-
-static ENV_LOCK: Mutex<()> = Mutex::new(());
+use crate::test_env_lock::EnvGuard;
 
 const BOOTSTRAP_ENV_KEYS: [&str; 3] = [
     "HERMES_SKILL_AUTO_BOOTSTRAP",
@@ -14,33 +11,6 @@ fn set_env(key: &str, value: Option<&str>) {
     match value {
         Some(v) => std::env::set_var(key, v),
         None => std::env::remove_var(key),
-    }
-}
-
-struct EnvGuard {
-    saved: Vec<(&'static str, Option<String>)>,
-    _lock: MutexGuard<'static, ()>,
-}
-
-impl EnvGuard {
-    fn new() -> Self {
-        let lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let saved = BOOTSTRAP_ENV_KEYS
-            .iter()
-            .map(|k| (*k, std::env::var(k).ok()))
-            .collect();
-        for k in BOOTSTRAP_ENV_KEYS {
-            set_env(k, None);
-        }
-        EnvGuard { saved, _lock: lock }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        for (k, v) in &self.saved {
-            set_env(k, v.as_deref());
-        }
     }
 }
 
@@ -415,7 +385,7 @@ fn auto_bootstrap_enabled_respects_env() {
         return;
     }
 
-    let _g = EnvGuard::new();
+    let _g = BOOTSTRAP_ENV_KEYS.map(EnvGuard::remove);
     assert!(skill_auto_bootstrap_enabled());
     set_env("HERMES_SKILL_AUTO_BOOTSTRAP", Some("0"));
     assert!(!skill_auto_bootstrap_enabled());
@@ -433,7 +403,7 @@ fn bootstrap_force_confirmed_respects_env() {
         return;
     }
 
-    let _g = EnvGuard::new();
+    let _g = BOOTSTRAP_ENV_KEYS.map(EnvGuard::remove);
     assert!(!skill_bootstrap_force_confirmed());
     set_env("HERMES_SKILL_BOOTSTRAP_ASSUME_YES", Some(" Yes "));
     assert!(skill_bootstrap_force_confirmed());
@@ -661,7 +631,7 @@ fn maybe_run_skill_bootstrap_skips_when_disabled() {
         return;
     }
 
-    let _g = EnvGuard::new();
+    let _g = BOOTSTRAP_ENV_KEYS.map(EnvGuard::remove);
     set_env("HERMES_SKILL_AUTO_BOOTSTRAP", Some("off"));
     let tmp = tempfile::tempdir().expect("tempdir");
     // No SKILL.md: parsing would fail if bootstrap were not skipped first.
@@ -676,7 +646,7 @@ fn maybe_run_skill_bootstrap_errors_without_skill_md_when_enabled() {
         return;
     }
 
-    let _g = EnvGuard::new();
+    let _g = BOOTSTRAP_ENV_KEYS.map(EnvGuard::remove);
     let tmp = tempfile::tempdir().expect("tempdir");
     let files = vec![("README.md".to_string(), Bytes::from_static(b"x"))];
     let result = block_on(maybe_run_skill_bootstrap("demo", tmp.path(), &files));
@@ -689,7 +659,7 @@ fn maybe_run_skill_bootstrap_no_plan_is_ok() {
         return;
     }
 
-    let _g = EnvGuard::new();
+    let _g = BOOTSTRAP_ENV_KEYS.map(EnvGuard::remove);
     let tmp = tempfile::tempdir().expect("tempdir");
     let files = vec![("SKILL.md".to_string(), skill_md(""))];
     let result = block_on(maybe_run_skill_bootstrap("demo", tmp.path(), &files));
@@ -703,7 +673,7 @@ fn maybe_run_skill_bootstrap_only_blocked_commands() {
         return;
     }
 
-    let _g = EnvGuard::new();
+    let _g = BOOTSTRAP_ENV_KEYS.map(EnvGuard::remove);
     let tmp = tempfile::tempdir().expect("tempdir");
     let files = vec![(
         "SKILL.md".to_string(),
@@ -721,7 +691,7 @@ fn maybe_run_skill_bootstrap_runs_forced_script() {
         return;
     }
 
-    let _g = EnvGuard::new();
+    let _g = BOOTSTRAP_ENV_KEYS.map(EnvGuard::remove);
     set_env("HERMES_SKILL_BOOTSTRAP_FORCE", Some("1"));
     let tmp = tempfile::tempdir().expect("tempdir");
     let dir = tmp.path();
@@ -758,7 +728,7 @@ fn maybe_run_skill_bootstrap_respects_installer_confirmation() {
         return;
     }
 
-    let _guard = EnvGuard::new();
+    let _guard = BOOTSTRAP_ENV_KEYS.map(EnvGuard::remove);
     set_env("HERMES_YOLO_MODE", Some("0"));
     let command = "bash -c 'mkdir confirmed'";
     assert!(matches!(

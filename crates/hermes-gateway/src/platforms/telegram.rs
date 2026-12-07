@@ -22,11 +22,10 @@ use hermes_core::errors::GatewayError;
 use hermes_core::traits::{ParseMode, PlatformAdapter};
 use hermes_tools::approval::{self, ApprovalChoice, GatewayApprovalRequest};
 
-use crate::adapter::{
-    describe_secret, platform_http_client_builder, AdapterProxyConfig, BasePlatformAdapter,
-};
+use crate::adapter::{describe_secret, AdapterProxyConfig, BasePlatformAdapter};
 use crate::commands::all_commands;
 use crate::format::to_telegram_markdown_v2;
+use crate::platforms::helpers::split_message;
 
 /// Maximum message length for Telegram (4096 characters).
 const MAX_MESSAGE_LENGTH: usize = 4096;
@@ -113,7 +112,7 @@ pub struct TelegramConfig {
     pub webhook_secret: Option<String>,
 
     /// Whether to use polling (true) or webhooks (false) for updates.
-    #[serde(default = "default_true")]
+    #[serde(default = "crate::gateway::default_true")]
     pub polling: bool,
 
     /// Proxy configuration for outbound requests.
@@ -216,7 +215,7 @@ pub struct TelegramConfig {
     pub bot_username: Option<String>,
 
     /// Register Telegram BotCommand menu entries on startup.
-    #[serde(default = "default_true")]
+    #[serde(default = "crate::gateway::default_true")]
     pub command_menu_enabled: bool,
 
     /// Maximum BotCommand entries to register. Telegram caps this at 100.
@@ -230,10 +229,6 @@ pub struct TelegramConfig {
     /// How configured priority interacts with defaults: prepend, append, replace.
     #[serde(default = "default_command_menu_priority_mode")]
     pub command_menu_priority_mode: String,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 fn default_poll_timeout() -> u64 {

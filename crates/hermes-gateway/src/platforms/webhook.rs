@@ -149,10 +149,6 @@ impl WebhookAdapter {
         }
     }
 
-    pub fn config(&self) -> &WebhookConfig {
-        &self.config
-    }
-
     /// Checks the global secret and each route's effective secret before the server starts.
     /// `addrs` are the addresses the bind host resolves to. INSECURE_NO_AUTH needs every one
     /// of them on loopback: the decision is made on addresses, not the host name, because a
@@ -212,10 +208,8 @@ impl WebhookAdapter {
             None => return false,
         };
 
-        let mut mac = match HmacSha256::new_from_slice(secret.as_bytes()) {
-            Ok(mac) => mac,
-            Err(_) => return false,
-        };
+        let mut mac =
+            HmacSha256::new_from_slice(secret.as_bytes()).expect("HMAC accepts keys of any length");
         mac.update(body);
         mac.verify_slice(&expected_sig).is_ok()
     }
@@ -288,10 +282,7 @@ fn verify_svix_signature(
     };
 
     let signed = [msg_id.as_bytes(), b".", timestamp.as_bytes(), b".", body].concat();
-    let mut mac = match HmacSha256::new_from_slice(&key) {
-        Ok(mac) => mac,
-        Err(_) => return false,
-    };
+    let mut mac = HmacSha256::new_from_slice(&key).expect("HMAC accepts keys of any length");
     mac.update(&signed);
     let digest = mac.finalize().into_bytes();
 

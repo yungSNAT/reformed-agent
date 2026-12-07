@@ -503,11 +503,6 @@ impl ToolsetManager {
         self.toolsets.insert(toolset.name.clone(), toolset);
     }
 
-    /// Remove a toolset by name.
-    pub fn deregister(&mut self, name: &str) {
-        self.toolsets.remove(name);
-    }
-
     /// Resolve a toolset name to a flat, deduplicated list of tool names.
     ///
     /// Handles:
@@ -644,11 +639,6 @@ impl ToolsetManager {
         names.sort();
         names.dedup();
         names
-    }
-
-    /// Get a reference to a toolset by name.
-    pub fn get_toolset(&self, name: &str) -> Option<&Toolset> {
-        self.toolsets.get(name)
     }
 }
 

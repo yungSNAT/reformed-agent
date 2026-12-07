@@ -58,11 +58,6 @@ pub fn add_attachment_to_task(
         .and_then(|name| name.to_str())
         .ok_or_else(|| AgentError::Config("attachment filename is required".to_string()))?;
     let safe_name = sanitize_filename(raw_name);
-    if safe_name.is_empty() {
-        return Err(AgentError::Config(
-            "attachment filename is required".to_string(),
-        ));
-    }
 
     let task_id = board.tasks[task_idx].id.clone();
     let dest_dir = task_attachments_dir(board, &task_id);

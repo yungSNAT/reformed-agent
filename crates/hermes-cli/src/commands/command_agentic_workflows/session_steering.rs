@@ -404,10 +404,6 @@ fn handle_btw_command(app: &mut App, args: &[&str]) -> Result<CommandResult, Age
         return Ok(CommandResult::Handled);
     }
     let question = args.join(" ").trim().to_string();
-    if question.is_empty() {
-        emit_command_output(app, "Usage: /btw <side-question>");
-        return Ok(CommandResult::Handled);
-    }
     let task = format!(
         "Ephemeral side question (do not alter objective/contracts unless explicitly asked): {}",
         question
@@ -617,8 +613,7 @@ fn handle_subgoal_command(app: &mut App, args: &[&str]) -> Result<CommandResult,
         checklist.items[idx].status = match action.as_str() {
             "complete" | "done" => "completed".to_string(),
             "impossible" => "impossible".to_string(),
-            "undo" => "pending".to_string(),
-            _ => checklist.items[idx].status.clone(),
+            _ => "pending".to_string(),
         };
         checklist.items[idx].updated_at = now.clone();
         checklist.updated_at = now;
@@ -636,10 +631,6 @@ fn handle_subgoal_command(app: &mut App, args: &[&str]) -> Result<CommandResult,
     }
 
     let text = args.join(" ").trim().to_string();
-    if text.is_empty() {
-        emit_command_output(app, "Usage: /subgoal <text>");
-        return Ok(CommandResult::Handled);
-    }
     let now = hermes_core::time::now_rfc3339();
     checklist.items.push(SubgoalItem {
         text,

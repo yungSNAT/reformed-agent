@@ -440,11 +440,6 @@ impl FalImageGenBackend {
         ))
     }
 
-    /// Backwards-compatible alias.
-    pub fn from_env() -> Result<Self, ToolError> {
-        Self::from_env_or_managed()
-    }
-
     pub fn transport_label(&self) -> &'static str {
         self.transport.label()
     }
@@ -547,19 +542,12 @@ impl OpenAICodexImageGenConfig {
 }
 
 impl OpenAICodexImageGenBackend {
-    pub fn new(access_token: String) -> Self {
-        Self::from_config(OpenAICodexImageGenConfig::new(Some(access_token)))
-    }
-
     pub fn from_config(config: OpenAICodexImageGenConfig) -> Self {
         Self {
             client: Client::builder()
                 .timeout(Duration::from_secs(300))
                 .build()
-                .unwrap_or_else(|err| {
-                    tracing::warn!("failed to build Codex image HTTP client: {}", err);
-                    Client::new()
-                }),
+                .expect("Codex image HTTP client"),
             config,
         }
     }
@@ -619,19 +607,12 @@ impl OpenAiImageGenConfig {
 }
 
 impl OpenAiImageGenBackend {
-    pub fn new(api_key: String) -> Self {
-        Self::from_config(OpenAiImageGenConfig::new(Some(api_key)))
-    }
-
     pub fn from_config(config: OpenAiImageGenConfig) -> Self {
         Self {
             client: Client::builder()
                 .timeout(Duration::from_secs(300))
                 .build()
-                .unwrap_or_else(|err| {
-                    tracing::warn!("failed to build OpenAI image HTTP client: {}", err);
-                    Client::new()
-                }),
+                .expect("OpenAI image HTTP client"),
             config,
         }
     }
@@ -715,13 +696,7 @@ impl OpenRouterCompatImageGenBackend {
             client: Client::builder()
                 .timeout(Duration::from_secs(OPENROUTER_COMPAT_TIMEOUT_SECS))
                 .build()
-                .unwrap_or_else(|err| {
-                    tracing::warn!(
-                        "failed to build OpenRouter-compatible image HTTP client: {}",
-                        err
-                    );
-                    Client::new()
-                }),
+                .expect("OpenRouter-compatible image HTTP client"),
             config,
         }
     }
@@ -843,10 +818,7 @@ impl KreaImageGenBackend {
             client: Client::builder()
                 .timeout(Duration::from_secs(KREA_SUBMIT_TIMEOUT_SECS))
                 .build()
-                .unwrap_or_else(|err| {
-                    tracing::warn!("failed to build Krea image HTTP client: {}", err);
-                    Client::new()
-                }),
+                .expect("Krea image HTTP client"),
             config,
         }
     }
@@ -905,11 +877,6 @@ impl XaiImageGenConfig {
         Self::new(None, "unconfigured")
     }
 
-    pub fn with_base_url(mut self, base_url: impl Into<String>) -> Self {
-        self.base_url = base_url.into().trim_end_matches('/').to_string();
-        self
-    }
-
     pub fn model(&self) -> &str {
         &self.model
     }
@@ -929,10 +896,7 @@ impl XaiImageGenBackend {
             client: Client::builder()
                 .timeout(Duration::from_secs(XAI_IMAGE_TIMEOUT_SECS))
                 .build()
-                .unwrap_or_else(|err| {
-                    tracing::warn!("failed to build xAI image HTTP client: {}", err);
-                    Client::new()
-                }),
+                .expect("xAI image HTTP client"),
             config,
         }
     }

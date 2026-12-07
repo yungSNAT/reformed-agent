@@ -330,3 +330,7 @@ fn handle_reasoning_command(app: &mut App, args: &[&str]) -> Result<CommandResul
     }
     Ok(CommandResult::Handled)
 }
+
+#[cfg(test)]
+#[path = "reasoning_controls_w2_tests.rs"]
+mod reasoning_controls_w2_tests;

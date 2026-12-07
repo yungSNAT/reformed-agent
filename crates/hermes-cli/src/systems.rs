@@ -313,12 +313,7 @@ pub async fn handle_cli_systems(options: SystemsCliOptions) -> Result<(), AgentE
                 let value = build_agent_card();
                 if !options.json_only {
                     println!("Hermes agent card");
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&value).map_err(|err| {
-                            AgentError::Config(format!("encode agent card: {err}"))
-                        })?
-                    );
+                    println!("{value:#}");
                 }
                 report_output(&value, options.json_only, output_ref)
             }
@@ -373,11 +368,7 @@ pub async fn handle_cli_systems(options: SystemsCliOptions) -> Result<(), AgentE
                 }
             };
             if !options.json_only {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&value)
-                        .map_err(|err| AgentError::Config(format!("encode handoff: {err}")))?
-                );
+                println!("{value:#}");
             }
             report_output(&value, options.json_only, output_ref)
         }
@@ -391,12 +382,7 @@ pub async fn handle_cli_systems(options: SystemsCliOptions) -> Result<(), AgentE
             let value = serde_json::to_value(&report)
                 .map_err(|err| AgentError::Config(format!("encode provenance report: {err}")))?;
             if !options.json_only {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&value).map_err(|err| {
-                        AgentError::Config(format!("encode provenance report: {err}"))
-                    })?
-                );
+                println!("{value:#}");
             }
             report_output(&value, options.json_only, output_ref)
         }

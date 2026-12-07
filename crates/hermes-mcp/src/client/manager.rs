@@ -77,6 +77,21 @@ fn spawn_keepalive_task(
     }))
 }
 
+fn new_client(
+    config: McpServerConfig,
+    sampling_config: Option<SamplingConfig>,
+    sampling_callback: Option<LlmCallback>,
+) -> McpClient {
+    let mut client = McpClient::new(config);
+    if let Some(config) = sampling_config {
+        client.set_sampling_config(config);
+    }
+    if let Some(callback) = sampling_callback {
+        client.set_sampling_callback(callback);
+    }
+    client
+}
+
 fn make_managed_client(
     name: &str,
     client: McpClient,
@@ -266,13 +281,11 @@ impl McpManager {
         }
         self.close_replaced(name).await;
 
-        let mut client = McpClient::new(config);
-        if let Some(config) = self.sampling_config.clone() {
-            client.set_sampling_config(config);
-        }
-        if let Some(callback) = self.sampling_callback.clone() {
-            client.set_sampling_callback(callback);
-        }
+        let mut client = new_client(
+            config,
+            self.sampling_config.clone(),
+            self.sampling_callback.clone(),
+        );
         client.connect().await?;
 
         debug!(
@@ -362,13 +375,7 @@ impl McpManager {
             let sampling_callback = self.sampling_callback.clone();
             tasks.spawn(async move {
                 let transport_type = transport_type_for_config(&config).to_string();
-                let mut client = McpClient::new(config);
-                if let Some(config) = sampling_config {
-                    client.set_sampling_config(config);
-                }
-                if let Some(callback) = sampling_callback {
-                    client.set_sampling_callback(callback);
-                }
+                let mut client = new_client(config, sampling_config, sampling_callback);
                 let result = client.connect().await;
                 match result {
                     Ok(()) => {
@@ -574,13 +581,11 @@ impl McpManager {
             }
         };
 
-        let mut new_client = McpClient::new(reconnect_config.clone());
-        if let Some(config) = self.sampling_config.clone() {
-            new_client.set_sampling_config(config);
-        }
-        if let Some(callback) = self.sampling_callback.clone() {
-            new_client.set_sampling_callback(callback);
-        }
+        let mut new_client = new_client(
+            reconnect_config.clone(),
+            self.sampling_config.clone(),
+            self.sampling_callback.clone(),
+        );
         new_client.connect().await?;
         let tools = new_client.cached_tools().to_vec();
         let resources = new_client.cached_resources().to_vec();

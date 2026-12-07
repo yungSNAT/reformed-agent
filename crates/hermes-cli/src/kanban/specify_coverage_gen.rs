@@ -92,10 +92,7 @@ fn parse_reply_rejects_oversized_text() {
 async fn store_worker_error_maps_join_error_to_io() {
     let handle = tokio::spawn(std::future::pending::<()>());
     handle.abort();
-    let join_error = match handle.await {
-        Err(error) => error,
-        Ok(()) => panic!("aborted task should not complete"),
-    };
+    let join_error = handle.await.expect_err("aborted task should not complete");
     match store_worker_error(join_error) {
         AgentError::Io(message) => assert_eq!(message, "Kanban store worker failed"),
         other => panic!("unexpected error: {other:?}"),
@@ -143,10 +140,8 @@ async fn specify_kanban_rejects_insecure_endpoint() {
 async fn specify_board_reports_no_matching_tasks() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("kanban.json");
-    let client = match specifier_client(&settings("https://api.example.com/v1", "sk-test")) {
-        Ok(client) => client,
-        Err(error) => panic!("client should build: {error:?}"),
-    };
+    let client = specifier_client(&settings("https://api.example.com/v1", "sk-test"))
+        .expect("client should build");
     let result = specify_board(
         path,
         Selection::Task("does-not-exist".to_string()),

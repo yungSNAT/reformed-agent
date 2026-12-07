@@ -1,6 +1,7 @@
 // Coverage tests for the private helpers in `model_switch::live_catalog`.
 
 use super::*;
+use crate::test_env_lock::EnvGuard;
 use serde_json::json;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -86,13 +87,6 @@ fn remove_env(name: &str) {
     std::env::remove_var(name);
 }
 
-fn restore_env(name: &str, previous: Option<String>) {
-    match previous {
-        Some(value) => set_env(name, &value),
-        None => remove_env(name),
-    }
-}
-
 #[test]
 fn unknown_provider_has_no_default_base_url() {
     if run_isolated("unknown_provider_has_no_default_base_url") {
@@ -160,13 +154,10 @@ fn deepinfra_catalog_credentials_use_env_token_and_base_url() {
         return;
     }
 
-    let prev_key = std::env::var("DEEPINFRA_API_KEY").ok();
-    let prev_base = std::env::var("DEEPINFRA_BASE_URL").ok();
-
     // Token set, base URL unset: the default DeepInfra endpoint is used and
     // the token is trimmed.
-    set_env("DEEPINFRA_API_KEY", "  deepinfra-token  ");
-    remove_env("DEEPINFRA_BASE_URL");
+    let _key = EnvGuard::set("DEEPINFRA_API_KEY", "  deepinfra-token  ");
+    let _base = EnvGuard::remove("DEEPINFRA_BASE_URL");
     let default_result = openai_compatible_catalog_credentials("deepinfra");
 
     // An explicit base URL overrides the default and is trimmed.
@@ -180,10 +171,6 @@ fn deepinfra_catalog_credentials_use_env_token_and_base_url() {
     // Without a token there are no credentials, whatever the base URL.
     remove_env("DEEPINFRA_API_KEY");
     let missing_token_result = openai_compatible_catalog_credentials("deepinfra");
-
-    // Restore before asserting so a failure cannot leak env changes.
-    restore_env("DEEPINFRA_API_KEY", prev_key);
-    restore_env("DEEPINFRA_BASE_URL", prev_base);
 
     assert_eq!(
         default_result,
@@ -221,25 +208,8 @@ fn openai_compatible_models_url_trims_trailing_slashes() {
     );
 }
 
-/// Re-runs one test of this module alone in a child test process with the isolation marker set,
-/// because these tests change process-wide state. Returns true in the parent (which then returns)
-/// once the child passed, and false inside the child, which runs the test body.
+/// Runs `test` of this module alone in a child test process; see
+/// [`crate::test_env_lock::run_isolated`].
 fn run_isolated(test: &str) -> bool {
-    if std::env::var_os("HERMES_COVERAGE_GEN_ISOLATED").is_some() {
-        return false;
-    }
-    let path = format!("{}::{test}", module_path!());
-    let name = path.split_once("::").map_or(path.as_str(), |(_, rest)| rest);
-    let out = std::process::Command::new(std::env::current_exe().expect("test binary")) // nosemgrep: rust.lang.security.current-exe.current-exe
-        .args([name, "--exact", "--test-threads=1", "--nocapture"])
-        .env("HERMES_COVERAGE_GEN_ISOLATED", "1")
-        .output()
-        .expect("run the isolated test");
-    assert!(
-        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-        "isolated test {name} failed:\n{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    true
+    crate::test_env_lock::run_isolated(module_path!(), test)
 }

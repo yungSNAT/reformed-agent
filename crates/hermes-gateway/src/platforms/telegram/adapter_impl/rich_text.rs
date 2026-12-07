@@ -20,22 +20,25 @@ impl TelegramAdapter {
         if content.trim().is_empty() || !content.to_ascii_lowercase().contains("<details") {
             return false;
         }
-        let details = regex::RegexBuilder::new(r"<details\b[^>]*>.*?</details>")
+        static DETAILS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::RegexBuilder::new(r"<details\b[^>]*>.*?</details>")
+                .case_insensitive(true)
+                .dot_matches_new_line(true)
+                .build()
+                .expect("valid regex")
+        });
+        static MATH: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+            regex::RegexBuilder::new(
+                r"(\$\$.*?\$\$|\\\[.*?\\\]|\\\(.*?\\\)|\\(?:sum|frac|alpha|beta|gamma|delta|theta|lambda|mu|pi|sigma|int|prod|sqrt|lim|infty|begin\{(?:equation|align|matrix|cases)\}))",
+            )
             .case_insensitive(true)
             .dot_matches_new_line(true)
-            .build();
-        let math = regex::RegexBuilder::new(
-            r"(\$\$.*?\$\$|\\\[.*?\\\]|\\\(.*?\\\)|\\(?:sum|frac|alpha|beta|gamma|delta|theta|lambda|mu|pi|sigma|int|prod|sqrt|lim|infty|begin\{(?:equation|align|matrix|cases)\}))",
-        )
-        .case_insensitive(true)
-        .dot_matches_new_line(true)
-        .build();
-        let (Ok(details), Ok(math)) = (details, math) else {
-            return false;
-        };
-        let has_crash_shape = details
+            .build()
+            .expect("valid regex")
+        });
+        let has_crash_shape = DETAILS
             .find_iter(content)
-            .any(|block| math.is_match(block.as_str()));
+            .any(|block| MATH.is_match(block.as_str()));
         has_crash_shape
     }
 

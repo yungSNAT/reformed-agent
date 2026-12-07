@@ -472,63 +472,35 @@ impl ToolHandler for TranscriptionHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermes_config::managed_gateway::test_lock;
-
-    struct EnvScope {
-        _tmp: tempfile::TempDir,
-        original: Vec<(&'static str, Option<String>)>,
-        _g: std::sync::MutexGuard<'static, ()>,
-    }
-
-    impl EnvScope {
-        fn new() -> Self {
-            let g = test_lock::lock();
-            let tmp = tempfile::tempdir().unwrap();
-            let keys = [
-                "HERMES_HOME",
-                "HERMES_OPENAI_API_KEY",
-                "OPENAI_API_KEY",
-                "VOICE_TOOLS_OPENAI_KEY",
-                "GROQ_API_KEY",
-                "MISTRAL_API_KEY",
-                "HERMES_STT_PROVIDER",
-                "STT_PROVIDER",
-                "STT_OPENAI_MODEL",
-                "STT_GROQ_MODEL",
-                "STT_MISTRAL_MODEL",
-                "STT_OPENAI_BASE_URL",
-                "OPENAI_BASE_URL",
-                "STT_GROQ_BASE_URL",
-                "GROQ_BASE_URL",
-                "STT_MISTRAL_BASE_URL",
-                "MISTRAL_BASE_URL",
-                "HERMES_ENABLE_NOUS_MANAGED_TOOLS",
-                "TOOL_GATEWAY_USER_TOKEN",
-                "TOOL_GATEWAY_DOMAIN",
-                "TOOL_GATEWAY_SCHEME",
-            ];
-            let original = keys.iter().map(|k| (*k, std::env::var(k).ok())).collect();
-            for k in &keys {
-                std::env::remove_var(k);
-            }
-            std::env::set_var("HERMES_HOME", tmp.path());
-            Self {
-                _tmp: tmp,
-                original,
-                _g: g,
-            }
-        }
-    }
-
-    impl Drop for EnvScope {
-        fn drop(&mut self) {
-            for (k, v) in &self.original {
-                match v {
-                    Some(val) => std::env::set_var(k, val),
-                    None => std::env::remove_var(k),
-                }
-            }
-        }
+    /// Runs `check` with a fresh `HERMES_HOME` and no transcription settings in the environment.
+    fn with_clean_env<T>(check: impl FnOnce() -> T) -> T {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut env: Vec<(&str, Option<&Path>)> = [
+            "HERMES_OPENAI_API_KEY",
+            "OPENAI_API_KEY",
+            "VOICE_TOOLS_OPENAI_KEY",
+            "GROQ_API_KEY",
+            "MISTRAL_API_KEY",
+            "HERMES_STT_PROVIDER",
+            "STT_PROVIDER",
+            "STT_OPENAI_MODEL",
+            "STT_GROQ_MODEL",
+            "STT_MISTRAL_MODEL",
+            "STT_OPENAI_BASE_URL",
+            "OPENAI_BASE_URL",
+            "STT_GROQ_BASE_URL",
+            "GROQ_BASE_URL",
+            "STT_MISTRAL_BASE_URL",
+            "MISTRAL_BASE_URL",
+            "HERMES_ENABLE_NOUS_MANAGED_TOOLS",
+            "TOOL_GATEWAY_USER_TOKEN",
+            "TOOL_GATEWAY_DOMAIN",
+            "TOOL_GATEWAY_SCHEME",
+        ]
+        .map(|key| (key, None))
+        .to_vec();
+        env.push(("HERMES_HOME", Some(tmp.path())));
+        crate::test_env::with_env(&env, check)
     }
 
     #[test]
@@ -568,50 +540,52 @@ mod tests {
 
     #[test]
     fn normalize_stt_model_keeps_provider_compatible_defaults() {
-        let _g = EnvScope::new();
-        assert_eq!(normalize_stt_model("openai", None), "whisper-1");
-        assert_eq!(
-            normalize_stt_model("groq", Some("whisper-1")),
-            "whisper-large-v3-turbo"
-        );
-        assert_eq!(
-            normalize_stt_model("mistral", Some("whisper-large-v3")),
-            "voxtral-mini-latest"
-        );
-        assert_eq!(
-            normalize_stt_model("openai", Some("gpt-4o-transcribe")),
-            "gpt-4o-transcribe"
-        );
+        with_clean_env(|| {
+            assert_eq!(normalize_stt_model("openai", None), "whisper-1");
+            assert_eq!(
+                normalize_stt_model("groq", Some("whisper-1")),
+                "whisper-large-v3-turbo"
+            );
+            assert_eq!(
+                normalize_stt_model("mistral", Some("whisper-large-v3")),
+                "voxtral-mini-latest"
+            );
+            assert_eq!(
+                normalize_stt_model("openai", Some("gpt-4o-transcribe")),
+                "gpt-4o-transcribe"
+            );
+        });
     }
 
     #[test]
     fn normalize_stt_model_remaps_the_retired_groq_model() {
-        let _g = EnvScope::new();
-        for retired in ["distil-whisper-large-v3-en", "Distil-Whisper-Large-V3-EN"] {
+        with_clean_env(|| {
+            for retired in ["distil-whisper-large-v3-en", "Distil-Whisper-Large-V3-EN"] {
+                assert_eq!(
+                    normalize_stt_model("groq", Some(retired)),
+                    "whisper-large-v3-turbo"
+                );
+            }
+            // Other providers still treat it as a Groq-only name.
             assert_eq!(
-                normalize_stt_model("groq", Some(retired)),
+                normalize_stt_model("openai", Some("distil-whisper-large-v3-en")),
+                "whisper-1"
+            );
+
+            // A configured Groq default replaces it.
+            std::env::set_var("STT_GROQ_MODEL", "whisper-large-v3");
+            assert_eq!(
+                normalize_stt_model("groq", Some("distil-whisper-large-v3-en")),
+                "whisper-large-v3"
+            );
+            // The configured default can be the retired model too.
+            std::env::set_var("STT_GROQ_MODEL", "distil-whisper-large-v3-en");
+            assert_eq!(normalize_stt_model("groq", None), "whisper-large-v3-turbo");
+            assert_eq!(
+                normalize_stt_model("groq", Some("whisper-1")),
                 "whisper-large-v3-turbo"
             );
-        }
-        // Other providers still treat it as a Groq-only name.
-        assert_eq!(
-            normalize_stt_model("openai", Some("distil-whisper-large-v3-en")),
-            "whisper-1"
-        );
-
-        // A configured Groq default replaces it.
-        std::env::set_var("STT_GROQ_MODEL", "whisper-large-v3");
-        assert_eq!(
-            normalize_stt_model("groq", Some("distil-whisper-large-v3-en")),
-            "whisper-large-v3"
-        );
-        // The configured default can be the retired model too.
-        std::env::set_var("STT_GROQ_MODEL", "distil-whisper-large-v3-en");
-        assert_eq!(normalize_stt_model("groq", None), "whisper-large-v3-turbo");
-        assert_eq!(
-            normalize_stt_model("groq", Some("whisper-1")),
-            "whisper-large-v3-turbo"
-        );
+        });
     }
 
     #[test]
@@ -628,116 +602,133 @@ mod tests {
 
     #[test]
     fn resolve_endpoint_prefers_managed_when_provided() {
-        let _g = EnvScope::new();
-        // Even with a direct key set, the explicit managed cfg wins because
-        // the resolver already decided.
-        std::env::set_var("OPENAI_API_KEY", "should-be-ignored");
-        let cfg = ManagedToolGatewayConfig {
-            vendor: "openai-audio".into(),
-            gateway_origin: "https://oa.gw.example.com/".into(),
-            nous_user_token: "nous-tok".into(),
-            managed_mode: true,
-        };
-        let resolved = resolve_transcription_endpoint(Some(&cfg), None, None, None).unwrap();
-        assert_eq!(
-            resolved.endpoint,
-            "https://oa.gw.example.com/audio/transcriptions"
-        );
-        assert_eq!(resolved.bearer, "nous-tok");
-        assert_eq!(resolved.transport, "managed");
-        assert_eq!(resolved.provider, "openai");
-        assert_eq!(resolved.model, "whisper-1");
+        with_clean_env(|| {
+            // Even with a direct key set, the explicit managed cfg wins because
+            // the resolver already decided.
+            std::env::set_var("OPENAI_API_KEY", "should-be-ignored");
+            let cfg = ManagedToolGatewayConfig {
+                vendor: "openai-audio".into(),
+                gateway_origin: "https://oa.gw.example.com/".into(),
+                nous_user_token: "nous-tok".into(),
+                managed_mode: true,
+            };
+            let resolved = resolve_transcription_endpoint(Some(&cfg), None, None, None).unwrap();
+            assert_eq!(
+                resolved.endpoint,
+                "https://oa.gw.example.com/audio/transcriptions"
+            );
+            assert_eq!(resolved.bearer, "nous-tok");
+            assert_eq!(resolved.transport, "managed");
+            assert_eq!(resolved.provider, "openai");
+            assert_eq!(resolved.model, "whisper-1");
+        });
     }
 
     #[test]
     fn resolve_endpoint_uses_voice_key_first_in_direct_mode() {
-        let _g = EnvScope::new();
-        std::env::set_var("VOICE_TOOLS_OPENAI_KEY", "voice-key");
-        std::env::set_var("OPENAI_API_KEY", "main-key");
-        let resolved = resolve_transcription_endpoint(None, Some("openai"), None, None).unwrap();
-        assert_eq!(
-            resolved.endpoint,
-            "https://api.openai.com/v1/audio/transcriptions"
-        );
-        assert_eq!(resolved.bearer, "voice-key");
-        assert_eq!(resolved.transport, "direct");
-        assert_eq!(resolved.provider, "openai");
+        with_clean_env(|| {
+            std::env::set_var("VOICE_TOOLS_OPENAI_KEY", "voice-key");
+            std::env::set_var("OPENAI_API_KEY", "main-key");
+            let resolved =
+                resolve_transcription_endpoint(None, Some("openai"), None, None).unwrap();
+            assert_eq!(
+                resolved.endpoint,
+                "https://api.openai.com/v1/audio/transcriptions"
+            );
+            assert_eq!(resolved.bearer, "voice-key");
+            assert_eq!(resolved.transport, "direct");
+            assert_eq!(resolved.provider, "openai");
+        });
     }
 
     #[test]
     fn resolve_endpoint_falls_back_to_main_key() {
-        let _g = EnvScope::new();
-        std::env::set_var("OPENAI_API_KEY", "main-key");
-        let resolved = resolve_transcription_endpoint(None, None, None, None).unwrap();
-        assert_eq!(resolved.bearer, "main-key");
-        assert_eq!(resolved.provider, "openai");
-        assert_eq!(resolved.transport, "direct");
+        with_clean_env(|| {
+            std::env::set_var("OPENAI_API_KEY", "main-key");
+            let resolved = resolve_transcription_endpoint(None, None, None, None).unwrap();
+            assert_eq!(resolved.bearer, "main-key");
+            assert_eq!(resolved.provider, "openai");
+            assert_eq!(resolved.transport, "direct");
+        });
     }
 
     #[test]
     fn resolve_endpoint_supports_explicit_groq_provider() {
-        let _g = EnvScope::new();
-        std::env::set_var("GROQ_API_KEY", "groq-key");
-        let resolved =
-            resolve_transcription_endpoint(None, Some("groq"), Some("whisper-1"), None).unwrap();
-        assert_eq!(
-            resolved.endpoint,
-            "https://api.groq.com/openai/v1/audio/transcriptions"
-        );
-        assert_eq!(resolved.bearer, "groq-key");
-        assert_eq!(resolved.provider, "groq");
-        assert_eq!(resolved.model, "whisper-large-v3-turbo");
-        assert_eq!(resolved.response_format, "text");
-        assert!(resolved.send_response_format);
+        with_clean_env(|| {
+            std::env::set_var("GROQ_API_KEY", "groq-key");
+            let resolved =
+                resolve_transcription_endpoint(None, Some("groq"), Some("whisper-1"), None)
+                    .unwrap();
+            assert_eq!(
+                resolved.endpoint,
+                "https://api.groq.com/openai/v1/audio/transcriptions"
+            );
+            assert_eq!(resolved.bearer, "groq-key");
+            assert_eq!(resolved.provider, "groq");
+            assert_eq!(resolved.model, "whisper-large-v3-turbo");
+            assert_eq!(resolved.response_format, "text");
+            assert!(resolved.send_response_format);
+        });
     }
 
     #[test]
     fn resolve_endpoint_supports_explicit_mistral_provider() {
-        let _g = EnvScope::new();
-        std::env::set_var("MISTRAL_API_KEY", "mistral-key");
-        let resolved =
-            resolve_transcription_endpoint(None, Some("voxtral"), Some("whisper-1"), None).unwrap();
-        assert_eq!(
-            resolved.endpoint,
-            "https://api.mistral.ai/v1/audio/transcriptions"
-        );
-        assert_eq!(resolved.bearer, "mistral-key");
-        assert_eq!(resolved.provider, "mistral");
-        assert_eq!(resolved.model, "voxtral-mini-latest");
-        assert_eq!(resolved.response_format, "json");
-        assert!(!resolved.send_response_format);
+        with_clean_env(|| {
+            std::env::set_var("MISTRAL_API_KEY", "mistral-key");
+            let resolved =
+                resolve_transcription_endpoint(None, Some("voxtral"), Some("whisper-1"), None)
+                    .unwrap();
+            assert_eq!(
+                resolved.endpoint,
+                "https://api.mistral.ai/v1/audio/transcriptions"
+            );
+            assert_eq!(resolved.bearer, "mistral-key");
+            assert_eq!(resolved.provider, "mistral");
+            assert_eq!(resolved.model, "voxtral-mini-latest");
+            assert_eq!(resolved.response_format, "json");
+            assert!(!resolved.send_response_format);
+        });
     }
 
     #[test]
     fn resolve_endpoint_auto_falls_back_to_groq_when_openai_unconfigured() {
-        let _g = EnvScope::new();
-        std::env::set_var("GROQ_API_KEY", "groq-key");
-        let resolved = resolve_transcription_endpoint(None, None, None, None).unwrap();
-        assert_eq!(resolved.provider, "groq");
-        assert_eq!(resolved.bearer, "groq-key");
+        with_clean_env(|| {
+            std::env::set_var("GROQ_API_KEY", "groq-key");
+            let resolved = resolve_transcription_endpoint(None, None, None, None).unwrap();
+            assert_eq!(resolved.provider, "groq");
+            assert_eq!(resolved.bearer, "groq-key");
+        });
     }
 
     #[test]
     fn resolve_endpoint_rejects_unknown_provider_instead_of_falling_back() {
-        let _g = EnvScope::new();
-        std::env::set_var("VOICE_TOOLS_OPENAI_KEY", "voice-key");
-        assert!(resolve_transcription_endpoint(None, Some("bogus"), None, None).is_none());
+        with_clean_env(|| {
+            std::env::set_var("VOICE_TOOLS_OPENAI_KEY", "voice-key");
+            assert!(resolve_transcription_endpoint(None, Some("bogus"), None, None).is_none());
+        });
     }
 
     #[test]
     fn resolve_endpoint_returns_none_when_unconfigured() {
-        let _g = EnvScope::new();
-        assert!(resolve_transcription_endpoint(None, None, None, None).is_none());
+        with_clean_env(|| {
+            assert!(resolve_transcription_endpoint(None, None, None, None).is_none());
+        });
     }
 
-    #[tokio::test]
-    async fn execute_errors_when_no_credentials_or_gateway() {
-        let _g = EnvScope::new();
-        let h = TranscriptionHandler;
-        let err = h
-            .execute(json!({"audio_path": "/tmp/nope.wav"}))
-            .await
-            .unwrap_err();
+    /// Runs `params` through the handler on a fresh runtime with a clean environment.
+    fn execute_in_clean_env(params: Value, setup: impl FnOnce()) -> ToolError {
+        with_clean_env(|| {
+            setup();
+            tokio::runtime::Runtime::new()
+                .unwrap()
+                .block_on(TranscriptionHandler.execute(params))
+                .unwrap_err()
+        })
+    }
+
+    #[test]
+    fn execute_errors_when_no_credentials_or_gateway() {
+        let err = execute_in_clean_env(json!({"audio_path": "/tmp/nope.wav"}), || {});
         let s = err.to_string();
         assert!(s.contains("VOICE_TOOLS_OPENAI_KEY"));
         assert!(s.contains("HERMES_OPENAI_API_KEY") || s.contains("OPENAI_API_KEY"));
@@ -746,12 +737,9 @@ mod tests {
         assert!(s.contains("openai-audio gateway"));
     }
 
-    #[tokio::test]
-    async fn execute_errors_on_missing_path_param() {
-        let _g = EnvScope::new();
-        std::env::set_var("OPENAI_API_KEY", "k");
-        let h = TranscriptionHandler;
-        let err = h.execute(json!({})).await.unwrap_err();
+    #[test]
+    fn execute_errors_on_missing_path_param() {
+        let err = execute_in_clean_env(json!({}), || std::env::set_var("OPENAI_API_KEY", "k"));
         assert!(matches!(err, ToolError::InvalidParams(_)));
     }
 

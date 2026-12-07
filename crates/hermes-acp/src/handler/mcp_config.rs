@@ -34,7 +34,8 @@ fn bearer_token_from_headers(headers: &[EnvVar]) -> Option<String> {
     headers
         .iter()
         .find(|header| header.name.eq_ignore_ascii_case("authorization"))
-        .map(|header| header.value.trim())
+        // Only the start: a trailing space must survive so "Bearer " strips to an empty token.
+        .map(|header| header.value.trim_start())
         .filter(|value| !value.is_empty())
         .map(|value| {
             value

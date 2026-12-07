@@ -18,26 +18,6 @@ impl TelegramAdapter {
         .await
     }
 
-    pub async fn send_document_with_options(
-        &self,
-        chat_id: &str,
-        file_path: &str,
-        caption: Option<&str>,
-        reply_to_message_id: Option<i64>,
-        message_thread_id: Option<i64>,
-    ) -> Result<i64, GatewayError> {
-        self.send_multipart_with_options(TelegramMultipartRequest {
-            chat_id,
-            file_path,
-            caption,
-            method: "sendDocument",
-            field_name: "document",
-            reply_to_message_id,
-            message_thread_id,
-        })
-        .await
-    }
-
     /// Send a photo file.
     pub async fn send_photo(
         &self,
@@ -53,26 +33,6 @@ impl TelegramAdapter {
             field_name: "photo",
             reply_to_message_id: None,
             message_thread_id: None,
-        })
-        .await
-    }
-
-    pub async fn send_photo_with_options(
-        &self,
-        chat_id: &str,
-        file_path: &str,
-        caption: Option<&str>,
-        reply_to_message_id: Option<i64>,
-        message_thread_id: Option<i64>,
-    ) -> Result<i64, GatewayError> {
-        self.send_multipart_with_options(TelegramMultipartRequest {
-            chat_id,
-            file_path,
-            caption,
-            method: "sendPhoto",
-            field_name: "photo",
-            reply_to_message_id,
-            message_thread_id,
         })
         .await
     }
@@ -119,34 +79,6 @@ impl TelegramAdapter {
     ) -> Result<i64, GatewayError> {
         self.send_multipart(chat_id, file_path, caption, "sendAnimation", "animation")
             .await
-    }
-
-    /// Send a sticker by file path.
-    pub async fn send_sticker(&self, chat_id: &str, file_path: &str) -> Result<i64, GatewayError> {
-        self.send_multipart(chat_id, file_path, None, "sendSticker", "sticker")
-            .await
-    }
-
-    /// Send a sticker by its `file_id` (already on Telegram servers).
-    pub async fn send_sticker_by_id(
-        &self,
-        chat_id: &str,
-        sticker_file_id: &str,
-    ) -> Result<i64, GatewayError> {
-        let body = serde_json::json!({
-            "chat_id": chat_id,
-            "sticker": sticker_file_id,
-        });
-
-        let url = format!("{}/sendSticker", self.api_base);
-        let resp: TelegramResponse<SentMessage> = self.post_json(&url, &body).await?;
-
-        resp.result.map(|m| m.message_id).ok_or_else(|| {
-            GatewayError::SendFailed(
-                resp.description
-                    .unwrap_or_else(|| "sendSticker failed".into()),
-            )
-        })
     }
 
     /// Shared multipart upload for all media-sending endpoints.

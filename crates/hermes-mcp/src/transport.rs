@@ -434,7 +434,7 @@ fn sandbox_cwd(profile: McpSandboxProfile) -> Option<PathBuf> {
     None
 }
 
-fn hermes_home_dir() -> PathBuf {
+pub(crate) fn hermes_home_dir() -> PathBuf {
     if let Ok(path) = std::env::var("HERMES_HOME") {
         let trimmed = path.trim();
         if !trimmed.is_empty() {
@@ -684,8 +684,7 @@ impl McpTransport for StdioTransport {
             .as_mut()
             .ok_or(McpError::ConnectionError("stdin not available".to_string()))?;
 
-        let body =
-            serde_json::to_string(&message).map_err(|e| McpError::Serialization(e.to_string()))?;
+        let body = message.to_string();
         let max_message_bytes = max_message_bytes_from_env();
         enforce_message_size(body.len(), max_message_bytes)?;
         trace!("Sending MCP message: {} bytes", body.len());
@@ -965,8 +964,7 @@ impl McpTransport for ServerStdioTransport {
     }
 
     async fn send(&mut self, message: Value) -> Result<(), McpError> {
-        let body =
-            serde_json::to_string(&message).map_err(|e| McpError::Serialization(e.to_string()))?;
+        let body = message.to_string();
         let max_message_bytes = max_message_bytes_from_env();
         enforce_message_size(body.len(), max_message_bytes)?;
         let frame = if self.content_length_framing == Some(true) {
@@ -2242,6 +2240,19 @@ pub(super) mod tests {
             "node",
             &[]
         ));
+    }
+
+    #[test]
+    fn max_message_bytes_default_per_sandbox_profile() {
+        // No test sets HERMES_MCP_MAX_MESSAGE_BYTES, so each profile's default applies.
+        assert_eq!(
+            mcp_max_message_bytes(McpSandboxProfile::Strict),
+            DEFAULT_MCP_MAX_MESSAGE_BYTES_STRICT
+        );
+        assert_eq!(
+            mcp_max_message_bytes(McpSandboxProfile::Relaxed),
+            DEFAULT_MCP_MAX_MESSAGE_BYTES_RELAXED
+        );
     }
 
     #[test]

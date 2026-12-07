@@ -1306,9 +1306,7 @@ tools_config:
                 block_on(runner.run_job(&job))
             }));
             if expects_panic {
-                let Err(payload) = result else {
-                    panic!("provider panic did not propagate")
-                };
+                let payload = result.expect_err("provider panic did not propagate");
                 assert_eq!(
                     payload.downcast_ref::<&str>(),
                     Some(&"cron fixture provider panic")
@@ -1361,17 +1359,7 @@ tools_config:
     #[tokio::test]
     async fn test_no_agent_script_mode_executes_inline_script() {
         let mut registry = ToolRegistry::new();
-        registry.register(
-            "terminal",
-            hermes_core::tool_schema(
-                "terminal",
-                "Run commands",
-                hermes_core::JsonSchema::new("object"),
-            ),
-            Arc::new(|_params: serde_json::Value| -> Result<String, ToolError> {
-                Ok("ok".to_string())
-            }),
-        );
+        register_test_tool(&mut registry, "terminal");
         let runner = CronRunner::new(Arc::new(MockLlmProvider::Success), Arc::new(registry));
 
         let mut job = CronJob::new("* * * * *", "unused");
@@ -1516,26 +1504,26 @@ tools_config:
         assert!(err.to_string().contains("blocked cron skill"));
     }
 
-    struct EnvGuard {
+    pub(super) struct EnvGuard {
         key: &'static str,
         previous: Option<OsString>,
     }
 
     impl EnvGuard {
-        fn set(key: &'static str, value: &str) -> Self {
+        pub(super) fn set(key: &'static str, value: &str) -> Self {
             let previous = std::env::var_os(key);
             std::env::set_var(key, value);
             Self { key, previous }
         }
 
-        fn remove(key: &'static str) -> Self {
+        pub(super) fn remove(key: &'static str) -> Self {
             let previous = std::env::var_os(key);
             std::env::remove_var(key);
             Self { key, previous }
         }
     }
 
-    fn register_test_tool(registry: &mut ToolRegistry, name: &str) {
+    pub(super) fn register_test_tool(registry: &mut ToolRegistry, name: &str) {
         registry.register(
             name,
             hermes_core::tool_schema(
@@ -1563,7 +1551,7 @@ tools_config:
     }
 
     // Minimal mock LLM provider for testing
-    enum MockLlmProvider {
+    pub(super) enum MockLlmProvider {
         Success,
         CaptureMessages(Arc<Mutex<Vec<Message>>>),
         Error,

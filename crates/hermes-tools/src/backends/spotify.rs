@@ -325,101 +325,74 @@ fn read_spotify_credentials_from_auth_store(path: &PathBuf) -> Option<SpotifyRun
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hermes_config::managed_gateway::test_lock;
-
-    struct EnvGuard {
-        _tmp: tempfile::TempDir,
-        original: Vec<(&'static str, Option<String>)>,
-        _lock: std::sync::MutexGuard<'static, ()>,
-    }
-
-    impl EnvGuard {
-        fn new() -> Self {
-            let lock = test_lock::lock();
-            let tmp = tempfile::tempdir().unwrap();
-            let keys = [
-                "HERMES_HOME",
-                "HERMES_AUTH_FILE",
-                "HERMES_SPOTIFY_ACCESS_TOKEN",
-                "SPOTIFY_ACCESS_TOKEN",
-                "HERMES_SPOTIFY_API_BASE_URL",
-                "SPOTIFY_API_BASE_URL",
-            ];
-            let original = keys
-                .iter()
-                .map(|key| (*key, std::env::var(key).ok()))
-                .collect();
-            for key in keys {
-                std::env::remove_var(key);
-            }
-            std::env::set_var("HERMES_HOME", tmp.path());
-            Self {
-                _tmp: tmp,
-                original,
-                _lock: lock,
-            }
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            for (key, value) in &self.original {
-                match value {
-                    Some(value) => std::env::set_var(key, value),
-                    None => std::env::remove_var(key),
-                }
-            }
-        }
+    /// Runs `check` with a fresh `HERMES_HOME` and no Spotify credentials in the environment.
+    fn with_clean_env<T>(check: impl FnOnce() -> T) -> T {
+        let tmp = tempfile::tempdir().unwrap();
+        crate::test_env::with_env(
+            &[
+                ("HERMES_HOME", Some(tmp.path())),
+                ("HERMES_AUTH_FILE", None),
+                ("HERMES_SPOTIFY_ACCESS_TOKEN", None),
+                ("SPOTIFY_ACCESS_TOKEN", None),
+                ("HERMES_SPOTIFY_API_BASE_URL", None),
+                ("SPOTIFY_API_BASE_URL", None),
+            ],
+            check,
+        )
     }
 
     #[test]
     fn resolves_credentials_from_env() {
-        let _guard = EnvGuard::new();
-        std::env::set_var("HERMES_SPOTIFY_ACCESS_TOKEN", "env-token");
-        std::env::set_var("HERMES_SPOTIFY_API_BASE_URL", "https://spotify.test/v1/");
+        with_clean_env(|| {
+            std::env::set_var("HERMES_SPOTIFY_ACCESS_TOKEN", "env-token");
+            std::env::set_var("HERMES_SPOTIFY_API_BASE_URL", "https://spotify.test/v1/");
 
-        let backend = SpotifyWebApiBackend::from_env_or_auth_store().unwrap();
-        let credentials = backend.credentials().unwrap();
-        assert_eq!(credentials.access_token, "env-token");
-        assert_eq!(credentials.base_url, "https://spotify.test/v1");
-        assert_eq!(credentials.source, "env");
+            let backend = SpotifyWebApiBackend::from_env_or_auth_store().unwrap();
+            let credentials = backend.credentials().unwrap();
+            assert_eq!(credentials.access_token, "env-token");
+            assert_eq!(credentials.base_url, "https://spotify.test/v1");
+            assert_eq!(credentials.source, "env");
+        });
     }
 
     #[test]
     fn resolves_credentials_from_auth_store() {
-        let _guard = EnvGuard::new();
-        let path = hermes_config::paths::auth_json_path();
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(
-            &path,
-            serde_json::to_string_pretty(&json!({
-                "providers": {
-                    "spotify": {
-                        "access_token": "store-token",
-                        "api_base_url": "https://store.spotify.test/v1/"
+        with_clean_env(|| {
+            let path = hermes_config::paths::auth_json_path();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(
+                &path,
+                serde_json::to_string_pretty(&json!({
+                    "providers": {
+                        "spotify": {
+                            "access_token": "store-token",
+                            "api_base_url": "https://store.spotify.test/v1/"
+                        }
                     }
-                }
-            }))
-            .unwrap(),
-        )
-        .unwrap();
+                }))
+                .unwrap(),
+            )
+            .unwrap();
 
-        let backend = SpotifyWebApiBackend::from_env_or_auth_store().unwrap();
-        let credentials = backend.credentials().unwrap();
-        assert_eq!(credentials.access_token, "store-token");
-        assert_eq!(credentials.base_url, "https://store.spotify.test/v1");
-        assert_eq!(credentials.source, path.display().to_string());
+            let backend = SpotifyWebApiBackend::from_env_or_auth_store().unwrap();
+            let credentials = backend.credentials().unwrap();
+            assert_eq!(credentials.access_token, "store-token");
+            assert_eq!(credentials.base_url, "https://store.spotify.test/v1");
+            assert_eq!(credentials.source, path.display().to_string());
+        });
     }
 
-    #[tokio::test]
-    async fn unconfigured_backend_returns_auth_error_without_network() {
-        let _guard = EnvGuard::new();
-        let backend = SpotifyWebApiBackend::unconfigured();
-        let err = backend
-            .call(SpotifyApiRequest::new(SpotifyHttpMethod::Get, "/me/player"))
-            .await
-            .unwrap_err()
-            .to_string();
+    #[test]
+    fn unconfigured_backend_returns_auth_error_without_network() {
+        let err = with_clean_env(|| {
+            let backend = SpotifyWebApiBackend::unconfigured();
+            let request = SpotifyApiRequest::new(SpotifyHttpMethod::Get, "/me/player");
+            tokio::runtime::Runtime::new()
+                .unwrap()
+                .block_on(backend.call(request))
+                .unwrap_err()
+                .to_string()
+        });
         assert!(err.contains("Run `hermes auth spotify` again"));
     }
 

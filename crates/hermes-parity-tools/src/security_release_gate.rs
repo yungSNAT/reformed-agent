@@ -1,6 +1,5 @@
 //! Run the local release scanner, SBOM inventory and security regression checks.
 
-use std::fs;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::Instant;
@@ -8,7 +7,7 @@ use std::time::Instant;
 use clap::Args;
 
 use crate::py::{self, Py};
-use crate::report_io::{resolve_argument, write_report};
+use crate::report_io::{ensure_parent, resolve_argument, write_report};
 
 #[derive(Args, Debug)]
 #[command(args_override_self = true, infer_long_args = true)]
@@ -161,9 +160,7 @@ fn list_len(value: Option<&Py>, key: &str) -> Result<usize, String> {
 }
 
 fn write_json(path: &Path, report: &Py) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
-    }
+    ensure_parent(path)?;
     write_report(path, py::dumps(report, Some(2), false) + "\n")
 }
 

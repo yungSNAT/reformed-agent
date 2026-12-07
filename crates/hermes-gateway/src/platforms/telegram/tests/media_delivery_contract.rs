@@ -6,7 +6,7 @@ async fn multipart_media_delivery_preserves_attachment_fields_and_caption_limits
             "ok": true,
             "result": {"message_id": 456}
         })))
-        .expect(8)
+        .expect(6)
         .mount(&server)
         .await;
     let mut adapter = test_adapter(test_config());
@@ -19,7 +19,7 @@ async fn multipart_media_delivery_preserves_attachment_fields_and_caption_limits
 
     let sent = [
         adapter
-            .send_document_with_options("123:73", file, Some(&long_caption), Some(17), Some(74))
+            .send_document("123:73", file, Some(&long_caption))
             .await
             .unwrap(),
         adapter.send_photo("123", file, Some("  ")).await.unwrap(),
@@ -27,16 +27,11 @@ async fn multipart_media_delivery_preserves_attachment_fields_and_caption_limits
         adapter.send_video("123", file, None).await.unwrap(),
         adapter.send_voice("123", file, None).await.unwrap(),
         adapter.send_animation("123", file, None).await.unwrap(),
-        adapter.send_sticker("123", file).await.unwrap(),
-        adapter
-            .send_sticker_by_id("123", "fixture-sticker-id")
-            .await
-            .unwrap(),
     ];
-    assert_eq!(sent, [456; 8]);
+    assert_eq!(sent, [456; 6]);
 
     let requests = server.received_requests().await.unwrap();
-    assert_eq!(requests.len(), 8);
+    assert_eq!(requests.len(), 6);
     let endpoints = [
         ("/sendDocument", "document"),
         ("/sendPhoto", "photo"),
@@ -44,7 +39,6 @@ async fn multipart_media_delivery_preserves_attachment_fields_and_caption_limits
         ("/sendVideo", "video"),
         ("/sendVoice", "voice"),
         ("/sendAnimation", "animation"),
-        ("/sendSticker", "sticker"),
     ];
     let caption = "é".repeat(MAX_CAPTION_LENGTH);
     for (request, (endpoint, field)) in requests.iter().zip(endpoints) {
@@ -55,20 +49,14 @@ async fn multipart_media_delivery_preserves_attachment_fields_and_caption_limits
         assert!(body.contains("\r\n\r\nfixture attachment\r\n"));
         if endpoint == "/sendDocument" {
             assert!(body.contains(&format!("name=\"caption\"\r\n\r\n{caption}\r\n")));
-            assert!(body.contains("name=\"reply_to_message_id\"\r\n\r\n17\r\n"));
-            assert!(body.contains("name=\"message_thread_id\"\r\n\r\n74\r\n"));
+            assert!(!body.contains("name=\"reply_to_message_id\""));
+            assert!(body.contains("name=\"message_thread_id\"\r\n\r\n73\r\n"));
         } else {
             assert!(!body.contains("name=\"caption\""));
             assert!(!body.contains("name=\"reply_to_message_id\""));
             assert!(!body.contains("name=\"message_thread_id\""));
         }
     }
-    let sticker = &requests[7];
-    assert_eq!(sticker.url.path(), "/sendSticker");
-    assert_eq!(
-        sticker.body_json::<Value>().unwrap(),
-        serde_json::json!({"chat_id": "123", "sticker": "fixture-sticker-id"})
-    );
 }
 
 #[tokio::test]
@@ -118,7 +106,7 @@ async fn multipart_media_delivery_retries_stale_topic_once_and_reports_other_err
     let file = file.to_str().unwrap();
 
     let id = adapter
-        .send_photo_with_options("123:73", file, Some("keep caption"), Some(17), None)
+        .send_photo("123:73", file, Some("keep caption"))
         .await
         .unwrap();
     assert_eq!(id, 567);
@@ -144,7 +132,6 @@ async fn multipart_media_delivery_retries_stale_topic_once_and_reports_other_err
     let first = std::str::from_utf8(&requests[0].body).unwrap();
     let retry = std::str::from_utf8(&requests[1].body).unwrap();
     assert!(first.contains("name=\"message_thread_id\"\r\n\r\n73\r\n"));
-    assert!(first.contains("name=\"reply_to_message_id\"\r\n\r\n17\r\n"));
     assert!(!retry.contains("name=\"message_thread_id\""));
     assert!(!retry.contains("name=\"reply_to_message_id\""));
     for body in [first, retry] {

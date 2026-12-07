@@ -161,18 +161,6 @@ impl MemoryProviderPlugin for HonchoProvider {
     fn name(&self) -> &str {
         "honcho"
     }
-
-    fn prefetch(&self, query: &str, session_id: &str) -> String {
-        let _ = (query, session_id);
-        // Synchronous prefetch returns cached context if available.
-        // Actual async prefetch should be called separately via prefetch_context().
-        String::new()
-    }
-
-    fn sync_turn(&self, user_content: &str, assistant_content: &str, session_id: &str) {
-        let _ = (user_content, assistant_content, session_id);
-        // Synchronous sync is a no-op; use the async sync_turn method directly.
-    }
 }
 
 #[cfg(test)]

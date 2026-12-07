@@ -663,18 +663,6 @@ impl SessionManager {
             .unwrap_or_default()
     }
 
-    /// Replace all messages for a session.
-    pub async fn replace_messages(&self, session_id: &str, messages: Vec<Message>) -> bool {
-        let mut sessions = self.sessions.write().await;
-        if let Some(entry) = sessions.get_mut(session_id) {
-            let session = &mut entry.session;
-            session.messages = messages;
-            session.last_active_at = Timestamp::now();
-            return true;
-        }
-        false
-    }
-
     /// Replace messages and title metadata when switching the active chat
     /// context to another known session.
     pub async fn replace_messages_and_title(
@@ -761,18 +749,6 @@ impl SessionManager {
             .and_then(|entry| entry.session.title.clone())
     }
 
-    /// Pop the latest message from a session.
-    pub async fn pop_last_message(&self, session_id: &str) -> Option<Message> {
-        let mut sessions = self.sessions.write().await;
-        sessions.get_mut(session_id).and_then(|entry| {
-            let popped = entry.session.messages.pop();
-            if popped.is_some() {
-                entry.session.touch();
-            }
-            popped
-        })
-    }
-
     /// Get a session by its ID.
     pub async fn get_session(&self, session_id: &str) -> Option<Session> {
         let sessions = self.sessions.read().await;
@@ -819,18 +795,6 @@ impl SessionManager {
         matches.sort_by_key(|session| std::cmp::Reverse(session.last_active_at));
         matches.truncate(limit);
         matches
-    }
-
-    /// Get the global messages from all sessions for a user across platforms
-    /// (cross-platform session continuity).
-    pub async fn get_cross_platform_messages(&self, user_id: &str) -> Vec<Message> {
-        let user_sessions = self.get_user_sessions(user_id).await;
-        let mut all_messages: Vec<Message> = Vec::new();
-        for session in &user_sessions {
-            all_messages.extend(session.messages.clone());
-        }
-        // Sort by created_at to maintain chronological order
-        all_messages
     }
 
     /// Remove a session entirely.
@@ -987,13 +951,6 @@ impl SessionManager {
         }
     }
 
-    /// Expire idle sessions according to their reset policy.
-    ///
-    /// Returns the number of removed sessions.
-    pub async fn expire_idle_sessions(&self) -> usize {
-        self.expire_idle_session_snapshots().await.len()
-    }
-
     /// Infer the session type from the chat_id format.
     /// By convention, DMs have negative or small numeric IDs,
     /// groups have positive IDs. Override as needed.
@@ -1012,14 +969,7 @@ fn is_slack_shared_channel(platform: &str, chat_id: &str) -> bool {
     if !platform.eq_ignore_ascii_case("slack") {
         return false;
     }
-    let id = chat_id.trim();
-    if id.is_empty() {
-        return false;
-    }
-    let Some(first) = id.chars().next() else {
-        return false;
-    };
-    matches!(first, 'C' | 'c' | 'G' | 'g')
+    matches!(chat_id.trim().chars().next(), Some('C' | 'c' | 'G' | 'g'))
 }
 
 fn normalize_session_title(raw: Option<&str>) -> Option<String> {
@@ -1167,51 +1117,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn replacing_and_popping_messages_updates_the_session() {
-        let manager = SessionManager::new(SessionConfig::default());
-        let key = "telegram:transcript-fixture";
-        let prompt = Message::user("First prompt");
-        let answer = Message::assistant("Replacement answer");
-        assert!(!manager.replace_messages(key, vec![prompt.clone()]).await);
-        assert!(manager.pop_last_message(key).await.is_none());
-
-        manager
-            .get_or_create_session("telegram", "transcript-fixture", "user1")
-            .await;
-        assert!(manager.pop_last_message(key).await.is_none());
-        manager
-            .add_message(key, Message::assistant("Superseded answer"))
-            .await;
-        assert!(
-            manager
-                .replace_messages(key, vec![prompt.clone(), answer.clone()])
-                .await
-        );
-        assert_eq!(
-            manager.get_messages(key).await,
-            [prompt.clone(), answer.clone()]
-        );
-
-        let stale: Timestamp = "2000-01-01T00:00:00Z".parse().unwrap();
-        manager
-            .sessions
-            .write()
-            .await
-            .get_mut(key)
-            .unwrap()
-            .session
-            .last_active_at = stale;
-        assert_eq!(manager.pop_last_message(key).await, Some(answer));
-        assert_eq!(manager.get_messages(key).await, [prompt]);
-        assert!(manager.get_session(key).await.unwrap().last_active_at > stale);
-    }
-
-    #[tokio::test]
     async fn removing_a_group_session_only_removes_its_users_messages_from_that_chat() {
         let manager = SessionManager::with_group_isolation(SessionConfig::default(), true);
         let first = Message::user("First user's group message");
         let other = Message::user("Second user's group message");
         let dm = Message::user("First user's direct message");
+        let sessions = &manager;
+        let user_messages = move |user: &'static str| async move {
+            sessions
+                .get_user_sessions(user)
+                .await
+                .into_iter()
+                .flat_map(|session| session.messages)
+                .collect::<Vec<_>>()
+        };
         for (platform, chat, user, key, message) in [
             ("telegram", "-42", "first", "telegram:-42:first", &first),
             ("telegram", "-42", "other", "telegram:-42:other", &other),
@@ -1221,16 +1140,13 @@ mod tests {
             assert_eq!(manager.compose_session_key(platform, chat, user), key);
             manager.add_message(key, message.clone()).await;
         }
-        assert_eq!(
-            manager.get_cross_platform_messages("first").await,
-            [first, dm.clone()]
-        );
+        assert_eq!(user_messages("first").await, [first, dm.clone()]);
 
         manager.remove_session("telegram:-42:first").await;
         manager.remove_session("telegram:-42:first").await;
         assert!(manager.get_session("telegram:-42:first").await.is_none());
-        assert_eq!(manager.get_cross_platform_messages("first").await, [dm]);
-        assert_eq!(manager.get_cross_platform_messages("other").await, [other]);
+        assert_eq!(user_messages("first").await, [dm]);
+        assert_eq!(user_messages("other").await, [other]);
     }
 
     #[tokio::test]
@@ -1274,7 +1190,7 @@ mod tests {
             .turn_messages(key, &admission.generation)
             .await
             .is_none());
-        assert_eq!(manager.expire_idle_sessions().await, 0);
+        assert!(manager.expire_idle_session_snapshots().await.is_empty());
     }
 
     #[tokio::test]

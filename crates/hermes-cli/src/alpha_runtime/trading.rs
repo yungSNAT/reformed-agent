@@ -293,12 +293,6 @@ fn find_numeric_hint(value: &Value, keys: &[&str]) -> Option<f64> {
                     if let Some(n) = v.as_f64() {
                         return Some(n);
                     }
-                    if let Some(n) = v.as_i64() {
-                        return Some(n as f64);
-                    }
-                    if let Some(n) = v.as_u64() {
-                        return Some(n as f64);
-                    }
                 }
                 if let Some(found) = find_numeric_hint(v, keys) {
                     return Some(found);

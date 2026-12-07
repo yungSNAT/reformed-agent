@@ -9,17 +9,12 @@ use hermes_core::ToolError;
 /// Clarify backend that returns a JSON signal for the CLI/gateway layer
 /// to present the question to the user. The actual UI interaction is
 /// handled by the caller.
+#[derive(Default)]
 pub struct SignalClarifyBackend;
 
 impl SignalClarifyBackend {
     pub fn new() -> Self {
         Self
-    }
-}
-
-impl Default for SignalClarifyBackend {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

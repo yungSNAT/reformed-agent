@@ -3,103 +3,85 @@ async fn fetch_bundle_for_lock_entry(
     entry: &SkillHubInstalledEntry,
     taps: &[String],
 ) -> Result<Vec<(String, Bytes)>, AgentError> {
-    match entry.source.as_str() {
-        "official" => {
-            let resolved = resolve_official_skill_source(client, &entry.identifier).await?;
-            fetch_skill_files_from_github(client, &resolved).await
-        }
+    let resolved = match entry.source.as_str() {
+        "official" => resolve_official_skill_source(client, &entry.identifier).await?,
         "skills.sh" | "skills-sh" => {
             let id = canonicalize_skills_sh_identifier(&entry.identifier);
-            let resolved = resolve_skills_sh_source(client, &id).await?;
-            fetch_skill_files_from_github(client, &resolved).await
+            resolve_skills_sh_source(client, &id).await?
         }
-        "lobehub" => fetch_lobehub_skill_files(client, LOBEHUB_AGENTS_BASE, &entry.identifier).await,
+        "lobehub" => {
+            return fetch_lobehub_skill_files(client, LOBEHUB_AGENTS_BASE, &entry.identifier).await
+        }
         "clawhub" => {
-            fetch_clawhub_skill_files(client, CLAWHUB_API_BASE, &entry.identifier, None).await
+            return fetch_clawhub_skill_files(client, CLAWHUB_API_BASE, &entry.identifier, None)
+                .await
         }
-        "claude-marketplace" => {
-            let resolved = resolve_claude_marketplace_skill(client, &entry.identifier).await?;
-            fetch_skill_files_from_github(client, &resolved).await
-        }
-        "tap" => {
-            if let Some((repo, skill_dir)) = parse_repo_skill_identifier(&entry.identifier) {
-                let branch = github_default_branch(client, &repo).await?;
-                return fetch_skill_files_from_github(
-                    client,
-                    &ResolvedSkillSource {
-                        repo,
-                        branch,
-                        skill_dir,
-                    },
-                )
-                .await;
-            }
-            let resolved = resolve_skill_via_taps(client, taps, &entry.name).await?;
-            fetch_skill_files_from_github(client, &resolved).await
-        }
+        "claude-marketplace" => resolve_claude_marketplace_skill(client, &entry.identifier).await?,
+        "tap" => match parse_repo_skill_identifier(&entry.identifier) {
+            Some((repo, skill_dir)) => repo_skill_source(client, repo, skill_dir).await?,
+            None => resolve_skill_via_taps(client, taps, &entry.name).await?,
+        },
         "github" => {
             if let Some((repo, maybe_branch, skill_dir)) =
                 parse_explicit_github_skill(&entry.identifier)
             {
-                let branch = if let Some(branch) = maybe_branch {
-                    branch
-                } else {
-                    github_default_branch(client, &repo).await?
-                };
-                return fetch_skill_files_from_github(
-                    client,
-                    &ResolvedSkillSource {
+                match maybe_branch {
+                    Some(branch) => ResolvedSkillSource {
                         repo,
                         branch,
                         skill_dir,
                     },
-                )
-                .await;
+                    None => repo_skill_source(client, repo, skill_dir).await?,
+                }
+            } else if let Some((repo, skill_dir)) = parse_repo_skill_identifier(&entry.identifier) {
+                repo_skill_source(client, repo, skill_dir).await?
+            } else {
+                resolve_skill_in_repo(client, &entry.identifier, &entry.name, None).await?
             }
-            if let Some((repo, skill_dir)) = parse_repo_skill_identifier(&entry.identifier) {
-                let branch = github_default_branch(client, &repo).await?;
-                return fetch_skill_files_from_github(
-                    client,
-                    &ResolvedSkillSource {
-                        repo,
-                        branch,
-                        skill_dir,
-                    },
-                )
-                .await;
-            }
-            let resolved =
-                resolve_skill_in_repo(client, &entry.identifier, &entry.name, None).await?;
-            fetch_skill_files_from_github(client, &resolved).await
         }
         other => {
-            if let Ok(hit) =
+            let Ok(hit) =
                 resolve_skill_via_registry_index(client, &entry.identifier, Some(other)).await
-            {
-                return match hit.install_source {
-                    RegistryInstallSource::GitRepo(source) => {
-                        let branch = github_default_branch(client, &source.repo).await?;
-                        fetch_skill_files_from_github(
-                            client,
-                            &ResolvedSkillSource { branch, ..source },
-                        )
-                        .await
-                    }
-                    RegistryInstallSource::LobeRegistry { slug } => {
-                        fetch_lobehub_skill_files(client, LOBEHUB_AGENTS_BASE, &slug).await
-                    }
-                    RegistryInstallSource::ClawRegistry { slug, version } => {
-                        fetch_clawhub_skill_files(client, CLAWHUB_API_BASE, &slug, version.as_deref())
-                            .await
-                    }
-                };
+            else {
+                return Err(AgentError::Config(format!(
+                    "Unknown hub source '{}' for installed skill '{}'",
+                    entry.source, entry.name
+                )));
+            };
+            match hit.install_source {
+                RegistryInstallSource::GitRepo(source) => {
+                    let branch = github_default_branch(client, &source.repo).await?;
+                    ResolvedSkillSource { branch, ..source }
+                }
+                RegistryInstallSource::LobeRegistry { slug } => {
+                    return fetch_lobehub_skill_files(client, LOBEHUB_AGENTS_BASE, &slug).await
+                }
+                RegistryInstallSource::ClawRegistry { slug, version } => {
+                    return fetch_clawhub_skill_files(
+                        client,
+                        CLAWHUB_API_BASE,
+                        &slug,
+                        version.as_deref(),
+                    )
+                    .await
+                }
             }
-            Err(AgentError::Config(format!(
-                "Unknown hub source '{}' for installed skill '{}'",
-                entry.source, entry.name
-            )))
         }
-    }
+    };
+    fetch_skill_files_from_github(client, &resolved).await
+}
+
+async fn repo_skill_source(
+    client: &reqwest::Client,
+    repo: String,
+    skill_dir: String,
+) -> Result<ResolvedSkillSource, AgentError> {
+    let branch = github_default_branch(client, &repo).await?;
+    Ok(ResolvedSkillSource {
+        repo,
+        branch,
+        skill_dir,
+    })
 }
 
 fn install_skill_files(

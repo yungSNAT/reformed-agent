@@ -456,6 +456,12 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn default_client_targets_the_production_registry() {
+        let client = ModelsDevClient::default();
+        assert_eq!(client.base_url, MODELS_DEV_URL);
+    }
+
     fn fixture() -> Value {
         json!({
             "anthropic": {

@@ -12,13 +12,11 @@ impl std::io::Read for FailingReader {
 fn read_chat_query_maps_stdin_read_failure_to_io_error() {
     let err = read_chat_query(Some("-".to_string()), FailingReader)
         .expect_err("a failing reader must produce an error");
-    match err {
-        hermes_core::AgentError::Io(msg) => {
-            assert!(msg.contains("Failed to read the query from standard input"));
-            assert!(msg.contains("boom"));
-        }
-        other => panic!("unexpected error variant: {other:?}"),
-    }
+    assert!(
+        matches!(&err, hermes_core::AgentError::Io(msg)
+            if msg.contains("Failed to read the query from standard input") && msg.contains("boom")),
+        "unexpected error: {err:?}"
+    );
 }
 
 #[test]

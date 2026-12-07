@@ -330,17 +330,7 @@ async fn mouse_status_validation_and_both_setting_forms_update_consistently() {
     ) else {
         return;
     };
-    struct RestoreMouseEnv(Option<std::ffi::OsString>);
-    impl Drop for RestoreMouseEnv {
-        fn drop(&mut self) {
-            match &self.0 {
-                Some(value) => std::env::set_var("HERMES_TUI_MOUSE", value),
-                None => std::env::remove_var("HERMES_TUI_MOUSE"),
-            }
-        }
-    }
-
-    let _restore_mouse = RestoreMouseEnv(std::env::var_os("HERMES_TUI_MOUSE"));
+    let _restore_mouse = crate::test_env_lock::EnvGuard::remove("HERMES_TUI_MOUSE");
     let mut app = test_app().await;
     app.set_mouse_enabled(false);
 
@@ -361,25 +351,8 @@ async fn mouse_status_validation_and_both_setting_forms_update_consistently() {
     assert_eq!(std::env::var("HERMES_TUI_MOUSE").as_deref(), Ok("0"));
 }
 
-/// Re-runs one test of this module alone in a child test process with the isolation marker set,
-/// because these tests change process-wide state. Returns true in the parent (which then returns)
-/// once the child passed, and false inside the child, which runs the test body.
+/// Runs `test` of this module alone in a child test process; see
+/// [`crate::test_env_lock::run_isolated`].
 fn run_isolated(test: &str) -> bool {
-    if std::env::var_os("HERMES_COVERAGE_GEN_ISOLATED").is_some() {
-        return false;
-    }
-    let path = format!("{}::{test}", module_path!());
-    let name = path.split_once("::").map_or(path.as_str(), |(_, rest)| rest);
-    let out = std::process::Command::new(std::env::current_exe().expect("test binary")) // nosemgrep: rust.lang.security.current-exe.current-exe
-        .args([name, "--exact", "--test-threads=1", "--nocapture"])
-        .env("HERMES_COVERAGE_GEN_ISOLATED", "1")
-        .output()
-        .expect("run the isolated test");
-    assert!(
-        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-        "isolated test {name} failed:\n{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    true
+    crate::test_env_lock::run_isolated(module_path!(), test)
 }

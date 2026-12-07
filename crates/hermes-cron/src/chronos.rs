@@ -552,6 +552,26 @@ mod tests {
     }
 
     #[test]
+    fn yaml_string_renders_bools_and_rejects_blank_or_nested_values() {
+        let root = Some(json!({
+            "chronos": {
+                "enabled": true,
+                "blank": "  ",
+                "nested": {"url": "x"},
+                "list": ["a"]
+            }
+        }));
+        assert_eq!(
+            yaml_string(&root, &["chronos", "enabled"]).as_deref(),
+            Some("true")
+        );
+        assert_eq!(yaml_string(&root, &["chronos", "blank"]), None);
+        assert_eq!(yaml_string(&root, &["chronos", "nested"]), None);
+        assert_eq!(yaml_string(&root, &["chronos", "list"]), None);
+        assert_eq!(yaml_string(&None, &["chronos"]), None);
+    }
+
+    #[test]
     fn config_load_honors_managed_scope_overlay() {
         let _lock = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
         let env = EnvGuard::new(&[

@@ -3,7 +3,6 @@
 //!
 //! Mirrors the Python `acp_adapter/permissions.py` implementation.
 
-use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -39,17 +38,6 @@ impl PermissionKind {
             Self::AllowAlways => "always",
             Self::RejectOnce => "deny",
             Self::RejectAlways => "deny",
-        }
-    }
-}
-
-impl fmt::Display for PermissionKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::AllowOnce => write!(f, "allow_once"),
-            Self::AllowAlways => write!(f, "allow_always"),
-            Self::RejectOnce => write!(f, "reject_once"),
-            Self::RejectAlways => write!(f, "reject_always"),
         }
     }
 }
@@ -92,7 +80,6 @@ impl PermissionOutcome {
             "allow_once" => "once",
             "allow_session" => "session",
             "allow_always" => "always",
-            "deny" | "deny_always" => "deny",
             _ => "deny",
         }
     }
@@ -101,11 +88,6 @@ impl PermissionOutcome {
 // ---------------------------------------------------------------------------
 // Default permission options
 // ---------------------------------------------------------------------------
-
-/// Build the standard set of permission options.
-pub fn default_permission_options() -> Vec<PermissionOption> {
-    permission_options(true)
-}
 
 /// Build ACP permission options that match Hermes approval semantics.
 pub fn permission_options(allow_permanent: bool) -> Vec<PermissionOption> {
@@ -248,6 +230,14 @@ impl Default for PermissionStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn permission_store_default_starts_empty() {
+        let store = PermissionStore::default();
+        assert!(store.list_pending().is_empty());
+        assert!(store.drain_resolved().is_empty());
+        assert!(!store.resolve("missing", PermissionOutcome::Denied));
+    }
 
     #[test]
     fn test_permission_kind_to_hermes() {

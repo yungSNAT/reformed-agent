@@ -836,12 +836,11 @@ async fn run_main() {
         CliCommand::Import(ImportArgs { path }) => {
             hermes_cli::commands::handle_cli_import(path).await
         }
-        CliCommand::ImportHermesSessions(_) => unreachable!("offline import already handled"),
-        CliCommand::Migrate(_) => unreachable!("migration already handled"),
-        CliCommand::ImportAgent(_) => unreachable!("agent import already handled"),
-        CliCommand::SloRollback(_) | CliCommand::SessionEval(_) => {
-            unreachable!("headless report command already handled")
-        }
+        CliCommand::ImportHermesSessions(_)
+        | CliCommand::Migrate(_)
+        | CliCommand::ImportAgent(_)
+        | CliCommand::SloRollback(_)
+        | CliCommand::SessionEval(_) => unreachable!("offline command already handled"),
         CliCommand::Version => hermes_cli::commands::handle_cli_version(),
         CliCommand::Cron(CronArgs {
             action,

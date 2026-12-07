@@ -666,11 +666,8 @@ mod tests {
         }))
         .expect_err("moa reference slot must be rejected");
 
-        let ToolError::InvalidParams(message) = err else {
-            panic!("expected invalid params");
-        };
-        assert!(message.contains("reference_models"));
-        assert!(message.contains("MoA virtual provider"));
+        assert!(matches!(err, ToolError::InvalidParams(m)
+            if m.contains("reference_models") && m.contains("MoA virtual provider")));
     }
 
     #[test]
@@ -681,11 +678,8 @@ mod tests {
         }))
         .expect_err("moa aggregator slot must be rejected");
 
-        let ToolError::InvalidParams(message) = err else {
-            panic!("expected invalid params");
-        };
-        assert!(message.contains("aggregator_model"));
-        assert!(message.contains("MoA virtual provider"));
+        assert!(matches!(err, ToolError::InvalidParams(m)
+            if m.contains("aggregator_model") && m.contains("MoA virtual provider")));
     }
 
     #[tokio::test]
@@ -698,10 +692,7 @@ mod tests {
 
         let err = MoaRuntimeConfig::from_params(&json!({}))
             .expect_err("env-derived moa reference slot must be rejected");
-        let ToolError::InvalidParams(message) = err else {
-            panic!("expected invalid params");
-        };
-        assert!(message.contains("reference_models"));
+        assert!(matches!(err, ToolError::InvalidParams(m) if m.contains("reference_models")));
     }
 
     #[tokio::test]

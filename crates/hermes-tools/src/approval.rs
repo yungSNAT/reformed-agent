@@ -257,23 +257,6 @@ pub struct CommandGuardContext {
 }
 
 impl CommandGuardContext {
-    pub fn from_env() -> Self {
-        let cron_session = env_var_enabled("HERMES_CRON_SESSION");
-        Self {
-            interactive: env_var_enabled("HERMES_INTERACTIVE"),
-            gateway: env_var_enabled("HERMES_GATEWAY_SESSION"),
-            ask: env_var_enabled("HERMES_EXEC_ASK"),
-            yolo_mode: yolo_mode_from_env() || current_session_yolo_from_env(),
-            approval_mode_off: false,
-            sudo_password_configured: has_sudo_password_env(),
-            cron_session,
-            cron_approval_deny: cron_session && !cron_approval_mode_approves_from_env(),
-            session_key: current_session_key_from_env().or_else(|| Some("default".to_string())),
-            tirith_result: Ok(None),
-            gateway_approval_timeout: Duration::from_secs(300),
-        }
-    }
-
     pub fn interactive_with_tirith(tirith_result: TirithResult) -> Self {
         Self {
             interactive: true,
@@ -970,19 +953,6 @@ fn user_denied_result(pattern_key: String, description: String) -> CommandGuardR
         "BLOCKED: User denied this command. The user has NOT consented to this action. Do NOT retry this command, do NOT rephrase it, and do NOT attempt the same outcome via a different command. Stop the current workflow and wait for the user to respond before taking any further destructive or irreversible action.".to_string(),
         Some(pattern_key),
         Some(description),
-    )
-}
-
-/// Run Tirith and dangerous-command checks as one approval surface.
-pub fn check_all_command_guards(
-    command: &str,
-    environment: &str,
-) -> Result<CommandGuardResult, CommandGuardError> {
-    check_all_command_guards_with_context(
-        command,
-        environment,
-        CommandGuardContext::from_env(),
-        None,
     )
 }
 

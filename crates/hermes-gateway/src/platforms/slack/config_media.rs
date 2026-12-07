@@ -1,7 +1,3 @@
-fn default_true() -> bool {
-    true
-}
-
 // ---------------------------------------------------------------------------
 // SlackConfig
 // ---------------------------------------------------------------------------
@@ -21,7 +17,7 @@ pub struct SlackConfig {
     pub socket_mode: bool,
 
     /// Whether reaction lifecycle updates are enabled.
-    #[serde(default = "default_true")]
+    #[serde(default = "crate::gateway::default_true")]
     pub reactions: bool,
 
     /// Whether non-DM channel messages must mention or wake-word address the bot.

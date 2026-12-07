@@ -295,10 +295,6 @@ impl FirecrawlBrowserConfig {
         Ok(cfg)
     }
 
-    pub fn is_configured_from_env() -> bool {
-        env_optional_nonempty("FIRECRAWL_API_KEY").is_some()
-    }
-
     pub fn base_url(&self) -> &str {
         &self.base_url
     }

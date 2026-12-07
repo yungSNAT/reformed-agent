@@ -501,3 +501,68 @@ pub trait SkillProvider: Send + Sync {
     /// Delete a skill by name.
     async fn delete_skill(&self, name: &str) -> Result<(), AgentError>;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct RecordingBackend {
+        writes: Mutex<Vec<(String, String)>>,
+    }
+
+    #[async_trait]
+    impl TerminalBackend for RecordingBackend {
+        async fn execute_command(
+            &self,
+            command: &str,
+            _timeout: Option<u64>,
+            _workdir: Option<&str>,
+            _background: bool,
+            _pty: bool,
+        ) -> Result<CommandOutput, AgentError> {
+            Ok(CommandOutput {
+                exit_code: 0,
+                stdout: command.to_string(),
+                stderr: String::new(),
+            })
+        }
+
+        async fn read_file(
+            &self,
+            _path: &str,
+            _offset: Option<u64>,
+            _limit: Option<u64>,
+        ) -> Result<String, AgentError> {
+            Ok(String::new())
+        }
+
+        async fn write_file(&self, path: &str, content: &str) -> Result<(), AgentError> {
+            self.writes
+                .lock()
+                .unwrap()
+                .push((path.to_string(), content.to_string()));
+            Ok(())
+        }
+
+        async fn file_exists(&self, _path: &str) -> Result<bool, AgentError> {
+            Ok(false)
+        }
+    }
+
+    #[tokio::test]
+    async fn default_write_file_for_tool_writes_through_the_backend() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("note.txt");
+        let path = path.to_str().unwrap();
+        let backend = RecordingBackend::default();
+
+        backend.write_file_for_tool(path, "hello").await.unwrap();
+
+        assert_eq!(
+            *backend.writes.lock().unwrap(),
+            vec![(path.to_string(), "hello".to_string())]
+        );
+    }
+}

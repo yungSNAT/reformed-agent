@@ -83,32 +83,21 @@ mod tests {
     /// Combined HERMES_HOME + env-flag + token-override guard.
     struct Guard {
         _tmp: tempfile::TempDir,
-        original_home: Option<String>,
-        original_flag: Option<String>,
-        original_token: Option<String>,
-        original_domain: Option<String>,
-        original_scheme: Option<String>,
-        original_vendor: Option<String>,
-        _g: std::sync::MutexGuard<'static, ()>,
+        _env: test_lock::EnvGuard,
     }
 
     impl Guard {
         fn new(payload: Option<&serde_json::Value>) -> Self {
-            let g = test_lock::lock();
+            let env = test_lock::EnvGuard::new(&[
+                "HERMES_HOME",
+                "HERMES_ENABLE_NOUS_MANAGED_TOOLS",
+                "TOOL_GATEWAY_USER_TOKEN",
+                "TOOL_GATEWAY_DOMAIN",
+                "TOOL_GATEWAY_SCHEME",
+                "FIRECRAWL_GATEWAY_URL",
+            ]);
             let tmp = tempfile::tempdir().unwrap();
-            let original_home = std::env::var("HERMES_HOME").ok();
-            let original_flag = std::env::var("HERMES_ENABLE_NOUS_MANAGED_TOOLS").ok();
-            let original_token = std::env::var("TOOL_GATEWAY_USER_TOKEN").ok();
-            let original_domain = std::env::var("TOOL_GATEWAY_DOMAIN").ok();
-            let original_scheme = std::env::var("TOOL_GATEWAY_SCHEME").ok();
-            let original_vendor = std::env::var("FIRECRAWL_GATEWAY_URL").ok();
-
             std::env::set_var("HERMES_HOME", tmp.path());
-            std::env::remove_var("HERMES_ENABLE_NOUS_MANAGED_TOOLS");
-            std::env::remove_var("TOOL_GATEWAY_USER_TOKEN");
-            std::env::remove_var("TOOL_GATEWAY_DOMAIN");
-            std::env::remove_var("TOOL_GATEWAY_SCHEME");
-            std::env::remove_var("FIRECRAWL_GATEWAY_URL");
 
             if let Some(p) = payload {
                 let path = tmp.path().join("auth.json");
@@ -117,34 +106,7 @@ mod tests {
 
             Self {
                 _tmp: tmp,
-                original_home,
-                original_flag,
-                original_token,
-                original_domain,
-                original_scheme,
-                original_vendor,
-                _g: g,
-            }
-        }
-    }
-
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            for (k, v) in [
-                ("HERMES_HOME", self.original_home.take()),
-                (
-                    "HERMES_ENABLE_NOUS_MANAGED_TOOLS",
-                    self.original_flag.take(),
-                ),
-                ("TOOL_GATEWAY_USER_TOKEN", self.original_token.take()),
-                ("TOOL_GATEWAY_DOMAIN", self.original_domain.take()),
-                ("TOOL_GATEWAY_SCHEME", self.original_scheme.take()),
-                ("FIRECRAWL_GATEWAY_URL", self.original_vendor.take()),
-            ] {
-                match v {
-                    Some(val) => std::env::set_var(k, val),
-                    None => std::env::remove_var(k),
-                }
+                _env: env,
             }
         }
     }

@@ -11,7 +11,7 @@ use clap::Args;
 use regex::Regex;
 
 use crate::py::{self, Py};
-use crate::report_io::{resolve_argument, write_report};
+use crate::report_io::{ensure_parent, resolve_argument, write_report};
 
 static TEST_ATTR: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^#\[\s*(?:tokio::)?test(?:\([^]]*\))?\s*\]$").expect("test attribute")
@@ -521,13 +521,9 @@ fn report(kind: &ProofKind, args: ReportRequest) -> Result<i32, String> {
         ("gate_failures", Py::List(evidence.failures.clone())),
         ("cases", Py::List(cases.clone())),
     ]);
-    if let Some(parent) = json_path.parent() {
-        fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
-    }
+    ensure_parent(&json_path)?;
     write_report(&json_path, py::dumps(&payload, Some(2), true) + "\n")?;
-    if let Some(parent) = markdown_path.parent() {
-        fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
-    }
+    ensure_parent(&markdown_path)?;
     if let Some(field) = cases.iter().find_map(|case| {
         ["id", "domain"]
             .into_iter()

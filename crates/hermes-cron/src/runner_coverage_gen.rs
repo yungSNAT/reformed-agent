@@ -1,3 +1,4 @@
+use super::tests::{register_test_tool, EnvGuard, MockLlmProvider};
 use super::*;
 use std::sync::{Mutex, MutexGuard};
 
@@ -6,93 +7,12 @@ fn env_lock() -> MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-struct TempEnv {
-    key: &'static str,
-    previous: Option<OsString>,
-}
-
-impl TempEnv {
-    fn set(key: &'static str, value: &str) -> Self {
-        let previous = std::env::var_os(key);
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-
-    fn remove(key: &'static str) -> Self {
-        let previous = std::env::var_os(key);
-        std::env::remove_var(key);
-        Self { key, previous }
-    }
-}
-
-impl Drop for TempEnv {
-    fn drop(&mut self) {
-        match &self.previous {
-            Some(value) => std::env::set_var(self.key, value),
-            None => std::env::remove_var(self.key),
-        }
-    }
-}
-
-struct DoneProvider;
-
-#[async_trait::async_trait]
-impl LlmProvider for DoneProvider {
-    async fn chat_completion(
-        &self,
-        _messages: &[Message],
-        _tools: &[ToolSchema],
-        _max_tokens: Option<u32>, // nosemgrep: codacy.yaml.security.hard-coded-tokens
-        _temperature: Option<f64>,
-        _model: Option<&str>,
-        _extra_body: Option<&serde_json::Value>,
-    ) -> Result<hermes_core::LlmResponse, hermes_core::AgentError> {
-        Ok(hermes_core::LlmResponse {
-            message: Message::assistant("done"),
-            usage: None,
-            model: "mock".to_string(),
-            finish_reason: Some("stop".to_string()),
-        })
-    }
-
-    fn chat_completion_stream(
-        &self,
-        _messages: &[Message],
-        _tools: &[ToolSchema],
-        _max_tokens: Option<u32>,
-        _temperature: Option<f64>,
-        _model: Option<&str>,
-        _extra_body: Option<&serde_json::Value>,
-    ) -> futures::stream::BoxStream<
-        'static,
-        Result<hermes_core::StreamChunk, hermes_core::AgentError>,
-    > {
-        Box::pin(futures::stream::empty())
-    }
-}
-
 fn runner_with(registry: ToolRegistry) -> CronRunner {
-    CronRunner::new(Arc::new(DoneProvider), Arc::new(registry))
+    CronRunner::new(Arc::new(MockLlmProvider::Success), Arc::new(registry))
 }
 
 fn runner() -> CronRunner {
     runner_with(ToolRegistry::new())
-}
-
-fn register_tool(registry: &mut ToolRegistry, name: &str) {
-    registry.register(
-        name,
-        hermes_core::tool_schema(
-            name,
-            format!("{name} coverage tool"),
-            hermes_core::JsonSchema::new("object"),
-        ),
-        Arc::new(
-            |_params: serde_json::Value| -> Result<String, hermes_core::ToolError> {
-                Ok("ok".to_string())
-            },
-        ),
-    );
 }
 
 fn deliver_config(target: DeliverTarget) -> DeliverConfig {
@@ -176,20 +96,20 @@ fn script_timeout_prefers_env_then_job_then_default() {
     job.script_timeout_seconds = Some(30);
 
     {
-        let _env = TempEnv::set("HERMES_CRON_SCRIPT_TIMEOUT", " 45 ");
+        let _env = EnvGuard::set("HERMES_CRON_SCRIPT_TIMEOUT", " 45 ");
         assert_eq!(script_timeout_secs(&job), 45);
     }
     {
-        let _env = TempEnv::set("HERMES_CRON_SCRIPT_TIMEOUT", "0");
+        let _env = EnvGuard::set("HERMES_CRON_SCRIPT_TIMEOUT", "0");
         assert_eq!(script_timeout_secs(&job), 30);
     }
     {
-        let _env = TempEnv::set("HERMES_CRON_SCRIPT_TIMEOUT", "abc");
+        let _env = EnvGuard::set("HERMES_CRON_SCRIPT_TIMEOUT", "abc");
         job.script_timeout_seconds = Some(0);
         assert_eq!(script_timeout_secs(&job), DEFAULT_SCRIPT_TIMEOUT_SECS);
     }
     {
-        let _env = TempEnv::remove("HERMES_CRON_SCRIPT_TIMEOUT");
+        let _env = EnvGuard::remove("HERMES_CRON_SCRIPT_TIMEOUT");
         job.script_timeout_seconds = Some(12);
         assert_eq!(script_timeout_secs(&job), 12);
         job.script_timeout_seconds = None;
@@ -205,18 +125,18 @@ fn python_for_scripts_uses_env_overrides_then_default() {
 
     let _lock = env_lock();
     {
-        let _a = TempEnv::set("HERMES_CRON_PYTHON", "/opt/cov/python-cov");
-        let _b = TempEnv::set("PYTHON", "python-other");
+        let _a = EnvGuard::set("HERMES_CRON_PYTHON", "/opt/cov/python-cov");
+        let _b = EnvGuard::set("PYTHON", "python-other");
         assert_eq!(python_for_scripts(), "/opt/cov/python-cov");
     }
     {
-        let _a = TempEnv::set("HERMES_CRON_PYTHON", "   ");
-        let _b = TempEnv::set("PYTHON", "python-alt");
+        let _a = EnvGuard::set("HERMES_CRON_PYTHON", "   ");
+        let _b = EnvGuard::set("PYTHON", "python-alt");
         assert_eq!(python_for_scripts(), "python-alt");
     }
     {
-        let _a = TempEnv::remove("HERMES_CRON_PYTHON");
-        let _b = TempEnv::remove("PYTHON");
+        let _a = EnvGuard::remove("HERMES_CRON_PYTHON");
+        let _b = EnvGuard::remove("PYTHON");
         assert_eq!(python_for_scripts(), "python3");
     }
 }
@@ -228,7 +148,7 @@ fn command_for_python_script_uses_python_interpreter() {
     }
 
     let _lock = env_lock();
-    let _a = TempEnv::set("HERMES_CRON_PYTHON", "python-cov-gen");
+    let _a = EnvGuard::set("HERMES_CRON_PYTHON", "python-cov-gen");
     let script = Path::new("job.py");
     let command = command_for_script_path(script);
     assert_eq!(
@@ -334,7 +254,7 @@ fn resolve_cron_script_path_requires_the_scripts_directory() {
     }
 
     let home = tempfile::tempdir().unwrap();
-    let _home = TempEnv::set("HERMES_HOME", home.path().to_str().unwrap());
+    let _home = EnvGuard::set("HERMES_HOME", home.path().to_str().unwrap());
     let script = home.path().join("report.sh");
     fs::write(&script, "echo status\n").unwrap();
 
@@ -355,7 +275,7 @@ async fn script_only_jobs_report_a_timeout_and_a_missing_shell() {
     }
 
     let temp = tempfile::tempdir().unwrap();
-    let _timeout = TempEnv::remove("HERMES_CRON_SCRIPT_TIMEOUT");
+    let _timeout = EnvGuard::remove("HERMES_CRON_SCRIPT_TIMEOUT");
     let mut job = CronJob::new("* * * * *", "Prepare the daily summary");
     job.no_agent = true;
     job.script = Some("exec sleep 2".into());

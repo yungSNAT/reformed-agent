@@ -366,9 +366,6 @@ mod tests {
             false,
         )
         .expect_err("non-local should fail");
-        match err {
-            ToolError::InvalidParams(msg) => assert!(msg.contains("non-localhost")),
-            other => panic!("unexpected error: {other:?}"),
-        }
+        assert!(matches!(err, ToolError::InvalidParams(msg) if msg.contains("non-localhost")));
     }
 }

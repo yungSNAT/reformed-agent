@@ -13,7 +13,7 @@ use crate::git::{
     ensure_remote, fetch_remote_branch, git_text, ls_tree_blobs, python_lines, python_words,
 };
 use crate::py::{self, Py};
-use crate::report_io::{resolve_argument, write_report};
+use crate::report_io::{ensure_parent, resolve_argument, write_report};
 
 mod markdown;
 
@@ -525,9 +525,7 @@ pub fn run(args: ParityMatrixArgs) -> Result<i32, String> {
     let json_path = py::join(&root, &args.output_json);
     let md_path = py::join(&root, &args.output_md);
     for path in [&json_path, &md_path] {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
-        }
+        ensure_parent(path)?;
     }
     write_report(&json_path, py::dumps(&report, Some(2), false) + "\n")?;
     write_report(&md_path, markdown::render(&report, &args.top_n.label))?;

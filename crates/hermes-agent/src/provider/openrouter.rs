@@ -181,16 +181,7 @@ impl OpenRouterProvider {
         cleaned.remove("strict_tool_calls");
         cleaned.remove("strict_api");
         cleaned.remove("provider_strict");
-        if !cleaned.contains_key("reasoning") {
-            if let Some(effort) = cleaned.remove("reasoning_effort") {
-                cleaned.insert(
-                    "reasoning".to_string(),
-                    serde_json::json!({ "effort": effort }),
-                );
-            }
-        } else {
-            cleaned.remove("reasoning_effort");
-        }
+        fold_reasoning_effort(&mut cleaned);
         Some(Value::Object(cleaned))
     }
 
@@ -290,9 +281,6 @@ impl LlmProvider for OpenRouterProvider {
 
         let merged_extra = Self::merge_extra_body(extra_body);
 
-        // Use GenericProvider for the actual request
-        provider.check_rate_limit().await;
-
         let api_key = provider.effective_api_key();
         let body = provider.chat_request_body(ChatRequestParams {
             messages,
@@ -323,8 +311,6 @@ impl LlmProvider for OpenRouterProvider {
         let resp = provider
             .send_with_dead_connection_recovery(&url, &api_key, &body)
             .await?;
-
-        provider.update_rate_limit(resp.headers());
 
         if !resp.status().is_success() {
             let status = resp.status();

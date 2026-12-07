@@ -71,21 +71,15 @@ impl CuaDriverBackend {
                 ))
             })?;
 
-        let mut stdin = child.stdin.take().ok_or_else(|| {
-            ToolError::ExecutionFailed("cua-driver stdin was not available".into())
-        })?;
-        let stdout = child.stdout.take().ok_or_else(|| {
-            ToolError::ExecutionFailed("cua-driver stdout was not available".into())
-        })?;
+        let mut stdin = child.stdin.take().expect("piped");
+        let stdout = child.stdout.take().expect("piped");
         let mut stdout = BufReader::new(stdout).lines();
-        let stderr_task = child.stderr.take().map(|stderr| {
-            tokio::spawn(async move {
-                let mut reader = BufReader::new(stderr);
-                let mut stderr_text = String::new();
-                let _ =
-                    tokio::io::AsyncReadExt::read_to_string(&mut reader, &mut stderr_text).await;
-                stderr_text
-            })
+        let stderr = child.stderr.take().expect("piped");
+        let stderr_task = tokio::spawn(async move {
+            let mut reader = BufReader::new(stderr);
+            let mut stderr_text = String::new();
+            let _ = tokio::io::AsyncReadExt::read_to_string(&mut reader, &mut stderr_text).await;
+            stderr_text
         });
 
         let run = async {
@@ -121,9 +115,7 @@ impl CuaDriverBackend {
             Ok(result) => result,
             Err(_) => {
                 let _ = child.kill().await;
-                if let Some(task) = stderr_task {
-                    let _ = task.await;
-                }
+                let _ = stderr_task.await;
                 return Err(ToolError::Timeout(format!(
                     "cua-driver MCP call '{tool}' timed out after {}s",
                     self.timeout.as_secs()
@@ -133,11 +125,7 @@ impl CuaDriverBackend {
         let _ = stdin.shutdown().await;
 
         let status = child.wait().await.ok();
-        let stderr = if let Some(task) = stderr_task {
-            task.await.unwrap_or_default()
-        } else {
-            String::new()
-        };
+        let stderr = stderr_task.await.unwrap_or_default();
 
         let response = response?;
         if let Some(error) = response.get("error") {

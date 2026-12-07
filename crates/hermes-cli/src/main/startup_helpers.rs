@@ -94,58 +94,42 @@ async fn run_fresh_openai_oneshot_login(cli: &Cli, provider: &str) -> Result<(),
     token_store.remove(&provider).await?;
     let _ = clear_provider_auth_state(&provider)?;
     let manager = AuthManager::new(token_store);
-    match provider.as_str() {
+    let (state, auth_path, label) = match provider.as_str() {
         "openai" => {
             let state = login_openai_device_code(CodexDeviceCodeOptions::default()).await?;
             let auth_path = save_openai_auth_state(&state)?;
-            let expires_at = state
-                .tokens
-                .expires_in
-                .filter(|secs| *secs > 0)
-                .map(hermes_core::time::now_plus_secs);
-            manager
-                .save_credential(OAuthCredential {
-                    provider,
-                    access_token: state.tokens.access_token,
-                    refresh_token: state.tokens.refresh_token,
-                    token_type: "bearer".to_string(),
-                    scope: None,
-                    expires_at,
-                })
-                .await?;
-            println!("OpenAI OAuth fresh login complete; credential saved as provider 'openai'.");
-            println!("Saved OAuth state: {}", auth_path.display());
-            Ok(())
+            (state, auth_path, "OpenAI")
         }
         "openai-codex" => {
             let state = login_openai_codex_device_code(CodexDeviceCodeOptions::default()).await?;
             let auth_path = save_codex_auth_state(&state)?;
-            let expires_at = state
-                .tokens
-                .expires_in
-                .filter(|secs| *secs > 0)
-                .map(hermes_core::time::now_plus_secs);
-            manager
-                .save_credential(OAuthCredential {
-                    provider,
-                    access_token: state.tokens.access_token,
-                    refresh_token: state.tokens.refresh_token,
-                    token_type: "bearer".to_string(),
-                    scope: None,
-                    expires_at,
-                })
-                .await?;
-            println!(
-                "OpenAI Codex OAuth fresh login complete; credential saved as provider 'openai-codex'."
-            );
-            println!("Saved OAuth state: {}", auth_path.display());
-            Ok(())
+            (state, auth_path, "OpenAI Codex")
         }
-        _ => Err(AgentError::Config(format!(
-            "fresh OpenAI one-shot login does not support provider '{}'",
-            provider
-        ))),
-    }
+        _ => {
+            return Err(AgentError::Config(format!(
+                "fresh OpenAI one-shot login does not support provider '{}'",
+                provider
+            )));
+        }
+    };
+    let expires_at = state
+        .tokens
+        .expires_in
+        .filter(|secs| *secs > 0)
+        .map(hermes_core::time::now_plus_secs);
+    manager
+        .save_credential(OAuthCredential {
+            provider: provider.clone(),
+            access_token: state.tokens.access_token,
+            refresh_token: state.tokens.refresh_token,
+            token_type: "bearer".to_string(),
+            scope: None,
+            expires_at,
+        })
+        .await?;
+    println!("{label} OAuth fresh login complete; credential saved as provider '{provider}'.");
+    println!("Saved OAuth state: {}", auth_path.display());
+    Ok(())
 }
 
 async fn run_oneshot_oauth_login_repair(

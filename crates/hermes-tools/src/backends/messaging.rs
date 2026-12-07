@@ -8,17 +8,12 @@ use hermes_core::ToolError;
 
 /// Messaging backend that signals the gateway for cross-platform message sending.
 /// The actual sending is handled by the hermes-gateway crate's platform adapters.
+#[derive(Default)]
 pub struct SignalMessagingBackend;
 
 impl SignalMessagingBackend {
     pub fn new() -> Self {
         Self
-    }
-}
-
-impl Default for SignalMessagingBackend {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

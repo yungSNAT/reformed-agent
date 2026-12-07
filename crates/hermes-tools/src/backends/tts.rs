@@ -720,28 +720,17 @@ impl MultiTtsBackend {
                 cmd.arg("--config").arg(config);
             }
         }
-        if let Ok(v) = std::env::var("PIPER_SPEAKER") {
-            let v = v.trim();
-            if !v.is_empty() {
-                cmd.arg("--speaker").arg(v);
-            }
-        }
-        if let Ok(v) = std::env::var("PIPER_LENGTH_SCALE") {
-            let v = v.trim();
-            if !v.is_empty() {
-                cmd.arg("--length_scale").arg(v);
-            }
-        }
-        if let Ok(v) = std::env::var("PIPER_NOISE_SCALE") {
-            let v = v.trim();
-            if !v.is_empty() {
-                cmd.arg("--noise_scale").arg(v);
-            }
-        }
-        if let Ok(v) = std::env::var("PIPER_NOISE_W") {
-            let v = v.trim();
-            if !v.is_empty() {
-                cmd.arg("--noise_w").arg(v);
+        for (var, flag) in [
+            ("PIPER_SPEAKER", "--speaker"),
+            ("PIPER_LENGTH_SCALE", "--length_scale"),
+            ("PIPER_NOISE_SCALE", "--noise_scale"),
+            ("PIPER_NOISE_W", "--noise_w"),
+        ] {
+            if let Ok(v) = std::env::var(var) {
+                let v = v.trim();
+                if !v.is_empty() {
+                    cmd.arg(flag).arg(v);
+                }
             }
         }
         cmd.suppress_windows_console();
@@ -1296,40 +1285,16 @@ mod tests {
         assert!(err.to_string().contains("Unknown"));
     }
 
-    #[tokio::test]
-    async fn test_piper_requires_model_hint() {
+    #[test]
+    fn test_piper_requires_model_hint() {
         let backend = MultiTtsBackend::new();
-        let _guard = EnvVarGuard::new("PIPER_MODEL");
-        std::env::remove_var("PIPER_MODEL");
-        let err = backend
-            .synthesize("hello", None, Some("piper"), None, None)
-            .await
-            .unwrap_err();
+        let err = crate::test_env::with_env(&[("PIPER_MODEL", None)], || {
+            tokio::runtime::Runtime::new()
+                .unwrap()
+                .block_on(backend.synthesize("hello", None, Some("piper"), None, None))
+                .unwrap_err()
+        });
         assert!(err.to_string().contains("PIPER_MODEL"));
-    }
-
-    struct EnvVarGuard {
-        key: &'static str,
-        old: Option<String>,
-    }
-
-    impl EnvVarGuard {
-        fn new(key: &'static str) -> Self {
-            Self {
-                key,
-                old: std::env::var(key).ok(),
-            }
-        }
-    }
-
-    impl Drop for EnvVarGuard {
-        fn drop(&mut self) {
-            if let Some(v) = &self.old {
-                std::env::set_var(self.key, v);
-            } else {
-                std::env::remove_var(self.key);
-            }
-        }
     }
 }
 

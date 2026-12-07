@@ -276,9 +276,10 @@ mod tests {
     /// avoid races with parallel test threads.
     #[test]
     fn derived_paths_and_explicit_home() {
-        let _guard = crate::managed_gateway::test_lock::lock();
-        let original = std::env::var("HERMES_HOME").ok();
-        let original_ultra = std::env::var("HERMES_AGENT_ULTRA_HOME").ok();
+        let _env = crate::managed_gateway::test_lock::EnvGuard::new(&[
+            "HERMES_HOME",
+            "HERMES_AGENT_ULTRA_HOME",
+        ]);
 
         // -- Part 1: derived paths are consistent --
         std::env::set_var("HERMES_HOME", "/tmp/hermes-path-test");
@@ -310,16 +311,6 @@ mod tests {
             PathBuf::from("/tmp/test-hermes-ultra/config.yaml")
         );
         std::env::remove_var("HERMES_AGENT_ULTRA_HOME");
-
-        // Restore
-        match original {
-            Some(v) => std::env::set_var("HERMES_HOME", v),
-            None => std::env::remove_var("HERMES_HOME"),
-        }
-        match original_ultra {
-            Some(v) => std::env::set_var("HERMES_AGENT_ULTRA_HOME", v),
-            None => std::env::remove_var("HERMES_AGENT_ULTRA_HOME"),
-        }
     }
 
     /// Runs `body` with `HOME` set to a fresh folder and neither home variable set.
@@ -419,9 +410,10 @@ mod tests {
     #[test]
     fn hermes_home_expands_tilde_and_variables() {
         const ROOT_VAR: &str = "HERMES_PATHS_TEST_ROOT";
-        let _guard = crate::managed_gateway::test_lock::lock();
-        let original = std::env::var_os("HERMES_HOME");
-        let original_ultra = std::env::var_os("HERMES_AGENT_ULTRA_HOME");
+        let _env = crate::managed_gateway::test_lock::EnvGuard::new(&[
+            "HERMES_HOME",
+            "HERMES_AGENT_ULTRA_HOME",
+        ]);
         std::env::set_var(ROOT_VAR, "/tmp/hermes-paths-root");
         std::env::remove_var("HERMES_PATHS_TEST_UNSET");
         let user_home = user_home_dir();
@@ -466,15 +458,11 @@ mod tests {
         std::env::set_var("HERMES_HOME", "relative/home");
         normalize_hermes_home_env();
         assert_eq!(std::env::var("HERMES_HOME").unwrap(), "relative/home");
+        // A blank value is left as written, not expanded to the user's home.
+        std::env::set_var("HERMES_HOME", "  ");
+        normalize_hermes_home_env();
+        assert_eq!(std::env::var("HERMES_HOME").unwrap(), "  ");
 
         std::env::remove_var(ROOT_VAR);
-        match original {
-            Some(v) => std::env::set_var("HERMES_HOME", v),
-            None => std::env::remove_var("HERMES_HOME"),
-        }
-        match original_ultra {
-            Some(v) => std::env::set_var("HERMES_AGENT_ULTRA_HOME", v),
-            None => std::env::remove_var("HERMES_AGENT_ULTRA_HOME"),
-        }
     }
 }

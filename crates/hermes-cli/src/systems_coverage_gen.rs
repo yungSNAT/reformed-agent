@@ -21,10 +21,10 @@ fn read_json(path: &Path) -> Value {
 }
 
 fn assert_config_err(result: Result<(), AgentError>, needle: &str) {
-    match result {
-        Err(AgentError::Config(msg)) => assert!(msg.contains(needle), "unexpected msg: {msg}"),
-        other => panic!("expected config error containing {needle}, got {other:?}"),
-    }
+    assert!(
+        matches!(result, Err(AgentError::Config(ref m)) if m.contains(needle)),
+        "{result:?}"
+    );
 }
 
 #[test]

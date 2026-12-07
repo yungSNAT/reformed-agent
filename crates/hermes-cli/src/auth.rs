@@ -91,15 +91,10 @@ pub fn read_provider_auth_state(provider: &str) -> Result<Option<Value>, AgentEr
     // Compatibility with upstream profile behavior: if the active auth store
     // does not include the provider, scan global/root auth stores before
     // reporting "missing".
-    for candidate in hermes_auth_store_discovery_paths() {
-        if candidate == path {
-            continue;
-        }
-        if let Some(found) = read_provider_auth_state_from_store_path(&candidate, &provider) {
-            return Ok(Some(found));
-        }
-    }
-    Ok(None)
+    Ok(hermes_auth_store_discovery_paths()
+        .into_iter()
+        .filter(|candidate| *candidate != path)
+        .find_map(|candidate| read_provider_auth_state_from_store_path(&candidate, &provider)))
 }
 
 pub fn clear_provider_auth_state(provider: &str) -> Result<bool, AgentError> {
@@ -232,12 +227,9 @@ fn load_openai_oauth_import_from_path(path: &Path, base_url: &str) -> Option<Ope
 }
 
 pub fn discover_existing_openai_oauth() -> Result<Option<OpenAiOAuthImport>, AgentError> {
-    for path in openai_oauth_discovery_paths(&[]) {
-        if let Some(imported) = load_openai_oauth_import_from_path(&path, DEFAULT_CODEX_BASE_URL) {
-            return Ok(Some(imported));
-        }
-    }
-    Ok(None)
+    Ok(openai_oauth_discovery_paths(&[])
+        .into_iter()
+        .find_map(|path| load_openai_oauth_import_from_path(&path, DEFAULT_CODEX_BASE_URL)))
 }
 
 fn read_provider_auth_state_from_store_path(path: &Path, provider: &str) -> Option<Value> {
@@ -286,17 +278,15 @@ fn load_codex_oauth_import_from_store(path: &Path) -> Option<OpenAiOAuthImport> 
 }
 
 pub fn discover_existing_openai_codex_oauth() -> Result<Option<OpenAiOAuthImport>, AgentError> {
-    for path in openai_oauth_discovery_paths(&["HERMES_OPENAI_CODEX_OAUTH_FILE"]) {
-        if let Some(imported) = load_openai_oauth_import_from_path(&path, DEFAULT_CODEX_BASE_URL) {
-            return Ok(Some(imported));
-        }
+    if let Some(imported) = openai_oauth_discovery_paths(&["HERMES_OPENAI_CODEX_OAUTH_FILE"])
+        .into_iter()
+        .find_map(|path| load_openai_oauth_import_from_path(&path, DEFAULT_CODEX_BASE_URL))
+    {
+        return Ok(Some(imported));
     }
-    for path in hermes_auth_store_discovery_paths() {
-        if let Some(imported) = load_codex_oauth_import_from_store(&path) {
-            return Ok(Some(imported));
-        }
-    }
-    Ok(None)
+    Ok(hermes_auth_store_discovery_paths()
+        .into_iter()
+        .find_map(|path| load_codex_oauth_import_from_store(&path)))
 }
 
 fn anthropic_oauth_discovery_paths() -> Vec<PathBuf> {
@@ -530,17 +520,15 @@ fn discover_existing_anthropic_oauth_with_keychain(
     if let Some(imported) = keychain_import {
         return Ok(Some(imported));
     }
-    for path in anthropic_oauth_discovery_paths() {
-        if let Some(imported) = load_anthropic_oauth_import_from_path(&path) {
-            return Ok(Some(imported));
-        }
+    if let Some(imported) = anthropic_oauth_discovery_paths()
+        .into_iter()
+        .find_map(|path| load_anthropic_oauth_import_from_path(&path))
+    {
+        return Ok(Some(imported));
     }
-    for path in hermes_auth_store_discovery_paths() {
-        if let Some(imported) = load_anthropic_oauth_import_from_store(&path) {
-            return Ok(Some(imported));
-        }
-    }
-    Ok(None)
+    Ok(hermes_auth_store_discovery_paths()
+        .into_iter()
+        .find_map(|path| load_anthropic_oauth_import_from_store(&path)))
 }
 
 fn nous_oauth_discovery_paths() -> Vec<PathBuf> {
@@ -639,17 +627,15 @@ fn load_nous_oauth_import_from_store(path: &Path) -> Option<NousOAuthImport> {
 }
 
 pub fn discover_existing_nous_oauth() -> Result<Option<NousOAuthImport>, AgentError> {
-    for path in nous_oauth_discovery_paths() {
-        if let Some(imported) = load_nous_oauth_import_from_path(&path) {
-            return Ok(Some(imported));
-        }
+    if let Some(imported) = nous_oauth_discovery_paths()
+        .into_iter()
+        .find_map(|path| load_nous_oauth_import_from_path(&path))
+    {
+        return Ok(Some(imported));
     }
-    for path in hermes_auth_store_discovery_paths() {
-        if let Some(imported) = load_nous_oauth_import_from_store(&path) {
-            return Ok(Some(imported));
-        }
-    }
-    Ok(None)
+    Ok(hermes_auth_store_discovery_paths()
+        .into_iter()
+        .find_map(|path| load_nous_oauth_import_from_store(&path)))
 }
 
 fn parse_iso_timestamp_utc(raw: &str) -> Option<Timestamp> {
@@ -1173,6 +1159,10 @@ include!("auth/provider_oauth.rs");
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "auth/types_w2_tests.rs"]
+mod types_w2_tests;
 
 #[cfg(test)]
 #[path = "auth_coverage_gen.rs"]

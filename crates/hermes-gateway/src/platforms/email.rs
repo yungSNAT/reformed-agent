@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use base64::Engine;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 use tracing::{debug, info, warn};
@@ -32,7 +33,7 @@ pub struct EmailConfig {
     pub proxy: AdapterProxyConfig,
     /// Require a trustworthy Authentication-Results pass before treating the
     /// RFC5322 From header as an authorization identity.
-    #[serde(default = "default_true")]
+    #[serde(default = "crate::gateway::default_true")]
     pub require_authenticated_sender: bool,
     /// Optional authserv-id that must match the trusted Authentication-Results
     /// header stamped by the receiving mail server.
@@ -59,10 +60,6 @@ fn default_smtp_port() -> u16 {
 fn default_poll_interval() -> u64 {
     60
 }
-fn default_true() -> bool {
-    true
-}
-
 fn trim_email_config(mut config: EmailConfig) -> EmailConfig {
     config.imap_host = config.imap_host.trim().to_string();
     config.smtp_host = config.smtp_host.trim().to_string();
@@ -944,54 +941,17 @@ fn read_unseen_imap_messages(
 // ---------------------------------------------------------------------------
 
 fn base64_encode_simple(data: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut result = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
-        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        result.push(ALPHABET[((triple >> 18) & 0x3F) as usize] as char);
-        result.push(ALPHABET[((triple >> 12) & 0x3F) as usize] as char);
-        result.push(if chunk.len() > 1 {
-            ALPHABET[((triple >> 6) & 0x3F) as usize] as char
-        } else {
-            '='
-        });
-        result.push(if chunk.len() > 2 {
-            ALPHABET[(triple & 0x3F) as usize] as char
-        } else {
-            '='
-        });
-    }
-    result
+    base64::engine::general_purpose::STANDARD.encode(data)
 }
 
+/// Base64 with a CRLF after every full 76-character line.
 fn base64_encode_lines(data: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut result = String::with_capacity(data.len().div_ceil(3) * 4 + data.len() / 57 * 2);
-    let mut col = 0;
-    for chunk in data.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
-        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        result.push(ALPHABET[((triple >> 18) & 0x3F) as usize] as char);
-        result.push(ALPHABET[((triple >> 12) & 0x3F) as usize] as char);
-        result.push(if chunk.len() > 1 {
-            ALPHABET[((triple >> 6) & 0x3F) as usize] as char
-        } else {
-            '='
-        });
-        result.push(if chunk.len() > 2 {
-            ALPHABET[(triple & 0x3F) as usize] as char
-        } else {
-            '='
-        });
-        col += 4;
-        if col >= 76 {
+    let encoded = base64_encode_simple(data);
+    let mut result = String::with_capacity(encoded.len() + encoded.len() / 76 * 2);
+    for (i, c) in encoded.chars().enumerate() {
+        result.push(c);
+        if (i + 1) % 76 == 0 {
             result.push_str("\r\n");
-            col = 0;
         }
     }
     result
@@ -1120,10 +1080,7 @@ mod tests {
             password: "\n".to_string(),
             ..config()
         });
-        let err = match result {
-            Ok(_) => panic!("missing config should fail"),
-            Err(err) => err,
-        };
+        let err = result.err().expect("missing config should fail");
 
         let msg = err.to_string();
         assert!(msg.contains("email_missing_configuration"));

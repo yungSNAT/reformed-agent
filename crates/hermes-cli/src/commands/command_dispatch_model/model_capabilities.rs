@@ -150,8 +150,7 @@ fn apply_model_capability_token(
         "tools" => requirements.require_tools = true,
         "vision" => requirements.require_vision = true,
         "reasoning" => requirements.require_reasoning = true,
-        "long-context" => requirements.require_long_context = true,
-        _ => {}
+        _ => requirements.require_long_context = true,
     }
     Ok(())
 }

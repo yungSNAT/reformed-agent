@@ -24,7 +24,6 @@ use crate::provider::{
     build_provider_http_client, codex_cloudflare_headers, is_openai_dynamic_model_alias,
     OPENAI_CODEX_BASE_URL, OPENAI_CODEX_DYNAMIC_WIRE_MODEL,
 };
-use crate::rate_limit::RateLimitTracker;
 use crate::sse_buffer::SseEvents;
 
 const CODEX_RESPONSES_BETA_HEADER: &str = "responses=2026-02-06";
@@ -49,7 +48,6 @@ pub struct CodexProvider {
     chatgpt_codex_backend: bool,
     client: Client,
     request_timeout: Option<Duration>,
-    pub rate_limiter: Option<Arc<RateLimitTracker>>,
     pub credential_pool: Option<Arc<CredentialPool>>,
     /// The credential that replaced `api_key` after a refresh, shared by clones.
     replaced_api_key: ReplacedKey,
@@ -66,7 +64,6 @@ impl CodexProvider {
             chatgpt_codex_backend: false,
             client: build_provider_http_client(request_timeout),
             request_timeout,
-            rate_limiter: None,
             credential_pool: None,
             replaced_api_key: ReplacedKey::default(),
         }
@@ -100,11 +97,6 @@ impl CodexProvider {
     #[cfg(test)]
     pub(crate) fn configured_request_timeout(&self) -> Option<Duration> {
         self.request_timeout
-    }
-
-    pub fn with_rate_limiter(mut self, tracker: Arc<RateLimitTracker>) -> Self {
-        self.rate_limiter = Some(tracker);
-        self
     }
 
     pub fn with_credential_pool(mut self, pool: Arc<CredentialPool>) -> Self {
@@ -185,21 +177,6 @@ impl CodexProvider {
             .with_headers(codex_cloudflare_headers(Some(api_key.as_str())));
         provider.chatgpt_codex_backend = true;
         provider
-    }
-
-    async fn check_rate_limit(&self) {
-        if let Some(ref tracker) = self.rate_limiter {
-            if let Some(wait_duration) = tracker.should_wait() {
-                tracing::info!("Rate limited, waiting {:?}", wait_duration);
-                tokio::time::sleep(wait_duration).await;
-            }
-        }
-    }
-
-    fn update_rate_limit(&self, headers: &reqwest::header::HeaderMap) {
-        if let Some(ref tracker) = self.rate_limiter {
-            tracker.update_from_headers(headers);
-        }
     }
 
     /// Convert internal non-system messages to the Responses API input format.
@@ -541,7 +518,6 @@ impl LlmProvider for CodexProvider {
         model: Option<&str>,
         extra_body: Option<&Value>,
     ) -> Result<LlmResponse, AgentError> {
-        self.check_rate_limit().await;
         let effective_model = self.effective_wire_model(model.unwrap_or(&self.model));
         let api_key = self.effective_api_key();
 
@@ -562,8 +538,6 @@ impl LlmProvider for CodexProvider {
             .send()
             .await
             .map_err(|e| AgentError::LlmApi(format!("HTTP request failed: {e}")))?;
-
-        self.update_rate_limit(resp.headers());
 
         if !resp.status().is_success() {
             let status = resp.status();
@@ -606,7 +580,6 @@ impl LlmProvider for CodexProvider {
         let extra_body = extra_body.cloned();
 
         async_stream::stream! {
-            provider.check_rate_limit().await;
             let effective_model = provider.effective_wire_model(model.as_deref().unwrap_or(&provider.model));
             let api_key = provider.effective_api_key();
 
@@ -633,8 +606,6 @@ impl LlmProvider for CodexProvider {
                     return;
                 }
             };
-
-            provider.update_rate_limit(resp.headers());
 
             let mut events = match SseEvents::open(resp).await {
                 Ok(events) => events,

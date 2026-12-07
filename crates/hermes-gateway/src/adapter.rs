@@ -1,7 +1,7 @@
 //! Platform adapter trait re-export and base implementation.
 //!
 //! Re-exports `PlatformAdapter` from `hermes-core` and provides a
-//! `BasePlatformAdapter` with common fields (token, webhook_url, proxy)
+//! `BasePlatformAdapter` with common fields (token, proxy)
 //! and helper methods shared by all platform adapters.
 
 use std::sync::OnceLock;
@@ -45,9 +45,6 @@ pub struct AdapterProxyConfig {
 pub struct BasePlatformAdapter {
     /// Authentication token for the platform API.
     pub token: String,
-
-    /// Webhook URL for receiving platform events.
-    pub webhook_url: Option<String>,
 
     /// Proxy configuration for outbound requests.
     pub proxy: AdapterProxyConfig,
@@ -144,17 +141,10 @@ impl BasePlatformAdapter {
     pub fn new(token: impl Into<String>) -> Self {
         Self {
             token: token.into(),
-            webhook_url: None,
             proxy: AdapterProxyConfig::default(),
             running: std::sync::atomic::AtomicBool::new(false),
             media_client: OnceLock::new(),
         }
-    }
-
-    /// Set the webhook URL.
-    pub fn with_webhook_url(mut self, url: impl Into<String>) -> Self {
-        self.webhook_url = Some(url.into());
-        self
     }
 
     /// Set the proxy configuration.

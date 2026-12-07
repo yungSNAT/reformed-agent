@@ -17,7 +17,6 @@ pub mod context_files;
 pub mod context_references;
 pub mod credential_pool;
 pub mod embed;
-pub mod fallback;
 pub(crate) use hermes_config::file_safety;
 pub mod gemini_schema;
 pub mod honcho_provider;
@@ -35,7 +34,6 @@ pub mod provider;
 pub mod provider_profiles;
 pub mod providers_extra;
 pub mod python_alignment;
-pub mod rate_limit;
 pub mod reasoning;
 pub mod session_persistence;
 pub mod skill_orchestrator;
@@ -57,9 +55,8 @@ pub use agent_loop::{
 pub use compression::summarize_messages_with_llm;
 pub use context::{
     builtin_personality_descriptions, builtin_personality_names, ensure_default_soul_md,
-    is_legacy_template_soul, load_context_files, load_soul_md, load_soul_md_from,
-    load_soul_md_from_home, switch_personality, ContextManager, SoulSeedOutcome,
-    SystemPromptBuilder,
+    is_legacy_template_soul, load_context_files, load_soul_md_from, load_soul_md_from_home,
+    ContextManager, SoulSeedOutcome, SystemPromptBuilder,
 };
 
 // Re-export budget enforcement
@@ -83,11 +80,9 @@ pub use providers_extra::{
 };
 pub use vertex::VertexProvider;
 
-// Re-export rate limiting, credential pool, and fallback chain
+// Re-export credential pool
 pub use credential_pool::CredentialPool;
-pub use fallback::FallbackChain;
 pub use oauth::{OAuthManager, OAuthToken, TokenFetcher};
-pub use rate_limit::RateLimitTracker;
 
 // Re-export reasoning parser
 pub use reasoning::parse_reasoning;

@@ -212,7 +212,7 @@ mod weixin_send_file_tests {
 
 #[cfg(test)]
 mod weixin_image_url_tests {
-    use super::*;
+    use crate::platforms::helpers::{image_fallback_text, remote_image_file_name};
 
     #[test]
     fn remote_image_file_name_keeps_extension() {

@@ -11,20 +11,10 @@ use crate::protocol::AuthMethod;
 
 pub const TERMINAL_SETUP_AUTH_METHOD_ID: &str = "hermes-setup";
 
-/// Return true if Hermes can resolve a runtime provider with credentials.
-pub fn has_provider() -> bool {
-    detect_provider().is_some()
-}
-
 /// Resolve the active Hermes runtime provider, or `None` if unavailable.
 pub fn detect_provider() -> Option<String> {
     let config = load_config(None).ok()?;
     detect_provider_from_config(&config)
-}
-
-/// Build ACP auth methods for the currently configured runtime provider.
-pub fn build_auth_methods() -> Vec<AuthMethod> {
-    build_auth_methods_for_provider(detect_provider().as_deref())
 }
 
 pub(crate) fn build_auth_methods_for_provider(provider: Option<&str>) -> Vec<AuthMethod> {

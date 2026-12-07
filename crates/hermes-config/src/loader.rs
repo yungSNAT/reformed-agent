@@ -1099,8 +1099,7 @@ fn load_managed_config_yaml_value() -> Option<serde_yaml::Value> {
 fn load_managed_config_overlay_json() -> Option<serde_json::Value> {
     let yaml = load_managed_config_yaml_value()?;
     match serde_json::to_value(yaml) {
-        Ok(value) if value.is_object() => Some(value),
-        Ok(_) => None,
+        Ok(value) => Some(value),
         Err(err) => {
             tracing::warn!("managed scope: failed to convert config overlay: {err}");
             None

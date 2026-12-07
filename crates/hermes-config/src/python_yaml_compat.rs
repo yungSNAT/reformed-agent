@@ -1099,13 +1099,15 @@ session_reset:
   at_hour: 4
 "#;
         let cfg = parse_fixture(raw);
-        match cfg.session.reset_policy {
-            crate::session::SessionResetPolicy::Both { daily, idle } => {
-                assert_eq!(daily.at_hour, 4);
-                assert_eq!(idle.timeout_minutes, 1440);
+        assert_eq!(
+            cfg.session.reset_policy,
+            crate::session::SessionResetPolicy::Both {
+                daily: crate::session::DailyReset { at_hour: 4 },
+                idle: crate::session::IdleReset {
+                    timeout_minutes: 1440
+                },
             }
-            other => panic!("expected Both, got {:?}", other),
-        }
+        );
     }
 
     #[test]

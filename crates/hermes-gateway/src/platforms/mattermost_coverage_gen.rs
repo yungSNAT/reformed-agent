@@ -1,4 +1,7 @@
 use super::*;
+use crate::platforms::helpers::{
+    image_extension_from_content_type, image_fallback_text, remote_image_file_name,
+};
 use futures::FutureExt;
 use serde_json::json;
 use tokio_tungstenite::tungstenite::{http::StatusCode, Error as WsError};
@@ -18,12 +21,10 @@ fn offline_adapter(reply_to_mode: &str) -> MattermostAdapter {
 }
 
 fn assert_send_failure(error: GatewayError, prefix: &str) {
-    match error {
-        GatewayError::SendFailed(message) => {
-            assert!(message.starts_with(prefix), "unexpected message: {message}");
-        }
-        other => panic!("expected SendFailed, got {other:?}"),
-    }
+    assert!(
+        matches!(error, GatewayError::SendFailed(ref message) if message.starts_with(prefix)),
+        "{error:?}"
+    );
 }
 
 #[test]
@@ -76,12 +77,9 @@ fn configured_event_parser_threads_channel_posts_but_ignores_edits() {
 }
 
 fn map_http_status(status: StatusCode) -> GatewayError {
-    let mut error = WsError::Http(Default::default());
-    let WsError::Http(response) = &mut error else {
-        unreachable!("constructed an HTTP error");
-    };
+    let mut response = tokio_tungstenite::tungstenite::http::Response::new(None);
     *response.status_mut() = status;
-    MattermostAdapter::map_ws_error(error)
+    MattermostAdapter::map_ws_error(WsError::Http(Box::new(response)))
 }
 
 #[test]

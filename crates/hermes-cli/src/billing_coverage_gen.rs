@@ -1,46 +1,24 @@
 use super::*;
 use crate::auth::{save_nous_auth_state, DEFAULT_NOUS_CLIENT_ID, DEFAULT_NOUS_INFERENCE_URL};
-use crate::test_env_lock;
+use crate::test_env_lock::{self, EnvGuard};
 use tempfile::tempdir;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-struct EnvVarGuard {
-    key: &'static str,
-    previous: Option<String>,
-}
-
-impl EnvVarGuard {
-    fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-        let previous = std::env::var(key).ok();
-        std::env::set_var(key, value);
-        Self { key, previous }
-    }
-}
-
-impl Drop for EnvVarGuard {
-    fn drop(&mut self) {
-        match self.previous.take() {
-            Some(value) => std::env::set_var(self.key, value),
-            None => std::env::remove_var(self.key),
-        }
-    }
-}
-
 struct StoreEnv {
-    _guards: Vec<EnvVarGuard>,
+    _guards: Vec<EnvGuard>,
     _tmp: tempfile::TempDir,
 }
 
 fn store_env(portal: &str) -> StoreEnv {
     let tmp = tempdir().expect("tempdir");
     let guards = vec![
-        EnvVarGuard::set("NO_PROXY", "127.0.0.1"),
-        EnvVarGuard::set("HERMES_HOME", tmp.path()),
-        EnvVarGuard::set("HOME", tmp.path()),
-        EnvVarGuard::set("HERMES_AUTH_FILE", tmp.path().join("auth.json")),
-        EnvVarGuard::set("HERMES_NOUS_OAUTH_FILE", tmp.path().join("nous_oauth.json")),
-        EnvVarGuard::set("HERMES_PORTAL_BASE_URL", portal),
+        EnvGuard::set("NO_PROXY", "127.0.0.1"),
+        EnvGuard::set("HERMES_HOME", tmp.path()),
+        EnvGuard::set("HOME", tmp.path()),
+        EnvGuard::set("HERMES_AUTH_FILE", tmp.path().join("auth.json")),
+        EnvGuard::set("HERMES_NOUS_OAUTH_FILE", tmp.path().join("nous_oauth.json")),
+        EnvGuard::set("HERMES_PORTAL_BASE_URL", portal),
     ];
     StoreEnv {
         _guards: guards,
@@ -166,13 +144,11 @@ fn from_state_rejects_blank_access_token() {
     }
 
     let state = sample_state("   ", "https://portal.example".to_string());
-    match NousBillingClient::from_state(&state) {
-        Ok(_) => panic!("blank token must be rejected"),
-        Err(err) => {
-            assert_eq!(err.kind, BillingErrorKind::Auth);
-            assert_eq!(err.message, "Not logged into Nous Portal.");
-        }
-    }
+    let err = NousBillingClient::from_state(&state)
+        .err()
+        .expect("blank token must be rejected");
+    assert_eq!(err.kind, BillingErrorKind::Auth);
+    assert_eq!(err.message, "Not logged into Nous Portal.");
 }
 
 #[test]
@@ -296,7 +272,7 @@ async fn portal_base_from_fallback_url_uses_resolved_base_when_unusable() {
     }
 
     let _guard = test_env_lock::lock_async().await;
-    let _portal = EnvVarGuard::set("HERMES_PORTAL_BASE_URL", "https://env.portal/");
+    let _portal = EnvGuard::set("HERMES_PORTAL_BASE_URL", "https://env.portal/");
     assert_eq!(
         portal_base_from_fallback_url("mailto:someone@example.com"),
         "https://env.portal"

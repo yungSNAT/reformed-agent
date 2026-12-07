@@ -40,11 +40,10 @@ fn utility_terms_default_to_correctness_when_no_token_qualifies() {
 }
 
 fn assert_config_error(result: Result<ObjectiveContract, AgentError>, expected: &str) {
-    match result {
-        Err(AgentError::Config(message)) => assert_eq!(message, expected),
-        Err(other) => panic!("expected config error {expected:?}, got {other}"),
-        Ok(_) => panic!("expected config error {expected:?}, got a contract"),
-    }
+    assert!(
+        matches!(&result, Err(AgentError::Config(message)) if message == expected),
+        "expected config error {expected:?}, got {result:?}"
+    );
 }
 
 fn check_missing_contract(path: &Path) {
@@ -153,14 +152,12 @@ fn check_clear_contract(path: &Path) {
     assert!(load_objective_contract().unwrap().is_none());
 
     fs::create_dir(path).unwrap();
-    match clear_objective_contract() {
-        Err(AgentError::Io(message)) => {
-            let prefix = format!("remove {} failed:", path.display());
-            assert!(message.starts_with(&prefix), "{message}");
-        }
-        Err(other) => panic!("expected a removal error, got {other}"),
-        Ok(()) => panic!("clearing a directory as a contract file unexpectedly succeeded"),
-    }
+    let result = clear_objective_contract();
+    let prefix = format!("remove {} failed:", path.display());
+    assert!(
+        matches!(&result, Err(AgentError::Io(message)) if message.starts_with(&prefix)),
+        "{result:?}"
+    );
     assert!(path.is_dir());
     fs::remove_dir(path).unwrap();
 }

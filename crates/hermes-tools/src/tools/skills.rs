@@ -52,12 +52,12 @@ impl ToolHandler for SkillsListHandler {
             })
             .collect();
 
-        Ok(serde_json::to_string_pretty(&json!({
+        let result = json!({
             "count": result.len(),
             "names": names,
             "skills": result,
-        }))
-        .unwrap_or_else(|_| "[]".to_string()))
+        });
+        Ok(format!("{result:#}"))
     }
 
     fn schema(&self) -> ToolSchema {

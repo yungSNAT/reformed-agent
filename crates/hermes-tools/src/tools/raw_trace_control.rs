@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 
 use hermes_core::{tool_schema, JsonSchema, ToolError, ToolHandler, ToolSchema};
 
+use super::replay_trace_control::truncate_chars;
 use crate::{ToolRegistry, WeakToolRegistry};
 
 const TOOL_NAME: &str = "raw_trace_control";
@@ -439,57 +440,17 @@ fn secret_regex() -> &'static Regex {
     })
 }
 
-fn truncate_chars(value: &str, max_chars: usize) -> String {
-    if value.chars().count() <= max_chars {
-        return value.to_string();
-    }
-    let cutoff = value
-        .char_indices()
-        .nth(max_chars)
-        .map(|(idx, _)| idx)
-        .unwrap_or(value.len());
-    format!("{}...", &value[..cutoff])
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    struct EnvGuard {
-        key: &'static str,
-        original: Option<String>,
-    }
-
-    impl EnvGuard {
-        fn set(key: &'static str, value: &str) -> Self {
-            let original = std::env::var(key).ok();
-            unsafe { std::env::set_var(key, value) };
-            Self { key, original }
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            unsafe {
-                if let Some(value) = &self.original {
-                    std::env::set_var(self.key, value);
-                } else {
-                    std::env::remove_var(self.key);
-                }
-            }
-        }
-    }
-
     /// The handler holds its registry weakly, so callers keep the registry.
     fn handler_with_temp_home() -> (tempfile::TempDir, ToolRegistry, RawTraceControlHandler) {
         let dir = tempfile::tempdir().expect("temp rtk dir");
-        let _guard = ENV_LOCK.lock().expect("env lock");
-        let _env = EnvGuard::set("HERMES_RTK_LOG_DIR", dir.path().to_string_lossy().as_ref());
-        let registry = ToolRegistry::new();
-        drop(_env);
-        drop(_guard);
+        let registry = crate::test_env::with_env(
+            &[("HERMES_RTK_LOG_DIR", Some(dir.path()))],
+            ToolRegistry::new,
+        );
         let handler = RawTraceControlHandler::new(&registry);
         (dir, registry, handler)
     }

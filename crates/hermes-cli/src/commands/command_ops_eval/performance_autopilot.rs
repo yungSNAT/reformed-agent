@@ -46,27 +46,33 @@ async fn run_autopilot_probe_command_with_timeout(
             "stdout_tail": tail_chars(&String::from_utf8_lossy(&output.stdout), max_tail),
             "stderr_tail": tail_chars(&String::from_utf8_lossy(&output.stderr), max_tail),
         }),
-        Ok(Err(err)) => serde_json::json!({
-            "command": command,
-            "exit_code": -1,
-            "ok": false,
-            "started_at": hermes_core::time::rfc3339(started),
-            "finished_at": hermes_core::time::rfc3339(finished),
-            "duration_ms": finished.duration_since(started).as_millis().max(0),
-            "stdout_tail": "",
-            "stderr_tail": format!("spawn failed: {err}"),
-        }),
-        Err(_) => serde_json::json!({
-            "command": command,
-            "exit_code": -1,
-            "ok": false,
-            "started_at": hermes_core::time::rfc3339(started),
-            "finished_at": hermes_core::time::rfc3339(finished),
-            "duration_ms": finished.duration_since(started).as_millis().max(0),
-            "stdout_tail": "",
-            "stderr_tail": format!("timed out after {}ms", timeout.as_millis()),
-        }),
+        Ok(Err(err)) => failed_probe(command, started, finished, format!("spawn failed: {err}")),
+        Err(_) => failed_probe(
+            command,
+            started,
+            finished,
+            format!("timed out after {}ms", timeout.as_millis()),
+        ),
     }
+}
+
+/// A probe record for a command that never produced output.
+fn failed_probe(
+    command: &str,
+    started: jiff::Timestamp,
+    finished: jiff::Timestamp,
+    stderr_tail: String,
+) -> serde_json::Value {
+    serde_json::json!({
+        "command": command,
+        "exit_code": -1,
+        "ok": false,
+        "started_at": hermes_core::time::rfc3339(started),
+        "finished_at": hermes_core::time::rfc3339(finished),
+        "duration_ms": finished.duration_since(started).as_millis().max(0),
+        "stdout_tail": "",
+        "stderr_tail": stderr_tail,
+    })
 }
 
 fn autopilot_native_section_from_report(
@@ -106,17 +112,12 @@ async fn contextlattice_preflight_section() -> serde_json::Value {
     {
         Ok(client) => client,
         Err(err) => {
-            let finished = jiff::Timestamp::now();
-            return serde_json::json!({
-                "command": format!("GET {base}/health + POST {base}/memory/search"),
-                "exit_code": -1,
-                "ok": false,
-                "started_at": hermes_core::time::rfc3339(started),
-                "finished_at": hermes_core::time::rfc3339(finished),
-                "duration_ms": finished.duration_since(started).as_millis().max(0),
-                "stdout_tail": "",
-                "stderr_tail": format!("ContextLattice HTTP client build failed: {err}"),
-            });
+            return failed_probe(
+                &format!("GET {base}/health + POST {base}/memory/search"),
+                started,
+                jiff::Timestamp::now(),
+                format!("ContextLattice HTTP client build failed: {err}"),
+            );
         }
     };
 

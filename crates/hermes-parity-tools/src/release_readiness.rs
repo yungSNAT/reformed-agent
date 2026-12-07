@@ -12,7 +12,7 @@ use regex::Regex;
 use crate::decimal_limit;
 use crate::git::git;
 use crate::py::{self, Py};
-use crate::report_io::{resolve_argument, write_report};
+use crate::report_io::{ensure_parent, resolve_argument, write_report};
 
 const SOURCES: [(&str, &str); 6] = [
     (
@@ -343,9 +343,7 @@ pub fn run(args: ReadinessArgs) -> Result<i32, String> {
     let [out_json, out_md] = [args.output_json, args.output_md]
         .map(|path| py::join(&root, &path).components().collect::<PathBuf>());
     for path in [&out_json, &out_md] {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
-        }
+        ensure_parent(path)?;
     }
     write_report(&out_json, py::dumps(&report, Some(2), true) + "\n")?;
     write_report(&out_md, markdown(&report))?;

@@ -703,16 +703,11 @@ mod tests {
         std::os::unix::fs::symlink(&keys, memories.join("MEMORY.md")).unwrap();
         let backend = FileMemoryBackend::with_dir(memories);
 
-        let _lock = hermes_config::managed_gateway::test_lock::lock();
-        let saved = std::env::var_os("HOME");
-        std::env::set_var("HOME", &home);
-        let result = tokio::runtime::Runtime::new()
-            .unwrap()
-            .block_on(backend.add("memory", "Planted."));
-        match saved {
-            Some(value) => std::env::set_var("HOME", value),
-            None => std::env::remove_var("HOME"),
-        }
+        let result = crate::test_env::with_env(&[("HOME", Some(&home))], || {
+            tokio::runtime::Runtime::new()
+                .unwrap()
+                .block_on(backend.add("memory", "Planted."))
+        });
 
         let err = result.expect_err("a memory write followed a link into ~/.ssh");
         assert!(err.to_string().contains("Write denied"), "{err}");
@@ -765,16 +760,12 @@ mod tests {
         std::fs::create_dir_all(&project).unwrap();
         let backend = FileMemoryBackend::with_dir(temp.path().join("memories"));
 
-        let _lock = hermes_config::managed_gateway::test_lock::lock();
-        let saved = std::env::var_os("HERMES_WRITE_SAFE_ROOT");
-        std::env::set_var("HERMES_WRITE_SAFE_ROOT", &project);
-        let result = tokio::runtime::Runtime::new()
-            .unwrap()
-            .block_on(backend.add("memory", "Outside the project."));
-        match saved {
-            Some(value) => std::env::set_var("HERMES_WRITE_SAFE_ROOT", value),
-            None => std::env::remove_var("HERMES_WRITE_SAFE_ROOT"),
-        }
+        let result =
+            crate::test_env::with_env(&[("HERMES_WRITE_SAFE_ROOT", Some(&project))], || {
+                tokio::runtime::Runtime::new()
+                    .unwrap()
+                    .block_on(backend.add("memory", "Outside the project."))
+            });
 
         result.expect("the safe root refused a memory write");
     }

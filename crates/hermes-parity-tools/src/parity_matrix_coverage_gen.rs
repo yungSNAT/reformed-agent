@@ -6,13 +6,6 @@ fn to_json(value: &Py) -> serde_json::Value {
     serde_json::from_str(&py::dumps(value, None, false)).expect("valid json output")
 }
 
-fn git_available() -> bool {
-    Command::new("git")
-        .arg("--version")
-        .output()
-        .is_ok_and(|output| output.status.success())
-}
-
 fn git(dir: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .arg("-C")
@@ -303,9 +296,6 @@ fn divergence_coverage_handles_registry_shapes() {
 
 #[test]
 fn cherry_and_diff_stats_against_real_repo() {
-    if !git_available() {
-        return;
-    }
     let dir = tempfile::tempdir().unwrap();
     build_repo(dir.path());
 
@@ -333,9 +323,6 @@ struct TestCli {
 
 #[test]
 fn run_writes_json_and_markdown_reports() {
-    if !git_available() {
-        return;
-    }
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     build_repo(root);

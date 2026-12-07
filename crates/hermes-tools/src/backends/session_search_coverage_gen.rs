@@ -247,10 +247,9 @@ fn search_sessions_by_id_edge_cases() {
             .unwrap()
             .is_empty()
     );
-    let err = match SqliteSessionSearchBackend::search_sessions_by_id(&conn, "abc", 3) {
-        Ok(_) => panic!("expected prepare failure"),
-        Err(e) => e,
-    };
+    let err = SqliteSessionSearchBackend::search_sessions_by_id(&conn, "abc", 3)
+        .err()
+        .expect("expected prepare failure");
     assert!(err
         .to_string()
         .contains("Failed to prepare session id search query"));
@@ -259,10 +258,9 @@ fn search_sessions_by_id_edge_cases() {
 #[test]
 fn load_summary_task_prepare_failure() {
     let conn = Connection::open_in_memory().unwrap();
-    let err = match SqliteSessionSearchBackend::load_summary_task(&conn, "s", "q", true) {
-        Ok(_) => panic!("expected failure"),
-        Err(e) => e,
-    };
+    let err = SqliteSessionSearchBackend::load_summary_task(&conn, "s", "q", true)
+        .err()
+        .expect("expected failure");
     assert!(err.to_string().contains("Failed to prepare messages query"));
 }
 
@@ -401,10 +399,9 @@ fn new_fails_when_parent_is_a_file() {
     let file = dir.path().join("file.txt");
     std::fs::write(&file, b"x").unwrap();
     let db = file.join("sub").join("sessions.db");
-    let err = match SqliteSessionSearchBackend::new(db.to_str().unwrap()) {
-        Ok(_) => panic!("expected failure"),
-        Err(e) => e,
-    };
+    let err = SqliteSessionSearchBackend::new(db.to_str().unwrap())
+        .err()
+        .expect("expected failure");
     assert!(err
         .to_string()
         .contains("Failed to create session db directory"));
@@ -413,10 +410,9 @@ fn new_fails_when_parent_is_a_file() {
 #[test]
 fn new_fails_when_path_is_directory() {
     let dir = tempfile::tempdir().unwrap();
-    let err = match SqliteSessionSearchBackend::new(dir.path().to_str().unwrap()) {
-        Ok(_) => panic!("expected failure"),
-        Err(e) => e,
-    };
+    let err = SqliteSessionSearchBackend::new(dir.path().to_str().unwrap())
+        .err()
+        .expect("expected failure");
     let msg = err.to_string();
     assert!(
         msg.contains("Failed to open sessions DB")
@@ -433,10 +429,9 @@ fn new_fails_on_incompatible_schema() {
         conn.execute_batch("CREATE TABLE messages (id INTEGER PRIMARY KEY);")
             .unwrap();
     }
-    let err = match SqliteSessionSearchBackend::new(db.to_str().unwrap()) {
-        Ok(_) => panic!("expected failure"),
-        Err(e) => e,
-    };
+    let err = SqliteSessionSearchBackend::new(db.to_str().unwrap())
+        .err()
+        .expect("expected failure");
     assert!(err.to_string().contains("Failed to ensure session schema"));
 }
 

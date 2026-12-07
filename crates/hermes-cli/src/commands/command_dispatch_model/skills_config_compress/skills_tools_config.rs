@@ -317,20 +317,17 @@ fn handle_tools_toggle_command(app: &mut App, args: &[&str]) -> Result<CommandRe
     let cfg_path = app.state_root.join("config.yaml");
     let mut disk = hermes_config::load_user_config_file(&cfg_path)
         .map_err(|e| AgentError::Config(e.to_string()))?;
-    match action.as_str() {
-        "enable" => {
-            if !disk.tools_config.enabled.iter().any(|t| t == tool_name) {
-                disk.tools_config.enabled.push(tool_name.to_string());
-            }
-            disk.tools_config.disabled.retain(|t| t != tool_name);
+    // The only caller passes "enable" or "disable".
+    if action == "enable" {
+        if !disk.tools_config.enabled.iter().any(|t| t == tool_name) {
+            disk.tools_config.enabled.push(tool_name.to_string());
         }
-        "disable" => {
-            if !disk.tools_config.disabled.iter().any(|t| t == tool_name) {
-                disk.tools_config.disabled.push(tool_name.to_string());
-            }
-            disk.tools_config.enabled.retain(|t| t != tool_name);
+        disk.tools_config.disabled.retain(|t| t != tool_name);
+    } else {
+        if !disk.tools_config.disabled.iter().any(|t| t == tool_name) {
+            disk.tools_config.disabled.push(tool_name.to_string());
         }
-        _ => unreachable!("validated tools action"),
+        disk.tools_config.enabled.retain(|t| t != tool_name);
     }
     hermes_config::save_config_yaml(&cfg_path, &disk)
         .map_err(|e| AgentError::Config(e.to_string()))?;

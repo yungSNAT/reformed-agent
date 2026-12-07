@@ -421,10 +421,6 @@ impl ApiServerAdapter {
         }
     }
 
-    pub fn config(&self) -> &ApiServerConfig {
-        &self.config
-    }
-
     pub async fn set_inbound_sender(&self, tx: mpsc::Sender<ApiInboundRequest>) {
         *self.inbound_tx.write().await = Some(tx);
     }

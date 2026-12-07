@@ -10,26 +10,15 @@ async fn print_auth_status_matrix(cli: &Cli, token_store: &FileTokenStore) -> Re
     llm_providers.dedup();
     for provider in llm_providers {
         let env_present = provider_api_key_from_env(provider).is_some()
-            || (provider == "copilot"
-                && std::env::var("GITHUB_COPILOT_TOKEN")
-                    .ok()
-                    .map(|v| !v.trim().is_empty())
-                    .unwrap_or(false));
+            || (provider == "copilot" && env_string("GITHUB_COPILOT_TOKEN").is_some());
         let store_present = token_store.get(provider).await.is_some();
         let auth_state_present = if provider_supports_oauth(provider) {
             read_provider_auth_state(provider)?.is_some()
         } else {
             false
         };
-        let (present, source) = if env_present {
-            (true, "env")
-        } else if store_present {
-            (true, "token_store")
-        } else if auth_state_present {
-            (true, "auth_json")
-        } else {
-            (false, "none")
-        };
+        let source = auth_verify_source(env_present, store_present, auth_state_present);
+        let present = source != "none";
         println!(
             "  - {:<16} present={} source={} oauth_state_present={}",
             provider, present, source, auth_state_present
@@ -50,23 +39,10 @@ async fn print_auth_status_matrix(cli: &Cli, token_store: &FileTokenStore) -> Re
             .map(|p| (p.enabled, platform_token_or_extra(p).is_some()))
             .unwrap_or((false, false));
         let env_present = match provider {
-            "telegram" => std::env::var("TELEGRAM_BOT_TOKEN")
-                .ok()
-                .map(|v| !v.trim().is_empty())
-                .unwrap_or(false),
-            "weixin" => std::env::var("WEIXIN_TOKEN")
-                .ok()
-                .map(|v| !v.trim().is_empty())
-                .unwrap_or(false),
+            "telegram" => env_string("TELEGRAM_BOT_TOKEN").is_some(),
+            "weixin" => env_string("WEIXIN_TOKEN").is_some(),
             "qqbot" => {
-                std::env::var("QQ_APP_ID")
-                    .ok()
-                    .map(|v| !v.trim().is_empty())
-                    .unwrap_or(false)
-                    && std::env::var("QQ_CLIENT_SECRET")
-                        .ok()
-                        .map(|v| !v.trim().is_empty())
-                        .unwrap_or(false)
+                env_string("QQ_APP_ID").is_some() && env_string("QQ_CLIENT_SECRET").is_some()
             }
             _ => false,
         };
@@ -457,6 +433,16 @@ async fn verify_single_oauth_provider(
             .and_then(|c| c.expires_at.map(hermes_core::time::rfc3339)),
         detail: None,
     };
+    let resolve_failed =
+        |mut result: AuthVerifyResult, err: &AgentError| -> Result<AuthVerifyResult, AgentError> {
+            result.outcome = if env_present || stored_present || auth_state_present {
+                AuthVerifyOutcome::RefreshFailed
+            } else {
+                AuthVerifyOutcome::Missing
+            };
+            result.detail = Some(auth_verify_error_detail(err).to_string());
+            Ok(result)
+        };
 
     match provider.as_str() {
         "nous" => match resolve_nous_runtime_credentials(
@@ -547,13 +533,7 @@ async fn verify_single_oauth_provider(
                         let _ = clear_provider_auth_state("nous");
                     }
                 }
-                result.outcome = if env_present || stored_present || auth_state_present {
-                    AuthVerifyOutcome::RefreshFailed
-                } else {
-                    AuthVerifyOutcome::Missing
-                };
-                result.detail = Some(auth_verify_error_detail(&err).to_string());
-                return Ok(result);
+                return resolve_failed(result, &err);
             }
         },
         "qwen-oauth" => match resolve_qwen_runtime_credentials(
@@ -580,22 +560,12 @@ async fn verify_single_oauth_provider(
                     AuthVerifyOutcome::Valid
                 };
                 result.source = creds.source;
-                result.expires_at = creds
-                    .expires_at_ms
-                    .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
-                    .map(hermes_core::time::rfc3339);
+                result.expires_at =
+                    parse_unix_millis_utc(creds.expires_at_ms).map(hermes_core::time::rfc3339);
                 result.credential_present = true;
                 return Ok(result);
             }
-            Err(err) => {
-                result.outcome = if env_present || stored_present || auth_state_present {
-                    AuthVerifyOutcome::RefreshFailed
-                } else {
-                    AuthVerifyOutcome::Missing
-                };
-                result.detail = Some(auth_verify_error_detail(&err).to_string());
-                return Ok(result);
-            }
+            Err(err) => return resolve_failed(result, &err),
         },
         "google-gemini-cli" => match resolve_gemini_oauth_runtime_credentials(false).await {
             Ok(creds) => {
@@ -611,22 +581,12 @@ async fn verify_single_oauth_provider(
                     .await?;
                 result.outcome = AuthVerifyOutcome::Valid;
                 result.source = creds.source;
-                result.expires_at = creds
-                    .expires_at_ms
-                    .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
-                    .map(hermes_core::time::rfc3339);
+                result.expires_at =
+                    parse_unix_millis_utc(creds.expires_at_ms).map(hermes_core::time::rfc3339);
                 result.credential_present = true;
                 return Ok(result);
             }
-            Err(err) => {
-                result.outcome = if env_present || stored_present || auth_state_present {
-                    AuthVerifyOutcome::RefreshFailed
-                } else {
-                    AuthVerifyOutcome::Missing
-                };
-                result.detail = Some(auth_verify_error_detail(&err).to_string());
-                return Ok(result);
-            }
+            Err(err) => return resolve_failed(result, &err),
         },
         "anthropic" => {
             let oauth_state = read_provider_auth_state("anthropic")?;
@@ -647,10 +607,8 @@ async fn verify_single_oauth_provider(
                     .source
                     .clone()
                     .unwrap_or_else(|| "anthropic_oauth".to_string());
-                result.expires_at = status
-                    .expires_at_ms
-                    .and_then(|ms| jiff::Timestamp::from_millisecond(ms).ok())
-                    .map(hermes_core::time::rfc3339);
+                result.expires_at =
+                    parse_unix_millis_utc(status.expires_at_ms).map(hermes_core::time::rfc3339);
                 result.credential_present = true;
                 return Ok(result);
             }
@@ -768,15 +726,12 @@ async fn verify_single_oauth_provider(
             "Provider uses env credential source; live OAuth verification is unavailable.".into(),
         );
     } else if stored_present {
-        if let Some(cred) = stored_credential {
-            if cred.is_expired(60) {
+        match stored_credential.as_ref() {
+            Some(cred) if cred.is_expired(60) => {
                 result.outcome = AuthVerifyOutcome::Expired;
                 result.expires_at = cred.expires_at.map(hermes_core::time::rfc3339);
-            } else {
-                result.outcome = AuthVerifyOutcome::Valid;
             }
-        } else {
-            result.outcome = AuthVerifyOutcome::Valid;
+            _ => result.outcome = AuthVerifyOutcome::Valid,
         }
     } else {
         result.outcome = AuthVerifyOutcome::Missing;

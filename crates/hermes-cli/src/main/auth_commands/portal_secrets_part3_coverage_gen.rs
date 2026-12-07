@@ -22,7 +22,7 @@ async fn gemini_oauth_add_and_login_save_pool_vault_and_auth_state() {
             project_id: opt("fixture-project"),
             refresh_token: Some(refresh.clone()),
         };
-        let cli = cli_in(&home).expect("cli");
+        let cli = cli_in(&home);
         let pool_path = auth_pool_path_for_cli(&cli);
         run_auth_with_gemini_login(
             cli,

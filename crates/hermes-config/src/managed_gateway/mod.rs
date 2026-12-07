@@ -50,6 +50,34 @@ pub mod test_lock {
     pub fn lock() -> MutexGuard<'static, ()> {
         ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
     }
+
+    /// Holds the lock, clears `keys` and restores their earlier values on drop.
+    pub struct EnvGuard {
+        saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+        _lock: MutexGuard<'static, ()>,
+    }
+
+    impl EnvGuard {
+        pub fn new(keys: &[&'static str]) -> Self {
+            let lock = lock();
+            let saved = keys.iter().map(|&k| (k, std::env::var_os(k))).collect();
+            for k in keys {
+                std::env::remove_var(k);
+            }
+            Self { saved, _lock: lock }
+        }
+    }
+
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            for (k, v) in &self.saved {
+                match v {
+                    Some(v) => std::env::set_var(k, v),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+    }
 }
 
 pub use auth::{peek_nous_access_token, read_nous_access_token, NousProviderState, TokenReader};

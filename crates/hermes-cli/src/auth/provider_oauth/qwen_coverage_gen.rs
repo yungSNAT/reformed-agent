@@ -1,11 +1,8 @@
 use super::*;
-use std::ffi::OsString;
+use crate::test_env_lock::EnvGuard;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
 use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
-
-static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 const MANAGED_VARS: [&str; 4] = [
     "HERMES_QWEN_CLI_AUTH_FILE",
@@ -22,36 +19,6 @@ fn remove_env(key: &str) {
     std::env::remove_var(key)
 }
 
-struct EnvGuard {
-    saved: Vec<(&'static str, Option<OsString>)>,
-    _lock: MutexGuard<'static, ()>,
-}
-
-impl EnvGuard {
-    fn new() -> Self {
-        let lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let saved = MANAGED_VARS
-            .iter()
-            .map(|k| (*k, std::env::var_os(k)))
-            .collect::<Vec<_>>();
-        for k in MANAGED_VARS {
-            remove_env(k);
-        }
-        EnvGuard { saved, _lock: lock }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        for (k, v) in &self.saved {
-            match v {
-                Some(val) => set_env(k, &val.to_string_lossy()),
-                None => remove_env(k),
-            }
-        }
-    }
-}
-
 fn block_on<F: std::future::Future>(fut: F) -> F::Output {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -61,10 +28,7 @@ fn block_on<F: std::future::Future>(fut: F) -> F::Output {
 }
 
 fn expect_err<T>(r: Result<T, AgentError>) -> AgentError {
-    match r {
-        Ok(_) => panic!("expected an error"),
-        Err(e) => e,
-    }
+    r.err().expect("expected an error")
 }
 
 fn auth_failed_msg(err: AgentError) -> String {
@@ -97,7 +61,7 @@ fn auth_path_uses_env_override_or_home_default() {
         return;
     }
 
-    let _g = EnvGuard::new();
+    let _g = MANAGED_VARS.map(EnvGuard::remove);
     set_env("HERMES_QWEN_CLI_AUTH_FILE", "  /tmp/qwen-cov/creds.json  ");
     assert_eq!(
         qwen_cli_auth_path(),
@@ -118,7 +82,7 @@ fn read_tokens_reports_missing_file() {
         return;
     }
 
-    let _g = EnvGuard::new();
+    let _g = MANAGED_VARS.map(EnvGuard::remove);
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("missing.json");
     set_env("HERMES_QWEN_CLI_AUTH_FILE", file.to_str().unwrap());
@@ -132,7 +96,7 @@ fn read_tokens_rejects_non_object_and_missing_access_token() {
         return;
     }
 
-    let _g = EnvGuard::new();
+    let _g = MANAGED_VARS.map(EnvGuard::remove);
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("creds.json");
     set_env("HERMES_QWEN_CLI_AUTH_FILE", file.to_str().unwrap());
@@ -152,7 +116,7 @@ fn save_tokens_writes_file_that_reads_back() {
         return;
     }
 
-    let _g = EnvGuard::new();
+    let _g = MANAGED_VARS.map(EnvGuard::remove);
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("saved.json");
     set_env("HERMES_QWEN_CLI_AUTH_FILE", file.to_str().unwrap());
@@ -184,7 +148,7 @@ fn refresh_requires_refresh_token() {
         return;
     }
 
-    let _g = EnvGuard::new();
+    let _g = MANAGED_VARS.map(EnvGuard::remove);
     let tokens = sample_tokens(Some("   "));
     let msg = auth_failed_msg(expect_err(block_on(refresh_qwen_cli_tokens(&tokens, 20.0))));
     assert!(msg.contains("refresh token missing"), "{msg}");
@@ -196,7 +160,7 @@ fn refresh_success_updates_and_persists_tokens() {
         return;
     }
 
-    let _g = EnvGuard::new();
+    let _g = MANAGED_VARS.map(EnvGuard::remove);
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("refreshed.json");
     set_env("HERMES_QWEN_CLI_AUTH_FILE", file.to_str().unwrap());
@@ -244,7 +208,7 @@ fn refresh_reports_server_and_payload_errors() {
         return;
     }
 
-    let _g = EnvGuard::new();
+    let _g = MANAGED_VARS.map(EnvGuard::remove);
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("unused.json");
     set_env("HERMES_QWEN_CLI_AUTH_FILE", file.to_str().unwrap());
@@ -302,7 +266,7 @@ fn resolve_refreshes_expiring_tokens() {
         return;
     }
 
-    let _g = EnvGuard::new();
+    let _g = MANAGED_VARS.map(EnvGuard::remove);
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("creds.json");
     set_env("HERMES_QWEN_CLI_AUTH_FILE", file.to_str().unwrap());
@@ -350,7 +314,7 @@ fn auth_status_reports_logged_in_and_errors() {
         return;
     }
 
-    let _g = EnvGuard::new();
+    let _g = MANAGED_VARS.map(EnvGuard::remove);
     let dir = tempfile::tempdir().expect("tempdir");
     let file = dir.path().join("creds.json");
     set_env("HERMES_QWEN_CLI_AUTH_FILE", file.to_str().unwrap());
@@ -373,25 +337,8 @@ fn auth_status_reports_logged_in_and_errors() {
     assert!(ok.error.is_none());
 }
 
-/// Re-runs one test of this module alone in a child test process with the isolation marker set,
-/// because these tests change process-wide state. Returns true in the parent (which then returns)
-/// once the child passed, and false inside the child, which runs the test body.
+/// Runs `test` of this module alone in a child test process; see
+/// [`crate::test_env_lock::run_isolated`].
 fn run_isolated(test: &str) -> bool {
-    if std::env::var_os("HERMES_COVERAGE_GEN_ISOLATED").is_some() {
-        return false;
-    }
-    let path = format!("{}::{test}", module_path!());
-    let name = path.split_once("::").map_or(path.as_str(), |(_, rest)| rest);
-    let out = std::process::Command::new(std::env::current_exe().expect("test binary")) // nosemgrep: rust.lang.security.current-exe.current-exe
-        .args([name, "--exact", "--test-threads=1", "--nocapture"])
-        .env("HERMES_COVERAGE_GEN_ISOLATED", "1")
-        .output()
-        .expect("run the isolated test");
-    assert!(
-        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-        "isolated test {name} failed:\n{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    true
+    crate::test_env_lock::run_isolated(module_path!(), test)
 }

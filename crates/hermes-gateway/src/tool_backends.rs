@@ -169,11 +169,6 @@ impl ClarifyDispatcher {
             Some(guard.remove(0))
         }
     }
-
-    /// Current queue depth. Intended for diagnostics / status bars.
-    pub async fn pending(&self) -> usize {
-        self.inner.lock().await.len()
-    }
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use tracing::instrument::WithSubscriber;
+use tracing_subscriber::layer::SubscriberExt;
 
 const CLARIFY_CHILD_TEST: &str = "HERMES_TEST_RUNTIME_WIRING_CLARIFY_CHILD";
 
@@ -75,10 +76,10 @@ async fn assert_clarify_answer(
 }
 
 fn assert_clarify_execution_error(error: hermes_core::ToolError, expected: &str) {
-    match error {
-        hermes_core::ToolError::ExecutionFailed(message) => assert_eq!(message, expected),
-        other => panic!("expected a clarify execution error, got {other:?}"),
-    }
+    assert!(
+        matches!(&error, hermes_core::ToolError::ExecutionFailed(message) if message == expected),
+        "expected a clarify execution error {expected:?}, got {error:?}"
+    );
 }
 
 #[tokio::test]
@@ -265,20 +266,11 @@ fn http_launch_records_apply_only_to_matching_urls_and_defer_to_yaml_mode() {
 
 struct WarningCollector(Arc<Mutex<Vec<String>>>);
 
-impl tracing::Subscriber for WarningCollector {
-    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
-        *metadata.level() == tracing::Level::WARN
-    }
-
-    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-        tracing::span::Id::from_u64(1)
-    }
-
-    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-
-    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-    fn event(&self, event: &tracing::Event<'_>) {
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for WarningCollector {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        if *event.metadata().level() != tracing::Level::WARN {
+            return;
+        }
         struct Messages<'a>(&'a mut Vec<String>);
 
         impl tracing::field::Visit for Messages<'_> {
@@ -292,10 +284,6 @@ impl tracing::Subscriber for WarningCollector {
         let mut messages = self.0.lock().expect("warning collector lock");
         event.record(&mut Messages(&mut messages));
     }
-
-    fn enter(&self, _: &tracing::span::Id) {}
-
-    fn exit(&self, _: &tracing::span::Id) {}
 }
 
 #[tokio::test]
@@ -314,7 +302,9 @@ async fn corrupt_launch_records_are_warned_about_and_targetless_servers_are_skip
     let warnings = Arc::new(Mutex::new(Vec::new()));
 
     connect_configured_mcp_servers(&config, state.path(), &registry)
-        .with_subscriber(WarningCollector(Arc::clone(&warnings)))
+        .with_subscriber(
+            tracing_subscriber::registry().with(WarningCollector(Arc::clone(&warnings))),
+        )
         .await;
 
     assert!(registry.list_tools().is_empty());

@@ -193,9 +193,7 @@ impl DeadTargetRegistry {
                 .unwrap_or_default()
                 .as_secs(),
         };
-        let Ok(mut entries) = self.entries.lock() else {
-            return false;
-        };
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         let inserted = entries.insert(key.clone(), entry).is_none();
         flush_dead_targets(&self.path, &entries);
         if inserted {
@@ -209,9 +207,7 @@ impl DeadTargetRegistry {
 
     pub fn clear(&self, platform: &str, chat_id: &str) -> bool {
         let key = dead_target_key(platform, chat_id);
-        let Ok(mut entries) = self.entries.lock() else {
-            return false;
-        };
+        let mut entries = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         let removed = entries.remove(&key).is_some();
         if removed {
             flush_dead_targets(&self.path, &entries);

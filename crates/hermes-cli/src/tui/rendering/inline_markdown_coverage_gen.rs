@@ -216,3 +216,15 @@ fn ascii_sanitizer_drops_empty_bodies_and_tool_tags() {
         Some(" \talpha   beta")
     );
 }
+
+#[test]
+fn system_role_visuals_use_the_system_message_style() {
+    let theme = crate::theme::Theme::default_theme();
+    let styles = theme.resolved_styles();
+    let colors = theme.colors.to_ratatui_colors();
+    let (glyph, label, label_style, body_style) =
+        role_visuals(hermes_core::MessageRole::System, &styles, &colors);
+    assert_eq!((glyph, label), ("◇", "SYSTEM"));
+    assert_eq!(label_style, styles.system_message.bg(colors.background));
+    assert_eq!(body_style, label_style);
+}

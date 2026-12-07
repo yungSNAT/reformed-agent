@@ -540,10 +540,6 @@ async fn handle_qos_command(app: &mut App, args: &[&str]) -> Result<CommandResul
             emit_command_output(app, out);
             Ok(CommandResult::Handled)
         }
-        "help" => {
-            emit_command_output(app, "Usage: /qos [status|health|autotune [plan|apply]]");
-            Ok(CommandResult::Handled)
-        }
         _ => {
             emit_command_output(app, "Usage: /qos [status|health|autotune [plan|apply]]");
             Ok(CommandResult::Handled)

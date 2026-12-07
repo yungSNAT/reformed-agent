@@ -7,26 +7,12 @@ use hermes_core::{AgentError, TerminalBackend};
 use tempfile::tempdir;
 
 fn spawn_stty_sync_child(slave: OwnedFd, script: &str) -> std::process::Child {
-    use std::os::unix::process::CommandExt;
-
     let mut cmd = std::process::Command::new("sh");
     cmd.args(["-c", script])
         .stdin(Stdio::from(slave.try_clone().unwrap()))
         .stdout(Stdio::from(slave.try_clone().unwrap()))
         .stderr(Stdio::from(slave));
-    // SAFETY: `setsid`, `ioctl(TIOCSCTTY)` and `tcsetpgrp` are async-signal-safe.
-    unsafe {
-        cmd.pre_exec(|| {
-            let sid = libc::setsid();
-            if sid == -1
-                || libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY as libc::c_ulong, 0) == -1
-                || libc::tcsetpgrp(libc::STDIN_FILENO, sid) == -1
-            {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
+    attach_controlling_tty(&mut cmd);
     cmd.spawn().unwrap()
 }
 

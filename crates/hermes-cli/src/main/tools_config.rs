@@ -26,57 +26,44 @@ async fn run_model(cli: Cli, provider_model: Option<String>) -> Result<(), Agent
             // List providers with merged models.dev-aware previews.
             let entries = provider_catalog_entries_for_config(&config).await;
             println!("\nAvailable providers:");
-            if entries.is_empty() {
-                println!("  openai       — OpenAI (gpt-5.5, gpt-5.5-pro, ...)");
-                println!("  anthropic    — Anthropic (claude-3-5-sonnet, claude-3-opus, ...)");
-                println!("  openrouter   — OpenRouter (multi-provider routing)");
-                println!("  stepfun      — Step Plan / StepFun (step-3.5-flash, ...)");
-            } else {
-                for entry in entries {
-                    let preview = entry.models.join(", ");
-                    let suffix = if entry.total_models > entry.models.len() {
-                        format!(" (+{} more)", entry.total_models - entry.models.len())
-                    } else {
-                        String::new()
-                    };
-                    let mut caps = Vec::new();
-                    if let Some(cap) = provider_capability_for(&entry.provider) {
-                        if cap.oauth_supported {
-                            caps.push("oauth");
-                        }
-                        if cap.models_dev_merged {
-                            caps.push("models.dev");
-                        }
-                        if cap.managed_tools_supported {
-                            caps.push("managed-tools");
-                        }
+            for entry in entries {
+                let preview = entry.models.join(", ");
+                let suffix = if entry.total_models > entry.models.len() {
+                    format!(" (+{} more)", entry.total_models - entry.models.len())
+                } else {
+                    String::new()
+                };
+                let mut caps = Vec::new();
+                if let Some(cap) = provider_capability_for(&entry.provider) {
+                    if cap.oauth_supported {
+                        caps.push("oauth");
                     }
-                    if let Some(cache_status) = cached_provider_catalog_status(&entry.provider) {
-                        if cache_status.verified {
-                            if let Some(age) = cache_status.age_secs {
-                                caps.push(if age < 60 {
-                                    "signed-cache:fresh"
-                                } else {
-                                    "signed-cache"
-                                });
-                            } else {
-                                caps.push("signed-cache");
-                            }
-                        } else {
-                            caps.push("cache-unverified");
-                        }
+                    if cap.models_dev_merged {
+                        caps.push("models.dev");
                     }
-                    let cap_suffix = if caps.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" [{}]", caps.join(", "))
-                    };
-                    let description = provider_picker_description(&entry.provider);
-                    println!(
-                        "  {:<18} - {} - {}{}{}",
-                        entry.provider, description, preview, suffix, cap_suffix
-                    );
+                    if cap.managed_tools_supported {
+                        caps.push("managed-tools");
+                    }
                 }
+                if let Some(cache_status) = cached_provider_catalog_status(&entry.provider) {
+                    caps.push(if !cache_status.verified {
+                        "cache-unverified"
+                    } else if cache_status.age_secs.is_some_and(|age| age < 60) {
+                        "signed-cache:fresh"
+                    } else {
+                        "signed-cache"
+                    });
+                }
+                let cap_suffix = if caps.is_empty() {
+                    String::new()
+                } else {
+                    format!(" [{}]", caps.join(", "))
+                };
+                let description = provider_picker_description(&entry.provider);
+                println!(
+                    "  {:<18} - {} - {}{}{}",
+                    entry.provider, description, preview, suffix, cap_suffix
+                );
             }
             println!("\nUsage: hermes model <provider>:<model>");
         }
@@ -159,20 +146,16 @@ async fn run_tools(
                 return Ok(());
             }
 
-            if tools.is_empty() {
-                println!("No tools registered (tools are loaded at runtime).");
-            } else {
-                println!("Registered tools ({}):", tools.len());
-                for tool in &tools {
-                    let state = if disabled.iter().any(|t| t == &tool.name) {
-                        "disabled"
-                    } else {
-                        "enabled"
-                    };
-                    println!("  • {} [{}] — {}", tool.name, state, tool.description);
-                }
-                println!("\nScope: {}", platform.as_deref().unwrap_or("cli"));
+            println!("Registered tools ({}):", tools.len());
+            for tool in &tools {
+                let state = if disabled.iter().any(|t| t == &tool.name) {
+                    "disabled"
+                } else {
+                    "enabled"
+                };
+                println!("  • {} [{}] — {}", tool.name, state, tool.description);
             }
+            println!("\nScope: {}", platform.as_deref().unwrap_or("cli"));
         }
         Some("enable") => {
             let tool_name = name.ok_or_else(|| {
@@ -383,10 +366,6 @@ async fn run_tools_setup_wizard(cli: &Cli) -> Result<(), AgentError> {
         Arc::new(SkillManager::new(skill_store));
     hermes_tools::register_builtin_tools(&registry, terminal_backend, skill_provider);
     let mut tools = registry.list_tools();
-    if tools.is_empty() {
-        println!("No tools registered (tools are loaded at runtime).");
-        return Ok(());
-    }
     tools.sort_by(|a, b| a.name.cmp(&b.name));
 
     let cfg_path = hermes_state_root(cli).join("config.yaml");

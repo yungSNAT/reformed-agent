@@ -75,16 +75,6 @@ pub struct WebsiteAccessBlock {
     pub rule: String,
 }
 
-impl WebsiteAccessBlock {
-    pub fn to_json(&self) -> Value {
-        json!({
-            "url": self.url,
-            "host": self.host,
-            "rule": self.rule,
-        })
-    }
-}
-
 pub fn load_website_blocklist(
     config_path: Option<&Path>,
 ) -> Result<WebsiteBlocklistPolicy, WebsitePolicyError> {

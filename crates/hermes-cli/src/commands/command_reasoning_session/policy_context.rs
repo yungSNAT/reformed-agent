@@ -381,51 +381,30 @@ async fn handle_auth_command(app: &mut App, args: &[&str]) -> Result<CommandResu
                 ),
             );
         }
-        "verify" => {
+        "verify" | "refresh" | "force" => {
+            let force = action != "verify";
             let provider = app.current_runtime_provider();
             if let Some((ok, detail)) = oauth_runtime_gate_for_provider(&provider) {
                 if !ok {
                     emit_command_output(
                         app,
                         format!(
-                            "Auth verify blocked by OAuth runtime gate for `{}`.\n{}\nUpgrade runtime and retry.",
-                            provider, detail
+                            "Auth {} blocked by OAuth runtime gate for `{}`.\n{}\nUpgrade runtime and retry.",
+                            if force { "refresh" } else { "verify" },
+                            provider,
+                            detail
                         ),
                     );
                     return Ok(CommandResult::Handled);
                 }
             }
-            let summary = app.verify_runtime_auth(false).await?;
-            emit_command_output(
-                app,
-                format!(
-                    "{}\nnext: if provider rejects again, run `/auth refresh` then retry.",
-                    summary
-                ),
-            );
-        }
-        "refresh" | "force" => {
-            let provider = app.current_runtime_provider();
-            if let Some((ok, detail)) = oauth_runtime_gate_for_provider(&provider) {
-                if !ok {
-                    emit_command_output(
-                        app,
-                        format!(
-                            "Auth refresh blocked by OAuth runtime gate for `{}`.\n{}\nUpgrade runtime and retry.",
-                            provider, detail
-                        ),
-                    );
-                    return Ok(CommandResult::Handled);
-                }
-            }
-            let summary = app.verify_runtime_auth(true).await?;
-            emit_command_output(
-                app,
-                format!(
-                    "{}\nforced refresh complete; retry your request now.",
-                    summary
-                ),
-            );
+            let summary = app.verify_runtime_auth(force).await?;
+            let next = if force {
+                "forced refresh complete; retry your request now."
+            } else {
+                "next: if provider rejects again, run `/auth refresh` then retry."
+            };
+            emit_command_output(app, format!("{}\n{}", summary, next));
         }
         _ => emit_command_output(
             app,

@@ -143,7 +143,7 @@ impl DmManager {
         }
     }
 
-    fn user_matches_any(user_id: &str, set: &HashSet<String>) -> bool {
+    pub(crate) fn user_matches_any(user_id: &str, set: &HashSet<String>) -> bool {
         let candidate = user_id.trim();
         if candidate.is_empty() {
             return false;
@@ -463,11 +463,6 @@ impl DmManager {
             .insert(user_id.into());
     }
 
-    /// Remove a user from the admin users set.
-    pub fn remove_admin(&mut self, user_id: &str) {
-        self.admin_users.remove(user_id);
-    }
-
     /// Check if a user is authorized.
     pub fn is_authorized(&self, user_id: &str) -> bool {
         Self::user_matches_any(user_id, &self.authorized_users)
@@ -514,16 +509,6 @@ impl DmManager {
     /// Check if a user is an admin.
     pub fn is_admin(&self, user_id: &str) -> bool {
         Self::user_matches_any(user_id, &self.admin_users)
-    }
-
-    /// Get the number of authorized users.
-    pub fn authorized_user_count(&self) -> usize {
-        self.authorized_users.len()
-    }
-
-    /// Get the number of admin users.
-    pub fn admin_user_count(&self) -> usize {
-        self.admin_users.len()
     }
 
     /// Override unauthorized-DM behavior for a platform.

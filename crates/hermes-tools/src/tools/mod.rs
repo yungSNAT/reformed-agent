@@ -20,7 +20,6 @@ pub mod harness_cockpit;
 pub mod homeassistant;
 pub mod image_gen;
 pub mod integrations_snapshot;
-pub mod managed_tool_gateway;
 pub mod memory;
 pub mod messaging;
 pub mod mixture_of_agents;

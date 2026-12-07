@@ -526,6 +526,23 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn heuristic_summary_without_text_keeps_only_the_header() {
+        let engine = DefaultContextEngine::new();
+        let removed = [
+            json!({"role": "system", "content": "rules"}),
+            json!({"role": "user", "content": "   "}),
+            json!({"role": "assistant", "content": {"kind": "image"}}),
+            json!({"role": "tool", "content": [{"text": " "}]}),
+        ];
+        let summary = engine.heuristic_summary(&removed, 4, 20, 1);
+        assert_eq!(
+            summary,
+            "[Context compressed: 4 earlier messages (~20 tokens) summarized. 1 messages retained.]"
+        );
+        assert_eq!(DefaultContextEngine::truncate_sentence("", 10), "");
+    }
+
     #[tokio::test]
     async fn compression_caps_a_multibyte_summary_and_keeps_the_recent_turn() {
         let engine = DefaultContextEngine::new().with_keep_ratio(0.1);

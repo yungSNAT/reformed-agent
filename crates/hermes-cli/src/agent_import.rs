@@ -515,13 +515,7 @@ impl Importer<'_> {
         }
         // Checked with the reader the runtime uses, so a bad entry cannot
         // make it ignore every launch record.
-        let records_text = match serde_json::to_string_pretty(&records) {
-            Ok(text) => text,
-            Err(err) => {
-                self.record(Status::Error, "MCP servers", err.to_string());
-                return;
-            }
-        };
+        let records_text = format!("{records:#}");
         if let Err(err) = crate::mcp_config::parse_mcp_config_json(&records_text) {
             self.record(
                 Status::Error,

@@ -132,23 +132,15 @@ fn self_heal_reports_database_open_and_schema_errors() {
     let repair = actions
         .iter()
         .find(|action| {
-            action["detail"].as_str().is_some_and(|detail| {
-                detail.starts_with("repaired malformed sessions.db schema using ")
-                    || detail.starts_with("sessions.db schema repair failed: ")
-            })
+            action["detail"]
+                .as_str()
+                .is_some_and(|detail| detail.starts_with("sessions.db schema repair failed: "))
         })
-        .expect("malformed SQLite schema should produce a repair action");
+        .expect("malformed SQLite schema should produce a failed repair action");
     let detail = repair["detail"].as_str().unwrap();
-    if detail.starts_with("repaired ") {
-        assert_eq!(repair["status"], "fixed");
-        assert_eq!(repair["ok"], true);
-        assert!(detail.contains("(backup: "));
-        assert!(SessionPersistence::new(&root).db_health_error().is_none());
-    } else {
-        assert_eq!(repair["status"], "error");
-        assert_eq!(repair["ok"], false);
-        assert!(!detail.trim_end().ends_with("failed:"));
-    }
+    assert_eq!(repair["status"], "error");
+    assert_eq!(repair["ok"], false);
+    assert!(!detail.trim_end().ends_with("failed:"));
 }
 
 #[cfg(unix)]

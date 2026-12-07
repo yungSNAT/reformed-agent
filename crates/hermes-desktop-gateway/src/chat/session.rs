@@ -486,9 +486,7 @@ impl LiveSession {
             hub.between_turns = true;
             return Next::Wait;
         };
-        let Some(mut prompt) = hub.queue.pop_front() else {
-            unreachable!("the queue was not empty");
-        };
+        let mut prompt = hub.queue.pop_front().expect("the queue was not empty");
         hub.queue_bytes -= prompt.size();
         release(&self.budget.queue, prompt.size());
         hub.generation += 1;

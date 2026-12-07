@@ -1257,6 +1257,22 @@ fn claim_queued_background_job(
     Ok(Some(queued))
 }
 
+fn mark_background_job_failed(
+    queued: &serde_json::Map<String, serde_json::Value>,
+    status_path: &Path,
+    error: String,
+) {
+    let mut failed = queued.clone();
+    failed.insert("status".into(), serde_json::Value::String("failed".into()));
+    failed.insert(
+        "finished_at".into(),
+        serde_json::Value::String(hermes_core::time::now_rfc3339()),
+    );
+    failed.insert("error".into(), serde_json::Value::String(error));
+    failed.insert("pid".into(), serde_json::Value::Null);
+    let _ = write_json_map(status_path, &failed);
+}
+
 fn schedule_background_job_execution(status_path: PathBuf, log_path: PathBuf, task: String) {
     tokio::spawn(async move {
         let queued = match claim_queued_background_job(&status_path) {
@@ -1273,17 +1289,7 @@ fn schedule_background_job_execution(status_path: PathBuf, log_path: PathBuf, ta
         let exe = match std::env::current_exe() {
             Ok(p) => p,
             Err(e) => {
-                let mut failed = queued.clone();
-                failed.insert("status".into(), serde_json::Value::String("failed".into()));
-                failed.insert(
-                    "finished_at".into(),
-                    serde_json::Value::String(hermes_core::time::now_rfc3339()),
-                );
-                failed.insert(
-                    "error".into(),
-                    serde_json::Value::String(format!("current_exe: {}", e)),
-                );
-                let _ = write_json_map(&status_path, &failed);
+                mark_background_job_failed(&queued, &status_path, format!("current_exe: {}", e));
                 return;
             }
         };
@@ -1294,18 +1300,7 @@ fn schedule_background_job_execution(status_path: PathBuf, log_path: PathBuf, ta
         {
             Ok(child) => child,
             Err(e) => {
-                let mut failed = queued.clone();
-                failed.insert("status".into(), serde_json::Value::String("failed".into()));
-                failed.insert(
-                    "finished_at".into(),
-                    serde_json::Value::String(hermes_core::time::now_rfc3339()),
-                );
-                failed.insert(
-                    "error".into(),
-                    serde_json::Value::String(format!("spawn failed: {}", e)),
-                );
-                failed.insert("pid".into(), serde_json::Value::Null);
-                let _ = write_json_map(&status_path, &failed);
+                mark_background_job_failed(&queued, &status_path, format!("spawn failed: {}", e));
                 return;
             }
         };
@@ -1353,18 +1348,11 @@ fn schedule_background_job_execution(status_path: PathBuf, log_path: PathBuf, ta
                 let _ = write_json_map(&status_path, &done);
             }
             Err(e) => {
-                let mut failed = queued.clone();
-                failed.insert("status".into(), serde_json::Value::String("failed".into()));
-                failed.insert(
-                    "finished_at".into(),
-                    serde_json::Value::String(hermes_core::time::now_rfc3339()),
+                mark_background_job_failed(
+                    &queued,
+                    &status_path,
+                    format!("spawn/output failed: {}", e),
                 );
-                failed.insert(
-                    "error".into(),
-                    serde_json::Value::String(format!("spawn/output failed: {}", e)),
-                );
-                failed.insert("pid".into(), serde_json::Value::Null);
-                let _ = write_json_map(&status_path, &failed);
             }
         }
     });

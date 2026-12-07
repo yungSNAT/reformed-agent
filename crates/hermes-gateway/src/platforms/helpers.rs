@@ -70,6 +70,43 @@ fn find_last_sentence_break(text: &str) -> Option<usize> {
         .max()
 }
 
+/// Split a message into byte-limited chunks, preferring to break at newline
+/// boundaries and always cutting on a character boundary.
+#[cfg(any(feature = "telegram", feature = "slack"))]
+pub(crate) fn split_message(text: &str, max_len: usize) -> Vec<String> {
+    if text.len() <= max_len {
+        return vec![text.to_string()];
+    }
+
+    let mut chunks = Vec::new();
+    let mut start = 0;
+
+    while start < text.len() {
+        // Cut on a character boundary; a cut inside a multi-byte character
+        // panics. Take at least one character so a tiny limit still advances.
+        let mut end = text.floor_char_boundary((start + max_len).min(text.len()));
+        if end == start {
+            end = text.ceil_char_boundary(start + 1);
+        }
+
+        if end >= text.len() {
+            chunks.push(text[start..].to_string());
+            break;
+        }
+
+        // Try to break at a newline near the boundary.
+        let break_at = text[start..end]
+            .rfind('\n')
+            .map(|pos| start + pos + 1)
+            .unwrap_or(end);
+
+        chunks.push(text[start..break_at].to_string());
+        start = break_at;
+    }
+
+    chunks
+}
+
 /// Escape Markdown special characters.
 pub fn escape_markdown(text: &str) -> String {
     const SPECIAL_CHARS: &[char] = &[
@@ -402,6 +439,197 @@ pub fn media_category(ext: &str) -> &'static str {
         "mp4" | "webm" | "mov" | "avi" | "mkv" => "video",
         "mp3" | "ogg" | "oga" | "wav" | "flac" | "aac" | "m4a" => "audio",
         _ => "document",
+    }
+}
+
+/// The lowercase `image/*` type of a `Content-Type` value, without parameters.
+#[cfg(any(
+    feature = "wecom",
+    feature = "wecom-callback",
+    feature = "weixin",
+    feature = "feishu",
+    feature = "bluebubbles",
+    feature = "signal",
+    feature = "mattermost",
+    feature = "matrix"
+))]
+pub(crate) fn normalized_image_content_type(content_type: Option<&str>) -> Option<String> {
+    let normalized = content_type?
+        .split(';')
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_ascii_lowercase();
+    if normalized.starts_with("image/") {
+        Some(normalized)
+    } else {
+        None
+    }
+}
+
+#[cfg(any(
+    feature = "wecom",
+    feature = "wecom-callback",
+    feature = "weixin",
+    feature = "feishu",
+    feature = "bluebubbles",
+    feature = "signal",
+    feature = "mattermost",
+    feature = "matrix"
+))]
+pub(crate) fn image_extension_from_content_type(
+    content_type: Option<&str>,
+) -> Option<&'static str> {
+    let normalized = normalized_image_content_type(content_type)?;
+    match normalized.as_str() {
+        "image/jpeg" => Some("jpg"),
+        "image/png" => Some("png"),
+        "image/gif" => Some("gif"),
+        "image/webp" => Some("webp"),
+        "image/bmp" => Some("bmp"),
+        "image/tiff" => Some("tiff"),
+        "image/svg+xml" => Some("svg"),
+        "image/heic" => Some("heic"),
+        "image/heif" => Some("heif"),
+        "image/avif" => Some("avif"),
+        _ => None,
+    }
+}
+
+/// The last URL path segment, with an extension from `content_type` (or
+/// `png`) when it has none.
+#[cfg(any(
+    feature = "wecom",
+    feature = "wecom-callback",
+    feature = "weixin",
+    feature = "feishu",
+    feature = "bluebubbles",
+    feature = "signal",
+    feature = "mattermost",
+    feature = "matrix"
+))]
+pub(crate) fn remote_image_file_name(image_url: &str, content_type: Option<&str>) -> String {
+    let stripped = image_url
+        .split('#')
+        .next()
+        .unwrap_or(image_url)
+        .split('?')
+        .next()
+        .unwrap_or(image_url)
+        .trim_end_matches('/');
+    let base = stripped.rsplit('/').next().unwrap_or("").trim();
+    let mut file_name = if base.is_empty() {
+        "image".to_string()
+    } else {
+        base.to_string()
+    };
+
+    let has_extension = std::path::Path::new(&file_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some();
+    if !has_extension {
+        let ext = image_extension_from_content_type(content_type).unwrap_or("png");
+        file_name.push('.');
+        file_name.push_str(ext);
+    }
+    file_name
+}
+
+/// Text sent in place of an image that could not be delivered.
+#[cfg(any(
+    feature = "wecom",
+    feature = "wecom-callback",
+    feature = "weixin",
+    feature = "feishu",
+    feature = "bluebubbles",
+    feature = "signal",
+    feature = "mattermost",
+    feature = "matrix",
+    feature = "qqbot"
+))]
+pub(crate) fn image_fallback_text(image_url: &str, caption: Option<&str>) -> String {
+    match caption.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(c) => format!("{c}\n{image_url}"),
+        None => image_url.to_string(),
+    }
+}
+
+/// Downloads `image_url`, sends it through `adapter.send_file` from a
+/// temporary file named `<temp_prefix><uuid>.<ext>`, and falls back to a text
+/// message when the download or the send fails. `label` names the platform in
+/// log lines.
+#[cfg(any(
+    feature = "wecom",
+    feature = "wecom-callback",
+    feature = "weixin",
+    feature = "bluebubbles",
+    feature = "signal",
+    feature = "mattermost"
+))]
+pub(crate) async fn send_image_url_as_file<A: hermes_core::traits::PlatformAdapter + ?Sized>(
+    adapter: &A,
+    base: &BasePlatformAdapter,
+    chat_id: &str,
+    image_url: &str,
+    caption: Option<&str>,
+    temp_prefix: &str,
+    label: &str,
+) -> Result<(), hermes_core::errors::GatewayError> {
+    use hermes_core::traits::ParseMode;
+
+    let (bytes, content_type) = match download_media_url(base, image_url).await {
+        Ok(result) => result,
+        Err(err) => {
+            tracing::warn!(
+                image_url = %image_url,
+                error = %err,
+                "{label} image-url download failed; falling back to text"
+            );
+            let fallback = image_fallback_text(image_url, caption);
+            return adapter
+                .send_message(chat_id, &fallback, Some(ParseMode::Plain))
+                .await;
+        }
+    };
+
+    let file_name = remote_image_file_name(image_url, content_type.as_deref());
+    let ext = std::path::Path::new(&file_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default();
+    let temp_path =
+        std::env::temp_dir().join(format!("{temp_prefix}{}.{ext}", uuid::Uuid::new_v4()));
+    tokio::fs::write(&temp_path, &bytes).await.map_err(|e| {
+        hermes_core::errors::GatewayError::SendFailed(format!(
+            "Failed to write temp image file: {e}"
+        ))
+    })?;
+
+    let send_result = adapter
+        .send_file(chat_id, &temp_path.to_string_lossy(), caption)
+        .await;
+    if let Err(err) = tokio::fs::remove_file(&temp_path).await {
+        tracing::warn!(
+            path = %temp_path.display(),
+            error = %err,
+            "Failed to remove temporary {label} image file"
+        );
+    }
+
+    match send_result {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            tracing::warn!(
+                image_url = %image_url,
+                error = %err,
+                "{label} image upload failed; falling back to text"
+            );
+            let fallback = image_fallback_text(image_url, caption);
+            adapter
+                .send_message(chat_id, &fallback, Some(ParseMode::Plain))
+                .await
+        }
     }
 }
 

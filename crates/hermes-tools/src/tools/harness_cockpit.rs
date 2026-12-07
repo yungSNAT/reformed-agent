@@ -73,8 +73,7 @@ impl ToolHandler for HarnessCockpitHandler {
         let payload = harness_cockpit_action_snapshot(&action, repo_root.as_deref())
             .map_err(ToolError::InvalidParams)?;
 
-        serde_json::to_string_pretty(&payload)
-            .map_err(|err| ToolError::ExecutionFailed(format!("render cockpit: {err}")))
+        Ok(format!("{payload:#}"))
     }
 
     fn schema(&self) -> ToolSchema {

@@ -51,6 +51,12 @@ pub enum CronPersistenceError {
     Sqlite(String),
 }
 
+impl From<rusqlite::Error> for CronPersistenceError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Sqlite(e.to_string())
+    }
+}
+
 // ---------------------------------------------------------------------------
 // FileJobPersistence
 // ---------------------------------------------------------------------------
@@ -271,16 +277,14 @@ impl SqliteJobPersistence {
             std::fs::create_dir_all(parent).map_err(CronPersistenceError::Io)?;
         }
 
-        let conn = rusqlite::Connection::open(&self.db_path)
-            .map_err(|e| CronPersistenceError::Sqlite(e.to_string()))?;
+        let conn = rusqlite::Connection::open(&self.db_path)?;
 
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS cron_jobs (
                 id TEXT PRIMARY KEY,
                 data TEXT NOT NULL
             );",
-        )
-        .map_err(|e| CronPersistenceError::Sqlite(e.to_string()))?;
+        )?;
 
         Ok(conn)
     }
@@ -297,25 +301,20 @@ impl JobPersistence for SqliteJobPersistence {
     async fn save_jobs(&self, jobs: &[CronJob]) -> Result<(), CronPersistenceError> {
         let conn = self.open_connection()?;
 
-        let tx = conn
-            .unchecked_transaction()
-            .map_err(|e| CronPersistenceError::Sqlite(e.to_string()))?;
+        let tx = conn.unchecked_transaction()?;
 
         // Clear existing and re-insert all
-        tx.execute("DELETE FROM cron_jobs", [])
-            .map_err(|e| CronPersistenceError::Sqlite(e.to_string()))?;
+        tx.execute("DELETE FROM cron_jobs", [])?;
 
         for job in jobs {
             let data = serde_json::to_string(job)?;
             tx.execute(
                 "INSERT INTO cron_jobs (id, data) VALUES (?1, ?2)",
                 rusqlite::params![job.id, data],
-            )
-            .map_err(|e| CronPersistenceError::Sqlite(e.to_string()))?;
+            )?;
         }
 
-        tx.commit()
-            .map_err(|e| CronPersistenceError::Sqlite(e.to_string()))?;
+        tx.commit()?;
 
         Ok(())
     }
@@ -323,21 +322,12 @@ impl JobPersistence for SqliteJobPersistence {
     async fn load_jobs(&self) -> Result<Vec<CronJob>, CronPersistenceError> {
         let conn = self.open_connection()?;
 
-        let mut stmt = conn
-            .prepare("SELECT data FROM cron_jobs")
-            .map_err(|e| CronPersistenceError::Sqlite(e.to_string()))?;
+        let mut stmt = conn.prepare("SELECT data FROM cron_jobs")?;
 
-        let mut rows = stmt
-            .query([])
-            .map_err(|e| CronPersistenceError::Sqlite(e.to_string()))?;
+        let mut rows = stmt.query([])?;
         let mut jobs = Vec::new();
-        while let Some(row) = rows
-            .next()
-            .map_err(|e| CronPersistenceError::Sqlite(e.to_string()))?
-        {
-            let data: String = row
-                .get(0)
-                .map_err(|e| CronPersistenceError::Sqlite(e.to_string()))?;
+        while let Some(row) = rows.next()? {
+            let data: String = row.get(0)?;
             let job = serde_json::from_str::<CronJob>(&data).map_err(|e| {
                 CronPersistenceError::Corrupted(format!("failed to parse sqlite cron job row: {e}"))
             })?;
@@ -354,8 +344,7 @@ impl JobPersistence for SqliteJobPersistence {
         conn.execute(
             "INSERT OR REPLACE INTO cron_jobs (id, data) VALUES (?1, ?2)",
             rusqlite::params![job.id, data],
-        )
-        .map_err(|e| CronPersistenceError::Sqlite(e.to_string()))?;
+        )?;
 
         Ok(())
     }
@@ -363,8 +352,7 @@ impl JobPersistence for SqliteJobPersistence {
     async fn delete_job(&self, id: &str) -> Result<(), CronPersistenceError> {
         let conn = self.open_connection()?;
 
-        conn.execute("DELETE FROM cron_jobs WHERE id = ?1", rusqlite::params![id])
-            .map_err(|e| CronPersistenceError::Sqlite(e.to_string()))?;
+        conn.execute("DELETE FROM cron_jobs WHERE id = ?1", rusqlite::params![id])?;
 
         Ok(())
     }

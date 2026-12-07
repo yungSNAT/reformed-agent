@@ -16,9 +16,8 @@ fn cdp_error_formatting_uses_a_generic_label_for_opaque_endpoints() {
         endpoint,
         ToolError::InvalidParams("No usable sandbox".into()),
     );
-    let ToolError::ExecutionFailed(message) = error else {
-        panic!("expected a CDP execution error");
-    };
+    assert!(matches!(error, ToolError::ExecutionFailed(_)), "{error:?}");
+    let message = tool_error_message(error);
     assert_eq!(
         message.lines().next(),
         Some("Browser CDP command 'Page.navigate' failed while contacting the configured CDP endpoint: No usable sandbox")
@@ -192,9 +191,8 @@ const FALLBACK_REASON: &str = "cloud session is unavailable";
 
 fn assert_blocked_secret<T: std::fmt::Debug>(result: Result<T, ToolError>) {
     let error = result.unwrap_err();
-    let ToolError::InvalidParams(message) = error else {
-        panic!("expected secret query validation to reject the URL: {error:?}");
-    };
+    assert!(matches!(error, ToolError::InvalidParams(_)), "{error:?}");
+    let message = tool_error_message(error);
     assert!(message.contains("'api_key'"), "{message}");
     assert!(!message.contains("fixture-only-value"), "{message}");
 }

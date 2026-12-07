@@ -333,9 +333,10 @@ impl SlackAdapter {
             .filter(|value| !value.is_empty())
             .unwrap_or("this workspace")
             .to_string();
-        let Ok(mut warned) = self.group_dm_scope_warned.lock() else {
-            return false;
-        };
+        let mut warned = self
+            .group_dm_scope_warned
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if !warned.insert(team_key.clone()) {
             return false;
         }
@@ -363,9 +364,10 @@ impl SlackAdapter {
             .filter(|value| !value.is_empty())
             .unwrap_or("this workspace")
             .to_string();
-        let Ok(mut warned) = self.user_token_warned.lock() else {
-            return false;
-        };
+        let mut warned = self
+            .user_token_warned
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if !warned.insert(team_key.clone()) {
             return false;
         }

@@ -10,7 +10,7 @@ use jiff::Timestamp;
 use regex::Regex;
 
 use crate::py::{self, Py};
-use crate::report_io::resolve_argument;
+use crate::report_io::{ensure_parent, resolve_argument};
 
 pub(crate) fn resolve_repo_root(raw: &str) -> Result<PathBuf, String> {
     resolve_argument(&py::expanduser(raw)?)
@@ -47,9 +47,7 @@ pub(crate) fn write_json_pretty(path: &Path, value: &Py, sort_keys: bool) -> Res
 }
 
 pub(crate) fn write_text_creating_parents(path: &Path, content: &str) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    }
+    ensure_parent(path)?;
     fs::write(path, content).map_err(|e| format!("{}: {e}", path.display()))
 }
 
@@ -477,6 +475,35 @@ pub(crate) fn py_float(value: Option<&Py>, default: f64) -> f64 {
         Some(Py::Str(s)) => py::strip(s).parse::<f64>().unwrap_or(default),
         _ => default,
     }
+}
+
+/// Runs test `test` of `module` (its `module_path!()`) again in a child of this test binary,
+/// with every `GIT_*` variable removed, Git's home and global config in `home`, and `env` added.
+#[cfg(test)]
+pub(crate) fn rerun_test_isolated(
+    module: &str,
+    test: &str,
+    home: &Path,
+    env: &[(&str, &std::ffi::OsStr)],
+) -> std::process::Output {
+    let (_, module) = module.split_once("::").unwrap();
+    let name = format!("{module}::{test}");
+    let mut child = Command::new(std::env::current_exe().unwrap()); // nosemgrep: rust.lang.security.current-exe.current-exe
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("GIT_") {
+            child.env_remove(key);
+        }
+    }
+    child
+        .args(["--exact", &name, "--nocapture"])
+        .envs(env.iter().copied())
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("XDG_CONFIG_HOME", home)
+        .env("GIT_CONFIG_GLOBAL", home.join("gitconfig"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .expect("start isolated test")
 }
 
 #[cfg(test)]

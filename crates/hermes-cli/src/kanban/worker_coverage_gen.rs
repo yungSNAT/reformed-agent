@@ -3,13 +3,9 @@ use std::cell::RefCell;
 
 #[test]
 fn goal_loop_returns_blocked_by_worker_when_lane_blocked() {
-    let judged = RefCell::new(0u32);
     let callbacks = KanbanGoalLoopCallbacks {
         task_status: Box::new(|| KanbanLane::Blocked),
-        judge: Box::new(|_g: &str, _r: &str| {
-            *judged.borrow_mut() += 1;
-            KanbanGoalJudgment::Continue("x".to_string())
-        }),
+        judge: Box::new(|_g: &str, _r: &str| unreachable!("judge must not run")),
         run_turn: Box::new(|_p: &str| "resp".to_string()),
         block_task: Box::new(|_r: &str| {}),
     };
@@ -17,7 +13,6 @@ fn goal_loop_returns_blocked_by_worker_when_lane_blocked() {
     assert_eq!(result.outcome, KanbanGoalLoopOutcome::BlockedByWorker);
     assert_eq!(result.turns_used, 1);
     assert_eq!(result.reason, "worker blocked the task");
-    assert_eq!(*judged.borrow(), 0);
 }
 
 #[test]

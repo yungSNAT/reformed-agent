@@ -594,11 +594,11 @@ fn truncate_chars(input: &str, max_chars: usize) -> String {
 mod tests {
     use std::sync::{Arc, OnceLock};
 
-    use hermes_core::{AgentError, CommandOutput, Skill, SkillMeta, TerminalBackend};
     use tempfile::tempdir;
     use tokio::sync::Mutex;
 
     use super::*;
+    use crate::register_builtins::tests::{MockSkillProvider, MockTerminalBackend};
 
     async fn env_lock() -> tokio::sync::MutexGuard<'static, ()> {
         static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -640,94 +640,12 @@ mod tests {
         }
     }
 
-    #[derive(Default)]
-    struct NoopTerminalBackend;
-
-    #[async_trait]
-    impl TerminalBackend for NoopTerminalBackend {
-        async fn execute_command(
-            &self,
-            _command: &str,
-            _timeout: Option<u64>,
-            _workdir: Option<&str>,
-            _background: bool,
-            _pty: bool,
-        ) -> Result<CommandOutput, AgentError> {
-            Ok(CommandOutput {
-                exit_code: 0,
-                stdout: String::new(),
-                stderr: String::new(),
-            })
-        }
-
-        async fn read_file(
-            &self,
-            _path: &str,
-            _offset: Option<u64>,
-            _limit: Option<u64>,
-        ) -> Result<String, AgentError> {
-            Ok(String::new())
-        }
-
-        async fn write_file(&self, _path: &str, _content: &str) -> Result<(), AgentError> {
-            Ok(())
-        }
-
-        async fn file_exists(&self, _path: &str) -> Result<bool, AgentError> {
-            Ok(false)
-        }
-
-        async fn list_processes(&self) -> Result<Value, AgentError> {
-            Ok(json!([]))
-        }
-    }
-
-    struct NoopSkillProvider;
-
-    #[async_trait]
-    impl hermes_core::SkillProvider for NoopSkillProvider {
-        async fn create_skill(
-            &self,
-            name: &str,
-            content: &str,
-            category: Option<&str>,
-        ) -> Result<Skill, AgentError> {
-            Ok(Skill {
-                name: name.into(),
-                content: content.into(),
-                category: category.map(String::from),
-                description: None,
-            })
-        }
-
-        async fn get_skill(&self, _name: &str) -> Result<Option<Skill>, AgentError> {
-            Ok(None)
-        }
-
-        async fn list_skills(&self) -> Result<Vec<SkillMeta>, AgentError> {
-            Ok(Vec::new())
-        }
-
-        async fn update_skill(&self, name: &str, content: &str) -> Result<Skill, AgentError> {
-            Ok(Skill {
-                name: name.into(),
-                content: content.into(),
-                category: None,
-                description: None,
-            })
-        }
-
-        async fn delete_skill(&self, _name: &str) -> Result<(), AgentError> {
-            Ok(())
-        }
-    }
-
     fn registry_with_tool() -> ToolRegistry {
         let registry = ToolRegistry::new();
         crate::register_builtins::register_builtin_tools(
             &registry,
-            Arc::new(NoopTerminalBackend),
-            Arc::new(NoopSkillProvider),
+            Arc::new(MockTerminalBackend),
+            Arc::new(MockSkillProvider),
         );
         registry
     }

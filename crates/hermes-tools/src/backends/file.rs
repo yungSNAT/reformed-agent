@@ -24,6 +24,7 @@ use hermes_core::ToolError;
 /// 5. Unicode normalized (smart punctuation aliases)
 /// 6. Block anchor (match first+last lines, similarity for middle)
 /// 7. Context-aware (every non-blank line at least 0.80 similar)
+#[derive(Default)]
 pub struct LocalPatchBackend;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -357,12 +358,6 @@ impl LocalPatchBackend {
     }
 }
 
-impl Default for LocalPatchBackend {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 #[async_trait]
 impl PatchBackend for LocalPatchBackend {
     async fn patch_file(
@@ -475,17 +470,12 @@ impl PatchBackend for LocalPatchBackend {
 // ---------------------------------------------------------------------------
 
 /// Real file search backend using regex for content and glob for filenames.
+#[derive(Default)]
 pub struct LocalSearchBackend;
 
 impl LocalSearchBackend {
     pub fn new() -> Self {
         Self
-    }
-}
-
-impl Default for LocalSearchBackend {
-    fn default() -> Self {
-        Self::new()
     }
 }
 

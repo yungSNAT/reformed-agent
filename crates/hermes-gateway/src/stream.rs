@@ -136,7 +136,7 @@ pub struct StreamHandle {
     pub last_edit_at: Option<jiff::Timestamp>,
 
     /// Whether edit operations are still supported for this stream.
-    #[serde(default = "default_true")]
+    #[serde(default = "crate::gateway::default_true")]
     pub edit_supported: bool,
 
     /// Whether the final response should be sent via fallback (new message)
@@ -174,10 +174,6 @@ pub struct StreamHandle {
     /// redundant edits when content hasn't changed.
     #[serde(default)]
     pub last_sent_text: String,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 fn default_max_flood_strikes() -> u8 {

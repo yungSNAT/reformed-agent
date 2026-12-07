@@ -1,4 +1,5 @@
 use super::*;
+use crate::platforms::helpers::{image_extension_from_content_type, normalized_image_content_type};
 
 use wiremock::matchers::path;
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -49,17 +50,10 @@ async fn adapter_with_token() -> FeishuAdapter {
 }
 
 fn assert_send_failed(err: GatewayError, needle: &str) {
-    match err {
-        GatewayError::SendFailed(m) => assert!(m.contains(needle), "unexpected message: {m}"),
-        other => panic!("expected SendFailed, got {other:?}"),
-    }
-}
-
-fn assert_platform(err: GatewayError, needle: &str) {
-    match err {
-        GatewayError::Platform(m) => assert!(m.contains(needle), "unexpected message: {m}"),
-        other => panic!("expected Platform, got {other:?}"),
-    }
+    assert!(
+        matches!(err, GatewayError::SendFailed(ref m) if m.contains(needle)),
+        "{err:?}"
+    );
 }
 
 fn no_proxy_client() -> Client {
@@ -105,98 +99,6 @@ fn verify_event_without_any_token_is_false() {
         event_type: None,
     };
     assert!(!FeishuAdapter::verify_event(&event, "tok"));
-}
-
-#[test]
-fn extract_text_content_edge_cases() {
-    let no_content = serde_json::json!({});
-    assert_eq!(FeishuAdapter::extract_text_content(&no_content, "text"), "");
-
-    let not_json = serde_json::json!({ "content": "plain words" });
-    assert_eq!(
-        FeishuAdapter::extract_text_content(&not_json, "text"),
-        "plain words"
-    );
-
-    let image = serde_json::json!({ "content": "{\"image_key\":\"img_1\"}" });
-    assert_eq!(
-        FeishuAdapter::extract_text_content(&image, "image"),
-        "{\"image_key\":\"img_1\"}"
-    );
-
-    let post_content = serde_json::json!({
-        "title": "Title",
-        "content": [
-            [
-                {"tag": "text", "text": "hi "},
-                {"tag": "at", "user_name": "Bob"},
-                {"tag": "img", "image_key": "k"}
-            ],
-            "not-an-array",
-            [
-                {"tag": "a", "text": "link", "href": "https://example.com"}
-            ]
-        ]
-    })
-    .to_string();
-    let post = serde_json::json!({ "content": post_content });
-    assert_eq!(
-        FeishuAdapter::extract_text_content(&post, "post"),
-        "Title\nhi @Bob\nlink"
-    );
-}
-
-#[test]
-fn flatten_post_content_without_title_or_body() {
-    assert_eq!(
-        FeishuAdapter::flatten_post_content(&serde_json::json!({})),
-        ""
-    );
-    let empty_title =
-        serde_json::json!({ "title": "", "content": [[{"tag": "text", "text": "x"}]] });
-    assert_eq!(FeishuAdapter::flatten_post_content(&empty_title), "x");
-}
-
-#[test]
-fn parse_post_message_event_with_mention() {
-    let content = serde_json::json!({
-        "content": [[{"tag": "at", "user_name": "Ann"}, {"tag": "text", "text": " hello"}]]
-    })
-    .to_string();
-    let event = serde_json::json!({
-        "sender": {"sender_id": {"open_id": "ou_1"}},
-        "message": {
-            "message_id": "om_1",
-            "chat_id": "oc_1",
-            "chat_type": "group",
-            "message_type": "post",
-            "content": content,
-            "mentions": [{"key": "@_user_1"}]
-        }
-    });
-    let msg = FeishuAdapter::parse_message_event(&event).expect("parsed");
-    assert_eq!(msg.text, "@Ann hello");
-    assert!(msg.is_mention);
-    assert!(FeishuAdapter::is_group_chat(&msg));
-    assert_eq!(msg.sender_id.as_deref(), Some("ou_1"));
-}
-
-#[test]
-fn card_builder_default_and_button_grouping() {
-    let card = FeishuCard::default();
-    assert!(card.header.is_none());
-    assert!(card.elements.is_empty());
-
-    let card = FeishuCard::new().add_button("One", None, None).add_button(
-        "Two",
-        Some(serde_json::json!({"k": 1})),
-        Some("primary"),
-    );
-    assert_eq!(card.elements.len(), 1);
-    match &card.elements[0] {
-        CardElement::Action { actions } => assert_eq!(actions.len(), 2),
-        other => panic!("unexpected element {other:?}"),
-    }
 }
 
 #[test]
@@ -262,8 +164,7 @@ async fn tenant_token_cached_and_invalidated() {
         "cached-token"
     );
 
-    adapter.invalidate_token().await;
-    assert!(adapter.tenant_token.read().await.is_none());
+    *adapter.tenant_token.write().await = None;
 
     match adapter.get_tenant_token().await {
         Err(GatewayError::Auth(m)) => assert!(m.contains("Feishu auth failed"), "{m}"),

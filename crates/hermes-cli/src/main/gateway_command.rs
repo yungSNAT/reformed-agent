@@ -297,257 +297,30 @@ async fn run_gateway(
                 hermes_tools::unbound_browser(),
             );
             let clarify_dispatcher = ClarifyDispatcher::new();
-            let tool_registry_for_msg = tool_registry.clone();
-            let tool_registry_for_stream = tool_registry.clone();
-            let terminal_for_msg = terminal_backend.clone();
-            let terminal_for_stream = terminal_backend;
-            let clarify_for_msg = clarify_dispatcher.clone();
-            let clarify_for_stream = clarify_dispatcher.clone();
-            let config_arc = Arc::new(config.clone());
-            let config_arc_stream = config_arc.clone();
-            let gateway_for_review = gateway.clone();
-            let gateway_for_review_stream = gateway.clone();
+            let turn_setup = Arc::new(GatewayTurnSetup {
+                config: config.clone(),
+                runtime_tools: tool_registry.clone(),
+                terminal_backend,
+                gateway: gateway.clone(),
+                clarify: clarify_dispatcher.clone(),
+            });
+            let turn_setup_stream = turn_setup.clone();
             gateway
                 .set_message_handler_with_context(Arc::new(move |messages, ctx| {
-                    let config = config_arc.clone();
-                    let runtime_tools = tool_registry_for_msg.clone();
-                    let terminal_backend = terminal_for_msg.clone();
-                    let gateway_for_review = gateway_for_review.clone();
-                    let clarify = clarify_for_msg.clone();
+                    let setup = turn_setup.clone();
                     Box::pin(async move {
-                        if let Some(pending) = clarify.take_next().await {
-                            let answer = messages
-                                .iter()
-                                .rev()
-                                .find_map(|m| {
-                                    (m.role == MessageRole::User)
-                                        .then(|| m.content.clone())
-                                        .flatten()
-                                })
-                                .unwrap_or_default();
-                            let _ = pending.respond(answer);
-                            return Ok(
-                                "Clarification received. Continuing task execution...".to_string()
-                            );
-                        }
-                        let tool_schemas = resolve_platform_tool_schemas(
-                            config.as_ref(),
-                            &ctx.platform,
-                            &runtime_tools,
-                        );
-                        let agent_tools = Arc::new(bridge_offered_tools_with(
-                            &runtime_tools,
-                            &tool_schemas,
-                            gateway_turn_tool_overrides(
-                                &terminal_backend,
-                                &gateway_for_review,
-                                &ctx,
-                            ),
-                        ));
-                        let effective_model = resolve_model_for_gateway(
-                            config.model.as_deref().unwrap_or("gpt-5.5"),
-                            &ctx,
-                        );
-                        let tool_defs = tool_definition_summary(&tool_schemas);
-                        gateway_for_review
-                            .emit_hook_event(
-                                "agent:tool_definitions",
-                                serde_json::json!({
-                                    "platform": ctx.platform,
-                                    "chat_id": ctx.chat_id,
-                                    "user_id": ctx.user_id,
-                                    "session_id": ctx.session_key,
-                                    "streaming": false,
-                                    "tools": tool_defs
-                                }),
-                            )
-                            .await;
-                        let background_review_callback =
-                            gateway_memory_notifications_enabled(config.as_ref())
-                                .then_some(gateway_for_review.post_delivery_notify_callback(&ctx));
-                        let gateway_for_status = gateway_for_review.clone();
-                        let gateway_for_status_hook = gateway_for_review.clone();
-                        let platform_for_status = ctx.platform.clone();
-                        let chat_for_status = ctx.chat_id.clone();
-                        let platform_for_status_hook = ctx.platform.clone();
-                        let user_for_status_hook = ctx.user_id.clone();
-                        let session_for_status_hook = ctx.session_key.clone();
-                        let status_cb = Arc::new(move |event_type: &str, message: &str| {
-                            if message.trim().is_empty() {
-                                return;
-                            }
-                            let gw = gateway_for_status.clone();
-                            let platform = platform_for_status.clone();
-                            let chat_id = chat_for_status.clone();
-                            let status_key = event_type.to_string();
-                            let msg = message.to_string();
-                            tokio::spawn(async move {
-                                let _ = gw
-                                    .send_or_update_status(
-                                        &platform,
-                                        &chat_id,
-                                        &status_key,
-                                        &msg,
-                                        None,
-                                    )
-                                    .await;
-                            });
-                            let gw_hook = gateway_for_status_hook.clone();
-                            let platform = platform_for_status_hook.clone();
-                            let user_id = user_for_status_hook.clone();
-                            let session_id = session_for_status_hook.clone();
-                            let event_type = event_type.to_string();
-                            let message = message.to_string();
-                            tokio::spawn(async move {
-                                gw_hook
-                                    .emit_hook_event(
-                                        "agent:status",
-                                        serde_json::json!({
-                                            "platform": platform,
-                                            "user_id": user_id,
-                                            "session_id": session_id,
-                                            "event_type": event_type,
-                                            "message": message
-                                        }),
-                                    )
-                                    .await;
-                            });
-                        });
-                        let tool_events = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
-                        let tool_events_for_start = tool_events.clone();
-                        let tool_progress_mode = resolve_gateway_tool_progress_mode(
-                            config.as_ref(),
-                            &ctx.platform,
-                            ctx.tool_progress.as_deref(),
-                        );
-                        let friendly_tool_labels =
-                            config.display.friendly_tool_labels_enabled();
-                        let tool_progress_seen = Arc::new(Mutex::new(HashSet::<String>::new()));
-                        let gateway_for_tool_progress = gateway_for_review.clone();
-                        let platform_for_tool_progress = ctx.platform.clone();
-                        let chat_for_tool_progress = ctx.chat_id.clone();
-                        let on_tool_start: ToolStartCallback =
-                            Box::new(move |name: &str, args: &serde_json::Value| {
-                                let preview =
-                                    build_tool_label_from_value(name, args, 60, friendly_tool_labels)
-                                        .unwrap_or_default();
-                                let mut event = serde_json::json!({
-                                    "phase": "start",
-                                    "name": name,
-                                    "emoji": tool_emoji(name)
-                                });
-                                if !preview.is_empty() {
-                                    event["preview"] = serde_json::json!(preview);
-                                }
-                                if let Ok(mut guard) = tool_events_for_start.lock() {
-                                    guard.push(event);
-                                }
-                                if should_emit_gateway_tool_progress(
-                                    &tool_progress_mode,
-                                    name,
-                                    &tool_progress_seen,
-                                ) {
-                                    if let Some(message) =
-                                        build_gateway_tool_progress_message_with_labels(
-                                        &platform_for_tool_progress,
-                                        name,
-                                        args,
-                                        &tool_progress_mode,
-                                        60,
-                                        friendly_tool_labels,
-                                    ) {
-                                        let gw = gateway_for_tool_progress.clone();
-                                        let platform = platform_for_tool_progress.clone();
-                                        let chat_id = chat_for_tool_progress.clone();
-                                        let parse_mode =
-                                            gateway_tool_progress_parse_mode(&platform, &message);
-                                        tokio::spawn(async move {
-                                            let _ = gw
-                                                .send_non_conversational_message(
-                                                    &platform, &chat_id, &message, parse_mode,
-                                                )
-                                                .await;
-                                        });
-                                    }
-                                }
-                            });
-                        let tool_events_for_complete = tool_events.clone();
-                        let on_tool_complete: ToolCompleteCallback =
-                            Box::new(move |name: &str, result: &str| {
-                                if let Ok(mut guard) = tool_events_for_complete.lock() {
-                                    guard.push(serde_json::json!({
-                                        "phase": "complete",
-                                        "name": name,
-                                        "emoji": tool_emoji(name),
-                                        "result": truncate_hook_tool_result(result)
-                                    }));
-                                }
-                            });
-                        let tool_events_for_step = tool_events.clone();
-                        let gateway_for_step_hook = gateway_for_review.clone();
-                        let platform_for_step_hook = ctx.platform.clone();
-                        let user_for_step_hook = ctx.user_id.clone();
-                        let session_for_step_hook = ctx.session_key.clone();
-                        let on_step_complete: Box<dyn Fn(u32) + Send + Sync> =
-                            Box::new(move |iteration: u32| {
-                                let tools = if let Ok(mut guard) = tool_events_for_step.lock() {
-                                    std::mem::take(&mut *guard)
-                                } else {
-                                    Vec::new()
-                                };
-                                let tool_names: Vec<String> = tools
-                                    .iter()
-                                    .filter_map(|v| {
-                                        v.get("name")
-                                            .and_then(|n| n.as_str())
-                                            .map(|s| s.to_string())
-                                    })
-                                    .collect();
-                                let gw_hook = gateway_for_step_hook.clone();
-                                let platform = platform_for_step_hook.clone();
-                                let user_id = user_for_step_hook.clone();
-                                let session_id = session_for_step_hook.clone();
-                                tokio::spawn(async move {
-                                    gw_hook
-                                        .emit_hook_event(
-                                            "agent:step",
-                                            serde_json::json!({
-                                                "platform": platform,
-                                                "user_id": user_id,
-                                                "session_id": session_id,
-                                                "iteration": iteration,
-                                                "tool_names": tool_names,
-                                                "tools": tools
-                                            }),
-                                        )
-                                        .await;
-                                });
-                            });
-                        let callbacks = AgentCallbacks {
-                            background_review_callback,
-                            status_callback: Some(status_cb),
-                            on_tool_start: Some(on_tool_start),
-                            on_tool_complete: Some(on_tool_complete),
-                            on_step_complete: Some(on_step_complete),
-                            ..Default::default()
-                        };
-                        let agent =
-                            build_agent_for_gateway_context(config.as_ref(), &ctx, agent_tools)
-                                .with_callbacks(callbacks);
-                        if let Some(registration) = ctx.busy_control.clone() {
-                            let _ = registration
-                                .attach(Arc::new(GatewayAgentBusyControl::new(
-                                    agent.interrupt.clone(),
-                                )))
-                                .await;
-                        }
+                        let (agent, tool_schemas, effective_model) =
+                            match setup.agent(&messages, &ctx, false).await {
+                                ControlFlow::Continue(turn) => turn,
+                                ControlFlow::Break(reply) => return Ok(reply),
+                            };
                         let result = agent
                             .run(messages, Some(tool_schemas))
                             .await
                             .map_err(|e| hermes_gateway::GatewayError::Platform(e.to_string()))?;
                         ctx.add_session_spent_usd(result.session_cost_usd);
                         persist_gateway_result(
-                            ctx.home.as_deref().or(config.home_dir.as_deref()),
+                            ctx.home.as_deref().or(setup.config.home_dir.as_deref()),
                             &ctx.session_key,
                             &result,
                             &effective_model,
@@ -559,238 +332,13 @@ async fn run_gateway(
                 .await;
             gateway
                 .set_streaming_handler_with_context(Arc::new(move |messages, ctx, on_chunk| {
-                    let config = config_arc_stream.clone();
-                    let runtime_tools = tool_registry_for_stream.clone();
-                    let terminal_backend = terminal_for_stream.clone();
-                    let gateway_for_review = gateway_for_review_stream.clone();
-                    let clarify = clarify_for_stream.clone();
+                    let setup = turn_setup_stream.clone();
                     Box::pin(async move {
-                        if let Some(pending) = clarify.take_next().await {
-                            let answer = messages
-                                .iter()
-                                .rev()
-                                .find_map(|m| {
-                                    (m.role == MessageRole::User)
-                                        .then(|| m.content.clone())
-                                        .flatten()
-                                })
-                                .unwrap_or_default();
-                            let _ = pending.respond(answer);
-                            return Ok(
-                                "Clarification received. Continuing task execution...".to_string()
-                            );
-                        }
-                        let tool_schemas = resolve_platform_tool_schemas(
-                            config.as_ref(),
-                            &ctx.platform,
-                            &runtime_tools,
-                        );
-                        let agent_tools = Arc::new(bridge_offered_tools_with(
-                            &runtime_tools,
-                            &tool_schemas,
-                            gateway_turn_tool_overrides(
-                                &terminal_backend,
-                                &gateway_for_review,
-                                &ctx,
-                            ),
-                        ));
-                        let effective_model = resolve_model_for_gateway(
-                            config.model.as_deref().unwrap_or("gpt-5.5"),
-                            &ctx,
-                        );
-                        let tool_defs = tool_definition_summary(&tool_schemas);
-                        gateway_for_review
-                            .emit_hook_event(
-                                "agent:tool_definitions",
-                                serde_json::json!({
-                                    "platform": ctx.platform,
-                                    "chat_id": ctx.chat_id,
-                                    "user_id": ctx.user_id,
-                                    "session_id": ctx.session_key,
-                                    "streaming": true,
-                                    "tools": tool_defs
-                                }),
-                            )
-                            .await;
-                        let background_review_callback =
-                            gateway_memory_notifications_enabled(config.as_ref())
-                                .then_some(gateway_for_review.post_delivery_notify_callback(&ctx));
-                        let gateway_for_status = gateway_for_review.clone();
-                        let gateway_for_status_hook = gateway_for_review.clone();
-                        let platform_for_status = ctx.platform.clone();
-                        let chat_for_status = ctx.chat_id.clone();
-                        let platform_for_status_hook = ctx.platform.clone();
-                        let user_for_status_hook = ctx.user_id.clone();
-                        let session_for_status_hook = ctx.session_key.clone();
-                        let status_cb = Arc::new(move |event_type: &str, message: &str| {
-                            if message.trim().is_empty() {
-                                return;
-                            }
-                            let gw = gateway_for_status.clone();
-                            let platform = platform_for_status.clone();
-                            let chat_id = chat_for_status.clone();
-                            let status_key = event_type.to_string();
-                            let msg = message.to_string();
-                            tokio::spawn(async move {
-                                let _ = gw
-                                    .send_or_update_status(
-                                        &platform,
-                                        &chat_id,
-                                        &status_key,
-                                        &msg,
-                                        None,
-                                    )
-                                    .await;
-                            });
-                            let gw_hook = gateway_for_status_hook.clone();
-                            let platform = platform_for_status_hook.clone();
-                            let user_id = user_for_status_hook.clone();
-                            let session_id = session_for_status_hook.clone();
-                            let event_type = event_type.to_string();
-                            let message = message.to_string();
-                            tokio::spawn(async move {
-                                gw_hook
-                                    .emit_hook_event(
-                                        "agent:status",
-                                        serde_json::json!({
-                                            "platform": platform,
-                                            "user_id": user_id,
-                                            "session_id": session_id,
-                                            "event_type": event_type,
-                                            "message": message
-                                        }),
-                                    )
-                                    .await;
-                            });
-                        });
-                        let tool_events = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
-                        let tool_events_for_start = tool_events.clone();
-                        let tool_progress_mode = resolve_gateway_tool_progress_mode(
-                            config.as_ref(),
-                            &ctx.platform,
-                            ctx.tool_progress.as_deref(),
-                        );
-                        let friendly_tool_labels =
-                            config.display.friendly_tool_labels_enabled();
-                        let tool_progress_seen = Arc::new(Mutex::new(HashSet::<String>::new()));
-                        let gateway_for_tool_progress = gateway_for_review.clone();
-                        let platform_for_tool_progress = ctx.platform.clone();
-                        let chat_for_tool_progress = ctx.chat_id.clone();
-                        let on_tool_start: ToolStartCallback =
-                            Box::new(move |name: &str, args: &serde_json::Value| {
-                                let preview =
-                                    build_tool_label_from_value(name, args, 60, friendly_tool_labels)
-                                        .unwrap_or_default();
-                                let mut event = serde_json::json!({
-                                    "phase": "start",
-                                    "name": name,
-                                    "emoji": tool_emoji(name)
-                                });
-                                if !preview.is_empty() {
-                                    event["preview"] = serde_json::json!(preview);
-                                }
-                                if let Ok(mut guard) = tool_events_for_start.lock() {
-                                    guard.push(event);
-                                }
-                                if should_emit_gateway_tool_progress(
-                                    &tool_progress_mode,
-                                    name,
-                                    &tool_progress_seen,
-                                ) {
-                                    if let Some(message) =
-                                        build_gateway_tool_progress_message_with_labels(
-                                        &platform_for_tool_progress,
-                                        name,
-                                        args,
-                                        &tool_progress_mode,
-                                        60,
-                                        friendly_tool_labels,
-                                    ) {
-                                        let gw = gateway_for_tool_progress.clone();
-                                        let platform = platform_for_tool_progress.clone();
-                                        let chat_id = chat_for_tool_progress.clone();
-                                        let parse_mode =
-                                            gateway_tool_progress_parse_mode(&platform, &message);
-                                        tokio::spawn(async move {
-                                            let _ = gw
-                                                .send_non_conversational_message(
-                                                    &platform, &chat_id, &message, parse_mode,
-                                                )
-                                                .await;
-                                        });
-                                    }
-                                }
-                            });
-                        let tool_events_for_complete = tool_events.clone();
-                        let on_tool_complete: ToolCompleteCallback =
-                            Box::new(move |name: &str, result: &str| {
-                                if let Ok(mut guard) = tool_events_for_complete.lock() {
-                                    guard.push(serde_json::json!({
-                                        "phase": "complete",
-                                        "name": name,
-                                        "emoji": tool_emoji(name),
-                                        "result": truncate_hook_tool_result(result)
-                                    }));
-                                }
-                            });
-                        let tool_events_for_step = tool_events.clone();
-                        let gateway_for_step_hook = gateway_for_review.clone();
-                        let platform_for_step_hook = ctx.platform.clone();
-                        let user_for_step_hook = ctx.user_id.clone();
-                        let session_for_step_hook = ctx.session_key.clone();
-                        let on_step_complete: Box<dyn Fn(u32) + Send + Sync> =
-                            Box::new(move |iteration: u32| {
-                                let tools = if let Ok(mut guard) = tool_events_for_step.lock() {
-                                    std::mem::take(&mut *guard)
-                                } else {
-                                    Vec::new()
-                                };
-                                let tool_names: Vec<String> = tools
-                                    .iter()
-                                    .filter_map(|v| {
-                                        v.get("name")
-                                            .and_then(|n| n.as_str())
-                                            .map(|s| s.to_string())
-                                    })
-                                    .collect();
-                                let gw_hook = gateway_for_step_hook.clone();
-                                let platform = platform_for_step_hook.clone();
-                                let user_id = user_for_step_hook.clone();
-                                let session_id = session_for_step_hook.clone();
-                                tokio::spawn(async move {
-                                    gw_hook
-                                        .emit_hook_event(
-                                            "agent:step",
-                                            serde_json::json!({
-                                                "platform": platform,
-                                                "user_id": user_id,
-                                                "session_id": session_id,
-                                                "iteration": iteration,
-                                                "tool_names": tool_names,
-                                                "tools": tools
-                                            }),
-                                        )
-                                        .await;
-                                });
-                            });
-                        let callbacks = AgentCallbacks {
-                            background_review_callback,
-                            status_callback: Some(status_cb),
-                            on_tool_start: Some(on_tool_start),
-                            on_tool_complete: Some(on_tool_complete),
-                            on_step_complete: Some(on_step_complete),
-                            ..Default::default()
-                        };
-                        let agent =
-                            build_agent_for_gateway_context(config.as_ref(), &ctx, agent_tools)
-                                .with_callbacks(callbacks);
-                        if let Some(registration) = ctx.busy_control.clone() {
-                            let _ = registration
-                                .attach(Arc::new(GatewayAgentBusyControl::new(
-                                    agent.interrupt.clone(),
-                                )))
-                                .await;
-                        }
+                        let (agent, tool_schemas, effective_model) =
+                            match setup.agent(&messages, &ctx, true).await {
+                                ControlFlow::Continue(turn) => turn,
+                                ControlFlow::Break(reply) => return Ok(reply),
+                            };
                         let emit = on_chunk.clone();
                         let ui_state = Arc::new(Mutex::new((false, false))); // (muted, needs_break)
                         let ui_state_cb = ui_state.clone();
@@ -837,7 +385,7 @@ async fn run_gateway(
                             .map_err(|e| hermes_gateway::GatewayError::Platform(e.to_string()))?;
                         ctx.add_session_spent_usd(result.session_cost_usd);
                         persist_gateway_result(
-                            ctx.home.as_deref().or(config.home_dir.as_deref()),
+                            ctx.home.as_deref().or(setup.config.home_dir.as_deref()),
                             &ctx.session_key,
                             &result,
                             &effective_model,
@@ -1086,6 +634,231 @@ async fn run_gateway(
         }
     }
     Ok(())
+}
+
+/// What the gateway's message and streaming handlers share.
+struct GatewayTurnSetup {
+    config: GatewayConfig,
+    runtime_tools: Arc<ToolRegistry>,
+    terminal_backend: Arc<dyn hermes_core::TerminalBackend>,
+    gateway: Arc<Gateway>,
+    clarify: ClarifyDispatcher,
+}
+
+impl GatewayTurnSetup {
+    /// Builds one turn's agent with its offered tools and model, or breaks
+    /// with the reply when the turn answers a pending clarify question.
+    async fn agent(
+        &self,
+        messages: &[hermes_core::Message],
+        ctx: &GatewayRuntimeContext,
+        streaming: bool,
+    ) -> ControlFlow<String, (AgentLoop, Vec<hermes_core::ToolSchema>, String)> {
+        let Self {
+            config,
+            runtime_tools,
+            terminal_backend,
+            gateway: gateway_for_review,
+            clarify,
+        } = self;
+        if let Some(pending) = clarify.take_next().await {
+            let answer = messages
+                .iter()
+                .rev()
+                .find_map(|m| {
+                    (m.role == MessageRole::User)
+                        .then(|| m.content.clone())
+                        .flatten()
+                })
+                .unwrap_or_default();
+            let _ = pending.respond(answer);
+            return ControlFlow::Break(
+                "Clarification received. Continuing task execution...".to_string(),
+            );
+        }
+        let tool_schemas = resolve_platform_tool_schemas(config, &ctx.platform, runtime_tools);
+        let agent_tools = Arc::new(bridge_offered_tools_with(
+            runtime_tools,
+            &tool_schemas,
+            gateway_turn_tool_overrides(terminal_backend, gateway_for_review, ctx),
+        ));
+        let effective_model =
+            resolve_model_for_gateway(config.model.as_deref().unwrap_or("gpt-5.5"), ctx);
+        let tool_defs = tool_definition_summary(&tool_schemas);
+        gateway_for_review
+            .emit_hook_event(
+                "agent:tool_definitions",
+                serde_json::json!({
+                    "platform": ctx.platform,
+                    "chat_id": ctx.chat_id,
+                    "user_id": ctx.user_id,
+                    "session_id": ctx.session_key,
+                    "streaming": streaming,
+                    "tools": tool_defs
+                }),
+            )
+            .await;
+        let background_review_callback = gateway_memory_notifications_enabled(config)
+            .then_some(gateway_for_review.post_delivery_notify_callback(ctx));
+        let gateway_for_status = gateway_for_review.clone();
+        let gateway_for_status_hook = gateway_for_review.clone();
+        let platform_for_status = ctx.platform.clone();
+        let chat_for_status = ctx.chat_id.clone();
+        let platform_for_status_hook = ctx.platform.clone();
+        let user_for_status_hook = ctx.user_id.clone();
+        let session_for_status_hook = ctx.session_key.clone();
+        let status_cb = Arc::new(move |event_type: &str, message: &str| {
+            if message.trim().is_empty() {
+                return;
+            }
+            let gw = gateway_for_status.clone();
+            let platform = platform_for_status.clone();
+            let chat_id = chat_for_status.clone();
+            let status_key = event_type.to_string();
+            let msg = message.to_string();
+            tokio::spawn(async move {
+                let _ = gw
+                    .send_or_update_status(&platform, &chat_id, &status_key, &msg, None)
+                    .await;
+            });
+            let gw_hook = gateway_for_status_hook.clone();
+            let platform = platform_for_status_hook.clone();
+            let user_id = user_for_status_hook.clone();
+            let session_id = session_for_status_hook.clone();
+            let event_type = event_type.to_string();
+            let message = message.to_string();
+            tokio::spawn(async move {
+                gw_hook
+                    .emit_hook_event(
+                        "agent:status",
+                        serde_json::json!({
+                            "platform": platform,
+                            "user_id": user_id,
+                            "session_id": session_id,
+                            "event_type": event_type,
+                            "message": message
+                        }),
+                    )
+                    .await;
+            });
+        });
+        let tool_events = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+        let tool_events_for_start = tool_events.clone();
+        let tool_progress_mode =
+            resolve_gateway_tool_progress_mode(config, &ctx.platform, ctx.tool_progress.as_deref());
+        let friendly_tool_labels = config.display.friendly_tool_labels_enabled();
+        let tool_progress_seen = Arc::new(Mutex::new(HashSet::<String>::new()));
+        let gateway_for_tool_progress = gateway_for_review.clone();
+        let platform_for_tool_progress = ctx.platform.clone();
+        let chat_for_tool_progress = ctx.chat_id.clone();
+        let on_tool_start: ToolStartCallback =
+            Box::new(move |name: &str, args: &serde_json::Value| {
+                let preview = build_tool_label_from_value(name, args, 60, friendly_tool_labels)
+                    .unwrap_or_default();
+                let mut event = serde_json::json!({
+                    "phase": "start",
+                    "name": name,
+                    "emoji": tool_emoji(name)
+                });
+                if !preview.is_empty() {
+                    event["preview"] = serde_json::json!(preview);
+                }
+                if let Ok(mut guard) = tool_events_for_start.lock() {
+                    guard.push(event);
+                }
+                if should_emit_gateway_tool_progress(&tool_progress_mode, name, &tool_progress_seen)
+                {
+                    if let Some(message) = build_gateway_tool_progress_message_with_labels(
+                        &platform_for_tool_progress,
+                        name,
+                        args,
+                        &tool_progress_mode,
+                        60,
+                        friendly_tool_labels,
+                    ) {
+                        let gw = gateway_for_tool_progress.clone();
+                        let platform = platform_for_tool_progress.clone();
+                        let chat_id = chat_for_tool_progress.clone();
+                        let parse_mode = gateway_tool_progress_parse_mode(&platform, &message);
+                        tokio::spawn(async move {
+                            let _ = gw
+                                .send_non_conversational_message(
+                                    &platform, &chat_id, &message, parse_mode,
+                                )
+                                .await;
+                        });
+                    }
+                }
+            });
+        let tool_events_for_complete = tool_events.clone();
+        let on_tool_complete: ToolCompleteCallback = Box::new(move |name: &str, result: &str| {
+            if let Ok(mut guard) = tool_events_for_complete.lock() {
+                guard.push(serde_json::json!({
+                    "phase": "complete",
+                    "name": name,
+                    "emoji": tool_emoji(name),
+                    "result": truncate_hook_tool_result(result)
+                }));
+            }
+        });
+        let tool_events_for_step = tool_events.clone();
+        let gateway_for_step_hook = gateway_for_review.clone();
+        let platform_for_step_hook = ctx.platform.clone();
+        let user_for_step_hook = ctx.user_id.clone();
+        let session_for_step_hook = ctx.session_key.clone();
+        let on_step_complete: Box<dyn Fn(u32) + Send + Sync> = Box::new(move |iteration: u32| {
+            let tools = if let Ok(mut guard) = tool_events_for_step.lock() {
+                std::mem::take(&mut *guard)
+            } else {
+                Vec::new()
+            };
+            let tool_names: Vec<String> = tools
+                .iter()
+                .filter_map(|v| {
+                    v.get("name")
+                        .and_then(|n| n.as_str())
+                        .map(|s| s.to_string())
+                })
+                .collect();
+            let gw_hook = gateway_for_step_hook.clone();
+            let platform = platform_for_step_hook.clone();
+            let user_id = user_for_step_hook.clone();
+            let session_id = session_for_step_hook.clone();
+            tokio::spawn(async move {
+                gw_hook
+                    .emit_hook_event(
+                        "agent:step",
+                        serde_json::json!({
+                            "platform": platform,
+                            "user_id": user_id,
+                            "session_id": session_id,
+                            "iteration": iteration,
+                            "tool_names": tool_names,
+                            "tools": tools
+                        }),
+                    )
+                    .await;
+            });
+        });
+        let callbacks = AgentCallbacks {
+            background_review_callback,
+            status_callback: Some(status_cb),
+            on_tool_start: Some(on_tool_start),
+            on_tool_complete: Some(on_tool_complete),
+            on_step_complete: Some(on_step_complete),
+            ..Default::default()
+        };
+        let agent =
+            build_agent_for_gateway_context(config, ctx, agent_tools).with_callbacks(callbacks);
+        if let Some(registration) = ctx.busy_control.clone() {
+            let _ = registration
+                .attach(Arc::new(GatewayAgentBusyControl::new(
+                    agent.interrupt.clone(),
+                )))
+                .await;
+        }
+        ControlFlow::Continue((agent, tool_schemas, effective_model))
+    }
 }
 
 fn run_sessions_db_auto_maintenance(config: &GatewayConfig) {

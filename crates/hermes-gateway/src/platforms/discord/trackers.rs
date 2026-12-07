@@ -32,11 +32,6 @@ impl DiscordThreadParticipationTracker {
         tracker
     }
 
-    pub fn set_max_tracked(&mut self, max_tracked: usize) {
-        self.max_tracked = max_tracked.max(1);
-        self.enforce_capacity();
-    }
-
     pub fn contains(&self, thread_id: &str) -> bool {
         let thread_id = thread_id.trim();
         !thread_id.is_empty() && self.threads.iter().any(|existing| existing == thread_id)
@@ -53,10 +48,6 @@ impl DiscordThreadParticipationTracker {
         self.enforce_capacity();
         self.save()?;
         Ok(true)
-    }
-
-    pub fn len(&self) -> usize {
-        self.threads.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -98,10 +89,6 @@ impl DiscordThreadParticipationTracker {
         let values: Vec<&str> = self.threads.iter().map(String::as_str).collect();
         let body = serde_json::to_string(&values).expect("thread id list serializes");
         std::fs::write(&self.path, body)
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
     }
 }
 
@@ -203,10 +190,6 @@ impl DiscordNonConversationalMessageTracker {
         let values: Vec<&str> = self.ids.iter().map(String::as_str).collect();
         let body = serde_json::to_string(&values).expect("discord status id list serializes");
         std::fs::write(&self.path, body)
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
     }
 }
 

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use hermes_core::{
@@ -297,7 +297,7 @@ impl ToolHandler for ToolResultStorageHandler {
                 let value = params.get("value").and_then(|v| v.as_str()).unwrap_or("");
                 self.store
                     .lock()
-                    .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?
+                    .unwrap_or_else(PoisonError::into_inner)
                     .insert(key.to_string(), value.to_string());
                 Ok(json!({"status":"stored","key":key}).to_string())
             }
@@ -305,7 +305,7 @@ impl ToolHandler for ToolResultStorageHandler {
                 let value = self
                     .store
                     .lock()
-                    .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?
+                    .unwrap_or_else(PoisonError::into_inner)
                     .get(key)
                     .cloned();
                 Ok(json!({"key":key,"value":value}).to_string())

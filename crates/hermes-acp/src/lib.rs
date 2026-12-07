@@ -19,7 +19,7 @@ pub mod server;
 pub mod session;
 pub mod tools;
 
-pub use auth::{build_auth_methods, detect_provider, has_provider, TERMINAL_SETUP_AUTH_METHOD_ID};
+pub use auth::{detect_provider, TERMINAL_SETUP_AUTH_METHOD_ID};
 pub use events::{
     plan_entries_from_todo_result, AcpEvent, AcpEventKind, EventSink, ToolCallIdTracker,
 };

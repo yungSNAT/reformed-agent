@@ -2147,15 +2147,13 @@ int getpwnam_r(const char *name, struct passwd *pwd, char *buf, size_t buflen, s
             assert!(
                 workspace_git_with(spy.as_os_str(), repo, LazyFetchGuard::NoPromisorRemote)
                     .is_none(),
-                "expected refusal for {}",
-                repo.display()
+                "expected refusal for {repo:?}"
             );
             assert!(
                 !std::fs::read_to_string(&log)
                     .unwrap_or_default()
                     .contains("--includes"),
-                "git --includes ran on {}",
-                repo.display()
+                "git --includes ran on {repo:?}"
             );
         }
         #[cfg(not(unix))]
@@ -2163,8 +2161,7 @@ int getpwnam_r(const char *name, struct passwd *pwd, char *buf, size_t buflen, s
             let _ = tmp;
             assert!(
                 workspace_git(repo, LazyFetchGuard::NoPromisorRemote).is_none(),
-                "expected refusal for {}",
-                repo.display()
+                "expected refusal for {repo:?}"
             );
         }
     }

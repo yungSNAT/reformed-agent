@@ -115,8 +115,7 @@ impl ToolHandler for UltraAutonomyHandler {
                 )))
             }
         };
-        serde_json::to_string_pretty(&payload)
-            .map_err(|err| ToolError::ExecutionFailed(format!("render autonomy payload: {err}")))
+        Ok(format!("{payload:#}"))
     }
 
     fn schema(&self) -> ToolSchema {

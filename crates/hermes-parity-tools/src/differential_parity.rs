@@ -485,17 +485,12 @@ fn ahead_behind(
 ) -> Result<(i64, i64), String> {
     let range = format!("{local_ref}...{upstream_ref}");
     let res = run_git(repo_root, &["rev-list", "--left-right", "--count", &range])?;
-    if !res.ok {
-        return Ok((0, 0));
-    }
     let parts: Vec<&str> = res.stdout.split_whitespace().collect();
-    if parts.len() != 2 {
-        return Ok((0, 0));
-    }
-    match (parts[0].parse::<i64>(), parts[1].parse::<i64>()) {
-        (Ok(ahead), Ok(behind)) => Ok((ahead, behind)),
-        _ => Ok((0, 0)),
-    }
+    let counts = match parts.as_slice() {
+        [ahead, behind] if res.ok => ahead.parse().ok().zip(behind.parse().ok()),
+        _ => None,
+    };
+    Ok(counts.unwrap_or((0, 0)))
 }
 
 pub fn run(args: DifferentialParityArgs) -> Result<i32, String> {

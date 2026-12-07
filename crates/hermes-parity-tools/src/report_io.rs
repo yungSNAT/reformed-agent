@@ -52,6 +52,11 @@ fn follow_links(path: &Path, remaining_links: usize) -> Result<PathBuf, String> 
     Ok(resolved)
 }
 
+pub(crate) fn ensure_parent(path: &Path) -> Result<(), String> {
+    let parent = path.parent().unwrap_or(Path::new(""));
+    fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))
+}
+
 pub(crate) fn write_report(path: &Path, contents: String) -> Result<(), String> {
     let contents = if cfg!(windows) {
         contents.replace('\n', "\r\n")
@@ -71,9 +76,7 @@ pub(crate) fn write_reports(
     let out_json = resolve_argument(&py::join(root, out_json))?;
     let out_md = resolve_argument(&py::join(root, out_md))?;
     for path in [&out_json, &out_md] {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
-        }
+        ensure_parent(path)?;
     }
     write_report(&out_json, json)?;
     write_report(&out_md, markdown)?;
@@ -92,9 +95,7 @@ pub(crate) fn write_coverage_reports(
     let out_json = resolve_argument(&py::join(root, out_json))?;
     let out_md = resolve_argument(&py::join(root, out_md))?;
     for (path, contents) in [(&out_json, json), (&out_md, markdown)] {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
-        }
+        ensure_parent(path)?;
         write_report(path, contents)?;
     }
     println!("Wrote {}", py::path_str(&out_json));

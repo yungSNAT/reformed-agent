@@ -470,8 +470,7 @@ fn api_discovery_bodies_expose_capabilities_toolsets_and_headers() {
         .iter()
         .any(|tool| tool == "terminal"));
 
-    let response =
-        json_http_response(HTTP_OK, &serde_json::json!({"status": "ok"})).expect("json response");
+    let response = json_http_response(HTTP_OK, &serde_json::json!({"status": "ok"}));
     assert!(response.contains("Connection: close\r\n"));
     assert!(sse_http_header().contains("Connection: close\r\n"));
     assert!(response.contains("X-Content-Type-Options: nosniff\r\n"));

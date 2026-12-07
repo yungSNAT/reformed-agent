@@ -26,44 +26,27 @@ pub struct RedteamGateArgs {
     max_severity_allowed: String,
 }
 
-fn severity_rank(severity: &str) -> i32 {
-    match severity {
-        "none" => -1,
-        "info" => 0,
-        "low" => 1,
-        "medium" => 2,
-        "high" => 3,
-        "critical" => 4,
-        _ => i32::MIN,
-    }
+/// Severities from least to most severe.
+const SEVERITIES: [&str; 6] = ["none", "info", "low", "medium", "high", "critical"];
+
+fn severity_rank(severity: &str) -> Option<usize> {
+    SEVERITIES.iter().position(|s| *s == severity)
 }
 
 fn normalize_severity(raw: Option<&Py>) -> &'static str {
     let text = match raw {
-        Some(v) if crate::report_io::truth(v) => py::strip(&py::str_of(v)).to_lowercase(),
+        Some(v) if crate::report_io::truth(v) => py::str_of(v),
         _ => String::new(),
     };
-    match text.as_str() {
-        "none" => "none",
-        "info" => "info",
-        "low" => "low",
-        "medium" => "medium",
-        "high" => "high",
-        "critical" => "critical",
-        _ => "medium",
-    }
+    normalize_severity_str(&text)
 }
 
 fn normalize_severity_str(raw: &str) -> &'static str {
-    match py::strip(raw).to_lowercase().as_str() {
-        "none" => "none",
-        "info" => "info",
-        "low" => "low",
-        "medium" => "medium",
-        "high" => "high",
-        "critical" => "critical",
-        _ => "medium",
-    }
+    let text = py::strip(raw).to_lowercase();
+    SEVERITIES
+        .into_iter()
+        .find(|s| *s == text)
+        .unwrap_or("medium")
 }
 
 fn run_entry(entry: &Py, repo_root: &Path) -> Result<Py, String> {
@@ -72,24 +55,21 @@ fn run_entry(entry: &Py, repo_root: &Path) -> Result<Py, String> {
         .cloned()
         .unwrap_or_else(|| Py::from("unknown"));
     let cmd_list = match entry.get("cmd") {
-        Some(Py::List(items))
-            if !items.is_empty() && items.iter().all(|c| matches!(c, Py::Str(_))) =>
-        {
-            items
-                .iter()
-                .map(|c| match c {
-                    Py::Str(s) => s.clone(),
-                    _ => unreachable!(),
-                })
-                .collect::<Vec<_>>()
-        }
-        _ => {
-            return Ok(Py::dict([
-                ("id", entry_id),
-                ("ok", Py::from(false)),
-                ("error", Py::from("invalid command definition")),
-            ]));
-        }
+        Some(Py::List(items)) if !items.is_empty() => items
+            .iter()
+            .map(|c| match c {
+                Py::Str(s) => Some(s.clone()),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>(),
+        _ => None,
+    };
+    let Some(cmd_list) = cmd_list else {
+        return Ok(Py::dict([
+            ("id", entry_id),
+            ("ok", Py::from(false)),
+            ("error", Py::from("invalid command definition")),
+        ]));
     };
 
     let timeout_sec = py_int(entry.get("timeout_sec"), 180)?.max(30) as u64;
@@ -133,18 +113,14 @@ pub fn run(args: RedteamGateArgs) -> Result<i32, String> {
         py::join(&repo_root, &args.suite)
     };
 
-    let suite_raw = fs::read_to_string(&suite_path).map_err(|e| {
+    let suite_err = |e: &dyn std::fmt::Display| {
         format!(
             "failed to parse suite file {}: {e}",
             py::path_str(&suite_path)
         )
-    })?;
-    let suite = py::loads(&suite_raw).map_err(|e| {
-        format!(
-            "failed to parse suite file {}: {e}",
-            py::path_str(&suite_path)
-        )
-    })?;
+    };
+    let suite_raw = fs::read_to_string(&suite_path).map_err(|e| suite_err(&e))?;
+    let suite = py::loads(&suite_raw).map_err(|e| suite_err(&e))?;
 
     let commands = match suite.get("commands") {
         Some(Py::List(items)) if !items.is_empty() => items,

@@ -258,40 +258,6 @@ fn slack_message_is_addressed(
     slack_message_matches_mention_patterns(text, mention_patterns)
 }
 
-/// Split a message into chunks that fit within the given max length.
-fn split_message(text: &str, max_len: usize) -> Vec<String> {
-    if text.len() <= max_len {
-        return vec![text.to_string()];
-    }
-
-    let mut chunks = Vec::new();
-    let mut start = 0;
-
-    while start < text.len() {
-        // Cut on a character boundary; a cut inside a multi-byte character
-        // panics. Take at least one character so a tiny limit still advances.
-        let mut end = text.floor_char_boundary((start + max_len).min(text.len()));
-        if end == start {
-            end = text.ceil_char_boundary(start + 1);
-        }
-
-        if end >= text.len() {
-            chunks.push(text[start..].to_string());
-            break;
-        }
-
-        let break_at = text[start..end]
-            .rfind('\n')
-            .map(|pos| start + pos + 1)
-            .unwrap_or(end);
-
-        chunks.push(text[start..break_at].to_string());
-        start = break_at;
-    }
-
-    chunks
-}
-
 fn slack_image_url_blocks(image_url: &str, caption: Option<&str>) -> (serde_json::Value, String) {
     let caption = caption.map(str::trim).filter(|s| !s.is_empty());
     let mut blocks = Vec::new();

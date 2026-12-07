@@ -191,10 +191,6 @@ impl ToolHandler for RunbookControlHandler {
     }
 }
 
-pub fn runbooks() -> &'static [RuntimeRunbook] {
-    RUNBOOKS
-}
-
 pub fn find_runbook(name: &str) -> Option<&'static RuntimeRunbook> {
     let token = normalize_name(name);
     RUNBOOKS

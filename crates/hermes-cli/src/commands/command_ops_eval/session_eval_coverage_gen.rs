@@ -50,22 +50,16 @@ fn skills_tier_env_readers_match_environment() {
         return;
     }
 
-    let expected_tier = std::env::var("HERMES_SKILLS_EXECUTION_TIER")
-        .ok()
-        .as_deref()
-        .and_then(SkillsExecutionTier::parse)
-        .unwrap_or(SkillsExecutionTier::Balanced);
-    assert_eq!(skills_execution_tier(), expected_tier);
+    // The isolated child owns its environment, so it sets the inputs directly.
+    std::env::set_var("HERMES_SKILLS_EXECUTION_TIER", "open");
+    std::env::set_var("HERMES_SKILLS_TIER_BYPASS", " Yes ");
+    assert_eq!(skills_execution_tier(), SkillsExecutionTier::Open);
+    assert!(skills_tier_bypass_enabled());
 
-    let expected_bypass = std::env::var("HERMES_SKILLS_TIER_BYPASS")
-        .ok()
-        .is_some_and(|v| {
-            matches!(
-                v.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        });
-    assert_eq!(skills_tier_bypass_enabled(), expected_bypass);
+    std::env::remove_var("HERMES_SKILLS_EXECUTION_TIER");
+    std::env::set_var("HERMES_SKILLS_TIER_BYPASS", "no");
+    assert_eq!(skills_execution_tier(), SkillsExecutionTier::Balanced);
+    assert!(!skills_tier_bypass_enabled());
 }
 
 #[test]
@@ -318,13 +312,10 @@ fn eval_trend_gate_errors_on_unreadable_current() {
         Some(&out),
         EvalTrendGateOptions::default(),
     );
-    match result {
-        Err(AgentError::Config(msg)) => {
-            assert!(msg.contains("read eval report"));
-            assert!(msg.contains("current.json"));
-        }
-        other => panic!("unexpected result: {other:?}"),
-    }
+    assert!(
+        matches!(result, Err(AgentError::Config(ref m)) if m.contains("read eval report") && m.contains("current.json")),
+        "{result:?}"
+    );
     assert!(!out.exists());
 }
 
@@ -347,13 +338,10 @@ fn eval_trend_gate_errors_on_unreadable_baseline() {
         Some(&out),
         EvalTrendGateOptions::default(),
     );
-    match result {
-        Err(AgentError::Config(msg)) => {
-            assert!(msg.contains("read eval report"));
-            assert!(msg.contains("baseline.json"));
-        }
-        other => panic!("unexpected result: {other:?}"),
-    }
+    assert!(
+        matches!(result, Err(AgentError::Config(ref m)) if m.contains("read eval report") && m.contains("baseline.json")),
+        "{result:?}"
+    );
 }
 
 #[test]
@@ -367,25 +355,8 @@ fn tail_chars_truncates_long_input() {
     assert_eq!(tail_chars("ab", 5), "ab");
 }
 
-/// Re-runs one test of this module alone in a child test process with the isolation marker set,
-/// because these tests change process-wide state. Returns true in the parent (which then returns)
-/// once the child passed, and false inside the child, which runs the test body.
+/// Runs `test` of this module alone in a child test process; see
+/// [`crate::test_env_lock::run_isolated`].
 fn run_isolated(test: &str) -> bool {
-    if std::env::var_os("HERMES_COVERAGE_GEN_ISOLATED").is_some() {
-        return false;
-    }
-    let path = format!("{}::{test}", module_path!());
-    let name = path.split_once("::").map_or(path.as_str(), |(_, rest)| rest);
-    let out = std::process::Command::new(std::env::current_exe().expect("test binary")) // nosemgrep: rust.lang.security.current-exe.current-exe
-        .args([name, "--exact", "--test-threads=1", "--nocapture"])
-        .env("HERMES_COVERAGE_GEN_ISOLATED", "1")
-        .output()
-        .expect("run the isolated test");
-    assert!(
-        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-        "isolated test {name} failed:\n{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    true
+    crate::test_env_lock::run_isolated(module_path!(), test)
 }

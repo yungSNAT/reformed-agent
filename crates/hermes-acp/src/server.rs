@@ -5,7 +5,6 @@
 //! - Session state machine (create/resume/complete/cancel)
 //! - Message streaming support
 //! - Tool approval callback integration
-//! - MCP server config block generation
 //! - Progress events (thinking, tool_call, tool_result steps)
 
 use std::collections::HashMap;
@@ -58,16 +57,6 @@ impl AcpServer {
             session_manager,
             permission_store,
         }
-    }
-
-    /// Get a reference to the event sink.
-    pub fn event_sink(&self) -> &Arc<EventSink> {
-        &self.event_sink
-    }
-
-    /// Get a reference to the session manager.
-    pub fn session_manager(&self) -> &Arc<SessionManager> {
-        &self.session_manager
     }
 
     /// Get a reference to the permission store.
@@ -350,20 +339,6 @@ fn send_events(out: &UnboundedSender<String>, events: Vec<AcpEvent>) {
 async fn write_line(writer: &mut (impl AsyncWrite + Unpin), line: &str) -> std::io::Result<()> {
     writer.write_all(line.as_bytes()).await?;
     writer.write_all(b"\n").await
-}
-
-/// Generate an MCP server config block for embedding in an ACP session.
-///
-/// This creates a stdio-based MCP server entry that points to the hermes
-/// binary, suitable for inclusion in the ACP session's `mcp_servers` list.
-pub fn generate_mcp_server_config(hermes_binary: &str) -> serde_json::Value {
-    serde_json::json!({
-        "hermes": {
-            "command": hermes_binary,
-            "args": ["mcp", "serve"],
-            "env": {}
-        }
-    })
 }
 
 #[cfg(test)]

@@ -2,10 +2,9 @@
 //!
 //! Supports:
 //! - Tenant access token with automatic expiry-based refresh
-//! - Text, rich text (post), interactive card, image, audio, and file messages
-//! - Message editing, replying, and group chat metadata
-//! - Event subscription verification and incoming message parsing
-//! - Mention detection and stripping
+//! - Text, rich text (post), image, audio, and file messages
+//! - Message editing
+//! - Event subscription verification
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -14,7 +13,6 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use regex::Regex;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, RwLock};
@@ -24,7 +22,7 @@ use hermes_core::errors::GatewayError;
 use hermes_core::traits::{ParseMode, PlatformAdapter};
 
 use crate::adapter::{AdapterProxyConfig, BasePlatformAdapter};
-use crate::platforms::helpers::download_media_url;
+use crate::platforms::helpers::{download_media_url, image_fallback_text, remote_image_file_name};
 
 const FEISHU_API_BASE: &str = "https://open.feishu.cn/open-apis";
 
@@ -79,17 +77,6 @@ pub struct FeishuEventHeader {
     pub tenant_key: Option<String>,
 }
 
-#[derive(Debug, Clone)]
-pub struct IncomingFeishuMessage {
-    pub message_id: String,
-    pub chat_id: String,
-    pub chat_type: String,
-    pub sender_id: Option<String>,
-    pub text: String,
-    pub message_type: String,
-    pub is_mention: bool,
-}
-
 // ---------------------------------------------------------------------------
 // Rich text (post) types
 // ---------------------------------------------------------------------------
@@ -122,72 +109,6 @@ pub enum PostElement {
 }
 
 // ---------------------------------------------------------------------------
-// Interactive card types
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct FeishuCard {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub header: Option<CardHeader>,
-    pub elements: Vec<CardElement>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CardHeader {
-    pub title: TextContent,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub template: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TextContent {
-    pub tag: String,
-    pub content: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "tag")]
-pub enum CardElement {
-    #[serde(rename = "div")]
-    Div { text: TextContent },
-    #[serde(rename = "action")]
-    Action { actions: Vec<CardAction> },
-    #[serde(rename = "markdown")]
-    Markdown { content: String },
-    #[serde(rename = "hr")]
-    Hr {},
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "tag")]
-pub enum CardAction {
-    #[serde(rename = "button")]
-    Button {
-        text: TextContent,
-        #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
-        action_type: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        value: Option<serde_json::Value>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        url: Option<String>,
-    },
-}
-
-// ---------------------------------------------------------------------------
-// Chat info
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ChatInfo {
-    pub chat_id: String,
-    pub name: Option<String>,
-    pub description: Option<String>,
-    pub chat_type: Option<String>,
-    pub owner_id: Option<String>,
-    pub member_count: Option<u32>,
-}
-
-// ---------------------------------------------------------------------------
 // Token cache with expiry tracking
 // ---------------------------------------------------------------------------
 
@@ -209,14 +130,6 @@ impl CachedToken {
 
 fn bearer(token: &str) -> String {
     format!("Bearer {}", token)
-}
-
-/// Strip `@_user_xxx` mention patterns from text and collapse whitespace.
-fn strip_mentions(text: &str) -> String {
-    let re = Regex::new(r"@_user_\d+").expect("valid regex");
-    let cleaned = re.replace_all(text, " ");
-    let multi = Regex::new(r"[ \t]{2,}").expect("valid regex");
-    multi.replace_all(cleaned.as_ref(), " ").trim().to_string()
 }
 
 // ---------------------------------------------------------------------------
@@ -331,11 +244,6 @@ impl FeishuAdapter {
         Ok(token)
     }
 
-    /// Force-invalidate the cached token so the next call fetches a new one.
-    pub async fn invalidate_token(&self) {
-        *self.tenant_token.write().await = None;
-    }
-
     // -----------------------------------------------------------------------
     // Event verification
     // -----------------------------------------------------------------------
@@ -353,122 +261,6 @@ impl FeishuAdapter {
             Some(t) => t == verification_token,
             None => false,
         }
-    }
-
-    // -----------------------------------------------------------------------
-    // Message event parsing
-    // -----------------------------------------------------------------------
-
-    /// Parse a `im.message.receive_v1` event payload into an `IncomingFeishuMessage`.
-    pub fn parse_message_event(event: &serde_json::Value) -> Option<IncomingFeishuMessage> {
-        let message = event.get("message")?;
-        let message_id = message
-            .get("message_id")
-            .and_then(|v| v.as_str())?
-            .to_string();
-        let chat_id = message.get("chat_id").and_then(|v| v.as_str())?.to_string();
-        let chat_type = message
-            .get("chat_type")
-            .and_then(|v| v.as_str())
-            .unwrap_or("p2p")
-            .to_string();
-        let message_type = message
-            .get("message_type")
-            .and_then(|v| v.as_str())
-            .unwrap_or("text")
-            .to_string();
-
-        let sender_id = event
-            .get("sender")
-            .and_then(|s| s.get("sender_id"))
-            .and_then(|sid| sid.get("open_id"))
-            .and_then(|v| v.as_str())
-            .map(String::from);
-
-        let mentions = message.get("mentions").and_then(|v| v.as_array());
-        let is_mention = mentions.map(|arr| !arr.is_empty()).unwrap_or(false);
-
-        let raw_text = Self::extract_text_content(message, &message_type);
-        let text = strip_mentions(&raw_text);
-
-        Some(IncomingFeishuMessage {
-            message_id,
-            chat_id,
-            chat_type,
-            sender_id,
-            text,
-            message_type,
-            is_mention,
-        })
-    }
-
-    /// Extract text from the nested `content` JSON string within a message object.
-    fn extract_text_content(message: &serde_json::Value, msg_type: &str) -> String {
-        let content_str = match message.get("content").and_then(|v| v.as_str()) {
-            Some(s) => s,
-            None => return String::new(),
-        };
-
-        let content: serde_json::Value = match serde_json::from_str(content_str) {
-            Ok(v) => v,
-            Err(_) => return content_str.to_string(),
-        };
-
-        match msg_type {
-            "text" => content
-                .get("text")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
-            "post" => Self::flatten_post_content(&content),
-            _ => content_str.to_string(),
-        }
-    }
-
-    /// Flatten a post-type content structure into plain text.
-    fn flatten_post_content(content: &serde_json::Value) -> String {
-        let mut parts = Vec::new();
-
-        if let Some(title) = content.get("title").and_then(|v| v.as_str()) {
-            if !title.is_empty() {
-                parts.push(title.to_string());
-            }
-        }
-
-        let body = content.get("content").and_then(|v| v.as_array());
-
-        if let Some(lines) = body {
-            for line in lines {
-                if let Some(elements) = line.as_array() {
-                    let line_text: String = elements
-                        .iter()
-                        .filter_map(|el| {
-                            let tag = el.get("tag").and_then(|v| v.as_str())?;
-                            match tag {
-                                "text" => el.get("text").and_then(|v| v.as_str()).map(String::from),
-                                "a" => el.get("text").and_then(|v| v.as_str()).map(String::from),
-                                "at" => el
-                                    .get("user_name")
-                                    .and_then(|v| v.as_str())
-                                    .map(|n| format!("@{n}")),
-                                _ => None,
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                        .join("");
-                    if !line_text.is_empty() {
-                        parts.push(line_text);
-                    }
-                }
-            }
-        }
-
-        parts.join("\n")
-    }
-
-    /// Returns `true` when the chat type indicates a group conversation.
-    pub fn is_group_chat(msg: &IncomingFeishuMessage) -> bool {
-        msg.chat_type == "group"
     }
 
     // -----------------------------------------------------------------------
@@ -574,81 +366,6 @@ impl FeishuAdapter {
     }
 
     // -----------------------------------------------------------------------
-    // Interactive card message
-    // -----------------------------------------------------------------------
-
-    /// Send an interactive card message.
-    pub async fn send_card(
-        &self,
-        chat_id: &str,
-        card: &FeishuCard,
-    ) -> Result<String, GatewayError> {
-        let token = self.get_tenant_token().await?;
-        let url = format!("{}/im/v1/messages?receive_id_type=chat_id", self.api_base);
-
-        let card_json = serde_json::json!({
-            "config": { "wide_screen_mode": true },
-            "header": card.header,
-            "elements": card.elements,
-        });
-
-        let body = serde_json::json!({
-            "receive_id": chat_id,
-            "msg_type": "interactive",
-            "content": card_json.to_string()
-        });
-
-        let resp = self
-            .client
-            .post(&url)
-            .header("Authorization", bearer(&token))
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| GatewayError::SendFailed(format!("Feishu send_card failed: {e}")))?;
-
-        Self::check_api_response("send_card", resp).await
-    }
-
-    /// Update an existing interactive card message.
-    pub async fn update_card(
-        &self,
-        message_id: &str,
-        card: &FeishuCard,
-    ) -> Result<(), GatewayError> {
-        let token = self.get_tenant_token().await?;
-        let url = format!("{}/im/v1/messages/{}", self.api_base, message_id);
-
-        let card_json = serde_json::json!({
-            "config": { "wide_screen_mode": true },
-            "header": card.header,
-            "elements": card.elements,
-        });
-
-        let body = serde_json::json!({
-            "msg_type": "interactive",
-            "content": card_json.to_string()
-        });
-
-        let resp = self
-            .client
-            .patch(&url)
-            .header("Authorization", bearer(&token))
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| GatewayError::SendFailed(format!("Feishu update_card failed: {e}")))?;
-
-        if !resp.status().is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            return Err(GatewayError::SendFailed(format!(
-                "Feishu update_card error: {text}"
-            )));
-        }
-        Ok(())
-    }
-
-    // -----------------------------------------------------------------------
     // Image upload (separate from file upload)
     // -----------------------------------------------------------------------
 
@@ -672,7 +389,7 @@ impl FeishuAdapter {
         let part = reqwest::multipart::Part::bytes(image_bytes)
             .file_name(file_name.to_string())
             .mime_str(mime)
-            .map_err(|e| GatewayError::SendFailed(format!("MIME error: {e}")))?;
+            .expect("static MIME type");
 
         let form = reqwest::multipart::Form::new()
             .text("image_type", "message")
@@ -780,7 +497,7 @@ impl FeishuAdapter {
         let part = reqwest::multipart::Part::bytes(audio_bytes)
             .file_name(file_name.to_string())
             .mime_str("audio/ogg")
-            .map_err(|e| GatewayError::SendFailed(format!("MIME error: {e}")))?;
+            .expect("static MIME type");
 
         let mut form = reqwest::multipart::Form::new()
             .text("file_type", "opus")
@@ -838,243 +555,6 @@ impl FeishuAdapter {
     }
 
     // -----------------------------------------------------------------------
-    // Group chat info
-    // -----------------------------------------------------------------------
-
-    /// Retrieve chat metadata via `/im/v1/chats/{chat_id}`.
-    pub async fn get_chat_info(&self, chat_id: &str) -> Result<ChatInfo, GatewayError> {
-        let token = self.get_tenant_token().await?;
-        let url = format!("{}/im/v1/chats/{}", self.api_base, chat_id);
-
-        let resp = self
-            .client
-            .get(&url)
-            .header("Authorization", bearer(&token))
-            .send()
-            .await
-            .map_err(|e| GatewayError::Platform(format!("Feishu get_chat_info failed: {e}")))?;
-
-        if !resp.status().is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            return Err(GatewayError::Platform(format!(
-                "Feishu get_chat_info error: {text}"
-            )));
-        }
-
-        let result: serde_json::Value = resp.json().await.map_err(|e| {
-            GatewayError::Platform(format!("Feishu get_chat_info parse failed: {e}"))
-        })?;
-
-        let data = result.get("data").unwrap_or(&serde_json::Value::Null);
-
-        Ok(ChatInfo {
-            chat_id: chat_id.to_string(),
-            name: data.get("name").and_then(|v| v.as_str()).map(String::from),
-            description: data
-                .get("description")
-                .and_then(|v| v.as_str())
-                .map(String::from),
-            chat_type: data
-                .get("chat_mode")
-                .and_then(|v| v.as_str())
-                .map(String::from),
-            owner_id: data
-                .get("owner_id")
-                .and_then(|v| v.as_str())
-                .map(String::from),
-            member_count: data
-                .get("member_count")
-                .and_then(|v| v.as_u64())
-                .map(|n| n as u32),
-        })
-    }
-
-    // -----------------------------------------------------------------------
-    // Reply message
-    // -----------------------------------------------------------------------
-
-    /// Reply to a specific message. Uses the Feishu reply API endpoint
-    /// `POST /im/v1/messages/{message_id}/reply`.
-    pub async fn reply_message(
-        &self,
-        message_id: &str,
-        text: &str,
-    ) -> Result<String, GatewayError> {
-        let token = self.get_tenant_token().await?;
-        let url = format!("{}/im/v1/messages/{}/reply", self.api_base, message_id);
-
-        let body = serde_json::json!({
-            "msg_type": "text",
-            "content": serde_json::json!({ "text": text }).to_string()
-        });
-
-        let resp = self
-            .client
-            .post(&url)
-            .header("Authorization", bearer(&token))
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| GatewayError::SendFailed(format!("Feishu reply failed: {e}")))?;
-
-        Self::check_api_response("reply_message", resp).await
-    }
-
-    /// Reply to a specific message with a rich text (post) body.
-    pub async fn reply_post(
-        &self,
-        message_id: &str,
-        title: &str,
-        content: Vec<Vec<PostElement>>,
-    ) -> Result<String, GatewayError> {
-        let token = self.get_tenant_token().await?;
-        let url = format!("{}/im/v1/messages/{}/reply", self.api_base, message_id);
-
-        let content_json = serde_json::json!({
-            "zh_cn": {
-                "title": title,
-                "content": content
-            }
-        });
-
-        let body = serde_json::json!({
-            "msg_type": "post",
-            "content": content_json.to_string()
-        });
-
-        let resp = self
-            .client
-            .post(&url)
-            .header("Authorization", bearer(&token))
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| GatewayError::SendFailed(format!("Feishu reply_post failed: {e}")))?;
-
-        Self::check_api_response("reply_post", resp).await
-    }
-
-    /// Reply to a specific message with an interactive card.
-    pub async fn reply_card(
-        &self,
-        message_id: &str,
-        card: &FeishuCard,
-    ) -> Result<String, GatewayError> {
-        let token = self.get_tenant_token().await?;
-        let url = format!("{}/im/v1/messages/{}/reply", self.api_base, message_id);
-
-        let card_json = serde_json::json!({
-            "config": { "wide_screen_mode": true },
-            "header": card.header,
-            "elements": card.elements,
-        });
-
-        let body = serde_json::json!({
-            "msg_type": "interactive",
-            "content": card_json.to_string()
-        });
-
-        let resp = self
-            .client
-            .post(&url)
-            .header("Authorization", bearer(&token))
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| GatewayError::SendFailed(format!("Feishu reply_card failed: {e}")))?;
-
-        Self::check_api_response("reply_card", resp).await
-    }
-
-    // -----------------------------------------------------------------------
-    // Add reaction (emoji) to a message
-    // -----------------------------------------------------------------------
-
-    /// Add a reaction emoji to a message.
-    pub async fn add_reaction(
-        &self,
-        message_id: &str,
-        emoji_type: &str,
-    ) -> Result<(), GatewayError> {
-        let token = self.get_tenant_token().await?;
-        let url = format!("{}/im/v1/messages/{}/reactions", self.api_base, message_id);
-
-        let body = serde_json::json!({
-            "reaction_type": { "emoji_type": emoji_type }
-        });
-
-        let resp = self
-            .client
-            .post(&url)
-            .header("Authorization", bearer(&token))
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| GatewayError::SendFailed(format!("Feishu add_reaction failed: {e}")))?;
-
-        if !resp.status().is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            warn!("Feishu add_reaction error (non-fatal): {text}");
-        }
-        Ok(())
-    }
-
-    // -----------------------------------------------------------------------
-    // Delete message
-    // -----------------------------------------------------------------------
-
-    /// Delete a message by its ID.
-    pub async fn delete_message(&self, message_id: &str) -> Result<(), GatewayError> {
-        let token = self.get_tenant_token().await?;
-        let url = format!("{}/im/v1/messages/{}", self.api_base, message_id);
-
-        let resp = self
-            .client
-            .delete(&url)
-            .header("Authorization", bearer(&token))
-            .send()
-            .await
-            .map_err(|e| GatewayError::SendFailed(format!("Feishu delete_message failed: {e}")))?;
-
-        if !resp.status().is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            return Err(GatewayError::SendFailed(format!(
-                "Feishu delete_message error: {text}"
-            )));
-        }
-        Ok(())
-    }
-
-    // -----------------------------------------------------------------------
-    // Get message (read-back)
-    // -----------------------------------------------------------------------
-
-    /// Retrieve a message's details by ID.
-    pub async fn get_message(&self, message_id: &str) -> Result<serde_json::Value, GatewayError> {
-        let token = self.get_tenant_token().await?;
-        let url = format!("{}/im/v1/messages/{}", self.api_base, message_id);
-
-        let resp = self
-            .client
-            .get(&url)
-            .header("Authorization", bearer(&token))
-            .send()
-            .await
-            .map_err(|e| GatewayError::Platform(format!("Feishu get_message failed: {e}")))?;
-
-        if !resp.status().is_success() {
-            let text = resp.text().await.unwrap_or_default();
-            return Err(GatewayError::Platform(format!(
-                "Feishu get_message error: {text}"
-            )));
-        }
-
-        resp.json()
-            .await
-            .map_err(|e| GatewayError::Platform(format!("Feishu get_message parse failed: {e}")))
-    }
-
-    // -----------------------------------------------------------------------
     // Internal helpers
     // -----------------------------------------------------------------------
 
@@ -1115,83 +595,6 @@ impl FeishuAdapter {
 }
 
 // ---------------------------------------------------------------------------
-// Card builder helpers
-// ---------------------------------------------------------------------------
-
-impl FeishuCard {
-    pub fn new() -> Self {
-        Self {
-            header: None,
-            elements: Vec::new(),
-        }
-    }
-
-    pub fn with_header(mut self, title: &str, template: Option<&str>) -> Self {
-        self.header = Some(CardHeader {
-            title: TextContent {
-                tag: "plain_text".to_string(),
-                content: title.to_string(),
-            },
-            template: template.map(String::from),
-        });
-        self
-    }
-
-    pub fn add_markdown(mut self, content: &str) -> Self {
-        self.elements.push(CardElement::Markdown {
-            content: content.to_string(),
-        });
-        self
-    }
-
-    pub fn add_div(mut self, text: &str) -> Self {
-        self.elements.push(CardElement::Div {
-            text: TextContent {
-                tag: "plain_text".to_string(),
-                content: text.to_string(),
-            },
-        });
-        self
-    }
-
-    pub fn add_hr(mut self) -> Self {
-        self.elements.push(CardElement::Hr {});
-        self
-    }
-
-    pub fn add_button(
-        mut self,
-        label: &str,
-        value: Option<serde_json::Value>,
-        action_type: Option<&str>,
-    ) -> Self {
-        let action = CardAction::Button {
-            text: TextContent {
-                tag: "plain_text".to_string(),
-                content: label.to_string(),
-            },
-            action_type: action_type.map(String::from),
-            value,
-            url: None,
-        };
-        if let Some(CardElement::Action { ref mut actions }) = self.elements.last_mut() {
-            actions.push(action);
-        } else {
-            self.elements.push(CardElement::Action {
-                actions: vec![action],
-            });
-        }
-        self
-    }
-}
-
-impl Default for FeishuCard {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-// ---------------------------------------------------------------------------
 // Post element builder helpers
 // ---------------------------------------------------------------------------
 
@@ -1223,72 +626,6 @@ impl PostElement {
             width: None,
             height: None,
         }
-    }
-}
-
-fn normalized_image_content_type(content_type: Option<&str>) -> Option<String> {
-    let normalized = content_type?
-        .split(';')
-        .next()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?
-        .to_ascii_lowercase();
-    if normalized.starts_with("image/") {
-        Some(normalized)
-    } else {
-        None
-    }
-}
-
-fn image_extension_from_content_type(content_type: Option<&str>) -> Option<&'static str> {
-    let normalized = normalized_image_content_type(content_type)?;
-    match normalized.as_str() {
-        "image/jpeg" => Some("jpg"),
-        "image/png" => Some("png"),
-        "image/gif" => Some("gif"),
-        "image/webp" => Some("webp"),
-        "image/bmp" => Some("bmp"),
-        "image/tiff" => Some("tiff"),
-        "image/svg+xml" => Some("svg"),
-        "image/heic" => Some("heic"),
-        "image/heif" => Some("heif"),
-        "image/avif" => Some("avif"),
-        _ => None,
-    }
-}
-
-fn remote_image_file_name(image_url: &str, content_type: Option<&str>) -> String {
-    let stripped = image_url
-        .split('#')
-        .next()
-        .unwrap_or(image_url)
-        .split('?')
-        .next()
-        .unwrap_or(image_url)
-        .trim_end_matches('/');
-    let base = stripped.rsplit('/').next().unwrap_or("").trim();
-    let mut file_name = if base.is_empty() {
-        "image".to_string()
-    } else {
-        base.to_string()
-    };
-
-    let has_extension = std::path::Path::new(&file_name)
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some();
-    if !has_extension {
-        let ext = image_extension_from_content_type(content_type).unwrap_or("png");
-        file_name.push('.');
-        file_name.push_str(ext);
-    }
-    file_name
-}
-
-fn image_fallback_text(image_url: &str, caption: Option<&str>) -> String {
-    match caption.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(c) => format!("{c}\n{image_url}"),
-        None => image_url.to_string(),
     }
 }
 
@@ -1371,7 +708,7 @@ impl PlatformAdapter for FeishuAdapter {
                 let part = reqwest::multipart::Part::bytes(file_bytes)
                     .file_name(file_name.to_string())
                     .mime_str(mime)
-                    .map_err(|e| GatewayError::SendFailed(format!("MIME error: {e}")))?;
+                    .expect("static MIME type");
                 let form = reqwest::multipart::Form::new()
                     .text("file_type", file_type.to_string())
                     .text("file_name", file_name.to_string())

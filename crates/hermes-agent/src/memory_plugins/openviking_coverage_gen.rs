@@ -3,7 +3,6 @@ use crate::memory_manager::MemoryProviderPlugin;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -252,13 +251,8 @@ fn default_plugin_is_uninitialized() {
 #[test]
 fn spawn_session_writer_ignores_blank_session() {
     let plugin = OpenVikingMemoryPlugin::new();
-    let flag = Arc::new(AtomicBool::new(false));
-    let flag_clone = Arc::clone(&flag);
-    plugin.spawn_session_writer("  ".to_string(), move || {
-        flag_clone.store(true, Ordering::SeqCst);
-    });
+    plugin.spawn_session_writer("  ".to_string(), || unreachable!("blank session spawned"));
     assert!(plugin.inflight_writers.lock().unwrap().is_empty());
-    assert!(!flag.load(Ordering::SeqCst));
 }
 
 #[test]

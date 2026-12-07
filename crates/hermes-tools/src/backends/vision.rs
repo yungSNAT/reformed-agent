@@ -390,36 +390,6 @@ mod tests {
         assert!(!error.contains(key), "{error}");
     }
 
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    struct EnvGuard {
-        previous: Vec<(&'static str, Option<String>)>,
-    }
-
-    impl EnvGuard {
-        fn clear(keys: &[&'static str]) -> Self {
-            let previous = keys
-                .iter()
-                .map(|key| (*key, std::env::var(key).ok()))
-                .collect::<Vec<_>>();
-            for key in keys {
-                std::env::remove_var(key);
-            }
-            Self { previous }
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            for (key, value) in self.previous.drain(..) {
-                match value {
-                    Some(value) => std::env::set_var(key, value),
-                    None => std::env::remove_var(key),
-                }
-            }
-        }
-    }
-
     #[test]
     fn image_mime_type_matches_upstream_defaults() {
         assert_eq!(
@@ -508,7 +478,6 @@ mod tests {
 
     #[test]
     fn vision_endpoint_defaults_to_legacy_openai_env() {
-        let _lock = ENV_LOCK.lock().expect("env lock");
         let keys = [
             "AUXILIARY_VISION_PROVIDER",
             "AUXILIARY_VISION_BASE_URL",
@@ -522,21 +491,21 @@ mod tests {
             "OPENAI_API_KEY",
             "OPENAI_BASE_URL",
         ];
-        let _guard = EnvGuard::clear(&keys);
-        std::env::set_var("HERMES_OPENAI_API_KEY", "sk-openai");
-        std::env::set_var("OPENAI_BASE_URL", "https://openai.example/v1/");
+        crate::test_env::with_env(&keys.map(|key| (key, None::<&Path>)), || {
+            std::env::set_var("HERMES_OPENAI_API_KEY", "sk-openai");
+            std::env::set_var("OPENAI_BASE_URL", "https://openai.example/v1/");
 
-        let cfg = VisionEndpointConfig::from_env().expect("vision config");
+            let cfg = VisionEndpointConfig::from_env().expect("vision config");
 
-        assert_eq!(cfg.provider, "openai");
-        assert_eq!(cfg.api_key, "sk-openai");
-        assert_eq!(cfg.base_url, "https://openai.example/v1");
-        assert_eq!(cfg.model, "gpt-4o");
+            assert_eq!(cfg.provider, "openai");
+            assert_eq!(cfg.api_key, "sk-openai");
+            assert_eq!(cfg.base_url, "https://openai.example/v1");
+            assert_eq!(cfg.model, "gpt-4o");
+        });
     }
 
     #[test]
     fn vision_endpoint_accepts_any_openai_compatible_provider_model() {
-        let _lock = ENV_LOCK.lock().expect("env lock");
         let keys = [
             "AUXILIARY_VISION_PROVIDER",
             "AUXILIARY_VISION_BASE_URL",
@@ -544,22 +513,22 @@ mod tests {
             "AUXILIARY_VISION_MODEL",
             "OPENROUTER_API_KEY",
         ];
-        let _guard = EnvGuard::clear(&keys);
-        std::env::set_var("AUXILIARY_VISION_PROVIDER", "openrouter");
-        std::env::set_var("AUXILIARY_VISION_MODEL", "anthropic/claude-opus-4.8");
-        std::env::set_var("OPENROUTER_API_KEY", "sk-or");
+        crate::test_env::with_env(&keys.map(|key| (key, None::<&Path>)), || {
+            std::env::set_var("AUXILIARY_VISION_PROVIDER", "openrouter");
+            std::env::set_var("AUXILIARY_VISION_MODEL", "anthropic/claude-opus-4.8");
+            std::env::set_var("OPENROUTER_API_KEY", "sk-or");
 
-        let cfg = VisionEndpointConfig::from_env().expect("vision config");
+            let cfg = VisionEndpointConfig::from_env().expect("vision config");
 
-        assert_eq!(cfg.provider, "openrouter");
-        assert_eq!(cfg.api_key, "sk-or");
-        assert_eq!(cfg.base_url, "https://openrouter.ai/api/v1");
-        assert_eq!(cfg.model, "anthropic/claude-opus-4.8");
+            assert_eq!(cfg.provider, "openrouter");
+            assert_eq!(cfg.api_key, "sk-or");
+            assert_eq!(cfg.base_url, "https://openrouter.ai/api/v1");
+            assert_eq!(cfg.model, "anthropic/claude-opus-4.8");
+        });
     }
 
     #[test]
     fn vision_endpoint_base_url_promotes_custom_provider() {
-        let _lock = ENV_LOCK.lock().expect("env lock");
         let keys = [
             "AUXILIARY_VISION_PROVIDER",
             "AUXILIARY_VISION_BASE_URL",
@@ -568,17 +537,18 @@ mod tests {
             "HERMES_OPENAI_API_KEY",
             "OPENAI_API_KEY",
         ];
-        let _guard = EnvGuard::clear(&keys);
-        std::env::set_var("AUXILIARY_VISION_BASE_URL", "https://vision.local/v1/");
-        std::env::set_var("AUXILIARY_VISION_API_KEY", "sk-custom");
-        std::env::set_var("AUXILIARY_VISION_MODEL", "local-vision-model");
+        crate::test_env::with_env(&keys.map(|key| (key, None::<&Path>)), || {
+            std::env::set_var("AUXILIARY_VISION_BASE_URL", "https://vision.local/v1/");
+            std::env::set_var("AUXILIARY_VISION_API_KEY", "sk-custom");
+            std::env::set_var("AUXILIARY_VISION_MODEL", "local-vision-model");
 
-        let cfg = VisionEndpointConfig::from_env().expect("vision config");
+            let cfg = VisionEndpointConfig::from_env().expect("vision config");
 
-        assert_eq!(cfg.provider, "custom");
-        assert_eq!(cfg.api_key, "sk-custom");
-        assert_eq!(cfg.base_url, "https://vision.local/v1");
-        assert_eq!(cfg.model, "local-vision-model");
+            assert_eq!(cfg.provider, "custom");
+            assert_eq!(cfg.api_key, "sk-custom");
+            assert_eq!(cfg.base_url, "https://vision.local/v1");
+            assert_eq!(cfg.model, "local-vision-model");
+        });
     }
 
     const ISOLATED_DEFAULTS: &str = "HERMES_TEST_VISION_ISOLATED_DEFAULTS";

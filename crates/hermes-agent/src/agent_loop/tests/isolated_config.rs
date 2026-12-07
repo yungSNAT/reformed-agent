@@ -190,7 +190,7 @@
                 .unwrap()
                 .block_on(async {
                     let server = MockServer::start().await;
-                    let _url = EnvVarGuard::set("CONTEXTLATTICE_ORCHESTRATOR_URL", &server.uri());
+                    let _url = EnvVarGuard::set("CONTEXTLATTICE_ORCHESTRATOR_URL", server.uri());
                     for (mode, isolated, code, requests, expected_event) in [
                         ("advisory", true, 204, 0, None),
                         ("off", false, 204, 0, None),

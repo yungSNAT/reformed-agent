@@ -200,20 +200,14 @@ mod tests {
     /// Restored when the guard drops.
     struct AuthGuard {
         _tmp: tempfile::TempDir,
-        original_home: Option<String>,
-        original_token: Option<String>,
-        _g: std::sync::MutexGuard<'static, ()>,
+        _env: test_lock::EnvGuard,
     }
 
     impl AuthGuard {
         fn new(auth_json: Option<&Value>) -> Self {
-            let g = test_lock::lock();
+            let env = test_lock::EnvGuard::new(&["HERMES_HOME", TOKEN_OVERRIDE_ENV]);
             let tmp = tempfile::tempdir().unwrap();
-            let original_home = std::env::var("HERMES_HOME").ok();
-            let original_token = std::env::var(TOKEN_OVERRIDE_ENV).ok();
-
             std::env::set_var("HERMES_HOME", tmp.path());
-            std::env::remove_var(TOKEN_OVERRIDE_ENV);
 
             if let Some(payload) = auth_json {
                 let path = tmp.path().join("auth.json");
@@ -222,22 +216,7 @@ mod tests {
 
             Self {
                 _tmp: tmp,
-                original_home,
-                original_token,
-                _g: g,
-            }
-        }
-    }
-
-    impl Drop for AuthGuard {
-        fn drop(&mut self) {
-            match self.original_home.take() {
-                Some(v) => std::env::set_var("HERMES_HOME", v),
-                None => std::env::remove_var("HERMES_HOME"),
-            }
-            match self.original_token.take() {
-                Some(v) => std::env::set_var(TOKEN_OVERRIDE_ENV, v),
-                None => std::env::remove_var(TOKEN_OVERRIDE_ENV),
+                _env: env,
             }
         }
     }

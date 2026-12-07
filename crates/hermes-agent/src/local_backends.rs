@@ -191,11 +191,6 @@ pub fn local_backend_api_key_from_env(provider: &str) -> Option<String> {
         .find_map(|env_var| non_empty_env(env_var))
 }
 
-pub fn local_backend_resolved_base_url(provider: &str) -> Option<String> {
-    let spec = local_backend_spec(provider)?;
-    non_empty_env(spec.base_url_env_var).or_else(|| Some(spec.default_base_url.to_string()))
-}
-
 pub fn is_local_or_private_base_url(base_url: &str) -> bool {
     let trimmed = base_url.trim();
     let no_scheme = trimmed

@@ -759,16 +759,6 @@ pub fn light_theme() -> Theme {
     }
 }
 
-/// Apply this theme's colors and styles to a Tui instance.
-///
-/// This sets the terminal background color and updates all rendering
-/// styles used by the TUI components.
-impl Theme {
-    pub fn apply_theme_to_tui(&self, tui: &mut crate::tui::Tui) {
-        tui.set_theme(self.clone());
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -858,10 +848,7 @@ mod tests {
 
     #[test]
     fn test_parse_color_hex() {
-        match ThemeColors::parse_color("#ff0000") {
-            Color::Rgb(255, 0, 0) => {}
-            other => panic!("Expected Rgb(255, 0, 0), got {:?}", other),
-        }
+        assert_eq!(ThemeColors::parse_color("#ff0000"), Color::Rgb(255, 0, 0));
     }
 
     #[test]

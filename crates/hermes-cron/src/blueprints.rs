@@ -667,15 +667,20 @@ mod tests {
         assert_eq!(spec.deliver, "origin");
     }
 
+    fn filled(action: BlueprintCommandAction) -> BlueprintJobSpec {
+        let BlueprintCommandAction::Filled(spec) = action else {
+            panic!("expected filled spec");
+        };
+        spec
+    }
+
     #[test]
     fn custom_reminder_quoted_text_and_weekdays_fill() {
         let action = resolve_blueprint_command(
             "custom-reminder what=\"drink water\" time=10:15 recurrence=weekdays deliver=local",
         )
         .unwrap();
-        let BlueprintCommandAction::Filled(spec) = action else {
-            panic!("expected filled spec");
-        };
+        let spec = filled(action);
         assert_eq!(spec.schedule, "15 10 * * 1-5");
         assert_eq!(spec.prompt, "Remind the user: drink water");
         assert_eq!(spec.deliver, "local");
@@ -754,9 +759,7 @@ mod tests {
         let action =
             resolve_blueprint_command("hydration-move interval_hours=2 start_hour=9 end_hour=17")
                 .unwrap();
-        let BlueprintCommandAction::Filled(spec) = action else {
-            panic!("expected filled spec");
-        };
+        let spec = filled(action);
         assert_eq!(spec.schedule, "0 9-17/2 * * 1-5");
     }
 
@@ -765,10 +768,10 @@ mod tests {
         let catalog = resolve_blueprint_command("").unwrap();
         assert!(matches!(catalog, BlueprintCommandAction::Catalog(_)));
         let detail = resolve_blueprint_command("morning").unwrap();
-        let BlueprintCommandAction::Detail(text) = detail else {
-            panic!("expected detail");
-        };
-        assert!(text.contains("/blueprint morning-brief"));
+        assert!(matches!(
+            detail,
+            BlueprintCommandAction::Detail(text) if text.contains("/blueprint morning-brief")
+        ));
     }
 
     #[test]
@@ -780,10 +783,7 @@ mod tests {
             ("saturday", "45 7 * * 6"),
         ] {
             let command = format!("'Weekly review' day={day} time=07:45");
-            let BlueprintCommandAction::Filled(spec) = resolve_blueprint_command(&command).unwrap()
-            else {
-                panic!("expected weekly review for {day}");
-            };
+            let spec = filled(resolve_blueprint_command(&command).unwrap());
             assert_eq!(spec.key, "weekly-review");
             assert_eq!(spec.schedule, schedule);
             assert_eq!(spec.deliver, "origin");

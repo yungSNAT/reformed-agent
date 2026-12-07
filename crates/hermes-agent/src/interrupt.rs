@@ -253,12 +253,10 @@ mod tests {
         ctrl.interrupt(Some("new input".into()));
         assert!(ctrl.is_interrupted());
 
-        match ctrl.check_interrupt() {
-            Err(AgentError::Interrupted { message }) => {
-                assert_eq!(message.as_deref(), Some("new input"));
-            }
-            other => panic!("expected Interrupted, got {:?}", other),
-        }
+        assert!(matches!(
+            ctrl.check_interrupt(),
+            Err(AgentError::Interrupted { message }) if message.as_deref() == Some("new input")
+        ));
     }
 
     #[test]

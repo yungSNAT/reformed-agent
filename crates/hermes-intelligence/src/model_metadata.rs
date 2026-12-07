@@ -1000,6 +1000,21 @@ mod tests {
     }
 
     #[test]
+    fn is_local_endpoint_handles_blank_ipv6_and_invalid_dotted_hosts() {
+        assert!(!is_local_endpoint("   "));
+        // Bare IPv6 text with a dotted tail fails URL parsing and reaches the IP checks.
+        assert!(is_local_endpoint("fe80::1.2.3.4"));
+        assert!(is_local_endpoint("fd00::1.2.3.4"));
+        assert!(!is_local_endpoint("2001:db8::1.2.3.4"));
+        // Dotted IPv4-like hosts that are not valid addresses.
+        assert!(is_local_endpoint("10.0.0.999"));
+        assert!(is_local_endpoint("172.20.0.999"));
+        assert!(is_local_endpoint("192.168.1.999"));
+        assert!(is_local_endpoint("100.64.0.999"));
+        assert!(!is_local_endpoint("8.8.8.999"));
+    }
+
+    #[test]
     fn test_is_local_endpoint() {
         assert!(is_local_endpoint("http://localhost:8080"));
         assert!(is_local_endpoint("http://127.0.0.1:11434"));

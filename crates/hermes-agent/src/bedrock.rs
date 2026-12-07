@@ -431,9 +431,6 @@ pub fn curated_bedrock_models_for_region(region: &str) -> Vec<String> {
 }
 
 pub async fn discover_bedrock_model_ids(region: &str) -> Vec<String> {
-    if cfg!(test) {
-        return Vec::new();
-    }
     let Some(auth) = resolve_bedrock_auth() else {
         return Vec::new();
     };

@@ -833,13 +833,6 @@ pub fn ensure_default_soul_md(hermes_home: &Path) -> std::io::Result<SoulSeedOut
     }
 }
 
-/// Load the SOUL.md personality file from the active Hermes home.
-///
-/// Returns `None` if the file doesn't exist or can't be read.
-pub fn load_soul_md() -> Option<String> {
-    load_soul_md_from_home(None)
-}
-
 pub fn load_soul_md_from_home(hermes_home_override: Option<&str>) -> Option<String> {
     let soul_path = resolve_hermes_home(hermes_home_override).join("SOUL.md");
     load_soul_md_from(&soul_path)
@@ -915,11 +908,6 @@ pub fn load_soul_md_from(path: &Path) -> Option<String> {
         }
         _ => None,
     }
-}
-
-/// Load a named personality from `~/.hermes/personalities/<name>.md`.
-pub fn switch_personality(name: &str) -> Option<String> {
-    resolve_personality(name, None)
 }
 
 // ---------------------------------------------------------------------------

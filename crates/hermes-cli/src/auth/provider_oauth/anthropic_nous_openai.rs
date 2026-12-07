@@ -216,7 +216,7 @@ fn extract_error_message(body: &str) -> Option<String> {
     }
 }
 
-fn try_open_url(url: &str) -> Result<(), AgentError> {
+pub fn try_open_url(url: &str) -> Result<(), AgentError> {
     #[cfg(target_os = "macos")]
     let mut cmd = std::process::Command::new("open");
     #[cfg(target_os = "linux")]

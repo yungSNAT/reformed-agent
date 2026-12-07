@@ -511,3 +511,24 @@ pub fn import_hermes_sessions(
     }
     result
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn safe_session_id_rejects_com_and_lpt_device_names() {
+        for id in ["com1", "COM9", "lpt1", "Lpt0"] {
+            assert!(!safe_session_id(id), "{id}");
+        }
+        for id in ["com", "com10", "lpt", "compact1", "session-1"] {
+            assert!(safe_session_id(id), "{id}");
+        }
+    }
+
+    #[test]
+    fn new_profile_path_requires_a_directory_name() {
+        let err = new_profile_path(Path::new("/")).expect_err("root has no name");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
+}

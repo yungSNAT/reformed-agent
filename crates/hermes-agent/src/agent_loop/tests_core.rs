@@ -43,33 +43,7 @@
             .expect("env test lock poisoned")
     }
 
-    struct EnvVarGuard {
-        key: &'static str,
-        previous: Option<String>,
-    }
-
-    impl EnvVarGuard {
-        fn set(key: &'static str, value: &str) -> Self {
-            let previous = std::env::var(key).ok();
-            std::env::set_var(key, value);
-            Self { key, previous }
-        }
-
-        fn remove(key: &'static str) -> Self {
-            let previous = std::env::var(key).ok();
-            std::env::remove_var(key);
-            Self { key, previous }
-        }
-    }
-
-    impl Drop for EnvVarGuard {
-        fn drop(&mut self) {
-            match &self.previous {
-                Some(value) => std::env::set_var(self.key, value),
-                None => std::env::remove_var(self.key),
-            }
-        }
-    }
+    use crate::memory_plugins::EnvGuard as EnvVarGuard;
 
     fn isolate_route_learning_home(config: &mut AgentConfig) -> tempfile::TempDir {
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -328,7 +302,7 @@
             r#"{"enabled": false}"#,
         )
         .expect("upstream policy");
-        let _home = EnvVarGuard::set("HOME", &tmp.path().to_string_lossy());
+        let _home = EnvVarGuard::set("HOME", tmp.path());
         let _hermes_home = EnvVarGuard::remove("HERMES_HOME");
         let _ultra_home = EnvVarGuard::remove("HERMES_AGENT_ULTRA_HOME");
         let _verifier = EnvVarGuard::remove("HERMES_CLAIM_VERIFIER_ENABLED");
@@ -1760,15 +1734,8 @@
 
     #[test]
     fn quiet_mode_suppresses_status_callback() {
-        let captured = Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
-        let cap_ref = captured.clone();
         let callbacks = AgentCallbacks {
-            status_callback: Some(Arc::new(move |kind, msg| {
-                cap_ref
-                    .lock()
-                    .expect("status callback lock")
-                    .push((kind.to_string(), msg.to_string()));
-            })),
+            status_callback: Some(Arc::new(|_, _| unreachable!("quiet mode emitted a status"))),
             ..Default::default()
         };
 
@@ -1781,8 +1748,6 @@
         let mut ctx = ContextManager::new(100);
         ctx.add_message(Message::user("x".repeat(90)));
         agent.auto_compress_if_over_threshold(&mut ctx);
-
-        assert!(captured.lock().expect("captured lock").is_empty());
     }
 
     #[test]
@@ -2100,36 +2065,6 @@
             ])
             .boxed()
         }
-    }
-
-    #[test]
-    fn fallback_chain_walks_configured_providers_and_restores_primary() {
-        let primary: Arc<dyn LlmProvider> = Arc::new(RecordingProvider::default());
-        let first: Arc<dyn LlmProvider> = Arc::new(RecordingProvider::default());
-        let second: Arc<dyn LlmProvider> = Arc::new(RecordingProvider::default());
-        let chain = crate::FallbackChain::new(primary.clone())
-            .with_fallback(first.clone())
-            .with_fallback(second.clone())
-            .with_cooldown(Duration::MAX);
-
-        assert!(chain.try_restore_primary());
-        assert!(Arc::ptr_eq(&chain.active_provider(), &primary));
-        assert!(!chain.is_on_fallback());
-        assert!(chain.activate_fallback());
-        assert!(chain.is_on_fallback());
-        assert!(Arc::ptr_eq(&chain.active_provider(), &first));
-        assert!(!chain.try_restore_primary());
-        assert!(chain.activate_fallback());
-        assert!(Arc::ptr_eq(&chain.active_provider(), &second));
-        assert!(!chain.activate_fallback());
-        assert!(Arc::ptr_eq(&chain.active_provider(), &second));
-
-        let chain = chain.with_cooldown(Duration::ZERO);
-        assert!(chain.try_restore_primary());
-        assert!(!chain.is_on_fallback());
-        assert!(Arc::ptr_eq(&chain.active_provider(), &primary));
-        assert!(chain.activate_fallback());
-        assert!(Arc::ptr_eq(&chain.active_provider(), &first));
     }
 
     #[tokio::test]

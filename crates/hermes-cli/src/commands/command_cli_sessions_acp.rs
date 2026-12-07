@@ -335,9 +335,9 @@ fn render_session_exports(
                 })
                 .map_err(|e| hermes_core::AgentError::Io(e.to_string()))
         }
-        (SessionExportFormat::Jsonl, None) => render_sessions_jsonl(sessions, false),
+        (SessionExportFormat::Jsonl, None) => Ok(render_sessions_jsonl(sessions, false)),
         (SessionExportFormat::Jsonl, Some(SessionExportOnly::UserPrompts)) => {
-            render_sessions_jsonl(sessions, true)
+            Ok(render_sessions_jsonl(sessions, true))
         }
         (SessionExportFormat::Markdown, None) => Ok(render_sessions_markdown(sessions, false)),
         (SessionExportFormat::Markdown, Some(SessionExportOnly::UserPrompts)) => {
@@ -353,29 +353,22 @@ fn render_session_exports(
     }
 }
 
-fn render_sessions_jsonl(
-    sessions: &[SessionExportSnapshot],
-    prompts_only: bool,
-) -> Result<String, hermes_core::AgentError> {
+fn render_sessions_jsonl(sessions: &[SessionExportSnapshot], prompts_only: bool) -> String {
     let mut lines = Vec::new();
     if prompts_only {
         for record in iter_user_prompt_records(sessions) {
-            lines.push(serde_json::to_string(&record).map_err(|e| {
-                hermes_core::AgentError::Io(format!("Failed to render prompt JSONL: {}", e))
-            })?);
+            lines.push(serde_json::Value::Object(record).to_string());
         }
     } else {
         for session in sessions {
-            lines.push(serde_json::to_string(&session.data).map_err(|e| {
-                hermes_core::AgentError::Io(format!("Failed to render session JSONL: {}", e))
-            })?);
+            lines.push(session.data.to_string());
         }
     }
-    Ok(if lines.is_empty() {
+    if lines.is_empty() {
         String::new()
     } else {
         format!("{}\n", lines.join("\n"))
-    })
+    }
 }
 
 fn iter_user_prompt_records(

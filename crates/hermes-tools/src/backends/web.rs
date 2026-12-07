@@ -425,12 +425,7 @@ impl SimpleExtractBackend {
                 // checks every hop before connecting to it.
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
-                .unwrap_or_else(|_| {
-                    Client::builder()
-                        .redirect(reqwest::redirect::Policy::none())
-                        .build()
-                        .expect("default reqwest client")
-                }),
+                .expect("extract HTTP client"),
         }
     }
 }
@@ -544,8 +539,7 @@ impl WebExtractBackend for SimpleExtractBackend {
                 "source_quality_score": quality.score,
                 "source_quality_reason": quality.reason,
             });
-            return serde_json::to_string_pretty(&result)
-                .map_err(|e| ToolError::ExecutionFailed(format!("Serialization error: {}", e)));
+            return Ok(format!("{result:#}"));
         }
 
         let text = String::from_utf8_lossy(&bytes);
@@ -564,8 +558,7 @@ impl WebExtractBackend for SimpleExtractBackend {
             "source_quality_reason": quality.reason,
         });
 
-        serde_json::to_string_pretty(&result)
-            .map_err(|e| ToolError::ExecutionFailed(format!("Serialization error: {}", e)))
+        Ok(format!("{result:#}"))
     }
 }
 
@@ -748,11 +741,11 @@ impl WebSearchBackend for ExaSearchBackend {
         );
 
         let source_summary = source_quality_summary(&formatted);
-        serde_json::to_string_pretty(&json!({
+        let result = json!({
             "results": formatted,
             "source_quality_summary": source_summary,
-        }))
-        .map_err(|e| ToolError::ExecutionFailed(format!("Failed to serialize results: {}", e)))
+        });
+        Ok(format!("{result:#}"))
     }
 }
 
@@ -842,14 +835,14 @@ impl WebExtractBackend for ExaExtractBackend {
             .and_then(Value::as_str)
             .unwrap_or("");
         let source_summary = source_quality_summary(&documents);
-        serde_json::to_string_pretty(&json!({
+        let result = json!({
             "url": url,
             "content": first_content,
             "results": documents,
             "provider": "exa",
             "source_quality_summary": source_summary,
-        }))
-        .map_err(|e| ToolError::ExecutionFailed(format!("Failed to serialize result: {e}")))
+        });
+        Ok(format!("{result:#}"))
     }
 }
 
@@ -1031,11 +1024,11 @@ impl WebSearchBackend for TavilySearchBackend {
         );
 
         let source_summary = source_quality_summary(&formatted);
-        serde_json::to_string_pretty(&json!({
+        let result = json!({
             "results": formatted,
             "source_quality_summary": source_summary,
-        }))
-        .map_err(|e| ToolError::ExecutionFailed(format!("Failed to serialize results: {}", e)))
+        });
+        Ok(format!("{result:#}"))
     }
 }
 
@@ -1144,8 +1137,7 @@ impl WebExtractBackend for TavilyExtractBackend {
             "provider": "tavily",
             "source_quality_summary": source_summary,
         });
-        serde_json::to_string_pretty(&result)
-            .map_err(|e| ToolError::ExecutionFailed(format!("Failed to serialize result: {}", e)))
+        Ok(format!("{result:#}"))
     }
 }
 
@@ -1237,8 +1229,7 @@ impl WebCrawlBackend for TavilyCrawlBackend {
             "provider": "tavily",
             "source_quality_summary": source_summary,
         });
-        serde_json::to_string_pretty(&result)
-            .map_err(|e| ToolError::ExecutionFailed(format!("Failed to serialize result: {}", e)))
+        Ok(format!("{result:#}"))
     }
 }
 
@@ -1462,11 +1453,11 @@ impl WebSearchBackend for SearxngSearchBackend {
             .collect();
 
         let source_summary = source_quality_summary(&formatted);
-        serde_json::to_string_pretty(&json!({
+        let result = json!({
             "results": formatted,
             "source_quality_summary": source_summary,
-        }))
-        .map_err(|e| ToolError::ExecutionFailed(format!("Failed to serialize results: {}", e)))
+        });
+        Ok(format!("{result:#}"))
     }
 }
 
@@ -1541,12 +1532,12 @@ impl WebSearchBackend for BraveFreeSearchBackend {
         })?;
         let formatted = normalize_brave_results(&data, num_results);
         let source_summary = source_quality_summary(&formatted);
-        serde_json::to_string_pretty(&json!({
+        let result = json!({
             "results": formatted,
             "provider": "brave-free",
             "source_quality_summary": source_summary,
-        }))
-        .map_err(|e| ToolError::ExecutionFailed(format!("Failed to serialize results: {e}")))
+        });
+        Ok(format!("{result:#}"))
     }
 }
 
@@ -1663,12 +1654,12 @@ impl WebSearchBackend for DuckDuckGoSearchBackend {
         })?;
         let formatted = normalize_duckduckgo_results(&data, num_results);
         let source_summary = source_quality_summary(&formatted);
-        serde_json::to_string_pretty(&json!({
+        let result = json!({
             "results": formatted,
             "provider": "ddgs",
             "source_quality_summary": source_summary,
-        }))
-        .map_err(|e| ToolError::ExecutionFailed(format!("Failed to serialize results: {e}")))
+        });
+        Ok(format!("{result:#}"))
     }
 }
 

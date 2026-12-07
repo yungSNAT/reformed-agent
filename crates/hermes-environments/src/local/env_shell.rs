@@ -256,19 +256,8 @@ use hermes_core::subprocess_env::{
 };
 #[cfg(unix)]
 use hermes_core::subprocess_env::{
-    SUBPROCESS_ENV_BLOCKLIST_EXACT, SUBPROCESS_ENV_BLOCKLIST_PREFIXES,
+    normalize_subprocess_path, SUBPROCESS_ENV_BLOCKLIST_EXACT, SUBPROCESS_ENV_BLOCKLIST_PREFIXES,
 };
-
-#[cfg(unix)]
-const SANE_PATH_ENTRIES: &[&str] = &[
-    "/usr/local/bin",
-    "/usr/bin",
-    "/bin",
-    "/usr/sbin",
-    "/sbin",
-    "/opt/homebrew/bin",
-    "/opt/homebrew/sbin",
-];
 
 fn should_strip_subprocess_env(key: &str) -> bool {
     should_strip_subprocess_env_key(key, false)
@@ -295,27 +284,6 @@ fn subprocess_env_passthrough_set(configured: &[String]) -> BTreeSet<String> {
 
 fn is_subprocess_env_passthrough(key: &str, passthrough: &BTreeSet<String>) -> bool {
     passthrough.contains(key)
-}
-
-#[cfg(unix)]
-fn normalize_subprocess_path(path: Option<&str>) -> String {
-    let Some(path) = path.filter(|value| !value.trim().is_empty()) else {
-        return SANE_PATH_ENTRIES.join(":");
-    };
-    if std::env::split_paths(path).any(|entry| entry == std::path::Path::new("/usr/bin")) {
-        return path.to_string();
-    }
-
-    let mut entries: Vec<String> = std::env::split_paths(path)
-        .map(|entry| entry.to_string_lossy().to_string())
-        .filter(|entry| !entry.is_empty())
-        .collect();
-    for sane in SANE_PATH_ENTRIES {
-        if !entries.iter().any(|entry| entry == sane) {
-            entries.push((*sane).to_string());
-        }
-    }
-    entries.join(":")
 }
 
 // Shell init files and the in-shell cleanup run only on Unix; see
@@ -712,16 +680,8 @@ fn rewrite_compound_background_line(line: &str) -> String {
         return line.to_string();
     };
 
-    let mut tail_start = op.end;
-    while tail_start < amp_idx {
-        let Some(ch) = line[tail_start..amp_idx].chars().next() else {
-            break;
-        };
-        if !ch.is_whitespace() {
-            break;
-        }
-        tail_start += ch.len_utf8();
-    }
+    let tail = &line[op.end..amp_idx];
+    let tail_start = amp_idx - tail.trim_start().len();
     if line[tail_start..amp_idx].trim().is_empty() {
         return line.to_string();
     }
@@ -760,19 +720,12 @@ fn trailing_background_ampersand(line: &str) -> Option<usize> {
 }
 
 fn is_escaped(input: &str, idx: usize) -> bool {
-    let mut count = 0usize;
-    let mut pos = idx;
-    while pos > 0 {
-        let Some((prev, ch)) = input[..pos].char_indices().next_back() else {
-            break;
-        };
-        if ch != '\\' {
-            break;
-        }
-        count += 1;
-        pos = prev;
-    }
-    count % 2 == 1
+    let backslashes = input[..idx]
+        .chars()
+        .rev()
+        .take_while(|&c| c == '\\')
+        .count();
+    backslashes % 2 == 1
 }
 
 fn last_top_level_chain_operator(line: &str, stop: usize) -> Option<ChainOperator> {

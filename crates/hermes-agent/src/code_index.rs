@@ -500,7 +500,7 @@ fn truncate(input: &str, max_chars: usize) -> String {
     out
 }
 
-fn looks_like_identifier(name: &str) -> bool {
+pub(crate) fn looks_like_identifier(name: &str) -> bool {
     let mut chars = name.chars();
     let Some(first) = chars.next() else {
         return false;

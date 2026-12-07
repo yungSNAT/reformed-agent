@@ -684,6 +684,29 @@ pub fn should_allow_install(
     )
 }
 
+const SAFE_RM_PREFIXES: [&str; 20] = [
+    "/tmp",
+    "/var/tmp",
+    "$tmpdir",
+    "${tmpdir}",
+    "./tmp",
+    "tmp/",
+    "./.tmp",
+    ".tmp/",
+    "./target",
+    "target/",
+    "./dist",
+    "dist/",
+    "./build",
+    "build/",
+    "./.cache",
+    ".cache/",
+    "./.pytest_cache",
+    ".pytest_cache/",
+    "./__pycache__",
+    "__pycache__/",
+];
+
 fn relaxed_rm_target_is_safe(target: &str) -> bool {
     let raw = target
         .trim()
@@ -695,30 +718,7 @@ fn relaxed_rm_target_is_safe(target: &str) -> bool {
     if t == "/" || t == "*" || t == "/*" || t == "~" || t == "~/" || t == "~/*" {
         return false;
     }
-    if t.starts_with("/tmp")
-        || t.starts_with("/var/tmp")
-        || t.starts_with("$tmpdir")
-        || t.starts_with("${tmpdir}")
-        || t.starts_with("./tmp")
-        || t.starts_with("tmp/")
-        || t.starts_with("./.tmp")
-        || t.starts_with(".tmp/")
-        || t.starts_with("./target")
-        || t.starts_with("target/")
-        || t.starts_with("./dist")
-        || t.starts_with("dist/")
-        || t.starts_with("./build")
-        || t.starts_with("build/")
-        || t.starts_with("./.cache")
-        || t.starts_with(".cache/")
-        || t.starts_with("./.pytest_cache")
-        || t.starts_with(".pytest_cache/")
-        || t.starts_with("./__pycache__")
-        || t.starts_with("__pycache__/")
-    {
-        return true;
-    }
-    false
+    SAFE_RM_PREFIXES.iter().any(|p| t.starts_with(p))
 }
 
 fn relaxed_rm_command_is_safe(command: &str) -> bool {

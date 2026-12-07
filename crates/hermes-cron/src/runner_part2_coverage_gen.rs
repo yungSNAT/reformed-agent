@@ -112,7 +112,7 @@ fn job_messages_expand_unique_skills_and_report_missing_or_unreadable_files() {
     }
 
     let home = tempfile::tempdir().unwrap();
-    let _home = TempEnv::set("HERMES_HOME", home.path().to_str().unwrap());
+    let _home = EnvGuard::set("HERMES_HOME", home.path().to_str().unwrap());
     let skill_dir = home
         .path()
         .join("skills")
@@ -205,7 +205,7 @@ fn legacy_filter_removes_hard_disabled_tools() {
         "clarify",
         "web_search",
     ] {
-        register_tool(&mut registry, name);
+        register_test_tool(&mut registry, name);
     }
     let r = runner_with(registry);
     let names: HashSet<String> = r
@@ -351,9 +351,9 @@ async fn run_job_can_complete_with_invalid_runtime_configuration() {
 
     let home = tempfile::tempdir().unwrap();
     fs::write(home.path().join("config.yaml"), "max_turns: 0\n").unwrap();
-    let _home = TempEnv::set("HERMES_HOME", home.path().to_str().unwrap());
-    let _ignore = TempEnv::remove("HERMES_IGNORE_USER_CONFIG");
-    let _turns = TempEnv::remove("HERMES_MAX_TURNS");
+    let _home = EnvGuard::set("HERMES_HOME", home.path().to_str().unwrap());
+    let _ignore = EnvGuard::remove("HERMES_IGNORE_USER_CONFIG");
+    let _turns = EnvGuard::remove("HERMES_MAX_TURNS");
     let error = load_config(None).expect_err("invalid max_turns");
     assert!(error.to_string().contains("max_turns"), "{error}");
 

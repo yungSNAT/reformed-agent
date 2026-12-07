@@ -33,7 +33,6 @@ use hermes_core::{
 
 use crate::credential_pool::{CredentialPool, ReplacedKey};
 use crate::provider_profiles;
-use crate::rate_limit::RateLimitTracker;
 use crate::tool_call_args::arguments_value_to_string;
 
 struct ChatRequestParams<'a> {
@@ -244,6 +243,15 @@ pub(crate) fn parse_acp_multimodal_parts(content: &str) -> Option<Vec<Value>> {
     Some(parts)
 }
 
+/// Moves `reasoning_effort` into the cross-provider `reasoning` object unless
+/// one is already set; the flat key is always dropped.
+pub(crate) fn fold_reasoning_effort(map: &mut serde_json::Map<String, Value>) {
+    if let Some(effort) = map.remove("reasoning_effort") {
+        map.entry("reasoning")
+            .or_insert(serde_json::json!({ "effort": effort }));
+    }
+}
+
 fn flatten_multimodal_parts_text(parts: &[Value]) -> String {
     let mut lines = Vec::new();
     for part in parts {
@@ -252,13 +260,6 @@ fn flatten_multimodal_parts_text(parts: &[Value]) -> String {
         };
         let kind = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
         match kind {
-            "text" => {
-                if let Some(text) = obj.get("text").and_then(|v| v.as_str()) {
-                    if !text.is_empty() {
-                        lines.push(text.to_string());
-                    }
-                }
-            }
             "image_url" | "input_image" => {
                 let url = obj
                     .get("image_url")
@@ -293,13 +294,6 @@ fn anthropic_blocks_from_multimodal_parts(parts: &[Value]) -> Vec<Value> {
         };
         let kind = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
         match kind {
-            "text" => {
-                if let Some(text) = obj.get("text").and_then(|v| v.as_str()) {
-                    if !text.is_empty() {
-                        blocks.push(serde_json::json!({"type": "text", "text": text}));
-                    }
-                }
-            }
             "image_url" | "input_image" => {
                 let url = obj
                     .get("image_url")

@@ -501,13 +501,11 @@ mod tests {
             }
             assert!(
                 path.join("__init__.py").exists(),
-                "{} missing __init__.py",
-                path.display()
+                "{path:?} missing __init__.py"
             );
             assert!(
                 path.join("plugin.yaml").exists(),
-                "{} missing plugin.yaml",
-                path.display()
+                "{path:?} missing plugin.yaml"
             );
             plugin_dirs.push(
                 path.file_name()

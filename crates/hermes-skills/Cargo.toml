@@ -25,7 +25,6 @@ sha2 = "0.10"
 base64 = { workspace = true }
 ed25519-dalek = "3"
 regex = { workspace = true }
-directories = { workspace = true }
 md5 = "0.7"
 
 [dev-dependencies]

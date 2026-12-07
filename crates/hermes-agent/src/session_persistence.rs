@@ -834,13 +834,6 @@ impl SessionPersistence {
         Ok(count)
     }
 
-    /// Create using default home resolution:
-    /// `HERMES_HOME` → `HERMES_AGENT_ULTRA_HOME` → `~/.hermes-agent-ultra`,
-    /// never upstream's `~/.hermes`.
-    pub fn default_home() -> Self {
-        Self::new(crate::memory_plugins::default_hermes_home())
-    }
-
     pub fn ensure_db(&self) -> Result<(), AgentError> {
         match self.ensure_db_inner() {
             Ok(()) => Ok(()),

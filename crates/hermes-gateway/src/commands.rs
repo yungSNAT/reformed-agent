@@ -963,14 +963,13 @@ mod tests {
 
     #[test]
     fn test_model_switch() {
-        match handle_command("/model nousresearch/hermes-4-70b") {
-            GatewayCommandResult::SwitchModel { request } => {
-                assert_eq!(request.model, "nousresearch/hermes-4-70b");
-                assert_eq!(request.scope, ModelSwitchScope::Default);
-                assert!(request.provider.is_none());
-            }
-            other => panic!("Expected SwitchModel, got {:?}", other),
-        }
+        assert_matches!(
+            handle_command("/model nousresearch/hermes-4-70b"),
+            GatewayCommandResult::SwitchModel { request }
+                if request.model == "nousresearch/hermes-4-70b"
+                    && request.scope == ModelSwitchScope::Default
+                    && request.provider.is_none()
+        );
     }
 
     #[test]
@@ -979,33 +978,26 @@ mod tests {
         let en_dash = '\u{2013}';
 
         let em_input = format!("/model glm-5.2 {}provider zai {}session", em_dash, em_dash);
-        match handle_command(&em_input) {
-            GatewayCommandResult::SwitchModel { request } => {
-                assert_eq!(request.model, "zai:glm-5.2");
-                assert_eq!(request.provider.as_deref(), Some("zai"));
-                assert_eq!(request.scope, ModelSwitchScope::Session);
-            }
-            other => panic!("Expected SwitchModel for em dash input, got {:?}", other),
-        }
+        assert_matches!(
+            handle_command(&em_input),
+            GatewayCommandResult::SwitchModel { request }
+                if request.model == "zai:glm-5.2"
+                    && request.provider.as_deref() == Some("zai")
+                    && request.scope == ModelSwitchScope::Session
+        );
 
         let en_input = format!("/model zai/glm-5.2 {}global", en_dash);
-        match handle_command(&en_input) {
-            GatewayCommandResult::SwitchModel { request } => {
-                assert_eq!(request.model, "zai/glm-5.2");
-                assert_eq!(request.scope, ModelSwitchScope::Global);
-            }
-            other => panic!("Expected SwitchModel for en dash input, got {:?}", other),
-        }
+        assert_matches!(
+            handle_command(&en_input),
+            GatewayCommandResult::SwitchModel { request }
+                if request.model == "zai/glm-5.2" && request.scope == ModelSwitchScope::Global
+        );
 
-        match handle_command("/model zai/glm-5.2 --global --session") {
-            GatewayCommandResult::SwitchModel { request } => {
-                assert_eq!(request.scope, ModelSwitchScope::Session);
-            }
-            other => panic!(
-                "Expected SwitchModel with session precedence, got {:?}",
-                other
-            ),
-        }
+        assert_matches!(
+            handle_command("/model zai/glm-5.2 --global --session"),
+            GatewayCommandResult::SwitchModel { request }
+                if request.scope == ModelSwitchScope::Session
+        );
     }
 
     #[test]
@@ -1092,35 +1084,30 @@ mod tests {
 
     #[test]
     fn test_background_without_args() {
-        match handle_command("/background") {
-            GatewayCommandResult::Reply(msg) => {
-                assert!(msg.contains("Usage"));
-            }
-            other => panic!("Expected Reply, got {:?}", other),
-        }
+        assert_matches!(
+            handle_command("/background"),
+            GatewayCommandResult::Reply(msg) if msg.contains("Usage")
+        );
     }
 
     #[test]
     fn test_background_with_args() {
-        match handle_command("/background check disk space") {
-            GatewayCommandResult::BackgroundTask { prompt } => {
-                assert_eq!(prompt, "check disk space");
-            }
-            other => panic!("Expected BackgroundTask, got {:?}", other),
-        }
+        assert_matches!(
+            handle_command("/background check disk space"),
+            GatewayCommandResult::BackgroundTask { prompt } if prompt == "check disk space"
+        );
     }
 
     #[test]
     fn learn_command_forwards_structured_learning_prompt() {
-        match handle_command("/learn prefer targeted tests before full cargo test") {
-            GatewayCommandResult::ForwardPrompt { prompt } => {
-                assert!(prompt.contains("[/learn]"));
-                assert!(prompt.contains("learn a reusable skill"));
-                assert!(prompt.contains("prefer targeted tests before full cargo test"));
-                assert!(prompt.contains("skill_manage"));
-            }
-            other => panic!("Expected ForwardPrompt, got {:?}", other),
-        }
+        assert_matches!(
+            handle_command("/learn prefer targeted tests before full cargo test"),
+            GatewayCommandResult::ForwardPrompt { prompt }
+                if prompt.contains("[/learn]")
+                    && prompt.contains("learn a reusable skill")
+                    && prompt.contains("prefer targeted tests before full cargo test")
+                    && prompt.contains("skill_manage")
+        );
     }
 
     #[test]
@@ -1148,40 +1135,40 @@ mod tests {
 
     #[test]
     fn learn_command_requires_lesson_text_and_is_registered() {
-        match handle_command("/learn") {
-            GatewayCommandResult::Reply(msg) => assert!(msg.contains("Usage: /learn")),
-            other => panic!("Expected usage reply, got {:?}", other),
-        }
+        assert_matches!(
+            handle_command("/learn"),
+            GatewayCommandResult::Reply(msg) if msg.contains("Usage: /learn")
+        );
         assert!(is_registered_command_name("/learn"));
         assert!(should_bypass_active_session(Some("/learn")));
     }
 
     #[test]
     fn test_case_insensitive() {
-        match handle_command("/NEW") {
-            GatewayCommandResult::ResetSession(_) => {}
-            other => panic!("Expected ResetSession, got {:?}", other),
-        }
+        assert_matches!(
+            handle_command("/NEW"),
+            GatewayCommandResult::ResetSession(_)
+        );
     }
 
     #[test]
     fn test_alias_commands() {
-        match handle_command("/clear") {
-            GatewayCommandResult::ResetSession(_) => {}
-            other => panic!("Expected ResetSession for /clear, got {:?}", other),
-        }
-        match handle_command("/cancel") {
-            GatewayCommandResult::StopAgent(_) => {}
-            other => panic!("Expected StopAgent for /cancel, got {:?}", other),
-        }
-        match handle_command("/reload-mcp") {
-            GatewayCommandResult::ReloadMcp => {}
-            other => panic!("Expected ReloadMcp for /reload-mcp, got {:?}", other),
-        }
-        match handle_command("/stop@HermesBot") {
-            GatewayCommandResult::StopAgent(_) => {}
-            other => panic!("Expected StopAgent for /stop@HermesBot, got {:?}", other),
-        }
+        assert_matches!(
+            handle_command("/clear"),
+            GatewayCommandResult::ResetSession(_)
+        );
+        assert_matches!(
+            handle_command("/cancel"),
+            GatewayCommandResult::StopAgent(_)
+        );
+        assert_matches!(
+            handle_command("/reload-mcp"),
+            GatewayCommandResult::ReloadMcp
+        );
+        assert_matches!(
+            handle_command("/stop@HermesBot"),
+            GatewayCommandResult::StopAgent(_)
+        );
     }
 
     #[test]
@@ -1226,14 +1213,14 @@ mod tests {
 
     #[test]
     fn test_admin_commands() {
-        match handle_command("/approve alice") {
-            GatewayCommandResult::ApproveUser { user_id } => assert_eq!(user_id, "alice"),
-            other => panic!("Expected ApproveUser, got {:?}", other),
-        }
-        match handle_command("/deny bob") {
-            GatewayCommandResult::DenyUser { user_id } => assert_eq!(user_id, "bob"),
-            other => panic!("Expected DenyUser, got {:?}", other),
-        }
+        assert_matches!(
+            handle_command("/approve alice"),
+            GatewayCommandResult::ApproveUser { user_id } if user_id == "alice"
+        );
+        assert_matches!(
+            handle_command("/deny bob"),
+            GatewayCommandResult::DenyUser { user_id } if user_id == "bob"
+        );
     }
 
     #[test]
@@ -1282,14 +1269,14 @@ mod tests {
 
     #[test]
     fn test_profile_provider_and_rollback_commands() {
-        match handle_command("/provider openai") {
-            GatewayCommandResult::SwitchProvider { provider, .. } => assert_eq!(provider, "openai"),
-            other => panic!("Expected SwitchProvider, got {:?}", other),
-        }
-        match handle_command("/profile prod") {
-            GatewayCommandResult::SwitchProfile { profile, .. } => assert_eq!(profile, "prod"),
-            other => panic!("Expected SwitchProfile, got {:?}", other),
-        }
+        assert_matches!(
+            handle_command("/provider openai"),
+            GatewayCommandResult::SwitchProvider { provider, .. } if provider == "openai"
+        );
+        assert_matches!(
+            handle_command("/profile prod"),
+            GatewayCommandResult::SwitchProfile { profile, .. } if profile == "prod"
+        );
         for (command, expected_steps) in [("/rollback", 2), ("/rollback 0", 0), ("/rollback 5", 5)]
         {
             assert!(
@@ -1324,38 +1311,30 @@ mod tests {
 
     #[test]
     fn test_tools_list_enable_disable() {
-        match handle_command("/tools") {
-            GatewayCommandResult::ListTools { filter } => assert!(filter.is_none()),
-            other => panic!("Expected ListTools, got {:?}", other),
+        for (command, expected) in [
+            ("/tools", None),
+            ("/tools list", None),
+            ("/tools list grep", Some("grep")),
+            ("/tools my_filter", Some("my_filter")),
+        ] {
+            assert_matches!(
+                handle_command(command),
+                GatewayCommandResult::ListTools { filter } if filter.as_deref() == expected,
+                "{command}"
+            );
         }
-        match handle_command("/tools list") {
-            GatewayCommandResult::ListTools { filter } => assert!(filter.is_none()),
-            other => panic!("Expected ListTools, got {:?}", other),
-        }
-        match handle_command("/tools list grep") {
-            GatewayCommandResult::ListTools { filter } => {
-                assert_eq!(filter.as_deref(), Some("grep"))
-            }
-            other => panic!("Expected ListTools with filter, got {:?}", other),
-        }
-        match handle_command("/tools enable fs_read") {
-            GatewayCommandResult::EnableTool { name } => assert_eq!(name, "fs_read"),
-            other => panic!("Expected EnableTool, got {:?}", other),
-        }
-        match handle_command("/tools disable shell") {
-            GatewayCommandResult::DisableTool { name } => assert_eq!(name, "shell"),
-            other => panic!("Expected DisableTool, got {:?}", other),
-        }
-        match handle_command("/tools enable") {
-            GatewayCommandResult::Reply(msg) => assert!(msg.contains("Usage")),
-            other => panic!("Expected Reply for bare enable, got {:?}", other),
-        }
-        match handle_command("/tools my_filter") {
-            GatewayCommandResult::ListTools { filter } => {
-                assert_eq!(filter.as_deref(), Some("my_filter"))
-            }
-            other => panic!("Expected ListTools with shorthand filter, got {:?}", other),
-        }
+        assert_matches!(
+            handle_command("/tools enable fs_read"),
+            GatewayCommandResult::EnableTool { name } if name == "fs_read"
+        );
+        assert_matches!(
+            handle_command("/tools disable shell"),
+            GatewayCommandResult::DisableTool { name } if name == "shell"
+        );
+        assert_matches!(
+            handle_command("/tools enable"),
+            GatewayCommandResult::Reply(msg) if msg.contains("Usage")
+        );
     }
 
     #[test]

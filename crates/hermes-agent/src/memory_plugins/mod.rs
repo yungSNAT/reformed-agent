@@ -7,6 +7,8 @@
 pub mod byterover;
 mod config_io;
 pub(crate) use config_io::default_hermes_home;
+#[cfg(test)]
+pub(crate) use config_io::EnvGuard;
 pub mod contextlattice;
 pub mod hindsight;
 pub mod holographic;
@@ -125,14 +127,6 @@ pub fn discover_available_providers() -> Vec<Arc<dyn MemoryProviderPlugin>> {
     }
 
     sort_by_preferred_order(providers)
-}
-
-/// Auto-register the first available external memory provider into the
-/// given MemoryManager. Returns the name of the registered provider, if any.
-pub fn auto_register_provider(
-    manager: &mut crate::memory_manager::MemoryManager,
-) -> Option<String> {
-    auto_register_providers(manager).into_iter().next()
 }
 
 /// Auto-register all available external memory providers into the given

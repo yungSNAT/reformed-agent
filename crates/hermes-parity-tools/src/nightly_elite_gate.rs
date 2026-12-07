@@ -9,13 +9,15 @@
 use std::fs::{self, File};
 use std::io::{self, Read as _, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
 use clap::Args;
 use jiff::Timestamp;
+
+use crate::sync_upstream::exit_code;
 
 const CHECKS: [&str; 6] = [
     "cargo test -p hermes-cli",
@@ -54,10 +56,7 @@ fn env_or(name: &str, default: &str) -> String {
 }
 
 pub(crate) fn home_dir() -> Result<String, String> {
-    match std::env::var("HOME") {
-        Ok(home) => Ok(home),
-        Err(_) => Err("HOME: unbound variable".to_string()),
-    }
+    std::env::var("HOME").map_err(|_| "HOME: unbound variable".to_string())
 }
 
 /// `basename` as the shell command prints it.
@@ -91,20 +90,6 @@ pub(crate) fn repo_root_arg(raw: Option<&str>) -> Result<String, String> {
 
 fn json_string(text: &str) -> String {
     serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_string())
-}
-
-#[cfg(unix)]
-pub(crate) fn exit_code(status: ExitStatus) -> i32 {
-    use std::os::unix::process::ExitStatusExt;
-    status
-        .code()
-        .or_else(|| status.signal().map(|s| 128 + s))
-        .unwrap_or(1)
-}
-
-#[cfg(not(unix))]
-pub(crate) fn exit_code(status: ExitStatus) -> i32 {
-    status.code().unwrap_or(1)
 }
 
 /// How long a step's leftover background processes may keep writing to the

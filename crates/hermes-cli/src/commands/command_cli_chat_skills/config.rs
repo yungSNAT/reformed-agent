@@ -17,9 +17,7 @@
                         serde_json::json!({})
                     };
                     config[parts[0]] = serde_json::Value::String(parts[1].to_string());
-                    let json = serde_json::to_string_pretty(&config)
-                        .map_err(|e| hermes_core::AgentError::Config(e.to_string()))?;
-                    std::fs::write(&config_file, json)
+                    std::fs::write(&config_file, format!("{config:#}"))
                         .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
                     println!("Set {} = {} for skill '{}'", parts[0], parts[1], skill_name);
                 } else {

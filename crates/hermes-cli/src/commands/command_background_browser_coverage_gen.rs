@@ -14,9 +14,7 @@ fn tail_file_lines_reads_last_lines_and_reports_missing_file() {
     assert_eq!(tail, "c\nd");
 
     let missing = dir.path().join("missing.log");
-    let Err(err) = tail_file_lines(&missing, 5) else {
-        panic!("expected error for missing log");
-    };
+    let err = tail_file_lines(&missing, 5).expect_err("expected error for missing log");
     assert!(matches!(err, AgentError::Io(ref m) if m.contains("Failed to read background log")));
 }
 
@@ -153,21 +151,16 @@ fn load_messages_from_snapshot_parses_roles_and_errors() {
     assert_eq!(msgs[3].content.as_deref(), Some("t"));
     assert_eq!(msgs[4].content.as_deref(), Some("default"));
 
-    let Err(err) = load_messages_from_snapshot(&dir.path().join("missing.json")) else {
-        panic!("expected read error");
-    };
+    let err = load_messages_from_snapshot(&dir.path().join("missing.json"))
+        .expect_err("expected read error");
     assert!(matches!(err, AgentError::Io(ref m) if m.contains("Failed to read session")));
 
     let bad = write_file(dir.path(), "bad.json", "nope");
-    let Err(err) = load_messages_from_snapshot(&bad) else {
-        panic!("expected parse error");
-    };
+    let err = load_messages_from_snapshot(&bad).expect_err("expected parse error");
     assert!(matches!(err, AgentError::Config(ref m) if m.contains("Failed to parse session")));
 
     let no_msgs = write_file(dir.path(), "nomsgs.json", r#"{"x":1}"#);
-    let Err(err) = load_messages_from_snapshot(&no_msgs) else {
-        panic!("expected missing messages error");
-    };
+    let err = load_messages_from_snapshot(&no_msgs).expect_err("expected missing messages error");
     assert!(matches!(err, AgentError::Config(ref m) if m.contains("no messages array")));
 }
 
@@ -321,9 +314,9 @@ async fn browser_probe_success_and_failures() {
         .mount(&ok_server)
         .await;
     let endpoint = format!("{}/", ok_server.uri());
-    let Ok(summary) = browser_probe(&endpoint).await else {
-        panic!("probe should succeed");
-    };
+    let summary = browser_probe(&endpoint)
+        .await
+        .expect("probe should succeed");
     assert!(summary.contains("Browser: Chrome/123"));
     assert!(summary.contains("WebSocket target: ws://127.0.0.1/devtools/browser/abc"));
     assert!(summary.contains(&format!("Connected CDP endpoint: {}", endpoint)));
@@ -334,9 +327,9 @@ async fn browser_probe_success_and_failures() {
         .respond_with(ResponseTemplate::new(500))
         .mount(&bad_status)
         .await;
-    let Err(err) = browser_probe(&bad_status.uri()).await else {
-        panic!("probe should fail on 500");
-    };
+    let err = browser_probe(&bad_status.uri())
+        .await
+        .expect_err("probe should fail on 500");
     assert!(matches!(err, AgentError::Io(ref m) if m.contains("with status")));
 
     let bad_json = MockServer::start().await;
@@ -345,16 +338,16 @@ async fn browser_probe_success_and_failures() {
         .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
         .mount(&bad_json)
         .await;
-    let Err(err) = browser_probe(&bad_json.uri()).await else {
-        panic!("probe should fail on invalid json");
-    };
+    let err = browser_probe(&bad_json.uri())
+        .await
+        .expect_err("probe should fail on invalid json");
     assert!(matches!(err, AgentError::Config(ref m) if m.contains("Browser probe parse failed")));
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = listener.local_addr().expect("addr").port();
     drop(listener);
-    let Err(err) = browser_probe(&format!("http://127.0.0.1:{port}")).await else {
-        panic!("probe should fail on closed port");
-    };
+    let err = browser_probe(&format!("http://127.0.0.1:{port}"))
+        .await
+        .expect_err("probe should fail on closed port");
     assert!(matches!(err, AgentError::Io(ref m) if m.contains("Browser probe failed at")));
 }

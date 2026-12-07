@@ -145,17 +145,7 @@ async fn run_auth_with_gemini_login(
                         return Ok(());
                     }
                     "openai-codex" => {
-                        let imported = discover_existing_openai_codex_oauth()?;
-                        let state = if let Some(imported) = imported {
-                            println!(
-                                "Detected existing OpenAI Codex OAuth session at {}.",
-                                imported.source_path.display()
-                            );
-                            imported.state
-                        } else {
-                            login_openai_codex_device_code(CodexDeviceCodeOptions::default())
-                                .await?
-                        };
+                        let state = openai_codex_oauth_state().await?;
                         let auth_path = save_codex_auth_state(&state)?;
                         let expires_at = state
                             .tokens
@@ -197,16 +187,7 @@ async fn run_auth_with_gemini_login(
                         return Ok(());
                     }
                     "openai" => {
-                        let imported = discover_existing_openai_oauth()?;
-                        let state = if let Some(imported) = imported {
-                            println!(
-                                "Detected existing OpenAI OAuth session at {}.",
-                                imported.source_path.display()
-                            );
-                            imported.state
-                        } else {
-                            login_openai_device_code(CodexDeviceCodeOptions::default()).await?
-                        };
+                        let state = openai_oauth_state().await?;
                         let auth_path = save_openai_auth_state(&state)?;
                         let expires_at = state
                             .tokens
@@ -248,20 +229,7 @@ async fn run_auth_with_gemini_login(
                         return Ok(());
                     }
                     "anthropic" => {
-                        let imported = discover_existing_anthropic_oauth()?;
-                        let (state, source_label) = if let Some(imported) = imported {
-                            println!(
-                                "Detected existing Anthropic OAuth session at {}.",
-                                imported.source_path.display()
-                            );
-                            (imported.state, imported.source)
-                        } else {
-                            (
-                                login_anthropic_oauth(AnthropicOAuthLoginOptions::default())
-                                    .await?,
-                                "hermes_pkce".to_string(),
-                            )
-                        };
+                        let (state, source_label) = anthropic_oauth_state().await?;
                         let access_token = state.access_token.clone();
                         let refresh_token = state.refresh_token.clone();
                         let expires_at_ms = state.expires_at_ms;
@@ -742,16 +710,7 @@ async fn run_auth_with_gemini_login(
                 return Ok(());
             }
             if provider == "openai-codex" {
-                let imported = discover_existing_openai_codex_oauth()?;
-                let state = if let Some(imported) = imported {
-                    println!(
-                        "Detected existing OpenAI Codex OAuth session at {}.",
-                        imported.source_path.display()
-                    );
-                    imported.state
-                } else {
-                    login_openai_codex_device_code(CodexDeviceCodeOptions::default()).await?
-                };
+                let state = openai_codex_oauth_state().await?;
                 let auth_path = save_codex_auth_state(&state)?;
                 let expires_at = state
                     .tokens
@@ -773,16 +732,7 @@ async fn run_auth_with_gemini_login(
                 return Ok(());
             }
             if provider == "openai" {
-                let imported = discover_existing_openai_oauth()?;
-                let state = if let Some(imported) = imported {
-                    println!(
-                        "Detected existing OpenAI OAuth session at {}.",
-                        imported.source_path.display()
-                    );
-                    imported.state
-                } else {
-                    login_openai_device_code(CodexDeviceCodeOptions::default()).await?
-                };
+                let state = openai_oauth_state().await?;
                 let auth_path = save_openai_auth_state(&state)?;
                 let expires_at = state
                     .tokens
@@ -804,19 +754,7 @@ async fn run_auth_with_gemini_login(
                 return Ok(());
             }
             if provider == "anthropic" {
-                let imported = discover_existing_anthropic_oauth()?;
-                let (state, source_label) = if let Some(imported) = imported {
-                    println!(
-                        "Detected existing Anthropic OAuth session at {}.",
-                        imported.source_path.display()
-                    );
-                    (imported.state, imported.source)
-                } else {
-                    (
-                        login_anthropic_oauth(AnthropicOAuthLoginOptions::default()).await?,
-                        "hermes_pkce".to_string(),
-                    )
-                };
+                let (state, source_label) = anthropic_oauth_state().await?;
                 let access_token = state.access_token.clone();
                 let refresh_token = state.refresh_token.clone();
                 let expires_at_ms = state.expires_at_ms;
@@ -1083,15 +1021,8 @@ async fn run_auth_with_gemini_login(
                 let env_present = provider_api_key_from_env(&provider).is_some();
                 let store_present = token_store.get(&provider).await.is_some();
                 let auth_state_present = read_valid_nous_auth_state()?.is_some();
-                let (has_token, source) = if env_present {
-                    (true, "env")
-                } else if store_present {
-                    (true, "token_store")
-                } else if auth_state_present {
-                    (true, "auth_json")
-                } else {
-                    (false, "none")
-                };
+                let source = auth_verify_source(env_present, store_present, auth_state_present);
+                let has_token = source != "none";
                 println!(
                     "Auth status: provider='{}', credential_present={}, source={}, oauth_state_present={}",
                     provider, has_token, source, auth_state_present
@@ -1103,15 +1034,8 @@ async fn run_auth_with_gemini_login(
                 let auth_state_present = read_provider_auth_state(&provider)?.is_some();
                 let store_present = token_store.get(&provider).await.is_some();
                 let env_present = provider_api_key_from_env(&provider).is_some();
-                let (has_token, source) = if env_present {
-                    (true, "env")
-                } else if store_present {
-                    (true, "token_store")
-                } else if auth_state_present {
-                    (true, "auth_json")
-                } else {
-                    (false, "none")
-                };
+                let source = auth_verify_source(env_present, store_present, auth_state_present);
+                let has_token = source != "none";
                 println!(
                     "Qwen OAuth: logged_in={} auth_file={} source={} expires_at_ms={}",
                     qwen_status.logged_in,
@@ -1139,15 +1063,8 @@ async fn run_auth_with_gemini_login(
                 let auth_state_present = read_provider_auth_state(&provider)?.is_some();
                 let store_present = token_store.get(&provider).await.is_some();
                 let env_present = provider_api_key_from_env(&provider).is_some();
-                let (has_token, source) = if env_present {
-                    (true, "env")
-                } else if store_present {
-                    (true, "token_store")
-                } else if auth_state_present {
-                    (true, "auth_json")
-                } else {
-                    (false, "none")
-                };
+                let source = auth_verify_source(env_present, store_present, auth_state_present);
+                let has_token = source != "none";
                 println!(
                     "Google Gemini OAuth: logged_in={} auth_file={} source={} expires_at_ms={}",
                     google_status.logged_in,
@@ -1181,15 +1098,8 @@ async fn run_auth_with_gemini_login(
                 let auth_state_present = read_provider_auth_state(&provider)?.is_some();
                 let store_present = token_store.get(&provider).await.is_some();
                 let env_present = provider_api_key_from_env(&provider).is_some();
-                let (has_token, source) = if env_present {
-                    (true, "env")
-                } else if store_present {
-                    (true, "token_store")
-                } else if auth_state_present {
-                    (true, "auth_json")
-                } else {
-                    (false, "none")
-                };
+                let source = auth_verify_source(env_present, store_present, auth_state_present);
+                let has_token = source != "none";
                 println!(
                     "Anthropic OAuth: logged_in={} source={} expires_at_ms={}",
                     anthropic_status.logged_in,
@@ -1218,15 +1128,8 @@ async fn run_auth_with_gemini_login(
             } else {
                 false
             };
-            let (has_token, source) = if env_present {
-                (true, "env")
-            } else if store_present {
-                (true, "token_store")
-            } else if auth_state_present {
-                (true, "auth_json")
-            } else {
-                (false, "none")
-            };
+            let source = auth_verify_source(env_present, store_present, auth_state_present);
+            let has_token = source != "none";
             println!(
                 "Auth status: provider='{}', credential_present={}, source={}, oauth_state_present={}",
                 provider, has_token, source, auth_state_present
@@ -1356,6 +1259,50 @@ async fn run_secrets(
 
 fn cron_cli_error(e: CronError) -> AgentError {
     AgentError::Config(e.to_string())
+}
+
+async fn openai_codex_oauth_state() -> Result<hermes_cli::auth::CodexAuthState, AgentError> {
+    match discover_existing_openai_codex_oauth()? {
+        Some(imported) => {
+            println!(
+                "Detected existing OpenAI Codex OAuth session at {}.",
+                imported.source_path.display()
+            );
+            Ok(imported.state)
+        }
+        None => login_openai_codex_device_code(CodexDeviceCodeOptions::default()).await,
+    }
+}
+
+async fn openai_oauth_state() -> Result<hermes_cli::auth::CodexAuthState, AgentError> {
+    match discover_existing_openai_oauth()? {
+        Some(imported) => {
+            println!(
+                "Detected existing OpenAI OAuth session at {}.",
+                imported.source_path.display()
+            );
+            Ok(imported.state)
+        }
+        None => login_openai_device_code(CodexDeviceCodeOptions::default()).await,
+    }
+}
+
+/// Returns the state and its source label.
+async fn anthropic_oauth_state(
+) -> Result<(hermes_cli::auth::AnthropicOAuthState, String), AgentError> {
+    match discover_existing_anthropic_oauth()? {
+        Some(imported) => {
+            println!(
+                "Detected existing Anthropic OAuth session at {}.",
+                imported.source_path.display()
+            );
+            Ok((imported.state, imported.source))
+        }
+        None => Ok((
+            login_anthropic_oauth(AnthropicOAuthLoginOptions::default()).await?,
+            "hermes_pkce".to_string(),
+        )),
+    }
 }
 
 #[cfg(test)]

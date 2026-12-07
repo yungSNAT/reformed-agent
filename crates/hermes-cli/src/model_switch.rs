@@ -626,34 +626,18 @@ mod tests {
         "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 
     struct ScopedCatalogEnv {
-        prior_home: Option<String>,
-        prior_signing: Option<String>,
+        _home: test_env_lock::EnvGuard,
+        _signing: test_env_lock::EnvGuard,
     }
 
     impl ScopedCatalogEnv {
         fn new(home: &std::path::Path) -> Self {
-            let prior_home = std::env::var("HERMES_HOME").ok();
-            let prior_signing = std::env::var("HERMES_PROVENANCE_SIGNING_KEY").ok();
-            std::env::set_var("HERMES_HOME", home);
-            std::env::set_var("HERMES_PROVENANCE_SIGNING_KEY", TEST_PROVENANCE_SIGNING_KEY);
             Self {
-                prior_home,
-                prior_signing,
-            }
-        }
-    }
-
-    impl Drop for ScopedCatalogEnv {
-        fn drop(&mut self) {
-            if let Some(value) = self.prior_home.take() {
-                std::env::set_var("HERMES_HOME", value);
-            } else {
-                std::env::remove_var("HERMES_HOME");
-            }
-            if let Some(value) = self.prior_signing.take() {
-                std::env::set_var("HERMES_PROVENANCE_SIGNING_KEY", value);
-            } else {
-                std::env::remove_var("HERMES_PROVENANCE_SIGNING_KEY");
+                _home: test_env_lock::EnvGuard::set("HERMES_HOME", home),
+                _signing: test_env_lock::EnvGuard::set(
+                    "HERMES_PROVENANCE_SIGNING_KEY",
+                    TEST_PROVENANCE_SIGNING_KEY,
+                ),
             }
         }
     }

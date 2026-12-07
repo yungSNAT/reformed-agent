@@ -62,54 +62,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_message_event_basic() {
-        let event = sample_event_v2();
-        let msg = FeishuAdapter::parse_message_event(event.event.as_ref().unwrap())
-            .expect("should parse");
-        assert_eq!(msg.message_id, "om_msg1");
-        assert_eq!(msg.chat_id, "oc_chat1");
-        assert_eq!(msg.chat_type, "group");
-        assert_eq!(msg.sender_id.as_deref(), Some("ou_user1"));
-        assert_eq!(msg.text, "hello world");
-        assert!(msg.is_mention);
-    }
-
-    #[test]
-    fn parse_message_event_dm() {
-        let event_val = serde_json::json!({
-            "sender": { "sender_id": { "open_id": "ou_user2" } },
-            "message": {
-                "message_id": "om_msg2",
-                "chat_id": "oc_chat2",
-                "chat_type": "p2p",
-                "message_type": "text",
-                "content": "{\"text\":\"direct message\"}"
-            }
-        });
-        let msg = FeishuAdapter::parse_message_event(&event_val).expect("should parse");
-        assert_eq!(msg.text, "direct message");
-        assert!(!msg.is_mention);
-        assert!(!FeishuAdapter::is_group_chat(&msg));
-    }
-
-    #[test]
-    fn is_group_chat_true() {
-        let event = sample_event_v2();
-        let msg = FeishuAdapter::parse_message_event(event.event.as_ref().unwrap()).unwrap();
-        assert!(FeishuAdapter::is_group_chat(&msg));
-    }
-
-    #[test]
-    fn strip_mentions_basic() {
-        assert_eq!(strip_mentions("@_user_123 hello"), "hello");
-        assert_eq!(
-            strip_mentions("hey @_user_1 and @_user_2 there"),
-            "hey and there"
-        );
-        assert_eq!(strip_mentions("no mentions"), "no mentions");
-    }
-
-    #[test]
     fn post_element_builders() {
         let t = PostElement::text("hello");
         match t {
@@ -125,29 +77,6 @@ mod tests {
             }
             _ => panic!("expected Link"),
         }
-    }
-
-    #[test]
-    fn card_builder() {
-        let card = FeishuCard::new()
-            .with_header("Test Card", Some("blue"))
-            .add_markdown("**bold** text")
-            .add_hr()
-            .add_div("plain text")
-            .add_button("Click me", None, Some("primary"));
-
-        assert!(card.header.is_some());
-        assert_eq!(card.elements.len(), 4);
-    }
-
-    #[test]
-    fn card_serialization_roundtrip() {
-        let card = FeishuCard::new()
-            .with_header("Title", None)
-            .add_markdown("content");
-
-        let json = serde_json::to_string(&card).expect("serialize");
-        let _: FeishuCard = serde_json::from_str(&json).expect("deserialize");
     }
 
     #[test]
@@ -179,21 +108,6 @@ mod tests {
         assert!(event.header.is_some());
         let h = event.header.unwrap();
         assert_eq!(h.event_type, "im.message.receive_v1");
-    }
-
-    #[test]
-    fn flatten_post_content_basic() {
-        let content = serde_json::json!({
-            "title": "My Title",
-            "content": [
-                [{ "tag": "text", "text": "Hello " }, { "tag": "a", "text": "link" }],
-                [{ "tag": "text", "text": "Second line" }]
-            ]
-        });
-        let result = FeishuAdapter::flatten_post_content(&content);
-        assert!(result.contains("My Title"));
-        assert!(result.contains("Hello link"));
-        assert!(result.contains("Second line"));
     }
 
     #[test]

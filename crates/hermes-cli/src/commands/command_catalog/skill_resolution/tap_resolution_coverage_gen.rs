@@ -3,11 +3,10 @@ use wiremock::matchers::{header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn config_error<T>(result: Result<T, AgentError>) -> String {
-    match result {
-        Err(AgentError::Config(message)) => message,
-        Err(other) => panic!("expected a configuration error, got {other:?}"),
-        Ok(_) => panic!("expected a configuration error, got success"),
-    }
+    let Err(AgentError::Config(message)) = result else {
+        panic!("expected a configuration error, got {:?}", result.err());
+    };
+    message
 }
 
 struct OfflineDns;

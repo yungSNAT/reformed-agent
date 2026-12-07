@@ -569,6 +569,16 @@ fn scan_plugin_security(root: &std::path::Path) -> Vec<String> {
             (r"(?i)\brm\s+-rf\s+/", "rm -rf on absolute path"),
         ],
     )];
+    let risky_file_patterns: Vec<(Regex, Vec<(Regex, &str)>)> = risky_file_patterns
+        .iter()
+        .map(|(ext_re, rules)| {
+            let rules = rules
+                .iter()
+                .map(|(pat, label)| (Regex::new(pat).expect("static pattern"), *label))
+                .collect();
+            (Regex::new(ext_re).expect("static pattern"), rules)
+        })
+        .collect();
 
     fn walk(dir: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
         let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -599,17 +609,13 @@ fn scan_plugin_security(root: &std::path::Path) -> Vec<String> {
         let Ok(content) = std::fs::read_to_string(&fp) else {
             continue;
         };
-        for (ext_re, rules) in risky_file_patterns {
-            if let Ok(re_ext) = Regex::new(ext_re) {
-                if !re_ext.is_match(fname) {
-                    continue;
-                }
-                for (pat, label) in *rules {
-                    if let Ok(re) = Regex::new(pat) {
-                        if re.is_match(&content) {
-                            out.push(format!("{}: {}", rel, label));
-                        }
-                    }
+        for (re_ext, rules) in &risky_file_patterns {
+            if !re_ext.is_match(fname) {
+                continue;
+            }
+            for (re, label) in rules {
+                if re.is_match(&content) {
+                    out.push(format!("{}: {}", rel, label));
                 }
             }
         }

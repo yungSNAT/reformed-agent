@@ -1,24 +1,4 @@
 impl App {
-    /// Run the interactive REPL loop.
-    ///
-    /// This is the main entry point for interactive mode. It delegates
-    /// to the TUI subsystem for rendering and event handling.
-    pub async fn run_interactive(&mut self) -> Result<(), AgentError> {
-        // The actual TUI loop is in crate::tui::run()
-        // This method exists so non-TUI callers can drive the loop manually.
-        if self.running {
-            loop {
-                if !self.running {
-                    break;
-                }
-                // In a real implementation, the TUI event loop would drive this.
-                // Here we just mark that we're ready.
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            }
-        }
-        Ok(())
-    }
-
     /// Handle a line of user input.
     ///
     /// If the input starts with `/` it is treated as a slash command.

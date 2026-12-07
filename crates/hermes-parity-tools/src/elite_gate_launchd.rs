@@ -10,7 +10,8 @@ use std::process::{Command, Stdio};
 use clap::Args;
 use regex::Regex;
 
-use crate::nightly_elite_gate::{absolute_arg, exit_code, home_dir, repo_root_arg};
+use crate::nightly_elite_gate::{absolute_arg, home_dir, repo_root_arg};
+use crate::sync_upstream::exit_code;
 
 const DEFAULT_PREFIX: &str = "com.hermes_agent_ultra";
 

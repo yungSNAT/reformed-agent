@@ -61,12 +61,12 @@ impl ParallelWebBackend {
             .await?;
         let formatted = normalize_parallel_search_results(&data, limit);
         let source_summary = source_quality_summary(&formatted);
-        serde_json::to_string_pretty(&json!({
+        let result = json!({
             "results": formatted,
             "provider": "parallel",
             "source_quality_summary": source_summary,
-        }))
-        .map_err(|e| ToolError::ExecutionFailed(format!("Failed to serialize results: {e}")))
+        });
+        Ok(format!("{result:#}"))
     }
 
     async fn extract_rest(&self, api_key: &str, url: &str) -> Result<String, ToolError> {
@@ -298,8 +298,7 @@ fn parallel_extract_response(url: &str, documents: Vec<Value>) -> Result<String,
         "provider": "parallel",
         "source_quality_summary": source_summary,
     });
-    serde_json::to_string_pretty(&response)
-        .map_err(|e| ToolError::ExecutionFailed(format!("Failed to serialize result: {e}")))
+    Ok(format!("{response:#}"))
 }
 
 /// Resolve preferred web-search backend from environment.
@@ -693,13 +692,13 @@ impl WebSearchBackend for XaiWebSearchBackend {
 
         let formatted = Self::parse_results(&data, limit);
         let source_summary = source_quality_summary(&formatted);
-        serde_json::to_string_pretty(&json!({
+        let result = json!({
             "results": formatted,
             "provider": "xai",
             "model": &self.model,
             "source_quality_summary": source_summary,
-        }))
-        .map_err(|e| ToolError::ExecutionFailed(format!("Failed to serialize results: {e}")))
+        });
+        Ok(format!("{result:#}"))
     }
 }
 
@@ -958,16 +957,6 @@ impl FirecrawlSearchBackend {
         }
     }
 
-    pub fn from_managed(cfg: &ManagedToolGatewayConfig) -> Self {
-        Self {
-            client: Client::new(),
-            transport: FirecrawlTransport::Managed {
-                endpoint_root: normalize_firecrawl_endpoint_root(&cfg.gateway_origin),
-                nous_token: cfg.nous_user_token.clone(),
-            },
-        }
-    }
-
     pub fn from_env_or_managed() -> Result<Self, ToolError> {
         Ok(Self {
             client: Client::new(),
@@ -1021,12 +1010,12 @@ impl WebSearchBackend for FirecrawlSearchBackend {
         })?;
         let formatted = normalize_firecrawl_search_results(&data);
         let source_summary = source_quality_summary(&formatted);
-        serde_json::to_string_pretty(&json!({
+        let result = json!({
             "results": formatted,
             "transport": self.transport.label(),
             "source_quality_summary": source_summary,
-        }))
-        .map_err(|e| ToolError::ExecutionFailed(format!("Failed to serialize results: {}", e)))
+        });
+        Ok(format!("{result:#}"))
     }
 }
 
@@ -1200,8 +1189,7 @@ impl WebExtractBackend for FirecrawlExtractBackend {
             "transport": self.transport.label(),
         });
 
-        serde_json::to_string_pretty(&result)
-            .map_err(|e| ToolError::ExecutionFailed(format!("Failed to serialize result: {}", e)))
+        Ok(format!("{result:#}"))
     }
 }
 

@@ -228,14 +228,6 @@ pub fn coding_toolset_selection(
     resolve_runtime_mode(platform, cwd, raw_mode, None).toolset_selection()
 }
 
-pub fn coding_hidden_skill_categories(
-    platform: Option<&str>,
-    cwd: Option<&Path>,
-    raw_mode: Option<&str>,
-) -> &'static [&'static str] {
-    resolve_runtime_mode(platform, cwd, raw_mode, None).hidden_skill_categories()
-}
-
 pub fn model_family(model: Option<&str>) -> Option<&'static str> {
     let lowered = model?.to_ascii_lowercase();
     if ["gpt", "codex"]

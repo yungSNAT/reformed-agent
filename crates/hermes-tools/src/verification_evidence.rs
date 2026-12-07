@@ -205,35 +205,9 @@ pub fn verification_status(session_id: Option<&str>, cwd: Option<&Path>) -> Veri
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{LazyLock, Mutex};
-
-    static ENV_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
-
-    struct EnvGuard {
-        key: &'static str,
-        old: Option<String>,
-    }
-
-    impl EnvGuard {
-        fn set(key: &'static str, value: &str) -> Self {
-            let old = std::env::var(key).ok();
-            std::env::set_var(key, value);
-            Self { key, old }
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            match &self.old {
-                Some(value) => std::env::set_var(self.key, value),
-                None => std::env::remove_var(self.key),
-            }
-        }
-    }
 
     #[test]
     fn records_and_reads_passive_verification_status() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
         let repo = tmp.path().join("repo");
@@ -243,23 +217,24 @@ mod tests {
             "[package]\nname='x'\nversion='0.1.0'\n",
         )
         .unwrap();
-        let _home = EnvGuard::set("HERMES_HOME", home.to_str().unwrap());
+        crate::test_env::with_env(&[("HERMES_HOME", Some(&home))], || {
+            let evidence =
+                record_terminal_result(" cargo   test ", Some(&repo), Some("sid"), 0, "green")
+                    .unwrap();
 
-        let evidence =
-            record_terminal_result(" cargo   test ", Some(&repo), Some("sid"), 0, "green").unwrap();
+            assert_eq!(evidence.canonical_command, "cargo test");
+            assert_eq!(evidence.scope, "full");
 
-        assert_eq!(evidence.canonical_command, "cargo test");
-        assert_eq!(evidence.scope, "full");
-
-        let status = verification_status(Some("sid"), Some(&repo));
-        assert_eq!(status.status, "passed");
-        assert_eq!(
-            status
-                .evidence
-                .as_ref()
-                .map(|ev| ev.output_preview.as_str()),
-            Some("green")
-        );
+            let status = verification_status(Some("sid"), Some(&repo));
+            assert_eq!(status.status, "passed");
+            assert_eq!(
+                status
+                    .evidence
+                    .as_ref()
+                    .map(|ev| ev.output_preview.as_str()),
+                Some("green")
+            );
+        });
     }
 
     /// A temporary folder in no workspace: `TMPDIR` can sit inside a project
@@ -274,14 +249,13 @@ mod tests {
 
     #[test]
     fn reports_not_applicable_outside_workspace() {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|err| err.into_inner());
         let tmp = tempdir_outside_workspaces();
         let home = tmp.path().join("home");
         let plain = tmp.path().join("plain");
         std::fs::create_dir_all(&plain).unwrap();
-        let _home = EnvGuard::set("HERMES_HOME", home.to_str().unwrap());
-
-        let status = verification_status(Some("sid"), Some(&plain));
+        let status = crate::test_env::with_env(&[("HERMES_HOME", Some(&home))], || {
+            verification_status(Some("sid"), Some(&plain))
+        });
 
         assert_eq!(status.status, "not_applicable");
         assert!(status.evidence.is_none());

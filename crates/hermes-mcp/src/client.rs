@@ -25,7 +25,7 @@ use tracing::{debug, info, warn};
 use hermes_tools::ToolRegistry;
 
 use crate::auth::McpAuthProvider;
-use crate::transport::{HttpSseTransport, McpTransport, StdioTransport};
+use crate::transport::{hermes_home_dir, HttpSseTransport, McpTransport, StdioTransport};
 use crate::McpError;
 
 // ---------------------------------------------------------------------------
@@ -420,10 +420,6 @@ pub fn validate_mcp_server_config(name: &str, config: &McpServerConfig) -> Vec<S
     vec![issue]
 }
 
-pub fn is_mcp_server_config_suspicious(name: &str, config: &McpServerConfig) -> bool {
-    !validate_mcp_server_config(name, config).is_empty()
-}
-
 fn command_basename(command: &str) -> String {
     let text = command.trim();
     if text.is_empty() {
@@ -602,24 +598,8 @@ fn is_stale_transport_error(err: &McpError) -> bool {
         .any(|marker| lower.contains(marker))
 }
 
-fn mcp_home_dir() -> PathBuf {
-    if let Ok(path) = std::env::var("HERMES_HOME") {
-        let trimmed = path.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
-        }
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        let trimmed = home.trim();
-        if !trimmed.is_empty() {
-            return PathBuf::from(trimmed).join(".hermes-agent-ultra");
-        }
-    }
-    PathBuf::from(".hermes-agent-ultra")
-}
-
 fn mcp_image_cache_dir() -> PathBuf {
-    mcp_home_dir().join("cache").join("images")
+    hermes_home_dir().join("cache").join("images")
 }
 
 fn mcp_image_extension_for_mime_type(mime_type: &str) -> &'static str {

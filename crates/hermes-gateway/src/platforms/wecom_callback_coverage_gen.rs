@@ -1,4 +1,5 @@
 use super::*;
+use crate::platforms::helpers::{image_extension_from_content_type, remote_image_file_name};
 use aes::cipher::BlockEncrypt;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -105,10 +106,7 @@ fn sign(app: &WeComCallbackApp, enc: &str) -> String {
 }
 
 fn err_text<T>(r: Result<T, GatewayError>) -> String {
-    match r {
-        Ok(_) => panic!("expected an error"),
-        Err(e) => format!("{e}"),
-    }
+    format!("{}", r.err().expect("expected an error"))
 }
 
 fn decrypt_err(app: &WeComCallbackApp, enc: &str) -> String {

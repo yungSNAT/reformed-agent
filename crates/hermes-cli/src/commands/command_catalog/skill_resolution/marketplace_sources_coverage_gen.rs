@@ -72,10 +72,9 @@ fn canonicalize_skills_sh_identifier_strips_prefixes() {
 #[tokio::test]
 async fn resolve_official_skill_source_empty_identifier_errors() {
     let client = reqwest::Client::new();
-    let err = match resolve_official_skill_source(&client, "  //  ").await {
-        Ok(_) => panic!("expected error for empty identifier"),
-        Err(e) => e,
-    };
+    let err = resolve_official_skill_source(&client, "  //  ")
+        .await
+        .expect_err("expected error for empty identifier");
     let msg = config_message(err);
     assert!(msg.contains("Missing official skill identifier"), "{}", msg);
 }
@@ -83,10 +82,9 @@ async fn resolve_official_skill_source_empty_identifier_errors() {
 #[tokio::test]
 async fn resolve_official_skill_source_blank_after_prefix_errors() {
     let client = reqwest::Client::new();
-    let err = match resolve_official_skill_source(&client, "official/ /").await {
-        Ok(_) => panic!("expected error for blank identifier after prefix"),
-        Err(e) => e,
-    };
+    let err = resolve_official_skill_source(&client, "official/ /")
+        .await
+        .expect_err("expected error for blank identifier after prefix");
     let msg = config_message(err);
     assert!(msg.contains("Missing official skill identifier"), "{}", msg);
 }
@@ -177,10 +175,9 @@ async fn official_catalog_prefers_index_locations_then_tries_repository_paths() 
 #[tokio::test]
 async fn resolve_skills_sh_source_empty_identifier_errors() {
     let client = reqwest::Client::new();
-    let err = match resolve_skills_sh_source(&client, " / ").await {
-        Ok(_) => panic!("expected error for empty skills.sh identifier"),
-        Err(e) => e,
-    };
+    let err = resolve_skills_sh_source(&client, " / ")
+        .await
+        .expect_err("expected error for empty skills.sh identifier");
     let msg = config_message(err);
     assert_eq!(msg, "Missing skills.sh skill identifier.");
 }

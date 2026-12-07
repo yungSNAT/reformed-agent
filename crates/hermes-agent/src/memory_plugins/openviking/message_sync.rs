@@ -1,13 +1,5 @@
 fn openviking_sync_trace_enabled() -> bool {
-    std::env::var(SYNC_TRACE_ENV)
-        .ok()
-        .map(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        })
-        .unwrap_or(false)
+    hermes_config::env_var_enabled(SYNC_TRACE_ENV)
 }
 
 fn preview_sync_value(value: impl AsRef<str>) -> String {

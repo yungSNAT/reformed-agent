@@ -144,8 +144,7 @@ mod tests {
                 .expect("output filename starts with the expected stem");
             assert!(
                 (before.as_str()..=after.as_str()).contains(&stamp),
-                "unexpected timestamp in {}",
-                output.display()
+                "unexpected timestamp in {output:?}"
             );
         }
     }

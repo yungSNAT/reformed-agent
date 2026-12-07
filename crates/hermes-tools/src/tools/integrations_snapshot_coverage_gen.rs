@@ -2,33 +2,6 @@ use super::*;
 use std::fs;
 use tempfile::tempdir;
 
-struct EnvGuard {
-    key: &'static str,
-    old: Option<String>,
-}
-
-impl EnvGuard {
-    fn set(key: &'static str, value: &str) -> Self {
-        let old = std::env::var(key).ok();
-        unsafe {
-            std::env::set_var(key, value);
-        }
-        Self { key, old }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        unsafe {
-            if let Some(value) = &self.old {
-                std::env::set_var(self.key, value);
-            } else {
-                std::env::remove_var(self.key);
-            }
-        }
-    }
-}
-
 fn write_plugin(root: &Path, dir: &str, manifest: &str) -> PathBuf {
     let plugin_dir = root.join(dir);
     fs::create_dir_all(&plugin_dir).expect("create plugin dir");
@@ -261,72 +234,74 @@ fn discover_plugins_and_execute_actions_use_hermes_home() {
         return;
     }
 
-    let _global_env = hermes_config::managed_gateway::test_lock::lock();
     let home = tempdir().expect("home");
-    let _home = EnvGuard::set("HERMES_HOME", home.path().to_string_lossy().as_ref());
-    let _project = EnvGuard::set("HERMES_ENABLE_PROJECT_PLUGINS", "1");
+    let env = [
+        ("HERMES_HOME", Some(home.path())),
+        ("HERMES_ENABLE_PROJECT_PLUGINS", Some(Path::new("1"))),
+    ];
+    crate::test_env::with_env(&env, || {
+        let plugins = home.path().join("plugins");
+        write_plugin(&plugins, "zeta", "name: beta\n");
+        write_plugin(&plugins, "first", "name: Alpha\n");
 
-    let plugins = home.path().join("plugins");
-    write_plugin(&plugins, "zeta", "name: beta\n");
-    write_plugin(&plugins, "first", "name: Alpha\n");
+        let rows = discover_plugin_surface();
+        let user: Vec<&str> = rows
+            .iter()
+            .filter(|row| row.source == "user")
+            .map(|row| row.name.as_str())
+            .collect();
+        assert_eq!(user, ["Alpha", "beta"]);
+        assert!(rows.windows(2).all(|w| w[0].source <= w[1].source));
 
-    let rows = discover_plugin_surface();
-    let user: Vec<&str> = rows
-        .iter()
-        .filter(|row| row.source == "user")
-        .map(|row| row.name.as_str())
-        .collect();
-    assert_eq!(user, ["Alpha", "beta"]);
-    assert!(rows.windows(2).all(|w| w[0].source <= w[1].source));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let (gateway_raw, status_raw) = runtime.block_on(async {
+            let registry = ToolRegistry::new();
+            let handler = IntegrationsSnapshotHandler::new(&registry);
+            let gateway = handler
+                .execute(json!({"action": "gateway", "include_plugins": true}))
+                .await;
+            let status = handler
+                .execute(json!({
+                    "action": "status",
+                    "provider": "  openrouter  ",
+                    "model": " openrouter:some-model ",
+                    "memory_url": " http://127.0.0.1:9/ ",
+                    "probe_memory": false,
+                    "include_plugins": true
+                }))
+                .await;
+            (gateway, status)
+        });
 
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .expect("runtime");
-    let (gateway_raw, status_raw) = runtime.block_on(async {
-        let registry = ToolRegistry::new();
-        let handler = IntegrationsSnapshotHandler::new(&registry);
-        let gateway = handler
-            .execute(json!({"action": "gateway", "include_plugins": true}))
-            .await;
-        let status = handler
-            .execute(json!({
-                "action": "status",
-                "provider": "  openrouter  ",
-                "model": " openrouter:some-model ",
-                "memory_url": " http://127.0.0.1:9/ ",
-                "probe_memory": false,
-                "include_plugins": true
-            }))
-            .await;
-        (gateway, status)
+        let gateway: Value = serde_json::from_str(&gateway_raw.expect("gateway")).expect("json");
+        assert_eq!(gateway["status"], "ok");
+        assert_eq!(gateway["action"], "gateway");
+        assert_eq!(gateway["gateway"]["plugins"]["included"], true);
+        assert!(gateway["gateway"]["plugins"]["count"].as_u64().unwrap() >= 2);
+        let names: Vec<&str> = gateway["gateway"]["plugins"]["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .filter_map(|row| row["name"].as_str())
+            .collect();
+        assert!(names.contains(&"Alpha"));
+        assert!(names.contains(&"beta"));
+
+        let status: Value = serde_json::from_str(&status_raw.expect("status")).expect("json");
+        assert_eq!(status["status"], "ok");
+        assert_eq!(status["action"], "status");
+        assert_eq!(status["auth"]["provider"], "openrouter");
+        assert_eq!(status["memory"]["contextlattice_url"], "http://127.0.0.1:9");
+        assert_eq!(status["memory"]["status"], "skipped");
+        assert_eq!(status["snapshot_file_written"], false);
+        assert_eq!(status["mutable"], false);
+        assert_eq!(status["secret_values_emitted"], false);
+        assert!(status["gateway"]["plugins"]["count"].as_u64().unwrap() >= 2);
+        assert_eq!(status["repair"]["steps"].as_array().unwrap().len(), 3);
     });
-
-    let gateway: Value = serde_json::from_str(&gateway_raw.expect("gateway")).expect("json");
-    assert_eq!(gateway["status"], "ok");
-    assert_eq!(gateway["action"], "gateway");
-    assert_eq!(gateway["gateway"]["plugins"]["included"], true);
-    assert!(gateway["gateway"]["plugins"]["count"].as_u64().unwrap() >= 2);
-    let names: Vec<&str> = gateway["gateway"]["plugins"]["rows"]
-        .as_array()
-        .expect("rows")
-        .iter()
-        .filter_map(|row| row["name"].as_str())
-        .collect();
-    assert!(names.contains(&"Alpha"));
-    assert!(names.contains(&"beta"));
-
-    let status: Value = serde_json::from_str(&status_raw.expect("status")).expect("json");
-    assert_eq!(status["status"], "ok");
-    assert_eq!(status["action"], "status");
-    assert_eq!(status["auth"]["provider"], "openrouter");
-    assert_eq!(status["memory"]["contextlattice_url"], "http://127.0.0.1:9");
-    assert_eq!(status["memory"]["status"], "skipped");
-    assert_eq!(status["snapshot_file_written"], false);
-    assert_eq!(status["mutable"], false);
-    assert_eq!(status["secret_values_emitted"], false);
-    assert!(status["gateway"]["plugins"]["count"].as_u64().unwrap() >= 2);
-    assert_eq!(status["repair"]["steps"].as_array().unwrap().len(), 3);
 }
 
 /// Re-runs one test of this module alone in a child test process with the isolation marker set,

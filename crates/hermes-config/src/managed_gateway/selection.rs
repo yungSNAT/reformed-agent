@@ -210,40 +210,7 @@ pub fn resolve_openai_audio_api_key() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::managed_gateway::test_lock;
-
-    struct EnvGuard {
-        keys: Vec<&'static str>,
-        original: Vec<(&'static str, Option<String>)>,
-        _g: std::sync::MutexGuard<'static, ()>,
-    }
-
-    impl EnvGuard {
-        fn new(keys: &[&'static str]) -> Self {
-            let g = test_lock::lock();
-            let original = keys.iter().map(|k| (*k, std::env::var(k).ok())).collect();
-            for k in keys {
-                std::env::remove_var(k);
-            }
-            Self {
-                keys: keys.to_vec(),
-                original,
-                _g: g,
-            }
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            for (k, v) in &self.original {
-                match v {
-                    Some(val) => std::env::set_var(k, val),
-                    None => std::env::remove_var(k),
-                }
-            }
-            let _ = &self.keys;
-        }
-    }
+    use crate::managed_gateway::test_lock::EnvGuard;
 
     #[test]
     fn truthy_string_table() {

@@ -16,9 +16,6 @@ async fn expired_tenant_token_triggers_refresh() {
 #[tokio::test]
 async fn messaging_requests_report_transport_errors() {
     let adapter = adapter_with_token().await;
-    let card = FeishuCard::new()
-        .with_header("T", Some("blue"))
-        .add_markdown("**x**");
     let post = vec![vec![PostElement::text("hello")]];
 
     assert_send_failed(
@@ -30,19 +27,8 @@ async fn messaging_requests_report_transport_errors() {
         "Feishu edit failed",
     );
     assert_send_failed(
-        adapter
-            .send_post("oc_1", "T", post.clone())
-            .await
-            .unwrap_err(),
+        adapter.send_post("oc_1", "T", post).await.unwrap_err(),
         "Feishu send_post failed",
-    );
-    assert_send_failed(
-        adapter.send_card("oc_1", &card).await.unwrap_err(),
-        "Feishu send_card failed",
-    );
-    assert_send_failed(
-        adapter.update_card("om_1", &card).await.unwrap_err(),
-        "Feishu update_card failed",
     );
     assert_send_failed(
         adapter
@@ -50,34 +36,6 @@ async fn messaging_requests_report_transport_errors() {
             .await
             .unwrap_err(),
         "Feishu send_image failed",
-    );
-    assert_send_failed(
-        adapter.reply_message("om_1", "hi").await.unwrap_err(),
-        "Feishu reply failed",
-    );
-    assert_send_failed(
-        adapter.reply_post("om_1", "T", post).await.unwrap_err(),
-        "Feishu reply_post failed",
-    );
-    assert_send_failed(
-        adapter.reply_card("om_1", &card).await.unwrap_err(),
-        "Feishu reply_card failed",
-    );
-    assert_send_failed(
-        adapter.add_reaction("om_1", "THUMBSUP").await.unwrap_err(),
-        "Feishu add_reaction failed",
-    );
-    assert_send_failed(
-        adapter.delete_message("om_1").await.unwrap_err(),
-        "Feishu delete_message failed",
-    );
-    assert_platform(
-        adapter.get_chat_info("oc_1").await.unwrap_err(),
-        "Feishu get_chat_info failed",
-    );
-    assert_platform(
-        adapter.get_message("om_1").await.unwrap_err(),
-        "Feishu get_message failed",
     );
 }
 

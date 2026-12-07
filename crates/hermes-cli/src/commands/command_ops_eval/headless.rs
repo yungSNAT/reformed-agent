@@ -132,6 +132,7 @@ pub fn run_session_eval_cli(opts: SessionEvalOptions) -> Result<(), AgentError> 
 #[cfg(test)]
 mod headless_report_tests {
     use super::*;
+    use crate::test_env_lock::EnvGuard;
 
     fn slo(
         repo: &Path,
@@ -199,40 +200,12 @@ mod headless_report_tests {
         );
     }
 
-    struct ScopedEnvVar {
-        key: &'static str,
-        previous: Option<String>,
-    }
-
-    impl ScopedEnvVar {
-        fn set(key: &'static str, value: &str) -> Self {
-            let previous = std::env::var(key).ok();
-            std::env::set_var(key, value);
-            Self { key, previous }
-        }
-
-        fn remove(key: &'static str) -> Self {
-            let previous = std::env::var(key).ok();
-            std::env::remove_var(key);
-            Self { key, previous }
-        }
-    }
-
-    impl Drop for ScopedEnvVar {
-        fn drop(&mut self) {
-            match self.previous.take() {
-                Some(v) => std::env::set_var(self.key, v),
-                None => std::env::remove_var(self.key),
-            }
-        }
-    }
-
     #[test]
     fn flags_win_over_environment_and_blanks_count_as_unset() {
         let _lock = crate::test_env_lock::lock();
         let var = "HERMES_HEADLESS_REPORT_TEST_VAR";
         {
-            let _unset = ScopedEnvVar::remove(var);
+            let _unset = EnvGuard::remove(var);
             assert_eq!(
                 flag_or_env(Some("flag".into()), var).as_deref(),
                 Some("flag")
@@ -241,7 +214,7 @@ mod headless_report_tests {
             assert_eq!(flag_or_env(None, var), None);
         }
         {
-            let _populated = ScopedEnvVar::set(var, "env");
+            let _populated = EnvGuard::set(var, "env");
             assert_eq!(
                 flag_or_env(Some("flag".into()), var).as_deref(),
                 Some("flag")
@@ -253,7 +226,7 @@ mod headless_report_tests {
             assert_eq!(flag_or_env(None, var).as_deref(), Some("env"));
         }
         {
-            let _blank_env = ScopedEnvVar::set(var, "   ");
+            let _blank_env = EnvGuard::set(var, "   ");
             assert_eq!(
                 flag_or_env(Some("flag".into()), var).as_deref(),
                 Some("flag")
@@ -266,8 +239,8 @@ mod headless_report_tests {
     #[tokio::test]
     async fn slo_rollback_uses_env_on_blank_flags_and_reports_rollback_failure() {
         let _lock = crate::test_env_lock::lock_async().await;
-        let _check = ScopedEnvVar::set("HERMES_SLO_CHECK_CMD", "false");
-        let _rollback = ScopedEnvVar::set("HERMES_SLO_ROLLBACK_CMD", "false");
+        let _check = EnvGuard::set("HERMES_SLO_CHECK_CMD", "false");
+        let _rollback = EnvGuard::set("HERMES_SLO_ROLLBACK_CMD", "false");
         let repo = tempfile::tempdir().expect("repo");
         let report = repo.path().join("out/slo-env.json");
         let violated = run_slo_rollback_cli(SloRollbackOptions {

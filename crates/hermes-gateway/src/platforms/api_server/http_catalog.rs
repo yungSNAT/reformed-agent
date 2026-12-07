@@ -91,9 +91,8 @@ fn http_response(status: HttpStatus, content_type: &str, body: &str) -> String {
     response
 }
 
-fn json_http_response(status: HttpStatus, body: &serde_json::Value) -> serde_json::Result<String> {
-    let payload = serde_json::to_string(body)?;
-    Ok(http_response(status, "application/json", &payload))
+fn json_http_response(status: HttpStatus, body: &serde_json::Value) -> String {
+    http_response(status, "application/json", &body.to_string())
 }
 
 fn api_error(message: impl Into<String>, error_type: &str, code: u16) -> serde_json::Value {

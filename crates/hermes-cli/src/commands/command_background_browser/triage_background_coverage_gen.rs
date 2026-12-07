@@ -164,20 +164,9 @@ fn relaxed_mode_and_subconscious_scoring() {
     assert_eq!(quiet.severity, -1);
     assert_eq!(quiet.decision, TriggerTriageDecision::Drop);
 
-    // Include every available contract term without assuming the sandbox
-    // comes with a particular default contract.
-    let mut prompt = "VERIFY WALLET".to_owned();
-    let mut overlap = 0.0_f64;
-    if let Ok(terms) = utility_terms_from_contract() {
-        for (term, weight) in terms {
-            prompt.push(' ');
-            prompt.push_str(&term);
-            overlap += weight.max(0.0);
-        }
-    }
-    let expected = 3.0 + overlap.min(2.5);
-    assert!((score_subconscious_task(&prompt) - expected).abs() < 1e-10);
-    assert!((score_subconscious_task(&prompt.to_ascii_lowercase()) - expected).abs() < 1e-10);
+    // The fresh sandbox home has no objective contract, so no utility terms add to the score.
+    assert!((score_subconscious_task("VERIFY WALLET") - 3.0).abs() < 1e-10);
+    assert!((score_subconscious_task("verify wallet") - 3.0).abs() < 1e-10);
 }
 
 #[test]

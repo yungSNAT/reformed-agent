@@ -125,9 +125,8 @@ pub fn verify_signature(body: &[u8], secret: &str, header: Option<&[u8]>) -> boo
     for (byte, pair) in digest.iter_mut().zip(hex.chunks(2)) {
         *byte = (nibble(pair[0]) << 4) | nibble(pair[1]);
     }
-    let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(secret.as_bytes()) else {
-        return false;
-    };
+    let mut mac =
+        Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("HMAC takes a key of any length");
     mac.update(body);
     mac.verify_slice(&digest).is_ok()
 }
@@ -233,10 +232,9 @@ pub async fn run(
     loop {
         // At the cap, new connections wait in the listen backlog.
         let open = tokio::select! {
-            open = Arc::clone(&connections).acquire_owned() => match open {
-                Ok(open) => open,
-                Err(_) => return Ok(()),
-            },
+            open = Arc::clone(&connections).acquire_owned() => {
+                open.expect("the connection semaphore is never closed")
+            }
             _ = &mut interrupted => {
                 log(Level::Info, "webhook server interrupted; exiting");
                 return Ok(());

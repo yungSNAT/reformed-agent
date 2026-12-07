@@ -243,10 +243,7 @@ impl SkillProvider for SkillManager {
         self.guard.validate_skill(&skill)?;
 
         // Save locally.
-        self.store.save(&skill).await.map_err(|e| {
-            tracing::error!("Failed to save skill {}: {}", name, e);
-            AgentError::from(e)
-        })?;
+        self.store.save(&skill).await.map_err(AgentError::from)?;
 
         // Optionally upload to hub.
         if let Some(ref hub) = self.hub_client {
@@ -289,10 +286,7 @@ impl SkillProvider for SkillManager {
         self.guard.validate_skill(&skill)?;
 
         // Save updated version.
-        self.store.save(&skill).await.map_err(|e| {
-            tracing::error!("Failed to update skill {}: {}", name, e);
-            AgentError::from(e)
-        })?;
+        self.store.save(&skill).await.map_err(AgentError::from)?;
 
         // Optionally sync to hub.
         if let Some(ref hub) = self.hub_client {

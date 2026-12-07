@@ -20,8 +20,6 @@ pub struct GenericProvider {
     client_refreshed_at: Arc<Mutex<Instant>>,
     /// Optional custom headers to send with every request.
     pub extra_headers: Vec<(String, String)>,
-    /// Optional rate limit tracker.
-    pub rate_limiter: Option<Arc<RateLimitTracker>>,
     /// Optional credential pool for key rotation.
     pub credential_pool: Option<Arc<CredentialPool>>,
     /// Optional OpenAI-compatible provider profile used for request shaping.
@@ -46,7 +44,6 @@ impl GenericProvider {
             completion_response_limit: None,
             client_refreshed_at: Arc::new(Mutex::new(Instant::now())),
             extra_headers: Vec::new(),
-            rate_limiter: None,
             credential_pool: None,
             provider_profile: None,
         }
@@ -109,12 +106,6 @@ impl GenericProvider {
         self
     }
 
-    /// Attach a rate limit tracker.
-    pub fn with_rate_limiter(mut self, tracker: Arc<RateLimitTracker>) -> Self {
-        self.rate_limiter = Some(tracker);
-        self
-    }
-
     /// Attach a credential pool for API key rotation.
     pub fn with_credential_pool(mut self, pool: Arc<CredentialPool>) -> Self {
         self.credential_pool = Some(pool);
@@ -127,26 +118,6 @@ impl GenericProvider {
             pool.get_key()
         } else {
             self.api_key.clone()
-        }
-    }
-
-    /// Check rate limits before making a request. Waits if needed.
-    async fn check_rate_limit(&self) {
-        if let Some(ref tracker) = self.rate_limiter {
-            if let Some(wait_duration) = tracker.should_wait() {
-                tracing::info!(
-                    "Rate limited, waiting {:?} before next request",
-                    wait_duration
-                );
-                tokio::time::sleep(wait_duration).await;
-            }
-        }
-    }
-
-    /// Update rate limit state from response headers.
-    fn update_rate_limit(&self, headers: &reqwest::header::HeaderMap) {
-        if let Some(ref tracker) = self.rate_limiter {
-            tracker.update_from_headers(headers);
         }
     }
 
@@ -241,12 +212,6 @@ impl GenericProvider {
             (true, Some(mapped)) => body["reasoning_effort"] = serde_json::json!(mapped),
             (true, None) => body["thinking"] = serde_json::json!({ "type": "enabled" }),
         }
-    }
-
-    /// Force-close helper for future explicit TCP cleanup hooks.
-    pub fn force_close_tcp_sockets(&self) {
-        // reqwest handles connection pooling internally; dropping clones and relying
-        // on idle timeout is currently sufficient for our runtime.
     }
 
     fn current_client(&self) -> Client {
@@ -891,8 +856,6 @@ impl LlmProvider for GenericProvider {
         model: Option<&str>,
         extra_body: Option<&Value>,
     ) -> Result<LlmResponse, AgentError> {
-        self.check_rate_limit().await;
-
         let api_key = self.effective_api_key();
         let effective_model = resolve_openai_compatible_dynamic_wire_model(
             model.unwrap_or(&self.model),
@@ -915,7 +878,6 @@ impl LlmProvider for GenericProvider {
             .send_with_dead_connection_recovery(&url, &api_key, &body)
             .await?;
 
-        self.update_rate_limit(resp.headers());
         self.capture_nous_credits_headers(resp.headers());
 
         if let Some(limit) = self.completion_response_limit {
@@ -956,8 +918,6 @@ impl LlmProvider for GenericProvider {
         let extra_body = extra_body.cloned();
 
         async_stream::stream! {
-            provider.check_rate_limit().await;
-
             let api_key = provider.effective_api_key();
             let effective_model = resolve_openai_compatible_dynamic_wire_model(
                 model.as_deref().unwrap_or(&provider.model),
@@ -989,7 +949,6 @@ impl LlmProvider for GenericProvider {
                 }
             };
 
-            provider.update_rate_limit(resp.headers());
             provider.capture_nous_credits_headers(resp.headers());
 
             let mut events = match SseEvents::open(resp).await {

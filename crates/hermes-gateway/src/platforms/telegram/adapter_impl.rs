@@ -189,42 +189,6 @@ impl PlatformAdapter for TelegramAdapter {
 // Utility functions
 // ---------------------------------------------------------------------------
 
-/// Split a message into chunks that fit within the given max length,
-/// preferring to break at newline boundaries.
-fn split_message(text: &str, max_len: usize) -> Vec<String> {
-    if text.len() <= max_len {
-        return vec![text.to_string()];
-    }
-
-    let mut chunks = Vec::new();
-    let mut start = 0;
-
-    while start < text.len() {
-        // Cut on a character boundary; a cut inside a multi-byte character
-        // panics. Take at least one character so a tiny limit still advances.
-        let mut end = text.floor_char_boundary((start + max_len).min(text.len()));
-        if end == start {
-            end = text.ceil_char_boundary(start + 1);
-        }
-
-        if end >= text.len() {
-            chunks.push(text[start..].to_string());
-            break;
-        }
-
-        // Try to break at a newline near the boundary.
-        let break_at = text[start..end]
-            .rfind('\n')
-            .map(|pos| start + pos + 1)
-            .unwrap_or(end);
-
-        chunks.push(text[start..break_at].to_string());
-        start = break_at;
-    }
-
-    chunks
-}
-
 fn truncate_chars(text: &str, max_chars: usize) -> String {
     if text.chars().count() <= max_chars {
         return text.to_string();

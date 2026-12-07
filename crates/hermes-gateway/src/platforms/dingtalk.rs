@@ -143,10 +143,6 @@ impl DingTalkAdapter {
         })
     }
 
-    pub fn config(&self) -> &DingTalkConfig {
-        &self.inner.config
-    }
-
     pub async fn set_inbound_sender(&self, tx: mpsc::Sender<IncomingMessage>) {
         *self.inner.inbound_tx.write().await = Some(tx);
     }

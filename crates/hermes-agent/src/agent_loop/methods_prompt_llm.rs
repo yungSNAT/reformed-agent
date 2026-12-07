@@ -612,7 +612,8 @@ impl AgentLoop {
 
         // One OAuth refresh per call: a second 401 ends it.
         let mut unauthorized_refresh_tried = false;
-        for attempt in 0..=effective_max_retries {
+        let mut attempt = 0;
+        loop {
             self.interrupt.check_interrupt()?;
             // Always try the requested model first. Some providers only reveal tool
             // schema limitations at request time, so proactive substitution hides
@@ -719,59 +720,53 @@ impl AgentLoop {
                                             model_name,
                                             fallback_model_name
                                         );
-                                        let fallback_with_tools = if let Some(rt) = route {
-                                            let mode = rt
-                                                .api_mode
-                                                .as_ref()
-                                                .unwrap_or(&self.config.api_mode);
-                                            let extra_body_for_call =
-                                                self.extra_body_for_api_mode(mode);
-                                            let pool = self.credential_pool_for_route(rt);
-                                            match self.build_runtime_provider(
-                                                rt.provider
-                                                    .as_deref()
-                                                    .unwrap_or(provider_name.as_str()),
-                                                &fallback_model_name,
-                                                rt.base_url.as_deref(),
-                                                rt.api_key_env.as_deref(),
-                                                None,
-                                                Some(mode),
-                                                pool,
-                                            ) {
-                                                Ok(provider) => {
-                                                    self.metered_completion(provider.chat_completion(
-                                                            &api_messages,
-                                                            tool_schemas,
-                                                            effective_max_tokens,
-                                                            self.config.temperature,
-                                                            Some(&fallback_model_name),
-                                                            extra_body_for_call.as_ref(),
-                                                        )).await
+                                        let (route_provider, base_url, key_env, mode, pool, extra_body_for_call) =
+                                            match route {
+                                                Some(rt) => {
+                                                    let mode = rt
+                                                        .api_mode
+                                                        .as_ref()
+                                                        .unwrap_or(&self.config.api_mode);
+                                                    (
+                                                        rt.provider
+                                                            .as_deref()
+                                                            .unwrap_or(provider_name.as_str()),
+                                                        rt.base_url.as_deref(),
+                                                        rt.api_key_env.as_deref(),
+                                                        Some(mode),
+                                                        self.credential_pool_for_route(rt),
+                                                        self.extra_body_for_api_mode(mode),
+                                                    )
                                                 }
-                                                Err(build_err) => Err(build_err),
+                                                None => (
+                                                    provider_name.as_str(),
+                                                    None,
+                                                    None,
+                                                    None,
+                                                    self.primary_credential_pool.as_ref(),
+                                                    default_extra_body.clone(),
+                                                ),
+                                            };
+                                        let fallback_with_tools = match self.build_runtime_provider(
+                                            route_provider,
+                                            &fallback_model_name,
+                                            base_url,
+                                            key_env,
+                                            None,
+                                            mode,
+                                            pool,
+                                        ) {
+                                            Ok(provider) => {
+                                                self.metered_completion(provider.chat_completion(
+                                                        &api_messages,
+                                                        tool_schemas,
+                                                        effective_max_tokens,
+                                                        self.config.temperature,
+                                                        Some(&fallback_model_name),
+                                                        extra_body_for_call.as_ref(),
+                                                    )).await
                                             }
-                                        } else {
-                                            match self.build_runtime_provider(
-                                                provider_name.as_str(),
-                                                &fallback_model_name,
-                                                None,
-                                                None,
-                                                None,
-                                                None,
-                                                self.primary_credential_pool.as_ref(),
-                                            ) {
-                                                Ok(provider) => {
-                                                    self.metered_completion(provider.chat_completion(
-                                                            &api_messages,
-                                                            tool_schemas,
-                                                            effective_max_tokens,
-                                                            self.config.temperature,
-                                                            Some(&fallback_model_name),
-                                                            default_extra_body.as_ref(),
-                                                        )).await
-                                                }
-                                                Err(build_err) => Err(build_err),
-                                            }
+                                            Err(build_err) => Err(build_err),
                                         };
                                         match fallback_with_tools {
                                             Ok(resp) => {
@@ -991,8 +986,8 @@ impl AgentLoop {
                     }
                 }
             }
+            attempt += 1;
         }
-        unreachable!()
     }
 
     fn assemble_stream_assistant_message(

@@ -258,14 +258,7 @@ fn write_contextlattice_checkpoint(
 }
 
 fn should_inject_tool_enforcement_for_model(_model: &str) -> bool {
-    let disabled = std::env::var("HERMES_DISABLE_TOOL_ENFORCEMENT_PROMPT")
-        .ok()
-        .map(|v| {
-            let v = v.trim().to_ascii_lowercase();
-            v == "1" || v == "true" || v == "yes" || v == "on"
-        })
-        .unwrap_or(false);
-    !disabled
+    !hermes_config::env_var_enabled("HERMES_DISABLE_TOOL_ENFORCEMENT_PROMPT")
 }
 
 /// Configuration for the agent loop.
@@ -564,15 +557,7 @@ fn default_max_turns() -> u32 {
 }
 
 fn unlimited_turns_enabled() -> bool {
-    std::env::var("HERMES_MAX_TURNS_UNLIMITED")
-        .ok()
-        .map(|raw| {
-            matches!(
-                raw.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        })
-        .unwrap_or(false)
+    hermes_config::env_var_enabled("HERMES_MAX_TURNS_UNLIMITED")
 }
 
 /// An isolated agent ignores `HERMES_MAX_TURNS_UNLIMITED`, so its host's cap holds.

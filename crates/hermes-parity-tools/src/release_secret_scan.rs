@@ -9,7 +9,7 @@ use clap::Args;
 use fancy_regex::Regex;
 
 use crate::py::{self, Py};
-use crate::report_io::{resolve_argument, write_report};
+use crate::report_io::{ensure_parent, resolve_argument, write_report};
 
 const SKIP_PREFIXES: &[&str] = &[".git/", "target/", "node_modules/", ".sync-reports/"];
 
@@ -246,9 +246,7 @@ pub fn run(args: ScanArgs) -> Result<i32, String> {
 
     if !args.report.is_empty() {
         let path = py::join(&root, &args.report);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
-        }
+        ensure_parent(&path)?;
         let report = Py::dict([
             ("repo_root", Py::Str(py::path_str(&root))),
             ("total_findings", Py::Int(findings.len() as i128)),

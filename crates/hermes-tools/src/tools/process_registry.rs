@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
@@ -194,16 +194,13 @@ impl ToolHandler for ProcessRegistryHandler {
                 };
                 self.entries
                     .lock()
-                    .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?
+                    .unwrap_or_else(PoisonError::into_inner)
                     .insert(name.clone(), entry);
                 Ok(json!({"status":"registered","name":name,"pid":pid}).to_string())
             }
             "update" => {
                 let name = parse_name(&params)?;
-                let mut entries = self
-                    .entries
-                    .lock()
-                    .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?;
+                let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
                 let Some(existing) = entries.get_mut(&name) else {
                     return Ok(json!({"status":"not_found","name":name}).to_string());
                 };
@@ -231,10 +228,7 @@ impl ToolHandler for ProcessRegistryHandler {
             }
             "get" | "poll" => {
                 let name = parse_name(&params)?;
-                let entries = self
-                    .entries
-                    .lock()
-                    .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?;
+                let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
                 match entries.get(&name) {
                     Some(entry) => {
                         Ok(json!({"status":"ok","entry": serialize_entry(entry)}).to_string())
@@ -247,7 +241,7 @@ impl ToolHandler for ProcessRegistryHandler {
                 let removed = self
                     .entries
                     .lock()
-                    .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?
+                    .unwrap_or_else(PoisonError::into_inner)
                     .remove(&name)
                     .is_some();
                 Ok(
@@ -259,7 +253,7 @@ impl ToolHandler for ProcessRegistryHandler {
                 let removed = self
                     .entries
                     .lock()
-                    .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?
+                    .unwrap_or_else(PoisonError::into_inner)
                     .drain()
                     .count();
                 Ok(json!({"status":"cleared","removed": removed}).to_string())
@@ -283,7 +277,7 @@ impl ToolHandler for ProcessRegistryHandler {
                 let mut receipts = self
                     .notification_receipts
                     .lock()
-                    .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?;
+                    .unwrap_or_else(PoisonError::into_inner);
                 let emit = !receipts.contains_key(&dedup_key);
                 let receipt = receipts.entry(dedup_key.clone()).or_insert_with(|| {
                     ProcessNotificationReceipt {
@@ -315,7 +309,7 @@ impl ToolHandler for ProcessRegistryHandler {
                 let receipts = self
                     .notification_receipts
                     .lock()
-                    .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?;
+                    .unwrap_or_else(PoisonError::into_inner);
                 let ordered: BTreeMap<String, Value> = receipts
                     .iter()
                     .map(|(k, v)| (k.clone(), serialize_notification_receipt(v)))
@@ -326,16 +320,13 @@ impl ToolHandler for ProcessRegistryHandler {
                 let removed = self
                     .notification_receipts
                     .lock()
-                    .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?
+                    .unwrap_or_else(PoisonError::into_inner)
                     .drain()
                     .count();
                 Ok(json!({"status":"cleared","removed": removed}).to_string())
             }
             _ => {
-                let entries = self
-                    .entries
-                    .lock()
-                    .map_err(|e| ToolError::ExecutionFailed(e.to_string()))?;
+                let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
                 let ordered: BTreeMap<String, Value> = entries
                     .iter()
                     .map(|(k, v)| (k.clone(), serialize_entry(v)))

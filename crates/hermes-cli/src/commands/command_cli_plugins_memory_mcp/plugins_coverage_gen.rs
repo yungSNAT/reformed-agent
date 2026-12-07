@@ -203,15 +203,8 @@ fn scan_root_collects_valid_manifests() {
     std::fs::write(root.join("beta").join("plugin.yaml"), beta_yaml).unwrap();
     std::fs::write(root.join("beta").join(".disabled"), "").unwrap();
 
-    let parses = serde_yaml::from_str::<PluginManifest>(alpha_yaml).is_ok()
-        && serde_yaml::from_str::<PluginManifest>(beta_yaml).is_ok();
-
     let mut rows = scan_plugin_manifest_root(&root_entries(root).0, PluginSurfaceSource::Project, &no_record(dir.path()));
     rows.sort_by(|a, b| a.name.cmp(&b.name));
-    if !parses {
-        assert!(rows.is_empty());
-        return;
-    }
     assert_eq!(rows.len(), 2);
     let beta = &rows[0];
     let alpha = &rows[1];
@@ -308,10 +301,10 @@ fn parse_selection_indices_variants() {
 #[test]
 fn external_plugin_subcommand_empty_errors() {
     let res = futures::executor::block_on(handle_cli_external_plugin_subcommand(Vec::new()));
-    match res {
-        Err(AgentError::Config(msg)) => assert!(msg.starts_with("Unknown command.")),
-        other => panic!("unexpected: {:?}", other.err()),
-    }
+    assert!(
+        matches!(&res, Err(AgentError::Config(msg)) if msg.starts_with("Unknown command.")),
+        "unexpected: {res:?}"
+    );
 }
 
 #[test]
@@ -320,13 +313,11 @@ fn external_plugin_subcommand_named_errors() {
         "  frobnicate ".to_string(),
         "arg".to_string(),
     ]));
-    match res {
-        Err(AgentError::Config(msg)) => {
-            assert!(msg.contains("Unknown command 'frobnicate'"));
-            assert!(msg.contains("Rust-only runtime"));
-        }
-        other => panic!("unexpected: {:?}", other.err()),
-    }
+    assert!(
+        matches!(&res, Err(AgentError::Config(msg))
+            if msg.contains("Unknown command 'frobnicate'") && msg.contains("Rust-only runtime")),
+        "unexpected: {res:?}"
+    );
 }
 
 #[test]

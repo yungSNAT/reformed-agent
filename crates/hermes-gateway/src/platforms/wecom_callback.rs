@@ -23,7 +23,7 @@ use hermes_core::traits::{ParseMode, PlatformAdapter};
 
 use crate::adapter::{AdapterProxyConfig, BasePlatformAdapter};
 use crate::gateway::IncomingMessage;
-use crate::platforms::helpers::download_media_url;
+use crate::platforms::helpers::send_image_url_as_file;
 
 const WECOM_API_BASE: &str = "https://qyapi.weixin.qq.com/cgi-bin";
 const DEDUP_TTL_SECS: u64 = 300;
@@ -64,72 +64,6 @@ fn default_port() -> u16 {
 }
 fn default_path() -> String {
     "/wecom/callback".to_string()
-}
-
-fn normalized_image_content_type(content_type: Option<&str>) -> Option<String> {
-    let normalized = content_type?
-        .split(';')
-        .next()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?
-        .to_ascii_lowercase();
-    if normalized.starts_with("image/") {
-        Some(normalized)
-    } else {
-        None
-    }
-}
-
-fn image_extension_from_content_type(content_type: Option<&str>) -> Option<&'static str> {
-    let normalized = normalized_image_content_type(content_type)?;
-    match normalized.as_str() {
-        "image/jpeg" => Some("jpg"),
-        "image/png" => Some("png"),
-        "image/gif" => Some("gif"),
-        "image/webp" => Some("webp"),
-        "image/bmp" => Some("bmp"),
-        "image/tiff" => Some("tiff"),
-        "image/svg+xml" => Some("svg"),
-        "image/heic" => Some("heic"),
-        "image/heif" => Some("heif"),
-        "image/avif" => Some("avif"),
-        _ => None,
-    }
-}
-
-fn remote_image_file_name(image_url: &str, content_type: Option<&str>) -> String {
-    let stripped = image_url
-        .split('#')
-        .next()
-        .unwrap_or(image_url)
-        .split('?')
-        .next()
-        .unwrap_or(image_url)
-        .trim_end_matches('/');
-    let base = stripped.rsplit('/').next().unwrap_or("").trim();
-    let mut file_name = if base.is_empty() {
-        "image".to_string()
-    } else {
-        base.to_string()
-    };
-
-    let has_extension = std::path::Path::new(&file_name)
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some();
-    if !has_extension {
-        let ext = image_extension_from_content_type(content_type).unwrap_or("png");
-        file_name.push('.');
-        file_name.push_str(ext);
-    }
-    file_name
-}
-
-fn image_fallback_text(image_url: &str, caption: Option<&str>) -> String {
-    match caption.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(c) => format!("{c}\n{image_url}"),
-        None => image_url.to_string(),
-    }
 }
 
 fn strip_group_mention_prefix(text: &str) -> String {
@@ -525,7 +459,7 @@ impl PlatformAdapter for WeComCallbackAdapter {
         let part = reqwest::multipart::Part::bytes(file_bytes)
             .file_name(file_name.to_string())
             .mime_str(mime)
-            .map_err(|e| GatewayError::SendFailed(format!("MIME error: {e}")))?;
+            .expect("static MIME type");
         let form = reqwest::multipart::Form::new().part("media", part);
         let resp = self
             .client
@@ -620,61 +554,16 @@ impl PlatformAdapter for WeComCallbackAdapter {
             return self.send_file(chat_id, &decoded_path, caption).await;
         }
 
-        let downloaded = download_media_url(&self.base, image_url).await;
-
-        let (bytes, content_type) = match downloaded {
-            Ok(result) => result,
-            Err(err) => {
-                warn!(
-                    image_url = %image_url,
-                    error = %err,
-                    "WeCom callback image-url download failed; falling back to text"
-                );
-                let fallback = image_fallback_text(image_url, caption);
-                return self
-                    .send_message(chat_id, &fallback, Some(ParseMode::Plain))
-                    .await;
-            }
-        };
-
-        let file_name = remote_image_file_name(image_url, content_type.as_deref());
-        let suffix = std::path::Path::new(&file_name)
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| format!(".{e}"))
-            .unwrap_or_else(|| ".png".to_string());
-        let temp_path = std::env::temp_dir().join(format!(
-            "hermes_wecom_callback_img_{}{}",
-            uuid::Uuid::new_v4(),
-            suffix
-        ));
-        tokio::fs::write(&temp_path, &bytes).await.map_err(|e| {
-            GatewayError::SendFailed(format!("Failed to write temp image file: {e}"))
-        })?;
-
-        let temp_path_str = temp_path.to_string_lossy().to_string();
-        let send_result = self.send_file(chat_id, &temp_path_str, caption).await;
-        if let Err(err) = tokio::fs::remove_file(&temp_path).await {
-            warn!(
-                path = %temp_path.display(),
-                error = %err,
-                "Failed to remove temporary WeCom callback image file"
-            );
-        }
-
-        match send_result {
-            Ok(()) => Ok(()),
-            Err(err) => {
-                warn!(
-                    image_url = %image_url,
-                    error = %err,
-                    "WeCom callback image upload failed; falling back to text"
-                );
-                let fallback = image_fallback_text(image_url, caption);
-                self.send_message(chat_id, &fallback, Some(ParseMode::Plain))
-                    .await
-            }
-        }
+        send_image_url_as_file(
+            self,
+            &self.base,
+            chat_id,
+            image_url,
+            caption,
+            "hermes_wecom_callback_img_",
+            "WeCom callback",
+        )
+        .await
     }
 
     fn is_running(&self) -> bool {
@@ -846,6 +735,9 @@ async fn handle_callback_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platforms::helpers::{
+        image_fallback_text, normalized_image_content_type, remote_image_file_name,
+    };
     use std::path::Path;
 
     fn app() -> WeComCallbackApp {

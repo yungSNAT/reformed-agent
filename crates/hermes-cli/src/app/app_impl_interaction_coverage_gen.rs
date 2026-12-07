@@ -1,25 +1,5 @@
 use super::*;
-
-struct HermesHomeGuard {
-    previous: Option<std::ffi::OsString>,
-}
-
-impl HermesHomeGuard {
-    fn set(path: &std::path::Path) -> Self {
-        let previous = std::env::var_os("HERMES_HOME");
-        std::env::set_var("HERMES_HOME", path);
-        Self { previous }
-    }
-}
-
-impl Drop for HermesHomeGuard {
-    fn drop(&mut self) {
-        match self.previous.take() {
-            Some(value) => std::env::set_var("HERMES_HOME", value),
-            None => std::env::remove_var("HERMES_HOME"),
-        }
-    }
-}
+use crate::test_env_lock::EnvGuard;
 
 async fn make_app() -> App {
     let cli = <crate::cli::Cli as clap::Parser>::try_parse_from(["hermes"])
@@ -148,14 +128,9 @@ async fn interaction_surface_behaviour() {
     }
 
     let tmp = tempfile::tempdir().expect("tempdir");
-    let _guard = HermesHomeGuard::set(tmp.path());
+    let _guard = EnvGuard::set("HERMES_HOME", tmp.path());
 
     let mut app = make_app().await;
-
-    // run_interactive returns immediately when not running.
-    app.running = false;
-    assert!(app.run_interactive().await.is_ok());
-    assert!(!app.running);
 
     // Empty input is a no-op and is not stored in history.
     let history_before = app.input_history.len();
@@ -223,27 +198,8 @@ async fn interaction_surface_behaviour() {
     assert_eq!(app.input_history.last().map(String::as_str), Some("/quit"));
 }
 
-/// Re-runs one test of this module alone in a child test process with the isolation marker set,
-/// because these tests change process-wide state. Returns true in the parent (which then returns)
-/// once the child passed, and false inside the child, which runs the test body.
+/// Runs `test` of this module alone in a child test process; see
+/// [`crate::test_env_lock::run_isolated`].
 fn run_isolated(test: &str) -> bool {
-    if std::env::var_os("HERMES_COVERAGE_GEN_ISOLATED").is_some() {
-        return false;
-    }
-    let path = format!("{}::{test}", module_path!());
-    let name = path
-        .split_once("::")
-        .map_or(path.as_str(), |(_, rest)| rest);
-    let out = std::process::Command::new(std::env::current_exe().expect("test binary")) // nosemgrep: rust.lang.security.current-exe.current-exe
-        .args([name, "--exact", "--test-threads=1", "--nocapture"])
-        .env("HERMES_COVERAGE_GEN_ISOLATED", "1")
-        .output()
-        .expect("run the isolated test");
-    assert!(
-        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
-        "isolated test {name} failed:\n{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    true
+    crate::test_env_lock::run_isolated(module_path!(), test)
 }

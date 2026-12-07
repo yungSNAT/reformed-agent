@@ -244,11 +244,6 @@ impl SkillOrchestrator {
         }
     }
 
-    /// Create an orchestrator using the default home's `skills/` directory.
-    pub fn default_dir() -> Self {
-        Self::new(crate::context::resolve_hermes_home(None).join("skills"))
-    }
-
     /// Scan the skills directory and build the command mapping.
     ///
     /// Returns a reference to the updated commands map.

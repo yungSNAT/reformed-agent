@@ -185,12 +185,6 @@ impl MiniMaxTtsBackend {
     }
 }
 
-impl Default for MiniMaxTtsBackend {
-    fn default() -> Self {
-        Self::from_env()
-    }
-}
-
 #[async_trait]
 impl TtsBackend for MiniMaxTtsBackend {
     async fn synthesize(

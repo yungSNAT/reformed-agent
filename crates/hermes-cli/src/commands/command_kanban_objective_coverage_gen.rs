@@ -45,30 +45,6 @@ fn isolated_test_root(test_name: &str, vars: &[(&str, &str)]) -> Option<PathBuf>
     None
 }
 
-struct RestoreEnvironment(Vec<(&'static str, Option<std::ffi::OsString>)>);
-
-impl RestoreEnvironment {
-    fn capture(keys: &[&'static str]) -> Self {
-        Self(
-            keys.iter()
-                .map(|&key| (key, std::env::var_os(key)))
-                .collect(),
-        )
-    }
-}
-
-impl Drop for RestoreEnvironment {
-    fn drop(&mut self) {
-        for (key, value) in &self.0 {
-            if let Some(value) = value {
-                std::env::set_var(key, value);
-            } else {
-                std::env::remove_var(key);
-            }
-        }
-    }
-}
-
 #[test]
 fn kanban_add_parses_flags_and_defaults() {
     if run_isolated("kanban_add_parses_flags_and_defaults") {
@@ -139,11 +115,11 @@ fn kanban_add_reports_invalid_and_missing_arguments() {
         (&["  ", "--goal"], "Usage: /kanban add <title> [flags...]"),
     ];
     for &(args, expected) in cases {
-        match parse_kanban_add(args) {
-            Err(AgentError::Config(message)) => assert_eq!(message, expected, "{args:?}"),
-            Err(error) => panic!("unexpected error for {args:?}: {error}"),
-            Ok(_) => panic!("invalid arguments accepted: {args:?}"),
-        }
+        let result = parse_kanban_add(args);
+        assert!(
+            matches!(&result, Err(AgentError::Config(message)) if message == expected),
+            "{args:?}: {result:?}"
+        );
     }
 }
 

@@ -154,16 +154,6 @@ impl BackgroundTaskManager {
             .get(id)
             .and_then(|t| t.result.clone())
     }
-
-    /// Clean up completed/failed/cancelled tasks older than the given duration.
-    pub fn cleanup(&self, max_age: jiff::SignedDuration) {
-        // An age beyond the earliest instant keeps every task.
-        let cutoff = jiff::Timestamp::now()
-            .checked_sub(max_age)
-            .unwrap_or(jiff::Timestamp::MIN);
-        let mut tasks = self.tasks.lock().unwrap();
-        tasks.retain(|_, t| t.status == TaskStatus::Running || t.created_at > cutoff);
-    }
 }
 
 #[cfg(test)]

@@ -128,9 +128,7 @@ impl VoiceMixer {
     }
 
     pub fn set_ambient(&self, pcm: Option<&[u8]>, gain: Option<f32>) {
-        let Ok(mut state) = self.state.lock() else {
-            return;
-        };
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(gain) = gain {
             state.ambient_gain = sanitize_gain(gain);
         }
@@ -150,9 +148,7 @@ impl VoiceMixer {
         if pcm.is_empty() {
             return;
         }
-        let Ok(mut state) = self.state.lock() else {
-            return;
-        };
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let child = MixerChild::new(
             pcm,
             false,
@@ -176,17 +172,13 @@ impl VoiceMixer {
     }
 
     pub fn stop_speech(&self) {
-        let Ok(mut state) = self.state.lock() else {
-            return;
-        };
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.speech.clear();
         begin_duck_release(&mut state);
     }
 
     pub fn cleanup(&self) {
-        let Ok(mut state) = self.state.lock() else {
-            return;
-        };
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.closed = true;
         state.ambient = None;
         state.speech.clear();
@@ -195,9 +187,7 @@ impl VoiceMixer {
 
     /// Read one mixed 20 ms PCM frame.
     pub fn read(&self) -> Vec<u8> {
-        let Ok(mut state) = self.state.lock() else {
-            return SILENCE_FRAME.to_vec();
-        };
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.closed {
             return SILENCE_FRAME.to_vec();
         }

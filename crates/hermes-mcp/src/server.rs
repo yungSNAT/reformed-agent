@@ -140,11 +140,6 @@ impl McpServer {
         );
     }
 
-    /// Replace resource contents for a URI.
-    pub fn set_resource_contents(&mut self, uri: &str, contents: Vec<Value>) {
-        self.resource_contents.insert(uri.to_string(), contents);
-    }
-
     /// Add a prompt to be exposed by this server.
     pub fn add_prompt(&mut self, prompt: McpPromptInfo) {
         self.prompts.push(prompt);

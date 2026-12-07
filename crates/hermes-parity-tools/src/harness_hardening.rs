@@ -11,7 +11,7 @@ use crate::coverage_tests;
 use crate::decimal_limit;
 use crate::git::git;
 use crate::py::{self, Py};
-use crate::report_io::{resolve_argument, truth, write_report};
+use crate::report_io::{ensure_parent, resolve_argument, truth, write_report};
 
 const TREND: &str = "docs/parity/harness-trend-ledger";
 const REPLAY: &str = "docs/parity/contextlattice-replay-evidence-index";
@@ -390,9 +390,7 @@ pub fn run(args: HarnessHardeningArgs) -> Result<i32, String> {
         (BUDGET, &budget, markdown::budget),
     ] {
         let path = root.join(format!("{base}.json"));
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
-        }
+        ensure_parent(&path)?;
         write_report(&path, py::dumps(report, Some(2), true) + "\n")?;
         write_report(&root.join(format!("{base}.md")), render(report)?)?;
     }

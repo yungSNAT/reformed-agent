@@ -105,22 +105,9 @@ impl TelegramAdapter {
             return base.build_client();
         }
 
-        let mut builder =
-            platform_http_client_builder().resolve_to_addrs(TELEGRAM_API_HOST, &valid_fallbacks);
-
-        if let Some(ref http_proxy) = base.proxy.http_proxy {
-            let proxy = reqwest::Proxy::all(http_proxy).map_err(|e| {
-                GatewayError::ConnectionFailed(format!("Invalid HTTP proxy: {}", e))
-            })?;
-            builder = builder.proxy(proxy);
-        }
-
-        if let Some(ref socks_proxy) = base.proxy.socks_proxy {
-            let proxy = reqwest::Proxy::all(socks_proxy).map_err(|e| {
-                GatewayError::ConnectionFailed(format!("Invalid SOCKS proxy: {}", e))
-            })?;
-            builder = builder.proxy(proxy);
-        }
+        let builder = base
+            .proxied_client_builder()?
+            .resolve_to_addrs(TELEGRAM_API_HOST, &valid_fallbacks);
 
         builder.build().map_err(|e| {
             GatewayError::ConnectionFailed(format!("Failed to build HTTP client: {}", e))

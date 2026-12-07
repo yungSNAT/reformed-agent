@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use hermes_core::{ToolCall, ToolResult};
 
-use crate::code_index::{CodeIndex, SymbolInfo};
+use crate::code_index::{looks_like_identifier, CodeIndex, SymbolInfo};
 
 const DEFAULT_MAX_CHARS: usize = 2_800;
 const DEFAULT_MAX_REF_HITS: usize = 12;
@@ -288,17 +288,6 @@ fn truncate(input: &str, max_chars: usize) -> String {
     let mut out = input.chars().take(max_chars).collect::<String>();
     out.push_str("...");
     out
-}
-
-fn looks_like_identifier(name: &str) -> bool {
-    let mut chars = name.chars();
-    let Some(first) = chars.next() else {
-        return false;
-    };
-    if !(first.is_ascii_alphabetic() || first == '_') {
-        return false;
-    }
-    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 #[cfg(test)]

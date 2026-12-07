@@ -72,12 +72,8 @@ pub struct DiscordSendMetadata {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to_message_id: Option<String>,
     /// Marks lifecycle/status sends that must not act as channel-history boundaries.
-    #[serde(default, skip_serializing_if = "bool_is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub non_conversational: bool,
-}
-
-fn bool_is_false(value: &bool) -> bool {
-    !*value
 }
 
 impl DiscordSendMetadata {

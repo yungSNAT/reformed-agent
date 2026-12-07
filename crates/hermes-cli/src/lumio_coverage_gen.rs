@@ -109,10 +109,10 @@ impl Drop for TestChild {
 }
 
 fn assert_io_error(result: Result<(), AgentError>, prefix: &str) {
-    match result.unwrap_err() {
-        AgentError::Io(message) => assert!(message.starts_with(prefix), "{message}"),
-        other => panic!("Expected an I/O error, got {other:?}"),
-    }
+    assert!(
+        matches!(result, Err(AgentError::Io(ref m)) if m.starts_with(prefix)),
+        "{result:?}"
+    );
 }
 
 fn isolated_paths() -> (PathBuf, PathBuf) {

@@ -195,8 +195,6 @@ pub struct AnthropicProvider {
     client_refreshed_at: Arc<Mutex<Instant>>,
     /// Anthropic API version header.
     pub api_version: String,
-    /// Optional rate limit tracker.
-    pub rate_limiter: Option<Arc<RateLimitTracker>>,
     /// Optional credential pool.
     pub credential_pool: Option<Arc<CredentialPool>>,
     /// The credential that replaced `api_key` after a refresh, shared by clones.
@@ -215,7 +213,6 @@ impl AnthropicProvider {
             request_timeout,
             client_refreshed_at: Arc::new(Mutex::new(Instant::now())),
             api_version: "2023-06-01".to_string(),
-            rate_limiter: None,
             credential_pool: None,
             replaced_api_key: ReplacedKey::default(),
         }
@@ -252,12 +249,6 @@ impl AnthropicProvider {
         self.request_timeout
     }
 
-    /// Attach a rate limit tracker.
-    pub fn with_rate_limiter(mut self, tracker: Arc<RateLimitTracker>) -> Self {
-        self.rate_limiter = Some(tracker);
-        self
-    }
-
     /// Attach a credential pool.
     pub fn with_credential_pool(mut self, pool: Arc<CredentialPool>) -> Self {
         self.credential_pool = Some(pool);
@@ -267,21 +258,6 @@ impl AnthropicProvider {
     fn effective_api_key(&self) -> String {
         self.replaced_api_key
             .effective(self.credential_pool.as_deref(), &self.api_key)
-    }
-
-    async fn check_rate_limit(&self) {
-        if let Some(ref tracker) = self.rate_limiter {
-            if let Some(wait_duration) = tracker.should_wait() {
-                tracing::info!("Rate limited, waiting {:?}", wait_duration);
-                tokio::time::sleep(wait_duration).await;
-            }
-        }
-    }
-
-    fn update_rate_limit(&self, headers: &reqwest::header::HeaderMap) {
-        if let Some(ref tracker) = self.rate_limiter {
-            tracker.update_from_headers(headers);
-        }
     }
 
     fn current_client(&self) -> Client {
@@ -730,8 +706,6 @@ impl LlmProvider for AnthropicProvider {
         model: Option<&str>,
         extra_body: Option<&Value>,
     ) -> Result<LlmResponse, AgentError> {
-        self.check_rate_limit().await;
-
         let effective_model = model.unwrap_or(&self.model);
         let api_key = self.effective_api_key();
         let (system_text, anthropic_messages) =
@@ -766,8 +740,6 @@ impl LlmProvider for AnthropicProvider {
         let resp = self
             .send_with_dead_connection_recovery(&url, &api_key, &body)
             .await?;
-
-        self.update_rate_limit(resp.headers());
 
         if !resp.status().is_success() {
             let status = resp.status();
@@ -804,8 +776,6 @@ impl LlmProvider for AnthropicProvider {
         let extra_body = extra_body.cloned();
 
         async_stream::stream! {
-            provider.check_rate_limit().await;
-
             let effective_model = model.as_deref().unwrap_or(&provider.model);
             let api_key = provider.effective_api_key();
             let (system_text, anthropic_messages) = AnthropicProvider::convert_messages(
@@ -849,8 +819,6 @@ impl LlmProvider for AnthropicProvider {
                     return;
                 }
             };
-
-            provider.update_rate_limit(resp.headers());
 
             let mut events = match SseEvents::open(resp).await {
                 Ok(events) => events,

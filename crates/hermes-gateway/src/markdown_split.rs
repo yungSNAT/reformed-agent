@@ -265,10 +265,10 @@ pub fn to_slack_mrkdwn(text: &str) -> String {
 
     // Italic: *text* is already correct in Slack, but _text_ also works
     // Links: [text](url) → <url|text>
-    let link_re = regex::Regex::new(r"\[([^\]]+)\]\(([^)]+)\)").unwrap_or_else(|_| {
-        regex::Regex::new(r"$^").unwrap() // never matches
+    static LINK_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\[([^\]]+)\]\(([^)]+)\)").expect("valid regex")
     });
-    result = link_re.replace_all(&result, "<$2|$1>").to_string();
+    result = LINK_RE.replace_all(&result, "<$2|$1>").to_string();
 
     // Strikethrough: ~~text~~ → ~text~
     result = result.replace("~~", "~");

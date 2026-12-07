@@ -45,9 +45,7 @@ fn non_local_terminal_cwd_from_env() -> Option<String> {
 fn has_unquoted_trailing_background_operator(command: &str) -> bool {
     let mut idx = command.len();
     while idx > 0 {
-        let Some((prev, ch)) = command[..idx].char_indices().next_back() else {
-            return false;
-        };
+        let (prev, ch) = command[..idx].char_indices().next_back().expect("idx > 0");
         if !ch.is_whitespace() {
             idx = prev;
             break;
@@ -60,9 +58,7 @@ fn has_unquoted_trailing_background_operator(command: &str) -> bool {
     let mut slash_count = 0usize;
     let mut pos = idx;
     while pos > 0 {
-        let Some((prev, ch)) = command[..pos].char_indices().next_back() else {
-            break;
-        };
+        let (prev, ch) = command[..pos].char_indices().next_back().expect("pos > 0");
         if ch != '\\' {
             break;
         }

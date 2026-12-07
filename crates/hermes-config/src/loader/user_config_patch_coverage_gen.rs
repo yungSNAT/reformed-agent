@@ -14,10 +14,7 @@ mod loader {
             }
 
             fn get(config: &GatewayConfig, key: &str) -> String {
-                match user_config_field_display(config, key) {
-                    Ok(s) => s,
-                    Err(_) => panic!("expected display of {key} to succeed"),
-                }
+                user_config_field_display(config, key).expect("expected display to succeed")
             }
 
             fn validation_msg(result: Result<(), ConfigError>) -> String {

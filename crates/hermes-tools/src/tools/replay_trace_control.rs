@@ -818,7 +818,7 @@ fn secret_regex() -> &'static Regex {
     })
 }
 
-fn truncate_chars(value: &str, max_chars: usize) -> String {
+pub(super) fn truncate_chars(value: &str, max_chars: usize) -> String {
     if value.chars().count() <= max_chars {
         return value.to_string();
     }

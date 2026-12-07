@@ -526,12 +526,11 @@ mod tests {
             &primary,
             |_cheap, _key| Err(()),
         );
-        match out {
-            ResolveTurnOutcome::Primary { signature } => {
-                assert_eq!(signature.model, "anthropic/claude-sonnet-4");
-                assert_eq!(signature.provider.as_deref(), Some("openrouter"));
-            }
-            ResolveTurnOutcome::CheapRouted { .. } => panic!("expected primary fallback"),
-        }
+        assert!(matches!(
+            out,
+            ResolveTurnOutcome::Primary { signature }
+                if signature.model == "anthropic/claude-sonnet-4"
+                    && signature.provider.as_deref() == Some("openrouter")
+        ));
     }
 }

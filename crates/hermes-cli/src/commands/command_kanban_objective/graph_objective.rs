@@ -1228,20 +1228,15 @@ fn handle_objective_command(app: &mut App, args: &[&str]) -> Result<CommandResul
                 .find(|m| m.role == hermes_core::MessageRole::Assistant)
                 .and_then(|m| m.content.as_deref())
             {
-                if let Ok(path_re) = Regex::new(r"path=([^\s]+)") {
-                    for cap in path_re.captures_iter(last_assistant) {
-                        if let Some(path) = cap.get(1).map(|m| m.as_str().trim()) {
-                            if path.is_empty() {
-                                continue;
-                            }
-                            if !evidence_files.iter().any(|v| v == path) {
-                                let exists = Path::new(path).exists();
-                                if exists {
-                                    verified_existing += 1;
-                                }
-                                evidence_files.push(path.to_string());
-                            }
+                let path_re = Regex::new(r"path=([^\s]+)").expect("static pattern");
+                for cap in path_re.captures_iter(last_assistant) {
+                    let path = &cap[1];
+                    if !evidence_files.iter().any(|v| v == path) {
+                        let exists = Path::new(path).exists();
+                        if exists {
+                            verified_existing += 1;
                         }
+                        evidence_files.push(path.to_string());
                     }
                 }
             }
@@ -1465,10 +1460,6 @@ fn handle_objective_command(app: &mut App, args: &[&str]) -> Result<CommandResul
     }
 
     let objective = args.join(" ").trim().to_string();
-    if objective.is_empty() {
-        emit_command_output(app, objective_usage);
-        return Ok(CommandResult::Handled);
-    }
     let objective_lc = objective.to_ascii_lowercase();
     let trading_sensitive = [
         "trading", "sol", "kraken", "wallet", "pnl", "strategy", "market",

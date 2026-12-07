@@ -297,9 +297,9 @@ fn set_yaml_path(
     let tail = &parts[1..];
     if let Ok(index) = head.parse::<usize>() {
         ensure_sequence(current);
-        let serde_yaml::Value::Sequence(seq) = current else {
-            unreachable!("ensure_sequence always leaves a sequence")
-        };
+        let seq = current
+            .as_sequence_mut()
+            .expect("ensure_sequence leaves a sequence");
         while seq.len() <= index {
             seq.push(default_container_for(tail));
         }
@@ -312,9 +312,9 @@ fn set_yaml_path(
     }
 
     ensure_mapping(current);
-    let serde_yaml::Value::Mapping(map) = current else {
-        unreachable!("ensure_mapping always leaves a mapping")
-    };
+    let map = current
+        .as_mapping_mut()
+        .expect("ensure_mapping leaves a mapping");
     let key = serde_yaml::Value::String(head.to_string());
     if tail.is_empty() {
         map.insert(key, new_value);

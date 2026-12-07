@@ -411,15 +411,16 @@ fn validate_configuration_snapshot(
 ) -> Result<Value, AgentError> {
     let mut issues = Vec::new();
     let mut warnings = Vec::new();
+    let tenant_id = std::env::var("MSGRAPH_TENANT_ID").is_ok_and(|s| !s.trim().is_empty());
+    let client_id = std::env::var("MSGRAPH_CLIENT_ID").is_ok_and(|s| !s.trim().is_empty());
+    let client_secret = std::env::var("MSGRAPH_CLIENT_SECRET").is_ok_and(|s| !s.trim().is_empty());
     let graph = json!({
-        "tenant_id": std::env::var("MSGRAPH_TENANT_ID").ok().map(|s| !s.trim().is_empty()).unwrap_or(false),
-        "client_id": std::env::var("MSGRAPH_CLIENT_ID").ok().map(|s| !s.trim().is_empty()).unwrap_or(false),
-        "client_secret": std::env::var("MSGRAPH_CLIENT_SECRET").ok().map(|s| !s.trim().is_empty()).unwrap_or(false),
+        "tenant_id": tenant_id,
+        "client_id": client_id,
+        "client_secret": client_secret,
     });
-    if !graph["tenant_id"].as_bool().unwrap_or(false)
-        || !graph["client_id"].as_bool().unwrap_or(false)
-        || !graph["client_secret"].as_bool().unwrap_or(false)
-    {
+    let graph_complete = tenant_id && client_id && client_secret;
+    if !graph_complete {
         issues.push("Microsoft Graph app-only credentials are incomplete.");
     }
 
@@ -437,47 +438,42 @@ fn validate_configuration_snapshot(
         .map(|platform| platform.enabled)
         .unwrap_or(false);
     let teams_mode = teams_config.and_then(|platform| extra_string(platform, "delivery_mode"));
-    if !teams_enabled {
-        warnings.push("Teams outbound delivery is disabled.");
-    } else if teams_mode.as_deref() == Some("incoming_webhook") {
-        if teams_config
-            .and_then(|platform| extra_string(platform, "incoming_webhook_url"))
-            .is_none()
-        {
-            issues.push("TEAMS_INCOMING_WEBHOOK_URL is required for incoming_webhook mode.");
+    match (
+        teams_config.filter(|platform| platform.enabled),
+        teams_mode.as_deref(),
+    ) {
+        (None, _) => warnings.push("Teams outbound delivery is disabled."),
+        (Some(platform), Some("incoming_webhook")) => {
+            if extra_string(platform, "incoming_webhook_url").is_none() {
+                issues.push("TEAMS_INCOMING_WEBHOOK_URL is required for incoming_webhook mode.");
+            }
         }
-    } else if teams_mode.as_deref() == Some("graph") {
-        let Some(platform) = teams_config else {
-            unreachable!();
-        };
-        let has_token = platform
-            .token
-            .as_ref()
-            .map(|s| !s.trim().is_empty())
-            .unwrap_or(false)
-            || extra_string(platform, "access_token").is_some()
-            || std::env::var("TEAMS_GRAPH_ACCESS_TOKEN")
-                .ok()
+        (Some(platform), Some("graph")) => {
+            let has_token = platform
+                .token
+                .as_ref()
                 .map(|s| !s.trim().is_empty())
-                .unwrap_or(false);
-        let has_graph_creds = graph["tenant_id"].as_bool().unwrap_or(false)
-            && graph["client_id"].as_bool().unwrap_or(false)
-            && graph["client_secret"].as_bool().unwrap_or(false);
-        if !has_token && !has_graph_creds {
-            issues.push("TEAMS_GRAPH_ACCESS_TOKEN or complete MSGRAPH_* app credentials is required for graph delivery mode.");
+                .unwrap_or(false)
+                || extra_string(platform, "access_token").is_some()
+                || std::env::var("TEAMS_GRAPH_ACCESS_TOKEN")
+                    .ok()
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false);
+            if !has_token && !graph_complete {
+                issues.push("TEAMS_GRAPH_ACCESS_TOKEN or complete MSGRAPH_* app credentials is required for graph delivery mode.");
+            }
+            if extra_string(platform, "team_id").is_none() {
+                issues.push("TEAMS_TEAM_ID is required for graph delivery mode.");
+            }
+            if extra_string(platform, "channel_id")
+                .or_else(|| extra_string(platform, "chat_id"))
+                .or_else(|| platform.home_channel.clone())
+                .is_none()
+            {
+                issues.push("TEAMS_CHANNEL_ID is required for graph delivery mode.");
+            }
         }
-        if extra_string(platform, "team_id").is_none() {
-            issues.push("TEAMS_TEAM_ID is required for graph delivery mode.");
-        }
-        if extra_string(platform, "channel_id")
-            .or_else(|| extra_string(platform, "chat_id"))
-            .or_else(|| platform.home_channel.clone())
-            .is_none()
-        {
-            issues.push("TEAMS_CHANNEL_ID is required for graph delivery mode.");
-        }
-    } else {
-        warnings.push("TEAMS_DELIVERY_MODE is not set.");
+        _ => warnings.push("TEAMS_DELIVERY_MODE is not set."),
     }
 
     Ok(json!({

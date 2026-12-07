@@ -20,12 +20,6 @@ impl PairingManager {
         Self::default()
     }
 
-    pub fn request(&self, user_id: impl Into<String>) {
-        if let Ok(mut sessions) = self.sessions.write() {
-            sessions.insert(user_id.into(), PairingState::Pending);
-        }
-    }
-
     pub fn approve(&self, user_id: &str) {
         if let Ok(mut sessions) = self.sessions.write() {
             sessions.insert(user_id.to_string(), PairingState::Approved);

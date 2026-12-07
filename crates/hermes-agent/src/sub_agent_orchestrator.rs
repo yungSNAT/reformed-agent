@@ -355,7 +355,6 @@ impl SubAgentOrchestrator {
                     "status": match status {
                         SubAgentStatus::Timeout => "timeout",
                         SubAgentStatus::Cancelled => "cancelled",
-                        SubAgentStatus::Failed => "failed",
                         _ => "failed",
                     },
                     "task": req.task,
@@ -482,7 +481,8 @@ impl SubAgentOrchestrator {
         let runtime_provider = self.effective_delegation_provider();
 
         if let Some(provider) = runtime_provider {
-            let model = requested_model.unwrap_or_else(|| model_part(parent.model.as_str()));
+            let model = requested_model
+                .unwrap_or_else(|| strip_provider_prefix(parent.model.as_str()).to_string());
             child.provider = Some(provider.clone());
             child.model = format!("{provider}:{}", strip_provider_prefix(model.as_str()));
         } else if let Some(model) = requested_model {
@@ -652,10 +652,6 @@ fn strip_provider_prefix(model: &str) -> &str {
         .map(|(_, model)| model.trim())
         .filter(|model| !model.is_empty())
         .unwrap_or_else(|| model.trim())
-}
-
-fn model_part(model: &str) -> String {
-    strip_provider_prefix(model).to_string()
 }
 
 fn initial_messages(task: &str, context: Option<&str>) -> Vec<Message> {

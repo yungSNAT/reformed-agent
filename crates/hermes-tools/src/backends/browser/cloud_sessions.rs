@@ -12,10 +12,6 @@ impl BrowserbaseBrowserBackend {
         Ok(Self::new(BrowserbaseConfig::from_env()?))
     }
 
-    pub fn config(&self) -> &BrowserbaseConfig {
-        &self.config
-    }
-
     async fn ensure_session(&self) -> Result<BrowserbaseSession, ToolError> {
         let mut guard = self.session.lock().await;
         if let Some(session) = guard.as_ref() {
@@ -166,10 +162,6 @@ impl BrowserUseBrowserBackend {
 
     pub fn from_env() -> Result<Self, ToolError> {
         Ok(Self::new(BrowserUseConfig::from_env()?))
-    }
-
-    pub fn config(&self) -> &BrowserUseConfig {
-        &self.config
     }
 
     async fn ensure_session(&self) -> Result<BrowserUseSession, ToolError> {
@@ -338,10 +330,6 @@ impl FirecrawlBrowserBackend {
 
     pub fn from_env() -> Result<Self, ToolError> {
         Ok(Self::new(FirecrawlBrowserConfig::from_env()?))
-    }
-
-    pub fn config(&self) -> &FirecrawlBrowserConfig {
-        &self.config
     }
 
     async fn ensure_session(&self) -> Result<FirecrawlBrowserSession, ToolError> {

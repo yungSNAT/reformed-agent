@@ -1124,26 +1124,16 @@ mod tests {
 
     #[tokio::test]
     async fn a_write_is_not_started_once_its_deadline_has_passed() {
-        let polls = Cell::new(0);
-        let write = std::future::poll_fn(|_| {
-            polls.set(polls.get() + 1);
-            Poll::Ready(Ok::<(), ()>(()))
-        });
-        assert!(!write_by(Instant::now(), write).await);
-        assert_eq!(polls.get(), 0);
+        assert!(!write_by::<()>(Instant::now(), async { unreachable!() }).await);
     }
 
     #[tokio::test]
     async fn a_pending_write_is_not_polled_again_once_its_deadline_has_passed() {
-        // Pending at first and ready on the next poll, which only the deadline's timer causes.
+        // Never ready: only the deadline's timer could cause a second poll.
         let polls = Cell::new(0);
         let write = std::future::poll_fn(|_| {
             polls.set(polls.get() + 1);
-            if polls.get() == 1 {
-                Poll::Pending
-            } else {
-                Poll::Ready(Ok::<(), ()>(()))
-            }
+            Poll::<Result<(), ()>>::Pending
         });
         assert!(!write_by(Instant::now() + Duration::from_millis(50), write).await);
         assert_eq!(polls.get(), 1);

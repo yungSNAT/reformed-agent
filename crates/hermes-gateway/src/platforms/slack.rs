@@ -25,6 +25,7 @@ use hermes_core::traits::{ParseMode, PlatformAdapter};
 
 use crate::adapter::{describe_secret, AdapterProxyConfig, BasePlatformAdapter};
 use crate::channel_directory::{ChannelDirectoryProvider, ChannelEntry};
+use crate::platforms::helpers::split_message;
 
 /// Slack Web API base URL.
 const SLACK_API_BASE: &str = "https://slack.com/api";

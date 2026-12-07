@@ -183,8 +183,7 @@ impl HomeAssistantBackend for HaRestBackend {
     async fn get_state(&self, entity_id: &str) -> Result<String, ToolError> {
         let _ = parse_entity_id(entity_id)?;
         let state: Value = self.get(&format!("/api/states/{}", entity_id)).await?;
-        Ok(serde_json::to_string_pretty(&state)
-            .map_err(|e| ToolError::ExecutionFailed(format!("Failed to serialize state: {}", e)))?)
+        Ok(format!("{state:#}"))
     }
 
     async fn list_services(&self, domain: Option<&str>) -> Result<String, ToolError> {

@@ -71,10 +71,8 @@ fn acp_history_to_messages(
                     .iter()
                     .all(|part| part.get("type").and_then(|v| v.as_str()) == Some("text"));
                 if role == "user" && !text_only {
-                    match serde_json::to_string(parts) {
-                        Ok(serialized) => format!("{ACP_MULTIMODAL_PREFIX}{serialized}"),
-                        Err(_) => flatten_openai_parts_to_text(parts),
-                    }
+                    let serialized = serde_json::to_string(parts).expect("JSON values serialise");
+                    format!("{ACP_MULTIMODAL_PREFIX}{serialized}")
                 } else {
                     flatten_openai_parts_to_text(parts)
                 }

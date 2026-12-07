@@ -260,26 +260,16 @@ fn git_snapshots_and_report_modes() {
     let root = sandbox.path().join("repo");
     fs::create_dir(&home).unwrap();
     fs::create_dir(&root).unwrap();
-    let (_, module) = module_path!().split_once("::").unwrap();
-    let test_name = format!("{module}::git_snapshots_and_report_modes");
-    let mut child = Command::new(std::env::current_exe().unwrap()); // nosemgrep: rust.lang.security.current-exe.current-exe
-    for (key, _) in std::env::vars_os() {
-        if key.to_string_lossy().starts_with("GIT_") {
-            child.env_remove(key);
-        }
-    }
-    let output = child
-        .args(["--exact", test_name.as_str(), "--nocapture"])
-        .env(FIXTURE_ROOT, &root)
-        .env("HOME", &home)
-        .env("USERPROFILE", &home)
-        .env("XDG_CONFIG_HOME", &home)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", home.join("gitconfig"))
-        .env("GIT_ATTR_NOSYSTEM", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .output()
-        .expect("start isolated Git test");
+    let output = crate::script_helpers::rerun_test_isolated(
+        module_path!(),
+        "git_snapshots_and_report_modes",
+        &home,
+        &[
+            (FIXTURE_ROOT, root.as_os_str()),
+            ("GIT_ATTR_NOSYSTEM", std::ffi::OsStr::new("1")),
+            ("GIT_TERMINAL_PROMPT", std::ffi::OsStr::new("0")),
+        ],
+    );
     assert!(
         output.status.success() && root.join(format!("{BUDGET}.md")).is_file(),
         "isolated Git test did not finish: {}\n{}",

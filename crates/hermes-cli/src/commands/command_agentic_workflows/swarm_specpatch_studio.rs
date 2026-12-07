@@ -316,9 +316,7 @@ fn normalize_repo_relative_path(repo_root: &Path, raw: &str) -> Option<String> {
 }
 
 fn extract_marker_paths(text: &str) -> Vec<String> {
-    let Ok(re) = Regex::new(r"(?:path|file)=([^\s\],;]+)") else {
-        return Vec::new();
-    };
+    let re = Regex::new(r"(?:path|file)=([^\s\],;]+)").expect("valid pattern");
     re.captures_iter(text)
         .filter_map(|caps| caps.get(1).map(|m| m.as_str().to_string()))
         .collect()
@@ -445,20 +443,15 @@ fn read_replay_export_rows(path: &Path) -> Result<Vec<serde_json::Value>, AgentE
         .unwrap_or_default())
 }
 
+const STUDIO_USAGE: &str =
+    "Usage: /studio replay [status|verify [path]|diff <export_a.json> <export_b.json>]";
+
 async fn handle_studio_command(app: &mut App, args: &[&str]) -> Result<CommandResult, AgentError> {
-    if args.is_empty() {
-        emit_command_output(
-            app,
-            "Usage: /studio replay [status|verify [path]|diff <export_a.json> <export_b.json>]",
-        );
-        return Ok(CommandResult::Handled);
-    }
-    let section = args[0].trim().to_ascii_lowercase();
-    if section != "replay" {
-        emit_command_output(
-            app,
-            "Usage: /studio replay [status|verify [path]|diff <export_a.json> <export_b.json>]",
-        );
+    if !args
+        .first()
+        .is_some_and(|a| a.trim().eq_ignore_ascii_case("replay"))
+    {
+        emit_command_output(app, STUDIO_USAGE);
         return Ok(CommandResult::Handled);
     }
     let action = args
@@ -576,10 +569,7 @@ async fn handle_studio_command(app: &mut App, args: &[&str]) -> Result<CommandRe
                 ),
             );
         }
-        _ => emit_command_output(
-            app,
-            "Usage: /studio replay [status|verify [path]|diff <export_a.json> <export_b.json>]",
-        ),
+        _ => emit_command_output(app, STUDIO_USAGE),
     }
     Ok(CommandResult::Handled)
 }

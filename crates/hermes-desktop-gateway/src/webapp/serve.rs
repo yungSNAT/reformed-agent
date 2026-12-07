@@ -504,15 +504,6 @@ async fn bundle(State(webapp): State<Arc<Webapp>>, method: Method, request: Requ
     .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
-impl std::fmt::Debug for Webapp {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Webapp")
-            .field("status", &self.status)
-            .field("local", &self.local)
-            .finish_non_exhaustive()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

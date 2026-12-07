@@ -12,7 +12,7 @@ fn isolated_home() -> std::path::PathBuf {
 }
 
 async fn vault_credential(dir: &Path, provider: &str) -> Option<OAuthCredential> {
-    let cli = cli_in(dir).expect("cli");
+    let cli = cli_in(dir);
     let store = FileTokenStore::new(secret_vault_path_for_cli(&cli))
         .await
         .expect("open vault");
@@ -21,7 +21,7 @@ async fn vault_credential(dir: &Path, provider: &str) -> Option<OAuthCredential>
 
 async fn auth(dir: &Path, action: &str, provider: &str) -> Result<(), AgentError> {
     run_auth(
-        cli_in(dir).expect("cli"),
+        cli_in(dir),
         opt(action),
         opt(provider),
         None,
@@ -35,8 +35,7 @@ async fn auth(dir: &Path, action: &str, provider: &str) -> Result<(), AgentError
 
 #[tokio::test]
 async fn anthropic_login_imports_the_existing_session_into_the_vault_and_auth_store() {
-    const TEST: &str =
-        "anthropic_login_imports_the_existing_session_into_the_vault_and_auth_store";
+    const TEST: &str = "anthropic_login_imports_the_existing_session_into_the_vault_and_auth_store";
     if !isolated(TEST) {
         return;
     }
@@ -93,7 +92,7 @@ async fn generic_login_saves_the_vault_secret_and_logout_removes_it() {
     let home = isolated_home();
     let secret = format!("fixture-openrouter-{}", std::process::id());
     run_secrets(
-        cli_in(&home).expect("cli"),
+        cli_in(&home),
         opt("set"),
         opt("openrouter"),
         Some(secret.clone()),
@@ -119,7 +118,7 @@ async fn generic_login_saves_the_vault_secret_and_logout_removes_it() {
     assert_eq!(credential.provider, seeded.provider);
 
     run_secrets(
-        cli_in(&home).expect("cli"),
+        cli_in(&home),
         opt("set"),
         opt("nous"),
         Some(format!("fixture-nous-{}", std::process::id())),
@@ -129,9 +128,7 @@ async fn generic_login_saves_the_vault_secret_and_logout_removes_it() {
     .expect("seed nous");
 
     // Logout removes the credential and leaves the other provider alone.
-    auth(&home, "logout", "openrouter")
-        .await
-        .expect("logout");
+    auth(&home, "logout", "openrouter").await.expect("logout");
     assert!(vault_credential(&home, "openrouter").await.is_none());
     assert!(vault_credential(&home, "nous").await.is_some());
 
@@ -144,8 +141,7 @@ async fn generic_login_saves_the_vault_secret_and_logout_removes_it() {
 #[tokio::test]
 async fn generic_login_without_any_key_reports_the_missing_key() {
     const TEST: &str = "generic_login_without_any_key_reports_the_missing_key";
-    if !crate::isolated_test_profile::enter_with_input(&format!("{PORTAL_MODULE}::{TEST}"), b"\n")
-    {
+    if !crate::isolated_test_profile::enter_with_input(&format!("{PORTAL_MODULE}::{TEST}"), b"\n") {
         return;
     }
     let home = isolated_home();

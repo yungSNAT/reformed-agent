@@ -62,11 +62,10 @@ pub fn truncate_template_text(text: &str, limit: usize) -> String {
     if text.len() <= limit {
         return text.to_string();
     }
-    let mut end = limit.min(text.len());
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}\n...(truncated)", text[..end].trim_end())
+    format!(
+        "{}\n...(truncated)",
+        text[..text.floor_char_boundary(limit)].trim_end()
+    )
 }
 
 pub fn render_template(

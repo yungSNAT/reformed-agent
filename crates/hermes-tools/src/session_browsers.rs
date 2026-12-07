@@ -443,11 +443,13 @@ mod tests {
         assert!(futures::poll!(shutdown.as_mut()).is_pending());
         // Every browser refuses new work whilst the active calls hold the locks.
         for browser in &browsers {
-            match browser.lock().now_or_never() {
-                Some(Err(error)) => assert!(error.to_string().contains("browser was closed")),
-                Some(Ok(_)) => panic!("a queued browser was still open"),
-                None => panic!("a retired browser waited for the backend lock"),
-            }
+            let error = browser
+                .lock()
+                .now_or_never()
+                .expect("a retired browser waited for the backend lock")
+                .err()
+                .expect("a queued browser was still open");
+            assert!(error.to_string().contains("browser was closed"));
         }
 
         // The first release batch has queued for its locks. Dropping the active
