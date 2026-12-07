@@ -846,7 +846,25 @@ fn is_fork_bomb(command: &str) -> bool {
     compact.contains(":(){:|:&};:")
 }
 
+/// Checks the raw command, then each simple command it runs: behind wrappers,
+/// in a shell's `-c` code and with quoted option words as the shell passes them.
+/// A raw match keeps its own reason when the lines cannot be read.
 fn hardline_reason(command: &str, sudo_password_configured: bool) -> Option<&'static str> {
+    let sudo = sudo_password_configured;
+    hardline_text_reason(command, sudo, &HARDLINE_STOP_SYSTEM).or_else(|| {
+        pipe_shell::command_lines::command_lines(command).map_or_else(Some, |lines| {
+            lines
+                .iter()
+                .find_map(|line| hardline_text_reason(line, sudo, &HARDLINE_STOP_SYSTEM_LINE))
+        })
+    })
+}
+
+fn hardline_text_reason(
+    command: &str,
+    sudo_password_configured: bool,
+    stop_system: &Regex,
+) -> Option<&'static str> {
     let normalized = collapse_command(command);
     if HARDLINE_RM_PROTECTED_PATH.is_match(&normalized) {
         return Some("unrecoverable recursive delete of a protected path");
@@ -866,7 +884,7 @@ fn hardline_reason(command: &str, sudo_password_configured: bool) -> Option<&'st
     if HARDLINE_KILL_ALL.is_match(&normalized) {
         return Some("system-wide kill");
     }
-    if HARDLINE_STOP_SYSTEM.is_match(&normalized) {
+    if stop_system.is_match(&normalized) {
         return Some("host shutdown/reboot/halt");
     }
     if !sudo_password_configured && SUDO_STDIN_GUARD.is_match(&normalized) {
@@ -876,6 +894,14 @@ fn hardline_reason(command: &str, sudo_password_configured: bool) -> Option<&'st
 }
 
 fn detect_dangerous_command_detail(command: &str) -> Option<DangerousCommandFinding> {
+    // Text the lines cannot read is refused by the hardline check before this one.
+    let lines = pipe_shell::command_lines::command_lines(command).unwrap_or_default();
+    std::iter::once(command.to_string())
+        .chain(lines)
+        .find_map(|text| dangerous_text_finding(&text))
+}
+
+fn dangerous_text_finding(command: &str) -> Option<DangerousCommandFinding> {
     let normalized = collapse_command(command);
     if delete_without_where(&normalized) {
         return Some(DangerousCommandFinding {

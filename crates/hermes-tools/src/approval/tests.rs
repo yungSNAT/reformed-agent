@@ -73,3 +73,4 @@ include!("tests/basics.rs");
 include!("tests/session_and_gateway.rs");
 include!("tests/tirith_guards.rs");
 include!("tests/patterns.rs");
+include!("tests/command_lines.rs");

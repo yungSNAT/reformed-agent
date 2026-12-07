@@ -50,7 +50,7 @@ pub(super) struct Word {
     /// left out, so the value is exact only when `computed` is false.
     pub value: String,
     /// Holds an expansion: `$name`, `${...}`, `$(...)`, backticks, a process
-    /// substitution, or `$'...'` with a backslash.
+    /// substitution, or `$'...'` with a backslash (unless decoded).
     pub computed: bool,
     /// Holds a quote or a backslash, so it cannot be a reserved word.
     pub quoted: bool,
@@ -100,6 +100,18 @@ struct HereDoc {
 }
 
 pub(super) fn tokens(src: &str) -> Vec<Token> {
+    lex(src, false).tokens
+}
+
+/// The tokens with `$'...'` quotes decoded (not `computed`), or `None` when
+/// nesting past [`MAX_DEPTH`] stopped the scan or an opaque reading may hide
+/// a command.
+pub(super) fn complete_tokens(src: &str) -> Option<Vec<Token>> {
+    let lexer = lex(src, true);
+    (!lexer.stop && !lexer.hidden).then_some(lexer.tokens)
+}
+
+fn lex(src: &str, decode: bool) -> Lexer<'_> {
     let mut lexer = Lexer {
         src,
         bytes: src.as_bytes(),
@@ -111,11 +123,13 @@ pub(super) fn tokens(src: &str) -> Vec<Token> {
         pending: Vec::new(),
         delimiter: None,
         stop: false,
+        hidden: false,
+        decode,
         after_pipe: false,
         arith_head: false,
     };
     lexer.list(End::Input, false);
-    lexer.tokens
+    lexer
 }
 
 struct Lexer<'a> {
@@ -133,6 +147,10 @@ struct Lexer<'a> {
     /// a delimiter.
     delimiter: Option<(bool, usize)>,
     stop: bool,
+    /// An opaque reading may hide a command from the tokens.
+    hidden: bool,
+    /// Decode `$'...'` quotes into the word's value.
+    decode: bool,
     /// The last operator was a pipe: a newline after it continues the
     /// pipeline (`curl x |` newline `bash`).
     after_pipe: bool,
@@ -373,6 +391,7 @@ impl Lexer<'_> {
                 // bash ends the body at the delimiter's text unexpanded,
                 // which `value` does not hold.
                 self.opaque();
+                self.hidden = true;
             }
             self.pending.push(HereDoc {
                 delimiter: value.clone(),
@@ -519,7 +538,7 @@ impl Lexer<'_> {
             match b {
                 b'\'' => break,
                 b'\\' => {
-                    word.computed = true;
+                    word.computed |= !self.decode;
                     self.pos += 1;
                     if self.peek().is_some() {
                         self.pos += self.char_len();
@@ -532,7 +551,12 @@ impl Lexer<'_> {
                 _ => self.pos += 1,
             }
         }
-        word.push(&self.bytes[start..self.pos]);
+        let body = &self.src[start..self.pos];
+        if self.decode {
+            word.push(ansi_c_text(body).as_bytes());
+        } else {
+            word.push(body.as_bytes());
+        }
         if self.peek().is_some() {
             self.pos += 1;
         }
@@ -557,11 +581,14 @@ impl Lexer<'_> {
                 }
                 Some(b'\\') => self.escape(word, false),
                 Some(b'\'') => {
+                    let start = self.pos;
                     if in_double {
                         // bash 5.3 reads a quote here; older bash a literal.
                         self.opaque();
                     }
                     self.single_quote(word);
+                    // Read as quotes, they hide an expansion bash may run.
+                    self.hidden |= in_double && self.src[start..self.pos].contains(['$', '`']);
                 }
                 Some(b'"') => self.double_quote(word),
                 Some(b'$') => self.dollar(word, in_double),
@@ -579,6 +606,7 @@ impl Lexer<'_> {
             // A newline inside `$(` after `<<` outside it: bash reads the
             // body after the outer line instead.
             self.opaque();
+            self.hidden = true;
         }
         let src = self.src;
         for doc in std::mem::take(&mut self.pending) {
@@ -596,6 +624,7 @@ impl Lexer<'_> {
                     // bash joins such a line before it compares it with the
                     // delimiter, with rules for `\\` this lexer does not model.
                     self.opaque();
+                    self.hidden = true;
                 }
                 if doc.strip_tabs {
                     text = text.trim_start_matches('\t');
@@ -645,4 +674,88 @@ impl Lexer<'_> {
         }
         word.computed || word.quoted
     }
+}
+
+/// Named escapes of `$'...'`.
+const ANSI_C_NAMED: [(char, char); 13] = [
+    ('a', '\x07'),
+    ('b', '\x08'),
+    ('e', '\x1b'),
+    ('E', '\x1b'),
+    ('f', '\x0c'),
+    ('n', '\n'),
+    ('r', '\r'),
+    ('t', '\t'),
+    ('v', '\x0b'),
+    ('\\', '\\'),
+    ('\'', '\''),
+    ('"', '"'),
+    ('?', '?'),
+];
+
+/// The body of a `$'...'` quote as bash reads it, up to a decoded NUL
+/// (upstream's `approval/detection/ansi_c.py`).
+fn ansi_c_text(body: &str) -> String {
+    let mut text = String::new();
+    let mut rest = body;
+    while let Some(at) = rest.find('\\') {
+        text.push_str(&rest[..at]);
+        let (decoded, len) = ansi_c_escape(&rest[at + 1..]);
+        match decoded {
+            Some(decoded) => text.push_str(&decoded),
+            None => text.push_str(&rest[at..at + 1 + len]),
+        }
+        rest = &rest[at + 1 + len..];
+    }
+    text.push_str(rest);
+    text.truncate(text.find('\0').unwrap_or(text.len()));
+    text
+}
+
+/// One escape, from the text after its backslash: what bash writes for it
+/// and the bytes it spans, or `None` when bash keeps the text as written.
+fn ansi_c_escape(after: &str) -> (Option<String>, usize) {
+    // Up to `max` digits in `radix` from byte `from`.
+    let number = |from: usize, max: usize, radix: u32| {
+        let len = after.as_bytes()[from..]
+            .iter()
+            .take(max)
+            .take_while(|b| char::from(**b).is_digit(radix))
+            .count();
+        (
+            u32::from_str_radix(&after[from..from + len], radix).ok(),
+            from + len,
+        )
+    };
+    let mut chars = after.chars();
+    let (code, len) = match chars.next() {
+        Some('x') => number(1, 2, 16),
+        Some('u') => number(1, 4, 16),
+        Some('U') => number(1, 8, 16),
+        Some('0'..='7') => {
+            let (code, len) = number(0, 3, 8);
+            (code.map(|code| code & 0xFF), len)
+        }
+        // bash reads `\c\\` as one escape, both backslashes included.
+        Some('c') if after[1..].starts_with("\\\\") => (Some(0x1C), 3),
+        Some('c') => chars.next().map_or((None, 1), |control| {
+            (Some(u32::from(control) & 0x1F), 1 + control.len_utf8())
+        }),
+        Some(letter) => (
+            ANSI_C_NAMED
+                .iter()
+                .find(|(name, _)| *name == letter)
+                .map(|(_, named)| u32::from(*named)),
+            letter.len_utf8(),
+        ),
+        None => (None, 0),
+    };
+    let decoded = match code {
+        // bash writes nothing for these `\U` codes.
+        Some(code) if code >= 0x8000_0000 => Some(String::new()),
+        // A surrogate or other code past Unicode stays as written, as
+        // upstream keeps it.
+        code => code.and_then(char::from_u32).map(String::from),
+    };
+    (decoded, len)
 }
