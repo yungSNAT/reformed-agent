@@ -37,37 +37,11 @@ static FREE_BEARER_RE: LazyLock<Regex> = LazyLock::new(|| {
 static WORD_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:[A-Z]?[a-z]{1,19}|[A-Z]{1,19})$").unwrap());
 
-const SECRET_KEY_PREFIX: &str = r"\b(?:[A-Za-z0-9_.-]*(?:(?:api|access|account|private|secret)[_-]?key|[_-]key|token|secret|password|passwd|passphrase|credentials?|secret[_-]?(?:value|input)|key[_-]?material|cookie|authorization|bearer)|(?:[A-Za-z0-9_.-]*[_.-])?(?:pass|pat))";
-
-// Quoted headers/config keys and CLI flags run before URL redaction so quoted
-// values containing URLs (`\"`) and flags after literal `\n` are masked first.
-static PRE_URL_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
-    let (h, f, q, k) = (SECRET_HEADERS, SECRET_FLAG, QUOTE, SECRET_KEY_PREFIX);
+// Each keeps capture group 1 and redacts the rest of the match.
+static PREFIX_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    let (h, f, q) = (SECRET_HEADERS, SECRET_FLAG, QUOTE);
     [
         format!(r#"(?i)({q}?(?:{h}){q}?[ \t]*[:=][ \t]*)(?P<q>\\*['"])"#),
-        format!(
-            r#"(?i)(['"]--header['"]\s*,\s*['"](?:{h})['"]\s*,\s*(?:['"](?:Bearer|Basic|Digest)['"]\s*,\s*)?)(?P<q>\\*['"])"#
-        ),
-        format!(r#"(?i)(['"]{f}['"]\s*,\s*)(?P<q>\\*['"])"#),
-        // A quote left open masks to the end of its line.
-        format!(
-            r#"(?im)((?:^|[\s"'(\[{{,;]|\\[nrt]){f}(?:[ \t]*=[ \t]*|[ \t]+))(?:(?P<q>\\*['"])|(?:{MASKED}|[^\s,}}\]'"])+)"#
-        ),
-        format!(
-            r#"(?i)(--header[ \t]+(?:{h})[ \t]+)(?:(?P<q>\\*['"])|{SCHEME}(?:{MASKED}|[^\s,}}\]])+)"#
-        ),
-        format!(r#"(?i)({k}{q}?[ \t]*[:=][ \t]*)(?P<q>\\*['"])"#),
-    ]
-    .iter()
-    .map(|pattern| Regex::new(pattern).unwrap())
-    .collect()
-});
-
-// Unquoted headers and config keys run after URL redaction so already-masked
-// URL parameters (`?cookie=***&page=2`) keep their trailing parameters.
-static POST_URL_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
-    let (h, q, k) = (SECRET_HEADERS, QUOTE, SECRET_KEY_PREFIX);
-    [
         // Cookie headers may hold spaces around `=` or commas in `Expires=`.
         format!(
             r#"(?i)(\b(?:set-)?cookie\b[ \t]*[:=][ \t]*)(?:(?P<masked>\*\*\*(?:[&#; \t]|$))|(?:{MASKED}|[^\r\n}}\]])+)"#
@@ -81,7 +55,20 @@ static POST_URL_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
             r#"(?i)(\b(?:{h})\b[ \t]*[:=][ \t]*)(?:(?P<masked>(?:\*\*\*|{MASKED})[&#;])|['"]{MASKED}['"]|{SCHEME}(?:;[ \t]+|{MASKED}|[^\s,}}\]])+)"#
         ),
         format!(
-            r#"(?i)({k}{q}?[ \t]*[:=][ \t]*)(?:(?P<masked>(?:\*\*\*|{MASKED})[&#;])|(?:{MASKED}|[^\s,}}\]'"])+)"#
+            r#"(?i)(['"]--header['"]\s*,\s*['"](?:{h})['"]\s*,\s*(?:['"](?:Bearer|Basic|Digest)['"]\s*,\s*)?)(?P<q>\\*['"])"#
+        ),
+        format!(r#"(?i)(['"]{f}['"]\s*,\s*)(?P<q>\\*['"])"#),
+        // A quote left open masks to the end of its line.
+        format!(
+            r#"(?i)({f}(?:[ \t]*=[ \t]*|[ \t]+))(?:(?P<q>\\*['"])|(?:{MASKED}|[^\s,}}\]'"])+)"#
+        ),
+        format!(
+            r#"(?i)(--header[ \t]+(?:{h})[ \t]+)(?:(?P<q>\\*['"])|{SCHEME}(?:{MASKED}|[^\s,}}\]])+)"#
+        ),
+        // A URL parameter the URL pass already masked ends at its separator, so the
+        // parameters after it (`&page=2`) stay and are still scanned.
+        format!(
+            r#"(?i)(\b(?:[A-Za-z0-9_.-]*(?:(?:api|access|account|private|secret)[_-]?key|[_-]key|token|secret|password|passwd|passphrase|credentials?|secret[_-]?(?:value|input)|key[_-]?material|cookie|authorization|bearer)|(?:[A-Za-z0-9_.-]*[_.-])?(?:pass|pat)){q}?[ \t]*[:=][ \t]*)(?:(?P<q>\\*['"])|(?P<masked>(?:\*\*\*|{MASKED})[&#;])|(?:{MASKED}|[^\s,}}\]'"])+)"#
         ),
     ]
     .iter()
@@ -91,17 +78,21 @@ static POST_URL_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
 
 /// Redact a debug report for saving, printing or upload. When unsure, it redacts.
 pub(crate) fn redact_debug_report(report: &str) -> String {
+    // Shield percent-encoded secret URL parameter headers (`%25...74icket=`,
+    // `%25...3Fticket=`) while the shared redactor runs so phone/CC patterns
+    // cannot mangle them before `redact_url_params` masks their values.
+    let (shielded, restore) = shield_encoded_secret_param_names(report);
     // systemd template units (`hermes-gateway@user.service`) are masked as
     // addresses too: putting them back let keys shaped like one through.
-    let mut text = hermes_intelligence::redact_sensitive_text(report);
-    for re in PRE_URL_PATTERNS.iter() {
-        text = apply_prefix_pattern(&text, re);
+    let mut text = hermes_intelligence::redact_sensitive_text(&shielded);
+    for (placeholder, raw) in restore {
+        text = text.replace(&placeholder, &raw);
     }
     text = URL_USERINFO_RE
         .replace_all(&text, "//***:***@")
         .into_owned();
     text = redact_url_params(&text);
-    for re in POST_URL_PATTERNS.iter() {
+    for re in PREFIX_PATTERNS.iter() {
         text = apply_prefix_pattern(&text, re);
     }
     redact_free_bearer(&text)
@@ -232,12 +223,19 @@ fn eq_mask_unit(raw_eq: &str) -> String {
     }
 }
 
+struct ParamMatch {
+    span_start: usize,
+    val_start: usize,
+    val_end: usize,
+    star: String,
+}
+
 fn collect_sep_spans(
     decoded: &[DecodedByte],
     seps: &[usize],
     slice: &str,
     si: usize,
-) -> Vec<(usize, usize, String)> {
+) -> Vec<ParamMatch> {
     let sep_idx = seps[si];
     let sep = &decoded[sep_idx];
     let mut min_depth = usize::MAX;
@@ -264,13 +262,90 @@ fn collect_sep_spans(
                 .iter()
                 .find(|&&k| k > j && decoded[k].depth <= max_depth)
                 .map_or(slice.len(), |&k| decoded[k].start);
-            spans.push((item.end, val_end, eq_mask_unit(&slice[item.start..item.end])));
+            spans.push(ParamMatch {
+                span_start: sep.start,
+                val_start: item.end,
+                val_end,
+                star: eq_mask_unit(&slice[item.start..item.end]),
+            });
         }
         if item.depth <= sep.depth {
             break;
         }
     }
     spans
+}
+
+fn alpha_index(mut n: usize) -> String {
+    let mut out = Vec::new();
+    loop {
+        out.push(b'a' + (n & 0xf) as u8);
+        n >>= 4;
+        if n == 0 {
+            break;
+        }
+    }
+    String::from_utf8(out).unwrap()
+}
+
+fn shield_url_slice(
+    slice: &str,
+    tag: &str,
+    out: &mut String,
+    restore: &mut Vec<(String, String)>,
+) {
+    let decoded = decode_percent_spans(slice);
+    let seps: Vec<usize> = decoded
+        .iter()
+        .enumerate()
+        .filter_map(|(i, item)| is_url_sep(item.byte).then_some(i))
+        .collect();
+    let mut key_spans: Vec<(usize, usize)> = (0..seps.len())
+        .flat_map(|si| collect_sep_spans(&decoded, &seps, slice, si))
+        .filter(|m| slice[m.span_start..m.val_start].contains('%'))
+        .map(|m| (m.span_start, m.val_start))
+        .collect();
+    key_spans.sort_unstable();
+    let mut copied = 0;
+    for (start, end) in key_spans {
+        if start < copied {
+            continue;
+        }
+        let placeholder = format!("{tag}{}q", alpha_index(restore.len()));
+        out.push_str(&slice[copied..start]);
+        out.push_str(&placeholder);
+        restore.push((placeholder, slice[start..end].to_string()));
+        copied = end;
+    }
+    out.push_str(&slice[copied..]);
+}
+
+fn shield_encoded_secret_param_names(text: &str) -> (String, Vec<(String, String)>) {
+    let mut tag = "zzzurlkey".to_string();
+    while text.contains(&tag) {
+        tag.push('z');
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut restore = Vec::new();
+    let mut pos = 0;
+    while pos < text.len() {
+        let rest = &text[pos..];
+        let span = rest
+            .find(|c: char| c.is_whitespace() || "\"'<>".contains(c))
+            .unwrap_or(rest.len());
+        let slice = &rest[..span];
+        if slice.contains('%') {
+            shield_url_slice(slice, &tag, &mut out, &mut restore);
+        } else {
+            out.push_str(slice);
+        }
+        pos += span;
+        if let Some(ch) = text[pos..].chars().next() {
+            out.push(ch);
+            pos += ch.len_utf8();
+        }
+    }
+    (out, restore)
 }
 
 fn redact_url_slice(slice: &str) -> String {
@@ -282,6 +357,7 @@ fn redact_url_slice(slice: &str) -> String {
         .collect();
     let mut spans: Vec<(usize, usize, String)> = (0..seps.len())
         .flat_map(|si| collect_sep_spans(&decoded, &seps, slice, si))
+        .map(|m| (m.val_start, m.val_end, m.star))
         .collect();
     if spans.is_empty() {
         return slice.to_string();

@@ -326,32 +326,6 @@ fn has_builtin_patterns(patterns: &[RedactionPattern]) -> bool {
     })
 }
 
-static PERCENT_25_RUN_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)%(?:25)+(?:[0-9a-f]{2})?").unwrap());
-
-fn redact_outside_percent_runs(text: &str, re: &Regex, replacement: &str) -> String {
-    let runs: Vec<(usize, usize)> = PERCENT_25_RUN_RE
-        .find_iter(text)
-        .map(|m| (m.start(), m.end()))
-        .collect();
-    let mut run_idx = 0;
-    re.replace_all(text, |caps: &regex::Captures<'_>| {
-        let m = caps.get(0).unwrap();
-        while run_idx < runs.len() && runs[run_idx].1 < m.start() {
-            run_idx += 1;
-        }
-        let in_run = runs
-            .get(run_idx)
-            .is_some_and(|&(start, end)| m.start() >= start && m.end() <= end);
-        if in_run && m.as_str().bytes().all(|b| b.is_ascii_digit()) {
-            m.as_str().to_string()
-        } else {
-            replacement.to_string()
-        }
-    })
-    .into_owned()
-}
-
 fn redact_builtin_text(text: &str) -> String {
     if text.is_empty() {
         return String::new();
@@ -476,11 +450,15 @@ fn redact_builtin_text(text: &str) -> String {
         })
         .to_string();
 
-    result = redact_outside_percent_runs(&result, &CREDIT_CARD_RE, "[REDACTED_CC]");
+    result = CREDIT_CARD_RE
+        .replace_all(&result, "[REDACTED_CC]")
+        .to_string();
     result = EMAIL_RE
         .replace_all(&result, "[REDACTED_EMAIL]")
         .to_string();
-    result = redact_outside_percent_runs(&result, &PHONE_RE, "[REDACTED_PHONE]");
+    result = PHONE_RE
+        .replace_all(&result, "[REDACTED_PHONE]")
+        .to_string();
     result = IPV4_RE.replace_all(&result, "[REDACTED_IP]").to_string();
 
     result
@@ -931,24 +909,6 @@ mod tests {
     fn test_redact_json_value_with_escaped_quote() {
         let out = redact_sensitive_text(r#"{"api_key": "abc\"canaryEscQzx"}"#);
         assert_eq!(out, r#"{"api_key": "***"}"#);
-    }
-
-    #[test]
-    fn test_percent_encoded_digit_runs_are_not_mangled_as_phone_or_card() {
-        let url = "https://host.invalid/?%252525252525252574icket=val&b=%2525252525252525";
-        assert_eq!(redact_sensitive_text(url), url);
-        let mixed = redact_sensitive_text(format!("{url} call 555-123-4567"));
-        assert!(mixed.starts_with(url), "{mixed}");
-        assert!(mixed.ends_with(" call [REDACTED_PHONE]"), "{mixed}");
-        assert_eq!(
-            redact_sensitive_text("%4111 1111 1111 1111"),
-            "%[REDACTED_CC]"
-        );
-        assert_eq!(
-            redact_sensitive_text("%20555-123-4567"),
-            "%[REDACTED_PHONE]"
-        );
-        assert_eq!(redact_sensitive_text("%255551234567"), "%[REDACTED_PHONE]");
     }
 
     #[test]
