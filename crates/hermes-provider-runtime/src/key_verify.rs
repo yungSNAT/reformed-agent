@@ -49,7 +49,7 @@ impl fmt::Debug for ApiKeyVerificationRequest {
         let safe_url = self
             .base_url
             .as_deref()
-            .map(|u| scrub_secret(&sanitize_url_for_diagnostic(u), &self.api_key));
+            .map(|u| scrubbed_diagnostic_url(u, &self.api_key));
         f.debug_struct("ApiKeyVerificationRequest")
             .field("provider", &safe_provider)
             .field("api_key", &"[REDACTED]")
@@ -175,7 +175,7 @@ async fn verify_api_key_inner(req: &ApiKeyVerificationRequest) -> ApiKeyVerifica
                 scrub_secret(
                     &format!(
                         "Rejected unsafe verification endpoint '{}'.",
-                        sanitize_url_for_diagnostic(custom_url)
+                        scrubbed_diagnostic_url(custom_url, &req.api_key)
                     ),
                     &req.api_key,
                 ),
@@ -396,14 +396,43 @@ pub(crate) fn extract_http_status_code(msg: &str) -> Option<u16> {
     }
 }
 
+fn scrubbed_diagnostic_url(raw: &str, api_key: &str) -> String {
+    if scrub_secret(raw, api_key) != raw {
+        return "[REDACTED-URL]".to_string();
+    }
+    scrub_secret(&sanitize_url_for_diagnostic(raw), api_key)
+}
+
+fn replace_ascii_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> String {
+    let n_len = needle.len();
+    if n_len == 0 || haystack.len() < n_len {
+        return haystack.to_string();
+    }
+    let h_bytes = haystack.as_bytes();
+    let n_bytes = needle.as_bytes();
+    let mut out = String::with_capacity(haystack.len());
+    let mut i = 0;
+    while i + n_len <= h_bytes.len() {
+        if h_bytes[i..i + n_len].eq_ignore_ascii_case(n_bytes) {
+            out.push_str(replacement);
+            i += n_len;
+        } else {
+            let ch = haystack[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out.push_str(&haystack[i..]);
+    out
+}
+
 pub(crate) fn scrub_secret(text: &str, api_key: &str) -> String {
     let mut out = text.to_string();
-    if !api_key.is_empty() {
-        out = out.replace(api_key, "[REDACTED]");
-    }
-    let trimmed = api_key.trim();
-    if !trimmed.is_empty() {
-        out = out.replace(trimmed, "[REDACTED]");
+    for needle in [api_key, api_key.trim()] {
+        if !needle.is_empty() {
+            out = out.replace(needle, "[REDACTED]");
+            out = replace_ascii_case_insensitive(&out, needle, "[REDACTED]");
+        }
     }
     out
 }

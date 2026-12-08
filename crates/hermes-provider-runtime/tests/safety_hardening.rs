@@ -112,7 +112,7 @@ fn url_sanitization_and_custom_endpoint_validation() {
     assert!(!dbg.contains("pw"));
     assert!(!dbg.contains("leak"));
     assert!(!dbg.contains("sk-secret-123"));
-    assert!(dbg.contains("https://[REDACTED].example.com"));
+    assert!(dbg.contains("[REDACTED-URL]"));
     assert!(!dbg.contains("/v1"));
 
     let pol_err = validate_cloud_escalation(
@@ -358,20 +358,35 @@ async fn verify_api_key_transport_isolation_proxy_bypass_redirects_and_no_openai
         "<invalid-url>"
     );
     let leak_req = ApiKeyVerificationRequest {
-        provider: "sk-embedded-secret".to_string(),
-        api_key: "sk-embedded-secret".to_string(),
-        model: Some("model-sk-embedded-secret".to_string()),
-        base_url: Some("http://sk-embedded-secret.evil.test/secret-path".to_string()),
+        provider: "sk-AbC123".to_string(),
+        api_key: "sk-AbC123".to_string(),
+        model: Some("model-sk-AbC123".to_string()),
+        base_url: Some("http://sk-AbC123.example.test/v1".to_string()),
         allow_custom_base_url: true,
         timeout_seconds: Some(2),
         cloud_escalation: CloudEscalationPolicy::Allow,
     };
     let leak_dbg = format!("{leak_req:?}");
-    assert!(!leak_dbg.contains("sk-embedded-secret"));
+    assert!(!leak_dbg.to_ascii_lowercase().contains("sk-abc123"));
     let leak_res = verify_api_key(&leak_req).await;
-    assert!(!leak_res.provider.contains("sk-embedded-secret"));
-    assert!(!leak_res.model.contains("sk-embedded-secret"));
-    assert!(!leak_res.message.contains("sk-embedded-secret"));
+    assert!(!leak_res.provider.to_ascii_lowercase().contains("sk-abc123"));
+    assert!(!leak_res.model.to_ascii_lowercase().contains("sk-abc123"));
+    assert!(!leak_res.message.to_ascii_lowercase().contains("sk-abc123"));
+    let unsafe_mixed = verify_api_key(&ApiKeyVerificationRequest {
+        provider: "openai".to_string(),
+        api_key: "sk-AbC123".to_string(),
+        model: Some("gpt-4o-mini".to_string()),
+        base_url: Some("http://sk-AbC123.example.test/v1".to_string()),
+        allow_custom_base_url: true,
+        timeout_seconds: Some(2),
+        cloud_escalation: CloudEscalationPolicy::Allow,
+    })
+    .await;
+    assert_eq!(unsafe_mixed.status, ApiKeyVerificationStatus::InvalidInput);
+    assert!(!unsafe_mixed
+        .message
+        .to_ascii_lowercase()
+        .contains("sk-abc123"));
 
     // M7 & M12: control ALL proxy vars (upper+lower incl. NO_PROXY), same destination for
     // positive control vs LocalOnly, and keep proxy trap active for NoRedirectNoProxy.
