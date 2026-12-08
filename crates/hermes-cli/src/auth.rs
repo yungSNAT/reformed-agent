@@ -92,9 +92,9 @@ fn save_auth_store(path: &Path, store: &AuthStore) -> Result<(), AgentError> {
     write_owner_only_atomic(path, &raw)
 }
 
-/// Takes the exclusive lock `hermes-auth`'s token store uses: `<resolved store>.lock`, beside a
-/// linked store's target. Released when the returned file drops.
-fn lock_auth_store(path: &Path) -> Result<std::fs::File, AgentError> {
+/// Takes an exclusive lock beside a resolved auth store (`<resolved store><suffix>`).
+/// Released when the returned file drops.
+fn lock_auth_store_file(path: &Path, suffix: &str) -> Result<std::fs::File, AgentError> {
     let refused = |e: std::io::Error| {
         AgentError::Io(format!(
             "cannot lock the auth store {}: {e}",
@@ -104,7 +104,7 @@ fn lock_auth_store(path: &Path) -> Result<std::fs::File, AgentError> {
     let mut lock_path = hermes_config::resolve_credential_link_target(path)
         .map_err(refused)?
         .into_os_string();
-    lock_path.push(".lock");
+    lock_path.push(suffix);
     let lock_path = PathBuf::from(lock_path);
     lock_path
         .parent()
@@ -121,19 +121,15 @@ fn lock_auth_store(path: &Path) -> Result<std::fs::File, AgentError> {
         .map_err(refused)
 }
 
-/// Loads the store at `path`, applies `change` and saves it when `change` returns true.
-/// Callers must already hold `lock_auth_store(path)`.
-fn write_auth_store_update(
-    path: &Path,
-    change: impl FnOnce(&mut AuthStore) -> bool,
-) -> Result<bool, AgentError> {
-    let mut store = load_auth_store(path)?;
-    if !change(&mut store) {
-        return Ok(false);
-    }
-    store.updated_at = Some(hermes_core::time::now_rfc3339());
-    save_auth_store(path, &store)?;
-    Ok(true)
+/// Takes the exclusive lock `hermes-auth`'s token store uses: `<resolved store>.lock`, beside a
+/// linked store's target. Released when the returned file drops.
+fn lock_auth_store(path: &Path) -> Result<std::fs::File, AgentError> {
+    lock_auth_store_file(path, ".lock")
+}
+
+/// Serialises Nous token refreshes without holding `auth.json.lock` across the network exchange.
+fn lock_nous_refresh(path: &Path) -> Result<std::fs::File, AgentError> {
+    lock_auth_store_file(path, ".nous-refresh.lock")
 }
 
 /// Loads the store at `path`, applies `change` and saves it when `change` returns true, all
@@ -144,16 +140,22 @@ fn update_auth_store(
     change: impl FnOnce(&mut AuthStore) -> bool,
 ) -> Result<bool, AgentError> {
     let _lock = lock_auth_store(path)?;
-    write_auth_store_update(path, change)
+    let mut store = load_auth_store(path)?;
+    if !change(&mut store) {
+        return Ok(false);
+    }
+    store.updated_at = Some(hermes_core::time::now_rfc3339());
+    save_auth_store(path, &store)?;
+    Ok(true)
 }
 
-fn save_provider_auth_state_locked(
+fn save_provider_auth_state_at(
     path: &Path,
     provider: &str,
     state: Value,
 ) -> Result<PathBuf, AgentError> {
     let provider = provider.trim().to_ascii_lowercase();
-    write_auth_store_update(path, |store| {
+    update_auth_store(path, |store| {
         store.providers.insert(provider.clone(), state);
         store.active_provider = Some(provider);
         true
@@ -162,9 +164,7 @@ fn save_provider_auth_state_locked(
 }
 
 pub fn save_provider_auth_state(provider: &str, state: Value) -> Result<PathBuf, AgentError> {
-    let path = auth_json_path();
-    let _lock = lock_auth_store(&path)?;
-    save_provider_auth_state_locked(&path, provider, state)
+    save_provider_auth_state_at(&auth_json_path(), provider, state)
 }
 
 pub fn read_provider_auth_state(provider: &str) -> Result<Option<Value>, AgentError> {
@@ -190,8 +190,12 @@ pub fn read_provider_auth_state(provider: &str) -> Result<Option<Value>, AgentEr
 }
 
 pub fn clear_provider_auth_state(provider: &str) -> Result<bool, AgentError> {
+    let path = auth_json_path();
+    if !path.exists() {
+        return Ok(false);
+    }
     let provider = provider.trim().to_ascii_lowercase();
-    update_auth_store(&auth_json_path(), |store| {
+    update_auth_store(&path, |store| {
         if store.active_provider.as_deref() == Some(provider.as_str()) {
             store.active_provider = None;
         }
@@ -199,10 +203,15 @@ pub fn clear_provider_auth_state(provider: &str) -> Result<bool, AgentError> {
     })
 }
 
-fn save_nous_auth_state_locked(path: &Path, state: &NousAuthState) -> Result<PathBuf, AgentError> {
+async fn save_nous_auth_state_async(
+    path: PathBuf,
+    state: &NousAuthState,
+) -> Result<PathBuf, AgentError> {
     let value = serde_json::to_value(state)
         .map_err(|e| AgentError::Config(format!("encode state: {}", e)))?;
-    save_provider_auth_state_locked(path, "nous", value)
+    tokio::task::spawn_blocking(move || save_provider_auth_state_at(&path, "nous", value))
+        .await
+        .map_err(|e| AgentError::Io(e.to_string()))?
 }
 
 pub fn save_nous_auth_state(state: &NousAuthState) -> Result<PathBuf, AgentError> {
@@ -1085,13 +1094,13 @@ async fn refresh_nous_access_token(
     state: &mut NousAuthState,
     client: &reqwest::Client,
 ) -> Result<(), AgentError> {
-    refresh_nous_access_token_in(state, client, None).await
+    refresh_nous_access_token_in(state, client, &auth_json_path()).await
 }
 
 async fn refresh_nous_access_token_in(
     state: &mut NousAuthState,
     client: &reqwest::Client,
-    locked_store: Option<&Path>,
+    store: &Path,
 ) -> Result<(), AgentError> {
     let refresh_token = state
         .refresh_token
@@ -1110,11 +1119,7 @@ async fn refresh_nous_access_token_in(
         state.client_id.trim().to_string()
     };
     let portal_base_url = state.portal_base_url.trim_end_matches('/').to_string();
-    if let Some(store) = locked_store {
-        probe_auth_store_write(store)?;
-    } else {
-        probe_auth_store_write(&auth_json_path())?;
-    }
+    probe_auth_store_write(store)?;
 
     let response = client
         .post(format!("{portal_base_url}/api/oauth/token"))
@@ -1153,11 +1158,7 @@ async fn refresh_nous_access_token_in(
         .map(str::to_string);
     if rotated.is_some() {
         state.refresh_token = rotated.clone();
-        if let Some(store) = locked_store {
-            save_nous_auth_state_locked(store, state)?;
-        } else {
-            save_nous_auth_state(state)?;
-        }
+        save_nous_auth_state_async(store.to_path_buf(), state).await?;
     }
     let payload: NousTokenResponse = serde_json::from_value(raw)
         .map_err(|e| AgentError::AuthFailed(format!("invalid Nous refresh response: {}", e)))?;
@@ -1210,10 +1211,11 @@ pub async fn resolve_nous_runtime_credentials(
     _min_key_ttl_seconds: u32,
 ) -> Result<NousRuntimeCredentials, AgentError> {
     // Held through the read, the exchange and the saves, so callers in this and other processes
-    // spend each single-use refresh token once and read the one a peer has just saved.
+    // spend each single-use refresh token once and read the one a peer has just saved, whilst
+    // keeping `auth.json.lock` free for unrelated provider saves during the HTTP request.
     let store = auth_json_path();
     let lock_store = store.clone();
-    let _store_lock = tokio::task::spawn_blocking(move || lock_auth_store(&lock_store))
+    let _refresh_lock = tokio::task::spawn_blocking(move || lock_nous_refresh(&lock_store))
         .await
         .map_err(|e| AgentError::Io(e.to_string()))??;
     let mut state = read_nous_auth_state()?.ok_or_else(|| {
@@ -1264,12 +1266,12 @@ pub async fn resolve_nous_runtime_credentials(
                 "Nous Portal access token is not a usable inference JWT ({reason}) and no refresh token is available. Re-authenticate with: hermes auth add nous"
             )));
         }
-        refresh_nous_access_token_in(&mut state, &client, Some(&store)).await?;
+        refresh_nous_access_token_in(&mut state, &client, &store).await?;
     }
     assert_nous_invoke_jwt_usable(&state, None, refresh_skew_seconds)?;
     set_nous_agent_key_from_invoke_jwt(&mut state);
 
-    let _ = save_nous_auth_state_locked(&store, &state)?;
+    let _ = save_nous_auth_state_async(store, &state).await?;
 
     let api_key = state.runtime_api_key().ok_or_else(|| {
         AgentError::AuthFailed(
