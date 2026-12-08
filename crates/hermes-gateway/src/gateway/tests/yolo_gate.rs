@@ -201,3 +201,75 @@ async fn approve_and_deny_accept_a_platform_admin_and_refuse_a_member() {
     );
     assert!(!gw.dm_manager.read().await.is_authorized("fixture-newcomer"));
 }
+
+#[tokio::test]
+async fn yolo_command_emits_authority_decisions_and_fails_closed_on_sink_error() {
+    use hermes_core::authority::{
+        ActionKind, AuthorityDecision, AuthorityDecisionSink, DecisionOutcome,
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct RecordingSink {
+        events: Mutex<Vec<AuthorityDecision>>,
+        fail_writes: AtomicBool,
+    }
+
+    impl AuthorityDecisionSink for RecordingSink {
+        fn record(&self, decision: &AuthorityDecision) -> Result<(), String> {
+            if self.fail_writes.load(Ordering::SeqCst) {
+                return Err("audit ledger unavailable".to_string());
+            }
+            self.events.lock().unwrap().push(decision.clone());
+            Ok(())
+        }
+    }
+
+    let mut dm = DmManager::with_pair_behavior();
+    dm.authorize_user("fixture-member");
+    dm.add_admin("fixture-admin");
+    let (gw, sent) = yolo_gateway(dm).await;
+    let sink = Arc::new(RecordingSink {
+        events: Mutex::new(Vec::new()),
+        fail_writes: AtomicBool::new(false),
+    });
+    gw.set_decision_sink(sink.clone()).await;
+
+    let member = yolo_from("fixture-member", "sink-member", true);
+    assert_eq!(
+        route_yolo(&gw, &sent, &member).await,
+        (ADMIN_ONLY.to_string(), false)
+    );
+
+    let group = yolo_from("fixture-admin", "-100sink-group", false);
+    assert_eq!(
+        route_yolo(&gw, &sent, &group).await,
+        (SHARED_REFUSED.to_string(), false)
+    );
+
+    let admin_dm = yolo_from("fixture-admin", "sink-admin-dm", true);
+    assert_eq!(
+        route_yolo(&gw, &sent, &admin_dm).await,
+        ("🤠 YOLO mode: ON".to_string(), true)
+    );
+
+    sink.fail_writes.store(true, Ordering::SeqCst);
+    let admin_dm_fail = yolo_from("fixture-admin", "sink-admin-fail", true);
+    assert_eq!(
+        route_yolo(&gw, &sent, &admin_dm_fail).await,
+        (
+            "🚫 /yolo cannot be turned on whilst the authority audit sink is unavailable."
+                .to_string(),
+            false
+        )
+    );
+
+    let events = sink.events.lock().unwrap();
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[0].action_kind, ActionKind::YoloToggle);
+    assert_eq!(events[0].decision, DecisionOutcome::Denied);
+    assert_eq!(events[0].policy_rule, "v1_1b.yolo_admin_required");
+    assert_eq!(events[1].decision, DecisionOutcome::Denied);
+    assert_eq!(events[1].policy_rule, "v1_1b.yolo_private_dm_required");
+    assert_eq!(events[2].decision, DecisionOutcome::Approved);
+    assert_eq!(events[2].policy_rule, "v1_1b.yolo_admin_private_dm");
+}

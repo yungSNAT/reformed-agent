@@ -179,14 +179,88 @@ impl Gateway {
         session_key: &str,
         generation: Option<SessionGeneration>,
     ) -> &'static str {
+        use hermes_core::authority::{
+            ActionKind, ApprovalPolicy, AuthorityDecision, DecisionOutcome, ExecutionAttendance,
+            ExecutionAuthority, ExecutionOrigin, NetworkPolicy,
+        };
+
         // Decided once, so the checks guard the state actually written even if another /yolo
         // turns the bypass off in between.
         let enable = !hermes_tools::approval::is_session_yolo_enabled(session_key);
+        let is_private = Self::yolo_session_is_private(incoming);
+        let attendance = if is_private {
+            ExecutionAttendance::Interactive
+        } else {
+            ExecutionAttendance::Unattended
+        };
+        let authority = ExecutionAuthority::new(
+            ExecutionOrigin::Gateway,
+            format!("{}:{}", incoming.platform, incoming.user_id),
+            "default",
+            attendance,
+            if enable {
+                ApprovalPolicy::Strict
+            } else {
+                ApprovalPolicy::Yolo
+            },
+            NetworkPolicy::Restricted,
+        );
+        let request_id = format!("yolo:{session_key}");
+
         if enable && !self.is_gateway_admin(incoming).await {
+            let decision = AuthorityDecision::from_authority(
+                &authority,
+                &request_id,
+                ActionKind::YoloToggle,
+                "yolo_enable",
+                DecisionOutcome::Denied,
+                "v1_1b.yolo_admin_required",
+                "v1",
+                "turning /yolo on requires gateway admin privileges",
+            );
+            let _ = self.record_authority_decision(&decision).await;
             return "🚫 Turning /yolo on requires admin privileges.";
         }
-        if enable && !Self::yolo_session_is_private(incoming) {
+        if enable && !is_private {
+            let decision = AuthorityDecision::from_authority(
+                &authority,
+                &request_id,
+                ActionKind::YoloToggle,
+                "yolo_enable",
+                DecisionOutcome::Denied,
+                "v1_1b.yolo_private_dm_required",
+                "v1",
+                "shared or unattended chats cannot enable /yolo",
+            );
+            let _ = self.record_authority_decision(&decision).await;
             return "🚫 /yolo can't be turned on in a shared chat: others would inherit auto-approval. Use a direct message.";
+        }
+        if enable {
+            let decision = AuthorityDecision::from_authority(
+                &authority,
+                &request_id,
+                ActionKind::YoloToggle,
+                "yolo_enable",
+                DecisionOutcome::Approved,
+                "v1_1b.yolo_admin_private_dm",
+                "v1",
+                "gateway admin enabled /yolo in verified private DM",
+            );
+            if self.record_authority_decision(&decision).await.is_err() {
+                return "🚫 /yolo cannot be turned on whilst the authority audit sink is unavailable.";
+            }
+        } else {
+            let decision = AuthorityDecision::from_authority(
+                &authority,
+                &request_id,
+                ActionKind::YoloToggle,
+                "yolo_disable",
+                DecisionOutcome::Approved,
+                "v1_1b.yolo_disable_always_allowed",
+                "v1",
+                "session /yolo bypass disabled",
+            );
+            let _ = self.record_authority_decision(&decision).await;
         }
         let applied = self
             .session_manager

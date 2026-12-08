@@ -10,7 +10,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::Duration;
 
+mod authority_guards;
 mod pipe_shell;
+
+pub use authority_guards::{detect_ship_code_command, detect_windows_dangerous_command};
 
 // ---------------------------------------------------------------------------
 // ApprovalDecision
@@ -252,6 +255,7 @@ pub struct CommandGuardContext {
     pub cron_session: bool,
     pub cron_approval_deny: bool,
     pub session_key: Option<String>,
+    pub authority: Option<hermes_core::authority::ExecutionAuthority>,
     pub tirith_result: Result<Option<TirithResult>, CommandGuardError>,
     pub gateway_approval_timeout: Duration,
 }
@@ -269,6 +273,7 @@ impl CommandGuardContext {
             cron_session,
             cron_approval_deny: cron_session && !cron_approval_mode_approves_from_env(),
             session_key: current_session_key_from_env().or_else(|| Some("default".to_string())),
+            authority: None,
             tirith_result: Ok(None),
             gateway_approval_timeout: Duration::from_secs(300),
         }
@@ -308,6 +313,7 @@ impl Default for CommandGuardContext {
             cron_session: false,
             cron_approval_deny: false,
             session_key: Some("default".to_string()),
+            authority: None,
             tirith_result: Ok(None),
             gateway_approval_timeout: Duration::from_secs(300),
         }
@@ -924,6 +930,12 @@ fn dangerous_text_finding(command: &str) -> Option<DangerousCommandFinding> {
             });
         }
     }
+    if let Some((key, desc)) = authority_guards::detect_windows_dangerous_command(command) {
+        return Some(DangerousCommandFinding {
+            pattern_key: key.to_string(),
+            description: desc.to_string(),
+        });
+    }
     None
 }
 
@@ -1024,7 +1036,18 @@ pub fn check_all_command_guards_with_context(
     command: &str,
     environment: &str,
     context: CommandGuardContext,
+    approval_callback: Option<&mut dyn FnMut(ApprovalPrompt) -> ApprovalChoice>,
+) -> Result<CommandGuardResult, CommandGuardError> {
+    check_all_command_guards_with_authority(command, environment, context, approval_callback, None)
+}
+
+/// Run combined command guards with explicit execution authority and optional decision sink.
+pub fn check_all_command_guards_with_authority(
+    command: &str,
+    environment: &str,
+    context: CommandGuardContext,
     mut approval_callback: Option<&mut dyn FnMut(ApprovalPrompt) -> ApprovalChoice>,
+    decision_sink: Option<&dyn hermes_core::authority::AuthorityDecisionSink>,
 ) -> Result<CommandGuardResult, CommandGuardError> {
     if environment_bypasses_host_guards(environment) {
         return Ok(CommandGuardResult::approved());
@@ -1038,7 +1061,35 @@ pub fn check_all_command_guards_with_context(
         ));
     }
 
-    if context.yolo_mode || context.approval_mode_off {
+    if let Some(blocked) = authority_guards::evaluate_unattended_authority(
+        command,
+        context.authority.as_ref(),
+        context.cron_session,
+        decision_sink,
+    ) {
+        return Ok(blocked);
+    }
+
+    let yolo_effective = context.yolo_mode
+        && context
+            .authority
+            .as_ref()
+            .is_none_or(hermes_core::authority::ExecutionAuthority::allows_yolo);
+    if yolo_effective || context.approval_mode_off {
+        if let Err(err) = authority_guards::record_protected_approval(
+            context.authority.as_ref(),
+            decision_sink,
+            "yolo_or_approval_off",
+            "command_approval",
+            hermes_core::authority::DecisionOutcome::Approved,
+            "yolo_bypass",
+        ) {
+            return Ok(CommandGuardResult::blocked(
+                format!("BLOCKED: Audit decision sink unavailable ({err})."),
+                Some("audit_sink_unavailable".to_string()),
+                Some(err),
+            ));
+        }
         return Ok(CommandGuardResult::approved());
     }
 
