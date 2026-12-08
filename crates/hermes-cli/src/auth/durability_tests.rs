@@ -490,38 +490,83 @@ fn a_linked_store_locks_beside_its_target() {
     assert!(providers.contains_key("second"));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_store_update_refuses_a_link_whose_target_folder_is_missing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let blocker = tmp.path().join("not-a-directory");
+    std::fs::write(&blocker, "").unwrap();
+    let store = tmp.path().join("auth.json");
+    std::os::unix::fs::symlink(blocker.join("auth.json"), &store).unwrap();
+
+    let err = add_provider(&store, "first").unwrap_err();
+
+    assert!(
+        matches!(&err, AgentError::Io(message) if message.contains("cannot lock the auth store")),
+        "{err:?}"
+    );
+}
+
+struct NotifyThenRespond {
+    arrived: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    response: ResponseTemplate,
+}
+
+impl wiremock::Respond for NotifyThenRespond {
+    fn respond(&self, _request: &wiremock::Request) -> ResponseTemplate {
+        if let Some(tx) = self.arrived.lock().unwrap().take() {
+            let _ = tx.send(());
+        }
+        self.response.clone()
+    }
+}
+
+async fn delayed_nous_refresh_server(
+    delay: Duration,
+) -> (MockServer, tokio::sync::oneshot::Receiver<()>) {
+    let server = MockServer::start().await;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let responder = NotifyThenRespond {
+        arrived: std::sync::Mutex::new(Some(tx)),
+        response: ResponseTemplate::new(200)
+            .set_body_json(json!({
+                "access_token": super::tests::nous_test_jwt(
+                    900,
+                    json!(NOUS_INFERENCE_INVOKE_SCOPE),
+                ),
+                "refresh_token": "fixture-rotated-refresh",
+            }))
+            .set_delay(delay),
+    };
+    Mock::given(method("POST"))
+        .and(path("/api/oauth/token"))
+        .respond_with(responder)
+        .expect(1)
+        .mount(&server)
+        .await;
+    (server, rx)
+}
+
 #[tokio::test]
 async fn unrelated_provider_save_does_not_wait_for_a_nous_http_refresh() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("auth.json");
     let _auth = AuthFile::at(&path).await;
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/api/oauth/token"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .set_body_json(json!({
-                    "access_token": super::tests::nous_test_jwt(
-                        900,
-                        json!(NOUS_INFERENCE_INVOKE_SCOPE),
-                    ),
-                    "refresh_token": "fixture-rotated-refresh",
-                }))
-                .set_delay(Duration::from_millis(600)),
-        )
-        .expect(1)
-        .mount(&server)
-        .await;
+    let (server, arrived) = delayed_nous_refresh_server(Duration::from_millis(600)).await;
     save_nous_auth_state(&nous_state(server.uri())).unwrap();
 
     let refresh = tokio::spawn(resolve_nous_runtime_credentials(false, true, 0, 0));
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    arrived.await.unwrap();
     let started = Instant::now();
-    save_provider_auth_state("openai-codex", json!({"token": "codex-kept"})).unwrap();
+    tokio::task::spawn_blocking(|| {
+        save_provider_auth_state("openai-codex", json!({"token": "codex-kept"})).unwrap();
+    })
+    .await
+    .unwrap();
+    let elapsed = started.elapsed();
     assert!(
-        started.elapsed() < Duration::from_millis(300),
-        "unrelated save blocked on Nous HTTP refresh ({:?})",
-        started.elapsed()
+        elapsed < Duration::from_millis(300),
+        "unrelated save blocked on Nous HTTP refresh ({elapsed:?})"
     );
 
     refresh.await.unwrap().unwrap();
@@ -534,4 +579,28 @@ async fn unrelated_provider_save_does_not_wait_for_a_nous_http_refresh() {
         providers["nous"]["refresh_token"].as_str(),
         Some("fixture-rotated-refresh")
     );
+    assert!(clear_provider_auth_state("openai-codex").unwrap());
+}
+
+#[tokio::test]
+async fn clear_nous_waits_for_an_in_flight_nous_http_refresh_and_is_not_resurrected() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("auth.json");
+    let _auth = AuthFile::at(&path).await;
+    let (server, arrived) = delayed_nous_refresh_server(Duration::from_millis(400)).await;
+    save_nous_auth_state(&nous_state(server.uri())).unwrap();
+
+    let refresh = tokio::spawn(resolve_nous_runtime_credentials(false, true, 0, 0));
+    arrived.await.unwrap();
+    let cleared = tokio::task::spawn_blocking(|| clear_provider_auth_state("nous"))
+        .await
+        .unwrap()
+        .unwrap();
+    refresh.await.unwrap().unwrap();
+
+    assert!(cleared);
+    assert!(!load_auth_store(&path)
+        .unwrap()
+        .providers
+        .contains_key("nous"));
 }

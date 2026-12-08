@@ -195,6 +195,11 @@ pub fn clear_provider_auth_state(provider: &str) -> Result<bool, AgentError> {
         return Ok(false);
     }
     let provider = provider.trim().to_ascii_lowercase();
+    let _refresh_lock = if provider == "nous" {
+        Some(lock_nous_refresh(&path)?)
+    } else {
+        None
+    };
     update_auth_store(&path, |store| {
         if store.active_provider.as_deref() == Some(provider.as_str()) {
             store.active_provider = None;
