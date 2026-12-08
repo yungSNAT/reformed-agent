@@ -43,6 +43,9 @@ fn replay_drop_script(
                     ws.send(rpc_reply(id, json!({"session_id": "sess-drop"})))
                         .await
                         .unwrap();
+                }
+                "trigger.gap" => {
+                    ws.send(rpc_reply(id, json!({}))).await.unwrap();
                     ws.send(event_frame(json!({
                         "type": "session.info",
                         "session_id": "sess-drop",
@@ -271,6 +274,13 @@ fn bridge_drop_whilst_replay_and_submit_inflight_exits_cleanly() {
     let bridge = bridge_for(client, events);
     bridge.select_run(1);
     bridge.connect(fake_replay.addr, token(), 1);
+    wait_until("session ready for replay drop", || {
+        matches!(
+            bridge.chat_snapshot().lifecycle,
+            SessionLifecycle::Ready { .. }
+        )
+    });
+    let _gap = bridge.request::<Value>("trigger.gap", json!({}));
     fake_replay.log.wait_for("replay.seen");
     drop(bridge);
 
