@@ -441,8 +441,11 @@ impl SessionPersistence {
         self.rewind_active_user_turns_with(session_id, user_turns_back, |_, _, _| Ok(()))
     }
 
-    /// Record the host's rewind alongside the transcript edit. The hook sees
-    /// the logical session and target row before that row is made inactive.
+    /// Record the host's rewind alongside the transcript edit in a single
+    /// `IMMEDIATE` write transaction. The hook sees the logical session and
+    /// target row before that row is made inactive. A hook error rolls back
+    /// both writes. The hook must not commit, issue transaction-control SQL,
+    /// re-enter the session manager, or perform external I/O.
     pub fn rewind_active_user_turns_with(
         &self,
         session_id: &str,
@@ -454,11 +457,15 @@ impl SessionPersistence {
             return Ok(None);
         }
         self.ensure_db()?;
-        let conn = Self::connect(&self.db_path)
+        let mut conn = Self::connect(&self.db_path)
             .map_err(|e| AgentError::Io(format!("Failed to open sessions db: {e}")))?;
 
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| AgentError::Io(format!("Failed to open rewind transaction: {e}")))?;
+
         let active_user_rows = {
-            let mut stmt = conn
+            let mut stmt = tx
                 .prepare(
                     "SELECT id, content FROM messages
                      WHERE session_id = ?1 AND role = 'user' AND active = 1
@@ -487,9 +494,6 @@ impl SessionPersistence {
         let target_index = active_user_rows.len().saturating_sub(count);
         let (target_message_id, target_content) = active_user_rows[target_index].clone();
 
-        let tx = conn
-            .unchecked_transaction()
-            .map_err(|e| AgentError::Io(format!("Failed to open rewind transaction: {e}")))?;
         record(&tx, session_id, target_message_id)?;
         let inactive_count = tx
             .execute(

@@ -203,8 +203,12 @@ pub type MessageHandler = Arc<
 >;
 
 /// Persist a removed gateway turn against its admitted profile and logical session.
+///
+/// Must return `Ok(true)` only when durable storage applied the requested rewind,
+/// `Ok(false)` when no matching active target existed (preventing live-transcript
+/// divergence), or `Err(...)` on storage failure.
 pub type SessionRewindHandler =
-    Arc<dyn Fn(Option<&str>, &str, usize) -> Result<(), String> + Send + Sync>;
+    Arc<dyn Fn(Option<&str>, &str, usize) -> Result<bool, String> + Send + Sync>;
 
 /// Structured runtime context passed to V2 handlers.
 #[derive(Debug, Clone, Default)]
