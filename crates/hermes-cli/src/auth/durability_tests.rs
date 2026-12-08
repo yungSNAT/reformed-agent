@@ -444,19 +444,12 @@ async fn clear_provider_auth_state_waits_for_the_lock_and_keeps_the_holders_save
     assert!(providers.contains_key("openai-codex"));
 }
 
-#[cfg(unix)]
-fn with_file_link(target: &Path, link: &Path, body: impl FnOnce()) {
-    std::os::unix::fs::symlink(target, link).unwrap();
-    body();
-}
-
-#[cfg(windows)]
-fn with_file_link(target: &Path, link: &Path, body: impl FnOnce()) {
-    match std::os::windows::fs::symlink_file(target, link) {
-        Ok(()) => body(),
-        Err(err) if err.raw_os_error() == Some(1314) => {}
-        Err(err) => panic!("symlink_file failed: {err}"),
-    }
+fn make_file_link(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(target, link);
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(target, link);
+    made.expect("make a link (Windows needs Developer Mode or an elevated shell)");
 }
 
 #[test]
@@ -468,40 +461,40 @@ fn a_linked_store_locks_beside_its_target() {
     std::fs::create_dir_all(&link_dir).unwrap();
     let target = target_dir.join("auth.json");
     let link = link_dir.join("auth.json");
-    with_file_link(&target, &link, || {
-        add_provider(&link, "first").unwrap();
-        let target_lock = target_dir.join("auth.json.lock");
-        assert!(target_lock.exists());
-        assert!(!link_dir.join("auth.json.lock").exists());
+    make_file_link(&target, &link);
 
-        let held = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&target_lock)
-            .unwrap();
-        held.lock().unwrap();
-        let (done, finished) = std::sync::mpsc::channel();
-        let waiting = {
-            let link = link.clone();
-            std::thread::spawn(move || {
-                let saved = add_provider(&link, "second");
-                done.send(()).unwrap();
-                saved
-            })
-        };
-        assert_eq!(
-            finished.recv_timeout(Duration::from_millis(300)),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout),
-            "linked store update did not wait for target lock"
-        );
-        drop(held);
+    add_provider(&link, "first").unwrap();
+    let target_lock = target_dir.join("auth.json.lock");
+    assert!(target_lock.exists());
+    assert!(!link_dir.join("auth.json.lock").exists());
 
-        finished.recv_timeout(Duration::from_secs(10)).unwrap();
-        assert!(waiting.join().unwrap().unwrap());
-        let providers = load_auth_store(&target).unwrap().providers;
-        assert!(providers.contains_key("first"));
-        assert!(providers.contains_key("second"));
-    });
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&target_lock)
+        .unwrap();
+    held.lock().unwrap();
+    let (done, finished) = std::sync::mpsc::channel();
+    let waiting = {
+        let link = link.clone();
+        std::thread::spawn(move || {
+            let saved = add_provider(&link, "second");
+            done.send(()).unwrap();
+            saved
+        })
+    };
+    assert_eq!(
+        finished.recv_timeout(Duration::from_millis(300)),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout),
+        "linked store update did not wait for target lock"
+    );
+    drop(held);
+
+    finished.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(waiting.join().unwrap().unwrap());
+    let providers = load_auth_store(&target).unwrap().providers;
+    assert!(providers.contains_key("first"));
+    assert!(providers.contains_key("second"));
 }
 
 #[test]
@@ -510,13 +503,13 @@ fn a_store_update_refuses_a_link_whose_target_folder_is_missing() {
     let blocker = tmp.path().join("not-a-directory");
     std::fs::write(&blocker, "").unwrap();
     let store = tmp.path().join("auth.json");
-    with_file_link(&blocker.join("auth.json"), &store, || {
-        let err = add_provider(&store, "first").unwrap_err();
-        assert!(
-            matches!(&err, AgentError::Io(message) if message.contains("cannot lock the auth store")),
-            "{err:?}"
-        );
-    });
+    make_file_link(&blocker.join("auth.json"), &store);
+
+    let err = add_provider(&store, "first").unwrap_err();
+    assert!(
+        matches!(&err, AgentError::Io(message) if message.contains("cannot lock the auth store")),
+        "{err:?}"
+    );
 }
 
 struct NotifyThenRespond {
