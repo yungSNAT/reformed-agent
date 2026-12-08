@@ -454,9 +454,7 @@ fn with_file_link(target: &Path, link: &Path, body: impl FnOnce()) {
     {
         let made = std::os::windows::fs::symlink_file(target, link);
         assert!(made.is_ok() || made.as_ref().is_err_and(|e| e.raw_os_error() == Some(1314)));
-        if made.is_ok() {
-            body();
-        }
+        let _ = made.is_ok().then(body);
     }
 }
 
