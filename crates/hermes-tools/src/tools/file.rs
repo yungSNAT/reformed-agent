@@ -666,6 +666,7 @@ impl ReadFileHandler {
         .unwrap_or_else(|e| Err(ToolError::ExecutionFailed(e.to_string())))
     }
 
+    #[cfg(test)]
     pub(crate) async fn execute_hashline_preflight_read(
         path: &str,
         is_hashline_local: bool,
