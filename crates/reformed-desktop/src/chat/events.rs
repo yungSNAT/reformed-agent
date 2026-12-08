@@ -157,14 +157,10 @@ impl ChatState {
     /// Processes a live gateway event, enforcing run/session/epoch ownership, deduplication
     /// and gap detection (requesting replay from `last_seq` on any gap).
     pub fn on_event(&mut self, event: GatewayEvent) -> Option<ChatEffect> {
-        self.apply_contiguous_event(event, true)
+        self.apply_contiguous_event(event)
     }
 
-    pub(super) fn apply_contiguous_event(
-        &mut self,
-        event: GatewayEvent,
-        allow_gap_replay: bool,
-    ) -> Option<ChatEffect> {
+    pub(super) fn apply_contiguous_event(&mut self, event: GatewayEvent) -> Option<ChatEffect> {
         if event.run == 0 || event.run != self.active_run {
             return None;
         }
@@ -183,9 +179,6 @@ impl ChatState {
                 return None;
             }
             if seq > self.last_seq + 1 {
-                if !allow_gap_replay {
-                    return None;
-                }
                 self.replay_target_seq = self.replay_target_seq.max(seq);
                 if matches!(self.lifecycle, SessionLifecycle::Replaying { .. }) {
                     return None;
@@ -258,13 +251,13 @@ impl ChatState {
                 status,
                 error,
             } => {
-                let promoted = self.promote_pending_submission(admission_id.as_deref());
+                let _ = self.promote_pending_submission(admission_id.as_deref());
                 let already_closed = admission_id.as_deref().is_some_and(|aid| {
                     self.completed_admissions.iter().any(|c| c == aid)
                         || self.dismissed_admissions.iter().any(|c| c == aid)
                 });
-                let settles_active = !already_closed
-                    && self.completion_owns_active(admission_id.as_deref(), promoted);
+                let settles_active =
+                    !already_closed && self.completion_owns_active(admission_id.as_deref());
                 if let Some(aid) = admission_id.as_ref() {
                     push_bounded(&mut self.seen_admissions, aid.clone());
                 }
@@ -326,24 +319,19 @@ impl ChatState {
             || self.prior_admissions.iter().any(|c| c == aid)
     }
 
-    fn completion_owns_active(&self, event_admission_id: Option<&str>, promoted: bool) -> bool {
+    fn completion_owns_active(&self, event_admission_id: Option<&str>) -> bool {
         match &self.submit {
             SubmitState::Streaming {
-                admission_id: Some(bound),
-                ..
-            }
-            | SubmitState::Uncertain {
                 admission_id: Some(bound),
                 ..
             } => event_admission_id == Some(bound.as_str()),
             SubmitState::Streaming {
                 admission_id: None, ..
-            }
-            | SubmitState::Uncertain {
-                admission_id: None, ..
             } => event_admission_id.is_none_or(|aid| !self.is_non_promotable(aid)),
-            SubmitState::Submitting { .. } => promoted,
-            SubmitState::Idle | SubmitState::Failed { .. } => false,
+            SubmitState::Idle
+            | SubmitState::Submitting { .. }
+            | SubmitState::Uncertain { .. }
+            | SubmitState::Failed { .. } => false,
         }
     }
 

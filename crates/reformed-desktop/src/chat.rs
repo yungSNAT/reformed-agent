@@ -420,7 +420,7 @@ impl ChatState {
                     if ev.session_id.is_none() {
                         ev.session_id = Some(session_id.to_owned());
                     }
-                    self.apply_contiguous_event(ev, false);
+                    self.apply_contiguous_event(ev);
                 }
 
                 if self.last_seq < self.replay_target_seq {
