@@ -1534,9 +1534,7 @@ mod tests {
                             .iter()
                             .filter(|m| m.role == hermes_core::MessageRole::User)
                             .count();
-                        if stored_turns != expected_turns {
-                            return Ok(false);
-                        }
+                        assert_eq!(stored_turns, expected_turns);
                         let (removed, _) = rewind_complete_user_turns(&mut stored, user_turns);
                         Ok(removed > 0)
                     }
@@ -1576,22 +1574,44 @@ mod tests {
             .admit_session("telegram", "other-session", "user2", None)
             .await
             .unwrap();
+        async fn run_rewind_with_barriers(
+            mgr: Arc<SessionManager>,
+            key: &'static str,
+            generation: SessionGeneration,
+            entered: Arc<std::sync::Barrier>,
+            release: Arc<std::sync::Barrier>,
+        ) -> Result<Option<usize>, String> {
+            mgr.rewind_turn_messages(key, &generation, 1, move |_, _, _, _| {
+                entered.wait();
+                release.wait();
+                Ok(true)
+            })
+            .await
+        }
+        // Complete once normally so the helper's completion path is covered.
+        manager.add_message(key, Message::user("helper-turn")).await;
+        assert_eq!(
+            run_rewind_with_barriers(
+                Arc::clone(&manager),
+                key,
+                generation.clone(),
+                Arc::new(std::sync::Barrier::new(1)),
+                Arc::new(std::sync::Barrier::new(1)),
+            )
+            .await
+            .unwrap(),
+            Some(1)
+        );
         manager.add_message(key, Message::user("slow-turn")).await;
         let entered = Arc::new(std::sync::Barrier::new(2));
         let release = Arc::new(std::sync::Barrier::new(2));
-        let entered_cb = Arc::clone(&entered);
-        let release_cb = Arc::clone(&release);
-        let mgr_task = Arc::clone(&manager);
-        let gen_task = generation.clone();
-        let rewind_task = tokio::spawn(async move {
-            mgr_task
-                .rewind_turn_messages(key, &gen_task, 1, move |_, _, _, _| {
-                    entered_cb.wait();
-                    release_cb.wait();
-                    Ok(true)
-                })
-                .await
-        });
+        let rewind_task = tokio::spawn(run_rewind_with_barriers(
+            Arc::clone(&manager),
+            key,
+            generation.clone(),
+            Arc::clone(&entered),
+            Arc::clone(&release),
+        ));
         tokio::task::spawn_blocking(move || entered.wait())
             .await
             .unwrap();
@@ -1638,6 +1658,18 @@ mod tests {
         assert_eq!(final_msgs.len(), 2);
         assert_eq!(final_msgs[0].content.as_deref(), Some("orphan"));
         assert_eq!(final_msgs[1].content.as_deref(), Some("after-rewind"));
+        // If the session disappears during host persistence, rewind returns Ok(None).
+        let sessions_drop = Arc::clone(&manager.sessions);
+        assert_eq!(
+            manager
+                .rewind_turn_messages(key, generation, 1, move |_, _, _, _| {
+                    sessions_drop.blocking_write().remove(key);
+                    Ok(true)
+                })
+                .await
+                .unwrap(),
+            None
+        );
         // Dead Weak entries in session_locks are pruned when a new key acquires a lock.
         let _prune = manager.session_op_lock("telegram:prune-check").await;
         assert_eq!(manager.session_locks.read().await.len(), 1);

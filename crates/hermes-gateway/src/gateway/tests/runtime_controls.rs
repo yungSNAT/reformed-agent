@@ -43,18 +43,48 @@ async fn gateway_undo_and_rollback_invoke_session_rewind_handler() {
     gateway.route_message(&incoming).await.unwrap();
     incoming.text = "/rollback 1".into();
     gateway.route_message(&incoming).await.unwrap();
-    let seen = calls.lock().unwrap();
-    assert_eq!(seen.len(), 2);
-    assert_eq!(seen[0].expected_active_user_turns, 2);
-    assert_eq!(
-        seen[0].expected_target_content.as_deref(),
-        Some("second turn")
-    );
-    assert_eq!(seen[1].expected_active_user_turns, 1);
-    assert_eq!(
-        seen[1].expected_target_content.as_deref(),
-        Some("first turn")
-    );
+    {
+        let seen = calls.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0].expected_active_user_turns, 2);
+        assert_eq!(
+            seen[0].expected_target_content.as_deref(),
+            Some("second turn")
+        );
+        assert_eq!(seen[1].expected_active_user_turns, 1);
+        assert_eq!(
+            seen[1].expected_target_content.as_deref(),
+            Some("first turn")
+        );
+    }
+
+    // Stale generation on /rollback and /undo returns Ok(true) without invoking rewind.
+    let key = sessions.compose_session_key("test", "rewind-chat", "rewind-user");
+    let stale_gen = sessions
+        .admit_session("test", "stale-gen-chat", "rewind-user", None)
+        .await
+        .unwrap()
+        .generation;
+    assert!(gateway
+        .apply_command_result(
+            &incoming,
+            &key,
+            GatewayCommandResult::Rollback { steps: 1 },
+            None,
+            Some(stale_gen.clone()),
+        )
+        .await
+        .unwrap());
+    assert!(gateway
+        .apply_command_result(
+            &incoming,
+            &key,
+            GatewayCommandResult::Undo,
+            None,
+            Some(stale_gen),
+        )
+        .await
+        .unwrap());
 }
 
 #[tokio::test]
