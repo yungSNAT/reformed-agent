@@ -10,9 +10,9 @@ use hermes_provider_runtime::{ApiKeyVerificationStatus, CloudEscalationPolicy};
 use serde_json::{json, Map, Value};
 
 use super::verify_key::{
-    map_verification_status, resolve_effective_policy, verify_key_with_env, INVALID_PARAMS,
-    LOCAL_ONLY, METHODS, POLICY_DENIED, POLICY_ERROR, PROVIDER_ERROR, RATE_LIMITED,
-    TRANSPORT_ERROR,
+    map_verification_status, probe_unauthenticated_local_ollama_with_limit,
+    resolve_effective_policy, verify_key_with_env, INVALID_PARAMS, LOCAL_ONLY, METHODS,
+    POLICY_DENIED, POLICY_ERROR, PROVIDER_ERROR, RATE_LIMITED, TRANSPORT_ERROR,
 };
 use super::{Chat, Conn, Origin, Request};
 
@@ -120,22 +120,23 @@ fn resolves_effective_policy_fail_closed_and_rejects_invalid_values() {
         .unwrap(),
         CloudEscalationPolicy::Never
     );
+    for bad_cfg in [
+        json!({ "safety": "not-an-object" }),
+        json!({ "safety": { "cloud_escalation": null } }),
+        json!({ "safety": { "cloud_escalation": "   " } }),
+        json!({ "safety": { "cloud_escalation": "bogus" } }),
+        json!({ "safety": { "cloud_escalation": 123 } }),
+    ] {
+        assert_eq!(
+            resolve_effective_policy(Some(&bad_cfg), Err(VarError::NotPresent))
+                .unwrap_err()
+                .0,
+            POLICY_ERROR,
+            "bad_cfg={bad_cfg}"
+        );
+    }
     assert_eq!(
-        resolve_effective_policy(
-            Some(&json!({ "safety": { "cloud_escalation": "bogus" } })),
-            Err(VarError::NotPresent)
-        )
-        .unwrap_err()
-        .0,
-        POLICY_ERROR
-    );
-    assert_eq!(
-        resolve_effective_policy(
-            Some(&json!({ "safety": { "cloud_escalation": 123 } })),
-            Err(VarError::NotPresent)
-        )
-        .unwrap_err()
-        .0,
+        resolve_effective_policy(None, Ok("".into())).unwrap_err().0,
         POLICY_ERROR
     );
     assert_eq!(
@@ -195,7 +196,7 @@ async fn unauthenticated_ollama_rejects_non_loopback_and_checks_local_server() {
     let ok = verify_key_with_env(
         dir.path(),
         &params_map(json!({ "provider": "ollama" })),
-        Err(VarError::NotPresent),
+        Ok("never".into()),
     )
     .await
     .unwrap();
@@ -327,23 +328,68 @@ async fn unauthenticated_ollama_rejects_non_loopback_and_checks_local_server() {
 
     let (base, server) =
         spawn_mock_server(Router::new().route("/api/tags", get(|| async { "not-json" }))).await;
-    std::fs::write(
-        dir.path().join("config.yaml"),
-        format!("llm_providers:\n  ollama:\n    base_url: '{base}/v1'\n"),
-    )
-    .unwrap();
     assert_eq!(
-        verify_key_with_env(
-            dir.path(),
-            &params_map(json!({ "provider": "ollama" })),
-            Err(VarError::NotPresent),
-        )
-        .await
-        .unwrap_err()
-        .0,
+        probe_unauthenticated_local_ollama_with_limit(&format!("{base}/v1"), 1024)
+            .await
+            .unwrap_err()
+            .0,
         PROVIDER_ERROR
     );
     server.abort();
+
+    // Valid JSON missing `models` array -> PROVIDER_ERROR, oversized body -> PROVIDER_ERROR.
+    let (base, server) =
+        spawn_mock_server(Router::new().route("/api/tags", get(|| async { r#"{"ok":true}"# })))
+            .await;
+    assert_eq!(
+        probe_unauthenticated_local_ollama_with_limit(&format!("{base}/v1"), 1024)
+            .await
+            .unwrap_err()
+            .0,
+        PROVIDER_ERROR
+    );
+    assert_eq!(
+        probe_unauthenticated_local_ollama_with_limit(&format!("{base}/v1"), 4)
+            .await
+            .unwrap_err()
+            .0,
+        PROVIDER_ERROR
+    );
+    server.abort();
+
+    // Redirect is rejected without contacting destination.
+    let target_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let hits_clone = Arc::clone(&target_hits);
+    let (target_base, target_srv) = spawn_mock_server(Router::new().route(
+        "/stolen",
+        get(move || {
+            let hits = Arc::clone(&hits_clone);
+            async move {
+                hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                r#"{"models":[]}"#
+            }
+        }),
+    ))
+    .await;
+    let loc = format!("{target_base}/stolen");
+    let (redir_base, redir_srv) = spawn_mock_server(Router::new().route(
+        "/api/tags",
+        get(move || {
+            let loc = loc.clone();
+            async move { (StatusCode::FOUND, [("location", loc)]) }
+        }),
+    ))
+    .await;
+    assert_eq!(
+        probe_unauthenticated_local_ollama_with_limit(&format!("{redir_base}/v1"), 1024)
+            .await
+            .unwrap_err()
+            .0,
+        PROVIDER_ERROR
+    );
+    assert_eq!(target_hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+    redir_srv.abort();
+    target_srv.abort();
 }
 
 #[tokio::test]
@@ -390,50 +436,55 @@ async fn authenticated_provider_respects_policy_and_maps_outcomes() {
     .unwrap();
     assert_eq!(rejected, json!({ "valid": false }));
     server.abort();
+
+    // Provider 500 echoing the secret must never leak it at the RPC boundary.
+    let secret_body = format!(r#"{{"error":"rejected {secret}"}}"#);
+    let (base, server) = spawn_mock_server(Router::new().route(
+        "/v1/chat/completions",
+        post(move || {
+            let body = secret_body.clone();
+            async move { (StatusCode::INTERNAL_SERVER_ERROR, body) }
+        }),
+    ))
+    .await;
+    std::fs::write(
+        dir.path().join("config.yaml"),
+        format!("llm_providers:\n  openai:\n    base_url: '{base}/v1'\n"),
+    )
+    .unwrap();
+    let err = verify_key_with_env(
+        dir.path(),
+        &params_map(json!({ "provider": "openai", "api_key": secret, "model": "gpt-4o-mini" })),
+        Err(VarError::NotPresent),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.0, PROVIDER_ERROR);
+    assert!(!err.1.contains(secret));
+    server.abort();
 }
 
 #[test]
 fn maps_all_verification_statuses() {
     assert_eq!(
-        map_verification_status(ApiKeyVerificationStatus::Valid, "ok".into()).unwrap(),
+        map_verification_status(ApiKeyVerificationStatus::Valid).unwrap(),
         json!({ "valid": true })
     );
     assert_eq!(
-        map_verification_status(ApiKeyVerificationStatus::Unauthorized, "no".into()).unwrap(),
+        map_verification_status(ApiKeyVerificationStatus::Unauthorized).unwrap(),
         json!({ "valid": false })
     );
     assert_eq!(
-        map_verification_status(ApiKeyVerificationStatus::Forbidden, "no".into()).unwrap(),
+        map_verification_status(ApiKeyVerificationStatus::Forbidden).unwrap(),
         json!({ "valid": false })
     );
-    assert_eq!(
-        map_verification_status(ApiKeyVerificationStatus::BlockedByPolicy, "blocked".into())
-            .unwrap_err()
-            .0,
-        POLICY_DENIED
-    );
-    assert_eq!(
-        map_verification_status(ApiKeyVerificationStatus::InvalidInput, "bad".into())
-            .unwrap_err()
-            .0,
-        INVALID_PARAMS
-    );
-    assert_eq!(
-        map_verification_status(ApiKeyVerificationStatus::RateLimited, "429".into())
-            .unwrap_err()
-            .0,
-        RATE_LIMITED
-    );
-    assert_eq!(
-        map_verification_status(ApiKeyVerificationStatus::NetworkError, "net".into())
-            .unwrap_err()
-            .0,
-        TRANSPORT_ERROR
-    );
-    assert_eq!(
-        map_verification_status(ApiKeyVerificationStatus::ProviderError, "500".into())
-            .unwrap_err()
-            .0,
-        PROVIDER_ERROR
-    );
+    for (status, code) in [
+        (ApiKeyVerificationStatus::BlockedByPolicy, POLICY_DENIED),
+        (ApiKeyVerificationStatus::InvalidInput, INVALID_PARAMS),
+        (ApiKeyVerificationStatus::RateLimited, RATE_LIMITED),
+        (ApiKeyVerificationStatus::NetworkError, TRANSPORT_ERROR),
+        (ApiKeyVerificationStatus::ProviderError, PROVIDER_ERROR),
+    ] {
+        assert_eq!(map_verification_status(status).unwrap_err().0, code);
+    }
 }

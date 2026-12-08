@@ -30,6 +30,7 @@ pub(super) const PROVIDER_ERROR: i64 = 5003;
 pub(super) const POLICY_ERROR: i64 = 5004;
 
 const DEFAULT_OLLAMA_BASE_URL: &str = "http://127.0.0.1:11434/v1";
+const MAX_OLLAMA_PROBE_BYTES: usize = 256 * 1024;
 
 struct ParsedParams {
     provider: String,
@@ -89,7 +90,7 @@ pub(super) async fn verify_key_with_env(
         cloud_escalation: effective_policy,
     };
     let result = verify_api_key(&request).await;
-    map_verification_status(result.status, result.message)
+    map_verification_status(result.status)
 }
 
 fn parse_params(params: &Map<String, Value>) -> Result<ParsedParams, RpcError> {
@@ -151,7 +152,7 @@ fn load_config_value(home: &Path) -> Result<Option<Value>, RpcError> {
 
 fn parse_strict_policy_value(raw: &str, source: &str) -> Result<CloudEscalationPolicy, RpcError> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("allow") {
+    if trimmed.eq_ignore_ascii_case("allow") {
         Ok(CloudEscalationPolicy::Allow)
     } else if trimmed.eq_ignore_ascii_case("ask") || trimmed.eq_ignore_ascii_case("never") {
         // `ask` is reserved and enforced fail-closed as `Never` in v0.23.0.
@@ -165,16 +166,22 @@ pub(super) fn resolve_effective_policy(
     config: Option<&Value>,
     env_policy: Result<String, VarError>,
 ) -> Result<CloudEscalationPolicy, RpcError> {
-    let configured = match config
-        .and_then(|v| v.get("safety"))
-        .and_then(|s| s.get("cloud_escalation"))
-    {
-        None | Some(Value::Null) => CloudEscalationPolicy::Allow,
-        Some(Value::String(s)) => parse_strict_policy_value(s, "[safety].cloud_escalation")?,
+    let configured = match config.and_then(|v| v.get("safety")) {
+        None => CloudEscalationPolicy::Allow,
+        Some(Value::Object(safety)) => match safety.get("cloud_escalation") {
+            None => CloudEscalationPolicy::Allow,
+            Some(Value::String(s)) => parse_strict_policy_value(s, "[safety].cloud_escalation")?,
+            Some(_) => {
+                return Err((
+                    POLICY_ERROR,
+                    "invalid [safety].cloud_escalation value".into(),
+                ))
+            }
+        },
         Some(_) => {
             return Err((
                 POLICY_ERROR,
-                "invalid [safety].cloud_escalation value".into(),
+                "invalid [safety] section in config.yaml".into(),
             ))
         }
     };
@@ -237,7 +244,36 @@ fn configured_base_url(
         .map(str::to_owned)
 }
 
+async fn read_bounded_ollama_body(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, RpcError> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| {
+        (
+            TRANSPORT_ERROR,
+            "failed to read local Ollama response".into(),
+        )
+    })? {
+        if body.len().saturating_add(chunk.len()) > max_bytes {
+            return Err((
+                PROVIDER_ERROR,
+                "local Ollama endpoint response exceeded size limit".into(),
+            ));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
 async fn probe_unauthenticated_local_ollama(endpoint: &str) -> Result<Value, RpcError> {
+    probe_unauthenticated_local_ollama_with_limit(endpoint, MAX_OLLAMA_PROBE_BYTES).await
+}
+
+pub(super) async fn probe_unauthenticated_local_ollama_with_limit(
+    endpoint: &str,
+    max_bytes: usize,
+) -> Result<Value, RpcError> {
     let parsed = url::Url::parse(endpoint)
         .ok()
         .filter(|_| is_strict_loopback_url(endpoint))
@@ -275,12 +311,19 @@ async fn probe_unauthenticated_local_ollama(endpoint: &str) -> Result<Value, Rpc
     })?;
     let status = response.status();
     if status.is_success() {
-        response.json::<Value>().await.map_err(|_| {
+        let body = read_bounded_ollama_body(response, max_bytes).await?;
+        let payload: Value = serde_json::from_slice(&body).map_err(|_| {
             (
                 PROVIDER_ERROR,
                 "local Ollama endpoint returned an invalid JSON response".into(),
             )
         })?;
+        if !payload.get("models").is_some_and(Value::is_array) {
+            return Err((
+                PROVIDER_ERROR,
+                "local Ollama endpoint returned an unexpected response structure".into(),
+            ));
+        }
         Ok(json!({ "valid": true }))
     } else if status == reqwest::StatusCode::UNAUTHORIZED
         || status == reqwest::StatusCode::FORBIDDEN
@@ -299,19 +342,31 @@ async fn probe_unauthenticated_local_ollama(endpoint: &str) -> Result<Value, Rpc
     }
 }
 
-pub(super) fn map_verification_status(
-    status: ApiKeyVerificationStatus,
-    message: String,
-) -> Result<Value, RpcError> {
+pub(super) fn map_verification_status(status: ApiKeyVerificationStatus) -> Result<Value, RpcError> {
     match status {
         ApiKeyVerificationStatus::Valid => Ok(json!({ "valid": true })),
         ApiKeyVerificationStatus::Unauthorized | ApiKeyVerificationStatus::Forbidden => {
             Ok(json!({ "valid": false }))
         }
-        ApiKeyVerificationStatus::BlockedByPolicy => Err((POLICY_DENIED, message)),
-        ApiKeyVerificationStatus::InvalidInput => Err((INVALID_PARAMS, message)),
-        ApiKeyVerificationStatus::RateLimited => Err((RATE_LIMITED, message)),
-        ApiKeyVerificationStatus::NetworkError => Err((TRANSPORT_ERROR, message)),
-        ApiKeyVerificationStatus::ProviderError => Err((PROVIDER_ERROR, message)),
+        ApiKeyVerificationStatus::BlockedByPolicy => Err((
+            POLICY_DENIED,
+            "provider verification blocked by cloud_escalation policy".into(),
+        )),
+        ApiKeyVerificationStatus::InvalidInput => Err((
+            INVALID_PARAMS,
+            "invalid provider verification parameters".into(),
+        )),
+        ApiKeyVerificationStatus::RateLimited => Err((
+            RATE_LIMITED,
+            "provider rate limited the verification request".into(),
+        )),
+        ApiKeyVerificationStatus::NetworkError => Err((
+            TRANSPORT_ERROR,
+            "could not reach provider verification endpoint".into(),
+        )),
+        ApiKeyVerificationStatus::ProviderError => Err((
+            PROVIDER_ERROR,
+            "provider returned an unexpected verification error".into(),
+        )),
     }
 }
