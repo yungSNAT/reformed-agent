@@ -1698,6 +1698,10 @@ tools_config:
         preamble.script = Some("echo hi".to_string());
         let err = runner.run_job(&preamble).await.unwrap_err().to_string();
         assert!(err.contains("local_cli ownership"), "{err}");
+
+        let unowned = CronJob::new("* * * * *", "summarise");
+        let err = runner.run_job(&unowned).await.unwrap_err().to_string();
+        assert!(err.contains("owner"), "{err}");
     }
 
     #[test]

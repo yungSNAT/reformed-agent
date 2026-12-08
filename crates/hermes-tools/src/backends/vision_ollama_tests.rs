@@ -78,6 +78,7 @@ fn vision_endpoint_enforces_cloud_escalation_never_for_all_providers() {
     std::env::set_var("VISION_PROVIDER", "ollama");
     std::env::set_var("OLLAMA_VISION_BASE_URL", "http://localhost:11435/v1");
     assert!(VisionEndpointConfig::from_env().is_ok());
+    assert!(build_vision_http_client("http://localhost:11435/v1").is_ok());
 
     std::env::set_var("OLLAMA_VISION_BASE_URL", "http://[::1]:11435/v1");
     assert!(VisionEndpointConfig::from_env().is_ok());
