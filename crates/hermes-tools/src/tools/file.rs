@@ -1021,40 +1021,47 @@ impl ToolHandler for PatchHandler {
             "type": "string",
             "description": "V4A patch, sent instead of path, old_string and new_string. Format:\n*** Begin Patch\n*** Update File: path/to/file\n@@ context hint @@\n context line\n-removed line\n+added line\n*** End Patch"
         }));
-        props.insert("addressing".into(), json!({
-            "type": "string",
-            "enum": ["default", "hashline"],
-            "description": "Optional addressing mode ('hashline' requires [tools] hashline_edit = true on the local backend)"
-        }));
-        props.insert(
-            "file_revision".into(),
-            json!({
-                "type": "string",
-                "description": "SHA-256 hex file_revision returned by a hashline read_file call"
-            }),
-        );
-        props.insert(
-            "start".into(),
-            json!({
-                "type": "string",
-                "description": "Inclusive start line anchor (L<1-based>:<4-hex>) for hashline mode"
-            }),
-        );
-        props.insert(
-            "end".into(),
-            json!({
-                "type": "string",
-                "description": "Inclusive end line anchor (L<1-based>:<4-hex>) for hashline mode"
-            }),
-        );
-        props.insert(
-            "replacement_lines".into(),
-            json!({
-                "type": "array",
-                "items": { "type": "string" },
-                "description": "Replacement lines for hashline mode (without embedded newlines)"
-            }),
-        );
+        for (name, schema) in [
+            (
+                "addressing",
+                json!({
+                    "type": "string",
+                    "enum": ["default", "hashline"],
+                    "description": "Optional addressing mode ('hashline' requires [tools] hashline_edit = true on the local backend)"
+                }),
+            ),
+            (
+                "file_revision",
+                json!({
+                    "type": "string",
+                    "description": "SHA-256 hex file_revision returned by a hashline read_file call"
+                }),
+            ),
+            (
+                "start",
+                json!({
+                    "type": "string",
+                    "description": "Inclusive start line anchor (L<1-based>:<4-hex>) for hashline mode"
+                }),
+            ),
+            (
+                "end",
+                json!({
+                    "type": "string",
+                    "description": "Inclusive end line anchor (L<1-based>:<4-hex>) for hashline mode"
+                }),
+            ),
+            (
+                "replacement_lines",
+                json!({
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Replacement lines for hashline mode (without embedded newlines)"
+                }),
+            ),
+        ] {
+            props.insert(name.into(), schema);
+        }
 
         // Neither shape's fields are required on their own: a V4A call sends only `patch`.
         tool_schema(
