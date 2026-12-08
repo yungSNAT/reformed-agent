@@ -74,18 +74,9 @@ pub fn browser_open_disabled() -> bool {
 }
 
 #[cfg(test)]
-mod browser_guard_tests {
-    use super::browser_open_disabled;
-
-    struct RestoreNoBrowser(Option<std::ffi::OsString>);
-
-    impl RestoreNoBrowser {
-        fn new() -> Self {
-            Self(std::env::var_os("HERMES_NO_BROWSER"))
-        }
-    }
-
-    impl Drop for RestoreNoBrowser {
+pub(crate) fn with_no_browser_env<R>(value: Option<&str>, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<std::ffi::OsString>);
+    impl Drop for Restore {
         fn drop(&mut self) {
             match self.0.take() {
                 Some(v) => std::env::set_var("HERMES_NO_BROWSER", v),
@@ -93,29 +84,37 @@ mod browser_guard_tests {
             }
         }
     }
+    let _guard = crate::test_env_lock::lock();
+    let _restore = Restore(std::env::var_os("HERMES_NO_BROWSER"));
+    match value {
+        Some(v) => std::env::set_var("HERMES_NO_BROWSER", v),
+        None => std::env::remove_var("HERMES_NO_BROWSER"),
+    }
+    f()
+}
+
+#[cfg(test)]
+mod browser_guard_tests {
+    use super::{browser_open_disabled, with_no_browser_env};
 
     #[test]
     fn browser_open_disabled_respects_hermes_no_browser_env() {
-        let _guard = crate::test_env_lock::lock();
-        let _restore = RestoreNoBrowser::new();
-
-        std::env::remove_var("HERMES_NO_BROWSER");
-        assert!(!browser_open_disabled());
-
+        with_no_browser_env(None, || assert!(!browser_open_disabled()));
         for falsy in ["", "   ", "0", "false", "no", "off", "2"] {
-            std::env::set_var("HERMES_NO_BROWSER", falsy);
-            assert!(
-                !browser_open_disabled(),
-                "expected {falsy:?} to leave browser opening enabled"
-            );
+            with_no_browser_env(Some(falsy), || {
+                assert!(
+                    !browser_open_disabled(),
+                    "expected {falsy:?} to leave browser opening enabled"
+                );
+            });
         }
-
         for truthy in ["1", " 1 ", "true", "TRUE", " True ", "yes", "YES", " Yes "] {
-            std::env::set_var("HERMES_NO_BROWSER", truthy);
-            assert!(
-                browser_open_disabled(),
-                "expected {truthy:?} to disable browser opening"
-            );
+            with_no_browser_env(Some(truthy), || {
+                assert!(
+                    browser_open_disabled(),
+                    "expected {truthy:?} to disable browser opening"
+                );
+            });
         }
     }
 }
