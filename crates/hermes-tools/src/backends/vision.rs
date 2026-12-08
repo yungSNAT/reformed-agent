@@ -1,6 +1,6 @@
 //! Real vision backend: call OpenAI-compatible multimodal API.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
 
 use async_trait::async_trait;
@@ -27,9 +27,34 @@ struct VisionEndpointConfig {
     model: String,
 }
 
+fn build_vision_http_client(base_url: &str) -> Result<Client, ToolError> {
+    if !cloud_escalation_is_never() {
+        return Ok(Client::new());
+    }
+    let mut builder = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy();
+    if let Ok(parsed) = reqwest::Url::parse(base_url.trim()) {
+        if parsed
+            .host_str()
+            .is_some_and(|h| h.eq_ignore_ascii_case("localhost"))
+        {
+            let port = parsed.port_or_known_default().unwrap_or(11434);
+            builder = builder.resolve(
+                "localhost",
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
+            );
+        }
+    }
+    builder
+        .build()
+        .map_err(|e| ToolError::ExecutionFailed(format!("Vision client setup failed: {e}")))
+}
+
 impl OpenAiVisionBackend {
     pub fn new(api_key: String, base_url: String, model: String) -> Self {
-        Self::with_client(Client::new(), api_key, base_url, model)
+        let client = build_vision_http_client(&base_url).unwrap_or_else(|_| Client::new());
+        Self::with_client(client, api_key, base_url, model)
     }
 
     fn with_client(client: Client, api_key: String, base_url: String, model: String) -> Self {
@@ -43,17 +68,7 @@ impl OpenAiVisionBackend {
 
     pub fn from_env() -> Result<Self, ToolError> {
         let cfg = VisionEndpointConfig::from_env()?;
-        let client = if cloud_escalation_is_never() {
-            Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .no_proxy()
-                .build()
-                .map_err(|e| {
-                    ToolError::ExecutionFailed(format!("Vision client setup failed: {e}"))
-                })?
-        } else {
-            Client::new()
-        };
+        let client = build_vision_http_client(&cfg.base_url)?;
         Ok(Self::with_client(
             client,
             cfg.api_key,
@@ -178,7 +193,7 @@ fn cloud_escalation_is_never() -> bool {
     env_nonempty(&["HERMES_CLOUD_ESCALATION"]).is_some_and(|raw| {
         matches!(
             raw.to_ascii_lowercase().as_str(),
-            "never" | "off" | "disabled" | "false" | "0"
+            "never" | "ask" | "off" | "disabled" | "false" | "0"
         )
     })
 }

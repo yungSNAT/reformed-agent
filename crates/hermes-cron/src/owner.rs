@@ -49,8 +49,12 @@ impl CronJobOwner {
 }
 
 fn is_valid_owner_id(raw: Option<&str>) -> Option<&str> {
-    let trimmed = raw?.trim();
-    if trimmed.is_empty() || trimmed.contains('*') || trimmed.chars().any(char::is_control) {
+    let raw = raw?;
+    if raw.chars().any(char::is_control) {
+        return None;
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('*') {
         return None;
     }
     Some(trimmed)
@@ -78,12 +82,18 @@ fn is_known_external_platform(platform: &str) -> bool {
     )
 }
 
-/// Prevent job updates from reassigning ownership or widening tool scope.
+/// Prevent generic job updates from assigning ownership to legacy ownerless
+/// jobs, clearing recorded ownership, reassigning identity or widening scope.
 pub fn validate_owner_update(
     existing: Option<&CronJobOwner>,
     updated: Option<&CronJobOwner>,
 ) -> Result<(), CronError> {
     let Some(old) = existing else {
+        if updated.is_some() {
+            return Err(CronError::InvalidJob(
+                "cron job update cannot adopt an ownerless job; recreate it explicitly".to_string(),
+            ));
+        }
         return Ok(());
     };
     let new = updated.ok_or_else(|| {

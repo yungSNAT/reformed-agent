@@ -70,9 +70,9 @@ fn owner_update_forbids_clearing_reassignment_or_scope_widening() {
         user_id: Some("user-1".to_string()),
         tool_scope: vec!["read_file".to_string(), "web_search".to_string()],
     };
-    // Legacy ownerless job adoption is allowed.
-    assert!(validate_owner_update(None, Some(&existing)).is_ok());
-    // Clearing an existing owner is rejected.
+    // Generic update cannot adopt an ownerless job, nor clear an existing owner.
+    assert!(validate_owner_update(None, None).is_ok());
+    assert!(validate_owner_update(None, Some(&existing)).is_err());
     assert!(validate_owner_update(Some(&existing), None).is_err());
     // Narrowing scope with identical identity is allowed.
     let narrowed = CronJobOwner {

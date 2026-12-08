@@ -16,6 +16,7 @@ const OLLAMA_VISION_ENV_KEYS: &[&str] = &[
     "HERMES_OPENAI_API_KEY",
     "OPENAI_API_KEY",
     "OPENAI_BASE_URL",
+    "OPENROUTER_API_KEY",
     "HERMES_CLOUD_ESCALATION",
 ];
 
@@ -24,8 +25,9 @@ fn ollama_vision_endpoint_uses_independent_env_precedence() {
     let _lock = tests::ENV_LOCK.lock().expect("env lock");
     let _guard = tests::EnvGuard::clear(OLLAMA_VISION_ENV_KEYS);
 
-    // Default local Ollama vision endpoint needs no OpenAI key.
+    // Default local Ollama vision endpoint needs no OpenAI key and ignores ambient OPENAI_API_KEY.
     std::env::set_var("VISION_PROVIDER", "ollama-local");
+    std::env::set_var("OPENAI_API_KEY", "openai-ambient-ignored-by-ollama");
     let cfg = VisionEndpointConfig::from_env().expect("default ollama vision");
     assert_eq!(cfg.provider, "ollama");
     assert_eq!(cfg.base_url, "http://127.0.0.1:11434/v1");
@@ -56,11 +58,13 @@ fn ollama_vision_env_never_switches_non_ollama_provider() {
 
     std::env::set_var("VISION_PROVIDER", "openai");
     std::env::set_var("OPENAI_API_KEY", "vision-fixture-value");
+    std::env::set_var("OLLAMA_API_KEY", "ollama-must-not-leak-to-openai");
     std::env::set_var("OLLAMA_VISION_BASE_URL", "http://127.0.0.1:11435/v1");
     std::env::set_var("OLLAMA_VISION_MODEL", "llava");
 
     let cfg = VisionEndpointConfig::from_env().expect("openai vision");
     assert_eq!(cfg.provider, "openai");
+    assert_eq!(cfg.api_key, "vision-fixture-value");
     assert_eq!(cfg.base_url, "https://api.openai.com/v1");
     assert_eq!(cfg.model, "gpt-4o");
 }

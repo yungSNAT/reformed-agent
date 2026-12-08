@@ -132,13 +132,15 @@ async fn run_cron(
                     ));
                 }
             };
-            let cfg = load_config(cli.config_dir.as_deref()).unwrap_or_default();
+            let cfg = load_config(cli.config_dir.as_deref())
+                .map_err(|e| AgentError::Config(e.to_string()))?;
             let tool_scope = hermes_cron::configured_cron_tool_scope(&cfg);
-            let tool_scope = if tool_scope.is_empty() {
-                vec!["read_file".to_string()]
-            } else {
-                tool_scope
-            };
+            if tool_scope.is_empty() {
+                return Err(AgentError::Config(
+                    "cron create: no tools are authorised by the current cron platform configuration"
+                        .into(),
+                ));
+            }
             let mut job = hermes_cron::CronJob::new(schedule, prompt)
                 .with_owner(hermes_cron::CronJobOwner::local_cli(tool_scope));
             if let Some(name) = name.filter(|s| !s.trim().is_empty()) {
