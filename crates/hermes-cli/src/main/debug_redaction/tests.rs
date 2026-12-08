@@ -251,8 +251,10 @@ fn redacts_url_params_encoded_at_any_depth_but_keeps_benign_ones() {
         "https://host.invalid/?r=x%2525253F%25252574oken%2525253DcanaryDeepQzx",
         "https://host.invalid/?%252525252525252574icket=canaryVeryDeepQzx",
         "https://host.invalid/?%25252525%252525%2525%25%333374icket=canaryMultiSplitQzx",
-        "https://host.invalid/?r=x%25253Fpage%25253D2&b=%2525",
+        "https://host.invalid/?r=x%25253Fpage%25253D2&b=%2525&%zz=keep",
         "https://host.invalid/?token%3DcanaryMixQzx&page=2",
+        "https://host.invalid/?ticket%25%33%44canarySplitEqQzx",
+        "https://host.invalid/%25%33%46ticket%25%33%44canarySplitAllQzx%25%32%36page%25%33%442",
         "https://host.invalid/?token=a%26bCanaryQzx&page=2",
         "https://host.invalid/?ws_ticket=a%26bTicketCanaryQzx&page=2",
         "https://host.invalid/?r=x%3Ftoken%3DcanaryStopQzx&page=2",
@@ -267,6 +269,8 @@ fn redacts_url_params_encoded_at_any_depth_but_keeps_benign_ones() {
             "canaryVeryDeepQzx",
             "canaryMultiSplitQzx",
             "canaryMixQzx",
+            "canarySplitEqQzx",
+            "canarySplitAllQzx",
             "bCanaryQzx",
             "bTicketCanaryQzx",
             "canaryStopQzx",
@@ -280,8 +284,10 @@ fn redacts_url_params_encoded_at_any_depth_but_keeps_benign_ones() {
             "https://host.invalid/?r=x%2525253F%25252574oken%2525253D%2525252A%2525252A%2525252A",
             "https://host.invalid/?%252525252525252574icket=***",
             "https://host.invalid/?%25252525%252525%2525%25%333374icket=***",
-            "https://host.invalid/?r=x%25253Fpage%25253D2&b=%2525",
+            "https://host.invalid/?r=x%25253Fpage%25253D2&b=%2525&%zz=keep",
             "https://host.invalid/?token%3D%2A%2A%2A&page=2",
+            "https://host.invalid/?ticket%25%33%44***",
+            "https://host.invalid/%25%33%46ticket%25%33%44***%25%32%36page%25%33%442",
             "https://host.invalid/?token=***&page=2",
             "https://host.invalid/?ws_ticket=***&page=2",
             "https://host.invalid/?r=x%3Ftoken%3D%2A%2A%2A&page=2",
@@ -389,6 +395,11 @@ fn redacts_escaped_quotes_extra_keywords_cookies_and_free_bearer_edges() {
     // Asymmetric escaped-quote runs must never panic on byte-slice boundaries.
     assert_eq!(redact_debug_report(r#"Bearer \\\"\\""#), r#"Bearer \\\"\\""#);
     assert_eq!(redact_debug_report(r#"Bearer \\\"é\\""#), r#"Bearer \\\"é\\""#);
+    // Unclosed quoted Bearer values must fail closed even when starting with an auth-param.
+    assert_eq!(
+        redact_debug_report(r#"Bearer "realm=api; Bearer canaryTailQzx"#),
+        "Bearer [REDACTED]"
+    );
 }
 
 #[tokio::test]

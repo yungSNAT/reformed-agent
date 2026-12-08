@@ -31,10 +31,6 @@ const AUTH_PARAMS: &[&str] = &[
 ];
 
 static URL_USERINFO_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"//[^/\s?#"]+@"#).unwrap());
-// Raw or percent-encoded URL separators (`?`, `#`, `&`, `;`) at any encoding depth.
-static URL_SEP_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)[?#&;]|%(?:25)*(?:3f|23|26|3b)").unwrap());
-static ENCODED_EQ_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)%(?:25)*3d|=").unwrap());
 static FREE_BEARER_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)\b(Bearer|Basic)([ \t]+)(?:(?P<q>\\*['"])|([^\s"',}\]]+))"#).unwrap()
 });
@@ -150,70 +146,150 @@ fn apply_prefix_pattern(text: &str, re: &Regex) -> String {
     out
 }
 
-fn encoding_depth(token: &str) -> usize {
-    if token.len() == 1 {
-        0
+struct DecodedByte {
+    byte: u8,
+    start: usize,
+    end: usize,
+    depth: u16,
+}
+
+fn is_url_sep(byte: u8) -> bool {
+    matches!(byte, b'?' | b'#' | b'&' | b';')
+}
+
+fn is_url_key_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || b"_.~+%[]-".contains(&byte)
+}
+
+/// Decodes percent-encoding in `slice` to a fixed point in O(n) time, tracking
+/// each decoded byte's source byte span and nesting depth.
+fn decode_percent_spans(slice: &str) -> Vec<DecodedByte> {
+    let mut out = Vec::with_capacity(slice.len());
+    for (i, &b) in slice.as_bytes().iter().enumerate() {
+        out.push(DecodedByte {
+            byte: b,
+            start: i,
+            end: i + 1,
+            depth: 0,
+        });
+        while out.len() >= 3 && out[out.len() - 3].byte == b'%' {
+            let n = out.len();
+            let (Some(hi), Some(lo)) = (
+                (out[n - 2].byte as char).to_digit(16),
+                (out[n - 1].byte as char).to_digit(16),
+            ) else {
+                break;
+            };
+            let start = out[n - 3].start;
+            let end = out[n - 1].end;
+            let depth = out[n - 3]
+                .depth
+                .max(out[n - 2].depth)
+                .max(out[n - 1].depth)
+                .saturating_add(1);
+            out.truncate(n - 3);
+            out.push(DecodedByte {
+                byte: ((hi << 4) | lo) as u8,
+                start,
+                end,
+                depth,
+            });
+        }
+    }
+    out
+}
+
+/// `%3D` masks as `%2A`, `%253D` as `%252A`, and raw or split-encoded `=` as `*`.
+fn eq_mask_unit(raw_eq: &str) -> String {
+    let bytes = raw_eq.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0] == b'%'
+        && bytes[bytes.len() - 2..].eq_ignore_ascii_case(b"3d")
+        && {
+            let (chunks, rem) = bytes[1..bytes.len() - 2].as_chunks::<2>();
+            rem.is_empty() && chunks.iter().all(|chunk| chunk == b"25")
+        }
+    {
+        format!("{}2A", &raw_eq[..raw_eq.len() - 2])
     } else {
-        (token.len() - 3) / 2 + 1
+        "*".to_string()
     }
 }
 
-/// Raw and percent-encoded URL parameters (`?token=…`, `?token%3D…`, `%3Fticket%3D…`),
-/// each running to the next separator at the same or shallower encoding depth,
-/// whitespace, quote or angle bracket.
-fn redact_url_params(text: &str) -> String {
-    let seps: Vec<_> = URL_SEP_RE.find_iter(text).collect();
-    let mut out = String::with_capacity(text.len());
+fn redact_url_slice(slice: &str) -> String {
+    let decoded = decode_percent_spans(slice);
+    let seps: Vec<usize> = decoded
+        .iter()
+        .enumerate()
+        .filter_map(|(i, item)| is_url_sep(item.byte).then_some(i))
+        .collect();
+    let mut out = String::with_capacity(slice.len());
     let mut copied = 0;
-    for (i, sep) in seps.iter().enumerate() {
-        if sep.start() < copied {
+    for (si, &sep_idx) in seps.iter().enumerate() {
+        let sep = &decoded[sep_idx];
+        if sep.start < copied {
             continue;
         }
-        let next_sep = seps.get(i + 1).map_or(text.len(), |next| next.start());
-        let key_window = &text[sep.end()..next_sep];
-        let key_window = &key_window[..key_window
-            .find(|c: char| c.is_whitespace() || "\"'<>".contains(c))
-            .unwrap_or(key_window.len())];
-        let Some(eq) = ENCODED_EQ_RE.find(key_window).filter(|eq| {
-            let key = &key_window[..eq.start()];
-            !key.is_empty()
-                && key
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"_.~+%[]-".contains(&b))
-                && is_secret_url_param(key)
-        }) else {
+        let next_sep_idx = seps.get(si + 1).copied().unwrap_or(decoded.len());
+        let Some(eq_idx) = (sep_idx + 1..next_sep_idx).find(|&j| decoded[j].byte == b'=') else {
             continue;
         };
-        let max_depth = encoding_depth(sep.as_str()).max(encoding_depth(eq.as_str()));
-        let val_bound = seps[i + 1..]
+        let raw_key = &slice[sep.end..decoded[eq_idx].start];
+        if raw_key.is_empty()
+            || !raw_key.bytes().all(is_url_key_byte)
+            || !is_secret_url_param(raw_key)
+        {
+            continue;
+        }
+        let eq = &decoded[eq_idx];
+        let max_depth = sep.depth.max(eq.depth);
+        let val_end = seps[si + 1..]
             .iter()
-            .find(|next| encoding_depth(next.as_str()) <= max_depth)
-            .map_or(text.len(), |next| next.start());
-        let val = &text[sep.end() + eq.end()..val_bound];
-        let val_len = val
-            .find(|c: char| c.is_whitespace() || "\"'<>".contains(c))
-            .unwrap_or(val.len());
-        // `%3D` masks as `%2A`, `%253D` as `%252A`, a raw `=` as `*`.
-        let star = match eq.as_str() {
-            "=" => "*".to_string(),
-            encoded => format!("{}2A", &encoded[..encoded.len() - 2]),
-        };
-        out.push_str(&text[copied..sep.end() + eq.end()]);
+            .find(|&&j| decoded[j].depth <= max_depth)
+            .map_or(slice.len(), |&j| decoded[j].start);
+        let star = eq_mask_unit(&slice[eq.start..eq.end]);
+        out.push_str(&slice[copied..eq.end]);
         out.push_str(&star.repeat(3));
-        copied = sep.end() + eq.end() + val_len;
+        copied = val_end;
     }
-    out.push_str(&text[copied..]);
+    out.push_str(&slice[copied..]);
+    out
+}
+
+/// Raw and percent-encoded URL parameters (`?token=…`, `?token%3D…`, `%3Fticket%3D…`,
+/// split-encoded `%25%33%44`), each running to the next separator at the same or
+/// shallower encoding depth, whitespace, quote or angle bracket.
+fn redact_url_params(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    while pos < text.len() {
+        let rest = &text[pos..];
+        let span = rest
+            .find(|c: char| c.is_whitespace() || "\"'<>".contains(c))
+            .unwrap_or(rest.len());
+        let slice = &rest[..span];
+        if slice.bytes().any(|b| is_url_sep(b) || b == b'%') {
+            out.push_str(&redact_url_slice(slice));
+        } else {
+            out.push_str(slice);
+        }
+        pos += span;
+        if let Some(ch) = text[pos..].chars().next() {
+            out.push(ch);
+            pos += ch.len_utf8();
+        }
+    }
     out
 }
 
 /// `Bearer`/`Basic` credentials in free text. A short run, a challenge's auth-params
-/// and `Basic <word>` prose stay.
+/// and `Basic <word>` prose stay when closed; unclosed quoted tails fail closed.
 fn redact_free_bearer(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut pos = 0;
     while let Some(c) = FREE_BEARER_RE.captures_at(text, pos) {
         let whole = c.get(0).unwrap();
-        let (end, quote, token) = match c.name("q") {
+        let (end, closed, quote, token) = match c.name("q") {
             Some(open) => {
                 let (end, closed) = scan_quoted_value(text, open.start(), open.end());
                 let inner_end = if closed {
@@ -222,16 +298,17 @@ fn redact_free_bearer(text: &str) -> String {
                     end
                 };
                 let q = if closed { open.as_str() } else { "" };
-                (end, q, &text[open.end()..inner_end])
+                (end, closed, q, &text[open.end()..inner_end])
             }
-            None => (whole.end(), "", &c[4]),
+            None => (whole.end(), true, "", &c[4]),
         };
         let lower = token.to_ascii_lowercase();
-        let keep = token.starts_with("[REDACTED")
-            || token.chars().count() < 8
-            || AUTH_PARAMS.iter().any(|param| lower.starts_with(param))
-            || (c[1].eq_ignore_ascii_case("basic")
-                && WORD_RE.is_match(token.trim_end_matches('.')));
+        let keep = token.chars().count() < 8
+            || (closed
+                && (token.starts_with("[REDACTED")
+                    || AUTH_PARAMS.iter().any(|param| lower.starts_with(param))
+                    || (c[1].eq_ignore_ascii_case("basic")
+                        && WORD_RE.is_match(token.trim_end_matches('.')))));
         out.push_str(&text[pos..whole.start()]);
         if keep {
             out.push_str(&text[whole.start()..end]);
