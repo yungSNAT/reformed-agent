@@ -51,6 +51,8 @@ pub struct CodexProvider {
     pub credential_pool: Option<Arc<CredentialPool>>,
     /// The credential that replaced `api_key` after a refresh, shared by clones.
     replaced_api_key: ReplacedKey,
+    /// Whether `api_key` was loaded from the OAuth token store.
+    credential_from_oauth_store: bool,
 }
 
 impl CodexProvider {
@@ -66,7 +68,14 @@ impl CodexProvider {
             request_timeout,
             credential_pool: None,
             replaced_api_key: ReplacedKey::default(),
+            credential_from_oauth_store: false,
         }
+    }
+
+    /// Record whether this provider's credential came from the OAuth store.
+    pub fn with_oauth_store_credential(mut self, from_oauth_store: bool) -> Self {
+        self.credential_from_oauth_store = from_oauth_store;
+        self
     }
 
     pub fn with_model(mut self, model: impl Into<String>) -> Self {
@@ -502,6 +511,10 @@ impl LlmProvider for CodexProvider {
     fn active_credential(&self) -> Option<String> {
         self.replaced_api_key
             .active(self.credential_pool.as_deref(), &self.api_key)
+    }
+
+    fn credential_from_oauth_store(&self) -> bool {
+        self.credential_from_oauth_store && self.credential_pool.is_none()
     }
 
     fn replace_credential(&self, credential: &str) -> bool {

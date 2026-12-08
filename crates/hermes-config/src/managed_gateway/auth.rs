@@ -44,17 +44,27 @@ pub trait TokenReader: Send + Sync {
     fn refresh(&self, skew_seconds: i64) -> Option<String>;
 }
 
-/// Resolve the Hermes auth-store path. Wraps `crate::paths`.
+/// Resolve the Hermes auth-store path the CLI writes: `HERMES_AUTH_FILE` when set, else the
+/// profile's `auth.json`.
 fn auth_json_path() -> PathBuf {
-    crate::paths::auth_json_path()
+    crate::paths::auth_json_override().unwrap_or_else(crate::paths::auth_json_path)
 }
 
-/// Reads a Hermes credential store such as `auth.json`. On Windows a reader that opens it while
+/// Reads a Hermes credential store such as `auth.json`, without the byte order mark some
+/// editors save, which JSON parsers refuse. On Windows a reader that opens it while
 /// another process's save swaps it in, or while a scanner holds it without read sharing, gets a
 /// sharing violation (32) or access denied (5), though the file is intact a moment later; those
 /// are retried for about 0.5 s, so a real ACL denial still fails, just later. Every other error,
 /// and every error elsewhere, fails at once.
 pub fn read_store_text(path: &Path) -> std::io::Result<String> {
+    let mut text = read_retrying(path)?;
+    if text.starts_with('\u{feff}') {
+        text.replace_range(..'\u{feff}'.len_utf8(), "");
+    }
+    Ok(text)
+}
+
+fn read_retrying(path: &Path) -> std::io::Result<String> {
     #[cfg(windows)]
     for delay_ms in [20, 40, 80, 100, 100, 100] {
         match std::fs::read_to_string(path) {
@@ -224,6 +234,8 @@ mod tests {
     use crate::managed_gateway::test_lock;
     use serde_json::json;
 
+    const AUTH_FILE_ENV: &str = "HERMES_AUTH_FILE";
+
     /// Sets `HERMES_HOME` to a tempdir and writes an optional `auth.json`.
     /// Restored when the guard drops.
     struct AuthGuard {
@@ -233,7 +245,7 @@ mod tests {
 
     impl AuthGuard {
         fn new(auth_json: Option<&Value>) -> Self {
-            let env = test_lock::EnvGuard::new(&["HERMES_HOME", TOKEN_OVERRIDE_ENV]);
+            let env = test_lock::EnvGuard::new(&["HERMES_HOME", TOKEN_OVERRIDE_ENV, AUTH_FILE_ENV]);
             let tmp = tempfile::tempdir().unwrap();
             std::env::set_var("HERMES_HOME", tmp.path());
 
@@ -319,6 +331,22 @@ mod tests {
         let state = read_nous_provider_state();
         assert_eq!(state.access_token.as_deref(), Some("tok-1"));
         assert_eq!(state.expires_at.as_deref(), Some("2099-01-01T00:00:00Z"));
+    }
+
+    #[test]
+    fn read_state_follows_the_auth_file_override() {
+        let home = json!({"providers": {"nous": {"access_token": "home-tok"}}});
+        let _g = AuthGuard::new(Some(&home));
+        let other = tempfile::tempdir().unwrap();
+        let path = other.path().join("override.json");
+        let payload = json!({"providers": {"nous": {"access_token": "override-tok"}}});
+        std::fs::write(&path, serde_json::to_vec(&payload).unwrap()).unwrap();
+        std::env::set_var(AUTH_FILE_ENV, &path);
+
+        assert_eq!(
+            read_nous_provider_state().access_token.as_deref(),
+            Some("override-tok")
+        );
     }
 
     #[test]
@@ -468,6 +496,14 @@ mod tests {
         let err = read_store_text(&tmp.path().join("auth.json")).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
         assert!(started.elapsed() < std::time::Duration::from_millis(20));
+    }
+
+    #[test]
+    fn read_store_text_drops_a_byte_order_mark() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("auth.json");
+        std::fs::write(&path, "\u{feff}{\"providers\": {}}").unwrap();
+        assert_eq!(read_store_text(&path).unwrap(), "{\"providers\": {}}");
     }
 
     #[cfg(windows)]
