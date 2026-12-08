@@ -12,7 +12,7 @@ use std::sync::LazyLock;
 // `-` or `/`, so `--host` and path-qualified names do not count.
 macro_rules! domain_interpolated {
     () => {
-        r#"(?:^|[^-/\w])(?:dig|nslookup|host)\s+(?:[-+@]\S*(?:\s+[^\s$"'-][^\s$]*)?\s+)*["']?[^\s"'$()]*\$(?:\{[^}\s]*\}|\([^\n]*?\)+|\w+)[\w-]*["']?\.[a-z]"#
+        r#"(?:^|[^-/\w])(?:dig|nslookup)\s+(?:[-+@]\S*(?:\s+[^\s$"'-][^\s$]*)?\s+)*["']?[^\s"'$()]*\$(?:\{[^}\s]*\}|\([^\n]*?\)+|\w+)[\w-]*["']?\.[a-z]|(?:^|[^-/\w'])host\s+(?:[-+@]\S*(?:\s+[^\s$"'-][^\s$]*)?\s+)*["']?[^\s"'$()]*\$(?:\{[^}\s]*\}|\([^\n]*?\)+|\w+)[\w-]*["']?\.[a-z]"#
     };
 }
 macro_rules! host_command_position {
@@ -67,6 +67,18 @@ fn listed(list: &str, word: &str) -> bool {
     list.split(' ').any(|item| item == word)
 }
 
+fn is_named_fd(word: &str) -> bool {
+    let Some(inner) = word.strip_prefix('{').and_then(|s| s.strip_suffix('}')) else {
+        return false;
+    };
+    let mut chars = inner.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 /// The words of the simple command a backslash-continued chain is building. Separators start a
 /// new command; a redirect and its target are not words. `broken` marks what this reader does not
 /// follow (a comment, a substitution inside double quotes), and every unsettled state answers
@@ -76,7 +88,9 @@ struct ShellWords {
     words: Vec<String>,
     word: String,
     in_word: bool,
+    word_quoted: bool,
     quote: Option<char>,
+    ansi_c_quote: bool,
     redirect: bool,
     broken: bool,
 }
@@ -125,6 +139,7 @@ impl ShellWords {
         }
         self.word.clear();
         self.in_word = false;
+        self.word_quoted = false;
     }
 
     fn bare(&mut self, chars: &[char], i: usize) -> usize {
@@ -134,17 +149,22 @@ impl ShellWords {
         match ch {
             '\\' => {
                 self.add(chars.get(i + 1).copied());
+                self.word_quoted = true;
                 i + 2
             }
             '\'' | '"' => {
                 self.quote = Some(ch);
+                self.ansi_c_quote = false;
                 self.in_word = true;
+                self.word_quoted = true;
                 i + 1
             }
-            // ANSI-C quoting ($'...') allows \' escapes; fail closed rather than desyncing.
             '$' if chars.get(i + 1) == Some(&'\'') => {
-                self.broken = true;
-                chars.len()
+                self.quote = Some('\'');
+                self.ansi_c_quote = true;
+                self.in_word = true;
+                self.word_quoted = true;
+                i + 2
             }
             ' ' | '\t' => {
                 self.end_word();
@@ -156,15 +176,15 @@ impl ShellWords {
                 chars.len()
             }
             _ if redirect => {
-                // A file-descriptor number (`2>`) or named fd (`{fd}>`) belongs to the redirect.
+                // An unquoted numeric (`2>`) or named (`{fd}>`) descriptor belongs to the redirect.
                 let numeric = !self.word.is_empty() && self.word.chars().all(char::is_numeric);
-                let named =
-                    self.word.starts_with('{') && self.word.ends_with('}') && self.word.len() > 2;
+                let named = !self.word_quoted && is_named_fd(&self.word);
                 if !(numeric || named) {
                     self.end_word();
                 }
                 self.word.clear();
                 self.in_word = false;
+                self.word_quoted = false;
                 self.redirect = true;
                 i + 1
                     + chars[i + 1..]
@@ -176,6 +196,7 @@ impl ShellWords {
                 self.words.clear();
                 self.word.clear();
                 self.in_word = false;
+                self.word_quoted = false;
                 self.redirect = false;
                 i + 1
             }
@@ -190,10 +211,17 @@ impl ShellWords {
         let ch = chars[i];
         if ch == quote {
             self.quote = None;
+            self.ansi_c_quote = false;
             return i + 1;
         }
-        if quote == '"' && (ch == '`' || (ch == '$' && matches!(chars.get(i + 1), Some('(' | '{'))))
-        {
+        if self.ansi_c_quote && ch == '\\' {
+            self.add(chars.get(i + 1).copied());
+            return i + 2;
+        }
+        if quote == '"' && ch == '$' && chars.get(i + 1) == Some(&'{') {
+            return self.quoted_brace_expansion(chars, i + 2);
+        }
+        if quote == '"' && (ch == '`' || (ch == '$' && chars.get(i + 1) == Some(&'('))) {
             self.broken = true;
             return chars.len();
         }
@@ -203,6 +231,26 @@ impl ShellWords {
         }
         self.add(Some(ch));
         i + 1
+    }
+
+    /// Consumes a simple `"${...}"` expansion; fails closed if nested quotes or substitutions
+    /// appear inside it, so benign `"${label:-text}"` stays parsed whilst `"${x:-"}"` fails closed.
+    fn quoted_brace_expansion(&mut self, chars: &[char], mut i: usize) -> usize {
+        while i < chars.len() {
+            match chars[i] {
+                '}' => return i + 1,
+                '"' | '\'' | '`' | '\\' | '$' | '{' => {
+                    self.broken = true;
+                    return chars.len();
+                }
+                ch => {
+                    self.add(Some(ch));
+                    i += 1;
+                }
+            }
+        }
+        self.broken = true;
+        chars.len()
     }
 }
 
@@ -290,6 +338,7 @@ mod tests {
             "throw new Error(`host ${resp.status}: ${text}`);",
             "proxy_set_header Host $host;",
             "./llama-server --host 127.0.0.1 --port $PORT",
+            r#"printf '%s\n' 'host "$name".example.com'"#,
         ] {
             assert!(dns_exfil_lines(&format!("{line}\n")).is_empty(), "{line}");
         }
@@ -301,6 +350,10 @@ mod tests {
             "target=$(json_obj 2 \\\n    host \"$(json_str_or_null \"$HOST\")\" \\\n    gpu \"$GPU\")\n",
             "curl -s \\\n  host $HOST\n",
             "printf \"%s\\n\" x \\\n  host \"$name\"\n",
+            "printf '%s\\n' \"${label:-text}\" \\\n  host \"$name\"\n",
+            "printf $'a\\nb' \\\n  host \"$name\"\n",
+            "{echo,printf}>/dev/stdout \\\n  host \"$name\"\n",
+            "{}>/dev/null \\\n  host \"$name\"\n",
             "echo a\\ b \\\n  host $v\n",
             // `&>` redirects; it does not end the command.
             "echo x &>/dev/null \\\n  host $v\n",
@@ -337,9 +390,13 @@ mod tests {
             "{fd}>/dev/null \\\n  host $v\n",
             ">/dev/null \\\n  host $v\n",
             "pkexec \\\n  host $v\n",
+            "gosu root \\\n  host $v\n",
+            "su-exec root \\\n  host $v\n",
+            "unshare --user \\\n  host $v\n",
             "bwrap --ro-bind / / \\\n  host $v\n",
             "echo $'a\\'' ; \\\n  host $v\n",
             "echo \"${x:-\"}\" ; \\\n  host $v\n",
+            "echo \"${unterminated \\\n  host $v\n",
             "true & \\\n  host $v\n",
             // A comment ends the chain wherever it opens, also right after an operator.
             "true;# note \\\nhost \"$QUERY\"\n",
