@@ -1,33 +1,14 @@
 //! Desktop D3b pure ChatState lifecycle, submission and replay invariant tests (1-9).
 
+#[allow(dead_code)]
+#[path = "support/chat_helpers.rs"]
+mod chat_helpers;
+
+use chat_helpers::{ev, ready_chat};
 use reformed_desktop::chat::{
     ChatEffect, ChatState, GatewayEvent, GatewayEventKind, MessageStatus, ReplayBatch, Role,
     SessionLifecycle, SubmitReceipt, SubmitRejected, SubmitState,
 };
-
-fn ready_chat() -> (ChatState, String) {
-    let mut chat = ChatState::new();
-    let Some(ChatEffect::CreateSession {
-        run,
-        epoch,
-        request_id,
-    }) = chat.on_connected(1, "ep-1".into())
-    else {
-        panic!("expected CreateSession");
-    };
-    assert!(chat.on_session_created(run, &epoch, &request_id, Ok("sess-1".into())));
-    (chat, "sess-1".into())
-}
-
-fn ev(run: u64, session_id: &str, seq: u64, kind: GatewayEventKind) -> GatewayEvent {
-    GatewayEvent {
-        run,
-        session_id: Some(session_id.to_owned()),
-        seq: Some(seq),
-        replay_epoch: Some("ep-1".to_owned()),
-        kind,
-    }
-}
 
 /// 1. Initial connect -> exactly one session created.
 #[test]

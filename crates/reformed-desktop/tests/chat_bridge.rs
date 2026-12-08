@@ -2,6 +2,9 @@
 //! submission reconciliation (17), and DesktopApp integration tests.
 
 #[allow(dead_code)]
+#[path = "support/chat_helpers.rs"]
+mod chat_helpers;
+#[allow(dead_code)]
 #[path = "support/fake.rs"]
 mod fake;
 
@@ -11,6 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use chat_helpers::{ready_with_epoch, rpc_error, rpc_reply, token, wait_until};
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use fake::{Behaviour, Fake, Log, Ws};
@@ -21,46 +25,15 @@ use reformed_desktop::chat::{
     ChatEffect, ChatState, GatewayEvent, GatewayEventKind, MessageStatus, ReplayBatch, Role,
     SessionLifecycle, SubmitRejected, SubmitState,
 };
-use reformed_desktop::client::{Client, Options, Token};
+use reformed_desktop::client::{Client, Options};
 use reformed_desktop::engine;
 use reformed_desktop::ui::{self, UiAction};
 use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::Message;
 
-fn token() -> Token {
-    Token::new("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into()).unwrap()
-}
-
-fn wait_until(desc: &str, mut cond: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !cond() {
-        assert!(Instant::now() < deadline, "timed out waiting for {desc}");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-}
-
 // ---------------------------------------------------------------------------
 // 16 + End-to-end Bridge + WebSocket tests
 // ---------------------------------------------------------------------------
-
-fn ready_with_epoch(epoch: &str) -> Message {
-    let params = json!({
-        "type": "gateway.ready",
-        "payload": {"session_authority": true, "replay_epoch": epoch}
-    });
-    Message::text(json!({"jsonrpc": "2.0", "method": "event", "params": params}).to_string())
-}
-
-fn rpc_reply(id: &Value, result: Value) -> Message {
-    Message::text(json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string())
-}
-
-fn rpc_error(id: &Value, code: i64, message: &str) -> Message {
-    Message::text(
-        json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
-            .to_string(),
-    )
-}
 
 /// Scripted gateway:
 /// - Connection 0 (epoch "ep-live"): creates "sess-live"; on `prompt.submit`, drops socket BEFORE
