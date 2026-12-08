@@ -159,23 +159,24 @@ async fn approval_tap_fails_closed_for_group_and_username_cards() {
         .unwrap()
         .contains_key(&group_card));
 
-    // An @username target has no numeric chat to compare, so it is not recorded in
-    // approval_state (failing closed without leaking an un-answerable entry).
+    // An @username target has no numeric chat to compare, so send_approval_request sends a
+    // non-interactive notice without allocating an approval_state entry.
     let username_card = adapter
         .approval_counter
         .load(std::sync::atomic::Ordering::SeqCst);
     adapter
         .send_approval_request("@fixture_channel", &request, None, None)
         .await
-        .expect("username card sent");
+        .expect("username notice sent");
+    assert_eq!(
+        adapter
+            .approval_counter
+            .load(std::sync::atomic::Ordering::SeqCst),
+        username_card
+    );
     assert!(!adapter
         .approval_state
         .lock()
         .unwrap()
         .contains_key(&username_card));
-    let data = format!("approval:deny:{username_card}");
-    assert!(adapter
-        .handle_approval_callback(&approval_tap("cb-username", &data, Some(-100500), 42))
-        .await
-        .expect("username card tap handled"));
 }

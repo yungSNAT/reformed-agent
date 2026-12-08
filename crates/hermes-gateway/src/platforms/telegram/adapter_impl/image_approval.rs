@@ -65,31 +65,43 @@ impl TelegramAdapter {
         reply_to_message_id: Option<i64>,
         message_thread_id: Option<i64>,
     ) -> Result<Vec<i64>, GatewayError> {
-        let approval_id = self.approval_counter.fetch_add(1, Ordering::SeqCst);
-        // Only a tap from this chat may answer the card. An `@username` target has no numeric id
-        // to compare, so skip recording it in `approval_state` (fail closed without leaking).
-        if let Ok(card_chat) = Self::split_gateway_chat_thread(chat_id)
+        let command = truncate_chars(&request.command, 1800);
+        let description = truncate_chars(&request.description, 1200);
+        // Only a tap from this chat may answer an interactive card. An `@username` target has no
+        // numeric id to compare, so send a non-interactive notice instead of unusable buttons.
+        let Ok(card_chat) = Self::split_gateway_chat_thread(chat_id)
             .0
             .trim()
             .parse::<i64>()
-        {
-            self.approval_state
-                .lock()
-                .map_err(|_| {
-                    GatewayError::Platform("telegram approval state poisoned".to_string())
-                })?
-                .insert(
-                    approval_id,
-                    (
-                        request.session_key.clone(),
-                        request.request_id.clone(),
-                        card_chat,
-                    ),
-                );
-        }
+        else {
+            let text = format!(
+                "*Command approval required*\n\nCommand:\n`{command}`\n\nReason: {description}\n\nReply with `/approve` or `/deny`."
+            );
+            return self
+                .send_text_inner(
+                    chat_id,
+                    &text,
+                    Some("MarkdownV2"),
+                    reply_to_message_id,
+                    None,
+                    message_thread_id,
+                )
+                .await;
+        };
 
-        let command = truncate_chars(&request.command, 1800);
-        let description = truncate_chars(&request.description, 1200);
+        let approval_id = self.approval_counter.fetch_add(1, Ordering::SeqCst);
+        self.approval_state
+            .lock()
+            .map_err(|_| GatewayError::Platform("telegram approval state poisoned".to_string()))?
+            .insert(
+                approval_id,
+                (
+                    request.session_key.clone(),
+                    request.request_id.clone(),
+                    card_chat,
+                ),
+            );
+
         let text = format!(
             "*Command approval required*\n\nCommand:\n`{command}`\n\nReason: {description}"
         );
