@@ -212,6 +212,9 @@ pub struct SessionRewindRequest {
     /// Live active user-turn count before the rewind; durable storage should
     /// verify equivalence inside its write transaction before mutating.
     pub expected_active_user_turns: usize,
+    /// Content of the oldest rewound user turn in the live transcript so
+    /// durable storage can verify target identity alongside the turn count.
+    pub expected_target_content: Option<String>,
     /// Number of complete user turns to rewind.
     pub user_turns_back: usize,
 }

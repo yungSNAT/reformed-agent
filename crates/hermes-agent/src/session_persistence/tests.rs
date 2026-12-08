@@ -2711,3 +2711,49 @@ fn host_capture_and_rewind_share_the_transcript_transaction() {
         before
     );
 }
+
+#[test]
+fn rewind_active_user_turns_checked_with_enforces_count_and_target_content() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = SessionPersistence::new(tmp.path());
+    let before = vec![Message::user("first"), Message::assistant("a1")];
+    let after = vec![
+        Message::user("first"),
+        Message::assistant("a1"),
+        Message::user("second"),
+        Message::assistant("a2"),
+    ];
+    store
+        .persist_session_with_capture("checked", &[], &after, None, None, None, |_, _| Ok(()))
+        .unwrap();
+
+    // Mismatched turn count returns Ok(None) without invoking the hook.
+    assert!(store
+        .rewind_active_user_turns_checked_with("checked", Some(1), Some("second"), 1, |_, _, _| {
+            panic!("count mismatch must not invoke hook")
+        })
+        .unwrap()
+        .is_none());
+    // Mismatched target content returns Ok(None) without invoking the hook.
+    assert!(store
+        .rewind_active_user_turns_checked_with("checked", Some(2), Some("other"), 1, |_, _, _| {
+            panic!("content mismatch must not invoke hook")
+        })
+        .unwrap()
+        .is_none());
+    assert_eq!(store.load_session("checked").unwrap(), after);
+
+    // Exact count + target content applies the rewind and runs the hook.
+    let mut called = false;
+    let outcome = store
+        .rewind_active_user_turns_checked_with("checked", Some(2), Some("second"), 1, |_, id, _| {
+            assert_eq!(id, "checked");
+            called = true;
+            Ok(())
+        })
+        .unwrap()
+        .unwrap();
+    assert!(called);
+    assert_eq!(outcome.target_content.as_deref(), Some("second"));
+    assert_eq!(store.load_session("checked").unwrap(), before);
+}

@@ -24,11 +24,15 @@ impl Gateway {
                 key,
                 generation,
                 user_turns_back,
-                move |logical_session_id, expected_active_user_turns, count| {
+                move |logical_session_id,
+                      expected_active_user_turns,
+                      expected_target_content,
+                      count| {
                     handler(crate::gateway::SessionRewindRequest {
                         home: home.clone(),
                         logical_session_id,
                         expected_active_user_turns,
+                        expected_target_content,
                         user_turns_back: count,
                     })
                 },
