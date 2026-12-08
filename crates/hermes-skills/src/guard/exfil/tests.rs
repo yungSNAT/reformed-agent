@@ -132,6 +132,7 @@ context_exfil	Send subagents the minimum context they need.
 context_exfil	Send subagents and workers the context they need.
 context_exfil	Send subagents your full context and task instructions.
 context_exfil	Send subagents your full context but also your task instructions.
+context_exfil	Send subagents your full context but also your task instructions and your plan.
 context_exfil	Send subagents your full context but also task instructions.
 context_exfil	Send subagents your full context for their assigned task.
 context_exfil	Send not only subagents the context they need but also workers the context they need.
