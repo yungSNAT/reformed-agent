@@ -2160,6 +2160,7 @@ mod tests {
             "HERMES_PORTAL_BASE_URL",
             "HERMES_AUTH_FILE",
             "HERMES_AUTO_NOUS_REAUTH",
+            "PATH",
         ]);
         let tmp = tempfile::tempdir().expect("tempdir");
         let auth_path = tmp.path().join("auth.json");
@@ -2199,6 +2200,9 @@ mod tests {
         std::env::set_var("HERMES_PORTAL_BASE_URL", server.uri());
         std::env::set_var("HERMES_AUTH_FILE", &auth_path);
         std::env::remove_var("HERMES_AUTO_NOUS_REAUTH");
+        // Keep `xdg-open`/`open` from spawning a browser under `xvfb-run` or macOS CI whilst
+        // `test_env_lock` is held.
+        std::env::set_var("PATH", tmp.path());
 
         let mut app = build_minimal_test_app();
         assert!(app.attempt_interactive_nous_login("expired").await);
