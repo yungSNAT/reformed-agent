@@ -128,6 +128,34 @@ pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), ConfigError> 
     atomic_write_bytes_with_mode(path, bytes, AtomicWriteMode::PreserveExisting, None)
 }
 
+/// Refuses to overwrite an existing regular file that has another hard link
+/// (and on Unix is accessible beyond its owner), matching
+/// `atomic_write_owner_only`'s hard-link guard.
+pub fn check_owner_only_hard_links(path: &Path, target: &Path) -> std::io::Result<()> {
+    // Another account can hard-link a Unix file it cannot read, and a
+    // file already 0600 shows nothing under its other names.
+    #[cfg(unix)]
+    let exposed = |meta: &std::fs::Metadata| {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o077 != 0
+    };
+    #[cfg(not(unix))]
+    let exposed = |_: &std::fs::Metadata| true;
+    if let Some(links) = crate::file_identity(target)
+        .map(|id| id.links)
+        // A folder's link count counts its subfolders, not other names for it.
+        .filter(|&n| {
+            n > 1 && std::fs::metadata(target).is_ok_and(|meta| meta.is_file() && exposed(&meta))
+        })
+    {
+        return Err(std::io::Error::other(format!(
+            "{} has {links} hard links, so the others would keep the old content and access; not writing it",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
 /// Atomically write private bytes to `path`, keeping a symlinked store linked
 /// whilst refusing a link whose target folder is missing. The file is
 /// owner-only from creation (`0o600` on Unix; on Windows the DACL of
@@ -164,6 +192,422 @@ pub fn atomic_write_bytes_no_follow(
         AtomicWriteMode::NoFollowExisting(identity),
         open,
     )
+}
+
+/// Remove the file `read` opened, and no other. On Unix, all staging and
+/// unlink operations are anchored to directory file descriptors (`openat` /
+/// `mkdirat` / `renameat` / `fstatat` / `unlinkat`) inside a verified `0700`
+/// staging directory owned by the effective user. On Windows, `path` is opened
+/// directly without following reparse points, verified by handle identity, and
+/// atomically marked delete-on-close via `SetFileInformationByHandle`.
+#[cfg(unix)]
+pub fn remove_file_no_follow(path: &Path, read: NoFollowRead) -> Result<(), ConfigError> {
+    unix_remove::remove_file_no_follow(path, read)
+}
+
+#[cfg(windows)]
+fn set_delete_disposition_with(
+    mut set_info: impl FnMut(i32, *const std::ffi::c_void, u32) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use windows_sys::Win32::Foundation::{
+        ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileDispositionInfo, FileDispositionInfoEx, FILE_DISPOSITION_FLAG_DELETE,
+        FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
+    };
+    let ex = FILE_DISPOSITION_INFO_EX {
+        Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+    };
+    let err = match set_info(
+        FileDispositionInfoEx,
+        (&raw const ex).cast(),
+        std::mem::size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+    ) {
+        Ok(()) => return Ok(()),
+        Err(err) => err,
+    };
+    let unsupported = matches!(
+        err.raw_os_error().map(|code| code as u32),
+        Some(ERROR_INVALID_FUNCTION | ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED)
+    );
+    if !unsupported {
+        return Err(err);
+    }
+    let legacy = FILE_DISPOSITION_INFO { DeleteFile: true };
+    set_info(
+        FileDispositionInfo,
+        (&raw const legacy).cast(),
+        std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
+    )
+}
+
+#[cfg(windows)]
+fn set_delete_disposition(handle: std::os::windows::io::RawHandle) -> std::io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::SetFileInformationByHandle;
+    set_delete_disposition_with(|class, ptr, size| {
+        // SAFETY: `handle` is open with `DELETE` access and `ptr` is valid for `size` bytes.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        if unsafe { SetFileInformationByHandle(handle, class, ptr, size) } != 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    })
+}
+
+#[cfg(windows)]
+pub fn remove_file_no_follow(path: &Path, read: NoFollowRead) -> Result<(), ConfigError> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+    };
+    let handle = std::fs::OpenOptions::new()
+        .access_mode(DELETE | FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(io_to_config_error)?;
+    let same = crate::file_identity::file_identity_and_kind_from_file(&handle).is_some_and(
+        |(id, kind)| kind != crate::file_identity::HandleKind::LinkOrDir && id == read.identity,
+    ) && crate::file_identity_from_file(&read.open) == Some(read.identity);
+    drop(read.open);
+    if !same {
+        return Err(ConfigError::ParseError(format!(
+            "target file changed concurrently at {}; not removing it",
+            path.display()
+        )));
+    }
+    set_delete_disposition(handle.as_raw_handle()).map_err(io_to_config_error)
+}
+
+#[cfg(unix)]
+mod unix_remove {
+    use super::*;
+    use std::ffi::{CStr, CString};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+    use std::os::unix::ffi::OsStrExt;
+
+    struct StageDirGuard<'a> {
+        parent_fd: RawFd,
+        name: &'a CStr,
+        armed: bool,
+    }
+
+    impl Drop for StageDirGuard<'_> {
+        fn drop(&mut self) {
+            if self.armed {
+                // SAFETY: `parent_fd` outlives this guard and `name` is a valid C string.
+                // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+                unsafe {
+                    libc::unlinkat(self.parent_fd, self.name.as_ptr(), libc::AT_REMOVEDIR);
+                }
+            }
+        }
+    }
+
+    struct StageCtx<'a> {
+        parent_fd: RawFd,
+        stage_fd: RawFd,
+        name: &'a CStr,
+        aside: &'a Path,
+    }
+
+    pub(super) struct StageOps<R, U> {
+        pub(super) rename: R,
+        pub(super) remove: U,
+    }
+
+    pub(super) fn c_bytes(bytes: &[u8]) -> Result<CString, ConfigError> {
+        CString::new(bytes).map_err(|_| ConfigError::ParseError("path contains NUL byte".into()))
+    }
+
+    pub(super) fn cvt_rc(rc: libc::c_int) -> std::io::Result<()> {
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+
+    pub(super) fn cvt_fd(raw: libc::c_int) -> std::io::Result<OwnedFd> {
+        if raw >= 0 {
+            // SAFETY: `raw` is a newly opened non-negative file descriptor.
+            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+            Ok(unsafe { OwnedFd::from_raw_fd(raw) })
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+
+    pub(super) fn check_parent_stat(uid: u32, euid: u32, mode: u32) -> Result<(), ConfigError> {
+        let sticky = (mode & 0o1000) != 0;
+        let owned = uid == euid || (sticky && uid == 0);
+        let safe_write = (mode & 0o022) == 0 || sticky;
+        if owned && safe_write {
+            return Ok(());
+        }
+        Err(ConfigError::ParseError(
+            "parent directory is shared or untrusted; refusing staged removal".into(),
+        ))
+    }
+
+    pub(super) fn check_stage_stat(uid: u32, euid: u32, mode: u32) -> Result<(), ConfigError> {
+        if uid == euid && (mode & 0o777) == 0o700 {
+            return Ok(());
+        }
+        Err(ConfigError::ParseError(
+            "private staging directory failed ownership or mode verification".into(),
+        ))
+    }
+
+    fn zeroed_stat() -> libc::stat {
+        // SAFETY: `libc::stat` is a plain C struct where all-zero bytes are valid.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        unsafe { std::mem::zeroed() }
+    }
+
+    fn current_euid() -> u32 {
+        // SAFETY: `geteuid` has no preconditions.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        unsafe { libc::geteuid() }
+    }
+
+    // `libc::stat` field widths vary across Unix targets (`u32`/`u64` on Linux vs `u16`/`i32` on macOS).
+    #[allow(clippy::useless_conversion, clippy::unnecessary_cast)]
+    fn fstatat_regular_id(dir_fd: RawFd, name: &CStr) -> Option<(u64, u64)> {
+        let mut st = zeroed_stat();
+        // SAFETY: `dir_fd` is open, `name` is a valid C string, `st` is a valid out pointer.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        if unsafe { libc::fstatat(dir_fd, name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0
+        {
+            return None;
+        }
+        let mode = u32::from(st.st_mode);
+        if (mode & u32::from(libc::S_IFMT)) != u32::from(libc::S_IFREG) {
+            return None;
+        }
+        Some((st.st_dev as u64, st.st_ino as u64))
+    }
+
+    fn parent_open_flags() -> libc::c_int {
+        let base = libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        #[cfg(target_os = "linux")]
+        return libc::O_PATH | base;
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "freebsd",
+            target_os = "solaris",
+            target_os = "illumos"
+        ))]
+        return libc::O_SEARCH | base;
+        #[cfg(not(any(
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "freebsd",
+            target_os = "solaris",
+            target_os = "illumos"
+        )))]
+        return libc::O_RDONLY | base;
+    }
+
+    #[allow(clippy::useless_conversion)]
+    fn open_parent_dir(path: &Path) -> Result<(OwnedFd, PathBuf, CString), ConfigError> {
+        let file_name = path.file_name().ok_or_else(|| {
+            ConfigError::ParseError(format!("invalid config path: {}", path.display()))
+        })?;
+        let c_name = c_bytes(file_name.as_bytes())?;
+        let real_parent = std::fs::canonicalize(target_parent(path)).map_err(io_to_config_error)?;
+        let c_parent = c_bytes(real_parent.as_os_str().as_bytes())?;
+        let flags = parent_open_flags();
+        // SAFETY: `c_parent` is a valid C string.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        let raw_fd = unsafe { libc::open(c_parent.as_ptr(), flags) };
+        let fd = cvt_fd(raw_fd).map_err(io_to_config_error)?;
+        let mut st = zeroed_stat();
+        // SAFETY: `fd` is open and `st` is a valid out pointer.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        cvt_rc(unsafe { libc::fstat(fd.as_raw_fd(), &mut st) }).map_err(io_to_config_error)?;
+        check_parent_stat(st.st_uid, current_euid(), u32::from(st.st_mode))?;
+        Ok((fd, real_parent, c_name))
+    }
+
+    #[allow(clippy::useless_conversion)]
+    fn open_verified_stage<'a>(
+        parent_fd: RawFd,
+        stage_name: &'a CStr,
+    ) -> Result<(OwnedFd, StageDirGuard<'a>), ConfigError> {
+        // SAFETY: `parent_fd` is open and `stage_name` is a valid C string.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        cvt_rc(unsafe { libc::mkdirat(parent_fd, stage_name.as_ptr(), 0o700) })
+            .map_err(io_to_config_error)?;
+        let guard = StageDirGuard {
+            parent_fd,
+            name: stage_name,
+            armed: true,
+        };
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        // SAFETY: `parent_fd` is open and `stage_name` is a valid C string.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        let stage_fd = cvt_fd(unsafe { libc::openat(parent_fd, stage_name.as_ptr(), flags) })
+            .map_err(io_to_config_error)?;
+        let mut st = zeroed_stat();
+        // SAFETY: `stage_fd` is open and `st` is a valid out pointer.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        cvt_rc(unsafe { libc::fstat(stage_fd.as_raw_fd(), &mut st) })
+            .map_err(io_to_config_error)?;
+        check_stage_stat(st.st_uid, current_euid(), u32::from(st.st_mode))?;
+        Ok((stage_fd, guard))
+    }
+
+    fn restore_staged(ctx: &StageCtx<'_>, guard: &mut StageDirGuard<'_>) -> String {
+        let target = c"target";
+        // SAFETY: `stage_fd` and `parent_fd` are open dir FDs; `target` and `name` are valid C strings.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        let linked = unsafe {
+            libc::linkat(
+                ctx.stage_fd,
+                target.as_ptr(),
+                ctx.parent_fd,
+                ctx.name.as_ptr(),
+                0,
+            )
+        };
+        // SAFETY: `stage_fd` is open and `target` is a valid C string.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        if linked == 0 && unsafe { libc::unlinkat(ctx.stage_fd, target.as_ptr(), 0) } == 0 {
+            return String::new();
+        }
+        let err = std::io::Error::last_os_error();
+        guard.armed = false;
+        format!("; it is now at {} ({err})", ctx.aside.display())
+    }
+
+    pub(super) type RenameArgs<'a> = (RawFd, &'a CStr, RawFd, &'a CStr);
+
+    pub(super) fn plain_renameat(
+        (parent_fd, from, stage_fd, to): RenameArgs<'_>,
+    ) -> std::io::Result<()> {
+        // SAFETY: both FDs are open directory FDs and both names are valid C strings.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        cvt_rc(unsafe { libc::renameat(parent_fd, from.as_ptr(), stage_fd, to.as_ptr()) })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn sys_renameat2((parent_fd, from, stage_fd, to): RenameArgs<'_>) -> std::io::Result<()> {
+        // SAFETY: both FDs are open directory FDs and both names are valid C strings.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        let rc = unsafe {
+            libc::syscall(
+                libc::SYS_renameat2,
+                parent_fd,
+                from.as_ptr(),
+                stage_fd,
+                to.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        };
+        cvt_rc(rc as libc::c_int)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn renameat2_with(
+        args: RenameArgs<'_>,
+        rename2: impl FnOnce(RenameArgs<'_>) -> std::io::Result<()>,
+        fallback: impl FnOnce(RenameArgs<'_>) -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        match rename2(args) {
+            Ok(()) => Ok(()),
+            Err(err)
+                if matches!(
+                    err.raw_os_error(),
+                    Some(libc::ENOSYS | libc::EOPNOTSUPP | libc::EINVAL)
+                ) =>
+            {
+                fallback(args)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    pub(super) fn real_renameat(
+        parent_fd: RawFd,
+        from: &CStr,
+        stage_fd: RawFd,
+        to: &CStr,
+    ) -> std::io::Result<()> {
+        let args = (parent_fd, from, stage_fd, to);
+        #[cfg(target_os = "linux")]
+        return renameat2_with(args, sys_renameat2, plain_renameat);
+        #[cfg(not(target_os = "linux"))]
+        plain_renameat(args)
+    }
+
+    fn real_unlinkat(stage_fd: RawFd, target: &CStr) -> std::io::Result<()> {
+        // SAFETY: `stage_fd` is an open directory FD and `target` is a valid C string.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        cvt_rc(unsafe { libc::unlinkat(stage_fd, target.as_ptr(), 0) })
+    }
+
+    pub(super) fn remove_file_no_follow(
+        path: &Path,
+        read: NoFollowRead,
+    ) -> Result<(), ConfigError> {
+        let ops = StageOps {
+            rename: real_renameat,
+            remove: real_unlinkat,
+        };
+        remove_file_no_follow_with(path, read, ops)
+    }
+
+    fn concurrent_err(path: &Path, kept: &str) -> ConfigError {
+        ConfigError::ParseError(format!(
+            "target file changed concurrently at {}; not removing it{kept}",
+            path.display()
+        ))
+    }
+
+    pub(super) fn remove_file_no_follow_with<R, U>(
+        path: &Path,
+        read: NoFollowRead,
+        ops: StageOps<R, U>,
+    ) -> Result<(), ConfigError>
+    where
+        R: FnOnce(RawFd, &CStr, RawFd, &CStr) -> std::io::Result<()>,
+        U: FnOnce(RawFd, &CStr) -> std::io::Result<()>,
+    {
+        let (parent_fd, real_parent, c_name) = open_parent_dir(path)?;
+        let matches = |dir_fd: RawFd, name: &CStr| {
+            fstatat_regular_id(dir_fd, name) == Some((read.identity.volume, read.identity.file))
+                && crate::file_identity_from_file(&read.open) == Some(read.identity)
+        };
+        if !matches(parent_fd.as_raw_fd(), &c_name) {
+            return Err(concurrent_err(path, ""));
+        }
+        let stage_path = atomic_temp_path(&real_parent.join(path.file_name().unwrap_or_default()))?;
+        let stage_name = c_bytes(stage_path.file_name().unwrap_or_default().as_bytes())?;
+        let (stage_fd, mut guard) = open_verified_stage(parent_fd.as_raw_fd(), &stage_name)?;
+        let target = c"target";
+        (ops.rename)(parent_fd.as_raw_fd(), &c_name, stage_fd.as_raw_fd(), target)
+            .map_err(io_to_config_error)?;
+        let same = matches(stage_fd.as_raw_fd(), target);
+        drop(read.open);
+        let aside = stage_path.join("target");
+        let ctx = StageCtx {
+            parent_fd: parent_fd.as_raw_fd(),
+            stage_fd: stage_fd.as_raw_fd(),
+            name: &c_name,
+            aside: &aside,
+        };
+        if !same {
+            return Err(concurrent_err(path, &restore_staged(&ctx, &mut guard)));
+        }
+        (ops.remove)(stage_fd.as_raw_fd(), target).map_err(|err| {
+            let kept = restore_staged(&ctx, &mut guard);
+            let msg = format!("failed to remove {}: {err}{kept}", path.display());
+            io_to_config_error(std::io::Error::new(err.kind(), msg))
+        })
+    }
 }
 
 /// A regular file read by [`read_regular_file_no_follow`].
@@ -357,28 +801,8 @@ fn atomic_write_bytes_with_mode(
     };
     let target = target_buf.as_path();
     if matches!(mode, AtomicWriteMode::OwnerOnly) {
-        // Another account can hard-link a Unix file it cannot read, and a
-        // file already 0600 shows nothing under its other names.
-        #[cfg(unix)]
-        let exposed = |meta: &std::fs::Metadata| {
-            use std::os::unix::fs::PermissionsExt;
-            meta.permissions().mode() & 0o077 != 0
-        };
-        #[cfg(not(unix))]
-        let exposed = |_: &std::fs::Metadata| true;
-        if let Some(links) = crate::file_identity(target)
-            .map(|id| id.links)
-            // A folder's link count counts its subfolders, not other names for it.
-            .filter(|&n| {
-                n > 1
-                    && std::fs::metadata(target).is_ok_and(|meta| meta.is_file() && exposed(&meta))
-            })
-        {
-            return Err(ConfigError::ParseError(format!(
-                "{} has {links} hard links, so the others would keep the old content and access; not writing it",
-                path.display()
-            )));
-        }
+        check_owner_only_hard_links(path, target)
+            .map_err(|e| ConfigError::ParseError(e.to_string()))?;
     }
     let parent = target_parent(target);
     if !matches!(mode, AtomicWriteMode::NoFollowExisting(_)) {
@@ -1062,7 +1486,8 @@ pub fn managed_scope_dir() -> Option<PathBuf> {
     None
 }
 
-fn load_managed_config_yaml_value() -> Option<serde_yaml::Value> {
+fn load_managed_config_yaml_value(
+) -> Option<(serde_yaml::Value, std::collections::HashMap<String, String>)> {
     let path = managed_scope_dir()?.join("config.yaml");
     let contents = match std::fs::read_to_string(&path) {
         Ok(contents) => contents,
@@ -1082,6 +1507,7 @@ fn load_managed_config_yaml_value() -> Option<serde_yaml::Value> {
             return None;
         }
     };
+    let env_sources = collect_normalized_provider_api_key_env_sources(&root);
     expand_env_vars_in_yaml(&mut root);
     let serde_yaml::Value::Mapping(ref mut map) = root else {
         tracing::warn!(
@@ -1093,19 +1519,24 @@ fn load_managed_config_yaml_value() -> Option<serde_yaml::Value> {
     crate::python_yaml_compat::normalize_config_yaml_root(map);
     mark_platform_enabled_explicit(&mut root, "slack");
     mark_platform_enabled_explicit(&mut root, "ntfy");
-    Some(root)
+    Some((root, env_sources))
 }
 
-fn load_managed_config_overlay_json() -> Option<serde_json::Value> {
-    let yaml = load_managed_config_yaml_value()?;
+fn load_managed_config_overlay_with_sources(
+) -> Option<(serde_json::Value, std::collections::HashMap<String, String>)> {
+    let (yaml, env_sources) = load_managed_config_yaml_value()?;
     match serde_json::to_value(yaml) {
-        Ok(value) if value.is_object() => Some(value),
+        Ok(value) if value.is_object() => Some((value, env_sources)),
         Ok(_) => None,
         Err(err) => {
             tracing::warn!("managed scope: failed to convert config overlay: {err}");
             None
         }
     }
+}
+
+fn load_managed_config_overlay_json() -> Option<serde_json::Value> {
+    load_managed_config_overlay_with_sources().map(|(value, _)| value)
 }
 
 /// The user's `config.yaml` as JSON: `None` when it is absent or holds a document that is not a
@@ -1259,13 +1690,15 @@ pub fn load_config_keeping_env(home_dir: Option<&str>) -> Result<GatewayConfig, 
     normalize_provider_secrets(&mut config);
 
     // Each path stores the record once, so no reader sees `false` for a file being skipped.
-    if let Some(overlay) = &load_managed_config_overlay_json() {
+    if let Some((overlay, overlay_env_sources)) = &load_managed_config_overlay_with_sources() {
         let mut managed_config = config.clone();
-        let applied = apply_managed_config_overlay(&mut managed_config, overlay).and_then(|()| {
-            normalize_platform_aliases(&mut managed_config);
-            normalize_provider_secrets(&mut managed_config);
-            validate_config(&managed_config).map_err(|err| err.to_string())
-        });
+        let applied =
+            apply_managed_config_overlay(&mut managed_config, overlay, overlay_env_sources)
+                .and_then(|()| {
+                    normalize_platform_aliases(&mut managed_config);
+                    normalize_provider_secrets(&mut managed_config);
+                    validate_config(&managed_config).map_err(|err| err.to_string())
+                });
         match applied {
             Ok(()) => {
                 MANAGED_CONFIG_SKIPPED.store(false, Ordering::Relaxed);
@@ -1306,12 +1739,28 @@ pub fn load_config_keeping_env(home_dir: Option<&str>) -> Result<GatewayConfig, 
 fn apply_managed_config_overlay(
     config: &mut GatewayConfig,
     overlay: &serde_json::Value,
+    overlay_env_sources: &std::collections::HashMap<String, String>,
 ) -> Result<(), String> {
     let mut base = serde_json::to_value(&*config)
         .map_err(|err| format!("failed to serialize base config: {err}"))?;
     merge_managed_overlay(&mut base, overlay);
     let mut merged = serde_json::from_value::<GatewayConfig>(base)
         .map_err(|err| format!("failed to apply config overlay: {err}"))?;
+    for (name, provider) in &mut merged.llm_providers {
+        let overlay_sets_key = overlay
+            .get("llm_providers")
+            .and_then(|m| m.get(name))
+            .and_then(|p| p.get("api_key"))
+            .is_some_and(|v| !v.is_null());
+        provider.api_key_env_source = if overlay_sets_key {
+            overlay_env_sources.get(name).cloned()
+        } else {
+            config
+                .llm_providers
+                .get(name)
+                .and_then(|p| p.api_key_env_source.clone())
+        };
+    }
     merged.home_dir = config.home_dir.take();
     *config = merged;
     Ok(())
@@ -1521,20 +1970,96 @@ fn load_from_yaml_inner(path: &Path, expand_env_refs: bool) -> Result<GatewayCon
     let contents = std::fs::read_to_string(path).map_err(io_to_config_error)?;
     let mut root: serde_yaml::Value =
         serde_yaml::from_str(&contents).map_err(yaml_to_config_error)?;
-    if expand_env_refs {
+    let api_key_env_sources = if expand_env_refs {
+        let sources = collect_normalized_provider_api_key_env_sources(&root);
         expand_env_vars_in_yaml(&mut root);
-    }
+        sources
+    } else {
+        std::collections::HashMap::new()
+    };
     if let serde_yaml::Value::Mapping(ref mut m) = root {
         crate::python_yaml_compat::normalize_config_yaml_root(m);
     }
     mark_platform_enabled_explicit(&mut root, "slack");
     mark_platform_enabled_explicit(&mut root, "ntfy");
     let mut config: GatewayConfig = serde_yaml::from_value(root).map_err(yaml_to_config_error)?;
+    for (provider_name, env_var) in api_key_env_sources {
+        if let Some(provider) = config.llm_providers.get_mut(&provider_name) {
+            provider.api_key_env_source = Some(env_var);
+        }
+    }
     crate::python_yaml_compat::drop_written_default_platform_toolsets(
         &mut config.platform_toolsets,
     );
     normalize_platform_aliases(&mut config);
     Ok(config)
+}
+
+fn expand_env_vars_keeping_api_key_refs(value: &mut serde_yaml::Value) {
+    match value {
+        serde_yaml::Value::String(s) => *s = expand_env_refs_in_str(s),
+        serde_yaml::Value::Sequence(items) => {
+            items
+                .iter_mut()
+                .for_each(expand_env_vars_keeping_api_key_refs);
+        }
+        serde_yaml::Value::Mapping(map) => {
+            for (k, v) in map.iter_mut() {
+                if k.as_str() == Some("api_key") {
+                    if let serde_yaml::Value::String(s) = v {
+                        let expanded = expand_env_refs_in_str(s);
+                        if expanded.trim().is_empty()
+                            || s.trim()
+                                .strip_prefix("${")
+                                .and_then(|r| r.strip_suffix('}'))
+                                .is_none()
+                        {
+                            *s = expanded;
+                        }
+                        continue;
+                    }
+                }
+                expand_env_vars_keeping_api_key_refs(v);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn collect_normalized_provider_api_key_env_sources(
+    root: &serde_yaml::Value,
+) -> std::collections::HashMap<String, String> {
+    let mut normalized = root.clone();
+    expand_env_vars_keeping_api_key_refs(&mut normalized);
+    if let serde_yaml::Value::Mapping(ref mut m) = normalized {
+        crate::python_yaml_compat::normalize_config_yaml_root(m);
+    }
+    collect_provider_api_key_env_sources(&normalized)
+}
+
+fn collect_provider_api_key_env_sources(
+    root: &serde_yaml::Value,
+) -> std::collections::HashMap<String, String> {
+    let Some(providers) = root
+        .get("llm_providers")
+        .and_then(serde_yaml::Value::as_mapping)
+    else {
+        return std::collections::HashMap::new();
+    };
+    providers
+        .iter()
+        .filter_map(|(name, entry)| {
+            let provider_name = name.as_str()?;
+            let env_var = entry
+                .get("api_key")
+                .and_then(serde_yaml::Value::as_str)?
+                .trim()
+                .strip_prefix("${")?
+                .strip_suffix('}')?
+                .trim();
+            (!env_var.is_empty()).then(|| (provider_name.to_string(), env_var.to_string()))
+        })
+        .collect()
 }
 
 pub(crate) fn expand_env_vars_in_yaml(value: &mut serde_yaml::Value) {
@@ -1701,6 +2226,7 @@ fn normalize_provider_secrets(config: &mut GatewayConfig) {
             .is_some_and(|v| v.trim().is_empty())
         {
             provider.api_key = None;
+            provider.api_key_env_source = None;
         }
         if provider
             .api_key_env

@@ -193,6 +193,7 @@ pub struct AnthropicProvider {
     request_timeout: Option<Duration>,
     /// Last time we rebuilt the client transport.
     client_refreshed_at: Arc<Mutex<Instant>>,
+    transport_policy: HttpTransportPolicy,
     /// Anthropic API version header.
     pub api_version: String,
     /// Optional rate limit tracker.
@@ -201,6 +202,8 @@ pub struct AnthropicProvider {
     pub credential_pool: Option<Arc<CredentialPool>>,
     /// The credential that replaced `api_key` after a refresh, shared by clones.
     replaced_api_key: ReplacedKey,
+    /// Whether `api_key` was loaded from the OAuth token store.
+    credential_from_oauth_store: bool,
 }
 
 impl AnthropicProvider {
@@ -214,11 +217,19 @@ impl AnthropicProvider {
             client: Arc::new(Mutex::new(build_provider_http_client(request_timeout))),
             request_timeout,
             client_refreshed_at: Arc::new(Mutex::new(Instant::now())),
+            transport_policy: HttpTransportPolicy::Default,
             api_version: "2023-06-01".to_string(),
             rate_limiter: None,
             credential_pool: None,
             replaced_api_key: ReplacedKey::default(),
+            credential_from_oauth_store: false,
         }
+    }
+
+    /// Record whether this provider's credential came from the OAuth store.
+    pub fn with_oauth_store_credential(mut self, from_oauth_store: bool) -> Self {
+        self.credential_from_oauth_store = from_oauth_store;
+        self
     }
 
     /// Set the default model.
@@ -236,10 +247,22 @@ impl AnthropicProvider {
     /// Set an optional total request timeout used by this provider and rebuilds.
     pub fn with_optional_request_timeout_seconds(mut self, seconds: Option<f64>) -> Self {
         self.request_timeout = request_timeout_duration(seconds);
-        if let Ok(mut client) = self.client.lock() {
-            *client = build_provider_http_client(self.request_timeout);
+        if let (Ok(new_client), Ok(mut client)) = (
+            build_provider_http_client_with_policy(self.request_timeout, self.transport_policy),
+            self.client.lock(),
+        ) {
+            *client = new_client;
         }
         self
+    }
+
+    /// Apply a transport-level isolation policy (e.g. `LocalOnly` or `NoRedirect`).
+    pub fn with_transport_policy(mut self, policy: HttpTransportPolicy) -> Result<Self, AgentError> {
+        self.transport_policy = policy;
+        let new_client =
+            build_provider_http_client_with_policy(self.request_timeout, self.transport_policy)?;
+        self.client = Arc::new(Mutex::new(new_client));
+        Ok(self)
     }
 
     /// Set a total request timeout in seconds.
@@ -287,14 +310,17 @@ impl AnthropicProvider {
     fn current_client(&self) -> Client {
         self.client
             .lock()
-            .map(|c| c.clone())
-            .unwrap_or_else(|_| build_provider_http_client(self.request_timeout))
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     fn refresh_client(&self, reason: &str) {
         tracing::warn!("rebuilding anthropic HTTP client: {}", reason);
-        if let Ok(mut c) = self.client.lock() {
-            *c = build_provider_http_client(self.request_timeout);
+        if let (Ok(new_client), Ok(mut c)) = (
+            build_provider_http_client_with_policy(self.request_timeout, self.transport_policy),
+            self.client.lock(),
+        ) {
+            *c = new_client;
         }
         if let Ok(mut t) = self.client_refreshed_at.lock() {
             *t = Instant::now();
@@ -714,6 +740,10 @@ impl LlmProvider for AnthropicProvider {
     fn active_credential(&self) -> Option<String> {
         self.replaced_api_key
             .active(self.credential_pool.as_deref(), &self.api_key)
+    }
+
+    fn credential_from_oauth_store(&self) -> bool {
+        self.credential_from_oauth_store && self.credential_pool.is_none()
     }
 
     fn replace_credential(&self, credential: &str) -> bool {
