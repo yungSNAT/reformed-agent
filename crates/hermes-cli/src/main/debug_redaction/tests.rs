@@ -225,6 +225,7 @@ fn redacts_url_params_encoded_at_any_depth_but_keeps_benign_ones() {
         "https://host.invalid/?r=x%25253Fpage%25253D2&b=%2525",
         "https://host.invalid/?token%3DcanaryMixQzx&page=2",
         "https://host.invalid/?token=a%26bCanaryQzx&page=2",
+        "https://host.invalid/?ws_ticket=a%26bTicketCanaryQzx&page=2",
         "https://host.invalid/?r=x%3Ftoken%3DcanaryStopQzx&page=2",
         "https://host.invalid/?r=x%3Fpage%3D2&token%3DcanaryNextQzx",
     ]
@@ -236,6 +237,7 @@ fn redacts_url_params_encoded_at_any_depth_but_keeps_benign_ones() {
             "canaryDeepQzx",
             "canaryMixQzx",
             "bCanaryQzx",
+            "bTicketCanaryQzx",
             "canaryStopQzx",
             "canaryNextQzx",
         ],
@@ -248,6 +250,7 @@ fn redacts_url_params_encoded_at_any_depth_but_keeps_benign_ones() {
             "https://host.invalid/?r=x%25253Fpage%25253D2&b=%2525",
             "https://host.invalid/?token%3D%2A%2A%2A&page=2",
             "https://host.invalid/?token=***&page=2",
+            "https://host.invalid/?ws_ticket=***&page=2",
             "https://host.invalid/?r=x%3Ftoken%3D%2A%2A%2A&page=2",
             "https://host.invalid/?r=x%3Fpage%3D2&token%3D%2A%2A%2A",
         ]
