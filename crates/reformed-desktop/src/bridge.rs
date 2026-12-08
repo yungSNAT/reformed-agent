@@ -799,4 +799,29 @@ mod tests {
         );
         assert!(matches!(s.status, Status::Stopped { .. }));
     }
+
+    #[test]
+    fn dispatcher_ignores_effects_when_shutting_down_or_without_client() {
+        let state = Arc::new(Mutex::new(BridgeState::new(Status::Starting, 4)));
+        let waiters: Waiters = Arc::new(Mutex::new(Vec::new()));
+        let dispatcher = Dispatcher {
+            state: Arc::clone(&state),
+            client: Arc::new(Mutex::new(None)),
+            wake: Arc::new(|| {}),
+            waiters: Arc::clone(&waiters),
+        };
+        let effect = ChatEffect::CreateSession {
+            run: 1,
+            epoch: "ep-1".into(),
+            request_id: "req-1".into(),
+        };
+
+        state.lock().unwrap().shutting_down = true;
+        dispatcher.dispatch(effect.clone());
+        assert!(waiters.lock().unwrap().is_empty());
+
+        state.lock().unwrap().shutting_down = false;
+        dispatcher.dispatch(effect);
+        assert!(waiters.lock().unwrap().is_empty());
+    }
 }

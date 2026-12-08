@@ -126,7 +126,9 @@ fn ui_composer_respects_ready_state_ime_and_enter_vs_shift_enter() {
     harness.step();
     assert!(harness.state_mut().take_actions().is_empty());
 
-    // Deprecated Disabled clears composition; Shift+Enter inserts newline and does NOT submit.
+    // Deprecated Enabled is a no-op; deprecated Disabled clears composition; Shift+Enter inserts newline and does NOT submit.
+    #[allow(deprecated)]
+    harness.event(EguiEvent::Ime(ImeEvent::Enabled));
     #[allow(deprecated)]
     harness.event(EguiEvent::Ime(ImeEvent::Disabled));
     harness.key_press_modifiers(Modifiers::SHIFT, Key::Enter);
