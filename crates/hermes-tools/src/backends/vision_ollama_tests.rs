@@ -1,26 +1,28 @@
 use super::*;
 
+const OLLAMA_VISION_ENV_KEYS: &[&str] = &[
+    "AUXILIARY_VISION_PROVIDER",
+    "AUXILIARY_VISION_BASE_URL",
+    "AUXILIARY_VISION_API_KEY",
+    "AUXILIARY_VISION_MODEL",
+    "VISION_PROVIDER",
+    "VISION_BASE_URL",
+    "VISION_API_KEY",
+    "VISION_MODEL",
+    "OLLAMA_BASE_URL",
+    "OLLAMA_API_KEY",
+    "OLLAMA_VISION_BASE_URL",
+    "OLLAMA_VISION_MODEL",
+    "HERMES_OPENAI_API_KEY",
+    "OPENAI_API_KEY",
+    "OPENAI_BASE_URL",
+    "HERMES_CLOUD_ESCALATION",
+];
+
 #[test]
 fn ollama_vision_endpoint_uses_independent_env_precedence() {
     let _lock = tests::ENV_LOCK.lock().expect("env lock");
-    let keys = [
-        "AUXILIARY_VISION_PROVIDER",
-        "AUXILIARY_VISION_BASE_URL",
-        "AUXILIARY_VISION_API_KEY",
-        "AUXILIARY_VISION_MODEL",
-        "VISION_PROVIDER",
-        "VISION_BASE_URL",
-        "VISION_API_KEY",
-        "VISION_MODEL",
-        "OLLAMA_BASE_URL",
-        "OLLAMA_API_KEY",
-        "OLLAMA_VISION_BASE_URL",
-        "OLLAMA_VISION_MODEL",
-        "HERMES_OPENAI_API_KEY",
-        "OPENAI_API_KEY",
-        "HERMES_CLOUD_ESCALATION",
-    ];
-    let _guard = tests::EnvGuard::clear(&keys);
+    let _guard = tests::EnvGuard::clear(OLLAMA_VISION_ENV_KEYS);
 
     // Default local Ollama vision endpoint needs no OpenAI key.
     std::env::set_var("VISION_PROVIDER", "ollama-local");
@@ -47,23 +49,7 @@ fn ollama_vision_endpoint_uses_independent_env_precedence() {
 #[test]
 fn ollama_vision_env_never_switches_non_ollama_provider() {
     let _lock = tests::ENV_LOCK.lock().expect("env lock");
-    let keys = [
-        "AUXILIARY_VISION_PROVIDER",
-        "AUXILIARY_VISION_BASE_URL",
-        "AUXILIARY_VISION_API_KEY",
-        "AUXILIARY_VISION_MODEL",
-        "VISION_PROVIDER",
-        "VISION_BASE_URL",
-        "VISION_API_KEY",
-        "VISION_MODEL",
-        "OLLAMA_VISION_BASE_URL",
-        "OLLAMA_VISION_MODEL",
-        "HERMES_OPENAI_API_KEY",
-        "OPENAI_API_KEY",
-        "OPENAI_BASE_URL",
-        "HERMES_CLOUD_ESCALATION",
-    ];
-    let _guard = tests::EnvGuard::clear(&keys);
+    let _guard = tests::EnvGuard::clear(OLLAMA_VISION_ENV_KEYS);
 
     std::env::set_var("VISION_PROVIDER", "openai");
     std::env::set_var("OPENAI_API_KEY", "vision-fixture-value");
@@ -79,20 +65,7 @@ fn ollama_vision_env_never_switches_non_ollama_provider() {
 #[test]
 fn vision_endpoint_enforces_cloud_escalation_never_for_all_providers() {
     let _lock = tests::ENV_LOCK.lock().expect("env lock");
-    let keys = [
-        "AUXILIARY_VISION_PROVIDER",
-        "AUXILIARY_VISION_BASE_URL",
-        "AUXILIARY_VISION_API_KEY",
-        "AUXILIARY_VISION_MODEL",
-        "VISION_PROVIDER",
-        "VISION_BASE_URL",
-        "VISION_API_KEY",
-        "VISION_MODEL",
-        "OLLAMA_VISION_BASE_URL",
-        "OLLAMA_VISION_MODEL",
-        "HERMES_CLOUD_ESCALATION",
-    ];
-    let _guard = tests::EnvGuard::clear(&keys);
+    let _guard = tests::EnvGuard::clear(OLLAMA_VISION_ENV_KEYS);
 
     std::env::set_var("HERMES_CLOUD_ESCALATION", "never");
     std::env::set_var("VISION_PROVIDER", "ollama");
