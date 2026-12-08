@@ -1,7 +1,7 @@
 //! V4A patches for the `patch` tool: which shape a call carries, the write
 //! guard every named path meets, and an all-or-nothing local apply.
 
-use std::collections::btree_map::{BTreeMap, Entry};
+use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -194,16 +194,17 @@ async fn apply_local_with(
 
 /// A file as the patch leaves it: the path that names it, the read it
 /// started from, its planned text (None: absent), the text its secrets are
-/// judged against (what it held, or what a Move brought it) and whether a Move
-/// placed content here.
+/// judged against (what it held, or what a Move brought it) and the original
+/// on-disk key whose content currently sits here.
 struct Planned {
     path: String,
     read: Option<hermes_config::NoFollowRead>,
     content: Option<String>,
     baseline: String,
-    moved_to: bool,
+    source_key: Option<PathBuf>,
 }
 
+#[cfg(test)]
 fn apply_planned(
     operations: &[PatchOperation],
     written: &mut Vec<String>,
@@ -263,16 +264,50 @@ fn validate_plan(
     )))
 }
 
-/// Creations first, then move-destination overwrites, then other overwrites,
-/// then deletes: a failure part-way leaves moved content at its destination
-/// before the source is overwritten or removed.
-fn commit_priority(file: &Planned) -> u8 {
-    match (&file.content, &file.read, file.moved_to) {
-        (Some(_), None, _) => 0,
-        (Some(_), Some(_), true) => 1,
-        (Some(_), Some(_), false) => 2,
-        (None, _, _) => 3,
+fn commit_tier(file: &Planned) -> u8 {
+    match (&file.content, &file.read) {
+        (Some(_), None) => 0,
+        (Some(_), Some(_)) => 1,
+        (None, _) => 2,
     }
+}
+
+/// Topologically orders commits so any destination carrying content moved from
+/// an original on-disk file commits before that source is overwritten or
+/// removed. Rejects cyclic move dependencies before any mutation.
+fn order_commits(mut pending: BTreeMap<PathBuf, Planned>) -> Result<Vec<Planned>, String> {
+    let mut in_degree: BTreeMap<PathBuf, usize> = pending.keys().map(|k| (k.clone(), 0)).collect();
+    let mut dependents: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
+    for (dst, file) in &pending {
+        if let Some(src) = file.source_key.as_ref().filter(|src| *src != dst) {
+            if let Some(deg) = in_degree.get_mut(src) {
+                *deg += 1;
+                dependents.entry(dst.clone()).or_default().push(src.clone());
+            }
+        }
+    }
+    let mut ready: BTreeSet<(u8, PathBuf)> = in_degree
+        .iter()
+        .filter(|(_, &deg)| deg == 0)
+        .map(|(key, _)| (commit_tier(&pending[key]), key.clone()))
+        .collect();
+    let mut ordered = Vec::with_capacity(pending.len());
+    while let Some((_, key)) = ready.pop_first() {
+        if let Some(next_keys) = dependents.remove(&key) {
+            for next in next_keys {
+                let deg = in_degree.get_mut(&next).expect("tracked pending key");
+                *deg -= 1;
+                if *deg == 0 {
+                    ready.insert((commit_tier(&pending[&next]), next));
+                }
+            }
+        }
+        ordered.push(pending.remove(&key).expect("pending key"));
+    }
+    if !pending.is_empty() {
+        return Err("cyclic move dependency cannot be committed safely".into());
+    }
+    Ok(ordered)
 }
 
 fn apply_planned_with_commit(
@@ -287,12 +322,16 @@ fn apply_planned_with_commit(
         .collect();
     validate_plan(operations, &files, errors)?;
 
-    let mut pending: Vec<_> = files
-        .into_values()
-        .filter(|file| file.read.as_ref().map(|read| &read.content) != file.content.as_ref())
+    let pending: BTreeMap<PathBuf, Planned> = files
+        .into_iter()
+        .filter(|(_, file)| file.read.as_ref().map(|read| &read.content) != file.content.as_ref())
         .collect();
-    pending.sort_by_key(commit_priority);
-    for file in pending {
+    let ordered = order_commits(pending).map_err(|err| {
+        ToolError::ExecutionFailed(format!(
+            "Patch validation failed (no files were modified):\n  • {err}"
+        ))
+    })?;
+    for file in ordered {
         let path = file.path.clone();
         if let Err(error) = commit_file(file) {
             return Err(ToolError::ExecutionFailed(format!(
@@ -343,11 +382,14 @@ fn plan(op: &PatchOperation, files: &mut BTreeMap<PathBuf, Planned>) -> Result<(
                 ));
             }
             file.content = Some(added_text(op));
+            file.source_key = None;
         }
         OperationType::Delete => {
-            if load(files, path)?.content.take().is_none() {
+            let file = load(files, path)?;
+            if file.content.take().is_none() {
                 return Err(format!("{path}: file not found for deletion"));
             }
+            file.source_key = None;
         }
         OperationType::Move => {
             let new_path = op.new_path.as_deref().unwrap_or_default();
@@ -361,10 +403,11 @@ fn plan(op: &PatchOperation, files: &mut BTreeMap<PathBuf, Planned>) -> Result<(
             let moved = moved.ok_or_else(|| format!("{path}: source file not found for move"))?;
             // The secrets go with the text, so they count as held only where it lands.
             let baseline = std::mem::take(&mut source.baseline);
+            let source_key = source.source_key.take();
             let destination = load(files, new_path)?;
             destination.content = Some(moved);
             destination.baseline = baseline;
-            destination.moved_to = true;
+            destination.source_key = source_key;
         }
     }
     Ok(())
@@ -404,13 +447,14 @@ fn load<'a>(
     if is_directory_like_path(path) {
         return Err(format!("{path}: path names a directory, not a file"));
     }
-    match files.entry(same_file_key(Path::new(path))?) {
+    let key = same_file_key(Path::new(path))?;
+    match files.entry(key.clone()) {
         Entry::Occupied(entry) if entry.get().path != path => Err(format!(
             "{path} and {} name the same file; spell it one way",
             entry.get().path
         )),
         Entry::Occupied(entry) => Ok(entry.into_mut()),
-        Entry::Vacant(entry) => Ok(entry.insert(read_planned(path)?)),
+        Entry::Vacant(entry) => Ok(entry.insert(read_planned(&key, path)?)),
     }
 }
 
@@ -432,7 +476,7 @@ fn same_file_key(path: &Path) -> Result<PathBuf, String> {
 
 /// The file at `path` as found. Only a path reported absent counts as free:
 /// a check that fails for another reason refuses the patch.
-fn read_planned(path: &str) -> Result<Planned, String> {
+fn read_planned(key: &Path, path: &str) -> Result<Planned, String> {
     for ancestor in Path::new(path).ancestors().skip(1) {
         match std::fs::metadata(ancestor) {
             Ok(meta) if !meta.is_dir() => {
@@ -450,7 +494,7 @@ fn read_planned(path: &str) -> Result<Planned, String> {
         read: None,
         content: None,
         baseline: String::new(),
-        moved_to: false,
+        source_key: None,
     };
     match std::fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(absent),
@@ -462,6 +506,7 @@ fn read_planned(path: &str) -> Result<Planned, String> {
                 content: Some(read.content.clone()),
                 baseline: read.content.clone(),
                 read: Some(read),
+                source_key: Some(key.to_path_buf()),
                 ..absent
             })
         }
@@ -521,7 +566,14 @@ fn insert_addition(text: &str, hint: Option<&str>, insert: &str) -> Result<Strin
         return Ok(if text.is_empty() {
             format!("{insert}\n")
         } else {
-            format!("{}{eol}{insert}{eol}", text.trim_end_matches(['\r', '\n']))
+            let mut trimmed = text;
+            while let Some(rest) = trimmed
+                .strip_suffix("\r\n")
+                .or_else(|| trimmed.strip_suffix('\n'))
+            {
+                trimmed = rest;
+            }
+            format!("{trimmed}{eol}{insert}{eol}")
         });
     };
     let found: Vec<usize> = text

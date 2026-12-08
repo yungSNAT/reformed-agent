@@ -166,88 +166,261 @@ pub fn atomic_write_bytes_no_follow(
     )
 }
 
-/// Remove the file `read` opened, and no other. The identity at `path` is
-/// checked before touching the entry, then renamed to a private name beside it
-/// and re-checked so a file swapped in concurrently is caught rather than
-/// removed. If removing the staged file fails, it is put back without
-/// replacing anything written to `path` since or, where that fails, left under
-/// the private name the error gives.
+/// Remove the file `read` opened, and no other. On Unix, all staging and
+/// unlink operations are anchored to directory file descriptors (`openat` /
+/// `mkdirat` / `renameat` / `fstatat` / `unlinkat`) inside a verified `0700`
+/// staging directory owned by the effective user. On Windows, `path` is opened
+/// directly without following reparse points, verified by handle identity, and
+/// atomically marked delete-on-close via `SetFileInformationByHandle`.
+#[cfg(unix)]
 pub fn remove_file_no_follow(path: &Path, read: NoFollowRead) -> Result<(), ConfigError> {
-    remove_file_no_follow_with(
-        path,
-        read,
-        |from, to| std::fs::rename(from, to),
-        |p| std::fs::remove_file(p),
-    )
+    unix_remove::remove_file_no_follow(path, read)
 }
 
-fn create_staging_dir(path: &Path) -> Result<PathBuf, ConfigError> {
-    let dir = atomic_temp_path(path)?;
-    #[allow(unused_mut)]
-    let mut builder = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
-    }
-    builder.create(&dir).map_err(io_to_config_error)?;
-    Ok(dir)
-}
-
-fn remove_file_no_follow_with(
-    path: &Path,
-    read: NoFollowRead,
-    rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
-    remove: impl FnOnce(&Path) -> std::io::Result<()>,
-) -> Result<(), ConfigError> {
-    // As for a write, the held file must still carry the ID too (FAT).
-    let matches_read = |candidate: &Path| {
-        crate::file_identity::file_identity_no_follow(candidate) == Some(read.identity)
-            && crate::file_identity_from_file(&read.open) == Some(read.identity)
+#[cfg(windows)]
+pub fn remove_file_no_follow(path: &Path, read: NoFollowRead) -> Result<(), ConfigError> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileDispositionInfo, SetFileInformationByHandle, DELETE, FILE_DISPOSITION_INFO,
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
     };
-    if !matches_read(path) {
+    let handle = std::fs::OpenOptions::new()
+        .access_mode(DELETE | FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .map_err(io_to_config_error)?;
+    let same = crate::file_identity::file_identity_and_kind_from_file(&handle).is_some_and(
+        |(id, kind)| kind != crate::file_identity::HandleKind::LinkOrDir && id == read.identity,
+    ) && crate::file_identity_from_file(&read.open) == Some(read.identity);
+    drop(read.open);
+    if !same {
         return Err(ConfigError::ParseError(format!(
             "target file changed concurrently at {}; not removing it",
             path.display()
         )));
     }
-    let stage_dir = create_staging_dir(path)?;
-    let aside = stage_dir.join("target");
-    if let Err(err) = rename(path, &aside) {
-        let _ = std::fs::remove_dir(&stage_dir);
-        return Err(io_to_config_error(err));
+    let info = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // SAFETY: `handle` is open with `DELETE` access and `info` is valid for its size.
+    let ok = unsafe {
+        SetFileInformationByHandle(
+            handle.as_raw_handle(),
+            FileDispositionInfo,
+            (&raw const info).cast(),
+            std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    };
+    if ok == 0 {
+        return Err(io_to_config_error(std::io::Error::last_os_error()));
     }
-    let same = matches_read(&aside);
-    drop(read.open);
-    if same {
-        return match remove(&aside) {
-            Ok(()) => {
-                let _ = std::fs::remove_dir(&stage_dir);
-                Ok(())
-            }
-            Err(err) => {
-                let kept = restore_aside(&aside, &stage_dir, path);
-                Err(io_to_config_error(std::io::Error::new(
-                    err.kind(),
-                    format!("failed to remove {}: {err}{kept}", path.display()),
-                )))
-            }
-        };
-    }
-    let kept = restore_aside(&aside, &stage_dir, path);
-    Err(ConfigError::ParseError(format!(
-        "target file changed concurrently at {}; not removing it{kept}",
-        path.display()
-    )))
+    Ok(())
 }
 
-fn restore_aside(aside: &Path, stage_dir: &Path, path: &Path) -> String {
-    match std::fs::hard_link(aside, path).and_then(|()| std::fs::remove_file(aside)) {
-        Ok(()) => {
-            let _ = std::fs::remove_dir(stage_dir);
-            String::new()
+#[cfg(unix)]
+mod unix_remove {
+    use super::*;
+    use std::ffi::{CStr, CString};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+    use std::os::unix::ffi::OsStrExt;
+
+    struct StageDirGuard<'a> {
+        parent_fd: RawFd,
+        name: &'a CStr,
+        armed: bool,
+    }
+
+    impl Drop for StageDirGuard<'_> {
+        fn drop(&mut self) {
+            if self.armed {
+                // SAFETY: `parent_fd` outlives this guard and `name` is a valid C string.
+                unsafe {
+                    libc::unlinkat(self.parent_fd, self.name.as_ptr(), libc::AT_REMOVEDIR);
+                }
+            }
         }
-        Err(err) => format!("; it is now at {} ({err})", aside.display()),
+    }
+
+    struct StageCtx<'a> {
+        parent_fd: RawFd,
+        stage_fd: RawFd,
+        name: &'a CStr,
+        aside: &'a Path,
+    }
+
+    fn c_bytes(bytes: &[u8]) -> Result<CString, ConfigError> {
+        CString::new(bytes).map_err(|_| ConfigError::ParseError("path contains NUL byte".into()))
+    }
+
+    pub(super) fn cvt_rc(rc: libc::c_int) -> std::io::Result<()> {
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+
+    pub(super) fn cvt_fd(raw: libc::c_int) -> std::io::Result<OwnedFd> {
+        if raw >= 0 {
+            // SAFETY: `raw` is a newly opened non-negative file descriptor.
+            Ok(unsafe { OwnedFd::from_raw_fd(raw) })
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    }
+
+    pub(super) fn check_stage_stat(uid: u32, euid: u32, mode: u32) -> Result<(), ConfigError> {
+        if uid == euid && (mode & 0o777) == 0o700 {
+            return Ok(());
+        }
+        Err(ConfigError::ParseError(
+            "private staging directory failed ownership or mode verification".into(),
+        ))
+    }
+
+    fn fstatat_regular_id(dir_fd: RawFd, name: &CStr) -> Option<(u64, u64)> {
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: `dir_fd` is open, `name` is a valid C string, `st` is a valid out pointer.
+        if unsafe { libc::fstatat(dir_fd, name.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0
+        {
+            return None;
+        }
+        let mode = u32::from(st.st_mode);
+        if (mode & u32::from(libc::S_IFMT)) != u32::from(libc::S_IFREG) {
+            return None;
+        }
+        Some((st.st_dev as u64, st.st_ino as u64))
+    }
+
+    fn open_parent_dir(path: &Path) -> Result<(OwnedFd, PathBuf, CString), ConfigError> {
+        let file_name = path.file_name().ok_or_else(|| {
+            ConfigError::ParseError(format!("invalid config path: {}", path.display()))
+        })?;
+        let c_name = c_bytes(file_name.as_bytes())?;
+        let real_parent = std::fs::canonicalize(target_parent(path)).map_err(io_to_config_error)?;
+        let c_parent = c_bytes(real_parent.as_os_str().as_bytes())?;
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        // SAFETY: `c_parent` is a valid C string.
+        let fd =
+            cvt_fd(unsafe { libc::open(c_parent.as_ptr(), flags) }).map_err(io_to_config_error)?;
+        Ok((fd, real_parent, c_name))
+    }
+
+    fn open_verified_stage<'a>(
+        parent_fd: RawFd,
+        stage_name: &'a CStr,
+    ) -> Result<(OwnedFd, StageDirGuard<'a>), ConfigError> {
+        // SAFETY: `parent_fd` is open and `stage_name` is a valid C string.
+        cvt_rc(unsafe { libc::mkdirat(parent_fd, stage_name.as_ptr(), 0o700) })
+            .map_err(io_to_config_error)?;
+        let guard = StageDirGuard {
+            parent_fd,
+            name: stage_name,
+            armed: true,
+        };
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        // SAFETY: `parent_fd` is open and `stage_name` is a valid C string.
+        let stage_fd = cvt_fd(unsafe { libc::openat(parent_fd, stage_name.as_ptr(), flags) })
+            .map_err(io_to_config_error)?;
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: `stage_fd` is open and `st` is a valid out pointer.
+        cvt_rc(unsafe { libc::fstat(stage_fd.as_raw_fd(), &mut st) })
+            .map_err(io_to_config_error)?;
+        // SAFETY: `geteuid` has no preconditions.
+        check_stage_stat(st.st_uid, unsafe { libc::geteuid() }, u32::from(st.st_mode))?;
+        Ok((stage_fd, guard))
+    }
+
+    fn restore_staged(ctx: &StageCtx<'_>, guard: &mut StageDirGuard<'_>) -> String {
+        let target = c"target";
+        // SAFETY: `stage_fd` and `parent_fd` are open dir FDs; `target` and `name` are valid C strings.
+        let linked = unsafe {
+            libc::linkat(
+                ctx.stage_fd,
+                target.as_ptr(),
+                ctx.parent_fd,
+                ctx.name.as_ptr(),
+                0,
+            )
+        };
+        if linked == 0 && unsafe { libc::unlinkat(ctx.stage_fd, target.as_ptr(), 0) } == 0 {
+            return String::new();
+        }
+        let err = std::io::Error::last_os_error();
+        guard.armed = false;
+        format!("; it is now at {} ({err})", ctx.aside.display())
+    }
+
+    pub(super) fn real_renameat(
+        parent_fd: RawFd,
+        from: &CStr,
+        stage_fd: RawFd,
+        to: &CStr,
+    ) -> std::io::Result<()> {
+        // SAFETY: both FDs are open directory FDs and both names are valid C strings.
+        cvt_rc(unsafe { libc::renameat(parent_fd, from.as_ptr(), stage_fd, to.as_ptr()) })
+    }
+
+    fn real_unlinkat(stage_fd: RawFd, target: &CStr) -> std::io::Result<()> {
+        // SAFETY: `stage_fd` is an open directory FD and `target` is a valid C string.
+        cvt_rc(unsafe { libc::unlinkat(stage_fd, target.as_ptr(), 0) })
+    }
+
+    pub(super) fn remove_file_no_follow(
+        path: &Path,
+        read: NoFollowRead,
+    ) -> Result<(), ConfigError> {
+        remove_file_no_follow_with(path, read, real_renameat, real_unlinkat)
+    }
+
+    pub(super) fn remove_file_no_follow_with(
+        path: &Path,
+        read: NoFollowRead,
+        rename: impl FnOnce(RawFd, &CStr, RawFd, &CStr) -> std::io::Result<()>,
+        remove: impl FnOnce(RawFd, &CStr) -> std::io::Result<()>,
+    ) -> Result<(), ConfigError> {
+        let (parent_fd, real_parent, c_name) = open_parent_dir(path)?;
+        let matches = |dir_fd: RawFd, name: &CStr| {
+            fstatat_regular_id(dir_fd, name) == Some((read.identity.volume, read.identity.file))
+                && crate::file_identity_from_file(&read.open) == Some(read.identity)
+        };
+        if !matches(parent_fd.as_raw_fd(), &c_name) {
+            return Err(ConfigError::ParseError(format!(
+                "target file changed concurrently at {}; not removing it",
+                path.display()
+            )));
+        }
+        let stage_path = atomic_temp_path(&real_parent.join(path.file_name().unwrap_or_default()))?;
+        let stage_name = c_bytes(stage_path.file_name().unwrap_or_default().as_bytes())?;
+        let (stage_fd, mut guard) = open_verified_stage(parent_fd.as_raw_fd(), &stage_name)?;
+        let target = c"target";
+        rename(parent_fd.as_raw_fd(), &c_name, stage_fd.as_raw_fd(), target)
+            .map_err(io_to_config_error)?;
+        let same = matches(stage_fd.as_raw_fd(), target);
+        drop(read.open);
+        let aside = stage_path.join("target");
+        let ctx = StageCtx {
+            parent_fd: parent_fd.as_raw_fd(),
+            stage_fd: stage_fd.as_raw_fd(),
+            name: &c_name,
+            aside: &aside,
+        };
+        if same {
+            return match remove(stage_fd.as_raw_fd(), target) {
+                Ok(()) => Ok(()),
+                Err(err) => {
+                    let kept = restore_staged(&ctx, &mut guard);
+                    Err(io_to_config_error(std::io::Error::new(
+                        err.kind(),
+                        format!("failed to remove {}: {err}{kept}", path.display()),
+                    )))
+                }
+            };
+        }
+        let kept = restore_staged(&ctx, &mut guard);
+        Err(ConfigError::ParseError(format!(
+            "target file changed concurrently at {}; not removing it{kept}",
+            path.display()
+        )))
     }
 }
 

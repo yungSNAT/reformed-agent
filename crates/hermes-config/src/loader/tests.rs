@@ -1140,99 +1140,107 @@ fn remove_no_follow_removes_only_the_file_read() {
     assert_eq!(names(), 1);
     std::fs::remove_dir(&path).unwrap();
 
-    // A rename failure cleans up the empty private staging directory.
-    std::fs::write(&path, "rename-fail").unwrap();
-    let read = read_regular_file_no_follow(&path).unwrap();
-    let err = remove_file_no_follow_with(
-        &path,
-        read,
-        |_, _| {
-            Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "simulated rename failure",
-            ))
-        },
-        |p| std::fs::remove_file(p),
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(err.contains("simulated rename failure"), "{err}");
-    assert_eq!(names(), 1);
-    std::fs::remove_file(&path).unwrap();
+    #[cfg(unix)]
+    {
+        assert!(unix_remove::cvt_rc(-1).is_err());
+        assert!(unix_remove::cvt_fd(-1).is_err());
+        assert!(unix_remove::check_stage_stat(1000, 1000, 0o40700).is_ok());
+        assert!(unix_remove::check_stage_stat(1000, 1001, 0o40700).is_err());
+        assert!(unix_remove::check_stage_stat(1000, 1000, 0o40755).is_err());
 
-    // A folder swapped in between the pre-check and rename cannot be linked back,
-    // so it stays under its private staging directory and the error reports that location.
-    std::fs::write(&path, "raced").unwrap();
-    let read = read_regular_file_no_follow(&path).unwrap();
-    let err = remove_file_no_follow_with(
-        &path,
-        read,
-        |from, to| {
-            std::fs::remove_file(from)?;
-            std::fs::create_dir(from)?;
-            std::fs::rename(from, to)
-        },
-        |p| std::fs::remove_file(p),
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(err.contains("it is now at"), "{err}");
-    let stage = std::fs::read_dir(dir.path())
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap();
-    let aside = stage.path().join("target");
-    assert!(aside.is_dir());
-    assert!(err.contains(aside.to_str().unwrap()), "{err}");
-    std::fs::remove_dir_all(stage.path()).unwrap();
+        // A renameat failure cleans up the empty private staging directory.
+        std::fs::write(&path, "rename-fail").unwrap();
+        let read = read_regular_file_no_follow(&path).unwrap();
+        let err = unix_remove::remove_file_no_follow_with(
+            &path,
+            read,
+            |_, _, _, _| {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "simulated rename failure",
+                ))
+            },
+            |_, _| Ok(()),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("simulated rename failure"), "{err}");
+        assert_eq!(names(), 1);
+        std::fs::remove_file(&path).unwrap();
 
-    // If removing the staged file fails, restore it when `path` is free, or report
-    // its staged location when `path` is already occupied.
-    std::fs::write(&path, "keep-me").unwrap();
-    let read = read_regular_file_no_follow(&path).unwrap();
-    let err = remove_file_no_follow_with(
-        &path,
-        read,
-        |from, to| std::fs::rename(from, to),
-        |_| {
-            Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "simulated remove failure",
-            ))
-        },
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(err.contains("simulated remove failure"), "{err}");
-    assert!(!err.contains("it is now at"), "{err}");
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "keep-me");
-    assert_eq!(names(), 1);
+        // A folder swapped in between pre-check and renameat cannot be linked back,
+        // so it stays under its private staging directory and the error reports that location.
+        std::fs::write(&path, "raced").unwrap();
+        let read = read_regular_file_no_follow(&path).unwrap();
+        let err = unix_remove::remove_file_no_follow_with(
+            &path,
+            read,
+            |parent_fd, from, stage_fd, to| {
+                std::fs::remove_file(&path)?;
+                std::fs::create_dir(&path)?;
+                unix_remove::real_renameat(parent_fd, from, stage_fd, to)
+            },
+            |_, _| Ok(()),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("it is now at"), "{err}");
+        let stage = std::fs::read_dir(dir.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        let aside = stage.path().join("target");
+        assert!(aside.is_dir());
+        assert!(err.contains(aside.to_str().unwrap()), "{err}");
+        std::fs::remove_dir_all(stage.path()).unwrap();
 
-    let read = read_regular_file_no_follow(&path).unwrap();
-    let err = remove_file_no_follow_with(
-        &path,
-        read,
-        |from, to| std::fs::rename(from, to),
-        |_| {
-            std::fs::write(&path, "new-occupant").unwrap();
-            Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "simulated remove failure",
-            ))
-        },
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(err.contains("it is now at"), "{err}");
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "new-occupant");
-    assert_eq!(names(), 2);
-    for entry in std::fs::read_dir(dir.path()).unwrap() {
-        let entry = entry.unwrap();
-        if entry.file_type().unwrap().is_dir() {
-            std::fs::remove_dir_all(entry.path()).unwrap();
-        } else {
-            std::fs::remove_file(entry.path()).unwrap();
+        // If unlinkat fails, restore to `path` when free, or report staged location when occupied.
+        std::fs::write(&path, "keep-me").unwrap();
+        let read = read_regular_file_no_follow(&path).unwrap();
+        let err = unix_remove::remove_file_no_follow_with(
+            &path,
+            read,
+            unix_remove::real_renameat,
+            |_, _| {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "simulated remove failure",
+                ))
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("simulated remove failure"), "{err}");
+        assert!(!err.contains("it is now at"), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "keep-me");
+        assert_eq!(names(), 1);
+
+        let read = read_regular_file_no_follow(&path).unwrap();
+        let err = unix_remove::remove_file_no_follow_with(
+            &path,
+            read,
+            unix_remove::real_renameat,
+            |_, _| {
+                std::fs::write(&path, "new-occupant").unwrap();
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "simulated remove failure",
+                ))
+            },
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("it is now at"), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new-occupant");
+        assert_eq!(names(), 2);
+        for entry in std::fs::read_dir(dir.path()).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                std::fs::remove_dir_all(entry.path()).unwrap();
+            } else {
+                std::fs::remove_file(entry.path()).unwrap();
+            }
         }
     }
 

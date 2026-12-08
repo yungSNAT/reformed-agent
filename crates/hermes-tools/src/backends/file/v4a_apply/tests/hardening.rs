@@ -140,7 +140,7 @@ fn commit_touches_only_the_files_the_plan_saw() {
 
     // An Add planned on a free path never replaces a file made since.
     let fresh = tmp.path().join("fresh.txt");
-    let mut planned = read_planned(fresh.to_str().unwrap()).unwrap();
+    let mut planned = read_planned(&fresh, fresh.to_str().unwrap()).unwrap();
     planned.content = Some("ours".into());
     std::fs::write(&fresh, "theirs").unwrap();
     let err = commit(planned).expect_err("a file appeared after the plan");
@@ -150,7 +150,7 @@ fn commit_touches_only_the_files_the_plan_saw() {
     // A Delete removes only the file it read.
     let doomed = tmp.path().join("doomed.txt");
     std::fs::write(&doomed, "read").unwrap();
-    let mut planned = read_planned(doomed.to_str().unwrap()).unwrap();
+    let mut planned = read_planned(&doomed, doomed.to_str().unwrap()).unwrap();
     planned.content = None;
     let swap = tmp.path().join("swap.txt");
     std::fs::write(&swap, "swapped in").unwrap();
@@ -365,6 +365,64 @@ fn creations_run_before_overwrites_so_moved_content_is_not_lost_on_failure() {
     assert!(written.is_empty());
     assert_eq!(read(&a), "orig-a\n");
     assert_eq!(read(&b), "orig-b\n");
+
+    // Chained moves (`Delete c` + `Move b -> c` + `Move a -> b`): topological
+    // ordering must write `c` before `b` so a failure on the 2nd write (`b`)
+    // leaves `c` with `b`'s original content and `a` intact.
+    let (ca, cb, cc) = (
+        tmp.path().join("chain_a.txt"),
+        tmp.path().join("chain_b.txt"),
+        tmp.path().join("chain_c.txt"),
+    );
+    std::fs::write(&ca, "content-a\n").unwrap();
+    std::fs::write(&cb, "content-b\n").unwrap();
+    std::fs::write(&cc, "content-c\n").unwrap();
+    let body = [
+        header("Delete", &cc),
+        format!("*** Move File: {} -> {}", cb.display(), cc.display()),
+        format!("*** Move File: {} -> {}", ca.display(), cb.display()),
+    ]
+    .join("\n");
+    let (ops, parse_err) = parse_v4a_patch(&body);
+    assert!(parse_err.is_none());
+
+    let mut order = Vec::new();
+    let mut written = Vec::new();
+    let err = apply_planned_with_commit(&ops, &mut written, |file| {
+        order.push(file.path.clone());
+        if order.len() == 2 {
+            return Err("simulated second chain write failure".into());
+        }
+        commit(file)
+    })
+    .expect_err("second chain write fails")
+    .to_string();
+    assert!(err.contains("Apply phase failed"), "{err}");
+    assert_eq!(order, vec![cc.to_str().unwrap(), cb.to_str().unwrap()]);
+    assert_eq!(read(&cc), "content-b\n");
+    assert_eq!(read(&cb), "content-b\n");
+    assert_eq!(read(&ca), "content-a\n");
+
+    // Cyclic move swap (`Move a -> tmp` + `Move b -> a` + `Move tmp -> b`) is
+    // rejected before any mutation.
+    let (sa, sb, stmp) = (
+        tmp.path().join("swap_a.txt"),
+        tmp.path().join("swap_b.txt"),
+        tmp.path().join("swap_tmp.txt"),
+    );
+    std::fs::write(&sa, "swap-a\n").unwrap();
+    std::fs::write(&sb, "swap-b\n").unwrap();
+    let err = v4a(&[
+        &format!("*** Move File: {} -> {}", sa.display(), stmp.display()),
+        &format!("*** Move File: {} -> {}", sb.display(), sa.display()),
+        &format!("*** Move File: {} -> {}", stmp.display(), sb.display()),
+    ])
+    .expect_err("cyclic move swap must be rejected")
+    .to_string();
+    assert!(err.contains("cyclic move dependency"), "{err}");
+    assert_eq!(read(&sa), "swap-a\n");
+    assert_eq!(read(&sb), "swap-b\n");
+    assert!(!stmp.exists());
 }
 
 #[test]
