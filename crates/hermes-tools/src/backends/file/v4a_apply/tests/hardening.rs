@@ -207,329 +207,84 @@ fn two_cases_of_one_file_refuse_the_patch() {
     assert_eq!(read(&file), "x\nz\n");
 }
 
-#[test]
-fn a_failure_part_way_names_and_tracks_what_it_changed() {
-    struct FailSecond;
-    #[async_trait::async_trait]
-    impl PatchBackend for FailSecond {
-        async fn patch_file(
-            &self,
-            _path: &str,
-            _old: &str,
-            _new: &str,
-            _all: bool,
-        ) -> Result<String, ToolError> {
-            Ok(String::new())
-        }
-
-        async fn apply_v4a(
-            &self,
-            operations: &[PatchOperation],
-            written: &mut Vec<String>,
-        ) -> Result<String, ToolError> {
-            let mut count = 0usize;
-            apply_planned_with_commit(operations, written, |file| {
-                count += 1;
-                if count == 2 {
-                    return Err("simulated second commit failure".into());
-                }
-                commit(file)
-            })
-        }
+struct FailSecond;
+#[async_trait::async_trait]
+impl PatchBackend for FailSecond {
+    async fn patch_file(
+        &self,
+        _path: &str,
+        _old: &str,
+        _new: &str,
+        _all: bool,
+    ) -> Result<String, ToolError> {
+        Ok(String::new())
     }
 
+    async fn apply_v4a(
+        &self,
+        operations: &[PatchOperation],
+        written: &mut Vec<String>,
+    ) -> Result<String, ToolError> {
+        let mut count = 0usize;
+        apply_planned_with_commit(operations, written, |file| {
+            count += 1;
+            if count == 2 {
+                return Err("simulated second commit failure".into());
+            }
+            commit(file)
+        })
+    }
+}
+
+#[test]
+fn a_failure_part_way_names_and_tracks_what_it_changed() {
     let tmp = tempfile::tempdir().unwrap();
     let (first, second) = (tmp.path().join("a.txt"), tmp.path().join("b.txt"));
     std::fs::write(&first, "first\n").unwrap();
-    let mut session = json!({});
-    session[SESSION_PARAM] = Value::from("v4a-part-way");
-    session[CALL_PARAM] = Value::from("v4a-part-way-read");
+    std::fs::write(&second, "old\n").unwrap();
+    let session = json!({ SESSION_PARAM: "v4a-part-way", CALL_PARAM: "v4a-part-way-read" });
     let rt = rt();
     assert_eq!(
         rt.block_on(FailSecond.patch_file("", "", "", false))
             .unwrap(),
         ""
     );
-    crate::test_env::with_env(
-        &[("HERMES_WRITE_SAFE_ROOT", None), ("TERMINAL_BACKEND", None)],
-        || {
-            let tracked = rt
-                .block_on(crate::file_state::tracked_file(first.to_str().unwrap()))
-                .unwrap();
-            rt.block_on(crate::file_state::note_read(
-                &session, &tracked, None, None, "first\n",
-            ));
-            crate::file_state::delivered("read_file", &session, true, "first\n", false);
-
-            let body = [
-                header("Update", &first),
-                "-first".into(),
-                "+second".into(),
-                header("Update", &second),
-                "-old".into(),
-                "+new".into(),
-            ]
-            .join("\n");
-            std::fs::write(&second, "old\n").unwrap();
-            let mut params = session.clone();
-            params["patch"] = Value::from(body);
-            let handler = PatchHandler::new(Arc::new(FailSecond));
-            let err = rt
-                .block_on(handler.execute(params))
-                .expect_err("the second write fails")
-                .to_string();
-
-            assert!(err.contains("Apply phase failed"), "{err}");
-            let changed = [first.to_str().unwrap()];
-            assert!(
-                err.contains(&format!("Already changed: {changed:?}")),
-                "{err}"
-            );
-            assert_eq!(read(&first), "second\n");
-            assert_eq!(read(&second), "old\n");
-            let warning = rt.block_on(crate::file_state::patch_warning(
-                &session, "a.txt", &tracked,
-            ));
-            assert_eq!(warning, None, "the session's own write is tracked");
-        },
-    );
-}
-
-#[test]
-fn creations_run_before_overwrites_so_moved_content_is_not_lost_on_failure() {
-    let tmp = tempfile::tempdir().unwrap();
-    // `a.txt` sorts before `z.txt` in BTreeMap, so path order would overwrite
-    // `a.txt` before creating `z.txt`.
-    let (src, dst) = (tmp.path().join("a.txt"), tmp.path().join("z.txt"));
-    std::fs::write(&src, "original\n").unwrap();
-    let body = [
-        format!("*** Move File: {} -> {}", src.display(), dst.display()),
-        header("Add", &src),
-        "+replacement".into(),
-    ]
-    .join("\n");
-    let (ops, parse_err) = parse_v4a_patch(&body);
-    assert!(parse_err.is_none());
-
-    let mut order = Vec::new();
-    let mut written = Vec::new();
-    let err = apply_planned_with_commit(&ops, &mut written, |file| {
-        order.push(file.path.clone());
-        Err("simulated destination failure".into())
-    })
-    .expect_err("destination create fails")
-    .to_string();
-
-    assert!(err.contains("Apply phase failed"), "{err}");
-    assert_eq!(order, vec![dst.to_str().unwrap()]);
-    assert!(written.is_empty());
-    assert_eq!(read(&src), "original\n");
-    assert!(!dst.exists());
-
-    // Happy path: both succeed and carry the expected contents.
-    v4a(&[
-        &format!("*** Move File: {} -> {}", src.display(), dst.display()),
-        &header("Add", &src),
-        "+replacement",
-    ])
-    .expect("move then add succeeds");
-    assert_eq!(read(&dst), "original\n");
-    assert_eq!(read(&src), "replacement");
-
-    // Delete `b.txt`, Move `a.txt` -> `b.txt`, Add replacement at `a.txt`:
-    // both final writes are overwrites, so `b.txt` (move destination) must run
-    // before `a.txt` so original `a.txt` is not lost if `b.txt` fails.
-    let (a, b) = (tmp.path().join("aa.txt"), tmp.path().join("bb.txt"));
-    std::fs::write(&a, "orig-a\n").unwrap();
-    std::fs::write(&b, "orig-b\n").unwrap();
-    let body = [
-        header("Delete", &b),
-        format!("*** Move File: {} -> {}", a.display(), b.display()),
-        header("Add", &a),
-        "+new-a".into(),
-    ]
-    .join("\n");
-    let (ops, parse_err) = parse_v4a_patch(&body);
-    assert!(parse_err.is_none());
-
-    let mut order = Vec::new();
-    let mut written = Vec::new();
-    let err = apply_planned_with_commit(&ops, &mut written, |file| {
-        order.push(file.path.clone());
-        Err("simulated move-overwrite failure".into())
-    })
-    .expect_err("move destination overwrite fails")
-    .to_string();
-    assert!(err.contains("Apply phase failed"), "{err}");
-    assert_eq!(order, vec![b.to_str().unwrap()]);
-    assert!(written.is_empty());
-    assert_eq!(read(&a), "orig-a\n");
-    assert_eq!(read(&b), "orig-b\n");
-
-    // Chained moves (`Delete c` + `Move b -> c` + `Move a -> b`): topological
-    // ordering must write `c` before `b` so a failure on the 2nd write (`b`)
-    // leaves `c` with `b`'s original content and `a` intact.
-    let (ca, cb, cc) = (
-        tmp.path().join("chain_a.txt"),
-        tmp.path().join("chain_b.txt"),
-        tmp.path().join("chain_c.txt"),
-    );
-    std::fs::write(&ca, "content-a\n").unwrap();
-    std::fs::write(&cb, "content-b\n").unwrap();
-    std::fs::write(&cc, "content-c\n").unwrap();
-    let body = [
-        header("Delete", &cc),
-        format!("*** Move File: {} -> {}", cb.display(), cc.display()),
-        format!("*** Move File: {} -> {}", ca.display(), cb.display()),
-    ]
-    .join("\n");
-    let (ops, parse_err) = parse_v4a_patch(&body);
-    assert!(parse_err.is_none());
-
-    let mut order = Vec::new();
-    let mut written = Vec::new();
-    let err = apply_planned_with_commit(&ops, &mut written, |file| {
-        order.push(file.path.clone());
-        if order.len() == 2 {
-            return Err("simulated second chain write failure".into());
-        }
-        commit(file)
-    })
-    .expect_err("second chain write fails")
-    .to_string();
-    assert!(err.contains("Apply phase failed"), "{err}");
-    assert_eq!(order, vec![cc.to_str().unwrap(), cb.to_str().unwrap()]);
-    assert_eq!(read(&cc), "content-b\n");
-    assert_eq!(read(&cb), "content-b\n");
-    assert_eq!(read(&ca), "content-a\n");
-
-    // Cyclic move swap (`Move a -> tmp` + `Move b -> a` + `Move tmp -> b`) is
-    // rejected before any mutation.
-    let (sa, sb, stmp) = (
-        tmp.path().join("swap_a.txt"),
-        tmp.path().join("swap_b.txt"),
-        tmp.path().join("swap_tmp.txt"),
-    );
-    std::fs::write(&sa, "swap-a\n").unwrap();
-    std::fs::write(&sb, "swap-b\n").unwrap();
-    let err = v4a(&[
-        &format!("*** Move File: {} -> {}", sa.display(), stmp.display()),
-        &format!("*** Move File: {} -> {}", sb.display(), sa.display()),
-        &format!("*** Move File: {} -> {}", stmp.display(), sb.display()),
-    ])
-    .expect_err("cyclic move swap must be rejected")
-    .to_string();
-    assert!(err.contains("cyclic move dependency"), "{err}");
-    assert_eq!(read(&sa), "swap-a\n");
-    assert_eq!(read(&sb), "swap-b\n");
-    assert!(!stmp.exists());
-}
-
-#[test]
-fn aborting_apply_local_keeps_file_locks_held_until_blocking_commit_finishes() {
-    let tmp = tempfile::tempdir().unwrap();
-    let file = tmp.path().join("locked.txt");
-    std::fs::write(&file, "before\n").unwrap();
-    let body = [header("Update", &file), "-before".into(), "+after".into()].join("\n");
-    let (ops, parse_err) = parse_v4a_patch(&body);
-    assert!(parse_err.is_none());
-
-    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
-    let (release_tx, release_rx) = std::sync::mpsc::channel();
-
-    crate::test_env::with_env(&[("HERMES_WRITE_SAFE_ROOT", None)], || {
-        rt().block_on(async {
-            let handle = tokio::spawn(async move {
-                let mut written = Vec::new();
-                let _ = apply_local_with(&ops, &mut written, move |planned| {
-                    entered_tx.send(()).unwrap();
-                    release_rx.recv().unwrap();
-                    commit(planned)
-                })
-                .await;
-            });
-
-            entered_rx.recv().unwrap();
-            handle.abort();
-            assert!(handle.await.unwrap_err().is_cancelled());
-
-            let lock = file_edit_lock(&file).await;
-            assert!(
-                lock.try_lock().is_err(),
-                "file lock must remain held while spawn_blocking is still mutating"
-            );
-
-            release_tx.send(()).unwrap();
-            let _guard = lock.lock().await;
-            assert_eq!(read(&file), "after\n");
-        });
+    let env = [("HERMES_WRITE_SAFE_ROOT", None), ("TERMINAL_BACKEND", None)];
+    crate::test_env::with_env(&env, || {
+        let tracked = rt
+            .block_on(crate::file_state::tracked_file(first.to_str().unwrap()))
+            .unwrap();
+        rt.block_on(crate::file_state::note_read(
+            &session, &tracked, None, None, "first\n",
+        ));
+        crate::file_state::delivered("read_file", &session, true, "first\n", false);
+        let body = format!(
+            "{}\n-first\n+second\n{}\n-old\n+new",
+            header("Update", &first),
+            header("Update", &second)
+        );
+        let mut params = session.clone();
+        params["patch"] = Value::from(body);
+        let handler = PatchHandler::new(Arc::new(FailSecond));
+        let err = rt
+            .block_on(handler.execute(params))
+            .expect_err("the second write fails")
+            .to_string();
+        assert!(err.contains("Apply phase failed"), "{err}");
+        let changed = [first.to_str().unwrap()];
+        assert!(
+            err.contains(&format!("Already changed: {changed:?}")),
+            "{err}"
+        );
+        assert_eq!(
+            (read(&first), read(&second)),
+            ("second\n".into(), "old\n".into())
+        );
+        let warning = rt.block_on(crate::file_state::patch_warning(
+            &session, "a.txt", &tracked,
+        ));
+        assert_eq!(warning, None, "the session's own write is tracked");
     });
-}
-
-#[test]
-fn plan_rejects_ancestor_collisions_and_trailing_separators() {
-    let tmp = tempfile::tempdir().unwrap();
-    let first = tmp.path().join("a.txt");
-    let blocker = tmp.path().join("b");
-    std::fs::write(&first, "first\n").unwrap();
-
-    // In-patch file-vs-directory collision (`Add b` + `Add b/new.txt`) fails in validation.
-    let err = v4a(&[
-        &header("Update", &first),
-        "-first",
-        "+second",
-        &header("Add", &blocker),
-        "+blocker",
-        &header("Add", &blocker.join("new.txt")),
-        "+x",
-    ])
-    .expect_err("ancestor collision must fail validation")
-    .to_string();
-    assert!(err.contains("Patch validation failed"), "{err}");
-    assert!(err.contains("collides with file"), "{err}");
-    assert_eq!(read(&first), "first\n");
-    assert!(!blocker.exists());
-
-    // Existing file on disk as an ancestor (`b` is a file, `Add b/new.txt`) fails in validation.
-    std::fs::write(&blocker, "existing\n").unwrap();
-    let err = v4a(&[&header("Add", &blocker.join("new.txt")), "+x"])
-        .expect_err("non-directory ancestor must fail validation")
-        .to_string();
-    assert!(err.contains("Patch validation failed"), "{err}");
-    assert!(err.contains("is not a directory"), "{err}");
-
-    // Delete `b` + Add `b/new.txt` is also refused in validation because `b` is a file on disk.
-    let err = v4a(&[
-        &header("Delete", &blocker),
-        &header("Add", &blocker.join("new.txt")),
-        "+x",
-    ])
-    .expect_err("delete+create ancestor collision must fail validation")
-    .to_string();
-    assert!(err.contains("Patch validation failed"), "{err}");
-    assert!(err.contains("is not a directory"), "{err}");
-    assert_eq!(read(&blocker), "existing\n");
-
-    // Trailing directory separators and dot-directory paths are refused in both `guarded_path` and `load`.
-    for dir_path in [
-        format!("{}/", tmp.path().join("dir").display()),
-        format!("{}\\", tmp.path().join("dir").display()),
-        format!("{}/.", tmp.path().join("dir").display()),
-        format!("{}\\.", tmp.path().join("dir").display()),
-        ".".to_string(),
-    ] {
-        let err = v4a(&[&format!("*** Add File: {dir_path}"), "+x"])
-            .expect_err("directory-like path must be refused")
-            .to_string();
-        assert!(err.contains("names a directory"), "{err}");
-
-        let (ops, parse_err) = parse_v4a_patch(&format!("*** Add File: {dir_path}\n+x"));
-        assert!(parse_err.is_none());
-        let err = apply_planned(&ops, &mut Vec::new())
-            .expect_err("direct apply_planned refuses directory-like path")
-            .to_string();
-        assert!(err.contains("names a directory"), "{err}");
-    }
 }
 
 #[test]

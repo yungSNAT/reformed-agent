@@ -3,6 +3,7 @@ use crate::tools::file::PatchHandler;
 use hermes_core::ToolHandler;
 
 mod hardening;
+mod hardening_moves;
 
 fn run(params: Value) -> Result<String, ToolError> {
     let handler = PatchHandler::new(Arc::new(LocalPatchBackend::new()));
