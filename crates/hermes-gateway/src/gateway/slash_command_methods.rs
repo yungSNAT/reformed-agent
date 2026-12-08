@@ -181,7 +181,8 @@ impl Gateway {
     ) -> &'static str {
         use hermes_core::authority::{
             ActionKind, ApprovalPolicy, AuthorityDecision, DecisionOutcome, DecisionReason,
-            ExecutionAttendance, ExecutionAuthority, ExecutionOrigin, NetworkPolicy, PolicyRule,
+            ExecutionAttendance, ExecutionAuthority, ExecutionOrigin, NetworkPolicy,
+            PolicyRevision, PolicyRule, PrincipalId, PrincipalKind, ProfileId, RequestId,
             TargetDescriptor,
         };
 
@@ -192,8 +193,11 @@ impl Gateway {
         let is_private = Self::yolo_session_is_private(incoming);
         let authority = ExecutionAuthority::new(
             ExecutionOrigin::Gateway,
-            format!("{}:{}", incoming.platform, incoming.user_id),
-            "default",
+            PrincipalId::opaque(
+                PrincipalKind::Gateway,
+                &format!("{}:{}", incoming.platform, incoming.user_id),
+            ),
+            ProfileId::default_profile(),
             attendance,
             if enable {
                 ApprovalPolicy::Strict
@@ -202,17 +206,17 @@ impl Gateway {
             },
             NetworkPolicy::Restricted,
         );
-        let request_id = format!("yolo:{session_key}");
+        let request_id = RequestId::opaque("yolo", session_key);
 
         if enable && attendance == ExecutionAttendance::Unattended {
             let decision = AuthorityDecision::from_authority(
                 &authority,
-                &request_id,
+                request_id.clone(),
                 ActionKind::YoloToggle,
                 TargetDescriptor::YoloEnable,
                 DecisionOutcome::Denied,
                 PolicyRule::YoloUnattendedRefused,
-                "v1",
+                PolicyRevision::V1,
                 DecisionReason::UnattendedOriginRefused,
             );
             let _ = self.record_authority_decision(&decision).await;
@@ -221,12 +225,12 @@ impl Gateway {
         if enable && !self.is_gateway_admin(incoming).await {
             let decision = AuthorityDecision::from_authority(
                 &authority,
-                &request_id,
+                request_id.clone(),
                 ActionKind::YoloToggle,
                 TargetDescriptor::YoloEnable,
                 DecisionOutcome::Denied,
                 PolicyRule::YoloAdminRequired,
-                "v1",
+                PolicyRevision::V1,
                 DecisionReason::AdminPrivilegesRequired,
             );
             let _ = self.record_authority_decision(&decision).await;
@@ -235,12 +239,12 @@ impl Gateway {
         if enable && !is_private {
             let decision = AuthorityDecision::from_authority(
                 &authority,
-                &request_id,
+                request_id.clone(),
                 ActionKind::YoloToggle,
                 TargetDescriptor::YoloEnable,
                 DecisionOutcome::Denied,
                 PolicyRule::YoloPrivateDmRequired,
-                "v1",
+                PolicyRevision::V1,
                 DecisionReason::SharedChatRefused,
             );
             let _ = self.record_authority_decision(&decision).await;
@@ -249,12 +253,12 @@ impl Gateway {
         if enable {
             let decision = AuthorityDecision::from_authority(
                 &authority,
-                &request_id,
+                request_id,
                 ActionKind::YoloToggle,
                 TargetDescriptor::YoloEnable,
                 DecisionOutcome::Approved,
                 PolicyRule::YoloAdminPrivateDm,
-                "v1",
+                PolicyRevision::V1,
                 DecisionReason::AdminEnabledYolo,
             );
             if self.record_authority_decision(&decision).await.is_err() {
@@ -263,12 +267,12 @@ impl Gateway {
         } else {
             let decision = AuthorityDecision::from_authority(
                 &authority,
-                &request_id,
+                request_id,
                 ActionKind::YoloToggle,
                 TargetDescriptor::YoloDisable,
                 DecisionOutcome::Approved,
                 PolicyRule::YoloDisableAlwaysAllowed,
-                "v1",
+                PolicyRevision::V1,
                 DecisionReason::SessionYoloDisabled,
             );
             let _ = self.record_authority_decision(&decision).await;

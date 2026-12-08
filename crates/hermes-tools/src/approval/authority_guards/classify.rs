@@ -1,5 +1,6 @@
-use super::{normalize_exe, tokenize_segment};
 use hermes_core::authority::TargetDescriptor;
+
+use super::normalize_exe;
 
 fn git_subcommand(tokens: &[String]) -> Option<String> {
     let mut i = 1;
@@ -260,18 +261,12 @@ pub(super) fn classify_windows_floor_tokens(
     None
 }
 
-pub(super) fn detect_fetch_then_run_in_script(
-    script: &str,
+/// Classifies parsed pipeline stages (never raw string splitting) for fetch-then-run patterns.
+pub(super) fn classify_pipeline_fetch_then_run(
+    pipeline: &[Vec<String>],
 ) -> Option<(TargetDescriptor, &'static str)> {
-    let parts: Vec<&str> = script.split('|').collect();
-    for pair in parts.windows(2) {
-        let Ok(left_tokens) = tokenize_segment(pair[0]) else {
-            continue;
-        };
-        let Ok(right_tokens) = tokenize_segment(pair[1]) else {
-            continue;
-        };
-        let (Some(l0), Some(r0)) = (left_tokens.first(), right_tokens.first()) else {
+    for pair in pipeline.windows(2) {
+        let (Some(l0), Some(r0)) = (pair[0].first(), pair[1].first()) else {
             continue;
         };
         let lexe = normalize_exe(l0);

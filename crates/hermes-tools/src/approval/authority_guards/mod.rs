@@ -1,9 +1,15 @@
-//! Normalized command classification for unattended ship-code guards and the
+//! Token-preserving command-tree classification for unattended ship-code guards and the
 //! Windows dangerous-command approval floor (V1-1B).
+
+mod classify;
 
 use hermes_core::authority::{
     ActionKind, AuthorityDecision, AuthorityDecisionSink, DecisionOutcome, DecisionReason,
-    ExecutionAuthority, PolicyRule, TargetDescriptor,
+    ExecutionAuthority, PolicyRevision, PolicyRule, RequestId, TargetDescriptor,
+};
+
+use classify::{
+    classify_pipeline_fetch_then_run, classify_ship_code_tokens, classify_windows_floor_tokens,
 };
 
 use super::CommandGuardResult;
@@ -32,71 +38,161 @@ fn is_env_assignment(tok: &str) -> bool {
     !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-fn split_segments(command: &str) -> Result<Vec<String>, &'static str> {
-    let mut segments = Vec::new();
-    let mut cur = String::new();
+/// Strips POSIX heredoc bodies (`<<EOF` / `<<'EOF'` / `<<-EOF`) so literal document text
+/// inside a heredoc is never misparsed as shell pipelines or unclosed quotes.
+fn strip_heredoc_bodies(script: &str) -> String {
+    let mut out = String::with_capacity(script.len());
+    let mut pending_delims: Vec<(String, bool)> = Vec::new();
+    for line in script.split_inclusive('\n') {
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if let Some((delim, strip_tabs)) = pending_delims.first() {
+            let candidate = if *strip_tabs {
+                trimmed.trim_start_matches('\t')
+            } else {
+                trimmed
+            };
+            if candidate == delim {
+                pending_delims.remove(0);
+            }
+            continue;
+        }
+        out.push_str(line);
+        let bytes = trimmed.as_bytes();
+        let mut i = 0;
+        let mut quote: Option<u8> = None;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if let Some(q) = quote {
+                if b == q {
+                    quote = None;
+                }
+                i += 1;
+                continue;
+            }
+            if b == b'\'' || b == b'"' {
+                quote = Some(b);
+                i += 1;
+                continue;
+            }
+            if b == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
+                break;
+            }
+            if b == b'<'
+                && i + 1 < bytes.len()
+                && bytes[i + 1] == b'<'
+                && bytes.get(i + 2) != Some(&b'<')
+            {
+                i += 2;
+                let strip_tabs = if bytes.get(i) == Some(&b'-') {
+                    i += 1;
+                    true
+                } else {
+                    false
+                };
+                while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                let start = i;
+                while i < bytes.len()
+                    && !bytes[i].is_ascii_whitespace()
+                    && !matches!(bytes[i], b';' | b'|' | b'&' | b')')
+                {
+                    i += 1;
+                }
+                let raw = trimmed[start..i].trim_matches(|c| c == '\'' || c == '"' || c == '\\');
+                if !raw.is_empty() {
+                    pending_delims.push((raw.to_string(), strip_tabs));
+                }
+                continue;
+            }
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Splits a script into statements (`;`, `\n`, `&&`, `||`), each statement into pipeline
+/// stages (`|`), and each stage into quote-stripped tokens preserving argument boundaries.
+fn parse_script_pipelines(script: &str) -> Result<Vec<Vec<Vec<String>>>, &'static str> {
+    let cleaned = strip_heredoc_bodies(script);
+    let mut statements: Vec<Vec<Vec<String>>> = Vec::new();
+    let mut current_pipeline: Vec<Vec<String>> = Vec::new();
+    let mut current_stage: Vec<String> = Vec::new();
+    let mut cur_tok = String::new();
+    let mut in_token = false;
     let mut quote: Option<char> = None;
-    let mut chars = command.chars().peekable();
+    let mut chars = cleaned.chars().peekable();
+
+    let flush_tok = |cur_tok: &mut String, in_token: &mut bool, stage: &mut Vec<String>| {
+        if *in_token {
+            stage.push(std::mem::take(cur_tok));
+            *in_token = false;
+        }
+    };
+    let flush_stage = |stage: &mut Vec<String>, pipeline: &mut Vec<Vec<String>>| {
+        if !stage.is_empty() {
+            pipeline.push(std::mem::take(stage));
+        }
+    };
+    let flush_pipeline = |pipeline: &mut Vec<Vec<String>>, stmts: &mut Vec<Vec<Vec<String>>>| {
+        if !pipeline.is_empty() {
+            stmts.push(std::mem::take(pipeline));
+        }
+    };
+
     while let Some(c) = chars.next() {
         match quote {
             Some(q) if c == q => {
                 quote = None;
-                cur.push(c);
+                in_token = true;
             }
-            Some(_) => cur.push(c),
+            Some(_) => {
+                cur_tok.push(c);
+                in_token = true;
+            }
             None if c == '\'' || c == '"' => {
                 quote = Some(c);
-                cur.push(c);
+                in_token = true;
             }
-            None if matches!(c, ';' | '\n' | '\r' | '|' | '&') => {
-                if !cur.trim().is_empty() {
-                    segments.push(cur.trim().to_string());
+            None if c == '\\' && matches!(chars.peek(), Some('\n' | '\r')) => {
+                // Line continuation: skip newline so `curl x \\\n| sh` stays one pipeline.
+                if chars.next() == Some('\r') && chars.peek() == Some(&'\n') {
+                    chars.next();
                 }
-                cur.clear();
+            }
+            None if c == '|' && chars.peek() != Some(&'|') => {
+                flush_tok(&mut cur_tok, &mut in_token, &mut current_stage);
+                flush_stage(&mut current_stage, &mut current_pipeline);
+            }
+            None if matches!(c, ';' | '\n' | '\r' | '&' | '|') => {
+                flush_tok(&mut cur_tok, &mut in_token, &mut current_stage);
+                flush_stage(&mut current_stage, &mut current_pipeline);
+                flush_pipeline(&mut current_pipeline, &mut statements);
                 if (c == '|' || c == '&') && chars.peek() == Some(&c) {
                     chars.next();
                 }
             }
-            None => cur.push(c),
+            None if c.is_whitespace() => {
+                flush_tok(&mut cur_tok, &mut in_token, &mut current_stage);
+            }
+            None => {
+                cur_tok.push(c);
+                in_token = true;
+            }
         }
     }
     if quote.is_some() {
         return Err("unclosed quote in command");
     }
-    if !cur.trim().is_empty() {
-        segments.push(cur.trim().to_string());
-    }
-    Ok(segments)
+    flush_tok(&mut cur_tok, &mut in_token, &mut current_stage);
+    flush_stage(&mut current_stage, &mut current_pipeline);
+    flush_pipeline(&mut current_pipeline, &mut statements);
+    Ok(statements)
 }
 
-pub(super) fn tokenize_segment(segment: &str) -> Result<Vec<String>, &'static str> {
-    let mut tokens = Vec::new();
-    let mut cur = String::new();
-    let mut quote: Option<char> = None;
-    for c in segment.chars() {
-        match quote {
-            Some(q) if c == q => quote = None,
-            Some(_) => cur.push(c),
-            None if c == '\'' || c == '"' => quote = Some(c),
-            None if c.is_whitespace() => {
-                if !cur.is_empty() {
-                    tokens.push(std::mem::take(&mut cur));
-                }
-            }
-            None => cur.push(c),
-        }
-    }
-    if quote.is_some() {
-        return Err("unclosed quote in segment");
-    }
-    if !cur.is_empty() {
-        tokens.push(cur);
-    }
-    Ok(tokens)
-}
-
-/// Skips wrapper flags/options (like `sudo -u root -E` or `env -i FOO=1`) to reach the wrapped command.
-fn strip_wrapper_prefix(exe: &str, tokens: &[String]) -> Option<String> {
+/// Strips recognized wrapper options while preserving exact token slice boundaries.
+/// Returns `Err(())` on unrecognized wrapper flags or missing wrapped command (fail-closed).
+fn strip_wrapper_prefix<'a>(exe: &str, tokens: &'a [String]) -> Result<&'a [String], ()> {
     let mut i = 1;
     while i < tokens.len() {
         let tok = tokens[i].as_str();
@@ -108,31 +204,139 @@ fn strip_wrapper_prefix(exe: &str, tokens: &[String]) -> Option<String> {
             i += 1;
             continue;
         }
-        if exe == "sudo" && matches!(tok, "-u" | "-g" | "-C" | "-h" | "-p" | "-r" | "-t" | "-T") {
-            i += 2;
-            continue;
+        if exe == "sudo" {
+            if matches!(tok, "-u" | "-g" | "-C" | "-h" | "-p" | "-r" | "-t" | "-T") {
+                if i + 1 >= tokens.len() {
+                    return Err(());
+                }
+                i += 2;
+                continue;
+            }
+            if matches!(
+                tok,
+                "-E" | "-n" | "-H" | "-S" | "-k" | "-A" | "-b" | "-s" | "-i"
+            ) {
+                i += 1;
+                continue;
+            }
+            if tok.starts_with('-') {
+                return Err(());
+            }
+            break;
         }
-        if exe == "env" && matches!(tok, "-u" | "-C" | "-S" | "--unset" | "--chdir") {
-            i += 2;
-            continue;
+        if exe == "env" {
+            if matches!(tok, "-u" | "-C" | "--unset" | "--chdir") {
+                if i + 1 >= tokens.len() {
+                    return Err(());
+                }
+                i += 2;
+                continue;
+            }
+            if matches!(tok, "-i" | "-" | "--ignore-environment" | "-0" | "--null") {
+                i += 1;
+                continue;
+            }
+            if tok.starts_with('-') {
+                return Err(());
+            }
+            break;
         }
-        if tok.starts_with('-') {
-            i += 1;
-            continue;
+        if matches!(exe, "nohup" | "time" | "command") {
+            if exe == "command" && matches!(tok, "-v" | "-V") {
+                return Ok(&[]);
+            }
+            if exe == "command" && matches!(tok, "-p") {
+                i += 1;
+                continue;
+            }
+            if tok.starts_with('-') {
+                return Err(());
+            }
+            break;
         }
         break;
     }
     if i < tokens.len() {
-        Some(tokens[i..].join(" "))
+        Ok(&tokens[i..])
     } else {
-        None
+        Err(())
     }
 }
 
 struct ParsedCommandTree {
     invocations: Vec<Vec<String>>,
-    raw_scripts: Vec<String>,
+    pipelines: Vec<Vec<Vec<String>>>,
     uncertain: bool,
+}
+
+fn process_tokens(tokens: &[String], depth: usize, tree: &mut ParsedCommandTree) {
+    if depth > MAX_WRAPPER_DEPTH {
+        tree.uncertain = true;
+        return;
+    }
+    let mut start = 0;
+    while start < tokens.len() && is_env_assignment(&tokens[start]) {
+        start += 1;
+    }
+    let slice = &tokens[start..];
+    if slice.is_empty() {
+        return;
+    }
+    tree.invocations.push(slice.to_vec());
+    let exe = normalize_exe(&slice[0]);
+
+    if matches!(exe.as_str(), "env" | "sudo" | "nohup" | "time" | "command") {
+        match strip_wrapper_prefix(&exe, slice) {
+            Ok(inner_tokens) => process_tokens(inner_tokens, depth + 1, tree),
+            Err(()) => tree.uncertain = true,
+        }
+    } else if matches!(exe.as_str(), "sh" | "bash" | "zsh" | "dash" | "ash") {
+        if let Some(pos) = slice.iter().position(|t| {
+            t == "-c"
+                || t == "-lc"
+                || t == "-ec"
+                || (t.starts_with('-') && !t.starts_with("--") && t.contains('c'))
+        }) {
+            if let Some(inner) = slice.get(pos + 1) {
+                collect_command_tree(inner, depth + 1, tree);
+            } else {
+                tree.uncertain = true;
+            }
+        }
+    } else if exe == "cmd" {
+        if let Some(pos) = slice
+            .iter()
+            .position(|t| t.eq_ignore_ascii_case("/c") || t.eq_ignore_ascii_case("/k"))
+        {
+            if pos + 1 == slice.len() {
+                tree.uncertain = true;
+            } else if pos + 2 == slice.len() {
+                collect_command_tree(&slice[pos + 1], depth + 1, tree);
+            } else {
+                process_tokens(&slice[pos + 1..], depth + 1, tree);
+            }
+        } else if slice.len() > 1 {
+            tree.uncertain = true;
+        }
+    } else if matches!(exe.as_str(), "powershell" | "pwsh") {
+        if let Some(pos) = slice.iter().position(|t| {
+            let l = t.to_ascii_lowercase();
+            matches!(l.as_str(), "-c" | "-command" | "/c" | "/command")
+        }) {
+            if pos + 1 == slice.len() {
+                tree.uncertain = true;
+            } else if pos + 2 == slice.len() {
+                collect_command_tree(&slice[pos + 1], depth + 1, tree);
+            } else {
+                process_tokens(&slice[pos + 1..], depth + 1, tree);
+            }
+        } else if slice.iter().skip(1).any(|t| {
+            let l = t.to_ascii_lowercase();
+            matches!(l.as_str(), "-f" | "-file" | "/f" | "/file")
+        }) {
+            tree.uncertain = true;
+        }
+    }
 }
 
 fn collect_command_tree(command: &str, depth: usize, tree: &mut ParsedCommandTree) {
@@ -140,74 +344,26 @@ fn collect_command_tree(command: &str, depth: usize, tree: &mut ParsedCommandTre
         tree.uncertain = true;
         return;
     }
-    tree.raw_scripts.push(command.to_string());
-    let Ok(segments) = split_segments(command) else {
+    let Ok(statements) = parse_script_pipelines(command) else {
         tree.uncertain = true;
         return;
     };
-    for seg in segments {
-        let Ok(mut tokens) = tokenize_segment(&seg) else {
-            tree.uncertain = true;
-            return;
-        };
-        while tokens.first().is_some_and(|t| is_env_assignment(t)) {
-            tokens.remove(0);
+    for pipeline in statements {
+        if pipeline.len() >= 2 {
+            tree.pipelines.push(pipeline.clone());
         }
-        if tokens.is_empty() {
-            continue;
+        for stage in pipeline {
+            process_tokens(&stage, depth, tree);
         }
-        let exe = normalize_exe(&tokens[0]);
-        if matches!(exe.as_str(), "env" | "sudo" | "nohup" | "time" | "command") {
-            if let Some(rest) = strip_wrapper_prefix(&exe, &tokens) {
-                collect_command_tree(&rest, depth + 1, tree);
-            }
-        } else if matches!(exe.as_str(), "sh" | "bash" | "zsh" | "dash" | "ash") {
-            if let Some(pos) = tokens.iter().position(|t| {
-                t == "-c"
-                    || t == "-lc"
-                    || t == "-ec"
-                    || (t.starts_with('-') && !t.starts_with("--") && t.contains('c'))
-            }) {
-                if let Some(inner) = tokens.get(pos + 1) {
-                    collect_command_tree(inner, depth + 1, tree);
-                }
-            }
-        } else if exe == "cmd" {
-            if let Some(pos) = tokens
-                .iter()
-                .position(|t| t.eq_ignore_ascii_case("/c") || t.eq_ignore_ascii_case("/k"))
-            {
-                let inner = tokens[pos + 1..].join(" ");
-                if !inner.is_empty() {
-                    collect_command_tree(&inner, depth + 1, tree);
-                }
-            }
-        } else if matches!(exe.as_str(), "powershell" | "pwsh") {
-            if let Some(pos) = tokens.iter().position(|t| {
-                let l = t.to_ascii_lowercase();
-                matches!(l.as_str(), "-c" | "-command" | "/c" | "/command")
-            }) {
-                let inner = tokens[pos + 1..].join(" ");
-                if !inner.is_empty() {
-                    collect_command_tree(&inner, depth + 1, tree);
-                }
-            }
-        }
-        tree.invocations.push(tokens);
     }
 }
 
-mod classify;
-use classify::{
-    classify_ship_code_tokens, classify_windows_floor_tokens, detect_fetch_then_run_in_script,
-};
-
-/// Detects ship-code commands across normalized segments and shell wrappers.
-/// Fails closed on unclosed quotes or exceeded wrapper depth.
+/// Detects ship-code commands across token-preserving wrappers and statements.
+/// Fails closed on unclosed quotes, unsupported wrapper flags, or exceeded depth.
 pub fn detect_ship_code_command(command: &str) -> Option<(TargetDescriptor, &'static str)> {
     let mut tree = ParsedCommandTree {
         invocations: Vec::new(),
-        raw_scripts: Vec::new(),
+        pipelines: Vec::new(),
         uncertain: false,
     };
     collect_command_tree(command, 0, &mut tree);
@@ -227,23 +383,34 @@ pub fn detect_ship_code_command(command: &str) -> Option<(TargetDescriptor, &'st
     None
 }
 
-/// Detects Windows destructive approval-floor patterns recursively across wrappers,
-/// aliases, paths, and pipelines.
+/// Detects Windows destructive approval-floor patterns recursively across parsed pipelines,
+/// token-preserving wrappers, aliases, and paths. Fails closed on uncertain syntax.
 pub fn detect_windows_dangerous_command(command: &str) -> Option<(TargetDescriptor, &'static str)> {
     let mut tree = ParsedCommandTree {
         invocations: Vec::new(),
-        raw_scripts: Vec::new(),
+        pipelines: Vec::new(),
         uncertain: false,
     };
     collect_command_tree(command, 0, &mut tree);
-    for script in &tree.raw_scripts {
-        if let Some(hit) = detect_fetch_then_run_in_script(script) {
+    for pipeline in &tree.pipelines {
+        if let Some(hit) = classify_pipeline_fetch_then_run(pipeline) {
             return Some(hit);
         }
     }
-    tree.invocations
+    if let Some(hit) = tree
+        .invocations
         .iter()
         .find_map(|tokens| classify_windows_floor_tokens(tokens))
+    {
+        return Some(hit);
+    }
+    if tree.uncertain {
+        return Some((
+            TargetDescriptor::WinFloorUnparsedCommand,
+            "unparsed or ambiguous shell wrapper requires confirmation",
+        ));
+    }
+    None
 }
 
 /// Evaluates V1-1B unattended ship-code guard (runs even when host guards are bypassed).
@@ -261,12 +428,12 @@ pub(super) fn evaluate_unattended_ship_code(
     if let (Some(auth), Some(sink)) = (authority, sink) {
         let decision = AuthorityDecision::from_authority(
             auth,
-            format!("cmd:{}", uuid::Uuid::new_v4()),
+            RequestId::generate("cmd"),
             ActionKind::ShipCode,
             target,
             DecisionOutcome::Denied,
             PolicyRule::UnattendedShipCode,
-            "v1",
+            PolicyRevision::V1,
             DecisionReason::InteractiveApprovalRequired,
         );
         let _ = sink.record(&decision);
@@ -293,12 +460,12 @@ pub(super) fn evaluate_unattended_windows_floor(
     if let (Some(auth), Some(sink)) = (authority, sink) {
         let decision = AuthorityDecision::from_authority(
             auth,
-            format!("cmd:{}", uuid::Uuid::new_v4()),
+            RequestId::generate("cmd"),
             ActionKind::CommandExec,
             target,
             DecisionOutcome::Denied,
             PolicyRule::UnattendedWindowsFloor,
-            "v1",
+            PolicyRevision::V1,
             DecisionReason::InteractiveApprovalRequired,
         );
         let _ = sink.record(&decision);
@@ -328,12 +495,12 @@ pub(super) fn record_protected_approval(
     };
     let decision = AuthorityDecision::from_authority(
         auth,
-        format!("cmd:{}", uuid::Uuid::new_v4()),
+        RequestId::generate("cmd"),
         ActionKind::CommandExec,
         target_descriptor,
         outcome,
         policy_rule,
-        "v1",
+        PolicyRevision::V1,
         reason,
     );
     sink.record(&decision)

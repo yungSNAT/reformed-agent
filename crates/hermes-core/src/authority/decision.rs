@@ -1,9 +1,11 @@
-use super::{
-    sanitize_opaque_id, validate_audit_token, ExecutionAttendance, ExecutionAuthority,
-    ExecutionOrigin,
-};
-use serde::{Deserialize, Deserializer, Serialize};
 use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use super::{
+    ExecutionAttendance, ExecutionAuthority, ExecutionOrigin, PolicyRevision, PrincipalId,
+    ProfileId, RequestId,
+};
 
 /// Closed semantic descriptor for security-relevant targets (never raw commands or secrets).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -21,6 +23,7 @@ pub enum TargetDescriptor {
     WinFloorSystemShutdown,
     WinFloorFetchThenRun,
     WinFloorEncodedPowershell,
+    WinFloorUnparsedCommand,
     YoloEnable,
     YoloDisable,
     YoloBypass,
@@ -42,6 +45,7 @@ impl TargetDescriptor {
             Self::WinFloorSystemShutdown => "win_floor:system_shutdown",
             Self::WinFloorFetchThenRun => "win_floor:fetch_then_run",
             Self::WinFloorEncodedPowershell => "win_floor:encoded_powershell",
+            Self::WinFloorUnparsedCommand => "win_floor:unparsed_command",
             Self::YoloEnable => "yolo_enable",
             Self::YoloDisable => "yolo_disable",
             Self::YoloBypass => "yolo_bypass",
@@ -136,92 +140,41 @@ pub enum ActionKind {
 }
 
 /// Closed-vocabulary decision event produced by `V1-1B` policy enforcement and consumed
-/// by `C2C-3` audit sinks. Semantic fields use closed enums so raw commands, secrets,
-/// and arbitrary URLs cannot be represented at the type level.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct AuthorityDecision {
-    request_id: String,
-    principal: String,
-    origin: ExecutionOrigin,
-    profile_id: String,
-    attendance: ExecutionAttendance,
-    action_kind: ActionKind,
-    target_descriptor: TargetDescriptor,
-    decision: DecisionOutcome,
-    policy_rule: PolicyRule,
-    policy_revision: String,
-    reason: DecisionReason,
-}
-
-#[derive(Deserialize)]
+/// by `C2C-3` audit sinks. All semantic and identity fields are typed so raw commands,
+/// secrets, and arbitrary strings cannot be represented.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawAuthorityDecision {
-    request_id: String,
-    principal: String,
+pub struct AuthorityDecision {
+    request_id: RequestId,
+    principal: PrincipalId,
     origin: ExecutionOrigin,
-    profile_id: String,
+    profile_id: ProfileId,
     attendance: ExecutionAttendance,
     action_kind: ActionKind,
     target_descriptor: TargetDescriptor,
     decision: DecisionOutcome,
     policy_rule: PolicyRule,
-    policy_revision: String,
+    policy_revision: PolicyRevision,
     reason: DecisionReason,
-}
-
-impl<'de> Deserialize<'de> for AuthorityDecision {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let raw = RawAuthorityDecision::deserialize(deserializer)?;
-        for (name, val) in [
-            ("request_id", raw.request_id.as_str()),
-            ("principal", raw.principal.as_str()),
-            ("profile_id", raw.profile_id.as_str()),
-            ("policy_revision", raw.policy_revision.as_str()),
-        ] {
-            validate_audit_token(val)
-                .map_err(|e| serde::de::Error::custom(format!("invalid {name}: {e}")))?;
-        }
-        Ok(Self {
-            request_id: raw.request_id,
-            principal: raw.principal,
-            origin: raw.origin,
-            profile_id: raw.profile_id,
-            attendance: raw.attendance,
-            action_kind: raw.action_kind,
-            target_descriptor: raw.target_descriptor,
-            decision: raw.decision,
-            policy_rule: raw.policy_rule,
-            policy_revision: raw.policy_revision,
-            reason: raw.reason,
-        })
-    }
 }
 
 impl AuthorityDecision {
     #[allow(clippy::too_many_arguments)]
-    pub fn try_from_authority(
+    pub fn from_authority(
         authority: &ExecutionAuthority,
-        request_id: impl Into<String>,
+        request_id: RequestId,
         action_kind: ActionKind,
         target_descriptor: TargetDescriptor,
         decision: DecisionOutcome,
         policy_rule: PolicyRule,
-        policy_revision: impl Into<String>,
+        policy_revision: PolicyRevision,
         reason: DecisionReason,
-    ) -> Result<Self, String> {
-        let request_id = request_id.into();
-        let policy_revision = policy_revision.into();
-        validate_audit_token(&request_id).map_err(|e| format!("invalid request_id: {e}"))?;
-        validate_audit_token(&policy_revision)
-            .map_err(|e| format!("invalid policy_revision: {e}"))?;
-        Ok(Self {
+    ) -> Self {
+        Self {
             request_id,
-            principal: authority.principal().to_string(),
+            principal: authority.principal().clone(),
             origin: authority.origin(),
-            profile_id: authority.profile_id().to_string(),
+            profile_id: authority.profile_id().clone(),
             attendance: authority.attendance(),
             action_kind,
             target_descriptor,
@@ -229,47 +182,19 @@ impl AuthorityDecision {
             policy_rule,
             policy_revision,
             reason,
-        })
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn from_authority(
-        authority: &ExecutionAuthority,
-        request_id: impl Into<String>,
-        action_kind: ActionKind,
-        target_descriptor: TargetDescriptor,
-        decision: DecisionOutcome,
-        policy_rule: PolicyRule,
-        policy_revision: impl Into<String>,
-        reason: DecisionReason,
-    ) -> Self {
-        let req = request_id.into();
-        let rev = policy_revision.into();
-        Self {
-            request_id: sanitize_opaque_id(&req, "req:opaque"),
-            principal: authority.principal().to_string(),
-            origin: authority.origin(),
-            profile_id: authority.profile_id().to_string(),
-            attendance: authority.attendance(),
-            action_kind,
-            target_descriptor,
-            decision,
-            policy_rule,
-            policy_revision: sanitize_opaque_id(&rev, "v1"),
-            reason,
         }
     }
 
-    pub fn request_id(&self) -> &str {
+    pub fn request_id(&self) -> &RequestId {
         &self.request_id
     }
-    pub fn principal(&self) -> &str {
+    pub fn principal(&self) -> &PrincipalId {
         &self.principal
     }
     pub fn origin(&self) -> ExecutionOrigin {
         self.origin
     }
-    pub fn profile_id(&self) -> &str {
+    pub fn profile_id(&self) -> &ProfileId {
         &self.profile_id
     }
     pub fn attendance(&self) -> ExecutionAttendance {
@@ -287,8 +212,8 @@ impl AuthorityDecision {
     pub fn policy_rule(&self) -> PolicyRule {
         self.policy_rule
     }
-    pub fn policy_revision(&self) -> &str {
-        &self.policy_revision
+    pub fn policy_revision(&self) -> PolicyRevision {
+        self.policy_revision
     }
     pub fn reason(&self) -> DecisionReason {
         self.reason
@@ -316,27 +241,31 @@ pub type SharedDecisionSink = Arc<dyn AuthorityDecisionSink>;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::authority::{ApprovalPolicy, NetworkPolicy};
+    use crate::authority::{ApprovalPolicy, NetworkPolicy, PrincipalKind};
 
     #[test]
     fn unattended_authority_cannot_hold_yolo_and_child_narrowing_is_monotonic() {
+        let principal = PrincipalId::opaque(PrincipalKind::Cron, "nightly");
         assert!(ExecutionAuthority::try_new(
             ExecutionOrigin::Cron,
-            "cron:nightly",
-            "default",
+            principal.clone(),
+            ProfileId::default_profile(),
             ExecutionAttendance::Unattended,
             ApprovalPolicy::Yolo,
             NetworkPolicy::Restricted,
         )
         .is_err());
 
-        let bad_json = r#"{"origin":"cron","principal":"cron:nightly","profile_id":"default","attendance":"unattended","approval_policy":"yolo","network_policy":"restricted"}"#;
-        assert!(serde_json::from_str::<ExecutionAuthority>(bad_json).is_err());
+        let bad_json = format!(
+            r#"{{"origin":"cron","principal":"{}","profile_id":"default","attendance":"unattended","approval_policy":"yolo","network_policy":"restricted"}}"#,
+            principal.as_str()
+        );
+        assert!(serde_json::from_str::<ExecutionAuthority>(&bad_json).is_err());
 
         let parent = ExecutionAuthority::new(
             ExecutionOrigin::Cli,
-            "local:operator",
-            "default",
+            PrincipalId::opaque(PrincipalKind::Cli, "operator"),
+            ProfileId::default_profile(),
             ExecutionAttendance::Interactive,
             ApprovalPolicy::Strict,
             NetworkPolicy::Restricted,
@@ -353,44 +282,42 @@ mod tests {
     }
 
     #[test]
-    fn decision_event_uses_closed_descriptors_and_rejects_raw_text_in_json() {
+    fn decision_event_uses_typed_opaque_ids_and_rejects_raw_text_in_json() {
+        let p1 = PrincipalId::opaque(PrincipalKind::Cron, "job-a");
+        let p2 = PrincipalId::opaque(PrincipalKind::Cron, "job-b");
+        assert_ne!(p1, p2);
+        assert!(p1.as_str().starts_with("cron:sha256:"));
+
         let auth = ExecutionAuthority::new(
             ExecutionOrigin::Cron,
-            "cron:job-1",
-            "work",
+            p1,
+            ProfileId::try_new("work").unwrap(),
             ExecutionAttendance::Unattended,
-            ApprovalPolicy::Strict,
+            ApprovalPolicy::CronRecoverableApprove,
             NetworkPolicy::LocalOnly,
         );
-        assert!(AuthorityDecision::try_from_authority(
-            &auth,
-            "sk-live-UPPERCASE-SECRET",
-            ActionKind::ShipCode,
-            TargetDescriptor::ShipCodeGitPush,
-            DecisionOutcome::Denied,
-            PolicyRule::UnattendedShipCode,
-            "v1",
-            DecisionReason::InteractiveApprovalRequired,
-        )
-        .is_err());
+        assert!(auth.allows_cron_recoverable_approve());
+        assert!(!auth.allows_yolo());
 
-        let ok = AuthorityDecision::try_from_authority(
+        let ok = AuthorityDecision::from_authority(
             &auth,
-            "req-1",
+            RequestId::opaque("req", "r1"),
             ActionKind::ShipCode,
             TargetDescriptor::ShipCodeGitPush,
             DecisionOutcome::Denied,
             PolicyRule::UnattendedShipCode,
-            "v1",
+            PolicyRevision::V1,
             DecisionReason::InteractiveApprovalRequired,
-        )
-        .expect("valid closed decision");
+        );
         let encoded = serde_json::to_string(&ok).expect("serialize");
         let decoded: AuthorityDecision = serde_json::from_str(&encoded).expect("deserialize");
         assert_eq!(decoded, ok);
         assert!(NoopDecisionSink.record(&decoded).is_ok());
 
-        let bad_descriptor = encoded.replace("ship_code_git_push", "git push origin main");
-        assert!(serde_json::from_str::<AuthorityDecision>(&bad_descriptor).is_err());
+        // Raw secret-like string or raw command in JSON fails deserialization.
+        let bad_principal = encoded.replace(ok.principal().as_str(), "sk-live-secret-token");
+        assert!(serde_json::from_str::<AuthorityDecision>(&bad_principal).is_err());
+        let bad_rev = encoded.replace("\"v1\"", "\"v999\"");
+        assert!(serde_json::from_str::<AuthorityDecision>(&bad_rev).is_err());
     }
 }

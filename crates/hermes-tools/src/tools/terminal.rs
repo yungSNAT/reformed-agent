@@ -249,18 +249,51 @@ impl ToolHandler for TerminalHandler {
             }
         }
 
-        let decision = if let Some(binding) = &self.gateway_approval {
-            binding
+        let (decision, evaluated_authority) = if let Some(binding) = &self.gateway_approval {
+            let session_yolo = crate::approval::is_session_yolo_enabled(&binding.session_key);
+            let authority = self
+                .approval
+                .resolve_execution_authority(session_yolo, true);
+            let decision = binding
                 .generation
                 .while_current(|| {
-                    self.approval
-                        .check_gateway_approval(command, &binding.session_key)
+                    self.approval.check_approval_with_authority(
+                        command,
+                        "local",
+                        session_yolo,
+                        std::env::var("SUDO_PASSWORD")
+                            .map(|v| !v.trim().is_empty())
+                            .unwrap_or(false),
+                        &authority,
+                    )
                 })
                 .ok_or_else(|| {
                     ToolError::ExecutionFailed("The gateway conversation has ended.".into())
-                })?
+                })?;
+            (decision, authority)
         } else {
-            self.approval.check_approval_from_env(command, "local")
+            let session_yolo = std::env::var("HERMES_SESSION_KEY")
+                .ok()
+                .is_some_and(|k| crate::approval::is_session_yolo_enabled(&k));
+            let authority = self
+                .approval
+                .resolve_execution_authority(session_yolo, false);
+            let decision = self.approval.check_approval_with_authority(
+                command,
+                "local",
+                session_yolo
+                    || std::env::var("HERMES_YOLO_MODE").ok().is_some_and(|v| {
+                        matches!(
+                            v.trim().to_ascii_lowercase().as_str(),
+                            "1" | "true" | "yes" | "on"
+                        )
+                    }),
+                std::env::var("SUDO_PASSWORD")
+                    .map(|v| !v.trim().is_empty())
+                    .unwrap_or(false),
+                &authority,
+            );
+            (decision, authority)
         };
         match decision {
             ApprovalDecision::Denied => {
@@ -275,7 +308,7 @@ impl ToolHandler for TerminalHandler {
                         .await
                         .map_err(ToolError::ExecutionFailed)?;
                     self.approval
-                        .record_confirmed_execution(command)
+                        .record_confirmed_execution(&evaluated_authority)
                         .map_err(ToolError::ExecutionFailed)?;
                 } else {
                     tracing::warn!(

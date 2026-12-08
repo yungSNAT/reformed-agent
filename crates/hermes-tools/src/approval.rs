@@ -260,41 +260,70 @@ pub struct CommandGuardContext {
     pub gateway_approval_timeout: Duration,
 }
 
+/// Single authoritative env-based execution authority resolver used across both
+/// `CommandGuardContext::from_env()` and `ApprovalManager`.
+///
+/// Unknown attendance defaults fail-closed to [`ExecutionAttendance::Unattended`].
+pub fn resolve_authority_from_env(
+    session_yolo: bool,
+    gateway_interactive: bool,
+) -> hermes_core::authority::ExecutionAuthority {
+    use hermes_core::authority::{
+        ApprovalPolicy, ExecutionAttendance, ExecutionAuthority, ExecutionOrigin, NetworkPolicy,
+        PrincipalId, ProfileId,
+    };
+
+    let cron_session = env_var_enabled("HERMES_CRON_SESSION");
+    let webhook_session = env_var_enabled("HERMES_WEBHOOK_SESSION");
+    let unattended_env = env_var_enabled("HERMES_UNATTENDED");
+    let interactive = env_var_enabled("HERMES_INTERACTIVE");
+    let gateway = env_var_enabled("HERMES_GATEWAY_SESSION") || gateway_interactive;
+    let ask = env_var_enabled("HERMES_EXEC_ASK");
+    let yolo_requested = yolo_mode_from_env() || session_yolo;
+
+    let origin = if cron_session {
+        ExecutionOrigin::Cron
+    } else if webhook_session {
+        ExecutionOrigin::Webhook
+    } else if gateway {
+        ExecutionOrigin::Gateway
+    } else {
+        ExecutionOrigin::Cli
+    };
+    let attendance = if cron_session || webhook_session || unattended_env {
+        ExecutionAttendance::Unattended
+    } else if interactive || gateway || ask {
+        ExecutionAttendance::Interactive
+    } else {
+        ExecutionAttendance::Unattended
+    };
+    let approval_policy = if attendance == ExecutionAttendance::Interactive && yolo_requested {
+        ApprovalPolicy::Yolo
+    } else if cron_session && cron_approval_mode_approves_from_env() {
+        ApprovalPolicy::CronRecoverableApprove
+    } else {
+        ApprovalPolicy::Strict
+    };
+    let subject = current_session_key_from_env().unwrap_or_else(|| "process".to_string());
+    ExecutionAuthority::new(
+        origin,
+        PrincipalId::opaque(origin.principal_kind(), &subject),
+        ProfileId::default_profile(),
+        attendance,
+        approval_policy,
+        NetworkPolicy::Full,
+    )
+}
+
 impl CommandGuardContext {
     pub fn from_env() -> Self {
         let cron_session = env_var_enabled("HERMES_CRON_SESSION");
-        let webhook_session = env_var_enabled("HERMES_WEBHOOK_SESSION");
         let interactive = env_var_enabled("HERMES_INTERACTIVE");
         let gateway = env_var_enabled("HERMES_GATEWAY_SESSION");
         let ask = env_var_enabled("HERMES_EXEC_ASK");
-        let yolo_mode = yolo_mode_from_env() || current_session_yolo_from_env();
-        let origin = if cron_session {
-            hermes_core::authority::ExecutionOrigin::Cron
-        } else if webhook_session {
-            hermes_core::authority::ExecutionOrigin::Webhook
-        } else if gateway {
-            hermes_core::authority::ExecutionOrigin::Gateway
-        } else {
-            hermes_core::authority::ExecutionOrigin::Cli
-        };
-        let attendance = if cron_session || webhook_session || !(interactive || gateway || ask) {
-            hermes_core::authority::ExecutionAttendance::Unattended
-        } else {
-            hermes_core::authority::ExecutionAttendance::Interactive
-        };
-        let approval_policy = if yolo_mode {
-            hermes_core::authority::ApprovalPolicy::Yolo
-        } else {
-            hermes_core::authority::ApprovalPolicy::Strict
-        };
-        let authority = hermes_core::authority::ExecutionAuthority::new(
-            origin,
-            "env:caller",
-            "default",
-            attendance,
-            approval_policy,
-            hermes_core::authority::NetworkPolicy::Full,
-        );
+        let session_yolo = current_session_yolo_from_env();
+        let yolo_mode = yolo_mode_from_env() || session_yolo;
+        let authority = resolve_authority_from_env(session_yolo, false);
         Self {
             interactive,
             gateway,
@@ -1117,7 +1146,7 @@ pub fn check_all_command_guards_with_authority(
     let authority_allows_yolo = context
         .authority
         .as_ref()
-        .is_none_or(hermes_core::authority::ExecutionAuthority::allows_yolo);
+        .is_some_and(hermes_core::authority::ExecutionAuthority::allows_yolo);
     let bypass_allowed = (context.yolo_mode || context.approval_mode_off)
         && authority_allows_yolo
         && windows_floor_hit.is_none();
@@ -1384,87 +1413,44 @@ impl ApprovalManager {
         self.check_approval_with_context(command, environment, false, false)
     }
 
+    /// Resolves the immutable execution authority for a single production command turn.
+    pub fn resolve_execution_authority(
+        &self,
+        session_yolo: bool,
+        gateway_interactive: bool,
+    ) -> hermes_core::authority::ExecutionAuthority {
+        self.authority
+            .clone()
+            .unwrap_or_else(|| resolve_authority_from_env(session_yolo, gateway_interactive))
+    }
+
     /// Check approval using process environment toggles such as
     /// `HERMES_YOLO_MODE` and `SUDO_PASSWORD`.
     pub fn check_approval_from_env(&self, command: &str, environment: &str) -> ApprovalDecision {
-        self.check_env_policy(command, environment, current_session_yolo_from_env())
-    }
-
-    pub(crate) fn check_gateway_approval(&self, command: &str, key: &str) -> ApprovalDecision {
-        self.check_env_policy(command, "local", is_session_yolo_enabled(key))
-    }
-
-    fn check_env_policy(
-        &self,
-        command: &str,
-        environment: &str,
-        session_yolo: bool,
-    ) -> ApprovalDecision {
-        let cron_approve =
-            env_var_enabled("HERMES_CRON_SESSION") && cron_approval_mode_approves_from_env();
-        self.check_approval_with_context(
+        let session_yolo = current_session_yolo_from_env();
+        let authority = self.resolve_execution_authority(session_yolo, false);
+        self.check_approval_with_authority(
             command,
             environment,
-            yolo_mode_from_env() || session_yolo || cron_approve,
+            yolo_mode_from_env() || session_yolo,
             has_sudo_password_env(),
+            &authority,
         )
     }
 
-    /// Check approval with explicit policy inputs for deterministic callers.
-    /// Records a completed interactive confirmation before executing the protected command.
-    /// Fails closed if a decision sink is configured without authority or if recording fails.
-    pub fn record_confirmed_execution(&self, _command: &str) -> Result<(), String> {
-        let env_auth;
-        let effective_auth = match self.authority.as_ref() {
-            Some(a) => Some(a),
-            None => {
-                env_auth = CommandGuardContext::from_env().authority;
-                env_auth.as_ref()
-            }
-        };
+    /// Records a completed interactive confirmation using the exact immutable
+    /// `ExecutionAuthority` evaluated before confirmation. Fails closed on sink error.
+    pub fn record_confirmed_execution(
+        &self,
+        authority: &hermes_core::authority::ExecutionAuthority,
+    ) -> Result<(), String> {
         authority_guards::record_protected_approval(
-            effective_auth,
+            Some(authority),
             self.decision_sink.as_deref(),
             hermes_core::authority::TargetDescriptor::ProtectedCommand,
             hermes_core::authority::PolicyRule::InteractiveApproval,
             hermes_core::authority::DecisionOutcome::Approved,
             hermes_core::authority::DecisionReason::UserApproved,
-        )
-    }
-
-    fn effective_authority(&self, yolo_mode: bool) -> hermes_core::authority::ExecutionAuthority {
-        if let Some(auth) = &self.authority {
-            return auth.clone();
-        }
-        let cron_session = env_var_enabled("HERMES_CRON_SESSION");
-        let webhook_session = env_var_enabled("HERMES_WEBHOOK_SESSION");
-        let unattended_env = env_var_enabled("HERMES_UNATTENDED");
-        let origin = if cron_session {
-            hermes_core::authority::ExecutionOrigin::Cron
-        } else if webhook_session {
-            hermes_core::authority::ExecutionOrigin::Webhook
-        } else if env_var_enabled("HERMES_GATEWAY_SESSION") {
-            hermes_core::authority::ExecutionOrigin::Gateway
-        } else {
-            hermes_core::authority::ExecutionOrigin::Cli
-        };
-        let attendance = if cron_session || webhook_session || unattended_env {
-            hermes_core::authority::ExecutionAttendance::Unattended
-        } else {
-            hermes_core::authority::ExecutionAttendance::Interactive
-        };
-        let approval_policy = if yolo_mode {
-            hermes_core::authority::ApprovalPolicy::Yolo
-        } else {
-            hermes_core::authority::ApprovalPolicy::Strict
-        };
-        hermes_core::authority::ExecutionAuthority::new(
-            origin,
-            "env:caller",
-            "default",
-            attendance,
-            approval_policy,
-            hermes_core::authority::NetworkPolicy::Full,
         )
     }
 
@@ -1475,12 +1461,48 @@ impl ApprovalManager {
         yolo_mode: bool,
         sudo_password_configured: bool,
     ) -> ApprovalDecision {
-        let cron_session = env_var_enabled("HERMES_CRON_SESSION");
+        let authority = self.authority.clone().unwrap_or_else(|| {
+            use hermes_core::authority::{
+                ApprovalPolicy, ExecutionAttendance, ExecutionAuthority, ExecutionOrigin,
+                NetworkPolicy, PrincipalId, ProfileId,
+            };
+            // Deterministic caller path: derive authority solely from explicit inputs.
+            ExecutionAuthority::new(
+                ExecutionOrigin::Cli,
+                PrincipalId::opaque(ExecutionOrigin::Cli.principal_kind(), "static"),
+                ProfileId::default_profile(),
+                ExecutionAttendance::Interactive,
+                if yolo_mode {
+                    ApprovalPolicy::Yolo
+                } else {
+                    ApprovalPolicy::Strict
+                },
+                NetworkPolicy::Full,
+            )
+        });
+        self.check_approval_with_authority(
+            command,
+            environment,
+            yolo_mode,
+            sudo_password_configured,
+            &authority,
+        )
+    }
+
+    /// Evaluates command approval against an explicit immutable [`ExecutionAuthority`].
+    pub fn check_approval_with_authority(
+        &self,
+        command: &str,
+        environment: &str,
+        yolo_mode: bool,
+        sudo_password_configured: bool,
+        authority: &hermes_core::authority::ExecutionAuthority,
+    ) -> ApprovalDecision {
+        let cron_session = authority.origin() == hermes_core::authority::ExecutionOrigin::Cron;
         let sink = self.decision_sink.as_deref();
-        let effective_auth = self.effective_authority(yolo_mode);
         if authority_guards::evaluate_unattended_ship_code(
             command,
-            Some(&effective_auth),
+            Some(authority),
             cron_session,
             sink,
         )
@@ -1499,7 +1521,7 @@ impl ApprovalManager {
 
         if authority_guards::evaluate_unattended_windows_floor(
             command,
-            Some(&effective_auth),
+            Some(authority),
             cron_session,
             sink,
         )
@@ -1521,12 +1543,11 @@ impl ApprovalManager {
         }
 
         let windows_floor_hit = authority_guards::detect_windows_dangerous_command(command);
-        let cron_explicit_approve =
-            self.authority.is_none() && cron_session && cron_approval_mode_approves_from_env();
-        let authority_allows_yolo = effective_auth.allows_yolo() || cron_explicit_approve;
-        if yolo_mode && authority_allows_yolo && windows_floor_hit.is_none() {
+        let bypass_authorized =
+            (yolo_mode && authority.allows_yolo()) || authority.allows_cron_recoverable_approve();
+        if bypass_authorized && windows_floor_hit.is_none() {
             if authority_guards::record_protected_approval(
-                Some(&effective_auth),
+                Some(authority),
                 sink,
                 hermes_core::authority::TargetDescriptor::YoloBypass,
                 hermes_core::authority::PolicyRule::CommandApproval,
