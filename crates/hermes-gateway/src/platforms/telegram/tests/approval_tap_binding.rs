@@ -115,10 +115,9 @@ async fn approval_tap_answers_only_from_the_chat_the_card_was_sent_to() {
 #[tokio::test]
 async fn approval_tap_fails_closed_for_group_and_username_cards() {
     let refused = "Approval already resolved";
-    let (_server, adapter) = approval_binding_adapter(&[
+    let (server, adapter) = approval_binding_adapter(&[
         ("cb-group-dm", refused),
         ("cb-group", "Approval expired: this command is no longer waiting"),
-        ("cb-username", refused),
     ])
     .await;
     let request = GatewayApprovalRequest {
@@ -179,4 +178,16 @@ async fn approval_tap_fails_closed_for_group_and_username_cards() {
         .lock()
         .unwrap()
         .contains_key(&username_card));
+    let sent = server
+        .received_requests()
+        .await
+        .expect("received requests")
+        .into_iter()
+        .filter(|req| req.url.path().ends_with("/sendMessage"))
+        .map(|req| req.body_json::<serde_json::Value>().expect("json body"))
+        .find(|body| body["chat_id"] == "@fixture_channel")
+        .expect("username notice sendMessage payload");
+    let notice_text = sent["text"].as_str().unwrap_or_default();
+    assert!(notice_text.contains("/approve") && notice_text.contains("/deny"));
+    assert!(sent.get("reply_markup").is_none());
 }
