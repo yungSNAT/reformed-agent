@@ -78,16 +78,14 @@ static PREFIX_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
 
 /// Redact a debug report for saving, printing or upload. When unsure, it redacts.
 pub(crate) fn redact_debug_report(report: &str) -> String {
-    // Shield percent-encoded secret URL parameter headers (`%25...74icket=`,
-    // `%25...3Fticket=`) while the shared redactor runs so phone/CC patterns
+    // Shield percent-encoded secret URL parameter keys (`%25...74icket`,
+    // `%25...3Fticket`) while the shared redactor runs so phone/CC patterns
     // cannot mangle them before `redact_url_params` masks their values.
-    let (shielded, restore) = shield_encoded_secret_param_names(report);
+    let (shielded, tag, originals) = shield_encoded_secret_param_names(report);
     // systemd template units (`hermes-gateway@user.service`) are masked as
     // addresses too: putting them back let keys shaped like one through.
     let mut text = hermes_intelligence::redact_sensitive_text(&shielded);
-    for (placeholder, raw) in restore {
-        text = text.replace(&placeholder, &raw);
-    }
+    text = restore_shielded(&text, &tag, &originals);
     text = URL_USERINFO_RE
         .replace_all(&text, "//***:***@")
         .into_owned();
@@ -225,6 +223,7 @@ fn eq_mask_unit(raw_eq: &str) -> String {
 
 struct ParamMatch {
     span_start: usize,
+    eq_start: usize,
     val_start: usize,
     val_end: usize,
     star: String,
@@ -264,6 +263,7 @@ fn collect_sep_spans(
                 .map_or(slice.len(), |&k| decoded[k].start);
             spans.push(ParamMatch {
                 span_start: sep.start,
+                eq_start: item.start,
                 val_start: item.end,
                 val_end,
                 star: eq_mask_unit(&slice[item.start..item.end]),
@@ -288,12 +288,24 @@ fn alpha_index(mut n: usize) -> String {
     String::from_utf8(out).unwrap()
 }
 
-fn shield_url_slice(
-    slice: &str,
-    tag: &str,
-    out: &mut String,
-    restore: &mut Vec<(String, String)>,
-) {
+fn decode_alpha_index(s: &str) -> usize {
+    s.bytes()
+        .rev()
+        .fold(0usize, |acc, b| (acc << 4) | (b - b'a') as usize)
+}
+
+fn unique_shield_tag(text: &str) -> String {
+    let mut n = 0usize;
+    loop {
+        let candidate = format!("~zzzurlkey{}q", alpha_index(n));
+        if !text.contains(&candidate) {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+fn shield_url_slice(slice: &str, tag: &str, out: &mut String, originals: &mut Vec<String>) {
     let decoded = decode_percent_spans(slice);
     let seps: Vec<usize> = decoded
         .iter()
@@ -302,8 +314,10 @@ fn shield_url_slice(
         .collect();
     let mut key_spans: Vec<(usize, usize)> = (0..seps.len())
         .flat_map(|si| collect_sep_spans(&decoded, &seps, slice, si))
-        .filter(|m| slice[m.span_start..m.val_start].contains('%'))
-        .map(|m| (m.span_start, m.val_start))
+        .filter_map(|m| {
+            let rel = slice[m.span_start..m.eq_start].find('%')?;
+            Some((m.span_start + rel, m.eq_start))
+        })
         .collect();
     key_spans.sort_unstable();
     let mut copied = 0;
@@ -311,22 +325,20 @@ fn shield_url_slice(
         if start < copied {
             continue;
         }
-        let placeholder = format!("{tag}{}q", alpha_index(restore.len()));
         out.push_str(&slice[copied..start]);
-        out.push_str(&placeholder);
-        restore.push((placeholder, slice[start..end].to_string()));
+        out.push_str(tag);
+        out.push_str(&alpha_index(originals.len()));
+        out.push('~');
+        originals.push(slice[start..end].to_string());
         copied = end;
     }
     out.push_str(&slice[copied..]);
 }
 
-fn shield_encoded_secret_param_names(text: &str) -> (String, Vec<(String, String)>) {
-    let mut tag = "zzzurlkey".to_string();
-    while text.contains(&tag) {
-        tag.push('z');
-    }
+fn shield_encoded_secret_param_names(text: &str) -> (String, String, Vec<String>) {
+    let tag = unique_shield_tag(text);
     let mut out = String::with_capacity(text.len());
-    let mut restore = Vec::new();
+    let mut originals = Vec::new();
     let mut pos = 0;
     while pos < text.len() {
         let rest = &text[pos..];
@@ -335,7 +347,7 @@ fn shield_encoded_secret_param_names(text: &str) -> (String, Vec<(String, String
             .unwrap_or(rest.len());
         let slice = &rest[..span];
         if slice.contains('%') {
-            shield_url_slice(slice, &tag, &mut out, &mut restore);
+            shield_url_slice(slice, &tag, &mut out, &mut originals);
         } else {
             out.push_str(slice);
         }
@@ -345,7 +357,26 @@ fn shield_encoded_secret_param_names(text: &str) -> (String, Vec<(String, String
             pos += ch.len_utf8();
         }
     }
-    (out, restore)
+    (out, tag, originals)
+}
+
+fn restore_shielded(text: &str, tag: &str, originals: &[String]) -> String {
+    if originals.is_empty() {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    while let Some(rel) = text[pos..].find(tag) {
+        let start = pos + rel;
+        let idx_start = start + tag.len();
+        let idx_len = text[idx_start..].find('~').unwrap_or(0);
+        let idx = decode_alpha_index(&text[idx_start..idx_start + idx_len]);
+        out.push_str(&text[pos..start]);
+        out.push_str(&originals[idx]);
+        pos = idx_start + idx_len + 1;
+    }
+    out.push_str(&text[pos..]);
+    out
 }
 
 fn redact_url_slice(slice: &str) -> String {

@@ -309,7 +309,7 @@ fn redacts_url_params_encoded_at_any_depth_but_keeps_benign_ones() {
     // must be shielded across the shared redactor so PII patterns cannot mangle them.
     for url in [
         "https://host.invalid/?%252525252525252574icket=canaryVeryDeepQzx",
-        "zzzurlkey https://host.invalid/?%2%35252525252574icket=canarySplitShieldQzx",
+        "~zzzurlkeyaq https://host.invalid/?%2%35252525252574icket=canarySplitShieldQzx",
     ] {
         let out = redacted_without(url, &["canaryVeryDeepQzx", "canarySplitShieldQzx"]);
         assert!(out.ends_with("74icket=***"), "{out}");
@@ -479,6 +479,16 @@ fn redacts_escaped_quotes_extra_keywords_cookies_and_free_bearer_edges() {
         let out = redacted_without(input, &[secret]);
         assert!(out.contains("?ticket=***"), "{out}");
     }
+    let email_val = redacted_without(
+        "https://host.invalid/?%74icket=alice@example.com/canaryTailQzx",
+        &["alice@example.com", "canaryTailQzx"],
+    );
+    assert_eq!(email_val, "https://host.invalid/?%74icket=***");
+    let card_key = redacted_without(
+        "https://host.invalid/?4111111111111111%5Ftoken=canaryCardVal",
+        &["4111111111111111", "canaryCardVal"],
+    );
+    assert_eq!(card_key, "https://host.invalid/?[REDACTED_CC]%5Ftoken=***");
 }
 
 #[tokio::test]
