@@ -1,9 +1,11 @@
 //! Local-first cloud escalation policy and strict loopback endpoint validation.
 
+use std::env::VarError;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use futures::StreamExt;
-use hermes_agent::provider_profiles::normalize_runtime_provider_name;
+use hermes_agent::local_backends;
+use hermes_agent::provider_profiles::{normalize_runtime_provider_name, provider_default_base_url};
 use hermes_agent::vertex::VERTEX_PROVIDER_ID;
 use hermes_core::{AgentError, LlmProvider};
 use serde::{Deserialize, Serialize};
@@ -12,14 +14,20 @@ use serde_json::Value;
 pub const CLOUD_ESCALATION_ENV: &str = "HERMES_CLOUD_ESCALATION";
 
 /// Controls whether provider routing may contact non-loopback cloud endpoints.
+///
+/// Under [`CloudEscalationPolicy::Never`], runtime routing enforces strict loopback URL
+/// validation and configures provider HTTP clients with `no_proxy`, disabled HTTP redirects,
+/// and `localhost` pinned to `127.0.0.1`. Note that an intentional user-run loopback proxy or
+/// gateway service can still forward requests externally; this policy guarantees that
+/// `reformed-agent` itself initiates no non-loopback connections.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CloudEscalationPolicy {
     /// Cloud and local endpoints are both permitted.
     #[default]
     Allow,
-    /// Only virtual providers and strict loopback endpoints on `base_url`-honouring
-    /// adapters are permitted.
+    /// Only verified virtual providers and strict loopback endpoints on allowlisted
+    /// `base_url`-honouring adapters are permitted, with local-only HTTP transport.
     Never,
 }
 
@@ -35,12 +43,20 @@ impl CloudEscalationPolicy {
         }
     }
 
-    /// Read `HERMES_CLOUD_ESCALATION` from the environment (fail-closed on unknown values).
-    pub fn from_env() -> Self {
-        match std::env::var(CLOUD_ESCALATION_ENV) {
+    /// Parse an environment lookup result. Missing variable defaults to `Allow`;
+    /// non-Unicode or unknown values fail closed to `Never`.
+    pub fn from_env_result(result: Result<String, VarError>) -> Self {
+        match result {
             Ok(raw) => Self::parse_value(&raw),
-            Err(_) => Self::Allow,
+            Err(VarError::NotPresent) => Self::Allow,
+            Err(VarError::NotUnicode(_)) => Self::Never,
         }
+    }
+
+    /// Read `HERMES_CLOUD_ESCALATION` from the environment (fail-closed on unknown or
+    /// non-Unicode values).
+    pub fn from_env() -> Self {
+        Self::from_env_result(std::env::var(CLOUD_ESCALATION_ENV))
     }
 
     /// Return the more restrictive of `Self::from_env()` and `explicit`.
@@ -65,33 +81,93 @@ pub enum ProviderEndpointCapability {
     /// Cloud-only provider (`vertex`, `openrouter`, `bedrock`, `codex`/`openai-codex`)
     /// rejected under `cloud_escalation = never` even when `base_url` is set.
     CloudOnly,
-    /// Adapter that honours an explicit `base_url` (local backends, `openai`, `anthropic`,
-    /// `generic`, and OpenAI-compatible profiles).
+    /// Explicitly allowlisted adapter that honours an explicit `base_url` (local backends,
+    /// `openai`, `anthropic`, `generic`, and known OpenAI-compatible profiles).
     BaseUrlHonouring,
+    /// Unknown provider identifier rejected fail-closed under `cloud_escalation = never`.
+    Unknown,
 }
 
 /// Classify a provider's endpoint capability for local-first policy enforcement.
 pub fn classify_provider_capability(provider: &str) -> ProviderEndpointCapability {
     let normalized = normalize_runtime_provider_name(provider);
-    match normalized.as_str() {
-        "moa" => ProviderEndpointCapability::Virtual,
-        p if p == VERTEX_PROVIDER_ID
-            || matches!(p, "openrouter" | "bedrock" | "codex" | "openai-codex") =>
-        {
-            ProviderEndpointCapability::CloudOnly
-        }
-        _ => ProviderEndpointCapability::BaseUrlHonouring,
+    if normalized.is_empty() {
+        return ProviderEndpointCapability::Unknown;
+    }
+    if normalized == "moa" {
+        return ProviderEndpointCapability::Virtual;
+    }
+    if normalized == VERTEX_PROVIDER_ID
+        || matches!(
+            normalized.as_str(),
+            "openrouter" | "bedrock" | "codex" | "openai-codex"
+        )
+    {
+        return ProviderEndpointCapability::CloudOnly;
+    }
+    if local_backends::local_backend_spec(&normalized).is_some()
+        || provider_default_base_url(&normalized).is_some()
+        || matches!(
+            normalized.as_str(),
+            "openai"
+                | "anthropic"
+                | "generic"
+                | "custom"
+                | "openai-compatible"
+                | "qwen"
+                | "qwen-oauth"
+                | "kimi"
+                | "moonshot"
+                | "minimax"
+                | "gemini"
+                | "stepfun"
+                | "nous"
+                | "nous-api"
+                | "copilot"
+        )
+    {
+        ProviderEndpointCapability::BaseUrlHonouring
+    } else {
+        ProviderEndpointCapability::Unknown
     }
 }
 
 /// Whether the provider accepts an explicit static API key for self-verification.
 pub fn supports_api_key_verification(provider: &str) -> bool {
     let normalized = normalize_runtime_provider_name(provider);
-    !(normalized == VERTEX_PROVIDER_ID
+    !(normalized.is_empty()
+        || normalized == VERTEX_PROVIDER_ID
         || matches!(
             normalized.as_str(),
             "moa" | "bedrock" | "codex" | "openai-codex"
         ))
+}
+
+/// Strip userinfo, query strings and fragments from a URL before including it in logs or errors.
+pub fn sanitize_url_for_diagnostic(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let Some(scheme_end) = trimmed.find("://") else {
+        return "<invalid-url>".to_string();
+    };
+    let scheme = &trimmed[..scheme_end];
+    if !scheme
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+        || scheme.is_empty()
+    {
+        return "<invalid-url>".to_string();
+    }
+    let after_scheme = &trimmed[scheme_end + 3..];
+    let without_qf = after_scheme.split(['?', '#']).next().unwrap_or("");
+    let (authority, path) = match without_qf.find('/') {
+        Some(idx) => (&without_qf[..idx], &without_qf[idx..]),
+        None => (without_qf, ""),
+    };
+    let host_port = authority.rsplit('@').next().unwrap_or("");
+    if host_port.is_empty() {
+        return "<invalid-url>".to_string();
+    }
+    format!("{}://{}{}", scheme.to_ascii_lowercase(), host_port, path)
 }
 
 /// Strictly validate that `raw` is an `http` or `https` URL pointing to a loopback host
@@ -145,6 +221,50 @@ pub fn is_strict_loopback_url(raw: &str) -> bool {
     host.parse::<Ipv4Addr>().is_ok_and(|ip| ip.is_loopback())
 }
 
+/// Validate a custom verification endpoint URL under `Allow`: permits `https://` for any
+/// syntactically valid host or `http://` strictly for loopback hosts, and rejects userinfo,
+/// backslashes, whitespace and control characters.
+pub fn is_safe_custom_endpoint_url(raw: &str) -> bool {
+    if is_strict_loopback_url(raw) {
+        return true;
+    }
+    let Some(rest) = strip_scheme_ignore_ascii_case(raw, "https://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority.contains('\\')
+        || authority
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+    {
+        return false;
+    }
+    if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((host, tail)) = after_open.split_once(']') else {
+            return false;
+        };
+        return valid_optional_port(tail) && host.parse::<Ipv6Addr>().is_ok();
+    }
+    let (host, port_tail) = match authority.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (authority, None),
+    };
+    if host.is_empty() {
+        return false;
+    }
+    if let Some(port) = port_tail {
+        if port.is_empty()
+            || !port.bytes().all(|b| b.is_ascii_digit())
+            || port.parse::<u16>().is_err()
+        {
+            return false;
+        }
+    }
+    true
+}
+
 fn strip_scheme_ignore_ascii_case<'a>(raw: &'a str, scheme: &str) -> Option<&'a str> {
     let prefix = raw.get(..scheme.len())?;
     prefix
@@ -179,15 +299,20 @@ pub fn validate_cloud_escalation(
             "cloud escalation blocked by policy (cloud_escalation=never): provider '{}' is cloud-only",
             runtime_provider
         )),
+        ProviderEndpointCapability::Unknown => Err(format!(
+            "cloud escalation blocked by policy (cloud_escalation=never): provider '{}' has unknown endpoint capability",
+            runtime_provider
+        )),
         ProviderEndpointCapability::BaseUrlHonouring => {
             if base_url.is_some_and(is_strict_loopback_url) {
                 Ok(())
             } else {
+                let safe_url = base_url
+                    .map(sanitize_url_for_diagnostic)
+                    .unwrap_or_else(|| "<default cloud endpoint>".to_string());
                 Err(format!(
                     "cloud escalation blocked by policy (cloud_escalation=never): provider '{}' (runtime '{}') requires a strict loopback endpoint, got '{}'",
-                    provider_name,
-                    runtime_provider,
-                    base_url.unwrap_or("<default cloud endpoint>")
+                    provider_name, runtime_provider, safe_url
                 ))
             }
         }

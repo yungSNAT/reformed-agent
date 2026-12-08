@@ -2,10 +2,11 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use hermes_agent::local_backends;
 use hermes_agent::provider::{
-    AnthropicProvider, GenericProvider, OpenAiProvider, OpenRouterProvider,
+    AnthropicProvider, GenericProvider, HttpTransportPolicy, OpenAiProvider, OpenRouterProvider,
 };
 use hermes_agent::provider_profiles::{
     self, normalize_runtime_provider_name, provider_default_base_url, COPILOT_BASE_URL,
@@ -18,7 +19,9 @@ use hermes_core::{AgentError, LlmProvider, Message};
 use serde::{Deserialize, Serialize};
 
 use crate::local_policy::{
+    classify_provider_capability, is_safe_custom_endpoint_url, sanitize_url_for_diagnostic,
     supports_api_key_verification, validate_cloud_escalation, CloudEscalationPolicy,
+    ProviderEndpointCapability,
 };
 
 pub const DEFAULT_VERIFY_TIMEOUT_SECONDS: u64 = 15;
@@ -26,26 +29,29 @@ const MAX_VERIFY_TIMEOUT_SECONDS: u64 = 120;
 
 /// Request for explicit API-key verification.
 ///
-/// Callers should resolve `cloud_escalation` via [`effective_cloud_escalation_policy`]
-/// when honouring `HERMES_CLOUD_ESCALATION`; [`verify_api_key`] enforces
-/// `req.cloud_escalation` directly without reading environment variables.
+/// [`verify_api_key`] always resolves [`CloudEscalationPolicy::effective`] against
+/// `HERMES_CLOUD_ESCALATION` so the environment hard upper bound cannot be bypassed.
+/// Custom `base_url` overrides are rejected unless `allow_custom_base_url` is explicitly `true`.
 #[derive(Clone)]
 pub struct ApiKeyVerificationRequest {
     pub provider: String,
     pub api_key: String,
     pub model: Option<String>,
     pub base_url: Option<String>,
+    pub allow_custom_base_url: bool,
     pub timeout_seconds: Option<u64>,
     pub cloud_escalation: CloudEscalationPolicy,
 }
 
 impl fmt::Debug for ApiKeyVerificationRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let safe_url = self.base_url.as_deref().map(sanitize_url_for_diagnostic);
         f.debug_struct("ApiKeyVerificationRequest")
             .field("provider", &self.provider)
             .field("api_key", &"[REDACTED]")
             .field("model", &self.model)
-            .field("base_url", &self.base_url)
+            .field("base_url", &safe_url)
+            .field("allow_custom_base_url", &self.allow_custom_base_url)
             .field("timeout_seconds", &self.timeout_seconds)
             .field("cloud_escalation", &self.cloud_escalation)
             .finish()
@@ -88,6 +94,16 @@ pub fn effective_cloud_escalation_policy(explicit: CloudEscalationPolicy) -> Clo
     CloudEscalationPolicy::effective(explicit)
 }
 
+fn invalid_result(provider: String, model: String, message: String) -> ApiKeyVerificationResult {
+    ApiKeyVerificationResult {
+        status: ApiKeyVerificationStatus::InvalidInput,
+        provider,
+        model,
+        message,
+        retry_after_secs: None,
+    }
+}
+
 /// Verify an explicit API key against a provider using a bounded, harmless probe.
 /// Never falls back to environment variables, credential stores, OAuth, or `GatewayConfig`.
 pub async fn verify_api_key(req: &ApiKeyVerificationRequest) -> ApiKeyVerificationResult {
@@ -96,27 +112,30 @@ pub async fn verify_api_key(req: &ApiKeyVerificationRequest) -> ApiKeyVerificati
     let model = resolve_probe_model(&runtime_provider, req.model.as_deref());
 
     if raw_provider.is_empty() || req.api_key.trim().is_empty() {
-        return ApiKeyVerificationResult {
-            status: ApiKeyVerificationStatus::InvalidInput,
-            provider: runtime_provider,
+        return invalid_result(
+            runtime_provider,
             model,
-            message: "Provider name and non-empty API key are required.".to_string(),
-            retry_after_secs: None,
-        };
+            "Provider name and non-empty API key are required.".to_string(),
+        );
     }
 
     if !supports_api_key_verification(&runtime_provider) {
-        return ApiKeyVerificationResult {
-            status: ApiKeyVerificationStatus::InvalidInput,
-            provider: runtime_provider.clone(),
+        return invalid_result(
+            runtime_provider.clone(),
             model,
-            message: format!(
+            format!(
                 "Provider '{}' does not support static API-key verification.",
                 runtime_provider
             ),
-            retry_after_secs: None,
-        };
+        );
     }
+
+    let canonical_default_url = provider_default_base_url(raw_provider)
+        .or_else(|| provider_default_base_url(&runtime_provider))
+        .or_else(|| {
+            local_backends::local_backend_spec(&runtime_provider).map(|s| s.default_base_url)
+        })
+        .map(ToString::to_string);
 
     let explicit_base_url = req
         .base_url
@@ -124,17 +143,46 @@ pub async fn verify_api_key(req: &ApiKeyVerificationRequest) -> ApiKeyVerificati
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
-    let effective_base_url = explicit_base_url
-        .clone()
-        .or_else(|| provider_default_base_url(raw_provider).map(ToString::to_string))
-        .or_else(|| provider_default_base_url(&runtime_provider).map(ToString::to_string))
-        .or_else(|| {
-            local_backends::local_backend_spec(&runtime_provider)
-                .map(|s| s.default_base_url.to_string())
-        });
+
+    if let Some(ref custom_url) = explicit_base_url {
+        let matches_default = canonical_default_url
+            .as_deref()
+            .is_some_and(|def| def.eq_ignore_ascii_case(custom_url));
+        if !matches_default && !req.allow_custom_base_url {
+            return invalid_result(
+                runtime_provider,
+                model,
+                "Custom base_url requires explicit opt-in (allow_custom_base_url=true)."
+                    .to_string(),
+            );
+        }
+        if !is_safe_custom_endpoint_url(custom_url) {
+            return invalid_result(
+                runtime_provider,
+                model,
+                format!(
+                    "Rejected unsafe verification endpoint '{}'.",
+                    sanitize_url_for_diagnostic(custom_url)
+                ),
+            );
+        }
+    } else if classify_provider_capability(&runtime_provider) == ProviderEndpointCapability::Unknown
+    {
+        return invalid_result(
+            runtime_provider.clone(),
+            model,
+            format!(
+                "Unknown provider '{}' requires an explicitly authorised custom base_url.",
+                runtime_provider
+            ),
+        );
+    }
+
+    let effective_base_url = explicit_base_url.or(canonical_default_url);
+    let effective_policy = effective_cloud_escalation_policy(req.cloud_escalation);
 
     if let Err(reason) = validate_cloud_escalation(
-        req.cloud_escalation,
+        effective_policy,
         raw_provider,
         &runtime_provider,
         effective_base_url.as_deref(),
@@ -152,27 +200,43 @@ pub async fn verify_api_key(req: &ApiKeyVerificationRequest) -> ApiKeyVerificati
         .timeout_seconds
         .unwrap_or(DEFAULT_VERIFY_TIMEOUT_SECONDS)
         .clamp(1, MAX_VERIFY_TIMEOUT_SECONDS);
+    let transport_policy = if effective_policy.is_never() {
+        HttpTransportPolicy::LocalOnly
+    } else {
+        HttpTransportPolicy::NoRedirect
+    };
     let provider = build_explicit_api_key_provider(
         &runtime_provider,
         req.api_key.trim(),
         &model,
         effective_base_url,
         timeout_secs,
+        transport_policy,
     );
 
     let probe = [Message::user("ping")];
-    match provider
-        .chat_completion(&probe, &[], Some(1), Some(0.0), Some(&model), None)
-        .await
+    let deadline = Duration::from_secs(timeout_secs);
+    match tokio::time::timeout(
+        deadline,
+        provider.chat_completion(&probe, &[], Some(1), Some(0.0), Some(&model), None),
+    )
+    .await
     {
-        Ok(_) => ApiKeyVerificationResult {
+        Err(_) => ApiKeyVerificationResult {
+            status: ApiKeyVerificationStatus::NetworkError,
+            provider: runtime_provider,
+            model,
+            message: format!("Verification timed out after {timeout_secs}s."),
+            retry_after_secs: None,
+        },
+        Ok(Ok(_)) => ApiKeyVerificationResult {
             status: ApiKeyVerificationStatus::Valid,
             provider: runtime_provider,
             model,
             message: "API key verified successfully.".to_string(),
             retry_after_secs: None,
         },
-        Err(err) => {
+        Ok(Err(err)) => {
             let (status, message, retry_after_secs) = classify_verification_error(&err);
             ApiKeyVerificationResult {
                 status,
@@ -203,13 +267,25 @@ pub(crate) fn build_explicit_api_key_provider(
     model: &str,
     base_url: Option<String>,
     timeout_secs: u64,
+    transport_policy: HttpTransportPolicy,
 ) -> Arc<dyn LlmProvider> {
     let timeout = Some(timeout_secs as f64);
+    if transport_policy == HttpTransportPolicy::LocalOnly && runtime_provider != "anthropic" {
+        if let Some(url) = base_url {
+            return Arc::new(
+                GenericProvider::new(url, api_key, model)
+                    .with_optional_request_timeout_seconds(timeout)
+                    .with_provider_profile(runtime_provider)
+                    .with_transport_policy(HttpTransportPolicy::LocalOnly),
+            );
+        }
+    }
     match runtime_provider {
         "openai" => {
             let mut p = OpenAiProvider::new(api_key)
                 .with_model(model)
-                .with_optional_request_timeout_seconds(timeout);
+                .with_optional_request_timeout_seconds(timeout)
+                .with_transport_policy(transport_policy);
             if let Some(url) = base_url {
                 p = p.with_base_url(url);
             }
@@ -218,7 +294,8 @@ pub(crate) fn build_explicit_api_key_provider(
         "anthropic" => {
             let mut p = AnthropicProvider::new(api_key)
                 .with_model(model)
-                .with_optional_request_timeout_seconds(timeout);
+                .with_optional_request_timeout_seconds(timeout)
+                .with_transport_policy(transport_policy);
             if let Some(url) = base_url {
                 p = p.with_base_url(url);
             }
@@ -228,7 +305,8 @@ pub(crate) fn build_explicit_api_key_provider(
             Some(url) => Arc::new(
                 GenericProvider::new(url, api_key, model)
                     .with_optional_request_timeout_seconds(timeout)
-                    .with_provider_profile(runtime_provider),
+                    .with_provider_profile(runtime_provider)
+                    .with_transport_policy(transport_policy),
             ),
             None => Arc::new(
                 OpenRouterProvider::new(api_key)
@@ -271,7 +349,8 @@ pub(crate) fn build_explicit_api_key_provider(
             Arc::new(
                 GenericProvider::new(url, api_key, model)
                     .with_optional_request_timeout_seconds(timeout)
-                    .with_provider_profile(runtime_provider),
+                    .with_provider_profile(runtime_provider)
+                    .with_transport_policy(transport_policy),
             )
         }
         "stepfun" => {
@@ -279,7 +358,8 @@ pub(crate) fn build_explicit_api_key_provider(
             Arc::new(
                 GenericProvider::new(url, api_key, model)
                     .with_optional_request_timeout_seconds(timeout)
-                    .with_provider_profile(runtime_provider),
+                    .with_provider_profile(runtime_provider)
+                    .with_transport_policy(transport_policy),
             )
         }
         "nous" | "nous-api" => {
@@ -304,7 +384,8 @@ pub(crate) fn build_explicit_api_key_provider(
             Arc::new(
                 GenericProvider::new(url, api_key, model)
                     .with_optional_request_timeout_seconds(timeout)
-                    .with_provider_profile(runtime_provider),
+                    .with_provider_profile(runtime_provider)
+                    .with_transport_policy(transport_policy),
             )
         }
     }
@@ -316,7 +397,7 @@ pub(crate) fn classify_verification_error(
     match err {
         AgentError::RateLimited { retry_after_secs } => (
             ApiKeyVerificationStatus::RateLimited,
-            "API key accepted but rate limited by provider (HTTP 429).".to_string(),
+            "Rate limited by provider (HTTP 429); key validity could not be confirmed.".to_string(),
             *retry_after_secs,
         ),
         AgentError::Timeout(_) | AgentError::Io(_) => (
@@ -370,7 +451,7 @@ fn classify_llm_api_error(msg: &str) -> (ApiKeyVerificationStatus, String, Optio
             ),
             429 => (
                 ApiKeyVerificationStatus::RateLimited,
-                "API key accepted but rate limited by provider (HTTP 429 Too Many Requests)."
+                "Rate limited by provider (HTTP 429); key validity could not be confirmed."
                     .to_string(),
                 None,
             ),
@@ -414,10 +495,13 @@ pub(crate) fn extract_http_status_code(msg: &str) -> Option<u16> {
 }
 
 pub(crate) fn scrub_secret(text: &str, api_key: &str) -> String {
-    let key = api_key.trim();
-    if key.is_empty() {
-        text.to_string()
-    } else {
-        text.replace(key, "[REDACTED]")
+    let mut out = text.to_string();
+    if !api_key.is_empty() {
+        out = out.replace(api_key, "[REDACTED]");
     }
+    let trimmed = api_key.trim();
+    if !trimmed.is_empty() {
+        out = out.replace(trimmed, "[REDACTED]");
+    }
+    out
 }

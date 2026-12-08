@@ -14,6 +14,7 @@ pub struct GenericProvider {
     client: Arc<Mutex<Client>>,
     /// Optional total request timeout applied to newly-built clients.
     request_timeout: Option<Duration>,
+    transport_policy: HttpTransportPolicy,
     direct_endpoint: bool,
     completion_response_limit: Option<usize>,
     /// Last time we rebuilt the client transport.
@@ -42,6 +43,7 @@ impl GenericProvider {
             model: model.into(),
             client: Arc::new(Mutex::new(build_provider_http_client(request_timeout))),
             request_timeout,
+            transport_policy: HttpTransportPolicy::Default,
             direct_endpoint: false,
             completion_response_limit: None,
             client_refreshed_at: Arc::new(Mutex::new(Instant::now())),
@@ -84,6 +86,15 @@ impl GenericProvider {
         self.direct_endpoint = true;
         self.client = Arc::new(Mutex::new(self.build_client()?));
         Ok(self)
+    }
+
+    /// Apply a transport-level isolation policy (e.g. `LocalOnly` or `NoRedirect`).
+    pub fn with_transport_policy(mut self, policy: HttpTransportPolicy) -> Self {
+        self.transport_policy = policy;
+        if let (Ok(client), Ok(mut cached)) = (self.build_client(), self.client.lock()) {
+            *cached = client;
+        }
+        self
     }
 
     /// Limit the body read for each non-streaming completion.
@@ -258,17 +269,21 @@ impl GenericProvider {
 
     fn build_client(&self) -> Result<Client, AgentError> {
         if self.direct_endpoint {
-            return provider_http_client_builder(self.request_timeout, STREAM_IDLE_TIMEOUT)
+            let mut builder = provider_http_client_builder(self.request_timeout, STREAM_IDLE_TIMEOUT)
                 .redirect(reqwest::redirect::Policy::none())
-                .no_proxy()
-                .build()
-                .map_err(|_| {
-                    AgentError::Config(
-                        "Could not build the direct provider client".to_string(),
-                    )
-                });
+                .no_proxy();
+            if self.transport_policy == HttpTransportPolicy::LocalOnly {
+                builder =
+                    builder.resolve("localhost", std::net::SocketAddr::from(([127, 0, 0, 1], 0)));
+            }
+            return builder.build().map_err(|_| {
+                AgentError::Config("Could not build the direct provider client".to_string())
+            });
         }
-        Ok(build_provider_http_client(self.request_timeout))
+        Ok(build_provider_http_client_with_policy(
+            self.request_timeout,
+            self.transport_policy,
+        ))
     }
 
     fn refresh_client(&self, reason: &str) {

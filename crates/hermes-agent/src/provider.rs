@@ -83,8 +83,44 @@ fn request_timeout_duration(seconds: Option<f64>) -> Option<Duration> {
 // detect a stall sooner and honour a longer explicit deadline.
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(900);
 
+/// Transport-level isolation policy applied when constructing provider HTTP clients.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HttpTransportPolicy {
+    /// Standard HTTP client behaviour.
+    #[default]
+    Default,
+    /// Disable HTTP redirects (used for API-key verification so credentials are never forwarded).
+    NoRedirect,
+    /// Enforce local-only loopback transport: disable HTTP redirects, disable environment proxies,
+    /// and pin `localhost` resolution to `127.0.0.1`.
+    LocalOnly,
+}
+
 pub(crate) fn build_provider_http_client(request_timeout: Option<Duration>) -> Client {
-    http_client_with_idle_timeout(request_timeout, STREAM_IDLE_TIMEOUT)
+    build_provider_http_client_with_policy(request_timeout, HttpTransportPolicy::Default)
+}
+
+pub(crate) fn build_provider_http_client_with_policy(
+    request_timeout: Option<Duration>,
+    policy: HttpTransportPolicy,
+) -> Client {
+    let mut builder = provider_http_client_builder(request_timeout, STREAM_IDLE_TIMEOUT);
+    match policy {
+        HttpTransportPolicy::Default => {}
+        HttpTransportPolicy::NoRedirect => {
+            builder = builder.redirect(reqwest::redirect::Policy::none());
+        }
+        HttpTransportPolicy::LocalOnly => {
+            builder = builder
+                .redirect(reqwest::redirect::Policy::none())
+                .no_proxy()
+                .resolve("localhost", std::net::SocketAddr::from(([127, 0, 0, 1], 0)));
+        }
+    }
+    builder.build().unwrap_or_else(|err| {
+        tracing::warn!("failed to build provider HTTP client: {}", err);
+        Client::new()
+    })
 }
 
 fn provider_http_client_builder(
@@ -96,15 +132,6 @@ fn provider_http_client_builder(
         builder = builder.timeout(timeout);
     }
     builder
-}
-
-fn http_client_with_idle_timeout(request_timeout: Option<Duration>, idle: Duration) -> Client {
-    provider_http_client_builder(request_timeout, idle)
-        .build()
-        .unwrap_or_else(|err| {
-            tracing::warn!("failed to build provider HTTP client: {}", err);
-            Client::new()
-        })
 }
 
 pub fn codex_cloudflare_headers(access_token: Option<&str>) -> Vec<(String, String)> {

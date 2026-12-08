@@ -11,8 +11,8 @@ use futures::StreamExt;
 use hermes_agent::bedrock::{bedrock_runtime_base_url, resolve_bedrock_region, BedrockProvider};
 use hermes_agent::local_backends;
 use hermes_agent::provider::{
-    is_codex_chatgpt_token, AnthropicProvider, GenericProvider, OpenAiProvider, OpenRouterProvider,
-    OPENAI_CODEX_BASE_URL,
+    is_codex_chatgpt_token, AnthropicProvider, GenericProvider, HttpTransportPolicy,
+    OpenAiProvider, OpenRouterProvider, OPENAI_CODEX_BASE_URL,
 };
 use hermes_agent::provider_profiles;
 use hermes_agent::providers_extra::{
@@ -857,6 +857,32 @@ pub fn build_provider_with_policy(
 
     let use_openai_pro_backend = matches!(runtime_provider.as_str(), "openai-codex" | "codex")
         || (runtime_provider == "openai" && is_codex_chatgpt_token(&api_key));
+    if effective_policy.is_never() && use_openai_pro_backend {
+        return Arc::new(CloudEscalationBlockedProvider {
+            model: model.to_string(),
+            reason: "cloud escalation blocked by policy (cloud_escalation=never): OpenAI Codex token routes to cloud-only backend".to_string(),
+        });
+    }
+    if effective_policy.is_never() {
+        let local_url = effective_base_url
+            .expect("validate_cloud_escalation verified strict loopback base_url")
+            .to_string();
+        if runtime_provider == "anthropic" {
+            return Arc::new(
+                AnthropicProvider::new(&api_key)
+                    .with_model(model_name.as_str())
+                    .with_optional_request_timeout_seconds(request_timeout_seconds)
+                    .with_base_url(local_url)
+                    .with_transport_policy(HttpTransportPolicy::LocalOnly),
+            );
+        }
+        return Arc::new(
+            GenericProvider::new(local_url, &api_key, model_name.as_str())
+                .with_optional_request_timeout_seconds(request_timeout_seconds)
+                .with_provider_profile(runtime_provider.as_str())
+                .with_transport_policy(HttpTransportPolicy::LocalOnly),
+        );
+    }
     let base_url = if use_openai_pro_backend {
         Some(base_url.unwrap_or_else(|| OPENAI_CODEX_BASE_URL.to_string()))
     } else {

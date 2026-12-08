@@ -1642,6 +1642,7 @@ mod tests {
             recovery_timeout: Duration::from_secs(10),
             max_param_bytes: 512,
             max_tracked_keys: 2,
+            ..CircuitBreakerConfig::default()
         });
         assert_eq!(cb.global_state(), BreakerState::Closed);
         assert_eq!(cb.tool_state("alpha"), BreakerState::Closed);
@@ -1745,6 +1746,7 @@ mod tests {
             recovery_timeout: Duration::ZERO,
             max_param_bytes: 256,
             max_tracked_keys: 1,
+            ..CircuitBreakerConfig::default()
         });
         let p1 = serde_json::json!({"b": [1, true, null, "x".repeat(400), "after"], "a": 1});
         let p2 = serde_json::json!({"a": 1, "b": [1, true, null, "x".repeat(400), "after"]});

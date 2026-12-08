@@ -1682,6 +1682,7 @@ mod tests {
             api_key: secret.to_string(),
             model: Some("gpt-4o-mini".to_string()),
             base_url: None,
+            allow_custom_base_url: false,
             timeout_seconds: Some(5),
             cloud_escalation: CloudEscalationPolicy::Never,
         };
@@ -1701,6 +1702,7 @@ mod tests {
             api_key: "   ".to_string(),
             model: None,
             base_url: None,
+            allow_custom_base_url: false,
             timeout_seconds: None,
             cloud_escalation: CloudEscalationPolicy::Allow,
         })
@@ -1714,6 +1716,7 @@ mod tests {
                 api_key: secret.to_string(),
                 model: None,
                 base_url: None,
+                allow_custom_base_url: false,
                 timeout_seconds: None,
                 cloud_escalation: CloudEscalationPolicy::Allow,
             })
@@ -1765,6 +1768,7 @@ mod tests {
                 api_key: secret.to_string(),
                 model: None,
                 base_url: Some(server.uri()),
+                allow_custom_base_url: true,
                 timeout_seconds: Some(5),
                 cloud_escalation: CloudEscalationPolicy::Never,
             })
@@ -1809,6 +1813,7 @@ mod tests {
                 api_key: secret.to_string(),
                 model: None,
                 base_url: Some(server.uri()),
+                allow_custom_base_url: true,
                 timeout_seconds: Some(5),
                 cloud_escalation: CloudEscalationPolicy::Allow,
             })
@@ -1826,6 +1831,7 @@ mod tests {
             api_key: secret.to_string(),
             model: Some("gpt-4o-mini".to_string()),
             base_url: Some(format!("http://127.0.0.1:{port}/v1")),
+            allow_custom_base_url: true,
             timeout_seconds: Some(2),
             cloud_escalation: CloudEscalationPolicy::Never,
         })
@@ -1872,6 +1878,7 @@ mod tests {
             "openai/gpt-4o-mini",
             None,
             5,
+            hermes_agent::provider::HttpTransportPolicy::NoRedirect,
         );
         assert_eq!(key_verify::extract_http_status_code("API error 42"), None);
         assert_eq!(key_verify::scrub_secret("plain msg", "   "), "plain msg");

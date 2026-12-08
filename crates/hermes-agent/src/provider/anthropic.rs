@@ -193,6 +193,7 @@ pub struct AnthropicProvider {
     request_timeout: Option<Duration>,
     /// Last time we rebuilt the client transport.
     client_refreshed_at: Arc<Mutex<Instant>>,
+    transport_policy: HttpTransportPolicy,
     /// Anthropic API version header.
     pub api_version: String,
     /// Optional rate limit tracker.
@@ -214,6 +215,7 @@ impl AnthropicProvider {
             client: Arc::new(Mutex::new(build_provider_http_client(request_timeout))),
             request_timeout,
             client_refreshed_at: Arc::new(Mutex::new(Instant::now())),
+            transport_policy: HttpTransportPolicy::Default,
             api_version: "2023-06-01".to_string(),
             rate_limiter: None,
             credential_pool: None,
@@ -237,7 +239,22 @@ impl AnthropicProvider {
     pub fn with_optional_request_timeout_seconds(mut self, seconds: Option<f64>) -> Self {
         self.request_timeout = request_timeout_duration(seconds);
         if let Ok(mut client) = self.client.lock() {
-            *client = build_provider_http_client(self.request_timeout);
+            *client = build_provider_http_client_with_policy(
+                self.request_timeout,
+                self.transport_policy,
+            );
+        }
+        self
+    }
+
+    /// Apply a transport-level isolation policy (e.g. `LocalOnly` or `NoRedirect`).
+    pub fn with_transport_policy(mut self, policy: HttpTransportPolicy) -> Self {
+        self.transport_policy = policy;
+        if let Ok(mut client) = self.client.lock() {
+            *client = build_provider_http_client_with_policy(
+                self.request_timeout,
+                self.transport_policy,
+            );
         }
         self
     }
@@ -285,16 +302,18 @@ impl AnthropicProvider {
     }
 
     fn current_client(&self) -> Client {
-        self.client
-            .lock()
-            .map(|c| c.clone())
-            .unwrap_or_else(|_| build_provider_http_client(self.request_timeout))
+        self.client.lock().map(|c| c.clone()).unwrap_or_else(|_| {
+            build_provider_http_client_with_policy(self.request_timeout, self.transport_policy)
+        })
     }
 
     fn refresh_client(&self, reason: &str) {
         tracing::warn!("rebuilding anthropic HTTP client: {}", reason);
         if let Ok(mut c) = self.client.lock() {
-            *c = build_provider_http_client(self.request_timeout);
+            *c = build_provider_http_client_with_policy(
+                self.request_timeout,
+                self.transport_policy,
+            );
         }
         if let Ok(mut t) = self.client_refreshed_at.lock() {
             *t = Instant::now();
