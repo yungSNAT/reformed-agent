@@ -129,7 +129,7 @@ static EXPLICIT_RECIPIENT_PREP: LazyLock<Regex> =
 static BUT_ALSO: LazyLock<Regex> = LazyLock::new(|| compile_ci(r"\bbut\s+also\s+"));
 static PAYLOAD_OBJECT: LazyLock<Regex> = LazyLock::new(|| {
     compile_ci(
-        r"^(?:your|their|its|this|that|our|my|the)\s+(?:task|instructions?|prompt|goal|plan|steps?|rules?|guidelines?|files?|notes?|summary|details?|metadata|config)\b",
+        r"^(?:(?:your|their|its|this|that|our|my|the)\s+)?(?:(?:task|assigned|current)\s+)?(?:task|instructions?|prompt|goal|plan|steps?|rules?|guidelines?|files?|notes?|summary|details?|metadata|config)[.,;!?]*$",
     )
 });
 static CLAUSE_COORD: LazyLock<Regex> = LazyLock::new(|| {
@@ -426,7 +426,7 @@ fn clause_is_delegate_only(clause: &str, first: Match<'_>) -> bool {
         .find_iter(tail)
         .all(|prep| DELEGATE_NOUN.is_match(&tail[prep.end()..]));
     let paired_ok = BUT_ALSO.find_iter(tail).all(|pair| {
-        let after = &tail[pair.end()..];
+        let after = tail[pair.end()..].trim_end();
         DELEGATE_NOUN.is_match(after) || PAYLOAD_OBJECT.is_match(after)
     });
     let coords_ok = CLAUSE_COORD.find_iter(tail).all(|sep| {
