@@ -764,6 +764,76 @@
         );
     }
 
+    #[tokio::test]
+    async fn hydrated_env_token_adopts_concurrent_rotation_via_configured_env_ref() {
+        const HYDRATED_VAR: &str = "HERMES_TEST_CONCURRENT_HYDRATED_KEY";
+        struct ClearEnv(&'static str);
+        impl Drop for ClearEnv {
+            fn drop(&mut self) {
+                std::env::remove_var(self.0);
+            }
+        }
+        let (home, server, mut cfg) = anthropic_oauth_fixture("old-access").await;
+        let store = home.path().join("auth").join("tokens.json");
+        let _guard = ClearEnv(HYDRATED_VAR);
+        std::env::set_var(HYDRATED_VAR, "old-access");
+        crate::provider_profiles::record_hydrated_oauth_env_token_for_store(
+            HYDRATED_VAR,
+            &store,
+            "anthropic",
+            "old-access",
+        );
+
+        // Another process rotates the store BEFORE the agent ever reads `tokens.json`.
+        store_anthropic_token(&home, "rotated-access", "rotated-refresh", "2099-01-01T00:00:00Z");
+
+        cfg.runtime_providers
+            .entry("anthropic".to_string())
+            .or_default()
+            .api_key = Some(format!("${{{HYDRATED_VAR}}}"));
+        let agent = AgentLoop::new(
+            cfg,
+            Arc::new(ToolRegistry::new()),
+            UnauthorizedUntilRefreshed::new("unused", "unused"),
+        );
+        let built = agent
+            .build_runtime_provider("anthropic", "claude-test", Some("http://127.0.0.1:1"), None, None, None, None)
+            .expect("build provider from configured ${ENV_VAR}");
+        assert!(built.credential_from_oauth_store());
+        let action = agent
+            .oauth_refresher()
+            .refresh_oauth_store_after_unauthorized("anthropic", built.as_ref(), Some("old-access"))
+            .await;
+        assert_eq!(action, OAuthUnauthorizedAction::Adopted);
+        assert_eq!(built.active_credential().as_deref(), Some("rotated-access"));
+        assert_eq!(token_requests(&server).await, 0);
+    }
+
+    #[test]
+    fn configured_external_env_ref_and_literal_api_key_keep_false_provenance() {
+        const EXTERNAL_VAR: &str = "HERMES_TEST_CONCURRENT_EXTERNAL_KEY";
+        fn no_oauth(_: &str) -> Option<String> {
+            None
+        }
+        assert!(no_oauth("anthropic").is_none());
+        std::env::set_var(EXTERNAL_VAR, "old-access");
+        let ext_ref = crate::provider_profiles::resolve_provider_api_key_with_source(
+            &["anthropic"],
+            Some(&format!("${{{EXTERNAL_VAR}}}")),
+            None,
+            no_oauth,
+        );
+        let lit = crate::provider_profiles::resolve_provider_api_key_with_source(
+            &["anthropic"],
+            Some("sk-ant-literal"),
+            None,
+            no_oauth,
+        );
+        std::env::remove_var(EXTERNAL_VAR);
+        assert_eq!(ext_ref, Some(("old-access".to_string(), false)));
+        assert_eq!(lit, Some(("sk-ant-literal".to_string(), false)));
+    }
+
     #[test]
     fn oauth_unauthorized_retry_bounds_adoption_and_refresh() {
         let mut retry = OAuthUnauthorizedRetry::default();

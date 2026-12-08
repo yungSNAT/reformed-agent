@@ -4,6 +4,7 @@
 //! runs the loop in Rust, so the request-shaping contracts live here.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Mutex;
 
 use serde_json::{Map, Value};
@@ -29,6 +30,24 @@ pub fn record_hydrated_oauth_env_token(env_var: &str, token: &str) {
         env_var.to_string(),
         Sha256::digest(trimmed.as_bytes()).into(),
     );
+}
+
+/// Records that `env_var` was hydrated in-process from the OAuth token store
+/// at `store_path` for `provider`, preserving both env provenance and
+/// store-issued token membership if another process rotates `store_path`
+/// before the agent first reads it.
+pub fn record_hydrated_oauth_env_token_for_store(
+    env_var: &str,
+    store_path: &Path,
+    provider: &str,
+    token: &str,
+) {
+    record_hydrated_oauth_env_token(env_var, token);
+    if let Ok(canonical) = std::fs::canonicalize(store_path) {
+        crate::agent_loop::AgentLoop::record_store_issued_oauth_token_for_provider(
+            &canonical, provider, token,
+        );
+    }
 }
 
 pub(crate) fn is_hydrated_oauth_env_token(env_var: &str, token: &str) -> bool {
@@ -369,14 +388,22 @@ pub fn provider_default_base_url(provider: &str) -> Option<&'static str> {
 
 /// A configured key: a literal, or a `${ENV}` reference to an environment variable.
 pub fn resolve_api_key_literal_or_env_ref(value: &str) -> Option<String> {
+    resolve_api_key_literal_or_env_ref_with_source(value).map(|(key, _)| key)
+}
+
+fn resolve_api_key_literal_or_env_ref_with_source(value: &str) -> Option<(String, bool)> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
         return None;
     }
     if let Some(env_ref) = trimmed.strip_prefix("${").and_then(|s| s.strip_suffix('}')) {
-        return std::env::var(env_ref).ok().filter(|v| !v.trim().is_empty());
+        let val = std::env::var(env_ref)
+            .ok()
+            .filter(|v| !v.trim().is_empty())?;
+        let hydrated = is_hydrated_oauth_env_token(env_ref, &val);
+        return Some((val, hydrated));
     }
-    Some(trimmed.to_string())
+    Some((trimmed.to_string(), false))
 }
 
 /// Resolve API key / token for a named LLM provider from well-known environment variables.
@@ -439,8 +466,7 @@ pub fn resolve_provider_api_key_with_source(
     oauth_token: impl Fn(&str) -> Option<String>,
 ) -> Option<(String, bool)> {
     configured_api_key
-        .and_then(resolve_api_key_literal_or_env_ref)
-        .map(|key| (key, false))
+        .and_then(resolve_api_key_literal_or_env_ref_with_source)
         .or_else(|| {
             let env_name = configured_api_key_env
                 .map(str::trim)

@@ -534,6 +534,16 @@ impl AgentLoop {
         Sha256::digest(token.as_bytes()).into()
     }
 
+    pub(crate) fn record_store_issued_oauth_token_for_provider(
+        path: &Path,
+        provider: &str,
+        token: &str,
+    ) {
+        if let Some(provider_key) = Self::oauth_store_provider_key(provider) {
+            Self::record_store_issued_oauth_token(path, provider_key, token);
+        }
+    }
+
     fn record_store_issued_oauth_token(path: &Path, key: &str, token: &str) {
         if token.trim().is_empty() {
             return;
