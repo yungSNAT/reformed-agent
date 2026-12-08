@@ -345,6 +345,8 @@ mod unix_remove {
         unsafe { libc::geteuid() }
     }
 
+    // `libc::stat` field widths vary across Unix targets (`u32`/`u64` on Linux vs `u16`/`i32` on macOS).
+    #[allow(clippy::useless_conversion, clippy::unnecessary_cast)]
     fn fstatat_regular_id(dir_fd: RawFd, name: &CStr) -> Option<(u64, u64)> {
         let mut st = zeroed_stat();
         // SAFETY: `dir_fd` is open, `name` is a valid C string, `st` is a valid out pointer.
@@ -381,6 +383,7 @@ mod unix_remove {
         return libc::O_RDONLY | base;
     }
 
+    #[allow(clippy::useless_conversion)]
     fn open_parent_dir(path: &Path) -> Result<(OwnedFd, PathBuf, CString), ConfigError> {
         let file_name = path.file_name().ok_or_else(|| {
             ConfigError::ParseError(format!("invalid config path: {}", path.display()))
@@ -401,6 +404,7 @@ mod unix_remove {
         Ok((fd, real_parent, c_name))
     }
 
+    #[allow(clippy::useless_conversion)]
     fn open_verified_stage<'a>(
         parent_fd: RawFd,
         stage_name: &'a CStr,
