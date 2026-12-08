@@ -228,23 +228,54 @@ struct ParamMatch {
     star: String,
 }
 
-fn push_param_match(
-    slice: &str,
-    sep: &DecodedByte,
-    eq: &DecodedByte,
-    matches: &mut Vec<ParamMatch>,
-    open: &mut std::collections::BinaryHeap<(usize, usize)>,
-) {
-    let raw_key = &slice[sep.end..eq.start];
-    if !raw_key.is_empty() && raw_key.bytes().all(is_url_key_byte) && is_secret_url_param(raw_key) {
-        let idx = matches.len();
-        matches.push(ParamMatch {
-            span_start: sep.start,
-            val_start: eq.end,
-            val_end: slice.len(),
-            star: eq_mask_unit(&slice[eq.start..eq.end]),
-        });
-        open.push((sep.depth.max(eq.depth), idx));
+struct UrlMatchCtx<'a> {
+    slice: &'a str,
+    last_bad: Vec<usize>,
+    key_budget: usize,
+    matches: Vec<ParamMatch>,
+    open: std::collections::BinaryHeap<(usize, usize)>,
+}
+
+impl<'a> UrlMatchCtx<'a> {
+    fn new(slice: &'a str) -> Self {
+        let mut last_bad = vec![0usize; slice.len() + 1];
+        for (i, &b) in slice.as_bytes().iter().enumerate() {
+            last_bad[i + 1] = if is_url_key_byte(b) {
+                last_bad[i]
+            } else {
+                i + 1
+            };
+        }
+        Self {
+            slice,
+            last_bad,
+            key_budget: slice.len().saturating_mul(4),
+            matches: Vec::new(),
+            open: std::collections::BinaryHeap::new(),
+        }
+    }
+
+    fn push(&mut self, sep: &DecodedByte, eq: &DecodedByte) {
+        if sep.end >= eq.start || self.last_bad[eq.start] > sep.end {
+            return;
+        }
+        let raw_key = &self.slice[sep.end..eq.start];
+        let secret = if raw_key.len() <= self.key_budget {
+            self.key_budget -= raw_key.len();
+            is_secret_url_param(raw_key)
+        } else {
+            true
+        };
+        if secret {
+            let idx = self.matches.len();
+            self.matches.push(ParamMatch {
+                span_start: sep.start,
+                val_start: eq.end,
+                val_end: self.slice.len(),
+                star: eq_mask_unit(&self.slice[eq.start..eq.end]),
+            });
+            self.open.push((sep.depth.max(eq.depth), idx));
+        }
     }
 }
 
@@ -252,13 +283,12 @@ fn push_param_match(
 /// a monotonic stack of active separators ordered by encoding depth.
 fn collect_url_matches(decoded: &[DecodedByte], slice: &str) -> Vec<ParamMatch> {
     let mut stack: Vec<(usize, usize)> = Vec::new();
-    let mut matches: Vec<ParamMatch> = Vec::new();
-    let mut open: std::collections::BinaryHeap<(usize, usize)> = std::collections::BinaryHeap::new();
+    let mut ctx = UrlMatchCtx::new(slice);
     for (j, item) in decoded.iter().enumerate() {
         if is_url_sep(item.byte) {
-            while open.peek().is_some_and(|&(md, _)| md >= item.depth) {
-                let (_, idx) = open.pop().unwrap();
-                matches[idx].val_end = item.start;
+            while ctx.open.peek().is_some_and(|&(md, _)| md >= item.depth) {
+                let (_, idx) = ctx.open.pop().unwrap();
+                ctx.matches[idx].val_end = item.start;
             }
             while stack
                 .last()
@@ -277,18 +307,18 @@ fn collect_url_matches(decoded: &[DecodedByte], slice: &str) -> Vec<ParamMatch> 
             {
                 let (si, min_depth) = stack.pop().unwrap();
                 if item.depth < min_depth {
-                    push_param_match(slice, &decoded[si], item, &mut matches, &mut open);
+                    ctx.push(&decoded[si], item);
                 }
             }
             if let Some(top) = stack.last_mut() {
                 if item.depth < top.1 {
                     top.1 = item.depth;
-                    push_param_match(slice, &decoded[top.0], item, &mut matches, &mut open);
+                    ctx.push(&decoded[top.0], item);
                 }
             }
         }
     }
-    matches
+    ctx.matches
 }
 
 fn alpha_index(mut n: usize) -> String {

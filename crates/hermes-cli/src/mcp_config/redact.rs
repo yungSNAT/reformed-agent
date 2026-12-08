@@ -192,6 +192,7 @@ fn redact_keeping_hosts(text: &str) -> String {
 /// (`AUTHORIZATION=Bearer abc`). Names inside an ordinary value are found too
 /// (`--opt=api_key=abc`).
 fn redact_named_values(text: &str) -> String {
+    let first_query_delim = text.find(['?', '#']);
     let mut out = String::with_capacity(text.len());
     let mut copied = 0;
     for pair in NAMED_VALUE.find_iter(text) {
@@ -206,7 +207,7 @@ fn redact_named_values(text: &str) -> String {
         let before = &text[..pair.start()];
         let in_query = sep == "="
             && before.ends_with(|c: char| "?&;#".contains(c))
-            && before.contains(['?', '#']);
+            && first_query_delim.is_some_and(|pos| pos < before.len());
         let secret = if in_query {
             is_secret_url_param(name)
         } else {

@@ -180,16 +180,17 @@ fn redacts_escaped_quotes_extra_keywords_cookies_and_free_bearer_edges() {
     ] {
         assert_eq!(redacted_without(url, &secrets), expected);
     }
-    // Strictly increasing encoded `?` depths followed by non-`=` text must stay linear.
+    // Strictly increasing encoded `?` depths followed by a long key and `=2` must
+    // stay linear (and fail closed once the candidate-key scan budget is exceeded).
     let mut nested_seps = "https://host.invalid/".to_string();
     for depth in 0..80 {
         nested_seps.push('%');
         nested_seps.push_str(&"25".repeat(depth));
         nested_seps.push_str("3F");
     }
-    let tail = "a".repeat(20_000);
-    nested_seps.push_str(&tail);
-    assert!(redact_debug_report(&nested_seps).ends_with(&tail));
+    nested_seps.push_str(&"a".repeat(20_000));
+    nested_seps.push_str("=2");
+    assert!(redact_debug_report(&nested_seps).ends_with("=***"));
 }
 
 #[tokio::test]
