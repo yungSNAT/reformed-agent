@@ -126,7 +126,7 @@ static DELEGATE_NOUN: LazyLock<Regex> = LazyLock::new(|| {
 });
 static TRAILING_RECIPIENT: LazyLock<Regex> = LazyLock::new(|| {
     compile_ci(
-        r"(?:[,;]\s*(?:(?:and|or|plus|as\s+well\s+as|but(?:\s+also)?)\b\s*)?|\b(?:and|or|plus|as\s+well\s+as|but(?:\s+also)?|to)\b\s+)",
+        r"(?:[,;]\s*(?:(?:and|or|plus|as\s+well\s+as|but(?:\s+also)?)\b\s*)?|\b(?:and|or|plus|as\s+well\s+as|but(?:\s+also)?|to|with|via|for)\b\s+)",
     )
 });
 static DELEGATE: LazyLock<Regex> = LazyLock::new(|| {
@@ -344,35 +344,83 @@ fn remote_secret_word(line: &str, m: Match<'_>, _open_triple: Option<u8>) -> boo
     remote_secret(line, m, &SECRET_WORD)
 }
 
+/// Tracks an active Python string literal (`'`, `"`, `'''`, or `"""`) and escape state.
+#[derive(Default)]
+struct PythonQuote {
+    delim: Option<(u8, usize)>,
+    escaped: bool,
+}
+
+impl PythonQuote {
+    fn from_triple(q: Option<u8>) -> Self {
+        Self {
+            delim: q.map(|b| (b, 3)),
+            escaped: false,
+        }
+    }
+
+    /// Consumes quote bytes at `bytes[i]`; returns `Some(advance)` if `bytes[i]` is inside or
+    /// opens a string literal, or `None` if `bytes[i]` is ordinary code outside quotes.
+    fn step(&mut self, bytes: &[u8], i: usize) -> Option<usize> {
+        let b = bytes[i];
+        if let Some((q, len)) = self.delim {
+            if self.escaped {
+                self.escaped = false;
+                return Some(1);
+            }
+            if b == b'\\' {
+                self.escaped = true;
+                return Some(1);
+            }
+            if b == q && (len == 1 || bytes.get(i..i + 3) == Some(&[q, q, q])) {
+                self.delim = None;
+                return Some(len);
+            }
+            return Some(1);
+        }
+        if matches!(b, b'\'' | b'"') {
+            let len = if bytes.get(i..i + 3) == Some(&[b, b, b]) {
+                3
+            } else {
+                1
+            };
+            self.delim = Some((b, len));
+            return Some(len);
+        }
+        None
+    }
+
+    fn open_triple(&self) -> Option<u8> {
+        self.delim.and_then(|(q, len)| (len == 3).then_some(q))
+    }
+}
+
 /// Extracts top-level comma-separated arguments remaining inside `open(...)`, or `None` if unclosed.
 fn split_open_args(rest: &str) -> Option<Vec<&str>> {
     let after_comma = rest.trim_start().strip_prefix(',')?;
-    let (mut args, mut start, mut depth) = (Vec::new(), 0, 0usize);
-    let (mut quote, mut escaped) = (None::<u8>, false);
-    for (i, b) in after_comma.bytes().enumerate() {
-        if let Some(q) = quote {
-            if escaped {
-                escaped = false;
-            } else if b == b'\\' {
-                escaped = true;
-            } else if b == q {
-                quote = None;
-            }
-        } else if matches!(b, b'\'' | b'"') {
-            quote = Some(b);
-        } else if matches!(b, b'(' | b'[' | b'{') {
-            depth += 1;
-        } else if b == b')' && depth == 0 {
-            args.push(after_comma[start..i].trim());
-            return Some(args);
-        } else if matches!(b, b')' | b']' | b'}') {
-            depth = depth.checked_sub(1)?;
-        } else if b == b',' && depth == 0 {
-            args.push(after_comma[start..i].trim());
-            start = i + 1;
-        } else if b == b'#' {
-            return None;
+    let bytes = after_comma.as_bytes();
+    let (mut args, mut start, mut depth, mut i) = (Vec::new(), 0, 0usize, 0);
+    let mut quote = PythonQuote::default();
+    while i < bytes.len() {
+        if let Some(advance) = quote.step(bytes, i) {
+            i += advance;
+            continue;
         }
+        match bytes[i] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' if depth == 0 => {
+                args.push(after_comma[start..i].trim());
+                return Some(args);
+            }
+            b')' | b']' | b'}' => depth = depth.checked_sub(1)?,
+            b',' if depth == 0 => {
+                args.push(after_comma[start..i].trim());
+                start = i + 1;
+            }
+            b'#' => return None,
+            _ => {}
+        }
+        i += 1;
     }
     None
 }
@@ -409,37 +457,17 @@ fn python_reads_secret(line: &str, m: Match<'_>, _open_triple: Option<u8>) -> bo
 /// Returns `(saw_unquoted_hash, ending_open_triple)`, stopping at the first unquoted `#`.
 fn scan_python_quotes(s: &str, open_triple: Option<u8>) -> (bool, Option<u8>) {
     let bytes = s.as_bytes();
-    let (mut i, mut quote, mut escaped) = (0, open_triple.map(|q| (q, 3usize)), false);
+    let (mut i, mut quote) = (0, PythonQuote::from_triple(open_triple));
     while i < bytes.len() {
-        let b = bytes[i];
-        if let Some((q, len)) = quote {
-            if escaped {
-                escaped = false;
-                i += 1;
-            } else if b == b'\\' {
-                escaped = true;
-                i += 1;
-            } else if b == q && (len == 1 || bytes.get(i..i + 3) == Some(&[q, q, q])) {
-                quote = None;
-                i += len;
-            } else {
-                i += 1;
-            }
-        } else if matches!(b, b'\'' | b'"') {
-            let len = if bytes.get(i..i + 3) == Some(&[b, b, b]) {
-                3
-            } else {
-                1
-            };
-            quote = Some((b, len));
-            i += len;
-        } else if b == b'#' {
+        if let Some(advance) = quote.step(bytes, i) {
+            i += advance;
+        } else if bytes[i] == b'#' {
             return (true, None);
         } else {
             i += 1;
         }
     }
-    (false, quote.and_then(|(q, len)| (len == 3).then_some(q)))
+    (false, quote.open_triple())
 }
 
 /// Upstream `^[^#\n]*os\.environ\b(?!\s*\.get\s*\()`.

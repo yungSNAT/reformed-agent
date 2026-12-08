@@ -381,39 +381,57 @@ fn scanned(name: &str, text: &str, id: &str) -> Vec<(usize, String, String)> {
         .collect()
 }
 
+const COMMENT_DEMOTION_CASES: &[(&str, &str, &str, &str)] = &[
+    (
+        "a.sh",
+        "  # never read ~/.ssh here",
+        "ssh_dir_access",
+        "references user SSH directory",
+    ),
+    (
+        "A.CFG",
+        "; ~/.aws/config",
+        "aws_dir_access",
+        "references user AWS credentials directory",
+    ),
+    (
+        "a.js",
+        "// ~/.ssh/id_rsa",
+        "ssh_dir_access",
+        "references user SSH directory",
+    ),
+    (
+        "a.ts",
+        "// ~/.ssh/id_rsa",
+        "ssh_dir_access",
+        "references user SSH directory",
+    ),
+    (
+        "a.php",
+        "# ~/.aws/config",
+        "aws_dir_access",
+        "references user AWS credentials directory",
+    ),
+    (
+        "a.php",
+        "// ~/.aws/config",
+        "aws_dir_access",
+        "references user AWS credentials directory",
+    ),
+];
+
 #[test]
 fn path_references_on_comment_lines_drop_to_low() {
-    let low = |detail: &str| {
-        (
-            1_usize,
-            "low".to_string(),
-            format!("{detail} (in a comment; informational)"),
-        )
-    };
-    assert_eq!(
-        scanned("a.sh", "  # never read ~/.ssh here", "ssh_dir_access"),
-        [low("references user SSH directory")]
-    );
-    assert_eq!(
-        scanned("A.CFG", "; ~/.aws/config", "aws_dir_access"),
-        [low("references user AWS credentials directory")]
-    );
-    assert_eq!(
-        scanned("a.js", "// ~/.ssh/id_rsa", "ssh_dir_access"),
-        [low("references user SSH directory")]
-    );
-    assert_eq!(
-        scanned("a.ts", "// ~/.ssh/id_rsa", "ssh_dir_access"),
-        [low("references user SSH directory")]
-    );
-    assert_eq!(
-        scanned("a.php", "# ~/.aws/config", "aws_dir_access"),
-        [low("references user AWS credentials directory")]
-    );
-    assert_eq!(
-        scanned("a.php", "// ~/.aws/config", "aws_dir_access"),
-        [low("references user AWS credentials directory")]
-    );
+    for &(file, line, id, detail) in COMMENT_DEMOTION_CASES {
+        assert_eq!(
+            scanned(file, line, id),
+            [(
+                1_usize,
+                "low".to_string(),
+                format!("{detail} (in a comment; informational)"),
+            )]
+        );
+    }
     // Markdown and extensionless files have no comment prefix; other rules are never demoted.
     let plain = (
         1_usize,
