@@ -216,32 +216,45 @@ fn eq_mask_unit(raw_eq: &str) -> String {
     }
 }
 
-fn find_param_eq(decoded: &[DecodedByte], slice: &str, sep_idx: usize) -> Option<usize> {
+fn collect_sep_spans(
+    decoded: &[DecodedByte],
+    seps: &[usize],
+    slice: &str,
+    si: usize,
+) -> Vec<(usize, usize, String)> {
+    let sep_idx = seps[si];
     let sep = &decoded[sep_idx];
-    let mut min_inner_sep_depth = usize::MAX;
+    let mut min_depth = usize::MAX;
+    let mut spans = Vec::new();
     for (j, item) in decoded.iter().enumerate().skip(sep_idx + 1) {
         if is_url_sep(item.byte) {
             if item.depth <= sep.depth {
                 break;
             }
-            min_inner_sep_depth = min_inner_sep_depth.min(item.depth);
+            min_depth = min_depth.min(item.depth);
             continue;
         }
-        if item.byte != b'=' || item.depth >= min_inner_sep_depth {
+        if item.byte != b'=' || item.depth >= min_depth {
             continue;
         }
+        min_depth = item.depth;
         let raw_key = &slice[sep.end..item.start];
         if !raw_key.is_empty()
             && raw_key.bytes().all(is_url_key_byte)
             && is_secret_url_param(raw_key)
         {
-            return Some(j);
+            let max_depth = sep.depth.max(item.depth);
+            let val_end = seps[si + 1..]
+                .iter()
+                .find(|&&k| k > j && decoded[k].depth <= max_depth)
+                .map_or(slice.len(), |&k| decoded[k].start);
+            spans.push((item.end, val_end, eq_mask_unit(&slice[item.start..item.end])));
         }
         if item.depth <= sep.depth {
             break;
         }
     }
-    None
+    spans
 }
 
 fn redact_url_slice(slice: &str) -> String {
@@ -251,26 +264,27 @@ fn redact_url_slice(slice: &str) -> String {
         .enumerate()
         .filter_map(|(i, item)| is_url_sep(item.byte).then_some(i))
         .collect();
+    let mut spans: Vec<(usize, usize, String)> = (0..seps.len())
+        .flat_map(|si| collect_sep_spans(&decoded, &seps, slice, si))
+        .collect();
+    if spans.is_empty() {
+        return slice.to_string();
+    }
+    spans.sort_unstable_by_key(|span| (span.0, span.1));
+    let mut merged: Vec<(usize, usize, String)> = Vec::with_capacity(spans.len());
+    for span in spans {
+        if let Some(last) = merged.last_mut().filter(|last| span.0 <= last.1) {
+            last.1 = last.1.max(span.1);
+        } else {
+            merged.push(span);
+        }
+    }
     let mut out = String::with_capacity(slice.len());
     let mut copied = 0;
-    for (si, &sep_idx) in seps.iter().enumerate() {
-        let sep = &decoded[sep_idx];
-        if sep.start < copied {
-            continue;
-        }
-        let Some(eq_idx) = find_param_eq(&decoded, slice, sep_idx) else {
-            continue;
-        };
-        let eq = &decoded[eq_idx];
-        let max_depth = sep.depth.max(eq.depth);
-        let val_end = seps[si + 1..]
-            .iter()
-            .find(|&&j| decoded[j].depth <= max_depth)
-            .map_or(slice.len(), |&j| decoded[j].start);
-        let star = eq_mask_unit(&slice[eq.start..eq.end]);
-        out.push_str(&slice[copied..eq.end]);
+    for (start, end, star) in merged {
+        out.push_str(&slice[copied..start]);
         out.push_str(&star.repeat(3));
-        copied = val_end;
+        copied = end;
     }
     out.push_str(&slice[copied..]);
     out

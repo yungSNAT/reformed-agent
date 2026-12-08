@@ -255,6 +255,9 @@ fn redacts_url_params_encoded_at_any_depth_but_keeps_benign_ones() {
         "https://host.invalid/?token%3DcanaryMixQzx&page=2",
         "https://host.invalid/?ticket%25%33%44canarySplitEqQzx",
         "https://host.invalid/?flag&ticket%25%32%36=canaryInnerSepKeyQzx",
+        "https://host.invalid/?r%3Fticket%3DcanaryInnerQzx%26%74oken=canaryOuterQzx",
+        "https://host.invalid/?flag%3Dtoken%3Dbenign",
+        "https://host.invalid/?ticket%3D=abc%26canaryOverlapTailQzx",
         "https://host.invalid/%25%33%46ticket%25%33%44canarySplitAllQzx%25%32%36page%25%33%442",
         "https://host.invalid/?token=a%26bCanaryQzx&page=2",
         "https://host.invalid/?ws_ticket=a%26bTicketCanaryQzx&page=2",
@@ -272,6 +275,9 @@ fn redacts_url_params_encoded_at_any_depth_but_keeps_benign_ones() {
             "canaryMixQzx",
             "canarySplitEqQzx",
             "canaryInnerSepKeyQzx",
+            "canaryInnerQzx",
+            "canaryOuterQzx",
+            "canaryOverlapTailQzx",
             "canarySplitAllQzx",
             "bCanaryQzx",
             "bTicketCanaryQzx",
@@ -290,6 +296,9 @@ fn redacts_url_params_encoded_at_any_depth_but_keeps_benign_ones() {
             "https://host.invalid/?token%3D%2A%2A%2A&page=2",
             "https://host.invalid/?ticket%25%33%44***",
             "https://host.invalid/?flag&ticket%25%32%36=***",
+            "https://host.invalid/?r%3Fticket%3D%2A%2A%2A%26%74oken=***",
+            "https://host.invalid/?flag%3Dtoken%3Dbenign",
+            "https://host.invalid/?ticket%3D%2A%2A%2A",
             "https://host.invalid/%25%33%46ticket%25%33%44***%25%32%36page%25%33%442",
             "https://host.invalid/?token=***&page=2",
             "https://host.invalid/?ws_ticket=***&page=2",
@@ -310,6 +319,10 @@ fn redacts_url_params_encoded_at_any_depth_but_keeps_benign_ones() {
         deep_out,
         format!("https://host.invalid/%{}3Fticket=***", "25".repeat(65534))
     );
+
+    // Repeated encoded `=` signs after a non-secret key must stay linear-time.
+    let repeated_eq = format!("https://host.invalid/?{}", "a%3D".repeat(50_000));
+    assert_eq!(redact_debug_report(&repeated_eq), repeated_eq);
 }
 
 #[test]
