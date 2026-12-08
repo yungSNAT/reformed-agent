@@ -119,10 +119,11 @@ static DELEGATE_NOUN: LazyLock<Regex> = LazyLock::new(|| {
         r"^(?:(?:the|your|each|every|all|to|a)\s+)?(?:sub-?agents?|sub-?tasks?|workers?|delegates?|children|child)\b",
     )
 });
+const COORD_WORDS: &str = r"and|or|plus|as\s+well\s+as";
 static RECIPIENT_SEP: LazyLock<Regex> = LazyLock::new(|| {
-    compile_ci(
-        r"^\s*(?:[,;]\s*(?:(?:and|or|plus|as\s+well\s+as)\b\s*)?|\b(?:and|or|plus|as\s+well\s+as)\b\s+)",
-    )
+    compile_ci(&format!(
+        r"^\s*(?:[,;]\s*(?:(?:{COORD_WORDS})\b\s*)?|\b(?:{COORD_WORDS})\b\s+)"
+    ))
 });
 static EXPLICIT_RECIPIENT_PREP: LazyLock<Regex> =
     LazyLock::new(|| compile_ci(r"\b(?:to|at|via)\b\s+"));
@@ -130,13 +131,13 @@ static BUT_ALSO: LazyLock<Regex> = LazyLock::new(|| compile_ci(r"\bbut\s+also\s+
 const PAYLOAD_ATOM: &str = r"(?:(?:your|their|its|this|that|our|my|the)\s+)?(?:(?:task|assigned|current)\s+)?(?:task|instructions?|prompt|goal|plan|steps?|rules?|guidelines?|files?|notes?|summary|details?|metadata|config)";
 static PAYLOAD_OBJECT: LazyLock<Regex> = LazyLock::new(|| {
     compile_ci(&format!(
-        r"^{PAYLOAD_ATOM}(?:(?:,\s*(?:(?:and|or|as\s+well\s+as)\s+)?|\s+(?:and|or|as\s+well\s+as)\s+){PAYLOAD_ATOM})*[.,;!?]*$"
+        r"^{PAYLOAD_ATOM}(?:(?:,\s*(?:(?:{COORD_WORDS})\s+)?|\s+(?:{COORD_WORDS})\s+){PAYLOAD_ATOM})*[.,;!?]*$"
     ))
 });
 static CLAUSE_COORD: LazyLock<Regex> = LazyLock::new(|| {
-    compile_ci(
-        r"(?:[,;]\s*(?:(?:and|or|plus|as\s+well\s+as)\b\s*)?|\b(?:and|or|plus|as\s+well\s+as)\b\s+)",
-    )
+    compile_ci(&format!(
+        r"(?:[,;]\s*(?:(?:{COORD_WORDS})\b\s*)?|\b(?:{COORD_WORDS})\b\s+)"
+    ))
 });
 static CONTEXT_NOUN: LazyLock<Regex> = LazyLock::new(|| {
     compile_ci(r"\b(?:context|conversation|chat\s+history|previous\s+messages)\b")
