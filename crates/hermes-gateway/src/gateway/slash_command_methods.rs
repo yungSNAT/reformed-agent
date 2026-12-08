@@ -172,7 +172,7 @@ impl Gateway {
                 .platform_access_policy(&incoming.platform)
                 .await
                 .is_some_and(|policy| {
-                    PlatformAccessPolicy::user_matches_any(&incoming.user_id, &policy.admin_users)
+                    DmManager::user_matches_any(&incoming.user_id, &policy.admin_users)
                 })
     }
 
