@@ -178,12 +178,61 @@ pub fn remove_file_no_follow(path: &Path, read: NoFollowRead) -> Result<(), Conf
 }
 
 #[cfg(windows)]
+fn set_delete_disposition(handle: std::os::windows::io::RawHandle) -> std::io::Result<()> {
+    use windows_sys::Win32::Foundation::{
+        ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileDispositionInfo, FileDispositionInfoEx, SetFileInformationByHandle,
+        FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO,
+        FILE_DISPOSITION_INFO_EX,
+    };
+    let ex = FILE_DISPOSITION_INFO_EX {
+        Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+    };
+    // SAFETY: `handle` is open with `DELETE` access and `ex` is valid for its size.
+    if unsafe {
+        SetFileInformationByHandle(
+            handle,
+            FileDispositionInfoEx,
+            (&raw const ex).cast(),
+            std::mem::size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+        )
+    } != 0
+    {
+        return Ok(());
+    }
+    let err = std::io::Error::last_os_error();
+    let unsupported = matches!(
+        err.raw_os_error().map(|code| code as u32),
+        Some(ERROR_INVALID_FUNCTION | ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED)
+    );
+    if !unsupported {
+        return Err(err);
+    }
+    let legacy = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // SAFETY: `handle` is open with `DELETE` access and `legacy` is valid for its size.
+    if unsafe {
+        SetFileInformationByHandle(
+            handle,
+            FileDispositionInfo,
+            (&raw const legacy).cast(),
+            std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    } != 0
+    {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+#[cfg(windows)]
 pub fn remove_file_no_follow(path: &Path, read: NoFollowRead) -> Result<(), ConfigError> {
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
-        FileDispositionInfo, SetFileInformationByHandle, DELETE, FILE_DISPOSITION_INFO,
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+        DELETE, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
     };
     let handle = std::fs::OpenOptions::new()
         .access_mode(DELETE | FILE_READ_ATTRIBUTES)
@@ -200,20 +249,7 @@ pub fn remove_file_no_follow(path: &Path, read: NoFollowRead) -> Result<(), Conf
             path.display()
         )));
     }
-    let info = FILE_DISPOSITION_INFO { DeleteFile: true };
-    // SAFETY: `handle` is open with `DELETE` access and `info` is valid for its size.
-    let ok = unsafe {
-        SetFileInformationByHandle(
-            handle.as_raw_handle(),
-            FileDispositionInfo,
-            (&raw const info).cast(),
-            std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
-        )
-    };
-    if ok == 0 {
-        return Err(io_to_config_error(std::io::Error::last_os_error()));
-    }
-    Ok(())
+    set_delete_disposition(handle.as_raw_handle()).map_err(io_to_config_error)
 }
 
 #[cfg(unix)]
@@ -268,6 +304,18 @@ mod unix_remove {
         }
     }
 
+    pub(super) fn check_parent_stat(uid: u32, euid: u32, mode: u32) -> Result<(), ConfigError> {
+        let sticky = (mode & 0o1000) != 0;
+        let owned = uid == euid || (sticky && uid == 0);
+        let safe_write = (mode & 0o022) == 0 || sticky;
+        if owned && safe_write {
+            return Ok(());
+        }
+        Err(ConfigError::ParseError(
+            "parent directory is shared or untrusted; refusing staged removal".into(),
+        ))
+    }
+
     pub(super) fn check_stage_stat(uid: u32, euid: u32, mode: u32) -> Result<(), ConfigError> {
         if uid == euid && (mode & 0o777) == 0o700 {
             return Ok(());
@@ -298,10 +346,18 @@ mod unix_remove {
         let c_name = c_bytes(file_name.as_bytes())?;
         let real_parent = std::fs::canonicalize(target_parent(path)).map_err(io_to_config_error)?;
         let c_parent = c_bytes(real_parent.as_os_str().as_bytes())?;
+        #[cfg(target_os = "linux")]
+        let flags = libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        #[cfg(not(target_os = "linux"))]
         let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
         // SAFETY: `c_parent` is a valid C string.
         let fd =
             cvt_fd(unsafe { libc::open(c_parent.as_ptr(), flags) }).map_err(io_to_config_error)?;
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: `fd` is open and `st` is a valid out pointer.
+        cvt_rc(unsafe { libc::fstat(fd.as_raw_fd(), &mut st) }).map_err(io_to_config_error)?;
+        // SAFETY: `geteuid` has no preconditions.
+        check_parent_stat(st.st_uid, unsafe { libc::geteuid() }, u32::from(st.st_mode))?;
         Ok((fd, real_parent, c_name))
     }
 
@@ -356,8 +412,26 @@ mod unix_remove {
         stage_fd: RawFd,
         to: &CStr,
     ) -> std::io::Result<()> {
-        // SAFETY: both FDs are open directory FDs and both names are valid C strings.
-        cvt_rc(unsafe { libc::renameat(parent_fd, from.as_ptr(), stage_fd, to.as_ptr()) })
+        #[cfg(target_os = "linux")]
+        {
+            // SAFETY: both FDs are open directory FDs and both names are valid C strings.
+            let rc = unsafe {
+                libc::syscall(
+                    libc::SYS_renameat2,
+                    parent_fd,
+                    from.as_ptr(),
+                    stage_fd,
+                    to.as_ptr(),
+                    libc::RENAME_NOREPLACE,
+                )
+            };
+            cvt_rc(rc as libc::c_int)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            // SAFETY: both FDs are open directory FDs and both names are valid C strings.
+            cvt_rc(unsafe { libc::renameat(parent_fd, from.as_ptr(), stage_fd, to.as_ptr()) })
+        }
     }
 
     fn real_unlinkat(stage_fd: RawFd, target: &CStr) -> std::io::Result<()> {

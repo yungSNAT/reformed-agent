@@ -1142,8 +1142,27 @@ fn remove_no_follow_removes_only_the_file_read() {
 
     #[cfg(windows)]
     {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        };
+        // Holding a second shared handle across remove_file_no_follow must still
+        // allow immediate pathname recreation via POSIX delete semantics.
+        std::fs::write(&path, "held-open").unwrap();
+        let read = read_regular_file_no_follow(&path).unwrap();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .open(&path)
+            .unwrap();
+        remove_file_no_follow(&path, read).unwrap();
+        std::fs::write(&path, "recreated").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "recreated");
+        drop(held);
+        std::fs::remove_file(&path).unwrap();
+
         // A read-only file opens with DELETE | FILE_READ_ATTRIBUTES but rejects
-        // SetFileInformationByHandle(FileDispositionInfo) with access denied.
+        // SetFileInformationByHandle(FileDispositionInfoEx) with access denied.
         std::fs::write(&path, "readonly").unwrap();
         let read = read_regular_file_no_follow(&path).unwrap();
         let mut perms = std::fs::metadata(&path).unwrap().permissions();
@@ -1161,9 +1180,29 @@ fn remove_no_follow_removes_only_the_file_read() {
         assert!(unix_remove::c_bytes(b"a\0b").is_err());
         assert!(unix_remove::cvt_rc(-1).is_err());
         assert!(unix_remove::cvt_fd(-1).is_err());
+        assert!(unix_remove::check_parent_stat(1000, 1000, 0o40700).is_ok());
+        assert!(unix_remove::check_parent_stat(0, 1000, 0o41777).is_ok());
+        assert!(unix_remove::check_parent_stat(1000, 1000, 0o40777).is_err());
+        assert!(unix_remove::check_parent_stat(1001, 1000, 0o40755).is_err());
         assert!(unix_remove::check_stage_stat(1000, 1000, 0o40700).is_ok());
         assert!(unix_remove::check_stage_stat(1000, 1001, 0o40700).is_err());
         assert!(unix_remove::check_stage_stat(1000, 1000, 0o40755).is_err());
+
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let write_only = dir.path().join("mode-0300");
+            std::fs::create_dir(&write_only).unwrap();
+            let target = write_only.join("secret.txt");
+            std::fs::write(&target, "in-0300").unwrap();
+            let read = read_regular_file_no_follow(&target).unwrap();
+            std::fs::set_permissions(&write_only, std::fs::Permissions::from_mode(0o300)).unwrap();
+            let res = remove_file_no_follow(&target, read);
+            std::fs::set_permissions(&write_only, std::fs::Permissions::from_mode(0o700)).unwrap();
+            res.unwrap();
+            assert!(!target.exists());
+            std::fs::remove_dir(&write_only).unwrap();
+        }
 
         std::fs::write(&path, "root-check").unwrap();
         let read = read_regular_file_no_follow(&path).unwrap();
