@@ -98,15 +98,15 @@ fn auth_store_lock_path(path: &Path, suffix: &str) -> std::io::Result<PathBuf> {
     Ok(PathBuf::from(lock_path))
 }
 
-/// Takes an exclusive lock beside a resolved auth store (`<resolved store><suffix>`).
-/// Released when the returned file drops.
-fn lock_auth_store_file(path: &Path, suffix: &str) -> Result<std::fs::File, AgentError> {
-    let refused = |e: std::io::Error| {
-        AgentError::Io(format!(
-            "cannot lock the auth store {}: {e}",
-            path.display()
-        ))
-    };
+fn auth_store_lock_err(path: &Path, err: impl std::fmt::Display) -> AgentError {
+    AgentError::Io(format!(
+        "cannot lock the auth store {}: {err}",
+        path.display()
+    ))
+}
+
+fn open_auth_store_lock_file(path: &Path, suffix: &str) -> Result<std::fs::File, AgentError> {
+    let refused = |e: std::io::Error| auth_store_lock_err(path, e);
     let lock_path = auth_store_lock_path(path, suffix).map_err(refused)?;
     lock_path
         .parent()
@@ -119,8 +119,28 @@ fn lock_auth_store_file(path: &Path, suffix: &str) -> Result<std::fs::File, Agen
                 .truncate(false)
                 .open(&lock_path)
         })
-        .and_then(|file| file.lock().map(|()| file))
         .map_err(refused)
+}
+
+/// Takes an exclusive lock beside a resolved auth store (`<resolved store><suffix>`).
+/// Released when the returned file drops.
+fn lock_auth_store_file(path: &Path, suffix: &str) -> Result<std::fs::File, AgentError> {
+    let file = open_auth_store_lock_file(path, suffix)?;
+    file.lock()
+        .map(|()| file)
+        .map_err(|e| auth_store_lock_err(path, e))
+}
+
+/// Acquires `.nous-refresh.lock` without holding a blocking-pool thread while waiting.
+async fn acquire_nous_refresh_lock_async(path: &Path) -> Result<std::fs::File, AgentError> {
+    let file = open_auth_store_lock_file(path, ".nous-refresh.lock")?;
+    while let Err(err) = file.try_lock() {
+        matches!(err, std::fs::TryLockError::WouldBlock)
+            .then_some(())
+            .ok_or_else(|| auth_store_lock_err(path, err))?;
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    Ok(file)
 }
 
 /// Takes the exclusive lock `hermes-auth`'s token store uses: `<resolved store>.lock`, beside a
@@ -214,6 +234,15 @@ pub fn read_provider_auth_state(provider: &str) -> Result<Option<Value>, AgentEr
     Ok(None)
 }
 
+fn clear_provider_auth_state_at(path: &Path, provider: &str) -> Result<bool, AgentError> {
+    update_auth_store(path, |store| {
+        if store.active_provider.as_deref() == Some(provider) {
+            store.active_provider = None;
+        }
+        store.providers.remove(provider).is_some()
+    })
+}
+
 pub fn clear_provider_auth_state(provider: &str) -> Result<bool, AgentError> {
     let path = auth_json_path();
     let provider = provider.trim().to_ascii_lowercase();
@@ -221,37 +250,47 @@ pub fn clear_provider_auth_state(provider: &str) -> Result<bool, AgentError> {
         return Ok(false);
     }
     let _refresh_lock = maybe_lock_nous_refresh(&path, &provider)?;
-    update_auth_store(&path, |store| {
-        if store.active_provider.as_deref() == Some(provider.as_str()) {
-            store.active_provider = None;
-        }
-        store.providers.remove(&provider).is_some()
-    })
+    clear_provider_auth_state_at(&path, &provider)
 }
 
 pub async fn clear_provider_auth_state_async(provider: &str) -> Result<bool, AgentError> {
-    let provider = provider.to_string();
-    tokio::task::spawn_blocking(move || clear_provider_auth_state(&provider))
-        .await
-        .map_err(|e| AgentError::Io(e.to_string()))?
+    let path = auth_json_path();
+    let provider = provider.trim().to_ascii_lowercase();
+    if !auth_store_or_lock_exists(&path, &provider) {
+        return Ok(false);
+    }
+    let refresh_lock = if provider == "nous" {
+        Some(acquire_nous_refresh_lock_async(&path).await?)
+    } else {
+        None
+    };
+    tokio::task::spawn_blocking(move || {
+        let _hold = refresh_lock;
+        clear_provider_auth_state_at(&path, &provider)
+    })
+    .await
+    .map_err(|e| AgentError::Io(e.to_string()))?
 }
 
 async fn save_nous_auth_state_while_refreshing(
     path: PathBuf,
     state: &NousAuthState,
+    refresh_lock: Option<std::sync::Arc<std::fs::File>>,
 ) -> Result<PathBuf, AgentError> {
     let value = serde_json::to_value(state)
         .map_err(|e| AgentError::Config(format!("encode state: {}", e)))?;
-    tokio::task::spawn_blocking(move || save_provider_auth_state_at(&path, "nous", value))
-        .await
-        .map_err(|e| AgentError::Io(e.to_string()))?
+    tokio::task::spawn_blocking(move || {
+        let _hold = refresh_lock;
+        save_provider_auth_state_at(&path, "nous", value)
+    })
+    .await
+    .map_err(|e| AgentError::Io(e.to_string()))?
 }
 
 pub async fn save_nous_auth_state_async(state: &NousAuthState) -> Result<PathBuf, AgentError> {
-    let state = state.clone();
-    tokio::task::spawn_blocking(move || save_nous_auth_state(&state))
-        .await
-        .map_err(|e| AgentError::Io(e.to_string()))?
+    let path = auth_json_path();
+    let refresh_lock = std::sync::Arc::new(acquire_nous_refresh_lock_async(&path).await?);
+    save_nous_auth_state_while_refreshing(path, state, Some(refresh_lock)).await
 }
 
 pub fn save_nous_auth_state(state: &NousAuthState) -> Result<PathBuf, AgentError> {
@@ -1134,13 +1173,14 @@ async fn refresh_nous_access_token(
     state: &mut NousAuthState,
     client: &reqwest::Client,
 ) -> Result<(), AgentError> {
-    refresh_nous_access_token_in(state, client, &auth_json_path()).await
+    refresh_nous_access_token_in(state, client, &auth_json_path(), None).await
 }
 
 async fn refresh_nous_access_token_in(
     state: &mut NousAuthState,
     client: &reqwest::Client,
     store: &Path,
+    refresh_lock: Option<&std::sync::Arc<std::fs::File>>,
 ) -> Result<(), AgentError> {
     let refresh_token = state
         .refresh_token
@@ -1198,7 +1238,8 @@ async fn refresh_nous_access_token_in(
         .map(str::to_string);
     if rotated.is_some() {
         state.refresh_token = rotated.clone();
-        save_nous_auth_state_while_refreshing(store.to_path_buf(), state).await?;
+        save_nous_auth_state_while_refreshing(store.to_path_buf(), state, refresh_lock.cloned())
+            .await?;
     }
     let payload: NousTokenResponse = serde_json::from_value(raw)
         .map_err(|e| AgentError::AuthFailed(format!("invalid Nous refresh response: {}", e)))?;
@@ -1254,10 +1295,7 @@ pub async fn resolve_nous_runtime_credentials(
     // spend each single-use refresh token once and read the one a peer has just saved, whilst
     // keeping `auth.json.lock` free for unrelated provider saves during the HTTP request.
     let store = auth_json_path();
-    let lock_store = store.clone();
-    let _refresh_lock = tokio::task::spawn_blocking(move || lock_nous_refresh(&lock_store))
-        .await
-        .map_err(|e| AgentError::Io(e.to_string()))??;
+    let refresh_lock = std::sync::Arc::new(acquire_nous_refresh_lock_async(&store).await?);
     let mut state = read_nous_auth_state()?.ok_or_else(|| {
         AgentError::AuthFailed("Hermes is not logged into Nous Portal. Run `hermes portal`.".into())
     })?;
@@ -1306,12 +1344,12 @@ pub async fn resolve_nous_runtime_credentials(
                 "Nous Portal access token is not a usable inference JWT ({reason}) and no refresh token is available. Re-authenticate with: hermes auth add nous"
             )));
         }
-        refresh_nous_access_token_in(&mut state, &client, &store).await?;
+        refresh_nous_access_token_in(&mut state, &client, &store, Some(&refresh_lock)).await?;
     }
     assert_nous_invoke_jwt_usable(&state, None, refresh_skew_seconds)?;
     set_nous_agent_key_from_invoke_jwt(&mut state);
 
-    let _ = save_nous_auth_state_while_refreshing(store, &state).await?;
+    let _ = save_nous_auth_state_while_refreshing(store, &state, Some(refresh_lock)).await?;
 
     let api_key = state.runtime_api_key().ok_or_else(|| {
         AgentError::AuthFailed(
