@@ -216,36 +216,7 @@ fn extract_error_message(body: &str) -> Option<String> {
     }
 }
 
-fn try_open_url(url: &str) -> Result<(), AgentError> {
-    if crate::browser_open_disabled() {
-        return Ok(());
-    }
-    #[cfg(target_os = "macos")]
-    let mut cmd = std::process::Command::new("open");
-    #[cfg(target_os = "linux")]
-    let mut cmd = std::process::Command::new("xdg-open");
-    #[cfg(target_os = "windows")]
-    let mut cmd = {
-        let mut c = std::process::Command::new("cmd");
-        c.args(["/C", "start", "", url]);
-        c
-    };
-
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    cmd.arg(url);
-
-    let status = cmd
-        .status()
-        .map_err(|e| AgentError::Io(format!("open browser command failed: {}", e)))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(AgentError::Io(format!(
-            "open browser command exited with status {}",
-            status
-        )))
-    }
-}
+use crate::try_open_url;
 
 pub async fn login_nous_device_code(
     options: NousDeviceCodeOptions,

@@ -73,6 +73,38 @@ pub fn browser_open_disabled() -> bool {
     })
 }
 
+/// Open `url` in the platform's default browser unless `HERMES_NO_BROWSER` is set.
+pub fn try_open_url(url: &str) -> Result<(), hermes_core::AgentError> {
+    if browser_open_disabled() {
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    let mut cmd = std::process::Command::new("open");
+    #[cfg(target_os = "linux")]
+    let mut cmd = std::process::Command::new("xdg-open");
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", "start", "", url]);
+        c
+    };
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    cmd.arg(url);
+
+    let status = cmd
+        .status()
+        .map_err(|e| hermes_core::AgentError::Io(format!("open browser command failed: {}", e)))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(hermes_core::AgentError::Io(format!(
+            "open browser command exited with status {}",
+            status
+        )))
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn with_no_browser_env<R>(value: Option<&str>, f: impl FnOnce() -> R) -> R {
     struct Restore(Option<std::ffi::OsString>);
