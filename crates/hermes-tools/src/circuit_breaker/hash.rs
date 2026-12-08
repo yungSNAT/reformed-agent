@@ -16,9 +16,6 @@ pub(super) fn canonical_params_hash(params: &Value, max_bytes: usize) -> [u8; 32
 }
 
 fn feed_bounded(hasher: &mut Sha256, bytes: &[u8], rem: &mut usize) {
-    if *rem == 0 {
-        return;
-    }
     let take = bytes.len().min(*rem);
     hasher.update(&bytes[..take]);
     *rem -= take;
@@ -29,9 +26,6 @@ fn feed_bounded(hasher: &mut Sha256, bytes: &[u8], rem: &mut usize) {
 }
 
 fn feed_tagged_bytes(hasher: &mut Sha256, tag: u8, bytes: &[u8], rem: &mut usize) {
-    if *rem == 0 {
-        return;
-    }
     hasher.update([tag]);
     hasher.update((bytes.len() as u64).to_le_bytes());
     feed_bounded(hasher, bytes, rem);

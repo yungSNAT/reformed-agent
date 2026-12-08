@@ -462,3 +462,6 @@ fn prune_identical_calls(
         map.remove(&key);
     }
 }
+
+#[cfg(test)]
+mod slot_tests;

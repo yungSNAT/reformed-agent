@@ -302,9 +302,10 @@ impl AnthropicProvider {
     }
 
     fn current_client(&self) -> Client {
-        self.client.lock().map(|c| c.clone()).unwrap_or_else(|_| {
-            build_provider_http_client_with_policy(self.request_timeout, self.transport_policy)
-        })
+        self.client
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     fn refresh_client(&self, reason: &str) {

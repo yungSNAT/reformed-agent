@@ -117,10 +117,7 @@ pub(crate) fn build_provider_http_client_with_policy(
                 .resolve("localhost", std::net::SocketAddr::from(([127, 0, 0, 1], 0)));
         }
     }
-    builder.build().unwrap_or_else(|err| {
-        tracing::warn!("failed to build provider HTTP client: {}", err);
-        Client::new()
-    })
+    builder.build().unwrap_or_default()
 }
 
 fn provider_http_client_builder(

@@ -252,3 +252,29 @@ async fn verify_api_key_enforces_env_never_custom_opt_in_redirect_block_and_dead
         .expect_err("Codex token must be blocked under Never");
     assert!(codex_err.to_string().contains("Cloud escalation blocked"));
 }
+
+#[tokio::test]
+async fn verify_api_key_openai_allow_custom_base_url_and_invalid_port() {
+    assert!(!is_safe_custom_endpoint_url("https://example.com:99999/v1"));
+    assert!(!is_safe_custom_endpoint_url("https://example.com:/v1"));
+
+    let ok_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": "chatcmpl-test",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop"}]
+        })))
+        .mount(&ok_server)
+        .await;
+    let ok_res = verify_api_key(&ApiKeyVerificationRequest {
+        provider: "openai".to_string(),
+        api_key: "sk-valid-local".to_string(),
+        model: Some("gpt-4o-mini".to_string()),
+        base_url: Some(ok_server.uri()),
+        allow_custom_base_url: true,
+        timeout_seconds: Some(5),
+        cloud_escalation: CloudEscalationPolicy::Allow,
+    })
+    .await;
+    assert_eq!(ok_res.status, ApiKeyVerificationStatus::Valid);
+}

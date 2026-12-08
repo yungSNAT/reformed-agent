@@ -268,21 +268,15 @@ impl GenericProvider {
     }
 
     fn build_client(&self) -> Result<Client, AgentError> {
-        if self.direct_endpoint {
-            let mut builder = provider_http_client_builder(self.request_timeout, STREAM_IDLE_TIMEOUT)
-                .redirect(reqwest::redirect::Policy::none())
-                .no_proxy();
-            if self.transport_policy == HttpTransportPolicy::LocalOnly {
-                builder =
-                    builder.resolve("localhost", std::net::SocketAddr::from(([127, 0, 0, 1], 0)));
-            }
-            return builder.build().map_err(|_| {
-                AgentError::Config("Could not build the direct provider client".to_string())
-            });
-        }
+        let policy = if self.direct_endpoint && self.transport_policy == HttpTransportPolicy::Default
+        {
+            HttpTransportPolicy::NoRedirect
+        } else {
+            self.transport_policy
+        };
         Ok(build_provider_http_client_with_policy(
             self.request_timeout,
-            self.transport_policy,
+            policy,
         ))
     }
 
