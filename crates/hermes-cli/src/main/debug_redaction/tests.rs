@@ -450,6 +450,11 @@ fn redacts_escaped_quotes_extra_keywords_cookies_and_free_bearer_edges() {
         escaped_nl_url,
         r#"{"message":"https://host.invalid/?ticket=***\n--token [REDACTED]"}"#
     );
+    let unquoted_nl_url = redacted_without(
+        r"https://host.invalid/?ticket=abc\newTailQzx",
+        &["newTailQzx"],
+    );
+    assert_eq!(unquoted_nl_url, "https://host.invalid/?ticket=***");
 }
 
 #[tokio::test]
