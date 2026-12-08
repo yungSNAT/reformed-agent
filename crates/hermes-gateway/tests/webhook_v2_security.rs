@@ -135,11 +135,6 @@ fn generic_v2_and_pinned_schemes_enforce_authenticated_replay_identities() {
             ("X-Webhook-Signature", &sign_raw(secret.as_bytes(), body)),
         ]),
         headers(&[
-            ("X-Webhook-Timestamp", &ts),
-            ("X-Webhook-Signature-V2", &sig),
-            ("X-Webhook-Signature-V2", &sig),
-        ]),
-        headers(&[
             (
                 "X-Webhook-Timestamp",
                 &(NOW - REPLAY_WINDOW_SECS - 1).to_string(),
@@ -397,6 +392,11 @@ async fn adapter_refuses_missing_replay_store_invalid_scheme_and_insecure_no_aut
     for raw in [
         b"POST /webhook HTTP/1.1\r\nHost: a\r\nHost: b\r\nContent-Length: 2".as_slice(),
         b"POST /webhook HTTP/1.1\r\nHost: a\r\nX-Hermes-Signature: sha256=1\r\nX-Hermes-Signature: sha256=2\r\nContent-Length: 2".as_slice(),
+        b"POST /webhook HTTP/1.1\r\nHost: a\r\nX-Webhook-Signature-V2: sha256=1\r\nX-Webhook-Signature-V2: sha256=2\r\nContent-Length: 2".as_slice(),
+        b"POST /webhook HTTP/1.1\r\nHost: a\r\nX-Webhook-Signature: sha256=1\r\nX-Webhook-Signature: sha256=2\r\nContent-Length: 2".as_slice(),
+        b"POST /webhook HTTP/1.1\r\nHost: a\r\nX-Signature: sha256=1\r\nX-Signature: sha256=2\r\nContent-Length: 2".as_slice(),
+        b"POST /webhook HTTP/1.1\r\nHost: a\r\nX-Webhook-Timestamp: 1\r\nX-Webhook-Timestamp: 2\r\nContent-Length: 2".as_slice(),
+        b"POST /webhook HTTP/1.1\r\nHost: a\r\nLinear-Signature: a\r\nLinear-Signature: b\r\nContent-Length: 2".as_slice(),
         b"POST /webhook HTTP/1.1\r\nHost: a\r\nX-GitHub-Event: push\r\nX-Webhook-Event: a\r\nX-Webhook-Event: b\r\nContent-Length: 2".as_slice(),
     ] {
         assert!(

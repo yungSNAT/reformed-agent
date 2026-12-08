@@ -122,10 +122,8 @@ impl ParsedHeaders {
             "x-webhook-secret",
             "x-hermes-timestamp",
             "x-hermes-signature",
-            "x-hub-signature-256",
             "x-github-event",
             "x-github-delivery",
-            "x-gitlab-token",
             "x-gitlab-event",
             "x-gitlab-event-uuid",
             "x-webhook-event",
@@ -133,15 +131,16 @@ impl ParsedHeaders {
             "stripe-signature",
             "x-slack-request-timestamp",
             "x-slack-signature",
-            "svix-id",
-            "svix-timestamp",
-            "svix-signature",
             "webhook-id",
             "webhook-timestamp",
             "webhook-signature",
             "idempotency-key",
         ];
-        for key in SINGLETON_HEADERS {
+        for key in ALL_AUTH_HEADERS
+            .iter()
+            .chain(SINGLETON_HEADERS.iter())
+            .copied()
+        {
             parsed.unique(key)?;
         }
         Ok((method.to_string(), target.to_string(), parsed))

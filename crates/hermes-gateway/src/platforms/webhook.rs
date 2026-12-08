@@ -575,24 +575,28 @@ async fn handle_webhook_request(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn admit_authenticated(
+fn verify_authenticated_request(
     scheme: WebhookSignatureScheme,
     headers: &ParsedHeaders,
     body_bytes: &[u8],
     secret: &str,
-    profile: &str,
-    route_scope: &str,
-    replay_store: &Result<Arc<WebhookReplayStore>, String>,
     clock: &WebhookClock,
-) -> bool {
+) -> Option<(String, i64)> {
     let Some(now) = clock() else {
         warn!("webhook admission failed closed: clock unavailable");
-        return false;
+        return None;
     };
-    let Some(digest) = verify_pinned_auth(scheme, headers, body_bytes, secret, now) else {
-        return false;
-    };
+    let digest = verify_pinned_auth(scheme, headers, body_bytes, secret, now)?;
+    Some((digest, now))
+}
+
+async fn record_replay_digest(
+    profile: &str,
+    route_scope: &str,
+    digest: String,
+    now: i64,
+    replay_store: &Result<Arc<WebhookReplayStore>, String>,
+) -> bool {
     let store = match replay_store {
         Ok(store) => Arc::clone(store),
         Err(err) => {
@@ -617,6 +621,25 @@ async fn admit_authenticated(
             false
         }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn admit_authenticated(
+    scheme: WebhookSignatureScheme,
+    headers: &ParsedHeaders,
+    body_bytes: &[u8],
+    secret: &str,
+    profile: &str,
+    route_scope: &str,
+    replay_store: &Result<Arc<WebhookReplayStore>, String>,
+    clock: &WebhookClock,
+) -> bool {
+    let Some((digest, now)) =
+        verify_authenticated_request(scheme, headers, body_bytes, secret, clock)
+    else {
+        return false;
+    };
+    record_replay_digest(profile, route_scope, digest, now, replay_store).await
 }
 
 async fn handle_simple_payload(
@@ -661,6 +684,18 @@ async fn handle_route_payload(
         write_empty_response(writer, 404).await?;
         return Ok(());
     };
+    let secret = route.secret.as_deref().unwrap_or(&config.secret);
+    let Some((digest, now)) = verify_authenticated_request(
+        route.signature_scheme,
+        headers,
+        body_bytes,
+        secret,
+        &ctx.clock,
+    ) else {
+        // The unknown-route reply, so a probe cannot tell which route names exist.
+        write_empty_response(writer, 404).await?;
+        return Ok(());
+    };
     if let Some(custom_id_header) = route.idempotency_header.as_deref() {
         if headers
             .unique(&custom_id_header.to_ascii_lowercase())
@@ -670,20 +705,7 @@ async fn handle_route_payload(
             return Ok(());
         }
     }
-    let secret = route.secret.as_deref().unwrap_or(&config.secret);
-    if !admit_authenticated(
-        route.signature_scheme,
-        headers,
-        body_bytes,
-        secret,
-        &config.profile,
-        route_name,
-        &ctx.replay_store,
-        &ctx.clock,
-    )
-    .await
-    {
-        // The unknown-route reply, so a probe cannot tell which route names exist.
+    if !record_replay_digest(&config.profile, route_name, digest, now, &ctx.replay_store).await {
         write_empty_response(writer, 404).await?;
         return Ok(());
     }
