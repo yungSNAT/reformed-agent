@@ -1,4 +1,4 @@
-use super::{redact_display, redact_words};
+use super::{redact_command_args, redact_display, redact_words};
 
 #[test]
 fn redact_display_masks_userinfo_and_secret_named_values() {
@@ -89,9 +89,22 @@ fn redact_display_masks_signature_and_encoded_query_names() {
             "https://mcp.example.com/mcp?access_token[]=x",
             "https://mcp.example.com/mcp?access_token[]=***",
         ),
+        (
+            "https://mcp.example.com/mcp?%25252574oken=canary&%FF=keep",
+            "https://mcp.example.com/mcp?%25252574oken=***&%FF=keep",
+        ),
+        (
+            "https://mcp.example.com/mcp?bearer=canary&pass=canary&passphrase=canary&pat=canary&cookie=canary&authorization=canary&signing_key=canary&bypass=1&compat=1",
+            "https://mcp.example.com/mcp?bearer=***&pass=***&passphrase=***&pat=***&cookie=***&authorization=***&signing_key=***&bypass=1&compat=1",
+        ),
     ] {
         assert_eq!(redact_display(input), shown, "{input}");
     }
+    assert_eq!(redact_display("bearer=canary"), "bearer=***");
+    assert_eq!(
+        redact_display("--bearer-file=/run/key"),
+        "--bearer-file=/run/key"
+    );
 }
 
 #[test]
@@ -104,8 +117,28 @@ fn redact_display_walks_a_long_chain_of_pairs_without_recursing() {
 #[test]
 fn redact_words_masks_the_value_after_a_secret_flag() {
     assert_eq!(
-        redact_words(["--token", "abc123", "--api-key-file", "/run/key", "-y"]),
-        ["--token", "***", "--api-key-file", "/run/key", "-y"]
+        redact_words([
+            "--token",
+            "abc123",
+            "--bearer",
+            "canary",
+            "--bearer-file",
+            "/run/bearer",
+            "--api-key-file",
+            "/run/key",
+            "-y",
+        ]),
+        [
+            "--token",
+            "***",
+            "--bearer",
+            "***",
+            "--bearer-file",
+            "/run/bearer",
+            "--api-key-file",
+            "/run/key",
+            "-y",
+        ]
     );
     assert_eq!(
         redact_words(["--token", "\"abc\"", "./server"]),
@@ -130,4 +163,33 @@ fn redact_words_masks_a_quoted_value_split_on_spaces() {
             "-y"
         ]
     );
+}
+
+#[test]
+fn redact_command_args_keeps_quote_state_out_of_args() {
+    let (cmd, args) = redact_command_args(
+        &["npx", "--password", "\"unclosed"],
+        &["--port".into(), "8080".into()],
+    );
+    assert_eq!(cmd, ["npx", "--password", "***"]);
+    assert_eq!(args, ["--port", "8080"]);
+
+    let (cmd, args) = redact_command_args(
+        &["npx", "--token"],
+        &["canary".into(), "--port".into(), "8080".into()],
+    );
+    assert_eq!(cmd, ["npx", "--token"]);
+    assert_eq!(args, ["***", "--port", "8080"]);
+
+    let (cmd, args) = redact_command_args(
+        &["npx"],
+        &[
+            "--password".into(),
+            "p\"ss".into(),
+            "--port".into(),
+            "8080".into(),
+        ],
+    );
+    assert_eq!(cmd, ["npx"]);
+    assert_eq!(args, ["--password", "***", "--port", "8080"]);
 }

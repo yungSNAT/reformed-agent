@@ -12,11 +12,11 @@ const REDACTED: &str = "[REDACTED]";
 const SECRET_HEADERS: &str = "authorization|proxy-authorization|cookie|set-cookie|x-hermes-session-token|x-api-key|x-goog-api-key|api-key|apikey|x-api-token|x-auth-token|x-access-token";
 // Any words may lead the credential word (`--github-token`, `--client-secret`),
 // and a plural counts too.
-const SECRET_FLAG: &str = r"--(?:[A-Za-z0-9]+[-_])*(?:api[-_]?key|access[-_]?key|account[-_]?key|private[-_]?key|secret[-_]?key|password|passwd|passphrase|pass|credential|token|secret|bearer)s?";
-// Capture group 2: a quoted value, which stays quoted once redacted. A JSON
-// string logged inside another string escapes its quotes (`\"abc\"`), once per
-// level of nesting (`\\\"abc\\\"`).
-const QUOTED: &str = r#"("[^"\n]*"|'[^'\n]*'|\\+"[^"\n]*?\\+")"#;
+const SECRET_FLAG: &str = r"--(?:[A-Za-z0-9]+[-_])*(?:(?:api|access|account|private|secret)?key|password|passwd|passphrase|pass|pat|cookie|authorization|credential|token|secret|bearer)s?";
+// Capture group 2: a quoted value, which stays quoted once redacted. Escaped
+// quotes inside raw strings (`\"`, `\'`) and JSON strings logged inside another
+// string (`\"abc\"`, `\\\"abc\\\"`) stay inside the value.
+const QUOTED: &str = r#"("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\\"(?:[^"\\\n]|\\\\\\"|\\\\\\\\|\\[^"\n])*\\"|\\{2,}"[^"\n]*?\\{2,}")"#;
 // A quote around a key, escaped at any depth or not.
 const QUOTE: &str = r#"(?:\\*['"])"#;
 // The shared redactor can mask part of a value (`[REDACTED_PHONE]abcdef`), which
@@ -35,15 +35,12 @@ const AUTH_PARAMS: &[&str] = &[
 ];
 
 static URL_USERINFO_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"//[^/\s?#"]+@"#).unwrap());
-static RAW_URL_PARAM_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"([?#&;])([A-Za-z0-9_.~+%\-\[\]]+)=[^?#&;\s"'<>]*"#).unwrap());
-// `%25` prefixes, at any depth, the encoded forms a URL nested in an encoded redirect carries.
-static ENCODED_SEP_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)%(?:25)*(?:3f|23|26|3b)").unwrap());
+// Raw or percent-encoded URL separators (`?`, `#`, `&`, `;`) at any encoding depth.
+static URL_SEP_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)[?#&;]|%(?:25)*(?:3f|23|26|3b)").unwrap());
 static ENCODED_EQ_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)%(?:25)*3d|=").unwrap());
-static FREE_BEARER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(Bearer|Basic)(\s+)([A-Za-z0-9._~+/=-]+(?::[A-Za-z0-9._~+/=-]+)*)").unwrap()
-});
+static FREE_BEARER_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)\b(Bearer|Basic)([ \t]+)([^\s"',}\]]+)"#).unwrap());
 static WORD_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:[A-Z]?[a-z]{1,19}|[A-Z]{1,19})$").unwrap());
 
@@ -51,15 +48,16 @@ static WORD_RE: LazyLock<Regex> =
 static PREFIX_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     let (h, f, q) = (SECRET_HEADERS, SECRET_FLAG, QUOTE);
     [
-        format!(r#"(?i)({q}?(?:{h}){q}?\s*[:=]\s*){QUOTED}"#),
+        format!(r#"(?i)({q}?(?:{h}){q}?[ \t]*[:=][ \t]*){QUOTED}"#),
+        // Cookie headers may hold spaces around `=` or commas in `Expires=`.
+        format!(r#"(?i)(\b(?:set-)?cookie\b[ \t]*[:=][ \t]*)[^\r\n}}\]]+"#),
         // Any scheme word may lead an authorization credential (`Token`, `Bot`,
         // `SSWS`, `Key <id>:<secret>`).
         format!(
-            r#"(?i)(\b(?:proxy-)?authorization\b\s*[:=]\s*)[A-Za-z][\w.+-]*[ \t]+(?:{MASKED}|[^\s,}}\]])+"#
+            r#"(?i)(\b(?:proxy-)?authorization\b[ \t]*[:=][ \t]*)[A-Za-z][\w.+-]*[ \t]+(?:{MASKED}|[^\s,}}\]])+"#
         ),
-        // `; ` continues a cookie list, so every pair goes.
         format!(
-            r#"(?i)(\b(?:{h})\b\s*[:=]\s*)(?:['"]{MASKED}['"]|{SCHEME}(?:;[ \t]+|{MASKED}|[^\s,}}\]])+)"#
+            r#"(?i)(\b(?:{h})\b[ \t]*[:=][ \t]*)(?:['"]{MASKED}['"]|{SCHEME}(?:;[ \t]+|{MASKED}|[^\s,}}\]])+)"#
         ),
         format!(
             r#"(?i)(['"]--header['"]\s*,\s*['"](?:{h})['"]\s*,\s*(?:['"](?:Bearer|Basic|Digest)['"]\s*,\s*)?){QUOTED}"#
@@ -67,13 +65,13 @@ static PREFIX_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         format!(r#"(?i)(['"]{f}['"]\s*,\s*){QUOTED}"#),
         // A quote left open masks to the end of its line.
         format!(
-            r#"(?i)({f}(?:\s*=\s*|\s+))(?:{QUOTED}|['"][^\n]*|(?:{MASKED}|[^\s,}}\]'"])+)"#
+            r#"(?i)({f}(?:[ \t]*=[ \t]*|[ \t]+))(?:{QUOTED}|['"][^\n]*|(?:{MASKED}|[^\s,}}\]'"])+)"#
         ),
-        format!(r#"(?i)(--header\s+(?:{h})\s+){SCHEME}(?:{MASKED}|[^\s,}}\]])+"#),
+        format!(r#"(?i)(--header[ \t]+(?:{h})[ \t]+){SCHEME}(?:{MASKED}|[^\s,}}\]])+"#),
         // A URL parameter the URL pass already masked ends at its separator, so the
         // parameters after it (`&page=2`) stay and are still scanned.
         format!(
-            r#"(?i)(\b[A-Za-z0-9_.-]*(?:api[_-]?key|access[_-]?key|private[_-]?key|secret[_-]?key|token|secret|password|passwd|credentials?|secret[_-]?(?:value|input)|key[_-]?material|bearer){q}?\s*[:=]\s*)(?:{QUOTED}|(?P<masked>(?:\*\*\*|{MASKED})[&#;])|(?:{MASKED}|[^\s,}}\]'"])+)"#
+            r#"(?i)(\b(?:[A-Za-z0-9_.-]*(?:(?:api|access|account|private|secret)[_-]?key|[_-]key|token|secret|password|passwd|passphrase|credentials?|secret[_-]?(?:value|input)|key[_-]?material|cookie|authorization|bearer)|(?:[A-Za-z0-9_.-]*[_.-])?(?:pass|pat)){q}?[ \t]*[:=][ \t]*)(?:{QUOTED}|(?P<masked>(?:\*\*\*|{MASKED})[&#;])|(?:{MASKED}|[^\s,}}\]'"])+)"#
         ),
     ]
     .iter()
@@ -89,7 +87,7 @@ pub(crate) fn redact_debug_report(report: &str) -> String {
     let text = URL_USERINFO_RE
         .replace_all(&text, "//***:***@")
         .into_owned();
-    let mut text = redact_url_params(text);
+    let mut text = redact_url_params(&text);
     for re in PREFIX_PATTERNS.iter() {
         text = re
             .replace_all(&text, |c: &Captures| {
@@ -108,43 +106,49 @@ pub(crate) fn redact_debug_report(report: &str) -> String {
     redact_free_bearer(&text)
 }
 
-fn redact_url_params(mut text: String) -> String {
-    // A URL nested in another parameter's value can surface on a later pass; the cap
-    // bounds malformed input.
-    for _ in 0..4 {
-        let next =
-            redact_encoded_url_params(&RAW_URL_PARAM_RE.replace_all(&text, |c: &Captures| {
-                match is_secret_url_param(&c[2]) {
-                    true => format!("{}{}=***", &c[1], &c[2]),
-                    false => c[0].to_string(),
-                }
-            }));
-        if next == text {
-            break;
-        }
-        text = next;
+fn encoding_depth(token: &str) -> usize {
+    if token.len() == 1 {
+        0
+    } else {
+        (token.len() - 3) / 2 + 1
     }
-    text
 }
 
-/// Percent-encoded parameters (`%3Fticket%3D…`), each running to the next encoded
-/// separator, whitespace, quote or angle bracket.
-fn redact_encoded_url_params(text: &str) -> String {
-    let seps: Vec<_> = ENCODED_SEP_RE.find_iter(text).collect();
+/// Raw and percent-encoded URL parameters (`?token=…`, `?token%3D…`, `%3Fticket%3D…`),
+/// each running to the next separator at the same or shallower encoding depth,
+/// whitespace, quote or angle bracket.
+fn redact_url_params(text: &str) -> String {
+    let seps: Vec<_> = URL_SEP_RE.find_iter(text).collect();
     let mut out = String::with_capacity(text.len());
     let mut copied = 0;
     for (i, sep) in seps.iter().enumerate() {
-        let end = seps.get(i + 1).map_or(text.len(), |next| next.start());
-        let segment = &text[sep.end()..end];
-        let segment = &segment[..segment
+        if sep.start() < copied {
+            continue;
+        }
+        let next_sep = seps.get(i + 1).map_or(text.len(), |next| next.start());
+        let key_window = &text[sep.end()..next_sep];
+        let key_window = &key_window[..key_window
             .find(|c: char| c.is_whitespace() || "\"'<>".contains(c))
-            .unwrap_or(segment.len())];
-        let Some(eq) = ENCODED_EQ_RE
-            .find(segment)
-            .filter(|eq| is_secret_url_param(&segment[..eq.start()]))
-        else {
+            .unwrap_or(key_window.len())];
+        let Some(eq) = ENCODED_EQ_RE.find(key_window).filter(|eq| {
+            let key = &key_window[..eq.start()];
+            !key.is_empty()
+                && key
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_.~+%[]-".contains(&b))
+                && is_secret_url_param(key)
+        }) else {
             continue;
         };
+        let max_depth = encoding_depth(sep.as_str()).max(encoding_depth(eq.as_str()));
+        let val_bound = seps[i + 1..]
+            .iter()
+            .find(|next| encoding_depth(next.as_str()) <= max_depth)
+            .map_or(text.len(), |next| next.start());
+        let val = &text[sep.end() + eq.end()..val_bound];
+        let val_len = val
+            .find(|c: char| c.is_whitespace() || "\"'<>".contains(c))
+            .unwrap_or(val.len());
         // `%3D` masks as `%2A`, `%253D` as `%252A`, a raw `=` as `*`.
         let star = match eq.as_str() {
             "=" => "*".to_string(),
@@ -152,7 +156,7 @@ fn redact_encoded_url_params(text: &str) -> String {
         };
         out.push_str(&text[copied..sep.end() + eq.end()]);
         out.push_str(&star.repeat(3));
-        copied = sep.end() + segment.len();
+        copied = sep.end() + eq.end() + val_len;
     }
     out.push_str(&text[copied..]);
     out
@@ -164,16 +168,11 @@ fn redact_free_bearer(text: &str) -> String {
     FREE_BEARER_RE
         .replace_all(text, |c: &Captures| {
             let token = &c[3];
-            let start = c.get(3).map_or(0, |m| m.start());
-            let run = text[start..]
-                .chars()
-                .take_while(|ch| !ch.is_whitespace())
-                .take(8)
-                .count();
             let lower = token.to_ascii_lowercase();
-            let keep = run < 8
+            let keep = token.chars().count() < 8
                 || AUTH_PARAMS.iter().any(|param| lower.starts_with(param))
-                || (c[1].eq_ignore_ascii_case("basic") && WORD_RE.is_match(token));
+                || (c[1].eq_ignore_ascii_case("basic")
+                    && WORD_RE.is_match(token.trim_end_matches('.')));
             match keep {
                 true => c[0].to_string(),
                 false => format!("{}{}{REDACTED}", &c[1], &c[2]),
@@ -400,20 +399,95 @@ mod tests {
     fn redacts_url_params_encoded_at_any_depth_but_keeps_benign_ones() {
         let text = [
             "https://host.invalid/?r=x%25253Ftoken%25253DcanaryLeakQzx",
-            "https://host.invalid/?r=x%2525253Fticket%2525253DcanaryDeepQzx",
+            "https://host.invalid/?r=x%2525253F%25252574oken%2525253DcanaryDeepQzx",
             "https://host.invalid/?r=x%25253Fpage%25253D2&b=%2525",
+            "https://host.invalid/?token%3DcanaryMixQzx&page=2",
+            "https://host.invalid/?token=a%26bCanaryQzx&page=2",
+            "https://host.invalid/?r=x%3Ftoken%3DcanaryStopQzx&page=2",
+            "https://host.invalid/?r=x%3Fpage%3D2&token%3DcanaryNextQzx",
         ]
         .join("\n");
-        let out = redacted_without(&text, &["canaryLeakQzx", "canaryDeepQzx"]);
+        let out = redacted_without(
+            &text,
+            &[
+                "canaryLeakQzx",
+                "canaryDeepQzx",
+                "canaryMixQzx",
+                "bCanaryQzx",
+                "canaryStopQzx",
+                "canaryNextQzx",
+            ],
+        );
         assert_eq!(
             out,
             [
                 "https://host.invalid/?r=x%25253Ftoken%25253D%25252A%25252A%25252A",
-                "https://host.invalid/?r=x%2525253Fticket%2525253D%2525252A%2525252A%2525252A",
+                "https://host.invalid/?r=x%2525253F%25252574oken%2525253D%2525252A%2525252A%2525252A",
                 "https://host.invalid/?r=x%25253Fpage%25253D2&b=%2525",
+                "https://host.invalid/?token%3D%2A%2A%2A&page=2",
+                "https://host.invalid/?token=***&page=2",
+                "https://host.invalid/?r=x%3Ftoken%3D%2A%2A%2A&page=2",
+                "https://host.invalid/?r=x%3Fpage%3D2&token%3D%2A%2A%2A",
             ]
             .join("\n")
         );
+    }
+
+    #[test]
+    fn redacts_escaped_quotes_extra_keywords_cookies_and_free_bearer_edges() {
+        let text = [
+            r#"{"api_key": "abc\"canaryEscQzx"}"#,
+            r#"{'api_key': 'abc\'canarySingleQzx'}"#,
+            r#"{\"api_key\": \"abc\\\"canaryNestedQzx\"}"#,
+            "--pat canaryPatQzx --cookie canaryCookieQzx --authorization canaryAuthQzx --signing-key canarySignKeyQzx",
+            "passphrase: canaryPhraseQzx",
+            "db_pass=canaryPassQzx github_pat=canaryGhPatQzx session_cookie=canarySessCookieQzx proxy_authorization=canaryProxyAuthQzx signing_key=canaryCfgKeyQzx account_key=canaryAcctKeyQzx",
+            "bypass=keep compat=keep monkey=keep",
+            "Cookie: a = canaryCookOneQzx; b = canaryCookTwoQzx",
+            "Set-Cookie: sid=canarySetOneQzx; Expires=Wed, 21 Oct 2025 07:28:00 GMT; tok=canarySetTwoQzx",
+            "Cookie:\nkeepAfterEmptyCookie",
+            "Bearer canaryPart!canaryTailQzx",
+            "Basic user:p@canaryBasicQzx",
+            "Bearer\nkeepAfterNewlineWord",
+            "Basic authentication.",
+        ]
+        .join("\n");
+        let out = redacted_without(
+            &text,
+            &[
+                "canaryEscQzx",
+                "canarySingleQzx",
+                "canaryNestedQzx",
+                "canaryPatQzx",
+                "canaryCookieQzx",
+                "canaryAuthQzx",
+                "canarySignKeyQzx",
+                "canaryPhraseQzx",
+                "canaryPassQzx",
+                "canaryGhPatQzx",
+                "canarySessCookieQzx",
+                "canaryProxyAuthQzx",
+                "canaryCfgKeyQzx",
+                "canaryAcctKeyQzx",
+                "canaryCookOneQzx",
+                "canaryCookTwoQzx",
+                "canarySetOneQzx",
+                "canarySetTwoQzx",
+                "canaryTailQzx",
+                "canaryBasicQzx",
+            ],
+        );
+        assert!(out.contains(r#"{"api_key": "[REDACTED]"}"#), "{out}");
+        assert!(out.contains("{'api_key': '[REDACTED]'}"), "{out}");
+        assert!(out.contains(r#"{\"api_key\": \"[REDACTED]\"}"#), "{out}");
+        assert!(out.contains("bypass=keep compat=keep monkey=keep"), "{out}");
+        assert!(out.contains("Cookie: [REDACTED]"), "{out}");
+        assert!(out.contains("Set-Cookie: [REDACTED]"), "{out}");
+        assert!(out.contains("keepAfterEmptyCookie"), "{out}");
+        assert!(out.contains("Bearer [REDACTED]"), "{out}");
+        assert!(out.contains("Basic [REDACTED]"), "{out}");
+        assert!(out.contains("keepAfterNewlineWord"), "{out}");
+        assert!(out.contains("Basic authentication."), "{out}");
     }
 
     #[tokio::test]

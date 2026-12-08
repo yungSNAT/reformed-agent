@@ -8,8 +8,8 @@ use serde_json::Value;
 
 mod redact;
 
-pub(crate) use redact::redact_words;
 pub use redact::{is_secret_url_param, redact_display};
+pub(crate) use redact::{redact_command_args, redact_words};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum McpTransportKind {
@@ -69,15 +69,9 @@ impl McpServerEntry {
             .unwrap_or_default()
             .split_whitespace()
             .collect();
-        // One pass over command and arguments, so `--token` ending the
-        // command still masks the first argument.
-        let mut command = redact_words(
-            command_words
-                .iter()
-                .copied()
-                .chain(self.args.iter().map(String::as_str)),
-        );
-        let args = command.split_off(command_words.len());
+        // One pass over command and arguments so `--token` ending the command
+        // still masks the first argument, without leaking quote state into `args`.
+        let (command, args) = redact_command_args(&command_words, &self.args);
         Self {
             name: redact_display(&self.name),
             command: self

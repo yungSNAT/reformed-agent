@@ -382,6 +382,10 @@ fn bundle_debug_report_is_redacted() {
         &root.join("logs/hermes.log"),
         b"GET https://example.invalid/cb?ws_ticket=doctorticket999&access_token=doctorsecret999\n",
     );
+    write_fixture(
+        &root.join("logs/mcp-stderr.log"),
+        b"X-Hermes-Session-Token: doctormcpsecret999\n",
+    );
 
     let bundle = build_doctor_support_bundle(&cli, &snapshot).unwrap();
     let entries = bundle_entries(&bundle);
@@ -390,6 +394,18 @@ fn bundle_debug_report_is_redacted() {
     // Only the strict debug redaction masks a ticket, and as `***`.
     assert!(report.contains("ws_ticket=***"), "{report}");
     assert!(!report.contains("doctorticket999"), "{report}");
+
+    let hermes_log = String::from_utf8_lossy(&entries["doctor/logs/hermes.log"]);
+    assert!(!hermes_log.contains("doctorticket999"), "{hermes_log}");
+    assert!(!hermes_log.contains("doctorsecret999"), "{hermes_log}");
+    assert!(hermes_log.contains("ws_ticket=***"), "{hermes_log}");
+
+    let mcp_log = String::from_utf8_lossy(&entries["doctor/logs/mcp-stderr.log"]);
+    assert!(!mcp_log.contains("doctormcpsecret999"), "{mcp_log}");
+    assert!(
+        mcp_log.contains("X-Hermes-Session-Token: [REDACTED]"),
+        "{mcp_log}"
+    );
 }
 
 // The child's PATH holds only its own `bin` folder, so no `which` is on it:

@@ -1209,7 +1209,13 @@ fn build_doctor_support_bundle_with_options(
         if path.exists() {
             let bytes = std::fs::read(&path)
                 .map_err(|e| AgentError::Io(format!("read {}: {}", path.display(), e)))?;
-            append_bundle_bytes(&mut tar, &format!("doctor/{name}"), &bytes, deterministic)?;
+            let redacted = debug_redaction::redact_debug_report(&String::from_utf8_lossy(&bytes));
+            append_bundle_bytes(
+                &mut tar,
+                &format!("doctor/{name}"),
+                redacted.as_bytes(),
+                deterministic,
+            )?;
         }
     }
 

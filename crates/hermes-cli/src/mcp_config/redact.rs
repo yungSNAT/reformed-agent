@@ -47,6 +47,7 @@ const SECRET_URL_PARAMS: &[&str] = &[
 ];
 const SECRET_URL_PARAM_SUFFIXES: &[&str] = &[
     "apikey",
+    "bearer",
     "credential",
     "credentials",
     "passwd",
@@ -56,6 +57,15 @@ const SECRET_URL_PARAM_SUFFIXES: &[&str] = &[
     "signature",
     "token",
 ];
+
+/// Whether a flag, header, environment variable or key name carries a credential.
+fn is_secret_label(name: &str) -> bool {
+    is_secret_name(name)
+        || name
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .rfind(|word| !word.is_empty())
+            .is_some_and(|word| word.eq_ignore_ascii_case("bearer"))
+}
 
 /// Masks credentials in a server URL, name or command-line word before it is
 /// printed: URL userinfo, secret-named values and anything the shared
@@ -86,11 +96,13 @@ pub(crate) fn serde_error_without_values(err: &serde_json::Error) -> String {
 /// Whether a URL query parameter name, in any spelling or percent-encoding,
 /// names a credential.
 pub fn is_secret_url_param(key: &str) -> bool {
-    let decoded = (0..3).fold(key.to_string(), |name, _| {
-        urlencoding::decode(&name)
-            .map(|d| d.into_owned())
-            .unwrap_or(name)
-    });
+    let mut decoded = key.to_string();
+    while let Ok(next) = urlencoding::decode(&decoded) {
+        if next == decoded {
+            break;
+        }
+        decoded = next.into_owned();
+    }
     let compact: String = decoded
         .chars()
         .filter(char::is_ascii_alphanumeric)
@@ -98,7 +110,8 @@ pub fn is_secret_url_param(key: &str) -> bool {
         .collect();
     // `api_key_value` holds the credential just as `api_key` does.
     let compact = compact.strip_suffix("value").unwrap_or(&compact);
-    SECRET_URL_PARAMS.contains(&compact)
+    is_secret_label(&decoded)
+        || SECRET_URL_PARAMS.contains(&compact)
         || SECRET_URL_PARAM_SUFFIXES
             .iter()
             .any(|suffix| compact.ends_with(suffix))
@@ -147,7 +160,7 @@ fn redact_named_values(text: &str) -> String {
         let in_query = sep == "="
             && before.ends_with(|c: char| "?&;#".contains(c))
             && before.contains(['?', '#']);
-        if !is_secret_name(name) && !(in_query && is_secret_url_param(name)) {
+        if !is_secret_label(name) && !(in_query && is_secret_url_param(name)) {
             continue;
         }
         let rest = &text[pair.end()..];
@@ -168,33 +181,56 @@ fn open_quote(word: &str) -> Option<char> {
     (word.matches(quote).count() % 2 == 1).then_some(quote)
 }
 
+fn redact_word_seq<'a>(
+    words: impl IntoIterator<Item = &'a str>,
+    track_quotes: bool,
+    after_secret_flag: &mut bool,
+) -> Vec<String> {
+    let mut quote: Option<char> = None;
+    words
+        .into_iter()
+        .map(|word| {
+            let shown = if *after_secret_flag || quote.is_some() {
+                "***".to_string()
+            } else {
+                redact_display(word)
+            };
+            if track_quotes {
+                quote = match quote {
+                    Some(open) => (!word.contains(open)).then_some(open),
+                    None if shown != word => open_quote(word),
+                    None => None,
+                };
+            }
+            *after_secret_flag = quote.is_none()
+                && word.starts_with('-')
+                && !word.contains('=')
+                && is_secret_label(word);
+            shown
+        })
+        .collect()
+}
+
 /// Redacts command-line words in order. The word after a secret-named flag
 /// such as `--token` is the secret itself, and a masked value that opens a
 /// quote (`--password "two words"`, `"Authorization: Bearer abc"`) runs on to
 /// the word that closes it.
 pub(crate) fn redact_words<'a>(words: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    redact_word_seq(words, true, &mut false)
+}
+
+/// Redacts a whitespace-split command followed by already-split `args`. A
+/// trailing secret flag in `command` still masks `args[0]`, whilst quote state
+/// stays within `command` and never leaks into or across `args`.
+pub(crate) fn redact_command_args(command: &[&str], args: &[String]) -> (Vec<String>, Vec<String>) {
     let mut after_secret_flag = false;
-    let mut quote: Option<char> = None;
-    words
-        .into_iter()
-        .map(|word| {
-            let shown = if after_secret_flag || quote.is_some() {
-                "***".to_string()
-            } else {
-                redact_display(word)
-            };
-            quote = match quote {
-                Some(open) => (!word.contains(open)).then_some(open),
-                None if shown != word => open_quote(word),
-                None => None,
-            };
-            after_secret_flag = quote.is_none()
-                && word.starts_with('-')
-                && !word.contains('=')
-                && is_secret_name(word);
-            shown
-        })
-        .collect()
+    let shown_command = redact_word_seq(command.iter().copied(), true, &mut after_secret_flag);
+    let shown_args = redact_word_seq(
+        args.iter().map(String::as_str),
+        false,
+        &mut after_secret_flag,
+    );
+    (shown_command, shown_args)
 }
 
 #[cfg(test)]
