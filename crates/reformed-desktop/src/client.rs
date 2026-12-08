@@ -107,6 +107,10 @@ pub struct Notification {
     pub session_id: Option<String>,
     pub seq: Option<u64>,
     #[serde(default)]
+    pub replay_epoch: Option<String>,
+    #[serde(default)]
+    pub admission_id: Option<String>,
+    #[serde(default)]
     pub payload: Value,
 }
 
@@ -118,15 +122,16 @@ pub enum Event {
     Connected {
         run: u64,
         version: String,
+        replay_epoch: String,
     },
-    Gateway(Notification),
+    Gateway {
+        run: u64,
+        notification: Notification,
+    },
     /// The connection ended, or could not be made: one after each `Connected`, and one for
     /// each failed attempt. One more, with [`Error::Closed`] and the latest run given to
     /// `connect`, tells that the I/O thread itself has ended.
-    Disconnected {
-        run: u64,
-        error: Error,
-    },
+    Disconnected { run: u64, error: Error },
 }
 
 /// The sending side. Clones share one connection; the I/O thread ends, closing the socket,
@@ -157,6 +162,24 @@ impl Events {
             Err(mpsc::error::TryRecvError::Disconnected) => {
                 let first = !std::mem::replace(&mut self.ended, true);
                 first.then(|| Event::Disconnected {
+                    run: self.run.load(Ordering::Relaxed),
+                    error: Error::Closed,
+                })
+            }
+        }
+    }
+
+    /// Waits for the next event, blocking the calling thread until one arrives or the I/O thread
+    /// ends. Reports the I/O thread's end once as `Disconnected(Error::Closed)`, then `None`.
+    pub fn recv(&mut self) -> Option<Event> {
+        if self.ended {
+            return None;
+        }
+        match self.queue.blocking_recv() {
+            Some((event, _held)) => Some(event),
+            None => {
+                self.ended = true;
+                Some(Event::Disconnected {
                     run: self.run.load(Ordering::Relaxed),
                     error: Error::Closed,
                 })
@@ -289,5 +312,21 @@ mod tests {
         };
         assert_eq!(gone().poll(), Some(Err(Error::Closed)));
         assert_eq!(gone().wait(), Err(Error::Closed));
+    }
+
+    /// Blocking `Events::recv` reports channel closure once, then returns `None` on every call.
+    #[test]
+    fn recv_reports_channel_end_once_then_returns_none() {
+        let (client, mut events) = Client::new(|| {});
+        drop(client);
+        assert_eq!(
+            events.recv(),
+            Some(Event::Disconnected {
+                run: 0,
+                error: Error::Closed,
+            })
+        );
+        assert_eq!(events.recv(), None);
+        assert_eq!(events.recv(), None);
     }
 }

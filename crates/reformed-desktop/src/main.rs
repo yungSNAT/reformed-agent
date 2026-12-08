@@ -16,14 +16,17 @@ struct Cli {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    // Before anything writes to the home; see check_implicit_home for the limit.
-    if let Err(refusal) = hermes_config::check_implicit_home() {
-        eprintln!("{refusal}");
-        return ExitCode::FAILURE;
+    // The agent's own selection, before the lock below can create the default
+    // home; the app's gateways inherit the result.
+    match hermes_config::select_home_at_start() {
+        Ok(notice) => notice.into_iter().for_each(|notice| eprintln!("{notice}")),
+        Err(refusal) => {
+            eprintln!("{refusal}");
+            return ExitCode::FAILURE;
+        }
     }
-    // The agent's own resolution: HERMES_HOME, HERMES_AGENT_ULTRA_HOME, then
-    // ~/.hermes-agent-ultra.
-    let _lock = match instance::acquire(&hermes_config::hermes_home()) {
+    let home = hermes_config::hermes_home();
+    let _lock = match instance::acquire(&home) {
         Ok(lock) => lock,
         Err(err) => {
             eprintln!("{err}");
@@ -38,8 +41,10 @@ fn main() -> ExitCode {
         ui::TITLE,
         app::native_options(),
         Box::new(move |creation| {
-            Ok(Box::new(DesktopApp::new(
-                ui::setup(&creation.egui_ctx, fonts),
+            Ok(Box::new(DesktopApp::build(
+                &creation.egui_ctx,
+                fonts,
+                &home,
                 cli.exit_after_first_frame,
             )))
         }),

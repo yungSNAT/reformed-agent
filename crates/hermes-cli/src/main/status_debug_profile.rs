@@ -1,4 +1,4 @@
-/// Handle `hermes status`.
+/// Handle `reformed status`.
 fn run_status(cli: Cli) -> Result<(), AgentError> {
     println!("Reformed Agent — Status");
     println!("=====================\n");
@@ -131,35 +131,6 @@ fn run_status(cli: Cli) -> Result<(), AgentError> {
     }
 
     Ok(())
-}
-
-/// Handle `hermes logs`.
-fn try_open_url(url: &str) -> Result<(), AgentError> {
-    #[cfg(target_os = "macos")]
-    let mut cmd = std::process::Command::new("open");
-    #[cfg(target_os = "linux")]
-    let mut cmd = std::process::Command::new("xdg-open");
-    #[cfg(target_os = "windows")]
-    let mut cmd = {
-        let mut c = std::process::Command::new("cmd");
-        c.args(["/C", "start", "", url]);
-        c
-    };
-
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    cmd.arg(url);
-
-    let status = cmd
-        .status()
-        .map_err(|e| AgentError::Io(format!("open browser command failed: {}", e)))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(AgentError::Io(format!(
-            "open browser command exited with status {}",
-            status
-        )))
-    }
 }
 
 fn debug_reports_dir_for_cli(cli: &Cli) -> PathBuf {
@@ -533,6 +504,9 @@ fn debug_paste_upload_request() -> reqwest::RequestBuilder {
     reqwest::Client::new().post("https://paste.rs")
 }
 
+#[path = "debug_redaction.rs"]
+mod debug_redaction;
+
 async fn share_debug_report(
     reports_dir: &Path,
     report: String,
@@ -540,6 +514,9 @@ async fn share_debug_report(
     local: bool,
     build_upload: impl FnOnce() -> reqwest::RequestBuilder,
 ) -> Result<(), AgentError> {
+    // Every copy (file, stdout, upload) passes through here, so whatever the report
+    // gains later is redacted too.
+    let report = debug_redaction::redact_debug_report(&report);
     let filename = format!(
         "{}-debug-report.md",
         jiff::Timestamp::now().strftime("%Y%m%dT%H%M%SZ")
@@ -1322,7 +1299,7 @@ async fn delete_profile_action(
     yes: bool,
 ) -> Result<(), AgentError> {
     let requested = name.ok_or_else(|| {
-        AgentError::Config("Missing profile name. Usage: hermes profile delete <name>".into())
+        AgentError::Config("Missing profile name. Usage: reformed profile delete <name>".into())
     })?;
     let (resolved, target) =
         resolve_delete_profile_under_lock(profiles_dir, aliases, requested).await?;
@@ -1361,7 +1338,7 @@ async fn delete_profile_action(
     yes: bool,
 ) -> Result<(), AgentError> {
     let requested = name.ok_or_else(|| {
-        AgentError::Config("Missing profile name. Usage: hermes profile delete <name>".into())
+        AgentError::Config("Missing profile name. Usage: reformed profile delete <name>".into())
     })?;
     let _lock = lock_profiles_dir_if_exists(profiles_dir).await?;
     *aliases = load_profile_aliases(aliases_path)?;
@@ -1510,11 +1487,11 @@ async fn run_profile(
                 config.personality.as_deref().unwrap_or("default")
             );
             println!("  Max turns:   {}", config.max_turns);
-            println!("\nUse `hermes profile list` to see all profiles.");
+            println!("\nUse `reformed profile list` to see all profiles.");
         }
         "list" => {
             if !profiles_dir.exists() {
-                println!("No profiles directory found. Run `hermes-ultra setup` first.");
+                println!("No profiles directory found. Run `reformed setup` first.");
                 return Ok(());
             }
             let active = read_active_profile_name(&profiles_dir);
@@ -1543,7 +1520,7 @@ async fn run_profile(
             entries.sort();
 
             if entries.is_empty() {
-                println!("No profiles found. Create one with `hermes profile create <name>`.");
+                println!("No profiles found. Create one with `reformed profile create <name>`.");
             } else {
                 println!("Available profiles:");
                 for name in &entries {
@@ -1568,7 +1545,7 @@ async fn run_profile(
         "create" => {
             let profile_name = name.ok_or_else(|| {
                 AgentError::Config(
-                    "Missing profile name. Usage: hermes profile create <name>".into(),
+                    "Missing profile name. Usage: reformed profile create <name>".into(),
                 )
             })?;
             let profile_name = validate_profile_name(&profile_name)?;
@@ -1677,7 +1654,7 @@ async fn run_profile(
         }
         "use" | "switch" => {
             let requested = name.ok_or_else(|| {
-                AgentError::Config("Missing profile name. Usage: hermes profile use <name>".into())
+                AgentError::Config("Missing profile name. Usage: reformed profile use <name>".into())
             })?;
             let _lock = lock_profiles_dir_if_exists(&profiles_dir).await?;
             aliases = load_profile_aliases(&aliases_path)?;
@@ -1741,12 +1718,12 @@ async fn run_profile(
             }
             let target = name.ok_or_else(|| {
                 AgentError::Config(
-                    "profile alias usage: hermes profile alias <target> --name <alias>".into(),
+                    "profile alias usage: reformed profile alias <target> --name <alias>".into(),
                 )
             })?;
             let alias = alias_name.or(secondary).ok_or_else(|| {
                 AgentError::Config(
-                    "profile alias usage: hermes profile alias <target> --name <alias>".into(),
+                    "profile alias usage: reformed profile alias <target> --name <alias>".into(),
                 )
             })?;
             let _lock = lock_profiles_dir_if_exists(&profiles_dir).await?;
@@ -1764,10 +1741,10 @@ async fn run_profile(
         }
         "rename" => {
             let old_requested = name.ok_or_else(|| {
-                AgentError::Config("profile rename usage: hermes profile rename <old> <new>".into())
+                AgentError::Config("profile rename usage: reformed profile rename <old> <new>".into())
             })?;
             let new_name = secondary.ok_or_else(|| {
-                AgentError::Config("profile rename usage: hermes profile rename <old> <new>".into())
+                AgentError::Config("profile rename usage: reformed profile rename <old> <new>".into())
             })?;
             let new_name = validate_profile_name(&new_name)?;
             let _lock = lock_profiles_dir_if_exists(&profiles_dir).await?;
@@ -1846,7 +1823,7 @@ async fn run_profile(
         }
         "import" => {
             let source = name.ok_or_else(|| {
-                AgentError::Config("profile import usage: hermes profile import <path>".into())
+                AgentError::Config("profile import usage: reformed profile import <path>".into())
             })?;
             let source_path = PathBuf::from(&source);
             if !source_path.exists() {

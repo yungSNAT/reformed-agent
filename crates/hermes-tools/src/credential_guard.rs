@@ -72,6 +72,13 @@ const WRITE_DENY_PREFIX_ABSOLUTE: &[&str] = &[
 /// resolved form of every temporary path would otherwise hit the
 /// `/private/var` deny.
 const WRITE_ALLOW_UNDER_DENIED_PREFIX: &[&str] = &["/private/var/folders", "/private/var/tmp"];
+/// Device and kernel pseudo-filesystems: a write there drives a device or the
+/// kernel rather than storing a file. Compared by `store_key`, so a case
+/// spelling cannot step around them.
+const WRITE_DENY_PSEUDO_FS: &[&str] = &["/dev", "/proc", "/sys"];
+/// Ordinary tmpfs scratch under `/dev`. Compared exactly, as folding case
+/// would widen an exemption; a link in it is judged by where it leads.
+const WRITE_ALLOW_PSEUDO_FS: &str = "/dev/shm";
 const WRITE_DENY_HOME_EXACT: &[&str] = &[
     ".netrc",
     ".bashrc",
@@ -92,7 +99,7 @@ const HOME_TOKEN_SOURCES: &[&str] = &[
     ".codex/auth.json",
     ".pi/agent/auth.json",
     ".hermes/auth.json",
-    ".hermes-agent-ultra/auth.json",
+    ".reformed-agent/auth.json",
     ".hermes/.anthropic_oauth.json",
     ".hermes/.nous_oauth.json",
     ".qwen/oauth_creds.json",
@@ -177,6 +184,7 @@ const WRITE_DENY_HERMES_HOME_PREFIX: &[&str] = &[
     "auth.json",
     "auth",
     "mcp_auth.json",
+    "mcp-tokens",
     "hub_token",
     "plugin-provenance.json",
     "plugin-provenance.json.lock",
@@ -302,6 +310,13 @@ impl CredentialGuard {
     /// Returns `Err(ToolError)` if the target is a protected file or if the
     /// content contains detectable secrets (when content scanning is enabled).
     pub fn check_write_access(&self, path: &Path, content: &str) -> Result<(), ToolError> {
+        if is_pseudo_fs_write(path) {
+            return Err(ToolError::ExecutionFailed(format!(
+                "Write denied: '{}' is a device or kernel pseudo-filesystem path. \
+                 Use the terminal tool if you need to write to a device or kernel file.",
+                path.display()
+            )));
+        }
         if is_write_denied(path) {
             return Err(ToolError::ExecutionFailed(format!(
                 "Write denied: '{}' is a protected system or credential path",
@@ -392,6 +407,76 @@ pub fn local_write_path(path: &Path) -> Option<PathBuf> {
         .map(PathBuf::from);
     let path = expand_home(&path, backend_home.as_deref())?;
     Some(std::path::absolute(&path).unwrap_or(path))
+}
+
+/// Whether the write to `path` lands under `/dev`, `/proc` or `/sys`, as
+/// written or as its links resolve, for a refusal that names the reason. A
+/// path that cannot be judged is left to `is_write_denied`, which refuses it.
+fn is_pseudo_fs_write(path: &Path) -> bool {
+    local_write_path(path)
+        .and_then(|path| path_forms(&path))
+        .is_some_and(|forms| forms.iter().any(|form| is_pseudo_fs_form(form)))
+}
+
+fn is_pseudo_fs_form(form: &Path) -> bool {
+    #[cfg(windows)]
+    if is_windows_device_form(form) {
+        return true;
+    }
+    let key = store_key(form);
+    WRITE_DENY_PSEUDO_FS
+        .iter()
+        .any(|root| key.starts_with(store_key(Path::new(root))))
+        && !form.starts_with(WRITE_ALLOW_PSEUDO_FS)
+}
+
+/// Windows device namespaces (`\\.\...`, `\\?\GLOBALROOT\...`, and other
+/// non-disk/non-UNC `\\?\` namespaces) and reserved DOS device names (`CON`,
+/// `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM1`..`9`, `LPT1`..`9`, with
+/// any case, extension or NTFS stream suffix).
+#[cfg(any(windows, test))]
+fn is_windows_device_form(form: &Path) -> bool {
+    let raw = form.to_string_lossy().replace('/', "\\");
+    if raw.starts_with(r"\\.\") || raw == r"\\." || raw == r"\\?" {
+        return true;
+    }
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        let bytes = rest.as_bytes();
+        let is_disk = bytes.len() >= 2
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && (bytes.len() == 2 || bytes[2] == b'\\');
+        let is_unc = bytes
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"UNC\\"));
+        if !is_disk && !is_unc {
+            return true;
+        }
+    }
+    raw.split('\\').any(is_dos_device_name)
+}
+
+#[cfg(any(windows, test))]
+fn is_dos_device_name(component: &str) -> bool {
+    let without_stream = component.split(':').next().unwrap_or(component);
+    let stem = without_stream
+        .split('.')
+        .next()
+        .unwrap_or(without_stream)
+        .trim_end_matches(' ');
+    if matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) {
+        return true;
+    }
+    let mut chars = stem.chars();
+    let prefix: String = chars.by_ref().take(3).collect();
+    matches!(prefix.to_ascii_uppercase().as_str(), "COM" | "LPT")
+        && matches!(
+            (chars.next(), chars.next()),
+            (Some('1'..='9' | '\u{00B9}' | '\u{00B2}' | '\u{00B3}'), None)
+        )
 }
 
 fn judge_write(path: &Path, safe_root: Option<&Path>) -> bool {
@@ -590,8 +675,20 @@ fn credential_stores(
     home: Option<&Path>,
     hermes_home: Option<&Path>,
     auth_override: Option<&Path>,
-) -> Vec<(PathBuf, bool)> {
-    let (hermes_homes, unlisted_profiles) = hermes_home.map(profile_homes).unwrap_or_default();
+) -> std::io::Result<Vec<(PathBuf, bool)>> {
+    let (mut hermes_homes, unlisted) = hermes_home.map(profile_homes).unwrap_or_default();
+    let mut unlisted_profiles: Vec<_> = unlisted.into_iter().collect();
+    for previous in home
+        .map(hermes_config::paths::protected_agent_homes)
+        .transpose()?
+        .unwrap_or_default()
+    {
+        if !hermes_homes.contains(&previous) {
+            let (profiles, unlisted) = profile_homes(&previous);
+            hermes_homes.extend(profiles);
+            unlisted_profiles.extend(unlisted);
+        }
+    }
     let profile_stores = hermes_homes.iter().flat_map(|hermes_home| {
         // Include known stores even when the directory cannot be listed.
         let auth = hermes_home.join("auth");
@@ -640,7 +737,7 @@ fn credential_stores(
         }))
         .flat_map(with_link)
         .map(|source| (source, true));
-    stores.chain(sources).collect()
+    Ok(stores.chain(sources).collect())
 }
 
 #[cfg(test)]
@@ -667,6 +764,7 @@ pub struct ProtectedPaths {
     /// Each path in both forms, its comparison key, and whether it is one
     /// file (`true`) or a folder protected with everything below it.
     members: Vec<(PathBuf, PathBuf, bool)>,
+    incomplete: bool,
 }
 
 impl ProtectedPaths {
@@ -687,8 +785,9 @@ impl ProtectedPaths {
 
     /// These paths and another Hermes home's stores and sources.
     pub fn and_hermes_home(mut self, hermes_home: &Path) -> Self {
-        self.members
-            .extend(Self::build(None, Some(hermes_home), None).members);
+        let other = Self::build(None, Some(hermes_home), None);
+        self.incomplete |= other.incomplete;
+        self.members.extend(other.members);
         self
     }
 
@@ -697,7 +796,12 @@ impl ProtectedPaths {
         hermes_home: Option<&Path>,
         auth_override: Option<&Path>,
     ) -> Self {
-        let mut paths = credential_stores(home, hermes_home, auth_override);
+        let Ok(mut paths) = credential_stores(home, hermes_home, auth_override) else {
+            return Self {
+                members: Vec::new(),
+                incomplete: true,
+            };
+        };
         if let Some(home) = home {
             paths.extend(
                 WRITE_DENY_HOME_EXACT
@@ -719,7 +823,10 @@ impl ProtectedPaths {
                 })
             })
             .collect();
-        Self { members }
+        Self {
+            members,
+            incomplete: false,
+        }
     }
 
     /// Both comparison keys of `path`, or None when a link in it does not
@@ -733,6 +840,9 @@ impl ProtectedPaths {
     /// Whether `path` is itself protected: a token source, or in a store.
     /// A path with a link that does not resolve counts as protected.
     pub fn contains(&self, path: &Path) -> bool {
+        if self.incomplete {
+            return true;
+        }
         let Some(keys) = Self::keys(path) else {
             return true;
         };
@@ -752,6 +862,9 @@ impl ProtectedPaths {
     /// reading the folder; a link inside it is not followed by the delete,
     /// so a store it points at is kept and is not counted.
     pub fn removed_by(&self, path: &Path) -> Option<PathBuf> {
+        if self.incomplete {
+            return Some(path.to_path_buf());
+        }
         let Some(keys) = Self::keys(path) else {
             return Some(path.to_path_buf());
         };
@@ -896,13 +1009,11 @@ fn may_have_single_link_alias(
 fn is_hard_link_to_protected_file(
     path: &Path,
     home: Option<&Path>,
-    hermes_home: Option<&Path>,
-    auth_override: Option<&Path>,
+    stores: Vec<(PathBuf, bool)>,
 ) -> bool {
     let Some(target) = hermes_config::file_identity(path) else {
         return false;
     };
-    let stores = credential_stores(home, hermes_home, auth_override);
     let exact_home_files = home.into_iter().flat_map(|home| {
         WRITE_DENY_HOME_EXACT
             .iter()
@@ -1000,9 +1111,10 @@ fn is_expanded_write_denied(
     };
 
     for form in &forms {
-        if WRITE_DENY_EXACT_ABSOLUTE
-            .iter()
-            .any(|candidate| form == Path::new(candidate))
+        if is_pseudo_fs_form(form)
+            || WRITE_DENY_EXACT_ABSOLUTE
+                .iter()
+                .any(|candidate| form == Path::new(candidate))
         {
             return true;
         }
@@ -1040,11 +1152,14 @@ fn is_expanded_write_denied(
     }
 
     let form_keys = forms.each_ref().map(|form| store_key(form));
-    for (store, exact) in credential_stores(home, hermes_home, auth_override) {
-        for store_form in root_forms(&store) {
+    let Ok(stores) = credential_stores(home, hermes_home, auth_override) else {
+        return true;
+    };
+    for (store, exact) in &stores {
+        for store_form in root_forms(store) {
             let store_form = store_key(&store_form);
             if form_keys.iter().any(|form| {
-                if exact {
+                if *exact {
                     *form == store_form
                 } else {
                     form.starts_with(&store_form)
@@ -1055,7 +1170,7 @@ fn is_expanded_write_denied(
         }
     }
 
-    if is_hard_link_to_protected_file(&forms[1], home, hermes_home, auth_override) {
+    if is_hard_link_to_protected_file(&forms[1], home, stores) {
         return true;
     }
 
@@ -1331,7 +1446,7 @@ mod tests {
             ".codex/auth.json",
             ".pi/agent/auth.json",
             ".hermes/auth.json",
-            ".hermes-agent-ultra/auth.json",
+            ".reformed-agent/auth.json",
             ".hermes/.anthropic_oauth.json",
             ".hermes/.nous_oauth.json",
             ".qwen/oauth_creds.json",
@@ -1345,7 +1460,7 @@ mod tests {
         for path in [
             home.join(".codex/config.toml"),
             home.join(".pi/agent/settings.json"),
-            home.join(".hermes-agent-ultra/config.yaml"),
+            home.join(".reformed-agent/config.yaml"),
             home.join(".qwen/settings.json"),
             tmp.path().join("project/.codex/auth.json"),
             tmp.path().join("project/.qwen/oauth_creds.json"),
@@ -1444,12 +1559,55 @@ mod tests {
     }
 
     #[test]
+    fn unavailable_profile_inventory_keeps_path_protection_closed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let invalid = tmp.path().join("not-a-directory");
+        std::fs::write(&invalid, "fixture").unwrap();
+        let protected = ProtectedPaths::with_roots(Some(&invalid), Some(tmp.path()));
+        let candidate = tmp.path().join("notes");
+        assert!(protected.contains(&candidate));
+        assert!(protected.removed_by(&candidate).is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn historical_profile_link_requires_a_local_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let notes = tmp.path().join("notes.txt");
+        let profile = tmp.path().join(".reformed-agent");
+        assert!(!is_write_denied_with_roots(
+            &notes,
+            Some(tmp.path()),
+            Some(&profile)
+        ));
+        let link = tmp.path().join(".hermes-previous");
+        std::os::unix::fs::symlink(r"\\reference.invalid\profile", link).unwrap();
+        assert!(hermes_config::paths::protected_agent_homes(tmp.path()).is_err());
+        // Without a complete list of installations, writes stay closed.
+        assert!(is_write_denied_with_roots(
+            &notes,
+            Some(tmp.path()),
+            Some(&profile)
+        ));
+    }
+
+    #[test]
     fn protected_paths_name_what_a_delete_would_remove() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let home = tmp.path().join("home");
         let hermes_home = tmp.path().join("profile");
-        std::fs::create_dir_all(&home).unwrap();
+        let previous_home = home.join(".hermes-previous");
+        std::fs::create_dir_all(previous_home.join("auth")).unwrap();
+        let sibling = home.join(".reformed-agent-work");
+        std::fs::create_dir_all(sibling.join("mcp-tokens")).unwrap();
         std::fs::create_dir_all(&hermes_home).unwrap();
+        let unrelated_file = home.join(".hermes-backup.tar");
+        std::fs::write(&unrelated_file, "fixture").unwrap();
+        let backup = home.join(".hermes-backup");
+        std::fs::create_dir(&backup).unwrap();
+        std::fs::write(backup.join("config.yaml"), "description: ordinary backup").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&backup, home.join(".hermes-backup-link")).unwrap();
         let protected = ProtectedPaths::with_roots(Some(&home), Some(&hermes_home));
 
         // A store, a folder holding one, and a file inside a store.
@@ -1464,6 +1622,17 @@ mod tests {
             .is_some());
         assert!(protected.contains(&hermes_home.join("Mem0.json")));
         assert!(protected.contains(&home.join(".ssh/config")));
+        assert!(protected.contains(&previous_home.join("Auth.json")));
+        assert!(protected.contains(&sibling.join("mcp-tokens/key.json")));
+        assert!(protected.removed_by(&sibling).is_some());
+        assert!(protected.contains(&previous_home.join("auth/tokens.json")));
+        assert!(protected.contains(&previous_home.join("Mem0.json")));
+        assert!(protected.removed_by(&previous_home).is_some());
+        assert!(!protected.contains(&previous_home.join("config.yaml")));
+        assert_eq!(protected.removed_by(&unrelated_file), None);
+        assert_eq!(protected.removed_by(&backup), None);
+        assert!(!protected.contains(&home.join(".hermes-backup-link/auth.json")));
+        assert!(protected.contains(&home.join(".reformed-agent/mcp-tokens/token.json")));
         // Neither, nor below a one-file source.
         assert_eq!(protected.removed_by(&tmp.path().join("project")), None);
         assert_eq!(protected.removed_by(&hermes_home.join("cache")), None);
@@ -2394,6 +2563,159 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn write_deny_refuses_device_and_kernel_pseudo_filesystems() {
+        let denied = |path: &str| is_write_denied_with_roots(Path::new(path), None, None);
+        for path in [
+            "/dev/null",
+            "/dev/zero",
+            "/proc/sysrq-trigger",
+            "/proc/sys/vm/drop_caches",
+            "/sys/kernel/debug",
+            "/dev",
+            "/DEV/sda",
+            // The `/dev/shm` exemption covers nothing else.
+            "/dev/shmx",
+            "/dev/shm/../null",
+            "//dev/shm/../../dev/sda",
+            "/dev/mqueue/q",
+        ] {
+            assert!(denied(path), "{path} should be denied");
+        }
+        // A relative path that climbs from the working folder into `/proc`.
+        assert!(denied(
+            format!("{}proc/sysrq-trigger", "../".repeat(64)).as_str()
+        ));
+        for path in ["/dev/shm/hermes-scratch.txt", "/devices/x", "/sysroot/x"] {
+            assert!(!denied(path), "{path} should be allowed");
+        }
+    }
+
+    #[test]
+    fn windows_device_namespaces_and_dos_device_names_are_detected() {
+        for path in [
+            r"\\.\PhysicalDrive0",
+            r"\\.\NUL",
+            r"\\.\pipe\hermes",
+            "//./NUL",
+            r"\\.",
+            r"\\?",
+            r"\\?\abé",
+            r"\\?\🦀x",
+            r"\\?\GLOBALROOT\Device\Harddisk0\Partition1",
+            r"\\?\globalroot\Device\Null",
+            "//?/GLOBALROOT/Device/Null",
+            r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\file.txt",
+            r"\\?\NUL",
+            r"C:\tmp\NUL",
+            r"C:\tmp\nul.txt",
+            r"C:\tmp\CON",
+            r"C:\tmp\con .log",
+            r"C:\tmp\CONIN$",
+            r"C:\tmp\conout$.txt",
+            r"C:\tmp\PRN",
+            r"C:\tmp\AUX:stream",
+            r"C:\tmp\COM1",
+            r"C:\tmp\com9.txt",
+            r"C:\tmp\COM¹.txt",
+            r"C:\tmp\com³",
+            r"C:\tmp\LPT1",
+            r"C:\tmp\lpt9.log",
+            r"C:\tmp\LPT².txt",
+            r"C:\tmp\NUL\child.txt",
+            r"\\?\C:\tmp\NUL.txt",
+        ] {
+            assert!(
+                is_windows_device_form(Path::new(path)),
+                "{path} should be detected as a Windows device path"
+            );
+        }
+        for path in [
+            r"C:\tmp\notes.txt",
+            r"C:\tmp\null.txt",
+            r"C:\tmp\console.rs",
+            r"C:\tmp\com0.txt",
+            r"C:\tmp\com10.txt",
+            r"C:\tmp\lpt0.txt",
+            r"C:\tmp\éa1",
+            r"\\?\C:\Users\demo\notes.txt",
+            r"\\?\UNC\server\share\notes.txt",
+        ] {
+            assert!(
+                !is_windows_device_form(Path::new(path)),
+                "{path} should be allowed"
+            );
+        }
+        #[cfg(windows)]
+        {
+            for path in [
+                r"\\.\NUL",
+                r"\\?\GLOBALROOT\Device\Null",
+                r"C:\tmp\NUL",
+                r"C:\tmp\COM1.txt",
+            ] {
+                assert!(
+                    is_write_denied_with_roots(Path::new(path), None, None),
+                    "{path} should be write-denied on Windows"
+                );
+                let err = CredentialGuard::path_only()
+                    .check_write_access(Path::new(path), "")
+                    .expect_err(path);
+                assert!(
+                    err.to_string()
+                        .contains("device or kernel pseudo-filesystem"),
+                    "{err}"
+                );
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_deny_follows_links_into_pseudo_filesystems() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        for (name, target) in [
+            ("alias", "/dev/null"),
+            ("devdir", "/dev"),
+            ("pts", "/dev/pts"),
+        ] {
+            std::os::unix::fs::symlink(target, tmp.path().join(name)).expect("symlink");
+        }
+        // `pts` dangles where there is no `/dev/pts` (macOS), and is refused as unjudgeable.
+        assert!(is_write_denied_with_roots(
+            &tmp.path().join("pts/../null"),
+            None,
+            None
+        ));
+        // `devdir/new` is a move or write into `/dev` through a linked folder.
+        for name in ["alias", "devdir/new"] {
+            let path = tmp.path().join(name);
+            assert!(is_write_denied_with_roots(&path, None, None), "{name}");
+            let err = CredentialGuard::path_only()
+                .check_write_access(&path, "")
+                .expect_err(name);
+            assert!(
+                err.to_string()
+                    .contains("device or kernel pseudo-filesystem"),
+                "{err}"
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn write_deny_keeps_dev_shm_writable_but_not_its_links_to_devices() {
+        let scratch = tempfile::tempdir_in("/dev/shm").expect("/dev/shm scratch");
+        std::os::unix::fs::symlink("/dev/null", scratch.path().join("nl")).expect("symlink");
+        std::os::unix::fs::symlink("/dev/pts", scratch.path().join("pts")).expect("symlink");
+        let denied =
+            |name: &str| is_write_denied_with_roots(&scratch.path().join(name), None, None);
+        assert!(!denied("notes.txt"));
+        assert!(denied("nl"));
+        assert!(denied("pts/../null"));
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn write_deny_follows_symlinked_parents() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let home = tmp.path().join("home");
@@ -2625,7 +2947,7 @@ mod tests {
             &[
                 ("HOME", Some(&home)),
                 ("HERMES_HOME", None),
-                ("HERMES_AGENT_ULTRA_HOME", None),
+                ("REFORMED_AGENT_HOME", None),
                 ("HERMES_WRITE_SAFE_ROOT", None),
             ],
             || is_write_denied(&hermes_config::hermes_home().join(".env")),

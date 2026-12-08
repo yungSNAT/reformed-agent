@@ -14,7 +14,9 @@
 //! missed (nothing read, or more written than read); a ping whose worst-case
 //! cost (the whole prefix written again) would take this idle stretch's
 //! keep-alive spend, each ping counted at its worst case, past
-//! `max_cost_usd`; an unknown price; a failed request.
+//! `max_cost_usd`; an unknown price; a failed request. A ping refused with
+//! 401 first gets the turn loop's renewal of the credential it sent and, when
+//! that leaves a renewed one in place, one resend.
 //! A new run of the session cancels it first, so no ping runs beside a turn.
 //! Nothing is armed for a request with a thinking budget (a 1-token cap would
 //! change it), for a model without explicit cache markers, or for a cached
@@ -24,8 +26,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
-use hermes_core::{LlmProvider, Message, ToolSchema, UsageStats};
+use hermes_core::{AgentError, LlmProvider, LlmResponse, Message, ToolSchema, UsageStats};
 use serde_json::Value;
+
+use crate::agent_loop::{is_unauthorized_error, OAuthRefresher};
 
 /// Smallest cached prefix worth a keep-alive. Below the provider's minimum
 /// cacheable size nothing is cached at all.
@@ -45,6 +49,10 @@ pub struct CachedRequest {
     pub usage: UsageStats,
     /// When the request was sent: the cache entry's lifetime runs from here.
     pub sent_at: tokio::time::Instant,
+    /// The route's name and the turn loop's OAuth renewal, so a ping refused
+    /// with 401 renews the credential it sent.
+    pub(crate) provider_name: String,
+    pub(crate) oauth: OAuthRefresher,
 }
 
 /// Limits for one idle stretch.
@@ -241,17 +249,8 @@ pub(crate) async fn warm(
         }
         tokio::time::sleep_until(at).await;
         let sent = tokio::time::Instant::now();
-        let response = request
-            .provider
-            .chat_completion(
-                &request.messages,
-                &request.tools,
-                Some(1),
-                None,
-                Some(&request.model),
-                request.extra_body.as_ref(),
-            )
-            .await;
+        let response =
+            replay_with_oauth_retry(session_id, ping, &request, idle_from, plan.max_idle).await;
         let Some(usage) = response.ok().and_then(|r| r.usage) else {
             return KeepAliveStop::RequestFailed;
         };
@@ -274,6 +273,77 @@ pub(crate) async fn warm(
         last_use = sent;
     }
     KeepAliveStop::PingsSpent
+}
+
+/// Sends `request` and, on 401 within `max_idle`, applies at most one
+/// adoption plus one OAuth refresh before giving up.
+async fn replay_with_oauth_retry(
+    session_id: &str,
+    ping: u32,
+    request: &CachedRequest,
+    idle_from: tokio::time::Instant,
+    max_idle: Duration,
+) -> Result<LlmResponse, AgentError> {
+    let mut key = request.provider.active_credential();
+    let mut response = replay(request).await;
+    let mut unauthorized_retry = crate::agent_loop::OAuthUnauthorizedRetry::default();
+    while unauthorized_retry.can_attempt()
+        && response
+            .as_ref()
+            .is_err_and(|e| is_unauthorized_error(&e.to_string()))
+        && idle_from.elapsed() <= max_idle
+    {
+        let action = renewed(request, key.take()).await;
+        if !unauthorized_retry.record(action) || idle_from.elapsed() > max_idle {
+            break;
+        }
+        tracing::info!(
+            session = %session_id,
+            ping,
+            "prompt cache keep-alive resending on a renewed credential"
+        );
+        key = request.provider.active_credential();
+        response = replay(request).await;
+    }
+    response
+}
+
+/// `request` sent again with a 1-token output cap.
+async fn replay(request: &CachedRequest) -> Result<LlmResponse, AgentError> {
+    request
+        .provider
+        .chat_completion(
+            &request.messages,
+            &request.tools,
+            Some(1),
+            None,
+            Some(&request.model),
+            request.extra_body.as_ref(),
+        )
+        .await
+}
+
+/// After a 401 to a ping that sent `key`: the turn loop's renewal of that
+/// credential, or adoption of one another caller already renewed. It runs as
+/// a task of its own, so a new run cancelling the keep-alive cannot drop it
+/// between spending a single-use refresh token and storing its successor;
+/// the cancel still stops the resend. Returns the recovery action taken.
+async fn renewed(
+    request: &CachedRequest,
+    key: Option<String>,
+) -> crate::agent_loop::OAuthUnauthorizedAction {
+    let (name, oauth, provider) = (
+        request.provider_name.clone(),
+        request.oauth.clone(),
+        request.provider.clone(),
+    );
+    tokio::spawn(async move {
+        oauth
+            .refresh_oauth_store_after_unauthorized(&name, provider.as_ref(), key.as_deref())
+            .await
+    })
+    .await
+    .unwrap_or(crate::agent_loop::OAuthUnauthorizedAction::None)
 }
 
 #[cfg(test)]

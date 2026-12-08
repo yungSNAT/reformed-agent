@@ -16,7 +16,7 @@
 //! 4. The cached (potentially-expiring) token, as a last-resort fallback.
 //!    Matches Python's behaviour when the refresh path raises.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
 use serde_json::Value;
@@ -44,9 +44,47 @@ pub trait TokenReader: Send + Sync {
     fn refresh(&self, skew_seconds: i64) -> Option<String>;
 }
 
-/// Resolve the Hermes auth-store path. Wraps `crate::paths`.
+/// Resolve the Hermes auth-store path the CLI writes: `HERMES_AUTH_FILE` when set, else the
+/// profile's `auth.json`.
 fn auth_json_path() -> PathBuf {
-    crate::paths::auth_json_path()
+    crate::paths::auth_json_override().unwrap_or_else(crate::paths::auth_json_path)
+}
+
+/// Reads a Hermes credential store such as `auth.json`, without the byte order mark some
+/// editors save, which JSON parsers refuse. On Windows a reader that opens it while
+/// another process's save swaps it in, or while a scanner holds it without read sharing, gets a
+/// sharing violation (32) or access denied (5), though the file is intact a moment later; those
+/// are retried for about 0.5 s, so a real ACL denial still fails, just later. Every other error,
+/// and every error elsewhere, fails at once.
+pub fn read_store_text(path: &Path) -> std::io::Result<String> {
+    let mut text = read_retrying(path)?;
+    if text.starts_with('\u{feff}') {
+        text.replace_range(..'\u{feff}'.len_utf8(), "");
+    }
+    Ok(text)
+}
+
+fn read_retrying(path: &Path) -> std::io::Result<String> {
+    #[cfg(windows)]
+    for delay_ms in [20, 40, 80, 100, 100, 100] {
+        match std::fs::read_to_string(path) {
+            Err(e) if matches!(e.raw_os_error(), Some(5 | 32)) => {
+                std::thread::sleep(jittered(delay_ms))
+            }
+            done => return done,
+        }
+    }
+    std::fs::read_to_string(path)
+}
+
+/// `delay_ms` plus up to half again, so concurrent readers do not retry in step.
+#[cfg(windows)]
+fn jittered(delay_ms: u64) -> std::time::Duration {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| u64::from(since.subsec_nanos()));
+    std::time::Duration::from_millis(delay_ms)
+        + std::time::Duration::from_nanos(nanos % (delay_ms * 500_000))
 }
 
 /// Read `providers.nous` out of `auth.json`. Returns `Default` (all-`None`)
@@ -54,11 +92,11 @@ fn auth_json_path() -> PathBuf {
 /// errors. Mirrors Python's `_read_nous_provider_state`.
 pub fn read_nous_provider_state() -> NousProviderState {
     let path = auth_json_path();
-    let bytes = match std::fs::read(&path) {
-        Ok(b) => b,
+    let raw = match read_store_text(&path) {
+        Ok(raw) => raw,
         Err(_) => return NousProviderState::default(),
     };
-    let value: Value = match serde_json::from_slice(&bytes) {
+    let value: Value = match serde_json::from_str(&raw) {
         Ok(v) => v,
         Err(_) => return NousProviderState::default(),
     };
@@ -196,12 +234,15 @@ mod tests {
     use crate::managed_gateway::test_lock;
     use serde_json::json;
 
+    const AUTH_FILE_ENV: &str = "HERMES_AUTH_FILE";
+
     /// Sets `HERMES_HOME` to a tempdir and writes an optional `auth.json`.
     /// Restored when the guard drops.
     struct AuthGuard {
         _tmp: tempfile::TempDir,
         original_home: Option<String>,
         original_token: Option<String>,
+        original_auth_file: Option<String>,
         _g: std::sync::MutexGuard<'static, ()>,
     }
 
@@ -211,9 +252,11 @@ mod tests {
             let tmp = tempfile::tempdir().unwrap();
             let original_home = std::env::var("HERMES_HOME").ok();
             let original_token = std::env::var(TOKEN_OVERRIDE_ENV).ok();
+            let original_auth_file = std::env::var(AUTH_FILE_ENV).ok();
 
             std::env::set_var("HERMES_HOME", tmp.path());
             std::env::remove_var(TOKEN_OVERRIDE_ENV);
+            std::env::remove_var(AUTH_FILE_ENV);
 
             if let Some(payload) = auth_json {
                 let path = tmp.path().join("auth.json");
@@ -224,6 +267,7 @@ mod tests {
                 _tmp: tmp,
                 original_home,
                 original_token,
+                original_auth_file,
                 _g: g,
             }
         }
@@ -231,15 +275,14 @@ mod tests {
 
     impl Drop for AuthGuard {
         fn drop(&mut self) {
-            match self.original_home.take() {
-                Some(v) => std::env::set_var("HERMES_HOME", v),
-                None => std::env::remove_var("HERMES_HOME"),
-            }
-            match self.original_token.take() {
-                Some(v) => std::env::set_var(TOKEN_OVERRIDE_ENV, v),
-                None => std::env::remove_var(TOKEN_OVERRIDE_ENV),
-            }
+            restore_var("HERMES_HOME", self.original_home.take());
+            restore_var(TOKEN_OVERRIDE_ENV, self.original_token.take());
+            restore_var(AUTH_FILE_ENV, self.original_auth_file.take());
         }
+    }
+
+    fn restore_var(key: &str, value: Option<String>) {
+        value.map_or_else(|| std::env::remove_var(key), |v| std::env::set_var(key, v));
     }
 
     fn iso_seconds_from_now(secs: i64) -> String {
@@ -312,6 +355,22 @@ mod tests {
         let state = read_nous_provider_state();
         assert_eq!(state.access_token.as_deref(), Some("tok-1"));
         assert_eq!(state.expires_at.as_deref(), Some("2099-01-01T00:00:00Z"));
+    }
+
+    #[test]
+    fn read_state_follows_the_auth_file_override() {
+        let home = json!({"providers": {"nous": {"access_token": "home-tok"}}});
+        let _g = AuthGuard::new(Some(&home));
+        let other = tempfile::tempdir().unwrap();
+        let path = other.path().join("override.json");
+        let payload = json!({"providers": {"nous": {"access_token": "override-tok"}}});
+        std::fs::write(&path, serde_json::to_vec(&payload).unwrap()).unwrap();
+        std::env::set_var(AUTH_FILE_ENV, &path);
+
+        assert_eq!(
+            read_nous_provider_state().access_token.as_deref(),
+            Some("override-tok")
+        );
     }
 
     #[test]
@@ -451,5 +510,58 @@ mod tests {
                 "{token} is not masked"
             );
         }
+    }
+
+    // Under the first retry delay, so a retried read would show.
+    #[test]
+    fn read_store_text_fails_at_once_on_a_missing_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let started = std::time::Instant::now();
+        let err = read_store_text(&tmp.path().join("auth.json")).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+        assert!(started.elapsed() < std::time::Duration::from_millis(20));
+    }
+
+    #[test]
+    fn read_store_text_drops_a_byte_order_mark() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("auth.json");
+        std::fs::write(&path, "\u{feff}{\"providers\": {}}").unwrap();
+        assert_eq!(read_store_text(&path).unwrap(), "{\"providers\": {}}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn read_store_text_waits_out_a_windows_sharing_hold() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("auth.json");
+        std::fs::write(&path, "{\"providers\": {}}").unwrap();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap_err().raw_os_error(),
+            Some(32)
+        );
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(held);
+        });
+        assert_eq!(read_store_text(&path).unwrap(), "{\"providers\": {}}");
+        release.join().unwrap();
+    }
+
+    // Reading a directory is access denied (5) on Windows: retried, then the last error returns.
+    #[cfg(windows)]
+    #[test]
+    fn read_store_text_returns_a_lasting_denial_after_its_retries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let started = std::time::Instant::now();
+        let err = read_store_text(tmp.path()).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(5));
+        assert!(started.elapsed() >= std::time::Duration::from_millis(440));
     }
 }

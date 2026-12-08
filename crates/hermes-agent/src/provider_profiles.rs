@@ -1,12 +1,82 @@
 //! Rust-native request-profile contracts for OpenAI-compatible providers.
 //!
-//! Upstream Python keeps this behavior in provider plugin profiles. Hermes
-//! Ultra runs the agent loop in Rust, so the request-shaping contracts live
-//! here instead of importing Python provider plugins at runtime.
+//! Upstream Python keeps this behavior in provider plugin profiles. Reformed Agent
+//! runs the loop in Rust, so the request-shaping contracts live here.
 
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+
+use hmac::{Hmac, Mac};
 use serde_json::{Map, Value};
+use sha2::Sha256;
 
 use crate::local_backends;
+
+static HYDRATED_OAUTH_ENV_TOKENS: Mutex<BTreeMap<String, [u8; 32]>> = Mutex::new(BTreeMap::new());
+static OAUTH_FINGERPRINT_KEY: OnceLock<[u8; 32]> = OnceLock::new();
+
+/// Computes an ephemeral per-process keyed HMAC-SHA256 fingerprint for an
+/// OAuth token so provenance maps never retain plaintext tokens or unsalted
+/// hashes in memory.
+pub(crate) fn oauth_token_fingerprint(token: &str) -> [u8; 32] {
+    let key = OAUTH_FINGERPRINT_KEY.get_or_init(|| {
+        let mut bytes = [0u8; 32];
+        bytes[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+        bytes[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+        bytes
+    });
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts 32-byte key");
+    mac.update(token.as_bytes());
+    mac.finalize().into_bytes().into()
+}
+
+/// Records that `env_var` was hydrated in-process from the OAuth token store
+/// with `token` (storing only its keyed HMAC-SHA256 fingerprint), so
+/// provenance keeps `from_oauth_store = true` whilst externally set env vars
+/// stay `false`.
+pub fn record_hydrated_oauth_env_token(env_var: &str, token: &str) {
+    let trimmed = token.trim();
+    let mut map = HYDRATED_OAUTH_ENV_TOKENS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if trimmed.is_empty() {
+        map.remove(env_var);
+        return;
+    }
+    map.insert(env_var.to_string(), oauth_token_fingerprint(trimmed));
+}
+
+/// Records that `env_var` was hydrated in-process from the OAuth token store
+/// at `store_path` for `provider`, preserving both env provenance and
+/// store-issued token membership if another process rotates `store_path`
+/// before the agent first reads it.
+pub fn record_hydrated_oauth_env_token_for_store(
+    env_var: &str,
+    store_path: &Path,
+    provider: &str,
+    token: &str,
+) {
+    record_hydrated_oauth_env_token(env_var, token);
+    if let Ok(canonical) = std::fs::canonicalize(store_path) {
+        crate::agent_loop::AgentLoop::record_store_issued_oauth_token_for_provider(
+            &canonical, provider, token,
+        );
+    }
+}
+
+pub(crate) fn is_hydrated_oauth_env_token(env_var: &str, token: &str) -> bool {
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let fingerprint = oauth_token_fingerprint(trimmed);
+    HYDRATED_OAUTH_ENV_TOKENS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(env_var)
+        .is_some_and(|recorded| *recorded == fingerprint)
+}
 
 pub const NOUS_PRODUCT_TAG: &str = "product=hermes-agent";
 pub const NOUS_CLIENT_TAG_PREFIX: &str = "client=hermes-client-v";
@@ -332,28 +402,44 @@ pub fn provider_default_base_url(provider: &str) -> Option<&'static str> {
 }
 
 /// A configured key: a literal, or a `${ENV}` reference to an environment variable.
-pub fn resolve_api_key_literal_or_env_ref(value: &str) -> Option<String> {
+fn resolve_api_key_literal_or_env_ref_with_source(
+    value: &str,
+    env_source: Option<&str>,
+) -> Option<(String, bool)> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
         return None;
     }
     if let Some(env_ref) = trimmed.strip_prefix("${").and_then(|s| s.strip_suffix('}')) {
-        return std::env::var(env_ref).ok().filter(|v| !v.trim().is_empty());
+        let val = std::env::var(env_ref)
+            .ok()
+            .filter(|v| !v.trim().is_empty())?;
+        let hydrated = is_hydrated_oauth_env_token(env_ref, &val);
+        return Some((val, hydrated));
     }
-    Some(trimmed.to_string())
+    let hydrated = env_source.is_some_and(|env_var| is_hydrated_oauth_env_token(env_var, trimmed));
+    Some((trimmed.to_string(), hydrated))
+}
+
+pub fn resolve_api_key_literal_or_env_ref(value: &str) -> Option<String> {
+    resolve_api_key_literal_or_env_ref_with_source(value, None).map(|(key, _)| key)
 }
 
 /// Resolve API key / token for a named LLM provider from well-known environment variables.
 pub fn provider_api_key_from_env(provider: &str) -> Option<String> {
+    provider_api_key_from_env_with_source(provider).map(|(key, _)| key)
+}
+
+fn provider_api_key_from_env_with_source(provider: &str) -> Option<(String, bool)> {
     let raw_provider = provider.trim().to_ascii_lowercase();
     let provider = normalize_runtime_provider_name(raw_provider.as_str());
     if let Some(api_key) = local_backends::local_backend_api_key_from_env(raw_provider.as_str())
         .or_else(|| local_backends::local_backend_api_key_from_env(provider.as_str()))
     {
-        return Some(api_key);
+        return Some((api_key, false));
     }
     if provider == "bedrock" {
-        return Some(crate::bedrock::BEDROCK_AUTH_MARKER.to_string());
+        return Some((crate::bedrock::BEDROCK_AUTH_MARKER.to_string(), false));
     }
     hermes_core::providers::provider_api_key_env_vars(&raw_provider, &provider)
         .iter()
@@ -362,6 +448,10 @@ pub fn provider_api_key_from_env(provider: &str) -> Option<String> {
                 .ok()
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
+                .map(|val| {
+                    let hydrated = is_hydrated_oauth_env_token(env_var, &val);
+                    (val, hydrated)
+                })
         })
 }
 
@@ -376,21 +466,68 @@ pub fn resolve_provider_api_key(
     configured_api_key_env: Option<&str>,
     oauth_token: impl Fn(&str) -> Option<String>,
 ) -> Option<String> {
+    resolve_provider_api_key_with_source(
+        provider_names,
+        configured_api_key,
+        configured_api_key_env,
+        oauth_token,
+    )
+    .map(|(key, _)| key)
+}
+
+/// Same resolution order as [`resolve_provider_api_key`], also reporting
+/// whether the credential came from the OAuth token store (`true`) or from an
+/// explicit config/environment key (`false`).
+pub fn resolve_provider_api_key_with_source(
+    provider_names: &[&str],
+    configured_api_key: Option<&str>,
+    configured_api_key_env: Option<&str>,
+    oauth_token: impl Fn(&str) -> Option<String>,
+) -> Option<(String, bool)> {
+    resolve_provider_api_key_with_env_source(
+        provider_names,
+        configured_api_key,
+        None,
+        configured_api_key_env,
+        oauth_token,
+    )
+}
+
+/// Same resolution order as [`resolve_provider_api_key_with_source`], also
+/// consulting `configured_api_key_env_source` when config loading or env
+/// bridges already expanded an environment variable into `configured_api_key`.
+pub fn resolve_provider_api_key_with_env_source(
+    provider_names: &[&str],
+    configured_api_key: Option<&str>,
+    configured_api_key_env_source: Option<&str>,
+    configured_api_key_env: Option<&str>,
+    oauth_token: impl Fn(&str) -> Option<String>,
+) -> Option<(String, bool)> {
     configured_api_key
-        .and_then(resolve_api_key_literal_or_env_ref)
+        .and_then(|key| {
+            resolve_api_key_literal_or_env_ref_with_source(key, configured_api_key_env_source)
+        })
         .or_else(|| {
-            configured_api_key_env
+            let env_name = configured_api_key_env
                 .map(str::trim)
-                .filter(|name| !name.is_empty())
-                .and_then(|name| std::env::var(name).ok())
-                .filter(|v| !v.trim().is_empty())
+                .filter(|name| !name.is_empty())?;
+            let val = std::env::var(env_name)
+                .ok()
+                .filter(|v| !v.trim().is_empty())?;
+            let hydrated = is_hydrated_oauth_env_token(env_name, &val);
+            Some((val, hydrated))
         })
         .or_else(|| {
             provider_names
                 .iter()
-                .find_map(|name| provider_api_key_from_env(name))
+                .find_map(|name| provider_api_key_from_env_with_source(name))
         })
-        .or_else(|| provider_names.iter().find_map(|name| oauth_token(name)))
+        .or_else(|| {
+            provider_names
+                .iter()
+                .find_map(|name| oauth_token(name))
+                .map(|key| (key, true))
+        })
 }
 
 pub fn hermes_client_tag() -> String {
@@ -659,7 +796,9 @@ fn apply_minimax_profile(
     base_url: &str,
     extra_body: Option<&Value>,
 ) {
-    if !is_minimax_global_openai_base_url(base_url) || !is_minimax_m3(effective_model) {
+    if !is_minimax_global_openai_base_url(base_url)
+        || !is_minimax_reasoning_split_model(effective_model)
+    {
         return;
     }
 
@@ -670,8 +809,10 @@ fn apply_minimax_profile(
         .and_then(|cfg| cfg.get("enabled"))
         .and_then(Value::as_bool)
         .unwrap_or(true);
+    // M4 and M3.1-Flash always think and reject `disabled` with a 400.
+    let disabled = !enabled && is_minimax_m3(effective_model);
     body["thinking"] = serde_json::json!({
-        "type": if enabled { "adaptive" } else { "disabled" },
+        "type": if disabled { "disabled" } else { "adaptive" },
     });
 }
 
@@ -943,10 +1084,19 @@ fn is_minimax_global_openai_base_url(base_url: &str) -> bool {
     normalized == "https://api.minimax.io/v1"
 }
 
+fn minimax_model_name(model: &str) -> String {
+    let lower = model.trim().to_ascii_lowercase();
+    lower.strip_prefix("minimax/").unwrap_or(&lower).to_string()
+}
+
 fn is_minimax_m3(model: &str) -> bool {
+    minimax_model_name(model) == "minimax-m3"
+}
+
+fn is_minimax_reasoning_split_model(model: &str) -> bool {
     matches!(
-        model.trim().to_ascii_lowercase().as_str(),
-        "minimax-m3" | "minimax/minimax-m3"
+        minimax_model_name(model).as_str(),
+        "minimax-m3" | "minimax-m4" | "minimax-m3.1-flash"
     )
 }
 
@@ -1243,5 +1393,36 @@ mod tests {
             Some(&extra)
         )
         .is_empty());
+    }
+
+    fn minimax_thinking(model: &str, base_url: &str, enabled: bool) -> Option<Value> {
+        let extra = serde_json::json!({"reasoning": {"enabled": enabled}});
+        let mut body = serde_json::json!({});
+        apply_profile_to_body(Some("minimax"), &mut body, model, base_url, Some(&extra));
+        body.get("thinking").cloned()
+    }
+
+    #[test]
+    fn minimax_openai_route_disables_thinking_only_for_m3() {
+        let url = "https://api.minimax.io/v1";
+        let disabled = Some(serde_json::json!({"type": "disabled"}));
+        let adaptive = Some(serde_json::json!({"type": "adaptive"}));
+        assert_eq!(minimax_thinking("MiniMax-M3", url, false), disabled);
+        assert_eq!(minimax_thinking("minimax/minimax-m3", url, false), disabled);
+        assert_eq!(minimax_thinking("MiniMax-M3", url, true), adaptive);
+        for model in ["MiniMax-M4", "minimax/minimax-m4", "MiniMax-M3.1-Flash"] {
+            assert_eq!(minimax_thinking(model, url, false), adaptive, "{model}");
+            assert_eq!(minimax_thinking(model, url, true), adaptive, "{model}");
+        }
+    }
+
+    #[test]
+    fn minimax_profile_ignores_other_models_and_routes() {
+        let url = "https://api.minimax.io/v1";
+        assert_eq!(minimax_thinking("MiniMax-M2.7", url, false), None);
+        assert_eq!(
+            minimax_thinking("MiniMax-M4", "https://api.minimax.io/anthropic", false),
+            None
+        );
     }
 }

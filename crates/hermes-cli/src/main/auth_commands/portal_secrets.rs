@@ -9,7 +9,7 @@ fn portal_action_kind(action: Option<&str>) -> Result<PortalActionKind, AgentErr
         None | Some("setup" | "login" | "auth") => Ok(PortalActionKind::Setup),
         Some("info" | "status" | "check") => Ok(PortalActionKind::Info),
         Some(other) => Err(AgentError::Config(format!(
-            "Unknown portal action '{}'. Use `hermes-ultra portal` for setup or `hermes-ultra portal info` for status.",
+            "Unknown portal action '{}'. Use `reformed portal` for setup or `reformed portal info` for status.",
             other
         ))),
     }
@@ -105,7 +105,7 @@ async fn run_auth_with_gemini_login(
 ) -> Result<(), AgentError> {
     let provider = resolve_auth_provider(provider);
     let auth_store_path = secret_vault_path_for_cli(&cli);
-    let token_store = FileTokenStore::new(auth_store_path).await?;
+    let token_store = FileTokenStore::new(&auth_store_path).await?;
     let manager = AuthManager::new(token_store.clone());
     let pool_path = auth_pool_path_for_cli(&cli);
     let mut pool_store = load_auth_pool_store(&pool_path)?;
@@ -489,7 +489,7 @@ async fn run_auth_with_gemini_login(
                 pool_store.providers.remove(&provider);
                 token_store.remove(&provider).await?;
                 if provider_supports_oauth(&provider) {
-                    let _ = clear_provider_auth_state(&provider)?;
+                    let _ = clear_provider_auth_state_async(&provider).await?;
                 }
             } else if let Some(next) = entries.first() {
                 manager
@@ -532,7 +532,7 @@ async fn run_auth_with_gemini_login(
             return Ok(());
         }
         "verify" => {
-            run_auth_verify(&provider, &token_store, &manager).await?;
+            run_auth_verify(&provider, &token_store, &manager, &auth_store_path).await?;
             return Ok(());
         }
         "login" => {
@@ -986,7 +986,7 @@ async fn run_auth_with_gemini_login(
             let msg = hermes_cli::auth::logout(&provider).await?;
             token_store.remove(&provider).await?;
             if provider_supports_oauth(&provider) {
-                let _ = clear_provider_auth_state(&provider)?;
+                let _ = clear_provider_auth_state_async(&provider).await?;
             }
             println!("{} (removed credential for provider: {})", msg, provider);
         }

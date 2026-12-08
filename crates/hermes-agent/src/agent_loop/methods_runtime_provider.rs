@@ -4,6 +4,16 @@ struct LockedOAuthStore {
     _process_lock: tokio::sync::MutexGuard<'static, ()>,
 }
 
+/// What the OAuth store refreshes read from a loop, held apart from it so a
+/// prompt-cache keep-alive, which outlives its loop, renews a credential
+/// under the same locks and back-off.
+#[derive(Clone)]
+pub(crate) struct OAuthRefresher {
+    pub(crate) tokens_path: PathBuf,
+    pub(crate) runtime_providers: HashMap<String, RuntimeProviderConfig>,
+    pub(crate) oauth_refresh_backoff: Arc<Mutex<HashMap<String, Instant>>>,
+}
+
 impl AgentLoop {
     fn extract_provider_and_model<'a>(&self, model: &'a str) -> (String, &'a str) {
         Self::provider_and_model(self.config.provider.as_deref(), model)
@@ -92,25 +102,36 @@ impl AgentLoop {
             .map(|(_, cfg)| cfg)
     }
 
+    #[cfg(test)]
     fn resolve_runtime_api_key(
         &self,
         provider: &str,
         api_key_env_override: Option<&str>,
         explicit_api_key: Option<&str>,
     ) -> Option<String> {
+        self.resolve_runtime_api_key_with_source(provider, api_key_env_override, explicit_api_key)
+            .map(|(key, _)| key)
+    }
+
+    fn resolve_runtime_api_key_with_source(
+        &self,
+        provider: &str,
+        api_key_env_override: Option<&str>,
+        explicit_api_key: Option<&str>,
+    ) -> Option<(String, bool)> {
         if provider == "copilot-acp" {
-            return Some("copilot-acp".to_string());
+            return Some(("copilot-acp".to_string(), false));
         }
         if matches!(
             provider,
             "bedrock" | "aws" | "aws-bedrock" | "amazon-bedrock" | "amazon"
         ) {
-            return Some(BEDROCK_AUTH_MARKER.to_string());
+            return Some((BEDROCK_AUTH_MARKER.to_string(), false));
         }
         // A key set on the route itself (a cheap model's `api_key_env`) comes
         // first; after that the route follows the primary builder's order.
         if let Some(key) = explicit_api_key.map(str::trim).filter(|s| !s.is_empty()) {
-            return Some(key.to_string());
+            return Some((key.to_string(), false));
         }
         if let Some(env_name) = api_key_env_override
             .map(str::trim)
@@ -118,15 +139,18 @@ impl AgentLoop {
         {
             if let Ok(v) = std::env::var(env_name) {
                 if !v.trim().is_empty() {
-                    return Some(v);
+                    let hydrated =
+                        crate::provider_profiles::is_hydrated_oauth_env_token(env_name, &v);
+                    return Some((v, hydrated));
                 }
             }
         }
         let cfg = self.runtime_provider_config(provider);
         let canonical = crate::provider_profiles::normalize_runtime_provider_name(provider);
-        crate::provider_profiles::resolve_provider_api_key(
+        crate::provider_profiles::resolve_provider_api_key_with_env_source(
             &[provider, canonical.as_str()],
             cfg.and_then(|c| c.api_key.as_deref()),
+            cfg.and_then(|c| c.api_key_env_source.as_deref()),
             cfg.and_then(|c| c.api_key_env.as_deref()),
             |name| self.resolve_oauth_store_api_key(name),
         )
@@ -256,9 +280,8 @@ impl AgentLoop {
     fn resolve_oauth_store_api_key(&self, provider: &str) -> Option<String> {
         let provider_key = Self::oauth_store_provider_key(provider)?;
         let path = std::fs::canonicalize(self.auth_tokens_path()).ok()?;
-        let raw = std::fs::read_to_string(&path).ok()?;
-        let mut entries = Self::parse_oauth_store(&raw)?;
-        Self::overlay_unsaved_oauth_credentials(&path, &mut entries);
+        let raw = hermes_config::managed_gateway::auth::read_store_text(&path).ok()?;
+        let entries = Self::oauth_store_entries(&path, &raw)?;
         let cred = entries.get(provider_key)?;
         if cred.access_token.trim().is_empty() {
             return None;
@@ -273,11 +296,78 @@ impl AgentLoop {
         Some(cred.access_token.clone())
     }
 
+    fn oauth_refresher(&self) -> OAuthRefresher {
+        OAuthRefresher {
+            tokens_path: self.auth_tokens_path(),
+            runtime_providers: self.config.runtime_providers.clone(),
+            oauth_refresh_backoff: self.oauth_refresh_backoff.clone(),
+        }
+    }
+
+    async fn refresh_oauth_store_tokens_if_needed(&self) {
+        self.oauth_refresher()
+            .refresh_oauth_store_tokens_if_needed()
+            .await;
+    }
+
+    async fn refresh_oauth_store_after_unauthorized(
+        &self,
+        provider_name: &str,
+        provider: &dyn LlmProvider,
+        sent: Option<&str>,
+    ) -> OAuthUnauthorizedAction {
+        self.oauth_refresher()
+            .refresh_oauth_store_after_unauthorized(provider_name, provider, sent)
+            .await
+    }
+}
+
+/// Outcome of handling a 401 against the OAuth token store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OAuthUnauthorizedAction {
+    /// No replacement credential was available; keep the 401.
+    None,
+    /// Adopted an already-stored newer credential without exchanging a refresh token.
+    Adopted,
+    /// Exchanged the refresh token for a freshly minted credential.
+    Refreshed,
+}
+
+/// Bounds 401 recovery to at most one adoption of another process's token and
+/// one refresh-token exchange, so a revoked adopted token still gets a refresh
+/// without risking a retry loop.
+#[derive(Default)]
+pub(crate) struct OAuthUnauthorizedRetry {
+    adopted: bool,
+    refreshed: bool,
+}
+
+impl OAuthUnauthorizedRetry {
+    pub(crate) fn can_attempt(&self) -> bool {
+        !self.refreshed
+    }
+
+    pub(crate) fn record(&mut self, action: OAuthUnauthorizedAction) -> bool {
+        match action {
+            OAuthUnauthorizedAction::Refreshed => {
+                self.refreshed = true;
+                true
+            }
+            OAuthUnauthorizedAction::Adopted if !self.adopted => {
+                self.adopted = true;
+                true
+            }
+            OAuthUnauthorizedAction::Adopted | OAuthUnauthorizedAction::None => false,
+        }
+    }
+}
+
+impl OAuthRefresher {
     async fn refresh_oauth_store_tokens_if_needed(&self) {
         let Some(store) = self.lock_oauth_store().await else {
             return;
         };
-        Self::store_unsaved_oauth_credentials(&store).await;
+        AgentLoop::store_unsaved_oauth_credentials(&store).await;
         // Keep this list explicit so behavior is deterministic and parity-scoped.
         self.refresh_single_oauth_store_token_if_needed(&store, "openai")
             .await;
@@ -299,7 +389,7 @@ impl AgentLoop {
         if !self.can_attempt_oauth_refresh(provider_key) {
             return;
         }
-        let Some(entries) = Self::read_oauth_store(&store.path).await else {
+        let Some(entries) = AgentLoop::read_oauth_store(&store.path).await else {
             return;
         };
         let Some(current) = entries.get(provider_key) else {
@@ -318,45 +408,90 @@ impl AgentLoop {
     /// is the stored OAuth access token for `provider_name`, exchanges its
     /// refresh token once, stores the result and makes `provider` send the
     /// new token; when another caller has done so for `provider` since the
-    /// request went out, only replays. Returns whether to send it again.
-    async fn refresh_oauth_store_after_unauthorized(
+    /// request went out, only replays; when another process has stored a
+    /// newer token in place of one this process read from the store, makes
+    /// `provider` send that. Returns the recovery action taken.
+    pub(crate) async fn refresh_oauth_store_after_unauthorized(
         &self,
         provider_name: &str,
         provider: &dyn LlmProvider,
         sent: Option<&str>,
-    ) -> bool {
-        let Some(sent) = sent.filter(|key| !key.trim().is_empty()) else {
-            return false;
-        };
-        let Some(provider_key) = Self::oauth_store_provider_key(provider_name) else {
-            return false;
-        };
-        let Some(store) = self.lock_oauth_store().await else {
-            return false;
-        };
-        let Some(entries) = Self::read_oauth_store(&store.path).await else {
-            return false;
-        };
-        let Some(current) = entries.get(provider_key) else {
-            return false;
-        };
-        if current.access_token.trim().is_empty() {
-            return false;
-        }
+    ) -> OAuthUnauthorizedAction {
+        self.try_refresh_oauth_store_after_unauthorized(provider_name, provider, sent)
+            .await
+            .unwrap_or(OAuthUnauthorizedAction::None)
+    }
+
+    async fn try_refresh_oauth_store_after_unauthorized(
+        &self,
+        provider_name: &str,
+        provider: &dyn LlmProvider,
+        sent: Option<&str>,
+    ) -> Option<OAuthUnauthorizedAction> {
+        provider.credential_from_oauth_store().then_some(())?;
+        let sent = sent.filter(|key| !key.trim().is_empty())?;
+        let provider_key = AgentLoop::oauth_store_provider_key(provider_name)?;
+        let store = self.lock_oauth_store().await?;
+        let entries = AgentLoop::read_oauth_store(&store.path).await?;
+        let current = entries
+            .get(provider_key)
+            .filter(|cred| !cred.access_token.trim().is_empty())?;
         if current.access_token != sent {
-            return provider.active_credential().as_deref() == Some(current.access_token.as_str());
+            if let Some(action) =
+                Self::adopt_stored_oauth_token(&store.path, provider_key, provider, current, sent)
+            {
+                return Some(action);
+            }
         }
-        if !self.can_attempt_oauth_refresh(provider_key) {
-            return false;
-        }
-        let Some(access_token) = self
+        self.can_attempt_oauth_refresh(provider_key).then_some(())?;
+        let access_token = self
             .refresh_oauth_store_entry(&store, provider_key, current)
             .await
-            .filter(|token| !token.trim().is_empty() && token != sent)
-        else {
-            return false;
-        };
-        provider.replace_credential(&access_token)
+            .filter(|token| !token.trim().is_empty() && token != sent)?;
+        Some(Self::apply_unauthorized_credential(
+            provider,
+            &access_token,
+            OAuthUnauthorizedAction::Refreshed,
+        ))
+    }
+
+    fn apply_unauthorized_credential(
+        provider: &dyn LlmProvider,
+        token: &str,
+        action: OAuthUnauthorizedAction,
+    ) -> OAuthUnauthorizedAction {
+        if provider.replace_credential(token) {
+            action
+        } else {
+            OAuthUnauthorizedAction::None
+        }
+    }
+
+    fn adopt_stored_oauth_token(
+        store_path: &Path,
+        provider_key: &str,
+        provider: &dyn LlmProvider,
+        current: &OAuthStoreCredential,
+        sent: &str,
+    ) -> Option<OAuthUnauthorizedAction> {
+        if provider.active_credential().as_deref() == Some(current.access_token.as_str()) {
+            return Some(OAuthUnauthorizedAction::Adopted);
+        }
+        // A key from elsewhere, such as the environment, keeps its 401.
+        if !AgentLoop::store_issued_oauth_token(store_path, provider_key, sent) {
+            return Some(OAuthUnauthorizedAction::None);
+        }
+        // One that has expired too is refreshed below, not sent.
+        current
+            .expires_at
+            .is_none_or(|exp| exp > Timestamp::now())
+            .then(|| {
+                Self::apply_unauthorized_credential(
+                    provider,
+                    &current.access_token,
+                    OAuthUnauthorizedAction::Adopted,
+                )
+            })
     }
 
     /// Takes this process's store lock, then an exclusive advisory lock on
@@ -367,23 +502,8 @@ impl AgentLoop {
     /// another process could be spending the same refresh token.
     async fn lock_oauth_store(&self) -> Option<LockedOAuthStore> {
         let process_lock = OAUTH_STORE_LOCK.lock().await;
-        let path = tokio::fs::canonicalize(self.auth_tokens_path()).await.ok()?;
-        let mut lock_path = path.as_os_str().to_os_string();
-        lock_path.push(".lock");
-        let locked = tokio::task::spawn_blocking(move || {
-            let file = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(&lock_path)?;
-            file.lock()?;
-            Ok::<_, std::io::Error>(file)
-        })
-        .await
-        .map_err(|e| std::io::Error::other(e.to_string()))
-        .and_then(|locked| locked);
-        match locked {
+        let path = tokio::fs::canonicalize(&self.tokens_path).await.ok()?;
+        match lock_resolved_store(&path).await {
             Ok(file_lock) => Some(LockedOAuthStore {
                 path,
                 _file_lock: file_lock,
@@ -395,14 +515,82 @@ impl AgentLoop {
             }
         }
     }
+}
 
+impl AgentLoop {
     /// `tokens.json` as it is now, with any credential exchanged but not
     /// written in place of its entry.
     async fn read_oauth_store(path: &Path) -> Option<HashMap<String, OAuthStoreCredential>> {
-        let raw = tokio::fs::read_to_string(path).await.ok()?;
-        let mut entries = Self::parse_oauth_store(&raw)?;
+        let read_path = path.to_path_buf();
+        let raw = tokio::task::spawn_blocking(move || {
+            hermes_config::managed_gateway::auth::read_store_text(&read_path)
+        })
+        .await
+        .ok()?
+        .ok()?;
+        Self::oauth_store_entries(path, &raw)
+    }
+
+    fn oauth_token_digest(token: &str) -> [u8; 32] {
+        crate::provider_profiles::oauth_token_fingerprint(token)
+    }
+
+    pub(crate) fn record_store_issued_oauth_token_for_provider(
+        path: &Path,
+        provider: &str,
+        token: &str,
+    ) {
+        if let Some(provider_key) = Self::oauth_store_provider_key(provider) {
+            Self::record_store_issued_oauth_token(path, provider_key, token);
+        }
+    }
+
+    fn record_store_issued_oauth_token(path: &Path, key: &str, token: &str) {
+        if token.trim().is_empty() {
+            return;
+        }
+        let mut issued = STORE_ISSUED_OAUTH_TOKENS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        issued
+            .entry((path.to_path_buf(), key.to_string()))
+            .or_default()
+            .insert(Self::oauth_token_digest(token));
+    }
+
+    /// `raw`, read from the store at `path`, parsed with each kept credential
+    /// in place of its entry. Each access token's digest is remembered as one
+    /// this store issued.
+    fn oauth_store_entries(
+        path: &Path,
+        raw: &str,
+    ) -> Option<HashMap<String, OAuthStoreCredential>> {
+        let mut entries = Self::parse_oauth_store(raw)?;
         Self::overlay_unsaved_oauth_credentials(path, &mut entries);
+        let mut issued = STORE_ISSUED_OAUTH_TOKENS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (key, credential) in &entries {
+            if !credential.access_token.trim().is_empty() {
+                issued
+                    .entry((path.to_path_buf(), key.clone()))
+                    .or_default()
+                    .insert(Self::oauth_token_digest(&credential.access_token));
+            }
+        }
         Some(entries)
+    }
+
+    /// Whether `token` was read from or minted for the store at `path` as `key`'s.
+    fn store_issued_oauth_token(path: &Path, key: &str, token: &str) -> bool {
+        let entry = (path.to_path_buf(), key.to_string());
+        let digest = Self::oauth_token_digest(token);
+        let issued = STORE_ISSUED_OAUTH_TOKENS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        issued
+            .get(&entry)
+            .is_some_and(|digests| digests.contains(&digest))
     }
 
     /// `tokens.json` parsed, with every token in it registered for
@@ -483,7 +671,9 @@ impl AgentLoop {
             ),
         }
     }
+}
 
+impl OAuthRefresher {
     /// Exchanges `current`'s refresh token, stores the new credential and
     /// returns its access token. A credential that cannot be written stays
     /// in memory, used in place of its entry, until a later write succeeds.
@@ -495,15 +685,22 @@ impl AgentLoop {
     ) -> Option<String> {
         let refresh_token = current.refresh_token.as_deref()?;
         let (token_url, client_id) = self.oauth_refresh_config(provider_key)?;
-        let refreshed = match self
-            .exchange_oauth_refresh_token(
+        // A single-use refresh token is spent only with room to store its
+        // successor; a write that fails after this check keeps it in memory.
+        let probe = store.path.clone();
+        let exchanged = async {
+            tokio::task::spawn_blocking(move || probe_auth_store_write(&probe))
+                .await
+                .map_err(|e| AgentError::Io(e.to_string()))??;
+            self.exchange_oauth_refresh_token(
                 provider_key,
                 token_url.as_str(),
                 client_id.as_str(),
                 refresh_token,
             )
             .await
-        {
+        };
+        let refreshed = match exchanged.await {
             Ok(v) => v,
             Err(e) => {
                 self.mark_oauth_refresh_failure(provider_key);
@@ -537,21 +734,20 @@ impl AgentLoop {
             }
         }
         self.mark_oauth_refresh_success(provider_key);
-        Self::store_unsaved_oauth_credentials(store).await;
+        AgentLoop::record_store_issued_oauth_token(&store.path, provider_key, &access_token);
+        AgentLoop::store_unsaved_oauth_credentials(store).await;
         Some(access_token)
     }
 
     fn oauth_refresh_config(&self, provider_key: &str) -> Option<(String, String)> {
         // Preferred source: unified provider config centre (runtime_providers).
         let cfg_token_url = self
-            .config
             .runtime_providers
             .get(provider_key)
             .and_then(|c| c.oauth_token_url.as_deref())
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
         let cfg_client_id = self
-            .config
             .runtime_providers
             .get(provider_key)
             .and_then(|c| c.oauth_client_id.as_deref())
@@ -686,7 +882,9 @@ impl AgentLoop {
             guard.remove(provider_key);
         }
     }
+}
 
+impl AgentLoop {
     fn auth_tokens_path(&self) -> PathBuf {
         let hermes_home = crate::context::resolve_hermes_home(self.config.hermes_home.as_deref());
         hermes_home.join("auth").join("tokens.json")
@@ -911,11 +1109,14 @@ impl AgentLoop {
             ));
         }
         let base_url = self.resolve_runtime_base_url(provider, route_base_url);
-        let api_key =
-            match self.resolve_runtime_api_key(provider, api_key_env_override, explicit_api_key) {
-                Some(api_key) => api_key,
+        let (api_key, from_oauth_store) = match self.resolve_runtime_api_key_with_source(
+            provider,
+            api_key_env_override,
+            explicit_api_key,
+        ) {
+                Some(pair) => pair,
                 None if runtime_provider_allows_no_api_key(provider, base_url.as_deref()) => {
-                    "local-no-key".to_string()
+                    ("local-no-key".to_string(), false)
                 }
                 None => {
                     return Err(AgentError::Config(format!(
@@ -952,6 +1153,7 @@ impl AgentLoop {
                     } else {
                         CodexProvider::new(&api_key).with_model(model_name)
                     }
+                    .with_oauth_store_credential(from_oauth_store)
                     .with_optional_request_timeout_seconds(request_timeout_seconds);
                     if let Some(ref url) = base_url {
                         p = p.with_base_url(url.clone());
@@ -975,6 +1177,7 @@ impl AgentLoop {
             }
             "anthropic" => {
                 let mut p = AnthropicProvider::new(&api_key)
+                    .with_oauth_store_credential(from_oauth_store)
                     .with_model(model_name)
                     .with_optional_request_timeout_seconds(request_timeout_seconds);
                 if let Some(url) = base_url {

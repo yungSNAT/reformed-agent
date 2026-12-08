@@ -1,7 +1,7 @@
 async fn invoke_auth_fixture(args: &[&str]) -> Result<(), AgentError> {
     use clap::Parser;
     let cli = Cli::try_parse_from(
-        ["hermes-ultra", "auth"]
+        ["reformed", "auth"]
             .into_iter()
             .chain(args.iter().copied()),
     )
@@ -380,4 +380,14 @@ fn a_pool_that_cannot_be_narrowed_is_still_read() {
         warnings.contains("could not be narrowed") && warnings.contains("/proc/self/status"),
         "{warnings}"
     );
+}
+
+#[tokio::test]
+async fn auth_logout_clears_oauth_provider_auth_store() {
+    if !crate::isolated_test_profile::enter("tests::auth_logout_clears_oauth_provider_auth_store") {
+        return;
+    }
+    save_provider_auth_state("nous", serde_json::json!({"access_token": "fixture-tok"})).unwrap();
+    invoke_auth_fixture(&["logout", "nous"]).await.unwrap();
+    assert!(read_provider_auth_state("nous").unwrap().is_none());
 }

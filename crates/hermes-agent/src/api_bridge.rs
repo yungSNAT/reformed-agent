@@ -19,7 +19,7 @@ use hermes_core::{
     StreamChunk, StreamDelta, ToolCall, ToolCallDelta, ToolSchema, UsageStats,
 };
 
-use crate::credential_pool::{CredentialPool, ReplacedKey};
+use crate::credential_pool::{mark_if_rate_limited, CredentialPool, ReplacedKey};
 use crate::provider::{
     build_provider_http_client, codex_cloudflare_headers, is_openai_dynamic_model_alias,
     OPENAI_CODEX_BASE_URL, OPENAI_CODEX_DYNAMIC_WIRE_MODEL,
@@ -53,6 +53,8 @@ pub struct CodexProvider {
     pub credential_pool: Option<Arc<CredentialPool>>,
     /// The credential that replaced `api_key` after a refresh, shared by clones.
     replaced_api_key: ReplacedKey,
+    /// Whether `api_key` was loaded from the OAuth token store.
+    credential_from_oauth_store: bool,
 }
 
 impl CodexProvider {
@@ -69,7 +71,14 @@ impl CodexProvider {
             rate_limiter: None,
             credential_pool: None,
             replaced_api_key: ReplacedKey::default(),
+            credential_from_oauth_store: false,
         }
+    }
+
+    /// Record whether this provider's credential came from the OAuth store.
+    pub fn with_oauth_store_credential(mut self, from_oauth_store: bool) -> Self {
+        self.credential_from_oauth_store = from_oauth_store;
+        self
     }
 
     pub fn with_model(mut self, model: impl Into<String>) -> Self {
@@ -527,6 +536,10 @@ impl LlmProvider for CodexProvider {
             .active(self.credential_pool.as_deref(), &self.api_key)
     }
 
+    fn credential_from_oauth_store(&self) -> bool {
+        self.credential_from_oauth_store && self.credential_pool.is_none()
+    }
+
     fn replace_credential(&self, credential: &str) -> bool {
         self.replaced_api_key
             .replace(self.credential_pool.as_deref(), credential)
@@ -564,6 +577,12 @@ impl LlmProvider for CodexProvider {
             .map_err(|e| AgentError::LlmApi(format!("HTTP request failed: {e}")))?;
 
         self.update_rate_limit(resp.headers());
+        mark_if_rate_limited(
+            self.credential_pool.as_deref(),
+            &api_key,
+            resp.status(),
+            resp.headers(),
+        );
 
         if !resp.status().is_success() {
             let status = resp.status();
@@ -635,6 +654,7 @@ impl LlmProvider for CodexProvider {
             };
 
             provider.update_rate_limit(resp.headers());
+            mark_if_rate_limited(provider.credential_pool.as_deref(), &api_key, resp.status(), resp.headers());
 
             let mut events = match SseEvents::open(resp).await {
                 Ok(events) => events,
@@ -731,6 +751,30 @@ fn responses_usage(u: &Value) -> UsageStats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn codex_benches_a_pooled_key_that_gets_429() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(429))
+            .mount(&server)
+            .await;
+        let pool = Arc::new(CredentialPool::new(vec!["key-a".into(), "key-b".into()]));
+        let provider = CodexProvider::new("unused")
+            .with_base_url(server.uri())
+            .with_credential_pool(pool.clone());
+
+        let messages = [Message::user("Read the fixture")];
+        assert!(provider
+            .chat_completion(&messages, &[], None, None, None, None)
+            .await
+            .is_err());
+        assert_eq!(pool.get_key(), "key-b");
+        assert_eq!(pool.get_key(), "key-b", "the 429 key stays out of rotation");
+    }
 
     #[test]
     fn codex_provider_request_timeout_seconds_configures_client() {
