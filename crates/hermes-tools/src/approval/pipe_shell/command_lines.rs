@@ -187,51 +187,39 @@ pub(in crate::approval) fn command_lines(command: &str) -> Result<Lines, &'stati
     Ok(out)
 }
 
-fn read_carrier(code: &str, depth: usize, fish: bool, out: &mut Lines) -> Result<(), &'static str> {
-    if depth == MAX_CARRIER_DEPTH {
-        return Err(TOO_DEEP);
-    }
-    read(code, depth + 1, fish, out)
-}
-
 fn read(text: &str, depth: usize, fish: bool, out: &mut Lines) -> Result<(), &'static str> {
     let tokens = complete_tokens(text, fish).ok_or(UNREADABLE)?;
+    let mut reader = Reader {
+        text,
+        tokens: &tokens,
+        depth,
+        fish,
+        out,
+    };
     let mut current = Simple::default();
     let mut outer = Vec::new();
     for (index, token) in tokens.iter().enumerate() {
         match token {
-            Token::Word(word) => handle_word(word, &mut current, out),
-            Token::Op { op, at } => {
-                handle_op(
-                    text,
-                    &tokens,
-                    index,
-                    (*op, *at),
-                    &mut current,
-                    (depth, fish),
-                    out,
-                )?;
-            }
+            Token::Word(word) => reader.handle_word(word, &mut current),
+            Token::Op { op, at } => reader.handle_op(index, *op, *at, &mut current)?,
             Token::Open { frame, arith, at } => {
-                let next = open_frame(
-                    text,
-                    &tokens,
-                    index,
-                    (*frame, *arith, *at),
-                    &mut current,
-                    fish,
-                );
+                let open = FrameOpen {
+                    frame: *frame,
+                    arith: *arith,
+                    at: *at,
+                };
+                let next = reader.open_frame(index, open, &mut current);
                 outer.push(std::mem::replace(&mut current, next));
             }
             Token::Close => {
                 let inner = std::mem::replace(&mut current, outer.pop().unwrap_or_default());
-                close_frame(text, &mut current, &inner, depth, fish, out)?;
+                reader.close_frame(&mut current, &inner)?;
             }
             Token::Opaque if in_backtick(&current, &outer) => return Err(BACKTICKS),
             Token::Body { .. } | Token::Opaque => {}
         }
     }
-    add_command(text, &current.words, false, depth, fish, out)
+    reader.add_command(&current.words, false)
 }
 
 fn in_backtick(current: &Simple<'_>, outer: &[Simple<'_>]) -> bool {
@@ -240,229 +228,230 @@ fn in_backtick(current: &Simple<'_>, outer: &[Simple<'_>]) -> bool {
         .any(|simple| simple.frame == Some(Frame::Backtick))
 }
 
-fn handle_word<'t>(word: &'t Word, current: &mut Simple<'t>, out: &mut Lines) {
-    match current.redirect.take() {
-        Some(true) if word.value.contains(['/', '.']) => {
-            out.lines.push(format!(">{}", word.value));
+struct FrameOpen {
+    frame: Frame,
+    arith: bool,
+    at: usize,
+}
+
+struct Reader<'a> {
+    text: &'a str,
+    tokens: &'a [Token],
+    depth: usize,
+    fish: bool,
+    out: &'a mut Lines,
+}
+
+impl Reader<'_> {
+    fn read_carrier(&mut self, code: &str, fish: bool) -> Result<(), &'static str> {
+        if self.depth == MAX_CARRIER_DEPTH {
+            return Err(TOO_DEEP);
         }
-        Some(_) => {}
-        None => {
-            if !word.quoted
-                && word.value == "esac"
+        read(code, self.depth + 1, fish, self.out)
+    }
+
+    fn handle_word<'t>(&mut self, word: &'t Word, current: &mut Simple<'t>) {
+        match current.redirect.take() {
+            Some(true) if word.value.contains(['/', '.']) => {
+                self.out.lines.push(format!(">{}", word.value));
+            }
+            Some(_) => {}
+            None => {
+                if !word.quoted
+                    && word.value == "esac"
+                    && current.case_depth > 0
+                    && first_non_reserved(&current.words).is_none()
+                {
+                    current.case_depth -= 1;
+                    current.expect_case_pat = false;
+                }
+                current.words.push(word);
+            }
+        }
+    }
+
+    fn handle_op(
+        &mut self,
+        index: usize,
+        op: Op,
+        at: usize,
+        current: &mut Simple<'_>,
+    ) -> Result<(), &'static str> {
+        if !matches!(op, Op::Pipe | Op::Terminator) {
+            current.redirect = Some(op == Op::Redirect && is_output_redirect(self.text, at));
+            return Ok(());
+        }
+        current.redirect = None;
+        let words = std::mem::take(&mut current.words);
+        let pat_end = ends_pattern(self.text, &self.tokens[index..]);
+        if !self.fish {
+            if starts_keyword(&words, "case") {
+                current.case_depth += 1;
+                current.expect_case_pat = !pat_end && op == Op::Terminator;
+            } else if op == Op::Terminator
                 && current.case_depth > 0
-                && first_non_reserved(&current.words).is_none()
+                && (self.text[at..].starts_with(";;") || self.text[at..].starts_with(";&"))
             {
-                current.case_depth -= 1;
+                current.expect_case_pat = true;
+            } else if !words.is_empty() || pat_end {
                 current.expect_case_pat = false;
             }
-            current.words.push(word);
         }
+        let data = current.array || current.arith || current.case_pattern || pat_end;
+        self.add_command(&words, data)
     }
-}
 
-fn handle_op(
-    text: &str,
-    tokens: &[Token],
-    index: usize,
-    (op, at): (Op, usize),
-    current: &mut Simple<'_>,
-    (depth, fish): (usize, bool),
-    out: &mut Lines,
-) -> Result<(), &'static str> {
-    if !matches!(op, Op::Pipe | Op::Terminator) {
-        current.redirect = Some(op == Op::Redirect && is_output_redirect(text, at));
-        return Ok(());
-    }
-    current.redirect = None;
-    let words = std::mem::take(&mut current.words);
-    let pat_end = ends_pattern(text, &tokens[index..]);
-    if !fish {
-        if starts_keyword(&words, "case") {
+    fn open_frame<'t>(
+        &self,
+        index: usize,
+        open: FrameOpen,
+        current: &mut Simple<'t>,
+    ) -> Simple<'t> {
+        let starts_case = !self.fish
+            && open.frame == Frame::Subshell
+            && !open.arith
+            && starts_keyword(&current.words, "case");
+        if starts_case {
             current.case_depth += 1;
-            current.expect_case_pat = !pat_end && op == Op::Terminator;
-        } else if op == Op::Terminator
-            && current.case_depth > 0
-            && (text[at..].starts_with(";;") || text[at..].starts_with(";&"))
-        {
-            current.expect_case_pat = true;
-        } else if !words.is_empty() || pat_end {
+        }
+        let case_pattern = starts_case
+            || (!self.fish
+                && open.frame == Frame::Subshell
+                && !open.arith
+                && current.expect_case_pat);
+        if case_pattern {
             current.expect_case_pat = false;
         }
+        Simple {
+            frame: Some(open.frame),
+            array: !self.fish
+                && open.frame == Frame::Subshell
+                && self.text[..open.at].ends_with('='),
+            arith: open.arith && is_true_arith(self.tokens, index, current.arith),
+            case_pattern,
+            ..Simple::default()
+        }
     }
-    let data = current.array || current.arith || current.case_pattern || pat_end;
-    add_command(text, &words, data, depth, fish, out)
-}
 
-fn open_frame<'t>(
-    text: &str,
-    tokens: &[Token],
-    index: usize,
-    (frame, arith, at): (Frame, bool, usize),
-    current: &mut Simple<'t>,
-    fish: bool,
-) -> Simple<'t> {
-    let starts_case =
-        !fish && frame == Frame::Subshell && !arith && starts_keyword(&current.words, "case");
-    if starts_case {
-        current.case_depth += 1;
+    fn close_frame(
+        &mut self,
+        current: &mut Simple<'_>,
+        inner: &Simple<'_>,
+    ) -> Result<(), &'static str> {
+        if inner.frame == Some(Frame::Subshell)
+            && (inner.words.is_empty()
+                || inner.case_pattern
+                || (!inner.array && starts_keyword(&current.words, "for")))
+        {
+            // `f()`, `case ... in (pat)` or `for ((...))`: clear the header so
+            // the body starts a fresh command.
+            current.words.clear();
+        }
+        self.add_command(
+            &inner.words,
+            inner.array || inner.arith || inner.case_pattern,
+        )
     }
-    let case_pattern =
-        starts_case || (!fish && frame == Frame::Subshell && !arith && current.expect_case_pat);
-    if case_pattern {
-        current.expect_case_pat = false;
-    }
-    Simple {
-        frame: Some(frame),
-        array: !fish && frame == Frame::Subshell && text[..at].ends_with('='),
-        arith: arith && is_true_arith(tokens, index, current.arith),
-        case_pattern,
-        ..Simple::default()
-    }
-}
 
-fn close_frame(
-    text: &str,
-    current: &mut Simple<'_>,
-    inner: &Simple<'_>,
-    depth: usize,
-    fish: bool,
-    out: &mut Lines,
-) -> Result<(), &'static str> {
-    if inner.frame == Some(Frame::Subshell)
-        && (inner.words.is_empty()
-            || inner.case_pattern
-            || (!inner.array && starts_keyword(&current.words, "for")))
-    {
-        // `f()`, `case ... in (pat)` or `for ((...))`: clear the header so the
-        // body starts a fresh command.
-        current.words.clear();
+    /// Adds one simple command's lines: its words, then its words from the
+    /// program on when reserved words, wrappers or assignments come first. A
+    /// shell's `-c` code, `eval`'s joined words and wrapper carriers (`env -S`,
+    /// `flock -c`) are read in turn. `data`: the words are a `case` pattern, an
+    /// array's elements or arithmetic, which the shell does not run.
+    fn add_command(&mut self, words: &[&Word], data: bool) -> Result<(), &'static str> {
+        if data || words.is_empty() {
+            return Ok(());
+        }
+        let mut commands = Vec::new();
+        let result = program(self.text, words, &mut commands)?;
+        let end = result.check_end;
+        let first = commands.first().copied().unwrap_or(end);
+        if expands(&words[first..end]) {
+            return Err(EXPANDED);
+        }
+        if words[first..end].iter().any(|word| word.computed) {
+            self.out.ask.get_or_insert(COMPUTED);
+        }
+        let line = |from: usize| {
+            words[from..]
+                .iter()
+                .zip(from..)
+                .map(|(word, at)| render(self.text, word, commands.contains(&at)))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        self.out.lines.push(line(0));
+        for code in &result.carrier {
+            self.read_carrier(code, false)?;
+        }
+        let Some(at) = result.start else {
+            return Ok(());
+        };
+        if at > 0 {
+            self.out.lines.push(line(at));
+        }
+        let word = words[at];
+        let name = CommandName::new(&self.text[word.start..word.end], &word.value);
+        if name.is(&["eval"]) {
+            return self.scan_eval(&words[at + 1..]);
+        }
+        if name.is(PIPE_SHELL_NAMES) {
+            return self.scan_shell(&name, &words[at + 1..]);
+        }
+        Ok(())
     }
-    add_command(
-        text,
-        &inner.words,
-        inner.array || inner.arith || inner.case_pattern,
-        depth,
-        fish,
-        out,
-    )
-}
 
-/// Adds one simple command's lines: its words, then its words from the
-/// program on when reserved words, wrappers or assignments come first. A
-/// shell's `-c` code, `eval`'s joined words and wrapper carriers (`env -S`,
-/// `flock -c`) are read in turn. `data`: the words are a `case` pattern, an
-/// array's elements or arithmetic, which the shell does not run.
-fn add_command(
-    text: &str,
-    words: &[&Word],
-    data: bool,
-    depth: usize,
-    fish: bool,
-    out: &mut Lines,
-) -> Result<(), &'static str> {
-    if data || words.is_empty() {
-        return Ok(());
-    }
-    let mut commands = Vec::new();
-    let result = program(text, words, &mut commands)?;
-    let end = result.check_end;
-    let first = commands.first().copied().unwrap_or(end);
-    if expands(&words[first..end]) {
-        return Err(EXPANDED);
-    }
-    if words[first..end].iter().any(|word| word.computed) {
-        out.ask.get_or_insert(COMPUTED);
-    }
-    let line = |from: usize| {
-        words[from..]
+    fn scan_eval(&mut self, args: &[&Word]) -> Result<(), &'static str> {
+        if expands(args) {
+            return Err(EXPANDED);
+        }
+        if args.iter().any(|word| word.computed) {
+            self.out.ask.get_or_insert(COMPUTED);
+        }
+        let code_words = match args.first() {
+            Some(first) if first.value == "--" && !first.quoted => &args[1..],
+            _ => args,
+        };
+        let joined = code_words
             .iter()
-            .zip(from..)
-            .map(|(word, at)| render(text, word, commands.contains(&at)))
+            .map(|word| word.value.as_str())
             .collect::<Vec<_>>()
-            .join(" ")
-    };
-    out.lines.push(line(0));
-    for code in &result.carrier {
-        read_carrier(code, depth, false, out)?;
+            .join(" ");
+        if !joined.is_empty() {
+            self.read_carrier(&joined, self.fish)?;
+        }
+        Ok(())
     }
-    let Some(at) = result.start else {
-        return Ok(());
-    };
-    if at > 0 {
-        out.lines.push(line(at));
-    }
-    let word = words[at];
-    let name = CommandName::new(&text[word.start..word.end], &word.value);
-    if name.is(&["eval"]) {
-        return scan_eval(&words[at + 1..], depth, fish, out);
-    }
-    if name.is(PIPE_SHELL_NAMES) {
-        return scan_shell(text, &name, &words[at + 1..], depth, out);
-    }
-    Ok(())
-}
 
-fn scan_eval(
-    args: &[&Word],
-    depth: usize,
-    fish: bool,
-    out: &mut Lines,
-) -> Result<(), &'static str> {
-    if expands(args) {
-        return Err(EXPANDED);
+    fn scan_shell(&mut self, name: &CommandName, args: &[&Word]) -> Result<(), &'static str> {
+        let is_fish = name.is(&["fish"]);
+        let (codes, check_end) = if is_fish {
+            fish_code(args)
+        } else {
+            let (code, check_end) = shell_code(args);
+            (code.into_iter().collect(), check_end)
+        };
+        if expands(&args[..check_end]) {
+            return Err(EXPANDED);
+        }
+        // An expansion may be the code itself (`sh -c "$cmd"`) or options that
+        // carry it (`sh $opts`), whose text is not known until the shell runs. A
+        // word that starts with a process substitution names a file instead
+        // (`bash <(curl ...)`), which the patterns ask about.
+        if args
+            .iter()
+            .any(|word| word.computed && !self.text[word.start..].starts_with(['<', '>']))
+        {
+            self.out.ask.get_or_insert(COMPUTED);
+        }
+        // zsh's short forms (`for i (1) cmd`, `if [[ c ]] cmd`, `while c { cmd }`)
+        // run commands that this bash reading does not find.
+        if name.is(&["zsh"]) && !codes.is_empty() {
+            self.out.ask.get_or_insert(ZSH);
+        }
+        for code in codes {
+            self.read_carrier(code, is_fish)?;
+        }
+        Ok(())
     }
-    if args.iter().any(|word| word.computed) {
-        out.ask.get_or_insert(COMPUTED);
-    }
-    let code_words = match args.first() {
-        Some(first) if first.value == "--" && !first.quoted => &args[1..],
-        _ => args,
-    };
-    let joined = code_words
-        .iter()
-        .map(|word| word.value.as_str())
-        .collect::<Vec<_>>()
-        .join(" ");
-    if !joined.is_empty() {
-        read_carrier(&joined, depth, fish, out)?;
-    }
-    Ok(())
-}
-
-fn scan_shell(
-    text: &str,
-    name: &CommandName,
-    args: &[&Word],
-    depth: usize,
-    out: &mut Lines,
-) -> Result<(), &'static str> {
-    let is_fish = name.is(&["fish"]);
-    let (codes, check_end) = if is_fish {
-        fish_code(args)
-    } else {
-        let (code, check_end) = shell_code(args);
-        (code.into_iter().collect(), check_end)
-    };
-    if expands(&args[..check_end]) {
-        return Err(EXPANDED);
-    }
-    // An expansion may be the code itself (`sh -c "$cmd"`) or options that
-    // carry it (`sh $opts`), whose text is not known until the shell runs. A
-    // word that starts with a process substitution names a file instead
-    // (`bash <(curl ...)`), which the patterns ask about.
-    if args
-        .iter()
-        .any(|word| word.computed && !text[word.start..].starts_with(['<', '>']))
-    {
-        out.ask.get_or_insert(COMPUTED);
-    }
-    // zsh's short forms (`for i (1) cmd`, `if [[ c ]] cmd`, `while c { cmd }`)
-    // run commands that this bash reading does not find.
-    if name.is(&["zsh"]) && !codes.is_empty() {
-        out.ask.get_or_insert(ZSH);
-    }
-    for code in codes {
-        read_carrier(code, depth, is_fish, out)?;
-    }
-    Ok(())
 }
