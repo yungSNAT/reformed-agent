@@ -195,7 +195,7 @@ static JSON_FIELD_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static AUTH_HEADER_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"(?i)(authorization:[ \t]*bearer[ \t]+)(\S+)"#).unwrap());
+    LazyLock::new(|| Regex::new(r#"(?i)(authorization:\s*bearer\s+)(\S+)"#).unwrap());
 
 static TELEGRAM_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(bot)?(\d{8,}):([-A-Za-z0-9_]{30,})"#).unwrap());

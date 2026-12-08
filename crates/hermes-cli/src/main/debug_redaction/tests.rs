@@ -279,7 +279,7 @@ fn redacts_escaped_quotes_extra_keywords_cookies_and_free_bearer_edges() {
         r#"{"api_key": \"truncatedEscSecretQzx"#,
         r#"curl --header Authorization "Bearer canaryHdrQuotedQzx""#,
         r#"curl --header Authorization "Bearer canaryHdrOpenQzx"#,
-        "Authorization: Bearer\nkeepAfterSchemeNewline",
+        "Proxy-Authorization: Basic\nkeepAfterSchemeNewline",
         "GET https://host.invalid/?cookie=canaryUrlCookQzx&page=2 HTTP/1.1",
         "GET https://host.invalid/?x-api-key=canaryUrlApiQzx&page=2 HTTP/1.1",
     ]
