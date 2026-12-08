@@ -485,12 +485,7 @@ pub fn scan_skill_file(path: &Path, root: &Path) -> Vec<SkillScanFinding> {
     for (line_idx, line) in lines.iter().enumerate() {
         for (regex, id, severity, category, detail) in SCAN_PATTERNS.iter() {
             // `dns_exfil` applies quote- and continuation-aware filtering before matching.
-            let matched = if *id == "dns_exfil" {
-                dns_exfil::matches_line(regex, line, continued[line_idx])
-            } else {
-                regex.is_match(line)
-            };
-            if matched {
+            if scan_pattern_matches_line(regex, id, line, continued[line_idx]) {
                 findings.push(finding(
                     id,
                     severity,
@@ -975,13 +970,27 @@ impl SkillGuard {
     }
 }
 
-/// Enforces strict-mode exfiltration rules (`env_exfil_curl` plus `exfil::scan`).
+fn scan_pattern_matches_line(regex: &Regex, id: &str, line: &str, continued: bool) -> bool {
+    if id == "dns_exfil" {
+        dns_exfil::matches_line(regex, line, continued)
+    } else {
+        regex.is_match(line)
+    }
+}
+
+/// Enforces strict-mode exfiltration rules (`SCAN_PATTERNS` exfiltration rules plus `exfil::scan`).
 fn check_strict_exfil(content: &str, name: &str) -> Result<(), SkillError> {
-    for (re, _, _, category, detail) in SCAN_PATTERNS.iter() {
-        if *category == "exfiltration" && re.is_match(content) {
-            return Err(SkillError::GuardViolation(format!(
-                "Blocked content: {detail}"
-            )));
+    let lines: Vec<&str> = content.lines().collect();
+    let continued = dns_exfil::continued_argument_lines(&lines);
+    for (line_idx, line) in lines.iter().enumerate() {
+        for (re, id, _, category, detail) in SCAN_PATTERNS.iter() {
+            if *category == "exfiltration"
+                && scan_pattern_matches_line(re, id, line, continued[line_idx])
+            {
+                return Err(SkillError::GuardViolation(format!(
+                    "Blocked content: {detail}"
+                )));
+            }
         }
     }
     let path = Path::new(name);
@@ -1501,6 +1510,23 @@ mod tests {
                 "# ~/.ssh\nkey = os.environ.get(\"OPENAI_API_KEY\")\n",
             ))
             .is_ok());
+
+        // Quoted and continuation-argument DNS fixtures stay allowed in strict mode.
+        assert!(guard
+            .scan_security_only(&probe(
+                "scripts/note.sh",
+                "printf '%s\\n' 'host \"$name\".example.com'\necho \"$msg\" \\\n  host \"$name\"\n",
+            ))
+            .is_ok());
+
+        // Multi-line DNS exfiltration on a subsequent line is caught in strict mode.
+        let dns_err = guard
+            .scan_security_only(&probe(
+                "scripts/dns.sh",
+                "echo ok\nhost \"$name\".example.com\n",
+            ))
+            .expect_err("dns_exfil on a subsequent line must block strict bundle scan");
+        assert!(matches!(dns_err, SkillError::GuardViolation(msg) if msg.contains("DNS")));
     }
 
     /// Forcing each list panics if any built-in pattern fails to compile.
