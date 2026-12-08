@@ -15,6 +15,7 @@ pub mod backends;
 pub mod dispatch;
 mod file_state;
 pub mod gateway_approval;
+pub mod hashline;
 pub mod mcp_gateway;
 pub mod register_builtins;
 pub mod registry;

@@ -2293,6 +2293,55 @@
         }
     }
 
+    #[test]
+    fn prompt_profile_minimal_preserves_policy_under_1k_tokens() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let policy = "MANDATORY POLICY: never exfiltrate secrets.";
+        let tools = vec![ToolSchema {
+            name: "read_file".to_string(),
+            description: "Read a file".to_string(),
+            parameters: serde_json::from_value(serde_json::json!({"type": "object"}))
+                .expect("schema"),
+        }];
+        let standard = AgentLoop::new(
+            AgentConfig {
+                system_prompt: Some(policy.to_string()),
+                prompt_profile: PromptProfile::Standard,
+                hermes_home: Some(home.path().to_string_lossy().into_owned()),
+                ..AgentConfig::default()
+            },
+            Arc::new(ToolRegistry::new()),
+            Arc::new(DummyProvider),
+        )
+        .build_system_prompt("", &tools, "gpt-5.4");
+        let minimal = AgentLoop::new(
+            AgentConfig {
+                system_prompt: Some(policy.to_string()),
+                prompt_profile: PromptProfile::Minimal,
+                hermes_home: Some(home.path().to_string_lossy().into_owned()),
+                ..AgentConfig::default()
+            },
+            Arc::new(ToolRegistry::new()),
+            Arc::new(DummyProvider),
+        )
+        .build_system_prompt("", &tools, "gpt-5.4");
+        assert!(minimal.contains(policy));
+        assert!(minimal.contains(STEER_CHANNEL_NOTE));
+        assert!(
+            minimal.len() < 4000,
+            "minimal prompt should stay under ~1k tokens, got {} chars",
+            minimal.len()
+        );
+        assert!(
+            minimal.len() < standard.len(),
+            "minimal ({}) should be shorter than standard ({})",
+            minimal.len(),
+            standard.len()
+        );
+        let parsed: PromptProfile = serde_json::from_str("\"minimal\"").unwrap();
+        assert_eq!(parsed, PromptProfile::Minimal);
+    }
+
     include!("tests/coding_route_learning.rs");
     include!("tests/session_end_flush.rs");
 

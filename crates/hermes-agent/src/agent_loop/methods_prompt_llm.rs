@@ -122,8 +122,14 @@ impl AgentLoop {
         if let Some(base) = self.config.system_prompt.as_deref() {
             builder = builder.with_system_message(base);
         }
-        builder = builder.with_block(CONVERSATIONAL_SUPPORT_GUIDANCE);
         let tool_names: HashSet<&str> = tool_schemas.iter().map(|t| t.name.as_str()).collect();
+        if self.config.prompt_profile == PromptProfile::Minimal {
+            if !tool_names.is_empty() {
+                builder = builder.with_block(STEER_CHANNEL_NOTE);
+            }
+            return builder.build().to_string();
+        }
+        builder = builder.with_block(CONVERSATIONAL_SUPPORT_GUIDANCE);
         let mut tool_guidance = Vec::new();
         if tool_names.contains("memory") {
             tool_guidance.push(MEMORY_GUIDANCE);

@@ -44,6 +44,15 @@ fn normalize_read_pagination(
     normalize_read_pagination_with_max_lines(offset_raw, limit_raw, configured_max_read_limit(None))
 }
 
+fn configured_hashline_edit_enabled(home_dir: Option<&str>) -> bool {
+    let home = home_dir
+        .map(PathBuf::from)
+        .unwrap_or_else(hermes_config::paths::hermes_home);
+    load_tool_output_config_without_env_side_effects(&home)
+        .tools_config
+        .hashline_edit
+}
+
 fn configured_max_read_limit(home_dir: Option<&str>) -> i64 {
     let home = home_dir
         .map(PathBuf::from)
@@ -671,6 +680,17 @@ impl ReadFileHandler {
         if let Some(listing) = listing {
             return Ok(listing);
         }
+        if crate::hashline::is_hashline_addressing(&params) {
+            let enabled = configured_hashline_edit_enabled(None);
+            return crate::hashline::execute_hashline_read(
+                &effective_path,
+                path,
+                is_local,
+                enabled,
+                DEFAULT_MAX_READ_CHARS,
+            )
+            .await;
+        }
         let unbounded = params.get("limit").is_none();
         let (offset, limit) = normalize_read_pagination(params.get("offset"), params.get("limit"));
         // A negative offset asks for the last N lines; limit still bounds the page.
@@ -882,6 +902,11 @@ impl ToolHandler for PatchHandler {
         use crate::backends::file::v4a_apply;
         if let Some(body) = v4a_apply::v4a_body(&params)? {
             return v4a_apply::execute(self.backend.as_ref(), &params, body).await;
+        }
+        if crate::hashline::is_hashline_addressing(&params) {
+            let is_local = crate::terminal_requirements::non_local_terminal_backend().is_none();
+            let enabled = configured_hashline_edit_enabled(None);
+            return crate::hashline::execute_hashline_patch(&params, is_local, enabled).await;
         }
         let path = params
             .get("path")
