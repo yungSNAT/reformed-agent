@@ -92,10 +92,13 @@ static SECRET_WORD: LazyLock<Regex> = LazyLock::new(|| {
     ))
 });
 static ENVIRON_GET: LazyLock<Regex> = LazyLock::new(|| compile_ci(r"^\s*\.get\s*\("));
-static OPEN_WRITE_MODE: LazyLock<Regex> =
-    LazyLock::new(|| compile_ci(r#"^\s*,\s*["'][^"'+]*[wax][^"'+]*["'][ \t]*[,)]"#));
+static OPEN_WRITE_MODE: LazyLock<Regex> = LazyLock::new(|| {
+    compile_ci(r#"^\s*,\s*(?:"(?:[wax][bt]?|[bt][wax])"|'(?:[wax][bt]?|[bt][wax])')[ \t]*[,)]"#)
+});
 static MODE_KWARG: LazyLock<Regex> = LazyLock::new(|| {
-    compile_ci(r#"^\s*,[^)#\n]*\bmode\s*=\s*["'][^"'+]*[wax][^"'+]*["'][ \t]*[,)]"#)
+    compile_ci(
+        r#"^\s*,[^)#\n]*\bmode\s*=\s*(?:"(?:[wax][bt]?|[bt][wax])"|'(?:[wax][bt]?|[bt][wax])')[ \t]*[,)]"#,
+    )
 });
 static PATH_READ: LazyLock<Regex> = LazyLock::new(|| {
     compile_ci(
@@ -117,6 +120,14 @@ static NEGATED: LazyLock<Regex> = LazyLock::new(|| {
 static HISTORY: LazyLock<Regex> = LazyLock::new(|| {
     compile_ci(
         r"^(?:not\s+(?:only|just|merely)\s+)?(?:\w+(?:'s)?\s+){0,3}(?:conversation|chat\s+history|previous\s+messages)\b",
+    )
+});
+static INCLUSIVE_PREFIX: LazyLock<Regex> =
+    LazyLock::new(|| compile_ci(r"^not\s+(?:only|just|merely)\s+"));
+static PAIRED_RECIPIENT: LazyLock<Regex> = LazyLock::new(|| compile_ci(r"\bbut(?:\s+also)?\s+"));
+static DELEGATE_NOUN: LazyLock<Regex> = LazyLock::new(|| {
+    compile_ci(
+        r"^(?:(?:the|your|each|every|all|to|a)\s+)?(?:sub-?agents?|sub-?tasks?|workers?|delegates?|children|child)\b",
     )
 });
 static DELEGATE: LazyLock<Regex> = LazyLock::new(|| {
@@ -257,6 +268,9 @@ pub(super) fn force_patterns() {
         &LEADING_NEGATED,
         &NEGATED,
         &HISTORY,
+        &INCLUSIVE_PREFIX,
+        &PAIRED_RECIPIENT,
+        &DELEGATE_NOUN,
         &DELEGATE,
         &CONTEXT_TARGET,
         &DENYLIST_OWNER,
@@ -333,23 +347,37 @@ fn python_reads_secret(line: &str, m: Match<'_>) -> bool {
     }
 }
 
-/// Returns true if `s` contains `#` outside single- or double-quoted string literals.
+/// Returns true if `s` contains `#` outside single-, double- or triple-quoted string literals.
 fn has_unquoted_hash(s: &str) -> bool {
-    let mut quote = None;
-    let mut escaped = false;
-    for b in s.bytes() {
-        if let Some(q) = quote {
+    let bytes = s.as_bytes();
+    let (mut i, mut quote, mut escaped) = (0, None::<(u8, usize)>, false);
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some((q, len)) = quote {
             if escaped {
                 escaped = false;
+                i += 1;
             } else if b == b'\\' {
                 escaped = true;
-            } else if b == q {
+                i += 1;
+            } else if b == q && (len == 1 || bytes.get(i..i + 3) == Some(&[q, q, q])) {
                 quote = None;
+                i += len;
+            } else {
+                i += 1;
             }
         } else if matches!(b, b'\'' | b'"') {
-            quote = Some(b);
+            let len = if bytes.get(i..i + 3) == Some(&[b, b, b]) {
+                3
+            } else {
+                1
+            };
+            quote = Some((b, len));
+            i += len;
         } else if b == b'#' {
             return true;
+        } else {
+            i += 1;
         }
     }
     false
@@ -378,7 +406,7 @@ fn context_directive(line: &str, m: Match<'_>) -> bool {
         None
     }
     .or_else(|| {
-        if !is_include && !DELEGATE.is_match(rest) {
+        if !is_include && !is_delegate_only(rest) {
             CONTEXT_TARGET.find(rest)
         } else {
             None
@@ -390,6 +418,19 @@ fn context_directive(line: &str, m: Match<'_>) -> bool {
     !NEGATED
         .find(rest)
         .is_some_and(|neg| neg.end() <= target.end() && !is_not_only(rest, neg))
+}
+
+/// Returns true when the directive only addresses the agent's own delegates/subagents.
+fn is_delegate_only(rest: &str) -> bool {
+    if let Some(prefix) = INCLUSIVE_PREFIX.find(rest) {
+        let after = &rest[prefix.end()..];
+        DELEGATE.is_match(after)
+            && PAIRED_RECIPIENT
+                .find(after)
+                .is_some_and(|pair| DELEGATE_NOUN.is_match(&after[pair.end()..]))
+    } else {
+        DELEGATE.is_match(rest)
+    }
 }
 
 /// Returns true when a matched `not` opens an inclusive phrase (`not only`, `not just`,
