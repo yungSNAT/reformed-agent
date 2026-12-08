@@ -42,16 +42,12 @@ const REMOTE_PROVIDER_IDS: &[&str] = &[
 /// (fail-closed on unreadable/unparseable config, non-UTF-8, or non-`allow` values).
 pub fn detect_initial_onboarding(home: &Path) -> OnboardingFlow {
     let config_path = home.join("config.yaml");
-    let config_cloud_blocked = if !config_path.exists() {
-        false
-    } else {
-        match std::fs::read_to_string(&config_path)
-            .ok()
-            .and_then(|s| serde_yaml::from_str::<serde_yaml::Value>(&s).ok())
-        {
-            None => true,
-            Some(raw) if !raw.is_mapping() => true,
-            Some(raw) => match raw.get("safety") {
+    let config_cloud_blocked = match std::fs::read_to_string(&config_path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => true,
+        Ok(contents) => match serde_yaml::from_str::<serde_yaml::Value>(&contents) {
+            Ok(raw) if !raw.is_mapping() => true,
+            Ok(raw) => match raw.get("safety") {
                 None => false,
                 Some(s) if !s.is_mapping() => true,
                 Some(s) => s.get("cloud_escalation").is_some_and(|v| {
@@ -60,7 +56,8 @@ pub fn detect_initial_onboarding(home: &Path) -> OnboardingFlow {
                         .unwrap_or(true)
                 }),
             },
-        }
+            Err(_) => true,
+        },
     };
     let env_cloud_blocked = match std::env::var_os("HERMES_CLOUD_ESCALATION") {
         None => false,

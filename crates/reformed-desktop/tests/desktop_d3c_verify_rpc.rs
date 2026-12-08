@@ -154,6 +154,13 @@ fn build_runs_onboarding_detection_and_respects_config_cloud_escalation_policy()
         assert!(broken_flow.is_active());
         assert!(broken_flow.cloud_escalation_blocked());
     }
+
+    // 4. Unreadable/inaccessible config.yaml path (e.g., directory at config.yaml) fails closed.
+    let dir_cfg_home = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir_cfg_home.path().join("config.yaml")).unwrap();
+    let dir_cfg_flow = detect_initial_onboarding(dir_cfg_home.path());
+    assert!(dir_cfg_flow.is_active());
+    assert!(dir_cfg_flow.cloud_escalation_blocked());
 }
 
 #[test]
