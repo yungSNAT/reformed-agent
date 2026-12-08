@@ -39,6 +39,8 @@ const SECRET_URL_PARAMS: &[&str] = &[
     "code",
     "jwt",
     "key",
+    "pass",
+    "pat",
     "secretkey",
     "session",
     "sig",
@@ -46,14 +48,20 @@ const SECRET_URL_PARAMS: &[&str] = &[
     "wsticket",
 ];
 const SECRET_URL_PARAM_SUFFIXES: &[&str] = &[
+    "accesskey",
+    "accountkey",
     "apikey",
+    "authorization",
     "bearer",
+    "cookie",
     "credential",
     "credentials",
+    "passphrase",
     "passwd",
     "password",
     "privatekey",
     "secret",
+    "secretkey",
     "signature",
     "token",
 ];
@@ -97,20 +105,47 @@ pub(crate) fn serde_error_without_values(err: &serde_json::Error) -> String {
 /// names a credential.
 pub fn is_secret_url_param(key: &str) -> bool {
     let mut decoded = key.to_string();
-    while let Ok(next) = urlencoding::decode(&decoded) {
+    for _ in 0..8 {
+        let Ok(next) = urlencoding::decode(&decoded) else {
+            break;
+        };
         if next == decoded {
             break;
         }
         decoded = next.into_owned();
     }
-    let compact: String = decoded
-        .chars()
-        .filter(char::is_ascii_alphanumeric)
-        .map(|c| c.to_ascii_lowercase())
+    let words: Vec<String> = decoded
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_ascii_lowercase)
         .collect();
+    if matches!(
+        words.last().map(String::as_str),
+        Some(
+            "path"
+                | "file"
+                | "dir"
+                | "env"
+                | "url"
+                | "id"
+                | "endpoint"
+                | "type"
+                | "seconds"
+                | "stdout"
+                | "at"
+                | "in"
+        )
+    ) {
+        return false;
+    }
+    let compact: String = words.concat();
     // `api_key_value` holds the credential just as `api_key` does.
     let compact = compact.strip_suffix("value").unwrap_or(&compact);
-    is_secret_label(&decoded)
+    words.iter().any(|word| word == "key")
+        || matches!(
+            words.last().map(String::as_str),
+            Some("pass" | "pat" | "auth" | "authorization" | "cookie" | "bearer")
+        )
         || SECRET_URL_PARAMS.contains(&compact)
         || SECRET_URL_PARAM_SUFFIXES
             .iter()
@@ -160,7 +195,12 @@ fn redact_named_values(text: &str) -> String {
         let in_query = sep == "="
             && before.ends_with(|c: char| "?&;#".contains(c))
             && before.contains(['?', '#']);
-        if !is_secret_label(name) && !(in_query && is_secret_url_param(name)) {
+        let secret = if in_query {
+            is_secret_url_param(name)
+        } else {
+            is_secret_label(name)
+        };
+        if !secret {
             continue;
         }
         let rest = &text[pair.end()..];

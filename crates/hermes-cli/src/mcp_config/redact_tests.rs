@@ -94,8 +94,8 @@ fn redact_display_masks_signature_and_encoded_query_names() {
             "https://mcp.example.com/mcp?%25252574oken=***&%FF=keep",
         ),
         (
-            "https://mcp.example.com/mcp?bearer=canary&pass=canary&passphrase=canary&pat=canary&cookie=canary&authorization=canary&signing_key=canary&bypass=1&compat=1",
-            "https://mcp.example.com/mcp?bearer=***&pass=***&passphrase=***&pat=***&cookie=***&authorization=***&signing_key=***&bypass=1&compat=1",
+            "https://mcp.example.com/mcp?bearer=canary&pass=canary&passphrase=canary&pat=canary&cookie=canary&authorization=canary&signing_key=canary&bypass=1&compat=1&monkey=keep&hotkey=keep&api_key_file=/run/key",
+            "https://mcp.example.com/mcp?bearer=***&pass=***&passphrase=***&pat=***&cookie=***&authorization=***&signing_key=***&bypass=1&compat=1&monkey=keep&hotkey=keep&api_key_file=/run/key",
         ),
     ] {
         assert_eq!(redact_display(input), shown, "{input}");

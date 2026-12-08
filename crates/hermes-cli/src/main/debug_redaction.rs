@@ -23,7 +23,7 @@ const QUOTE: &str = r#"(?:\\*['"])"#;
 // is still all one value.
 const MASKED: &str = r"\[REDACTED(?:_[A-Z]+)?\]";
 // `***` is a scheme the shared redactor masked.
-const SCHEME: &str = r"(?:(?:Bearer|Basic|Digest)\s+|\*\*\*[ \t]+)?";
+const SCHEME: &str = r"(?:(?:Bearer|Basic|Digest)[ \t]+|\*\*\*[ \t]+)?";
 
 // RFC 6750 challenges carry auth-params after `Bearer`, not a token.
 const AUTH_PARAMS: &[&str] = &[
@@ -39,8 +39,12 @@ static URL_USERINFO_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"//[^/\s
 static URL_SEP_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)[?#&;]|%(?:25)*(?:3f|23|26|3b)").unwrap());
 static ENCODED_EQ_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)%(?:25)*3d|=").unwrap());
-static FREE_BEARER_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"(?i)\b(Bearer|Basic)([ \t]+)([^\s"',}\]]+)"#).unwrap());
+static FREE_BEARER_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r#"(?i)\b(Bearer|Basic)([ \t]+)(?:{QUOTED}|([^\s"',}}\]]+))"#
+    ))
+    .unwrap()
+});
 static WORD_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:[A-Z]?[a-z]{1,19}|[A-Z]{1,19})$").unwrap());
 
@@ -50,14 +54,16 @@ static PREFIX_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     [
         format!(r#"(?i)({q}?(?:{h}){q}?[ \t]*[:=][ \t]*){QUOTED}"#),
         // Cookie headers may hold spaces around `=` or commas in `Expires=`.
-        format!(r#"(?i)(\b(?:set-)?cookie\b[ \t]*[:=][ \t]*)[^\r\n}}\]]+"#),
+        format!(
+            r#"(?i)(\b(?:set-)?cookie\b[ \t]*[:=][ \t]*)(?:(?P<masked>\*\*\*(?:[&#; \t]|$))|[^\r\n}}\]]+)"#
+        ),
         // Any scheme word may lead an authorization credential (`Token`, `Bot`,
         // `SSWS`, `Key <id>:<secret>`).
         format!(
             r#"(?i)(\b(?:proxy-)?authorization\b[ \t]*[:=][ \t]*)[A-Za-z][\w.+-]*[ \t]+(?:{MASKED}|[^\s,}}\]])+"#
         ),
         format!(
-            r#"(?i)(\b(?:{h})\b[ \t]*[:=][ \t]*)(?:['"]{MASKED}['"]|{SCHEME}(?:;[ \t]+|{MASKED}|[^\s,}}\]])+)"#
+            r#"(?i)(\b(?:{h})\b[ \t]*[:=][ \t]*)(?:(?P<masked>(?:\*\*\*|{MASKED})[&#;])|['"]{MASKED}['"]|{SCHEME}(?:;[ \t]+|{MASKED}|[^\s,}}\]])+)"#
         ),
         format!(
             r#"(?i)(['"]--header['"]\s*,\s*['"](?:{h})['"]\s*,\s*(?:['"](?:Bearer|Basic|Digest)['"]\s*,\s*)?){QUOTED}"#
@@ -65,13 +71,15 @@ static PREFIX_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         format!(r#"(?i)(['"]{f}['"]\s*,\s*){QUOTED}"#),
         // A quote left open masks to the end of its line.
         format!(
-            r#"(?i)({f}(?:[ \t]*=[ \t]*|[ \t]+))(?:{QUOTED}|['"][^\n]*|(?:{MASKED}|[^\s,}}\]'"])+)"#
+            r#"(?i)({f}(?:[ \t]*=[ \t]*|[ \t]+))(?:{QUOTED}|\\*['"][^\n]*|(?:{MASKED}|[^\s,}}\]'"])+)"#
         ),
-        format!(r#"(?i)(--header[ \t]+(?:{h})[ \t]+){SCHEME}(?:{MASKED}|[^\s,}}\]])+"#),
+        format!(
+            r#"(?i)(--header[ \t]+(?:{h})[ \t]+)(?:{QUOTED}|\\*['"][^\n]*|{SCHEME}(?:{MASKED}|[^\s,}}\]])+)"#
+        ),
         // A URL parameter the URL pass already masked ends at its separator, so the
         // parameters after it (`&page=2`) stay and are still scanned.
         format!(
-            r#"(?i)(\b(?:[A-Za-z0-9_.-]*(?:(?:api|access|account|private|secret)[_-]?key|[_-]key|token|secret|password|passwd|passphrase|credentials?|secret[_-]?(?:value|input)|key[_-]?material|cookie|authorization|bearer)|(?:[A-Za-z0-9_.-]*[_.-])?(?:pass|pat)){q}?[ \t]*[:=][ \t]*)(?:{QUOTED}|(?P<masked>(?:\*\*\*|{MASKED})[&#;])|(?:{MASKED}|[^\s,}}\]'"])+)"#
+            r#"(?i)(\b(?:[A-Za-z0-9_.-]*(?:(?:api|access|account|private|secret)[_-]?key|[_-]key|token|secret|password|passwd|passphrase|credentials?|secret[_-]?(?:value|input)|key[_-]?material|cookie|authorization|bearer)|(?:[A-Za-z0-9_.-]*[_.-])?(?:pass|pat)){q}?[ \t]*[:=][ \t]*)(?:{QUOTED}|\\*['"][^\n]*|(?P<masked>(?:\*\*\*|{MASKED})[&#;])|(?:{MASKED}|[^\s,}}\]'"])+)"#
         ),
     ]
     .iter()
@@ -167,15 +175,23 @@ fn redact_url_params(text: &str) -> String {
 fn redact_free_bearer(text: &str) -> String {
     FREE_BEARER_RE
         .replace_all(text, |c: &Captures| {
-            let token = &c[3];
+            let (quote, token) = match c.get(3) {
+                Some(quoted) => {
+                    let value = quoted.as_str();
+                    let quote = &value[..=value.find(['"', '\'']).unwrap_or(0)];
+                    (quote, &value[quote.len()..value.len() - quote.len()])
+                }
+                None => ("", &c[4]),
+            };
             let lower = token.to_ascii_lowercase();
-            let keep = token.chars().count() < 8
+            let keep = token.starts_with("[REDACTED")
+                || token.chars().count() < 8
                 || AUTH_PARAMS.iter().any(|param| lower.starts_with(param))
                 || (c[1].eq_ignore_ascii_case("basic")
                     && WORD_RE.is_match(token.trim_end_matches('.')));
             match keep {
                 true => c[0].to_string(),
-                false => format!("{}{}{REDACTED}", &c[1], &c[2]),
+                false => format!("{}{}{quote}{REDACTED}{quote}", &c[1], &c[2]),
             }
         })
         .into_owned()
@@ -448,8 +464,18 @@ mod tests {
             "Cookie:\nkeepAfterEmptyCookie",
             "Bearer canaryPart!canaryTailQzx",
             "Basic user:p@canaryBasicQzx",
+            r#"Bearer "canaryQuotedTokQzx""#,
+            r#"Bearer \"canaryEscQuotedTokQzx\""#,
             "Bearer\nkeepAfterNewlineWord",
             "Basic authentication.",
+            r#"{"api_key": "truncatedSecretQzx"#,
+            r#"api_key="openQuoteSecretQzx more"#,
+            r#"{"api_key": \"truncatedEscSecretQzx"#,
+            r#"curl --header Authorization "Bearer canaryHdrQuotedQzx""#,
+            r#"curl --header Authorization "Bearer canaryHdrOpenQzx"#,
+            "Authorization: Bearer\nkeepAfterSchemeNewline",
+            "GET https://host.invalid/?cookie=canaryUrlCookQzx&page=2 HTTP/1.1",
+            "GET https://host.invalid/?x-api-key=canaryUrlApiQzx&page=2 HTTP/1.1",
         ]
         .join("\n");
         let out = redacted_without(
@@ -475,6 +501,15 @@ mod tests {
                 "canarySetTwoQzx",
                 "canaryTailQzx",
                 "canaryBasicQzx",
+                "canaryQuotedTokQzx",
+                "canaryEscQuotedTokQzx",
+                "truncatedSecretQzx",
+                "openQuoteSecretQzx",
+                "truncatedEscSecretQzx",
+                "canaryHdrQuotedQzx",
+                "canaryHdrOpenQzx",
+                "canaryUrlCookQzx",
+                "canaryUrlApiQzx",
             ],
         );
         assert!(out.contains(r#"{"api_key": "[REDACTED]"}"#), "{out}");
@@ -486,8 +521,29 @@ mod tests {
         assert!(out.contains("keepAfterEmptyCookie"), "{out}");
         assert!(out.contains("Bearer [REDACTED]"), "{out}");
         assert!(out.contains("Basic [REDACTED]"), "{out}");
+        assert!(out.contains(r#"Bearer "[REDACTED]""#), "{out}");
+        assert!(out.contains(r#"Bearer \"[REDACTED]\""#), "{out}");
         assert!(out.contains("keepAfterNewlineWord"), "{out}");
         assert!(out.contains("Basic authentication."), "{out}");
+        assert!(
+            out.contains(r#"curl --header Authorization "[REDACTED]""#),
+            "{out}"
+        );
+        assert!(out.contains("keepAfterSchemeNewline"), "{out}");
+        assert!(
+            out.contains("GET https://host.invalid/?cookie=***&page=2 HTTP/1.1"),
+            "{out}"
+        );
+        assert!(
+            out.contains("GET https://host.invalid/?x-api-key=***&page=2 HTTP/1.1"),
+            "{out}"
+        );
+        // Redaction must be idempotent on already-masked Bearer/Basic placeholders.
+        assert_eq!(redact_debug_report(&out), out);
+        assert_eq!(
+            redact_debug_report("Bearer [REDACTED] Basic [REDACTED] Bearer [REDACTED_TOKEN]"),
+            "Bearer [REDACTED] Basic [REDACTED] Bearer [REDACTED_TOKEN]"
+        );
     }
 
     #[tokio::test]
