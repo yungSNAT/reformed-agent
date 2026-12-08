@@ -1531,28 +1531,36 @@
             .await
             .expect("save vault credential");
 
-        let saved: Vec<(&str, Option<String>)> = [
-            "HOME",
-            "HERMES_HOME",
-            "HERMES_AUTH_FILE",
-            "HERMES_NOUS_OAUTH_FILE",
-        ]
-        .into_iter()
-        .map(|k| (k, std::env::var(k).ok()))
-        .collect();
+        struct EnvRestore(Vec<(&'static str, Option<String>)>);
+        impl Drop for EnvRestore {
+            fn drop(&mut self) {
+                for (k, v) in self.0.drain(..) {
+                    v.map_or_else(|| std::env::remove_var(k), |val| std::env::set_var(k, val));
+                }
+            }
+        }
+        let _restore = EnvRestore(
+            [
+                "HOME",
+                "HERMES_HOME",
+                "HERMES_AUTH_FILE",
+                "HERMES_NOUS_OAUTH_FILE",
+                "PATH",
+            ]
+            .into_iter()
+            .map(|k| (k, std::env::var(k).ok()))
+            .collect(),
+        );
         std::env::set_var("HOME", tmp.path());
         std::env::remove_var("HERMES_HOME");
         std::env::set_var("HERMES_AUTH_FILE", &auth_path);
         std::env::remove_var("HERMES_NOUS_OAUTH_FILE");
+        std::env::set_var("PATH", tmp.path());
 
         let result = verify_single_oauth_provider("nous", &store, &manager, &vault_path)
             .await
             .expect("verify nous");
         let persisted = read_provider_auth_state("nous").expect("read provider state");
-
-        for (k, v) in saved {
-            v.map_or_else(|| std::env::remove_var(k), |val| std::env::set_var(k, val));
-        }
 
         assert_eq!(result.outcome, AuthVerifyOutcome::RefreshFailed);
         assert!(persisted.is_none());
