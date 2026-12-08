@@ -383,7 +383,7 @@ impl Lexer<'_> {
                 b'\'' => self.single_quote(&mut word),
                 b'"' => self.double_quote(&mut word),
                 b'$' => self.dollar(&mut word, false),
-                b'`' => self.backtick(&mut word, false),
+                b'`' if !self.fish => self.backtick(&mut word, false),
                 _ => {
                     let len = self.char_len();
                     word.pattern |= matches!(b, b'*' | b'?' | b'[' | b'{');
@@ -497,7 +497,7 @@ impl Lexer<'_> {
                 }
                 Some(b'\\') => self.escape(word, true),
                 Some(b'$') => self.dollar(word, true),
-                Some(b'`') => self.backtick(word, true),
+                Some(b'`') if !self.fish => self.backtick(word, true),
                 Some(_) => {
                     let len = self.char_len();
                     word.push(&self.bytes[self.pos..self.pos + len]);
@@ -644,32 +644,9 @@ impl Lexer<'_> {
             self.opaque();
             self.hidden = true;
         }
-        let src = self.src;
         for doc in std::mem::take(&mut self.pending) {
             let body = self.pos;
-            let mut body_end = self.end;
-            let mut after = self.end;
-            let mut line = self.pos;
-            while line < self.end {
-                let (text, line_end) = here_doc_line(src, line, self.end, doc.strip_tabs);
-                if !doc.literal && text.ends_with('\\') {
-                    let stripped = text.trim_end_matches('\\');
-                    let next = (line_end + 1 < self.end)
-                        .then(|| here_doc_line(src, line_end + 1, self.end, doc.strip_tabs).0);
-                    if doc.delimiter.starts_with(stripped) || next == Some(doc.delimiter.as_str()) {
-                        // bash joins such a line before it compares it with the
-                        // delimiter, with rules for `\\` this lexer does not model.
-                        self.opaque();
-                        self.hidden = true;
-                    }
-                }
-                if text == doc.delimiter {
-                    body_end = line;
-                    after = (line_end + 1).min(self.end);
-                    break;
-                }
-                line = line_end + 1;
-            }
+            let (body_end, after) = self.here_doc_end(&doc);
             self.tokens.push(Token::Open {
                 frame: Frame::HereDoc,
                 arith: false,
@@ -691,6 +668,28 @@ impl Lexer<'_> {
             self.tokens.push(Token::Close);
             self.pos = after;
         }
+    }
+
+    /// Finds `(body_end, after)` for `doc` starting at `self.pos`.
+    fn here_doc_end(&mut self, doc: &HereDoc) -> (usize, usize) {
+        let mut line = self.pos;
+        while line < self.end {
+            let (text, line_end) = here_doc_line(self.src, line, self.end, doc.strip_tabs);
+            if !doc.literal && text.ends_with('\\') {
+                let stripped = text.trim_end_matches('\\');
+                let next = (line_end + 1 < self.end)
+                    .then(|| here_doc_line(self.src, line_end + 1, self.end, doc.strip_tabs).0);
+                if doc.delimiter.starts_with(stripped) || next == Some(doc.delimiter.as_str()) {
+                    self.opaque();
+                    self.hidden = true;
+                }
+            }
+            if text == doc.delimiter {
+                return (line, (line_end + 1).min(self.end));
+            }
+            line = line_end + 1;
+        }
+        (self.end, self.end)
     }
 
     /// An unquoted here-document body: expansions are active, quotes are not.

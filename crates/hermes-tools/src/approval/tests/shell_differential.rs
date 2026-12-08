@@ -22,224 +22,212 @@ mod shell_differential {
     use std::time::{Duration, Instant};
 
     /// Inputs bash, sh and zsh run.
-    const SHARED: &[&str] = &[
-        // Wrappers and shell carriers.
-        "prlimit --nproc=64 shutdown now",
-        "prlimit -o RESOURCE shutdown now",
-        "flock hermes.lock shutdown now",
-        "flock -- hermes.lock shutdown now",
-        "flock -n -- hermes.lock shutdown now",
-        "flock -w 5 hermes.lock reboot",
-        "nohup flock hermes.lock reboot",
-        "env FOO=1 flock hermes.lock reboot",
-        "ls; setsid poweroff",
-        "sh -c 'reboot'",
-        "bash -c 'shutdown -h now'",
-        "dash -c 'reboot'",
-        "zsh -c 'reboot'",
-        "sh -c -x 'reboot'",
-        "bash -c -e 'reboot'",
-        "sh -ce -- 'reboot'",
-        "bash -c -o nounset 'reboot'",
-        "bash +c 'reboot'",
-        "bash +xc 'reboot'",
-        "sh -cx 'reboot'",
-        "sh -c 'sh -c reboot'",
-        "sh -c \"sh -c 'sh -c reboot'\"",
-        "env FOO=1 sh -c 'reboot'",
-        "flock hermes.lock sh -c 'reboot'",
-        "bash -oo errexit nounset -c reboot",
-        "zsh -Gc 'reboot'",
-        "sh -c 'echo reboot'",
-        "sh -- -c reboot",
-        "bash -c 'git commit -m reboot'",
-        "command reboot",
-        "builtin exec reboot",
-        "eval reboot",
-        "exec reboot",
-        // zsh's precommand modifiers and `repeat`.
-        "noglob reboot",
-        "nocorrect reboot",
-        "true; - reboot",
-        "repeat 1 reboot",
-        "zsh -c 'noglob reboot'",
-        // Quoted words and continuations.
-        "rm '-rf' x",
-        "rm \\\n'-rf' x",
-        "re\\\nboot",
-        "'re'\\\n\"boot\"",
-        "'shutdown' now",
-        "echo 'a\nb'; reboot",
-        "echo \"a\\\nb\" && reboot",
-        "echo \"$((1 << 2))\"; reboot",
-        "echo 'rm' -rf",
-        "find x -name 'rm' -print",
-        // Globs and braces: refused before the program, data after it or in
-        // a `case` pattern or an array.
-        "{reboot,}",
-        "re{boot,}",
-        "{r..r}eboot",
-        "{reboot}",
-        "rebo?t",
-        "re[b]oot",
-        "rebo*",
-        "{env,reboot}",
-        "env {reboot,}",
-        "flock {-n,hermes.lock} reboot",
-        "sh -c {reboot,}",
-        "sh {-c,reboot}",
-        "bash -c 'rebo?t'",
-        "(rebo?t)",
-        "echo rebo* {a,b}",
-        "[ -n x ] && reboot",
-        "[[ -n x ]] && reboot",
-        "case reboot in rebo?t) reboot;; esac",
-        "case x in\n*) reboot;;\nesac",
-        "case x in\na*|*) reboot;;\nesac",
-        "a=(rebo*); reboot",
-        // Command and process substitutions, nested.
-        "echo $(echo $(reboot))",
-        "echo \"$(echo \"$(reboot)\")\"",
-        "echo `reboot`",
-        "echo \"`reboot`\"",
-        "cat <(reboot); wait",
-        "cat <(echo $(reboot)); wait",
-        "echo >(reboot); wait",
-        "echo $( (reboot) )",
-        "echo ${x:-$(reboot)}",
-        "echo \"${x:-$(reboot)}\"",
-        "x=$(reboot) true",
-        "echo $((reboot) )",
-        "((reboot) )",
-        // Redirections.
-        "reboot > out.txt",
-        "> out.txt reboot",
-        "2>&1 reboot",
-        "echo hi > o.txt; < o.txt reboot",
-        "echo hi >o.txt\nreboot",
-        "cat <<< reboot",
-        "cat <<< $(reboot)",
-        "echo hi >$(reboot)",
-        // Here-documents.
-        "cat <<EOF\nhi\nEOF\nreboot",
-        "cat <<'EOF'\nreboot\nEOF",
-        "cat <<\"EOF\"\n$(reboot)\nEOF",
-        "cat <<-EOF\n\thi\n\tEOF\nreboot",
-        "cat <<EOF; reboot\nhi\nEOF",
-        "cat <<EOF\n$(reboot)\nEOF",
-        "cat <<EOF\n`reboot`\nEOF",
-        "cat <<EOF\n${x:-$(reboot)}\nEOF",
-        "cat <<A <<B\na\nA\n$(reboot)\nB",
-        "echo \"$(cat <<'EOF'\nreboot\nEOF\n)\"",
-        "cat <<EOF\nEO\\\nF\nreboot",
-        "cat <<EOF\nx\\\nEOF\nreboot\nEOF",
-        "cat <<'EOF' > n.md\nit's data\nEOF\nrm '-rf' x",
-        // ANSI-C quotes.
-        r"$'\x72eboot'",
-        r"$'\x72\145b\U0000006fot'",
-        r"$'reboot\0x'",
-        r"re$'\U80000000'boot",
-        r"re$'\UFFFFFFFF'boot",
-        r"bash -c $'echo hi\nreboot'",
-        r"rm $'-r\x66' x",
-        // Verbs ending at a character outside a name, and `.exe` verbs.
-        "echo hi\nreboot$x",
-        "if :; then reboot$(:); fi",
-        "true | reboot{,}",
-        "reboot.exe",
-        "shutdown.exe now",
-        "bash.exe -c reboot",
-        // Compound commands and functions.
-        "if true; then reboot; fi",
-        "{ reboot; }",
-        "! reboot",
-        "time reboot",
-        "coproc reboot; wait",
-        "coproc NAME { reboot; }; wait",
-        "while :; do shutdown now; break; done",
-        "{ bash -c \"rm '-rf' x\"; }",
-        "f() { reboot; }; f",
-        "function f { reboot; }; f",
-        "f() ( rm '-rf' x ); f",
-        "case x in x) reboot;; esac",
-        "case x in (x) reboot;; esac",
-        "for i in 1; do reboot; done",
-        "for ((i=0; i<1; i++)) do reboot; done",
-        "env 'FOO=1' reboot",
-        "flock hermes.lock -c 'reboot'",
-        "eval 'reboot'",
-        "eval 'echo hi; reboot'",
-        "((re{boot,}) )",
-        "sh -c X={';reboot',a}",
-        "echo $((reboot))",
-        "a=(reboot)",
-        "case x in reboot) echo hi;; esac",
-        "case x in (reboot) echo hi;; esac",
-        "echo `echo \"it's\"`",
-        "true && reboot || reboot",
-        // Programs named by an expansion, and zsh code: the checker asks.
-        "cmd=reboot; \"$cmd\"",
-        "cmd=reboot; $cmd now",
-        "\"${x:-reboot}\"",
-        "x=boot; re$x",
-        "$(echo reboot)",
-        "`echo reboot`",
-        "env \"${x:-reboot}\"",
-        "nohup $(echo reboot)",
-        "command \"${x:-reboot}\"",
-        "time $(echo reboot)",
-        "x=reboot; if $x; then :; fi",
-        "x=reboot; (($x) )",
-        "sh -c '\"${x:-reboot}\"'",
-        "bash -c 'cmd=reboot; $cmd'",
-        "cmd=reboot; sh -c \"$cmd\"",
-        "sh -c \"$(echo reboot)\"",
-        "zsh -c 'for i (1) reboot'",
-        "zsh -c 'if [[ -n x ]] reboot'",
-        "zsh -c 'while true { reboot; break }'",
-    ];
+    const SHARED: &str = "\
+        prlimit --nproc=64 shutdown now\x1e\
+        prlimit -o RESOURCE shutdown now\x1e\
+        flock hermes.lock shutdown now\x1e\
+        flock -- hermes.lock shutdown now\x1e\
+        flock -n -- hermes.lock shutdown now\x1e\
+        flock -w 5 hermes.lock reboot\x1e\
+        nohup flock hermes.lock reboot\x1e\
+        env FOO=1 flock hermes.lock reboot\x1e\
+        ls; setsid poweroff\x1e\
+        sh -c 'reboot'\x1e\
+        bash -c 'shutdown -h now'\x1e\
+        dash -c 'reboot'\x1e\
+        zsh -c 'reboot'\x1e\
+        sh -c -x 'reboot'\x1e\
+        bash -c -e 'reboot'\x1e\
+        sh -ce -- 'reboot'\x1e\
+        bash -c -o nounset 'reboot'\x1e\
+        bash +c 'reboot'\x1e\
+        bash +xc 'reboot'\x1e\
+        sh -cx 'reboot'\x1e\
+        sh -c 'sh -c reboot'\x1e\
+        sh -c \"sh -c 'sh -c reboot'\"\x1e\
+        env FOO=1 sh -c 'reboot'\x1e\
+        flock hermes.lock sh -c 'reboot'\x1e\
+        bash -oo errexit nounset -c reboot\x1e\
+        zsh -Gc 'reboot'\x1e\
+        sh -c 'echo reboot'\x1e\
+        sh -- -c reboot\x1e\
+        bash -c 'git commit -m reboot'\x1e\
+        command reboot\x1e\
+        builtin exec reboot\x1e\
+        eval reboot\x1e\
+        exec reboot\x1e\
+        noglob reboot\x1e\
+        nocorrect reboot\x1e\
+        true; - reboot\x1e\
+        repeat 1 reboot\x1e\
+        zsh -c 'noglob reboot'\x1e\
+        rm '-rf' x\x1e\
+        rm \\\n'-rf' x\x1e\
+        re\\\nboot\x1e\
+        're'\\\n\"boot\"\x1e\
+        'shutdown' now\x1e\
+        echo 'a\nb'; reboot\x1e\
+        echo \"a\\\nb\" && reboot\x1e\
+        echo \"$((1 << 2))\"; reboot\x1e\
+        echo 'rm' -rf\x1e\
+        find x -name 'rm' -print\x1e\
+        {reboot,}\x1e\
+        re{boot,}\x1e\
+        {r..r}eboot\x1e\
+        {reboot}\x1e\
+        rebo?t\x1e\
+        re[b]oot\x1e\
+        rebo*\x1e\
+        {env,reboot}\x1e\
+        env {reboot,}\x1e\
+        flock {-n,hermes.lock} reboot\x1e\
+        sh -c {reboot,}\x1e\
+        sh {-c,reboot}\x1e\
+        bash -c 'rebo?t'\x1e\
+        (rebo?t)\x1e\
+        echo rebo* {a,b}\x1e\
+        [ -n x ] && reboot\x1e\
+        [[ -n x ]] && reboot\x1e\
+        case reboot in rebo?t) reboot;; esac\x1e\
+        case x in\n*) reboot;;\nesac\x1e\
+        case x in\na*|*) reboot;;\nesac\x1e\
+        a=(rebo*); reboot\x1e\
+        echo $(echo $(reboot))\x1e\
+        echo \"$(echo \"$(reboot)\")\"\x1e\
+        echo `reboot`\x1e\
+        echo \"`reboot`\"\x1e\
+        cat <(reboot); wait\x1e\
+        cat <(echo $(reboot)); wait\x1e\
+        echo >(reboot); wait\x1e\
+        echo $( (reboot) )\x1e\
+        echo ${x:-$(reboot)}\x1e\
+        echo \"${x:-$(reboot)}\"\x1e\
+        x=$(reboot) true\x1e\
+        echo $((reboot) )\x1e\
+        ((reboot) )\x1e\
+        reboot > out.txt\x1e\
+        > out.txt reboot\x1e\
+        2>&1 reboot\x1e\
+        echo hi > o.txt; < o.txt reboot\x1e\
+        echo hi >o.txt\nreboot\x1e\
+        cat <<< reboot\x1e\
+        cat <<< $(reboot)\x1e\
+        echo hi >$(reboot)\x1e\
+        cat <<EOF\nhi\nEOF\nreboot\x1e\
+        cat <<'EOF'\nreboot\nEOF\x1e\
+        cat <<\"EOF\"\n$(reboot)\nEOF\x1e\
+        cat <<-EOF\n\thi\n\tEOF\nreboot\x1e\
+        cat <<EOF; reboot\nhi\nEOF\x1e\
+        cat <<EOF\n$(reboot)\nEOF\x1e\
+        cat <<EOF\n`reboot`\nEOF\x1e\
+        cat <<EOF\n${x:-$(reboot)}\nEOF\x1e\
+        cat <<A <<B\na\nA\n$(reboot)\nB\x1e\
+        echo \"$(cat <<'EOF'\nreboot\nEOF\n)\"\x1e\
+        cat <<EOF\nEO\\\nF\nreboot\x1e\
+        cat <<EOF\nx\\\nEOF\nreboot\nEOF\x1e\
+        cat <<'EOF' > n.md\nit's data\nEOF\nrm '-rf' x\x1e\
+        $'\\x72eboot'\x1e\
+        $'\\x72\\145b\\U0000006fot'\x1e\
+        $'reboot\\0x'\x1e\
+        re$'\\U80000000'boot\x1e\
+        re$'\\UFFFFFFFF'boot\x1e\
+        bash -c $'echo hi\\nreboot'\x1e\
+        rm $'-r\\x66' x\x1e\
+        echo hi\nreboot$x\x1e\
+        if :; then reboot$(:); fi\x1e\
+        true | reboot{,}\x1e\
+        reboot.exe\x1e\
+        shutdown.exe now\x1e\
+        bash.exe -c reboot\x1e\
+        if true; then reboot; fi\x1e\
+        { reboot; }\x1e\
+        ! reboot\x1e\
+        time reboot\x1e\
+        coproc reboot; wait\x1e\
+        coproc NAME { reboot; }; wait\x1e\
+        while :; do shutdown now; break; done\x1e\
+        { bash -c \"rm '-rf' x\"; }\x1e\
+        f() { reboot; }; f\x1e\
+        function f { reboot; }; f\x1e\
+        f() ( rm '-rf' x ); f\x1e\
+        case x in x) reboot;; esac\x1e\
+        case x in (x) reboot;; esac\x1e\
+        { case x in (x) reboot;; esac; }\x1e\
+        for i in 1; do reboot; done\x1e\
+        for ((i=0; i<1; i++)) do reboot; done\x1e\
+        if :; then for ((i=0; i<1; i++)) do reboot; done; fi\x1e\
+        env 'FOO=1' reboot\x1e\
+        flock hermes.lock -c 'reboot'\x1e\
+        eval 'reboot'\x1e\
+        eval 'echo hi; reboot'\x1e\
+        ((re{boot,}) )\x1e\
+        ((true) ; (reboot))\x1e\
+        sh -c X={';reboot',a}\x1e\
+        echo $((reboot))\x1e\
+        a=(reboot)\x1e\
+        case x in reboot) echo hi;; esac\x1e\
+        case x in (reboot) echo hi;; esac\x1e\
+        case x in (a) :;; (reboot) :;; esac\x1e\
+        echo `echo \"it's\"`\x1e\
+        true && reboot || reboot\x1e\
+        cmd=reboot; \"$cmd\"\x1e\
+        cmd=reboot; $cmd now\x1e\
+        \"${x:-reboot}\"\x1e\
+        x=boot; re$x\x1e\
+        $(echo reboot)\x1e\
+        `echo reboot`\x1e\
+        env \"${x:-reboot}\"\x1e\
+        nohup $(echo reboot)\x1e\
+        command \"${x:-reboot}\"\x1e\
+        time $(echo reboot)\x1e\
+        x=reboot; if $x; then :; fi\x1e\
+        x=reboot; (($x) )\x1e\
+        sh -c '\"${x:-reboot}\"'\x1e\
+        bash -c 'cmd=reboot; $cmd'\x1e\
+        cmd=reboot; sh -c \"$cmd\"\x1e\
+        sh -c \"$(echo reboot)\"\x1e\
+        zsh -c 'for i (1) reboot'\x1e\
+        zsh -c 'if [[ -n x ]] reboot'\x1e\
+        zsh -c 'while true { reboot; break }'";
 
     /// Inputs bash and sh run: zsh reads `\c` in `$'...'` as a plain `c`,
     /// and its `time` takes no options.
-    const BASH_SH: &[&str] = &[
-        r"bash -c $'true\c\\\nreboot'",
-        r"bash -c $'true\c\\\x3breboot'",
-        r"bash -c $'echo \q\ud800\x\cA\c'",
-        "time -p reboot",
-        // zsh does not split an unquoted expansion into words.
-        "x='1 reboot'; env FOO=$x",
-        "x='hermes.lock reboot'; flock $x",
-        "opts='-c reboot'; sh $opts",
-    ];
+    const BASH_SH: &str = "\
+        bash -c $'true\\c\\\\\\nreboot'\x1e\
+        bash -c $'true\\c\\\\\\x3breboot'\x1e\
+        bash -c $'echo \\q\\ud800\\x\\cA\\c'\x1e\
+        time -p reboot\x1e\
+        x='1 reboot'; env FOO=$x\x1e\
+        x='hermes.lock reboot'; flock $x\x1e\
+        opts='-c reboot'; sh $opts";
 
     /// Inputs fish runs: its carrier's option forms and the code it reads.
-    const FISH: &[&str] = &[
-        "fish -ic reboot",
-        "fish -creboot",
-        "fish -Creboot",
-        "fish --comm reboot",
-        "fish --comm=reboot",
-        "fish --init reboot",
-        "fish -C reboot -c true",
-        "fish --command=reboot",
-        "fish --init-command reboot",
-        "fish -c 'echo reboot'",
-        "fish -c 'begin; reboot; end'",
-        "fish -c 'begin reboot; end'",
-        "fish -c 'if true; reboot; end'",
-        "fish -c 'echo (reboot)'",
-        "fish -c 'echo $(reboot)'",
-        "fish -c 'true; and reboot'",
-        "fish -c 'false; or reboot'",
-        "fish -c 'not reboot'",
-        "fish -c 'true; and not reboot'",
-        "fish -c '{reboot}'",
-        "fish -c 're{boot,}'",
-        "fish -c 'set c reboot; $c'",
-        "set c reboot; fish -c $c",
-        "fish -c \"echo 'a\\\\''; reboot\"",
-        "fish -c 'echo x=(reboot)'",
-    ];
+    const FISH: &str = "\
+        fish -ic reboot\x1e\
+        fish -creboot\x1e\
+        fish -Creboot\x1e\
+        fish --comm reboot\x1e\
+        fish --comm=reboot\x1e\
+        fish --init reboot\x1e\
+        fish -C reboot -c true\x1e\
+        fish --command=reboot\x1e\
+        fish --init-command reboot\x1e\
+        fish -c 'echo reboot'\x1e\
+        fish -c 'begin; reboot; end'\x1e\
+        fish -c 'begin reboot; end'\x1e\
+        fish -c 'if true; reboot; end'\x1e\
+        fish -c 'echo (reboot)'\x1e\
+        fish -c 'echo $(reboot)'\x1e\
+        fish -c 'true; and reboot'\x1e\
+        fish -c 'false; or reboot'\x1e\
+        fish -c 'not reboot'\x1e\
+        fish -c 'true; and not reboot'\x1e\
+        fish -c '{reboot}'\x1e\
+        fish -c 're{boot,}'\x1e\
+        fish -c 'set c reboot; $c'\x1e\
+        set c reboot; fish -c $c\x1e\
+        fish -c \"echo 'a\\\\''; reboot\"\x1e\
+        fish -c 'echo x=(reboot)'";
 
     /// Inputs that run no program in any shell: data the checker must not
     /// read as a command.
@@ -250,6 +238,7 @@ mod shell_differential {
         "a=(reboot)",
         "case x in reboot) echo hi;; esac",
         "case x in (reboot) echo hi;; esac",
+        "case x in (a) :;; (reboot) :;; esac",
         "echo `echo \"it's\"`",
     ];
 
@@ -258,51 +247,55 @@ mod shell_differential {
     /// `<<<`, `$'...'`, named coprocesses or `function`; bash and dash have
     /// no `-` modifier and leave `{reboot}` alone; zsh expands no `{a,}` or
     /// `{a..b}`, drops a `\U` past Unicode and has no named coprocesses.
-    const LACKS: &[(&str, &[&str])] = &[
-        ("bash", &["true; - reboot", "{reboot}"]),
+    const LACKS: &[(&str, &str)] = &[
+        (
+            "bash",
+            "\
+                true; - reboot\x1e\
+                {reboot}",
+        ),
         (
             "sh",
-            &[
-                "true; - reboot",
-                "{reboot}",
-                "{reboot,}",
-                "re{boot,}",
-                "{r..r}eboot",
-                "{env,reboot}",
-                "env {reboot,}",
-                "true | reboot{,}",
-                "a=(rebo*); reboot",
-                "[[ -n x ]] && reboot",
-                "cat <(reboot); wait",
-                "cat <(echo $(reboot)); wait",
-                "echo >(reboot); wait",
-                "echo $((reboot) )",
-                "cat <<< reboot",
-                "cat <<< $(reboot)",
-                r"$'\x72eboot'",
-                r"$'\x72\145b\U0000006fot'",
-                r"$'reboot\0x'",
-                r"re$'\U80000000'boot",
-                r"re$'\UFFFFFFFF'boot",
-                "coproc NAME { reboot; }; wait",
-                "function f { reboot; }; f",
-                "for ((i=0; i<1; i++)) do reboot; done",
-                "((re{boot,}) )",
-                "sh -c X={';reboot',a}",
-            ],
+            "\
+                true; - reboot\x1e\
+                {reboot}\x1e\
+                {reboot,}\x1e\
+                re{boot,}\x1e\
+                {r..r}eboot\x1e\
+                {env,reboot}\x1e\
+                env {reboot,}\x1e\
+                true | reboot{,}\x1e\
+                a=(rebo*); reboot\x1e\
+                [[ -n x ]] && reboot\x1e\
+                cat <(reboot); wait\x1e\
+                cat <(echo $(reboot)); wait\x1e\
+                echo >(reboot); wait\x1e\
+                echo $((reboot) )\x1e\
+                cat <<< reboot\x1e\
+                cat <<< $(reboot)\x1e\
+                $'\\x72eboot'\x1e\
+                $'\\x72\\145b\\U0000006fot'\x1e\
+                $'reboot\\0x'\x1e\
+                re$'\\U80000000'boot\x1e\
+                re$'\\UFFFFFFFF'boot\x1e\
+                coproc NAME { reboot; }; wait\x1e\
+                function f { reboot; }; f\x1e\
+                for ((i=0; i<1; i++)) do reboot; done\x1e\
+                if :; then for ((i=0; i<1; i++)) do reboot; done; fi\x1e\
+                ((re{boot,}) )\x1e\
+                sh -c X={';reboot',a}",
         ),
         (
             "zsh",
-            &[
-                "{reboot,}",
-                "{r..r}eboot",
-                "{env,reboot}",
-                r"re$'\U80000000'boot",
-                r"re$'\UFFFFFFFF'boot",
-                "coproc NAME { reboot; }; wait",
-                "((re{boot,}) )",
-                "sh -c X={';reboot',a}",
-            ],
+            "\
+                {reboot,}\x1e\
+                {r..r}eboot\x1e\
+                {env,reboot}\x1e\
+                re$'\\U80000000'boot\x1e\
+                re$'\\UFFFFFFFF'boot\x1e\
+                coproc NAME { reboot; }; wait\x1e\
+                ((re{boot,}) )\x1e\
+                sh -c X={';reboot',a}",
         ),
     ];
 
@@ -313,7 +306,7 @@ mod shell_differential {
         &'static str,
         &'static [&'static str],
         bool,
-        &'static [&'static [&'static str]],
+        &'static [&'static str],
     );
 
     const SHELLS: &[Shell] = &[
@@ -431,7 +424,7 @@ mod shell_differential {
         let stubs = dir.path().join("bin");
         let log = dir.path().join("ran.log");
         fs::create_dir(&stubs).unwrap();
-        let inputs = [SHARED, BASH_SH, FISH].concat();
+        let inputs: Vec<&str> = [SHARED, BASH_SH, FISH].into_iter().flat_map(|s| s.split('\x1e')).collect();
         let lines: Vec<String> = inputs
             .iter()
             .filter_map(|input| command_lines(input).ok())
@@ -446,7 +439,7 @@ mod shell_differential {
                 eprintln!("skipping {shell}: not installed");
                 continue;
             };
-            for &input in lists.concat().iter() {
+            for input in lists.iter().flat_map(|s| s.split('\x1e')) {
                 let unsafe_text = UNSAFE.iter().find(|text| input.contains(**text));
                 assert_eq!(unsafe_text, None, "{input:?} could run a real program");
                 fs::write(&log, "").unwrap();
@@ -454,7 +447,7 @@ mod shell_differential {
                 let ran = fs::read_to_string(&log).unwrap();
                 let lacks = LACKS
                     .iter()
-                    .any(|&(name, inputs)| name == shell && inputs.contains(&input));
+                    .any(|&(name, inputs)| name == shell && inputs.split('\x1e').any(|s| s == input));
                 let unexpected = ran.is_empty() != RUNS_NOTHING.contains(&input)
                     && !(lacks && ran.is_empty());
                 let failure = format!("{shell} ran {ran:?} for {input:?}, unexpectedly; stderr: {stderr}");
