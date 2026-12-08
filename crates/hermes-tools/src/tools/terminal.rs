@@ -170,6 +170,18 @@ impl TerminalHandler {
         self
     }
 
+    /// Bind an explicit centralised execution authority (V1-1B) to command approval.
+    pub fn with_authority(mut self, authority: hermes_core::authority::ExecutionAuthority) -> Self {
+        self.approval = self.approval.with_authority(authority);
+        self
+    }
+
+    /// Attach a fail-closed authority decision sink (V1-1B / C2C-3) to command approval.
+    pub fn with_decision_sink(mut self, sink: hermes_core::authority::SharedDecisionSink) -> Self {
+        self.approval = self.approval.with_decision_sink(sink);
+        self
+    }
+
     /// Use the caller's working directory when the tool call omits `workdir`.
     pub fn with_session_workdir(mut self, workdir: String) -> Self {
         self.session_workdir = Some(workdir);

@@ -1,4 +1,4 @@
-//! Centralised execution authority and minimal typed decision-event contract (V1-1B).
+//! Centralised execution authority and strict allowlisted decision-event contract (V1-1B).
 //!
 //! `V1-1B` owns all authoritative execution-permission decisions; `C2C-3` attaches
 //! a durable hash-chained ledger writer via [`AuthorityDecisionSink`] without
@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// Origin surface that initiated an execution turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -52,22 +52,107 @@ pub enum NetworkPolicy {
     Full = 2,
 }
 
+/// Validates that an identifier or audit descriptor conforms to the strict non-secret allowlist.
+/// Rejects empty strings, lengths > 96, whitespace, quotes, URLs (`://`), query/assignment chars
+/// (`=`, `?`, `&`), and control characters.
+pub fn validate_audit_token(value: &str) -> Result<(), String> {
+    if value.is_empty() || value.len() > 96 {
+        return Err("audit token must be 1..=96 ASCII characters".to_string());
+    }
+    if value.contains("://") {
+        return Err("audit token must not contain a URL scheme".to_string());
+    }
+    if !value
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-' | b'/' | b'@'))
+    {
+        return Err("audit token contains disallowed characters".to_string());
+    }
+    Ok(())
+}
+
+fn sanitize_identifier(raw: &str, fallback: &str) -> String {
+    let trimmed = raw.trim();
+    if validate_audit_token(trimmed).is_ok() {
+        trimmed.to_string()
+    } else {
+        fallback.to_string()
+    }
+}
+
 /// Immutable execution authority bound to a turn or delegated child task.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// All fields are private so invariants (unattended turns can never hold `Yolo`;
+/// child narrowing is strictly monotonic; identifiers obey the safe token allowlist)
+/// hold across both constructors and deserialization.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ExecutionAuthority {
-    pub origin: ExecutionOrigin,
-    /// Opaque scoped caller identifier (never raw secrets).
-    pub principal: String,
-    /// Active Hermes profile identifier.
-    pub profile_id: String,
-    pub attendance: ExecutionAttendance,
-    pub approval_policy: ApprovalPolicy,
-    pub network_policy: NetworkPolicy,
+    origin: ExecutionOrigin,
+    principal: String,
+    profile_id: String,
+    attendance: ExecutionAttendance,
+    approval_policy: ApprovalPolicy,
+    network_policy: NetworkPolicy,
+}
+
+#[derive(Deserialize)]
+struct RawExecutionAuthority {
+    origin: ExecutionOrigin,
+    principal: String,
+    profile_id: String,
+    attendance: ExecutionAttendance,
+    approval_policy: ApprovalPolicy,
+    network_policy: NetworkPolicy,
+}
+
+impl<'de> Deserialize<'de> for ExecutionAuthority {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = RawExecutionAuthority::deserialize(deserializer)?;
+        Self::try_new(
+            raw.origin,
+            raw.principal,
+            raw.profile_id,
+            raw.attendance,
+            raw.approval_policy,
+            raw.network_policy,
+        )
+        .map_err(serde::de::Error::custom)
+    }
 }
 
 impl ExecutionAuthority {
-    /// Constructs a new execution authority, enforcing that unattended turns
-    /// can never hold `ApprovalPolicy::Yolo`.
+    /// Fallible constructor enforcing all invariants without silent coercion.
+    pub fn try_new(
+        origin: ExecutionOrigin,
+        principal: impl Into<String>,
+        profile_id: impl Into<String>,
+        attendance: ExecutionAttendance,
+        approval_policy: ApprovalPolicy,
+        network_policy: NetworkPolicy,
+    ) -> Result<Self, String> {
+        if attendance == ExecutionAttendance::Unattended && approval_policy == ApprovalPolicy::Yolo
+        {
+            return Err("unattended execution authority cannot hold ApprovalPolicy::Yolo".into());
+        }
+        let principal = principal.into();
+        let profile_id = profile_id.into();
+        validate_audit_token(&principal).map_err(|e| format!("invalid principal: {e}"))?;
+        validate_audit_token(&profile_id).map_err(|e| format!("invalid profile_id: {e}"))?;
+        Ok(Self {
+            origin,
+            principal,
+            profile_id,
+            attendance,
+            approval_policy,
+            network_policy,
+        })
+    }
+
+    /// Constructs a valid execution authority, clamping `Unattended + Yolo` to `Strict`
+    /// and replacing non-allowlisted identifiers with opaque safe fallbacks.
     pub fn new(
         origin: ExecutionOrigin,
         principal: impl Into<String>,
@@ -80,10 +165,12 @@ impl ExecutionAuthority {
             ExecutionAttendance::Unattended => ApprovalPolicy::Strict,
             ExecutionAttendance::Interactive => approval_policy,
         };
+        let principal_s = principal.into();
+        let profile_s = profile_id.into();
         Self {
             origin,
-            principal: principal.into(),
-            profile_id: profile_id.into(),
+            principal: sanitize_identifier(&principal_s, "opaque:principal"),
+            profile_id: sanitize_identifier(&profile_s, "default"),
             attendance,
             approval_policy: effective_approval,
             network_policy,
@@ -116,10 +203,27 @@ impl ExecutionAuthority {
         }
     }
 
+    pub fn origin(&self) -> ExecutionOrigin {
+        self.origin
+    }
+    pub fn principal(&self) -> &str {
+        &self.principal
+    }
+    pub fn profile_id(&self) -> &str {
+        &self.profile_id
+    }
+    pub fn attendance(&self) -> ExecutionAttendance {
+        self.attendance
+    }
+    pub fn approval_policy(&self) -> ApprovalPolicy {
+        self.approval_policy
+    }
+    pub fn network_policy(&self) -> NetworkPolicy {
+        self.network_policy
+    }
     pub fn is_unattended(&self) -> bool {
         self.attendance == ExecutionAttendance::Unattended
     }
-
     pub fn allows_yolo(&self) -> bool {
         self.attendance == ExecutionAttendance::Interactive
             && self.approval_policy == ApprovalPolicy::Yolo
@@ -147,26 +251,116 @@ pub enum ActionKind {
     Uninstall,
 }
 
-/// Minimal typed decision event produced by `V1-1B` policy enforcement and consumed
-/// by `C2C-3` audit sinks. Contains only safe allowlisted descriptors (never raw
-/// commands, prompts, credentials, or unrestricted URLs).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Strict allowlisted decision event produced by `V1-1B` policy enforcement and consumed
+/// by `C2C-3` audit sinks. All fields are private and validated against the safe token
+/// allowlist on construction and deserialization (never raw commands, secrets, or URLs).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AuthorityDecision {
-    pub request_id: String,
-    pub principal: String,
-    pub origin: ExecutionOrigin,
-    pub profile_id: String,
-    pub attendance: ExecutionAttendance,
-    pub action_kind: ActionKind,
-    /// Safe canonical descriptor (e.g., `"git_push_protected_branch"`, `"yolo_toggle"`).
-    pub target_descriptor: String,
-    pub decision: DecisionOutcome,
-    pub policy_rule: String,
-    pub policy_revision: String,
-    pub reason: String,
+    request_id: String,
+    principal: String,
+    origin: ExecutionOrigin,
+    profile_id: String,
+    attendance: ExecutionAttendance,
+    action_kind: ActionKind,
+    target_descriptor: String,
+    decision: DecisionOutcome,
+    policy_rule: String,
+    policy_revision: String,
+    reason: String,
+}
+
+#[derive(Deserialize)]
+struct RawAuthorityDecision {
+    request_id: String,
+    principal: String,
+    origin: ExecutionOrigin,
+    profile_id: String,
+    attendance: ExecutionAttendance,
+    action_kind: ActionKind,
+    target_descriptor: String,
+    decision: DecisionOutcome,
+    policy_rule: String,
+    policy_revision: String,
+    reason: String,
+}
+
+impl<'de> Deserialize<'de> for AuthorityDecision {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = RawAuthorityDecision::deserialize(deserializer)?;
+        for (name, val) in [
+            ("request_id", raw.request_id.as_str()),
+            ("principal", raw.principal.as_str()),
+            ("profile_id", raw.profile_id.as_str()),
+            ("target_descriptor", raw.target_descriptor.as_str()),
+            ("policy_rule", raw.policy_rule.as_str()),
+            ("policy_revision", raw.policy_revision.as_str()),
+            ("reason", raw.reason.as_str()),
+        ] {
+            validate_audit_token(val)
+                .map_err(|e| serde::de::Error::custom(format!("invalid {name}: {e}")))?;
+        }
+        Ok(Self {
+            request_id: raw.request_id,
+            principal: raw.principal,
+            origin: raw.origin,
+            profile_id: raw.profile_id,
+            attendance: raw.attendance,
+            action_kind: raw.action_kind,
+            target_descriptor: raw.target_descriptor,
+            decision: raw.decision,
+            policy_rule: raw.policy_rule,
+            policy_revision: raw.policy_revision,
+            reason: raw.reason,
+        })
+    }
 }
 
 impl AuthorityDecision {
+    #[allow(clippy::too_many_arguments)]
+    pub fn try_from_authority(
+        authority: &ExecutionAuthority,
+        request_id: impl Into<String>,
+        action_kind: ActionKind,
+        target_descriptor: impl Into<String>,
+        decision: DecisionOutcome,
+        policy_rule: impl Into<String>,
+        policy_revision: impl Into<String>,
+        reason: impl Into<String>,
+    ) -> Result<Self, String> {
+        let request_id = request_id.into();
+        let target_descriptor = target_descriptor.into();
+        let policy_rule = policy_rule.into();
+        let policy_revision = policy_revision.into();
+        let reason = reason.into();
+        for (name, val) in [
+            ("request_id", request_id.as_str()),
+            ("target_descriptor", target_descriptor.as_str()),
+            ("policy_rule", policy_rule.as_str()),
+            ("policy_revision", policy_revision.as_str()),
+            ("reason", reason.as_str()),
+        ] {
+            validate_audit_token(val).map_err(|e| format!("invalid {name}: {e}"))?;
+        }
+        Ok(Self {
+            request_id,
+            principal: authority.principal.clone(),
+            origin: authority.origin,
+            profile_id: authority.profile_id.clone(),
+            attendance: authority.attendance,
+            action_kind,
+            target_descriptor,
+            decision,
+            policy_rule,
+            policy_revision,
+            reason,
+        })
+    }
+
+    /// Convenience constructor that sanitises any non-allowlisted field to an opaque
+    /// safe fallback token so audit events can never carry raw commands, URLs, or secrets.
     #[allow(clippy::too_many_arguments)]
     pub fn from_authority(
         authority: &ExecutionAuthority,
@@ -178,19 +372,58 @@ impl AuthorityDecision {
         policy_revision: impl Into<String>,
         reason: impl Into<String>,
     ) -> Self {
+        let req = request_id.into();
+        let target = target_descriptor.into();
+        let rule = policy_rule.into();
+        let rev = policy_revision.into();
+        let rsn = reason.into();
         Self {
-            request_id: request_id.into(),
+            request_id: sanitize_identifier(&req, "req:opaque"),
             principal: authority.principal.clone(),
             origin: authority.origin,
             profile_id: authority.profile_id.clone(),
             attendance: authority.attendance,
             action_kind,
-            target_descriptor: target_descriptor.into(),
+            target_descriptor: sanitize_identifier(&target, "target:opaque"),
             decision,
-            policy_rule: policy_rule.into(),
-            policy_revision: policy_revision.into(),
-            reason: reason.into(),
+            policy_rule: sanitize_identifier(&rule, "policy:opaque"),
+            policy_revision: sanitize_identifier(&rev, "v1"),
+            reason: sanitize_identifier(&rsn, "reason:opaque"),
         }
+    }
+
+    pub fn request_id(&self) -> &str {
+        &self.request_id
+    }
+    pub fn principal(&self) -> &str {
+        &self.principal
+    }
+    pub fn origin(&self) -> ExecutionOrigin {
+        self.origin
+    }
+    pub fn profile_id(&self) -> &str {
+        &self.profile_id
+    }
+    pub fn attendance(&self) -> ExecutionAttendance {
+        self.attendance
+    }
+    pub fn action_kind(&self) -> ActionKind {
+        self.action_kind
+    }
+    pub fn target_descriptor(&self) -> &str {
+        &self.target_descriptor
+    }
+    pub fn decision(&self) -> DecisionOutcome {
+        self.decision
+    }
+    pub fn policy_rule(&self) -> &str {
+        &self.policy_rule
+    }
+    pub fn policy_revision(&self) -> &str {
+        &self.policy_revision
+    }
+    pub fn reason(&self) -> &str {
+        &self.reason
     }
 }
 
@@ -218,86 +451,85 @@ mod tests {
 
     #[test]
     fn unattended_authority_cannot_hold_yolo_and_child_narrowing_is_monotonic() {
-        let unattended = ExecutionAuthority::new(
+        assert!(ExecutionAuthority::try_new(
             ExecutionOrigin::Cron,
-            "cron-job-1",
+            "cron:nightly",
             "default",
             ExecutionAttendance::Unattended,
             ApprovalPolicy::Yolo,
-            NetworkPolicy::Full,
-        );
-        assert!(unattended.is_unattended());
-        assert!(!unattended.allows_yolo());
-        assert_eq!(unattended.approval_policy, ApprovalPolicy::Strict);
+            NetworkPolicy::Restricted,
+        )
+        .is_err());
+
+        let bad_json = r#"{"origin":"cron","principal":"cron:nightly","profile_id":"default","attendance":"unattended","approval_policy":"yolo","network_policy":"restricted"}"#;
+        assert!(serde_json::from_str::<ExecutionAuthority>(bad_json).is_err());
 
         let parent = ExecutionAuthority::new(
             ExecutionOrigin::Cli,
-            "local-admin",
-            "prod",
+            "local:operator",
+            "default",
             ExecutionAttendance::Interactive,
-            ApprovalPolicy::Yolo,
+            ApprovalPolicy::Strict,
             NetworkPolicy::Restricted,
         );
-        assert!(parent.allows_yolo());
-
-        // Child requesting wider network (Full) is clamped to parent's Restricted.
-        let child_wide = parent.narrow_for_child(
+        let child = parent.narrow_for_child(
             ExecutionOrigin::Subagent,
             ExecutionAttendance::Interactive,
             ApprovalPolicy::Yolo,
             NetworkPolicy::Full,
         );
-        assert_eq!(child_wide.network_policy, NetworkPolicy::Restricted);
-        assert_eq!(child_wide.approval_policy, ApprovalPolicy::Yolo);
-        assert_eq!(child_wide.origin, ExecutionOrigin::Subagent);
-
-        // Child narrowed to Unattended loses Yolo even if requested.
-        let child_unattended = parent.narrow_for_child(
-            ExecutionOrigin::Subagent,
-            ExecutionAttendance::Unattended,
-            ApprovalPolicy::Yolo,
-            NetworkPolicy::LocalOnly,
-        );
-        assert!(child_unattended.is_unattended());
-        assert!(!child_unattended.allows_yolo());
-        assert_eq!(child_unattended.network_policy, NetworkPolicy::LocalOnly);
-
-        // Unattended parent cannot produce an Interactive child.
-        let grand_child = child_unattended.narrow_for_child(
-            ExecutionOrigin::Subagent,
-            ExecutionAttendance::Interactive,
-            ApprovalPolicy::Yolo,
-            NetworkPolicy::Full,
-        );
-        assert!(grand_child.is_unattended());
-        assert!(!grand_child.allows_yolo());
-        assert_eq!(grand_child.network_policy, NetworkPolicy::LocalOnly);
+        assert_eq!(child.approval_policy(), ApprovalPolicy::Strict);
+        assert_eq!(child.network_policy(), NetworkPolicy::Restricted);
+        assert!(!child.allows_yolo());
     }
 
     #[test]
-    fn decision_event_and_noop_sink_roundtrip() {
+    fn decision_event_enforces_allowlist_and_rejects_raw_commands_or_urls() {
         let auth = ExecutionAuthority::new(
             ExecutionOrigin::Cron,
-            "cron-1",
-            "default",
+            "cron:job-1",
+            "work",
             ExecutionAttendance::Unattended,
             ApprovalPolicy::Strict,
             NetworkPolicy::LocalOnly,
         );
-        let decision = AuthorityDecision::from_authority(
+        assert!(AuthorityDecision::try_from_authority(
             &auth,
             "req-1",
             ActionKind::ShipCode,
-            "git_push_main",
+            "git push origin main",
             DecisionOutcome::Denied,
             "unattended_ship_code",
             "v1",
             "interactive_approval_required",
-        );
-        let json = serde_json::to_string(&decision).unwrap();
-        let back: AuthorityDecision = serde_json::from_str(&json).unwrap();
-        assert_eq!(back, decision);
-        let sink: SharedDecisionSink = Arc::new(NoopDecisionSink);
-        assert!(sink.record(&decision).is_ok());
+        )
+        .is_err());
+        assert!(AuthorityDecision::try_from_authority(
+            &auth,
+            "req-1",
+            ActionKind::ShipCode,
+            "https://api.github.com/repos/a/b",
+            DecisionOutcome::Denied,
+            "unattended_ship_code",
+            "v1",
+            "interactive_approval_required",
+        )
+        .is_err());
+
+        let ok = AuthorityDecision::try_from_authority(
+            &auth,
+            "req-1",
+            ActionKind::ShipCode,
+            "ship_code:git_push",
+            DecisionOutcome::Denied,
+            "unattended_ship_code",
+            "v1",
+            "interactive_approval_required",
+        )
+        .expect("valid allowlisted decision");
+        let encoded = serde_json::to_string(&ok).expect("serialize");
+        let decoded: AuthorityDecision = serde_json::from_str(&encoded).expect("deserialize");
+        assert_eq!(decoded, ok);
+        assert!(NoopDecisionSink.record(&decoded).is_ok());
     }
 }

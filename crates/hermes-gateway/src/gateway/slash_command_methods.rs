@@ -187,12 +187,8 @@ impl Gateway {
         // Decided once, so the checks guard the state actually written even if another /yolo
         // turns the bypass off in between.
         let enable = !hermes_tools::approval::is_session_yolo_enabled(session_key);
+        let attendance = Self::gateway_turn_attendance(incoming);
         let is_private = Self::yolo_session_is_private(incoming);
-        let attendance = if is_private {
-            ExecutionAttendance::Interactive
-        } else {
-            ExecutionAttendance::Unattended
-        };
         let authority = ExecutionAuthority::new(
             ExecutionOrigin::Gateway,
             format!("{}:{}", incoming.platform, incoming.user_id),
@@ -207,6 +203,20 @@ impl Gateway {
         );
         let request_id = format!("yolo:{session_key}");
 
+        if enable && attendance == ExecutionAttendance::Unattended {
+            let decision = AuthorityDecision::from_authority(
+                &authority,
+                &request_id,
+                ActionKind::YoloToggle,
+                "yolo_enable",
+                DecisionOutcome::Denied,
+                "v1_1b:yolo_unattended_refused",
+                "v1",
+                "unattended_origin_cannot_enable_yolo",
+            );
+            let _ = self.record_authority_decision(&decision).await;
+            return "🚫 /yolo can't be turned on in an unattended session.";
+        }
         if enable && !self.is_gateway_admin(incoming).await {
             let decision = AuthorityDecision::from_authority(
                 &authority,
@@ -214,9 +224,9 @@ impl Gateway {
                 ActionKind::YoloToggle,
                 "yolo_enable",
                 DecisionOutcome::Denied,
-                "v1_1b.yolo_admin_required",
+                "v1_1b:yolo_admin_required",
                 "v1",
-                "turning /yolo on requires gateway admin privileges",
+                "admin_privileges_required",
             );
             let _ = self.record_authority_decision(&decision).await;
             return "🚫 Turning /yolo on requires admin privileges.";
@@ -228,9 +238,9 @@ impl Gateway {
                 ActionKind::YoloToggle,
                 "yolo_enable",
                 DecisionOutcome::Denied,
-                "v1_1b.yolo_private_dm_required",
+                "v1_1b:yolo_private_dm_required",
                 "v1",
-                "shared or unattended chats cannot enable /yolo",
+                "shared_chat_cannot_enable_yolo",
             );
             let _ = self.record_authority_decision(&decision).await;
             return "🚫 /yolo can't be turned on in a shared chat: others would inherit auto-approval. Use a direct message.";
@@ -242,9 +252,9 @@ impl Gateway {
                 ActionKind::YoloToggle,
                 "yolo_enable",
                 DecisionOutcome::Approved,
-                "v1_1b.yolo_admin_private_dm",
+                "v1_1b:yolo_admin_private_dm",
                 "v1",
-                "gateway admin enabled /yolo in verified private DM",
+                "admin_enabled_yolo_in_private_dm",
             );
             if self.record_authority_decision(&decision).await.is_err() {
                 return "🚫 /yolo cannot be turned on whilst the authority audit sink is unavailable.";
@@ -256,9 +266,9 @@ impl Gateway {
                 ActionKind::YoloToggle,
                 "yolo_disable",
                 DecisionOutcome::Approved,
-                "v1_1b.yolo_disable_always_allowed",
+                "v1_1b:yolo_disable_always_allowed",
                 "v1",
-                "session /yolo bypass disabled",
+                "session_yolo_disabled",
             );
             let _ = self.record_authority_decision(&decision).await;
         }
@@ -290,6 +300,21 @@ impl Gateway {
                 .is_some_and(|policy| {
                     PlatformAccessPolicy::user_matches_any(&incoming.user_id, &policy.admin_users)
                 })
+    }
+
+    /// Independently classifies whether the incoming gateway message originates from an
+    /// interactive human session or an unattended/automated transport.
+    fn gateway_turn_attendance(
+        incoming: &IncomingMessage,
+    ) -> hermes_core::authority::ExecutionAttendance {
+        use hermes_core::authority::ExecutionAttendance;
+        if incoming.user_id.trim().is_empty() {
+            return ExecutionAttendance::Unattended;
+        }
+        match incoming.platform.trim().to_ascii_lowercase().as_str() {
+            "webhook" | "cron" | "ntfy" | "api_server" => ExecutionAttendance::Unattended,
+            _ => ExecutionAttendance::Interactive,
+        }
     }
 
     /// Whether this chat's session belongs to its sender alone. Unknown means shared.
