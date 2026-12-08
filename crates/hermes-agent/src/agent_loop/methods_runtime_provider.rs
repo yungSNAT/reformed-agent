@@ -102,25 +102,36 @@ impl AgentLoop {
             .map(|(_, cfg)| cfg)
     }
 
+    #[cfg(test)]
     fn resolve_runtime_api_key(
         &self,
         provider: &str,
         api_key_env_override: Option<&str>,
         explicit_api_key: Option<&str>,
     ) -> Option<String> {
+        self.resolve_runtime_api_key_with_source(provider, api_key_env_override, explicit_api_key)
+            .map(|(key, _)| key)
+    }
+
+    fn resolve_runtime_api_key_with_source(
+        &self,
+        provider: &str,
+        api_key_env_override: Option<&str>,
+        explicit_api_key: Option<&str>,
+    ) -> Option<(String, bool)> {
         if provider == "copilot-acp" {
-            return Some("copilot-acp".to_string());
+            return Some(("copilot-acp".to_string(), false));
         }
         if matches!(
             provider,
             "bedrock" | "aws" | "aws-bedrock" | "amazon-bedrock" | "amazon"
         ) {
-            return Some(BEDROCK_AUTH_MARKER.to_string());
+            return Some((BEDROCK_AUTH_MARKER.to_string(), false));
         }
         // A key set on the route itself (a cheap model's `api_key_env`) comes
         // first; after that the route follows the primary builder's order.
         if let Some(key) = explicit_api_key.map(str::trim).filter(|s| !s.is_empty()) {
-            return Some(key.to_string());
+            return Some((key.to_string(), false));
         }
         if let Some(env_name) = api_key_env_override
             .map(str::trim)
@@ -128,13 +139,13 @@ impl AgentLoop {
         {
             if let Ok(v) = std::env::var(env_name) {
                 if !v.trim().is_empty() {
-                    return Some(v);
+                    return Some((v, false));
                 }
             }
         }
         let cfg = self.runtime_provider_config(provider);
         let canonical = crate::provider_profiles::normalize_runtime_provider_name(provider);
-        crate::provider_profiles::resolve_provider_api_key(
+        crate::provider_profiles::resolve_provider_api_key_with_source(
             &[provider, canonical.as_str()],
             cfg.and_then(|c| c.api_key.as_deref()),
             cfg.and_then(|c| c.api_key_env.as_deref()),
@@ -414,6 +425,7 @@ impl OAuthRefresher {
         provider: &dyn LlmProvider,
         sent: Option<&str>,
     ) -> Option<OAuthUnauthorizedAction> {
+        provider.credential_from_oauth_store().then_some(())?;
         let sent = sent.filter(|key| !key.trim().is_empty())?;
         let provider_key = AgentLoop::oauth_store_provider_key(provider_name)?;
         let store = self.lock_oauth_store().await?;
@@ -1084,11 +1096,14 @@ impl AgentLoop {
             ));
         }
         let base_url = self.resolve_runtime_base_url(provider, route_base_url);
-        let api_key =
-            match self.resolve_runtime_api_key(provider, api_key_env_override, explicit_api_key) {
-                Some(api_key) => api_key,
+        let (api_key, from_oauth_store) = match self.resolve_runtime_api_key_with_source(
+            provider,
+            api_key_env_override,
+            explicit_api_key,
+        ) {
+                Some(pair) => pair,
                 None if runtime_provider_allows_no_api_key(provider, base_url.as_deref()) => {
-                    "local-no-key".to_string()
+                    ("local-no-key".to_string(), false)
                 }
                 None => {
                     return Err(AgentError::Config(format!(
@@ -1125,6 +1140,7 @@ impl AgentLoop {
                     } else {
                         CodexProvider::new(&api_key).with_model(model_name)
                     }
+                    .with_oauth_store_credential(from_oauth_store)
                     .with_optional_request_timeout_seconds(request_timeout_seconds);
                     if let Some(ref url) = base_url {
                         p = p.with_base_url(url.clone());
@@ -1148,6 +1164,7 @@ impl AgentLoop {
             }
             "anthropic" => {
                 let mut p = AnthropicProvider::new(&api_key)
+                    .with_oauth_store_credential(from_oauth_store)
                     .with_model(model_name)
                     .with_optional_request_timeout_seconds(request_timeout_seconds);
                 if let Some(url) = base_url {

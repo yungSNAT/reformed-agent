@@ -375,6 +375,24 @@ pub fn resolve_provider_api_key(
     configured_api_key_env: Option<&str>,
     oauth_token: impl Fn(&str) -> Option<String>,
 ) -> Option<String> {
+    resolve_provider_api_key_with_source(
+        provider_names,
+        configured_api_key,
+        configured_api_key_env,
+        oauth_token,
+    )
+    .map(|(key, _)| key)
+}
+
+/// Same resolution order as [`resolve_provider_api_key`], also reporting
+/// whether the credential came from the OAuth token store (`true`) or from an
+/// explicit config/environment key (`false`).
+pub fn resolve_provider_api_key_with_source(
+    provider_names: &[&str],
+    configured_api_key: Option<&str>,
+    configured_api_key_env: Option<&str>,
+    oauth_token: impl Fn(&str) -> Option<String>,
+) -> Option<(String, bool)> {
     configured_api_key
         .and_then(resolve_api_key_literal_or_env_ref)
         .or_else(|| {
@@ -389,7 +407,13 @@ pub fn resolve_provider_api_key(
                 .iter()
                 .find_map(|name| provider_api_key_from_env(name))
         })
-        .or_else(|| provider_names.iter().find_map(|name| oauth_token(name)))
+        .map(|key| (key, false))
+        .or_else(|| {
+            provider_names
+                .iter()
+                .find_map(|name| oauth_token(name))
+                .map(|key| (key, true))
+        })
 }
 
 pub fn hermes_client_tag() -> String {

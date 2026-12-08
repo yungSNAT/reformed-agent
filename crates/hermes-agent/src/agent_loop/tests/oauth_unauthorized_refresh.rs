@@ -99,6 +99,10 @@
             Some(self.key.lock().expect("key lock").clone())
         }
 
+        fn credential_from_oauth_store(&self) -> bool {
+            true
+        }
+
         fn replace_credential(&self, credential: &str) -> bool {
             *self.key.lock().expect("key lock") = credential.to_string();
             true
@@ -364,6 +368,7 @@
             .await;
         let provider = Arc::new(
             crate::provider::AnthropicProvider::new("old-access")
+                .with_oauth_store_credential(true)
                 .with_model("claude-test")
                 .with_base_url(api.uri()),
         );
@@ -556,6 +561,110 @@
             stored_anthropic_token(&home),
             ("fresh-access".to_string(), "fresh-refresh".to_string())
         );
+    }
+
+    #[tokio::test]
+    async fn stream_adopted_store_token_that_still_gets_unauthorized_is_refreshed_once() {
+        use wiremock::matchers::{body_string_contains, method};
+        use wiremock::{Mock, ResponseTemplate};
+
+        let (home, server, cfg) = anthropic_oauth_fixture("old-access").await;
+        Mock::given(method("POST"))
+            .and(body_string_contains("refresh_token=other-refresh"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "fresh-access",
+                "refresh_token": "fresh-refresh",
+                "token_type": "Bearer",
+                "expires_in": 3600
+            })))
+            .mount(&server)
+            .await;
+        let provider = UnauthorizedUntilRefreshed::new("old-access", "fresh-access");
+        let agent = AgentLoop::new(cfg, Arc::new(ToolRegistry::new()), provider.clone());
+        assert_eq!(
+            agent.resolve_oauth_store_api_key("anthropic").as_deref(),
+            Some("old-access")
+        );
+        store_anthropic_token(&home, "revoked-access", "other-refresh", "2099-01-01T00:00:00Z");
+
+        let out = agent
+            .collect_stream_llm_response(
+                &user_context(),
+                &[],
+                None,
+                "anthropic:claude-test",
+                None,
+                &|_| {},
+            )
+            .await
+            .expect("streamed adopted token that 401s falls through to one refresh");
+
+        assert!(matches!(
+            out,
+            StreamCollectOutcome::Complete(resp) if resp.message.content.as_deref() == Some("ok")
+        ));
+        assert_eq!(provider.sent_keys(), ["old-access", "revoked-access", "fresh-access"]);
+        assert_eq!(token_requests(&server).await, 1);
+    }
+
+    #[tokio::test]
+    async fn explicit_credential_matching_historical_store_token_is_not_overwritten_on_401() {
+        let (home, server, cfg) = anthropic_oauth_fixture("old-access").await;
+        let seed_provider = UnauthorizedUntilRefreshed::new("unused", "unused");
+        let agent = AgentLoop::new(cfg, Arc::new(ToolRegistry::new()), seed_provider);
+        // Record `old-access` as a historical store token, then rotate the store.
+        assert_eq!(agent.resolve_oauth_store_api_key("anthropic").as_deref(), Some("old-access"));
+        store_anthropic_token(&home, "other-account-access", "other-refresh", "2099-01-01T00:00:00Z");
+
+        let explicit = agent
+            .build_runtime_provider(
+                "anthropic",
+                "claude-test",
+                Some("http://127.0.0.1:1"),
+                None,
+                Some("old-access"),
+                None,
+                None,
+            )
+            .expect("build provider with explicit key");
+        assert!(!explicit.credential_from_oauth_store());
+        assert!(!HangingProvider.credential_from_oauth_store());
+        assert!(CodexProvider::new("k").with_oauth_store_credential(true).credential_from_oauth_store());
+
+        let action = agent
+            .oauth_refresher()
+            .refresh_oauth_store_after_unauthorized("anthropic", explicit.as_ref(), Some("old-access"))
+            .await;
+
+        assert_eq!(action, OAuthUnauthorizedAction::None);
+        assert_eq!(explicit.active_credential().as_deref(), Some("old-access"));
+        assert_eq!(token_requests(&server).await, 0);
+    }
+
+    #[tokio::test]
+    async fn hard_linked_store_stops_refresh_before_token_exchange() {
+        let (home, server, cfg) = anthropic_oauth_fixture("old-access").await;
+        let store = home.path().join("auth").join("tokens.json");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o644))
+                .expect("expose store for hard-link guard");
+        }
+        std::fs::hard_link(&store, home.path().join("auth").join("tokens-alias.json"))
+            .expect("create hard link to token store");
+        let provider = UnauthorizedUntilRefreshed::new("old-access", "new-access");
+        let agent = AgentLoop::new(cfg, Arc::new(ToolRegistry::new()), provider.clone());
+
+        let err = agent
+            .call_llm_with_retry(&user_context(), &[], None, None)
+            .await
+            .expect_err("hard-linked store refuses refresh before spending refresh token");
+
+        assert!(err.to_string().contains("401"), "{err}");
+        assert_eq!(provider.sent_keys(), ["old-access"]);
+        assert_eq!(token_requests(&server).await, 0);
+        assert_eq!(stored_anthropic_token(&home).0, "old-access");
     }
 
     #[test]

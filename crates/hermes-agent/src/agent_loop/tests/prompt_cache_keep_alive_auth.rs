@@ -79,6 +79,10 @@
             Some(self.key.lock().expect("key lock").clone())
         }
 
+        fn credential_from_oauth_store(&self) -> bool {
+            true
+        }
+
         fn replace_credential(&self, credential: &str) -> bool {
             *self.key.lock().expect("key lock") = credential.to_string();
             true
@@ -193,6 +197,43 @@
         assert_eq!(stop, KeepAliveStop::PingsSpent);
         assert_eq!(provider.sent_keys(), ["old-access", "other-access"]);
         assert_eq!(token_requests(&server).await, 0);
+    }
+
+    #[tokio::test]
+    async fn a_keep_alive_refreshes_once_when_an_adopted_store_token_still_401s() {
+        use crate::context::cache_keep_alive::{warm, KeepAliveStop};
+        use wiremock::matchers::{body_string_contains, method};
+        use wiremock::{Mock, ResponseTemplate};
+
+        let (home, server, cfg) = anthropic_oauth_fixture("old-access").await;
+        Mock::given(method("POST"))
+            .and(body_string_contains("refresh_token=other-refresh"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "fresh-access",
+                "refresh_token": "fresh-refresh",
+                "token_type": "Bearer",
+                "expires_in": 3600
+            })))
+            .mount(&server)
+            .await;
+        let provider = KeyedCacheProvider::new("old-access", "fresh-access");
+        let request = keep_alive_request(provider.clone(), cfg);
+        request.oauth.refresh_oauth_store_tokens_if_needed().await;
+        store_anthropic_token(&home, "revoked-access", "other-refresh", "2099-01-01T00:00:00Z");
+
+        let stop = warm(
+            "ka-auth-adopt-then-refresh",
+            request,
+            &quick_plan(1, Duration::from_secs(60)),
+        )
+        .await;
+
+        assert_eq!(stop, KeepAliveStop::PingsSpent);
+        assert_eq!(
+            provider.sent_keys(),
+            ["old-access", "revoked-access", "fresh-access"]
+        );
+        assert_eq!(token_requests(&server).await, 1);
     }
 
     #[tokio::test]

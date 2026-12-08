@@ -207,6 +207,7 @@ pub fn probe_auth_store_write(path: &Path) -> Result<(), AgentError> {
         AgentError::Io(format!("cannot stage a write for {}: {e}", path.display()))
     };
     let target = hermes_config::resolve_credential_link_target(path).map_err(refused)?;
+    hermes_config::check_owner_only_hard_links(path, &target).map_err(refused)?;
     let Some(dir) = probe_target_dir(&target) else {
         return Ok(());
     };
@@ -867,6 +868,26 @@ mod tests {
         assert_eq!(probe_target_dir(Path::new("")), None);
         probe_auth_store_write(Path::new("probe-bare-relative-tokens.json")).unwrap();
         probe_auth_store_write(Path::new("")).unwrap();
+    }
+
+    #[test]
+    fn probe_auth_store_write_refuses_an_exposed_hard_linked_store() {
+        let tmp = tempdir().unwrap();
+        let store = tmp.path().join("tokens.json");
+        let alias = tmp.path().join("tokens-alias.json");
+        std::fs::write(&store, "{}").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        std::fs::hard_link(&store, &alias).unwrap();
+
+        let err = probe_auth_store_write(&store).unwrap_err();
+        assert!(
+            matches!(&err, AgentError::Io(message) if message.contains("2 hard links")),
+            "{err:?}"
+        );
     }
 
     #[test]

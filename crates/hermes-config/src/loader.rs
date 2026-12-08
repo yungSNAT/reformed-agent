@@ -137,6 +137,34 @@ pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), ConfigError> 
 /// with its old access, under the others. On Unix a file already `0o600` is
 /// rewritten all the same, as its other names show nothing to anyone else and
 /// another account can hard-link a file it cannot read.
+/// Refuses to overwrite an existing regular file that has another hard link
+/// (and on Unix is accessible beyond its owner), matching
+/// `atomic_write_owner_only`'s hard-link guard.
+pub fn check_owner_only_hard_links(path: &Path, target: &Path) -> std::io::Result<()> {
+    // Another account can hard-link a Unix file it cannot read, and a
+    // file already 0600 shows nothing under its other names.
+    #[cfg(unix)]
+    let exposed = |meta: &std::fs::Metadata| {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o077 != 0
+    };
+    #[cfg(not(unix))]
+    let exposed = |_: &std::fs::Metadata| true;
+    if let Some(links) = crate::file_identity(target)
+        .map(|id| id.links)
+        // A folder's link count counts its subfolders, not other names for it.
+        .filter(|&n| {
+            n > 1 && std::fs::metadata(target).is_ok_and(|meta| meta.is_file() && exposed(&meta))
+        })
+    {
+        return Err(std::io::Error::other(format!(
+            "{} has {links} hard links, so the others would keep the old content and access; not writing it",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
 pub fn atomic_write_owner_only(path: &Path, bytes: &[u8]) -> Result<(), ConfigError> {
     atomic_write_bytes_with_mode(path, bytes, AtomicWriteMode::OwnerOnly, None)
 }
@@ -357,28 +385,8 @@ fn atomic_write_bytes_with_mode(
     };
     let target = target_buf.as_path();
     if matches!(mode, AtomicWriteMode::OwnerOnly) {
-        // Another account can hard-link a Unix file it cannot read, and a
-        // file already 0600 shows nothing under its other names.
-        #[cfg(unix)]
-        let exposed = |meta: &std::fs::Metadata| {
-            use std::os::unix::fs::PermissionsExt;
-            meta.permissions().mode() & 0o077 != 0
-        };
-        #[cfg(not(unix))]
-        let exposed = |_: &std::fs::Metadata| true;
-        if let Some(links) = crate::file_identity(target)
-            .map(|id| id.links)
-            // A folder's link count counts its subfolders, not other names for it.
-            .filter(|&n| {
-                n > 1
-                    && std::fs::metadata(target).is_ok_and(|meta| meta.is_file() && exposed(&meta))
-            })
-        {
-            return Err(ConfigError::ParseError(format!(
-                "{} has {links} hard links, so the others would keep the old content and access; not writing it",
-                path.display()
-            )));
-        }
+        check_owner_only_hard_links(path, target)
+            .map_err(|e| ConfigError::ParseError(e.to_string()))?;
     }
     let parent = target_parent(target);
     if !matches!(mode, AtomicWriteMode::NoFollowExisting(_)) {
