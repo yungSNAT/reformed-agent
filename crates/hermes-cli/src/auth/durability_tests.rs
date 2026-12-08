@@ -707,10 +707,21 @@ async fn aborting_nous_refresh_during_save_keeps_refresh_lock_until_save_finishe
     save_nous_auth_state(&nous_state(server.uri())).unwrap();
     let held = lock_auth_store(&path).unwrap();
 
+    struct ClearEntered;
+    impl Drop for ClearEntered {
+        fn drop(&mut self) {
+            let guard = BLOCKING_SAVE_ENTERED.lock();
+            *guard.unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+
     let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
     *BLOCKING_SAVE_ENTERED.lock().unwrap() = Some(entered_tx);
+    let _clear_entered = ClearEntered;
     let refresh = tokio::spawn(resolve_nous_runtime_credentials(false, true, 0, 0));
-    entered_rx.await.unwrap();
+    let entered = tokio::time::timeout(Duration::from_secs(5), entered_rx).await;
+    let entered = entered.is_ok_and(|r| r.is_ok());
+    assert!(entered, "blocking save did not enter");
     refresh.abort();
     let _ = refresh.await;
 
