@@ -1119,7 +1119,7 @@ fn remove_no_follow_removes_only_the_file_read() {
     std::fs::write(&path, "before").unwrap();
     let names = || std::fs::read_dir(dir.path()).unwrap().count();
 
-    // A file swapped in after the read is put back, not removed.
+    // A file swapped in after the read is rejected before rename, not removed.
     let read = read_regular_file_no_follow(&path).unwrap();
     std::fs::write(dir.path().join("swap"), "swapped").unwrap();
     std::fs::rename(dir.path().join("swap"), &path).unwrap();
@@ -1129,11 +1129,33 @@ fn remove_no_follow_removes_only_the_file_read() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "swapped");
     assert_eq!(names(), 1);
 
-    // One that cannot be linked back, as a folder, stays under its private name.
+    // A folder swapped in before the call is also rejected without moving it aside.
     let read = read_regular_file_no_follow(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
     std::fs::create_dir(&path).unwrap();
     let err = remove_file_no_follow(&path, read).unwrap_err().to_string();
+    assert!(err.contains("changed concurrently"), "{err}");
+    assert!(!err.contains("it is now at"), "{err}");
+    assert!(path.is_dir());
+    assert_eq!(names(), 1);
+    std::fs::remove_dir(&path).unwrap();
+
+    // A folder swapped in between the pre-check and rename cannot be linked back,
+    // so it stays under its private name and the error reports that location.
+    std::fs::write(&path, "raced").unwrap();
+    let read = read_regular_file_no_follow(&path).unwrap();
+    let err = remove_file_no_follow_with(
+        &path,
+        read,
+        |from, to| {
+            std::fs::remove_file(from)?;
+            std::fs::create_dir(from)?;
+            std::fs::rename(from, to)
+        },
+        |p| std::fs::remove_file(p),
+    )
+    .unwrap_err()
+    .to_string();
     assert!(err.contains("it is now at"), "{err}");
     let aside = std::fs::read_dir(dir.path())
         .unwrap()
@@ -1142,8 +1164,51 @@ fn remove_no_follow_removes_only_the_file_read() {
         .unwrap();
     assert!(aside.file_type().unwrap().is_dir());
     assert!(err.contains(aside.path().to_str().unwrap()), "{err}");
-    std::fs::rename(aside.path(), &path).unwrap();
-    std::fs::remove_dir(&path).unwrap();
+    std::fs::remove_dir(aside.path()).unwrap();
+
+    // If removing the staged file fails, restore it when `path` is free, or report
+    // its staged location when `path` is already occupied.
+    std::fs::write(&path, "keep-me").unwrap();
+    let read = read_regular_file_no_follow(&path).unwrap();
+    let err = remove_file_no_follow_with(
+        &path,
+        read,
+        |from, to| std::fs::rename(from, to),
+        |_| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "simulated remove failure",
+            ))
+        },
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("simulated remove failure"), "{err}");
+    assert!(!err.contains("it is now at"), "{err}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "keep-me");
+    assert_eq!(names(), 1);
+
+    let read = read_regular_file_no_follow(&path).unwrap();
+    let err = remove_file_no_follow_with(
+        &path,
+        read,
+        |from, to| std::fs::rename(from, to),
+        |_| {
+            std::fs::write(&path, "new-occupant").unwrap();
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "simulated remove failure",
+            ))
+        },
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("it is now at"), "{err}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "new-occupant");
+    assert_eq!(names(), 2);
+    for entry in std::fs::read_dir(dir.path()).unwrap() {
+        std::fs::remove_file(entry.unwrap().path()).unwrap();
+    }
 
     std::fs::write(&path, "read").unwrap();
     let read = read_regular_file_no_follow(&path).unwrap();

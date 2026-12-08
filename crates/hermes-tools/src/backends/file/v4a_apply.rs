@@ -95,6 +95,11 @@ fn guard(operations: &mut [PatchOperation]) -> Result<(), ToolError> {
 /// paths come from patch content, so `..` is refused outright, in either
 /// separator and after a Windows drive (`C:..\x`).
 fn guarded_path(path: &str, content: &str) -> Result<String, ToolError> {
+    if path.ends_with('/') || path.ends_with('\\') {
+        return Err(ToolError::InvalidParams(format!(
+            "V4A patch header names a directory, not a file: '{path}'"
+        )));
+    }
     let parts = PathBuf::from(path.replace('\\', "/"));
     if parts.components().any(|part| part == Component::ParentDir) {
         return Err(ToolError::InvalidParams(format!(
@@ -179,11 +184,34 @@ fn apply_planned(
     operations: &[PatchOperation],
     written: &mut Vec<String>,
 ) -> Result<String, ToolError> {
+    apply_planned_with_commit(operations, written, commit)
+}
+
+fn apply_planned_with_commit(
+    operations: &[PatchOperation],
+    written: &mut Vec<String>,
+    mut commit_file: impl FnMut(Planned) -> Result<(), String>,
+) -> Result<String, ToolError> {
     let mut files = BTreeMap::new();
     let mut errors: Vec<String> = operations
         .iter()
         .filter_map(|op| plan(op, &mut files).err())
         .collect();
+    for (key, planned) in &files {
+        if planned.content.is_none() {
+            continue;
+        }
+        if let Some(ancestor) = key.ancestors().skip(1).find_map(|anc| {
+            files
+                .get(anc)
+                .filter(|other| other.content.is_some() || other.read.is_some())
+        }) {
+            errors.push(format!(
+                "{}: path collides with file '{}'",
+                planned.path, ancestor.path
+            ));
+        }
+    }
     // As the replace mode does, judge whole files, so a secret completed
     // across a hunk's edge is caught; and each file apart, so a secret dropped
     // from one cannot hide one written into another.
@@ -214,15 +242,18 @@ fn apply_planned(
         )));
     }
 
-    // Writes go before deletes, so a failure part-way leaves a moved file in
-    // both places rather than in neither.
+    // Creations go before overwrites, and both before deletes, so a failure
+    // part-way leaves moved file content at its destination before the source
+    // is overwritten or removed.
     let (writes, deletes): (Vec<_>, Vec<_>) = files
         .into_values()
         .filter(|file| file.read.as_ref().map(|read| &read.content) != file.content.as_ref())
         .partition(|file| file.content.is_some());
-    for file in writes.into_iter().chain(deletes) {
+    let (creates, overwrites): (Vec<_>, Vec<_>) =
+        writes.into_iter().partition(|file| file.read.is_none());
+    for file in creates.into_iter().chain(overwrites).chain(deletes) {
         let path = file.path.clone();
-        if let Err(error) = commit(file) {
+        if let Err(error) = commit_file(file) {
             return Err(ToolError::ExecutionFailed(format!(
                 "Apply phase failed (state may be inconsistent; run `git diff` to assess): \
                  {path}: {error}. Already changed: {written:?}"
@@ -328,6 +359,9 @@ fn load<'a>(
     files: &'a mut BTreeMap<PathBuf, Planned>,
     path: &str,
 ) -> Result<&'a mut Planned, String> {
+    if path.ends_with('/') || path.ends_with('\\') {
+        return Err(format!("{path}: path ends with a directory separator"));
+    }
     match files.entry(same_file_key(Path::new(path))?) {
         Entry::Occupied(entry) if entry.get().path != path => Err(format!(
             "{path} and {} name the same file; spell it one way",
@@ -357,6 +391,18 @@ fn same_file_key(path: &Path) -> Result<PathBuf, String> {
 /// The file at `path` as found. Only a path reported absent counts as free:
 /// a check that fails for another reason refuses the patch.
 fn read_planned(path: &str) -> Result<Planned, String> {
+    for ancestor in Path::new(path).ancestors().skip(1) {
+        match std::fs::metadata(ancestor) {
+            Ok(meta) if !meta.is_dir() => {
+                return Err(format!(
+                    "{path}: ancestor '{}' is not a directory",
+                    ancestor.display()
+                ));
+            }
+            Ok(_) => break,
+            Err(_) => {}
+        }
+    }
     let absent = Planned {
         path: path.to_owned(),
         read: None,
@@ -389,7 +435,7 @@ fn apply_hunks(path: &str, current: &str, hunks: &[Hunk]) -> Result<String, Stri
             .map_or("(no hint)".to_string(), |hint| format!("'{hint}'"));
         let fail = |why: &str| format!("{path}: hunk {} {label} {why}", index + 1);
         let (search, replace) = hunk_to_search_replace(hunk);
-        if hunk.lines.iter().all(|line| line.prefix == '+') {
+        if !hunk.lines.is_empty() && hunk.lines.iter().all(|line| line.prefix == '+') {
             text = insert_addition(&text, hunk.context_hint.as_deref(), &replace)
                 .map_err(|why| fail(&why))?;
             continue;
@@ -423,7 +469,11 @@ fn already_applied(text: &str, search: &str, replace: &str) -> bool {
 /// at the end of the file when it has none.
 fn insert_addition(text: &str, hint: Option<&str>, insert: &str) -> Result<String, String> {
     let Some(hint) = hint else {
-        return Ok(format!("{}\n{insert}\n", text.trim_end_matches('\n')));
+        return Ok(if text.is_empty() {
+            format!("{insert}\n")
+        } else {
+            format!("{}\n{insert}\n", text.trim_end_matches('\n'))
+        });
     };
     let found: Vec<usize> = text
         .char_indices()

@@ -419,11 +419,63 @@ fn is_pseudo_fs_write(path: &Path) -> bool {
 }
 
 fn is_pseudo_fs_form(form: &Path) -> bool {
+    #[cfg(windows)]
+    if is_windows_device_form(form) {
+        return true;
+    }
     let key = store_key(form);
     WRITE_DENY_PSEUDO_FS
         .iter()
         .any(|root| key.starts_with(store_key(Path::new(root))))
         && !form.starts_with(WRITE_ALLOW_PSEUDO_FS)
+}
+
+/// Windows device namespaces (`\\.\...`, `\\?\GLOBALROOT\...`, and other
+/// non-disk/non-UNC `\\?\` namespaces) and reserved DOS device names (`CON`,
+/// `PRN`, `AUX`, `NUL`, `COM1`..`9`, `LPT1`..`9`, with any case, extension or
+/// NTFS stream suffix).
+#[cfg(any(windows, test))]
+fn is_windows_device_form(form: &Path) -> bool {
+    let raw = form.to_string_lossy().replace('/', "\\");
+    if raw.starts_with(r"\\.\") || raw == r"\\." {
+        return true;
+    }
+    if let Some(rest) = raw.strip_prefix(r"\\?\") {
+        let bytes = rest.as_bytes();
+        let is_disk = bytes.len() >= 2
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && (bytes.len() == 2 || bytes[2] == b'\\');
+        let is_unc = rest.len() >= 4 && rest[..3].eq_ignore_ascii_case("UNC") && bytes[3] == b'\\';
+        if !is_disk && !is_unc {
+            return true;
+        }
+    }
+    raw.split('\\').any(is_dos_device_name)
+}
+
+#[cfg(any(windows, test))]
+fn is_dos_device_name(component: &str) -> bool {
+    let without_stream = component.split(':').next().unwrap_or(component);
+    let stem = without_stream
+        .split('.')
+        .next()
+        .unwrap_or(without_stream)
+        .trim_end_matches(' ');
+    let bytes = stem.as_bytes();
+    match bytes.len() {
+        3 => {
+            stem.eq_ignore_ascii_case("CON")
+                || stem.eq_ignore_ascii_case("PRN")
+                || stem.eq_ignore_ascii_case("AUX")
+                || stem.eq_ignore_ascii_case("NUL")
+        }
+        4 => {
+            matches!(bytes[3], b'1'..=b'9')
+                && (stem[..3].eq_ignore_ascii_case("COM") || stem[..3].eq_ignore_ascii_case("LPT"))
+        }
+        _ => false,
+    }
 }
 
 fn judge_write(path: &Path, safe_root: Option<&Path>) -> bool {
@@ -2534,6 +2586,76 @@ mod tests {
         ));
         for path in ["/dev/shm/hermes-scratch.txt", "/devices/x", "/sysroot/x"] {
             assert!(!denied(path), "{path} should be allowed");
+        }
+    }
+
+    #[test]
+    fn windows_device_namespaces_and_dos_device_names_are_detected() {
+        for path in [
+            r"\\.\PhysicalDrive0",
+            r"\\.\NUL",
+            r"\\.\pipe\hermes",
+            "//./NUL",
+            r"\\.",
+            r"\\?\GLOBALROOT\Device\Harddisk0\Partition1",
+            r"\\?\globalroot\Device\Null",
+            "//?/GLOBALROOT/Device/Null",
+            r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\file.txt",
+            r"\\?\NUL",
+            r"C:\tmp\NUL",
+            r"C:\tmp\nul.txt",
+            r"C:\tmp\CON",
+            r"C:\tmp\con .log",
+            r"C:\tmp\PRN",
+            r"C:\tmp\AUX:stream",
+            r"C:\tmp\COM1",
+            r"C:\tmp\com9.txt",
+            r"C:\tmp\LPT1",
+            r"C:\tmp\lpt9.log",
+            r"C:\tmp\NUL\child.txt",
+            r"\\?\C:\tmp\NUL.txt",
+        ] {
+            assert!(
+                is_windows_device_form(Path::new(path)),
+                "{path} should be detected as a Windows device path"
+            );
+        }
+        for path in [
+            r"C:\tmp\notes.txt",
+            r"C:\tmp\null.txt",
+            r"C:\tmp\console.rs",
+            r"C:\tmp\com0.txt",
+            r"C:\tmp\com10.txt",
+            r"C:\tmp\lpt0.txt",
+            r"\\?\C:\Users\demo\notes.txt",
+            r"\\?\UNC\server\share\notes.txt",
+        ] {
+            assert!(
+                !is_windows_device_form(Path::new(path)),
+                "{path} should be allowed"
+            );
+        }
+        #[cfg(windows)]
+        {
+            for path in [
+                r"\\.\NUL",
+                r"\\?\GLOBALROOT\Device\Null",
+                r"C:\tmp\NUL",
+                r"C:\tmp\COM1.txt",
+            ] {
+                assert!(
+                    is_write_denied_with_roots(Path::new(path), None, None),
+                    "{path} should be write-denied on Windows"
+                );
+                let err = CredentialGuard::path_only()
+                    .check_write_access(Path::new(path), "")
+                    .expect_err(path);
+                assert!(
+                    err.to_string()
+                        .contains("device or kernel pseudo-filesystem"),
+                    "{err}"
+                );
+            }
         }
     }
 

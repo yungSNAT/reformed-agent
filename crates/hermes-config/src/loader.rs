@@ -166,29 +166,66 @@ pub fn atomic_write_bytes_no_follow(
     )
 }
 
-/// Remove the file `read` opened, and no other. The entry at `path` is first
-/// renamed to a private name beside it, so a file swapped in after the read is
-/// caught there rather than removed: it is put back without replacing anything
-/// written to `path` since or, where that fails, left under the private name
-/// the error gives.
+/// Remove the file `read` opened, and no other. The identity at `path` is
+/// checked before touching the entry, then renamed to a private name beside it
+/// and re-checked so a file swapped in concurrently is caught rather than
+/// removed. If removing the staged file fails, it is put back without
+/// replacing anything written to `path` since or, where that fails, left under
+/// the private name the error gives.
 pub fn remove_file_no_follow(path: &Path, read: NoFollowRead) -> Result<(), ConfigError> {
-    let aside = atomic_temp_path(path)?;
-    std::fs::rename(path, &aside).map_err(io_to_config_error)?;
+    remove_file_no_follow_with(
+        path,
+        read,
+        |from, to| std::fs::rename(from, to),
+        |p| std::fs::remove_file(p),
+    )
+}
+
+fn remove_file_no_follow_with(
+    path: &Path,
+    read: NoFollowRead,
+    rename: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+    remove: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Result<(), ConfigError> {
     // As for a write, the held file must still carry the ID too (FAT).
-    let same = crate::file_identity::file_identity_no_follow(&aside) == Some(read.identity)
-        && crate::file_identity_from_file(&read.open) == Some(read.identity);
+    let matches_read = |candidate: &Path| {
+        crate::file_identity::file_identity_no_follow(candidate) == Some(read.identity)
+            && crate::file_identity_from_file(&read.open) == Some(read.identity)
+    };
+    if !matches_read(path) {
+        return Err(ConfigError::ParseError(format!(
+            "target file changed concurrently at {}; not removing it",
+            path.display()
+        )));
+    }
+    let aside = atomic_temp_path(path)?;
+    rename(path, &aside).map_err(io_to_config_error)?;
+    let same = matches_read(&aside);
     drop(read.open);
     if same {
-        return std::fs::remove_file(&aside).map_err(io_to_config_error);
+        return match remove(&aside) {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                let kept = restore_aside(&aside, path);
+                Err(io_to_config_error(std::io::Error::new(
+                    err.kind(),
+                    format!("failed to remove {}: {err}{kept}", path.display()),
+                )))
+            }
+        };
     }
-    let kept = match std::fs::hard_link(&aside, path).and_then(|()| std::fs::remove_file(&aside)) {
-        Ok(()) => String::new(),
-        Err(err) => format!("; it is now at {} ({err})", aside.display()),
-    };
+    let kept = restore_aside(&aside, path);
     Err(ConfigError::ParseError(format!(
         "target file changed concurrently at {}; not removing it{kept}",
         path.display()
     )))
+}
+
+fn restore_aside(aside: &Path, path: &Path) -> String {
+    match std::fs::hard_link(aside, path).and_then(|()| std::fs::remove_file(aside)) {
+        Ok(()) => String::new(),
+        Err(err) => format!("; it is now at {} ({err})", aside.display()),
+    }
 }
 
 /// A regular file read by [`read_regular_file_no_follow`].

@@ -296,12 +296,19 @@ fn hunks_follow_upstreams_matching_rules() {
             vec!["@@ last @@", "+after"],
             "last line\nafter",
         ),
+        ("", vec!["+first line"], "first line\n"),
     ] {
         reset(text);
         let lines: Vec<&str> = std::iter::once(update.as_str()).chain(lines).collect();
         v4a(&lines).unwrap_or_else(|e| panic!("{text:?}: {e}"));
         assert_eq!(read(&file), expected);
     }
+
+    // An empty hunk must not trigger the addition-only branch and insert a blank line.
+    assert_eq!(
+        apply_hunks("app.py", "keep\n", &[Hunk::default()]).unwrap(),
+        "keep\n"
+    );
 }
 
 #[test]
