@@ -666,6 +666,44 @@ impl ReadFileHandler {
         .unwrap_or_else(|e| Err(ToolError::ExecutionFailed(e.to_string())))
     }
 
+    pub(crate) async fn execute_hashline_preflight_read(
+        path: &str,
+        is_hashline_local: bool,
+        enabled: bool,
+    ) -> Result<String, ToolError> {
+        Self::execute_hashline_preflight_read_with(
+            path,
+            is_hashline_local,
+            enabled,
+            local_directory_listing_for_guards,
+        )
+        .await
+    }
+
+    async fn execute_hashline_preflight_read_with(
+        path: &str,
+        is_hashline_local: bool,
+        enabled: bool,
+        lister: impl LocalDirLister,
+    ) -> Result<String, ToolError> {
+        crate::hashline::require_hashline_enabled_and_local(is_hashline_local, enabled)?;
+        let (effective_path, listing) =
+            Self::run_read_preflight(path, is_hashline_local, lister).await?;
+        if listing.is_some() {
+            return Err(ToolError::InvalidParams(format!(
+                "hashline addressing requires a regular file, not a directory: '{path}'"
+            )));
+        }
+        crate::hashline::execute_hashline_read(
+            &effective_path,
+            path,
+            is_hashline_local,
+            enabled,
+            DEFAULT_MAX_READ_CHARS,
+        )
+        .await
+    }
+
     async fn execute_with(
         &self,
         params: Value,
@@ -680,20 +718,11 @@ impl ReadFileHandler {
         if addressing == crate::hashline::AddressingMode::Hashline {
             let is_hashline_local = self.backend.is_local_backend() && is_local;
             let enabled = configured_hashline_edit_enabled(None);
-            crate::hashline::require_hashline_enabled_and_local(is_hashline_local, enabled)?;
-            let (effective_path, listing) =
-                Self::run_read_preflight(path, is_hashline_local, lister).await?;
-            if listing.is_some() {
-                return Err(ToolError::InvalidParams(format!(
-                    "hashline addressing requires a regular file, not a directory: '{path}'"
-                )));
-            }
-            return crate::hashline::execute_hashline_read(
-                &effective_path,
+            return Self::execute_hashline_preflight_read_with(
                 path,
                 is_hashline_local,
                 enabled,
-                DEFAULT_MAX_READ_CHARS,
+                lister,
             )
             .await;
         }

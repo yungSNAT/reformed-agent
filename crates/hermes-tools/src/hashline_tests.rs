@@ -513,25 +513,10 @@ async fn hashline_tool_bridge_enforces_opt_in_and_applies_edits() {
             .is_ok()
     );
 
-    let cfg_home = tempfile::tempdir().unwrap();
-    std::fs::write(
-        cfg_home.path().join("config.yaml"),
-        "tools_config:\n  hashline_edit: true\n",
-    )
-    .unwrap();
-    let cfg_path = cfg_home.path().to_path_buf();
-    let prev_home = std::env::var_os("HERMES_HOME");
-    std::env::set_var("HERMES_HOME", &cfg_path);
-    let ok_read = read_handler
-        .execute(json!({"path": path_str, "addressing": "hashline"}))
-        .await;
-    let dir_read = read_handler
-        .execute(json!({"path": tmp.path().to_str().unwrap(), "addressing": "hashline"}))
-        .await;
-    match prev_home {
-        Some(v) => std::env::set_var("HERMES_HOME", v),
-        None => std::env::remove_var("HERMES_HOME"),
-    }
+    let ok_read = ReadFileHandler::execute_hashline_preflight_read(&path_str, true, true).await;
+    let dir_read =
+        ReadFileHandler::execute_hashline_preflight_read(tmp.path().to_str().unwrap(), true, true)
+            .await;
     assert!(ok_read.unwrap().contains("\"addressing\":\"hashline\""));
     assert!(dir_read.unwrap_err().to_string().contains("regular file"));
 }
