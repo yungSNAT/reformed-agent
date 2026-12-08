@@ -574,6 +574,11 @@ impl CronRunner {
             }
         }
         if job.no_agent {
+            crate::owner::validate_and_intersect_owner(
+                job.owner.as_ref(),
+                &HashSet::new(),
+                job.deliver.as_ref(),
+            )?;
             return self.run_script_only_job(job).await;
         }
 
@@ -634,9 +639,22 @@ impl CronRunner {
             }
             None => (self.tool_registry.clone(), None, None),
         };
-        // Build tool list from `hermes tools` cron-platform config, with
-        // recursive/messaging tools denied even if a broad toolset includes them.
-        let tools = planned_tools.unwrap_or_else(|| self.filtered_tool_schemas());
+        // Build tool list from `hermes tools` cron-platform config, then intersect
+        // with the job's recorded owner tool scope and enforce at dispatch level.
+        let base_tools = planned_tools.unwrap_or_else(|| self.filtered_tool_schemas());
+        let current_allowed: HashSet<String> = base_tools.iter().map(|s| s.name.clone()).collect();
+        let effective_names = crate::owner::validate_and_intersect_owner(
+            job.owner.as_ref(),
+            &current_allowed,
+            job.deliver.as_ref(),
+        )?;
+        let tools: Vec<ToolSchema> = base_tools
+            .into_iter()
+            .filter(|s| effective_names.contains(&s.name))
+            .collect();
+        let mut scoped_registry = (*tool_registry).clone();
+        scoped_registry.retain_offered(&tools);
+        let tool_registry = Arc::new(scoped_registry);
 
         let run = async {
             let agent_loop = AgentLoop::new(config, tool_registry, self.llm_provider.clone());
@@ -1226,7 +1244,9 @@ tools_config:
             Arc::new(MockLlmProvider::CaptureMessages(Arc::clone(&seen))),
             Arc::new(ToolRegistry::new()),
         );
-        let job = CronJob::new("0 9 * * *", "cron prompt");
+        let job = CronJob::new("0 9 * * *", "cron prompt").with_owner(
+            crate::owner::CronJobOwner::local_cli(vec!["read_file".into()]),
+        );
 
         let result = block_on(runner.run_job(&job)).expect("cron run");
         let seen_messages = seen.lock().expect("seen messages lock");
@@ -1270,7 +1290,9 @@ tools_config:
             made.lock().unwrap().push(browser.clone());
             (Arc::new(ToolRegistry::new()), browser)
         });
-        let job = CronJob::new("0 9 * * *", "cron prompt");
+        let job = CronJob::new("0 9 * * *", "cron prompt").with_owner(
+            crate::owner::CronJobOwner::local_cli(vec!["read_file".into()]),
+        );
 
         block_on(runner.run_job(&job)).expect("first run");
         block_on(runner.run_job(&job)).expect("second run");
@@ -1300,7 +1322,9 @@ tools_config:
             let run_browser = browser.clone();
             let runner = CronRunner::new(Arc::new(provider), Arc::new(ToolRegistry::new()))
                 .with_run_tools(move || (Arc::new(ToolRegistry::new()), run_browser.clone()));
-            let job = CronJob::new("0 9 * * *", "cron prompt");
+            let job = CronJob::new("0 9 * * *", "cron prompt").with_owner(
+                crate::owner::CronJobOwner::local_cli(vec!["read_file".into()]),
+            );
 
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 block_on(runner.run_job(&job))
@@ -1374,7 +1398,9 @@ tools_config:
         );
         let runner = CronRunner::new(Arc::new(MockLlmProvider::Success), Arc::new(registry));
 
-        let mut job = CronJob::new("* * * * *", "unused");
+        let mut job = CronJob::new("* * * * *", "unused").with_owner(
+            crate::owner::CronJobOwner::local_cli(vec!["read_file".into()]),
+        );
         job.no_agent = true;
         job.script = Some("echo watchdog-ok".to_string());
         let result = runner.run_job(&job).await.expect("script-only result");
@@ -1400,7 +1426,9 @@ tools_config:
             Arc::new(MockLlmProvider::Success),
             Arc::new(ToolRegistry::new()),
         );
-        let mut job = CronJob::new("* * * * *", "unused");
+        let mut job = CronJob::new("* * * * *", "unused").with_owner(
+            crate::owner::CronJobOwner::local_cli(vec!["read_file".into()]),
+        );
         job.no_agent = true;
         job.script = Some("watchdog.sh".to_string());
 
@@ -1425,7 +1453,9 @@ tools_config:
             Arc::new(MockLlmProvider::Success),
             Arc::new(ToolRegistry::new()),
         );
-        let mut job = CronJob::new("* * * * *", "unused");
+        let mut job = CronJob::new("* * * * *", "unused").with_owner(
+            crate::owner::CronJobOwner::local_cli(vec!["read_file".into()]),
+        );
         job.no_agent = true;
         job.script = Some("../../etc/passwd".to_string());
 
@@ -1486,7 +1516,9 @@ tools_config:
             Arc::new(MockLlmProvider::Success),
             Arc::new(ToolRegistry::new()),
         );
-        let mut job = CronJob::new("* * * * *", "Report status.");
+        let mut job = CronJob::new("* * * * *", "Report status.").with_owner(
+            crate::owner::CronJobOwner::local_cli(vec!["read_file".into()]),
+        );
         job.script = Some("echo script-data".to_string());
 
         let result = runner.run_job(&job).await.expect("agent result");

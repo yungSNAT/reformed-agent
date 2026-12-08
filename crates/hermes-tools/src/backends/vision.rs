@@ -77,20 +77,32 @@ impl VisionEndpointConfig {
                 }
             });
         let provider = canonical_vision_provider(&provider);
-        let base_url = explicit_base_url
-            .or_else(|| {
-                if provider == "openai" {
-                    env_nonempty(&["OPENAI_BASE_URL"])
-                } else {
-                    None
-                }
-            })
-            .or_else(|| default_vision_base_url(&provider).map(str::to_string))
-            .ok_or_else(|| {
-                ToolError::ExecutionFailed(format!(
-                    "Unsupported vision provider `{provider}`; set AUXILIARY_VISION_BASE_URL for OpenAI-compatible custom endpoints"
-                ))
-            })?;
+        let base_url = if provider == "ollama" {
+            env_nonempty(&["OLLAMA_VISION_BASE_URL"])
+                .or(explicit_base_url)
+                .or_else(|| env_nonempty(&["OLLAMA_BASE_URL"]))
+                .or_else(|| default_vision_base_url(&provider).map(str::to_string))
+        } else {
+            explicit_base_url
+                .or_else(|| {
+                    if provider == "openai" {
+                        env_nonempty(&["OPENAI_BASE_URL"])
+                    } else {
+                        None
+                    }
+                })
+                .or_else(|| default_vision_base_url(&provider).map(str::to_string))
+        }
+        .ok_or_else(|| {
+            ToolError::ExecutionFailed(format!(
+                "Unsupported vision provider `{provider}`; set AUXILIARY_VISION_BASE_URL for OpenAI-compatible custom endpoints"
+            ))
+        })?;
+        if cloud_escalation_is_never() && !is_strict_loopback_vision_url(&base_url) {
+            return Err(ToolError::ExecutionFailed(format!(
+                "Vision endpoint for provider `{provider}` blocked by cloud_escalation=never: non-loopback base_url is not allowed"
+            )));
+        }
         let api_key = env_nonempty(&["AUXILIARY_VISION_API_KEY", "VISION_API_KEY"])
             .or_else(|| provider_vision_api_key(&provider))
             .ok_or_else(|| {
@@ -98,13 +110,19 @@ impl VisionEndpointConfig {
                     "No API key configured for vision provider `{provider}`; set AUXILIARY_VISION_API_KEY or the provider-specific key"
                 ))
             })?;
-        let model = env_nonempty(&["AUXILIARY_VISION_MODEL", "VISION_MODEL"])
-            .or_else(|| default_vision_model(&provider).map(str::to_string))
-            .ok_or_else(|| {
-                ToolError::ExecutionFailed(format!(
-                    "No vision model configured for provider `{provider}`; set AUXILIARY_VISION_MODEL"
-                ))
-            })?;
+        let model = if provider == "ollama" {
+            env_nonempty(&["OLLAMA_VISION_MODEL"])
+                .or_else(|| env_nonempty(&["AUXILIARY_VISION_MODEL", "VISION_MODEL"]))
+                .or_else(|| default_vision_model(&provider).map(str::to_string))
+        } else {
+            env_nonempty(&["AUXILIARY_VISION_MODEL", "VISION_MODEL"])
+                .or_else(|| default_vision_model(&provider).map(str::to_string))
+        }
+        .ok_or_else(|| {
+            ToolError::ExecutionFailed(format!(
+                "No vision model configured for provider `{provider}`; set AUXILIARY_VISION_MODEL"
+            ))
+        })?;
         Ok(Self {
             provider,
             api_key,
@@ -131,7 +149,37 @@ fn canonical_vision_provider(raw: &str) -> String {
         "custom" | "openai-compatible" | "openai-compatible-endpoint" => "custom".to_string(),
         "x-ai" | "grok" => "xai".to_string(),
         "z-ai" | "glm" => "zai".to_string(),
+        "ollama" | "ollama-local" => "ollama".to_string(),
         other => other.to_string(),
+    }
+}
+
+fn cloud_escalation_is_never() -> bool {
+    env_nonempty(&["HERMES_CLOUD_ESCALATION"]).is_some_and(|raw| {
+        matches!(
+            raw.to_ascii_lowercase().as_str(),
+            "never" | "off" | "disabled" | "false" | "0"
+        )
+    })
+}
+
+fn is_strict_loopback_vision_url(raw: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(raw.trim()) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return false;
+    }
+    match parsed.host_str() {
+        Some(host) if host.eq_ignore_ascii_case("localhost") => true,
+        Some(host) => host
+            .trim_matches(['[', ']'])
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback()),
+        None => false,
     }
 }
 
@@ -145,6 +193,7 @@ fn default_vision_base_url(provider: &str) -> Option<&'static str> {
         "zai" => Some("https://api.z.ai/api/paas/v4"),
         "gmi" => Some("https://api.gmi-serving.com/v1"),
         "huggingface" => Some("https://router.huggingface.co/v1"),
+        "ollama" => Some("http://127.0.0.1:11434/v1"),
         "custom" => None,
         _ => None,
     }
@@ -159,12 +208,16 @@ fn default_vision_model(provider: &str) -> Option<&'static str> {
         "xai" => Some("grok-2-vision-1212"),
         "zai" => Some("glm-4.5v"),
         "gmi" => Some("google/gemini-2.5-flash"),
+        "ollama" => Some("llava"),
         "huggingface" => None,
         _ => None,
     }
 }
 
 fn provider_vision_api_key(provider: &str) -> Option<String> {
+    if provider == "ollama" {
+        return env_nonempty(&["OLLAMA_API_KEY"]).or_else(|| Some("ollama".to_string()));
+    }
     let keys: &[&str] = match provider {
         "openai" | "custom" => &["HERMES_OPENAI_API_KEY", "OPENAI_API_KEY"],
         "openrouter" => &["OPENROUTER_API_KEY"],
@@ -390,14 +443,14 @@ mod tests {
         assert!(!error.contains(key), "{error}");
     }
 
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    pub(super) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    struct EnvGuard {
+    pub(super) struct EnvGuard {
         previous: Vec<(&'static str, Option<String>)>,
     }
 
     impl EnvGuard {
-        fn clear(keys: &[&'static str]) -> Self {
+        pub(super) fn clear(keys: &[&'static str]) -> Self {
             let previous = keys
                 .iter()
                 .map(|key| (*key, std::env::var(key).ok()))
@@ -674,3 +727,7 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+#[path = "vision_ollama_tests.rs"]
+mod ollama_tests;
