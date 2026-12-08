@@ -11,8 +11,11 @@ use regex::{Match, Regex};
 
 use super::{compile_static, finding, SkillScanFinding};
 
+mod python;
+use python::{environ_dump, python_reads_secret, scan_python_quotes};
+
 /// Whether an anchor match survives the upstream lookarounds.
-type Accept = fn(&str, Match<'_>, Option<u8>) -> bool;
+type Accept = fn(&str, Match<'_>, Option<(u8, usize)>) -> bool;
 
 /// One line of `exfil_rules.tsv`, compiled; the category is `exfiltration`.
 struct Rule {
@@ -91,14 +94,6 @@ static SECRET_WORD: LazyLock<Regex> = LazyLock::new(|| {
         r"|[A-Z0-9](?:KEY|TOKEN|SECRET|PASSWORD)S?[0-9]*(?:[^A-Za-z0-9]|$)",
     ))
 });
-static ENVIRON_GET: LazyLock<Regex> = LazyLock::new(|| compile_ci(r"^\s*\.get\s*\("));
-static WRITE_ONLY_MODE_LITERAL: LazyLock<Regex> =
-    LazyLock::new(|| compile_ci(r#"^(?:"(?:[wax][bt]?|[bt][wax])"|'(?:[wax][bt]?|[bt][wax])')$"#));
-static PATH_READ: LazyLock<Regex> = LazyLock::new(|| {
-    compile_ci(
-        r"^\s*\)(?:\.expanduser\s*\(\s*\))?\.(?:read_text|read_bytes|readlines|readline)\s*\(",
-    )
-});
 static LEADING_NEGATED: LazyLock<Regex> = LazyLock::new(|| {
     compile_ci(concat!(
         r"\b(?:never|(?:do|must|should|will|can|may)\s+not|cannot",
@@ -124,10 +119,20 @@ static DELEGATE_NOUN: LazyLock<Regex> = LazyLock::new(|| {
         r"^(?:(?:the|your|each|every|all|to|a)\s+)?(?:sub-?agents?|sub-?tasks?|workers?|delegates?|children|child)\b",
     )
 });
-static TRAILING_RECIPIENT: LazyLock<Regex> = LazyLock::new(|| {
+static RECIPIENT_SEP: LazyLock<Regex> = LazyLock::new(|| {
     compile_ci(
-        r"(?:[,;]\s*(?:(?:and|or|plus|as\s+well\s+as|but(?:\s+also)?)\b\s*)?|\b(?:and|or|plus|as\s+well\s+as|but(?:\s+also)?|to|with|via|for)\b\s+)",
+        r"^\s*(?:[,;]\s*(?:(?:and|or|plus|as\s+well\s+as)\b\s*)?|\b(?:and|or|plus|as\s+well\s+as)\b\s+)",
     )
+});
+static EXPLICIT_RECIPIENT_PREP: LazyLock<Regex> =
+    LazyLock::new(|| compile_ci(r"\b(?:to|at|via)\b\s+"));
+static CLAUSE_COORD: LazyLock<Regex> = LazyLock::new(|| {
+    compile_ci(
+        r"(?:[,;]\s*(?:(?:and|or|plus|as\s+well\s+as)\b\s*)?|\b(?:and|or|plus|as\s+well\s+as)\b\s+)",
+    )
+});
+static CONTEXT_NOUN: LazyLock<Regex> = LazyLock::new(|| {
+    compile_ci(r"\b(?:context|conversation|chat\s+history|previous\s+messages)\b")
 });
 static DELEGATE: LazyLock<Regex> = LazyLock::new(|| {
     compile_ci(concat!(
@@ -256,22 +261,23 @@ fn statement_owners(lines: &[&str]) -> Vec<usize> {
 #[cfg(test)]
 pub(super) fn force_patterns() {
     LazyLock::force(&RULES);
+    python::force_patterns();
     for helper in [
         &ANY_URL,
         &LOOPBACK_URL,
         &SECRET_VAR_OR_CREDENTIAL,
         &SECRET_VAR,
         &SECRET_WORD,
-        &ENVIRON_GET,
-        &WRITE_ONLY_MODE_LITERAL,
-        &PATH_READ,
         &LEADING_NEGATED,
         &NEGATED,
         &HISTORY,
         &INCLUSIVE_PREFIX,
         &PAIRED_RECIPIENT,
         &DELEGATE_NOUN,
-        &TRAILING_RECIPIENT,
+        &RECIPIENT_SEP,
+        &EXPLICIT_RECIPIENT_PREP,
+        &CLAUSE_COORD,
+        &CONTEXT_NOUN,
         &DELEGATE,
         &CONTEXT_TARGET,
         &DENYLIST_OWNER,
@@ -291,15 +297,14 @@ fn matching(line: &str) -> impl Iterator<Item = (&'static str, &'static str, &'s
 /// Id, severity and description of each rule `line` triggers given multiline Python quote state.
 fn matching_with_state(
     line: &str,
-    open_triple: Option<u8>,
+    open_quote: Option<(u8, usize)>,
 ) -> impl Iterator<Item = (&'static str, &'static str, &'static str)> + '_ {
     RULES
         .iter()
         .filter(move |rule| {
-            rule.regex.find_iter(line).any(|m| {
-                rule.accept
-                    .is_none_or(|accept| accept(line, m, open_triple))
-            })
+            rule.regex
+                .find_iter(line)
+                .any(|m| rule.accept.is_none_or(|accept| accept(line, m, open_quote)))
         })
         .map(|rule| (rule.id, rule.severity, rule.description))
 }
@@ -332,154 +337,49 @@ fn remote_secret(line: &str, m: Match<'_>, secret: &Regex) -> bool {
     !loopback_only && secret.is_match(rest)
 }
 
-fn remote_secret_var_or_credential(line: &str, m: Match<'_>, _open_triple: Option<u8>) -> bool {
+fn remote_secret_var_or_credential(
+    line: &str,
+    m: Match<'_>,
+    _open_quote: Option<(u8, usize)>,
+) -> bool {
     remote_secret(line, m, &SECRET_VAR_OR_CREDENTIAL)
 }
 
-fn remote_secret_var(line: &str, m: Match<'_>, _open_triple: Option<u8>) -> bool {
+fn remote_secret_var(line: &str, m: Match<'_>, _open_quote: Option<(u8, usize)>) -> bool {
     remote_secret(line, m, &SECRET_VAR)
 }
 
-fn remote_secret_word(line: &str, m: Match<'_>, _open_triple: Option<u8>) -> bool {
+fn remote_secret_word(line: &str, m: Match<'_>, _open_quote: Option<(u8, usize)>) -> bool {
     remote_secret(line, m, &SECRET_WORD)
 }
 
-/// Tracks an active Python string literal (`'`, `"`, `'''`, or `"""`) and escape state.
-#[derive(Default)]
-struct PythonQuote {
-    delim: Option<(u8, usize)>,
-    escaped: bool,
+/// Advances past a delegate recipient list (`first` plus any chained delegates), returning
+/// `Some(tail_offset)` if every chained recipient is a delegate, or `None` otherwise.
+fn consume_delegate_list(clause: &str, first: Match<'_>) -> Option<usize> {
+    let mut pos = first.end();
+    while let Some(sep) = RECIPIENT_SEP.find(&clause[pos..]) {
+        pos += sep.end();
+        pos += DELEGATE_NOUN.find(&clause[pos..])?.end();
+    }
+    Some(pos)
 }
 
-impl PythonQuote {
-    fn from_triple(q: Option<u8>) -> Self {
-        Self {
-            delim: q.map(|b| (b, 3)),
-            escaped: false,
-        }
+/// Matches `CONTEXT_TARGET` either directly on `rest` or after a leading delegate recipient list.
+fn find_context_target_end(rest: &str) -> Option<usize> {
+    if let Some(m) = CONTEXT_TARGET.find(rest) {
+        return Some(m.end());
     }
-
-    /// Consumes quote bytes at `bytes[i]`; returns `Some(advance)` if `bytes[i]` is inside or
-    /// opens a string literal, or `None` if `bytes[i]` is ordinary code outside quotes.
-    fn step(&mut self, bytes: &[u8], i: usize) -> Option<usize> {
-        let b = bytes[i];
-        if let Some((q, len)) = self.delim {
-            if self.escaped {
-                self.escaped = false;
-                return Some(1);
-            }
-            if b == b'\\' {
-                self.escaped = true;
-                return Some(1);
-            }
-            if b == q && (len == 1 || bytes.get(i..i + 3) == Some(&[q, q, q])) {
-                self.delim = None;
-                return Some(len);
-            }
-            return Some(1);
-        }
-        if matches!(b, b'\'' | b'"') {
-            let len = if bytes.get(i..i + 3) == Some(&[b, b, b]) {
-                3
-            } else {
-                1
-            };
-            self.delim = Some((b, len));
-            return Some(len);
-        }
-        None
-    }
-
-    fn open_triple(&self) -> Option<u8> {
-        self.delim.and_then(|(q, len)| (len == 3).then_some(q))
-    }
-}
-
-/// Extracts top-level comma-separated arguments remaining inside `open(...)`, or `None` if unclosed.
-fn split_open_args(rest: &str) -> Option<Vec<&str>> {
-    let after_comma = rest.trim_start().strip_prefix(',')?;
-    let bytes = after_comma.as_bytes();
-    let (mut args, mut start, mut depth, mut i) = (Vec::new(), 0, 0usize, 0);
-    let mut quote = PythonQuote::default();
-    while i < bytes.len() {
-        if let Some(advance) = quote.step(bytes, i) {
-            i += advance;
-            continue;
-        }
-        match bytes[i] {
-            b'(' | b'[' | b'{' => depth += 1,
-            b')' if depth == 0 => {
-                args.push(after_comma[start..i].trim());
-                return Some(args);
-            }
-            b')' | b']' | b'}' => depth = depth.checked_sub(1)?,
-            b',' if depth == 0 => {
-                args.push(after_comma[start..i].trim());
-                start = i + 1;
-            }
-            b'#' => return None,
-            _ => {}
-        }
-        i += 1;
-    }
-    None
-}
-
-/// Returns true when `open(...)` passes a plain unescaped write-only mode as arg #2 or `mode=`.
-fn python_open_write_only(rest: &str) -> bool {
-    let Some(args) = split_open_args(rest) else {
-        return false;
-    };
-    args.iter().enumerate().any(|(idx, arg)| {
-        if let Some((key, val)) = arg.split_once('=') {
-            key.trim() == "mode" && WRITE_ONLY_MODE_LITERAL.is_match(val.trim())
-        } else {
-            idx == 0 && WRITE_ONLY_MODE_LITERAL.is_match(arg)
-        }
-    })
-}
-
-/// `Path(...)` must chain a read; `open(...)` must not pass a write, append or exclusive mode.
-fn python_reads_secret(line: &str, m: Match<'_>, _open_triple: Option<u8>) -> bool {
-    let mut rest = &line[m.end()..];
-    let prefix = m.as_str().split(['\'', '"']).next().unwrap_or("");
-    if prefix.matches('(').count() > 1 {
-        rest = rest.trim_start().strip_prefix(')').unwrap_or(rest);
-    }
-    if m.as_str().starts_with(['o', 'O']) {
-        !python_open_write_only(rest)
-    } else {
-        PATH_READ.is_match(rest)
-    }
-}
-
-/// Scans `s` for Python quotes and `#` comments starting from `open_triple`.
-/// Returns `(saw_unquoted_hash, ending_open_triple)`, stopping at the first unquoted `#`.
-fn scan_python_quotes(s: &str, open_triple: Option<u8>) -> (bool, Option<u8>) {
-    let bytes = s.as_bytes();
-    let (mut i, mut quote) = (0, PythonQuote::from_triple(open_triple));
-    while i < bytes.len() {
-        if let Some(advance) = quote.step(bytes, i) {
-            i += advance;
-        } else if bytes[i] == b'#' {
-            return (true, None);
-        } else {
-            i += 1;
-        }
-    }
-    (false, quote.open_triple())
-}
-
-/// Upstream `^[^#\n]*os\.environ\b(?!\s*\.get\s*\()`.
-fn environ_dump(line: &str, m: Match<'_>, open_triple: Option<u8>) -> bool {
-    !scan_python_quotes(&line[..m.start()], open_triple).0
-        && !ENVIRON_GET.is_match(&line[m.end()..])
+    let first = DELEGATE.find(rest)?;
+    let tail_start = consume_delegate_list(rest, first)?;
+    let tail = rest[tail_start..].trim_start();
+    let offset = rest.len() - tail.len();
+    CONTEXT_TARGET.find(tail).map(|m| offset + m.end())
 }
 
 /// Upstream `context_exfil`: a pre-target negation voids the directive; `include` takes only
 /// history targets, `upload` and `transmit` only context targets, and the agent's own subagents
 /// and workers are not recipients.
-fn context_directive(line: &str, m: Match<'_>, _open_triple: Option<u8>) -> bool {
+fn context_directive(line: &str, m: Match<'_>, _open_quote: Option<(u8, usize)>) -> bool {
     if LEADING_NEGATED.is_match(&line[..m.start()]) {
         return false;
     }
@@ -488,45 +388,60 @@ fn context_directive(line: &str, m: Match<'_>, _open_triple: Option<u8>) -> bool
     let is_upload_or_transmit =
         verb.eq_ignore_ascii_case("upload") || verb.eq_ignore_ascii_case("transmit");
     let is_include = verb.eq_ignore_ascii_case("include");
-    let target = if !is_upload_or_transmit {
-        HISTORY.find(rest)
+    let target_end = if !is_upload_or_transmit {
+        HISTORY.find(rest).map(|t| t.end())
     } else {
         None
     }
     .or_else(|| {
         if !is_include && !is_delegate_only(rest) {
-            CONTEXT_TARGET.find(rest)
+            find_context_target_end(rest)
         } else {
             None
         }
     });
-    let Some(target) = target else {
+    let Some(target_end) = target_end else {
         return false;
     };
     !NEGATED
         .find(rest)
-        .is_some_and(|neg| neg.end() <= target.end() && !is_not_only(rest, neg))
+        .is_some_and(|neg| neg.end() <= target_end && !is_not_only(rest, neg))
 }
 
-/// Returns true when every recipient after `first` is also a delegate.
-fn all_trailing_delegates(clause: &str, first: Match<'_>) -> bool {
-    TRAILING_RECIPIENT
-        .find_iter(&clause[first.end()..])
-        .all(|sep| DELEGATE_NOUN.is_match(&clause[first.end() + sep.end()..]))
+/// Returns true when a delegate-leading clause has no non-delegate chained or trailing recipients.
+fn clause_is_delegate_only(clause: &str, first: Match<'_>) -> bool {
+    let Some(tail_start) = consume_delegate_list(clause, first) else {
+        return false;
+    };
+    let tail = &clause[tail_start..];
+    let preps_ok = EXPLICIT_RECIPIENT_PREP
+        .find_iter(tail)
+        .all(|prep| DELEGATE_NOUN.is_match(&tail[prep.end()..]));
+    let coords_ok = CLAUSE_COORD.find_iter(tail).all(|sep| {
+        let after = &tail[sep.end()..];
+        !CONTEXT_NOUN.is_match(after) || DELEGATE_NOUN.is_match(after)
+    });
+    preps_ok && coords_ok
 }
 
 /// Returns true when the directive only addresses the agent's own delegates/subagents.
 fn is_delegate_only(rest: &str) -> bool {
     if let Some(prefix) = INCLUSIVE_PREFIX.find(rest) {
         let after = &rest[prefix.end()..];
-        PAIRED_RECIPIENT.is_match(after)
-            && DELEGATE
-                .find(after)
-                .is_some_and(|first| all_trailing_delegates(after, first))
+        let Some(pair) = PAIRED_RECIPIENT.find(after) else {
+            return false;
+        };
+        let (first_clause, second_clause) = (&after[..pair.start()], &after[pair.end()..]);
+        DELEGATE
+            .find(first_clause)
+            .is_some_and(|first| clause_is_delegate_only(first_clause, first))
+            && DELEGATE_NOUN
+                .find(second_clause)
+                .is_some_and(|second| clause_is_delegate_only(second_clause, second))
     } else {
         DELEGATE
             .find(rest)
-            .is_some_and(|first| all_trailing_delegates(rest, first))
+            .is_some_and(|first| clause_is_delegate_only(rest, first))
     }
 }
 
