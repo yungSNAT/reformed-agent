@@ -188,7 +188,7 @@ fn ansi_c_quotes_are_read_decoded() {
     ]);
     // Escapes bash keeps as written: unknown, a surrogate, no digits, `\c`
     // last and a backslash at the end of the input.
-    let lines = |command: &str| pipe_shell::command_lines::command_lines(command).unwrap();
+    let lines = |command: &str| pipe_shell::command_lines::command_lines(command).unwrap().lines;
     assert_eq!(
         lines(r"bash -c $'echo \q\ud800\x\cA\c'"),
         [r"bash -c $'echo \q\ud800\x\cA\c'", "echo \\q\\ud800\\x\u{1}\\c"]
@@ -422,8 +422,8 @@ fn globs_and_braces_that_may_name_another_command_fail_closed() {
         "bash -c 'rebo?t'",
     ] {
         assert_eq!(
-            pipe_shell::command_lines::command_lines(command),
-            Err("a glob or brace may expand into another command"),
+            pipe_shell::command_lines::command_lines(command).unwrap_err(),
+            "a glob or brace may expand into another command",
             "{command:?}"
         );
     }

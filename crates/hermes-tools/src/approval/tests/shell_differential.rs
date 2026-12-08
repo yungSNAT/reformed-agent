@@ -3,8 +3,8 @@
 // reads, as the patterns read a verb. Nothing real runs: the environment is
 // cleared, and no input names a program by path, clears or resets PATH
 // (`env -`, `command -p`, a login shell reading /etc/profile) or uses `kill`,
-// a builtin. Text the checker refuses runs too, but only to show that a
-// stub ran, as refusing fails closed. Each input must run a stub unless it
+// a builtin. Text the checker refuses or asks about runs too, but only to
+// show that a stub ran: refusing fails closed and a person decides on asks. Each input must run a stub unless it
 // is in `RUNS_NOTHING` (then it must not) or the shell lacks its syntax
 // (`LACKS`). Left out: sudo, doas, screen and unbuffer (privileges or
 // sessions), and the accepted left-outs (`nice`, `timeout`, `xargs`, `su`,
@@ -12,7 +12,7 @@
 // `(cat <<EOF)`).
 #[cfg(unix)]
 mod shell_differential {
-    use crate::approval::pipe_shell::command_lines::command_lines;
+    use crate::approval::pipe_shell::command_lines::{command_lines, Lines};
     use std::collections::BTreeSet;
     use std::fs;
     use std::io::Read;
@@ -164,7 +164,7 @@ mod shell_differential {
         "case x in x) reboot;; esac",
         "for i in 1; do reboot; done",
         "true && reboot || reboot",
-        // Programs named by an expansion, and zsh code: refused.
+        // Programs named by an expansion, and zsh code: the checker asks.
         "cmd=reboot; \"$cmd\"",
         "cmd=reboot; $cmd now",
         "\"${x:-reboot}\"",
@@ -407,7 +407,8 @@ mod shell_differential {
         let lines: Vec<String> = inputs
             .iter()
             .filter_map(|input| command_lines(input).ok())
-            .flatten()
+            .filter(|read| read.ask.is_none())
+            .flat_map(|read| read.lines)
             .collect();
         write_stubs(&stubs, &log, &lines);
         let mut failures = Vec::new();
@@ -430,7 +431,8 @@ mod shell_differential {
                     && !(lacks && ran.is_empty());
                 let failure = format!("{shell} ran {ran:?} for {input:?}, unexpectedly; stderr: {stderr}");
                 failures.extend(unexpected.then_some(failure));
-                let Ok(lines) = command_lines(input) else {
+                // A person decides what the lines may not show.
+                let Ok(Lines { lines, ask: None }) = command_lines(input) else {
                     continue;
                 };
                 let missed: Vec<&str> = ran

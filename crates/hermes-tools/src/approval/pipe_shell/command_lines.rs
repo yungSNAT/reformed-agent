@@ -18,14 +18,17 @@
 //! block more; text these lines cannot hold is refused: nesting deeper than
 //! the lexer or carrier limits, an opaque reading that may hide a command
 //! (a here-document's delimiter or body misplaced, quotes in `"${...}"`),
-//! opaque text inside backticks (where bash removes a level of escapes first),
-//! a glob or brace the shell may expand into another program or option
-//! (`re{boot,}`, `/sbin/rebo?t`), outside a `case` pattern or an array, an
-//! expansion in the program, a wrapper's words or a shell's arguments
-//! (`"$cmd"`, `$(echo reboot)`, `env -$opts`, `sh -c "$cmd"`), whose text is
-//! not known until it runs, and zsh's `-c`
-//! code, as its short forms (`for i (1) cmd`, `if [[ c ]] cmd`,
-//! `while c { cmd }`) are not modelled.
+//! opaque text inside backticks (where bash removes a level of escapes first)
+//! and a glob or brace the shell may expand into another program or option
+//! (`re{boot,}`, `/sbin/rebo?t`), outside a `case` pattern or an array.
+//!
+//! Some text is read but its lines may miss a command, so `Lines::ask` names
+//! why a person must decide, and the command is not blocked: an expansion in
+//! the program, a wrapper's words or a shell's arguments (`"$cmd"`,
+//! `$(echo reboot)`, `env -$opts`, `sh -c "$cmd"`), whose text is not known
+//! until it runs, and zsh's `-c` code, as its short forms (`for i (1) cmd`,
+//! `if [[ c ]] cmd`, `while c { cmd }`) are not modelled. Hardline patterns
+//! still match the lines that are read.
 //!
 //! Out of scope: wrappers outside `WRAPPERS` (`nice`, `timeout`, `xargs`),
 //! `su -c`, `flock -c`, `env -S`, the code `eval` joins from its words and
@@ -373,15 +376,23 @@ fn expands(text: &str, words: &[&Word]) -> bool {
         .any(|word| word.pattern && !is_assignment(&text[word.start..word.end]))
 }
 
-/// Each simple command `command` runs, one line each, or the reason it
-/// cannot be read.
-pub(in crate::approval) fn command_lines(command: &str) -> Result<Vec<String>, &'static str> {
-    let mut lines = Vec::new();
-    read(command, 0, &mut lines)?;
-    Ok(lines)
+/// What `command_lines` read: each simple command, one line each, and the
+/// reason a person must decide when the lines may not show every command.
+#[derive(Debug, Default)]
+pub(in crate::approval) struct Lines {
+    pub lines: Vec<String>,
+    pub ask: Option<&'static str>,
 }
 
-fn read(text: &str, depth: usize, lines: &mut Vec<String>) -> Result<(), &'static str> {
+/// Each simple command `command` runs, one line each, or the reason it
+/// cannot be read.
+pub(in crate::approval) fn command_lines(command: &str) -> Result<Lines, &'static str> {
+    let mut out = Lines::default();
+    read(command, 0, &mut out)?;
+    Ok(out)
+}
+
+fn read(text: &str, depth: usize, out: &mut Lines) -> Result<(), &'static str> {
     let tokens = complete_tokens(text).ok_or(UNREADABLE)?;
     let mut current = Simple::default();
     let mut outer = Vec::new();
@@ -399,7 +410,7 @@ fn read(text: &str, depth: usize, lines: &mut Vec<String>) -> Result<(), &'stati
                 current.skip = false;
                 let words = std::mem::take(&mut current.words);
                 let data = current.array || ends_pattern(text, &tokens[index..]);
-                add_command(text, &words, data, depth, lines)?;
+                add_command(text, &words, data, depth, out)?;
             }
             Token::Op { .. } => current.skip = true,
             // Arithmetic frames are read too: bash runs `((reboot) )` as
@@ -424,7 +435,7 @@ fn read(text: &str, depth: usize, lines: &mut Vec<String>) -> Result<(), &'stati
                 // reads the text as subshells after all (`(($cmd) )`), which
                 // the lexer marks opaque next.
                 let arith = inner.arith && !matches!(tokens.get(index + 1), Some(Token::Opaque));
-                add_command(text, &inner.words, inner.array || arith, depth, lines)?;
+                add_command(text, &inner.words, inner.array || arith, depth, out)?;
             }
             // The lexer does not model backticks nested in backticks.
             Token::Opaque
@@ -437,7 +448,7 @@ fn read(text: &str, depth: usize, lines: &mut Vec<String>) -> Result<(), &'stati
             Token::Body { .. } | Token::Opaque => {}
         }
     }
-    add_command(text, &current.words, false, depth, lines)
+    add_command(text, &current.words, false, depth, out)
 }
 
 /// Adds one simple command's lines: its words, then its words from the
@@ -450,7 +461,7 @@ fn add_command(
     words: &[&Word],
     data: bool,
     depth: usize,
-    lines: &mut Vec<String>,
+    out: &mut Lines,
 ) -> Result<(), &'static str> {
     if words.is_empty() {
         return Ok(());
@@ -466,7 +477,7 @@ fn add_command(
     // assignments before it (`FOO=$x reboot`) are not split.
     let first = commands.first().copied().unwrap_or(end);
     if !data && words[first..end].iter().any(|word| word.computed) {
-        return Err(COMPUTED);
+        out.ask.get_or_insert(COMPUTED);
     }
     let line = |from: usize| {
         words[from..]
@@ -476,12 +487,12 @@ fn add_command(
             .collect::<Vec<_>>()
             .join(" ")
     };
-    lines.push(line(0));
+    out.lines.push(line(0));
     let Some(at) = start else {
         return Ok(());
     };
     if at > 0 {
-        lines.push(line(at));
+        out.lines.push(line(at));
     }
     let word = words[at];
     let name = CommandName::new(&text[word.start..word.end], &word.value);
@@ -500,7 +511,7 @@ fn add_command(
         .iter()
         .any(|word| word.computed && !text[word.start..].starts_with(['<', '>']))
     {
-        return Err(COMPUTED);
+        out.ask.get_or_insert(COMPUTED);
     }
     let codes = if name.is(&["fish"]) {
         fish_code(args)
@@ -510,13 +521,13 @@ fn add_command(
     // zsh's short forms (`for i (1) cmd`, `if [[ c ]] cmd`, `while c { cmd }`)
     // run commands that this bash reading does not find.
     if name.is(&["zsh"]) && !codes.is_empty() {
-        return Err(ZSH);
+        out.ask.get_or_insert(ZSH);
     }
     for code in codes {
         if depth == MAX_CARRIER_DEPTH {
             return Err(TOO_DEEP);
         }
-        read(code, depth + 1, lines)?;
+        read(code, depth + 1, out)?;
     }
     Ok(())
 }
