@@ -142,13 +142,16 @@ fn home(ui: &mut Ui, state: &mut AppState) {
     });
 
     ui.separator();
+    let modal_open = state.onboarding.is_active();
+    ui.add_enabled_ui(!modal_open, |ui| {
+        chat_status_banner(ui, state);
+        transcript_pane(ui, state);
+        ui.separator();
+        composer_pane(ui, state);
+    });
     if let Some(verify_req) = state.onboarding.show(ui) {
         state.actions.push(UiAction::VerifyProvider(verify_req));
     }
-    chat_status_banner(ui, state);
-    transcript_pane(ui, state);
-    ui.separator();
-    composer_pane(ui, state);
 }
 
 fn chat_status_banner(ui: &mut Ui, state: &mut AppState) {
@@ -219,7 +222,8 @@ fn transcript_pane(ui: &mut Ui, state: &AppState) {
 }
 
 fn composer_pane(ui: &mut Ui, state: &mut AppState) {
-    let chat_ready = state.chat.as_ref().is_some_and(ChatSnapshot::can_submit);
+    let chat_ready =
+        !state.onboarding.is_active() && state.chat.as_ref().is_some_and(ChatSnapshot::can_submit);
     if let Some(text) = composer::show_composer(
         ui,
         &mut state.composer,

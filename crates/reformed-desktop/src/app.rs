@@ -2,16 +2,25 @@
 //! hook used by start-up smoke tests.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 
 use eframe::egui;
 
+use crate::onboarding::{OnboardingFlow, ProviderVerificationInput};
 use crate::ui::UiAction;
 use crate::{bridge, ui};
+
+/// Off-paint provider verification handler invoked on a background thread.
+pub type ProviderVerifier =
+    Arc<dyn Fn(ProviderVerificationInput) -> Result<(), String> + Send + Sync>;
 
 pub struct DesktopApp {
     state: ui::AppState,
     bridge: Option<bridge::Bridge>,
+    provider_verifier: Option<ProviderVerifier>,
+    verify_tx: mpsc::Sender<(u64, Result<(), String>)>,
+    verify_rx: mpsc::Receiver<(u64, Result<(), String>)>,
+    wake: Option<Arc<dyn Fn() + Send + Sync>>,
     last_confirmed_seq: u64,
     exit_after_first_frame: bool,
     reported: bool,
@@ -40,13 +49,30 @@ pub fn native_options() -> eframe::NativeOptions {
 
 impl DesktopApp {
     pub fn new(state: ui::AppState, exit_after_first_frame: bool) -> Self {
+        let (verify_tx, verify_rx) = mpsc::channel();
         Self {
             state,
             bridge: None,
+            provider_verifier: None,
+            verify_tx,
+            verify_rx,
+            wake: None,
             last_confirmed_seq: 0,
             exit_after_first_frame,
             reported: false,
         }
+    }
+
+    /// Configures the initial onboarding flow (for first-run or explicit policy gating).
+    pub fn with_onboarding(mut self, onboarding: OnboardingFlow) -> Self {
+        self.state.onboarding = onboarding;
+        self
+    }
+
+    /// Attaches an off-paint provider verification handler for onboarding.
+    pub fn with_provider_verifier(mut self, verifier: ProviderVerifier) -> Self {
+        self.provider_verifier = Some(verifier);
+        self
     }
 
     /// Attaches a live [`bridge::Bridge`] after UI construction, keeping unit tests and
@@ -82,8 +108,10 @@ impl DesktopApp {
             return app;
         };
         let wake_ctx = ctx.clone();
-        let wake = Arc::new(move || wake_ctx.request_repaint());
-        app.with_bridge(bridge::Bridge::start_from(config, wake))
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || wake_ctx.request_repaint());
+        let mut app = app.with_bridge(bridge::Bridge::start_from(config, Arc::clone(&wake)));
+        app.wake = Some(wake);
+        app
     }
 
     /// Mutable access to the UI state for deterministic integration tests.
@@ -92,6 +120,11 @@ impl DesktopApp {
     }
 
     fn sync_from_bridge(&mut self) {
+        while let Ok((request_id, outcome)) = self.verify_rx.try_recv() {
+            self.state
+                .onboarding
+                .apply_verification_result(request_id, outcome);
+        }
         let Some(bridge) = &self.bridge else {
             return;
         };
@@ -108,22 +141,48 @@ impl DesktopApp {
 
     fn dispatch_actions(&mut self) {
         let actions = self.state.take_actions();
-        let Some(bridge) = &self.bridge else {
-            return;
-        };
         for action in actions {
             match action {
-                UiAction::Submit(text) => {
-                    let _ = bridge.submit_prompt(&text);
+                UiAction::VerifyProvider(req) => {
+                    if let Some(verifier) = &self.provider_verifier {
+                        let verifier = Arc::clone(verifier);
+                        let tx = self.verify_tx.clone();
+                        let wake = self.wake.clone();
+                        let request_id = req.request_id;
+                        std::thread::spawn(move || {
+                            let outcome = verifier(req);
+                            let _ = tx.send((request_id, outcome));
+                            if let Some(wake) = wake {
+                                wake();
+                            }
+                        });
+                    } else {
+                        self.state.onboarding.apply_verification_result(
+                            req.request_id,
+                            Err("Provider verification service is not connected.".to_string()),
+                        );
+                    }
                 }
-                UiAction::ResolveUncertainty => bridge.resolve_uncertainty(),
+                UiAction::Submit(text) => {
+                    if let Some(bridge) = &self.bridge {
+                        let _ = bridge.submit_prompt(&text);
+                    }
+                }
+                UiAction::ResolveUncertainty => {
+                    if let Some(bridge) = &self.bridge {
+                        bridge.resolve_uncertainty();
+                    }
+                }
                 UiAction::Reconnect => {
-                    let _ = bridge.reconnect();
+                    if let Some(bridge) = &self.bridge {
+                        let _ = bridge.reconnect();
+                    }
                 }
                 UiAction::RestartEngine => {
-                    let _ = bridge.restart_engine();
+                    if let Some(bridge) = &self.bridge {
+                        let _ = bridge.restart_engine();
+                    }
                 }
-                UiAction::VerifyProvider(_) => {}
             }
         }
     }
