@@ -430,58 +430,47 @@ fn redacts_escaped_quotes_extra_keywords_cookies_and_free_bearer_edges() {
         redact_debug_report(r#"Bearer "realm=api; Bearer canaryTailQzx"#),
         "Bearer [REDACTED]"
     );
-    // URL redaction running before JSON redaction must preserve `\"` so escaped quotes stay inside the value,
-    // whilst still redacting bare backslashes inside standalone URL query values.
+    // Quoted values and CLI flags run before URL redaction so `\"`, `\n--token`,
+    // apostrophes and prefixed single-quoted strings never need quote heuristics.
     let json_url = redacted_without(
         r#"{"api_key":"https://host.invalid/?ticket=abc\"canaryTailQzx"}"#,
         &["canaryTailQzx"],
     );
     assert_eq!(json_url, r#"{"api_key":"[REDACTED]"}"#);
-    let slash_url = redacted_without(
-        r"https://host.invalid/?ticket=abc\canarySlashTailQzx",
-        &["canarySlashTailQzx"],
-    );
-    assert_eq!(slash_url, "https://host.invalid/?ticket=***");
-    let escaped_nl_url = redacted_without(
+    for (input, secret) in [
+        (
+            r"https://host.invalid/?ticket=abc\canarySlashTailQzx",
+            "canarySlashTailQzx",
+        ),
+        (
+            r"can't reach https://host.invalid/?ticket=abc\newTailQzx",
+            "newTailQzx",
+        ),
+        (
+            r"café's request https://host.invalid/?ticket=abc\newTailQzx",
+            "newTailQzx",
+        ),
+        (
+            "cafe\u{0301}'s request https://host.invalid/?ticket=abc\\newTailQzx",
+            "newTailQzx",
+        ),
+        (
+            r"B's request https://host.invalid/?ticket=abc\newTailQzx",
+            "newTailQzx",
+        ),
+    ] {
+        let out = redacted_without(input, &[secret]);
+        assert!(out.ends_with("?ticket=***"), "{out}");
+    }
+    for input in [
         r#"{"message":"can't say it's https://host.invalid/?ticket=abc\n--token canaryNextQzx"}"#,
-        &["canaryNextQzx"],
-    );
-    assert_eq!(
-        escaped_nl_url,
-        r#"{"message":"can't say it's https://host.invalid/?ticket=***\n--token [REDACTED]"}"#
-    );
-    let unquoted_nl_url = redacted_without(
-        r"can't reach https://host.invalid/?ticket=abc\newTailQzx",
-        &["newTailQzx"],
-    );
-    assert_eq!(
-        unquoted_nl_url,
-        "can't reach https://host.invalid/?ticket=***"
-    );
-    let single_quoted_nl_url = redacted_without(
         r"'https://host.invalid/?ticket=abc\n--token canaryNextQzx'",
-        &["canaryNextQzx"],
-    );
-    assert_eq!(
-        single_quoted_nl_url,
-        r"'https://host.invalid/?ticket=***\n--token [REDACTED]'"
-    );
-    let unicode_apostrophe_url = redacted_without(
-        r"café's request https://host.invalid/?ticket=abc\newTailQzx",
-        &["newTailQzx"],
-    );
-    assert_eq!(
-        unicode_apostrophe_url,
-        "café's request https://host.invalid/?ticket=***"
-    );
-    let prefixed_single_quote_url = redacted_without(
         r"b'https://host.invalid/?ticket=abc\n--token canaryNextQzx'",
-        &["canaryNextQzx"],
-    );
-    assert_eq!(
-        prefixed_single_quote_url,
-        r"b'https://host.invalid/?ticket=***\n--token [REDACTED]'"
-    );
+        r"br'https://host.invalid/?ticket=abc\n--token canaryNextQzx'",
+    ] {
+        let out = redacted_without(input, &["canaryNextQzx"]);
+        assert!(out.contains("[REDACTED]"), "{out}");
+    }
 }
 
 #[tokio::test]

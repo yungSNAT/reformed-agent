@@ -326,6 +326,14 @@ fn has_builtin_patterns(patterns: &[RedactionPattern]) -> bool {
     })
 }
 
+fn is_percent_encoded_digits(text: &str, start: usize) -> bool {
+    text.as_bytes()[..start]
+        .iter()
+        .rev()
+        .find(|b| !b.is_ascii_hexdigit())
+        == Some(&b'%')
+}
+
 fn redact_builtin_text(text: &str) -> String {
     if text.is_empty() {
         return String::new();
@@ -451,14 +459,28 @@ fn redact_builtin_text(text: &str) -> String {
         .to_string();
 
     result = CREDIT_CARD_RE
-        .replace_all(&result, "[REDACTED_CC]")
-        .to_string();
+        .replace_all(&result, |caps: &regex::Captures<'_>| {
+            let m = caps.get(0).unwrap();
+            if is_percent_encoded_digits(&result, m.start()) {
+                m.as_str().to_string()
+            } else {
+                "[REDACTED_CC]".to_string()
+            }
+        })
+        .into_owned();
     result = EMAIL_RE
         .replace_all(&result, "[REDACTED_EMAIL]")
         .to_string();
     result = PHONE_RE
-        .replace_all(&result, "[REDACTED_PHONE]")
-        .to_string();
+        .replace_all(&result, |caps: &regex::Captures<'_>| {
+            let m = caps.get(0).unwrap();
+            if is_percent_encoded_digits(&result, m.start()) {
+                m.as_str().to_string()
+            } else {
+                "[REDACTED_PHONE]".to_string()
+            }
+        })
+        .into_owned();
     result = IPV4_RE.replace_all(&result, "[REDACTED_IP]").to_string();
 
     result
@@ -909,6 +931,15 @@ mod tests {
     fn test_redact_json_value_with_escaped_quote() {
         let out = redact_sensitive_text(r#"{"api_key": "abc\"canaryEscQzx"}"#);
         assert_eq!(out, r#"{"api_key": "***"}"#);
+    }
+
+    #[test]
+    fn test_percent_encoded_digit_runs_are_not_mangled_as_phone_or_card() {
+        let url = "https://host.invalid/?%252525252525252574icket=val&b=%2525252525252525";
+        assert_eq!(redact_sensitive_text(url), url);
+        let pii = redact_sensitive_text("Call 555-123-4567 or card 4111 1111 1111 1111");
+        assert!(pii.contains("[REDACTED_PHONE]"), "{pii}");
+        assert!(pii.contains("[REDACTED_CC]"), "{pii}");
     }
 
     #[test]

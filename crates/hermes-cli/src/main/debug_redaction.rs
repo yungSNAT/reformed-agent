@@ -37,11 +37,37 @@ static FREE_BEARER_RE: LazyLock<Regex> = LazyLock::new(|| {
 static WORD_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:[A-Z]?[a-z]{1,19}|[A-Z]{1,19})$").unwrap());
 
-// Each keeps capture group 1 and redacts the rest of the match.
-static PREFIX_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
-    let (h, f, q) = (SECRET_HEADERS, SECRET_FLAG, QUOTE);
+const SECRET_KEY_PREFIX: &str = r"\b(?:[A-Za-z0-9_.-]*(?:(?:api|access|account|private|secret)[_-]?key|[_-]key|token|secret|password|passwd|passphrase|credentials?|secret[_-]?(?:value|input)|key[_-]?material|cookie|authorization|bearer)|(?:[A-Za-z0-9_.-]*[_.-])?(?:pass|pat))";
+
+// Quoted headers/config keys and CLI flags run before URL redaction so quoted
+// values containing URLs (`\"`) and flags after literal `\n` are masked first.
+static PRE_URL_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    let (h, f, q, k) = (SECRET_HEADERS, SECRET_FLAG, QUOTE, SECRET_KEY_PREFIX);
     [
         format!(r#"(?i)({q}?(?:{h}){q}?[ \t]*[:=][ \t]*)(?P<q>\\*['"])"#),
+        format!(
+            r#"(?i)(['"]--header['"]\s*,\s*['"](?:{h})['"]\s*,\s*(?:['"](?:Bearer|Basic|Digest)['"]\s*,\s*)?)(?P<q>\\*['"])"#
+        ),
+        format!(r#"(?i)(['"]{f}['"]\s*,\s*)(?P<q>\\*['"])"#),
+        // A quote left open masks to the end of its line.
+        format!(
+            r#"(?i)({f}(?:[ \t]*=[ \t]*|[ \t]+))(?:(?P<q>\\*['"])|(?:{MASKED}|[^\s,}}\]'"])+)"#
+        ),
+        format!(
+            r#"(?i)(--header[ \t]+(?:{h})[ \t]+)(?:(?P<q>\\*['"])|{SCHEME}(?:{MASKED}|[^\s,}}\]])+)"#
+        ),
+        format!(r#"(?i)({k}{q}?[ \t]*[:=][ \t]*)(?P<q>\\*['"])"#),
+    ]
+    .iter()
+    .map(|pattern| Regex::new(pattern).unwrap())
+    .collect()
+});
+
+// Unquoted headers and config keys run after URL redaction so already-masked
+// URL parameters (`?cookie=***&page=2`) keep their trailing parameters.
+static POST_URL_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    let (h, q, k) = (SECRET_HEADERS, QUOTE, SECRET_KEY_PREFIX);
+    [
         // Cookie headers may hold spaces around `=` or commas in `Expires=`.
         format!(
             r#"(?i)(\b(?:set-)?cookie\b[ \t]*[:=][ \t]*)(?:(?P<masked>\*\*\*(?:[&#; \t]|$))|(?:{MASKED}|[^\r\n}}\]])+)"#
@@ -55,20 +81,7 @@ static PREFIX_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
             r#"(?i)(\b(?:{h})\b[ \t]*[:=][ \t]*)(?:(?P<masked>(?:\*\*\*|{MASKED})[&#;])|['"]{MASKED}['"]|{SCHEME}(?:;[ \t]+|{MASKED}|[^\s,}}\]])+)"#
         ),
         format!(
-            r#"(?i)(['"]--header['"]\s*,\s*['"](?:{h})['"]\s*,\s*(?:['"](?:Bearer|Basic|Digest)['"]\s*,\s*)?)(?P<q>\\*['"])"#
-        ),
-        format!(r#"(?i)(['"]{f}['"]\s*,\s*)(?P<q>\\*['"])"#),
-        // A quote left open masks to the end of its line.
-        format!(
-            r#"(?i)({f}(?:[ \t]*=[ \t]*|[ \t]+))(?:(?P<q>\\*['"])|(?:{MASKED}|[^\s,}}\]'"])+)"#
-        ),
-        format!(
-            r#"(?i)(--header[ \t]+(?:{h})[ \t]+)(?:(?P<q>\\*['"])|{SCHEME}(?:{MASKED}|[^\s,}}\]])+)"#
-        ),
-        // A URL parameter the URL pass already masked ends at its separator, so the
-        // parameters after it (`&page=2`) stay and are still scanned.
-        format!(
-            r#"(?i)(\b(?:[A-Za-z0-9_.-]*(?:(?:api|access|account|private|secret)[_-]?key|[_-]key|token|secret|password|passwd|passphrase|credentials?|secret[_-]?(?:value|input)|key[_-]?material|cookie|authorization|bearer)|(?:[A-Za-z0-9_.-]*[_.-])?(?:pass|pat)){q}?[ \t]*[:=][ \t]*)(?:(?P<q>\\*['"])|(?P<masked>(?:\*\*\*|{MASKED})[&#;])|(?:{MASKED}|[^\s,}}\]'"])+)"#
+            r#"(?i)({k}{q}?[ \t]*[:=][ \t]*)(?:(?P<masked>(?:\*\*\*|{MASKED})[&#;])|(?:{MASKED}|[^\s,}}\]'"])+)"#
         ),
     ]
     .iter()
@@ -78,17 +91,17 @@ static PREFIX_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
 
 /// Redact a debug report for saving, printing or upload. When unsure, it redacts.
 pub(crate) fn redact_debug_report(report: &str) -> String {
-    // Mask URL userinfo and secret URL parameters before the shared redactor so
-    // long percent-encoded parameter names (`%2525...74icket`) are not mangled
-    // by phone/CC patterns before their secret values are redacted.
-    let text = URL_USERINFO_RE
-        .replace_all(report, "//***:***@")
-        .into_owned();
-    let text = redact_url_params(&text);
     // systemd template units (`hermes-gateway@user.service`) are masked as
     // addresses too: putting them back let keys shaped like one through.
-    let mut text = hermes_intelligence::redact_sensitive_text(&text);
-    for re in PREFIX_PATTERNS.iter() {
+    let mut text = hermes_intelligence::redact_sensitive_text(report);
+    for re in PRE_URL_PATTERNS.iter() {
+        text = apply_prefix_pattern(&text, re);
+    }
+    text = URL_USERINFO_RE
+        .replace_all(&text, "//***:***@")
+        .into_owned();
+    text = redact_url_params(&text);
+    for re in POST_URL_PATTERNS.iter() {
         text = apply_prefix_pattern(&text, re);
     }
     redact_free_bearer(&text)
@@ -293,77 +306,28 @@ fn redact_url_slice(slice: &str) -> String {
     out
 }
 
-/// Returns `(slice_end, next_pos)` for the next URL-bearing slice in `rest`.
-/// Stops at whitespace, quotes, angle brackets or, inside quoted strings,
-/// escaped whitespace (`\n`, `\r`, `\t`), preserving odd backslash runs ahead of
-/// those boundaries.
-fn url_slice_boundary(rest: &str, in_quoted: bool) -> (usize, usize) {
-    let bytes = rest.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\\' {
-            let run_start = i;
-            while i < bytes.len() && bytes[i] == b'\\' {
-                i += 1;
-            }
-            let odd = (i - run_start) % 2 == 1;
-            let stop = matches!(bytes.get(i), Some(b'"' | b'\''))
-                || (in_quoted && matches!(bytes.get(i), Some(b'n' | b'r' | b't')));
-            if odd && stop {
-                return (run_start, i + 1);
-            }
-            continue;
-        }
-        let ch = rest[i..].chars().next().unwrap();
-        if ch.is_whitespace() || "\"'<>".contains(ch) {
-            return (i, i + ch.len_utf8());
-        }
-        i += ch.len_utf8();
-    }
-    (rest.len(), rest.len())
-}
-
-fn is_single_quote_opener(before: &str) -> bool {
-    let mut chars = before.chars();
-    let Some(prev) = chars.next_back() else {
-        return true;
-    };
-    !prev.is_alphanumeric()
-        || (matches!(prev, 'b' | 'B' | 'r' | 'R' | 'u' | 'U' | 'f' | 'F')
-            && !chars.next_back().is_some_and(char::is_alphanumeric))
-}
-
-fn next_quote_state(open_quote: Option<u8>, sep: &[u8], before: &str) -> Option<u8> {
-    match (open_quote, sep) {
-        (_, [b'\n']) => None,
-        (Some(open), [b]) if *b == open => None,
-        (None, [b'"']) => Some(b'"'),
-        (None, [b'\'']) if is_single_quote_opener(before) => Some(b'\''),
-        _ => open_quote,
-    }
-}
-
 /// Raw and percent-encoded URL parameters (`?token=…`, `?token%3D…`, `%3Fticket%3D…`,
 /// split-encoded `%25%33%44`), each running to the next separator at the same or
-/// shallower encoding depth, whitespace, quote, escaped whitespace (in quotes) or
-/// angle bracket.
+/// shallower encoding depth, whitespace, quote or angle bracket.
 fn redact_url_params(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut pos = 0;
-    let mut open_quote: Option<u8> = None;
     while pos < text.len() {
         let rest = &text[pos..];
-        let (span, next) = url_slice_boundary(rest, open_quote.is_some());
+        let span = rest
+            .find(|c: char| c.is_whitespace() || "\"'<>".contains(c))
+            .unwrap_or(rest.len());
         let slice = &rest[..span];
         if slice.bytes().any(|b| is_url_sep(b) || b == b'%') {
             out.push_str(&redact_url_slice(slice));
         } else {
             out.push_str(slice);
         }
-        let sep = &rest[span..next];
-        out.push_str(sep);
-        open_quote = next_quote_state(open_quote, sep.as_bytes(), &text[..pos + span]);
-        pos += next;
+        pos += span;
+        if let Some(ch) = text[pos..].chars().next() {
+            out.push(ch);
+            pos += ch.len_utf8();
+        }
     }
     out
 }
