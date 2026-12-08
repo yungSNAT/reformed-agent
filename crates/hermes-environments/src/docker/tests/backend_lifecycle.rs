@@ -49,10 +49,20 @@ case "$1" in
                 printf '%s' "$REFORMED_TEST_STALLED_CID" > "$3"
                 exec /bin/sleep 30
                 ;;
+            *empty-id*)
+                exit 0
+                ;;
         esac
         printf 'fixture-container\n'
         ;;
-    rm) ;;
+    rm)
+        case "$*" in
+            *ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff*)
+                printf 'daemon busy\n' >&2
+                exit 1
+                ;;
+        esac
+        ;;
     exec)
         shift
         if [ "$1" = "-i" ]; then shift; fi
@@ -192,6 +202,30 @@ async fn verify_failed_start_cleanup() {
             format!("rm\n--force\n--volumes\n--\n{STALLED_ID}\n"),
         ]
     );
+
+    let missing_dir = std::env::current_dir().unwrap().join("no-such-dir");
+    let dir_err = backend
+        .launch_container_in(&missing_dir, "fixture-image", 5)
+        .await;
+    assert!(matches!(dir_err, Err(AgentError::Io(_))));
+
+    let empty_id = backend.launch_container("empty-id", 5).await;
+    assert!(matches!(empty_id, Err(AgentError::Io(_))));
+
+    let bad_cid = std::env::current_dir().unwrap().join("bad-cid");
+    std::fs::write(&bad_cid, "not-a-valid-64-hex-id").unwrap();
+    DockerBackend::cleanup_failed_launch(&bad_cid).await;
+
+    let fail_rm_cid = std::env::current_dir().unwrap().join("fail-rm-cid");
+    std::fs::write(&fail_rm_cid, "f".repeat(64)).unwrap();
+    DockerBackend::cleanup_failed_launch(&fail_rm_cid).await;
+
+    let docker_bin = std::env::current_dir().unwrap().join("docker");
+    let backup_bin = std::env::current_dir().unwrap().join("docker.bak");
+    std::fs::rename(&docker_bin, &backup_bin).unwrap();
+    let spawn_err = backend.launch_container("fixture-image", 5).await;
+    std::fs::rename(&backup_bin, &docker_bin).unwrap();
+    assert!(matches!(spawn_err, Err(AgentError::Io(_))));
 }
 
 async fn verify_docker_backend() {

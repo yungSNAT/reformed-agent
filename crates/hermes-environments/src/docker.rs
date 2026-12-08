@@ -181,8 +181,18 @@ impl DockerBackend {
     }
 
     async fn launch_container(&self, image: &str, timeout_secs: u64) -> Result<String, AgentError> {
+        self.launch_container_in(&std::env::temp_dir(), image, timeout_secs)
+            .await
+    }
+
+    async fn launch_container_in(
+        &self,
+        base_dir: &Path,
+        image: &str,
+        timeout_secs: u64,
+    ) -> Result<String, AgentError> {
         // Docker writes the ID before attempting to start the new container.
-        let launch_dir = tempfile::tempdir().map_err(|error| {
+        let launch_dir = tempfile::tempdir_in(base_dir).map_err(|error| {
             AgentError::Io(format!(
                 "Failed to prepare Docker container ID file: {error}"
             ))
