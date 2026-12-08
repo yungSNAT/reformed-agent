@@ -56,7 +56,7 @@ pub fn show_composer(
     let visual_rows = visual_row_count(ui, draft, wrap_width);
     let visible_rows = clamped_composer_rows(visual_rows);
     let row_height = ui.text_style_height(&TextStyle::Body);
-    let max_scroll_height = row_height * (MAX_COMPOSER_ROWS as f32) + 16.0;
+    let max_scroll_height = row_height * (MAX_COMPOSER_ROWS as f32) + 6.0;
 
     let label = ui.label("Message");
     let response = egui::ScrollArea::vertical()

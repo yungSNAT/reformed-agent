@@ -1,6 +1,7 @@
 //! Desktop D3c onboarding state machine, endpoint policy, modal containment,
 //! and off-paint verification lifecycle tests.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -69,11 +70,16 @@ fn loopback_validation_and_endpoint_policy_block_remote_ollama_urls() {
         assert!(flow.begin_verify().is_none());
     }
 
-    // Even when cloud escalation is allowed, malformed URLs are rejected.
+    // Even when cloud escalation is allowed, malformed URLs and non-ASCII Unicode are rejected without panicking.
+    assert!(!is_strict_loopback_http_url("éééé"));
+    flow.set_base_url("éééé");
+    assert!(!flow.can_verify());
     flow.set_cloud_escalation_blocked(false);
     assert!(!flow.cloud_escalation_blocked());
     for bad in [
+        "éééé",
         "not-a-url",
+        "http://bad[host/v1",
         "http://u:p@host/v1",
         "http://[::1/v1",
         "http://:11434/v1",
@@ -259,7 +265,16 @@ fn onboarding_modal_blocks_background_submission_and_drives_all_states() {
     harness
         .input_mut()
         .events
-        .push(EguiEvent::Text("sk-live-test".into()));
+        .push(EguiEvent::Text("sk-live-testX".into()));
+    harness.run();
+    // Exercise delete_char_range on ZeroizingTextBuffer via Backspace.
+    harness.input_mut().events.push(EguiEvent::Key {
+        key: Key::Backspace,
+        physical_key: Some(Key::Backspace),
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    });
     harness.run();
     harness.get_by_label("Verify & continue").click();
     harness.run();
@@ -306,34 +321,70 @@ fn desktop_app_connects_off_paint_verifier_and_fails_cleanly_when_disconnected()
         }
     );
 
-    // 2. Connected off-paint verifier delivers Ok(()) -> transitions to Complete and closes modal.
-    let home = tempfile::tempdir().unwrap();
-    let home_dir = home.path().to_owned();
-    let mut connected = Harness::builder()
+    // 2. Policy-invalidated queued VerifyProvider must NEVER invoke the verifier (Finding #1).
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_ref = Arc::clone(&calls);
+    let mut blocked_dispatch = Harness::builder()
         .allow_missing_glyphs()
         .build_eframe(move |cc| {
             let mut flow = OnboardingFlow::open_if_needed(false, false);
-            flow.select_provider(ProviderChoice::Ollama);
+            flow.select_provider(ProviderChoice::OpenAi);
+            flow.set_api_key("sk-blocked-before-dispatch");
             let req = flow.begin_verify().unwrap();
-            let mut app = DesktopApp::build(&cc.egui_ctx, None, &home_dir, false)
+            flow.set_cloud_escalation_blocked(true);
+            let mut app = DesktopApp::build_from(&cc.egui_ctx, None, None, false)
                 .with_onboarding(flow)
-                .with_provider_verifier(Arc::new(|input| {
-                    assert_eq!(input.provider, "ollama");
+                .with_provider_verifier(Arc::new(move |_| {
+                    calls_ref.fetch_add(1, Ordering::SeqCst);
                     Ok(())
                 }));
             app.state_mut().actions.push(UiAction::VerifyProvider(req));
             app
         });
-    connected.step();
+    blocked_dispatch.step();
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+    // 3. Production startup path: empty home opens onboarding automatically; configured home keeps it closed.
+    let unconfigured_home = tempfile::tempdir().unwrap();
+    let uncfg_dir = unconfigured_home.path().to_owned();
+    let mut startup = Harness::builder()
+        .allow_missing_glyphs()
+        .build_eframe(move |cc| {
+            DesktopApp::build(&cc.egui_ctx, None, &uncfg_dir, false).with_provider_verifier(
+                Arc::new(|input| {
+                    assert_eq!(input.provider, "ollama");
+                    Ok(())
+                }),
+            )
+        });
+    startup.step();
+    assert!(startup.state_mut().state_mut().onboarding.is_active());
+    startup.get_by_label("Local Ollama (recommended)").click();
+    startup.run();
+    startup.get_by_label("Verify & continue").click();
+    startup.step();
     for _ in 0..40 {
         std::thread::sleep(Duration::from_millis(10));
-        connected.step();
-        if !connected.state_mut().state_mut().onboarding.is_active() {
+        startup.step();
+        if !startup.state_mut().state_mut().onboarding.is_active() {
             break;
         }
     }
     assert_eq!(
-        connected.state_mut().state_mut().onboarding.state(),
+        startup.state_mut().state_mut().onboarding.state(),
         &OnboardingState::Complete
     );
+
+    let configured_home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        configured_home.path().join("config.yaml"),
+        "model:\n  provider: ollama\n",
+    )
+    .unwrap();
+    let cfg_dir = configured_home.path().to_owned();
+    let mut already_cfg = Harness::builder()
+        .allow_missing_glyphs()
+        .build_eframe(move |cc| DesktopApp::build(&cc.egui_ctx, None, &cfg_dir, false));
+    already_cfg.step();
+    assert!(!already_cfg.state_mut().state_mut().onboarding.is_active());
 }

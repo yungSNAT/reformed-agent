@@ -6,7 +6,7 @@ use std::sync::{mpsc, Arc};
 
 use eframe::egui;
 
-use crate::onboarding::{OnboardingFlow, ProviderVerificationInput};
+use crate::onboarding::{detect_initial_onboarding, OnboardingFlow, ProviderVerificationInput};
 use crate::ui::UiAction;
 use crate::{bridge, ui};
 
@@ -85,7 +85,7 @@ impl DesktopApp {
     }
 
     /// Builds the desktop app for production or smoke-test startup. When
-    /// `exit_after_first_frame` is true, no engine bridge is started.
+    /// `exit_after_first_frame` is true, no engine bridge or onboarding modal is started.
     pub fn build(
         ctx: &egui::Context,
         fonts: Option<egui::FontDefinitions>,
@@ -93,7 +93,11 @@ impl DesktopApp {
         exit_after_first_frame: bool,
     ) -> Self {
         let config = (!exit_after_first_frame).then(|| crate::engine::Config::discover(home));
-        Self::build_from(ctx, fonts, config, exit_after_first_frame)
+        let mut app = Self::build_from(ctx, fonts, config, exit_after_first_frame);
+        if !exit_after_first_frame {
+            app.state.onboarding = detect_initial_onboarding(home);
+        }
+        app
     }
 
     /// Builds the desktop app from an optional resolved engine config.
@@ -103,15 +107,14 @@ impl DesktopApp {
         config: Option<Result<crate::engine::Config, String>>,
         exit_after_first_frame: bool,
     ) -> Self {
-        let app = Self::new(ui::setup(ctx, fonts), exit_after_first_frame);
+        let wake_ctx = ctx.clone();
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || wake_ctx.request_repaint());
+        let mut app = Self::new(ui::setup(ctx, fonts), exit_after_first_frame);
+        app.wake = Some(Arc::clone(&wake));
         let Some(config) = config else {
             return app;
         };
-        let wake_ctx = ctx.clone();
-        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || wake_ctx.request_repaint());
-        let mut app = app.with_bridge(bridge::Bridge::start_from(config, Arc::clone(&wake)));
-        app.wake = Some(wake);
-        app
+        app.with_bridge(bridge::Bridge::start_from(config, wake))
     }
 
     /// Mutable access to the UI state for deterministic integration tests.
@@ -144,6 +147,9 @@ impl DesktopApp {
         for action in actions {
             match action {
                 UiAction::VerifyProvider(req) => {
+                    if !self.state.onboarding.can_dispatch_request(&req) {
+                        continue;
+                    }
                     if let Some(verifier) = &self.provider_verifier {
                         let verifier = Arc::clone(verifier);
                         let tx = self.verify_tx.clone();

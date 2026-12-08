@@ -2,16 +2,21 @@
 //!
 //! No network I/O occurs during painting: verification requests are returned to
 //! the application shell as off-paint intents, candidate fields are encapsulated
-//! behind generation-bumping setters, API keys are explicitly zeroized before
-//! replacement/clear/completion, and local-only policy validates the actual URL.
+//! behind generation-bumping setters, API keys are stored in a zeroization-aware
+//! `egui::TextBuffer` with widget undo state cleared after edits, and URL
+//! validation uses the WHATWG `url` parser with strict loopback checks.
 
 use std::fmt;
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::path::Path;
 
-use eframe::egui::{self, Ui};
-use zeroize::{Zeroize as _, Zeroizing};
+use eframe::egui::{self, TextBuffer, Ui};
+use zeroize::Zeroizing;
 
 use crate::palette;
+
+mod security;
+pub use security::is_strict_loopback_http_url;
+use security::{is_valid_http_endpoint_url, ZeroizingTextBuffer};
 
 /// Default local Ollama OpenAI-compatible endpoint shown first in onboarding.
 pub const DEFAULT_OLLAMA_BASE_URL: &str = "http://127.0.0.1:11434/v1";
@@ -98,99 +103,22 @@ impl fmt::Debug for ProviderVerificationInput {
     }
 }
 
-/// Strict loopback HTTP(S) URL check (`localhost`, canonical `127.0.0.0/8`, or `[::1]`).
-pub fn is_strict_loopback_http_url(raw: &str) -> bool {
-    let Some(rest) = strip_http_scheme(raw.trim()) else {
-        return false;
+/// Detects initial onboarding state from the desktop home directory and
+/// `HERMES_CLOUD_ESCALATION` environment policy.
+pub fn detect_initial_onboarding(home: &Path) -> OnboardingFlow {
+    let cloud_blocked = match std::env::var_os("HERMES_CLOUD_ESCALATION") {
+        None => false,
+        Some(raw) => match raw.to_str() {
+            Some(s) => !s.trim().eq_ignore_ascii_case("allow"),
+            None => true,
+        },
     };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if !is_clean_authority(authority) {
-        return false;
-    }
-    if let Some(after_open) = authority.strip_prefix('[') {
-        let Some((host, tail)) = after_open.split_once(']') else {
-            return false;
-        };
-        return valid_optional_port(tail)
-            && host.parse::<Ipv6Addr>().is_ok_and(|ip| ip.is_loopback());
-    }
-    let (host, port_tail) = match authority.split_once(':') {
-        Some((h, p)) => (h, Some(p)),
-        None => (authority, None),
-    };
-    if !valid_port_option(port_tail) {
-        return false;
-    }
-    if host.eq_ignore_ascii_case("localhost") {
-        return true;
-    }
-    host.parse::<Ipv4Addr>()
-        .is_ok_and(|ip| ip.is_loopback() && host == ip.to_string())
-}
-
-fn is_valid_http_endpoint_url(raw: &str) -> bool {
-    let Some(rest) = strip_http_scheme(raw.trim()) else {
-        return false;
-    };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if !is_clean_authority(authority) {
-        return false;
-    }
-    if let Some(after_open) = authority.strip_prefix('[') {
-        let Some((host, tail)) = after_open.split_once(']') else {
-            return false;
-        };
-        return valid_optional_port(tail) && host.parse::<Ipv6Addr>().is_ok();
-    }
-    let (host, port_tail) = match authority.split_once(':') {
-        Some((h, p)) => (h, Some(p)),
-        None => (authority, None),
-    };
-    !host.is_empty() && valid_port_option(port_tail)
-}
-
-fn strip_http_scheme(raw: &str) -> Option<&str> {
-    if raw.len() >= 7 && raw[..7].eq_ignore_ascii_case("http://") {
-        Some(&raw[7..])
-    } else if raw.len() >= 8 && raw[..8].eq_ignore_ascii_case("https://") {
-        Some(&raw[8..])
-    } else {
-        None
-    }
-}
-
-fn is_clean_authority(authority: &str) -> bool {
-    !authority.is_empty()
-        && !authority.contains('@')
-        && !authority.contains('\\')
-        && !authority.contains('%')
-        && !authority
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control())
-}
-
-fn valid_optional_port(tail: &str) -> bool {
-    if tail.is_empty() {
-        return true;
-    }
-    tail.strip_prefix(':')
-        .is_some_and(|p| valid_port_option(Some(p)))
-}
-
-fn valid_port_option(port_tail: Option<&str>) -> bool {
-    match port_tail {
-        None => true,
-        Some(port) => {
-            !port.is_empty()
-                && port.bytes().all(|b| b.is_ascii_digit())
-                && port.parse::<u16>().is_ok()
-        }
-    }
-}
-
-fn zeroize_and_clear(secret: &mut Zeroizing<String>) {
-    secret.as_mut().zeroize();
-    secret.clear();
+    let config_path = home.join("config.yaml");
+    let has_configured_provider = config_path.is_file()
+        && std::fs::read_to_string(&config_path)
+            .ok()
+            .is_some_and(|text| !text.trim().is_empty());
+    OnboardingFlow::open_if_needed(has_configured_provider, cloud_blocked)
 }
 
 /// Self-contained onboarding modal state machine with encapsulated candidate fields.
@@ -200,7 +128,7 @@ pub struct OnboardingFlow {
     provider: ProviderChoice,
     base_url: String,
     model: String,
-    api_key: Zeroizing<String>,
+    api_key: ZeroizingTextBuffer,
     cloud_escalation_blocked: bool,
     generation: u64,
 }
@@ -241,7 +169,7 @@ impl OnboardingFlow {
             provider: ProviderChoice::Ollama,
             base_url: DEFAULT_OLLAMA_BASE_URL.to_string(),
             model: String::new(),
-            api_key: Zeroizing::new(String::new()),
+            api_key: ZeroizingTextBuffer::new(),
             cloud_escalation_blocked,
             generation: 1,
         }
@@ -281,8 +209,7 @@ impl OnboardingFlow {
 
     pub fn set_api_key(&mut self, value: &str) {
         if self.api_key.as_str() != value {
-            zeroize_and_clear(&mut self.api_key);
-            self.api_key.push_str(value);
+            self.api_key.replace_zeroized(value);
             self.invalidate_in_flight();
         }
     }
@@ -316,13 +243,13 @@ impl OnboardingFlow {
         self.provider = choice;
         self.base_url = choice.default_base_url().to_string();
         self.model.clear();
-        zeroize_and_clear(&mut self.api_key);
+        self.api_key.clear_zeroized();
         self.generation += 1;
         self.state = OnboardingState::EnterCredentials;
     }
 
     pub fn go_back(&mut self) {
-        zeroize_and_clear(&mut self.api_key);
+        self.api_key.clear_zeroized();
         self.generation += 1;
         self.state = OnboardingState::SelectProvider;
     }
@@ -348,8 +275,20 @@ impl OnboardingFlow {
         if self.provider.is_local() {
             is_valid_http_endpoint_url(&self.base_url)
         } else {
-            !self.api_key.trim().is_empty()
+            !self.api_key.as_str().trim().is_empty()
         }
+    }
+
+    /// Revalidates a queued verification request immediately before off-paint dispatch.
+    pub fn can_dispatch_request(&self, req: &ProviderVerificationInput) -> bool {
+        self.active
+            && self.state
+                == (OnboardingState::Verifying {
+                    request_id: req.request_id,
+                })
+            && req.request_id == self.generation
+            && req.provider == self.provider.id()
+            && !self.is_destination_blocked()
     }
 
     /// Transitions to [`OnboardingState::Verifying`] and builds the off-paint verification payload.
@@ -360,7 +299,7 @@ impl OnboardingFlow {
         self.generation += 1;
         let request_id = self.generation;
         self.state = OnboardingState::Verifying { request_id };
-        let trimmed_key = self.api_key.trim();
+        let trimmed_key = self.api_key.as_str().trim();
         let api_key = (!trimmed_key.is_empty()).then(|| Zeroizing::new(trimmed_key.to_string()));
         let trimmed_url = self.base_url.trim();
         let base_url = (!trimmed_url.is_empty()).then(|| trimmed_url.to_string());
@@ -389,7 +328,7 @@ impl OnboardingFlow {
         }
         match outcome {
             Ok(()) => {
-                zeroize_and_clear(&mut self.api_key);
+                self.api_key.clear_zeroized();
                 self.state = OnboardingState::Complete;
                 self.active = false;
             }
@@ -460,9 +399,15 @@ impl OnboardingFlow {
                     } else {
                         let key_label = ui.label("API key");
                         let resp = ui
-                            .add(egui::TextEdit::singleline(&mut *self.api_key).password(true))
+                            .add(egui::TextEdit::singleline(&mut self.api_key).password(true))
                             .labelled_by(key_label.id);
                         if resp.changed() {
+                            if let Some(mut edit_state) =
+                                egui::TextEdit::load_state(ui.ctx(), resp.id)
+                            {
+                                edit_state.clear_undoer();
+                                edit_state.store(ui.ctx(), resp.id);
+                            }
                             self.invalidate_in_flight();
                         }
                     }

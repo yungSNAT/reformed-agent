@@ -72,10 +72,39 @@ fn autosizing_composer_grows_shrinks_and_caps_rendered_height_at_six_rows() {
 
     harness.state_mut().composer = "1\n2\n3\n4\n5\n6".into();
     harness.run();
+    let send_y6 = harness.get_by_label("Send").rect().min.y;
     let h6 = harness.get_by_label("Message").rect().height();
     assert!(
         h6 > h3,
         "expected 6-line height ({h6}) > 3-line height ({h3})"
+    );
+
+    // Beyond 6 rows (7 and 12 lines), the Send button stays at the same Y because the
+    // ScrollArea caps visible viewport height at 6 rows and scrolls internally.
+    harness.state_mut().composer = "1\n2\n3\n4\n5\n6\n7".into();
+    harness.run();
+    let send_y7 = harness.get_by_label("Send").rect().min.y;
+    assert!(
+        (send_y7 - send_y6).abs() <= 1.0,
+        "7-line composer must stay capped at 6-row viewport (y6={send_y6}, y7={send_y7})"
+    );
+
+    harness.state_mut().composer = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12".into();
+    harness.run();
+    let send_y12 = harness.get_by_label("Send").rect().min.y;
+    assert!(
+        (send_y12 - send_y6).abs() <= 1.0,
+        "12-line composer must stay capped at 6-row viewport (y6={send_y6}, y12={send_y12})"
+    );
+
+    // Long single-line paragraph with NO newlines grows rendered height via wrapping.
+    harness.state_mut().composer =
+        "This single long paragraph has no newline characters anywhere in the text yet wraps across several visual rows inside the docked desktop composer viewport.".repeat(3);
+    harness.run();
+    let h_wrapped = harness.get_by_label("Message").rect().height();
+    assert!(
+        h_wrapped > h1,
+        "wrapped single-line text ({h_wrapped}) must grow taller than 1-line height ({h1})"
     );
 
     // Deleting lines shrinks the composer back toward 1 row.
