@@ -132,7 +132,10 @@ async fn run_cron(
                     ));
                 }
             };
-            let mut job = hermes_cron::CronJob::new(schedule, prompt);
+            let mut job = hermes_cron::CronJob::new(schedule, prompt)
+                .with_owner(hermes_cron::CronJobOwner::local_cli(vec![
+                    "read_file".to_string(),
+                ]));
             if let Some(name) = name.filter(|s| !s.trim().is_empty()) {
                 job.name = Some(name);
             }

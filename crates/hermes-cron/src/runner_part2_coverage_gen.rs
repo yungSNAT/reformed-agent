@@ -296,7 +296,8 @@ async fn no_agent_job_requires_script() {
     }
 
     let r = runner();
-    let mut job = CronJob::new("* * * * *", "unused");
+    let mut job = CronJob::new("* * * * *", "unused")
+        .with_owner(crate::owner::CronJobOwner::local_cli(vec!["read_file".into()]));
     job.no_agent = true;
     job.script = Some("   ".to_string());
     let err = r.run_job(&job).await.expect_err("missing script");
@@ -314,7 +315,8 @@ async fn no_agent_job_reports_non_zero_exit() {
     }
 
     let r = runner();
-    let mut job = CronJob::new("* * * * *", "unused");
+    let mut job = CronJob::new("* * * * *", "unused")
+        .with_owner(crate::owner::CronJobOwner::local_cli(vec!["read_file".into()]));
     job.no_agent = true;
     job.script = Some("exit 3".to_string());
     let err = r.run_job(&job).await.expect_err("non-zero exit");
@@ -329,7 +331,8 @@ async fn run_job_with_model_and_local_delivery() {
     }
 
     let r = runner();
-    let mut job = CronJob::new("* * * * *", "Report status.");
+    let mut job = CronJob::new("* * * * *", "Report status.")
+        .with_owner(crate::owner::CronJobOwner::local_cli(vec!["read_file".into()]));
     job.model = serde_json::from_value(serde_json::json!({ "model": "coverage-mock-model" }))
         .expect("model config");
     job.deliver = Some(deliver_config(DeliverTarget::Local));
@@ -357,7 +360,8 @@ async fn run_job_can_complete_with_invalid_runtime_configuration() {
     let error = load_config(None).expect_err("invalid max_turns");
     assert!(error.to_string().contains("max_turns"), "{error}");
 
-    let job = CronJob::new("* * * * *", "Report status.");
+    let job = CronJob::new("* * * * *", "Report status.")
+        .with_owner(crate::owner::CronJobOwner::local_cli(vec!["read_file".into()]));
     let result = runner().run_job(&job).await.expect("agent result");
     assert!(result
         .messages
