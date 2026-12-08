@@ -215,7 +215,7 @@ fn composer_pane(ui: &mut Ui, state: &mut AppState) {
         && !state.ime_composing
         && !state.ime_committed_this_frame
         && can_send
-        && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+        && consume_plain_enter(ui);
 
     let label = ui.label("Message");
     let response = ui
@@ -233,6 +233,28 @@ fn composer_pane(ui: &mut Ui, state: &mut AppState) {
     if (enter_sends || send_clicked) && can_send {
         state.actions.push(UiAction::Submit(state.composer.clone()));
     }
+}
+
+fn consume_plain_enter(ui: &mut Ui) -> bool {
+    ui.input_mut(|i| {
+        let pos = i.events.iter().position(|e| {
+            matches!(
+                e,
+                Event::Key {
+                    key: Key::Enter,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if *modifiers == Modifiers::NONE
+            )
+        });
+        if let Some(pos) = pos {
+            i.events.remove(pos);
+            true
+        } else {
+            false
+        }
+    })
 }
 
 fn about(ui: &mut Ui, state: &mut AppState) {
