@@ -17,6 +17,7 @@ on:
       - scripts/smoke-release-artifact.sh
       - scripts/smoke-linux-package.sh
       - scripts/generate-homebrew-formula.sh
+      - packaging/desktop/**
 
 permissions:
   contents: read
@@ -255,9 +256,124 @@ jobs:
           name: release-${{ matrix.target }}
           path: ${{ matrix.artifact }}
 
+  # Packages Reformed Agent Desktop alongside the matching reformed engine binary
+  # as native installers (.msi, .dmg, .AppImage). These artifacts receive Cosign
+  # keyless signatures and SLSA build/SBOM attestations in the sign job; they are
+  # NOT natively Windows Authenticode or macOS Developer ID signed/notarised.
+  desktop-package:
+    needs: [qualify, security-release-gate]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            platform: windows
+            artifact: reformed-desktop-windows-x86_64.msi
+          - runner: macos-latest
+            platform: macos
+            artifact: reformed-desktop-macos-aarch64.dmg
+          - runner: ubuntu-latest
+            platform: linux
+            artifact: reformed-desktop-linux-x86_64.AppImage
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Install Linux desktop build dependencies
+        if: matrix.platform == 'linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libegl1-mesa-dev libgl1-mesa-dev
+      - name: Build release desktop and engine binaries
+        env:
+          AWS_LC_SYS_PREBUILT_NASM: "1"
+        run: |
+          cargo build --locked --release -p reformed-desktop --bin reformed-desktop
+          cargo build --locked --release -p hermes-cli --bin reformed
+      - name: Package Windows MSI (WiX 6.0.2)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.qualify.outputs.version }}
+          ARTIFACT: ${{ matrix.artifact }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = ($env:VERSION -replace '^v', '') -replace '-.*$', ''
+          dotnet tool install --global wix --version 6.0.2
+          $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
+          New-Item -ItemType Directory -Force -Path dist, stage-win | Out-Null
+          Copy-Item target\release\reformed-desktop.exe stage-win\reformed-desktop.exe
+          Copy-Item target\release\reformed.exe stage-win\reformed.exe
+          wix build packaging\desktop\windows\reformed-desktop.wxs `
+            -arch x64 `
+            -d "Version=$ver" `
+            -d "StageDir=stage-win" `
+            -o "dist\$env:ARTIFACT"
+          if (-not (Test-Path "dist\$env:ARTIFACT") -or (Get-Item "dist\$env:ARTIFACT").Length -lt 1024) {
+            throw "MSI artifact missing or unexpectedly small"
+          }
+      - name: Package macOS DMG (hdiutil)
+        if: matrix.platform == 'macos'
+        env:
+          VERSION: ${{ needs.qualify.outputs.version }}
+          ARTIFACT: ${{ matrix.artifact }}
+        run: |
+          ver="${VERSION#v}"
+          app="dmg-root/Reformed Agent Desktop.app"
+          mkdir -p "${app}/Contents/MacOS" "${app}/Contents/Resources" dist
+          cp target/release/reformed-desktop "${app}/Contents/MacOS/reformed-desktop"
+          cp target/release/reformed "${app}/Contents/MacOS/reformed"
+          chmod 0755 "${app}/Contents/MacOS/reformed-desktop" "${app}/Contents/MacOS/reformed"
+          sed "s/@VERSION@/${ver}/g" packaging/desktop/macos/Info.plist.in > "${app}/Contents/Info.plist"
+          ln -s /Applications dmg-root/Applications
+          hdiutil create -volname "Reformed Agent Desktop" -srcfolder dmg-root -ov -format UDZO "dist/${ARTIFACT}"
+          hdiutil verify "dist/${ARTIFACT}"
+      - name: Package Linux AppImage (appimagetool 1.9.1)
+        if: matrix.platform == 'linux'
+        env:
+          APPIMAGETOOL_VERSION: "1.9.1"
+          APPIMAGETOOL_SHA256: "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
+          ARTIFACT: ${{ matrix.artifact }}
+        run: |
+          tool="${RUNNER_TEMP}/appimagetool-x86_64.AppImage"
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --retry 3 \
+            --output "${tool}" \
+            "https://github.com/AppImage/appimagetool/releases/download/${APPIMAGETOOL_VERSION}/appimagetool-x86_64.AppImage"
+          echo "${APPIMAGETOOL_SHA256}  ${tool}" | sha256sum --check --strict -
+          chmod 0755 "${tool}"
+          mkdir -p AppDir/usr/bin dist
+          cp target/release/reformed-desktop AppDir/usr/bin/reformed-desktop
+          cp target/release/reformed AppDir/usr/bin/reformed
+          chmod 0755 AppDir/usr/bin/reformed-desktop AppDir/usr/bin/reformed
+          cp packaging/desktop/linux/reformed-desktop.desktop AppDir/reformed-desktop.desktop
+          cp packaging/desktop/linux/reformed-desktop.svg AppDir/reformed-desktop.svg
+          cat <<'EOF' > AppDir/AppRun
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "${HERE}/usr/bin/reformed-desktop" "$@"
+          EOF
+          chmod 0755 AppDir/AppRun
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "${tool}" AppDir "dist/${ARTIFACT}"
+          chmod 0755 "dist/${ARTIFACT}"
+          # Smoke extract the AppImage without FUSE to verify payload integrity.
+          mkdir -p smoke-extract
+          (cd smoke-extract && "../dist/${ARTIFACT}" --appimage-extract >/dev/null)
+          test -x smoke-extract/squashfs-root/usr/bin/reformed-desktop
+          smoke-extract/squashfs-root/usr/bin/reformed --version
+      - name: Upload desktop package artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-desktop-${{ matrix.platform }}
+          path: dist/${{ matrix.artifact }}
+
   # Gathers every asset with its checksums. Nothing is signed or published here.
   stage:
-    needs: [qualify, security-release-gate, cross-build, macos-build]
+    needs: [qualify, security-release-gate, cross-build, macos-build, desktop-package]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     permissions:
@@ -298,6 +414,11 @@ jobs:
           count="$(find dist -maxdepth 1 \( -name '*.deb' -o -name '*.rpm' \) | wc -l)"
           if [ "${count}" -ne 4 ]; then
             echo "::error::Expected 4 Linux packages, found ${count}."
+            exit 1
+          fi
+          count="$(find dist -maxdepth 1 \( -name '*.msi' -o -name '*.dmg' -o -name '*.AppImage' \) | wc -l)"
+          if [ "${count}" -ne 3 ]; then
+            echo "::error::Expected 3 desktop packages, found ${count}."
             exit 1
           fi
           cp scripts/install.sh scripts/install.ps1 Formula/reformed-agent.rb security/release-sbom.cdx.json dist/
@@ -474,9 +595,11 @@ jobs:
       - name: Sign release assets (keyless)
         run: |
           cosign sign-blob --yes --bundle dist/SHA256SUMS.sigstore.json dist/SHA256SUMS
-          # Cosign 3 writes signatures only as bundles: each archive gets one
-          # holding its signature and certificate, as SHA256SUMS does.
-          for artifact in dist/*.tar.gz dist/*.zip dist/*.deb dist/*.rpm; do
+          # Cosign 3 writes signatures only as bundles: each archive and desktop
+          # package gets one holding its signature and certificate, as SHA256SUMS
+          # does. Note: Cosign keyless signatures do NOT replace native Windows
+          # Authenticode or macOS Developer ID signing/notarisation.
+          for artifact in dist/*.tar.gz dist/*.zip dist/*.deb dist/*.rpm dist/*.msi dist/*.dmg dist/*.AppImage; do
             cosign sign-blob --yes --bundle "${artifact}.sigstore.json" "${artifact}"
           done
       - name: Attest build provenance
@@ -487,6 +610,9 @@ jobs:
             dist/*.zip
             dist/*.deb
             dist/*.rpm
+            dist/*.msi
+            dist/*.dmg
+            dist/*.AppImage
       - name: Attest the SBOM to each archive
         uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
         with:
@@ -495,6 +621,9 @@ jobs:
             dist/*.zip
             dist/*.deb
             dist/*.rpm
+            dist/*.msi
+            dist/*.dmg
+            dist/*.AppImage
           sbom-path: dist/release-sbom.cdx.json
       - name: Install the signed release, requiring its signature
         env:

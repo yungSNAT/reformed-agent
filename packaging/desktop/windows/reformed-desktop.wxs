@@ -1,0 +1,43 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Reformed Agent Desktop"
+           Manufacturer="yungSNAT"
+           Version="$(var.Version)"
+           UpgradeCode="b6b28d1e-5c49-47f4-9b7a-81f73b0a4d2c"
+           Scope="perMachine">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Reformed Agent Desktop">
+        <Component Id="DesktopBinaries" Guid="e4c83091-1f5a-4b18-9d2c-7a3f5c019e41">
+          <File Id="ReformedDesktopExe" Source="$(var.StageDir)\reformed-desktop.exe" KeyPath="yes" />
+          <File Id="ReformedEngineExe" Source="$(var.StageDir)\reformed.exe" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="Reformed Agent Desktop">
+        <Component Id="StartMenuShortcut" Guid="91a4e73c-6d20-4c9b-8e1f-44b902d73a15">
+          <Shortcut Id="ApplicationStartMenuShortcut"
+                    Name="Reformed Agent Desktop"
+                    Description="Local-first desktop interface for Reformed Agent"
+                    Target="[INSTALLFOLDER]reformed-desktop.exe"
+                    WorkingDirectory="INSTALLFOLDER" />
+          <RemoveFolder Id="CleanUpShortCut" Directory="ApplicationProgramsFolder" On="uninstall" />
+          <RegistryValue Root="HKCU"
+                         Key="Software\yungSNAT\ReformedAgentDesktop"
+                         Name="installed"
+                         Type="integer"
+                         Value="1"
+                         KeyPath="yes" />
+        </Component>
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="MainFeature" Title="Reformed Agent Desktop" Level="1">
+      <ComponentRef Id="DesktopBinaries" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+  </Package>
+</Wix>
