@@ -39,9 +39,9 @@ impl CircuitBreakerInner {
         self.next_gen
     }
 
-    fn ensure_tool_capacity(&mut self, incoming: &str) -> Result<(), CircuitBreakerTripped> {
+    fn plan_tool_eviction(&self, incoming: &str) -> Result<Option<String>, CircuitBreakerTripped> {
         if self.tools.contains_key(incoming) || self.tools.len() < MAX_TRACKED_KEYS_CAP {
-            return Ok(());
+            return Ok(None);
         }
         if let Some(evict_key) = self
             .tools
@@ -52,8 +52,7 @@ impl CircuitBreakerInner {
             .min_by_key(|(_, s)| s.last_active)
             .map(|(k, _)| k.clone())
         {
-            self.tools.remove(&evict_key);
-            return Ok(());
+            return Ok(Some(evict_key));
         }
         Err(trip(
             TripKind::ToolOpen,
@@ -225,7 +224,7 @@ impl CircuitBreaker {
             })?
         };
 
-        inner.ensure_tool_capacity(tool_name)?;
+        let evict_tool = inner.plan_tool_eviction(tool_name)?;
 
         let (max_id, window, max_keys) = (
             inner.config.max_identical_calls,
@@ -234,12 +233,21 @@ impl CircuitBreaker {
         );
         let identical_key = if let Some(hash) = precomputed_hash {
             let key = (tool_name.to_string(), hash);
-            prune_identical_calls(&mut inner.identical_calls, &key, now, window, max_keys);
             if let Some(entries) = inner.identical_calls.get(&key) {
-                if entries.len() >= max_id as usize {
-                    let ms = entries.front().map_or(0, |o| {
+                let mut active_count = 0usize;
+                let mut oldest_active: Option<Instant> = None;
+                for ts in entries {
+                    if now.saturating_duration_since(*ts) < window {
+                        if oldest_active.is_none() {
+                            oldest_active = Some(*ts);
+                        }
+                        active_count += 1;
+                    }
+                }
+                if active_count >= max_id as usize {
+                    let ms = oldest_active.map_or(0, |o| {
                         window
-                            .saturating_sub(now.saturating_duration_since(*o))
+                            .saturating_sub(now.saturating_duration_since(o))
                             .as_millis() as u64
                     });
                     let secs = window.as_secs();
@@ -257,6 +265,10 @@ impl CircuitBreaker {
         } else {
             None
         };
+
+        if let Some(evict_key) = evict_tool {
+            inner.tools.remove(&evict_key);
+        }
 
         let (global_gen, global_probe_token) = if global_probe {
             let tok = inner.alloc_token();
@@ -282,6 +294,7 @@ impl CircuitBreaker {
         };
 
         if let Some(key) = identical_key {
+            prune_identical_calls(&mut inner.identical_calls, &key, now, window, max_keys);
             inner.identical_calls.entry(key).or_default().push_back(now);
         }
 

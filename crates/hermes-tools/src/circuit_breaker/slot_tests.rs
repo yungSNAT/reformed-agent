@@ -168,3 +168,45 @@ fn canonical_params_hash_returns_none_on_budget_exhaustion_and_avoids_false_loop
         .unwrap()
         .complete_success();
 }
+
+#[test]
+fn identical_call_rejection_does_not_evict_tool_slots() {
+    let base = Instant::now();
+    let cfg = CircuitBreakerConfig {
+        max_identical_calls: 1,
+        identical_call_window: Duration::from_secs(60),
+        max_param_bytes: 256,
+        ..CircuitBreakerConfig::default()
+    };
+    let cb = CircuitBreaker::new(cfg);
+    // Admit tool_0 once so its identical-call history reaches threshold (1).
+    let params = serde_json::json!({"k": "v"});
+    cb.before_call_at("tool_0", &params, base)
+        .unwrap()
+        .complete_success();
+    // Fill capacity + 1 so tool_0 is evicted from tools map, while its identical-call entry stays
+    // (oversized params bypass identical-call tracking without evicting tool_0's hash entry).
+    let oversized = serde_json::json!({"pad": "x".repeat(400)});
+    for i in 1..=MAX_TRACKED_KEYS_CAP {
+        let t = base + Duration::from_millis(i as u64);
+        cb.before_call_at(&format!("tool_{i}"), &oversized, t)
+            .unwrap()
+            .complete_success();
+    }
+    let before_keys: std::collections::BTreeSet<String> = {
+        let inner = lock_inner(&cb.inner);
+        assert!(!inner.tools.contains_key("tool_0"));
+        inner.tools.keys().cloned().collect()
+    };
+    // Re-admitting tool_0 with identical params must fail with IdenticalCallLoop WITHOUT evicting any slot.
+    let err = cb
+        .before_call_at("tool_0", &params, base + Duration::from_secs(1))
+        .err()
+        .expect("identical call loop must reject");
+    assert_eq!(err.kind, TripKind::IdenticalCallLoop);
+    let after_keys: std::collections::BTreeSet<String> = {
+        let inner = lock_inner(&cb.inner);
+        inner.tools.keys().cloned().collect()
+    };
+    assert_eq!(before_keys, after_keys);
+}

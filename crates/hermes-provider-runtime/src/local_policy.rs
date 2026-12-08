@@ -149,28 +149,25 @@ pub fn sanitize_url_for_diagnostic(raw: &str) -> String {
     let Some(scheme_end) = trimmed.find("://") else {
         return "<invalid-url>".to_string();
     };
-    let scheme = &trimmed[..scheme_end];
-    if !scheme
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
-        || scheme.is_empty()
-    {
-        return "<invalid-url>".to_string();
-    }
     let after_scheme = &trimmed[scheme_end + 3..];
-    let authority = after_scheme
-        .split(['/', '\\', '?', '#'])
-        .next()
-        .unwrap_or("");
-    let host_port = authority.rsplit('@').next().unwrap_or("");
-    if host_port.is_empty()
-        || host_port
+    let raw_authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
+    if raw_authority.is_empty()
+        || raw_authority
             .chars()
             .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
     {
         return "<invalid-url>".to_string();
     }
-    format!("{}://{}", scheme.to_ascii_lowercase(), host_port)
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return "<invalid-url>".to_string();
+    };
+    let Some(host) = parsed.host_str() else {
+        return "<invalid-url>".to_string();
+    };
+    match parsed.port() {
+        Some(port) => format!("{}://{host}:{port}", parsed.scheme()),
+        None => format!("{}://{host}", parsed.scheme()),
+    }
 }
 
 /// Strictly validate that `raw` is an `http` or `https` URL pointing to a loopback host
@@ -226,7 +223,7 @@ pub fn is_strict_loopback_url(raw: &str) -> bool {
 
 /// Validate a custom verification endpoint URL under `Allow`: permits `https://` for any
 /// syntactically valid host or `http://` strictly for loopback hosts, and rejects userinfo,
-/// backslashes, whitespace and control characters.
+/// backslashes, whitespace, control characters and ambiguous/normalized host forms.
 pub fn is_safe_custom_endpoint_url(raw: &str) -> bool {
     if is_strict_loopback_url(raw) {
         return true;
@@ -238,25 +235,31 @@ pub fn is_safe_custom_endpoint_url(raw: &str) -> bool {
     if authority.is_empty()
         || authority.contains('@')
         || authority.contains('\\')
+        || authority.contains('%')
         || authority
             .chars()
             .any(|c| c.is_whitespace() || c.is_control())
     {
         return false;
     }
+    let Ok(parsed) = url::Url::parse(raw) else {
+        return false;
+    };
+    if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
     if let Some(after_open) = authority.strip_prefix('[') {
         let Some((host, tail)) = after_open.split_once(']') else {
             return false;
         };
-        return valid_optional_port(tail) && host.parse::<Ipv6Addr>().is_ok();
+        return valid_optional_port(tail)
+            && host.parse::<Ipv6Addr>().is_ok()
+            && matches!(parsed.host(), Some(url::Host::Ipv6(_)));
     }
-    let (host, port_tail) = match authority.split_once(':') {
+    let (raw_host, port_tail) = match authority.split_once(':') {
         Some((h, p)) => (h, Some(p)),
         None => (authority, None),
     };
-    if host.is_empty() || is_noncanonical_numeric_ipv4(host) {
-        return false;
-    }
     if let Some(port) = port_tail {
         if port.is_empty()
             || !port.bytes().all(|b| b.is_ascii_digit())
@@ -265,31 +268,13 @@ pub fn is_safe_custom_endpoint_url(raw: &str) -> bool {
             return false;
         }
     }
-    true
-}
-
-fn is_noncanonical_numeric_ipv4(host: &str) -> bool {
-    let trimmed = host.trim_end_matches('.');
-    if trimmed.is_empty() {
-        return true;
+    match parsed.host() {
+        Some(url::Host::Ipv4(ip)) => raw_host == ip.to_string(),
+        Some(url::Host::Domain(dom)) => {
+            !dom.is_empty() && dom != "." && raw_host.eq_ignore_ascii_case(dom)
+        }
+        _ => false,
     }
-    let parts: Vec<&str> = trimmed.split('.').collect();
-    let all_numeric = parts.iter().all(|part| {
-        !part.is_empty()
-            && (part.bytes().all(|b| b.is_ascii_digit())
-                || part
-                    .strip_prefix("0x")
-                    .or_else(|| part.strip_prefix("0X"))
-                    .is_some_and(|hex| {
-                        !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit())
-                    }))
-    });
-    if !all_numeric {
-        return false;
-    }
-    parts.len() != 4
-        || parts.iter().any(|p| p.len() > 1 && p.starts_with('0'))
-        || trimmed.parse::<Ipv4Addr>().is_err()
 }
 
 fn strip_scheme_ignore_ascii_case<'a>(raw: &'a str, scheme: &str) -> Option<&'a str> {

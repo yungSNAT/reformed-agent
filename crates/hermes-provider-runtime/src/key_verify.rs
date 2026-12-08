@@ -41,14 +41,19 @@ pub struct ApiKeyVerificationRequest {
 
 impl fmt::Debug for ApiKeyVerificationRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let safe_provider = scrub_secret(&self.provider, &self.api_key);
+        let safe_model = self
+            .model
+            .as_deref()
+            .map(|m| scrub_secret(m, &self.api_key));
         let safe_url = self
             .base_url
             .as_deref()
             .map(|u| scrub_secret(&sanitize_url_for_diagnostic(u), &self.api_key));
         f.debug_struct("ApiKeyVerificationRequest")
-            .field("provider", &self.provider)
+            .field("provider", &safe_provider)
             .field("api_key", &"[REDACTED]")
-            .field("model", &self.model)
+            .field("model", &safe_model)
             .field("base_url", &safe_url)
             .field("allow_custom_base_url", &self.allow_custom_base_url)
             .field("timeout_seconds", &self.timeout_seconds)
@@ -106,6 +111,14 @@ fn invalid_result(provider: String, model: String, message: String) -> ApiKeyVer
 /// Verify an explicit API key against a provider using a bounded, harmless probe.
 /// Never falls back to environment variables, credential stores, OAuth, or `GatewayConfig`.
 pub async fn verify_api_key(req: &ApiKeyVerificationRequest) -> ApiKeyVerificationResult {
+    let mut res = verify_api_key_inner(req).await;
+    res.provider = scrub_secret(&res.provider, &req.api_key);
+    res.model = scrub_secret(&res.model, &req.api_key);
+    res.message = scrub_secret(&res.message, &req.api_key);
+    res
+}
+
+async fn verify_api_key_inner(req: &ApiKeyVerificationRequest) -> ApiKeyVerificationResult {
     let raw_provider = req.provider.trim();
     let runtime_provider = normalize_runtime_provider_name(raw_provider);
     let model = resolve_probe_model(&runtime_provider, req.model.as_deref());

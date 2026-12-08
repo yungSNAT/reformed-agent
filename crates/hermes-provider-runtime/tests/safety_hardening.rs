@@ -87,7 +87,7 @@ fn url_sanitization_and_custom_endpoint_validation() {
 
     assert_eq!(
         sanitize_url_for_diagnostic("https://api.example.com\\secret/path"),
-        "https://api.example.com"
+        "<invalid-url>"
     );
     assert_eq!(
         sanitize_url_for_diagnostic("https://bad host/v1"),
@@ -335,7 +335,56 @@ async fn verify_api_key_transport_isolation_proxy_bypass_redirects_and_no_openai
     assert!(!unsafe_res.message.contains("sk-embedded-secret"));
     assert!(!unsafe_res.message.contains("secret-path"));
 
-    // M7 & M12: positive HTTP_PROXY control hits proxy_trap once; LocalOnly bypasses it.
+    // URL normalization & malformed authority sanitization regressions (M6/M7).
+    assert!(
+        !hermes_provider_runtime::local_policy::is_safe_custom_endpoint_url(
+            "https://127.0.0.1./v1"
+        )
+    );
+    assert!(
+        !hermes_provider_runtime::local_policy::is_safe_custom_endpoint_url(
+            "https://%31%32%37.1/v1"
+        )
+    );
+    assert!(
+        !hermes_provider_runtime::local_policy::is_safe_custom_endpoint_url(
+            "https://\u{ff11}\u{ff12}\u{ff17}\u{ff0e}\u{ff11}/v1"
+        )
+    );
+    assert_eq!(
+        hermes_provider_runtime::local_policy::sanitize_url_for_diagnostic(
+            "https://user:secret\\@example.com/v1"
+        ),
+        "<invalid-url>"
+    );
+    let leak_req = ApiKeyVerificationRequest {
+        provider: "sk-embedded-secret".to_string(),
+        api_key: "sk-embedded-secret".to_string(),
+        model: Some("model-sk-embedded-secret".to_string()),
+        base_url: Some("http://sk-embedded-secret.evil.test/secret-path".to_string()),
+        allow_custom_base_url: true,
+        timeout_seconds: Some(2),
+        cloud_escalation: CloudEscalationPolicy::Allow,
+    };
+    let leak_dbg = format!("{leak_req:?}");
+    assert!(!leak_dbg.contains("sk-embedded-secret"));
+    let leak_res = verify_api_key(&leak_req).await;
+    assert!(!leak_res.provider.contains("sk-embedded-secret"));
+    assert!(!leak_res.model.contains("sk-embedded-secret"));
+    assert!(!leak_res.message.contains("sk-embedded-secret"));
+
+    // M7 & M12: control ALL proxy vars (upper+lower incl. NO_PROXY), same destination for
+    // positive control vs LocalOnly, and keep proxy trap active for NoRedirectNoProxy.
+    const PROXY_KEYS: [&str; 8] = [
+        "HTTP_PROXY",
+        "http_proxy",
+        "HTTPS_PROXY",
+        "https_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+        "NO_PROXY",
+        "no_proxy",
+    ];
     let proxy_trap = MockServer::start().await;
     Mock::given(any())
         .respond_with(ResponseTemplate::new(502))
@@ -352,33 +401,6 @@ async fn verify_api_key_transport_isolation_proxy_bypass_redirects_and_no_openai
         .expect(1)
         .mount(&ok_server)
         .await;
-    {
-        let _guard = ENV_LOCK.lock().await;
-        let prev = std::env::var_os("HTTP_PROXY");
-        std::env::set_var("HTTP_PROXY", proxy_trap.uri());
-        let proxied =
-            GenericProvider::new("http://proxy-check.invalid/v1", "sk-ctrl", "gpt-4o-mini");
-        let _ = proxied
-            .chat_completion(&[Message::user("hi")], &[], Some(1), None, None, None)
-            .await;
-        let res = verify_api_key(&ApiKeyVerificationRequest {
-            provider: "openai".to_string(),
-            api_key: "sk-exact-cred".to_string(),
-            model: Some("gpt-4o-mini".to_string()),
-            base_url: Some(ok_server.uri()),
-            allow_custom_base_url: true,
-            timeout_seconds: Some(5),
-            cloud_escalation: CloudEscalationPolicy::Allow,
-        })
-        .await;
-        match prev {
-            Some(v) => std::env::set_var("HTTP_PROXY", v),
-            None => std::env::remove_var("HTTP_PROXY"),
-        }
-        assert_eq!(res.status, ApiKeyVerificationStatus::Valid);
-    }
-
-    // H2, H3 & M12: redirect destination trap matches ANY method (POST/GET) and gets 0 hits.
     let redirect_trap = MockServer::start().await;
     Mock::given(any())
         .respond_with(ResponseTemplate::new(200))
@@ -393,6 +415,57 @@ async fn verify_api_key_transport_isolation_proxy_bypass_redirects_and_no_openai
         )
         .mount(&redirect_src)
         .await;
+    {
+        let _guard = ENV_LOCK.lock().await;
+        let saved: Vec<_> = PROXY_KEYS
+            .iter()
+            .map(|k| (*k, std::env::var_os(k)))
+            .collect();
+        for k in PROXY_KEYS {
+            std::env::remove_var(k);
+        }
+        std::env::set_var("HTTP_PROXY", proxy_trap.uri());
+        std::env::set_var("http_proxy", proxy_trap.uri());
+
+        let proxied = GenericProvider::new(ok_server.uri(), "sk-ctrl", "gpt-4o-mini");
+        let _ = proxied
+            .chat_completion(&[Message::user("hi")], &[], Some(1), None, None, None)
+            .await;
+        let res = verify_api_key(&ApiKeyVerificationRequest {
+            provider: "openai".to_string(),
+            api_key: "sk-exact-cred".to_string(),
+            model: Some("gpt-4o-mini".to_string()),
+            base_url: Some(ok_server.uri()),
+            allow_custom_base_url: true,
+            timeout_seconds: Some(5),
+            cloud_escalation: CloudEscalationPolicy::Allow,
+        })
+        .await;
+        // Direct-endpoint GenericProvider exercised while proxy trap is active.
+        let direct = GenericProvider::new(redirect_src.uri(), "sk-direct", "gpt-4o-mini")
+            .with_direct_endpoint()
+            .expect("direct endpoint client builds");
+        let direct_err = direct
+            .chat_completion(&[Message::user("hi")], &[], Some(1), None, None, None)
+            .await
+            .expect_err("direct endpoint must reject 302 redirect");
+        let mut stream =
+            direct.chat_completion_stream(&[Message::user("hi")], &[], Some(1), None, None, None);
+        let first = stream.next().await.expect("stream yields error");
+
+        for (k, v) in saved {
+            match v {
+                Some(val) => std::env::set_var(k, val),
+                None => std::env::remove_var(k),
+            }
+        }
+        assert_eq!(res.status, ApiKeyVerificationStatus::Valid);
+        assert!(direct_err.to_string().contains("302"));
+        assert!(
+            first.is_err(),
+            "streaming 302 must fail without following redirect"
+        );
+    }
 
     // Exercise all 6 extra adapters directly with NoRedirect against 302.
     let adapters: Vec<Box<dyn LlmProvider>> = vec![
@@ -439,21 +512,4 @@ async fn verify_api_key_transport_isolation_proxy_bypass_redirects_and_no_openai
             .expect_err("adapter must reject 302 redirect");
         assert!(err.to_string().contains("302"));
     }
-
-    // Direct-endpoint GenericProvider uses NoRedirectNoProxy (without LocalOnly) on both paths.
-    let direct = GenericProvider::new(redirect_src.uri(), "sk-direct", "gpt-4o-mini")
-        .with_direct_endpoint()
-        .expect("direct endpoint client builds");
-    let direct_err = direct
-        .chat_completion(&[Message::user("hi")], &[], Some(1), None, None, None)
-        .await
-        .expect_err("direct endpoint must reject 302 redirect");
-    assert!(direct_err.to_string().contains("302"));
-    let mut stream =
-        direct.chat_completion_stream(&[Message::user("hi")], &[], Some(1), None, None, None);
-    let first = stream.next().await.expect("stream yields error");
-    assert!(
-        first.is_err(),
-        "streaming 302 must fail without following redirect"
-    );
 }
