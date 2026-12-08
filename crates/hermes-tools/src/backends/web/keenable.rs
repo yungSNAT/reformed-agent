@@ -1,25 +1,79 @@
 use async_trait::async_trait;
 use hermes_core::ToolError;
-use reqwest::{redirect::Policy, Client};
+use reqwest::{redirect::Policy, Client, Response};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::json;
 use std::time::Duration;
+use url::Url;
 
 use super::{env_optional_nonempty, ranked_search_results, search_result, source_quality_summary};
 use crate::tools::web::WebSearchBackend;
 
 const BASE_URL: &str = "https://api.keenable.ai";
 const SEARCH_LIMIT: usize = 20;
+const MAX_RESPONSE_BYTES: usize = 512 * 1024;
+const MAX_RAW_RESULTS: usize = 40;
+const MAX_TITLE_CHARS: usize = 300;
+const MAX_URL_CHARS: usize = 2048;
+const MAX_DESCRIPTION_CHARS: usize = 2000;
 
 pub(super) struct KeenableSearchBackend {
     client: Client,
     base_url: String,
     api_key: Option<String>,
+    max_response_bytes: usize,
 }
 
 #[derive(Deserialize)]
 struct SearchResponse {
-    results: Option<Vec<Value>>,
+    results: ResultsField,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ResultsField {
+    List(Vec<SearchRow>),
+    Null(()),
+}
+
+#[derive(Deserialize)]
+struct SearchRow {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    snippet: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+fn truncate_chars(input: &str, max_chars: usize) -> String {
+    input.chars().take(max_chars).collect()
+}
+
+fn is_allowed_result_url(raw: &str) -> bool {
+    if raw.len() > MAX_URL_CHARS {
+        return false;
+    }
+    Url::parse(raw)
+        .map(|u| matches!(u.scheme(), "http" | "https"))
+        .unwrap_or(false)
+}
+
+async fn read_bounded_body(mut response: Response, max_bytes: usize) -> Result<Vec<u8>, ToolError> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|e| {
+        ToolError::ExecutionFailed(format!("Failed to read Keenable search response: {e}"))
+    })? {
+        if body.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(ToolError::ExecutionFailed(format!(
+                "Keenable search response exceeded {max_bytes}-byte limit"
+            )));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 impl KeenableSearchBackend {
@@ -28,6 +82,14 @@ impl KeenableSearchBackend {
     }
 
     fn new(base_url: &str, api_key: Option<String>) -> Result<Self, ToolError> {
+        Self::with_limit(base_url, api_key, MAX_RESPONSE_BYTES)
+    }
+
+    fn with_limit(
+        base_url: &str,
+        api_key: Option<String>,
+        max_response_bytes: usize,
+    ) -> Result<Self, ToolError> {
         let client = Client::builder()
             .redirect(Policy::none())
             .timeout(Duration::from_secs(30))
@@ -39,6 +101,7 @@ impl KeenableSearchBackend {
             client,
             base_url: base_url.to_owned(),
             api_key,
+            max_response_bytes,
         })
     }
 }
@@ -75,27 +138,36 @@ impl WebSearchBackend for KeenableSearchBackend {
                 "Keenable search API returned HTTP {status}"
             )));
         }
-        let response: SearchResponse = response.json().await.map_err(|e| {
+        let body = read_bounded_body(response, self.max_response_bytes).await?;
+        let response: SearchResponse = serde_json::from_slice(&body).map_err(|e| {
             ToolError::ExecutionFailed(format!("Failed to decode Keenable search response: {e}"))
         })?;
-        let rows = response
-            .results
-            .unwrap_or_default()
-            .iter()
-            .enumerate()
-            .map(|(index, row)| {
-                let description = row["snippet"]
-                    .as_str()
+        let raw_rows = match response.results {
+            ResultsField::List(rows) => rows,
+            ResultsField::Null(()) => Vec::new(),
+        };
+        let rows = raw_rows
+            .into_iter()
+            .take(MAX_RAW_RESULTS)
+            .filter_map(|row| {
+                let url = row.url.as_deref().map(str::trim).unwrap_or_default();
+                if !is_allowed_result_url(url) {
+                    return None;
+                }
+                let title =
+                    truncate_chars(row.title.as_deref().unwrap_or_default(), MAX_TITLE_CHARS);
+                let raw_desc = row
+                    .snippet
+                    .as_deref()
                     .filter(|snippet| !snippet.is_empty())
-                    .or_else(|| row["description"].as_str())
+                    .or(row.description.as_deref())
                     .unwrap_or_default();
-                search_result(
-                    row["title"].as_str().unwrap_or_default(),
-                    row["url"].as_str().unwrap_or_default(),
-                    description,
-                    None,
-                    index + 1,
-                )
+                let description = truncate_chars(raw_desc, MAX_DESCRIPTION_CHARS);
+                Some((title, url.to_owned(), description))
+            })
+            .enumerate()
+            .map(|(index, (title, url, description))| {
+                search_result(title, url, description, None, index + 1)
             })
             .collect();
         let results: Vec<_> = ranked_search_results(rows)
@@ -114,6 +186,7 @@ impl WebSearchBackend for KeenableSearchBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
     use wiremock::matchers::{body_json, header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -127,6 +200,8 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": [
                 {"url": "https://example.com/one", "title": "One", "snippet": "Excerpt", "description": "Unused"},
                 {"url": "https://example.com/two", "title": "Two", "snippet": "", "description": "Fallback"},
+                {"url": "javascript:alert(1)", "title": "Bad", "snippet": "Skipped"},
+                {"url": "not a url", "title": "Malformed", "snippet": "Skipped"},
             ]})))
             .expect(1)
             .mount(&server)
@@ -136,6 +211,7 @@ mod tests {
         let output = backend.search("rust", 100, None).await.unwrap();
         let output: Value = serde_json::from_str(&output).unwrap();
         assert_eq!(output["provider"], "keenable");
+        assert_eq!(output["results"].as_array().unwrap().len(), 2);
         assert_eq!(output["results"][0]["title"], "One");
         assert_eq!(output["results"][0]["url"], "https://example.com/one");
         assert_eq!(output["results"][0]["description"], "Excerpt");
@@ -183,5 +259,105 @@ mod tests {
         assert!(error.contains("401"));
         assert!(!error.contains("private query"));
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn redirects_are_rejected_without_contacting_destination() {
+        let origin = MockServer::start().await;
+        let target = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/search"))
+            .respond_with(
+                ResponseTemplate::new(302)
+                    .insert_header("location", format!("{}/stolen", target.uri())),
+            )
+            .expect(1)
+            .mount(&origin)
+            .await;
+
+        let backend = KeenableSearchBackend::new(&origin.uri(), Some("secret-key".into())).unwrap();
+        let err = backend
+            .search("query", 2, None)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("302"));
+        assert!(target.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn oversized_response_is_rejected() {
+        let server = MockServer::start().await;
+        let payload = format!(
+            r#"{{"results":[{{"url":"https://example.com","title":"{}"}}]}}"#,
+            "a".repeat(256)
+        );
+        Mock::given(method("POST"))
+            .and(path("/v1/search/public"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(payload))
+            .mount(&server)
+            .await;
+
+        let backend = KeenableSearchBackend::with_limit(&server.uri(), None, 64).unwrap();
+        let err = backend
+            .search("query", 2, None)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("exceeded 64-byte limit"));
+    }
+
+    #[tokio::test]
+    async fn missing_results_field_and_invalid_json_are_rejected() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/search/public"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": true})))
+            .mount(&server)
+            .await;
+
+        let backend = KeenableSearchBackend::new(&server.uri(), None).unwrap();
+        let err = backend
+            .search("query", 2, None)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Failed to decode Keenable search response"));
+    }
+
+    #[tokio::test]
+    async fn excessive_rows_and_long_fields_are_bounded() {
+        let server = MockServer::start().await;
+        let long_title = "t".repeat(MAX_TITLE_CHARS + 50);
+        let long_desc = "d".repeat(MAX_DESCRIPTION_CHARS + 50);
+        let rows: Vec<Value> = (0..5)
+            .map(|i| {
+                json!({
+                    "url": format!("https://example.com/{i}"),
+                    "title": long_title,
+                    "snippet": long_desc,
+                })
+            })
+            .collect();
+        Mock::given(method("POST"))
+            .and(path("/v1/search/public"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": rows})))
+            .mount(&server)
+            .await;
+
+        let backend = KeenableSearchBackend::new(&server.uri(), None).unwrap();
+        let output: Value =
+            serde_json::from_str(&backend.search("query", 2, None).await.unwrap()).unwrap();
+        let results = output["results"].as_array().unwrap();
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0]["title"].as_str().unwrap().len(), MAX_TITLE_CHARS);
+        assert_eq!(
+            results[0]["description"].as_str().unwrap().len(),
+            MAX_DESCRIPTION_CHARS
+        );
+        assert!(!is_allowed_result_url(&format!(
+            "https://example.com/{}",
+            "x".repeat(MAX_URL_CHARS)
+        )));
     }
 }
