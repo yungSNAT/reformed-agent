@@ -66,7 +66,7 @@ fn ollama_vision_env_never_switches_non_ollama_provider() {
     let _guard = tests::EnvGuard::clear(&keys);
 
     std::env::set_var("VISION_PROVIDER", "openai");
-    std::env::set_var("OPENAI_API_KEY", "sk-openai-only");
+    std::env::set_var("OPENAI_API_KEY", "vision-fixture-value");
     std::env::set_var("OLLAMA_VISION_BASE_URL", "http://127.0.0.1:11435/v1");
     std::env::set_var("OLLAMA_VISION_MODEL", "llava");
 
