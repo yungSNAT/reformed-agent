@@ -374,4 +374,34 @@ async fn adapter_refuses_missing_replay_store_invalid_scheme_and_insecure_no_aut
     let mut insecure = base_cfg();
     insecure.secret = "INSECURE_NO_AUTH".into();
     assert!(WebhookAdapter::new(insecure).start().await.is_err());
+
+    // Read-only existing SQLite replay database must be rejected at startup.
+    let ro_path = dir.path().join("readonly.sqlite3");
+    {
+        let store = WebhookReplayStore::open(ro_path.clone()).unwrap();
+        assert!(store.check_and_record("p", "r", "seed", NOW).unwrap());
+    }
+    let mut perms = std::fs::metadata(&ro_path).unwrap().permissions();
+    perms.set_readonly(true);
+    std::fs::set_permissions(&ro_path, perms).unwrap();
+    let ro_result = WebhookReplayStore::open(ro_path.clone());
+    let mut restore = std::fs::metadata(&ro_path).unwrap().permissions();
+    restore.set_readonly(false);
+    std::fs::set_permissions(&ro_path, restore).unwrap();
+    assert!(
+        ro_result.is_err(),
+        "read-only SQLite replay database must fail closed at startup"
+    );
+
+    // Duplicate Host, auth, or metadata headers fail strict header parsing (HTTP 400 before auth/replay).
+    for raw in [
+        b"POST /webhook HTTP/1.1\r\nHost: a\r\nHost: b\r\nContent-Length: 2".as_slice(),
+        b"POST /webhook HTTP/1.1\r\nHost: a\r\nX-Hermes-Signature: sha256=1\r\nX-Hermes-Signature: sha256=2\r\nContent-Length: 2".as_slice(),
+        b"POST /webhook HTTP/1.1\r\nHost: a\r\nX-GitHub-Event: push\r\nX-Webhook-Event: a\r\nX-Webhook-Event: b\r\nContent-Length: 2".as_slice(),
+    ] {
+        assert!(
+            ParsedHeaders::parse_strict(raw).is_err(),
+            "expected duplicate singleton header to be rejected"
+        );
+    }
 }

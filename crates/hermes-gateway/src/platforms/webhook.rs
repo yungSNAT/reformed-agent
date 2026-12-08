@@ -427,6 +427,7 @@ async fn handle_webhook_request(
 
     let mut buf = Vec::with_capacity(4096);
     let (mut reader, mut writer) = stream.into_split();
+    let deadline = tokio::time::Instant::now() + REQUEST_READ_TIMEOUT;
     let header_end = loop {
         if let Some(pos) = find_header_end(&buf) {
             break pos;
@@ -436,7 +437,7 @@ async fn handle_webhook_request(
             return Ok(());
         }
         let mut chunk = [0u8; 4096];
-        let read = match tokio::time::timeout(REQUEST_READ_TIMEOUT, reader.read(&mut chunk)).await {
+        let read = match tokio::time::timeout_at(deadline, reader.read(&mut chunk)).await {
             Ok(Ok(n)) => n,
             Ok(Err(e)) => return Err(e.into()),
             Err(_) => {
@@ -491,7 +492,7 @@ async fn handle_webhook_request(
     while buf.len().saturating_sub(body_start) < content_len {
         let remaining = content_len - buf.len().saturating_sub(body_start);
         let mut chunk = vec![0u8; remaining.min(8192)];
-        let read = match tokio::time::timeout(REQUEST_READ_TIMEOUT, reader.read(&mut chunk)).await {
+        let read = match tokio::time::timeout_at(deadline, reader.read(&mut chunk)).await {
             Ok(Ok(n)) => n,
             Ok(Err(e)) => return Err(e.into()),
             Err(_) => {
@@ -660,6 +661,15 @@ async fn handle_route_payload(
         write_empty_response(writer, 404).await?;
         return Ok(());
     };
+    if let Some(custom_id_header) = route.idempotency_header.as_deref() {
+        if headers
+            .unique(&custom_id_header.to_ascii_lowercase())
+            .is_err()
+        {
+            write_json_response(writer, 400, r#"{"error":"duplicate delivery header"}"#).await?;
+            return Ok(());
+        }
+    }
     let secret = route.secret.as_deref().unwrap_or(&config.secret);
     if !admit_authenticated(
         route.signature_scheme,
@@ -803,12 +813,16 @@ fn event_type(
     headers: &ParsedHeaders,
     payload: &serde_json::Value,
 ) -> Result<String, &'static str> {
+    let mut selected = None;
     for key in ["x-github-event", "x-gitlab-event", "x-webhook-event"] {
         if let Some(value) = headers.unique(key)? {
-            if !value.trim().is_empty() {
-                return Ok(value.trim().to_string());
+            if selected.is_none() && !value.trim().is_empty() {
+                selected = Some(value.trim().to_string());
             }
         }
+    }
+    if let Some(value) = selected {
+        return Ok(value);
     }
     for key in ["event_type", "event", "action", "type"] {
         if let Some(value) = lookup_string(payload, key).filter(|v| !v.trim().is_empty()) {
@@ -822,10 +836,11 @@ fn delivery_id(
     headers: &ParsedHeaders,
     route: &WebhookRouteConfig,
 ) -> Result<Option<String>, &'static str> {
+    let mut selected = None;
     if let Some(header) = route.idempotency_header.as_deref() {
         if let Some(value) = headers.unique(&header.to_ascii_lowercase())? {
             if !value.trim().is_empty() {
-                return Ok(Some(value.trim().to_string()));
+                selected = Some(value.trim().to_string());
             }
         }
     }
@@ -837,12 +852,12 @@ fn delivery_id(
         "idempotency-key",
     ] {
         if let Some(value) = headers.unique(key)? {
-            if !value.trim().is_empty() {
-                return Ok(Some(value.trim().to_string()));
+            if selected.is_none() && !value.trim().is_empty() {
+                selected = Some(value.trim().to_string());
             }
         }
     }
-    Ok(None)
+    Ok(selected)
 }
 
 fn prune_seen(seen: &mut HashMap<String, Instant>) {

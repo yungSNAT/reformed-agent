@@ -116,6 +116,34 @@ impl ParsedHeaders {
         if parsed.contains("transfer-encoding") {
             return Err("transfer-encoding is not supported");
         }
+        const SINGLETON_HEADERS: &[&str] = &[
+            "host",
+            "authorization",
+            "x-webhook-secret",
+            "x-hermes-timestamp",
+            "x-hermes-signature",
+            "x-hub-signature-256",
+            "x-github-event",
+            "x-github-delivery",
+            "x-gitlab-token",
+            "x-gitlab-event",
+            "x-gitlab-event-uuid",
+            "x-webhook-event",
+            "x-webhook-delivery",
+            "stripe-signature",
+            "x-slack-request-timestamp",
+            "x-slack-signature",
+            "svix-id",
+            "svix-timestamp",
+            "svix-signature",
+            "webhook-id",
+            "webhook-timestamp",
+            "webhook-signature",
+            "idempotency-key",
+        ];
+        for key in SINGLETON_HEADERS {
+            parsed.unique(key)?;
+        }
         Ok((method.to_string(), target.to_string(), parsed))
     }
 

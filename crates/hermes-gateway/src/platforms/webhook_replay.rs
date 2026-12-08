@@ -164,5 +164,13 @@ fn open_configured(path: &Path) -> Result<Connection, String> {
     if db_file.trim().is_empty() {
         return Err("replay store database is not backed by a persistent file".to_string());
     }
+    let is_readonly = conn
+        .is_readonly(rusqlite::MAIN_DB)
+        .map_err(|e| format!("failed to verify replay store writability: {e}"))?;
+    if is_readonly {
+        return Err("replay store database opened read-only".to_string());
+    }
+    conn.execute_batch("BEGIN IMMEDIATE; ROLLBACK;")
+        .map_err(|e| format!("replay store database is not writable: {e}"))?;
     Ok(conn)
 }
