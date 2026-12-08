@@ -4,12 +4,11 @@
 //! No network or gateway operations occur during painting; user intents are
 //! queued in [`AppState::actions`] for the application shell to execute off-paint.
 
-use eframe::egui::{
-    self, Event, FontDefinitions, ImeEvent, Key, Modifiers, Theme, ThemePreference, Ui,
-};
+use eframe::egui::{self, Event, FontDefinitions, ImeEvent, Key, Theme, ThemePreference, Ui};
 
 use crate::chat::{ChatSnapshot, MessageStatus, Role, SessionLifecycle, SubmitState};
-use crate::{bridge, fonts, palette};
+use crate::onboarding::{OnboardingFlow, ProviderVerificationInput};
+use crate::{bridge, composer, fonts, palette};
 
 pub const TITLE: &str = "Reformed Agent Desktop";
 /// Shown on the About screen once 'semper' is typed there.
@@ -30,6 +29,7 @@ pub enum UiAction {
     ResolveUncertainty,
     Reconnect,
     RestartEngine,
+    VerifyProvider(ProviderVerificationInput),
 }
 
 #[derive(Debug, Default)]
@@ -45,6 +45,8 @@ pub struct AppState {
     pub chat: Option<ChatSnapshot>,
     /// Live composer draft, preserved across repaints and failed/uncertain submissions.
     pub composer: String,
+    /// First-run provider onboarding modal state machine (Desktop D3c).
+    pub onboarding: OnboardingFlow,
     /// Off-paint actions requested by the user on the current frame.
     pub actions: Vec<UiAction>,
     /// The screen changed; its first button takes keyboard focus.
@@ -140,6 +142,9 @@ fn home(ui: &mut Ui, state: &mut AppState) {
     });
 
     ui.separator();
+    if let Some(verify_req) = state.onboarding.show(ui) {
+        state.actions.push(UiAction::VerifyProvider(verify_req));
+    }
     chat_status_banner(ui, state);
     transcript_pane(ui, state);
     ui.separator();
@@ -215,63 +220,16 @@ fn transcript_pane(ui: &mut Ui, state: &AppState) {
 
 fn composer_pane(ui: &mut Ui, state: &mut AppState) {
     let chat_ready = state.chat.as_ref().is_some_and(ChatSnapshot::can_submit);
-    let will_have_text = !state.composer.trim().is_empty() || frame_has_nonempty_text(ui);
-
-    let enter_sends = state.composer_focused
-        && !state.ime_composing
-        && !state.ime_active_this_frame
-        && chat_ready
-        && will_have_text
-        && consume_plain_enter(ui);
-
-    let label = ui.label("Message");
-    let response = ui
-        .add(
-            egui::TextEdit::multiline(&mut state.composer)
-                .desired_rows(3)
-                .desired_width(f32::INFINITY)
-                .hint_text("Type a message... (Enter to send, Shift+Enter for newline)"),
-        )
-        .labelled_by(label.id);
-    state.composer_focused = response.has_focus();
-
-    let can_send = chat_ready && !state.composer.trim().is_empty();
-    let send_clicked = ui.add_enabled(can_send, styled_button("Send")).clicked();
-
-    if (enter_sends || send_clicked) && can_send {
-        state.actions.push(UiAction::Submit(state.composer.clone()));
+    if let Some(text) = composer::show_composer(
+        ui,
+        &mut state.composer,
+        &mut state.composer_focused,
+        state.ime_composing,
+        state.ime_active_this_frame,
+        chat_ready,
+    ) {
+        state.actions.push(UiAction::Submit(text));
     }
-}
-
-fn frame_has_nonempty_text(ui: &Ui) -> bool {
-    ui.input(|input| {
-        input
-            .events
-            .iter()
-            .any(|e| matches!(e, Event::Text(text) if !text.trim().is_empty()))
-    })
-}
-
-fn consume_plain_enter(ui: &mut Ui) -> bool {
-    ui.input_mut(|i| {
-        let pos = i.events.iter().position(|e| {
-            matches!(
-                e,
-                Event::Key {
-                    key: Key::Enter,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } if *modifiers == Modifiers::NONE
-            )
-        });
-        if let Some(pos) = pos {
-            i.events.remove(pos);
-            true
-        } else {
-            false
-        }
-    })
 }
 
 fn about(ui: &mut Ui, state: &mut AppState) {

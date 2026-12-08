@@ -123,6 +123,7 @@ impl DesktopApp {
                 UiAction::RestartEngine => {
                     let _ = bridge.restart_engine();
                 }
+                UiAction::VerifyProvider(_) => {}
             }
         }
     }
