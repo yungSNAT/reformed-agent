@@ -3,6 +3,7 @@
 //! Foundation crate defining all shared types, traits, and error types
 //! used across the hermes-agent-rust workspace.
 
+pub mod audit_ledger;
 pub mod auth_gate;
 pub mod authority;
 pub mod credits;

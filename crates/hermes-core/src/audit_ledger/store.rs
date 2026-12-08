@@ -1,0 +1,233 @@
+//! Locked append-only decision ledger writer and `AuthorityDecisionSink` adapter (C2C-3).
+//!
+//! Acquires a profile-level interprocess file lock (`std::fs::File::lock`) across the entire
+//! tail-validation -> sequence-allocation -> canonical-encode -> hash -> append -> sync
+//! critical section. Fails closed on corruption, lock failure, or I/O errors.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use crate::authority::{validate_audit_token, AuthorityDecision, AuthorityDecisionSink};
+
+use super::verify::verify_ledger_file;
+use super::{
+    canonical_record_line, compute_entry_hash, now_utc_canonical, sha256_hex,
+    validate_record_fields, ArtifactRef, LedgerCheckpoint, LedgerRecord, GENESIS_PREV_HASH,
+    LEDGER_SCHEMA_VERSION, MAX_INTEROP_SEQ,
+};
+
+/// Durable append-only decision ledger backed by a local canonical NDJSON file.
+#[derive(Debug, Clone)]
+pub struct FileDecisionLedger {
+    ledger_path: PathBuf,
+    lock_path: PathBuf,
+    ledger_id: String,
+}
+
+impl FileDecisionLedger {
+    /// Opens or prepares a decision ledger at `ledger_path` with a stable opaque `ledger_id`.
+    /// Validates parent directory and fails closed if an existing ledger is corrupt.
+    pub fn open(ledger_path: PathBuf, ledger_id: impl Into<String>) -> Result<Self, String> {
+        let ledger_id = ledger_id.into();
+        validate_audit_token(&ledger_id).map_err(|e| format!("invalid ledger_id: {e}"))?;
+        let parent = ledger_path
+            .parent()
+            .ok_or_else(|| "ledger path must have a parent directory".to_string())?;
+        fs::create_dir_all(parent).map_err(|e| format!("create ledger directory failed: {e}"))?;
+
+        let mut lock_os = ledger_path.as_os_str().to_os_string();
+        lock_os.push(".lock");
+        let lock_path = PathBuf::from(lock_os);
+
+        let store = Self {
+            ledger_path,
+            lock_path,
+            ledger_id,
+        };
+        store.with_exclusive_lock(|s| {
+            if s.ledger_path.exists() {
+                let report = verify_ledger_file(&s.ledger_path, None);
+                if !report.valid {
+                    return Err(format!(
+                        "existing ledger failed integrity check ({}): {}",
+                        report.reason_code, report.message
+                    ));
+                }
+                if let Some(existing_id) = report.ledger_id {
+                    if existing_id != s.ledger_id {
+                        return Err(format!(
+                            "ledger_id mismatch on disk ('{existing_id}' != '{}')",
+                            s.ledger_id
+                        ));
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        Ok(store)
+    }
+
+    pub fn ledger_path(&self) -> &Path {
+        &self.ledger_path
+    }
+
+    pub fn ledger_id(&self) -> &str {
+        &self.ledger_id
+    }
+
+    /// Stores an approved non-secret artifact under `<ledger_dir>/artifacts/sha256/<digest>`
+    /// using atomic temp-file + rename and returns its content-addressed [`ArtifactRef`].
+    pub fn store_artifact(&self, kind: &str, bytes: &[u8]) -> Result<ArtifactRef, String> {
+        validate_audit_token(kind).map_err(|e| format!("invalid artifact kind: {e}"))?;
+        let digest = sha256_hex(bytes);
+        let parent = self
+            .ledger_path
+            .parent()
+            .ok_or_else(|| "ledger path has no parent".to_string())?;
+        let sha_dir = parent.join("artifacts").join("sha256");
+        fs::create_dir_all(&sha_dir).map_err(|e| format!("create artifacts dir failed: {e}"))?;
+        let target = sha_dir.join(&digest);
+        if !target.exists() {
+            let tmp = sha_dir.join(format!(".tmp-{}-{}", digest, uuid::Uuid::new_v4()));
+            {
+                let mut f =
+                    File::create(&tmp).map_err(|e| format!("create temp artifact failed: {e}"))?;
+                f.write_all(bytes)
+                    .map_err(|e| format!("write temp artifact failed: {e}"))?;
+                f.sync_all()
+                    .map_err(|e| format!("sync temp artifact failed: {e}"))?;
+            }
+            if let Err(e) = fs::rename(&tmp, &target) {
+                let _ = fs::remove_file(&tmp);
+                if !target.exists() {
+                    return Err(format!("commit artifact failed: {e}"));
+                }
+            }
+        }
+        Ok(ArtifactRef {
+            kind: kind.to_string(),
+            sha256: digest,
+            byte_length: bytes.len() as u64,
+        })
+    }
+
+    /// Appends a decision with optional pre-stored artifacts atomically under the
+    /// interprocess lock and returns the committed [`LedgerRecord`].
+    pub fn append_decision(
+        &self,
+        decision: &AuthorityDecision,
+        artifacts: Vec<ArtifactRef>,
+    ) -> Result<LedgerRecord, String> {
+        self.with_exclusive_lock(|s| {
+            let (last_seq, prev_hash) = s.read_verified_tail()?;
+            if last_seq >= MAX_INTEROP_SEQ {
+                return Err("ledger sequence limit reached".into());
+            }
+            let next_seq = last_seq + 1;
+            let mut record = LedgerRecord {
+                schema_version: LEDGER_SCHEMA_VERSION,
+                ledger_id: s.ledger_id.clone(),
+                seq: next_seq,
+                timestamp_utc: now_utc_canonical(),
+                prev_hash,
+                request_id: decision.request_id().to_string(),
+                principal: decision.principal().to_string(),
+                origin: decision.origin(),
+                profile_id: decision.profile_id().to_string(),
+                attendance: decision.attendance(),
+                action_kind: decision.action_kind(),
+                target_digest: sha256_hex(decision.target_descriptor().as_bytes()),
+                decision: decision.decision(),
+                policy_rule: decision.policy_rule().to_string(),
+                policy_revision: decision.policy_revision().to_string(),
+                reason: decision.reason().to_string(),
+                artifacts,
+                entry_hash: GENESIS_PREV_HASH.to_string(),
+            };
+            record.entry_hash = compute_entry_hash(&record)?;
+            validate_record_fields(&record)?;
+            let mut line = canonical_record_line(&record)?;
+            line.push('\n');
+
+            let mut file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&s.ledger_path)
+                .map_err(|e| format!("open ledger for append failed: {e}"))?;
+            file.write_all(line.as_bytes())
+                .map_err(|e| format!("append ledger record failed: {e}"))?;
+            file.sync_all()
+                .map_err(|e| format!("fsync ledger record failed: {e}"))?;
+            Ok(record)
+        })
+    }
+
+    /// Captures a consistent verified [`LedgerCheckpoint`] under the interprocess lock.
+    pub fn checkpoint(&self) -> Result<LedgerCheckpoint, String> {
+        self.with_exclusive_lock(|s| {
+            let (last_seq, head_hash) = s.read_verified_tail()?;
+            if last_seq == 0 {
+                return Err("cannot create checkpoint for an empty ledger".into());
+            }
+            Ok(LedgerCheckpoint {
+                schema_version: LEDGER_SCHEMA_VERSION,
+                ledger_id: s.ledger_id.clone(),
+                last_seq,
+                head_hash,
+            })
+        })
+    }
+
+    fn read_verified_tail(&self) -> Result<(u64, String), String> {
+        if !self.ledger_path.exists() {
+            return Ok((0, GENESIS_PREV_HASH.to_string()));
+        }
+        let report = verify_ledger_file(&self.ledger_path, None);
+        if !report.valid {
+            return Err(format!(
+                "refusing append on corrupt ledger ({}): {}",
+                report.reason_code, report.message
+            ));
+        }
+        if let Some(existing_id) = report.ledger_id {
+            if existing_id != self.ledger_id {
+                return Err(format!(
+                    "ledger_id mismatch ('{existing_id}' != '{}')",
+                    self.ledger_id
+                ));
+            }
+        }
+        Ok((
+            report.last_seq,
+            report
+                .head_hash
+                .unwrap_or_else(|| GENESIS_PREV_HASH.to_string()),
+        ))
+    }
+
+    fn with_exclusive_lock<T, F>(&self, f: F) -> Result<T, String>
+    where
+        F: FnOnce(&Self) -> Result<T, String>,
+    {
+        let lock_file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&self.lock_path)
+            .map_err(|e| format!("open ledger lock file failed: {e}"))?;
+        lock_file
+            .lock()
+            .map_err(|e| format!("acquire exclusive ledger lock failed: {e}"))?;
+        let res = f(self);
+        let _ = lock_file.unlock();
+        res
+    }
+}
+
+impl AuthorityDecisionSink for FileDecisionLedger {
+    fn record(&self, decision: &AuthorityDecision) -> Result<(), String> {
+        self.append_decision(decision, Vec::new()).map(|_| ())
+    }
+}
