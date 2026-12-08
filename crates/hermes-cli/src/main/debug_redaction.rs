@@ -295,14 +295,14 @@ fn redact_url_slice(slice: &str) -> String {
 
 /// Raw and percent-encoded URL parameters (`?token=…`, `?token%3D…`, `%3Fticket%3D…`,
 /// split-encoded `%25%33%44`), each running to the next separator at the same or
-/// shallower encoding depth, whitespace, quote or angle bracket.
+/// shallower encoding depth, whitespace, quote, backslash or angle bracket.
 fn redact_url_params(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut pos = 0;
     while pos < text.len() {
         let rest = &text[pos..];
         let span = rest
-            .find(|c: char| c.is_whitespace() || "\"'<>".contains(c))
+            .find(|c: char| c.is_whitespace() || "\"'<>\\".contains(c))
             .unwrap_or(rest.len());
         let slice = &rest[..span];
         if slice.bytes().any(|b| is_url_sep(b) || b == b'%') {
