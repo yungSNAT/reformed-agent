@@ -46,7 +46,8 @@ fn bound_tools_evicts_closed_idle_slot_and_assigns_unique_generation() {
     let g_active = cb.before_call_at("tool_0", &json!({}), base).unwrap();
     for i in 1..MAX_TRACKED_KEYS_CAP {
         let name = format!("tool_{i}");
-        cb.before_call_at(&name, &json!({}), base)
+        let ts = base + Duration::from_millis(i as u64);
+        cb.before_call_at(&name, &json!({}), ts)
             .unwrap()
             .complete_success();
     }
@@ -55,18 +56,20 @@ fn bound_tools_evicts_closed_idle_slot_and_assigns_unique_generation() {
         .get("tool_1")
         .unwrap()
         .generation;
-    // Inserting one more tool evicts an idle Closed slot (not in-flight tool_0).
-    cb.before_call_at("tool_overflow", &json!({}), base)
+    // Inserting one more tool deterministically evicts oldest idle tool_1 (not in-flight tool_0).
+    let ts_over = base + Duration::from_millis(MAX_TRACKED_KEYS_CAP as u64 + 1);
+    cb.before_call_at("tool_overflow", &json!({}), ts_over)
         .unwrap()
         .complete_success();
     {
         let inner = lock_inner(&cb.inner);
         assert_eq!(inner.tools.len(), MAX_TRACKED_KEYS_CAP);
         assert!(inner.tools.contains_key("tool_0"));
+        assert!(!inner.tools.contains_key("tool_1"));
     }
     g_active.complete_success();
-    // Recreating an evicted slot assigns a strictly higher generation.
-    cb.before_call_at("tool_1", &json!({}), base)
+    // Recreating evicted tool_1 assigns a strictly higher generation.
+    cb.before_call_at("tool_1", &json!({}), ts_over + Duration::from_millis(1))
         .unwrap()
         .complete_success();
     let new_gen_tool_1 = lock_inner(&cb.inner)
@@ -74,7 +77,7 @@ fn bound_tools_evicts_closed_idle_slot_and_assigns_unique_generation() {
         .get("tool_1")
         .unwrap()
         .generation;
-    assert!(new_gen_tool_1 >= old_gen_tool_1);
+    assert!(new_gen_tool_1 > old_gen_tool_1);
 }
 
 #[test]
@@ -82,22 +85,27 @@ fn saturated_non_evictable_slots_reject_new_tool_admissions() {
     let cb = CircuitBreaker::new(CircuitBreakerConfig {
         max_consecutive_tool_failures: 1,
         max_consecutive_global_failures: 0,
-        max_identical_calls: 0,
+        max_identical_calls: 2,
+        max_tracked_keys: 1,
         ..CircuitBreakerConfig::default()
     });
     let base = Instant::now();
     for i in 0..MAX_TRACKED_KEYS_CAP {
         let name = format!("open_tool_{i}");
-        cb.before_call_at(&name, &json!({}), base)
+        cb.before_call_at(&name, &json!({"i": i}), base)
             .unwrap()
             .complete_failure_at(base);
     }
+    let history_before = lock_inner(&cb.inner).identical_calls.len();
+    assert_eq!(history_before, 1);
     let err = cb
-        .before_call_at("extra_tool", &json!({}), base)
+        .before_call_at("extra_tool", &json!({"x": 1}), base)
         .err()
         .expect("saturated capacity must reject new tool");
     assert_eq!(err.kind, TripKind::ToolOpen);
-    assert_eq!(lock_inner(&cb.inner).tools.len(), MAX_TRACKED_KEYS_CAP);
+    let inner = lock_inner(&cb.inner);
+    assert_eq!(inner.tools.len(), MAX_TRACKED_KEYS_CAP);
+    assert_eq!(inner.identical_calls.len(), history_before);
 }
 
 #[test]

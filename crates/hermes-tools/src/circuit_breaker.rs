@@ -225,6 +225,8 @@ impl CircuitBreaker {
             })?
         };
 
+        inner.ensure_tool_capacity(tool_name)?;
+
         let (max_id, window, max_keys) = (
             inner.config.max_identical_calls,
             inner.config.identical_call_window,
@@ -255,8 +257,6 @@ impl CircuitBreaker {
         } else {
             None
         };
-
-        inner.ensure_tool_capacity(tool_name)?;
 
         let (global_gen, global_probe_token) = if global_probe {
             let tok = inner.alloc_token();

@@ -252,9 +252,7 @@ impl AnthropicProvider {
         self.transport_policy = policy;
         let new_client =
             build_provider_http_client_with_policy(self.request_timeout, self.transport_policy)?;
-        if let Ok(mut client) = self.client.lock() {
-            *client = new_client;
-        }
+        self.client = Arc::new(Mutex::new(new_client));
         Ok(self)
     }
 

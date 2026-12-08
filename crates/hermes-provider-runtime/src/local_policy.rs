@@ -158,9 +158,16 @@ pub fn sanitize_url_for_diagnostic(raw: &str) -> String {
         return "<invalid-url>".to_string();
     }
     let after_scheme = &trimmed[scheme_end + 3..];
-    let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = after_scheme
+        .split(['/', '\\', '?', '#'])
+        .next()
+        .unwrap_or("");
     let host_port = authority.rsplit('@').next().unwrap_or("");
-    if host_port.is_empty() {
+    if host_port.is_empty()
+        || host_port
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+    {
         return "<invalid-url>".to_string();
     }
     format!("{}://{}", scheme.to_ascii_lowercase(), host_port)
@@ -247,7 +254,7 @@ pub fn is_safe_custom_endpoint_url(raw: &str) -> bool {
         Some((h, p)) => (h, Some(p)),
         None => (authority, None),
     };
-    if host.is_empty() {
+    if host.is_empty() || is_noncanonical_numeric_ipv4(host) {
         return false;
     }
     if let Some(port) = port_tail {
@@ -259,6 +266,30 @@ pub fn is_safe_custom_endpoint_url(raw: &str) -> bool {
         }
     }
     true
+}
+
+fn is_noncanonical_numeric_ipv4(host: &str) -> bool {
+    let trimmed = host.trim_end_matches('.');
+    if trimmed.is_empty() {
+        return true;
+    }
+    let parts: Vec<&str> = trimmed.split('.').collect();
+    let all_numeric = parts.iter().all(|part| {
+        !part.is_empty()
+            && (part.bytes().all(|b| b.is_ascii_digit())
+                || part
+                    .strip_prefix("0x")
+                    .or_else(|| part.strip_prefix("0X"))
+                    .is_some_and(|hex| {
+                        !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit())
+                    }))
+    });
+    if !all_numeric {
+        return false;
+    }
+    parts.len() != 4
+        || parts.iter().any(|p| p.len() > 1 && p.starts_with('0'))
+        || trimmed.parse::<Ipv4Addr>().is_err()
 }
 
 fn strip_scheme_ignore_ascii_case<'a>(raw: &'a str, scheme: &str) -> Option<&'a str> {

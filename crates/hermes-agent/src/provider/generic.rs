@@ -92,9 +92,7 @@ impl GenericProvider {
     pub fn with_transport_policy(mut self, policy: HttpTransportPolicy) -> Result<Self, AgentError> {
         self.transport_policy = policy;
         let client = self.build_client()?;
-        if let Ok(mut cached) = self.client.lock() {
-            *cached = client;
-        }
+        self.client = Arc::new(Mutex::new(client));
         Ok(self)
     }
 

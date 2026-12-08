@@ -20,7 +20,7 @@ use hermes_provider_runtime::local_policy::{
     validate_cloud_escalation, CloudEscalationPolicy, ProviderEndpointCapability,
     CLOUD_ESCALATION_ENV,
 };
-use wiremock::matchers::{header, method};
+use wiremock::matchers::{any, header, method};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -85,12 +85,25 @@ fn url_sanitization_and_custom_endpoint_validation() {
     assert!(!is_safe_custom_endpoint_url("https://:443/v1"));
     assert!(!is_safe_custom_endpoint_url("https://[::1/v1"));
 
-    // Sanitized Debug and policy errors strip userinfo and query secrets
+    assert_eq!(
+        sanitize_url_for_diagnostic("https://api.example.com\\secret/path"),
+        "https://api.example.com"
+    );
+    assert_eq!(
+        sanitize_url_for_diagnostic("https://bad host/v1"),
+        "<invalid-url>"
+    );
+    assert!(!is_safe_custom_endpoint_url("https://127.1/v1"));
+    assert!(!is_safe_custom_endpoint_url("https://0x7f000001/v1"));
+    assert!(!is_safe_custom_endpoint_url("https://0177.0.0.1/v1"));
+    assert!(!is_safe_custom_endpoint_url("https://./v1"));
+
+    // Sanitized Debug and policy errors strip userinfo, path, query and embedded API keys
     let req = ApiKeyVerificationRequest {
         provider: "openai".to_string(),
         api_key: "sk-secret-123".to_string(),
         model: None,
-        base_url: Some("https://u:pw@api.example.com/v1?token=leak#h".to_string()),
+        base_url: Some("https://u:pw@sk-secret-123.example.com/v1?token=leak#h".to_string()),
         allow_custom_base_url: true,
         timeout_seconds: Some(5),
         cloud_escalation: CloudEscalationPolicy::Never,
@@ -98,7 +111,8 @@ fn url_sanitization_and_custom_endpoint_validation() {
     let dbg = format!("{req:?}");
     assert!(!dbg.contains("pw"));
     assert!(!dbg.contains("leak"));
-    assert!(dbg.contains("https://api.example.com"));
+    assert!(!dbg.contains("sk-secret-123"));
+    assert!(dbg.contains("https://[REDACTED].example.com"));
     assert!(!dbg.contains("/v1"));
 
     let pol_err = validate_cloud_escalation(
@@ -321,11 +335,11 @@ async fn verify_api_key_transport_isolation_proxy_bypass_redirects_and_no_openai
     assert!(!unsafe_res.message.contains("sk-embedded-secret"));
     assert!(!unsafe_res.message.contains("secret-path"));
 
-    // M7 & M12: loopback verification under Allow bypasses HTTP_PROXY and sends exact credentials.
+    // M7 & M12: positive HTTP_PROXY control hits proxy_trap once; LocalOnly bypasses it.
     let proxy_trap = MockServer::start().await;
-    Mock::given(method("POST"))
-        .respond_with(ResponseTemplate::new(200))
-        .expect(0)
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(502))
+        .expect(1)
         .mount(&proxy_trap)
         .await;
     let ok_server = MockServer::start().await;
@@ -342,6 +356,11 @@ async fn verify_api_key_transport_isolation_proxy_bypass_redirects_and_no_openai
         let _guard = ENV_LOCK.lock().await;
         let prev = std::env::var_os("HTTP_PROXY");
         std::env::set_var("HTTP_PROXY", proxy_trap.uri());
+        let proxied =
+            GenericProvider::new("http://proxy-check.invalid/v1", "sk-ctrl", "gpt-4o-mini");
+        let _ = proxied
+            .chat_completion(&[Message::user("hi")], &[], Some(1), None, None, None)
+            .await;
         let res = verify_api_key(&ApiKeyVerificationRequest {
             provider: "openai".to_string(),
             api_key: "sk-exact-cred".to_string(),
@@ -359,9 +378,9 @@ async fn verify_api_key_transport_isolation_proxy_bypass_redirects_and_no_openai
         assert_eq!(res.status, ApiKeyVerificationStatus::Valid);
     }
 
-    // H2, H3 & M12: redirect destination trap gets 0 hits across all extra adapters & streaming.
+    // H2, H3 & M12: redirect destination trap matches ANY method (POST/GET) and gets 0 hits.
     let redirect_trap = MockServer::start().await;
-    Mock::given(method("POST"))
+    Mock::given(any())
         .respond_with(ResponseTemplate::new(200))
         .expect(0)
         .mount(&redirect_trap)
@@ -375,29 +394,14 @@ async fn verify_api_key_transport_isolation_proxy_bypass_redirects_and_no_openai
         .mount(&redirect_src)
         .await;
 
-    for prov in ["openrouter", "qwen", "kimi", "minimax", "nous", "copilot"] {
-        let res = verify_api_key(&ApiKeyVerificationRequest {
-            provider: prov.to_string(),
-            api_key: "sk-adapter-test".to_string(),
-            model: Some("gpt-4o-mini".to_string()),
-            base_url: Some(redirect_src.uri()),
-            allow_custom_base_url: true,
-            timeout_seconds: Some(5),
-            cloud_escalation: CloudEscalationPolicy::Allow,
-        })
-        .await;
-        assert_eq!(
-            res.status,
-            ApiKeyVerificationStatus::ProviderError,
-            "adapter {prov} must reject 302 redirect"
-        );
-    }
-
-    // Also verify each extra adapter's own with_transport_policy(NoRedirect) directly against 302.
-    let _ = OpenRouterProvider::new("sk-or")
-        .with_transport_policy(HttpTransportPolicy::NoRedirect)
-        .expect("openrouter transport policy");
+    // Exercise all 6 extra adapters directly with NoRedirect against 302.
     let adapters: Vec<Box<dyn LlmProvider>> = vec![
+        Box::new(
+            OpenRouterProvider::new("sk-or")
+                .with_base_url(redirect_src.uri())
+                .with_transport_policy(HttpTransportPolicy::NoRedirect)
+                .unwrap(),
+        ),
         Box::new(
             QwenProvider::new("sk-q")
                 .with_base_url(redirect_src.uri())
@@ -436,12 +440,15 @@ async fn verify_api_key_transport_isolation_proxy_bypass_redirects_and_no_openai
         assert!(err.to_string().contains("302"));
     }
 
-    // Direct-endpoint GenericProvider preserves no_proxy + no_redirect including streaming.
+    // Direct-endpoint GenericProvider uses NoRedirectNoProxy (without LocalOnly) on both paths.
     let direct = GenericProvider::new(redirect_src.uri(), "sk-direct", "gpt-4o-mini")
         .with_direct_endpoint()
-        .expect("direct endpoint client builds")
-        .with_transport_policy(HttpTransportPolicy::LocalOnly)
-        .expect("local-only transport policy builds");
+        .expect("direct endpoint client builds");
+    let direct_err = direct
+        .chat_completion(&[Message::user("hi")], &[], Some(1), None, None, None)
+        .await
+        .expect_err("direct endpoint must reject 302 redirect");
+    assert!(direct_err.to_string().contains("302"));
     let mut stream =
         direct.chat_completion_stream(&[Message::user("hi")], &[], Some(1), None, None, None);
     let first = stream.next().await.expect("stream yields error");

@@ -41,7 +41,10 @@ pub struct ApiKeyVerificationRequest {
 
 impl fmt::Debug for ApiKeyVerificationRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let safe_url = self.base_url.as_deref().map(sanitize_url_for_diagnostic);
+        let safe_url = self
+            .base_url
+            .as_deref()
+            .map(|u| scrub_secret(&sanitize_url_for_diagnostic(u), &self.api_key));
         f.debug_struct("ApiKeyVerificationRequest")
             .field("provider", &self.provider)
             .field("api_key", &"[REDACTED]")

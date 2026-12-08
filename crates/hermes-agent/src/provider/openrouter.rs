@@ -90,6 +90,14 @@ impl OpenRouterProvider {
         })
     }
 
+    /// Set a custom base URL.
+    pub fn with_base_url(self, url: impl Into<String>) -> Self {
+        Self {
+            inner: self.inner.with_base_url(url),
+            ..self
+        }
+    }
+
     /// Build the extra headers including OpenRouter-specific ones.
     fn build_headers(&self) -> Vec<(String, String)> {
         let mut headers = self.inner.extra_headers.clone();

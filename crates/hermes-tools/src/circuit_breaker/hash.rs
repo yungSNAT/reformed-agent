@@ -70,7 +70,13 @@ fn hash_canonical_value(value: &Value, hasher: &mut Sha256, rem: &mut usize) -> 
         }
         Value::Object(map) => {
             let len_bytes = (map.len() as u64).to_le_bytes();
-            if !charge(rem, 1 + len_bytes.len()) || map.len() > *rem {
+            if !charge(rem, 1 + len_bytes.len()) {
+                return false;
+            }
+            let min_entries_cost = map.keys().try_fold(0usize, |acc, k| {
+                acc.checked_add(10usize.saturating_add(k.len()))
+            });
+            if min_entries_cost.is_none_or(|c| c > *rem) {
                 return false;
             }
             let sorted: BTreeMap<&str, &Value> = map.iter().map(|(k, v)| (k.as_str(), v)).collect();
