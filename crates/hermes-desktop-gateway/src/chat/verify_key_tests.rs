@@ -365,21 +365,10 @@ async fn unauthenticated_ollama_rejects_non_loopback_and_checks_local_server() {
     assert!(oversized.1.contains("size limit"));
     server.abort();
 
-    // Redirect is rejected without contacting destination.
-    let target_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let hits_clone = Arc::clone(&target_hits);
-    let (target_base, target_srv) = spawn_mock_server(Router::new().route(
-        "/stolen",
-        get(move || {
-            let hits = Arc::clone(&hits_clone);
-            async move {
-                hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                r#"{"models":[]}"#
-            }
-        }),
-    ))
-    .await;
-    let loc = format!("{target_base}/stolen");
+    // Redirect is rejected without contacting destination TCP listener.
+    let target_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target_port = target_listener.local_addr().unwrap().port();
+    let loc = format!("http://127.0.0.1:{target_port}/stolen");
     let (redir_base, redir_srv) = spawn_mock_server(Router::new().route(
         "/api/tags",
         get(move || {
@@ -395,9 +384,13 @@ async fn unauthenticated_ollama_rejects_non_loopback_and_checks_local_server() {
             .0,
         PROVIDER_ERROR
     );
-    assert_eq!(target_hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert!(tokio::time::timeout(
+        std::time::Duration::from_millis(50),
+        target_listener.accept()
+    )
+    .await
+    .is_err());
     redir_srv.abort();
-    target_srv.abort();
 }
 
 #[tokio::test]
