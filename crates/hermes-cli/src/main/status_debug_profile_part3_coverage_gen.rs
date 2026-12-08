@@ -170,11 +170,36 @@ mod local_operator_commands {
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
     }
 
+    struct NoBrowserGuard(Option<std::ffi::OsString>);
+
+    impl NoBrowserGuard {
+        fn set(val: Option<&str>) -> Self {
+            let prev = std::env::var_os("HERMES_NO_BROWSER");
+            if let Some(v) = val {
+                std::env::set_var("HERMES_NO_BROWSER", v);
+            } else {
+                std::env::remove_var("HERMES_NO_BROWSER");
+            }
+            Self(prev)
+        }
+    }
+
+    impl Drop for NoBrowserGuard {
+        fn drop(&mut self) {
+            if let Some(prev) = self.0.take() {
+                std::env::set_var("HERMES_NO_BROWSER", prev);
+            } else {
+                std::env::remove_var("HERMES_NO_BROWSER");
+            }
+        }
+    }
+
     #[test]
     fn dashboard_opener_passes_one_url_argument_and_reports_errors() {
         isolated(
             "dashboard_opener_passes_one_url_argument_and_reports_errors",
             |root| {
+                let _clear = NoBrowserGuard::set(None);
                 #[cfg(target_os = "macos")]
                 let opener = root.join("open");
                 #[cfg(target_os = "linux")]
@@ -201,9 +226,12 @@ mod local_operator_commands {
                     Err(AgentError::Io(message)) if message.contains("open browser command exited") && message.contains("37")
                 ));
 
-                std::env::set_var("HERMES_NO_BROWSER", "1");
-                try_open_url(url).unwrap();
-                std::env::remove_var("HERMES_NO_BROWSER");
+                {
+                    let _disabled = NoBrowserGuard::set(Some("1"));
+                    try_open_url(url).unwrap();
+                    let _re_enabled = NoBrowserGuard::set(None);
+                    assert!(try_open_url(url).is_err());
+                }
             },
         );
     }
