@@ -387,6 +387,14 @@ fn read_regular_file_bounded_no_follow(
     let file = opts
         .open(path)
         .map_err(|e| io_exec_err("open", display_path, e))?;
+    read_opened_regular_file_bounded(file, display_path, max_bytes)
+}
+
+fn read_opened_regular_file_bounded(
+    file: std::fs::File,
+    display_path: &str,
+    max_bytes: usize,
+) -> Result<String, hermes_core::ToolError> {
     let opened_meta = file
         .metadata()
         .map_err(|e| io_exec_err("stat", display_path, e))?;

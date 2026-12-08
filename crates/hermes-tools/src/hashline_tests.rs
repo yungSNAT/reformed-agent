@@ -411,6 +411,23 @@ async fn hashline_tool_bridge_enforces_opt_in_and_applies_edits() {
             .to_string()
             .contains("size limit")
     );
+    assert!(read_opened_regular_file_bounded(
+        std::fs::File::open(&file_path).unwrap(),
+        "sample.txt",
+        2,
+    )
+    .unwrap_err()
+    .to_string()
+    .contains("size limit"));
+    #[cfg(unix)]
+    assert!(read_opened_regular_file_bounded(
+        std::fs::File::open(tmp.path()).unwrap(),
+        "dir",
+        64,
+    )
+    .unwrap_err()
+    .to_string()
+    .contains("requires a regular file"));
     let bad_utf8 = tmp.path().join("bad.bin");
     std::fs::write(&bad_utf8, [0xffu8, 0xfe]).unwrap();
     assert!(
