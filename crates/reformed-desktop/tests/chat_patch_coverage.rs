@@ -148,13 +148,45 @@ fn chat_state_covers_run_noop_replay_gap_uncertain_completion_and_empty_delta() 
     c2.on_submit_result(2, &sid, "ep-1", &op3, Err(SubmitError::Timeout("t".into())));
     c2.on_event(GatewayEvent {
         run: 2,
-        session_id: Some(sid),
+        session_id: Some(sid.clone()),
         seq: Some(3),
         replay_epoch: Some("ep-1".into()),
         kind: GatewayEventKind::MessageComplete {
             turn_id: None,
             admission_id: Some("a-unbound".into()),
             text: "ok3".into(),
+            status: "complete".into(),
+            error: None,
+        },
+    });
+    assert_eq!(c2.submit_state(), &SubmitState::Idle);
+
+    // events.rs:330 — Streaming with admission_id: None settled by fresh admission.
+    c2.set_composer("hi4");
+    let Ok(ChatEffect::SubmitPrompt { op_id: op4, .. }) = c2.submit() else {
+        panic!("expected SubmitPrompt");
+    };
+    c2.on_submit_result(
+        2,
+        &sid,
+        "ep-1",
+        &op4,
+        Ok(SubmitReceipt {
+            admission_id: None,
+            terminal: false,
+            failed: false,
+            error: None,
+        }),
+    );
+    c2.on_event(GatewayEvent {
+        run: 2,
+        session_id: Some(sid),
+        seq: Some(4),
+        replay_epoch: Some("ep-1".into()),
+        kind: GatewayEventKind::MessageComplete {
+            turn_id: None,
+            admission_id: Some("a-stream-unbound".into()),
+            text: "ok4".into(),
             status: "complete".into(),
             error: None,
         },
