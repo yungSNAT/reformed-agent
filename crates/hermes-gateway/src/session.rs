@@ -5,11 +5,12 @@
 //! per-user isolation.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use hermes_core::time::utc_civil;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 use uuid::Uuid;
 
 use hermes_config::session::{SessionResetPolicy, SessionType};
@@ -365,7 +366,10 @@ impl<'a> SessionBoundary<'a> {
 /// Manages all active sessions, providing creation, retrieval, and
 /// cross-platform session continuity.
 pub struct SessionManager {
-    sessions: RwLock<HashMap<String, SessionEntry>>,
+    sessions: Arc<RwLock<HashMap<String, SessionEntry>>>,
+    /// Per-session mutation locks so durable rewind serialises against competing
+    /// mutations of the same session without blocking unrelated sessions.
+    session_locks: RwLock<HashMap<String, Arc<Mutex<()>>>>,
     config: SessionConfig,
 
     /// Index: (user_id) -> Set of session IDs for cross-platform continuity.
@@ -392,10 +396,7 @@ pub(crate) fn rewind_complete_user_turns(
         .filter_map(|(i, m)| (m.role == hermes_core::MessageRole::User).then_some(i))
         .collect();
     if user_indices.is_empty() {
-        // No user turn exists: only remove a trailing message if caller has no durable handler.
-        let removed = messages.len();
-        messages.clear();
-        return (removed, 0);
+        return (0, 0);
     }
     let turns_to_remove = user_turns_back.min(user_indices.len());
     let cut_index = user_indices.remove(user_indices.len() - turns_to_remove);
@@ -409,7 +410,8 @@ impl SessionManager {
     pub fn new(config: SessionConfig) -> Self {
         let group_sessions_per_user = false; // Will be overridden per-platform
         Self {
-            sessions: RwLock::new(HashMap::new()),
+            sessions: Arc::new(RwLock::new(HashMap::new())),
+            session_locks: RwLock::new(HashMap::new()),
             config,
             user_sessions: RwLock::new(HashMap::new()),
             group_sessions_per_user,
@@ -419,11 +421,24 @@ impl SessionManager {
     /// Create a `SessionManager` with explicit group_sessions_per_user setting.
     pub fn with_group_isolation(config: SessionConfig, group_sessions_per_user: bool) -> Self {
         Self {
-            sessions: RwLock::new(HashMap::new()),
+            sessions: Arc::new(RwLock::new(HashMap::new())),
+            session_locks: RwLock::new(HashMap::new()),
             config,
             user_sessions: RwLock::new(HashMap::new()),
             group_sessions_per_user,
         }
+    }
+
+    async fn session_op_lock(&self, session_key: &str) -> Arc<Mutex<()>> {
+        if let Some(lock) = self.session_locks.read().await.get(session_key) {
+            return Arc::clone(lock);
+        }
+        let mut locks = self.session_locks.write().await;
+        Arc::clone(
+            locks
+                .entry(session_key.to_string())
+                .or_insert_with(|| Arc::new(Mutex::new(()))),
+        )
     }
 
     /// Determine the effective reset policy for a session, applying
@@ -559,6 +574,7 @@ impl SessionManager {
         &self,
         session_id: &str,
     ) -> Option<(Session, Session)> {
+        let _op = self.session_op_lock(session_id).await.lock_owned().await;
         let mut sessions = self.sessions.write().await;
         let entry = sessions.get_mut(session_id)?;
         entry.generation.retire();
@@ -639,6 +655,7 @@ impl SessionManager {
 
     /// Add a message to a session.
     pub async fn add_message(&self, session_id: &str, message: Message) {
+        let _op = self.session_op_lock(session_id).await.lock_owned().await;
         let mut sessions = self.sessions.write().await;
         if let Some(entry) = sessions.get_mut(session_id) {
             let session = &mut entry.session;
@@ -653,6 +670,7 @@ impl SessionManager {
         generation: &SessionGeneration,
         update: impl FnOnce(&mut Vec<Message>) -> T,
     ) -> Option<T> {
+        let _op = self.session_op_lock(session_key).await.lock_owned().await;
         let mut sessions = self.sessions.write().await;
         let entry = sessions.get_mut(session_key)?;
         if &entry.generation != generation {
@@ -670,58 +688,68 @@ impl SessionManager {
         persist: F,
     ) -> Result<Option<usize>, String>
     where
-        F: FnOnce(String, usize) -> Result<bool, String> + Send + 'static,
+        F: FnOnce(String, usize, usize) -> Result<bool, String> + Send + 'static,
     {
         if user_turns_back == 0 {
             return Ok(Some(0));
         }
-        let (session_id, original, next, removed, removed_user_turns) = {
-            let sessions = self.sessions.read().await;
+        let op_lock = self.session_op_lock(session_key).await;
+        let sessions_arc = Arc::clone(&self.sessions);
+        let key_owned = session_key.to_string();
+        let gen_owned = generation.clone();
+        // Run inside a detached task so cancelling the caller future after durable
+        // persistence starts cannot skip live transcript finalisation.
+        tokio::spawn(async move {
+            let _op = op_lock.lock_owned().await;
+            let (session_id, expected_user_turns, next, removed, removed_user_turns) = {
+                let sessions = sessions_arc.read().await;
+                let Some(entry) = sessions
+                    .get(&key_owned)
+                    .filter(|entry| entry.generation == gen_owned)
+                else {
+                    return Ok(None);
+                };
+                let expected_user_turns = entry
+                    .session
+                    .messages
+                    .iter()
+                    .filter(|m| m.role == hermes_core::MessageRole::User)
+                    .count();
+                let mut next = entry.session.messages.clone();
+                let (removed, removed_user_turns) =
+                    rewind_complete_user_turns(&mut next, user_turns_back);
+                (
+                    entry.session.id.clone(),
+                    expected_user_turns,
+                    next,
+                    removed,
+                    removed_user_turns,
+                )
+            };
+            if removed == 0 || removed_user_turns == 0 {
+                return Ok(Some(0));
+            }
+            let applied = tokio::task::spawn_blocking(move || {
+                persist(session_id, expected_user_turns, removed_user_turns)
+            })
+            .await
+            .map_err(|e| format!("host rewind task failed: {e}"))??;
+            if !applied {
+                return Err("durable rewind precondition or target did not match".into());
+            }
+            let mut sessions = sessions_arc.write().await;
             let Some(entry) = sessions
-                .get(session_key)
-                .filter(|entry| &entry.generation == generation)
+                .get_mut(&key_owned)
+                .filter(|entry| entry.generation == gen_owned)
             else {
                 return Ok(None);
             };
-            let original = entry.session.messages.clone();
-            let mut next = original.clone();
-            let (removed, removed_user_turns) =
-                rewind_complete_user_turns(&mut next, user_turns_back);
-            (
-                entry.session.id.clone(),
-                original,
-                next,
-                removed,
-                removed_user_turns,
-            )
-        };
-        if removed == 0 {
-            return Ok(Some(0));
-        }
-        if removed_user_turns == 0 {
-            return Err(
-                "cannot durably rewind messages without a complete user turn boundary".into(),
-            );
-        }
-        let applied = tokio::task::spawn_blocking(move || persist(session_id, removed_user_turns))
-            .await
-            .map_err(|e| format!("host rewind task failed: {e}"))??;
-        if !applied {
-            return Err("durable rewind did not match an active session target".into());
-        }
-        let mut sessions = self.sessions.write().await;
-        let Some(entry) = sessions
-            .get_mut(session_key)
-            .filter(|entry| &entry.generation == generation)
-        else {
-            return Ok(None);
-        };
-        if entry.session.messages != original {
-            return Err("session transcript changed concurrently during rewind".into());
-        }
-        entry.session.messages = next;
-        entry.session.last_active_at = Timestamp::now();
-        Ok(Some(removed))
+            entry.session.messages = next;
+            entry.session.last_active_at = Timestamp::now();
+            Ok(Some(removed))
+        })
+        .await
+        .map_err(|e| format!("rewind task join failed: {e}"))?
     }
 
     pub(crate) async fn replace_turn_messages_if_unchanged(
@@ -731,6 +759,7 @@ impl SessionManager {
         expected_messages: &[Message],
         replacement: Vec<Message>,
     ) -> Option<bool> {
+        let _op = self.session_op_lock(session_key).await.lock_owned().await;
         let mut sessions = self.sessions.write().await;
         let entry = sessions.get_mut(session_key)?;
         if &entry.generation != generation {
@@ -1399,11 +1428,17 @@ mod tests {
         // Storage error leaves live messages untouched.
         let id_err = id.clone();
         assert!(manager
-            .rewind_turn_messages(key, generation, 1, move |session_id, user_turns| {
-                assert_eq!(session_id, id_err);
-                assert_eq!(user_turns, 1);
-                Err("storage failed".into())
-            })
+            .rewind_turn_messages(
+                key,
+                generation,
+                1,
+                move |session_id, expected_turns, user_turns| {
+                    assert_eq!(session_id, id_err);
+                    assert_eq!(expected_turns, 1);
+                    assert_eq!(user_turns, 1);
+                    Err("storage failed".into())
+                }
+            )
             .await
             .is_err());
         assert_eq!(
@@ -1411,9 +1446,9 @@ mod tests {
             original
         );
 
-        // Durable handler reporting Ok(false) (no matching target) also leaves live messages untouched.
+        // Durable handler reporting Ok(false) (no matching target/precondition) leaves live messages untouched.
         assert!(manager
-            .rewind_turn_messages(key, generation, 1, |_, _| Ok(false))
+            .rewind_turn_messages(key, generation, 1, |_, _, _| Ok(false))
             .await
             .is_err());
         assert_eq!(
@@ -1424,7 +1459,7 @@ mod tests {
         // Stale generation never calls the handler.
         assert_eq!(
             manager
-                .rewind_turn_messages(key, &SessionGeneration::default(), 1, |_, _| panic!(
+                .rewind_turn_messages(key, &SessionGeneration::default(), 1, |_, _, _| panic!(
                     "stale generations cannot call the handler"
                 ))
                 .await
@@ -1435,21 +1470,53 @@ mod tests {
         // Zero-turn rewind is a no-op.
         assert_eq!(
             manager
-                .rewind_turn_messages(key, generation, 0, |_, _| panic!("zero-turn no-op"))
+                .rewind_turn_messages(key, generation, 0, |_, _, _| panic!("zero-turn no-op"))
                 .await
                 .unwrap(),
             Some(0)
         );
 
-        // Complete turn (User + Assistant + Tool + Assistant = 4 messages) is rewound cleanly.
+        // Complete turn (User + Assistant + Tool + Assistant = 4 messages) is rewound cleanly
+        // against a durable store fixture with expected_active_user_turns precondition verification.
+        let durable = Arc::new(std::sync::Mutex::new(original.clone()));
+        let durable_mismatch = Arc::clone(&durable);
+        assert!(manager
+            .rewind_turn_messages(key, generation, 1, move |_, expected_turns, _| {
+                let stored_turns = durable_mismatch
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|m| m.role == hermes_core::MessageRole::User)
+                    .count();
+                Ok(stored_turns == expected_turns + 1)
+            })
+            .await
+            .is_err());
+        assert_eq!(durable.lock().unwrap().len(), 4);
+        let durable_cb = Arc::clone(&durable);
         let id_ok = id.clone();
         assert_eq!(
             manager
-                .rewind_turn_messages(key, generation, 1, move |session_id, user_turns| {
-                    assert_eq!(session_id, id_ok);
-                    assert_eq!(user_turns, 1);
-                    Ok(true)
-                })
+                .rewind_turn_messages(
+                    key,
+                    generation,
+                    1,
+                    move |session_id, expected_turns, user_turns| {
+                        assert_eq!(session_id, id_ok);
+                        assert_eq!(expected_turns, 1);
+                        assert_eq!(user_turns, 1);
+                        let mut stored = durable_cb.lock().unwrap();
+                        let stored_turns = stored
+                            .iter()
+                            .filter(|m| m.role == hermes_core::MessageRole::User)
+                            .count();
+                        if stored_turns != expected_turns {
+                            return Ok(false);
+                        }
+                        let (removed, _) = rewind_complete_user_turns(&mut stored, user_turns);
+                        Ok(removed > 0)
+                    }
+                )
                 .await
                 .unwrap(),
             Some(4)
@@ -1459,16 +1526,26 @@ mod tests {
             .await
             .unwrap()
             .is_empty());
+        assert!(durable.lock().unwrap().is_empty());
 
-        // Assistant-only message without a user turn boundary cannot be durably rewound.
+        // Assistant-only message without a user turn boundary is a safe no-op (never wiped).
         manager.add_message(key, Message::assistant("orphan")).await;
-        assert!(manager
-            .rewind_turn_messages(key, generation, 1, |_, _| Ok(true))
-            .await
-            .is_err());
+        assert_eq!(
+            manager
+                .rewind_turn_messages(key, generation, 1, |_, _, _| panic!(
+                    "no user turn must not invoke durable handler"
+                ))
+                .await
+                .unwrap(),
+            Some(0)
+        );
+        assert_eq!(
+            manager.turn_messages(key, generation).await.unwrap().len(),
+            1
+        );
 
-        // Slow host persistence does not hold the global sessions write lock against unrelated sessions.
-        use std::sync::Arc;
+        // Slow host persistence does not block unrelated sessions, serialises same-session
+        // mutations, and remains cancellation-safe if the caller future is dropped mid-flight.
         let manager = Arc::new(manager);
         let other_key = "telegram:other-session";
         let other_adm = manager
@@ -1484,7 +1561,7 @@ mod tests {
         let gen_task = generation.clone();
         let rewind_task = tokio::spawn(async move {
             mgr_task
-                .rewind_turn_messages(key, &gen_task, 1, move |_, _| {
+                .rewind_turn_messages(key, &gen_task, 1, move |_, _, _| {
                     entered_cb.wait();
                     release_cb.wait();
                     Ok(true)
@@ -1494,6 +1571,7 @@ mod tests {
         tokio::task::spawn_blocking(move || entered.wait())
             .await
             .unwrap();
+        // Unrelated session mutates immediately without waiting on slow persistence.
         manager
             .add_message(other_key, Message::user("unblocked"))
             .await;
@@ -1505,10 +1583,23 @@ mod tests {
                 .len(),
             1
         );
+        // Cancel the caller task mid-flight; detached finaliser still completes live rewind
+        // and same-session add_message queues behind the per-session lock.
+        rewind_task.abort();
+        let mgr_same = Arc::clone(&manager);
+        let same_add = tokio::spawn(async move {
+            mgr_same
+                .add_message(key, Message::user("after-rewind"))
+                .await;
+        });
         tokio::task::spawn_blocking(move || release.wait())
             .await
             .unwrap();
-        assert_eq!(rewind_task.await.unwrap().unwrap(), Some(1));
+        same_add.await.unwrap();
+        let final_msgs = manager.turn_messages(key, generation).await.unwrap();
+        assert_eq!(final_msgs.len(), 2);
+        assert_eq!(final_msgs[0].content.as_deref(), Some("orphan"));
+        assert_eq!(final_msgs[1].content.as_deref(), Some("after-rewind"));
     }
 
     #[tokio::test]

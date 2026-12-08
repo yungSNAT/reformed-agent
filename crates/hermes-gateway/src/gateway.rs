@@ -202,13 +202,28 @@ pub type MessageHandler = Arc<
         + Sync,
 >;
 
+/// Parameters passed to a host [`SessionRewindHandler`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionRewindRequest {
+    /// Optional profile home path associated with the admitted session.
+    pub home: Option<String>,
+    /// Generation-checked logical session identifier (never the reusable routing key).
+    pub logical_session_id: String,
+    /// Live active user-turn count before the rewind; durable storage should
+    /// verify equivalence inside its write transaction before mutating.
+    pub expected_active_user_turns: usize,
+    /// Number of complete user turns to rewind.
+    pub user_turns_back: usize,
+}
+
 /// Persist a removed gateway turn against its admitted profile and logical session.
 ///
-/// Must return `Ok(true)` only when durable storage applied the requested rewind,
-/// `Ok(false)` when no matching active target existed (preventing live-transcript
-/// divergence), or `Err(...)` on storage failure.
+/// Must return `Ok(true)` only when durable storage verified the precondition
+/// and applied the requested rewind, `Ok(false)` when no matching target or
+/// precondition matched (preventing live-transcript divergence), or `Err(...)`
+/// on storage failure.
 pub type SessionRewindHandler =
-    Arc<dyn Fn(Option<&str>, &str, usize) -> Result<bool, String> + Send + Sync>;
+    Arc<dyn Fn(SessionRewindRequest) -> Result<bool, String> + Send + Sync>;
 
 /// Structured runtime context passed to V2 handlers.
 #[derive(Debug, Clone, Default)]

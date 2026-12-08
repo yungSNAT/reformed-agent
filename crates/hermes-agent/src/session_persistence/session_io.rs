@@ -452,6 +452,20 @@ impl SessionPersistence {
         user_turns_back: usize,
         record: impl FnOnce(&rusqlite::Transaction<'_>, &str, i64) -> Result<(), AgentError>,
     ) -> Result<Option<RewindOutcome>, AgentError> {
+        self.rewind_active_user_turns_checked_with(session_id, None, user_turns_back, record)
+    }
+
+    /// Record the host's rewind alongside the transcript edit, optionally
+    /// requiring the durable active user-turn count to match
+    /// `expected_active_user_turns` inside the same `IMMEDIATE` transaction
+    /// before mutating or invoking `record`.
+    pub fn rewind_active_user_turns_checked_with(
+        &self,
+        session_id: &str,
+        expected_active_user_turns: Option<usize>,
+        user_turns_back: usize,
+        record: impl FnOnce(&rusqlite::Transaction<'_>, &str, i64) -> Result<(), AgentError>,
+    ) -> Result<Option<RewindOutcome>, AgentError> {
         let session_id = session_id.trim();
         if session_id.is_empty() || !self.db_path.exists() {
             return Ok(None);
@@ -489,6 +503,11 @@ impl SessionPersistence {
         };
         if active_user_rows.is_empty() {
             return Ok(None);
+        }
+        if let Some(expected) = expected_active_user_turns {
+            if active_user_rows.len() != expected {
+                return Ok(None);
+            }
         }
         let count = user_turns_back.max(1);
         let target_index = active_user_rows.len().saturating_sub(count);

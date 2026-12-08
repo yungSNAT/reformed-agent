@@ -20,9 +20,19 @@ impl Gateway {
             .get(key)
             .and_then(|state| state.home.clone());
         self.session_manager
-            .rewind_turn_messages(key, generation, user_turns_back, move |id, count| {
-                handler(home.as_deref(), &id, count)
-            })
+            .rewind_turn_messages(
+                key,
+                generation,
+                user_turns_back,
+                move |logical_session_id, expected_active_user_turns, count| {
+                    handler(crate::gateway::SessionRewindRequest {
+                        home: home.clone(),
+                        logical_session_id,
+                        expected_active_user_turns,
+                        user_turns_back: count,
+                    })
+                },
+            )
             .await
             .map_err(GatewayError::Platform)
     }
