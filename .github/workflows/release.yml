@@ -129,36 +129,91 @@ jobs:
           test -s release-sbom.cdx.json
           cargo cyclonedx --manifest-path crates/reformed-desktop/Cargo.toml --format json --override-filename release-desktop-only-sbom
           python3 - <<'PY'
-          import json
+          import copy, json
+
+          def merge_sbom(desk_doc, cli_doc, extra_components=()):
+              merged = copy.deepcopy(desk_doc)
+              comps = merged.setdefault("components", [])
+              seen = set()
+              root_comp = merged.get("metadata", {}).get("component")
+              root_ref = root_comp.get("bom-ref") if isinstance(root_comp, dict) else None
+              if root_ref:
+                  seen.add(root_ref)
+              for c in comps:
+                  if c.get("bom-ref"):
+                      seen.add(c["bom-ref"])
+
+              cli_root = cli_doc.get("metadata", {}).get("component")
+              cli_root_ref = cli_root.get("bom-ref") if isinstance(cli_root, dict) else None
+              if isinstance(cli_root, dict) and cli_root_ref and cli_root_ref not in seen:
+                  comps.append(copy.deepcopy(cli_root))
+                  seen.add(cli_root_ref)
+              for c in cli_doc.get("components", []):
+                  ref = c.get("bom-ref")
+                  if ref and ref not in seen:
+                      comps.append(copy.deepcopy(c))
+                      seen.add(ref)
+              for c in extra_components:
+                  ref = c.get("bom-ref")
+                  if ref and ref not in seen:
+                      comps.append(copy.deepcopy(c))
+                      seen.add(ref)
+
+              dep_map = {
+                  d["ref"]: set(d.get("dependsOn", []))
+                  for d in merged.get("dependencies", [])
+                  if "ref" in d
+              }
+              for d in cli_doc.get("dependencies", []):
+                  ref = d.get("ref")
+                  if ref:
+                      dep_map.setdefault(ref, set()).update(d.get("dependsOn", []))
+              if root_ref:
+                  root_deps = dep_map.setdefault(root_ref, set())
+                  if cli_root_ref and cli_root_ref != root_ref:
+                      root_deps.add(cli_root_ref)
+                  for c in extra_components:
+                      if c.get("bom-ref"):
+                          root_deps.add(c["bom-ref"])
+              for c in extra_components:
+                  if c.get("bom-ref"):
+                      dep_map.setdefault(c["bom-ref"], set())
+
+              merged["dependencies"] = [
+                  {"ref": ref, "dependsOn": sorted(deps)} for ref, deps in sorted(dep_map.items())
+              ]
+              # Verify dependency-reference integrity before attestation.
+              for entry in merged["dependencies"]:
+                  assert entry["ref"] in seen, f"dangling dependency ref: {entry['ref']}"
+                  for dep in entry["dependsOn"]:
+                      assert dep in seen, f"dangling dependsOn ref: {dep}"
+              return merged
+
           with open("crates/hermes-cli/release-sbom.json", encoding="utf-8") as f:
               cli = json.load(f)
           with open("crates/reformed-desktop/release-desktop-only-sbom.json", encoding="utf-8") as f:
               desk = json.load(f)
-          seen = {c.get("bom-ref") for c in desk.get("components", []) if c.get("bom-ref")}
-          for comp in cli.get("components", []):
-              ref = comp.get("bom-ref")
-              if ref and ref not in seen:
-                  desk.setdefault("components", []).append(comp)
-                  seen.add(ref)
-          desk.setdefault("components", []).append({
+
+          desktop_sbom = merge_sbom(desk, cli)
+          with open("release-desktop-sbom.cdx.json", "w", encoding="utf-8") as f:
+              json.dump(desktop_sbom, f, indent=2)
+
+          appimage_runtime = {
               "type": "application",
               "bom-ref": "appimage-type2-runtime-20251108",
               "name": "AppImage type2-runtime (x86_64)",
               "version": "20251108",
-              "hashes": [{"alg": "SHA-256", "content": "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"}],
-          })
-          dep_map = {d["ref"]: set(d.get("dependsOn", [])) for d in desk.get("dependencies", []) if "ref" in d}
-          for d in cli.get("dependencies", []):
-              ref = d.get("ref")
-              if ref:
-                  dep_map.setdefault(ref, set()).update(d.get("dependsOn", []))
-          desk["dependencies"] = [
-              {"ref": ref, "dependsOn": sorted(deps)} for ref, deps in sorted(dep_map.items())
-          ]
-          with open("release-desktop-sbom.cdx.json", "w", encoding="utf-8") as f:
-              json.dump(desk, f, indent=2)
+              "hashes": [{
+                  "alg": "SHA-256",
+                  "content": "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d",
+              }],
+          }
+          appimage_sbom = merge_sbom(desk, cli, extra_components=(appimage_runtime,))
+          with open("release-desktop-appimage-sbom.cdx.json", "w", encoding="utf-8") as f:
+              json.dump(appimage_sbom, f, indent=2)
           PY
           test -s release-desktop-sbom.cdx.json
+          test -s release-desktop-appimage-sbom.cdx.json
       - name: Upload security gate artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -169,6 +224,7 @@ jobs:
             .sync-reports/release-betterleaks.json
             release-sbom.cdx.json
             release-desktop-sbom.cdx.json
+            release-desktop-appimage-sbom.cdx.json
 
   cross-build:
     needs: security-release-gate
@@ -342,7 +398,10 @@ jobs:
             throw "Native desktop packages require a stable major.minor.patch version, got '$ver'"
           }
           $wixDir = Join-Path $env:RUNNER_TEMP 'wix-tools'
-          dotnet tool install --tool-path $wixDir --add-source https://api.nuget.org/v3/index.json wix --version 6.0.2
+          $nugetCfg = Join-Path $env:RUNNER_TEMP 'wix-nuget.config'
+          $nugetXml = '<?xml version="1.0" encoding="utf-8"?><configuration><packageSources><clear /><add key="nuget.org" value="https://api.nuget.org/v3/index.json" /></packageSources></configuration>'
+          Set-Content -Path $nugetCfg -Value $nugetXml -Encoding Ascii
+          dotnet tool install --tool-path $wixDir --configfile $nugetCfg wix --version 6.0.2
           if ($LASTEXITCODE -ne 0) { throw "dotnet tool install wix failed ($LASTEXITCODE)" }
           $wixExe = Join-Path $wixDir 'wix.exe'
           New-Item -ItemType Directory -Force -Path dist, stage-win | Out-Null
@@ -370,7 +429,9 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $engVer -notmatch [regex]::Escape($ver)) { throw "Unexpected engine version: $engVer" }
           $u = Start-Process msiexec.exe -ArgumentList @('/x', "`"$msiPath`"", '/qn', '/norestart') -Wait -PassThru
           if ($u.ExitCode -ne 0) { throw "msiexec uninstall failed ($($u.ExitCode))" }
-          if (Test-Path (Join-Path $installDir 'reformed-desktop.exe')) { throw "Uninstall left reformed-desktop.exe behind" }
+          foreach ($f in @('reformed-desktop.exe', 'reformed.exe', 'LICENSE', 'NOTICE', 'UPSTREAM_ATTRIBUTION.md')) {
+            if (Test-Path (Join-Path $installDir $f)) { throw "Uninstall left $f behind" }
+          }
       - name: Package and smoke macOS DMG (hdiutil)
         if: matrix.platform == 'macos'
         env:
@@ -524,7 +585,7 @@ jobs:
             echo "::error::Expected exactly 3 desktop packages, found ${count}."
             exit 1
           fi
-          cp scripts/install.sh scripts/install.ps1 Formula/reformed-agent.rb security/release-sbom.cdx.json security/release-desktop-sbom.cdx.json dist/
+          cp scripts/install.sh scripts/install.ps1 Formula/reformed-agent.rb security/release-sbom.cdx.json security/release-desktop-sbom.cdx.json security/release-desktop-appimage-sbom.cdx.json dist/
           (cd dist && sha256sum -- * > ../SHA256SUMS) && mv SHA256SUMS dist/
           cat dist/SHA256SUMS
       - name: Upload staged assets
@@ -728,14 +789,19 @@ jobs:
             dist/*.deb
             dist/*.rpm
           sbom-path: dist/release-sbom.cdx.json
-      - name: Attest the desktop SBOM to each desktop package
+      - name: Attest the desktop SBOM to Windows MSI and macOS DMG
         uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
         with:
           subject-path: |
             dist/*.msi
             dist/*.dmg
-            dist/*.AppImage
           sbom-path: dist/release-desktop-sbom.cdx.json
+      - name: Attest the AppImage desktop SBOM to Linux AppImage
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-path: |
+            dist/*.AppImage
+          sbom-path: dist/release-desktop-appimage-sbom.cdx.json
       - name: Install the signed release, requiring its signature
         env:
           HERMES_REQUIRE_SIGNATURE: "true"
