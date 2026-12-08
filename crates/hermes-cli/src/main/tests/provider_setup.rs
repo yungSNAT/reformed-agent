@@ -1531,7 +1531,7 @@
             .await
             .expect("save vault credential");
 
-        struct EnvRestore(Vec<(&'static str, Option<String>)>);
+        struct EnvRestore(Vec<(&'static str, Option<std::ffi::OsString>)>);
         impl Drop for EnvRestore {
             fn drop(&mut self) {
                 for (k, v) in self.0.drain(..) {
@@ -1548,7 +1548,7 @@
                 "PATH",
             ]
             .into_iter()
-            .map(|k| (k, std::env::var(k).ok()))
+            .map(|k| (k, std::env::var_os(k)))
             .collect(),
         );
         std::env::set_var("HOME", tmp.path());
@@ -1602,7 +1602,7 @@
             .mount(&server)
             .await;
 
-        struct EnvRestore(Vec<(&'static str, Option<String>)>);
+        struct EnvRestore(Vec<(&'static str, Option<std::ffi::OsString>)>);
         impl Drop for EnvRestore {
             fn drop(&mut self) {
                 for (k, v) in self.0.drain(..) {
@@ -1613,7 +1613,7 @@
         let _restore = EnvRestore(
             ["HERMES_PORTAL_BASE_URL", "HERMES_AUTH_FILE", "PATH"]
                 .into_iter()
-                .map(|k| (k, std::env::var(k).ok()))
+                .map(|k| (k, std::env::var_os(k)))
                 .collect(),
         );
         std::env::set_var("HERMES_PORTAL_BASE_URL", server.uri());

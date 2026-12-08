@@ -24,7 +24,7 @@ mod tests {
     }
 
     struct EnvSnapshot {
-        vars: Vec<(&'static str, Option<String>)>,
+        vars: Vec<(&'static str, Option<std::ffi::OsString>)>,
     }
 
     impl EnvSnapshot {
@@ -32,7 +32,7 @@ mod tests {
             Self {
                 vars: keys
                     .iter()
-                    .map(|key| (*key, std::env::var(key).ok()))
+                    .map(|key| (*key, std::env::var_os(key)))
                     .collect(),
             }
         }
