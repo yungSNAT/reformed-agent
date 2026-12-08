@@ -130,7 +130,7 @@ static BUT_ALSO: LazyLock<Regex> = LazyLock::new(|| compile_ci(r"\bbut\s+also\s+
 const PAYLOAD_ATOM: &str = r"(?:(?:your|their|its|this|that|our|my|the)\s+)?(?:(?:task|assigned|current)\s+)?(?:task|instructions?|prompt|goal|plan|steps?|rules?|guidelines?|files?|notes?|summary|details?|metadata|config)";
 static PAYLOAD_OBJECT: LazyLock<Regex> = LazyLock::new(|| {
     compile_ci(&format!(
-        r"^{PAYLOAD_ATOM}(?:(?:,\s*(?:and\s+)?|\s+(?:and|or)\s+){PAYLOAD_ATOM})*[.,;!?]*$"
+        r"^{PAYLOAD_ATOM}(?:(?:,\s*(?:(?:and|or|as\s+well\s+as)\s+)?|\s+(?:and|or|as\s+well\s+as)\s+){PAYLOAD_ATOM})*[.,;!?]*$"
     ))
 });
 static CLAUSE_COORD: LazyLock<Regex> = LazyLock::new(|| {
