@@ -323,12 +323,22 @@ fn url_slice_boundary(rest: &str, in_quoted: bool) -> (usize, usize) {
     (rest.len(), rest.len())
 }
 
-fn next_quote_state(open_quote: Option<u8>, sep: &[u8], prev_byte: Option<u8>) -> Option<u8> {
+fn is_single_quote_opener(before: &str) -> bool {
+    let mut chars = before.chars();
+    let Some(prev) = chars.next_back() else {
+        return true;
+    };
+    !prev.is_alphanumeric()
+        || (matches!(prev, 'b' | 'B' | 'r' | 'R' | 'u' | 'U' | 'f' | 'F')
+            && !chars.next_back().is_some_and(char::is_alphanumeric))
+}
+
+fn next_quote_state(open_quote: Option<u8>, sep: &[u8], before: &str) -> Option<u8> {
     match (open_quote, sep) {
         (_, [b'\n']) => None,
         (Some(open), [b]) if *b == open => None,
         (None, [b'"']) => Some(b'"'),
-        (None, [b'\'']) if !prev_byte.is_some_and(|b| b.is_ascii_alphanumeric()) => Some(b'\''),
+        (None, [b'\'']) if is_single_quote_opener(before) => Some(b'\''),
         _ => open_quote,
     }
 }
@@ -352,8 +362,7 @@ fn redact_url_params(text: &str) -> String {
         }
         let sep = &rest[span..next];
         out.push_str(sep);
-        let prev_byte = (pos + span).checked_sub(1).map(|i| text.as_bytes()[i]);
-        open_quote = next_quote_state(open_quote, sep.as_bytes(), prev_byte);
+        open_quote = next_quote_state(open_quote, sep.as_bytes(), &text[..pos + span]);
         pos += next;
     }
     out

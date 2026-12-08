@@ -466,6 +466,22 @@ fn redacts_escaped_quotes_extra_keywords_cookies_and_free_bearer_edges() {
         single_quoted_nl_url,
         r"'https://host.invalid/?ticket=***\n--token [REDACTED]'"
     );
+    let unicode_apostrophe_url = redacted_without(
+        r"café's request https://host.invalid/?ticket=abc\newTailQzx",
+        &["newTailQzx"],
+    );
+    assert_eq!(
+        unicode_apostrophe_url,
+        "café's request https://host.invalid/?ticket=***"
+    );
+    let prefixed_single_quote_url = redacted_without(
+        r"b'https://host.invalid/?ticket=abc\n--token canaryNextQzx'",
+        &["canaryNextQzx"],
+    );
+    assert_eq!(
+        prefixed_single_quote_url,
+        r"b'https://host.invalid/?ticket=***\n--token [REDACTED]'"
+    );
 }
 
 #[tokio::test]
