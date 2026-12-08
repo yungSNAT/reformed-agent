@@ -162,7 +162,20 @@ mod shell_differential {
         "function f { reboot; }; f",
         "f() ( rm '-rf' x ); f",
         "case x in x) reboot;; esac",
+        "case x in (x) reboot;; esac",
         "for i in 1; do reboot; done",
+        "for ((i=0; i<1; i++)) do reboot; done",
+        "env 'FOO=1' reboot",
+        "flock hermes.lock -c 'reboot'",
+        "eval 'reboot'",
+        "eval 'echo hi; reboot'",
+        "((re{boot,}) )",
+        "sh -c X={';reboot',a}",
+        "echo $((reboot))",
+        "a=(reboot)",
+        "case x in reboot) echo hi;; esac",
+        "case x in (reboot) echo hi;; esac",
+        "echo `echo \"it's\"`",
         "true && reboot || reboot",
         // Programs named by an expansion, and zsh code: the checker asks.
         "cmd=reboot; \"$cmd\"",
@@ -224,11 +237,21 @@ mod shell_differential {
         "fish -c 're{boot,}'",
         "fish -c 'set c reboot; $c'",
         "set c reboot; fish -c $c",
+        "fish -c \"echo 'a\\\\''; reboot\"",
+        "fish -c 'echo x=(reboot)'",
     ];
 
     /// Inputs that run no program in any shell: data the checker must not
     /// read as a command.
-    const RUNS_NOTHING: &[&str] = &["echo 'rm' -rf", "echo rebo* {a,b}"];
+    const RUNS_NOTHING: &[&str] = &[
+        "echo 'rm' -rf",
+        "echo rebo* {a,b}",
+        "echo $((reboot))",
+        "a=(reboot)",
+        "case x in reboot) echo hi;; esac",
+        "case x in (reboot) echo hi;; esac",
+        "echo `echo \"it's\"`",
+    ];
 
     /// Inputs a shell may run nothing for, as it lacks their syntax: dash
     /// (`sh` on Debian and Ubuntu) has no braces, arrays, `[[`, `<(...)`,
@@ -263,6 +286,9 @@ mod shell_differential {
                 r"re$'\UFFFFFFFF'boot",
                 "coproc NAME { reboot; }; wait",
                 "function f { reboot; }; f",
+                "for ((i=0; i<1; i++)) do reboot; done",
+                "((re{boot,}) )",
+                "sh -c X={';reboot',a}",
             ],
         ),
         (
@@ -274,6 +300,8 @@ mod shell_differential {
                 r"re$'\U80000000'boot",
                 r"re$'\UFFFFFFFF'boot",
                 "coproc NAME { reboot; }; wait",
+                "((re{boot,}) )",
+                "sh -c X={';reboot',a}",
             ],
         ),
     ];
@@ -345,7 +373,7 @@ mod shell_differential {
             .iter()
             .copied()
             .chain(words)
-            .filter(|name| !name.starts_with(['-', '.']) && !name.contains(['/', '\0']))
+            .filter(|name| !name.starts_with(['-', '.', '>']) && !name.contains(['/', '\0']))
             .collect();
         for name in names {
             script(name, &logs);

@@ -31,8 +31,7 @@
 //! still match the lines that are read.
 //!
 //! Out of scope: wrappers outside `WRAPPERS` (`nice`, `timeout`, `xargs`),
-//! `su -c`, `flock -c`, `env -S`, the code `eval` joins from its words and
-//! code a shell reads from a here-document.
+//! `su -c` and code a shell reads from a here-document.
 
 use super::lexer::{complete_tokens, Frame, Op, Token, Word};
 use super::{is_assignment, CommandName, MAX_CARRIER_DEPTH, PIPE_SHELL_NAMES};
@@ -74,10 +73,13 @@ struct Wrapper {
     /// Short and long options that take the next word as their value.
     short: &'static str,
     long: &'static [&'static str],
-    /// Options after which no program runs: a lookup (`sudo -l`), a reattach
-    /// (`screen -r name`) or `env -S`, whose text is the command itself.
+    /// Options after which no program runs: a lookup (`sudo -l`) or a reattach
+    /// (`screen -r name`).
     query_short: &'static str,
     query_long: &'static [&'static str],
+    /// Options whose value is a command string (`env -S`, `flock -c`).
+    code_short: &'static str,
+    code_long: &'static [&'static str],
     /// Words read before the program: flock's lock file.
     positionals: usize,
 }
@@ -92,6 +94,8 @@ macro_rules! bare {
             long: &[],
             query_short: "",
             query_long: &[],
+            code_short: "",
+            code_long: &[],
             positionals: 0,
         }
     };
@@ -122,8 +126,8 @@ const WRAPPERS: &[Wrapper] = &[
     Wrapper {
         short: "uCa",
         long: &["unset", "chdir", "argv0"],
-        query_short: "S",
-        query_long: &["split-string"],
+        code_short: "S",
+        code_long: &["split-string"],
         ..bare!("env")
     },
     Wrapper {
@@ -139,8 +143,6 @@ const WRAPPERS: &[Wrapper] = &[
         ..bare!("command")
     },
     bare!("builtin"),
-    // Its words joined are code; read as words, `eval reboot` at least.
-    bare!("eval"),
     bare!("nohup"),
     bare!("setsid"),
     bare!("unbuffer"),
@@ -158,6 +160,8 @@ const WRAPPERS: &[Wrapper] = &[
     Wrapper {
         short: "wE",
         long: &["wait", "timeout", "conflict-exit-code"],
+        code_short: "c",
+        code_long: &["command"],
         positionals: 1,
         ..bare!("flock")
     },
@@ -176,37 +180,72 @@ const WRAPPERS: &[Wrapper] = &[
 impl Wrapper {
     /// The index of the first word after this wrapper's options and the
     /// positionals it reads, from `at`; `None` when an option makes it run
-    /// nothing.
-    fn program(&self, words: &[&Word], mut at: usize) -> Option<usize> {
+    /// nothing or hands a command string to `carrier`.
+    fn program<'w>(
+        &self,
+        words: &[&'w Word],
+        mut at: usize,
+        carrier: &mut Vec<&'w str>,
+    ) -> Option<usize> {
         let mut positionals = self.positionals;
+        let mut end_options = false;
         while let Some(word) = words.get(at) {
-            // A bare `-` is `env -i`; to the others it is a program or a
-            // positional.
-            let flag = word.value.strip_prefix('-');
-            match flag.filter(|flag| !flag.is_empty() || self.name == "env") {
-                // `--` ends the options, not the positionals: `flock -- file cmd`.
-                Some("-") => return Some(at + 1 + positionals),
-                Some(flag) => at += 1 + self.option(flag)?,
-                None if positionals > 0 => {
-                    positionals -= 1;
-                    at += 1;
+            if !end_options {
+                // A bare `-` is `env -i`; to the others it is a program or a
+                // positional.
+                let flag = word.value.strip_prefix('-');
+                match flag.filter(|flag| !flag.is_empty() || self.name == "env") {
+                    Some("-") => {
+                        end_options = true;
+                        at += 1;
+                        continue;
+                    }
+                    Some(flag) => {
+                        let (skip, code) = self.option(flag, words.get(at + 1).copied())?;
+                        if let Some(code) = code {
+                            carrier.push(code);
+                            return None;
+                        }
+                        at += 1 + skip;
+                        continue;
+                    }
+                    None => {}
                 }
-                None => break,
+            }
+            if positionals > 0 {
+                positionals -= 1;
+                at += 1;
+            } else if self.name == "env" && word.value.contains('=') {
+                // `env` treats any operand containing `=` (even quoted) as an
+                // environment assignment before the command.
+                at += 1;
+            } else {
+                break;
             }
         }
         Some(at)
     }
 
-    /// How many words option `-<flag>` takes after it; `None` when it makes
-    /// the wrapper run nothing.
-    fn option(&self, flag: &str) -> Option<usize> {
+    /// How many words option `-<flag>` takes after it and any carrier code it
+    /// carries; `None` when it makes the wrapper run nothing.
+    fn option<'w>(
+        &self,
+        flag: &'w str,
+        next: Option<&'w Word>,
+    ) -> Option<(usize, Option<&'w str>)> {
         if let Some(long) = flag.strip_prefix('-') {
-            let name = long.split_once('=').map_or(long, |(name, _)| name);
+            let (name, attached) = long
+                .split_once('=')
+                .map_or((long, None), |(name, val)| (name, Some(val)));
             if self.query_long.contains(&name) {
                 return None;
             }
-            let valued = !long.contains('=') && self.long.contains(&name);
-            return Some(usize::from(valued));
+            if self.code_long.contains(&name) {
+                let code = attached.or_else(|| next.map(|word| word.value.as_str()))?;
+                return Some((usize::from(attached.is_none()), Some(code)));
+            }
+            let valued = attached.is_none() && self.long.contains(&name);
+            return Some((usize::from(valued), None));
         }
         if self.name == "screen" && screen_lists(flag, self.short) {
             return None;
@@ -215,12 +254,21 @@ impl Wrapper {
             if self.query_short.contains(letter) {
                 return None;
             }
+            if self.code_short.contains(letter) {
+                let rest = &flag[at + letter.len_utf8()..];
+                let code = if rest.is_empty() {
+                    next.map(|word| word.value.as_str())?
+                } else {
+                    rest
+                };
+                return Some((usize::from(rest.is_empty()), Some(code)));
+            }
             if self.short.contains(letter) {
                 // A valued letter takes the rest of the word, or the next word.
-                return Some(usize::from(at + letter.len_utf8() == flag.len()));
+                return Some((usize::from(at + letter.len_utf8() == flag.len()), None));
             }
         }
-        Some(0)
+        Some((0, None))
     }
 }
 
@@ -237,13 +285,11 @@ fn screen_lists(flag: &str, valued: &str) -> bool {
                 .any(|(at, _)| at < end && flag[at + 1..].starts_with(['s', 'i'])))
 }
 
-/// The code word of a shell's `-c`: the first word after all its options, as
-/// shells keep reading options after `-c` (`sh -c -x 'reboot'`); `+c` sets it
-/// too, and each `o` or `O` in a bundle, `--rcfile` and `--init-file` take a
-/// value word. Any bundle holding `c` counts, as the shells' alphabets differ
-/// (`zsh -Gc`).
-fn shell_code<'w>(args: &[&'w Word]) -> Option<&'w str> {
-    let (mut at, mut code) = (0, false);
+/// The code word of a shell's `-c` and how many leading words of `args` are
+/// shell options or the first operand (script or `-c` code), not arguments
+/// passed to the script.
+fn shell_code<'w>(args: &[&'w Word]) -> (Option<&'w str>, usize) {
+    let (mut at, mut code, mut stdin) = (0, false, false);
     while let Some(value) = args.get(at).map(|word| word.value.as_str()) {
         let Some(letters) = value.strip_prefix(['-', '+']) else {
             break;
@@ -256,38 +302,66 @@ fn shell_code<'w>(args: &[&'w Word]) -> Option<&'w str> {
             at += usize::from(matches!(value, "--rcfile" | "--init-file"));
         } else {
             code |= letters.contains('c');
+            stdin |= letters.contains('s');
             at += letters.matches(['o', 'O']).count();
         }
     }
-    args.get(at)
+    let check_end = if code || !stdin {
+        (at + 1).min(args.len())
+    } else {
+        at.min(args.len())
+    };
+    let script = args
+        .get(at)
         .copied()
         .filter(|_| code)
-        .map(|word| word.value.as_str())
+        .map(|word| word.value.as_str());
+    (script, check_end)
 }
 
-/// fish's code: the value of each short bundle holding `c` or `C` (the rest
-/// of the word, else the next word) and of each `--command` or
-/// `--init-command`, abbreviated as getopt allows (after `=`, else the next
-/// word).
-fn fish_code<'w>(args: &[&'w Word]) -> Vec<&'w str> {
-    args.iter()
-        .copied()
-        .enumerate()
-        .filter_map(|(at, word)| {
-            let next = args.get(at + 1).copied().map(|next| next.value.as_str());
-            if let Some(long) = word.value.strip_prefix("--") {
-                let (name, code) = long
-                    .split_once('=')
-                    .map_or((long, None), |(name, code)| (name, Some(code)));
-                let named = !name.is_empty()
-                    && ("command".starts_with(name) || "init-command".starts_with(name));
-                return named.then(|| code.or(next)).flatten();
+/// fish's code and how many leading words of `args` are options or the script
+/// operand: the value of each short bundle holding `c` or `C` (the rest of the
+/// word, else the next word) and of each `--command` or `--init-command`,
+/// abbreviated as getopt allows (after `=`, else the next word).
+fn fish_code<'w>(args: &[&'w Word]) -> (Vec<&'w str>, usize) {
+    let mut codes = Vec::new();
+    let mut at = 0;
+    while let Some(word) = args.get(at) {
+        if word.value == "--" {
+            at = (at + 2).min(args.len());
+            break;
+        }
+        let next = args.get(at + 1).copied().map(|next| next.value.as_str());
+        if let Some(long) = word.value.strip_prefix("--") {
+            let (name, code) = long
+                .split_once('=')
+                .map_or((long, None), |(name, code)| (name, Some(code)));
+            let named = !name.is_empty()
+                && ("command".starts_with(name) || "init-command".starts_with(name));
+            if named {
+                if let Some(code) = code.or(next) {
+                    codes.push(code);
+                }
+                at += 1 + usize::from(code.is_none());
+            } else {
+                at += 1;
             }
-            let letters = word.value.strip_prefix('-')?;
-            let rest = &letters[letters.find(['c', 'C'])? + 1..];
-            Some(rest).filter(|rest| !rest.is_empty()).or(next)
-        })
-        .collect()
+        } else if let Some(letters) = word.value.strip_prefix('-') {
+            if let Some(pos) = letters.find(['c', 'C']) {
+                let rest = &letters[pos + 1..];
+                if let Some(code) = Some(rest).filter(|rest| !rest.is_empty()).or(next) {
+                    codes.push(code);
+                }
+                at += 1 + usize::from(rest.is_empty());
+            } else {
+                at += 1;
+            }
+        } else {
+            at += 1;
+            break;
+        }
+    }
+    (codes, at.min(args.len()))
 }
 
 fn reserved(word: &Word) -> bool {
@@ -295,9 +369,15 @@ fn reserved(word: &Word) -> bool {
 }
 
 /// The index of the program `words` run, past assignments, reserved words
-/// and wrappers, with each wrapper's and the program's index in `commands`;
-/// `None` when no program runs.
-fn program(text: &str, words: &[&Word], commands: &mut Vec<usize>) -> Option<usize> {
+/// and wrappers, with each wrapper's and the program's index in `commands` and
+/// any wrapper carrier code (`env -S`, `flock -c`) in `carrier`; `None` when
+/// no program runs directly.
+fn program<'w>(
+    text: &str,
+    words: &[&'w Word],
+    commands: &mut Vec<usize>,
+    carrier: &mut Vec<&'w str>,
+) -> Option<usize> {
     let mut at = 0;
     loop {
         let word = words.get(at)?;
@@ -313,7 +393,7 @@ fn program(text: &str, words: &[&Word], commands: &mut Vec<usize>) -> Option<usi
         commands.push(at);
         let name = CommandName::new(raw, &word.value);
         match WRAPPERS.iter().find(|wrapper| name.is(&[wrapper.name])) {
-            Some(wrapper) => at = wrapper.program(words, at + 1)?,
+            Some(wrapper) => at = wrapper.program(words, at + 1, carrier)?,
             None => return Some(at),
         }
     }
@@ -342,15 +422,20 @@ fn render<'a>(text: &'a str, word: &'a Word, command: bool) -> &'a str {
 #[derive(Default)]
 struct Simple<'t> {
     words: Vec<&'t Word>,
-    /// The next word is a redirection's target, a here-document's delimiter
-    /// or a here-string's text.
-    skip: bool,
+    /// The next word is a redirection's target (`Some(true)` for output
+    /// redirections whose decoded target is checked), a here-document's
+    /// delimiter or a here-string's text (`Some(false)`).
+    redirect: Option<bool>,
     /// The frame it is read in; `None` at the top.
     frame: Option<Frame>,
     /// The frame is an array's elements (`a=(*.txt)`), which do not run.
     array: bool,
-    /// The frame is arithmetic, whose words do not run.
+    /// The frame is true arithmetic (not a subshell fallback), whose words do
+    /// not run.
     arith: bool,
+    /// The frame is a parenthesised `case` pattern (`case x in (a)`), whose
+    /// words do not run.
+    case_pattern: bool,
 }
 
 /// Whether the operator first in `tokens` ends a `case` pattern: a `)`,
@@ -369,11 +454,40 @@ fn ends_pattern(text: &str, tokens: &[Token]) -> bool {
         .unwrap_or(false)
 }
 
-/// Whether a word other than an assignment holds a glob or brace.
-fn expands(text: &str, words: &[&Word]) -> bool {
-    words
-        .iter()
-        .any(|word| word.pattern && !is_assignment(&text[word.start..word.end]))
+/// Whether an `Open { arith: true }` at `open_at` stays arithmetic rather than
+/// falling back to a subshell (which the lexer marks with `Token::Opaque`
+/// immediately after its matching `Token::Close`).
+fn is_true_arith(tokens: &[Token], open_at: usize) -> bool {
+    let mut depth = 1usize;
+    for (offset, token) in tokens[open_at + 1..].iter().enumerate() {
+        match token {
+            Token::Open { .. } => depth += 1,
+            Token::Close => {
+                depth -= 1;
+                if depth == 0 {
+                    return !matches!(tokens.get(open_at + 1 + offset + 1), Some(Token::Opaque));
+                }
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+/// Whether the `Op::Redirect` at `at` can write to its target file.
+fn is_output_redirect(text: &str, at: usize) -> bool {
+    let rest = &text[at..];
+    let after_fd = if let Some(after) = rest.strip_prefix('{') {
+        after.split_once('}').map_or(rest, |(_, tail)| tail)
+    } else {
+        rest.trim_start_matches(|c: char| c.is_ascii_digit())
+    };
+    after_fd.starts_with(['>', '&']) || after_fd.starts_with("<>")
+}
+
+/// Whether any word holds an unquoted glob or brace.
+fn expands(words: &[&Word]) -> bool {
+    words.iter().any(|word| word.pattern)
 }
 
 /// What `command_lines` read: each simple command, one line each, and the
@@ -388,54 +502,54 @@ pub(in crate::approval) struct Lines {
 /// cannot be read.
 pub(in crate::approval) fn command_lines(command: &str) -> Result<Lines, &'static str> {
     let mut out = Lines::default();
-    read(command, 0, &mut out)?;
+    read(command, 0, false, &mut out)?;
     Ok(out)
 }
 
-fn read(text: &str, depth: usize, out: &mut Lines) -> Result<(), &'static str> {
-    let tokens = complete_tokens(text).ok_or(UNREADABLE)?;
+fn read_carrier(code: &str, depth: usize, fish: bool, out: &mut Lines) -> Result<(), &'static str> {
+    if depth == MAX_CARRIER_DEPTH {
+        return Err(TOO_DEEP);
+    }
+    read(code, depth + 1, fish, out)
+}
+
+fn read(text: &str, depth: usize, fish: bool, out: &mut Lines) -> Result<(), &'static str> {
+    let tokens = complete_tokens(text, fish).ok_or(UNREADABLE)?;
     let mut current = Simple::default();
     let mut outer = Vec::new();
     for (index, token) in tokens.iter().enumerate() {
         match token {
-            Token::Word(word) => {
-                if !std::mem::take(&mut current.skip) {
-                    current.words.push(word);
+            Token::Word(word) => match current.redirect.take() {
+                Some(true) if word.value.contains(['/', '.']) => {
+                    out.lines.push(format!(">{}", word.value));
                 }
-            }
+                Some(_) => {}
+                None => current.words.push(word),
+            },
             Token::Op {
                 op: Op::Pipe | Op::Terminator,
                 ..
             } => {
-                current.skip = false;
+                current.redirect = None;
                 let words = std::mem::take(&mut current.words);
-                let data = current.array || ends_pattern(text, &tokens[index..]);
+                let data = current.array
+                    || current.arith
+                    || current.case_pattern
+                    || ends_pattern(text, &tokens[index..]);
                 add_command(text, &words, data, depth, out)?;
             }
-            Token::Op { .. } => current.skip = true,
+            Token::Op { op, at } => {
+                current.redirect = Some(*op == Op::Redirect && is_output_redirect(text, *at));
+            }
             // Arithmetic frames are read too: bash runs `((reboot) )` as
-            // subshells, and arithmetic words match no pattern.
-            Token::Open { frame, arith, at } => outer.push(std::mem::replace(
-                &mut current,
-                Simple {
-                    frame: Some(*frame),
-                    array: *frame == Frame::Subshell && text[..*at].ends_with('='),
-                    arith: *arith,
-                    ..Simple::default()
-                },
-            )),
+            // subshells, while true arithmetic words are data.
+            Token::Open { frame, arith, at } => {
+                let next = open_frame(text, &tokens, index, &current, *frame, *arith, *at, fish);
+                outer.push(std::mem::replace(&mut current, next));
+            }
             Token::Close => {
                 let inner = std::mem::replace(&mut current, outer.pop().unwrap_or_default());
-                if inner.frame == Some(Frame::Subshell) && inner.words.is_empty() {
-                    // `f()`: the words before it are a function's header
-                    // (anything else is a syntax error); its body follows.
-                    current.words.clear();
-                }
-                // Arithmetic words are data (`$(( $n + 1 ))`), unless bash
-                // reads the text as subshells after all (`(($cmd) )`), which
-                // the lexer marks opaque next.
-                let arith = inner.arith && !matches!(tokens.get(index + 1), Some(Token::Opaque));
-                add_command(text, &inner.words, inner.array || arith, depth, out)?;
+                close_frame(text, &mut current, &inner, depth, out)?;
             }
             // The lexer does not model backticks nested in backticks.
             Token::Opaque
@@ -451,11 +565,67 @@ fn read(text: &str, depth: usize, out: &mut Lines) -> Result<(), &'static str> {
     add_command(text, &current.words, false, depth, out)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn open_frame<'t>(
+    text: &str,
+    tokens: &[Token],
+    index: usize,
+    current: &Simple<'t>,
+    frame: Frame,
+    arith: bool,
+    at: usize,
+    fish: bool,
+) -> Simple<'t> {
+    let case_pattern = !fish
+        && frame == Frame::Subshell
+        && !arith
+        && current
+            .words
+            .first()
+            .is_some_and(|w| !w.quoted && w.value == "case");
+    Simple {
+        frame: Some(frame),
+        array: !fish && frame == Frame::Subshell && text[..at].ends_with('='),
+        arith: arith && is_true_arith(tokens, index),
+        case_pattern,
+        ..Simple::default()
+    }
+}
+
+fn close_frame(
+    text: &str,
+    current: &mut Simple<'_>,
+    inner: &Simple<'_>,
+    depth: usize,
+    out: &mut Lines,
+) -> Result<(), &'static str> {
+    if inner.frame == Some(Frame::Subshell)
+        && (inner.words.is_empty()
+            || inner.case_pattern
+            || (!inner.array
+                && current
+                    .words
+                    .first()
+                    .is_some_and(|w| !w.quoted && w.value == "for")))
+    {
+        // `f()`, `case ... in (pat)` or `for ((...))`: clear the header so the
+        // body starts a fresh command.
+        current.words.clear();
+    }
+    add_command(
+        text,
+        &inner.words,
+        inner.array || inner.arith || inner.case_pattern,
+        depth,
+        out,
+    )
+}
+
 /// Adds one simple command's lines: its words, then its words from the
 /// program on when reserved words, wrappers or assignments come first. A
-/// shell's `-c` code is read in turn. `data`: the words are a `case`
-/// pattern, an array's elements or arithmetic, which the shell does not
-/// expand into a command.
+/// shell's `-c` code, `eval`'s joined words and wrapper carriers (`env -S`,
+/// `flock -c`) are read in turn. `data`: the words are a `case` pattern, an
+/// array's elements or arithmetic, which the shell does not run.
 fn add_command(
     text: &str,
     words: &[&Word],
@@ -463,20 +633,22 @@ fn add_command(
     depth: usize,
     out: &mut Lines,
 ) -> Result<(), &'static str> {
-    if words.is_empty() {
+    if data || words.is_empty() {
         return Ok(());
     }
     let mut commands = Vec::new();
-    let start = program(text, words, &mut commands);
+    let mut carrier = Vec::new();
+    let start = program(text, words, &mut commands, &mut carrier);
     let end = start.map_or(words.len(), |at| at + 1);
-    if !data && expands(text, &words[..end]) {
+    // From the first wrapper on, an expansion or glob/brace may split into
+    // other words or options (`env FOO=$x`, `env -{u,x}`, `flock $x`), or be
+    // the program itself (`"$cmd"`, `re{boot,}`); assignments before it
+    // (`FOO=$x reboot`, `FILES=*.rs cargo test`) are not expanded as commands.
+    let first = commands.first().copied().unwrap_or(end);
+    if expands(&words[first..end]) {
         return Err(EXPANDED);
     }
-    // From the first wrapper on, an expansion may split into other words or
-    // options (`env FOO=$x`, `flock $x`), or be the program itself (`"$cmd"`);
-    // assignments before it (`FOO=$x reboot`) are not split.
-    let first = commands.first().copied().unwrap_or(end);
-    if !data && words[first..end].iter().any(|word| word.computed) {
+    if words[first..end].iter().any(|word| word.computed) {
         out.ask.get_or_insert(COMPUTED);
     }
     let line = |from: usize| {
@@ -488,6 +660,9 @@ fn add_command(
             .join(" ")
     };
     out.lines.push(line(0));
+    for code in carrier {
+        read_carrier(code, depth, false, out)?;
+    }
     let Some(at) = start else {
         return Ok(());
     };
@@ -496,11 +671,52 @@ fn add_command(
     }
     let word = words[at];
     let name = CommandName::new(&text[word.start..word.end], &word.value);
-    if !name.is(PIPE_SHELL_NAMES) {
-        return Ok(());
+    if name.is(&["eval"]) {
+        return scan_eval(&words[at + 1..], depth, out);
     }
-    let args = &words[at + 1..];
-    if expands(text, args) {
+    if name.is(PIPE_SHELL_NAMES) {
+        return scan_shell(text, &name, &words[at + 1..], depth, out);
+    }
+    Ok(())
+}
+
+fn scan_eval(args: &[&Word], depth: usize, out: &mut Lines) -> Result<(), &'static str> {
+    if expands(args) {
+        return Err(EXPANDED);
+    }
+    if args.iter().any(|word| word.computed) {
+        out.ask.get_or_insert(COMPUTED);
+    }
+    let code_words = match args.first() {
+        Some(first) if first.value == "--" && !first.quoted => &args[1..],
+        _ => args,
+    };
+    let joined = code_words
+        .iter()
+        .map(|word| word.value.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !joined.is_empty() {
+        read_carrier(&joined, depth, false, out)?;
+    }
+    Ok(())
+}
+
+fn scan_shell(
+    text: &str,
+    name: &CommandName,
+    args: &[&Word],
+    depth: usize,
+    out: &mut Lines,
+) -> Result<(), &'static str> {
+    let is_fish = name.is(&["fish"]);
+    let (codes, check_end) = if is_fish {
+        fish_code(args)
+    } else {
+        let (code, check_end) = shell_code(args);
+        (code.into_iter().collect(), check_end)
+    };
+    if expands(&args[..check_end]) {
         return Err(EXPANDED);
     }
     // An expansion may be the code itself (`sh -c "$cmd"`) or options that
@@ -513,21 +729,13 @@ fn add_command(
     {
         out.ask.get_or_insert(COMPUTED);
     }
-    let codes = if name.is(&["fish"]) {
-        fish_code(args)
-    } else {
-        shell_code(args).into_iter().collect()
-    };
     // zsh's short forms (`for i (1) cmd`, `if [[ c ]] cmd`, `while c { cmd }`)
     // run commands that this bash reading does not find.
     if name.is(&["zsh"]) && !codes.is_empty() {
         out.ask.get_or_insert(ZSH);
     }
     for code in codes {
-        if depth == MAX_CARRIER_DEPTH {
-            return Err(TOO_DEEP);
-        }
-        read(code, depth + 1, out)?;
+        read_carrier(code, depth, is_fish, out)?;
     }
     Ok(())
 }

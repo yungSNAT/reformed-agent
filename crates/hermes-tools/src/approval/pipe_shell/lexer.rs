@@ -54,9 +54,9 @@ pub(super) struct Word {
     pub computed: bool,
     /// Holds a quote or a backslash, so it cannot be a reserved word.
     pub quoted: bool,
-    /// Holds an unquoted `*`, `?`, `[` or `{` outside arithmetic, which the
-    /// shell may expand into other words (`re{boot,}`, `rebo?t`); `[`, `[[`
-    /// and `{` alone are words of their own.
+    /// Holds an unquoted `*`, `?`, `[` or `{`, which the shell may expand into
+    /// other words (`re{boot,}`, `rebo?t`); `[`, `[[` and `{` alone are words
+    /// of their own.
     pub pattern: bool,
 }
 
@@ -104,18 +104,18 @@ struct HereDoc {
 }
 
 pub(super) fn tokens(src: &str) -> Vec<Token> {
-    lex(src, false).tokens
+    lex(src, false, false).tokens
 }
 
 /// The tokens with `$'...'` quotes decoded (not `computed`), or `None` when
 /// nesting past [`MAX_DEPTH`] stopped the scan or an opaque reading may hide
-/// a command.
-pub(super) fn complete_tokens(src: &str) -> Option<Vec<Token>> {
-    let lexer = lex(src, true);
+/// a command. `fish` enables fish's `\'` and `\\` escapes inside single quotes.
+pub(super) fn complete_tokens(src: &str, fish: bool) -> Option<Vec<Token>> {
+    let lexer = lex(src, true, fish);
     (!lexer.stop && !lexer.hidden).then_some(lexer.tokens)
 }
 
-fn lex(src: &str, decode: bool) -> Lexer<'_> {
+fn lex(src: &str, decode: bool, fish: bool) -> Lexer<'_> {
     let mut lexer = Lexer {
         src,
         bytes: src.as_bytes(),
@@ -123,12 +123,14 @@ fn lex(src: &str, decode: bool) -> Lexer<'_> {
         end: src.len(),
         depth: 0,
         backticks: 0,
+        double_backticks: 0,
         tokens: Vec::new(),
         pending: Vec::new(),
         delimiter: None,
         stop: false,
         hidden: false,
         decode,
+        fish,
         after_pipe: false,
         arith_head: false,
     };
@@ -145,6 +147,8 @@ struct Lexer<'a> {
     depth: usize,
     /// Backtick frames open around the current position.
     backticks: usize,
+    /// Backtick frames opened inside double quotes around the current position.
+    double_backticks: usize,
     tokens: Vec<Token>,
     pending: Vec<HereDoc>,
     /// After `<<` (`true` for `<<-`) at the given offset: the next word is
@@ -155,6 +159,8 @@ struct Lexer<'a> {
     hidden: bool,
     /// Decode `$'...'` quotes into the word's value.
     decode: bool,
+    /// Fish single-quote escapes (`\'`, `\\`).
+    fish: bool,
     /// The last operator was a pipe: a newline after it continues the
     /// pipeline (`curl x |` newline `bash`).
     after_pipe: bool,
@@ -377,10 +383,10 @@ impl Lexer<'_> {
                 b'\'' => self.single_quote(&mut word),
                 b'"' => self.double_quote(&mut word),
                 b'$' => self.dollar(&mut word, false),
-                b'`' => self.backtick(&mut word),
+                b'`' => self.backtick(&mut word, false),
                 _ => {
                     let len = self.char_len();
-                    word.pattern |= !arith && matches!(b, b'*' | b'?' | b'[' | b'{');
+                    word.pattern |= matches!(b, b'*' | b'?' | b'[' | b'{');
                     word.push(&self.bytes[self.pos..self.pos + len]);
                     self.pos += len;
                 }
@@ -426,9 +432,13 @@ impl Lexer<'_> {
         }
         word.quoted = true;
         match self.peek_at(1) {
-            Some(b'`' | b'$' | b'\\') if self.backticks > 0 => {
+            Some(next)
+                if (self.backticks > 0 && matches!(next, b'`' | b'$' | b'\\'))
+                    || (self.double_backticks > 0 && next == b'"') =>
+            {
                 // bash removes these backslashes before it parses a backtick
-                // substitution, so `\$(` and `` \` `` there run commands.
+                // substitution, so `\$(`, `` \` `` and `\"` inside `"..."` there
+                // change how the inner command is parsed.
                 self.opaque();
                 self.pos += 2;
             }
@@ -449,9 +459,22 @@ impl Lexer<'_> {
     fn single_quote(&mut self, word: &mut Builder) {
         word.quoted = true;
         self.pos += 1;
-        let start = self.pos;
-        while self.peek().is_some_and(|b| b != b'\'') {
-            if self.peek() == Some(b'`') && self.backticks > 0 {
+        let mut start = self.pos;
+        while let Some(b) = self.peek() {
+            if b == b'\'' {
+                break;
+            }
+            if self.fish
+                && b == b'\\'
+                && self.peek_at(1).is_some_and(|n| matches!(n, b'\'' | b'\\'))
+            {
+                word.push(&self.bytes[start..self.pos]);
+                self.pos += 1;
+                start = self.pos;
+                self.pos += 1;
+                continue;
+            }
+            if b == b'`' && self.backticks > 0 {
                 self.opaque();
             }
             self.pos += 1;
@@ -474,7 +497,7 @@ impl Lexer<'_> {
                 }
                 Some(b'\\') => self.escape(word, true),
                 Some(b'$') => self.dollar(word, true),
-                Some(b'`') => self.backtick(word),
+                Some(b'`') => self.backtick(word, true),
                 Some(_) => {
                     let len = self.char_len();
                     word.push(&self.bytes[self.pos..self.pos + len]);
@@ -486,14 +509,16 @@ impl Lexer<'_> {
 
     /// An opening backtick. Inside another backtick substitution, bash ends
     /// that one here instead, whatever the quoting.
-    fn backtick(&mut self, word: &mut Builder) {
+    fn backtick(&mut self, word: &mut Builder, in_double: bool) {
         if self.backticks > 0 {
             self.opaque();
         }
         word.computed = true;
         let at = self.pos;
         self.pos += 1;
+        self.double_backticks += usize::from(in_double);
         self.frame(Frame::Backtick, false, at, End::Backtick);
+        self.double_backticks -= usize::from(in_double);
     }
 
     /// `$` and what follows it.
@@ -594,12 +619,16 @@ impl Lexer<'_> {
                         self.opaque();
                     }
                     self.single_quote(word);
-                    // Read as quotes, they hide an expansion bash may run.
-                    self.hidden |= in_double && self.src[start..self.pos].contains(['$', '`']);
+                    // Read as quotes, they may hide an expansion or swallow
+                    // the closing `}` / `"` that older bash sees here.
+                    let span = &self.src[start..self.pos];
+                    let unclosed = span.len() < 2 || !span.ends_with('\'');
+                    self.hidden |=
+                        in_double && (unclosed || span.contains(['$', '`', '}', '"', '\\']));
                 }
                 Some(b'"') => self.double_quote(word),
                 Some(b'$') => self.dollar(word, in_double),
-                Some(b'`') => self.backtick(word),
+                Some(b'`') => self.backtick(word, in_double),
                 Some(_) => self.pos += self.char_len(),
             }
         }
@@ -622,19 +651,17 @@ impl Lexer<'_> {
             let mut after = self.end;
             let mut line = self.pos;
             while line < self.end {
-                let line_end = self.bytes[line..self.end]
-                    .iter()
-                    .position(|&b| b == b'\n')
-                    .map_or(self.end, |n| line + n);
-                let mut text = &src[line..line_end];
+                let (text, line_end) = here_doc_line(src, line, self.end, doc.strip_tabs);
                 if !doc.literal && text.ends_with('\\') {
-                    // bash joins such a line before it compares it with the
-                    // delimiter, with rules for `\\` this lexer does not model.
-                    self.opaque();
-                    self.hidden = true;
-                }
-                if doc.strip_tabs {
-                    text = text.trim_start_matches('\t');
+                    let stripped = text.trim_end_matches('\\');
+                    let next = (line_end + 1 < self.end)
+                        .then(|| here_doc_line(src, line_end + 1, self.end, doc.strip_tabs).0);
+                    if doc.delimiter.starts_with(stripped) || next == Some(doc.delimiter.as_str()) {
+                        // bash joins such a line before it compares it with the
+                        // delimiter, with rules for `\\` this lexer does not model.
+                        self.opaque();
+                        self.hidden = true;
+                    }
                 }
                 if text == doc.delimiter {
                     body_end = line;
@@ -675,12 +702,27 @@ impl Lexer<'_> {
                 None => break,
                 Some(b'\\') => self.escape(&mut word, true),
                 Some(b'$') => self.dollar(&mut word, true),
-                Some(b'`') => self.backtick(&mut word),
+                Some(b'`') => self.backtick(&mut word, false),
                 Some(_) => self.pos += 1,
             }
         }
         word.computed || word.quoted
     }
+}
+
+/// One line of a here-document body from `at` up to the next newline or `end`.
+fn here_doc_line(src: &str, at: usize, end: usize, strip_tabs: bool) -> (&str, usize) {
+    let line_end = src.as_bytes()[at..end]
+        .iter()
+        .position(|&b| b == b'\n')
+        .map_or(end, |n| at + n);
+    let text = &src[at..line_end];
+    let text = if strip_tabs {
+        text.trim_start_matches('\t')
+    } else {
+        text
+    };
+    (text, line_end)
 }
 
 /// Named escapes of `$'...'`.

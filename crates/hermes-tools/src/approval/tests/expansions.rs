@@ -135,3 +135,146 @@ fn a_command_no_pattern_names_is_asked_about_by_its_reason() {
         assert_eq!(finding.description, COMPUTED, "{command:?}");
     }
 }
+
+#[test]
+fn hardening_fixes_bypasses_in_quotes_loops_wrappers_carriers_and_redirections() {
+    // `'` inside `"${...}"` that swallows `}` / `"` or stays unclosed fails closed.
+    for command in [
+        "echo \"${a:-it's}\" && rm \"-rf\" /",
+        "echo \"${a:-'}\" && rm '-rf' /",
+    ] {
+        assert_eq!(
+            hardline_reason(command, false),
+            Some("shell code too nested or ambiguous to check"),
+            "{command:?}"
+        );
+    }
+    assert_hardline(&["echo \"it's\" && rm \"-rf\" /"]);
+    assert_no_hardline(&["echo \"${a:-'x'}\""]);
+
+    // `case ... (a)` and `for ((...)) do` do not leak their prefix onto the body.
+    assert_hardline(&[
+        "case x in (a) /sbin/reboot;; esac",
+        "case x in (a|b) /sbin/reboot;; esac",
+        "for ((i=0; i<1; i++)) do /sbin/reboot; done",
+        "for ((i=0; i<1; i++)) { /sbin/reboot; }",
+    ]);
+
+    // `env 'FOO=1'`, `env -S`, `flock -c` and quoted `eval` are read.
+    assert_hardline(&[
+        "env 'FOO=1' /sbin/reboot",
+        "env -- 'FOO=1' /sbin/reboot",
+        "env -S '/sbin/reboot'",
+        "env -Sreboot",
+        "env --split-string='rm -rf /'",
+        "env --split-string 'reboot'",
+        "flock /tmp/x -c '/sbin/reboot'",
+        "flock -c '/sbin/reboot' /tmp/x",
+        "flock /tmp/x --command='/sbin/reboot'",
+        "flock /tmp/x --command '/sbin/reboot'",
+        "flock /tmp/x -creboot",
+        "eval '/sbin/reboot'",
+        "eval 'echo hi; /sbin/reboot'",
+        "eval -- 'rm -rf /'",
+        "eval {reboot,}",
+    ]);
+    assert_no_hardline(&["env -S", "flock /tmp/x -c 'echo hi'", "eval 'echo hi'"]);
+    assert_asks(&["env -S \"$cmd\"", "flock /tmp/x -c \"$cmd\""], COMPUTED);
+
+    // Backtick escapes (including `\"` inside double-quoted backticks).
+    for command in [
+        r"echo `re\\boot`",
+        r"echo `\$cmd`",
+        "echo \"`\\\"rm\\\" \\\"-rf\\\" /`\"",
+    ] {
+        assert_eq!(
+            hardline_reason(command, false),
+            Some("escapes inside backticks too unclear to check"),
+            "{command:?}"
+        );
+    }
+
+    // Arithmetic fallback with globs/braces and shell `-c` assignment-shaped braces.
+    for command in [
+        "((re{boot,}) )",
+        "((rebo?t) )",
+        "echo $((re{boot,}) )",
+        "sh -c X={';/sbin/reboot',a}",
+        "sh -c X={';rm \"-rf\" /',a}",
+        "env X={a,b} ls",
+    ] {
+        assert_eq!(
+            hardline_reason(command, false),
+            Some("a glob or brace may expand into another command"),
+            "{command:?}"
+        );
+    }
+
+    // `fish -c` single-quote escapes and `=(...)` command substitutions.
+    assert_hardline(&[
+        r#"fish -c "echo 'a\''; /sbin/reboot""#,
+        r#"fish -c "echo 'a\\\\'; /sbin/reboot""#,
+        "fish -c 'echo x=(/sbin/reboot)'",
+        "fish -c 'echo x=(re{boot,})'",
+    ]);
+    assert_asks(&["fish -c 'echo x=($cmd)'"], COMPUTED);
+    assert_no_hardline(&[r#"fish -c "echo 'it\'s ok'""#]);
+
+    // Decoded output redirections are not dropped.
+    assert_hardline(&[
+        r"sh -c $'echo hi >/dev/\x73da'",
+        r"echo hi >/dev/$'\x73'da",
+        "echo hi > '/dev/sda'",
+        "echo hi {fd}>'/dev/sda'",
+        "echo hi <>'/dev/sda'",
+    ]);
+    assert_no_hardline(&["cat < '/dev/sda'"]);
+    assert!(detect_dangerous_command(r"sh -c $'echo hi >/etc/\x70asswd'").is_some());
+}
+
+#[test]
+fn hardening_avoids_false_positives_on_heredocs_globs_data_and_backticks() {
+    // Unquoted here-doc lines ending in `\` that cannot form or swallow the delimiter.
+    assert_no_hardline(&[
+        "cat <<EOF\nhello \\\nworld\nEOF",
+        "cat <<-EOF\n\thello \\\n\tworld\n\tEOF",
+    ]);
+    assert_hardline(&[
+        "cat <<EOF\nEO\\\nF\nreboot",
+        "cat <<EOF\nx\\\nEOF\nreboot\nEOF",
+    ]);
+
+    // Globs after a shell's script or `-c` code operand are script arguments.
+    let safe_globs = [
+        "bash run.sh *.log",
+        "bash -x run.sh *.log",
+        "bash -c 'echo \"$@\"' _ *.log",
+        "bash -s *.log",
+        "fish run.fish *.log",
+        "fish -- run.fish *.log",
+    ];
+    assert_no_hardline(&safe_globs);
+    for command in ["bash run.sh *.log", "bash -x run.sh *.log", "fish run.fish *.log"] {
+        assert_eq!(detect_dangerous_command(command), None, "{command:?}");
+    }
+    assert_hardline(&["bash *.sh", "fish -c {reboot,}"]);
+
+    // Arithmetic, arrays and `case` patterns (`data == true`) are not commands.
+    let safe_data = [
+        "echo $((reboot))",
+        "(( reboot = 1 ))",
+        "(( a | reboot ))",
+        "a=(reboot)",
+        "case $x in reboot) echo hi;; esac",
+        "case $x in foo|reboot) echo hi;; esac",
+        "case $x in (reboot) echo hi;; esac",
+        "case $x in (foo|reboot) echo hi;; esac",
+        "echo `echo \"it's\"`",
+    ];
+    assert_no_hardline(&safe_data);
+    for command in safe_data {
+        assert_eq!(detect_dangerous_command(command), None, "{command:?}");
+    }
+    // Command substitutions inside data still run and still block.
+    assert_hardline(&["a=($(reboot))", "echo $(($(reboot)))"]);
+}
