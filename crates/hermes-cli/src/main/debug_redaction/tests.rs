@@ -443,18 +443,18 @@ fn redacts_escaped_quotes_extra_keywords_cookies_and_free_bearer_edges() {
     );
     assert_eq!(slash_url, "https://host.invalid/?ticket=***");
     let escaped_nl_url = redacted_without(
-        r#"{"message":"https://host.invalid/?ticket=abc\n--token canaryNextQzx"}"#,
+        r#"{"message":"can't say it's https://host.invalid/?ticket=abc\n--token canaryNextQzx"}"#,
         &["canaryNextQzx"],
     );
     assert_eq!(
         escaped_nl_url,
-        r#"{"message":"https://host.invalid/?ticket=***\n--token [REDACTED]"}"#
+        r#"{"message":"can't say it's https://host.invalid/?ticket=***\n--token [REDACTED]"}"#
     );
     let unquoted_nl_url = redacted_without(
-        r"https://host.invalid/?ticket=abc\newTailQzx",
+        r"can't reach https://host.invalid/?ticket=abc\newTailQzx",
         &["newTailQzx"],
     );
-    assert_eq!(unquoted_nl_url, "https://host.invalid/?ticket=***");
+    assert_eq!(unquoted_nl_url, "can't reach https://host.invalid/?ticket=***");
 }
 
 #[tokio::test]

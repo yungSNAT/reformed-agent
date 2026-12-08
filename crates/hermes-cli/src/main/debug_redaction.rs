@@ -330,10 +330,10 @@ fn url_slice_boundary(rest: &str, in_quoted: bool) -> (usize, usize) {
 fn redact_url_params(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut pos = 0;
-    let mut open_quote: Option<u8> = None;
+    let mut in_double_quotes = false;
     while pos < text.len() {
         let rest = &text[pos..];
-        let (span, next) = url_slice_boundary(rest, open_quote.is_some());
+        let (span, next) = url_slice_boundary(rest, in_double_quotes);
         let slice = &rest[..span];
         if slice.bytes().any(|b| is_url_sep(b) || b == b'%') {
             out.push_str(&redact_url_slice(slice));
@@ -343,14 +343,8 @@ fn redact_url_params(text: &str) -> String {
         let sep = &rest[span..next];
         out.push_str(sep);
         match sep.as_bytes() {
-            [b'\n'] => open_quote = None,
-            [q @ (b'"' | b'\'')] => {
-                open_quote = if open_quote == Some(*q) {
-                    None
-                } else {
-                    Some(*q)
-                };
-            }
+            [b'\n'] => in_double_quotes = false,
+            [b'"'] => in_double_quotes = !in_double_quotes,
             _ => {}
         }
         pos += next;
