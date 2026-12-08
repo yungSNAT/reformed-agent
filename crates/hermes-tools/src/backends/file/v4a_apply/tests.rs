@@ -296,6 +296,16 @@ fn hunks_follow_upstreams_matching_rules() {
             vec!["@@ last @@", "+after"],
             "last line\nafter",
         ),
+        (
+            "one\r\ntwo\r\n",
+            vec!["@@ one @@", "+new"],
+            "one\r\nnew\r\ntwo\r\n",
+        ),
+        (
+            "one\r\ntwo\r\n",
+            vec!["+three", "+four"],
+            "one\r\ntwo\r\nthree\r\nfour\r\n",
+        ),
         ("", vec!["+first line"], "first line\n"),
     ] {
         reset(text);

@@ -464,23 +464,19 @@ fn is_dos_device_name(component: &str) -> bool {
         .next()
         .unwrap_or(without_stream)
         .trim_end_matches(' ');
-    let bytes = stem.as_bytes();
-    match bytes.len() {
-        3 => {
-            stem.eq_ignore_ascii_case("CON")
-                || stem.eq_ignore_ascii_case("PRN")
-                || stem.eq_ignore_ascii_case("AUX")
-                || stem.eq_ignore_ascii_case("NUL")
-        }
-        4 => {
-            matches!(bytes[3], b'1'..=b'9')
-                && (bytes[..3].eq_ignore_ascii_case(b"COM")
-                    || bytes[..3].eq_ignore_ascii_case(b"LPT"))
-        }
-        6 => stem.eq_ignore_ascii_case("CONIN$"),
-        7 => stem.eq_ignore_ascii_case("CONOUT$"),
-        _ => false,
+    if matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) {
+        return true;
     }
+    let mut chars = stem.chars();
+    let prefix: String = chars.by_ref().take(3).collect();
+    matches!(prefix.to_ascii_uppercase().as_str(), "COM" | "LPT")
+        && matches!(
+            (chars.next(), chars.next()),
+            (Some('1'..='9' | '\u{00B9}' | '\u{00B2}' | '\u{00B3}'), None)
+        )
 }
 
 fn judge_write(path: &Path, safe_root: Option<&Path>) -> bool {
@@ -2620,8 +2616,11 @@ mod tests {
             r"C:\tmp\AUX:stream",
             r"C:\tmp\COM1",
             r"C:\tmp\com9.txt",
+            r"C:\tmp\COM¹.txt",
+            r"C:\tmp\com³",
             r"C:\tmp\LPT1",
             r"C:\tmp\lpt9.log",
+            r"C:\tmp\LPT².txt",
             r"C:\tmp\NUL\child.txt",
             r"\\?\C:\tmp\NUL.txt",
         ] {

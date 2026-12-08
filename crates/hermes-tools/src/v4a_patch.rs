@@ -116,6 +116,12 @@ pub fn parse_v4a_patch(patch_content: &str) -> (Vec<PatchOperation>, Option<Stri
 
     for (i, line) in lines.iter().enumerate() {
         if begin_re.is_match(line) {
+            if start_idx.is_some() {
+                return (
+                    Vec::new(),
+                    Some("Parse error: duplicate '*** Begin Patch' marker".to_string()),
+                );
+            }
             start_idx = Some(i);
         } else if end_re.is_match(line) {
             end_idx = Some(i);
@@ -546,6 +552,10 @@ Heading
             (
                 "*** Begin Patch\n*** Move File: a.txt -> \n*** End Patch",
                 "MOVE 'a.txt': missing destination path",
+            ),
+            (
+                "*** Begin Patch\n*** Delete File: a.txt\n*** Begin Patch\n*** Delete File: b.txt\n*** End Patch",
+                "duplicate '*** Begin Patch' marker",
             ),
         ] {
             let (ops, err) = parse_v4a_patch(patch);

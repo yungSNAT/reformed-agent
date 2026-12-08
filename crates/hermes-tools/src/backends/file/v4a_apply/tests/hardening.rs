@@ -250,45 +250,49 @@ fn a_failure_part_way_names_and_tracks_what_it_changed() {
             .unwrap(),
         ""
     );
-    let tracked = rt
-        .block_on(crate::file_state::tracked_file(first.to_str().unwrap()))
-        .unwrap();
-    rt.block_on(crate::file_state::note_read(
-        &session, &tracked, None, None, "first\n",
-    ));
-    crate::file_state::delivered("read_file", &session, true, "first\n", false);
+    crate::test_env::with_env(
+        &[("HERMES_WRITE_SAFE_ROOT", None), ("TERMINAL_BACKEND", None)],
+        || {
+            let tracked = rt
+                .block_on(crate::file_state::tracked_file(first.to_str().unwrap()))
+                .unwrap();
+            rt.block_on(crate::file_state::note_read(
+                &session, &tracked, None, None, "first\n",
+            ));
+            crate::file_state::delivered("read_file", &session, true, "first\n", false);
 
-    let body = [
-        header("Update", &first),
-        "-first".into(),
-        "+second".into(),
-        header("Update", &second),
-        "-old".into(),
-        "+new".into(),
-    ]
-    .join("\n");
-    std::fs::write(&second, "old\n").unwrap();
-    let mut params = session.clone();
-    params["patch"] = Value::from(body);
-    let handler = PatchHandler::new(Arc::new(FailSecond));
-    let err = crate::test_env::with_env(&[("HERMES_WRITE_SAFE_ROOT", None)], || {
-        rt.block_on(handler.execute(params))
-    })
-    .expect_err("the second write fails")
-    .to_string();
+            let body = [
+                header("Update", &first),
+                "-first".into(),
+                "+second".into(),
+                header("Update", &second),
+                "-old".into(),
+                "+new".into(),
+            ]
+            .join("\n");
+            std::fs::write(&second, "old\n").unwrap();
+            let mut params = session.clone();
+            params["patch"] = Value::from(body);
+            let handler = PatchHandler::new(Arc::new(FailSecond));
+            let err = rt
+                .block_on(handler.execute(params))
+                .expect_err("the second write fails")
+                .to_string();
 
-    assert!(err.contains("Apply phase failed"), "{err}");
-    let changed = [first.to_str().unwrap()];
-    assert!(
-        err.contains(&format!("Already changed: {changed:?}")),
-        "{err}"
+            assert!(err.contains("Apply phase failed"), "{err}");
+            let changed = [first.to_str().unwrap()];
+            assert!(
+                err.contains(&format!("Already changed: {changed:?}")),
+                "{err}"
+            );
+            assert_eq!(read(&first), "second\n");
+            assert_eq!(read(&second), "old\n");
+            let warning = rt.block_on(crate::file_state::patch_warning(
+                &session, "a.txt", &tracked,
+            ));
+            assert_eq!(warning, None, "the session's own write is tracked");
+        },
     );
-    assert_eq!(read(&first), "second\n");
-    assert_eq!(read(&second), "old\n");
-    let warning = rt.block_on(crate::file_state::patch_warning(
-        &session, "a.txt", &tracked,
-    ));
-    assert_eq!(warning, None, "the session's own write is tracked");
 }
 
 #[test]
@@ -331,6 +335,77 @@ fn creations_run_before_overwrites_so_moved_content_is_not_lost_on_failure() {
     .expect("move then add succeeds");
     assert_eq!(read(&dst), "original\n");
     assert_eq!(read(&src), "replacement");
+
+    // Delete `b.txt`, Move `a.txt` -> `b.txt`, Add replacement at `a.txt`:
+    // both final writes are overwrites, so `b.txt` (move destination) must run
+    // before `a.txt` so original `a.txt` is not lost if `b.txt` fails.
+    let (a, b) = (tmp.path().join("aa.txt"), tmp.path().join("bb.txt"));
+    std::fs::write(&a, "orig-a\n").unwrap();
+    std::fs::write(&b, "orig-b\n").unwrap();
+    let body = [
+        header("Delete", &b),
+        format!("*** Move File: {} -> {}", a.display(), b.display()),
+        header("Add", &a),
+        "+new-a".into(),
+    ]
+    .join("\n");
+    let (ops, parse_err) = parse_v4a_patch(&body);
+    assert!(parse_err.is_none());
+
+    let mut order = Vec::new();
+    let mut written = Vec::new();
+    let err = apply_planned_with_commit(&ops, &mut written, |file| {
+        order.push(file.path.clone());
+        Err("simulated move-overwrite failure".into())
+    })
+    .expect_err("move destination overwrite fails")
+    .to_string();
+    assert!(err.contains("Apply phase failed"), "{err}");
+    assert_eq!(order, vec![b.to_str().unwrap()]);
+    assert!(written.is_empty());
+    assert_eq!(read(&a), "orig-a\n");
+    assert_eq!(read(&b), "orig-b\n");
+}
+
+#[test]
+fn aborting_apply_local_keeps_file_locks_held_until_blocking_commit_finishes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("locked.txt");
+    std::fs::write(&file, "before\n").unwrap();
+    let body = [header("Update", &file), "-before".into(), "+after".into()].join("\n");
+    let (ops, parse_err) = parse_v4a_patch(&body);
+    assert!(parse_err.is_none());
+
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+
+    crate::test_env::with_env(&[("HERMES_WRITE_SAFE_ROOT", None)], || {
+        rt().block_on(async {
+            let handle = tokio::spawn(async move {
+                let mut written = Vec::new();
+                let _ = apply_local_with(&ops, &mut written, move |planned| {
+                    entered_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                    commit(planned)
+                })
+                .await;
+            });
+
+            entered_rx.recv().unwrap();
+            handle.abort();
+            assert!(handle.await.unwrap_err().is_cancelled());
+
+            let lock = file_edit_lock(&file).await;
+            assert!(
+                lock.try_lock().is_err(),
+                "file lock must remain held while spawn_blocking is still mutating"
+            );
+
+            release_tx.send(()).unwrap();
+            let _guard = lock.lock().await;
+            assert_eq!(read(&file), "after\n");
+        });
+    });
 }
 
 #[test]

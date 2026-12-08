@@ -1140,8 +1140,28 @@ fn remove_no_follow_removes_only_the_file_read() {
     assert_eq!(names(), 1);
     std::fs::remove_dir(&path).unwrap();
 
+    // A rename failure cleans up the empty private staging directory.
+    std::fs::write(&path, "rename-fail").unwrap();
+    let read = read_regular_file_no_follow(&path).unwrap();
+    let err = remove_file_no_follow_with(
+        &path,
+        read,
+        |_, _| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "simulated rename failure",
+            ))
+        },
+        |p| std::fs::remove_file(p),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("simulated rename failure"), "{err}");
+    assert_eq!(names(), 1);
+    std::fs::remove_file(&path).unwrap();
+
     // A folder swapped in between the pre-check and rename cannot be linked back,
-    // so it stays under its private name and the error reports that location.
+    // so it stays under its private staging directory and the error reports that location.
     std::fs::write(&path, "raced").unwrap();
     let read = read_regular_file_no_follow(&path).unwrap();
     let err = remove_file_no_follow_with(
@@ -1157,14 +1177,15 @@ fn remove_no_follow_removes_only_the_file_read() {
     .unwrap_err()
     .to_string();
     assert!(err.contains("it is now at"), "{err}");
-    let aside = std::fs::read_dir(dir.path())
+    let stage = std::fs::read_dir(dir.path())
         .unwrap()
         .next()
         .unwrap()
         .unwrap();
-    assert!(aside.file_type().unwrap().is_dir());
-    assert!(err.contains(aside.path().to_str().unwrap()), "{err}");
-    std::fs::remove_dir(aside.path()).unwrap();
+    let aside = stage.path().join("target");
+    assert!(aside.is_dir());
+    assert!(err.contains(aside.to_str().unwrap()), "{err}");
+    std::fs::remove_dir_all(stage.path()).unwrap();
 
     // If removing the staged file fails, restore it when `path` is free, or report
     // its staged location when `path` is already occupied.
@@ -1207,7 +1228,12 @@ fn remove_no_follow_removes_only_the_file_read() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "new-occupant");
     assert_eq!(names(), 2);
     for entry in std::fs::read_dir(dir.path()).unwrap() {
-        std::fs::remove_file(entry.unwrap().path()).unwrap();
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            std::fs::remove_dir_all(entry.path()).unwrap();
+        } else {
+            std::fs::remove_file(entry.path()).unwrap();
+        }
     }
 
     std::fs::write(&path, "read").unwrap();

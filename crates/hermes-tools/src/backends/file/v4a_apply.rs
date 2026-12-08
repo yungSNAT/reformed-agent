@@ -142,6 +142,14 @@ pub(crate) async fn apply_local(
     operations: &[PatchOperation],
     written: &mut Vec<String>,
 ) -> Result<String, ToolError> {
+    apply_local_with(operations, written, commit).await
+}
+
+async fn apply_local_with(
+    operations: &[PatchOperation],
+    written: &mut Vec<String>,
+    commit_file: impl FnMut(Planned) -> Result<(), String> + Send + 'static,
+) -> Result<String, ToolError> {
     // Mapped once, so a relative path is locked, judged, read and written as
     // the one file under `TERMINAL_CWD`, whoever calls this.
     let mut operations = operations.to_vec();
@@ -156,8 +164,8 @@ pub(crate) async fn apply_local(
     locks.sort_by_key(|lock| Arc::as_ptr(lock) as usize);
     locks.dedup_by(|a, b| Arc::ptr_eq(a, b));
     let mut turns = Vec::with_capacity(locks.len());
-    for lock in &locks {
-        turns.push(lock.lock().await);
+    for lock in locks {
+        turns.push(lock.lock_owned().await);
     }
     for op in &operations {
         let added = added_text(op);
@@ -168,9 +176,15 @@ pub(crate) async fn apply_local(
             CredentialGuard::new().check_write_access(Path::new(path), &added)?;
         }
     }
+    // Move owned guards into the blocking task so cancelling the async caller
+    // cannot release file locks while filesystem mutations are still in flight.
     let (result, done) = tokio::task::spawn_blocking(move || {
+        let _turns = turns;
         let mut done = Vec::new();
-        (apply_planned(&operations, &mut done), done)
+        (
+            apply_planned_with_commit(&operations, &mut done, commit_file),
+            done,
+        )
     })
     .await
     .map_err(|e| ToolError::ExecutionFailed(format!("V4A patch failed: {e}")))?;
@@ -179,13 +193,15 @@ pub(crate) async fn apply_local(
 }
 
 /// A file as the patch leaves it: the path that names it, the read it
-/// started from, its planned text (None: absent) and the text its secrets are
-/// judged against: what it held, or what a Move brought it.
+/// started from, its planned text (None: absent), the text its secrets are
+/// judged against (what it held, or what a Move brought it) and whether a Move
+/// placed content here.
 struct Planned {
     path: String,
     read: Option<hermes_config::NoFollowRead>,
     content: Option<String>,
     baseline: String,
+    moved_to: bool,
 }
 
 fn apply_planned(
@@ -195,17 +211,12 @@ fn apply_planned(
     apply_planned_with_commit(operations, written, commit)
 }
 
-fn apply_planned_with_commit(
+fn validate_plan(
     operations: &[PatchOperation],
-    written: &mut Vec<String>,
-    mut commit_file: impl FnMut(Planned) -> Result<(), String>,
-) -> Result<String, ToolError> {
-    let mut files = BTreeMap::new();
-    let mut errors: Vec<String> = operations
-        .iter()
-        .filter_map(|op| plan(op, &mut files).err())
-        .collect();
-    for (key, planned) in &files {
+    files: &BTreeMap<PathBuf, Planned>,
+    mut errors: Vec<String>,
+) -> Result<(), ToolError> {
+    for (key, planned) in files {
         if planned.content.is_none() {
             continue;
         }
@@ -242,24 +253,46 @@ fn apply_planned_with_commit(
     if errors.is_empty() && !changes {
         errors.push("Patch contains no changes (only context lines were provided)".into());
     }
-    if !errors.is_empty() {
-        let bullets: Vec<String> = errors.iter().map(|e| format!("  • {e}")).collect();
-        return Err(ToolError::ExecutionFailed(format!(
-            "Patch validation failed (no files were modified):\n{}",
-            bullets.join("\n")
-        )));
+    if errors.is_empty() {
+        return Ok(());
     }
+    let bullets: Vec<String> = errors.iter().map(|e| format!("  • {e}")).collect();
+    Err(ToolError::ExecutionFailed(format!(
+        "Patch validation failed (no files were modified):\n{}",
+        bullets.join("\n")
+    )))
+}
 
-    // Creations go before overwrites, and both before deletes, so a failure
-    // part-way leaves moved file content at its destination before the source
-    // is overwritten or removed.
-    let (writes, deletes): (Vec<_>, Vec<_>) = files
+/// Creations first, then move-destination overwrites, then other overwrites,
+/// then deletes: a failure part-way leaves moved content at its destination
+/// before the source is overwritten or removed.
+fn commit_priority(file: &Planned) -> u8 {
+    match (&file.content, &file.read, file.moved_to) {
+        (Some(_), None, _) => 0,
+        (Some(_), Some(_), true) => 1,
+        (Some(_), Some(_), false) => 2,
+        (None, _, _) => 3,
+    }
+}
+
+fn apply_planned_with_commit(
+    operations: &[PatchOperation],
+    written: &mut Vec<String>,
+    mut commit_file: impl FnMut(Planned) -> Result<(), String>,
+) -> Result<String, ToolError> {
+    let mut files = BTreeMap::new();
+    let errors: Vec<String> = operations
+        .iter()
+        .filter_map(|op| plan(op, &mut files).err())
+        .collect();
+    validate_plan(operations, &files, errors)?;
+
+    let mut pending: Vec<_> = files
         .into_values()
         .filter(|file| file.read.as_ref().map(|read| &read.content) != file.content.as_ref())
-        .partition(|file| file.content.is_some());
-    let (creates, overwrites): (Vec<_>, Vec<_>) =
-        writes.into_iter().partition(|file| file.read.is_none());
-    for file in creates.into_iter().chain(overwrites).chain(deletes) {
+        .collect();
+    pending.sort_by_key(commit_priority);
+    for file in pending {
         let path = file.path.clone();
         if let Err(error) = commit_file(file) {
             return Err(ToolError::ExecutionFailed(format!(
@@ -331,6 +364,7 @@ fn plan(op: &PatchOperation, files: &mut BTreeMap<PathBuf, Planned>) -> Result<(
             let destination = load(files, new_path)?;
             destination.content = Some(moved);
             destination.baseline = baseline;
+            destination.moved_to = true;
         }
     }
     Ok(())
@@ -416,6 +450,7 @@ fn read_planned(path: &str) -> Result<Planned, String> {
         read: None,
         content: None,
         baseline: String::new(),
+        moved_to: false,
     };
     match std::fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(absent),
@@ -476,11 +511,17 @@ fn already_applied(text: &str, search: &str, replace: &str) -> bool {
 /// Places an addition-only hunk after the line holding its context hint, or
 /// at the end of the file when it has none.
 fn insert_addition(text: &str, hint: Option<&str>, insert: &str) -> Result<String, String> {
+    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let insert = if eol == "\r\n" {
+        insert.replace('\n', "\r\n")
+    } else {
+        insert.to_string()
+    };
     let Some(hint) = hint else {
         return Ok(if text.is_empty() {
             format!("{insert}\n")
         } else {
-            format!("{}\n{insert}\n", text.trim_end_matches('\n'))
+            format!("{}{eol}{insert}{eol}", text.trim_end_matches(['\r', '\n']))
         });
     };
     let found: Vec<usize> = text
@@ -491,11 +532,11 @@ fn insert_addition(text: &str, hint: Option<&str>, insert: &str) -> Result<Strin
     match found[..] {
         [] => Err("not found".into()),
         [at] => Ok(match text[at..].find('\n') {
-            Some(eol) => {
-                let split = at + eol + 1;
-                format!("{}{insert}\n{}", &text[..split], &text[split..])
+            Some(pos) => {
+                let split = at + pos + 1;
+                format!("{}{insert}{eol}{}", &text[..split], &text[split..])
             }
-            None => format!("{text}\n{insert}"),
+            None => format!("{text}{eol}{insert}"),
         }),
         _ => Err(format!("is ambiguous ({} occurrences)", found.len())),
     }

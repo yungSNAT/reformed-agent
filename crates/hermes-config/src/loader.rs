@@ -181,6 +181,19 @@ pub fn remove_file_no_follow(path: &Path, read: NoFollowRead) -> Result<(), Conf
     )
 }
 
+fn create_staging_dir(path: &Path) -> Result<PathBuf, ConfigError> {
+    let dir = atomic_temp_path(path)?;
+    #[allow(unused_mut)]
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&dir).map_err(io_to_config_error)?;
+    Ok(dir)
+}
+
 fn remove_file_no_follow_with(
     path: &Path,
     read: NoFollowRead,
@@ -198,15 +211,22 @@ fn remove_file_no_follow_with(
             path.display()
         )));
     }
-    let aside = atomic_temp_path(path)?;
-    rename(path, &aside).map_err(io_to_config_error)?;
+    let stage_dir = create_staging_dir(path)?;
+    let aside = stage_dir.join("target");
+    if let Err(err) = rename(path, &aside) {
+        let _ = std::fs::remove_dir(&stage_dir);
+        return Err(io_to_config_error(err));
+    }
     let same = matches_read(&aside);
     drop(read.open);
     if same {
         return match remove(&aside) {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                let _ = std::fs::remove_dir(&stage_dir);
+                Ok(())
+            }
             Err(err) => {
-                let kept = restore_aside(&aside, path);
+                let kept = restore_aside(&aside, &stage_dir, path);
                 Err(io_to_config_error(std::io::Error::new(
                     err.kind(),
                     format!("failed to remove {}: {err}{kept}", path.display()),
@@ -214,16 +234,19 @@ fn remove_file_no_follow_with(
             }
         };
     }
-    let kept = restore_aside(&aside, path);
+    let kept = restore_aside(&aside, &stage_dir, path);
     Err(ConfigError::ParseError(format!(
         "target file changed concurrently at {}; not removing it{kept}",
         path.display()
     )))
 }
 
-fn restore_aside(aside: &Path, path: &Path) -> String {
+fn restore_aside(aside: &Path, stage_dir: &Path, path: &Path) -> String {
     match std::fs::hard_link(aside, path).and_then(|()| std::fs::remove_file(aside)) {
-        Ok(()) => String::new(),
+        Ok(()) => {
+            let _ = std::fs::remove_dir(stage_dir);
+            String::new()
+        }
         Err(err) => format!("; it is now at {} ({err})", aside.display()),
     }
 }
