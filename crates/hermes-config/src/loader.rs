@@ -1579,10 +1579,42 @@ fn load_from_yaml_inner(path: &Path, expand_env_refs: bool) -> Result<GatewayCon
     Ok(config)
 }
 
+fn expand_env_vars_keeping_api_key_refs(value: &mut serde_yaml::Value) {
+    match value {
+        serde_yaml::Value::String(s) => *s = expand_env_refs_in_str(s),
+        serde_yaml::Value::Sequence(items) => {
+            items
+                .iter_mut()
+                .for_each(expand_env_vars_keeping_api_key_refs);
+        }
+        serde_yaml::Value::Mapping(map) => {
+            for (k, v) in map.iter_mut() {
+                if k.as_str() == Some("api_key") {
+                    if let serde_yaml::Value::String(s) = v {
+                        let expanded = expand_env_refs_in_str(s);
+                        if expanded.trim().is_empty()
+                            || s.trim()
+                                .strip_prefix("${")
+                                .and_then(|r| r.strip_suffix('}'))
+                                .is_none()
+                        {
+                            *s = expanded;
+                        }
+                        continue;
+                    }
+                }
+                expand_env_vars_keeping_api_key_refs(v);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn collect_normalized_provider_api_key_env_sources(
     root: &serde_yaml::Value,
 ) -> std::collections::HashMap<String, String> {
     let mut normalized = root.clone();
+    expand_env_vars_keeping_api_key_refs(&mut normalized);
     if let serde_yaml::Value::Mapping(ref mut m) = normalized {
         crate::python_yaml_compat::normalize_config_yaml_root(m);
     }
