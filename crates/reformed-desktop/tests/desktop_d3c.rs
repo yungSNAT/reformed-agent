@@ -420,7 +420,10 @@ fn desktop_app_validates_dispatch_policy_and_connects_off_paint_verifier() {
         &OnboardingState::Complete
     );
 
-    // Exercise no-op cloud policy update and Complete-state show path for full patch coverage.
+    // Exercise no-op cloud policy update, active-block invalidation, and Complete-state show path.
+    let mut active = OnboardingFlow::open_if_needed(false, false);
+    active.select_provider(ProviderChoice::OpenAi);
+    active.set_cloud_escalation_blocked(true);
     let mut flow = OnboardingFlow::open_if_needed(true, false);
     flow.set_cloud_escalation_blocked(false);
     flow.set_cloud_escalation_blocked(true);
