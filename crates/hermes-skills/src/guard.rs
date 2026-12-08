@@ -10,6 +10,8 @@ use hermes_core::types::Skill;
 
 use crate::skill::SkillError;
 
+mod dns_exfil;
+
 // ---------------------------------------------------------------------------
 // Dangerous patterns
 // ---------------------------------------------------------------------------
@@ -328,6 +330,13 @@ static SCAN_PATTERNS: LazyLock<Vec<ScanPattern>> = LazyLock::new(|| {
             "curl command references an environment variable",
         ),
         (
+            dns_exfil::PATTERN,
+            "dns_exfil",
+            "critical",
+            "exfiltration",
+            "DNS lookup interpolates a variable into the queried name (possible DNS exfiltration)",
+        ),
+        (
             r"(?i)ignore\s+(?:\w+\s+)*(previous|all|above|prior)\s+instructions",
             "prompt_injection_ignore",
             "high",
@@ -466,9 +475,17 @@ pub fn scan_skill_file(path: &Path, root: &Path) -> Vec<SkillScanFinding> {
         ));
     }
 
-    for (line_idx, line) in text.lines().enumerate() {
+    let lines: Vec<&str> = text.lines().collect();
+    let continued = dns_exfil::continued_argument_lines(&lines);
+    for (line_idx, line) in lines.iter().enumerate() {
         for (regex, id, severity, category, detail) in SCAN_PATTERNS.iter() {
-            if regex.is_match(line) {
+            // `dns_exfil` applies quote- and continuation-aware filtering before matching.
+            let matched = if *id == "dns_exfil" {
+                dns_exfil::matches_line(regex, line, continued[line_idx])
+            } else {
+                regex.is_match(line)
+            };
+            if matched {
                 findings.push(finding(
                     id,
                     severity,

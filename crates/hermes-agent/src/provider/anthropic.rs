@@ -741,6 +741,13 @@ impl LlmProvider for AnthropicProvider {
             .send_with_dead_connection_recovery(&url, &api_key, &body)
             .await?;
 
+        mark_if_rate_limited(
+            self.credential_pool.as_deref(),
+            &api_key,
+            resp.status(),
+            resp.headers(),
+        );
+
         if !resp.status().is_success() {
             let status = resp.status();
             let body_text = resp
@@ -819,6 +826,13 @@ impl LlmProvider for AnthropicProvider {
                     return;
                 }
             };
+
+            mark_if_rate_limited(
+                provider.credential_pool.as_deref(),
+                &api_key,
+                resp.status(),
+                resp.headers(),
+            );
 
             let mut events = match SseEvents::open(resp).await {
                 Ok(events) => events,

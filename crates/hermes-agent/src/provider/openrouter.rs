@@ -312,6 +312,13 @@ impl LlmProvider for OpenRouterProvider {
             .send_with_dead_connection_recovery(&url, &api_key, &body)
             .await?;
 
+        mark_if_rate_limited(
+            provider.credential_pool.as_deref(),
+            &api_key,
+            resp.status(),
+            resp.headers(),
+        );
+
         if !resp.status().is_success() {
             let status = resp.status();
             let body_text = resp
