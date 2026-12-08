@@ -1,0 +1,439 @@
+use std::env::VarError;
+use std::ffi::OsString;
+use std::sync::Arc;
+
+use axum::http::StatusCode;
+use axum::routing::{get, post};
+use axum::Router;
+use hermes_config::GatewayConfig;
+use hermes_provider_runtime::{ApiKeyVerificationStatus, CloudEscalationPolicy};
+use serde_json::{json, Map, Value};
+
+use super::verify_key::{
+    map_verification_status, resolve_effective_policy, verify_key_with_env, INVALID_PARAMS,
+    LOCAL_ONLY, METHODS, POLICY_DENIED, POLICY_ERROR, PROVIDER_ERROR, RATE_LIMITED,
+    TRANSPORT_ERROR,
+};
+use super::{Chat, Conn, Origin, Request};
+
+fn params_map(value: Value) -> Map<String, Value> {
+    value.as_object().cloned().unwrap_or_default()
+}
+
+async fn spawn_mock_server(app: Router) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (format!("http://127.0.0.1:{}", addr.port()), handle)
+}
+
+#[tokio::test]
+async fn rejects_non_local_origins() {
+    let dir = tempfile::tempdir().unwrap();
+    let chat = Arc::new(Chat::new(GatewayConfig {
+        home_dir: Some(dir.path().to_string_lossy().into_owned()),
+        ..GatewayConfig::default()
+    }));
+    let handler = METHODS[0].1;
+    for origin in [Origin::Remote, Origin::Webapp] {
+        let (outbox, _events) = tokio::sync::mpsc::unbounded_channel();
+        let mut conn = Conn::new(1, outbox, false);
+        conn.origin = origin;
+        let err = handler(Request {
+            chat: Arc::clone(&chat),
+            conn,
+            params: params_map(json!({ "provider": "ollama" })),
+        })
+        .await
+        .unwrap_err();
+        assert_eq!(err.0, LOCAL_ONLY);
+    }
+    // Local origin passes the origin gate and reaches parameter validation.
+    let (outbox, _events) = tokio::sync::mpsc::unbounded_channel();
+    let mut conn = Conn::new(2, outbox, false);
+    conn.origin = Origin::Local;
+    let err = handler(Request {
+        chat: Arc::clone(&chat),
+        conn,
+        params: params_map(json!({})),
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(err.0, INVALID_PARAMS);
+}
+
+#[tokio::test]
+async fn validates_params_and_forbids_arbitrary_base_url() {
+    let dir = tempfile::tempdir().unwrap();
+    let cases = [
+        json!({}),
+        json!({ "provider": "   " }),
+        json!({ "provider": 42 }),
+        json!({ "provider": "openai", "api_key": 123 }),
+        json!({ "provider": "openai", "api_key": "sk-test", "model": 99 }),
+        json!({ "provider": "openai" }),
+        json!({ "provider": "openai", "api_key": "  " }),
+        json!({ "provider": "ollama", "base_url": "http://127.0.0.1:11434/v1" }),
+        json!({ "provider": "openai", "api_key": "sk-test", "base_url": "https://evil.example/v1" }),
+    ];
+    for case in cases {
+        let err = verify_key_with_env(
+            dir.path(),
+            &params_map(case.clone()),
+            Err(VarError::NotPresent),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.0, INVALID_PARAMS, "case={case}");
+    }
+}
+
+#[test]
+fn resolves_effective_policy_fail_closed_and_rejects_invalid_values() {
+    assert_eq!(
+        resolve_effective_policy(None, Err(VarError::NotPresent)).unwrap(),
+        CloudEscalationPolicy::Allow
+    );
+    assert_eq!(
+        resolve_effective_policy(
+            Some(&json!({ "safety": { "cloud_escalation": "allow" } })),
+            Ok("allow".into())
+        )
+        .unwrap(),
+        CloudEscalationPolicy::Allow
+    );
+    assert_eq!(
+        resolve_effective_policy(
+            Some(&json!({ "safety": { "cloud_escalation": "ask" } })),
+            Err(VarError::NotPresent)
+        )
+        .unwrap(),
+        CloudEscalationPolicy::Never
+    );
+    assert_eq!(
+        resolve_effective_policy(
+            Some(&json!({ "safety": { "cloud_escalation": "allow" } })),
+            Ok("never".into())
+        )
+        .unwrap(),
+        CloudEscalationPolicy::Never
+    );
+    assert_eq!(
+        resolve_effective_policy(
+            Some(&json!({ "safety": { "cloud_escalation": "bogus" } })),
+            Err(VarError::NotPresent)
+        )
+        .unwrap_err()
+        .0,
+        POLICY_ERROR
+    );
+    assert_eq!(
+        resolve_effective_policy(
+            Some(&json!({ "safety": { "cloud_escalation": 123 } })),
+            Err(VarError::NotPresent)
+        )
+        .unwrap_err()
+        .0,
+        POLICY_ERROR
+    );
+    assert_eq!(
+        resolve_effective_policy(None, Ok("invalid".into()))
+            .unwrap_err()
+            .0,
+        POLICY_ERROR
+    );
+    assert_eq!(
+        resolve_effective_policy(None, Err(VarError::NotUnicode(OsString::from("bad"))))
+            .unwrap_err()
+            .0,
+        POLICY_ERROR
+    );
+}
+
+#[tokio::test]
+async fn malformed_config_yaml_fails_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("config.yaml"), "safety: [unclosed").unwrap();
+    let err = verify_key_with_env(
+        dir.path(),
+        &params_map(json!({ "provider": "ollama" })),
+        Err(VarError::NotPresent),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.0, POLICY_ERROR);
+}
+
+#[tokio::test]
+async fn unauthenticated_ollama_rejects_non_loopback_and_checks_local_server() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("config.yaml"),
+        "llm_providers:\n  ollama:\n    base_url: 'https://ollama.example.com/v1'\n",
+    )
+    .unwrap();
+    let err = verify_key_with_env(
+        dir.path(),
+        &params_map(json!({ "provider": "ollama" })),
+        Err(VarError::NotPresent),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.0, POLICY_DENIED);
+
+    // 200 valid JSON -> valid: true
+    let (base, server) =
+        spawn_mock_server(Router::new().route("/api/tags", get(|| async { r#"{"models":[]}"# })))
+            .await;
+    std::fs::write(
+        dir.path().join("config.yaml"),
+        format!("model:\n  provider: ollama\n  base_url: '{base}/v1'\n"),
+    )
+    .unwrap();
+    let ok = verify_key_with_env(
+        dir.path(),
+        &params_map(json!({ "provider": "ollama" })),
+        Err(VarError::NotPresent),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ok, json!({ "valid": true }));
+
+    // Also test localhost pinning branch and mismatched model.provider fallback.
+    let localhost_base = base.replacen("127.0.0.1", "localhost", 1);
+    std::fs::write(
+        dir.path().join("config.yaml"),
+        format!("model:\n  provider: ollama\n  base_url: '{localhost_base}/v1'\n"),
+    )
+    .unwrap();
+    let ok_localhost = verify_key_with_env(
+        dir.path(),
+        &params_map(json!({ "provider": "ollama" })),
+        Err(VarError::NotPresent),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ok_localhost, json!({ "valid": true }));
+    server.abort();
+
+    // Closed port -> TRANSPORT_ERROR
+    let closed_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed_port = closed_listener.local_addr().unwrap().port();
+    drop(closed_listener);
+    std::fs::write(
+        dir.path().join("config.yaml"),
+        format!("llm_providers:\n  ollama:\n    base_url: 'http://127.0.0.1:{closed_port}/v1'\n"),
+    )
+    .unwrap();
+    assert_eq!(
+        verify_key_with_env(
+            dir.path(),
+            &params_map(json!({ "provider": "ollama" })),
+            Err(VarError::NotPresent),
+        )
+        .await
+        .unwrap_err()
+        .0,
+        TRANSPORT_ERROR
+    );
+
+    // Mismatched model.provider does not leak base_url to another provider.
+    std::fs::write(
+        dir.path().join("config.yaml"),
+        "model:\n  provider: openai\n  base_url: 'https://api.openai.com/v1'\nsafety:\n  cloud_escalation: never\n",
+    )
+    .unwrap();
+    assert_eq!(
+        verify_key_with_env(
+            dir.path(),
+            &params_map(json!({ "provider": "anthropic", "api_key": "sk-test" })),
+            Err(VarError::NotPresent),
+        )
+        .await
+        .unwrap_err()
+        .0,
+        POLICY_DENIED
+    );
+
+    // 401 -> valid: false
+    let (base, server) = spawn_mock_server(Router::new().route(
+        "/api/tags",
+        get(|| async { (StatusCode::UNAUTHORIZED, "denied") }),
+    ))
+    .await;
+    std::fs::write(
+        dir.path().join("config.yaml"),
+        format!("llm_providers:\n  ollama:\n    base_url: '{base}/v1'\n"),
+    )
+    .unwrap();
+    let rejected = verify_key_with_env(
+        dir.path(),
+        &params_map(json!({ "provider": "ollama" })),
+        Err(VarError::NotPresent),
+    )
+    .await
+    .unwrap();
+    assert_eq!(rejected, json!({ "valid": false }));
+    server.abort();
+
+    // 429 -> RATE_LIMITED, 500 -> PROVIDER_ERROR, invalid JSON -> PROVIDER_ERROR
+    let (base, server) = spawn_mock_server(Router::new().route(
+        "/api/tags",
+        get(|| async { (StatusCode::TOO_MANY_REQUESTS, "slow down") }),
+    ))
+    .await;
+    std::fs::write(
+        dir.path().join("config.yaml"),
+        format!("llm_providers:\n  ollama:\n    base_url: '{base}/v1'\n"),
+    )
+    .unwrap();
+    assert_eq!(
+        verify_key_with_env(
+            dir.path(),
+            &params_map(json!({ "provider": "ollama" })),
+            Err(VarError::NotPresent),
+        )
+        .await
+        .unwrap_err()
+        .0,
+        RATE_LIMITED
+    );
+    server.abort();
+
+    let (base, server) = spawn_mock_server(Router::new().route(
+        "/api/tags",
+        get(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "oops") }),
+    ))
+    .await;
+    std::fs::write(
+        dir.path().join("config.yaml"),
+        format!("llm_providers:\n  ollama:\n    base_url: '{base}/v1'\n"),
+    )
+    .unwrap();
+    assert_eq!(
+        verify_key_with_env(
+            dir.path(),
+            &params_map(json!({ "provider": "ollama" })),
+            Err(VarError::NotPresent),
+        )
+        .await
+        .unwrap_err()
+        .0,
+        PROVIDER_ERROR
+    );
+    server.abort();
+
+    let (base, server) =
+        spawn_mock_server(Router::new().route("/api/tags", get(|| async { "not-json" }))).await;
+    std::fs::write(
+        dir.path().join("config.yaml"),
+        format!("llm_providers:\n  ollama:\n    base_url: '{base}/v1'\n"),
+    )
+    .unwrap();
+    assert_eq!(
+        verify_key_with_env(
+            dir.path(),
+            &params_map(json!({ "provider": "ollama" })),
+            Err(VarError::NotPresent),
+        )
+        .await
+        .unwrap_err()
+        .0,
+        PROVIDER_ERROR
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn authenticated_provider_respects_policy_and_maps_outcomes() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("config.yaml"),
+        "safety:\n  cloud_escalation: ask\n",
+    )
+    .unwrap();
+    let secret = "sk-ant-verify-rpc-secret-998877";
+    let err = verify_key_with_env(
+        dir.path(),
+        &params_map(json!({ "provider": "anthropic", "api_key": secret })),
+        Err(VarError::NotPresent),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.0, POLICY_DENIED);
+    assert!(!err.1.contains(secret));
+
+    // Authenticated mock OpenAI endpoint returning 401 -> valid: false
+    let (base, server) = spawn_mock_server(Router::new().route(
+        "/v1/chat/completions",
+        post(|| async {
+            (
+                StatusCode::UNAUTHORIZED,
+                r#"{"error":{"message":"bad key"}}"#,
+            )
+        }),
+    ))
+    .await;
+    std::fs::write(
+        dir.path().join("config.yaml"),
+        format!("llm_providers:\n  openai:\n    base_url: '{base}/v1'\n"),
+    )
+    .unwrap();
+    let rejected = verify_key_with_env(
+        dir.path(),
+        &params_map(json!({ "provider": "openai", "api_key": secret, "model": "gpt-4o-mini" })),
+        Err(VarError::NotPresent),
+    )
+    .await
+    .unwrap();
+    assert_eq!(rejected, json!({ "valid": false }));
+    server.abort();
+}
+
+#[test]
+fn maps_all_verification_statuses() {
+    assert_eq!(
+        map_verification_status(ApiKeyVerificationStatus::Valid, "ok".into()).unwrap(),
+        json!({ "valid": true })
+    );
+    assert_eq!(
+        map_verification_status(ApiKeyVerificationStatus::Unauthorized, "no".into()).unwrap(),
+        json!({ "valid": false })
+    );
+    assert_eq!(
+        map_verification_status(ApiKeyVerificationStatus::Forbidden, "no".into()).unwrap(),
+        json!({ "valid": false })
+    );
+    assert_eq!(
+        map_verification_status(ApiKeyVerificationStatus::BlockedByPolicy, "blocked".into())
+            .unwrap_err()
+            .0,
+        POLICY_DENIED
+    );
+    assert_eq!(
+        map_verification_status(ApiKeyVerificationStatus::InvalidInput, "bad".into())
+            .unwrap_err()
+            .0,
+        INVALID_PARAMS
+    );
+    assert_eq!(
+        map_verification_status(ApiKeyVerificationStatus::RateLimited, "429".into())
+            .unwrap_err()
+            .0,
+        RATE_LIMITED
+    );
+    assert_eq!(
+        map_verification_status(ApiKeyVerificationStatus::NetworkError, "net".into())
+            .unwrap_err()
+            .0,
+        TRANSPORT_ERROR
+    );
+    assert_eq!(
+        map_verification_status(ApiKeyVerificationStatus::ProviderError, "500".into())
+            .unwrap_err()
+            .0,
+        PROVIDER_ERROR
+    );
+}
