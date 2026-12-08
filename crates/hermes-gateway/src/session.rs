@@ -430,15 +430,6 @@ impl SessionManager {
     }
 
     async fn session_op_lock(&self, session_key: &str) -> Arc<Mutex<()>> {
-        if let Some(lock) = self
-            .session_locks
-            .read()
-            .await
-            .get(session_key)
-            .and_then(Weak::upgrade)
-        {
-            return lock;
-        }
         let mut locks = self.session_locks.write().await;
         locks.retain(|_, weak| weak.strong_count() > 0);
         if let Some(lock) = locks.get(session_key).and_then(Weak::upgrade) {
