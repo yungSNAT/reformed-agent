@@ -16,7 +16,7 @@ const SECRET_FLAG: &str = r"--(?:[A-Za-z0-9]+[-_])*(?:(?:api|access|account|priv
 // Capture group 2: a quoted value, which stays quoted once redacted. Escaped
 // quotes inside raw strings (`\"`, `\'`) and JSON strings logged inside another
 // string (`\"abc\"`, `\\\"abc\\\"`) stay inside the value.
-const QUOTED: &str = r#"("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\\"(?:[^"\\\n]|\\\\\\"|\\\\\\\\|\\[^"\n])*\\"|\\{2,}"[^"\n]*?\\{2,}")"#;
+const QUOTED: &str = r#"("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\\"(?:[^"\\\n]|\\\\\\"|\\\\\\\\|\\[^"\n])*\\"|\\{3}"(?:[^"\\\n]|\\{8}|\\{4,}"|\\{1,7}[^"\n])*\\{3}"|\\{2,}"[^"\n]*?\\{2,}")"#;
 // A quote around a key, escaped at any depth or not.
 const QUOTE: &str = r#"(?:\\*['"])"#;
 // The shared redactor can mask part of a value (`[REDACTED_PHONE]abcdef`), which
