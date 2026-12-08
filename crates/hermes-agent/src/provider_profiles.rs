@@ -17,15 +17,26 @@ static HYDRATED_OAUTH_ENV_TOKENS: Mutex<BTreeMap<String, [u8; 32]>> = Mutex::new
 /// with `token` (storing only its SHA-256 digest), so provenance keeps
 /// `from_oauth_store = true` whilst externally set env vars stay `false`.
 pub fn record_hydrated_oauth_env_token(env_var: &str, token: &str) {
-    let digest: [u8; 32] = Sha256::digest(token.trim().as_bytes()).into();
-    HYDRATED_OAUTH_ENV_TOKENS
+    let trimmed = token.trim();
+    let mut map = HYDRATED_OAUTH_ENV_TOKENS
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .insert(env_var.to_string(), digest);
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if trimmed.is_empty() {
+        map.remove(env_var);
+        return;
+    }
+    map.insert(
+        env_var.to_string(),
+        Sha256::digest(trimmed.as_bytes()).into(),
+    );
 }
 
 pub(crate) fn is_hydrated_oauth_env_token(env_var: &str, token: &str) -> bool {
-    let digest: [u8; 32] = Sha256::digest(token.trim().as_bytes()).into();
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let digest: [u8; 32] = Sha256::digest(trimmed.as_bytes()).into();
     HYDRATED_OAUTH_ENV_TOKENS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)

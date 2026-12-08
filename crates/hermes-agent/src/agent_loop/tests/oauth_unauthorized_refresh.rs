@@ -755,6 +755,9 @@
             .build_runtime_provider("anthropic", "claude-test", Some("http://127.0.0.1:1"), Some(EXTERNAL_VAR), None, None, None)
             .expect("build provider from external env var");
         assert!(!external.credential_from_oauth_store());
+        crate::provider_profiles::record_hydrated_oauth_env_token(HYDRATED_VAR, "   ");
+        assert!(!crate::provider_profiles::is_hydrated_oauth_env_token(HYDRATED_VAR, "   "));
+        assert!(!crate::provider_profiles::is_hydrated_oauth_env_token(HYDRATED_VAR, "old-access"));
         assert_eq!(
             crate::provider_profiles::provider_api_key_from_env("bedrock").as_deref(),
             Some(BEDROCK_AUTH_MARKER)
