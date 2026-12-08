@@ -172,9 +172,24 @@ fn redacts_escaped_quotes_extra_keywords_cookies_and_free_bearer_edges() {
             ["4111111111111111", "canaryCardSuffix"],
             "https://host.invalid/?%74icket-[REDACTED_CC]-token=[REDACTED]",
         ),
+        (
+            "https://host.invalid/?%5F4111111111111111_token=canaryCardVal&page=2",
+            ["4111111111111111", "canaryCardVal"],
+            "https://host.invalid/?%5F[REDACTED_CC]_token=***&page=2",
+        ),
     ] {
         assert_eq!(redacted_without(url, &secrets), expected);
     }
+    // Strictly increasing encoded `?` depths followed by non-`=` text must stay linear.
+    let mut nested_seps = "https://host.invalid/".to_string();
+    for depth in 0..80 {
+        nested_seps.push('%');
+        nested_seps.push_str(&"25".repeat(depth));
+        nested_seps.push_str("3F");
+    }
+    let tail = "a".repeat(20_000);
+    nested_seps.push_str(&tail);
+    assert!(redact_debug_report(&nested_seps).ends_with(&tail));
 }
 
 #[tokio::test]

@@ -228,50 +228,67 @@ struct ParamMatch {
     star: String,
 }
 
-fn collect_sep_spans(
-    decoded: &[DecodedByte],
-    seps: &[usize],
+fn push_param_match(
     slice: &str,
-    si: usize,
-) -> Vec<ParamMatch> {
-    let sep_idx = seps[si];
-    let sep = &decoded[sep_idx];
-    let mut min_depth = usize::MAX;
-    let mut spans = Vec::new();
-    for (j, item) in decoded.iter().enumerate().skip(sep_idx + 1) {
+    sep: &DecodedByte,
+    eq: &DecodedByte,
+    matches: &mut Vec<ParamMatch>,
+    open: &mut std::collections::BinaryHeap<(usize, usize)>,
+) {
+    let raw_key = &slice[sep.end..eq.start];
+    if !raw_key.is_empty() && raw_key.bytes().all(is_url_key_byte) && is_secret_url_param(raw_key) {
+        let idx = matches.len();
+        matches.push(ParamMatch {
+            span_start: sep.start,
+            val_start: eq.end,
+            val_end: slice.len(),
+            star: eq_mask_unit(&slice[eq.start..eq.end]),
+        });
+        open.push((sep.depth.max(eq.depth), idx));
+    }
+}
+
+/// Collects all secret URL parameter matches in `slice` in O(n log n) time using
+/// a monotonic stack of active separators ordered by encoding depth.
+fn collect_url_matches(decoded: &[DecodedByte], slice: &str) -> Vec<ParamMatch> {
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+    let mut matches: Vec<ParamMatch> = Vec::new();
+    let mut open: std::collections::BinaryHeap<(usize, usize)> = std::collections::BinaryHeap::new();
+    for (j, item) in decoded.iter().enumerate() {
         if is_url_sep(item.byte) {
-            if item.depth <= sep.depth {
-                break;
+            while open.peek().is_some_and(|&(md, _)| md >= item.depth) {
+                let (_, idx) = open.pop().unwrap();
+                matches[idx].val_end = item.start;
             }
-            min_depth = min_depth.min(item.depth);
-            continue;
-        }
-        if item.byte != b'=' || item.depth >= min_depth {
-            continue;
-        }
-        min_depth = item.depth;
-        let raw_key = &slice[sep.end..item.start];
-        if !raw_key.is_empty()
-            && raw_key.bytes().all(is_url_key_byte)
-            && is_secret_url_param(raw_key)
-        {
-            let max_depth = sep.depth.max(item.depth);
-            let val_end = seps[si + 1..]
-                .iter()
-                .find(|&&k| k > j && decoded[k].depth <= max_depth)
-                .map_or(slice.len(), |&k| decoded[k].start);
-            spans.push(ParamMatch {
-                span_start: sep.start,
-                val_start: item.end,
-                val_end,
-                star: eq_mask_unit(&slice[item.start..item.end]),
-            });
-        }
-        if item.depth <= sep.depth {
-            break;
+            while stack
+                .last()
+                .is_some_and(|&(si, _)| decoded[si].depth >= item.depth)
+            {
+                stack.pop();
+            }
+            if let Some(top) = stack.last_mut() {
+                top.1 = top.1.min(item.depth);
+            }
+            stack.push((j, usize::MAX));
+        } else if item.byte == b'=' {
+            while stack
+                .last()
+                .is_some_and(|&(si, _)| decoded[si].depth >= item.depth)
+            {
+                let (si, min_depth) = stack.pop().unwrap();
+                if item.depth < min_depth {
+                    push_param_match(slice, &decoded[si], item, &mut matches, &mut open);
+                }
+            }
+            if let Some(top) = stack.last_mut() {
+                if item.depth < top.1 {
+                    top.1 = item.depth;
+                    push_param_match(slice, &decoded[top.0], item, &mut matches, &mut open);
+                }
+            }
         }
     }
-    spans
+    matches
 }
 
 fn alpha_index(mut n: usize) -> String {
@@ -312,26 +329,25 @@ fn unique_shield_tag(text: &str) -> String {
     format!("{BASE}{}q", alpha_index(chosen))
 }
 
-/// Scrubs PII in literal non-percent segments of a shielded key whilst leaving
-/// contiguous percent-encoded hex runs (`%2525...`, `%3525...74`) untouched.
+/// Scrubs PII in literal (unencoded) runs of a shielded key whilst preserving
+/// exact percent-encoded source spans (`%5F`, `%2525...74`, `%2%35...74`).
 fn scrub_shielded_key(raw: &str) -> String {
-    let bytes = raw.as_bytes();
+    let decoded = decode_percent_spans(raw);
     let mut out = String::with_capacity(raw.len());
     let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            let start = i;
+    while i < decoded.len() {
+        if decoded[i].depth > 0 {
+            out.push_str(&raw[decoded[i].start..decoded[i].end]);
             i += 1;
-            while i < bytes.len() && bytes[i].is_ascii_hexdigit() {
-                i += 1;
-            }
-            out.push_str(&raw[start..i]);
         } else {
-            let start = i;
-            while i < bytes.len() && bytes[i] != b'%' {
+            let start = decoded[i].start;
+            while i < decoded.len() && decoded[i].depth == 0 {
                 i += 1;
             }
-            out.push_str(&hermes_intelligence::redact_sensitive_text(&raw[start..i]));
+            let end = decoded[i - 1].end;
+            out.push_str(&hermes_intelligence::redact_sensitive_text(
+                &raw[start..end],
+            ));
         }
     }
     out
@@ -339,13 +355,8 @@ fn scrub_shielded_key(raw: &str) -> String {
 
 fn shield_url_slice(slice: &str, tag: &str, out: &mut String, originals: &mut Vec<String>) {
     let decoded = decode_percent_spans(slice);
-    let seps: Vec<usize> = decoded
-        .iter()
-        .enumerate()
-        .filter_map(|(i, item)| is_url_sep(item.byte).then_some(i))
-        .collect();
-    let mut key_spans: Vec<(usize, usize)> = (0..seps.len())
-        .flat_map(|si| collect_sep_spans(&decoded, &seps, slice, si))
+    let mut key_spans: Vec<(usize, usize)> = collect_url_matches(&decoded, slice)
+        .into_iter()
         .filter_map(|m| {
             let rel = slice[m.span_start..m.val_start].find('%')?;
             Some((m.span_start + rel, m.val_start))
@@ -413,13 +424,8 @@ fn restore_shielded(text: &str, tag: &str, originals: &[String]) -> String {
 
 fn redact_url_slice(slice: &str) -> String {
     let decoded = decode_percent_spans(slice);
-    let seps: Vec<usize> = decoded
-        .iter()
-        .enumerate()
-        .filter_map(|(i, item)| is_url_sep(item.byte).then_some(i))
-        .collect();
-    let mut spans: Vec<(usize, usize, String)> = (0..seps.len())
-        .flat_map(|si| collect_sep_spans(&decoded, &seps, slice, si))
+    let mut spans: Vec<(usize, usize, String)> = collect_url_matches(&decoded, slice)
+        .into_iter()
         .map(|m| (m.val_start, m.val_end, m.star))
         .collect();
     if spans.is_empty() {
