@@ -209,6 +209,7 @@ mod local_operator_commands {
                     try_open_url(url),
                     Err(AgentError::Io(message)) if message.contains("open browser command failed")
                 ));
+                hermes_cli::spawn_open_url(url);
 
                 write_executable(
                     &opener,

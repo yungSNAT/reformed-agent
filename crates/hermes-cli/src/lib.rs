@@ -73,17 +73,13 @@ pub fn browser_open_disabled() -> bool {
     })
 }
 
-/// Open `url` in the platform's default browser unless `HERMES_NO_BROWSER` is set.
-pub fn try_open_url(url: &str) -> Result<(), hermes_core::AgentError> {
-    if browser_open_disabled() {
-        return Ok(());
-    }
+fn browser_open_command(url: &str) -> std::process::Command {
     #[cfg(target_os = "macos")]
     let mut cmd = std::process::Command::new("open");
     #[cfg(target_os = "linux")]
     let mut cmd = std::process::Command::new("xdg-open");
     #[cfg(target_os = "windows")]
-    let mut cmd = {
+    let cmd = {
         let mut c = std::process::Command::new("cmd");
         c.args(["/C", "start", "", url]);
         c
@@ -92,7 +88,15 @@ pub fn try_open_url(url: &str) -> Result<(), hermes_core::AgentError> {
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     cmd.arg(url);
 
-    let status = cmd
+    cmd
+}
+
+/// Open `url` in the platform's default browser unless `HERMES_NO_BROWSER` is set.
+pub fn try_open_url(url: &str) -> Result<(), hermes_core::AgentError> {
+    if browser_open_disabled() {
+        return Ok(());
+    }
+    let status = browser_open_command(url)
         .status()
         .map_err(|e| hermes_core::AgentError::Io(format!("open browser command failed: {}", e)))?;
     if status.success() {
@@ -102,6 +106,14 @@ pub fn try_open_url(url: &str) -> Result<(), hermes_core::AgentError> {
             "open browser command exited with status {}",
             status
         )))
+    }
+}
+
+/// Launch `url` in the platform's default browser without waiting for it to exit,
+/// unless `HERMES_NO_BROWSER` is set.
+pub fn spawn_open_url(url: &str) {
+    if !browser_open_disabled() {
+        let _ = browser_open_command(url).spawn();
     }
 }
 

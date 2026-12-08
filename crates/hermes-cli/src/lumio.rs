@@ -524,7 +524,7 @@ fn write_http_response(
 
 /// Open a URL in the default browser.
 fn open_url(url: &str) {
-    let _ = crate::try_open_url(url);
+    crate::spawn_open_url(url);
 }
 
 /// Generate a random u128 (simple, no external crate needed).
