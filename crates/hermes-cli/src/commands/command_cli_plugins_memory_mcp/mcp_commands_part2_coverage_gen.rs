@@ -332,6 +332,50 @@ fn mcp_commands_redact_a_server_named_after_its_url() {
     assert!(stdout.contains("Testing MCP server: https://***@legacy.invalid/mcp?token=***..."));
     assert!(stdout.contains("Warning: MCP server 'https://***@legacy.invalid/mcp?token=***'"));
     assert!(stdout.contains("Status: unreachable"), "{stdout}");
+    // `login` prompts for the token, then fails on the empty one; `remove` then finds
+    // the server, and a second `remove` does not.
+    let mut login = sandbox.cli(Some("login"));
+    let output = run_child(login.env(NAME, name));
+    stdout.push_str(&String::from_utf8_lossy(&output.stdout));
+    for _ in 0..2 {
+        let mut command = sandbox.cli(Some("remove"));
+        command.env(NAME, name);
+        stdout.push_str(&String::from_utf8_lossy(&ok_output(&mut command).stdout));
+    }
+    assert!(stdout.contains("Token for 'https://***@legacy.invalid/mcp?token=***':"));
+    assert!(stdout.contains("MCP server 'https://***@legacy.invalid/mcp?token=***' removed."));
+    assert!(stdout.contains("MCP server 'https://***@legacy.invalid/mcp?token=***' not found."));
     assert!(!stdout.contains("tok@"), "{stdout}");
+    assert!(!stdout.contains("token=abc"), "{stdout}");
+}
+
+#[test]
+fn mcp_login_names_a_server_redacted() {
+    let sandbox = McpSandbox::new();
+    let name = "https://tok@legacy.invalid/mcp?token=abc";
+    sandbox.write_json(
+        SERVERS_FILE,
+        &json!({ name: { "url": "http://127.0.0.1:1/mcp" } }),
+    );
+    let mut unknown = sandbox.cli(Some("login"));
+    let refused = run_child(unknown.env(NAME, "https://tok@other.invalid/mcp?token=abc"));
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.contains("MCP server 'https://***@other.invalid/mcp?token=***' is not configured"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("token=abc"), "{stderr}");
+
+    let input = sandbox.path("token-input");
+    fs::write(&input, b"fixture-stdin-token\n").unwrap();
+    let mut login = sandbox.cli(Some("login"));
+    login
+        .env(NAME, name)
+        .stdin(Stdio::from(fs::File::open(input).unwrap()));
+    let stdout = String::from_utf8_lossy(&ok_output(&mut login).stdout).into_owned();
+    assert!(
+        stdout.contains("Stored MCP auth token for 'https://***@legacy.invalid/mcp?token=***' in"),
+        "{stdout}"
+    );
     assert!(!stdout.contains("token=abc"), "{stdout}");
 }

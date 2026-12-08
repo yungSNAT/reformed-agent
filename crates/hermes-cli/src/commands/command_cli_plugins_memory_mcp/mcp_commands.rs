@@ -235,7 +235,7 @@ pub async fn handle_cli_mcp(
                         .await
                         .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
                     update_yaml_mcp_server(&config_dir, &srv, None, None, false, None, true)?;
-                    println!("MCP server '{}' removed.", srv);
+                    println!("MCP server '{}' removed.", crate::mcp_config::redact_display(&srv));
                     if mcp_auth_path.exists() {
                         let raw = tokio::fs::read_to_string(&mcp_auth_path)
                             .await
@@ -249,7 +249,7 @@ pub async fn handle_cli_mcp(
                         }
                     }
                 } else {
-                    println!("MCP server '{}' not found.", srv);
+                    println!("MCP server '{}' not found.", crate::mcp_config::redact_display(&srv));
                 }
             }
         }
@@ -382,7 +382,7 @@ pub async fn handle_cli_mcp(
             if !configured {
                 return Err(hermes_core::AgentError::Config(format!(
                     "MCP server '{}' is not configured",
-                    srv
+                    crate::mcp_config::redact_display(&srv)
                 )));
             }
 
@@ -395,7 +395,7 @@ pub async fn handle_cli_mcp(
                 v
             } else {
                 use std::io::{self, Write};
-                print!("Token for '{}': ", srv);
+                print!("Token for '{}': ", crate::mcp_config::redact_display(&srv));
                 let _ = io::stdout().flush();
                 let mut buf = String::new();
                 io::stdin()
@@ -434,7 +434,7 @@ pub async fn handle_cli_mcp(
             .map_err(|e| hermes_core::AgentError::Io(e.to_string()))?;
             println!(
                 "Stored MCP auth token for '{}' in {}",
-                srv,
+                crate::mcp_config::redact_display(&srv),
                 mcp_auth_path.display()
             );
         }
