@@ -1,8 +1,14 @@
 //! The window's screens as plain functions over [`AppState`], so tests drive
 //! them through the accessibility tree with no display.
+//!
+//! No network or gateway operations occur during painting; user intents are
+//! queued in [`AppState::actions`] for the application shell to execute off-paint.
 
-use eframe::egui::{self, Event, FontDefinitions, Key, Theme, ThemePreference, Ui};
+use eframe::egui::{
+    self, Event, FontDefinitions, ImeEvent, Key, Modifiers, Theme, ThemePreference, Ui,
+};
 
+use crate::chat::{ChatSnapshot, MessageStatus, Role, SessionLifecycle, SubmitState};
 use crate::{bridge, fonts, palette};
 
 pub const TITLE: &str = "Reformed Agent Desktop";
@@ -17,6 +23,15 @@ pub enum Screen {
     About,
 }
 
+/// User action emitted during UI painting and executed off-paint by the shell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UiAction {
+    Submit(String),
+    ResolveUncertainty,
+    Reconnect,
+    RestartEngine,
+}
+
 #[derive(Debug, Default)]
 pub struct AppState {
     pub screen: Screen,
@@ -26,9 +41,27 @@ pub struct AppState {
     pub motto_shown: bool,
     /// Optional read-only engine status strip supplied by the bridge.
     pub engine_status: Option<bridge::Status>,
+    /// Optional read-only chat snapshot supplied by the bridge.
+    pub chat: Option<ChatSnapshot>,
+    /// Live composer draft, preserved across repaints and failed/uncertain submissions.
+    pub composer: String,
+    /// Off-paint actions requested by the user on the current frame.
+    pub actions: Vec<UiAction>,
     /// The screen changed; its first button takes keyboard focus.
     focus_pending: bool,
+    /// Tracks whether the composer had focus on the previous frame for Enter-to-send.
+    composer_focused: bool,
+    /// True whilst an IME composition is active, suppressing Enter-to-send.
+    ime_composing: bool,
+    /// True on a frame that committed an IME composition, suppressing same-frame Enter-to-send.
+    ime_committed_this_frame: bool,
     typed: String,
+}
+
+impl AppState {
+    pub fn take_actions(&mut self) -> Vec<UiAction> {
+        std::mem::take(&mut self.actions)
+    }
 }
 
 /// Installs both themes, the spacing and `fonts` (when found) on `ctx`.
@@ -39,9 +72,6 @@ pub fn setup(ctx: &egui::Context, fonts: Option<FontDefinitions>) -> AppState {
     ctx.all_styles_mut(|style| {
         style.spacing.button_padding = egui::vec2(12.0, 8.0);
         style.spacing.item_spacing = egui::vec2(8.0, 12.0);
-        // Labels are not selectable, so About's text cannot be copied yet.
-        // Text size follows the display scale factor, not the operating
-        // system's text-size setting.
         style.interaction.selectable_labels = false;
     });
     let font_notice = fonts.is_none();
@@ -59,6 +89,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
     if ui.ctx().options(|o| o.theme_preference) != state.theme {
         ui.ctx().set_theme(state.theme);
     }
+    update_ime_state(ui, state);
     egui::CentralPanel::default().show(ui, |ui| {
         if state.font_notice {
             ui.label(fonts::NO_FONT_MESSAGE);
@@ -72,22 +103,135 @@ pub fn show(ui: &mut Ui, state: &mut AppState) {
 
 fn home(ui: &mut Ui, state: &mut AppState) {
     ui.heading(TITLE);
-    if let Some(status) = &state.engine_status {
-        ui.label(format!("Engine: {} ({})", status.label(), status.detail()));
-    }
-    ui.label("Chat arrives in a later version. For now you can choose the colour theme and read about the app.");
-    let (name, next) = match state.theme {
-        ThemePreference::System => ("Match system", ThemePreference::Light),
-        ThemePreference::Light => ("Light", ThemePreference::Dark),
-        ThemePreference::Dark => ("Dark", ThemePreference::System),
+    ui.horizontal_wrapped(|ui| {
+        let (name, next) = match state.theme {
+            ThemePreference::System => ("Match system", ThemePreference::Light),
+            ThemePreference::Light => ("Light", ThemePreference::Dark),
+            ThemePreference::Dark => ("Dark", ThemePreference::System),
+        };
+        if button(ui, format!("Colour theme: {name}")).clicked() {
+            state.theme = next;
+        }
+        let about = button(ui, "About");
+        focus_once(state, &about);
+        if about.clicked() {
+            go(state, Screen::About);
+        }
+        if let Some(status) = &state.engine_status {
+            ui.label(format!("Engine: {} ({})", status.label(), status.detail()));
+            if matches!(
+                status,
+                bridge::Status::Starting | bridge::Status::Restarting { .. }
+            ) {
+                if button(ui, "Reconnect").clicked() {
+                    state.actions.push(UiAction::Reconnect);
+                }
+                if button(ui, "Restart engine").clicked() {
+                    state.actions.push(UiAction::RestartEngine);
+                }
+            }
+        }
+    });
+
+    ui.separator();
+    chat_status_banner(ui, state);
+    transcript_pane(ui, state);
+    ui.separator();
+    composer_pane(ui, state);
+}
+
+fn chat_status_banner(ui: &mut Ui, state: &mut AppState) {
+    let Some(chat) = &state.chat else {
+        return;
     };
-    if button(ui, format!("Colour theme: {name}")).clicked() {
-        state.theme = next;
+    let lifecycle_note = match &chat.lifecycle {
+        SessionLifecycle::Disconnected => Some("Session disconnected"),
+        SessionLifecycle::CreatingSession { .. } => Some("Creating session..."),
+        SessionLifecycle::Replaying { .. } => Some("Recovering session events..."),
+        SessionLifecycle::Ready { .. } => None,
+    };
+    if let Some(note) = lifecycle_note {
+        ui.label(note);
     }
-    let about = button(ui, "About");
-    focus_once(state, &about);
-    if about.clicked() {
-        go(state, Screen::About);
+    match &chat.submit {
+        SubmitState::Uncertain { reason, .. } => {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!(
+                    "Submission outcome uncertain ({reason}). Reconnect to reconcile or dismiss to retry."
+                ));
+                if button(ui, "Dismiss").clicked() {
+                    state.actions.push(UiAction::ResolveUncertainty);
+                }
+            });
+        }
+        SubmitState::Failed { reason } => {
+            ui.label(format!("Submission failed: {reason}"));
+        }
+        _ => {
+            if let Some(err) = &chat.last_error {
+                ui.label(format!("Error: {err}"));
+            }
+        }
+    }
+}
+
+fn transcript_pane(ui: &mut Ui, state: &AppState) {
+    let available = (ui.available_height() - 120.0).max(80.0);
+    egui::ScrollArea::vertical()
+        .max_height(available)
+        .stick_to_bottom(true)
+        .show(ui, |ui| {
+            let messages = state
+                .chat
+                .as_ref()
+                .map(|c| c.transcript.as_slice())
+                .unwrap_or(&[]);
+            if messages.is_empty() {
+                ui.label("No messages yet.");
+                return;
+            }
+            for msg in messages {
+                let speaker = match msg.role {
+                    Role::User => "You",
+                    Role::Assistant => "Assistant",
+                    Role::System => "System",
+                    Role::Error => "Error",
+                };
+                let suffix = match msg.status {
+                    MessageStatus::Streaming => " ...",
+                    MessageStatus::Complete => "",
+                    MessageStatus::Failed => " (failed)",
+                };
+                ui.label(format!("{speaker}: {}{suffix}", msg.content));
+            }
+        });
+}
+
+fn composer_pane(ui: &mut Ui, state: &mut AppState) {
+    let can_send = state.chat.as_ref().is_some_and(ChatSnapshot::can_submit)
+        && !state.composer.trim().is_empty();
+
+    let enter_sends = state.composer_focused
+        && !state.ime_composing
+        && !state.ime_committed_this_frame
+        && can_send
+        && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+
+    let label = ui.label("Message");
+    let response = ui
+        .add(
+            egui::TextEdit::multiline(&mut state.composer)
+                .desired_rows(3)
+                .desired_width(f32::INFINITY)
+                .hint_text("Type a message... (Enter to send, Shift+Enter for newline)"),
+        )
+        .labelled_by(label.id);
+    state.composer_focused = response.has_focus();
+
+    let send_clicked = ui.add_enabled(can_send, styled_button("Send")).clicked();
+
+    if (enter_sends || send_clicked) && can_send {
+        state.actions.push(UiAction::Submit(state.composer.clone()));
     }
 }
 
@@ -108,11 +252,13 @@ fn about(ui: &mut Ui, state: &mut AppState) {
 }
 
 /// A button whose text is PLATINUM on its purple fill in every theme.
+fn styled_button(label: impl Into<String>) -> egui::Button<'static> {
+    egui::Button::new(egui::RichText::new(label).color(palette::PLATINUM))
+        .fill(palette::TYRIAN_PURPLE)
+}
+
 fn button(ui: &mut Ui, label: impl Into<String>) -> egui::Response {
-    ui.add(
-        egui::Button::new(egui::RichText::new(label).color(palette::PLATINUM))
-            .fill(palette::TYRIAN_PURPLE),
-    )
+    ui.add(styled_button(label))
 }
 
 fn go(state: &mut AppState, screen: Screen) {
@@ -124,6 +270,26 @@ fn focus_once(state: &mut AppState, button: &egui::Response) {
     if std::mem::take(&mut state.focus_pending) {
         button.request_focus();
     }
+}
+
+fn update_ime_state(ui: &Ui, state: &mut AppState) {
+    state.ime_committed_this_frame = false;
+    ui.input(|input| {
+        for event in &input.events {
+            if let Event::Ime(ime) = event {
+                #[allow(deprecated)]
+                match ime {
+                    ImeEvent::Preedit { text, .. } => state.ime_composing = !text.is_empty(),
+                    ImeEvent::Commit(_) => {
+                        state.ime_composing = false;
+                        state.ime_committed_this_frame = true;
+                    }
+                    ImeEvent::Disabled => state.ime_composing = false,
+                    _ => {}
+                }
+            }
+        }
+    });
 }
 
 /// Keeps the last few characters typed on the About screen.
