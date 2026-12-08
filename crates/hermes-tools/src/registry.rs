@@ -1748,8 +1748,8 @@ mod tests {
             max_tracked_keys: 1,
             ..CircuitBreakerConfig::default()
         });
-        let p1 = serde_json::json!({"b": [1, true, null, "x".repeat(400), "after"], "a": 1});
-        let p2 = serde_json::json!({"a": 1, "b": [1, true, null, "x".repeat(400), "after"]});
+        let p1 = serde_json::json!({"b": [1, true, null, "x".repeat(40), "after"], "a": 1});
+        let p2 = serde_json::json!({"a": 1, "b": [1, true, null, "x".repeat(40), "after"]});
         lcb.before_call_at("loop", &p1, base)
             .unwrap()
             .complete_success();

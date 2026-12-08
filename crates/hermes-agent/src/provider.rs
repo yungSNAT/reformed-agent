@@ -91,24 +91,41 @@ pub enum HttpTransportPolicy {
     Default,
     /// Disable HTTP redirects (used for API-key verification so credentials are never forwarded).
     NoRedirect,
+    /// Disable HTTP redirects and environment proxies (direct-endpoint isolation).
+    NoRedirectNoProxy,
     /// Enforce local-only loopback transport: disable HTTP redirects, disable environment proxies,
     /// and pin `localhost` resolution to `127.0.0.1`.
     LocalOnly,
 }
 
 pub(crate) fn build_provider_http_client(request_timeout: Option<Duration>) -> Client {
-    build_provider_http_client_with_policy(request_timeout, HttpTransportPolicy::Default)
+    provider_http_client_builder(request_timeout, STREAM_IDLE_TIMEOUT)
+        .build()
+        .unwrap_or_default()
+}
+
+pub(crate) fn build_restricted_http_client(
+    builder: reqwest::ClientBuilder,
+) -> Result<Client, AgentError> {
+    builder
+        .build()
+        .map_err(|err| AgentError::Config(format!("failed to build restricted HTTP client: {err}")))
 }
 
 pub(crate) fn build_provider_http_client_with_policy(
     request_timeout: Option<Duration>,
     policy: HttpTransportPolicy,
-) -> Client {
+) -> Result<Client, AgentError> {
     let mut builder = provider_http_client_builder(request_timeout, STREAM_IDLE_TIMEOUT);
     match policy {
         HttpTransportPolicy::Default => {}
         HttpTransportPolicy::NoRedirect => {
             builder = builder.redirect(reqwest::redirect::Policy::none());
+        }
+        HttpTransportPolicy::NoRedirectNoProxy => {
+            builder = builder
+                .redirect(reqwest::redirect::Policy::none())
+                .no_proxy();
         }
         HttpTransportPolicy::LocalOnly => {
             builder = builder
@@ -117,7 +134,7 @@ pub(crate) fn build_provider_http_client_with_policy(
                 .resolve("localhost", std::net::SocketAddr::from(([127, 0, 0, 1], 0)));
         }
     }
-    builder.build().unwrap_or_default()
+    build_restricted_http_client(builder)
 }
 
 fn provider_http_client_builder(

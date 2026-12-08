@@ -89,12 +89,13 @@ impl GenericProvider {
     }
 
     /// Apply a transport-level isolation policy (e.g. `LocalOnly` or `NoRedirect`).
-    pub fn with_transport_policy(mut self, policy: HttpTransportPolicy) -> Self {
+    pub fn with_transport_policy(mut self, policy: HttpTransportPolicy) -> Result<Self, AgentError> {
         self.transport_policy = policy;
-        if let (Ok(client), Ok(mut cached)) = (self.build_client(), self.client.lock()) {
+        let client = self.build_client()?;
+        if let Ok(mut cached) = self.client.lock() {
             *cached = client;
         }
-        self
+        Ok(self)
     }
 
     /// Limit the body read for each non-streaming completion.
@@ -268,16 +269,14 @@ impl GenericProvider {
     }
 
     fn build_client(&self) -> Result<Client, AgentError> {
-        let policy = if self.direct_endpoint && self.transport_policy == HttpTransportPolicy::Default
-        {
-            HttpTransportPolicy::NoRedirect
+        let policy = if self.transport_policy == HttpTransportPolicy::LocalOnly {
+            HttpTransportPolicy::LocalOnly
+        } else if self.direct_endpoint {
+            HttpTransportPolicy::NoRedirectNoProxy
         } else {
             self.transport_policy
         };
-        Ok(build_provider_http_client_with_policy(
-            self.request_timeout,
-            policy,
-        ))
+        build_provider_http_client_with_policy(self.request_timeout, policy)
     }
 
     fn refresh_client(&self, reason: &str) {

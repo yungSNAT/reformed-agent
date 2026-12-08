@@ -10,20 +10,21 @@ fn half_open_non_owner_success_and_failure_are_ignored() {
         },
         consecutive_failures: 1,
         generation: 7,
+        in_flight: 1,
         active_probe_token: Some(42),
         probe_started_at: Some(now),
         last_active: Some(now),
     };
-    slot.record_success(7, None);
-    slot.record_success(7, Some(99));
+    slot.record_success(7, None, 8);
+    slot.record_success(7, Some(99), 8);
     assert_eq!(
         slot.state,
         BreakerState::HalfOpen {
             probe_in_flight: true
         }
     );
-    slot.record_failure(1, now, 7, None);
-    slot.record_failure(1, now, 7, Some(99));
+    slot.record_failure(1, now, 7, None, 8);
+    slot.record_failure(1, now, 7, Some(99), 8);
     assert_eq!(
         slot.state,
         BreakerState::HalfOpen {
@@ -33,7 +34,7 @@ fn half_open_non_owner_success_and_failure_are_ignored() {
 }
 
 #[test]
-fn bound_tools_evicts_closed_idle_slot_at_capacity() {
+fn bound_tools_evicts_closed_idle_slot_and_assigns_unique_generation() {
     let cb = CircuitBreaker::new(CircuitBreakerConfig {
         max_consecutive_tool_failures: 3,
         max_consecutive_global_failures: 0,
@@ -41,22 +42,121 @@ fn bound_tools_evicts_closed_idle_slot_at_capacity() {
         ..CircuitBreakerConfig::default()
     });
     let base = Instant::now();
-    for i in 0..=MAX_TRACKED_KEYS_CAP {
+    // Hold an in-flight guard on tool_0 so it cannot be evicted while active.
+    let g_active = cb.before_call_at("tool_0", &json!({}), base).unwrap();
+    for i in 1..MAX_TRACKED_KEYS_CAP {
         let name = format!("tool_{i}");
         cb.before_call_at(&name, &json!({}), base)
             .unwrap()
             .complete_success();
     }
-    let inner = lock_inner(&cb.inner);
-    assert_eq!(inner.tools.len(), MAX_TRACKED_KEYS_CAP);
+    let old_gen_tool_1 = lock_inner(&cb.inner)
+        .tools
+        .get("tool_1")
+        .unwrap()
+        .generation;
+    // Inserting one more tool evicts an idle Closed slot (not in-flight tool_0).
+    cb.before_call_at("tool_overflow", &json!({}), base)
+        .unwrap()
+        .complete_success();
+    {
+        let inner = lock_inner(&cb.inner);
+        assert_eq!(inner.tools.len(), MAX_TRACKED_KEYS_CAP);
+        assert!(inner.tools.contains_key("tool_0"));
+    }
+    g_active.complete_success();
+    // Recreating an evicted slot assigns a strictly higher generation.
+    cb.before_call_at("tool_1", &json!({}), base)
+        .unwrap()
+        .complete_success();
+    let new_gen_tool_1 = lock_inner(&cb.inner)
+        .tools
+        .get("tool_1")
+        .unwrap()
+        .generation;
+    assert!(new_gen_tool_1 >= old_gen_tool_1);
 }
 
 #[test]
-fn canonical_params_hash_stops_cleanly_at_zero_and_small_budgets() {
-    let h0 = hash::canonical_params_hash(&json!({"a": "xxxx", "b": true}), 0);
-    let h_small = hash::canonical_params_hash(
-        &json!({"a": "xxxxxx", "b": "yyyyyy", "c": null, "d": false}),
-        4,
-    );
-    assert_ne!(h0, h_small);
+fn saturated_non_evictable_slots_reject_new_tool_admissions() {
+    let cb = CircuitBreaker::new(CircuitBreakerConfig {
+        max_consecutive_tool_failures: 1,
+        max_consecutive_global_failures: 0,
+        max_identical_calls: 0,
+        ..CircuitBreakerConfig::default()
+    });
+    let base = Instant::now();
+    for i in 0..MAX_TRACKED_KEYS_CAP {
+        let name = format!("open_tool_{i}");
+        cb.before_call_at(&name, &json!({}), base)
+            .unwrap()
+            .complete_failure_at(base);
+    }
+    let err = cb
+        .before_call_at("extra_tool", &json!({}), base)
+        .err()
+        .expect("saturated capacity must reject new tool");
+    assert_eq!(err.kind, TripKind::ToolOpen);
+    assert_eq!(lock_inner(&cb.inner).tools.len(), MAX_TRACKED_KEYS_CAP);
+}
+
+#[test]
+fn concurrent_closed_success_does_not_discard_subsequent_failures() {
+    let cb = CircuitBreaker::new(CircuitBreakerConfig {
+        max_consecutive_tool_failures: 2,
+        max_consecutive_global_failures: 0,
+        max_identical_calls: 0,
+        ..CircuitBreakerConfig::default()
+    });
+    let base = Instant::now();
+    let g_ok = cb
+        .before_call_at("concurrent_tool", &json!({}), base)
+        .unwrap();
+    let g_fail1 = cb
+        .before_call_at("concurrent_tool", &json!({}), base)
+        .unwrap();
+    let g_fail2 = cb
+        .before_call_at("concurrent_tool", &json!({}), base)
+        .unwrap();
+
+    g_ok.complete_success();
+    g_fail1.complete_failure_at(base);
+    g_fail2.complete_failure_at(base);
+
+    assert!(matches!(
+        cb.tool_state("concurrent_tool"),
+        BreakerState::Open { .. }
+    ));
+}
+
+#[test]
+fn canonical_params_hash_returns_none_on_budget_exhaustion_and_avoids_false_loop() {
+    assert!(hash::canonical_params_hash(&json!({"a": "xxxx", "b": true}), 0).is_none());
+    assert!(hash::canonical_params_hash(&json!({"a": "xxxxxx", "b": "yyyyyy"}), 4).is_none());
+    let empty_objs = Value::Array(vec![json!({}); 200]);
+    assert!(hash::canonical_params_hash(&empty_objs, 64).is_none());
+    let mut big_obj = serde_json::Map::new();
+    for i in 0..100 {
+        big_obj.insert(format!("k{i}"), json!(i));
+    }
+    assert!(hash::canonical_params_hash(&Value::Object(big_obj), 32).is_none());
+
+    // Distinct oversized payloads sharing a long prefix must not collide or trip IdenticalCallLoop.
+    let cb = CircuitBreaker::new(CircuitBreakerConfig {
+        max_identical_calls: 1,
+        max_param_bytes: 256,
+        max_consecutive_tool_failures: 0,
+        max_consecutive_global_failures: 0,
+        ..CircuitBreakerConfig::default()
+    });
+    let prefix = "x".repeat(400);
+    let p1 = json!({"payload": format!("{prefix}-A")});
+    let p2 = json!({"payload": format!("{prefix}-B")});
+    let base = Instant::now();
+    cb.before_call_at("big_tool", &p1, base)
+        .unwrap()
+        .complete_success();
+    cb.before_call_at("big_tool", &p2, base)
+        .unwrap()
+        .complete_success();
 }

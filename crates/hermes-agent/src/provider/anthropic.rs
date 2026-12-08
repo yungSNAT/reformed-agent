@@ -238,25 +238,24 @@ impl AnthropicProvider {
     /// Set an optional total request timeout used by this provider and rebuilds.
     pub fn with_optional_request_timeout_seconds(mut self, seconds: Option<f64>) -> Self {
         self.request_timeout = request_timeout_duration(seconds);
-        if let Ok(mut client) = self.client.lock() {
-            *client = build_provider_http_client_with_policy(
-                self.request_timeout,
-                self.transport_policy,
-            );
+        if let (Ok(new_client), Ok(mut client)) = (
+            build_provider_http_client_with_policy(self.request_timeout, self.transport_policy),
+            self.client.lock(),
+        ) {
+            *client = new_client;
         }
         self
     }
 
     /// Apply a transport-level isolation policy (e.g. `LocalOnly` or `NoRedirect`).
-    pub fn with_transport_policy(mut self, policy: HttpTransportPolicy) -> Self {
+    pub fn with_transport_policy(mut self, policy: HttpTransportPolicy) -> Result<Self, AgentError> {
         self.transport_policy = policy;
+        let new_client =
+            build_provider_http_client_with_policy(self.request_timeout, self.transport_policy)?;
         if let Ok(mut client) = self.client.lock() {
-            *client = build_provider_http_client_with_policy(
-                self.request_timeout,
-                self.transport_policy,
-            );
+            *client = new_client;
         }
-        self
+        Ok(self)
     }
 
     /// Set a total request timeout in seconds.
@@ -310,11 +309,11 @@ impl AnthropicProvider {
 
     fn refresh_client(&self, reason: &str) {
         tracing::warn!("rebuilding anthropic HTTP client: {}", reason);
-        if let Ok(mut c) = self.client.lock() {
-            *c = build_provider_http_client_with_policy(
-                self.request_timeout,
-                self.transport_policy,
-            );
+        if let (Ok(new_client), Ok(mut c)) = (
+            build_provider_http_client_with_policy(self.request_timeout, self.transport_policy),
+            self.client.lock(),
+        ) {
+            *c = new_client;
         }
         if let Ok(mut t) = self.client_refreshed_at.lock() {
             *t = Instant::now();

@@ -1,27 +1,23 @@
 //! Explicit API-key self-verification with zero env/store/OAuth fallback.
 
+mod builder;
+
 use std::fmt;
-use std::sync::Arc;
 use std::time::Duration;
 
 use hermes_agent::local_backends;
-use hermes_agent::provider::{
-    AnthropicProvider, GenericProvider, HttpTransportPolicy, OpenAiProvider, OpenRouterProvider,
-};
-use hermes_agent::provider_profiles::{
-    self, normalize_runtime_provider_name, provider_default_base_url, COPILOT_BASE_URL,
-    STEPFUN_BASE_URL,
-};
-use hermes_agent::providers_extra::{
-    CopilotProvider, KimiProvider, MiniMaxProvider, NousProvider, QwenProvider,
-};
-use hermes_core::{AgentError, LlmProvider, Message};
+use hermes_agent::provider::HttpTransportPolicy;
+use hermes_agent::provider_profiles::{normalize_runtime_provider_name, provider_default_base_url};
+use hermes_core::{AgentError, Message};
 use serde::{Deserialize, Serialize};
 
+pub(crate) use self::builder::build_explicit_api_key_provider;
+use self::builder::has_builtin_verify_endpoint;
+
 use crate::local_policy::{
-    classify_provider_capability, is_safe_custom_endpoint_url, sanitize_url_for_diagnostic,
-    supports_api_key_verification, validate_cloud_escalation, CloudEscalationPolicy,
-    ProviderEndpointCapability,
+    classify_provider_capability, is_safe_custom_endpoint_url, is_strict_loopback_url,
+    sanitize_url_for_diagnostic, supports_api_key_verification, validate_cloud_escalation,
+    CloudEscalationPolicy, ProviderEndpointCapability,
 };
 
 pub const DEFAULT_VERIFY_TIMEOUT_SECONDS: u64 = 15;
@@ -160,19 +156,23 @@ pub async fn verify_api_key(req: &ApiKeyVerificationRequest) -> ApiKeyVerificati
             return invalid_result(
                 runtime_provider,
                 model,
-                format!(
-                    "Rejected unsafe verification endpoint '{}'.",
-                    sanitize_url_for_diagnostic(custom_url)
+                scrub_secret(
+                    &format!(
+                        "Rejected unsafe verification endpoint '{}'.",
+                        sanitize_url_for_diagnostic(custom_url)
+                    ),
+                    &req.api_key,
                 ),
             );
         }
     } else if classify_provider_capability(&runtime_provider) == ProviderEndpointCapability::Unknown
+        || (canonical_default_url.is_none() && !has_builtin_verify_endpoint(&runtime_provider))
     {
         return invalid_result(
             runtime_provider.clone(),
             model,
             format!(
-                "Unknown provider '{}' requires an explicitly authorised custom base_url.",
+                "Provider '{}' has no canonical endpoint and requires an explicitly authorised base_url.",
                 runtime_provider
             ),
         );
@@ -200,19 +200,35 @@ pub async fn verify_api_key(req: &ApiKeyVerificationRequest) -> ApiKeyVerificati
         .timeout_seconds
         .unwrap_or(DEFAULT_VERIFY_TIMEOUT_SECONDS)
         .clamp(1, MAX_VERIFY_TIMEOUT_SECONDS);
-    let transport_policy = if effective_policy.is_never() {
+    let transport_policy = if effective_policy.is_never()
+        || effective_base_url
+            .as_deref()
+            .is_some_and(is_strict_loopback_url)
+    {
         HttpTransportPolicy::LocalOnly
     } else {
         HttpTransportPolicy::NoRedirect
     };
-    let provider = build_explicit_api_key_provider(
+    let provider = match build_explicit_api_key_provider(
         &runtime_provider,
         req.api_key.trim(),
         &model,
         effective_base_url,
         timeout_secs,
         transport_policy,
-    );
+    ) {
+        Ok(p) => p,
+        Err(err) => {
+            let (status, message, retry_after_secs) = classify_verification_error(&err);
+            return ApiKeyVerificationResult {
+                status,
+                provider: runtime_provider,
+                model,
+                message: scrub_secret(&message, &req.api_key),
+                retry_after_secs,
+            };
+        }
+    };
 
     let probe = [Message::user("ping")];
     let deadline = Duration::from_secs(timeout_secs);
@@ -258,136 +274,6 @@ fn resolve_probe_model(runtime_provider: &str, requested: Option<&str>) -> Strin
         "gemini" => "gemini-2.5-flash".to_string(),
         "openrouter" => "openai/gpt-4o-mini".to_string(),
         _ => "gpt-4o-mini".to_string(),
-    }
-}
-
-pub(crate) fn build_explicit_api_key_provider(
-    runtime_provider: &str,
-    api_key: &str,
-    model: &str,
-    base_url: Option<String>,
-    timeout_secs: u64,
-    transport_policy: HttpTransportPolicy,
-) -> Arc<dyn LlmProvider> {
-    let timeout = Some(timeout_secs as f64);
-    if let Some(url) = base_url.as_deref().filter(|_| {
-        transport_policy == HttpTransportPolicy::LocalOnly && runtime_provider != "anthropic"
-    }) {
-        return Arc::new(
-            GenericProvider::new(url.to_string(), api_key, model)
-                .with_optional_request_timeout_seconds(timeout)
-                .with_provider_profile(runtime_provider)
-                .with_transport_policy(HttpTransportPolicy::LocalOnly),
-        );
-    }
-    match runtime_provider {
-        "openai" => {
-            let mut p = OpenAiProvider::new(api_key)
-                .with_model(model)
-                .with_optional_request_timeout_seconds(timeout)
-                .with_transport_policy(transport_policy);
-            if let Some(url) = base_url {
-                p = p.with_base_url(url);
-            }
-            Arc::new(p)
-        }
-        "anthropic" => {
-            let mut p = AnthropicProvider::new(api_key)
-                .with_model(model)
-                .with_optional_request_timeout_seconds(timeout)
-                .with_transport_policy(transport_policy);
-            if let Some(url) = base_url {
-                p = p.with_base_url(url);
-            }
-            Arc::new(p)
-        }
-        "openrouter" => match base_url {
-            Some(url) => Arc::new(
-                GenericProvider::new(url, api_key, model)
-                    .with_optional_request_timeout_seconds(timeout)
-                    .with_provider_profile(runtime_provider)
-                    .with_transport_policy(transport_policy),
-            ),
-            None => Arc::new(
-                OpenRouterProvider::new(api_key)
-                    .with_model(model)
-                    .with_optional_request_timeout_seconds(timeout),
-            ),
-        },
-        "qwen" | "qwen-oauth" => {
-            let mut p = QwenProvider::new(api_key)
-                .with_model(model)
-                .with_optional_request_timeout_seconds(timeout);
-            if let Some(url) = base_url {
-                p = p.with_base_url(url);
-            }
-            Arc::new(p)
-        }
-        "kimi" | "moonshot" => {
-            let mut p = KimiProvider::new(api_key)
-                .with_model(model)
-                .with_optional_request_timeout_seconds(timeout);
-            if let Some(url) = base_url {
-                p = p.with_base_url(url);
-            }
-            Arc::new(p)
-        }
-        "minimax" => {
-            let mut p = MiniMaxProvider::new(api_key)
-                .with_model(model)
-                .with_optional_request_timeout_seconds(timeout);
-            if let Some(url) = base_url {
-                p = p.with_base_url(url);
-            }
-            Arc::new(p)
-        }
-        "gemini" => {
-            let url = base_url
-                .as_deref()
-                .map(provider_profiles::gemini_openai_compatible_base_url)
-                .unwrap_or_else(|| provider_profiles::GEMINI_OPENAI_BASE_URL.to_string());
-            Arc::new(
-                GenericProvider::new(url, api_key, model)
-                    .with_optional_request_timeout_seconds(timeout)
-                    .with_provider_profile(runtime_provider)
-                    .with_transport_policy(transport_policy),
-            )
-        }
-        "stepfun" => {
-            let url = base_url.unwrap_or_else(|| STEPFUN_BASE_URL.to_string());
-            Arc::new(
-                GenericProvider::new(url, api_key, model)
-                    .with_optional_request_timeout_seconds(timeout)
-                    .with_provider_profile(runtime_provider)
-                    .with_transport_policy(transport_policy),
-            )
-        }
-        "nous" | "nous-api" => {
-            let mut p = NousProvider::new(api_key)
-                .with_model(model)
-                .with_optional_request_timeout_seconds(timeout);
-            if let Some(url) = base_url {
-                p = p.with_base_url(url);
-            }
-            Arc::new(p)
-        }
-        "copilot" => Arc::new(
-            CopilotProvider::new(
-                base_url.unwrap_or_else(|| COPILOT_BASE_URL.to_string()),
-                api_key,
-            )
-            .with_model(model)
-            .with_optional_request_timeout_seconds(timeout),
-        ),
-        _ => {
-            let url = base_url.unwrap_or_else(|| "https://api.openai.com/v1".to_string());
-            Arc::new(
-                GenericProvider::new(url, api_key, model)
-                    .with_optional_request_timeout_seconds(timeout)
-                    .with_provider_profile(runtime_provider)
-                    .with_transport_policy(transport_policy),
-            )
-        }
     }
 }
 

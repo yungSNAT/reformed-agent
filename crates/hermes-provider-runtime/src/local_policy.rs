@@ -143,7 +143,7 @@ pub fn supports_api_key_verification(provider: &str) -> bool {
         ))
 }
 
-/// Strip userinfo, query strings and fragments from a URL before including it in logs or errors.
+/// Strip userinfo, paths, query strings and fragments from a URL before including it in logs or errors.
 pub fn sanitize_url_for_diagnostic(raw: &str) -> String {
     let trimmed = raw.trim();
     let Some(scheme_end) = trimmed.find("://") else {
@@ -158,16 +158,12 @@ pub fn sanitize_url_for_diagnostic(raw: &str) -> String {
         return "<invalid-url>".to_string();
     }
     let after_scheme = &trimmed[scheme_end + 3..];
-    let without_qf = after_scheme.split(['?', '#']).next().unwrap_or("");
-    let (authority, path) = match without_qf.find('/') {
-        Some(idx) => (&without_qf[..idx], &without_qf[idx..]),
-        None => (without_qf, ""),
-    };
+    let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
     let host_port = authority.rsplit('@').next().unwrap_or("");
     if host_port.is_empty() {
         return "<invalid-url>".to_string();
     }
-    format!("{}://{}{}", scheme.to_ascii_lowercase(), host_port, path)
+    format!("{}://{}", scheme.to_ascii_lowercase(), host_port)
 }
 
 /// Strictly validate that `raw` is an `http` or `https` URL pointing to a loopback host
