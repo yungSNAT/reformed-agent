@@ -1464,9 +1464,18 @@ fn ui_composer_respects_ready_state_ime_and_enter_vs_shift_enter() {
     assert!(harness.state_mut().take_actions().is_empty());
 
     // Same-frame IME Commit + Enter must NOT submit.
-    harness.event(EguiEvent::Ime(ImeEvent::Commit("".into())));
-    harness.key_press(Key::Enter);
-    harness.run();
+    harness
+        .input_mut()
+        .events
+        .push(EguiEvent::Ime(ImeEvent::Commit("".into())));
+    harness.input_mut().events.push(EguiEvent::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    });
+    harness.step();
     assert!(harness.state_mut().take_actions().is_empty());
 
     // Deprecated Disabled clears composition; Shift+Enter inserts newline and does NOT submit.
@@ -1490,6 +1499,27 @@ fn ui_composer_respects_ready_state_ime_and_enter_vs_shift_enter() {
     assert_eq!(
         harness.state_mut().take_actions(),
         vec![UiAction::Submit(harness.state().composer.clone())]
+    );
+}
+
+#[test]
+fn ui_chat_banners_and_uncertain_dismiss() {
+    let mut harness = Harness::builder().build_state(
+        |ui, state: &mut ui::AppState| ui::show(ui, state),
+        ui::AppState {
+            chat: Some(ChatSnapshot {
+                lifecycle: SessionLifecycle::Disconnected,
+                session_id: Some("s1".into()),
+                epoch: Some("ep-1".into()),
+                last_seq: 0,
+                messages: Vec::new(),
+                submit: SubmitState::Idle,
+                last_error: Some("offline".into()),
+                confirmed_seq: 0,
+                confirmed_prompt: None,
+            }),
+            ..ui::AppState::default()
+        },
     );
 
     // Exercise banner states (Disconnected, CreatingSession, Replaying, Failed, Uncertain, last_error).
