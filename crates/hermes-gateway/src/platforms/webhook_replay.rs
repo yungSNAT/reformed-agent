@@ -1,128 +1,131 @@
-//! Durable atomic replay store scoped to `(profile, route)`.
+//! Transactional SQLite-backed replay store scoped to `(profile, route, digest)`.
+//!
+//! Uses `WAL` journaling + `PRAGMA synchronous = FULL` + `BEGIN IMMEDIATE`
+//! transactions so replay admission is atomic, crash-durable on Windows and
+//! Unix, and coordinated across concurrent threads, independent store
+//! instances, and separate OS processes sharing the same database path.
 
-use std::collections::HashMap;
-use std::fs::{self, File};
-use std::io::{self, Write};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use serde::{Deserialize, Serialize};
+use rusqlite::{params, Connection, TransactionBehavior};
 
 /// Minimum retention window for admitted authenticated request digests (seconds).
 pub const REPLAY_TTL_SECS: i64 = 600;
 /// Hard ceiling on retained entries to bound memory and disk usage (fail closed when full).
 pub const MAX_REPLAY_ENTRIES: usize = 16_384;
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct ReplayFile {
-    entries: HashMap<String, i64>,
-}
-
-/// Thread-safe, fail-closed replay cache with optional durable atomic file persistence.
+/// Durable, fail-closed, cross-instance coordinated replay store.
 pub struct WebhookReplayStore {
-    path: Option<PathBuf>,
+    path: PathBuf,
     max_entries: usize,
-    state: Mutex<ReplayState>,
-}
-
-struct ReplayState {
-    loaded: bool,
-    entries: HashMap<String, i64>,
+    conn: Mutex<Connection>,
 }
 
 impl WebhookReplayStore {
-    /// Creates a store persisted atomically at `path` (when `Some`) or in-memory (when `None`).
-    pub fn new(path: Option<PathBuf>) -> Self {
-        Self::with_capacity(path, MAX_REPLAY_ENTRIES)
+    /// Opens (or creates) a durable SQLite replay database at `path`.
+    /// Refuses empty paths and directories.
+    pub fn open(path: PathBuf) -> Result<Self, String> {
+        Self::open_with_capacity(path, MAX_REPLAY_ENTRIES)
     }
 
-    pub fn with_capacity(path: Option<PathBuf>, max_entries: usize) -> Self {
-        Self {
+    pub fn open_with_capacity(path: PathBuf, max_entries: usize) -> Result<Self, String> {
+        if path.as_os_str().is_empty() || path.to_string_lossy().trim().is_empty() {
+            return Err("webhook replay store path must not be empty".to_string());
+        }
+        if path.is_dir() {
+            return Err("webhook replay store path must be a file, not a directory".to_string());
+        }
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create replay store directory: {e}"))?;
+        }
+        let conn = open_configured(&path)?;
+        Ok(Self {
             path,
             max_entries: max_entries.max(1),
-            state: Mutex::new(ReplayState {
-                loaded: false,
-                entries: HashMap::new(),
-            }),
-        }
+            conn: Mutex::new(conn),
+        })
     }
 
-    /// Atomically checks whether `(profile, route, digest)` was already admitted within
-    /// `REPLAY_TTL_SECS`, and if not, persists it before returning `Ok(true)`.
-    /// Returns `Ok(false)` on replay, and `Err` on persistence failure or capacity exhaustion.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Atomically prunes expired entries, rejects replays (`Ok(false)`), enforces
+    /// capacity (fail closed `Err`), and durably commits `(profile, route, digest, now_secs)`.
     pub fn check_and_record(
         &self,
         profile: &str,
         route: &str,
         digest: &str,
         now_secs: i64,
-    ) -> io::Result<bool> {
-        let mut guard = self
-            .state
+    ) -> Result<bool, String> {
+        let mut conn = self
+            .conn
             .lock()
-            .map_err(|_| io::Error::other("replay store lock poisoned"))?;
-        if !guard.loaded {
-            if let Some(path) = self.path.as_deref() {
-                guard.entries = load_file(path)?;
-            }
-            guard.loaded = true;
-        }
-        guard
-            .entries
-            .retain(|_, &mut seen_at| now_secs.saturating_sub(seen_at) <= REPLAY_TTL_SECS);
-        let key = format!("{profile}\0{route}\0{digest}");
-        if guard.entries.contains_key(&key) {
+            .map_err(|_| "webhook replay store lock poisoned".to_string())?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| format!("replay store begin transaction failed: {e}"))?;
+
+        let cutoff = now_secs.saturating_sub(REPLAY_TTL_SECS);
+        tx.execute(
+            "DELETE FROM webhook_replays WHERE seen_at < ?1",
+            params![cutoff],
+        )
+        .map_err(|e| format!("replay store prune failed: {e}"))?;
+
+        let exists: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM webhook_replays WHERE profile = ?1 AND route = ?2 AND digest = ?3)",
+                params![profile, route, digest],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("replay store lookup failed: {e}"))?;
+        if exists {
+            tx.commit()
+                .map_err(|e| format!("replay store commit failed: {e}"))?;
             return Ok(false);
         }
-        if guard.entries.len() >= self.max_entries {
-            return Err(io::Error::other("webhook replay store capacity exhausted"));
+
+        let count: i64 = tx
+            .query_row("SELECT COUNT(*) FROM webhook_replays", [], |row| row.get(0))
+            .map_err(|e| format!("replay store count failed: {e}"))?;
+        if usize::try_from(count).unwrap_or(usize::MAX) >= self.max_entries {
+            return Err("webhook replay store capacity exhausted".to_string());
         }
-        guard.entries.insert(key.clone(), now_secs);
-        if let Some(path) = self.path.as_deref() {
-            if let Err(err) = persist_atomic(path, &guard.entries) {
-                guard.entries.remove(&key);
-                return Err(err);
-            }
-        }
+
+        tx.execute(
+            "INSERT INTO webhook_replays (profile, route, digest, seen_at) VALUES (?1, ?2, ?3, ?4)",
+            params![profile, route, digest, now_secs],
+        )
+        .map_err(|e| format!("replay store insert failed: {e}"))?;
+
+        tx.commit()
+            .map_err(|e| format!("replay store commit failed: {e}"))?;
         Ok(true)
     }
 }
 
-fn load_file(path: &Path) -> io::Result<HashMap<String, i64>> {
-    match fs::read_to_string(path) {
-        Ok(contents) => {
-            let parsed: ReplayFile = serde_json::from_str(&contents)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-            Ok(parsed.entries)
-        }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(HashMap::new()),
-        Err(err) => Err(err),
-    }
-}
-
-fn persist_atomic(path: &Path, entries: &HashMap<String, i64>) -> io::Result<()> {
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        fs::create_dir_all(parent)?;
-    }
-    let payload = serde_json::to_vec(&ReplayFile {
-        entries: entries.clone(),
-    })
-    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    let tmp_name = format!(
-        ".{}.{}.tmp",
-        path.file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("replay"),
-        uuid::Uuid::new_v4()
-    );
-    let tmp_path = path.with_file_name(tmp_name);
-    let mut file = File::create(&tmp_path)?;
-    file.write_all(&payload)?;
-    file.sync_all()?;
-    drop(file);
-    #[cfg(windows)]
-    if path.exists() {
-        let _ = fs::remove_file(path);
-    }
-    fs::rename(&tmp_path, path)
+fn open_configured(path: &Path) -> Result<Connection, String> {
+    let conn =
+        Connection::open(path).map_err(|e| format!("failed to open replay store database: {e}"))?;
+    conn.execute_batch(
+        "PRAGMA busy_timeout = 5000;
+         PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = FULL;
+         CREATE TABLE IF NOT EXISTS webhook_replays (
+             profile TEXT NOT NULL,
+             route TEXT NOT NULL,
+             digest TEXT NOT NULL,
+             seen_at INTEGER NOT NULL,
+             PRIMARY KEY (profile, route, digest)
+         ) WITHOUT ROWID;
+         CREATE INDEX IF NOT EXISTS idx_webhook_replays_seen_at
+             ON webhook_replays (seen_at);",
+    )
+    .map_err(|e| format!("failed to initialise replay store schema: {e}"))?;
+    Ok(conn)
 }

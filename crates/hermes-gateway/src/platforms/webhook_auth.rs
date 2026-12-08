@@ -1,4 +1,4 @@
-//! Strict Webhook V2 and pinned-scheme authentication helpers.
+//! Strict Webhook V2, pinned-scheme authentication, and HTTP header/framing parser.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -37,7 +37,7 @@ pub enum WebhookSignatureScheme {
     Github,
     /// Linear (`Linear-Signature`).
     Linear,
-    /// GitLab (`X-Gitlab-Token`).
+    /// GitLab (`X-Gitlab-Token` — static shared token; replay digest covers raw body only).
     Gitlab,
     /// Svix / Standard Webhooks (`svix-id`, `svix-timestamp`, `svix-signature`).
     Svix,
@@ -63,19 +63,78 @@ pub struct ParsedHeaders {
 }
 
 impl ParsedHeaders {
-    /// Parses HTTP/1.1 header lines (skipping the request line), preserving duplicates.
-    pub fn parse(header_bytes: &[u8]) -> Self {
-        let header_text = String::from_utf8_lossy(header_bytes);
-        let mut inner: HashMap<String, Vec<String>> = HashMap::new();
-        for line in header_text.lines().skip(1) {
-            if let Some((name, value)) = line.split_once(':') {
-                inner
-                    .entry(name.trim().to_ascii_lowercase())
-                    .or_default()
-                    .push(value.trim().to_string());
-            }
+    /// Strictly parses an HTTP/1.x request head (request line + headers before `\r\n\r\n`).
+    /// Rejects non-UTF-8, bare `\r`/`\n`, obs-fold, invalid token names, whitespace before `:`,
+    /// control bytes in values, unsupported `Transfer-Encoding`, and malformed/duplicate `Content-Length`.
+    pub fn parse_strict(header_bytes: &[u8]) -> Result<(String, String, Self), &'static str> {
+        let text = std::str::from_utf8(header_bytes).map_err(|_| "non-utf8 request head")?;
+        let mut lines = text.split("\r\n");
+        let request_line = lines.next().ok_or("missing request line")?;
+        if request_line.contains('\r') || request_line.contains('\n') {
+            return Err("bare CR/LF in request line");
         }
-        Self { inner }
+        let mut parts = request_line.split(' ');
+        let method = parts.next().ok_or("missing method")?;
+        let target = parts.next().ok_or("missing target")?;
+        let version = parts.next().ok_or("missing HTTP version")?;
+        if parts.next().is_some()
+            || method.is_empty()
+            || !method.bytes().all(is_tchar)
+            || !target.starts_with('/')
+            || target.bytes().any(|b| b <= 0x20 || b == 0x7f)
+            || (version != "HTTP/1.1" && version != "HTTP/1.0")
+        {
+            return Err("malformed request line");
+        }
+
+        let mut inner: HashMap<String, Vec<String>> = HashMap::new();
+        for line in lines {
+            if line.is_empty() {
+                return Err("unexpected empty line in headers");
+            }
+            if line.contains('\r') || line.contains('\n') {
+                return Err("bare CR/LF in header line");
+            }
+            if line.starts_with(' ') || line.starts_with('\t') {
+                return Err("obs-fold header rejected");
+            }
+            let (name, raw_val) = line.split_once(':').ok_or("missing colon in header")?;
+            if name.is_empty() || !name.bytes().all(is_tchar) {
+                return Err("invalid header name");
+            }
+            let val = raw_val.trim_matches(|c| c == ' ' || c == '\t');
+            if val.bytes().any(|b| (b < 0x20 && b != b'\t') || b == 0x7f) {
+                return Err("control character in header value");
+            }
+            inner
+                .entry(name.to_ascii_lowercase())
+                .or_default()
+                .push(val.to_string());
+        }
+
+        let parsed = Self { inner };
+        if parsed.contains("transfer-encoding") {
+            return Err("transfer-encoding is not supported");
+        }
+        Ok((method.to_string(), target.to_string(), parsed))
+    }
+
+    /// Strictly parses `Content-Length`, rejecting duplicates and non-canonical digits.
+    pub fn strict_content_length(&self) -> Result<Option<usize>, &'static str> {
+        let Some(vals) = self.inner.get("content-length") else {
+            return Ok(None);
+        };
+        if vals.len() != 1 {
+            return Err("duplicate content-length header");
+        }
+        let raw = vals[0].as_str();
+        if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("invalid content-length value");
+        }
+        let len = raw
+            .parse::<usize>()
+            .map_err(|_| "content-length overflow")?;
+        Ok(Some(len))
     }
 
     /// Returns the sole value for `name` iff it appeared exactly once.
@@ -84,12 +143,13 @@ impl ParsedHeaders {
         (values.len() == 1).then_some(values[0].as_str())
     }
 
-    /// Returns the first value for non-security metadata headers.
-    pub fn first(&self, name: &str) -> Option<&str> {
-        self.inner
-            .get(name)
-            .and_then(|v| v.first())
-            .map(String::as_str)
+    /// Returns the sole value for `name`, returning `Err` if duplicated.
+    pub fn unique(&self, name: &str) -> Result<Option<&str>, &'static str> {
+        match self.inner.get(name) {
+            None => Ok(None),
+            Some(vals) if vals.len() == 1 => Ok(Some(vals[0].as_str())),
+            Some(_) => Err("duplicate header"),
+        }
     }
 
     pub fn contains(&self, name: &str) -> bool {
@@ -99,6 +159,27 @@ impl ParsedHeaders {
     pub fn values(&self, name: &str) -> Option<&[String]> {
         self.inner.get(name).map(Vec::as_slice)
     }
+}
+
+fn is_tchar(b: u8) -> bool {
+    b.is_ascii_alphanumeric()
+        || matches!(
+            b,
+            b'!' | b'#'
+                | b'$'
+                | b'%'
+                | b'&'
+                | b'\''
+                | b'*'
+                | b'+'
+                | b'-'
+                | b'.'
+                | b'^'
+                | b'_'
+                | b'`'
+                | b'|'
+                | b'~'
+        )
 }
 
 /// True for blank secrets, all-NUL/whitespace keys, blank decoded `whsec_` keys,
@@ -149,24 +230,25 @@ fn has_foreign_auth_headers(headers: &ParsedHeaders, allowed: &[&str]) -> bool {
         .any(|h| !allowed.contains(h) && headers.contains(h))
 }
 
-/// Verifies a request against the route's pinned signature scheme.
-/// Returns `Some(replay_digest_hex)` on valid authentication, or `None` on any failure.
+/// Verifies a request against the route's pinned signature scheme using a single
+/// caller-supplied `now_secs` reading (consistent with replay-store retention).
+/// Returns `Some(authenticated_replay_digest_hex)` on valid authentication, or `None`.
 pub fn verify_pinned_auth(
     scheme: WebhookSignatureScheme,
     headers: &ParsedHeaders,
     body: &[u8],
     secret: &str,
-    clock: &WebhookClock,
+    now_secs: i64,
 ) -> Option<String> {
     if is_rejected_secret(secret) || !content_encoding_allowed(headers) {
         return None;
     }
     match scheme {
-        WebhookSignatureScheme::Generic => verify_generic_v2(headers, body, secret, clock),
+        WebhookSignatureScheme::Generic => verify_generic_v2(headers, body, secret, now_secs),
         WebhookSignatureScheme::Github => verify_github(headers, body, secret),
         WebhookSignatureScheme::Linear => verify_linear(headers, body, secret),
         WebhookSignatureScheme::Gitlab => verify_gitlab(headers, body, secret),
-        WebhookSignatureScheme::Svix => verify_svix(headers, body, secret, clock),
+        WebhookSignatureScheme::Svix => verify_svix(headers, body, secret, now_secs),
     }
 }
 
@@ -174,7 +256,7 @@ fn verify_generic_v2(
     headers: &ParsedHeaders,
     body: &[u8],
     secret: &str,
-    clock: &WebhookClock,
+    now_secs: i64,
 ) -> Option<String> {
     const ALLOWED: &[&str] = &["x-webhook-signature-v2", "x-webhook-timestamp"];
     if has_foreign_auth_headers(headers, ALLOWED) {
@@ -183,8 +265,7 @@ fn verify_generic_v2(
     let timestamp = headers.single("x-webhook-timestamp")?;
     let signature = headers.single("x-webhook-signature-v2")?;
     let ts = parse_canonical_timestamp(timestamp)?;
-    let now = clock()?;
-    if !within_replay_window(ts, now) {
+    if !within_replay_window(ts, now_secs) {
         return None;
     }
     let expected = decode_strict_lower_hex_32(signature)?;
@@ -207,8 +288,8 @@ fn verify_github(headers: &ParsedHeaders, body: &[u8], secret: &str) -> Option<S
     let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).ok()?;
     mac.update(body);
     mac.verify_slice(&expected).ok()?;
-    let delivery = headers.single("x-github-delivery").unwrap_or("");
-    Some(sha256_parts(&[b"github:", delivery.as_bytes(), b":", body]))
+    // Replay identity uses only HMAC-authenticated raw body bytes (never unauthenticated delivery headers).
+    Some(sha256_parts(&[b"github:", body]))
 }
 
 fn verify_linear(headers: &ParsedHeaders, body: &[u8], secret: &str) -> Option<String> {
@@ -233,20 +314,16 @@ fn verify_gitlab(headers: &ParsedHeaders, body: &[u8], secret: &str) -> Option<S
     if !constant_time_eq(token.as_bytes(), secret.as_bytes()) {
         return None;
     }
-    let event_uuid = headers.single("x-gitlab-event-uuid").unwrap_or("");
-    Some(sha256_parts(&[
-        b"gitlab:",
-        event_uuid.as_bytes(),
-        b":",
-        body,
-    ]))
+    // GitLab's static shared-token scheme does not cryptographically bind payload or timestamp;
+    // replay identity covers the raw body bytes only within the 600s retention window.
+    Some(sha256_parts(&[b"gitlab:", body]))
 }
 
 fn verify_svix(
     headers: &ParsedHeaders,
     body: &[u8],
     secret: &str,
-    clock: &WebhookClock,
+    now_secs: i64,
 ) -> Option<String> {
     const ALLOWED: &[&str] = &["svix-id", "svix-timestamp", "svix-signature"];
     if has_foreign_auth_headers(headers, ALLOWED) {
@@ -256,8 +333,7 @@ fn verify_svix(
     let timestamp = headers.single("svix-timestamp")?;
     let signature = headers.single("svix-signature")?;
     let ts = parse_canonical_timestamp(timestamp)?;
-    let now = clock()?;
-    if !within_replay_window(ts, now) {
+    if !within_replay_window(ts, now_secs) {
         return None;
     }
     let key = if let Some(encoded) = secret.strip_prefix("whsec_") {
