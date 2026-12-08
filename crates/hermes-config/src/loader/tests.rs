@@ -1175,10 +1175,15 @@ fn remove_no_follow_windows_posix_delete() {
         .open(&path)
         .unwrap();
     remove_file_no_follow(&path, read).unwrap();
-    std::fs::write(&path, "recreated")
-        .expect("POSIX delete semantics allow immediate pathname recreation");
+    if std::fs::write(&path, "recreated").is_err() {
+        // Legacy volumes without POSIX delete keep the pathname delete-pending
+        // until the last open handle closes.
+        drop(held);
+        std::fs::write(&path, "recreated").unwrap();
+    } else {
+        drop(held);
+    }
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "recreated");
-    drop(held);
     std::fs::remove_file(&path).unwrap();
 
     // A read-only file opens with DELETE | FILE_READ_ATTRIBUTES but rejects
@@ -1326,6 +1331,8 @@ fn remove_no_follow_linux_renameat2_fallback() {
 #[cfg(unix)]
 #[test]
 fn remove_no_follow_unix_rename_and_race_recovery() {
+    use std::ffi::CStr;
+    use std::os::fd::RawFd;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("notes.txt");
     let names = || std::fs::read_dir(dir.path()).unwrap().count();
@@ -1334,13 +1341,13 @@ fn remove_no_follow_unix_rename_and_race_recovery() {
     std::fs::write(&path, "rename-fail").unwrap();
     let read = read_regular_file_no_follow(&path).unwrap();
     let ops = unix_remove::StageOps {
-        rename: |_, _, _, _| {
+        rename: |_: RawFd, _: &CStr, _: RawFd, _: &CStr| {
             Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
                 "simulated rename failure",
             ))
         },
-        remove: |_, _| Ok(()),
+        remove: |_: RawFd, _: &CStr| Ok(()),
     };
     let err = unix_remove::remove_file_no_follow_with(&path, read, ops)
         .unwrap_err()
@@ -1353,12 +1360,12 @@ fn remove_no_follow_unix_rename_and_race_recovery() {
     std::fs::write(&path, "raced").unwrap();
     let read = read_regular_file_no_follow(&path).unwrap();
     let ops = unix_remove::StageOps {
-        rename: |parent_fd, from, stage_fd, to| {
+        rename: |parent_fd: RawFd, from: &CStr, stage_fd: RawFd, to: &CStr| {
             std::fs::remove_file(&path)?;
             std::fs::create_dir(&path)?;
             unix_remove::real_renameat(parent_fd, from, stage_fd, to)
         },
-        remove: |_, _| Ok(()),
+        remove: |_: RawFd, _: &CStr| Ok(()),
     };
     let err = unix_remove::remove_file_no_follow_with(&path, read, ops)
         .unwrap_err()
@@ -1376,6 +1383,8 @@ fn remove_no_follow_unix_rename_and_race_recovery() {
 #[cfg(unix)]
 #[test]
 fn remove_no_follow_unix_unlink_failure_recovery() {
+    use std::ffi::CStr;
+    use std::os::fd::RawFd;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("notes.txt");
     let names = || std::fs::read_dir(dir.path()).unwrap().count();
@@ -1384,7 +1393,7 @@ fn remove_no_follow_unix_unlink_failure_recovery() {
     let read = read_regular_file_no_follow(&path).unwrap();
     let ops = unix_remove::StageOps {
         rename: unix_remove::real_renameat,
-        remove: |_, _| {
+        remove: |_: RawFd, _: &CStr| {
             Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,
                 "simulated remove failure",
@@ -1402,7 +1411,7 @@ fn remove_no_follow_unix_unlink_failure_recovery() {
     let read = read_regular_file_no_follow(&path).unwrap();
     let ops = unix_remove::StageOps {
         rename: unix_remove::real_renameat,
-        remove: |_, _| {
+        remove: |_: RawFd, _: &CStr| {
             std::fs::write(&path, "new-occupant").unwrap();
             Err(std::io::Error::new(
                 std::io::ErrorKind::PermissionDenied,

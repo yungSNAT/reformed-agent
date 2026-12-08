@@ -364,9 +364,12 @@ mod unix_remove {
         let base = libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
         #[cfg(target_os = "linux")]
         return libc::O_PATH | base;
-        #[cfg(target_os = "macos")]
-        return libc::O_EVTONLY | base;
-        #[cfg(any(target_os = "freebsd", target_os = "solaris", target_os = "illumos"))]
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "freebsd",
+            target_os = "solaris",
+            target_os = "illumos"
+        ))]
         return libc::O_SEARCH | base;
         #[cfg(not(any(
             target_os = "linux",
@@ -388,8 +391,8 @@ mod unix_remove {
         let flags = parent_open_flags();
         // SAFETY: `c_parent` is a valid C string.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let fd =
-            cvt_fd(unsafe { libc::open(c_parent.as_ptr(), flags) }).map_err(io_to_config_error)?;
+        let raw_fd = unsafe { libc::open(c_parent.as_ptr(), flags) };
+        let fd = cvt_fd(raw_fd).map_err(io_to_config_error)?;
         let mut st = zeroed_stat();
         // SAFETY: `fd` is open and `st` is a valid out pointer.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
@@ -440,9 +443,7 @@ mod unix_remove {
         };
         // SAFETY: `stage_fd` is open and `target` is a valid C string.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let unlinked =
-            linked == 0 && unsafe { libc::unlinkat(ctx.stage_fd, target.as_ptr(), 0) } == 0;
-        if unlinked {
+        if linked == 0 && unsafe { libc::unlinkat(ctx.stage_fd, target.as_ptr(), 0) } == 0 {
             return String::new();
         }
         let err = std::io::Error::last_os_error();
