@@ -78,9 +78,9 @@ static PREFIX_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
 
 /// Redact a debug report for saving, printing or upload. When unsure, it redacts.
 pub(crate) fn redact_debug_report(report: &str) -> String {
-    // Shield percent-encoded secret URL parameter keys (`%25...74icket`,
-    // `%25...3Fticket`) while the shared redactor runs so phone/CC patterns
-    // cannot mangle them before `redact_url_params` masks their values.
+    // Shield percent-encoded secret URL parameter headers (`%25...74icket=`,
+    // `%74icket%3D`, `%25...3Fticket=`) while the shared redactor runs so
+    // phone/CC/email patterns cannot mangle them before `redact_url_params`.
     let (shielded, tag, originals) = shield_encoded_secret_param_names(report);
     // systemd template units (`hermes-gateway@user.service`) are masked as
     // addresses too: putting them back let keys shaped like one through.
@@ -90,6 +90,9 @@ pub(crate) fn redact_debug_report(report: &str) -> String {
         .replace_all(&text, "//***:***@")
         .into_owned();
     text = redact_url_params(&text);
+    if !originals.is_empty() {
+        text = hermes_intelligence::redact_sensitive_text(&text);
+    }
     for re in PREFIX_PATTERNS.iter() {
         text = apply_prefix_pattern(&text, re);
     }
@@ -223,7 +226,6 @@ fn eq_mask_unit(raw_eq: &str) -> String {
 
 struct ParamMatch {
     span_start: usize,
-    eq_start: usize,
     val_start: usize,
     val_end: usize,
     star: String,
@@ -263,7 +265,6 @@ fn collect_sep_spans(
                 .map_or(slice.len(), |&k| decoded[k].start);
             spans.push(ParamMatch {
                 span_start: sep.start,
-                eq_start: item.start,
                 val_start: item.end,
                 val_end,
                 star: eq_mask_unit(&slice[item.start..item.end]),
@@ -295,14 +296,21 @@ fn decode_alpha_index(s: &str) -> usize {
 }
 
 fn unique_shield_tag(text: &str) -> String {
-    let mut n = 0usize;
-    loop {
-        let candidate = format!("~zzzurlkey{}q", alpha_index(n));
-        if !text.contains(&candidate) {
-            return candidate;
+    const BASE: &str = "~zzzurlkey";
+    let mut occupied = std::collections::HashSet::new();
+    let mut pos = 0;
+    while let Some(rel) = text[pos..].find(BASE) {
+        let idx_start = pos + rel + BASE.len();
+        if let Some(len) = text[idx_start..].find('q') {
+            let digits = &text[idx_start..idx_start + len];
+            if !digits.is_empty() && digits.bytes().all(|b| (b'a'..=b'p').contains(&b)) {
+                occupied.insert(decode_alpha_index(digits));
+            }
         }
-        n += 1;
+        pos = idx_start;
     }
+    let chosen = (0usize..).find(|n| !occupied.contains(n)).unwrap();
+    format!("{BASE}{}q", alpha_index(chosen))
 }
 
 fn shield_url_slice(slice: &str, tag: &str, out: &mut String, originals: &mut Vec<String>) {
@@ -315,8 +323,8 @@ fn shield_url_slice(slice: &str, tag: &str, out: &mut String, originals: &mut Ve
     let mut key_spans: Vec<(usize, usize)> = (0..seps.len())
         .flat_map(|si| collect_sep_spans(&decoded, &seps, slice, si))
         .filter_map(|m| {
-            let rel = slice[m.span_start..m.eq_start].find('%')?;
-            Some((m.span_start + rel, m.eq_start))
+            let rel = slice[m.span_start..m.val_start].find('%')?;
+            Some((m.span_start + rel, m.val_start))
         })
         .collect();
     key_spans.sort_unstable();
@@ -481,6 +489,9 @@ fn redact_free_bearer(text: &str) -> String {
     out
 }
 
+#[cfg(test)]
+#[path = "debug_redaction/edge_tests.rs"]
+mod edge_tests;
 #[cfg(test)]
 #[path = "debug_redaction/tests.rs"]
 mod tests;
