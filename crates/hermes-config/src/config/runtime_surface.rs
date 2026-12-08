@@ -409,7 +409,7 @@ pub struct ToolsSettings {
     #[serde(default)]
     pub per_tool: HashMap<String, serde_json::Value>,
     /// Opt-in hashline addressing for `read_file` and `patch` (`false` by default).
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hashline_edit: bool,
 }
 
