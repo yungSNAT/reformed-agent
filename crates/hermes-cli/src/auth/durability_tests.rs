@@ -446,13 +446,17 @@ async fn clear_provider_auth_state_waits_for_the_lock_and_keeps_the_holders_save
 
 fn with_file_link(target: &Path, link: &Path, body: impl FnOnce()) {
     #[cfg(unix)]
-    let linked = std::os::unix::fs::symlink(target, link).map(|()| true);
-    #[cfg(windows)]
-    let linked = std::os::windows::fs::symlink_file(target, link)
-        .map(|()| true)
-        .or_else(|e| (e.raw_os_error() == Some(1314)).then_some(false).ok_or(e));
-    if linked.expect("make file symlink") {
+    {
+        std::os::unix::fs::symlink(target, link).expect("make file symlink");
         body();
+    }
+    #[cfg(windows)]
+    {
+        let made = std::os::windows::fs::symlink_file(target, link);
+        assert!(made.is_ok() || made.as_ref().is_err_and(|e| e.raw_os_error() == Some(1314)));
+        if made.is_ok() {
+            body();
+        }
     }
 }
 
@@ -710,6 +714,13 @@ async fn aborting_nous_refresh_during_save_keeps_refresh_lock_until_save_finishe
     tokio::time::sleep(Duration::from_millis(120)).await;
     refresh.abort();
     let _ = refresh.await;
+
+    let probe = open_auth_store_lock_file(&path, ".nous-refresh.lock").unwrap();
+    assert!(matches!(
+        probe.try_lock(),
+        Err(std::fs::TryLockError::WouldBlock)
+    ));
+    drop(probe);
 
     let clear = tokio::spawn(clear_provider_auth_state_async("nous"));
     tokio::time::sleep(Duration::from_millis(100)).await;

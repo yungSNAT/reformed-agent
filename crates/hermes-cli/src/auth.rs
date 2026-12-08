@@ -126,18 +126,16 @@ fn open_auth_store_lock_file(path: &Path, suffix: &str) -> Result<std::fs::File,
 /// Released when the returned file drops.
 fn lock_auth_store_file(path: &Path, suffix: &str) -> Result<std::fs::File, AgentError> {
     let file = open_auth_store_lock_file(path, suffix)?;
-    file.lock()
-        .map(|()| file)
-        .map_err(|e| auth_store_lock_err(path, e))
+    file.lock().map_err(|e| auth_store_lock_err(path, e))?;
+    Ok(file)
 }
 
 /// Acquires `.nous-refresh.lock` without holding a blocking-pool thread while waiting.
 async fn acquire_nous_refresh_lock_async(path: &Path) -> Result<std::fs::File, AgentError> {
     let file = open_auth_store_lock_file(path, ".nous-refresh.lock")?;
     while let Err(err) = file.try_lock() {
-        matches!(err, std::fs::TryLockError::WouldBlock)
-            .then_some(())
-            .ok_or_else(|| auth_store_lock_err(path, err))?;
+        let wait = matches!(err, std::fs::TryLockError::WouldBlock).then_some(());
+        wait.ok_or_else(|| auth_store_lock_err(path, err))?;
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     Ok(file)
@@ -253,6 +251,20 @@ pub fn clear_provider_auth_state(provider: &str) -> Result<bool, AgentError> {
     clear_provider_auth_state_at(&path, &provider)
 }
 
+async fn run_blocking_with_refresh_lock<T, L, F>(lock: L, work: F) -> Result<T, AgentError>
+where
+    T: Send + 'static,
+    L: Send + 'static,
+    F: FnOnce() -> Result<T, AgentError> + Send + 'static,
+{
+    let joined = tokio::task::spawn_blocking(move || {
+        let _hold = lock;
+        work()
+    })
+    .await;
+    joined.map_err(|e| AgentError::Io(e.to_string()))?
+}
+
 pub async fn clear_provider_auth_state_async(provider: &str) -> Result<bool, AgentError> {
     let path = auth_json_path();
     let provider = provider.trim().to_ascii_lowercase();
@@ -264,12 +276,10 @@ pub async fn clear_provider_auth_state_async(provider: &str) -> Result<bool, Age
     } else {
         None
     };
-    tokio::task::spawn_blocking(move || {
-        let _hold = refresh_lock;
+    run_blocking_with_refresh_lock(refresh_lock, move || {
         clear_provider_auth_state_at(&path, &provider)
     })
     .await
-    .map_err(|e| AgentError::Io(e.to_string()))?
 }
 
 async fn save_nous_auth_state_while_refreshing(
@@ -279,12 +289,10 @@ async fn save_nous_auth_state_while_refreshing(
 ) -> Result<PathBuf, AgentError> {
     let value = serde_json::to_value(state)
         .map_err(|e| AgentError::Config(format!("encode state: {}", e)))?;
-    tokio::task::spawn_blocking(move || {
-        let _hold = refresh_lock;
+    run_blocking_with_refresh_lock(refresh_lock, move || {
         save_provider_auth_state_at(&path, "nous", value)
     })
     .await
-    .map_err(|e| AgentError::Io(e.to_string()))?
 }
 
 pub async fn save_nous_auth_state_async(state: &NousAuthState) -> Result<PathBuf, AgentError> {
