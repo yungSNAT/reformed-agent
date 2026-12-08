@@ -217,6 +217,9 @@ fn extract_error_message(body: &str) -> Option<String> {
 }
 
 fn try_open_url(url: &str) -> Result<(), AgentError> {
+    if crate::browser_open_disabled() {
+        return Ok(());
+    }
     #[cfg(target_os = "macos")]
     let mut cmd = std::process::Command::new("open");
     #[cfg(target_os = "linux")]
@@ -363,7 +366,7 @@ pub async fn login_nous_device_code(
     println!("  1. Open: {}", verification_uri);
     println!("  2. If prompted, enter code: {}", user_code);
     println!("  3. Click Connect/Refresh in Nous Portal before the code expires.");
-    if options.open_browser {
+    if options.open_browser && !crate::browser_open_disabled() {
         match try_open_url(&verification_uri) {
             Ok(_) => println!("  (Opened browser for verification)"),
             Err(err) => println!("  Could not open browser automatically: {}", err),

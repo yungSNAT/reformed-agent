@@ -61,3 +61,61 @@ pub use cli::{Cli, CliCommand};
 pub use commands::CommandResult;
 pub use theme::Theme;
 pub use tui::{Event, InputMode, ToolOutputSection, Tui};
+
+/// Returns `true` when `HERMES_NO_BROWSER` is set to `1`, `true` or `yes`
+/// (case-insensitive, trimmed), suppressing automatic browser spawning.
+pub fn browser_open_disabled() -> bool {
+    std::env::var("HERMES_NO_BROWSER").is_ok_and(|raw| {
+        matches!(
+            raw.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes"
+        )
+    })
+}
+
+#[cfg(test)]
+mod browser_guard_tests {
+    use super::browser_open_disabled;
+
+    struct RestoreNoBrowser(Option<std::ffi::OsString>);
+
+    impl RestoreNoBrowser {
+        fn new() -> Self {
+            Self(std::env::var_os("HERMES_NO_BROWSER"))
+        }
+    }
+
+    impl Drop for RestoreNoBrowser {
+        fn drop(&mut self) {
+            match self.0.take() {
+                Some(v) => std::env::set_var("HERMES_NO_BROWSER", v),
+                None => std::env::remove_var("HERMES_NO_BROWSER"),
+            }
+        }
+    }
+
+    #[test]
+    fn browser_open_disabled_respects_hermes_no_browser_env() {
+        let _guard = crate::test_env_lock::lock();
+        let _restore = RestoreNoBrowser::new();
+
+        std::env::remove_var("HERMES_NO_BROWSER");
+        assert!(!browser_open_disabled());
+
+        for falsy in ["", "   ", "0", "false", "no", "off", "2"] {
+            std::env::set_var("HERMES_NO_BROWSER", falsy);
+            assert!(
+                !browser_open_disabled(),
+                "expected {falsy:?} to leave browser opening enabled"
+            );
+        }
+
+        for truthy in ["1", " 1 ", "true", "TRUE", " True ", "yes", "YES", " Yes "] {
+            std::env::set_var("HERMES_NO_BROWSER", truthy);
+            assert!(
+                browser_open_disabled(),
+                "expected {truthy:?} to disable browser opening"
+            );
+        }
+    }
+}

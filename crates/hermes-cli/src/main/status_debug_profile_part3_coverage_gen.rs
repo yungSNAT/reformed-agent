@@ -200,6 +200,10 @@ mod local_operator_commands {
                     try_open_url(url),
                     Err(AgentError::Io(message)) if message.contains("open browser command exited") && message.contains("37")
                 ));
+
+                std::env::set_var("HERMES_NO_BROWSER", "1");
+                try_open_url(url).unwrap();
+                std::env::remove_var("HERMES_NO_BROWSER");
             },
         );
     }

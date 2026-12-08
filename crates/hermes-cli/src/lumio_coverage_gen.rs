@@ -533,3 +533,15 @@ async fn interactive_setup_persists_only_a_successful_exchange() {
         );
     }
 }
+
+#[test]
+fn open_url_short_circuits_when_hermes_no_browser_set() {
+    let _guard = crate::test_env_lock::lock();
+    let prev = env::var_os("HERMES_NO_BROWSER");
+    env::set_var("HERMES_NO_BROWSER", "yes");
+    open_url("https://example.test");
+    match prev {
+        Some(v) => env::set_var("HERMES_NO_BROWSER", v),
+        None => env::remove_var("HERMES_NO_BROWSER"),
+    }
+}

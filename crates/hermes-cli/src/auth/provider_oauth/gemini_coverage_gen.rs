@@ -260,5 +260,17 @@ fn callback_timeout_returns_no_code() {
     );
 }
 
+#[test]
+fn maybe_open_browser_short_circuits_when_hermes_no_browser_set() {
+    let _guard = crate::test_env_lock::lock();
+    let prev = std::env::var_os("HERMES_NO_BROWSER");
+    std::env::set_var("HERMES_NO_BROWSER", "1");
+    maybe_open_browser("https://example.test", true);
+    match prev {
+        Some(v) => std::env::set_var("HERMES_NO_BROWSER", v),
+        None => std::env::remove_var("HERMES_NO_BROWSER"),
+    }
+}
+
 include!("gemini_part2_coverage_gen.rs");
 include!("gemini_part3_coverage_gen.rs");

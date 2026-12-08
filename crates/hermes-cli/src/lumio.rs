@@ -524,6 +524,9 @@ fn write_http_response(
 
 /// Open a URL in the default browser.
 fn open_url(url: &str) {
+    if crate::browser_open_disabled() {
+        return;
+    }
     #[cfg(target_os = "macos")]
     {
         let _ = std::process::Command::new("open").arg(url).spawn();

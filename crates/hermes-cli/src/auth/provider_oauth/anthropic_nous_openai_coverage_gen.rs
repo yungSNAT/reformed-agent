@@ -205,3 +205,16 @@ async fn nous_device_poll_stops_on_terminal_replies() {
         server.verify().await;
     }
 }
+
+#[test]
+fn try_open_url_short_circuits_when_hermes_no_browser_set() {
+    let _guard = crate::test_env_lock::lock();
+    let prev = std::env::var_os("HERMES_NO_BROWSER");
+    std::env::set_var("HERMES_NO_BROWSER", "true");
+    let res = try_open_url("https://example.test");
+    match prev {
+        Some(v) => std::env::set_var("HERMES_NO_BROWSER", v),
+        None => std::env::remove_var("HERMES_NO_BROWSER"),
+    }
+    assert!(res.is_ok());
+}

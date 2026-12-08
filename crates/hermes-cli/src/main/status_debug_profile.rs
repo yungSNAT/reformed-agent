@@ -135,6 +135,9 @@ fn run_status(cli: Cli) -> Result<(), AgentError> {
 
 /// Handle `reformed logs`.
 fn try_open_url(url: &str) -> Result<(), AgentError> {
+    if hermes_cli::browser_open_disabled() {
+        return Ok(());
+    }
     #[cfg(target_os = "macos")]
     let mut cmd = std::process::Command::new("open");
     #[cfg(target_os = "linux")]
