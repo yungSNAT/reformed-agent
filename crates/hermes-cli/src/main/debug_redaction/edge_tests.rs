@@ -165,12 +165,12 @@ fn redacts_escaped_quotes_extra_keywords_cookies_and_free_bearer_edges() {
         (
             "https://host.invalid/?4111111111111111%5Ftoken=canaryCardVal",
             ["4111111111111111", "canaryCardVal"],
-            "https://host.invalid/?[REDACTED_CC]%5Ftoken=***",
+            "https://host.invalid/?[REDACTED_CC]%5Ftoken=[REDACTED]",
         ),
         (
             "https://host.invalid/?%74icket-4111111111111111-token=canaryCardSuffix",
             ["4111111111111111", "canaryCardSuffix"],
-            "https://host.invalid/?%74icket-[REDACTED_CC]-token=***",
+            "https://host.invalid/?%74icket-[REDACTED_CC]-token=[REDACTED]",
         ),
     ] {
         assert_eq!(redacted_without(url, &secrets), expected);

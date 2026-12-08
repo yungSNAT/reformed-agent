@@ -90,9 +90,6 @@ pub(crate) fn redact_debug_report(report: &str) -> String {
         .replace_all(&text, "//***:***@")
         .into_owned();
     text = redact_url_params(&text);
-    if !originals.is_empty() {
-        text = hermes_intelligence::redact_sensitive_text(&text);
-    }
     for re in PREFIX_PATTERNS.iter() {
         text = apply_prefix_pattern(&text, re);
     }
@@ -297,20 +294,47 @@ fn decode_alpha_index(s: &str) -> usize {
 
 fn unique_shield_tag(text: &str) -> String {
     const BASE: &str = "~zzzurlkey";
+    let bytes = text.as_bytes();
     let mut occupied = std::collections::HashSet::new();
     let mut pos = 0;
     while let Some(rel) = text[pos..].find(BASE) {
         let idx_start = pos + rel + BASE.len();
-        if let Some(len) = text[idx_start..].find('q') {
-            let digits = &text[idx_start..idx_start + len];
-            if !digits.is_empty() && digits.bytes().all(|b| (b'a'..=b'p').contains(&b)) {
-                occupied.insert(decode_alpha_index(digits));
-            }
+        let mut end = idx_start;
+        while end < bytes.len() && (b'a'..=b'p').contains(&bytes[end]) {
+            end += 1;
         }
-        pos = idx_start;
+        if end > idx_start && bytes.get(end) == Some(&b'q') {
+            occupied.insert(decode_alpha_index(&text[idx_start..end]));
+        }
+        pos = end;
     }
     let chosen = (0usize..).find(|n| !occupied.contains(n)).unwrap();
     format!("{BASE}{}q", alpha_index(chosen))
+}
+
+/// Scrubs PII in literal non-percent segments of a shielded key whilst leaving
+/// contiguous percent-encoded hex runs (`%2525...`, `%3525...74`) untouched.
+fn scrub_shielded_key(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(raw.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_hexdigit() {
+                i += 1;
+            }
+            out.push_str(&raw[start..i]);
+        } else {
+            let start = i;
+            while i < bytes.len() && bytes[i] != b'%' {
+                i += 1;
+            }
+            out.push_str(&hermes_intelligence::redact_sensitive_text(&raw[start..i]));
+        }
+    }
+    out
 }
 
 fn shield_url_slice(slice: &str, tag: &str, out: &mut String, originals: &mut Vec<String>) {
@@ -337,7 +361,7 @@ fn shield_url_slice(slice: &str, tag: &str, out: &mut String, originals: &mut Ve
         out.push_str(tag);
         out.push_str(&alpha_index(originals.len()));
         out.push('~');
-        originals.push(slice[start..end].to_string());
+        originals.push(scrub_shielded_key(&slice[start..end]));
         copied = end;
     }
     out.push_str(&slice[copied..]);
