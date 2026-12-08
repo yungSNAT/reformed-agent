@@ -54,7 +54,9 @@ jobs:
             exit 0
           fi
 
-          if ! git rev-parse --verify --quiet HEAD^2 >/dev/null || ! changed=$(git -c core.quotepath=false diff --name-only HEAD^1 HEAD); then
+          tmp=$(mktemp)
+          trap 'rm -f "$tmp"' EXIT
+          if ! git rev-parse --verify --quiet HEAD^2 >/dev/null || ! git diff --name-only --no-renames -z HEAD^1 HEAD > "$tmp"; then
             emit_all_true
             exit 0
           fi
@@ -64,7 +66,7 @@ jobs:
           desktop_gateway=false
           desktop=false
 
-          while IFS= read -r f; do
+          while IFS= read -r -d '' f; do
             [ -n "$f" ] || continue
             case "$f" in
               *.rs|Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|rust-toolchain*|.cargo/*|third_party/*|.github/workflows/ci.yml|crates/*|tests/*|scripts/*)
@@ -72,7 +74,7 @@ jobs:
                 ;;
             esac
             case "$f" in
-              Cargo.toml|Cargo.lock|rust-toolchain*|.cargo/*|third_party/*|build.rs|*/build.rs|.github/workflows/ci.yml|crates/hermes-cli/Cargo.toml)
+              Cargo.toml|*/Cargo.toml|Cargo.lock|*/Cargo.lock|rust-toolchain*|.cargo/*|third_party/*|build.rs|*/build.rs|.github/workflows/ci.yml)
                 release_sensitive=true
                 ;;
             esac
@@ -92,7 +94,7 @@ jobs:
                 desktop=true
                 ;;
             esac
-          done <<< "$changed"
+          done < "$tmp"
 
           {
             echo "rust=$rust"
@@ -408,8 +410,11 @@ jobs:
   macos-build:
     needs: [changes]
     # Hosted macOS runners are scarce: drafts and non-Rust PRs skip them;
-    # ready Rust PRs, pushes and manual runs do not.
-    if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && needs.changes.outputs.rust == 'true')
+    # ready Rust PRs, pushes, manual runs and classifier failures do not.
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'pull_request' ||
+       (!github.event.pull_request.draft && (needs.changes.result != 'success' || needs.changes.outputs.rust == 'true')))
     strategy:
       matrix:
         include:
@@ -437,7 +442,7 @@ jobs:
       - name: Build hermes
         if: matrix.target == 'aarch64-apple-darwin'
         env:
-          BUILD_RELEASE: ${{ github.event_name != 'pull_request' || needs.changes.outputs.release_sensitive == 'true' }}
+          BUILD_RELEASE: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.release_sensitive == 'true' }}
         run: |
           if [ "$BUILD_RELEASE" = "true" ]; then
             cargo build --locked --release --target ${{ matrix.target }} -p hermes-cli
@@ -463,9 +468,8 @@ jobs:
   # write guard's /private/var/folders allowance; the macOS jobs above only
   # build.
   macos-test:
-    needs: [changes]
-    # Drafts and non-Rust PRs skip this job, as they skip macos-build.
-    if: github.event_name != 'pull_request' || (!github.event.pull_request.draft && needs.changes.outputs.rust == 'true')
+    # Drafts skip this job, as they skip macos-build.
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: macos-latest
     timeout-minutes: 30
     env:
@@ -539,11 +543,12 @@ jobs:
 
   desktop-gateway:
     needs: [changes]
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
         # Drafts and PRs outside the desktop-gateway dependency graph leave out the macOS leg.
-        runner: ${{ fromJSON((github.event_name != 'pull_request' || (!github.event.pull_request.draft && needs.changes.outputs.desktop_gateway == 'true')) && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
+        runner: ${{ fromJSON((github.event_name != 'pull_request' || (!github.event.pull_request.draft && (needs.changes.result != 'success' || needs.changes.outputs.desktop_gateway == 'true'))) && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
@@ -581,11 +586,12 @@ jobs:
 
   desktop:
     needs: [changes]
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
         # Drafts and PRs outside the desktop dependency graph leave out the macOS leg.
-        runner: ${{ fromJSON((github.event_name != 'pull_request' || (!github.event.pull_request.draft && needs.changes.outputs.desktop == 'true')) && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
+        runner: ${{ fromJSON((github.event_name != 'pull_request' || (!github.event.pull_request.draft && (needs.changes.result != 'success' || needs.changes.outputs.desktop == 'true'))) && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     env:
