@@ -146,6 +146,9 @@ async fn generic_login_without_any_key_reports_the_missing_key() {
     }
     let home = isolated_home();
     let message = config_msg(auth(&home, "login", "openrouter").await);
-    assert_eq!(message, "Missing API key for provider 'openrouter'");
+    assert_eq!(
+        message,
+        "Configuration error: Missing API key for provider 'openrouter'"
+    );
     assert!(vault_credential(&home, "openrouter").await.is_none());
 }
