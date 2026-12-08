@@ -343,6 +343,7 @@ fn hardening_env_split_gnu_escapes_quotes_and_vars() {
         "env -S 'echo' *.log",
         "env -S 'echo \"a\\_b\\t\\n\\r\\f\\v\"'",
         "env -S 'echo \"\\\"\\\\\\$\"'",
+        "env -S 'printf %s \"a\\#b\"'",
         "env -S \"echo ''\"",
     ]);
     let lines = |cmd: &str| pipe_shell::command_lines::command_lines(cmd).unwrap().lines;

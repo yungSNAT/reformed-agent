@@ -290,7 +290,8 @@ mod shell_differential {
                 for ((i=0; i<1; i++)) do reboot; done\x1e\
                 if :; then for ((i=0; i<1; i++)) do reboot; done; fi\x1e\
                 ((re{boot,}) )\x1e\
-                sh -c X={';reboot',a}",
+                sh -c X={';reboot',a}\x1e\
+                eval \"--\" reboot",
         ),
         (
             "zsh",
@@ -302,7 +303,8 @@ mod shell_differential {
                 re$'\\UFFFFFFFF'boot\x1e\
                 coproc NAME { reboot; }; wait\x1e\
                 ((re{boot,}) )\x1e\
-                sh -c X={';reboot',a}",
+                sh -c X={';reboot',a}\x1e\
+                eval \"--\" reboot",
         ),
     ];
 
@@ -340,6 +342,9 @@ mod shell_differential {
         "PATH",
         "env - ",
         "env -i",
+        "'-i",
+        "\"-i",
+        "-i ",
         "--ignore-environment",
         "command -p",
         "-l",
