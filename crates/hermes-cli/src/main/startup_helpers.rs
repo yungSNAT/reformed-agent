@@ -100,6 +100,17 @@ async fn run_fresh_openai_oneshot_login(cli: &Cli, provider: &str) -> Result<(),
             )));
         }
     };
+    save_fresh_openai_login(&manager, &provider, label, state, &auth_path).await
+}
+
+/// Saves a fresh OpenAI device-code login as the provider's credential.
+async fn save_fresh_openai_login(
+    manager: &AuthManager,
+    provider: &str,
+    label: &str,
+    state: hermes_cli::auth::CodexAuthState,
+    auth_path: &Path,
+) -> Result<(), AgentError> {
     let expires_at = state
         .tokens
         .expires_in
@@ -107,7 +118,7 @@ async fn run_fresh_openai_oneshot_login(cli: &Cli, provider: &str) -> Result<(),
         .map(hermes_core::time::now_plus_secs);
     manager
         .save_credential(OAuthCredential {
-            provider: provider.clone(),
+            provider: provider.to_string(),
             access_token: state.tokens.access_token,
             refresh_token: state.tokens.refresh_token,
             token_type: "bearer".to_string(),
@@ -255,3 +266,7 @@ fn oneshot_auto_verify_oauth_provider(
 #[cfg(test)]
 #[path = "startup_helpers_coverage_gen.rs"]
 mod coverage_gen_main_startup_helpers;
+
+#[cfg(test)]
+#[path = "startup_helpers_w6r3_tests.rs"]
+mod startup_helpers_w6r3_tests;

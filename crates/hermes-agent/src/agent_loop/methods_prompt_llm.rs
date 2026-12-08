@@ -1368,3 +1368,7 @@ mod route_fallback_errors {
 
     include!("tests/route_fallback_errors.rs");
 }
+
+#[cfg(test)]
+#[path = "methods_prompt_llm_w6r3_tests.rs"]
+mod methods_prompt_llm_w6r3_tests;

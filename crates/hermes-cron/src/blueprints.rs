@@ -667,23 +667,19 @@ mod tests {
         assert_eq!(spec.deliver, "origin");
     }
 
-    fn filled(action: BlueprintCommandAction) -> BlueprintJobSpec {
-        let BlueprintCommandAction::Filled(spec) = action else {
-            panic!("expected filled spec");
-        };
-        spec
-    }
-
     #[test]
     fn custom_reminder_quoted_text_and_weekdays_fill() {
         let action = resolve_blueprint_command(
             "custom-reminder what=\"drink water\" time=10:15 recurrence=weekdays deliver=local",
         )
         .unwrap();
-        let spec = filled(action);
-        assert_eq!(spec.schedule, "15 10 * * 1-5");
-        assert_eq!(spec.prompt, "Remind the user: drink water");
-        assert_eq!(spec.deliver, "local");
+        assert!(matches!(
+            action,
+            BlueprintCommandAction::Filled(spec)
+                if spec.schedule == "15 10 * * 1-5"
+                    && spec.prompt == "Remind the user: drink water"
+                    && spec.deliver == "local"
+        ));
     }
 
     #[test]
@@ -759,8 +755,10 @@ mod tests {
         let action =
             resolve_blueprint_command("hydration-move interval_hours=2 start_hour=9 end_hour=17")
                 .unwrap();
-        let spec = filled(action);
-        assert_eq!(spec.schedule, "0 9-17/2 * * 1-5");
+        assert!(matches!(
+            action,
+            BlueprintCommandAction::Filled(spec) if spec.schedule == "0 9-17/2 * * 1-5"
+        ));
     }
 
     #[test]
@@ -783,10 +781,13 @@ mod tests {
             ("saturday", "45 7 * * 6"),
         ] {
             let command = format!("'Weekly review' day={day} time=07:45");
-            let spec = filled(resolve_blueprint_command(&command).unwrap());
-            assert_eq!(spec.key, "weekly-review");
-            assert_eq!(spec.schedule, schedule);
-            assert_eq!(spec.deliver, "origin");
+            assert!(matches!(
+                resolve_blueprint_command(&command).unwrap(),
+                BlueprintCommandAction::Filled(spec)
+                    if spec.key == "weekly-review"
+                        && spec.schedule == schedule
+                        && spec.deliver == "origin"
+            ));
         }
         assert_eq!(match_blueprint("  REVIEW  ").unwrap().key, "weekly-review");
         assert!(match_blueprint("--").is_none());

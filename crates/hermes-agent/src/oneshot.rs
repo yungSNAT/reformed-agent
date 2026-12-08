@@ -256,6 +256,20 @@ mod tests {
     }
 
     #[test]
+    fn truncate_template_text_cuts_on_a_char_boundary_and_marks_the_cut() {
+        assert_eq!(truncate_template_text("abc", 3), "abc");
+        assert_eq!(truncate_template_text("ab  cdef", 4), "ab\n...(truncated)");
+        assert_eq!(
+            truncate_template_text("ab\u{20ac}cd", 3),
+            "ab\n...(truncated)"
+        );
+        assert_eq!(
+            truncate_template_text("ab\u{20ac}cd", 5),
+            "ab\u{20ac}\n...(truncated)"
+        );
+    }
+
+    #[test]
     fn strip_wrapping_code_fence_removes_single_outer_fence() {
         assert_eq!(strip_wrapping_code_fence("```text\nhello\n```"), "hello");
         assert_eq!(strip_wrapping_code_fence("plain text"), "plain text");

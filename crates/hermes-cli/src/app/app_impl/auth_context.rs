@@ -351,3 +351,7 @@ impl App {
 #[cfg(test)]
 #[path = "auth_context_coverage_gen.rs"]
 mod coverage_gen_app_app_impl_auth_context;
+
+#[cfg(all(test, unix))]
+#[path = "auth_context_w6r2_tests.rs"]
+mod auth_context_w6r2_tests;

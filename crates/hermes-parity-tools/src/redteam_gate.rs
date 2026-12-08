@@ -212,3 +212,7 @@ pub fn run(args: RedteamGateArgs) -> Result<i32, String> {
 
     Ok(i32::from(!blocking_failures.is_empty()))
 }
+
+#[cfg(test)]
+#[path = "redteam_gate_w6r4_tests.rs"]
+mod w6r4_tests;

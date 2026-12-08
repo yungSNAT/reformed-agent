@@ -80,6 +80,10 @@ pub mod test_lock {
     }
 }
 
+#[cfg(test)]
+#[path = "test_lock_w6r4_tests.rs"]
+mod test_lock_w6r4_tests;
+
 pub use auth::{peek_nous_access_token, read_nous_access_token, NousProviderState, TokenReader};
 pub use config::{
     build_vendor_gateway_url, get_tool_gateway_scheme, GatewayBuilder, GatewaySchemeError,

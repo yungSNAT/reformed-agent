@@ -1037,3 +1037,8 @@ async fn probe_discord_rest_liveness(
         "Discord liveness REST status {status}: {text}"
     )))
 }
+
+#[cfg(test)]
+mod w6r4_tests {
+    include!("adapter_io_w6r4_tests.rs");
+}

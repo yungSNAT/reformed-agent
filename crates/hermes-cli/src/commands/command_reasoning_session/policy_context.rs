@@ -755,3 +755,7 @@ include!("skills_memory_cron.rs");
 #[cfg(test)]
 #[path = "policy_context_coverage_gen.rs"]
 mod coverage_gen_commands_command_reasoning_session_policy_context;
+
+#[cfg(all(test, unix))]
+#[path = "policy_context_w6r3_tests.rs"]
+mod policy_context_w6r3_tests;

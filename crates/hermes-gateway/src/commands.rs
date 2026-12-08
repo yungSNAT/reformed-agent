@@ -1145,30 +1145,20 @@ mod tests {
 
     #[test]
     fn test_case_insensitive() {
-        assert_matches!(
-            handle_command("/NEW"),
-            GatewayCommandResult::ResetSession(_)
-        );
+        let upper_new = handle_command("/NEW");
+        assert_matches!(upper_new, GatewayCommandResult::ResetSession(_));
     }
 
     #[test]
     fn test_alias_commands() {
-        assert_matches!(
-            handle_command("/clear"),
-            GatewayCommandResult::ResetSession(_)
-        );
-        assert_matches!(
-            handle_command("/cancel"),
-            GatewayCommandResult::StopAgent(_)
-        );
-        assert_matches!(
-            handle_command("/reload-mcp"),
-            GatewayCommandResult::ReloadMcp
-        );
-        assert_matches!(
-            handle_command("/stop@HermesBot"),
-            GatewayCommandResult::StopAgent(_)
-        );
+        let clear = handle_command("/clear");
+        assert_matches!(clear, GatewayCommandResult::ResetSession(_));
+        let cancel = handle_command("/cancel");
+        assert_matches!(cancel, GatewayCommandResult::StopAgent(_));
+        let reload = handle_command("/reload-mcp");
+        assert_matches!(reload, GatewayCommandResult::ReloadMcp);
+        let mention_stop = handle_command("/stop@HermesBot");
+        assert_matches!(mention_stop, GatewayCommandResult::StopAgent(_));
     }
 
     #[test]

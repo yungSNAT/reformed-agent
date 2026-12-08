@@ -27,48 +27,59 @@ async fn run_model(cli: Cli, provider_model: Option<String>) -> Result<(), Agent
             let entries = provider_catalog_entries_for_config(&config).await;
             println!("\nAvailable providers:");
             for entry in entries {
-                let preview = entry.models.join(", ");
-                let suffix = if entry.total_models > entry.models.len() {
-                    format!(" (+{} more)", entry.total_models - entry.models.len())
-                } else {
-                    String::new()
-                };
-                let mut caps = Vec::new();
-                if let Some(cap) = provider_capability_for(&entry.provider) {
-                    if cap.oauth_supported {
-                        caps.push("oauth");
-                    }
-                    if cap.models_dev_merged {
-                        caps.push("models.dev");
-                    }
-                    if cap.managed_tools_supported {
-                        caps.push("managed-tools");
-                    }
-                }
-                if let Some(cache_status) = cached_provider_catalog_status(&entry.provider) {
-                    caps.push(if !cache_status.verified {
-                        "cache-unverified"
-                    } else if cache_status.age_secs.is_some_and(|age| age < 60) {
-                        "signed-cache:fresh"
-                    } else {
-                        "signed-cache"
-                    });
-                }
-                let cap_suffix = if caps.is_empty() {
-                    String::new()
-                } else {
-                    format!(" [{}]", caps.join(", "))
-                };
-                let description = provider_picker_description(&entry.provider);
-                println!(
-                    "  {:<18} - {} - {}{}{}",
-                    entry.provider, description, preview, suffix, cap_suffix
-                );
+                let cap = provider_capability_for(&entry.provider);
+                let cache_status = cached_provider_catalog_status(&entry.provider);
+                println!("{}", provider_listing_line(&entry, cap, cache_status));
             }
             println!("\nUsage: reformed model <provider>:<model>");
         }
     }
     Ok(())
+}
+
+/// One `reformed model` listing line: provider, description, model preview and capability tags.
+fn provider_listing_line(
+    entry: &hermes_cli::model_switch::ProviderCatalogEntry,
+    cap: Option<hermes_cli::providers::ProviderCapability>,
+    cache_status: Option<hermes_cli::model_switch::CatalogCacheStatus>,
+) -> String {
+    let preview = entry.models.join(", ");
+    let suffix = if entry.total_models > entry.models.len() {
+        format!(" (+{} more)", entry.total_models - entry.models.len())
+    } else {
+        String::new()
+    };
+    let mut caps = Vec::new();
+    if let Some(cap) = cap {
+        if cap.oauth_supported {
+            caps.push("oauth");
+        }
+        if cap.models_dev_merged {
+            caps.push("models.dev");
+        }
+        if cap.managed_tools_supported {
+            caps.push("managed-tools");
+        }
+    }
+    if let Some(cache_status) = cache_status {
+        caps.push(if !cache_status.verified {
+            "cache-unverified"
+        } else if cache_status.age_secs.is_some_and(|age| age < 60) {
+            "signed-cache:fresh"
+        } else {
+            "signed-cache"
+        });
+    }
+    let cap_suffix = if caps.is_empty() {
+        String::new()
+    } else {
+        format!(" [{}]", caps.join(", "))
+    };
+    let description = provider_picker_description(&entry.provider);
+    format!(
+        "  {:<18} - {} - {}{}{}",
+        entry.provider, description, preview, suffix, cap_suffix
+    )
 }
 
 async fn run_model_completion_values(cli: Cli, providers_only: bool) -> Result<(), AgentError> {
@@ -800,3 +811,7 @@ fn run_config(
 #[cfg(test)]
 #[path = "tools_config_coverage_gen.rs"]
 mod coverage_gen_main_tools_config;
+
+#[cfg(test)]
+#[path = "tools_config_w6r2_tests.rs"]
+mod tools_config_w6r2_tests;

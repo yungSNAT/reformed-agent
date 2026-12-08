@@ -835,3 +835,8 @@ async fn read_http_request(
 
     Ok(buf)
 }
+
+#[cfg(test)]
+mod w6r4_tests {
+    include!("http_runtime_w6r4_tests.rs");
+}

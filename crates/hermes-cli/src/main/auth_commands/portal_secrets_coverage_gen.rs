@@ -18,10 +18,12 @@ fn cli_in(dir: &Path) -> Cli {
 }
 
 fn config_msg(r: Result<(), AgentError>) -> String {
-    let Err(AgentError::Config(m)) = r else {
-        panic!("expected a config error");
-    };
-    m
+    let err = r.expect_err("expected a config error");
+    assert!(
+        matches!(err, AgentError::Config(_)),
+        "expected a config error"
+    );
+    err.to_string()
 }
 
 async fn vault_provider_count(dir: &Path) -> usize {

@@ -3,6 +3,16 @@ async fn fetch_bundle_for_lock_entry(
     entry: &SkillHubInstalledEntry,
     taps: &[String],
 ) -> Result<Vec<(String, Bytes)>, AgentError> {
+    fetch_bundle_for_lock_entry_from_index(client, entry, taps, HERMES_SKILLS_INDEX_URL).await
+}
+
+/// `index_url` is the registry index that resolves sources without a built-in resolver.
+async fn fetch_bundle_for_lock_entry_from_index(
+    client: &reqwest::Client,
+    entry: &SkillHubInstalledEntry,
+    taps: &[String],
+    index_url: &str,
+) -> Result<Vec<(String, Bytes)>, AgentError> {
     let resolved = match entry.source.as_str() {
         "official" => resolve_official_skill_source(client, &entry.identifier).await?,
         "skills.sh" | "skills-sh" => {
@@ -41,7 +51,7 @@ async fn fetch_bundle_for_lock_entry(
         }
         other => {
             let Ok(hit) =
-                resolve_skill_via_registry_index(client, &entry.identifier, Some(other)).await
+                resolve_registry_index(client.get(index_url), &entry.identifier, Some(other)).await
             else {
                 return Err(AgentError::Config(format!(
                     "Unknown hub source '{}' for installed skill '{}'",
@@ -553,3 +563,7 @@ async fn maybe_run_skill_bootstrap(
 #[cfg(test)]
 #[path = "install_bootstrap_coverage_gen.rs"]
 mod coverage_gen_commands_command_catalog_skill_resolution_install_bootstrap;
+
+#[cfg(test)]
+#[path = "install_bootstrap_w6r1_tests.rs"]
+mod w6r1_install_bootstrap_tests;

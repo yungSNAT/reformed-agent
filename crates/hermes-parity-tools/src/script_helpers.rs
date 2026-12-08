@@ -507,6 +507,10 @@ pub(crate) fn rerun_test_isolated(
 }
 
 #[cfg(test)]
+#[path = "script_helpers_w6r4_tests.rs"]
+mod w6r4_tests;
+
+#[cfg(test)]
 mod tests {
     use super::{
         collect_rs_files, extract_report_path, fs, py, py_float, py_int, py_int_or_zero,

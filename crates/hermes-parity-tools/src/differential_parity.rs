@@ -623,6 +623,10 @@ pub fn run(args: DifferentialParityArgs) -> Result<i32, String> {
 }
 
 #[cfg(test)]
+#[path = "differential_parity_w6r4_tests.rs"]
+mod w6r4_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

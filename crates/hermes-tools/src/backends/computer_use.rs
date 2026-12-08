@@ -289,6 +289,10 @@ fn stderr_tail(stderr: &str) -> String {
     }
 }
 
+#[cfg(all(test, unix))]
+#[path = "computer_use_w6r4_tests.rs"]
+mod w6r4_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;

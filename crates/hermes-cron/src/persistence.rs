@@ -749,3 +749,7 @@ mod tests {
         persistence.delete_job("nonexistent-id").await.unwrap();
     }
 }
+
+#[cfg(test)]
+#[path = "persistence_w6r4_tests.rs"]
+mod w6r4_tests;
