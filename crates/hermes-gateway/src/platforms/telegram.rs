@@ -829,7 +829,7 @@ pub enum PollResult {
 // ---------------------------------------------------------------------------
 
 /// An inline approval card: its session key, approval request and numeric chat.
-type ApprovalCard = (String, String, Option<i64>);
+type ApprovalCard = (String, String, i64);
 
 /// Telegram Bot API platform adapter.
 pub struct TelegramAdapter {

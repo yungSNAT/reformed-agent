@@ -182,16 +182,17 @@ impl Gateway {
         incoming.is_dm
             && !chat_id.is_empty()
             && match incoming.platform.trim().to_ascii_lowercase().as_str() {
-                // Direct by transport but not one person's: an ntfy topic, a webhook route whose
-                // callers share one fixed sender id, or an API server session any caller can name
-                // with a user id it claims.
-                "ntfy" | "webhook" | "api_server" => false,
-                // An unnamed m.direct room of unknown size is classed "dm", and the gateway never
-                // sees the member count, so no Matrix room is known to be one-to-one.
-                "matrix" => false,
-                // Group DMs (mpim) arrive as DMs too; only `D` channels are one-to-one.
+                // Only platforms whose DM flag denotes a verified one-to-one chat pass.
+                // Shared/unauthenticated transports (`ntfy`, `webhook`, `api_server`),
+                // `matrix` (unknown m.direct room size) and any unknown platform fail closed.
+                "telegram" | "discord" | "whatsapp" | "signal" | "bluebubbles" | "feishu"
+                | "dingtalk" | "wecom" | "weixin" | "qqbot" | "mattermost" | "sms" | "email"
+                | "homeassistant" => true,
+                // Slack group DMs (mpim) arrive as DMs too; only `D` channels are one-to-one.
                 "slack" => chat_id.starts_with('D'),
-                _ => true,
+                #[cfg(test)]
+                "test" => true,
+                _ => false,
             }
     }
 

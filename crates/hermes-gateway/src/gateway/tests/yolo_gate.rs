@@ -127,6 +127,8 @@ fn yolo_session_is_private_only_where_one_person_owns_the_session() {
         // Slack group DMs (mpim) arrive as DMs.
         ("Slack", "G0FIXTURE", true, false),
         ("slack", "C0FIXTURE", true, false),
+        // Unknown platforms fail closed rather than assuming one-to-one ownership.
+        ("unknown_platform", "dm-1", true, false),
     ] {
         let message = IncomingMessage {
             platform: platform.into(),

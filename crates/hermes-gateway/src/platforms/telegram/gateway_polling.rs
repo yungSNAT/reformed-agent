@@ -119,9 +119,6 @@ impl TelegramAdapter {
                         if !self.should_process_update(&update) {
                             continue;
                         }
-                        let Some(msg) = TelegramAdapter::parse_update(&update) else {
-                            continue;
-                        };
 
                         if let Some(query) = update.callback_query.as_ref().filter(|query| {
                             query
@@ -137,6 +134,10 @@ impl TelegramAdapter {
                             }
                             continue;
                         }
+
+                        let Some(msg) = TelegramAdapter::parse_update(&update) else {
+                            continue;
+                        };
 
                         if batch_delay.is_zero() || !telegram_should_batch_text(&msg) {
                             route_telegram_message(gateway, msg).await;

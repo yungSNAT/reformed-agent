@@ -67,23 +67,26 @@ impl TelegramAdapter {
     ) -> Result<Vec<i64>, GatewayError> {
         let approval_id = self.approval_counter.fetch_add(1, Ordering::SeqCst);
         // Only a tap from this chat may answer the card. An `@username` target has no numeric id
-        // to compare, so its card cannot be answered by a tap (fail closed).
-        let card_chat = Self::split_gateway_chat_thread(chat_id)
+        // to compare, so skip recording it in `approval_state` (fail closed without leaking).
+        if let Ok(card_chat) = Self::split_gateway_chat_thread(chat_id)
             .0
             .trim()
             .parse::<i64>()
-            .ok();
-        self.approval_state
-            .lock()
-            .map_err(|_| GatewayError::Platform("telegram approval state poisoned".to_string()))?
-            .insert(
-                approval_id,
-                (
-                    request.session_key.clone(),
-                    request.request_id.clone(),
-                    card_chat,
-                ),
-            );
+        {
+            self.approval_state
+                .lock()
+                .map_err(|_| {
+                    GatewayError::Platform("telegram approval state poisoned".to_string())
+                })?
+                .insert(
+                    approval_id,
+                    (
+                        request.session_key.clone(),
+                        request.request_id.clone(),
+                        card_chat,
+                    ),
+                );
+        }
 
         let command = truncate_chars(&request.command, 1800);
         let description = truncate_chars(&request.description, 1200);
@@ -142,7 +145,7 @@ impl TelegramAdapter {
         let card = self.take_approval_card(approval_id, tap_chat)?;
         // A tap from another chat gets the same answer as a stale card and leaves the
         // approval pending, so it learns nothing about cards it cannot answer.
-        let Some((session_key, request_id, _)) = card else {
+        let Some((session_key, request_id)) = card else {
             self.answer_callback_query(callback_query_id, Some("Approval already resolved"), true)
                 .await?;
             return Ok(true);
@@ -165,15 +168,21 @@ impl TelegramAdapter {
         &self,
         approval_id: u64,
         tap_chat: i64,
-    ) -> Result<Option<(String, String, Option<i64>)>, GatewayError> {
+    ) -> Result<Option<(String, String)>, GatewayError> {
         let mut state = self
             .approval_state
             .lock()
             .map_err(|_| GatewayError::Platform("telegram approval state poisoned".to_string()))?;
         let bound = state
             .get(&approval_id)
-            .is_some_and(|(_, _, card_chat)| *card_chat == Some(tap_chat));
-        Ok(bound.then(|| state.remove(&approval_id)).flatten())
+            .is_some_and(|(_, _, card_chat)| *card_chat == tap_chat);
+        Ok(bound
+            .then(|| {
+                state
+                    .remove(&approval_id)
+                    .map(|(session_key, request_id, _)| (session_key, request_id))
+            })
+            .flatten())
     }
 
     // -----------------------------------------------------------------------
