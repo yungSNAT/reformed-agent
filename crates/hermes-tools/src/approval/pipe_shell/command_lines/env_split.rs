@@ -1,6 +1,7 @@
 //! GNU Coreutils `env -S` / `--split-string` tokenizer.
 
 const UNCLOSED_QUOTE: &str = "unclosed env -S quote";
+const INVALID_ESCAPE: &str = "invalid escape in env -S";
 
 /// Splits a GNU `env -S` string into shell-quoted tokens prefixed with `env`
 /// and followed by the verbatim trailing operands from `rest_raw`.
@@ -83,12 +84,9 @@ fn split_env_string(code: &str) -> Result<Vec<String>, &'static str> {
         } else if b == b'\'' {
             pos = read_single(code, pos + 1, &mut tok)?;
         } else if b == b'"' {
-            let Some(next) = read_double(code, pos + 1, &mut tok)? else {
-                break;
-            };
-            pos = next;
+            pos = read_double(code, pos + 1, &mut tok)?;
         } else if b == b'\\' {
-            match read_escape(code, pos + 1, false, &mut tok, &mut tokens) {
+            match read_escape(code, pos + 1, false, &mut tok, &mut tokens)? {
                 Some(next) => pos = next,
                 None => break,
             }
@@ -124,24 +122,18 @@ fn read_single(code: &str, mut pos: usize, tok: &mut SplitToken) -> Result<usize
     Err(UNCLOSED_QUOTE)
 }
 
-fn read_double(
-    code: &str,
-    mut pos: usize,
-    tok: &mut SplitToken,
-) -> Result<Option<usize>, &'static str> {
+fn read_double(code: &str, mut pos: usize, tok: &mut SplitToken) -> Result<usize, &'static str> {
     let bytes = code.as_bytes();
     tok.active = true;
     let mut unused = Vec::new();
     while pos < bytes.len() {
         let b = bytes[pos];
         if b == b'"' {
-            return Ok(Some(pos + 1));
+            return Ok(pos + 1);
         }
         if b == b'\\' {
-            let Some(next) = read_escape(code, pos + 1, true, tok, &mut unused) else {
-                return Ok(None);
-            };
-            pos = next;
+            // `\c` is rejected inside double quotes, so `Ok(Some(next))` is guaranteed.
+            pos = read_escape(code, pos + 1, true, tok, &mut unused)?.unwrap_or(bytes.len());
         } else if b == b'$' && bytes.get(pos + 1) == Some(&b'{') {
             pos = read_var(code, pos, tok);
         } else {
@@ -153,28 +145,34 @@ fn read_double(
     Err(UNCLOSED_QUOTE)
 }
 
-/// Processes a backslash escape after `\` at `pos`; returns `None` on `\c`.
+/// Processes a backslash escape after `\` at `pos`; returns `Ok(None)` on
+/// unquoted `\c`, and `Err` on unknown escapes, `\c` in double quotes, or a
+/// lone trailing `\`.
 fn read_escape(
     code: &str,
     pos: usize,
     in_double: bool,
     tok: &mut SplitToken,
     tokens: &mut Vec<String>,
-) -> Option<usize> {
-    let ch = code[pos..].chars().next()?;
+) -> Result<Option<usize>, &'static str> {
+    let Some(ch) = code[pos..].chars().next() else {
+        return Err(INVALID_ESCAPE);
+    };
     let next = pos + ch.len_utf8();
     match ch {
-        'c' => return None,
+        'c' if !in_double => return Ok(None),
         '_' if !in_double => tok.finish(tokens),
         '_' => tok.push_char(' '),
+        '#' if !in_double => tok.push_char('#'),
+        '\'' | '"' | '\\' | '$' => tok.push_char(ch),
         't' => tok.push_char('\t'),
         'n' => tok.push_char('\n'),
         'r' => tok.push_char('\r'),
         'f' => tok.push_char('\x0c'),
         'v' => tok.push_char('\x0b'),
-        other => tok.push_char(other),
+        _ => return Err(INVALID_ESCAPE),
     }
-    Some(next)
+    Ok(Some(next))
 }
 
 fn read_var(code: &str, start: usize, tok: &mut SplitToken) -> usize {

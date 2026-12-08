@@ -328,18 +328,25 @@ fn hardening_case_depth_fish_private_env_comments_and_sudo_list() {
 #[test]
 fn hardening_env_split_gnu_escapes_quotes_and_vars() {
     assert_hardline(&[
+        "eval \"--\" /sbin/reboot",
         "env -S \"FOO='a\\\\''\" /sbin/reboot",
         "env -S \"FOO=1\\\\c'\" /sbin/reboot",
         "env -S 'sh\\_-c\\_/sbin/reboot'",
         "env -S \"FOO='unclosed\" /sbin/reboot",
         "env -S 'FOO=\"unclosed' /sbin/reboot",
         "env -S 'FOO=\"1\\c\"' /sbin/reboot",
+        "env -S 'echo \\q'",
+        "env -S 'echo a\\'",
     ]);
     assert_asks(&["env -S '${CMD}'", "env -S '\"${CMD}\"'"], COMPUTED);
     assert_no_hardline(&[
         "env -S 'echo' *.log",
         "env -S 'echo \"a\\_b\\t\\n\\r\\f\\v\"'",
+        "env -S 'echo \"\\\"\\\\\\$\"'",
         "env -S \"echo ''\"",
-        "env -S 'echo a\\'",
     ]);
+    let lines = |cmd: &str| pipe_shell::command_lines::command_lines(cmd).unwrap().lines;
+    assert_eq!(lines("bash -c $'echo \\xc3\\xa9'")[1], "echo é");
+    assert_eq!(lines("bash -c $'echo \\303\\251'")[1], "echo é");
+    assert_eq!(lines("bash -c $'echo \\c?'")[1], "echo \x7f");
 }

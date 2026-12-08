@@ -157,8 +157,15 @@ mod shell_differential {
         for ((i=0; i<1; i++)) do reboot; done\x1e\
         if :; then for ((i=0; i<1; i++)) do reboot; done; fi\x1e\
         env 'FOO=1' reboot\x1e\
+        env -S 'FOO=1' reboot\x1e\
+        env -S 'FOO=1 #' reboot\x1e\
+        env -S \"FOO='a\\\\''\" reboot\x1e\
+        env -S \"FOO=1\\\\c'\" reboot\x1e\
+        env -S 'sh\\_-c\\_reboot'\x1e\
+        env --split='reboot'\x1e\
         flock hermes.lock -c 'reboot'\x1e\
         eval 'reboot'\x1e\
+        eval \"--\" reboot\x1e\
         eval 'echo hi; reboot'\x1e\
         ((re{boot,}) )\x1e\
         ((true) ; (reboot))\x1e\
@@ -331,7 +338,9 @@ mod shell_differential {
         "/",
         "kill",
         "PATH",
-        "env -",
+        "env - ",
+        "env -i",
+        "--ignore-environment",
         "command -p",
         "-l",
         "sudo",

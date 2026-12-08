@@ -165,7 +165,7 @@ impl Lexer<'_> {
         }
         let body = &self.src[start..self.pos];
         if self.decode {
-            word.push(ansi_c_text(body).as_bytes());
+            word.push(&ansi_c_text(body));
         } else {
             word.push(body.as_bytes());
         }
@@ -321,29 +321,29 @@ const ANSI_C_NAMED: [(char, char); 13] = [
     ('?', '?'),
 ];
 
-/// The body of a `$'...'` quote as bash reads it, up to a decoded NUL
-/// (upstream's `approval/detection/ansi_c.py`).
-fn ansi_c_text(body: &str) -> String {
-    let mut text = String::new();
+/// The body of a `$'...'` quote as bash reads it, as raw bytes up to a decoded
+/// NUL (upstream's `approval/detection/ansi_c.py`).
+fn ansi_c_text(body: &str) -> Vec<u8> {
+    let mut out = Vec::new();
     let mut rest = body;
     while let Some(at) = rest.find('\\') {
-        text.push_str(&rest[..at]);
+        out.extend_from_slice(&rest.as_bytes()[..at]);
         let (decoded, len) = ansi_c_escape(&rest[at + 1..]);
         match decoded {
-            Some(decoded) => text.push_str(&decoded),
-            None => text.push_str(&rest[at..at + 1 + len]),
+            Some(bytes) => out.extend_from_slice(&bytes),
+            None => out.extend_from_slice(&rest.as_bytes()[at..at + 1 + len]),
         }
         rest = &rest[at + 1 + len..];
     }
-    text.push_str(rest);
-    text.truncate(text.find('\0').unwrap_or(text.len()));
-    text
+    out.extend_from_slice(rest.as_bytes());
+    let nul = out.iter().position(|&b| b == 0).unwrap_or(out.len());
+    out.truncate(nul);
+    out
 }
 
-/// One escape, from the text after its backslash: what bash writes for it
-/// and the bytes it spans, or `None` when bash keeps the text as written.
-fn ansi_c_escape(after: &str) -> (Option<String>, usize) {
-    // Up to `max` digits in `radix` from byte `from`.
+/// One escape, from the text after its backslash: raw bytes bash writes for it
+/// and the source bytes it spans, or `None` when bash keeps the text as written.
+fn ansi_c_escape(after: &str) -> (Option<Vec<u8>>, usize) {
     let number = |from: usize, max: usize, radix: u32| {
         let len = after.as_bytes()[from..]
             .iter()
@@ -356,34 +356,46 @@ fn ansi_c_escape(after: &str) -> (Option<String>, usize) {
         )
     };
     let mut chars = after.chars();
-    let (code, len) = match chars.next() {
-        Some('x') => number(1, 2, 16),
-        Some('u') => number(1, 4, 16),
-        Some('U') => number(1, 8, 16),
+    match chars.next() {
+        Some('x') => {
+            let (code, len) = number(1, 2, 16);
+            (code.map(|b| vec![b as u8]), len)
+        }
         Some('0'..='7') => {
             let (code, len) = number(0, 3, 8);
-            (code.map(|code| code & 0xFF), len)
+            (code.map(|b| vec![(b & 0xFF) as u8]), len)
         }
-        // bash reads `\c\\` as one escape, both backslashes included.
-        Some('c') if after[1..].starts_with("\\\\") => (Some(0x1C), 3),
+        Some('u') => decode_unicode(number(1, 4, 16)),
+        Some('U') => decode_unicode(number(1, 8, 16)),
+        // bash reads `\c\\` as one escape, both backslashes included; `\c?` is DEL.
+        Some('c') if after[1..].starts_with("\\\\") => (Some(vec![0x1C]), 3),
         Some('c') => chars.next().map_or((None, 1), |control| {
-            (Some(u32::from(control) & 0x1F), 1 + control.len_utf8())
+            let byte = if control == '?' {
+                0x7F
+            } else {
+                (u32::from(control) & 0x1F) as u8
+            };
+            (Some(vec![byte]), 1 + control.len_utf8())
         }),
         Some(letter) => (
             ANSI_C_NAMED
                 .iter()
                 .find(|(name, _)| *name == letter)
-                .map(|(_, named)| u32::from(*named)),
+                .map(|(_, named)| vec![*named as u8]),
             letter.len_utf8(),
         ),
         None => (None, 0),
-    };
+    }
+}
+
+fn decode_unicode((code, len): (Option<u32>, usize)) -> (Option<Vec<u8>>, usize) {
     let decoded = match code {
         // bash writes nothing for these `\U` codes.
-        Some(code) if code >= 0x8000_0000 => Some(String::new()),
-        // A surrogate or other code past Unicode stays as written, as
-        // upstream keeps it.
-        code => code.and_then(char::from_u32).map(String::from),
+        Some(code) if code >= 0x8000_0000 => Some(Vec::new()),
+        // A surrogate or other code past Unicode stays as written.
+        code => code
+            .and_then(char::from_u32)
+            .map(|ch| ch.to_string().into_bytes()),
     };
     (decoded, len)
 }

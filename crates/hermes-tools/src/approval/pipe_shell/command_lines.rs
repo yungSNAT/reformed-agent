@@ -409,7 +409,7 @@ impl Reader<'_> {
             self.out.ask.get_or_insert(COMPUTED);
         }
         let code_words = match args.first() {
-            Some(first) if first.value == "--" && !first.quoted => &args[1..],
+            Some(first) if first.value == "--" => &args[1..],
             _ => args,
         };
         let joined = code_words
