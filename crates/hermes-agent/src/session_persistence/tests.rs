@@ -2729,15 +2729,30 @@ fn rewind_active_user_turns_checked_with_enforces_count_and_target_content() {
 
     // Mismatched turn count returns Ok(None) without invoking the hook.
     assert!(store
-        .rewind_active_user_turns_checked_with("checked", Some(1), Some("second"), 1, |_, _, _| {
-            panic!("count mismatch must not invoke hook")
-        })
+        .rewind_active_user_turns_checked_with(
+            "checked",
+            Some(1),
+            Some(Some("second")),
+            1,
+            |_, _, _| { panic!("count mismatch must not invoke hook") }
+        )
         .unwrap()
         .is_none());
     // Mismatched target content returns Ok(None) without invoking the hook.
     assert!(store
-        .rewind_active_user_turns_checked_with("checked", Some(2), Some("other"), 1, |_, _, _| {
-            panic!("content mismatch must not invoke hook")
+        .rewind_active_user_turns_checked_with(
+            "checked",
+            Some(2),
+            Some(Some("other")),
+            1,
+            |_, _, _| { panic!("content mismatch must not invoke hook") }
+        )
+        .unwrap()
+        .is_none());
+    // Expected NULL target content against non-NULL durable content returns Ok(None) without invoking the hook.
+    assert!(store
+        .rewind_active_user_turns_checked_with("checked", Some(2), Some(None), 1, |_, _, _| {
+            panic!("null content mismatch must not invoke hook")
         })
         .unwrap()
         .is_none());
@@ -2746,11 +2761,17 @@ fn rewind_active_user_turns_checked_with_enforces_count_and_target_content() {
     // Exact count + target content applies the rewind and runs the hook.
     let mut called = false;
     let outcome = store
-        .rewind_active_user_turns_checked_with("checked", Some(2), Some("second"), 1, |_, id, _| {
-            assert_eq!(id, "checked");
-            called = true;
-            Ok(())
-        })
+        .rewind_active_user_turns_checked_with(
+            "checked",
+            Some(2),
+            Some(Some("second")),
+            1,
+            |_, id, _| {
+                assert_eq!(id, "checked");
+                called = true;
+                Ok(())
+            },
+        )
         .unwrap()
         .unwrap();
     assert!(called);

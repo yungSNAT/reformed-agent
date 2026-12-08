@@ -214,6 +214,9 @@ pub struct SessionRewindRequest {
     pub expected_active_user_turns: usize,
     /// Content of the oldest rewound user turn in the live transcript so
     /// durable storage can verify target identity alongside the turn count.
+    /// Callers using `rewind_active_user_turns_checked_with` should pass
+    /// `Some(req.expected_target_content.as_deref())` so `Some(None)` enforces
+    /// SQL `NULL` rather than disabling the check.
     pub expected_target_content: Option<String>,
     /// Number of complete user turns to rewind.
     pub user_turns_back: usize,

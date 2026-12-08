@@ -458,12 +458,13 @@ impl SessionPersistence {
     /// Record the host's rewind alongside the transcript edit, optionally
     /// requiring the durable active user-turn count and target turn content to
     /// match inside the same `IMMEDIATE` transaction before mutating or
-    /// invoking `record`.
+    /// invoking `record`. Pass `Some(req.expected_target_content.as_deref())`
+    /// so `Some(None)` enforces SQL `NULL` rather than disabling the check.
     pub fn rewind_active_user_turns_checked_with(
         &self,
         session_id: &str,
         expected_active_user_turns: Option<usize>,
-        expected_target_content: Option<&str>,
+        expected_target_content: Option<Option<&str>>,
         user_turns_back: usize,
         record: impl FnOnce(&rusqlite::Transaction<'_>, &str, i64) -> Result<(), AgentError>,
     ) -> Result<Option<RewindOutcome>, AgentError> {
@@ -514,7 +515,7 @@ impl SessionPersistence {
         let target_index = active_user_rows.len().saturating_sub(count);
         let (target_message_id, target_content) = active_user_rows[target_index].clone();
         if let Some(expected_content) = expected_target_content {
-            if target_content.as_deref() != Some(expected_content) {
+            if target_content.as_deref() != expected_content {
                 return Ok(None);
             }
         }
