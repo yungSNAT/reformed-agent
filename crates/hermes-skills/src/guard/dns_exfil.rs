@@ -320,9 +320,84 @@ fn is_argument_position(prefix: &str) -> bool {
     words.next_word_is_argument("x")
 }
 
+fn decode_radix_escape(s: &str, max_digits: usize, radix: u32) -> (Option<char>, usize) {
+    let digits = s
+        .as_bytes()
+        .iter()
+        .take(max_digits)
+        .take_while(|b| (**b as char).is_digit(radix))
+        .count();
+    let ch = (digits > 0)
+        .then(|| {
+            u32::from_str_radix(&s[..digits], radix)
+                .ok()
+                .and_then(char::from_u32)
+        })
+        .flatten();
+    (ch, digits)
+}
+
+fn decode_ansi_c_span(line: &str, start: usize) -> Option<(String, usize)> {
+    let mut decoded = String::new();
+    let mut i = start + 2;
+    let bytes = line.as_bytes();
+    while i < bytes.len() {
+        if bytes[i] == b'\'' {
+            return Some((decoded, i + 1));
+        }
+        if bytes[i] != b'\\' {
+            let end = char_after(line, i);
+            decoded.push_str(&line[i..end]);
+            i = end;
+            continue;
+        }
+        let esc = line[i + 1..].chars().next()?;
+        let after_esc = i + 1 + esc.len_utf8();
+        match esc {
+            'x' | 'u' | 'U' => {
+                let max = match esc {
+                    'x' => 2,
+                    'u' => 4,
+                    _ => 8,
+                };
+                let (ch, used) = decode_radix_escape(&line[after_esc..], max, 16);
+                if let Some(c) = ch {
+                    decoded.push(c);
+                }
+                i = after_esc + used;
+            }
+            '0'..='7' => {
+                let (ch, used) = decode_radix_escape(&line[i + 1..], 3, 8);
+                if let Some(c) = ch {
+                    decoded.push(c);
+                }
+                i = i + 1 + used;
+            }
+            'c' => {
+                let ctrl = line[after_esc..].chars().next()?;
+                decoded.push((ctrl as u32 & 0x1f) as u8 as char);
+                i = after_esc + ctrl.len_utf8();
+            }
+            _ => {
+                if let Some(c) = ANSI_C_ESCAPES
+                    .iter()
+                    .find_map(|&(k, v)| (k == esc).then_some(v))
+                {
+                    decoded.push(c);
+                } else {
+                    decoded.push('\\');
+                    decoded.push(esc);
+                }
+                i = after_esc;
+            }
+        }
+    }
+    None
+}
+
 /// Normalises single-quoted spans for `dns_exfil` scanning: unwraps simple quote-concatenated
-/// spans (e.g. `h'o'st`), blanks argument-position single-quoted strings containing whitespace or
-/// `$`, and fails closed (returning `line` unchanged) on unclosed quotes.
+/// spans (e.g. `h'o'st`, `h$'\x6f'st`), blanks argument-position single-quoted strings containing
+/// whitespace or `$`, and fails closed (returning `line` unchanged) on unclosed quotes.
 fn normalize_single_quotes_for_scan(line: &str) -> Cow<'_, str> {
     let bytes = line.as_bytes();
     let mut out = String::with_capacity(line.len());
@@ -350,29 +425,15 @@ fn normalize_single_quotes_for_scan(line: &str) -> Cow<'_, str> {
                 out.push_str(&line[start..i]);
             }
             b'$' if bytes.get(i + 1) == Some(&b'\'') => {
-                let start = i;
-                i += 2;
-                let mut closed = false;
-                while i < bytes.len() {
-                    if bytes[i] == b'\\' {
-                        let skip = if bytes.get(i + 1) == Some(&b'c') {
-                            2
-                        } else {
-                            1
-                        };
-                        i = char_after(line, (i + skip).min(bytes.len()));
-                    } else if bytes[i] == b'\'' {
-                        i += 1;
-                        closed = true;
-                        break;
-                    } else {
-                        i += 1;
-                    }
-                }
-                if !closed {
+                let Some((decoded, end)) = decode_ansi_c_span(line, i) else {
                     return Cow::Borrowed(line);
+                };
+                if !decoded.contains(char::is_whitespace) && !decoded.contains('$') {
+                    out.push_str(&decoded);
+                } else {
+                    out.push_str(&line[i..end]);
                 }
-                out.push_str(&line[start..i]);
+                i = end;
             }
             b'\'' => {
                 let open = i;
