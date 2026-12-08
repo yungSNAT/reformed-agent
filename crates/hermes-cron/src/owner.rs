@@ -172,7 +172,6 @@ pub fn validate_and_intersect_owner(
         ));
     }
 
-    let mut effective = HashSet::new();
     for raw_tool in &owner.tool_scope {
         let tool = raw_tool.trim();
         if tool.is_empty() || tool.contains('*') {
@@ -180,12 +179,24 @@ pub fn validate_and_intersect_owner(
                 "cron job owner tool_scope contains invalid or wildcard entry '{raw_tool}'"
             )));
         }
-        if !CRON_HARD_DISABLED_TOOLS.contains(&tool) && current_allowed.contains(tool) {
-            effective.insert(tool.to_string());
-        }
     }
 
-    Ok(effective)
+    Ok(intersect_owner_tools(owner, current_allowed))
+}
+
+/// Intersect an already-validated owner's tool scope with `current_allowed`,
+/// enforcing hard-disabled cron exclusions.
+pub(crate) fn intersect_owner_tools(
+    owner: &CronJobOwner,
+    current_allowed: &HashSet<String>,
+) -> HashSet<String> {
+    owner
+        .tool_scope
+        .iter()
+        .map(|s| s.trim())
+        .filter(|tool| !CRON_HARD_DISABLED_TOOLS.contains(tool) && current_allowed.contains(*tool))
+        .map(str::to_string)
+        .collect()
 }
 
 fn validate_platform_delivery(

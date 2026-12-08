@@ -219,14 +219,13 @@ fn is_strict_loopback_vision_url(raw: &str) -> bool {
     {
         return false;
     }
-    match parsed.host_str() {
-        Some(host) if host.eq_ignore_ascii_case("localhost") => true,
-        Some(host) => host
-            .trim_matches(['[', ']'])
-            .parse::<IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback()),
-        None => false,
-    }
+    parsed.host_str().is_some_and(|host| {
+        host.eq_ignore_ascii_case("localhost")
+            || host
+                .trim_matches(['[', ']'])
+                .parse::<IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    })
 }
 
 fn default_vision_base_url(provider: &str) -> Option<&'static str> {
@@ -777,6 +776,7 @@ mod tests {
             OpenAiVisionBackend::from_env(),
             Err(ToolError::ExecutionFailed(message)) if message.contains("No vision model configured for provider `huggingface`")
         ));
+        assert!(build_vision_http_client("http://localhost:11434/v1").is_ok());
     }
 }
 

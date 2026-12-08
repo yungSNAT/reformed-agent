@@ -658,11 +658,11 @@ impl CronRunner {
         // with the job's recorded owner tool scope and enforce at dispatch level.
         let base_tools = planned_tools.unwrap_or_else(|| self.filtered_tool_schemas());
         let current_allowed: HashSet<String> = base_tools.iter().map(|s| s.name.clone()).collect();
-        let effective_names = crate::owner::validate_and_intersect_owner(
-            job.owner.as_ref(),
-            &current_allowed,
-            job.deliver.as_ref(),
-        )?;
+        let effective_names = job
+            .owner
+            .as_ref()
+            .map(|owner| crate::owner::intersect_owner_tools(owner, &current_allowed))
+            .unwrap_or_default();
         let tools: Vec<ToolSchema> = base_tools
             .into_iter()
             .filter(|s| effective_names.contains(&s.name))

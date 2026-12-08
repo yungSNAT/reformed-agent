@@ -238,8 +238,8 @@ fn cron_error_to_http(error: CronError) -> (HttpStatus, serde_json::Value) {
     }
 }
 
-fn resolve_api_cron_owner(
-    config_result: Result<hermes_config::GatewayConfig, String>,
+fn resolve_api_cron_owner<E: std::fmt::Display>(
+    config_result: Result<hermes_config::GatewayConfig, E>,
 ) -> Result<hermes_cron::CronJobOwner, serde_json::Value> {
     let cfg = config_result.map_err(|err| {
         api_error(
@@ -302,9 +302,7 @@ fn validate_api_cron_create(req: ApiCronJobCreateRequest) -> Result<CronJob, ser
         ));
     }
 
-    let owner = resolve_api_cron_owner(
-        hermes_config::load_config(None).map_err(|err| err.to_string()),
-    )?;
+    let owner = resolve_api_cron_owner(hermes_config::load_config(None))?;
     let mut job = CronJob::new(schedule, prompt).with_owner(owner);
     job.name = Some(name);
     job.deliver = match req.deliver.as_ref() {

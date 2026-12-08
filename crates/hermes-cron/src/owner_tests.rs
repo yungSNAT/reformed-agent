@@ -195,6 +195,17 @@ fn platform_delivery_boundary_blocks_cross_platform_and_chat_override() {
         .to_string()
         .contains("does not match owner chat_id"));
 
+    // External owner with DeliverTarget::Origin and matching chat_id succeeds.
+    assert!(validate_and_intersect_owner(
+        Some(&owner),
+        &cur,
+        Some(&DeliverConfig {
+            target: DeliverTarget::Origin,
+            platform: owner.chat_id.clone(),
+        }),
+    )
+    .is_ok());
+
     // External owner cannot escalate to local delivery.
     let local_escalate = validate_and_intersect_owner(
         Some(&owner),
