@@ -40,17 +40,17 @@ fn build_vision_http_client(base_url: &str) -> Result<Client, ToolError> {
     let mut builder = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy();
-    if let Ok(parsed) = reqwest::Url::parse(base_url.trim()) {
-        if parsed
-            .host_str()
-            .is_some_and(|h| h.eq_ignore_ascii_case("localhost"))
-        {
-            let port = parsed.port_or_known_default().unwrap_or(11434);
-            builder = builder.resolve(
-                "localhost",
-                SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
-            );
-        }
+    let parsed =
+        reqwest::Url::parse(base_url.trim()).expect("strict loopback vision URL already validated");
+    if parsed
+        .host_str()
+        .is_some_and(|h| h.eq_ignore_ascii_case("localhost"))
+    {
+        let port = parsed.port_or_known_default().unwrap_or(11434);
+        builder = builder.resolve(
+            "localhost",
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
+        );
     }
     builder
         .build()
