@@ -197,13 +197,25 @@ pub fn probe_auth_store_write(path: &Path) -> Result<(), AgentError> {
         AgentError::Io(format!("cannot stage a write for {}: {e}", path.display()))
     };
     let target = hermes_config::resolve_credential_link_target(path).map_err(refused)?;
-    let Some(dir) = target.parent().filter(|dir| dir.exists()) else {
-        return Ok(());
+    let dir = match target.parent() {
+        Some(parent) if parent.as_os_str().is_empty() => Path::new("."),
+        Some(parent) => parent,
+        None => return Ok(()),
     };
-    let len = std::fs::metadata(&target).map_or(0, |meta| meta.len()) + 4096;
+    if !dir.exists() {
+        return Ok(());
+    }
+    const CHUNK: [u8; 8192] = [0; 8192];
+    let mut remaining = std::fs::metadata(&target)
+        .map_or(0, |meta| meta.len())
+        .saturating_add(4096);
     tempfile::NamedTempFile::new_in(dir)
         .and_then(|mut staged| {
-            staged.write_all(&vec![0; len as usize])?;
+            while remaining > 0 {
+                let n = remaining.min(CHUNK.len() as u64) as usize;
+                staged.write_all(&CHUNK[..n])?;
+                remaining -= n as u64;
+            }
             staged.as_file().sync_all()
         })
         .map_err(refused)
@@ -830,7 +842,7 @@ mod tests {
     fn probe_auth_store_write_stages_beside_the_store_and_leaves_nothing() {
         let tmp = tempdir().unwrap();
         let store = tmp.path().join("tokens.json");
-        std::fs::write(&store, "{}").unwrap();
+        std::fs::write(&store, vec![b'x'; 12 * 1024]).unwrap();
 
         probe_auth_store_write(&store).unwrap();
 
@@ -839,6 +851,11 @@ mod tests {
             .map(|entry| entry.unwrap().path())
             .collect();
         assert_eq!(left, vec![store]);
+    }
+
+    #[test]
+    fn probe_auth_store_write_probes_current_dir_for_bare_relative_path() {
+        probe_auth_store_write(Path::new("probe-bare-relative-tokens.json")).unwrap();
     }
 
     #[test]
