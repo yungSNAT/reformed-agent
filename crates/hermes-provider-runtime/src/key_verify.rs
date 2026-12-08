@@ -219,17 +219,28 @@ async fn verify_api_key_inner(req: &ApiKeyVerificationRequest) -> ApiKeyVerifica
         .unwrap_or(DEFAULT_VERIFY_TIMEOUT_SECONDS)
         .clamp(1, MAX_VERIFY_TIMEOUT_SECONDS);
     let transport_policy = verify_transport_policy(effective_policy, effective_base_url.as_deref());
-    let provider = match build_explicit_api_key_provider(
+    let built = build_explicit_api_key_provider(
         &runtime_provider,
         req.api_key.trim(),
         &model,
         effective_base_url,
         timeout_secs,
         transport_policy,
-    ) {
+    );
+    verify_built_provider(built, runtime_provider, model, &req.api_key, timeout_secs).await
+}
+
+pub(crate) async fn verify_built_provider(
+    built: Result<std::sync::Arc<dyn hermes_core::LlmProvider>, AgentError>,
+    runtime_provider: String,
+    model: String,
+    api_key: &str,
+    timeout_secs: u64,
+) -> ApiKeyVerificationResult {
+    let provider = match built {
         Ok(p) => p,
         Err(err) => {
-            return verification_error_result(runtime_provider, model, &req.api_key, &err);
+            return verification_error_result(runtime_provider, model, api_key, &err);
         }
     };
 
@@ -261,7 +272,7 @@ async fn verify_api_key_inner(req: &ApiKeyVerificationRequest) -> ApiKeyVerifica
                 status,
                 provider: runtime_provider,
                 model,
-                message: scrub_secret(&message, &req.api_key),
+                message: scrub_secret(&message, api_key),
                 retry_after_secs,
             }
         }
