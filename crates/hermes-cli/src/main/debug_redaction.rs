@@ -55,7 +55,7 @@ static PREFIX_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         format!(r#"(?i)({q}?(?:{h}){q}?[ \t]*[:=][ \t]*){QUOTED}"#),
         // Cookie headers may hold spaces around `=` or commas in `Expires=`.
         format!(
-            r#"(?i)(\b(?:set-)?cookie\b[ \t]*[:=][ \t]*)(?:(?P<masked>\*\*\*(?:[&#; \t]|$))|[^\r\n}}\]]+)"#
+            r#"(?i)(\b(?:set-)?cookie\b[ \t]*[:=][ \t]*)(?:(?P<masked>\*\*\*(?:[&#; \t]|$))|(?:{MASKED}|[^\r\n}}\]])+)"#
         ),
         // Any scheme word may lead an authorization credential (`Token`, `Bot`,
         // `SSWS`, `Key <id>:<secret>`).

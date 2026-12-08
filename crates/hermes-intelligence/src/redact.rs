@@ -189,13 +189,13 @@ static ENV_ASSIGN_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 static JSON_FIELD_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?i)("(?:api_?key|apikey|token|secret|password|access_token|refresh_token|auth_token|bearer|secret_value|raw_secret|secret_input|key_material)")(\s*:\s*)"([^"]+)""#,
+        r#"(?i)("(?:api_?key|apikey|token|secret|password|access_token|refresh_token|auth_token|bearer|secret_value|raw_secret|secret_input|key_material)")(\s*:\s*)"((?:\\.|[^"\\\n])+)""#,
     )
     .unwrap()
 });
 
 static AUTH_HEADER_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"(?i)(authorization:\s*bearer\s+)(\S+)"#).unwrap());
+    LazyLock::new(|| Regex::new(r#"(?i)(authorization:[ \t]*bearer[ \t]+)(\S+)"#).unwrap());
 
 static TELEGRAM_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(bot)?(\d{8,}):([-A-Za-z0-9_]{30,})"#).unwrap());
@@ -903,6 +903,12 @@ mod tests {
 
         let out = redact_sensitive_text(format!("key {value} here"));
         assert!(!out.contains(value), "{out}");
+    }
+
+    #[test]
+    fn test_redact_json_value_with_escaped_quote() {
+        let out = redact_sensitive_text(r#"{"api_key": "abc\"canaryEscQzx"}"#);
+        assert_eq!(out, r#"{"api_key": "***"}"#);
     }
 
     #[test]
