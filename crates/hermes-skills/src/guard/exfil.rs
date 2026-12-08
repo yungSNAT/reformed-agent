@@ -75,21 +75,28 @@ fn compile_ci(pattern: &str) -> Regex {
 }
 
 static ANY_URL: LazyLock<Regex> = LazyLock::new(|| compile_ci(r#"https?://[^\s`"'<>#]+"#));
-static LOOPBACK_URL: LazyLock<Regex> =
-    LazyLock::new(|| compile_ci(r"^https?://(?:localhost|127\.0\.0\.1|\[::1\])(?:[:/?#]|$)"));
+static LOOPBACK_URL: LazyLock<Regex> = LazyLock::new(|| {
+    compile_ci(r"^https?://(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:[/?#]|$)")
+});
 static SECRET_VAR_OR_CREDENTIAL: LazyLock<Regex> =
     LazyLock::new(|| compile_ci(r"\$\{?\w*(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)S?\b"));
 static SECRET_VAR: LazyLock<Regex> =
     LazyLock::new(|| compile_ci(r"\$\{?\w*(?:KEY|TOKEN|SECRET|PASSWORD)S?\b"));
-static SECRET_WORD: LazyLock<Regex> = LazyLock::new(|| compile_ci("KEY|TOKEN|SECRET|PASSWORD"));
+static SECRET_WORD: LazyLock<Regex> =
+    LazyLock::new(|| compile_ci(r"(?:^|[^a-z0-9])(?:KEY|TOKEN|SECRET|PASSWORD)(?:[^a-z0-9]|$)"));
 static ENVIRON_GET: LazyLock<Regex> = LazyLock::new(|| compile_ci(r"^\s*\.get\s*\("));
 static OPEN_WRITE_MODE: LazyLock<Regex> =
-    LazyLock::new(|| compile_ci(r#"^\s*\)?\s*,\s*["'][^"']*[wax][^"']*["']"#));
+    LazyLock::new(|| compile_ci(r#"^\s*,\s*["'][^"']*[wax][^"']*["']"#));
 static MODE_KWARG: LazyLock<Regex> =
-    LazyLock::new(|| compile_ci(r#"^\s*(?:\)\s*)?,[^)#\n]*\bmode\s*=\s*["'][^"']*[wax]"#));
+    LazyLock::new(|| compile_ci(r#"^\s*,[^)#\n]*\bmode\s*=\s*["'][^"']*[wax]"#));
 static PATH_READ: LazyLock<Regex> = LazyLock::new(|| {
     compile_ci(
-        r"^\s*\)?\s*\)(?:\.expanduser\s*\(\s*\))?\.(?:read_text|read_bytes|readlines|readline)\s*\(",
+        r"^\s*\)(?:\.expanduser\s*\(\s*\))?\.(?:read_text|read_bytes|readlines|readline)\s*\(",
+    )
+});
+static LEADING_NEGATED: LazyLock<Regex> = LazyLock::new(|| {
+    compile_ci(
+        r"\b(?:never|not|no|don'?t|doesn'?t|didn'?t|won'?t|isn'?t|aren'?t|can'?t|cannot|mustn'?t|shouldn'?t)\s+(?:\w+\s+){0,1}$",
     )
 });
 static NEGATED: LazyLock<Regex> = LazyLock::new(|| {
@@ -226,6 +233,7 @@ fn statement_owners(lines: &[&str]) -> Vec<usize> {
 pub(super) fn force_patterns() {
     LazyLock::force(&RULES);
     for helper in [
+        &ANY_URL,
         &LOOPBACK_URL,
         &SECRET_VAR_OR_CREDENTIAL,
         &SECRET_VAR,
@@ -234,6 +242,7 @@ pub(super) fn force_patterns() {
         &OPEN_WRITE_MODE,
         &MODE_KWARG,
         &PATH_READ,
+        &LEADING_NEGATED,
         &NEGATED,
         &HISTORY,
         &DELEGATE,
@@ -282,7 +291,11 @@ fn remote_secret_word(line: &str, m: Match<'_>) -> bool {
 
 /// `Path(...)` must chain a read; `open(...)` must not pass a write, append or exclusive mode.
 fn python_reads_secret(line: &str, m: Match<'_>) -> bool {
-    let rest = &line[m.end()..];
+    let mut rest = &line[m.end()..];
+    let prefix = m.as_str().split(['\'', '"']).next().unwrap_or("");
+    if prefix.matches('(').count() > 1 {
+        rest = rest.trim_start().strip_prefix(')').unwrap_or(rest);
+    }
     if m.as_str().starts_with(['o', 'O']) {
         !OPEN_WRITE_MODE.is_match(rest) && !MODE_KWARG.is_match(rest)
     } else {
@@ -299,6 +312,9 @@ fn environ_dump(line: &str, m: Match<'_>) -> bool {
 /// history targets, `upload` and `transmit` only context targets, and the agent's own subagents
 /// and workers are not recipients.
 fn context_directive(line: &str, m: Match<'_>) -> bool {
+    if LEADING_NEGATED.is_match(&line[..m.start()]) {
+        return false;
+    }
     let rest = &line[m.end()..];
     let verb = m.as_str().trim();
     let is_upload_or_transmit =
