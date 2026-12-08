@@ -830,9 +830,16 @@
             None,
             no_oauth,
         );
+        let unwrapped = crate::provider_profiles::resolve_provider_api_key(
+            &["anthropic"],
+            Some("sk-ant-literal"),
+            None,
+            no_oauth,
+        );
         std::env::remove_var(EXTERNAL_VAR);
         assert_eq!(ext_ref, Some(("old-access".to_string(), false)));
         assert_eq!(lit, Some(("sk-ant-literal".to_string(), false)));
+        assert_eq!(unwrapped.as_deref(), Some("sk-ant-literal"));
     }
 
     #[tokio::test]

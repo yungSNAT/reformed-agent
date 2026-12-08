@@ -5,18 +5,36 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
+use hmac::{Hmac, Mac};
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
+use sha2::Sha256;
 
 use crate::local_backends;
 
 static HYDRATED_OAUTH_ENV_TOKENS: Mutex<BTreeMap<String, [u8; 32]>> = Mutex::new(BTreeMap::new());
+static OAUTH_FINGERPRINT_KEY: OnceLock<[u8; 32]> = OnceLock::new();
+
+/// Computes an ephemeral per-process keyed HMAC-SHA256 fingerprint for an
+/// OAuth token so provenance maps never retain plaintext tokens or unsalted
+/// hashes in memory.
+pub(crate) fn oauth_token_fingerprint(token: &str) -> [u8; 32] {
+    let key = OAUTH_FINGERPRINT_KEY.get_or_init(|| {
+        let mut bytes = [0u8; 32];
+        bytes[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+        bytes[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+        bytes
+    });
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts 32-byte key");
+    mac.update(token.as_bytes());
+    mac.finalize().into_bytes().into()
+}
 
 /// Records that `env_var` was hydrated in-process from the OAuth token store
-/// with `token` (storing only its SHA-256 digest), so provenance keeps
-/// `from_oauth_store = true` whilst externally set env vars stay `false`.
+/// with `token` (storing only its keyed HMAC-SHA256 fingerprint), so
+/// provenance keeps `from_oauth_store = true` whilst externally set env vars
+/// stay `false`.
 pub fn record_hydrated_oauth_env_token(env_var: &str, token: &str) {
     let trimmed = token.trim();
     let mut map = HYDRATED_OAUTH_ENV_TOKENS
@@ -26,10 +44,7 @@ pub fn record_hydrated_oauth_env_token(env_var: &str, token: &str) {
         map.remove(env_var);
         return;
     }
-    map.insert(
-        env_var.to_string(),
-        Sha256::digest(trimmed.as_bytes()).into(),
-    );
+    map.insert(env_var.to_string(), oauth_token_fingerprint(trimmed));
 }
 
 /// Records that `env_var` was hydrated in-process from the OAuth token store
@@ -55,12 +70,12 @@ pub(crate) fn is_hydrated_oauth_env_token(env_var: &str, token: &str) -> bool {
     if trimmed.is_empty() {
         return false;
     }
-    let digest: [u8; 32] = Sha256::digest(trimmed.as_bytes()).into();
+    let fingerprint = oauth_token_fingerprint(trimmed);
     HYDRATED_OAUTH_ENV_TOKENS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(env_var)
-        .is_some_and(|recorded| *recorded == digest)
+        .is_some_and(|recorded| *recorded == fingerprint)
 }
 
 pub const NOUS_PRODUCT_TAG: &str = "product=hermes-agent";

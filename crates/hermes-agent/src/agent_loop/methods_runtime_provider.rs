@@ -532,7 +532,7 @@ impl AgentLoop {
     }
 
     fn oauth_token_digest(token: &str) -> [u8; 32] {
-        Sha256::digest(token.as_bytes()).into()
+        crate::provider_profiles::oauth_token_fingerprint(token)
     }
 
     pub(crate) fn record_store_issued_oauth_token_for_provider(
