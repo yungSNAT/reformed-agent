@@ -1154,35 +1154,73 @@ fn remove_no_follow_removes_only_the_file_read() {
 }
 
 #[cfg(windows)]
+fn volume_supports_posix_delete(dir: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileDispositionInfoEx, SetFileInformationByHandle, DELETE, FILE_DISPOSITION_FLAG_DELETE,
+        FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX,
+    };
+    let probe = dir.join("posix-delete-probe.tmp");
+    std::fs::write(&probe, "probe").unwrap();
+    let handle = std::fs::OpenOptions::new()
+        .access_mode(DELETE)
+        .open(&probe)
+        .unwrap();
+    let ex = FILE_DISPOSITION_INFO_EX {
+        Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
+    };
+    // SAFETY: `handle` is open with `DELETE` access and `ex` is valid for its size.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let ok = unsafe {
+        SetFileInformationByHandle(
+            handle.as_raw_handle(),
+            FileDispositionInfoEx,
+            (&raw const ex).cast(),
+            std::mem::size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+        )
+    } != 0;
+    drop(handle);
+    if !ok {
+        let _ = std::fs::remove_file(&probe);
+    }
+    ok
+}
+
+#[cfg(windows)]
 #[test]
 fn remove_no_follow_windows_posix_delete() {
+    use std::io::Write;
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     };
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("notes.txt");
+    let posix_capable = volume_supports_posix_delete(dir.path());
 
-    // On POSIX-capable NTFS (Windows 10 1903+), FileDispositionInfoEx with
-    // FILE_DISPOSITION_FLAG_POSIX_SEMANTICS unlinks the pathname immediately
-    // even while another shared handle remains open; legacy volumes keep the
-    // pathname delete-pending until all handles close (fallback covered below).
     std::fs::write(&path, "held-open").unwrap();
     let read = read_regular_file_no_follow(&path).unwrap();
-    let held = std::fs::OpenOptions::new()
-        .read(true)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-        .open(&path)
-        .unwrap();
+    let mut held = Some(
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+            .open(&path)
+            .unwrap(),
+    );
     remove_file_no_follow(&path, read).unwrap();
-    if std::fs::write(&path, "recreated").is_err() {
+    if !posix_capable {
         // Legacy volumes without POSIX delete keep the pathname delete-pending
         // until the last open handle closes.
-        drop(held);
-        std::fs::write(&path, "recreated").unwrap();
-    } else {
-        drop(held);
+        held.take();
     }
+    let mut fresh = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .expect("recreation via create_new must succeed (immediately on POSIX-capable volumes)");
+    fresh.write_all(b"recreated").unwrap();
+    drop(held);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "recreated");
     std::fs::remove_file(&path).unwrap();
 
@@ -1195,6 +1233,7 @@ fn remove_no_follow_windows_posix_delete() {
     std::fs::set_permissions(&path, perms).unwrap();
     assert!(remove_file_no_follow(&path, read).is_err());
     let mut perms = std::fs::metadata(&path).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
     perms.set_readonly(false);
     std::fs::set_permissions(&path, perms).unwrap();
     std::fs::remove_file(&path).unwrap();
