@@ -137,3 +137,11 @@ pub(super) fn restore_shielded(text: &str, tag: &str, originals: &[String]) -> S
     out.push_str(&text[pos..]);
     out
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn alpha_index_roundtrips_multi_nibble() {
+        assert_eq!(super::decode_alpha_index(&super::alpha_index(16)), 16);
+    }
+}
