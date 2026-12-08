@@ -710,6 +710,57 @@
         assert_eq!(codex.active_credential().as_deref(), Some("codex-oauth-access"));
     }
 
+    #[tokio::test]
+    async fn hydrated_oauth_env_credential_retains_store_provenance_and_refreshes_on_401() {
+        const HYDRATED_VAR: &str = "HERMES_TEST_HYDRATED_OAUTH_ENV_TOKEN";
+        const EXTERNAL_VAR: &str = "HERMES_TEST_EXTERNAL_OAUTH_ENV_TOKEN";
+        struct ClearEnv(&'static str);
+        impl Drop for ClearEnv {
+            fn drop(&mut self) {
+                std::env::remove_var(self.0);
+            }
+        }
+        let (_home, server, cfg) = anthropic_oauth_fixture("old-access").await;
+        let _g1 = ClearEnv(HYDRATED_VAR);
+        let _g2 = ClearEnv(EXTERNAL_VAR);
+        std::env::set_var(HYDRATED_VAR, "old-access");
+        std::env::set_var(EXTERNAL_VAR, "old-access");
+        crate::provider_profiles::record_hydrated_oauth_env_token(HYDRATED_VAR, "old-access");
+
+        let mut hydrated_cfg = cfg.clone();
+        hydrated_cfg
+            .runtime_providers
+            .entry("anthropic".to_string())
+            .or_default()
+            .api_key_env = Some(HYDRATED_VAR.to_string());
+        let hydrated_agent = AgentLoop::new(
+            hydrated_cfg,
+            Arc::new(ToolRegistry::new()),
+            UnauthorizedUntilRefreshed::new("unused", "unused"),
+        );
+        let hydrated = hydrated_agent
+            .build_runtime_provider("anthropic", "claude-test", Some("http://127.0.0.1:1"), None, None, None, None)
+            .expect("build provider from hydrated env var");
+        assert!(hydrated.credential_from_oauth_store());
+        let action = hydrated_agent
+            .oauth_refresher()
+            .refresh_oauth_store_after_unauthorized("anthropic", hydrated.as_ref(), Some("old-access"))
+            .await;
+        assert_eq!(action, OAuthUnauthorizedAction::Refreshed);
+        assert_eq!(hydrated.active_credential().as_deref(), Some("new-access"));
+        assert_eq!(token_requests(&server).await, 1);
+
+        // An independently set env var holding the same token keeps `from_oauth_store = false`.
+        let external = hydrated_agent
+            .build_runtime_provider("anthropic", "claude-test", Some("http://127.0.0.1:1"), Some(EXTERNAL_VAR), None, None, None)
+            .expect("build provider from external env var");
+        assert!(!external.credential_from_oauth_store());
+        assert_eq!(
+            crate::provider_profiles::provider_api_key_from_env("bedrock").as_deref(),
+            Some(BEDROCK_AUTH_MARKER)
+        );
+    }
+
     #[test]
     fn oauth_unauthorized_retry_bounds_adoption_and_refresh() {
         let mut retry = OAuthUnauthorizedRetry::default();

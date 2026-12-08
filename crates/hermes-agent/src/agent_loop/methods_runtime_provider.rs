@@ -139,7 +139,9 @@ impl AgentLoop {
         {
             if let Ok(v) = std::env::var(env_name) {
                 if !v.trim().is_empty() {
-                    return Some((v, false));
+                    let hydrated =
+                        crate::provider_profiles::is_hydrated_oauth_env_token(env_name, &v);
+                    return Some((v, hydrated));
                 }
             }
         }

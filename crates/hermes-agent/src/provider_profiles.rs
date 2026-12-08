@@ -3,9 +3,35 @@
 //! Upstream Python keeps this behavior in provider plugin profiles. Reformed Agent
 //! runs the loop in Rust, so the request-shaping contracts live here.
 
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 
 use crate::local_backends;
+
+static HYDRATED_OAUTH_ENV_TOKENS: Mutex<BTreeMap<String, [u8; 32]>> = Mutex::new(BTreeMap::new());
+
+/// Records that `env_var` was hydrated in-process from the OAuth token store
+/// with `token` (storing only its SHA-256 digest), so provenance keeps
+/// `from_oauth_store = true` whilst externally set env vars stay `false`.
+pub fn record_hydrated_oauth_env_token(env_var: &str, token: &str) {
+    let digest: [u8; 32] = Sha256::digest(token.trim().as_bytes()).into();
+    HYDRATED_OAUTH_ENV_TOKENS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(env_var.to_string(), digest);
+}
+
+pub(crate) fn is_hydrated_oauth_env_token(env_var: &str, token: &str) -> bool {
+    let digest: [u8; 32] = Sha256::digest(token.trim().as_bytes()).into();
+    HYDRATED_OAUTH_ENV_TOKENS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(env_var)
+        .is_some_and(|recorded| *recorded == digest)
+}
 
 pub const NOUS_PRODUCT_TAG: &str = "product=hermes-agent";
 pub const NOUS_CLIENT_TAG_PREFIX: &str = "client=hermes-client-v";
@@ -344,15 +370,19 @@ pub fn resolve_api_key_literal_or_env_ref(value: &str) -> Option<String> {
 
 /// Resolve API key / token for a named LLM provider from well-known environment variables.
 pub fn provider_api_key_from_env(provider: &str) -> Option<String> {
+    provider_api_key_from_env_with_source(provider).map(|(key, _)| key)
+}
+
+fn provider_api_key_from_env_with_source(provider: &str) -> Option<(String, bool)> {
     let raw_provider = provider.trim().to_ascii_lowercase();
     let provider = normalize_runtime_provider_name(raw_provider.as_str());
     if let Some(api_key) = local_backends::local_backend_api_key_from_env(raw_provider.as_str())
         .or_else(|| local_backends::local_backend_api_key_from_env(provider.as_str()))
     {
-        return Some(api_key);
+        return Some((api_key, false));
     }
     if provider == "bedrock" {
-        return Some(crate::bedrock::BEDROCK_AUTH_MARKER.to_string());
+        return Some((crate::bedrock::BEDROCK_AUTH_MARKER.to_string(), false));
     }
     hermes_core::providers::provider_api_key_env_vars(&raw_provider, &provider)
         .iter()
@@ -361,6 +391,10 @@ pub fn provider_api_key_from_env(provider: &str) -> Option<String> {
                 .ok()
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty())
+                .map(|val| {
+                    let hydrated = is_hydrated_oauth_env_token(env_var, &val);
+                    (val, hydrated)
+                })
         })
 }
 
@@ -395,19 +429,22 @@ pub fn resolve_provider_api_key_with_source(
 ) -> Option<(String, bool)> {
     configured_api_key
         .and_then(resolve_api_key_literal_or_env_ref)
+        .map(|key| (key, false))
         .or_else(|| {
-            configured_api_key_env
+            let env_name = configured_api_key_env
                 .map(str::trim)
-                .filter(|name| !name.is_empty())
-                .and_then(|name| std::env::var(name).ok())
-                .filter(|v| !v.trim().is_empty())
+                .filter(|name| !name.is_empty())?;
+            let val = std::env::var(env_name)
+                .ok()
+                .filter(|v| !v.trim().is_empty())?;
+            let hydrated = is_hydrated_oauth_env_token(env_name, &val);
+            Some((val, hydrated))
         })
         .or_else(|| {
             provider_names
                 .iter()
-                .find_map(|name| provider_api_key_from_env(name))
+                .find_map(|name| provider_api_key_from_env_with_source(name))
         })
-        .map(|key| (key, false))
         .or_else(|| {
             provider_names
                 .iter()

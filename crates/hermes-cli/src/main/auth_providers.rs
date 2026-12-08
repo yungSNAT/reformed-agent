@@ -625,17 +625,24 @@ async fn hydrate_provider_env_from_vault_for_cli_with_options(
                 if let Some((_provider, secret)) = lookup_secret_from_vault(&store, provider).await
                 {
                     if secret.trim() != current.trim() {
-                        std::env::set_var(env_var, secret);
+                        hydrate_vault_env_var(env_var, provider, &secret);
                     }
                 }
             }
             continue;
         }
         if let Some((_provider, secret)) = lookup_secret_from_vault(&store, provider).await {
-            std::env::set_var(env_var, secret);
+            hydrate_vault_env_var(env_var, provider, &secret);
         }
     }
     Ok(())
+}
+
+fn hydrate_vault_env_var(env_var: &str, provider: &str, secret: &str) {
+    std::env::set_var(env_var, secret);
+    if provider_supports_oauth(provider) {
+        hermes_agent::provider_profiles::record_hydrated_oauth_env_token(env_var, secret);
+    }
 }
 
 fn mask_secret(secret: &str) -> String {
@@ -1414,3 +1421,32 @@ async fn weixin_qr_login_flow(
 #[cfg(test)]
 #[path = "auth_providers_coverage_gen.rs"]
 mod coverage_gen_main_auth_providers;
+
+#[cfg(test)]
+mod vault_hydration_tests {
+    use super::hydrate_vault_env_var;
+
+    #[test]
+    fn hydrate_vault_env_var_records_oauth_providers_only() {
+        const OAUTH_VAR: &str = "HERMES_TEST_CLI_HYDRATED_ANTHROPIC_KEY";
+        const STATIC_VAR: &str = "HERMES_TEST_CLI_HYDRATED_OPENROUTER_KEY";
+        hydrate_vault_env_var(OAUTH_VAR, "anthropic", "cli-oauth-secret");
+        hydrate_vault_env_var(STATIC_VAR, "openrouter", "cli-static-secret");
+        let oauth = hermes_agent::provider_profiles::resolve_provider_api_key_with_source(
+            &["anthropic"],
+            None,
+            Some(OAUTH_VAR),
+            |_| None,
+        );
+        let static_key = hermes_agent::provider_profiles::resolve_provider_api_key_with_source(
+            &["openrouter"],
+            None,
+            Some(STATIC_VAR),
+            |_| None,
+        );
+        std::env::remove_var(OAUTH_VAR);
+        std::env::remove_var(STATIC_VAR);
+        assert_eq!(oauth, Some(("cli-oauth-secret".to_string(), true)));
+        assert_eq!(static_key, Some(("cli-static-secret".to_string(), false)));
+    }
+}
