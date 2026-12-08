@@ -111,6 +111,7 @@ impl AgentLoop {
     /// - prefer `~/.hermes/SOUL.md` as identity
     /// - fallback to `DEFAULT_AGENT_IDENTITY`
     /// - then append optional configured `system_prompt`
+    ///
     /// Shared mandatory system prompt path used by both `Standard` and `Minimal`
     /// profiles: preserves SOUL/default identity, explicit `system_prompt`,
     /// steering notice and tool-use enforcement policy.
