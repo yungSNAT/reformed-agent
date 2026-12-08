@@ -307,6 +307,8 @@ async fn hashline_tool_bridge_enforces_opt_in_and_applies_edits() {
         AddressingMode::Hashline
     );
     assert!(parse_addressing_mode(&json!({"addressing": "bogus"})).is_err());
+    assert!(parse_addressing_mode(&json!({"addressing": ""})).is_err());
+    assert!(parse_addressing_mode(&json!({"addressing": null})).is_err());
     assert!(parse_addressing_mode(&json!({"addressing": 42})).is_err());
     assert!(reject_conflicting_patch_params(&json!({"patch": "*** Begin Patch"})).is_err());
     assert!(reject_conflicting_patch_params(&json!({"old_string": "a"})).is_err());

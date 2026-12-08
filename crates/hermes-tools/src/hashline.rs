@@ -252,22 +252,51 @@ pub fn apply_hashline_edit(content: &str, edit: &HashlineEdit) -> Result<String,
     if next.is_empty() {
         return Ok(String::new());
     }
-    let mut result = next.join(eol);
+    let projected = projected_output_bytes(&next, eol.len(), trailing_newline);
+    if projected > MAX_HASHLINE_PATCH_BYTES {
+        return Err(HashlineError::InvalidAnchor(format!(
+            "projected output size ({projected} bytes) exceeds {MAX_HASHLINE_PATCH_BYTES}-byte limit"
+        )));
+    }
+    let mut result = String::with_capacity(projected);
+    for (idx, line) in next.iter().enumerate() {
+        if idx > 0 {
+            result.push_str(eol);
+        }
+        result.push_str(line);
+    }
     if trailing_newline {
         result.push_str(eol);
     }
     Ok(result)
 }
 
+fn projected_output_bytes(lines: &[&str], eol_len: usize, trailing_newline: bool) -> usize {
+    let mut total: usize = 0;
+    for (idx, line) in lines.iter().enumerate() {
+        total = total.saturating_add(line.len());
+        if idx > 0 {
+            total = total.saturating_add(eol_len);
+        }
+    }
+    if trailing_newline {
+        total = total.saturating_add(eol_len);
+    }
+    total
+}
+
 /// Parse and strictly validate the optional `addressing` parameter.
+///
+/// Only an omitted key defaults to standard addressing; explicit `null`, empty
+/// or unknown values fail closed.
 pub(crate) fn parse_addressing_mode(
     params: &serde_json::Value,
 ) -> Result<AddressingMode, hermes_core::ToolError> {
     match params.get("addressing") {
-        None | Some(serde_json::Value::Null) => Ok(AddressingMode::Default),
+        None => Ok(AddressingMode::Default),
         Some(serde_json::Value::String(s)) => {
             let trimmed = s.trim();
-            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default") {
+            if trimmed.eq_ignore_ascii_case("default") {
                 Ok(AddressingMode::Default)
             } else if trimmed.eq_ignore_ascii_case("hashline") {
                 Ok(AddressingMode::Hashline)
@@ -345,7 +374,13 @@ fn read_regular_file_bounded_no_follow(
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NOFOLLOW);
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_OPEN_REPARSE_POINT avoids following symlinks/junctions on open.
+        opts.custom_flags(0x0020_0000);
     }
     let file = opts.open(path).map_err(|err| {
         hermes_core::ToolError::ExecutionFailed(format!("Failed to open '{display_path}': {err}"))
@@ -418,23 +453,30 @@ pub(crate) fn parse_hashline_edit(
                 ))
             })
     };
-    let replacement_lines = params
+    let mut total_rep_bytes: usize = 0;
+    let raw_lines = params
         .get("replacement_lines")
         .and_then(|v| v.as_array())
         .ok_or_else(|| {
             hermes_core::ToolError::InvalidParams(
                 "Missing 'replacement_lines' array for hashline patch".into(),
             )
-        })?
-        .iter()
-        .map(|item| {
-            item.as_str().map(ToString::to_string).ok_or_else(|| {
-                hermes_core::ToolError::InvalidParams(
-                    "All entries in 'replacement_lines' must be strings".into(),
-                )
-            })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+        })?;
+    let mut replacement_lines = Vec::with_capacity(raw_lines.len());
+    for item in raw_lines {
+        let line = item.as_str().ok_or_else(|| {
+            hermes_core::ToolError::InvalidParams(
+                "All entries in 'replacement_lines' must be strings".into(),
+            )
+        })?;
+        total_rep_bytes = total_rep_bytes.saturating_add(line.len().saturating_add(2));
+        if total_rep_bytes > MAX_HASHLINE_PATCH_BYTES {
+            return Err(hermes_core::ToolError::ExecutionFailed(format!(
+                "Hashline replacement_lines exceed {MAX_HASHLINE_PATCH_BYTES}-byte limit"
+            )));
+        }
+        replacement_lines.push(line.to_string());
+    }
 
     Ok(HashlineEdit {
         file_revision: get_str("file_revision")?,

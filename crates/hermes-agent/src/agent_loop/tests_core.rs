@@ -2328,6 +2328,7 @@
         assert!(minimal.contains(policy));
         assert!(minimal.contains(STEER_CHANNEL_NOTE));
         assert!(minimal.contains(TOOL_USE_ENFORCEMENT_GUIDANCE));
+        assert!(minimal.contains(crate::context::DEFAULT_AGENT_IDENTITY));
         let est_tokens = (minimal.split_whitespace().count() * 4).div_ceil(3);
         assert!(
             est_tokens <= 1000,
@@ -2340,7 +2341,9 @@
             minimal.len(),
             standard.len()
         );
-        // Without tools, minimal still preserves identity + explicit policy and omits steering/tool enforcement.
+        // Without tools, minimal still preserves custom SOUL.md identity + explicit policy under budget.
+        let soul_marker = "CUSTOM_SOUL_IDENTITY_MARKER";
+        std::fs::write(home.path().join("SOUL.md"), soul_marker).unwrap();
         let minimal_no_tools = AgentLoop::new(
             AgentConfig {
                 system_prompt: Some(policy.to_string()),
@@ -2353,8 +2356,11 @@
         )
         .build_system_prompt("", &[], "gpt-5.4");
         assert!(minimal_no_tools.contains(policy));
+        assert!(minimal_no_tools.contains(soul_marker));
         assert!(!minimal_no_tools.contains(STEER_CHANNEL_NOTE));
         assert!(!minimal_no_tools.contains(TOOL_USE_ENFORCEMENT_GUIDANCE));
+        let no_tools_tokens = (minimal_no_tools.split_whitespace().count() * 4).div_ceil(3);
+        assert!(no_tools_tokens <= 1000);
         let parsed: PromptProfile = serde_json::from_str("\"minimal\"").unwrap();
         assert_eq!(parsed, PromptProfile::Minimal);
     }

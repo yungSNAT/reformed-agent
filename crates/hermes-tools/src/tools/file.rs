@@ -678,10 +678,11 @@ impl ReadFileHandler {
             .ok_or_else(|| ToolError::InvalidParams("Missing 'path' parameter".into()))?;
         let is_local = crate::terminal_requirements::non_local_terminal_backend().is_none();
         if addressing == crate::hashline::AddressingMode::Hashline {
+            let is_hashline_local = self.backend.is_local_backend() && is_local;
             let enabled = configured_hashline_edit_enabled(None);
-            crate::hashline::require_hashline_enabled_and_local(is_local, enabled)?;
+            crate::hashline::require_hashline_enabled_and_local(is_hashline_local, enabled)?;
             let (effective_path, listing) =
-                Self::run_read_preflight(path, is_local, lister).await?;
+                Self::run_read_preflight(path, is_hashline_local, lister).await?;
             if listing.is_some() {
                 return Err(ToolError::InvalidParams(format!(
                     "hashline addressing requires a regular file, not a directory: '{path}'"
@@ -690,7 +691,7 @@ impl ReadFileHandler {
             return crate::hashline::execute_hashline_read(
                 &effective_path,
                 path,
-                is_local,
+                is_hashline_local,
                 enabled,
                 DEFAULT_MAX_READ_CHARS,
             )
