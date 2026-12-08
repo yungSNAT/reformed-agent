@@ -10,10 +10,13 @@ use std::time::{Duration, Instant};
 /// How long a key sits out after HTTP 429 without a numeric `Retry-After`;
 /// the same TTL `hermes-intelligence` gives a 429-exhausted key.
 const RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(3600);
+/// Upper bound on a parsed `Retry-After` header so an oversized server value
+/// cannot overflow `Instant` or bench a key indefinitely.
+const MAX_RETRY_AFTER_SECS: u64 = 24 * 60 * 60;
 
-/// Skip `key` in `pool` after an HTTP 429, for `Retry-After` seconds when
-/// the server gives them.
-pub fn mark_if_rate_limited(
+/// Skip `key` in `pool` after an HTTP 429, for `Retry-After` seconds (capped)
+/// when the server gives them.
+pub(crate) fn mark_if_rate_limited(
     pool: Option<&CredentialPool>,
     key: &str,
     status: reqwest::StatusCode,
@@ -23,8 +26,10 @@ pub fn mark_if_rate_limited(
         let cooldown = headers
             .get(reqwest::header::RETRY_AFTER)
             .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.trim().parse().ok())
-            .map_or(RATE_LIMIT_COOLDOWN, Duration::from_secs);
+            .and_then(|value| value.trim().parse::<u64>().ok())
+            .map_or(RATE_LIMIT_COOLDOWN, |secs| {
+                Duration::from_secs(secs.min(MAX_RETRY_AFTER_SECS))
+            });
         pool.mark_rate_limited(key, cooldown);
     }
 }
@@ -145,7 +150,10 @@ impl CredentialPool {
     /// Mark a key as rate-limited for the given duration.
     pub fn mark_rate_limited(&self, key: &str, duration: Duration) {
         if let Ok(mut inner) = self.inner.lock() {
-            let until = Instant::now() + duration;
+            let now = Instant::now();
+            let until = now
+                .checked_add(duration)
+                .unwrap_or(now + RATE_LIMIT_COOLDOWN);
             for entry in &mut inner.keys {
                 if entry.key == key {
                     entry.rate_limited_until = Some(until);
@@ -367,6 +375,31 @@ mod tests {
             "key-a",
             "key-b sits out the default cooldown"
         );
+
+        let mut retry_positive = HeaderMap::new();
+        retry_positive.insert(RETRY_AFTER, HeaderValue::from_static("60"));
+        mark_if_rate_limited(
+            Some(&pool),
+            "key-a",
+            StatusCode::TOO_MANY_REQUESTS,
+            &retry_positive,
+        );
+        assert!(!pool.has_available(), "positive Retry-After benches key-a");
+
+        // Oversized Retry-After and Duration::MAX must cap/fallback without panicking or poisoning.
+        let mut retry_huge = HeaderMap::new();
+        retry_huge.insert(
+            RETRY_AFTER,
+            HeaderValue::from_static("18446744073709551615"),
+        );
+        mark_if_rate_limited(
+            Some(&pool),
+            "key-a",
+            StatusCode::TOO_MANY_REQUESTS,
+            &retry_huge,
+        );
+        pool.mark_rate_limited("key-b", Duration::MAX);
+        assert_eq!(pool.len(), 2, "pool mutex must remain unpoisoned");
     }
 
     #[test]
