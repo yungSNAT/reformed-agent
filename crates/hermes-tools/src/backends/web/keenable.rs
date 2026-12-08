@@ -89,6 +89,10 @@ async fn read_bounded_body(mut response: Response, max_bytes: usize) -> Result<V
     Ok(body)
 }
 
+fn client_setup_error(err: impl std::fmt::Display) -> ToolError {
+    ToolError::ExecutionFailed(format!("Keenable client setup failed: {err}"))
+}
+
 impl KeenableSearchBackend {
     pub(super) fn from_env() -> Result<Self, ToolError> {
         Self::new(BASE_URL, env_optional_nonempty("KEENABLE_API_KEY"))
@@ -107,9 +111,7 @@ impl KeenableSearchBackend {
             .redirect(Policy::none())
             .timeout(Duration::from_secs(30))
             .build()
-            .map_err(|e| {
-                ToolError::ExecutionFailed(format!("Keenable client setup failed: {e}"))
-            })?;
+            .map_err(client_setup_error)?;
         Ok(Self {
             client,
             base_url: base_url.to_owned(),
@@ -395,5 +397,42 @@ mod tests {
             "https://example.com/{}",
             "x".repeat(MAX_URL_BYTES)
         )));
+
+        // Exercise client_setup_error, from_env, build_search_backend("keenable"), transport error and truncated chunk read.
+        assert!(client_setup_error("tls")
+            .to_string()
+            .contains("Keenable client setup failed"));
+        let _ = KeenableSearchBackend::from_env().unwrap();
+        let _ = crate::test_env::with_env(
+            &[(
+                "HERMES_WEB_SEARCH_BACKEND",
+                Some(std::path::Path::new("keenable")),
+            )],
+            crate::search_backend_from_env_or_fallback,
+        );
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let dead =
+            KeenableSearchBackend::new(&format!("http://127.0.0.1:{closed_port}"), None).unwrap();
+        assert!(dead.search("query", 1, None).await.is_err());
+
+        let trunc = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let trunc_port = trunc.local_addr().unwrap().port();
+        let srv = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = trunc.accept().await {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let mut req = [0u8; 512];
+                let _ = stream.read(&mut req).await;
+                let _ = stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial")
+                    .await;
+            }
+        });
+        let trunc_backend =
+            KeenableSearchBackend::new(&format!("http://127.0.0.1:{trunc_port}"), None).unwrap();
+        let trunc_err = trunc_backend.search("query", 1, None).await.unwrap_err();
+        assert!(trunc_err.to_string().contains("Failed to read Keenable"));
+        let _ = srv.await;
     }
 }
