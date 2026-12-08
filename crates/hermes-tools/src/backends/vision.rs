@@ -29,8 +29,12 @@ struct VisionEndpointConfig {
 
 impl OpenAiVisionBackend {
     pub fn new(api_key: String, base_url: String, model: String) -> Self {
+        Self::with_client(Client::new(), api_key, base_url, model)
+    }
+
+    fn with_client(client: Client, api_key: String, base_url: String, model: String) -> Self {
         Self {
-            client: Client::new(),
+            client,
             api_key,
             base_url,
             model,
@@ -39,7 +43,23 @@ impl OpenAiVisionBackend {
 
     pub fn from_env() -> Result<Self, ToolError> {
         let cfg = VisionEndpointConfig::from_env()?;
-        Ok(Self::new(cfg.api_key, cfg.base_url, cfg.model))
+        let client = if cloud_escalation_is_never() {
+            Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .no_proxy()
+                .build()
+                .map_err(|e| {
+                    ToolError::ExecutionFailed(format!("Vision client setup failed: {e}"))
+                })?
+        } else {
+            Client::new()
+        };
+        Ok(Self::with_client(
+            client,
+            cfg.api_key,
+            cfg.base_url,
+            cfg.model,
+        ))
     }
 
     async fn encode_image_if_local(&self, image_url: &str) -> Result<Value, ToolError> {
@@ -574,6 +594,7 @@ mod tests {
             "HERMES_OPENAI_API_KEY",
             "OPENAI_API_KEY",
             "OPENAI_BASE_URL",
+            "HERMES_CLOUD_ESCALATION",
         ];
         let _guard = EnvGuard::clear(&keys);
         std::env::set_var("HERMES_OPENAI_API_KEY", "sk-openai");
@@ -596,6 +617,7 @@ mod tests {
             "AUXILIARY_VISION_API_KEY",
             "AUXILIARY_VISION_MODEL",
             "OPENROUTER_API_KEY",
+            "HERMES_CLOUD_ESCALATION",
         ];
         let _guard = EnvGuard::clear(&keys);
         std::env::set_var("AUXILIARY_VISION_PROVIDER", "openrouter");
@@ -620,6 +642,7 @@ mod tests {
             "AUXILIARY_VISION_MODEL",
             "HERMES_OPENAI_API_KEY",
             "OPENAI_API_KEY",
+            "HERMES_CLOUD_ESCALATION",
         ];
         let _guard = EnvGuard::clear(&keys);
         std::env::set_var("AUXILIARY_VISION_BASE_URL", "https://vision.local/v1/");

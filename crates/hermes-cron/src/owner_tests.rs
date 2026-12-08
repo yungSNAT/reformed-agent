@@ -35,6 +35,60 @@ fn missing_or_malformed_owner_fails_closed() {
 
     let wildcard_scope = CronJobOwner::local_cli(vec!["*".to_string()]);
     assert!(validate_and_intersect_owner(Some(&wildcard_scope), &cur, None).is_err());
+
+    let local_with_ids = CronJobOwner {
+        platform: LOCAL_CLI_OWNER_PLATFORM.to_string(),
+        chat_id: Some("123".to_string()),
+        user_id: None,
+        tool_scope: vec!["read_file".to_string()],
+    };
+    assert!(!local_with_ids.is_local_cli());
+    assert!(validate_and_intersect_owner(Some(&local_with_ids), &cur, None).is_err());
+
+    let unknown_platform = CronJobOwner {
+        platform: "custom_unknown".to_string(),
+        chat_id: Some("123".to_string()),
+        user_id: Some("456".to_string()),
+        tool_scope: vec!["read_file".to_string()],
+    };
+    assert!(validate_and_intersect_owner(Some(&unknown_platform), &cur, None).is_err());
+
+    let wildcard_chat = CronJobOwner {
+        platform: "telegram".to_string(),
+        chat_id: Some("*".to_string()),
+        user_id: Some("456".to_string()),
+        tool_scope: vec!["read_file".to_string()],
+    };
+    assert!(validate_and_intersect_owner(Some(&wildcard_chat), &cur, None).is_err());
+}
+
+#[test]
+fn owner_update_forbids_clearing_reassignment_or_scope_widening() {
+    let existing = CronJobOwner {
+        platform: "telegram".to_string(),
+        chat_id: Some("chat-1".to_string()),
+        user_id: Some("user-1".to_string()),
+        tool_scope: vec!["read_file".to_string(), "web_search".to_string()],
+    };
+    // Legacy ownerless job adoption is allowed.
+    assert!(validate_owner_update(None, Some(&existing)).is_ok());
+    // Clearing an existing owner is rejected.
+    assert!(validate_owner_update(Some(&existing), None).is_err());
+    // Narrowing scope with identical identity is allowed.
+    let narrowed = CronJobOwner {
+        tool_scope: vec!["read_file".to_string()],
+        ..existing.clone()
+    };
+    assert!(validate_owner_update(Some(&existing), Some(&narrowed)).is_ok());
+    // Widening scope is rejected.
+    let widened = CronJobOwner {
+        tool_scope: vec!["read_file".to_string(), "terminal".to_string()],
+        ..existing.clone()
+    };
+    assert!(validate_owner_update(Some(&existing), Some(&widened)).is_err());
+    // Reassigning owner identity is rejected.
+    let reassigned = CronJobOwner::local_cli(vec!["read_file".to_string()]);
+    assert!(validate_owner_update(Some(&existing), Some(&reassigned)).is_err());
 }
 
 #[test]
@@ -106,6 +160,46 @@ fn platform_delivery_boundary_blocks_cross_platform_and_chat_override() {
     )
     .unwrap_err();
     assert!(hijack.to_string().contains("does not match owner chat_id"));
+
+    // Explicit platform delivery with missing destination is rejected.
+    let missing_dest = validate_and_intersect_owner(
+        Some(&owner),
+        &cur,
+        Some(&DeliverConfig {
+            target: DeliverTarget::Telegram,
+            platform: None,
+        }),
+    )
+    .unwrap_err();
+    assert!(missing_dest.to_string().contains("requires destination"));
+
+    // Origin delivery with hijacked destination is rejected.
+    let origin_hijack = validate_and_intersect_owner(
+        Some(&owner),
+        &cur,
+        Some(&DeliverConfig {
+            target: DeliverTarget::Origin,
+            platform: Some("chat-999".to_string()),
+        }),
+    )
+    .unwrap_err();
+    assert!(origin_hijack
+        .to_string()
+        .contains("does not match owner chat_id"));
+
+    // External owner cannot escalate to local delivery.
+    let local_escalate = validate_and_intersect_owner(
+        Some(&owner),
+        &cur,
+        Some(&DeliverConfig {
+            target: DeliverTarget::Local,
+            platform: None,
+        }),
+    )
+    .unwrap_err();
+    assert!(local_escalate
+        .to_string()
+        .contains("exceeds owner platform"));
 }
 
 #[test]

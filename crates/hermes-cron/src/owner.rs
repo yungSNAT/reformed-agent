@@ -40,8 +40,75 @@ impl CronJobOwner {
 
     /// True when this owner represents a trusted local CLI job.
     pub fn is_local_cli(&self) -> bool {
-        self.platform.trim() == LOCAL_CLI_OWNER_PLATFORM
+        self.platform
+            .trim()
+            .eq_ignore_ascii_case(LOCAL_CLI_OWNER_PLATFORM)
+            && self.chat_id.is_none()
+            && self.user_id.is_none()
     }
+}
+
+fn is_valid_owner_id(raw: Option<&str>) -> Option<&str> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() || trimmed.contains('*') || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    Some(trimmed)
+}
+
+fn is_known_external_platform(platform: &str) -> bool {
+    matches!(
+        platform,
+        "telegram"
+            | "discord"
+            | "slack"
+            | "email"
+            | "whatsapp"
+            | "signal"
+            | "matrix"
+            | "mattermost"
+            | "dingtalk"
+            | "feishu"
+            | "wecom"
+            | "weixin"
+            | "bluebubbles"
+            | "sms"
+            | "home_assistant"
+            | "ntfy"
+    )
+}
+
+/// Prevent job updates from reassigning ownership or widening tool scope.
+pub fn validate_owner_update(
+    existing: Option<&CronJobOwner>,
+    updated: Option<&CronJobOwner>,
+) -> Result<(), CronError> {
+    let Some(old) = existing else {
+        return Ok(());
+    };
+    let new = updated.ok_or_else(|| {
+        CronError::InvalidJob("cron job update cannot clear recorded owner".to_string())
+    })?;
+    let same_platform = old
+        .platform
+        .trim()
+        .eq_ignore_ascii_case(new.platform.trim());
+    let same_chat = old.chat_id.as_deref().map(str::trim) == new.chat_id.as_deref().map(str::trim);
+    let same_user = old.user_id.as_deref().map(str::trim) == new.user_id.as_deref().map(str::trim);
+    if !same_platform || !same_chat || !same_user {
+        return Err(CronError::InvalidJob(
+            "cron job update cannot change recorded owner identity".to_string(),
+        ));
+    }
+    let old_tools: HashSet<&str> = old.tool_scope.iter().map(|s| s.trim()).collect();
+    for tool in &new.tool_scope {
+        if !old_tools.contains(tool.trim()) {
+            return Err(CronError::InvalidJob(format!(
+                "cron job update cannot widen owner tool_scope with '{tool}'"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Validate a job's recorded owner and compute its effective fire-time tool scope.
@@ -61,27 +128,32 @@ pub fn validate_and_intersect_owner(
     })?;
 
     let platform = owner.platform.trim().to_ascii_lowercase();
-    if platform.is_empty() {
+    if platform.is_empty() || platform.contains('*') || platform.chars().any(char::is_control) {
         return Err(CronError::InvalidJob(
-            "cron job owner platform cannot be empty".to_string(),
+            "cron job owner platform is empty or invalid".to_string(),
         ));
     }
 
-    if platform != LOCAL_CLI_OWNER_PLATFORM {
-        let has_chat = owner
-            .chat_id
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty());
-        let has_user = owner
-            .user_id
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty());
-        if !has_chat || !has_user {
+    if platform == LOCAL_CLI_OWNER_PLATFORM {
+        if owner.chat_id.is_some() || owner.user_id.is_some() {
+            return Err(CronError::InvalidJob(
+                "local_cli cron job owner must not set chat_id or user_id".to_string(),
+            ));
+        }
+    } else {
+        if !is_known_external_platform(&platform) {
             return Err(CronError::InvalidJob(format!(
-                "cron job owner for platform '{platform}' requires non-empty chat_id and user_id"
+                "cron job owner platform '{platform}' is not an authorised external platform"
             )));
         }
-        validate_platform_delivery(&platform, owner.chat_id.as_deref(), deliver)?;
+        let chat_id = is_valid_owner_id(owner.chat_id.as_deref());
+        let user_id = is_valid_owner_id(owner.user_id.as_deref());
+        let (Some(chat_id), Some(_)) = (chat_id, user_id) else {
+            return Err(CronError::InvalidJob(format!(
+                "cron job owner for platform '{platform}' requires valid non-wildcard chat_id and user_id"
+            )));
+        };
+        validate_platform_delivery(&platform, chat_id, deliver)?;
     }
 
     if owner.tool_scope.is_empty() {
@@ -108,56 +180,56 @@ pub fn validate_and_intersect_owner(
 
 fn validate_platform_delivery(
     owner_platform: &str,
-    owner_chat_id: Option<&str>,
+    owner_chat_id: &str,
     deliver: Option<&DeliverConfig>,
 ) -> Result<(), CronError> {
     let Some(deliver) = deliver else {
         return Ok(());
     };
-    if deliver.target != DeliverTarget::Origin {
-        let target_name = deliver_target_platform_name(&deliver.target);
-        if target_name != owner_platform {
-            return Err(CronError::InvalidJob(format!(
-                "cron job delivery target '{target_name}' exceeds owner platform '{owner_platform}'"
-            )));
-        }
-    }
-    if let Some(dest) = deliver
+    let dest = deliver
         .platform
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        let expected = owner_chat_id.map(str::trim).unwrap_or("");
-        if dest != expected {
-            return Err(CronError::InvalidJob(format!(
-                "cron job delivery destination '{dest}' does not match owner chat_id"
-            )));
+        .filter(|s| !s.is_empty());
+    if deliver.target == DeliverTarget::Origin {
+        if let Some(dest) = dest {
+            if dest != owner_chat_id {
+                return Err(CronError::InvalidJob(format!(
+                    "cron job delivery destination '{dest}' does not match owner chat_id"
+                )));
+            }
         }
+        return Ok(());
+    }
+    let target_name = deliver_target_platform_name(&deliver.target);
+    if target_name != owner_platform {
+        return Err(CronError::InvalidJob(format!(
+            "cron job delivery target '{target_name}' exceeds owner platform '{owner_platform}'"
+        )));
+    }
+    let Some(dest) = dest else {
+        return Err(CronError::InvalidJob(
+            "cron job explicit platform delivery requires destination matching owner chat_id"
+                .to_string(),
+        ));
+    };
+    if dest != owner_chat_id {
+        return Err(CronError::InvalidJob(format!(
+            "cron job delivery destination '{dest}' does not match owner chat_id"
+        )));
     }
     Ok(())
 }
 
-fn deliver_target_platform_name(target: &DeliverTarget) -> &'static str {
-    match target {
-        DeliverTarget::Origin => "origin",
-        DeliverTarget::Local => "local",
-        DeliverTarget::Telegram => "telegram",
-        DeliverTarget::Discord => "discord",
-        DeliverTarget::Slack => "slack",
-        DeliverTarget::Email => "email",
-        DeliverTarget::WhatsApp => "whatsapp",
-        DeliverTarget::Signal => "signal",
-        DeliverTarget::Matrix => "matrix",
-        DeliverTarget::Mattermost => "mattermost",
-        DeliverTarget::DingTalk => "dingtalk",
-        DeliverTarget::Feishu => "feishu",
-        DeliverTarget::WeCom => "wecom",
-        DeliverTarget::Weixin => "weixin",
-        DeliverTarget::BlueBubbles => "bluebubbles",
-        DeliverTarget::Sms => "sms",
-        DeliverTarget::HomeAssistant => "home_assistant",
-        DeliverTarget::Ntfy => "ntfy",
+pub(crate) fn deliver_target_platform_name(target: &DeliverTarget) -> String {
+    let raw = serde_json::to_value(target)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    if raw == "home_assistant" {
+        raw
+    } else {
+        raw.replace('_', "")
     }
 }
 

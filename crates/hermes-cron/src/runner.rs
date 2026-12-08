@@ -560,6 +560,26 @@ impl CronRunner {
             job.id
         );
 
+        // Fail-closed ownership, delivery and script boundary checks run first
+        // before touching workdir, scripts, config, context or model providers.
+        let has_script = job.script.as_deref().is_some_and(|s| !s.trim().is_empty());
+        let empty_tools = HashSet::new();
+        crate::owner::validate_and_intersect_owner(
+            job.owner.as_ref(),
+            &empty_tools,
+            job.deliver.as_ref(),
+        )?;
+        if (job.no_agent || has_script)
+            && !job
+                .owner
+                .as_ref()
+                .is_some_and(crate::owner::CronJobOwner::is_local_cli)
+        {
+            return Err(CronError::InvalidJob(
+                "cron script execution requires trusted local_cli ownership".to_string(),
+            ));
+        }
+
         let workdir = resolve_job_workdir(job)?;
         if let Some(rule) = detect_cron_prompt_injection(&job.prompt) {
             return Err(CronError::InvalidJob(format!(
@@ -574,11 +594,6 @@ impl CronRunner {
             }
         }
         if job.no_agent {
-            crate::owner::validate_and_intersect_owner(
-                job.owner.as_ref(),
-                &HashSet::new(),
-                job.deliver.as_ref(),
-            )?;
             return self.run_script_only_job(job).await;
         }
 
@@ -1013,6 +1028,16 @@ fn resolve_cron_platform_tool_names(
         names.remove(*denied);
     }
 
+    names
+}
+
+/// Resolve the sorted concrete tool names authorised by the current cron
+/// platform configuration for recording on newly created local CLI jobs.
+pub fn configured_cron_tool_scope(config: &GatewayConfig) -> Vec<String> {
+    let mut names: Vec<String> = resolve_cron_platform_tool_names(config, &HashSet::new())
+        .into_iter()
+        .collect();
+    names.sort();
     names
 }
 
@@ -1648,6 +1673,52 @@ tools_config:
         > {
             Box::pin(futures::stream::empty())
         }
+    }
+
+    #[tokio::test]
+    async fn non_local_cli_owner_cannot_execute_cron_scripts() {
+        let runner = CronRunner::new(
+            Arc::new(MockLlmProvider::Success),
+            Arc::new(ToolRegistry::new()),
+        );
+        let external_owner = crate::owner::CronJobOwner {
+            platform: "telegram".to_string(),
+            chat_id: Some("chat-1".to_string()),
+            user_id: Some("user-1".to_string()),
+            tool_scope: vec!["read_file".to_string()],
+        };
+        let mut script_only =
+            CronJob::new("* * * * *", "unused").with_owner(external_owner.clone());
+        script_only.no_agent = true;
+        script_only.script = Some("echo hi".to_string());
+        let err = runner.run_job(&script_only).await.unwrap_err().to_string();
+        assert!(err.contains("local_cli ownership"), "{err}");
+
+        let mut preamble = CronJob::new("* * * * *", "summarise").with_owner(external_owner);
+        preamble.script = Some("echo hi".to_string());
+        let err = runner.run_job(&preamble).await.unwrap_err().to_string();
+        assert!(err.contains("local_cli ownership"), "{err}");
+    }
+
+    #[test]
+    fn scoped_registry_blocks_unauthorised_dispatch_without_mutating_base_registry() {
+        let mut base = ToolRegistry::new();
+        register_test_tool(&mut base, "read_file");
+        register_test_tool(&mut base, "terminal");
+        let base_arc = Arc::new(base);
+
+        let allowed_schemas: Vec<ToolSchema> = base_arc
+            .schemas()
+            .into_iter()
+            .filter(|s| s.name == "read_file")
+            .collect();
+        let mut scoped = (*base_arc).clone();
+        scoped.retain_offered(&allowed_schemas);
+
+        let allowed_entry = scoped.get("read_file").expect("allowed tool retained");
+        assert!((allowed_entry.handler)(serde_json::json!({})).is_ok());
+        assert!(scoped.get("terminal").is_none());
+        assert!(base_arc.get("terminal").is_some());
     }
 }
 
