@@ -1157,6 +1157,9 @@ fn remove_no_follow_removes_only_the_file_read() {
 fn volume_supports_posix_delete(dir: &Path) -> bool {
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{
+        ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+    };
     use windows_sys::Win32::Storage::FileSystem::{
         FileDispositionInfoEx, SetFileInformationByHandle, DELETE, FILE_DISPOSITION_FLAG_DELETE,
         FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO_EX,
@@ -1180,11 +1183,20 @@ fn volume_supports_posix_delete(dir: &Path) -> bool {
             std::mem::size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
         )
     } != 0;
+    let err = (!ok).then(std::io::Error::last_os_error);
     drop(handle);
-    if !ok {
+    if let Some(err) = err {
         let _ = std::fs::remove_file(&probe);
+        assert!(
+            matches!(
+                err.raw_os_error().map(|code| code as u32),
+                Some(ERROR_INVALID_FUNCTION | ERROR_NOT_SUPPORTED | ERROR_INVALID_PARAMETER)
+            ),
+            "unexpected OS error probing POSIX delete support: {err}"
+        );
+        return false;
     }
-    ok
+    true
 }
 
 #[cfg(windows)]
@@ -1220,6 +1232,7 @@ fn remove_no_follow_windows_posix_delete() {
         .open(&path)
         .expect("recreation via create_new must succeed (immediately on POSIX-capable volumes)");
     fresh.write_all(b"recreated").unwrap();
+    drop(fresh);
     drop(held);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "recreated");
     std::fs::remove_file(&path).unwrap();
