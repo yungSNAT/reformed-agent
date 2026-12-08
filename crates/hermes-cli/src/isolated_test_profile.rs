@@ -50,6 +50,8 @@ pub(crate) fn enter_with_input(test: &str, input: &[u8]) -> bool {
             command.env(key, value);
         }
     }
+    // Preserve LLVM_PROFILE_FILE as an intentional coverage-collection
+    // inheritance exception so instrumented runs still record child profiles.
     if let Some(profile) = env::var_os("LLVM_PROFILE_FILE") {
         command.env("LLVM_PROFILE_FILE", profile);
     }
@@ -134,6 +136,19 @@ mod tests {
         }
         let canonical_home = home.canonicalize().expect("canonical home");
         let canonical_temp = temp.canonicalize().expect("canonical temp");
+        assert_eq!(
+            hermes_config::hermes_home()
+                .canonicalize()
+                .expect("canonical resolved hermes_home"),
+            canonical_home
+        );
+        assert_eq!(
+            hermes_config::user_home_dir()
+                .canonicalize()
+                .expect("canonical resolved user_home_dir"),
+            canonical_home
+        );
+        assert_eq!(hermes_config::config_path(), home.join("config.yaml"));
         for host in &host_dirs {
             assert_ne!(&home, host);
             assert_ne!(&temp, host);
@@ -147,19 +162,36 @@ mod tests {
         const TEST: &str =
             "isolated_test_profile::tests::parallel_isolated_calls_do_not_share_state";
         if env::var(CHILD_TEST).is_ok_and(|child| child == TEST) {
-            let mut slot = String::new();
+            let mut input = String::new();
             std::io::stdin()
-                .read_to_string(&mut slot)
-                .expect("read slot");
+                .read_to_string(&mut input)
+                .expect("read slot and coordination dir");
+            let mut lines = input.lines();
+            let slot = lines.next().expect("slot name");
+            let coord = PathBuf::from(lines.next().expect("coordination dir"));
+            let peer_slot = if slot == "slot-a" { "slot-b" } else { "slot-a" };
+
             let home = PathBuf::from(env::var_os("HERMES_HOME").expect("HERMES_HOME"));
+            let canonical_home = home.canonicalize().expect("canonical isolated home");
             let own = home.join(format!("{slot}.marker"));
-            let peer = home.join(if slot == "slot-a" {
-                "slot-b.marker"
-            } else {
-                "slot-a.marker"
-            });
-            std::fs::write(&own, &slot).expect("write own marker");
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            let peer = home.join(format!("{peer_slot}.marker"));
+            std::fs::write(&own, slot).expect("write own marker");
+            std::fs::write(
+                coord.join(format!("{slot}.home")),
+                canonical_home.to_string_lossy().as_bytes(),
+            )
+            .expect("publish canonical isolated home");
+
+            let peer_ready = coord.join(format!("{peer_slot}.home"));
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !peer_ready.exists() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "timed out waiting for {peer_slot} to enter isolated child"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+
             assert!(own.exists(), "own marker must exist in isolated home");
             assert!(
                 !peer.exists(),
@@ -168,11 +200,25 @@ mod tests {
             return;
         }
 
+        let coord = tempfile::tempdir().expect("coordination dir");
+        let payload_a = format!("slot-a\n{}", coord.path().display());
+        let payload_b = format!("slot-b\n{}", coord.path().display());
         std::thread::scope(|scope| {
-            let first = scope.spawn(|| assert!(!enter_with_input(TEST, b"slot-a")));
-            let second = scope.spawn(|| assert!(!enter_with_input(TEST, b"slot-b")));
+            let first = scope.spawn(|| assert!(!enter_with_input(TEST, payload_a.as_bytes())));
+            let second = scope.spawn(|| assert!(!enter_with_input(TEST, payload_b.as_bytes())));
             first.join().expect("first isolated child");
             second.join().expect("second isolated child");
         });
+
+        let home_a =
+            std::fs::read_to_string(coord.path().join("slot-a.home")).expect("read slot-a home");
+        let home_b =
+            std::fs::read_to_string(coord.path().join("slot-b.home")).expect("read slot-b home");
+        assert!(!home_a.is_empty());
+        assert!(!home_b.is_empty());
+        assert_ne!(
+            home_a, home_b,
+            "parallel isolated children must receive distinct HERMES_HOME directories"
+        );
     }
 }
