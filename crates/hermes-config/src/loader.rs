@@ -1070,7 +1070,8 @@ pub fn managed_scope_dir() -> Option<PathBuf> {
     None
 }
 
-fn load_managed_config_yaml_value() -> Option<serde_yaml::Value> {
+fn load_managed_config_yaml_value(
+) -> Option<(serde_yaml::Value, std::collections::HashMap<String, String>)> {
     let path = managed_scope_dir()?.join("config.yaml");
     let contents = match std::fs::read_to_string(&path) {
         Ok(contents) => contents,
@@ -1090,6 +1091,7 @@ fn load_managed_config_yaml_value() -> Option<serde_yaml::Value> {
             return None;
         }
     };
+    let env_sources = collect_normalized_provider_api_key_env_sources(&root);
     expand_env_vars_in_yaml(&mut root);
     let serde_yaml::Value::Mapping(ref mut map) = root else {
         tracing::warn!(
@@ -1101,19 +1103,24 @@ fn load_managed_config_yaml_value() -> Option<serde_yaml::Value> {
     crate::python_yaml_compat::normalize_config_yaml_root(map);
     mark_platform_enabled_explicit(&mut root, "slack");
     mark_platform_enabled_explicit(&mut root, "ntfy");
-    Some(root)
+    Some((root, env_sources))
 }
 
-fn load_managed_config_overlay_json() -> Option<serde_json::Value> {
-    let yaml = load_managed_config_yaml_value()?;
+fn load_managed_config_overlay_with_sources(
+) -> Option<(serde_json::Value, std::collections::HashMap<String, String>)> {
+    let (yaml, env_sources) = load_managed_config_yaml_value()?;
     match serde_json::to_value(yaml) {
-        Ok(value) if value.is_object() => Some(value),
+        Ok(value) if value.is_object() => Some((value, env_sources)),
         Ok(_) => None,
         Err(err) => {
             tracing::warn!("managed scope: failed to convert config overlay: {err}");
             None
         }
     }
+}
+
+fn load_managed_config_overlay_json() -> Option<serde_json::Value> {
+    load_managed_config_overlay_with_sources().map(|(value, _)| value)
 }
 
 /// The user's `config.yaml` as JSON: `None` when it is absent or holds a document that is not a
@@ -1267,13 +1274,15 @@ pub fn load_config_keeping_env(home_dir: Option<&str>) -> Result<GatewayConfig, 
     normalize_provider_secrets(&mut config);
 
     // Each path stores the record once, so no reader sees `false` for a file being skipped.
-    if let Some(overlay) = &load_managed_config_overlay_json() {
+    if let Some((overlay, overlay_env_sources)) = &load_managed_config_overlay_with_sources() {
         let mut managed_config = config.clone();
-        let applied = apply_managed_config_overlay(&mut managed_config, overlay).and_then(|()| {
-            normalize_platform_aliases(&mut managed_config);
-            normalize_provider_secrets(&mut managed_config);
-            validate_config(&managed_config).map_err(|err| err.to_string())
-        });
+        let applied =
+            apply_managed_config_overlay(&mut managed_config, overlay, overlay_env_sources)
+                .and_then(|()| {
+                    normalize_platform_aliases(&mut managed_config);
+                    normalize_provider_secrets(&mut managed_config);
+                    validate_config(&managed_config).map_err(|err| err.to_string())
+                });
         match applied {
             Ok(()) => {
                 MANAGED_CONFIG_SKIPPED.store(false, Ordering::Relaxed);
@@ -1314,12 +1323,28 @@ pub fn load_config_keeping_env(home_dir: Option<&str>) -> Result<GatewayConfig, 
 fn apply_managed_config_overlay(
     config: &mut GatewayConfig,
     overlay: &serde_json::Value,
+    overlay_env_sources: &std::collections::HashMap<String, String>,
 ) -> Result<(), String> {
     let mut base = serde_json::to_value(&*config)
         .map_err(|err| format!("failed to serialize base config: {err}"))?;
     merge_managed_overlay(&mut base, overlay);
     let mut merged = serde_json::from_value::<GatewayConfig>(base)
         .map_err(|err| format!("failed to apply config overlay: {err}"))?;
+    for (name, provider) in &mut merged.llm_providers {
+        let overlay_sets_key = overlay
+            .get("llm_providers")
+            .and_then(|m| m.get(name))
+            .and_then(|p| p.get("api_key"))
+            .is_some_and(|v| !v.is_null());
+        provider.api_key_env_source = if overlay_sets_key {
+            overlay_env_sources.get(name).cloned()
+        } else {
+            config
+                .llm_providers
+                .get(name)
+                .and_then(|p| p.api_key_env_source.clone())
+        };
+    }
     merged.home_dir = config.home_dir.take();
     *config = merged;
     Ok(())
@@ -1530,7 +1555,7 @@ fn load_from_yaml_inner(path: &Path, expand_env_refs: bool) -> Result<GatewayCon
     let mut root: serde_yaml::Value =
         serde_yaml::from_str(&contents).map_err(yaml_to_config_error)?;
     let api_key_env_sources = if expand_env_refs {
-        let sources = collect_provider_api_key_env_sources(&root);
+        let sources = collect_normalized_provider_api_key_env_sources(&root);
         expand_env_vars_in_yaml(&mut root);
         sources
     } else {
@@ -1552,6 +1577,16 @@ fn load_from_yaml_inner(path: &Path, expand_env_refs: bool) -> Result<GatewayCon
     );
     normalize_platform_aliases(&mut config);
     Ok(config)
+}
+
+fn collect_normalized_provider_api_key_env_sources(
+    root: &serde_yaml::Value,
+) -> std::collections::HashMap<String, String> {
+    let mut normalized = root.clone();
+    if let serde_yaml::Value::Mapping(ref mut m) = normalized {
+        crate::python_yaml_compat::normalize_config_yaml_root(m);
+    }
+    collect_provider_api_key_env_sources(&normalized)
 }
 
 fn collect_provider_api_key_env_sources(
@@ -1743,6 +1778,7 @@ fn normalize_provider_secrets(config: &mut GatewayConfig) {
             .is_some_and(|v| v.trim().is_empty())
         {
             provider.api_key = None;
+            provider.api_key_env_source = None;
         }
         if provider
             .api_key_env

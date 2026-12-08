@@ -67,16 +67,9 @@
         runtime_providers.insert(
             "qwen-oauth".to_string(),
             RuntimeProviderConfig {
-                api_key: None,
-                api_key_env: None,
-                api_key_env_source: None,
-                base_url: None,
-                request_timeout_seconds: None,
-                api_mode: None,
-                command: None,
-                args: Vec::new(),
                 oauth_token_url: Some("https://cfg.example.com/token".to_string()),
                 oauth_client_id: Some("cfg-client".to_string()),
+                ..RuntimeProviderConfig::default()
             },
         );
         // An unknown provider reachable only via config (env fallback is gated
@@ -84,16 +77,9 @@
         runtime_providers.insert(
             "custom-oauth".to_string(),
             RuntimeProviderConfig {
-                api_key: None,
-                api_key_env: None,
-                api_key_env_source: None,
-                base_url: None,
-                request_timeout_seconds: None,
-                api_mode: None,
-                command: None,
-                args: Vec::new(),
                 oauth_token_url: Some("https://cfg.example.com/custom-token".to_string()),
                 oauth_client_id: Some("custom-client".to_string()),
+                ..RuntimeProviderConfig::default()
             },
         );
 
@@ -133,16 +119,8 @@
         runtime_providers.insert(
             "custom".to_string(),
             RuntimeProviderConfig {
-                api_key: None,
                 api_key_env: Some("MY_FALLBACK_KEY".to_string()),
-                api_key_env_source: None,
-                base_url: None,
-                request_timeout_seconds: None,
-                api_mode: None,
-                command: None,
-                args: Vec::new(),
-                oauth_token_url: None,
-                oauth_client_id: None,
+                ..RuntimeProviderConfig::default()
             },
         );
 

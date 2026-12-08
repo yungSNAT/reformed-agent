@@ -1180,3 +1180,69 @@ fn atomic_write_bytes_no_follow_rejects_leaf_symlink_and_allows_symlinked_dir() 
     atomic_write_bytes_no_follow(&via_dir, b"updated", Some(read)).unwrap();
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "updated");
 }
+
+#[test]
+fn load_from_yaml_collects_env_source_from_python_compat_model_block() {
+    const VAR: &str = "HERMES_TEST_PY_COMPAT_MODEL_API_KEY";
+    std::env::set_var(VAR, "py-compat-expanded-key");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    std::fs::write(
+        &path,
+        format!(
+            "model:\n  provider: anthropic\n  default: claude-test\n  api_key: \"${{{VAR}}}\"\n"
+        ),
+    )
+    .unwrap();
+    let cfg = load_from_yaml(&path).unwrap();
+    std::env::remove_var(VAR);
+    let anth = &cfg.llm_providers["anthropic"];
+    assert_eq!(anth.api_key.as_deref(), Some("py-compat-expanded-key"));
+    assert_eq!(anth.api_key_env_source.as_deref(), Some(VAR));
+}
+
+#[test]
+fn managed_overlay_preserves_and_overrides_api_key_env_source() {
+    let mut cfg = GatewayConfig::default();
+    for (name, key, src) in [
+        ("anthropic", "user-anth", Some("ANTHROPIC_API_KEY")),
+        ("openai", "user-openai", Some("OPENAI_API_KEY")),
+        ("nous", "   ", Some("NOUS_API_KEY")),
+    ] {
+        cfg.llm_providers.insert(
+            name.into(),
+            crate::config::LlmProviderConfig {
+                api_key: Some(key.into()),
+                api_key_env_source: src.map(str::to_string),
+                base_url: Some("https://example.invalid".into()),
+                ..crate::config::LlmProviderConfig::default()
+            },
+        );
+    }
+    normalize_provider_secrets(&mut cfg);
+    assert_eq!(cfg.llm_providers["nous"].api_key, None);
+    assert_eq!(cfg.llm_providers["nous"].api_key_env_source, None);
+
+    let overlay = serde_json::json!({
+        "llm_providers": {
+            "openai": { "api_key": "managed-literal" },
+            "openai-codex": { "api_key": "managed-env-expanded" }
+        }
+    });
+    let overlay_sources = std::collections::HashMap::from([(
+        "openai-codex".to_string(),
+        "HERMES_OPENAI_CODEX_API_KEY".to_string(),
+    )]);
+    apply_managed_config_overlay(&mut cfg, &overlay, &overlay_sources).unwrap();
+    assert_eq!(
+        cfg.llm_providers["anthropic"].api_key_env_source.as_deref(),
+        Some("ANTHROPIC_API_KEY")
+    );
+    assert_eq!(cfg.llm_providers["openai"].api_key_env_source, None);
+    assert_eq!(
+        cfg.llm_providers["openai-codex"]
+            .api_key_env_source
+            .as_deref(),
+        Some("HERMES_OPENAI_CODEX_API_KEY")
+    );
+}
