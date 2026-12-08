@@ -388,6 +388,16 @@ fn read_regular_file_bounded_no_follow(
     let opened_meta = file.metadata().map_err(|err| {
         hermes_core::ToolError::ExecutionFailed(format!("Failed to stat '{display_path}': {err}"))
     })?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // FILE_ATTRIBUTE_REPARSE_POINT (0x0400) explicitly rejects every reparse point on the opened handle.
+        if opened_meta.file_attributes() & 0x0400 != 0 {
+            return Err(hermes_core::ToolError::InvalidParams(format!(
+                "hashline refuses reparse point path '{display_path}'"
+            )));
+        }
+    }
     if !opened_meta.file_type().is_file() {
         return Err(hermes_core::ToolError::InvalidParams(format!(
             "hashline requires a regular file: '{display_path}'"
@@ -462,7 +472,12 @@ pub(crate) fn parse_hashline_edit(
                 "Missing 'replacement_lines' array for hashline patch".into(),
             )
         })?;
-    let mut replacement_lines = Vec::with_capacity(raw_lines.len());
+    if raw_lines.len() > MAX_HASHLINE_PATCH_BYTES / 2 {
+        return Err(hermes_core::ToolError::ExecutionFailed(format!(
+            "Hashline replacement_lines count exceeds {MAX_HASHLINE_PATCH_BYTES}-byte budget"
+        )));
+    }
+    let mut replacement_lines = Vec::new();
     for item in raw_lines {
         let line = item.as_str().ok_or_else(|| {
             hermes_core::ToolError::InvalidParams(
