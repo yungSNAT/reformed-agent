@@ -370,7 +370,7 @@ jobs:
     timeout-minutes: 30
     env:
       # Write one raw profile per process and build so parallel tests cannot corrupt .profraw files.
-      LLVM_PROFILE_FILE_NAME: reformed-agent-%p-%b.profraw
+      LLVM_PROFILE_FILE_NAME: reformed-agent-%p-%m.profraw
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -532,7 +532,7 @@ jobs:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: "0"
       # Write one raw profile per process and build so parallel tests cannot corrupt .profraw files.
-      LLVM_PROFILE_FILE_NAME: reformed-agent-%p-%b.profraw
+      LLVM_PROFILE_FILE_NAME: reformed-agent-%p-%m.profraw
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
