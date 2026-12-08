@@ -180,8 +180,9 @@ impl Gateway {
         generation: Option<SessionGeneration>,
     ) -> &'static str {
         use hermes_core::authority::{
-            ActionKind, ApprovalPolicy, AuthorityDecision, DecisionOutcome, ExecutionAttendance,
-            ExecutionAuthority, ExecutionOrigin, NetworkPolicy,
+            ActionKind, ApprovalPolicy, AuthorityDecision, DecisionOutcome, DecisionReason,
+            ExecutionAttendance, ExecutionAuthority, ExecutionOrigin, NetworkPolicy, PolicyRule,
+            TargetDescriptor,
         };
 
         // Decided once, so the checks guard the state actually written even if another /yolo
@@ -208,11 +209,11 @@ impl Gateway {
                 &authority,
                 &request_id,
                 ActionKind::YoloToggle,
-                "yolo_enable",
+                TargetDescriptor::YoloEnable,
                 DecisionOutcome::Denied,
-                "v1_1b:yolo_unattended_refused",
+                PolicyRule::YoloUnattendedRefused,
                 "v1",
-                "unattended_origin_cannot_enable_yolo",
+                DecisionReason::UnattendedOriginRefused,
             );
             let _ = self.record_authority_decision(&decision).await;
             return "🚫 /yolo can't be turned on in an unattended session.";
@@ -222,11 +223,11 @@ impl Gateway {
                 &authority,
                 &request_id,
                 ActionKind::YoloToggle,
-                "yolo_enable",
+                TargetDescriptor::YoloEnable,
                 DecisionOutcome::Denied,
-                "v1_1b:yolo_admin_required",
+                PolicyRule::YoloAdminRequired,
                 "v1",
-                "admin_privileges_required",
+                DecisionReason::AdminPrivilegesRequired,
             );
             let _ = self.record_authority_decision(&decision).await;
             return "🚫 Turning /yolo on requires admin privileges.";
@@ -236,11 +237,11 @@ impl Gateway {
                 &authority,
                 &request_id,
                 ActionKind::YoloToggle,
-                "yolo_enable",
+                TargetDescriptor::YoloEnable,
                 DecisionOutcome::Denied,
-                "v1_1b:yolo_private_dm_required",
+                PolicyRule::YoloPrivateDmRequired,
                 "v1",
-                "shared_chat_cannot_enable_yolo",
+                DecisionReason::SharedChatRefused,
             );
             let _ = self.record_authority_decision(&decision).await;
             return "🚫 /yolo can't be turned on in a shared chat: others would inherit auto-approval. Use a direct message.";
@@ -250,11 +251,11 @@ impl Gateway {
                 &authority,
                 &request_id,
                 ActionKind::YoloToggle,
-                "yolo_enable",
+                TargetDescriptor::YoloEnable,
                 DecisionOutcome::Approved,
-                "v1_1b:yolo_admin_private_dm",
+                PolicyRule::YoloAdminPrivateDm,
                 "v1",
-                "admin_enabled_yolo_in_private_dm",
+                DecisionReason::AdminEnabledYolo,
             );
             if self.record_authority_decision(&decision).await.is_err() {
                 return "🚫 /yolo cannot be turned on whilst the authority audit sink is unavailable.";
@@ -264,11 +265,11 @@ impl Gateway {
                 &authority,
                 &request_id,
                 ActionKind::YoloToggle,
-                "yolo_disable",
+                TargetDescriptor::YoloDisable,
                 DecisionOutcome::Approved,
-                "v1_1b:yolo_disable_always_allowed",
+                PolicyRule::YoloDisableAlwaysAllowed,
                 "v1",
-                "session_yolo_disabled",
+                DecisionReason::SessionYoloDisabled,
             );
             let _ = self.record_authority_decision(&decision).await;
         }

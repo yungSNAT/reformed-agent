@@ -205,7 +205,7 @@ async fn approve_and_deny_accept_a_platform_admin_and_refuse_a_member() {
 #[tokio::test]
 async fn yolo_command_emits_authority_decisions_and_fails_closed_on_sink_error() {
     use hermes_core::authority::{
-        ActionKind, AuthorityDecision, AuthorityDecisionSink, DecisionOutcome,
+        ActionKind, AuthorityDecision, AuthorityDecisionSink, DecisionOutcome, PolicyRule,
     };
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -267,9 +267,9 @@ async fn yolo_command_emits_authority_decisions_and_fails_closed_on_sink_error()
     assert_eq!(events.len(), 3);
     assert_eq!(events[0].action_kind(), ActionKind::YoloToggle);
     assert_eq!(events[0].decision(), DecisionOutcome::Denied);
-    assert_eq!(events[0].policy_rule(), "v1_1b:yolo_admin_required");
+    assert_eq!(events[0].policy_rule(), PolicyRule::YoloAdminRequired);
     assert_eq!(events[1].decision(), DecisionOutcome::Denied);
-    assert_eq!(events[1].policy_rule(), "v1_1b:yolo_private_dm_required");
+    assert_eq!(events[1].policy_rule(), PolicyRule::YoloPrivateDmRequired);
     assert_eq!(events[2].decision(), DecisionOutcome::Approved);
-    assert_eq!(events[2].policy_rule(), "v1_1b:yolo_admin_private_dm");
+    assert_eq!(events[2].policy_rule(), PolicyRule::YoloAdminPrivateDm);
 }

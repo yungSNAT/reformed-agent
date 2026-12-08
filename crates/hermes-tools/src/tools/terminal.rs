@@ -274,6 +274,9 @@ impl ToolHandler for TerminalHandler {
                     crate::gateway_approval::authorise(binding, command, &params)
                         .await
                         .map_err(ToolError::ExecutionFailed)?;
+                    self.approval
+                        .record_confirmed_execution(command)
+                        .map_err(ToolError::ExecutionFailed)?;
                 } else {
                     tracing::warn!(
                         command,

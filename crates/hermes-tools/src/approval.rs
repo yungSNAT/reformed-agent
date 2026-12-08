@@ -962,9 +962,9 @@ fn dangerous_text_finding(command: &str) -> Option<DangerousCommandFinding> {
             });
         }
     }
-    if let Some((key, desc)) = authority_guards::detect_windows_dangerous_command(command) {
+    if let Some((target, desc)) = authority_guards::detect_windows_dangerous_command(command) {
         return Some(DangerousCommandFinding {
-            pattern_key: key.to_string(),
+            pattern_key: target.as_str().to_string(),
             description: desc.to_string(),
         });
     }
@@ -1125,10 +1125,10 @@ pub fn check_all_command_guards_with_authority(
         if let Err(err) = authority_guards::record_protected_approval(
             context.authority.as_ref(),
             decision_sink,
-            "yolo_or_approval_off",
-            "v1_1b:command_approval",
+            hermes_core::authority::TargetDescriptor::YoloBypass,
+            hermes_core::authority::PolicyRule::CommandApproval,
             hermes_core::authority::DecisionOutcome::Approved,
-            "yolo_bypass",
+            hermes_core::authority::DecisionReason::YoloBypass,
         ) {
             return Ok(CommandGuardResult::blocked(
                 format!("BLOCKED: Audit decision sink unavailable ({err})."),
@@ -1273,10 +1273,10 @@ pub fn check_all_command_guards_with_authority(
         let _ = authority_guards::record_protected_approval(
             context.authority.as_ref(),
             decision_sink,
-            &primary_key,
-            "v1_1b:interactive_approval",
+            hermes_core::authority::TargetDescriptor::ProtectedCommand,
+            hermes_core::authority::PolicyRule::InteractiveApproval,
             hermes_core::authority::DecisionOutcome::Denied,
-            "user_denied",
+            hermes_core::authority::DecisionReason::UserDenied,
         );
         return Ok(user_denied_result(primary_key, combined_desc));
     }
@@ -1284,10 +1284,10 @@ pub fn check_all_command_guards_with_authority(
     if let Err(err) = authority_guards::record_protected_approval(
         context.authority.as_ref(),
         decision_sink,
-        &primary_key,
-        "v1_1b:interactive_approval",
+        hermes_core::authority::TargetDescriptor::ProtectedCommand,
+        hermes_core::authority::PolicyRule::InteractiveApproval,
         hermes_core::authority::DecisionOutcome::Approved,
-        "user_approved",
+        hermes_core::authority::DecisionReason::UserApproved,
     ) {
         return Ok(CommandGuardResult::blocked(
             format!("BLOCKED: Audit decision sink unavailable ({err})."),
@@ -1411,6 +1411,63 @@ impl ApprovalManager {
     }
 
     /// Check approval with explicit policy inputs for deterministic callers.
+    /// Records a completed interactive confirmation before executing the protected command.
+    /// Fails closed if a decision sink is configured without authority or if recording fails.
+    pub fn record_confirmed_execution(&self, _command: &str) -> Result<(), String> {
+        let env_auth;
+        let effective_auth = match self.authority.as_ref() {
+            Some(a) => Some(a),
+            None => {
+                env_auth = CommandGuardContext::from_env().authority;
+                env_auth.as_ref()
+            }
+        };
+        authority_guards::record_protected_approval(
+            effective_auth,
+            self.decision_sink.as_deref(),
+            hermes_core::authority::TargetDescriptor::ProtectedCommand,
+            hermes_core::authority::PolicyRule::InteractiveApproval,
+            hermes_core::authority::DecisionOutcome::Approved,
+            hermes_core::authority::DecisionReason::UserApproved,
+        )
+    }
+
+    fn effective_authority(&self, yolo_mode: bool) -> hermes_core::authority::ExecutionAuthority {
+        if let Some(auth) = &self.authority {
+            return auth.clone();
+        }
+        let cron_session = env_var_enabled("HERMES_CRON_SESSION");
+        let webhook_session = env_var_enabled("HERMES_WEBHOOK_SESSION");
+        let unattended_env = env_var_enabled("HERMES_UNATTENDED");
+        let origin = if cron_session {
+            hermes_core::authority::ExecutionOrigin::Cron
+        } else if webhook_session {
+            hermes_core::authority::ExecutionOrigin::Webhook
+        } else if env_var_enabled("HERMES_GATEWAY_SESSION") {
+            hermes_core::authority::ExecutionOrigin::Gateway
+        } else {
+            hermes_core::authority::ExecutionOrigin::Cli
+        };
+        let attendance = if cron_session || webhook_session || unattended_env {
+            hermes_core::authority::ExecutionAttendance::Unattended
+        } else {
+            hermes_core::authority::ExecutionAttendance::Interactive
+        };
+        let approval_policy = if yolo_mode {
+            hermes_core::authority::ApprovalPolicy::Yolo
+        } else {
+            hermes_core::authority::ApprovalPolicy::Strict
+        };
+        hermes_core::authority::ExecutionAuthority::new(
+            origin,
+            "env:caller",
+            "default",
+            attendance,
+            approval_policy,
+            hermes_core::authority::NetworkPolicy::Full,
+        )
+    }
+
     pub fn check_approval_with_context(
         &self,
         command: &str,
@@ -1420,9 +1477,10 @@ impl ApprovalManager {
     ) -> ApprovalDecision {
         let cron_session = env_var_enabled("HERMES_CRON_SESSION");
         let sink = self.decision_sink.as_deref();
+        let effective_auth = self.effective_authority(yolo_mode);
         if authority_guards::evaluate_unattended_ship_code(
             command,
-            self.authority.as_ref(),
+            Some(&effective_auth),
             cron_session,
             sink,
         )
@@ -1441,7 +1499,7 @@ impl ApprovalManager {
 
         if authority_guards::evaluate_unattended_windows_floor(
             command,
-            self.authority.as_ref(),
+            Some(&effective_auth),
             cron_session,
             sink,
         )
@@ -1463,18 +1521,17 @@ impl ApprovalManager {
         }
 
         let windows_floor_hit = authority_guards::detect_windows_dangerous_command(command);
-        let authority_allows_yolo = self
-            .authority
-            .as_ref()
-            .is_none_or(hermes_core::authority::ExecutionAuthority::allows_yolo);
+        let cron_explicit_approve =
+            self.authority.is_none() && cron_session && cron_approval_mode_approves_from_env();
+        let authority_allows_yolo = effective_auth.allows_yolo() || cron_explicit_approve;
         if yolo_mode && authority_allows_yolo && windows_floor_hit.is_none() {
             if authority_guards::record_protected_approval(
-                self.authority.as_ref(),
+                Some(&effective_auth),
                 sink,
-                "yolo_bypass",
-                "v1_1b:command_approval",
+                hermes_core::authority::TargetDescriptor::YoloBypass,
+                hermes_core::authority::PolicyRule::CommandApproval,
                 hermes_core::authority::DecisionOutcome::Approved,
-                "yolo_bypass",
+                hermes_core::authority::DecisionReason::YoloBypass,
             )
             .is_err()
             {
