@@ -125,7 +125,7 @@ static RECIPIENT_SEP: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 static EXPLICIT_RECIPIENT_PREP: LazyLock<Regex> =
-    LazyLock::new(|| compile_ci(r"\b(?:to|at|via)\b\s+"));
+    LazyLock::new(|| compile_ci(r"\b(?:to|at|via|but\s+also)\b\s+"));
 static CLAUSE_COORD: LazyLock<Regex> = LazyLock::new(|| {
     compile_ci(
         r"(?:[,;]\s*(?:(?:and|or|plus|as\s+well\s+as)\b\s*)?|\b(?:and|or|plus|as\s+well\s+as)\b\s+)",
