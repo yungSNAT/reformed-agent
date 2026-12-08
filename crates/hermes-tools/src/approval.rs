@@ -1454,6 +1454,9 @@ impl ApprovalManager {
         )
     }
 
+    /// Static deterministic policy classifier. Never synthesizes interactive authority:
+    /// if `self.authority` is configured, delegates to [`Self::check_approval_with_authority`];
+    /// otherwise fails closed if an audit sink is attached and evaluates static rules only.
     pub fn check_approval_with_context(
         &self,
         command: &str,
@@ -1461,32 +1464,56 @@ impl ApprovalManager {
         yolo_mode: bool,
         sudo_password_configured: bool,
     ) -> ApprovalDecision {
-        let authority = self.authority.clone().unwrap_or_else(|| {
-            use hermes_core::authority::{
-                ApprovalPolicy, ExecutionAttendance, ExecutionAuthority, ExecutionOrigin,
-                NetworkPolicy, PrincipalId, ProfileId,
-            };
-            // Deterministic caller path: derive authority solely from explicit inputs.
-            ExecutionAuthority::new(
-                ExecutionOrigin::Cli,
-                PrincipalId::opaque(ExecutionOrigin::Cli.principal_kind(), "static"),
-                ProfileId::default_profile(),
-                ExecutionAttendance::Interactive,
-                if yolo_mode {
-                    ApprovalPolicy::Yolo
-                } else {
-                    ApprovalPolicy::Strict
-                },
-                NetworkPolicy::Full,
-            )
-        });
-        self.check_approval_with_authority(
-            command,
-            environment,
-            yolo_mode,
-            sudo_password_configured,
-            &authority,
-        )
+        if let Some(authority) = self.authority.as_ref() {
+            return self.check_approval_with_authority(
+                command,
+                environment,
+                yolo_mode,
+                sudo_password_configured,
+                authority,
+            );
+        }
+        if self.decision_sink.is_some() {
+            return ApprovalDecision::Denied;
+        }
+        if environment_bypasses_host_guards(environment) {
+            return ApprovalDecision::Approved;
+        }
+        if hardline_reason(command, sudo_password_configured).is_some() {
+            return ApprovalDecision::Denied;
+        }
+        for re in DENIED_PATTERNS.iter().chain(self.denied_patterns.iter()) {
+            if re.is_match(command) {
+                return ApprovalDecision::Denied;
+            }
+        }
+        let windows_floor_hit = authority_guards::detect_windows_dangerous_command(command);
+        if yolo_mode && windows_floor_hit.is_none() {
+            return ApprovalDecision::Approved;
+        }
+        if windows_floor_hit.is_some() {
+            return ApprovalDecision::RequiresConfirmation;
+        }
+        self.evaluate_confirmation_patterns(command)
+    }
+
+    fn evaluate_confirmation_patterns(&self, command: &str) -> ApprovalDecision {
+        let normalized = collapse_command(command);
+        if delete_without_where(&normalized)
+            || pipe_shell::pipes_remote_content_to_shell(command)
+            || pipe_shell::sources_remote_process_substitution(command)
+            || pipe_shell::runs_downloaded_script(command)
+            || pipe_shell::command_lines::command_lines(command)
+                .is_ok_and(|read| read.ask.is_some())
+        {
+            return ApprovalDecision::RequiresConfirmation;
+        }
+        for re in CONFIRM_PATTERNS.iter().chain(self.confirm_patterns.iter()) {
+            if re.is_match(&normalized) {
+                return ApprovalDecision::RequiresConfirmation;
+            }
+        }
+        ApprovalDecision::Approved
     }
 
     /// Evaluates command approval against an explicit immutable [`ExecutionAuthority`].

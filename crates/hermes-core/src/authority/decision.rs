@@ -301,7 +301,7 @@ mod tests {
 
         let ok = AuthorityDecision::from_authority(
             &auth,
-            RequestId::opaque("req", "r1"),
+            RequestId::opaque(crate::authority::RequestScope::Req, "r1"),
             ActionKind::ShipCode,
             TargetDescriptor::ShipCodeGitPush,
             DecisionOutcome::Denied,

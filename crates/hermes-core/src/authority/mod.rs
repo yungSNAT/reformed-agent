@@ -239,18 +239,40 @@ impl<'de> Deserialize<'de> for ProfileId {
     }
 }
 
+/// Closed request identifier scope preventing unparseable `RequestId` values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RequestScope {
+    Cmd,
+    Yolo,
+    Req,
+}
+
+impl RequestScope {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Cmd => "cmd",
+            Self::Yolo => "yolo",
+            Self::Req => "req",
+        }
+    }
+}
+
 /// Non-secret request correlation identifier (`<scope>:<uuid>` or `<scope>:sha256:<16hex>`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 #[serde(transparent)]
 pub struct RequestId(String);
 
 impl RequestId {
-    pub fn generate(scope: &'static str) -> Self {
-        Self(format!("{scope}:{}", uuid::Uuid::new_v4()))
+    pub fn generate(scope: RequestScope) -> Self {
+        Self(format!("{}:{}", scope.as_str(), uuid::Uuid::new_v4()))
     }
 
-    pub fn opaque(scope: &'static str, raw_key: &str) -> Self {
-        Self(format!("{scope}:sha256:{}", sha256_16hex(raw_key)))
+    pub fn opaque(scope: RequestScope, raw_key: &str) -> Self {
+        Self(format!(
+            "{}:sha256:{}",
+            scope.as_str(),
+            sha256_16hex(raw_key)
+        ))
     }
 
     pub fn as_str(&self) -> &str {

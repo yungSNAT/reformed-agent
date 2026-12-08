@@ -5,11 +5,12 @@ mod classify;
 
 use hermes_core::authority::{
     ActionKind, AuthorityDecision, AuthorityDecisionSink, DecisionOutcome, DecisionReason,
-    ExecutionAuthority, PolicyRevision, PolicyRule, RequestId, TargetDescriptor,
+    ExecutionAuthority, PolicyRevision, PolicyRule, RequestId, RequestScope, TargetDescriptor,
 };
 
 use classify::{
     classify_pipeline_fetch_then_run, classify_ship_code_tokens, classify_windows_floor_tokens,
+    strip_heredoc_bodies,
 };
 
 use super::CommandGuardResult;
@@ -31,84 +32,11 @@ pub(super) fn normalize_exe(raw: &str) -> String {
     base
 }
 
-fn is_env_assignment(tok: &str) -> bool {
+pub(super) fn is_env_assignment(tok: &str) -> bool {
     let Some((k, _)) = tok.split_once('=') else {
         return false;
     };
     !k.is_empty() && k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-}
-
-/// Strips POSIX heredoc bodies (`<<EOF` / `<<'EOF'` / `<<-EOF`) so literal document text
-/// inside a heredoc is never misparsed as shell pipelines or unclosed quotes.
-fn strip_heredoc_bodies(script: &str) -> String {
-    let mut out = String::with_capacity(script.len());
-    let mut pending_delims: Vec<(String, bool)> = Vec::new();
-    for line in script.split_inclusive('\n') {
-        let trimmed = line.trim_end_matches(['\r', '\n']);
-        if let Some((delim, strip_tabs)) = pending_delims.first() {
-            let candidate = if *strip_tabs {
-                trimmed.trim_start_matches('\t')
-            } else {
-                trimmed
-            };
-            if candidate == delim {
-                pending_delims.remove(0);
-            }
-            continue;
-        }
-        out.push_str(line);
-        let bytes = trimmed.as_bytes();
-        let mut i = 0;
-        let mut quote: Option<u8> = None;
-        while i < bytes.len() {
-            let b = bytes[i];
-            if let Some(q) = quote {
-                if b == q {
-                    quote = None;
-                }
-                i += 1;
-                continue;
-            }
-            if b == b'\'' || b == b'"' {
-                quote = Some(b);
-                i += 1;
-                continue;
-            }
-            if b == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
-                break;
-            }
-            if b == b'<'
-                && i + 1 < bytes.len()
-                && bytes[i + 1] == b'<'
-                && bytes.get(i + 2) != Some(&b'<')
-            {
-                i += 2;
-                let strip_tabs = if bytes.get(i) == Some(&b'-') {
-                    i += 1;
-                    true
-                } else {
-                    false
-                };
-                while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-                    i += 1;
-                }
-                let start = i;
-                while i < bytes.len()
-                    && !bytes[i].is_ascii_whitespace()
-                    && !matches!(bytes[i], b';' | b'|' | b'&' | b')')
-                {
-                    i += 1;
-                }
-                let raw = trimmed[start..i].trim_matches(|c| c == '\'' || c == '"' || c == '\\');
-                if !raw.is_empty() {
-                    pending_delims.push((raw.to_string(), strip_tabs));
-                }
-                continue;
-            }
-            i += 1;
-        }
-    }
-    out
 }
 
 /// Splits a script into statements (`;`, `\n`, `&&`, `||`), each statement into pipeline
@@ -192,7 +120,10 @@ fn parse_script_pipelines(script: &str) -> Result<Vec<Vec<Vec<String>>>, &'stati
 
 /// Strips recognized wrapper options while preserving exact token slice boundaries.
 /// Returns `Err(())` on unrecognized wrapper flags or missing wrapped command (fail-closed).
-fn strip_wrapper_prefix<'a>(exe: &str, tokens: &'a [String]) -> Result<&'a [String], ()> {
+pub(super) fn strip_wrapper_prefix<'a>(
+    exe: &str,
+    tokens: &'a [String],
+) -> Result<&'a [String], ()> {
     let mut i = 1;
     while i < tokens.len() {
         let tok = tokens[i].as_str();
@@ -420,7 +351,7 @@ pub(super) fn evaluate_unattended_ship_code(
     cron_session: bool,
     sink: Option<&dyn AuthorityDecisionSink>,
 ) -> Option<CommandGuardResult> {
-    let unattended = authority.is_some_and(ExecutionAuthority::is_unattended) || cron_session;
+    let unattended = authority.is_none_or(ExecutionAuthority::is_unattended) || cron_session;
     if !unattended {
         return None;
     }
@@ -428,7 +359,7 @@ pub(super) fn evaluate_unattended_ship_code(
     if let (Some(auth), Some(sink)) = (authority, sink) {
         let decision = AuthorityDecision::from_authority(
             auth,
-            RequestId::generate("cmd"),
+            RequestId::generate(RequestScope::Cmd),
             ActionKind::ShipCode,
             target,
             DecisionOutcome::Denied,
@@ -452,7 +383,7 @@ pub(super) fn evaluate_unattended_windows_floor(
     cron_session: bool,
     sink: Option<&dyn AuthorityDecisionSink>,
 ) -> Option<CommandGuardResult> {
-    let unattended = authority.is_some_and(ExecutionAuthority::is_unattended) || cron_session;
+    let unattended = authority.is_none_or(ExecutionAuthority::is_unattended) || cron_session;
     if !unattended {
         return None;
     }
@@ -460,7 +391,7 @@ pub(super) fn evaluate_unattended_windows_floor(
     if let (Some(auth), Some(sink)) = (authority, sink) {
         let decision = AuthorityDecision::from_authority(
             auth,
-            RequestId::generate("cmd"),
+            RequestId::generate(RequestScope::Cmd),
             ActionKind::CommandExec,
             target,
             DecisionOutcome::Denied,
@@ -495,7 +426,7 @@ pub(super) fn record_protected_approval(
     };
     let decision = AuthorityDecision::from_authority(
         auth,
-        RequestId::generate("cmd"),
+        RequestId::generate(RequestScope::Cmd),
         ActionKind::CommandExec,
         target_descriptor,
         outcome,

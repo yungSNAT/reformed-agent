@@ -206,7 +206,7 @@ impl Gateway {
             },
             NetworkPolicy::Restricted,
         );
-        let request_id = RequestId::opaque("yolo", session_key);
+        let request_id = RequestId::opaque(hermes_core::authority::RequestScope::Yolo, session_key);
 
         if enable && attendance == ExecutionAttendance::Unattended {
             let decision = AuthorityDecision::from_authority(

@@ -1,6 +1,6 @@
 use hermes_core::authority::TargetDescriptor;
 
-use super::normalize_exe;
+use super::{is_env_assignment, normalize_exe, strip_wrapper_prefix};
 
 fn git_subcommand(tokens: &[String]) -> Option<String> {
     let mut i = 1;
@@ -261,22 +261,147 @@ pub(super) fn classify_windows_floor_tokens(
     None
 }
 
-/// Classifies parsed pipeline stages (never raw string splitting) for fetch-then-run patterns.
+fn is_safe_heredoc_data_sink_line(line: &str) -> bool {
+    let mut quote: Option<u8> = None;
+    for b in line.bytes() {
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+            continue;
+        }
+        if b == b'\'' || b == b'"' {
+            quote = Some(b);
+            continue;
+        }
+        if matches!(b, b'|' | b';' | b'&' | b'`') {
+            return false;
+        }
+    }
+    let first = line
+        .split_whitespace()
+        .find(|tok| !is_env_assignment(tok))
+        .unwrap_or("");
+    matches!(
+        normalize_exe(first).as_str(),
+        "cat" | "tee" | "echo" | "printf"
+    )
+}
+
+/// Strips POSIX heredoc bodies (`<<EOF` / `<<'EOF'` / `<<-EOF`) only for non-executing
+/// data sinks (`cat`, `tee`, `echo`, `printf` without pipes) so executable heredocs
+/// fed to shells or interpreters are never discarded.
+pub(super) fn strip_heredoc_bodies(script: &str) -> String {
+    let mut out = String::with_capacity(script.len());
+    let mut pending_delims: Vec<(String, bool)> = Vec::new();
+    for line in script.split_inclusive('\n') {
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if let Some((delim, strip_tabs)) = pending_delims.first() {
+            let candidate = if *strip_tabs {
+                trimmed.trim_start_matches('\t')
+            } else {
+                trimmed
+            };
+            if candidate == delim {
+                pending_delims.remove(0);
+            }
+            continue;
+        }
+        out.push_str(line);
+        if !is_safe_heredoc_data_sink_line(trimmed) {
+            continue;
+        }
+        let bytes = trimmed.as_bytes();
+        let mut i = 0;
+        let mut quote: Option<u8> = None;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if let Some(q) = quote {
+                if b == q {
+                    quote = None;
+                }
+                i += 1;
+                continue;
+            }
+            if b == b'\'' || b == b'"' {
+                quote = Some(b);
+                i += 1;
+                continue;
+            }
+            if b == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
+                break;
+            }
+            if b == b'<'
+                && i + 1 < bytes.len()
+                && bytes[i + 1] == b'<'
+                && bytes.get(i + 2) != Some(&b'<')
+            {
+                i += 2;
+                let strip_tabs = if bytes.get(i) == Some(&b'-') {
+                    i += 1;
+                    true
+                } else {
+                    false
+                };
+                while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                let start = i;
+                while i < bytes.len()
+                    && !bytes[i].is_ascii_whitespace()
+                    && !matches!(bytes[i], b';' | b'|' | b'&' | b')')
+                {
+                    i += 1;
+                }
+                let raw = trimmed[start..i].trim_matches(|c| c == '\'' || c == '"' || c == '\\');
+                if !raw.is_empty() {
+                    pending_delims.push((raw.to_string(), strip_tabs));
+                }
+                continue;
+            }
+            i += 1;
+        }
+    }
+    out
+}
+
+fn unwrap_stage_exe(mut tokens: &[String]) -> Option<String> {
+    for _ in 0..=4 {
+        let mut start = 0;
+        while start < tokens.len() && is_env_assignment(&tokens[start]) {
+            start += 1;
+        }
+        tokens = &tokens[start..];
+        let exe = normalize_exe(tokens.first()?);
+        if matches!(exe.as_str(), "env" | "sudo" | "nohup" | "time" | "command") {
+            match strip_wrapper_prefix(&exe, tokens) {
+                Ok(inner) if !inner.is_empty() => {
+                    tokens = inner;
+                    continue;
+                }
+                _ => return Some(exe),
+            }
+        }
+        return Some(exe);
+    }
+    tokens.first().map(|t| normalize_exe(t))
+}
+
+/// Classifies parsed pipeline stages (recursively unwrapping wrapper prefixes) for fetch-then-run.
 pub(super) fn classify_pipeline_fetch_then_run(
     pipeline: &[Vec<String>],
 ) -> Option<(TargetDescriptor, &'static str)> {
     for pair in pipeline.windows(2) {
-        let (Some(l0), Some(r0)) = (pair[0].first(), pair[1].first()) else {
+        let (Some(lexe), Some(rexe)) = (unwrap_stage_exe(&pair[0]), unwrap_stage_exe(&pair[1]))
+        else {
             continue;
         };
-        let lexe = normalize_exe(l0);
-        let rexe = normalize_exe(r0);
         if matches!(
             lexe.as_str(),
             "iwr" | "irm" | "invoke-webrequest" | "invoke-restmethod" | "curl" | "wget"
         ) && matches!(
             rexe.as_str(),
-            "iex" | "invoke-expression" | "sh" | "bash" | "pwsh" | "powershell"
+            "iex" | "invoke-expression" | "sh" | "bash" | "zsh" | "dash" | "pwsh" | "powershell"
         ) {
             return Some((
                 TargetDescriptor::WinFloorFetchThenRun,
