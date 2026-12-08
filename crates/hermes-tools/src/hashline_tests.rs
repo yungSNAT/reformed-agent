@@ -369,4 +369,15 @@ async fn hashline_tool_bridge_enforces_opt_in_and_applies_edits() {
     .unwrap_err()
     .to_string()
     .contains("limit"));
+    // Excessive replacement_lines cardinality is rejected before reserving vector capacity.
+    let too_many_lines = vec![json!(""); MAX_HASHLINE_PATCH_BYTES / 2 + 1];
+    assert!(parse_hashline_edit(&json!({
+        "file_revision": rev2,
+        "start": format!("L1:{}", line_hash("greetings")),
+        "end": format!("L1:{}", line_hash("greetings")),
+        "replacement_lines": too_many_lines
+    }))
+    .unwrap_err()
+    .to_string()
+    .contains("budget"));
 }
