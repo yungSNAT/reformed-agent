@@ -561,6 +561,63 @@
         assert!(!retry.can_attempt());
     }
 
+    #[tokio::test]
+    async fn unauthorized_refresh_returns_none_on_invalid_inputs_and_unreplaceable_provider() {
+        let (home, _server, cfg) = anthropic_oauth_fixture("old-access").await;
+        let provider = UnauthorizedUntilRefreshed::new("old-access", "new-access");
+        let agent = AgentLoop::new(cfg, Arc::new(ToolRegistry::new()), provider.clone());
+        let oauth = agent.oauth_refresher();
+
+        assert_eq!(
+            oauth
+                .refresh_oauth_store_after_unauthorized("anthropic", provider.as_ref(), Some("  "))
+                .await,
+            OAuthUnauthorizedAction::None
+        );
+        assert_eq!(
+            oauth
+                .refresh_oauth_store_after_unauthorized(
+                    "unknown-provider",
+                    provider.as_ref(),
+                    Some("old-access"),
+                )
+                .await,
+            OAuthUnauthorizedAction::None
+        );
+        assert_eq!(
+            OAuthRefresher::apply_unauthorized_credential(
+                &HangingProvider,
+                "new-access",
+                OAuthUnauthorizedAction::Refreshed,
+            ),
+            OAuthUnauthorizedAction::None
+        );
+
+        // Blank access token or missing provider entry both return None.
+        store_anthropic_token(&home, "   ", "old-refresh", "2099-01-01T00:00:00Z");
+        assert_eq!(
+            oauth
+                .refresh_oauth_store_after_unauthorized(
+                    "anthropic",
+                    provider.as_ref(),
+                    Some("old-access"),
+                )
+                .await,
+            OAuthUnauthorizedAction::None
+        );
+        std::fs::write(home.path().join("auth").join("tokens.json"), "{}").expect("clear store");
+        assert_eq!(
+            oauth
+                .refresh_oauth_store_after_unauthorized(
+                    "anthropic",
+                    provider.as_ref(),
+                    Some("old-access"),
+                )
+                .await,
+            OAuthUnauthorizedAction::None
+        );
+    }
+
     #[test]
     fn store_issued_tokens_remember_tokens_across_rotations_per_provider() {
         let home = tempfile::tempdir().expect("store folder");
@@ -655,9 +712,8 @@
     #[tokio::test]
     async fn pending_refresh_is_shared_across_homes_that_use_one_store() {
         use std::os::unix::fs::{PermissionsExt, symlink};
-        if !read_only_folder_blocks_writes() {
-            return;
-        }
+        #[rustfmt::skip]
+        if !read_only_folder_blocks_writes() { return; }
 
         let (home, server, cfg) = anthropic_oauth_fixture("old-access").await;
         let auth_dir = home.path().join("auth");
@@ -724,9 +780,8 @@
 
     #[cfg(unix)]
     async fn kept_token_gives_way_to_a_writer(access: &str, refresh: &str) {
-        if !read_only_folder_blocks_writes() {
-            return;
-        }
+        #[rustfmt::skip]
+        if !read_only_folder_blocks_writes() { return; }
         let home = kept_token_meets_a_writer(serde_json::json!({
             "anthropic": {
                 "provider": "anthropic",
@@ -757,9 +812,8 @@
     #[cfg(unix)]
     #[tokio::test]
     async fn kept_token_is_not_written_back_after_another_writer_removed_its_entry() {
-        if !read_only_folder_blocks_writes() {
-            return;
-        }
+        #[rustfmt::skip]
+        if !read_only_folder_blocks_writes() { return; }
         let home = kept_token_meets_a_writer(serde_json::json!({})).await;
         let raw = std::fs::read_to_string(home.path().join("auth").join("tokens.json"))
             .expect("read token store");
@@ -770,9 +824,8 @@
     #[cfg(unix)]
     #[tokio::test]
     async fn second_exchange_that_cannot_be_stored_is_kept_too() {
-        if !read_only_folder_blocks_writes() {
-            return;
-        }
+        #[rustfmt::skip]
+        if !read_only_folder_blocks_writes() { return; }
         let (home, server, cfg) = anthropic_oauth_fixture("old-access").await;
         let auth_dir = home.path().join("auth");
         let writable =
@@ -883,9 +936,8 @@
     #[tokio::test]
     async fn store_folder_that_cannot_be_written_stops_the_exchange_and_backs_off() {
         use std::os::unix::fs::PermissionsExt;
-        if !read_only_folder_blocks_writes() {
-            return;
-        }
+        #[rustfmt::skip]
+        if !read_only_folder_blocks_writes() { return; }
 
         let (home, server, cfg) = anthropic_oauth_fixture("old-access").await;
         let auth_dir = home.path().join("auth");

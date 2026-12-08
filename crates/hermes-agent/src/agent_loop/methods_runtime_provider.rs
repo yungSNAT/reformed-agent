@@ -396,63 +396,87 @@ impl OAuthRefresher {
     /// new token; when another caller has done so for `provider` since the
     /// request went out, only replays; when another process has stored a
     /// newer token in place of one this process read from the store, makes
-    /// `provider` send that. Returns whether to send it again.
+    /// `provider` send that. Returns the recovery action taken.
     pub(crate) async fn refresh_oauth_store_after_unauthorized(
         &self,
         provider_name: &str,
         provider: &dyn LlmProvider,
         sent: Option<&str>,
     ) -> OAuthUnauthorizedAction {
-        let Some(sent) = sent.filter(|key| !key.trim().is_empty()) else {
-            return OAuthUnauthorizedAction::None;
-        };
-        let Some(provider_key) = AgentLoop::oauth_store_provider_key(provider_name) else {
-            return OAuthUnauthorizedAction::None;
-        };
-        let Some(store) = self.lock_oauth_store().await else {
-            return OAuthUnauthorizedAction::None;
-        };
-        let Some(entries) = AgentLoop::read_oauth_store(&store.path).await else {
-            return OAuthUnauthorizedAction::None;
-        };
-        let Some(current) = entries.get(provider_key) else {
-            return OAuthUnauthorizedAction::None;
-        };
-        if current.access_token.trim().is_empty() {
-            return OAuthUnauthorizedAction::None;
-        }
+        self.try_refresh_oauth_store_after_unauthorized(provider_name, provider, sent)
+            .await
+            .unwrap_or(OAuthUnauthorizedAction::None)
+    }
+
+    async fn try_refresh_oauth_store_after_unauthorized(
+        &self,
+        provider_name: &str,
+        provider: &dyn LlmProvider,
+        sent: Option<&str>,
+    ) -> Option<OAuthUnauthorizedAction> {
+        let sent = sent.filter(|key| !key.trim().is_empty())?;
+        let provider_key = AgentLoop::oauth_store_provider_key(provider_name)?;
+        let store = self.lock_oauth_store().await?;
+        let entries = AgentLoop::read_oauth_store(&store.path).await?;
+        let current = entries
+            .get(provider_key)
+            .filter(|cred| !cred.access_token.trim().is_empty())?;
         if current.access_token != sent {
-            if provider.active_credential().as_deref() == Some(current.access_token.as_str()) {
-                return OAuthUnauthorizedAction::Adopted;
-            }
-            // A key from elsewhere, such as the environment, keeps its 401.
-            if !AgentLoop::store_issued_oauth_token(&store.path, provider_key, sent) {
-                return OAuthUnauthorizedAction::None;
-            }
-            // One that has expired too is refreshed below, not sent.
-            if current.expires_at.is_none_or(|exp| exp > Timestamp::now()) {
-                return if provider.replace_credential(&current.access_token) {
-                    OAuthUnauthorizedAction::Adopted
-                } else {
-                    OAuthUnauthorizedAction::None
-                };
+            if let Some(action) =
+                Self::adopt_stored_oauth_token(&store.path, provider_key, provider, current, sent)
+            {
+                return Some(action);
             }
         }
-        if !self.can_attempt_oauth_refresh(provider_key) {
-            return OAuthUnauthorizedAction::None;
-        }
-        let Some(access_token) = self
+        self.can_attempt_oauth_refresh(provider_key).then_some(())?;
+        let access_token = self
             .refresh_oauth_store_entry(&store, provider_key, current)
             .await
-            .filter(|token| !token.trim().is_empty() && token != sent)
-        else {
-            return OAuthUnauthorizedAction::None;
-        };
-        if provider.replace_credential(&access_token) {
-            OAuthUnauthorizedAction::Refreshed
+            .filter(|token| !token.trim().is_empty() && token != sent)?;
+        Some(Self::apply_unauthorized_credential(
+            provider,
+            &access_token,
+            OAuthUnauthorizedAction::Refreshed,
+        ))
+    }
+
+    fn apply_unauthorized_credential(
+        provider: &dyn LlmProvider,
+        token: &str,
+        action: OAuthUnauthorizedAction,
+    ) -> OAuthUnauthorizedAction {
+        if provider.replace_credential(token) {
+            action
         } else {
             OAuthUnauthorizedAction::None
         }
+    }
+
+    fn adopt_stored_oauth_token(
+        store_path: &Path,
+        provider_key: &str,
+        provider: &dyn LlmProvider,
+        current: &OAuthStoreCredential,
+        sent: &str,
+    ) -> Option<OAuthUnauthorizedAction> {
+        if provider.active_credential().as_deref() == Some(current.access_token.as_str()) {
+            return Some(OAuthUnauthorizedAction::Adopted);
+        }
+        // A key from elsewhere, such as the environment, keeps its 401.
+        if !AgentLoop::store_issued_oauth_token(store_path, provider_key, sent) {
+            return Some(OAuthUnauthorizedAction::None);
+        }
+        // One that has expired too is refreshed below, not sent.
+        current
+            .expires_at
+            .is_none_or(|exp| exp > Timestamp::now())
+            .then(|| {
+                Self::apply_unauthorized_credential(
+                    provider,
+                    &current.access_token,
+                    OAuthUnauthorizedAction::Adopted,
+                )
+            })
     }
 
     /// Takes this process's store lock, then an exclusive advisory lock on
@@ -529,7 +553,6 @@ impl AgentLoop {
                     .insert(Self::oauth_token_digest(&credential.access_token));
             }
         }
-        drop(issued);
         Some(entries)
     }
 

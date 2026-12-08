@@ -192,19 +192,24 @@ pub async fn lock_resolved_store(store: &Path) -> std::io::Result<std::fs::File>
 /// successor. A preflight, not a guarantee: the disk can still fill before
 /// the save. A missing folder passes, as the save creates it. A linked store
 /// is probed where the save writes: beside the link's target.
+fn probe_target_dir(target: &Path) -> Option<&Path> {
+    let parent = target.parent()?;
+    let dir = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
+    dir.exists().then_some(dir)
+}
+
 pub fn probe_auth_store_write(path: &Path) -> Result<(), AgentError> {
     let refused = |e: std::io::Error| {
         AgentError::Io(format!("cannot stage a write for {}: {e}", path.display()))
     };
     let target = hermes_config::resolve_credential_link_target(path).map_err(refused)?;
-    let dir = match target.parent() {
-        Some(parent) if parent.as_os_str().is_empty() => Path::new("."),
-        Some(parent) => parent,
-        None => return Ok(()),
-    };
-    if !dir.exists() {
+    let Some(dir) = probe_target_dir(&target) else {
         return Ok(());
-    }
+    };
     const CHUNK: [u8; 8192] = [0; 8192];
     let mut remaining = std::fs::metadata(&target)
         .map_or(0, |meta| meta.len())
@@ -855,7 +860,13 @@ mod tests {
 
     #[test]
     fn probe_auth_store_write_probes_current_dir_for_bare_relative_path() {
+        assert_eq!(
+            probe_target_dir(Path::new("probe-bare-relative-tokens.json")),
+            Some(Path::new("."))
+        );
+        assert_eq!(probe_target_dir(Path::new("")), None);
         probe_auth_store_write(Path::new("probe-bare-relative-tokens.json")).unwrap();
+        probe_auth_store_write(Path::new("")).unwrap();
     }
 
     #[test]

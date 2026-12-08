@@ -610,7 +610,7 @@ impl AgentLoop {
         let default_extra_body = self.extra_body_for_api_mode(&self.config.api_mode);
         let effective_max_tokens = max_tokens_override.or(self.config.max_tokens);
 
-        // One OAuth refresh per call: a second 401 ends it.
+        // At most one adoption and one OAuth refresh per call.
         let mut unauthorized_retry = OAuthUnauthorizedRetry::default();
         for attempt in 0..=effective_max_retries {
             self.interrupt.check_interrupt()?;
