@@ -162,7 +162,11 @@ async fn build_webhook_config_rejects_invalid_scheme_and_routes_at_startup() {
         .invalid_config_error
         .as_deref()
         .is_some_and(|e| e.contains("signature_scheme")));
-    assert!(WebhookAdapter::new(cfg).start().await.is_err());
+    assert!(
+        hermes_gateway::platforms::PlatformAdapter::start(&WebhookAdapter::new(cfg))
+            .await
+            .is_err()
+    );
 
     let mut bad_routes = PlatformConfig::default();
     bad_routes
@@ -176,5 +180,9 @@ async fn build_webhook_config_rejects_invalid_scheme_and_routes_at_startup() {
         .invalid_config_error
         .as_deref()
         .is_some_and(|e| e.contains("routes")));
-    assert!(WebhookAdapter::new(cfg).start().await.is_err());
+    assert!(
+        hermes_gateway::platforms::PlatformAdapter::start(&WebhookAdapter::new(cfg))
+            .await
+            .is_err()
+    );
 }
