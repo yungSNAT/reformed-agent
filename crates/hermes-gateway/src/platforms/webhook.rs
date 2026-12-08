@@ -85,6 +85,8 @@ pub struct WebhookRouteConfig {
 
 const DELIVERY_TTL: Duration = Duration::from_secs(60 * 60);
 const RATE_WINDOW: Duration = Duration::from_secs(60);
+const MAX_HEADER_BYTES: usize = 16_384;
+const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 fn default_webhook_profile() -> String {
     "default".to_string()
@@ -423,18 +425,39 @@ async fn handle_webhook_request(
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use tokio::io::AsyncReadExt;
 
-    let mut buf = vec![0u8; 8192];
+    let mut buf = Vec::with_capacity(4096);
     let (mut reader, mut writer) = stream.into_split();
-    let n = reader.read(&mut buf).await?;
-    if n == 0 {
+    let header_end = loop {
+        if let Some(pos) = find_header_end(&buf) {
+            break pos;
+        }
+        if buf.len() > MAX_HEADER_BYTES {
+            write_json_response(&mut writer, 400, r#"{"error":"request head too large"}"#).await?;
+            return Ok(());
+        }
+        let mut chunk = [0u8; 4096];
+        let read = match tokio::time::timeout(REQUEST_READ_TIMEOUT, reader.read(&mut chunk)).await {
+            Ok(Ok(n)) => n,
+            Ok(Err(e)) => return Err(e.into()),
+            Err(_) => {
+                write_json_response(&mut writer, 400, r#"{"error":"request head timeout"}"#)
+                    .await?;
+                return Ok(());
+            }
+        };
+        if read == 0 {
+            if buf.is_empty() {
+                return Ok(());
+            }
+            write_json_response(&mut writer, 400, r#"{"error":"malformed request head"}"#).await?;
+            return Ok(());
+        }
+        buf.extend_from_slice(&chunk[..read]);
+    };
+    if header_end > MAX_HEADER_BYTES {
+        write_json_response(&mut writer, 400, r#"{"error":"request head too large"}"#).await?;
         return Ok(());
     }
-    buf.truncate(n);
-
-    let Some(header_end) = find_header_end(&buf) else {
-        write_json_response(&mut writer, 400, r#"{"error":"malformed request head"}"#).await?;
-        return Ok(());
-    };
     let (method, path, headers) = match ParsedHeaders::parse_strict(&buf[..header_end]) {
         Ok(parsed) => parsed,
         Err(_) => {
@@ -468,7 +491,14 @@ async fn handle_webhook_request(
     while buf.len().saturating_sub(body_start) < content_len {
         let remaining = content_len - buf.len().saturating_sub(body_start);
         let mut chunk = vec![0u8; remaining.min(8192)];
-        let read = reader.read(&mut chunk).await?;
+        let read = match tokio::time::timeout(REQUEST_READ_TIMEOUT, reader.read(&mut chunk)).await {
+            Ok(Ok(n)) => n,
+            Ok(Err(e)) => return Err(e.into()),
+            Err(_) => {
+                write_json_response(&mut writer, 400, r#"{"error":"body read timeout"}"#).await?;
+                return Ok(());
+            }
+        };
         if read == 0 {
             break;
         }
@@ -657,7 +687,13 @@ async fn handle_route_payload(
         }
     };
 
-    let event_type = event_type(headers, &payload);
+    let event_type = match event_type(headers, &payload) {
+        Ok(value) => value,
+        Err(_) => {
+            write_json_response(writer, 400, r#"{"error":"duplicate event header"}"#).await?;
+            return Ok(());
+        }
+    };
     if !route.event_types.is_empty()
         && !route
             .event_types
@@ -668,7 +704,14 @@ async fn handle_route_payload(
         return Ok(());
     }
 
-    if let Some(delivery_id) = delivery_id(headers, route) {
+    let delivery_id_opt = match delivery_id(headers, route) {
+        Ok(id) => id,
+        Err(_) => {
+            write_json_response(writer, 400, r#"{"error":"duplicate delivery header"}"#).await?;
+            return Ok(());
+        }
+    };
+    if let Some(delivery_id) = delivery_id_opt {
         let key = format!("{route_name}:{delivery_id}");
         let mut seen = ctx.seen_deliveries.write().await;
         prune_seen(&mut seen);
@@ -756,27 +799,33 @@ fn route_name_for_path<'a>(path: &'a str, base_path: &str) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
-fn event_type(headers: &ParsedHeaders, payload: &serde_json::Value) -> String {
+fn event_type(
+    headers: &ParsedHeaders,
+    payload: &serde_json::Value,
+) -> Result<String, &'static str> {
     for key in ["x-github-event", "x-gitlab-event", "x-webhook-event"] {
-        if let Ok(Some(value)) = headers.unique(key) {
+        if let Some(value) = headers.unique(key)? {
             if !value.trim().is_empty() {
-                return value.trim().to_string();
+                return Ok(value.trim().to_string());
             }
         }
     }
     for key in ["event_type", "event", "action", "type"] {
         if let Some(value) = lookup_string(payload, key).filter(|v| !v.trim().is_empty()) {
-            return value;
+            return Ok(value);
         }
     }
-    "webhook".to_string()
+    Ok("webhook".to_string())
 }
 
-fn delivery_id(headers: &ParsedHeaders, route: &WebhookRouteConfig) -> Option<String> {
+fn delivery_id(
+    headers: &ParsedHeaders,
+    route: &WebhookRouteConfig,
+) -> Result<Option<String>, &'static str> {
     if let Some(header) = route.idempotency_header.as_deref() {
-        if let Ok(Some(value)) = headers.unique(&header.to_ascii_lowercase()) {
+        if let Some(value) = headers.unique(&header.to_ascii_lowercase())? {
             if !value.trim().is_empty() {
-                return Some(value.trim().to_string());
+                return Ok(Some(value.trim().to_string()));
             }
         }
     }
@@ -787,13 +836,13 @@ fn delivery_id(headers: &ParsedHeaders, route: &WebhookRouteConfig) -> Option<St
         "svix-id",
         "idempotency-key",
     ] {
-        if let Ok(Some(value)) = headers.unique(key) {
+        if let Some(value) = headers.unique(key)? {
             if !value.trim().is_empty() {
-                return Some(value.trim().to_string());
+                return Ok(Some(value.trim().to_string()));
             }
         }
     }
-    None
+    Ok(None)
 }
 
 fn prune_seen(seen: &mut HashMap<String, Instant>) {
@@ -1030,7 +1079,9 @@ pub fn fuzz_request(request: &[u8], template: &str) {
     let Ok(payload) = serde_json::from_slice::<serde_json::Value>(body) else {
         return;
     };
-    let event = event_type(&headers, &payload);
+    let Ok(event) = event_type(&headers, &payload) else {
+        return;
+    };
     let _ = delivery_id(&headers, &WebhookRouteConfig::default());
     let rendered = render_prompt(Some(template), &payload, &event, "route");
     let template = template.trim();
@@ -1388,7 +1439,7 @@ mod tests {
 
         let payload: serde_json::Value = serde_json::from_slice(body).unwrap();
         assert_eq!(
-            event_type(&headers, &payload),
+            event_type(&headers, &payload).unwrap(),
             "pull_request",
             "provider event header wins"
         );
@@ -1399,7 +1450,9 @@ mod tests {
 
         let key = format!(
             "github:{}",
-            delivery_id(&headers, config.routes.get("github").unwrap()).unwrap()
+            delivery_id(&headers, config.routes.get("github").unwrap())
+                .unwrap()
+                .unwrap()
         );
         seen.write().await.insert(key.clone(), Instant::now());
         assert!(seen.read().await.contains_key(&key));
@@ -1949,5 +2002,80 @@ mod tests {
             r2.try_recv(),
             Err(tokio::sync::mpsc::error::TryRecvError::Empty)
         ));
+
+        // Duplicate metadata headers on a route return 400 rather than silently falling back.
+        let dup_ev = signed_post_at(
+            "/webhook/open",
+            "route-secret",
+            TEST_NOW + 1,
+            r#"{"event":"created"}"#,
+            "X-Webhook-Event: a\r\nX-Webhook-Event: b\r\n",
+        );
+        let dup_ev_reply = request_reply(
+            &make_adapter(config_with_route_secret("127.0.0.1", "route-secret")),
+            &dup_ev,
+        )
+        .await;
+        assert!(dup_ev_reply.starts_with("HTTP/1.1 400 "), "{dup_ev_reply}");
+
+        let dup_del = signed_post_at(
+            "/webhook/open",
+            "route-secret",
+            TEST_NOW + 2,
+            r#"{"event":"created"}"#,
+            "X-Webhook-Delivery: d1\r\nX-Webhook-Delivery: d2\r\n",
+        );
+        let dup_del_reply = request_reply(
+            &make_adapter(config_with_route_secret("127.0.0.1", "route-secret")),
+            &dup_del,
+        )
+        .await;
+        assert!(
+            dup_del_reply.starts_with("HTTP/1.1 400 "),
+            "{dup_del_reply}"
+        );
+    }
+
+    #[tokio::test]
+    async fn fragmented_tcp_request_head_is_accumulated_and_admitted() {
+        use tokio::io::AsyncReadExt;
+
+        let adapter = make_adapter(config_with_route_secret("127.0.0.1", "route-secret"));
+        let (sender, mut received) = tokio::sync::mpsc::channel(2);
+        adapter.set_inbound_sender(sender).await;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let (server, peer) = listener.accept().await.unwrap();
+
+        let body = r#"{"chat_id":"frag","text":"split-head"}"#;
+        let full = signed_post_at("/webhook", "global-secret", TEST_NOW, body, "");
+        let split = full.find("X-Webhook-Signature-V2").unwrap();
+        let part1 = full[..split].to_string();
+        let part2 = full[split..].to_string();
+
+        let server_task = tokio::spawn(handle_webhook_request(
+            server,
+            peer,
+            adapter.config.clone(),
+            adapter.outbound_queue.clone(),
+            adapter.inbound_tx.clone(),
+            adapter.seen_deliveries.clone(),
+            adapter.rate_windows.clone(),
+            adapter.replay_store.clone(),
+            adapter.clock.clone(),
+        ));
+
+        client.write_all(part1.as_bytes()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        client.write_all(part2.as_bytes()).await.unwrap();
+        client.shutdown().await.unwrap();
+
+        server_task.await.unwrap().unwrap();
+        let mut reply = String::new();
+        client.read_to_string(&mut reply).await.unwrap();
+        assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+        assert_eq!(received.try_recv().unwrap().text, "split-head");
     }
 }

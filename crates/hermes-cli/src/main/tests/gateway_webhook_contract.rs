@@ -147,3 +147,34 @@ async fn gateway_webhook_routes_explicit_and_default_senders_to_their_chats() {
         assert_eq!(replies[1].text, "fixture-sender received Cloud count");
     }
 }
+
+#[tokio::test]
+async fn build_webhook_config_rejects_invalid_scheme_and_routes_at_startup() {
+    let mut bad_scheme = PlatformConfig::default();
+    bad_scheme
+        .extra
+        .insert("host".into(), serde_json::json!("127.0.0.1"));
+    bad_scheme
+        .extra
+        .insert("signature_scheme".into(), serde_json::json!("unknown_v99"));
+    let cfg = build_webhook_config(&bad_scheme, "fixture-secret".into());
+    assert!(cfg
+        .invalid_config_error
+        .as_deref()
+        .is_some_and(|e| e.contains("signature_scheme")));
+    assert!(WebhookAdapter::new(cfg).start().await.is_err());
+
+    let mut bad_routes = PlatformConfig::default();
+    bad_routes
+        .extra
+        .insert("host".into(), serde_json::json!("127.0.0.1"));
+    bad_routes
+        .extra
+        .insert("routes".into(), serde_json::json!("not-a-route-map"));
+    let cfg = build_webhook_config(&bad_routes, "fixture-secret".into());
+    assert!(cfg
+        .invalid_config_error
+        .as_deref()
+        .is_some_and(|e| e.contains("routes")));
+    assert!(WebhookAdapter::new(cfg).start().await.is_err());
+}

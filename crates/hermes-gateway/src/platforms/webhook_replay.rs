@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use rusqlite::{params, Connection, TransactionBehavior};
+use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 
 /// Minimum retention window for admitted authenticated request digests (seconds).
 pub const REPLAY_TTL_SECS: i64 = 600;
@@ -31,8 +31,15 @@ impl WebhookReplayStore {
     }
 
     pub fn open_with_capacity(path: PathBuf, max_entries: usize) -> Result<Self, String> {
-        if path.as_os_str().is_empty() || path.to_string_lossy().trim().is_empty() {
-            return Err("webhook replay store path must not be empty".to_string());
+        let raw = path.to_string_lossy();
+        let trimmed = raw.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with(':')
+            || trimmed.to_ascii_lowercase().starts_with("file:")
+        {
+            return Err(
+                "webhook replay store path must be a persistent filesystem file path".to_string(),
+            );
         }
         if path.is_dir() {
             return Err("webhook replay store path must be a file, not a directory".to_string());
@@ -110,8 +117,11 @@ impl WebhookReplayStore {
 }
 
 fn open_configured(path: &Path) -> Result<Connection, String> {
-    let conn =
-        Connection::open(path).map_err(|e| format!("failed to open replay store database: {e}"))?;
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+        | OpenFlags::SQLITE_OPEN_CREATE
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(path, flags)
+        .map_err(|e| format!("failed to open replay store database: {e}"))?;
     conn.execute_batch(
         "PRAGMA busy_timeout = 5000;
          PRAGMA journal_mode = WAL;
@@ -127,5 +137,32 @@ fn open_configured(path: &Path) -> Result<Connection, String> {
              ON webhook_replays (seen_at);",
     )
     .map_err(|e| format!("failed to initialise replay store schema: {e}"))?;
+
+    let journal_mode: String = conn
+        .query_row("PRAGMA journal_mode;", [], |row| row.get(0))
+        .map_err(|e| format!("failed to verify replay store journal_mode: {e}"))?;
+    if !journal_mode.eq_ignore_ascii_case("wal") {
+        return Err(format!(
+            "replay store requires durable WAL journal_mode, got '{journal_mode}'"
+        ));
+    }
+    let sync_mode: i64 = conn
+        .query_row("PRAGMA synchronous;", [], |row| row.get(0))
+        .map_err(|e| format!("failed to verify replay store synchronous mode: {e}"))?;
+    if sync_mode != 2 {
+        return Err(format!(
+            "replay store requires synchronous=FULL (2), got {sync_mode}"
+        ));
+    }
+    let db_file: String = conn
+        .query_row(
+            "SELECT file FROM pragma_database_list WHERE name = 'main';",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| format!("failed to verify replay store backing file: {e}"))?;
+    if db_file.trim().is_empty() {
+        return Err("replay store database is not backed by a persistent file".to_string());
+    }
     Ok(conn)
 }

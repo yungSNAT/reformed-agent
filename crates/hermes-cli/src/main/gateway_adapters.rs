@@ -22,25 +22,28 @@ fn build_api_server_config(platform_cfg: &PlatformConfig) -> ApiServerConfig {
 
 #[cfg(feature = "gateway-webhook")]
 fn build_webhook_config(platform_cfg: &PlatformConfig, secret: String) -> WebhookConfig {
-    let routes = platform_cfg
-        .extra
-        .get("routes")
-        .cloned()
-        .and_then(|value| serde_json::from_value(value).ok())
-        .unwrap_or_default();
-    let (signature_scheme, invalid_config_error) = match platform_cfg.extra.get("signature_scheme") {
-        None => (
-            hermes_gateway::platforms::webhook::WebhookSignatureScheme::default(),
-            None,
-        ),
+    let mut config_errors = Vec::new();
+    let routes = match platform_cfg.extra.get("routes") {
+        None => std::collections::BTreeMap::new(),
         Some(value) => match serde_json::from_value(value.clone()) {
-            Ok(scheme) => (scheme, None),
-            Err(err) => (
-                hermes_gateway::platforms::webhook::WebhookSignatureScheme::default(),
-                Some(format!("invalid webhook signature_scheme: {err}")),
-            ),
+            Ok(parsed) => parsed,
+            Err(err) => {
+                config_errors.push(format!("invalid webhook routes: {err}"));
+                std::collections::BTreeMap::new()
+            }
         },
     };
+    let signature_scheme = match platform_cfg.extra.get("signature_scheme") {
+        None => hermes_gateway::platforms::webhook::WebhookSignatureScheme::default(),
+        Some(value) => match serde_json::from_value(value.clone()) {
+            Ok(scheme) => scheme,
+            Err(err) => {
+                config_errors.push(format!("invalid webhook signature_scheme: {err}"));
+                hermes_gateway::platforms::webhook::WebhookSignatureScheme::default()
+            }
+        },
+    };
+    let invalid_config_error = (!config_errors.is_empty()).then(|| config_errors.join("; "));
     let replay_store_path = extra_string(platform_cfg, "replay_store_path")
         .map(std::path::PathBuf::from)
         .or_else(|| Some(hermes_home().join("state").join("webhook-replay.sqlite3")));

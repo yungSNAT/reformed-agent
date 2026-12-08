@@ -4,7 +4,6 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Barrier};
 
 use base64::Engine;
@@ -173,6 +172,14 @@ fn generic_v2_and_pinned_schemes_enforce_authenticated_replay_identities() {
     let d_gh2 =
         verify_pinned_auth(WebhookSignatureScheme::Github, &gh2, body, secret, NOW).unwrap();
     assert_eq!(d_gh1, d_gh2);
+    assert!(verify_pinned_auth(WebhookSignatureScheme::Generic, &gh1, body, secret, NOW).is_none());
+    let gh_mixed = headers(&[
+        ("X-Hub-Signature-256", &format!("sha256={raw_hex}")),
+        ("X-Gitlab-Token", secret),
+    ]);
+    assert!(
+        verify_pinned_auth(WebhookSignatureScheme::Github, &gh_mixed, body, secret, NOW).is_none()
+    );
 
     let gl1 = headers(&[("X-Gitlab-Token", secret), ("X-Gitlab-Event-UUID", "u-1")]);
     let gl2 = headers(&[("X-Gitlab-Token", secret), ("X-Gitlab-Event-UUID", "u-2")]);
@@ -181,12 +188,33 @@ fn generic_v2_and_pinned_schemes_enforce_authenticated_replay_identities() {
     let d_gl2 =
         verify_pinned_auth(WebhookSignatureScheme::Gitlab, &gl2, body, secret, NOW).unwrap();
     assert_eq!(d_gl1, d_gl2);
+    let gl_bad = headers(&[("X-Gitlab-Token", "wrong")]);
+    assert!(
+        verify_pinned_auth(WebhookSignatureScheme::Gitlab, &gl_bad, body, secret, NOW).is_none()
+    );
+    let gl_mixed = headers(&[("X-Gitlab-Token", secret), ("Linear-Signature", &raw_hex)]);
+    assert!(
+        verify_pinned_auth(WebhookSignatureScheme::Gitlab, &gl_mixed, body, secret, NOW).is_none()
+    );
 
     // Linear & Svix.
     let linear = headers(&[("Linear-Signature", &raw_hex)]);
     assert!(
         verify_pinned_auth(WebhookSignatureScheme::Linear, &linear, body, secret, NOW).is_some()
     );
+    assert!(
+        verify_pinned_auth(WebhookSignatureScheme::Github, &linear, body, secret, NOW).is_none()
+    );
+    let linear_mixed = headers(&[("Linear-Signature", &raw_hex), ("X-Gitlab-Token", secret)]);
+    assert!(verify_pinned_auth(
+        WebhookSignatureScheme::Linear,
+        &linear_mixed,
+        body,
+        secret,
+        NOW
+    )
+    .is_none());
+
     let raw_key = b"svix-signing-key";
     let svix_secret = format!(
         "whsec_{}",
@@ -204,6 +232,49 @@ fn generic_v2_and_pinned_schemes_enforce_authenticated_replay_identities() {
     assert!(
         verify_pinned_auth(WebhookSignatureScheme::Svix, &svix, body, &svix_secret, NOW).is_some()
     );
+    let svix_bad = headers(&[
+        ("svix-id", "msg_1"),
+        ("svix-timestamp", &ts),
+        ("svix-signature", "v1,AAAA"),
+    ]);
+    assert!(verify_pinned_auth(
+        WebhookSignatureScheme::Svix,
+        &svix_bad,
+        body,
+        &svix_secret,
+        NOW
+    )
+    .is_none());
+    let svix_old = headers(&[
+        ("svix-id", "msg_1"),
+        (
+            "svix-timestamp",
+            &(NOW - REPLAY_WINDOW_SECS - 5).to_string(),
+        ),
+        ("svix-signature", &format!("v1,{svix_b64}")),
+    ]);
+    assert!(verify_pinned_auth(
+        WebhookSignatureScheme::Svix,
+        &svix_old,
+        body,
+        &svix_secret,
+        NOW
+    )
+    .is_none());
+    let svix_mixed = headers(&[
+        ("svix-id", "msg_1"),
+        ("svix-timestamp", &ts),
+        ("svix-signature", &format!("v1,{svix_b64}")),
+        ("X-Gitlab-Token", secret),
+    ]);
+    assert!(verify_pinned_auth(
+        WebhookSignatureScheme::Svix,
+        &svix_mixed,
+        body,
+        &svix_secret,
+        NOW
+    )
+    .is_none());
     assert!(is_rejected_secret("INSECURE_NO_AUTH"));
 }
 
@@ -212,9 +283,14 @@ fn sqlite_replay_store_coordinates_independent_instances_survives_restart_and_fa
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("state").join("replay.sqlite3");
 
-    // Empty path and directory path refused.
+    // Empty, directory, SQLite special/URI paths, and corrupt SQLite file all refused (R2-B1).
     assert!(WebhookReplayStore::open(PathBuf::new()).is_err());
+    assert!(WebhookReplayStore::open(PathBuf::from(":memory:")).is_err());
+    assert!(WebhookReplayStore::open(PathBuf::from("file::memory:?cache=shared")).is_err());
     assert!(WebhookReplayStore::open(dir.path().to_path_buf()).is_err());
+    let corrupt_path = dir.path().join("corrupt.sqlite3");
+    std::fs::write(&corrupt_path, b"not a valid sqlite database file").unwrap();
+    assert!(WebhookReplayStore::open(corrupt_path).is_err());
 
     // Concurrent admission across 4 independent store instances sharing the same SQLite path (B3).
     let stores: Vec<_> = (0..4)
@@ -298,12 +374,4 @@ async fn adapter_refuses_missing_replay_store_invalid_scheme_and_insecure_no_aut
     let mut insecure = base_cfg();
     insecure.secret = "INSECURE_NO_AUTH".into();
     assert!(WebhookAdapter::new(insecure).start().await.is_err());
-
-    // Single consistent clock reading test: even if clock ticks on every call,
-    // verify_pinned_auth and replay retention use the exact same captured timestamp (B7).
-    let ticks = Arc::new(AtomicI64::new(NOW));
-    let ticks_ref = Arc::clone(&ticks);
-    let clock = Arc::new(move || Some(ticks_ref.fetch_add(1000, Ordering::SeqCst)));
-    let adapter = WebhookAdapter::new(base_cfg()).with_clock(clock);
-    assert!(adapter.config().replay_store_path.is_some());
 }
