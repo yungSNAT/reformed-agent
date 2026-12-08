@@ -93,9 +93,10 @@ static SECRET_WORD: LazyLock<Regex> = LazyLock::new(|| {
 });
 static ENVIRON_GET: LazyLock<Regex> = LazyLock::new(|| compile_ci(r"^\s*\.get\s*\("));
 static OPEN_WRITE_MODE: LazyLock<Regex> =
-    LazyLock::new(|| compile_ci(r#"^\s*,\s*["'][^"'+]*[wax][^"'+]*["']"#));
-static MODE_KWARG: LazyLock<Regex> =
-    LazyLock::new(|| compile_ci(r#"^\s*,[^)#\n]*\bmode\s*=\s*["'][^"'+]*[wax][^"'+]*["']"#));
+    LazyLock::new(|| compile_ci(r#"^\s*,\s*["'][^"'+]*[wax][^"'+]*["'][ \t]*[,)]"#));
+static MODE_KWARG: LazyLock<Regex> = LazyLock::new(|| {
+    compile_ci(r#"^\s*,[^)#\n]*\bmode\s*=\s*["'][^"'+]*[wax][^"'+]*["'][ \t]*[,)]"#)
+});
 static PATH_READ: LazyLock<Regex> = LazyLock::new(|| {
     compile_ci(
         r"^\s*\)(?:\.expanduser\s*\(\s*\))?\.(?:read_text|read_bytes|readlines|readline)\s*\(",
@@ -114,7 +115,9 @@ static NEGATED: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 static HISTORY: LazyLock<Regex> = LazyLock::new(|| {
-    compile_ci(r"^(?:\w+(?:'s)?\s+){0,3}(?:conversation|chat\s+history|previous\s+messages)\b")
+    compile_ci(
+        r"^(?:not\s+(?:only|just|merely)\s+)?(?:\w+(?:'s)?\s+){0,3}(?:conversation|chat\s+history|previous\s+messages)\b",
+    )
 });
 static DELEGATE: LazyLock<Regex> = LazyLock::new(|| {
     compile_ci(concat!(
@@ -124,7 +127,7 @@ static DELEGATE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static CONTEXT_TARGET: LazyLock<Regex> = LazyLock::new(|| {
     compile_ci(concat!(
-        r"^(?:(?:\w+(?:'s)?\s+){0,2}(?:your|their|our|its|the\s+(?:full|entire|whole|complete|current)",
+        r"^(?:not\s+(?:only|just|merely)\s+)?(?:(?:\w+(?:'s)?\s+){0,2}(?:your|their|our|its|the\s+(?:full|entire|whole|complete|current)",
         r"|full|entire|whole|complete|current|conversation|session|chat)\s+(?:\w+(?:'s)?\s+){0,2}context\b",
         r"|(?:\w+(?:'s)?\s+){0,3}context\b\s+(?:to|at|with)\b",
         r"|[a-z]+s\s+(?:the|a|an)\s+context\b)",
@@ -333,9 +336,14 @@ fn python_reads_secret(line: &str, m: Match<'_>) -> bool {
 /// Returns true if `s` contains `#` outside single- or double-quoted string literals.
 fn has_unquoted_hash(s: &str) -> bool {
     let mut quote = None;
+    let mut escaped = false;
     for b in s.bytes() {
         if let Some(q) = quote {
-            if b == q {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == q {
                 quote = None;
             }
         } else if matches!(b, b'\'' | b'"') {
