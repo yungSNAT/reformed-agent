@@ -372,11 +372,9 @@ fn a_path_that_cannot_be_read_refuses_the_patch() {
 
     #[cfg(unix)]
     {
-        let plain = tmp.path().join("plain.txt");
-        std::fs::write(&plain, "x").unwrap();
-        let body = header("Add", &plain.join("child.txt")) + "\n+y";
+        let body = header("Add", &dir.join("a".repeat(300))) + "\n+y";
         let err = apply_planned(&parse_v4a_patch(&body).0, &mut Vec::new())
-            .expect_err("ENOTDIR is not absence");
+            .expect_err("ENAMETOOLONG is not absence");
         assert!(
             err.to_string()
                 .contains("could not confirm the path is free"),

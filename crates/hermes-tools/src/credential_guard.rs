@@ -432,12 +432,12 @@ fn is_pseudo_fs_form(form: &Path) -> bool {
 
 /// Windows device namespaces (`\\.\...`, `\\?\GLOBALROOT\...`, and other
 /// non-disk/non-UNC `\\?\` namespaces) and reserved DOS device names (`CON`,
-/// `PRN`, `AUX`, `NUL`, `COM1`..`9`, `LPT1`..`9`, with any case, extension or
-/// NTFS stream suffix).
+/// `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM1`..`9`, `LPT1`..`9`, with
+/// any case, extension or NTFS stream suffix).
 #[cfg(any(windows, test))]
 fn is_windows_device_form(form: &Path) -> bool {
     let raw = form.to_string_lossy().replace('/', "\\");
-    if raw.starts_with(r"\\.\") || raw == r"\\." {
+    if raw.starts_with(r"\\.\") || raw == r"\\." || raw == r"\\?" {
         return true;
     }
     if let Some(rest) = raw.strip_prefix(r"\\?\") {
@@ -446,7 +446,9 @@ fn is_windows_device_form(form: &Path) -> bool {
             && bytes[0].is_ascii_alphabetic()
             && bytes[1] == b':'
             && (bytes.len() == 2 || bytes[2] == b'\\');
-        let is_unc = rest.len() >= 4 && rest[..3].eq_ignore_ascii_case("UNC") && bytes[3] == b'\\';
+        let is_unc = bytes
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"UNC\\"));
         if !is_disk && !is_unc {
             return true;
         }
@@ -472,8 +474,11 @@ fn is_dos_device_name(component: &str) -> bool {
         }
         4 => {
             matches!(bytes[3], b'1'..=b'9')
-                && (stem[..3].eq_ignore_ascii_case("COM") || stem[..3].eq_ignore_ascii_case("LPT"))
+                && (bytes[..3].eq_ignore_ascii_case(b"COM")
+                    || bytes[..3].eq_ignore_ascii_case(b"LPT"))
         }
+        6 => stem.eq_ignore_ascii_case("CONIN$"),
+        7 => stem.eq_ignore_ascii_case("CONOUT$"),
         _ => false,
     }
 }
@@ -2597,6 +2602,9 @@ mod tests {
             r"\\.\pipe\hermes",
             "//./NUL",
             r"\\.",
+            r"\\?",
+            r"\\?\abé",
+            r"\\?\🦀x",
             r"\\?\GLOBALROOT\Device\Harddisk0\Partition1",
             r"\\?\globalroot\Device\Null",
             "//?/GLOBALROOT/Device/Null",
@@ -2606,6 +2614,8 @@ mod tests {
             r"C:\tmp\nul.txt",
             r"C:\tmp\CON",
             r"C:\tmp\con .log",
+            r"C:\tmp\CONIN$",
+            r"C:\tmp\conout$.txt",
             r"C:\tmp\PRN",
             r"C:\tmp\AUX:stream",
             r"C:\tmp\COM1",
@@ -2627,6 +2637,7 @@ mod tests {
             r"C:\tmp\com0.txt",
             r"C:\tmp\com10.txt",
             r"C:\tmp\lpt0.txt",
+            r"C:\tmp\éa1",
             r"\\?\C:\Users\demo\notes.txt",
             r"\\?\UNC\server\share\notes.txt",
         ] {

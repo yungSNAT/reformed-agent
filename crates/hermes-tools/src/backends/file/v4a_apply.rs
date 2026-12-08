@@ -91,19 +91,27 @@ fn guard(operations: &mut [PatchOperation]) -> Result<(), ToolError> {
     Ok(())
 }
 
+fn is_directory_like_path(path: &str) -> bool {
+    path.ends_with('/')
+        || path.ends_with('\\')
+        || path.ends_with("/.")
+        || path.ends_with("\\.")
+        || Path::new(path).file_name().is_none()
+}
+
 /// The absolute path a header names, once the write guard allows it. Header
 /// paths come from patch content, so `..` is refused outright, in either
 /// separator and after a Windows drive (`C:..\x`).
 fn guarded_path(path: &str, content: &str) -> Result<String, ToolError> {
-    if path.ends_with('/') || path.ends_with('\\') {
-        return Err(ToolError::InvalidParams(format!(
-            "V4A patch header names a directory, not a file: '{path}'"
-        )));
-    }
     let parts = PathBuf::from(path.replace('\\', "/"));
     if parts.components().any(|part| part == Component::ParentDir) {
         return Err(ToolError::InvalidParams(format!(
             "V4A patch header contains '..' traversal: '{path}'. Use a path without '..'."
+        )));
+    }
+    if is_directory_like_path(path) {
+        return Err(ToolError::InvalidParams(format!(
+            "V4A patch header names a directory, not a file: '{path}'"
         )));
     }
     let absolute = local_write_path(Path::new(path)).unwrap_or_else(|| PathBuf::from(path));
@@ -359,8 +367,8 @@ fn load<'a>(
     files: &'a mut BTreeMap<PathBuf, Planned>,
     path: &str,
 ) -> Result<&'a mut Planned, String> {
-    if path.ends_with('/') || path.ends_with('\\') {
-        return Err(format!("{path}: path ends with a directory separator"));
+    if is_directory_like_path(path) {
+        return Err(format!("{path}: path names a directory, not a file"));
     }
     match files.entry(same_file_key(Path::new(path))?) {
         Entry::Occupied(entry) if entry.get().path != path => Err(format!(

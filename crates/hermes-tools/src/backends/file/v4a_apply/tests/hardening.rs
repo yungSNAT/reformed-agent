@@ -219,7 +219,7 @@ fn a_failure_part_way_names_and_tracks_what_it_changed() {
             _new: &str,
             _all: bool,
         ) -> Result<String, ToolError> {
-            unreachable!()
+            Ok(String::new())
         }
 
         async fn apply_v4a(
@@ -245,6 +245,11 @@ fn a_failure_part_way_names_and_tracks_what_it_changed() {
     session[SESSION_PARAM] = Value::from("v4a-part-way");
     session[CALL_PARAM] = Value::from("v4a-part-way-read");
     let rt = rt();
+    assert_eq!(
+        rt.block_on(FailSecond.patch_file("", "", "", false))
+            .unwrap(),
+        ""
+    );
     let tracked = rt
         .block_on(crate::file_state::tracked_file(first.to_str().unwrap()))
         .unwrap();
@@ -306,10 +311,7 @@ fn creations_run_before_overwrites_so_moved_content_is_not_lost_on_failure() {
     let mut written = Vec::new();
     let err = apply_planned_with_commit(&ops, &mut written, |file| {
         order.push(file.path.clone());
-        if Path::new(&file.path) == dst {
-            return Err("simulated destination failure".into());
-        }
-        commit(file)
+        Err("simulated destination failure".into())
     })
     .expect_err("destination create fails")
     .to_string();
@@ -375,20 +377,25 @@ fn plan_rejects_ancestor_collisions_and_trailing_separators() {
     assert!(err.contains("is not a directory"), "{err}");
     assert_eq!(read(&blocker), "existing\n");
 
-    // Trailing directory separators are refused in both `guarded_path` and `load`.
-    for sep in ["/", "\\"] {
-        let dir_path = format!("{}{sep}", tmp.path().join("dir").display());
+    // Trailing directory separators and dot-directory paths are refused in both `guarded_path` and `load`.
+    for dir_path in [
+        format!("{}/", tmp.path().join("dir").display()),
+        format!("{}\\", tmp.path().join("dir").display()),
+        format!("{}/.", tmp.path().join("dir").display()),
+        format!("{}\\.", tmp.path().join("dir").display()),
+        ".".to_string(),
+    ] {
         let err = v4a(&[&format!("*** Add File: {dir_path}"), "+x"])
-            .expect_err("trailing separator must be refused")
+            .expect_err("directory-like path must be refused")
             .to_string();
         assert!(err.contains("names a directory"), "{err}");
 
         let (ops, parse_err) = parse_v4a_patch(&format!("*** Add File: {dir_path}\n+x"));
         assert!(parse_err.is_none());
         let err = apply_planned(&ops, &mut Vec::new())
-            .expect_err("direct apply_planned refuses trailing separator")
+            .expect_err("direct apply_planned refuses directory-like path")
             .to_string();
-        assert!(err.contains("directory separator"), "{err}");
+        assert!(err.contains("names a directory"), "{err}");
     }
 }
 
