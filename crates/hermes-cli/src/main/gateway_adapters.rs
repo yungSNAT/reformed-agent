@@ -28,11 +28,23 @@ fn build_webhook_config(platform_cfg: &PlatformConfig, secret: String) -> Webhoo
         .cloned()
         .and_then(|value| serde_json::from_value(value).ok())
         .unwrap_or_default();
+    let signature_scheme = platform_cfg
+        .extra
+        .get("signature_scheme")
+        .cloned()
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default();
+    let replay_store_path = extra_string(platform_cfg, "replay_store_path")
+        .map(std::path::PathBuf::from)
+        .or_else(|| Some(hermes_home().join("state").join("webhook-replay.json")));
     WebhookConfig {
         host: extra_string(platform_cfg, "host").unwrap_or_else(|| "0.0.0.0".to_string()),
         port: extra_u16(platform_cfg, "port", 9000),
         path: extra_string(platform_cfg, "path").unwrap_or_else(|| "/webhook".to_string()),
         secret,
+        signature_scheme,
+        profile: extra_string(platform_cfg, "profile").unwrap_or_else(|| "default".to_string()),
+        replay_store_path,
         rate_limit: platform_cfg
             .extra
             .get("rate_limit")
