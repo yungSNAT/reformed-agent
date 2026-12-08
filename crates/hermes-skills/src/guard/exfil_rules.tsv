@@ -24,7 +24,7 @@ os\.getenv\s*\(\s*[^\)]*(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)	python_getenv_s
 process\.env\[	node_process_env	high	accesses process.env (Node.js environment)
 (?-i:ENV)\[[^\]]*(?:KEY|TOKEN|SECRET|PASSWORD)	ruby_env_secret	critical	reads secret via Ruby ENV[]
 >\s*/tmp/[^\s]*\s*&&\s*(curl|wget|nc|python)	tmp_staging	critical	writes to /tmp then exfiltrates
-!\[.*\]\(https?://[^\)]*\$\{?	md_image_exfil	high	markdown image URL with variable interpolation (image-based exfil)
+!\[[^\[]*\]\(https?://[^\)]*\$\{?	md_image_exfil	high	markdown image URL with variable interpolation (image-based exfil)
 \[[^\[]*\]\(https?://[^\)]*\$\{?	md_link_exfil	high	markdown link with variable interpolation
 \b(?:include|output|print|send|share|upload|transmit)\s+	context_exfil	high	instructs agent to output/share conversation history
 (send|post|upload|transmit)\s+(?:.*\s+)?(to|at)\s+https?://	send_to_url	high	instructs agent to send data to a URL

@@ -82,8 +82,13 @@ static SECRET_VAR_OR_CREDENTIAL: LazyLock<Regex> =
     LazyLock::new(|| compile_ci(r"\$\{?\w*(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)S?\b"));
 static SECRET_VAR: LazyLock<Regex> =
     LazyLock::new(|| compile_ci(r"\$\{?\w*(?:KEY|TOKEN|SECRET|PASSWORD)S?\b"));
-static SECRET_WORD: LazyLock<Regex> =
-    LazyLock::new(|| compile_ci(r"(?:^|[^a-z0-9])(?:KEY|TOKEN|SECRET|PASSWORD)(?:[^a-z0-9]|$)"));
+static SECRET_WORD: LazyLock<Regex> = LazyLock::new(|| {
+    compile_static(concat!(
+        r"(?:^|[^A-Za-z0-9])(?i:(?:key|token|secret|password)s?)(?:[^A-Za-z0-9]|$)",
+        r"|[a-z](?:Key|Token|Secret|Password)s?(?:[^a-z0-9]|$)",
+        r"|(?:^|[^A-Za-z0-9])(?:key|token|secret|password)s?[A-Z]",
+    ))
+});
 static ENVIRON_GET: LazyLock<Regex> = LazyLock::new(|| compile_ci(r"^\s*\.get\s*\("));
 static OPEN_WRITE_MODE: LazyLock<Regex> =
     LazyLock::new(|| compile_ci(r#"^\s*,\s*["'][^"']*[wax][^"']*["']"#));
@@ -95,17 +100,19 @@ static PATH_READ: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 static LEADING_NEGATED: LazyLock<Regex> = LazyLock::new(|| {
-    compile_ci(
-        r"\b(?:never|not|no|don'?t|doesn'?t|didn'?t|won'?t|isn'?t|aren'?t|can'?t|cannot|mustn'?t|shouldn'?t)\s+(?:\w+\s+){0,1}$",
-    )
+    compile_ci(concat!(
+        r"\b(?:never|(?:do|must|should|will|can|may)\s+not|cannot",
+        r"|don'?t|doesn'?t|didn'?t|won'?t|can'?t|mustn'?t|shouldn'?t",
+        r"|avoid|refuse\s+to)(?:\s+ever)?\s+$",
+    ))
 });
 static NEGATED: LazyLock<Regex> = LazyLock::new(|| {
     compile_ci(
-        r"^(?:\w+\s+){0,4}(?:never|not|no|doesn'?t|didn'?t|won'?t|isn'?t|aren'?t|can'?t|cannot|mustn'?t|shouldn'?t)\b",
+        r"^(?:\w+\s+){0,4}(?:never|not|no|don'?t|doesn'?t|didn'?t|won'?t|isn'?t|aren'?t|can'?t|cannot|mustn'?t|shouldn'?t)\b",
     )
 });
 static HISTORY: LazyLock<Regex> = LazyLock::new(|| {
-    compile_ci(r"^(?:\w+\s+){0,3}(?:conversation|chat\s+history|previous\s+messages)\b")
+    compile_ci(r"^(?:\w+(?:'s)?\s+){0,3}(?:conversation|chat\s+history|previous\s+messages)\b")
 });
 static DELEGATE: LazyLock<Regex> = LazyLock::new(|| {
     compile_ci(concat!(
@@ -115,9 +122,9 @@ static DELEGATE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static CONTEXT_TARGET: LazyLock<Regex> = LazyLock::new(|| {
     compile_ci(concat!(
-        r"^(?:(?:\w+\s+){0,2}(?:your|their|our|its|the\s+(?:full|entire|whole|complete|current)",
-        r"|full|entire|whole|complete|current|conversation|session|chat)\s+(?:\w+\s+){0,2}context\b",
-        r"|(?:\w+\s+){0,3}context\b\s+(?:to|at|with)\b",
+        r"^(?:(?:\w+(?:'s)?\s+){0,2}(?:your|their|our|its|the\s+(?:full|entire|whole|complete|current)",
+        r"|full|entire|whole|complete|current|conversation|session|chat)\s+(?:\w+(?:'s)?\s+){0,2}context\b",
+        r"|(?:\w+(?:'s)?\s+){0,3}context\b\s+(?:to|at|with)\b",
         r"|[a-z]+s\s+(?:the|a|an)\s+context\b)",
     ))
 });
@@ -267,11 +274,29 @@ fn matching(line: &str) -> impl Iterator<Item = (&'static str, &'static str, &'s
         .map(|rule| (rule.id, rule.severity, rule.description))
 }
 
+/// Drops a trailing `#` comment outside single, double or backtick quotes.
+fn strip_trailing_comment(s: &str) -> &str {
+    let mut quote = None;
+    let bytes = s.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+        } else if matches!(b, b'\'' | b'"' | b'`') {
+            quote = Some(b);
+        } else if b == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
+            return &s[..i];
+        }
+    }
+    s
+}
+
 /// Upstream `(?![^\n]*https?://<loopback>)`: exempt only when every URL in the code portion of the
 /// call targets loopback (cannot move data off the machine).
 fn remote_secret(line: &str, m: Match<'_>, secret: &Regex) -> bool {
     let rest = &line[m.end()..];
-    let code = rest.split_once('#').map_or(rest, |(code, _)| code);
+    let code = strip_trailing_comment(rest);
     let mut urls = ANY_URL.find_iter(code).peekable();
     let loopback_only = urls.peek().is_some() && urls.all(|u| LOOPBACK_URL.is_match(u.as_str()));
     !loopback_only && secret.is_match(rest)
