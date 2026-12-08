@@ -430,12 +430,18 @@ fn redacts_escaped_quotes_extra_keywords_cookies_and_free_bearer_edges() {
         redact_debug_report(r#"Bearer "realm=api; Bearer canaryTailQzx"#),
         "Bearer [REDACTED]"
     );
-    // URL redaction running before JSON redaction must preserve `\"` so escaped quotes stay inside the value.
+    // URL redaction running before JSON redaction must preserve `\"` so escaped quotes stay inside the value,
+    // whilst still redacting bare backslashes inside standalone URL query values.
     let json_url = redacted_without(
         r#"{"api_key":"https://host.invalid/?ticket=abc\"canaryTailQzx"}"#,
         &["canaryTailQzx"],
     );
     assert_eq!(json_url, r#"{"api_key":"[REDACTED]"}"#);
+    let slash_url = redacted_without(
+        r"https://host.invalid/?ticket=abc\canarySlashTailQzx",
+        &["canarySlashTailQzx"],
+    );
+    assert_eq!(slash_url, "https://host.invalid/?ticket=***");
 }
 
 #[tokio::test]
