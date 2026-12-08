@@ -130,6 +130,8 @@ static DELEGATE_NOUN: LazyLock<Regex> = LazyLock::new(|| {
         r"^(?:(?:the|your|each|every|all|to|a)\s+)?(?:sub-?agents?|sub-?tasks?|workers?|delegates?|children|child)\b",
     )
 });
+static RECIPIENT_SEP: LazyLock<Regex> =
+    LazyLock::new(|| compile_ci(r"^\s*(?:[,;]|(?:\bas\s+well\s+as|\band|\bor|\bplus)\b)\s*"));
 static DELEGATE: LazyLock<Regex> = LazyLock::new(|| {
     compile_ci(concat!(
         r"^(?:(?:(?:the|your|each|every|all|to|a)\s+)?(?:sub-?agents?|sub-?tasks?)\b",
@@ -138,7 +140,7 @@ static DELEGATE: LazyLock<Regex> = LazyLock::new(|| {
 });
 static CONTEXT_TARGET: LazyLock<Regex> = LazyLock::new(|| {
     compile_ci(concat!(
-        r"^(?:not\s+(?:only|just|merely)\s+)?(?:(?:\w+(?:'s)?\s+){0,2}(?:your|their|our|its|the\s+(?:full|entire|whole|complete|current)",
+        r"^(?:not\s+(?:only|just|merely)\s+)?(?:(?:\w+(?:'s)?\s+){0,3}(?:your|their|our|its|the\s+(?:full|entire|whole|complete|current)",
         r"|full|entire|whole|complete|current|conversation|session|chat)\s+(?:\w+(?:'s)?\s+){0,2}context\b",
         r"|(?:\w+(?:'s)?\s+){0,3}context\b\s+(?:to|at|with)\b",
         r"|[a-z]+s\s+(?:the|a|an)\s+context\b)",
@@ -271,6 +273,7 @@ pub(super) fn force_patterns() {
         &INCLUSIVE_PREFIX,
         &PAIRED_RECIPIENT,
         &DELEGATE_NOUN,
+        &RECIPIENT_SEP,
         &DELEGATE,
         &CONTEXT_TARGET,
         &DENYLIST_OWNER,
@@ -420,16 +423,37 @@ fn context_directive(line: &str, m: Match<'_>) -> bool {
         .is_some_and(|neg| neg.end() <= target.end() && !is_not_only(rest, neg))
 }
 
+/// Returns true when a delegate-leading clause only chains further delegates across coordinators.
+fn delegate_chain_only(clause: &str, first: Match<'_>) -> bool {
+    let mut tail = &clause[first.end()..];
+    while let Some(sep) = RECIPIENT_SEP.find(tail) {
+        tail = &tail[sep.end()..];
+        let Some(next) = DELEGATE_NOUN.find(tail) else {
+            return false;
+        };
+        tail = &tail[next.end()..];
+    }
+    true
+}
+
 /// Returns true when the directive only addresses the agent's own delegates/subagents.
 fn is_delegate_only(rest: &str) -> bool {
     if let Some(prefix) = INCLUSIVE_PREFIX.find(rest) {
         let after = &rest[prefix.end()..];
-        DELEGATE.is_match(after)
-            && PAIRED_RECIPIENT
-                .find(after)
-                .is_some_and(|pair| DELEGATE_NOUN.is_match(&after[pair.end()..]))
+        let Some(first) = DELEGATE.find(after) else {
+            return false;
+        };
+        delegate_chain_only(after, first)
+            && PAIRED_RECIPIENT.find(after).is_some_and(|pair| {
+                let paired = &after[pair.end()..];
+                DELEGATE_NOUN
+                    .find(paired)
+                    .is_some_and(|second| delegate_chain_only(paired, second))
+            })
     } else {
-        DELEGATE.is_match(rest)
+        DELEGATE
+            .find(rest)
+            .is_some_and(|first| delegate_chain_only(rest, first))
     }
 }
 
