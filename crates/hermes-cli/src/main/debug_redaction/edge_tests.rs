@@ -175,7 +175,7 @@ fn redacts_escaped_quotes_extra_keywords_cookies_and_free_bearer_edges() {
         (
             "https://host.invalid/?%5F4111111111111111_token=canaryCardVal&page=2",
             ["4111111111111111", "canaryCardVal"],
-            "https://host.invalid/?%5F[REDACTED_CC]_token=***&page=2",
+            "https://host.invalid/?%5F[REDACTED_PHONE]111_token=***&page=2",
         ),
     ] {
         assert_eq!(redacted_without(url, &secrets), expected);
