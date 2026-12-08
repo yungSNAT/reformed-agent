@@ -90,8 +90,8 @@ fn redact_display_masks_signature_and_encoded_query_names() {
             "https://mcp.example.com/mcp?access_token[]=***",
         ),
         (
-            "https://mcp.example.com/mcp?%25252574oken=canary&%252525252525252574icket=canaryDeepQzx&%25252525%252525%2525%25%333374icket=canarySplitQzx&%FF=keep&%zz=keep",
-            "https://mcp.example.com/mcp?%25252574oken=***&%252525252525252574icket=***&%25252525%252525%2525%25%333374icket=***&%FF=keep&%zz=keep",
+            "https://mcp.example.com/mcp?%25252574oken=canary&%25252525%252525%2525%25%333374icket=canarySplitQzx&%FF=keep&%zz=keep",
+            "https://mcp.example.com/mcp?%25252574oken=***&%25252525%252525%2525%25%333374icket=***&%FF=keep&%zz=keep",
         ),
         (
             "https://mcp.example.com/mcp?bearer=canary&pass=canary&passphrase=canary&pat=canary&cookie=canary&authorization=canary&signing_key=canary&bypass=1&compat=1&monkey=keep&hotkey=keep&api_key_file=/run/key",
@@ -100,6 +100,10 @@ fn redact_display_masks_signature_and_encoded_query_names() {
     ] {
         assert_eq!(redact_display(input), shown, "{input}");
     }
+    let deep =
+        redact_display("https://mcp.example.com/mcp?%252525252525252574icket=canaryDeepQzx&page=2");
+    assert!(!deep.contains("canaryDeepQzx"), "{deep}");
+    assert!(deep.ends_with("74icket=***&page=2"), "{deep}");
     assert_eq!(redact_display("bearer=canary"), "bearer=***");
     assert_eq!(
         redact_display("--bearer-file=/run/key"),

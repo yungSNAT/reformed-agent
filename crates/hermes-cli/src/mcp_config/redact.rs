@@ -81,7 +81,7 @@ fn is_secret_label(name: &str) -> bool {
 /// servers on one machine can be told apart.
 pub fn redact_display(text: &str) -> String {
     let text = URL_USERINFO.replace_all(text, "://***@");
-    redact_named_values(&redact_keeping_hosts(&mask(&text)))
+    redact_keeping_hosts(&redact_named_values(&mask(&text)))
 }
 
 /// serde's message for a config value it could not use, without the value,

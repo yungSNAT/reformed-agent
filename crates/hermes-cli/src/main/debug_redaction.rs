@@ -78,13 +78,16 @@ static PREFIX_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
 
 /// Redact a debug report for saving, printing or upload. When unsure, it redacts.
 pub(crate) fn redact_debug_report(report: &str) -> String {
+    // Mask URL userinfo and secret URL parameters before the shared redactor so
+    // long percent-encoded parameter names (`%2525...74icket`) are not mangled
+    // by phone/CC patterns before their secret values are redacted.
+    let text = URL_USERINFO_RE
+        .replace_all(report, "//***:***@")
+        .into_owned();
+    let text = redact_url_params(&text);
     // systemd template units (`hermes-gateway@user.service`) are masked as
     // addresses too: putting them back let keys shaped like one through.
-    let text = hermes_intelligence::redact_sensitive_text(report);
-    let text = URL_USERINFO_RE
-        .replace_all(&text, "//***:***@")
-        .into_owned();
-    let mut text = redact_url_params(&text);
+    let mut text = hermes_intelligence::redact_sensitive_text(&text);
     for re in PREFIX_PATTERNS.iter() {
         text = apply_prefix_pattern(&text, re);
     }
