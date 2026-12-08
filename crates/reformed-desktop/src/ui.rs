@@ -190,8 +190,14 @@ fn chat_status_banner(ui: &mut Ui, state: &mut AppState) {
 }
 
 fn transcript_pane(ui: &mut Ui, state: &AppState) {
-    let composer_rows = state.composer.split('\n').count().clamp(1, 6) as f32;
-    let reserved_composer_height = 96.0 + composer_rows * 20.0;
+    let wrap_width = (ui.available_width() - 16.0).max(40.0);
+    let visible_rows = composer::clamped_composer_rows(composer::visual_row_count(
+        ui,
+        &state.composer,
+        wrap_width,
+    ));
+    let row_height = ui.text_style_height(&egui::TextStyle::Body);
+    let reserved_composer_height = 84.0 + (visible_rows as f32) * row_height;
     let available = (ui.available_height() - reserved_composer_height).max(40.0);
     egui::ScrollArea::vertical()
         .max_height(available)

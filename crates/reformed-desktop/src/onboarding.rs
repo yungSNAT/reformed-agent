@@ -8,51 +8,20 @@
 //! payload string for transport), and initial onboarding state parses `hermes_config`.
 
 use std::fmt;
-use std::path::Path;
 
 use eframe::egui::{self, Ui};
 use zeroize::Zeroizing;
 
 use crate::palette;
 
+mod detect;
 mod security;
+pub use detect::detect_initial_onboarding;
 pub use security::is_strict_loopback_http_url;
 use security::{canonicalize_endpoint_url, masked_secret_input, ZeroizingTextBuffer};
 
 /// Default local Ollama OpenAI-compatible endpoint shown first in onboarding.
 pub const DEFAULT_OLLAMA_BASE_URL: &str = "http://127.0.0.1:11434/v1";
-
-const LOCAL_PROVIDER_IDS: &[&str] = &[
-    "ollama",
-    "lmstudio",
-    "vllm",
-    "llama_cpp",
-    "llamacpp",
-    "sglang",
-    "mlx",
-    "mlx_lm",
-];
-
-const REMOTE_PROVIDER_IDS: &[&str] = &[
-    "openai",
-    "anthropic",
-    "openrouter",
-    "google",
-    "gemini",
-    "deepseek",
-    "xai",
-    "mistral",
-    "groq",
-    "together",
-    "fireworks",
-    "bedrock",
-    "vertex",
-    "nous",
-    "qwen",
-    "kimi",
-    "minimax",
-    "copilot",
-];
 
 /// Explicit provider choices presented in onboarding, local-first.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -158,82 +127,12 @@ impl fmt::Debug for ProviderVerificationInput {
     }
 }
 
-/// Detects initial onboarding state by parsing `home` configuration via `hermes_config`
-/// and checking both `[safety].cloud_escalation` and `HERMES_CLOUD_ESCALATION`
-/// (fail-closed on non-UTF-8 or non-`allow` values, matching `provider.verify_key`).
-pub fn detect_initial_onboarding(home: &Path) -> OnboardingFlow {
-    let config_path = home.join("config.yaml");
-    let raw_yaml: Option<serde_yaml::Value> = config_path
-        .is_file()
-        .then(|| std::fs::read_to_string(&config_path).ok())
-        .flatten()
-        .and_then(|s| serde_yaml::from_str(&s).ok());
-    let config_cloud_blocked = raw_yaml
-        .as_ref()
-        .and_then(|v| v.get("safety"))
-        .and_then(|s| s.get("cloud_escalation"))
-        .is_some_and(|v| {
-            v.as_str()
-                .map(|s| !s.trim().eq_ignore_ascii_case("allow"))
-                .unwrap_or(true)
-        });
-    let env_cloud_blocked = match std::env::var_os("HERMES_CLOUD_ESCALATION") {
-        None => false,
-        Some(raw) => match raw.to_str() {
-            Some(s) => !s.trim().eq_ignore_ascii_case("allow"),
-            None => true,
-        },
-    };
-    let cloud_blocked = config_cloud_blocked || env_cloud_blocked;
-    let parsed_cfg = config_path
-        .is_file()
-        .then(|| hermes_config::loader::load_from_yaml(&config_path).ok())
-        .flatten();
-    let configured_ollama_url = parsed_cfg
-        .as_ref()
-        .and_then(|cfg| {
-            cfg.llm_providers.iter().find_map(|(name, entry)| {
-                name.trim()
-                    .eq_ignore_ascii_case("ollama")
-                    .then_some(entry.base_url.as_deref())
-                    .flatten()
-                    .and_then(|u| canonicalize_endpoint_url(u, true))
-            })
-        })
-        .unwrap_or_else(|| DEFAULT_OLLAMA_BASE_URL.to_string());
-    let has_configured_provider = parsed_cfg.is_some_and(|cfg| {
-        cfg.llm_providers.iter().any(|(name, entry)| {
-            let id = name.trim().to_ascii_lowercase();
-            if LOCAL_PROVIDER_IDS.contains(&id.as_str()) {
-                entry
-                    .base_url
-                    .as_deref()
-                    .is_some_and(|u| canonicalize_endpoint_url(u, cloud_blocked).is_some())
-            } else if REMOTE_PROVIDER_IDS.contains(&id.as_str()) {
-                !cloud_blocked
-                    && (entry
-                        .api_key
-                        .as_deref()
-                        .is_some_and(|k| !k.trim().is_empty())
-                        || entry
-                            .api_key_env
-                            .as_deref()
-                            .is_some_and(|e| !e.trim().is_empty()))
-            } else {
-                false
-            }
-        })
-    });
-    let mut flow = OnboardingFlow::open_if_needed(has_configured_provider, cloud_blocked);
-    flow.base_url = configured_ollama_url;
-    flow
-}
-
 /// Self-contained onboarding modal state machine with encapsulated candidate fields.
 pub struct OnboardingFlow {
     active: bool,
     state: OnboardingState,
     provider: ProviderChoice,
+    configured_ollama_url: String,
     base_url: String,
     model: String,
     api_key: ZeroizingTextBuffer,
@@ -275,12 +174,19 @@ impl OnboardingFlow {
             active,
             state,
             provider: ProviderChoice::Ollama,
+            configured_ollama_url: DEFAULT_OLLAMA_BASE_URL.to_string(),
             base_url: DEFAULT_OLLAMA_BASE_URL.to_string(),
             model: String::new(),
             api_key: ZeroizingTextBuffer::new(),
             cloud_escalation_blocked,
             generation: 1,
         }
+    }
+
+    pub(crate) fn with_configured_ollama_url(mut self, url: String) -> Self {
+        self.configured_ollama_url = url.clone();
+        self.base_url = url;
+        self
     }
 
     pub fn is_active(&self) -> bool {
@@ -349,7 +255,11 @@ impl OnboardingFlow {
 
     pub fn select_provider(&mut self, choice: ProviderChoice) {
         self.provider = choice;
-        self.base_url = choice.default_base_url().to_string();
+        self.base_url = if choice.is_local() {
+            self.configured_ollama_url.clone()
+        } else {
+            choice.default_base_url().to_string()
+        };
         self.model.clear();
         self.api_key.clear_zeroized();
         self.generation += 1;

@@ -113,16 +113,47 @@ fn build_runs_onboarding_detection_and_respects_config_cloud_escalation_policy()
         &OnboardingState::SelectProvider
     );
 
-    // Config-only safety.cloud_escalation: never must block remote-only config and keep onboarding open.
-    let cfg_home = tempfile::tempdir().unwrap();
+    // 1. Config-only safety.cloud_escalation: never blocks remote-only config and keeps onboarding open.
+    let remote_only_home = tempfile::tempdir().unwrap();
     std::fs::write(
-        cfg_home.path().join("config.yaml"),
-        "safety:\n  cloud_escalation: never\nllm_providers:\n  openai:\n    api_key: sk-remote\n  ollama:\n    base_url: http://127.0.0.1:11435/v1\n",
+        remote_only_home.path().join("config.yaml"),
+        "safety:\n  cloud_escalation: never\nllm_providers:\n  openai:\n    api_key: sk-remote\n",
     )
     .unwrap();
-    let flow = detect_initial_onboarding(cfg_home.path());
-    assert!(flow.cloud_escalation_blocked());
-    assert_eq!(flow.base_url(), "http://127.0.0.1:11435/v1");
+    let mut remote_flow = detect_initial_onboarding(remote_only_home.path());
+    assert!(remote_flow.is_active());
+    assert!(remote_flow.cloud_escalation_blocked());
+    remote_flow.select_provider(ProviderChoice::OpenAi);
+    remote_flow.set_api_key("sk-remote");
+    assert!(remote_flow.is_destination_blocked());
+    assert!(!remote_flow.can_verify());
+
+    // 2. Configured remote Ollama URL is preserved across provider selection and blocked under policy.
+    let remote_ollama_home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        remote_ollama_home.path().join("config.yaml"),
+        "safety:\n  cloud_escalation: never\nllm_providers:\n  ollama:\n    base_url: https://remote-ollama.example.com/v1\n",
+    )
+    .unwrap();
+    let mut ollama_flow = detect_initial_onboarding(remote_ollama_home.path());
+    assert!(ollama_flow.is_active());
+    assert!(ollama_flow.cloud_escalation_blocked());
+    ollama_flow.select_provider(ProviderChoice::Ollama);
+    assert_eq!(
+        ollama_flow.base_url(),
+        "https://remote-ollama.example.com/v1"
+    );
+    assert!(ollama_flow.is_destination_blocked());
+    assert!(!ollama_flow.can_verify());
+
+    // 3. Unparseable or non-UTF-8 existing config.yaml fails closed (cloud policy blocked, onboarding open).
+    for bad_bytes in [b"safety: [unclosed".as_slice(), b"\xff\xfe".as_slice()] {
+        let broken_home = tempfile::tempdir().unwrap();
+        std::fs::write(broken_home.path().join("config.yaml"), bad_bytes).unwrap();
+        let broken_flow = detect_initial_onboarding(broken_home.path());
+        assert!(broken_flow.is_active());
+        assert!(broken_flow.cloud_escalation_blocked());
+    }
 }
 
 #[test]
@@ -225,32 +256,39 @@ fn desktop_app_validates_verify_key_payloads_and_enforces_bounded_timeout() {
 
 #[test]
 fn expanded_composer_stays_visible_in_constrained_window_with_populated_transcript() {
-    let mut state = ui::AppState::default();
-    state.composer = "l1\nl2\nl3\nl4\nl5\nl6".into();
-    state.chat = Some(ChatSnapshot {
-        lifecycle: SessionLifecycle::Ready {
-            run: 1,
-            session_id: "s1".into(),
-            epoch: "e1".into(),
-        },
-        submit: SubmitState::Idle,
-        transcript: (0..20)
-            .map(|i| ChatMessage {
-                id: format!("m-{i}"),
-                role: Role::Assistant,
-                content: format!("Long assistant response line {i}"),
-                status: MessageStatus::Complete,
-            })
-            .collect(),
-        last_seq: 0,
-        last_error: None,
-        confirmed_seq: 0,
-        confirmed_prompt: None,
-    });
-    let mut harness = Harness::builder()
-        .with_size(eframe::egui::vec2(400.0, 300.0))
-        .allow_missing_glyphs()
-        .build_ui_state(ui::show, state);
-    harness.run();
-    assert!(harness.query_by_label("Send").is_some());
+    for draft in ["l1\nl2\nl3\nl4\nl5\nl6".to_string(), "wrapped ".repeat(100)] {
+        let mut state = ui::AppState::default();
+        state.composer = draft;
+        state.chat = Some(ChatSnapshot {
+            lifecycle: SessionLifecycle::Ready {
+                run: 1,
+                session_id: "s1".into(),
+                epoch: "e1".into(),
+            },
+            submit: SubmitState::Idle,
+            transcript: (0..20)
+                .map(|i| ChatMessage {
+                    id: format!("m-{i}"),
+                    role: Role::Assistant,
+                    content: format!("Long assistant response line {i}"),
+                    status: MessageStatus::Complete,
+                })
+                .collect(),
+            last_seq: 0,
+            last_error: None,
+            confirmed_seq: 0,
+            confirmed_prompt: None,
+        });
+        let mut harness = Harness::builder()
+            .with_size(eframe::egui::vec2(400.0, 300.0))
+            .allow_missing_glyphs()
+            .build_ui_state(ui::show, state);
+        harness.run();
+        let send = harness.get_by_label("Send");
+        let rect = send.rect();
+        assert!(
+            rect.min.y >= 0.0 && rect.max.y <= 300.0,
+            "Send button rect {rect:?} fell outside 300px viewport"
+        );
+    }
 }
