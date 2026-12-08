@@ -134,6 +134,16 @@ fn provider_http_client_builder(
     builder
 }
 
+#[cfg(test)]
+fn http_client_with_idle_timeout(request_timeout: Option<Duration>, idle: Duration) -> Client {
+    provider_http_client_builder(request_timeout, idle)
+        .build()
+        .unwrap_or_else(|err| {
+            tracing::warn!("failed to build provider HTTP client: {}", err);
+            Client::new()
+        })
+}
+
 pub fn codex_cloudflare_headers(access_token: Option<&str>) -> Vec<(String, String)> {
     let mut headers = vec![
         (

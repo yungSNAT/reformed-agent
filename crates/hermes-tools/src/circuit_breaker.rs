@@ -43,11 +43,10 @@ impl Slot {
                 }
             }
             BreakerState::HalfOpen { probe_in_flight } => {
-                if !probe_in_flight {
-                    Ok(true)
-                } else if self
-                    .probe_started_at
-                    .is_some_and(|s| now.saturating_duration_since(s) >= probe_timeout)
+                if !probe_in_flight
+                    || self
+                        .probe_started_at
+                        .is_some_and(|s| now.saturating_duration_since(s) >= probe_timeout)
                 {
                     Ok(true)
                 } else {
