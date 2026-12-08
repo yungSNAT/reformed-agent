@@ -344,6 +344,10 @@ pub(crate) fn require_hashline_enabled_and_local(
     Ok(())
 }
 
+fn io_exec_err(action: &str, path: &str, err: impl fmt::Display) -> hermes_core::ToolError {
+    hermes_core::ToolError::ExecutionFailed(format!("Failed to {action} '{path}': {err}"))
+}
+
 /// Open a regular file without following symlinks and read at most `max_bytes`
 /// before allocating the full buffer.
 fn read_regular_file_bounded_no_follow(
@@ -351,9 +355,7 @@ fn read_regular_file_bounded_no_follow(
     display_path: &str,
     max_bytes: usize,
 ) -> Result<String, hermes_core::ToolError> {
-    let meta = std::fs::symlink_metadata(path).map_err(|err| {
-        hermes_core::ToolError::ExecutionFailed(format!("Failed to stat '{display_path}': {err}"))
-    })?;
+    let meta = std::fs::symlink_metadata(path).map_err(|e| io_exec_err("stat", display_path, e))?;
     if meta.file_type().is_symlink() {
         return Err(hermes_core::ToolError::InvalidParams(format!(
             "hashline refuses symlink path '{display_path}'"
@@ -382,12 +384,12 @@ fn read_regular_file_bounded_no_follow(
         // FILE_FLAG_OPEN_REPARSE_POINT avoids following symlinks/junctions on open.
         opts.custom_flags(0x0020_0000);
     }
-    let file = opts.open(path).map_err(|err| {
-        hermes_core::ToolError::ExecutionFailed(format!("Failed to open '{display_path}': {err}"))
-    })?;
-    let opened_meta = file.metadata().map_err(|err| {
-        hermes_core::ToolError::ExecutionFailed(format!("Failed to stat '{display_path}': {err}"))
-    })?;
+    let file = opts
+        .open(path)
+        .map_err(|e| io_exec_err("open", display_path, e))?;
+    let opened_meta = file
+        .metadata()
+        .map_err(|e| io_exec_err("stat", display_path, e))?;
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -405,13 +407,11 @@ fn read_regular_file_bounded_no_follow(
     }
     let cap = max_bytes.saturating_add(1);
     let mut buf = Vec::new();
-    file.take(cap as u64).read_to_end(&mut buf).map_err(|err| {
-        hermes_core::ToolError::ExecutionFailed(format!("Failed to read '{display_path}': {err}"))
-    })?;
+    file.take(cap as u64)
+        .read_to_end(&mut buf)
+        .map_err(|e| io_exec_err("read", display_path, e))?;
     if buf.len() > max_bytes {
-        return Err(hermes_core::ToolError::ExecutionFailed(format!(
-            "Hashline size limit ({max_bytes} bytes) exceeded for '{display_path}'; hashline mode requires a bounded file"
-        )));
+        return Err(hermes_core::ToolError::ExecutionFailed(format!("Hashline size limit ({max_bytes} bytes) exceeded for '{display_path}'; hashline mode requires a bounded file")));
     }
     String::from_utf8(buf).map_err(|_| {
         hermes_core::ToolError::ExecutionFailed(format!(
@@ -526,20 +526,9 @@ pub(crate) async fn execute_hashline_patch(
     let current = read_regular_file_bounded_no_follow(&absolute, path, MAX_HASHLINE_PATCH_BYTES)?;
     let updated = apply_hashline_edit(&current, &edit)
         .map_err(|err| hermes_core::ToolError::InvalidParams(err.to_string()))?;
-    if updated.len() > MAX_HASHLINE_PATCH_BYTES {
-        return Err(hermes_core::ToolError::ExecutionFailed(format!(
-            "Hashline patch output exceeds {MAX_HASHLINE_PATCH_BYTES}-byte limit for '{path}'"
-        )));
-    }
     guard.check_write_access(&absolute, &updated)?;
-    hermes_config::atomic_write_bytes_no_follow(&absolute, updated.as_bytes(), None).map_err(
-        |err| {
-            hermes_core::ToolError::ExecutionFailed(format!(
-                "Failed to write '{}' for hashline patch: {err}",
-                path
-            ))
-        },
-    )?;
+    hermes_config::atomic_write_bytes_no_follow(&absolute, updated.as_bytes(), None)
+        .map_err(|e| io_exec_err("write", path, e))?;
     Ok(serde_json::json!({
         "addressing": "hashline",
         "path": path,

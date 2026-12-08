@@ -380,4 +380,158 @@ async fn hashline_tool_bridge_enforces_opt_in_and_applies_edits() {
     .unwrap_err()
     .to_string()
     .contains("budget"));
+
+    // Cover projected output limit, missing edit fields, size cap, invalid UTF-8, symlinks,
+    // default trait methods (TerminalBackend/PatchBackend::is_local_backend), and enabled ReadFileHandler.
+    assert!(io_exec_err("open", "x", "boom")
+        .to_string()
+        .contains("Failed to open"));
+    let near_limit = format!("{}\n", "a".repeat(MAX_HASHLINE_PATCH_BYTES - 10));
+    let nl_rev = file_revision(near_limit.as_bytes());
+    let nl_h = line_hash(&"a".repeat(MAX_HASHLINE_PATCH_BYTES - 10));
+    assert!(apply_hashline_edit(
+        &near_limit,
+        &HashlineEdit {
+            file_revision: nl_rev,
+            start: format!("L1:{nl_h}"),
+            end: format!("L1:{nl_h}"),
+            replacement_lines: vec!["b".repeat(MAX_HASHLINE_PATCH_BYTES + 1)],
+        },
+    )
+    .unwrap_err()
+    .to_string()
+    .contains("projected output size"));
+    assert!(parse_hashline_edit(&json!({"replacement_lines": []}))
+        .unwrap_err()
+        .to_string()
+        .contains("Missing 'file_revision'"));
+    assert!(
+        read_regular_file_bounded_no_follow(&file_path, "sample.txt", 2)
+            .unwrap_err()
+            .to_string()
+            .contains("size limit")
+    );
+    let bad_utf8 = tmp.path().join("bad.bin");
+    std::fs::write(&bad_utf8, [0xffu8, 0xfe]).unwrap();
+    assert!(
+        read_regular_file_bounded_no_follow(&bad_utf8, "bad.bin", 64)
+            .unwrap_err()
+            .to_string()
+            .contains("UTF-8")
+    );
+    #[cfg(unix)]
+    {
+        let link_path = tmp.path().join("link.txt");
+        std::os::unix::fs::symlink(&file_path, &link_path).unwrap();
+        assert!(
+            read_regular_file_bounded_no_follow(&link_path, "link.txt", 1024)
+                .unwrap_err()
+                .to_string()
+                .contains("symlink")
+        );
+    }
+
+    struct DummyRemoteTerminal;
+    #[async_trait::async_trait]
+    impl hermes_core::TerminalBackend for DummyRemoteTerminal {
+        async fn execute_command(
+            &self,
+            _: &str,
+            _: Option<u64>,
+            _: Option<&str>,
+            _: bool,
+            _: bool,
+        ) -> Result<hermes_core::CommandOutput, hermes_core::AgentError> {
+            Ok(hermes_core::CommandOutput {
+                stdout: String::new(),
+                stderr: String::new(),
+                exit_code: 0,
+            })
+        }
+        async fn read_file(
+            &self,
+            _: &str,
+            _: Option<u64>,
+            _: Option<u64>,
+        ) -> Result<String, hermes_core::AgentError> {
+            Ok(String::new())
+        }
+        async fn write_file(&self, _: &str, _: &str) -> Result<(), hermes_core::AgentError> {
+            Ok(())
+        }
+        async fn file_exists(&self, _: &str) -> Result<bool, hermes_core::AgentError> {
+            Ok(false)
+        }
+    }
+    struct DummyRemotePatch;
+    #[async_trait::async_trait]
+    impl crate::tools::file::PatchBackend for DummyRemotePatch {
+        async fn patch_file(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: bool,
+        ) -> Result<String, hermes_core::ToolError> {
+            Ok(String::new())
+        }
+    }
+    assert!(!hermes_core::TerminalBackend::is_local_backend(
+        &DummyRemoteTerminal
+    ));
+    assert!(hermes_core::TerminalBackend::execute_command(
+        &DummyRemoteTerminal,
+        "",
+        None,
+        None,
+        false,
+        false
+    )
+    .await
+    .is_ok());
+    assert!(
+        hermes_core::TerminalBackend::read_file(&DummyRemoteTerminal, "", None, None)
+            .await
+            .is_ok()
+    );
+    assert!(
+        hermes_core::TerminalBackend::write_file(&DummyRemoteTerminal, "", "")
+            .await
+            .is_ok()
+    );
+    assert!(
+        !hermes_core::TerminalBackend::file_exists(&DummyRemoteTerminal, "")
+            .await
+            .unwrap()
+    );
+    assert!(!crate::tools::file::PatchBackend::is_local_backend(
+        &DummyRemotePatch
+    ));
+    assert!(
+        crate::tools::file::PatchBackend::patch_file(&DummyRemotePatch, "", "", "", false)
+            .await
+            .is_ok()
+    );
+
+    let cfg_home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        cfg_home.path().join("config.yaml"),
+        "tools_config:\n  hashline_edit: true\n",
+    )
+    .unwrap();
+    let cfg_path = cfg_home.path().to_path_buf();
+    let prev_home = std::env::var_os("HERMES_HOME");
+    std::env::set_var("HERMES_HOME", &cfg_path);
+    let ok_read = read_handler
+        .execute(json!({"path": path_str, "addressing": "hashline"}))
+        .await;
+    let dir_read = read_handler
+        .execute(json!({"path": tmp.path().to_str().unwrap(), "addressing": "hashline"}))
+        .await;
+    match prev_home {
+        Some(v) => std::env::set_var("HERMES_HOME", v),
+        None => std::env::remove_var("HERMES_HOME"),
+    }
+    assert!(ok_read.unwrap().contains("\"addressing\":\"hashline\""));
+    assert!(dir_read.unwrap_err().to_string().contains("regular file"));
 }

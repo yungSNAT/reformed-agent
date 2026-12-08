@@ -2330,17 +2330,8 @@
         assert!(minimal.contains(TOOL_USE_ENFORCEMENT_GUIDANCE));
         assert!(minimal.contains(crate::context::DEFAULT_AGENT_IDENTITY));
         let est_tokens = (minimal.split_whitespace().count() * 4).div_ceil(3);
-        assert!(
-            est_tokens <= 1000,
-            "minimal prompt should stay <= 1000 estimated tokens, got {est_tokens} ({} bytes)",
-            minimal.len()
-        );
-        assert!(
-            minimal.len() < standard.len(),
-            "minimal ({}) should be shorter than standard ({})",
-            minimal.len(),
-            standard.len()
-        );
+        assert!(est_tokens <= 1000);
+        assert!(minimal.len() < standard.len());
         // Without tools, minimal still preserves custom SOUL.md identity + explicit policy under budget.
         let soul_marker = "CUSTOM_SOUL_IDENTITY_MARKER";
         std::fs::write(home.path().join("SOUL.md"), soul_marker).unwrap();
