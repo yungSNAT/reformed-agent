@@ -403,7 +403,7 @@ async fn an_enabled_sink_without_a_writer_fails_instead_of_skipping() {
     });
     let pipeline = pipeline(
         graph,
-        store,
+        Arc::clone(&store),
         summarizer,
         TeamsPipelineConfig {
             notion: Some(json!({"enabled": true, "database_id": "db-1"})),
@@ -429,6 +429,13 @@ async fn an_enabled_sink_without_a_writer_fails_instead_of_skipping() {
         Some(
             "Teams pipeline sink error: teams delivery is enabled but no teams writer is available"
         )
+    );
+    assert!(
+        store
+            .get_sink_record("notion:meeting-789")
+            .unwrap()
+            .is_none(),
+        "no partial Notion delivery should be recorded when another enabled sink lacks a writer"
     );
 }
 
