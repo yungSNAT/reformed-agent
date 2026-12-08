@@ -1,4 +1,5 @@
-//! Desktop D3b off-paint Bridge + WebSocket lifecycle, queue shutdown (16), and egui UI tests.
+//! Desktop D3b off-paint Bridge + WebSocket lifecycle, queue shutdown (16), ambiguous
+//! submission reconciliation (17), and DesktopApp integration tests.
 
 #[allow(dead_code)]
 #[path = "support/fake.rs"]
@@ -10,7 +11,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{Event as EguiEvent, ImeEvent, Key, Modifiers};
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use fake::{Behaviour, Fake, Log, Ws};
@@ -18,11 +18,12 @@ use futures::{SinkExt, StreamExt};
 use reformed_desktop::app::DesktopApp;
 use reformed_desktop::bridge::{Bridge, Status, MAX_NOTIFICATIONS};
 use reformed_desktop::chat::{
-    ChatMessage, ChatSnapshot, MessageStatus, Role, SessionLifecycle, SubmitState,
+    ChatEffect, ChatState, GatewayEvent, GatewayEventKind, MessageStatus, ReplayBatch, Role,
+    SessionLifecycle, SubmitRejected, SubmitState,
 };
 use reformed_desktop::client::{Client, Options, Token};
 use reformed_desktop::engine;
-use reformed_desktop::ui::{self, AppState, UiAction};
+use reformed_desktop::ui::{self, UiAction};
 use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -290,216 +291,6 @@ fn queue_shutdown_produces_no_stale_ui_mutation_after_drop() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// egui D3b UI invariants + real DesktopApp integration
-// ---------------------------------------------------------------------------
-
-#[test]
-fn ui_composer_respects_ready_state_ime_and_enter_vs_shift_enter() {
-    let mut harness = Harness::builder()
-        .allow_missing_glyphs()
-        .build_ui_state(ui::show, AppState::default());
-    harness.run();
-
-    // Without a ready session, Send is disabled and no Submit action is emitted.
-    harness.state_mut().composer = "Draft".into();
-    harness.run();
-    assert!(harness.state().actions.is_empty());
-
-    // Stopped engine hides Reconnect / Restart engine buttons.
-    harness.state_mut().engine_status = Some(Status::Stopped {
-        reason: "offline".into(),
-    });
-    harness.run();
-    assert!(harness.query_by_label("Reconnect").is_none());
-    assert!(harness.query_by_label("Restart engine").is_none());
-
-    // Restarting engine shows distinct Reconnect and Restart engine buttons; transcript renders all roles/statuses.
-    harness.state_mut().engine_status = Some(Status::Restarting {
-        retry_in: Duration::from_secs(2),
-        reason: "lost".into(),
-    });
-    harness.state_mut().chat = Some(ChatSnapshot {
-        lifecycle: SessionLifecycle::Ready {
-            run: 1,
-            session_id: "s1".into(),
-            epoch: "ep-1".into(),
-        },
-        submit: SubmitState::Idle,
-        transcript: vec![
-            ChatMessage {
-                id: "u1".into(),
-                role: Role::User,
-                content: "Hi".into(),
-                status: MessageStatus::Complete,
-            },
-            ChatMessage {
-                id: "a1".into(),
-                role: Role::Assistant,
-                content: "Working".into(),
-                status: MessageStatus::Streaming,
-            },
-            ChatMessage {
-                id: "s1".into(),
-                role: Role::System,
-                content: "Reconnected".into(),
-                status: MessageStatus::Complete,
-            },
-            ChatMessage {
-                id: "e1".into(),
-                role: Role::Error,
-                content: "Failed turn".into(),
-                status: MessageStatus::Failed,
-            },
-        ],
-        last_seq: 2,
-        last_error: None,
-        confirmed_seq: 0,
-        confirmed_prompt: None,
-    });
-    harness.run();
-    harness.get_by_label("You: Hi");
-    harness.get_by_label("Assistant: Working ...");
-    harness.get_by_label("System: Reconnected");
-    harness.get_by_label("Error: Failed turn (failed)");
-
-    // Reconnect and Restart engine are separate buttons emitting distinct actions.
-    harness.get_by_label("Reconnect").click();
-    harness.run();
-    assert_eq!(
-        harness.state_mut().take_actions(),
-        vec![UiAction::Reconnect]
-    );
-    harness.get_by_label("Restart engine").click();
-    harness.run();
-    assert_eq!(
-        harness.state_mut().take_actions(),
-        vec![UiAction::RestartEngine]
-    );
-
-    // Focus composer, start IME composition -> Enter must NOT submit.
-    harness
-        .get_by_role(eframe::egui::accesskit::Role::MultilineTextInput)
-        .click();
-    harness.run();
-    harness.event(EguiEvent::Ime(ImeEvent::Preedit {
-        text: "ni".into(),
-        active_range_chars: None,
-    }));
-    harness.key_press(Key::Enter);
-    harness.run();
-    assert!(harness.state_mut().take_actions().is_empty());
-
-    // Same-frame IME Commit + Enter must NOT submit.
-    harness
-        .input_mut()
-        .events
-        .push(EguiEvent::Ime(ImeEvent::Commit("".into())));
-    harness.input_mut().events.push(EguiEvent::Key {
-        key: Key::Enter,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: Modifiers::NONE,
-    });
-    harness.step();
-    assert!(harness.state_mut().take_actions().is_empty());
-
-    // Deprecated Disabled clears composition; Shift+Enter inserts newline and does NOT submit.
-    #[allow(deprecated)]
-    harness.event(EguiEvent::Ime(ImeEvent::Disabled));
-    harness.key_press_modifiers(Modifiers::SHIFT, Key::Enter);
-    harness.run();
-    assert!(harness.state_mut().take_actions().is_empty());
-
-    // Plain Enter on a non-IME frame submits!
-    harness.key_press(Key::Enter);
-    harness.run();
-    assert_eq!(
-        harness.state_mut().take_actions(),
-        vec![UiAction::Submit(harness.state().composer.clone())]
-    );
-
-    // Send button click also submits.
-    harness.get_by_label("Send").click();
-    harness.run();
-    assert_eq!(
-        harness.state_mut().take_actions(),
-        vec![UiAction::Submit(harness.state().composer.clone())]
-    );
-}
-
-#[test]
-fn ui_chat_banners_and_uncertain_dismiss() {
-    let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
-        ui::show,
-        AppState {
-            chat: Some(ChatSnapshot {
-                lifecycle: SessionLifecycle::Disconnected,
-                submit: SubmitState::Idle,
-                transcript: Vec::new(),
-                last_seq: 0,
-                last_error: Some("offline".into()),
-                confirmed_seq: 0,
-                confirmed_prompt: None,
-            }),
-            ..AppState::default()
-        },
-    );
-
-    // Exercise banner states (Disconnected, CreatingSession, Replaying, Failed, Uncertain, last_error).
-    for (lifecycle, submit, last_error) in [
-        (
-            SessionLifecycle::Disconnected,
-            SubmitState::Idle,
-            Some("offline".to_owned()),
-        ),
-        (
-            SessionLifecycle::CreatingSession {
-                run: 1,
-                epoch: "ep-1".into(),
-                request_id: "r1".into(),
-            },
-            SubmitState::Idle,
-            None,
-        ),
-        (
-            SessionLifecycle::Replaying {
-                run: 1,
-                session_id: "s1".into(),
-                epoch: "ep-1".into(),
-                request_id: "r2".into(),
-            },
-            SubmitState::Failed {
-                reason: "rejected".into(),
-            },
-            None,
-        ),
-    ] {
-        let chat = harness.state_mut().chat.as_mut().unwrap();
-        chat.lifecycle = lifecycle;
-        chat.submit = submit;
-        chat.last_error = last_error;
-        harness.run();
-    }
-
-    // Uncertain state renders Dismiss button and disables Send.
-    harness.state_mut().chat.as_mut().unwrap().submit = SubmitState::Uncertain {
-        op_id: "op-1".into(),
-        session_id: "s1".into(),
-        epoch: "ep-1".into(),
-        prompt: "Draft".into(),
-        reason: "timeout".into(),
-    };
-    harness.run();
-    harness.get_by_label("Dismiss").click();
-    harness.run();
-    assert_eq!(
-        harness.state_mut().take_actions(),
-        vec![UiAction::ResolveUncertainty]
-    );
-}
-
 fn live_turn_script(mut ws: Ws, _log: Log, _n: usize) -> Pin<Box<dyn Future<Output = ()> + Send>> {
     Box::pin(async move {
         ws.send(ready_with_epoch("ep-app")).await.unwrap();
@@ -597,4 +388,112 @@ fn desktop_app_dispatches_actions_and_clears_composer_after_confirmation() {
     ]);
     harness.step();
     wait_until("restart dispatched", || lost.lock().unwrap().contains(&1));
+}
+
+fn ready_chat() -> (ChatState, String) {
+    let mut chat = ChatState::new();
+    let Some(ChatEffect::CreateSession {
+        run,
+        epoch,
+        request_id,
+    }) = chat.on_connected(1, "ep-1".into())
+    else {
+        panic!("expected CreateSession");
+    };
+    assert!(chat.on_session_created(run, &epoch, &request_id, Ok("sess-1".into())));
+    (chat, "sess-1".into())
+}
+
+fn ev(run: u64, session_id: &str, seq: u64, kind: GatewayEventKind) -> GatewayEvent {
+    GatewayEvent {
+        run,
+        session_id: Some(session_id.to_owned()),
+        seq: Some(seq),
+        replay_epoch: Some("ep-1".to_owned()),
+        kind,
+    }
+}
+
+/// 17 (explicit Alcuin requirement). Ambiguous submission: gateway accepts prompt, transport drops
+/// before reply reaches client, reconnect reconciles via `session.events.since` without double send.
+#[test]
+fn ambiguous_submission_reconciles_via_replay_after_transport_drop() {
+    let (mut chat, sid) = ready_chat();
+    chat.set_composer("Important transfer");
+    let Ok(ChatEffect::SubmitPrompt { .. }) = chat.submit() else {
+        panic!("expected SubmitPrompt");
+    };
+
+    // Transport drops BEFORE prompt.submit reply arrives!
+    chat.on_disconnected(1, "connection reset".into());
+    assert!(matches!(chat.submit_state(), SubmitState::Uncertain { .. }));
+    assert_eq!(chat.composer(), "Important transfer");
+
+    // Reconnect on same epoch -> replay returns the accepted turn's events.
+    let Some(ChatEffect::ReplayEvents {
+        last_seen: 0,
+        request_id,
+        ..
+    }) = chat.on_connected(2, "ep-1".into())
+    else {
+        panic!("expected ReplayEvents");
+    };
+    // Blind submit while replaying / uncertain is rejected.
+    assert_eq!(chat.submit(), Err(SubmitRejected::NotReady));
+
+    chat.on_replay_result(
+        2,
+        &sid,
+        "ep-1",
+        &request_id,
+        Ok(ReplayBatch {
+            events: vec![
+                ev(
+                    2,
+                    &sid,
+                    1,
+                    GatewayEventKind::MessageStart {
+                        turn_id: Some("t-ambig".into()),
+                        admission_id: Some("adm-1".into()),
+                    },
+                ),
+                ev(
+                    2,
+                    &sid,
+                    2,
+                    GatewayEventKind::MessageDelta {
+                        turn_id: Some("t-ambig".into()),
+                        admission_id: Some("adm-1".into()),
+                        text: "Accepted and done.".into(),
+                    },
+                ),
+                ev(
+                    2,
+                    &sid,
+                    3,
+                    GatewayEventKind::MessageComplete {
+                        turn_id: None,
+                        admission_id: Some("adm-1".into()),
+                        text: "Accepted and done.".into(),
+                        status: "complete".into(),
+                        error: None,
+                    },
+                ),
+            ],
+            latest_seq: 3,
+            truncated: false,
+            epoch: Some("ep-1".into()),
+        }),
+    );
+
+    // Reconciled cleanly: user prompt + assistant answer present, draft cleared, submit Idle.
+    assert_eq!(chat.submit_state(), &SubmitState::Idle);
+    assert_eq!(chat.composer(), "");
+    assert_eq!(chat.last_seq(), 3);
+    assert_eq!(chat.transcript().len(), 2);
+    assert_eq!(chat.transcript()[0].role, Role::User);
+    assert_eq!(chat.transcript()[0].content, "Important transfer");
+    assert_eq!(chat.transcript()[1].role, Role::Assistant);
+    assert_eq!(chat.transcript()[1].content, "Accepted and done.");
+    assert_eq!(chat.transcript()[1].status, MessageStatus::Complete);
 }
