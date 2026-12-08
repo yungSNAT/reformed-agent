@@ -323,6 +323,16 @@ fn url_slice_boundary(rest: &str, in_quoted: bool) -> (usize, usize) {
     (rest.len(), rest.len())
 }
 
+fn next_quote_state(open_quote: Option<u8>, sep: &[u8], prev_byte: Option<u8>) -> Option<u8> {
+    match (open_quote, sep) {
+        (_, [b'\n']) => None,
+        (Some(open), [b]) if *b == open => None,
+        (None, [b'"']) => Some(b'"'),
+        (None, [b'\'']) if !prev_byte.is_some_and(|b| b.is_ascii_alphanumeric()) => Some(b'\''),
+        _ => open_quote,
+    }
+}
+
 /// Raw and percent-encoded URL parameters (`?token=…`, `?token%3D…`, `%3Fticket%3D…`,
 /// split-encoded `%25%33%44`), each running to the next separator at the same or
 /// shallower encoding depth, whitespace, quote, escaped whitespace (in quotes) or
@@ -330,10 +340,10 @@ fn url_slice_boundary(rest: &str, in_quoted: bool) -> (usize, usize) {
 fn redact_url_params(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut pos = 0;
-    let mut in_double_quotes = false;
+    let mut open_quote: Option<u8> = None;
     while pos < text.len() {
         let rest = &text[pos..];
-        let (span, next) = url_slice_boundary(rest, in_double_quotes);
+        let (span, next) = url_slice_boundary(rest, open_quote.is_some());
         let slice = &rest[..span];
         if slice.bytes().any(|b| is_url_sep(b) || b == b'%') {
             out.push_str(&redact_url_slice(slice));
@@ -342,11 +352,8 @@ fn redact_url_params(text: &str) -> String {
         }
         let sep = &rest[span..next];
         out.push_str(sep);
-        match sep.as_bytes() {
-            [b'\n'] => in_double_quotes = false,
-            [b'"'] => in_double_quotes = !in_double_quotes,
-            _ => {}
-        }
+        let prev_byte = (pos + span).checked_sub(1).map(|i| text.as_bytes()[i]);
+        open_quote = next_quote_state(open_quote, sep.as_bytes(), prev_byte);
         pos += next;
     }
     out

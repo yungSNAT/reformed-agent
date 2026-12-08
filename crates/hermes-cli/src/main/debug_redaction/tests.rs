@@ -454,7 +454,18 @@ fn redacts_escaped_quotes_extra_keywords_cookies_and_free_bearer_edges() {
         r"can't reach https://host.invalid/?ticket=abc\newTailQzx",
         &["newTailQzx"],
     );
-    assert_eq!(unquoted_nl_url, "can't reach https://host.invalid/?ticket=***");
+    assert_eq!(
+        unquoted_nl_url,
+        "can't reach https://host.invalid/?ticket=***"
+    );
+    let single_quoted_nl_url = redacted_without(
+        r"'https://host.invalid/?ticket=abc\n--token canaryNextQzx'",
+        &["canaryNextQzx"],
+    );
+    assert_eq!(
+        single_quoted_nl_url,
+        r"'https://host.invalid/?ticket=***\n--token [REDACTED]'"
+    );
 }
 
 #[tokio::test]
