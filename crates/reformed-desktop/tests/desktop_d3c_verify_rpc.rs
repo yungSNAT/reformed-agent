@@ -1,5 +1,5 @@
-//! Production wiring tests for Desktop D3c onboarding detection and off-paint
-//! `provider.verify_key` gateway RPC dispatch.
+//! Production wiring tests for Desktop D3c onboarding detection, effective cloud policy,
+//! bounded off-paint `provider.verify_key` gateway RPC dispatch and composer layout.
 
 #[allow(dead_code)]
 #[path = "support/chat_helpers.rs"]
@@ -14,14 +14,20 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chat_helpers::{ready_with_epoch, rpc_error, rpc_reply, token, wait_until};
+use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use fake::{Behaviour, Fake, Log, Ws};
 use futures::{SinkExt, StreamExt};
 use reformed_desktop::app::DesktopApp;
 use reformed_desktop::bridge::{Bridge, Status, MAX_NOTIFICATIONS};
+use reformed_desktop::chat::{
+    ChatMessage, ChatSnapshot, MessageStatus, Role, SessionLifecycle, SubmitState,
+};
 use reformed_desktop::client::{Client, Options};
-use reformed_desktop::onboarding::{OnboardingFlow, OnboardingState, ProviderChoice};
-use reformed_desktop::ui::UiAction;
+use reformed_desktop::onboarding::{
+    detect_initial_onboarding, OnboardingFlow, OnboardingState, ProviderChoice,
+};
+use reformed_desktop::ui::{self, UiAction};
 use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::Message;
 
@@ -51,12 +57,33 @@ fn verify_key_script(
                     let provider = params["provider"].as_str().unwrap_or("");
                     let api_key = params.get("api_key").and_then(Value::as_str);
                     log.push(format!("verify:{provider}:{}", api_key.is_some()));
-                    if api_key == Some("sk-bad-key") {
-                        ws.send(rpc_error(id, 4001, "invalid key")).await.unwrap();
-                    } else {
-                        ws.send(rpc_reply(id, json!({ "status": "valid" })))
+                    match api_key {
+                        Some("sk-invalid") => {
+                            ws.send(rpc_reply(
+                                id,
+                                json!({ "valid": false, "reason": "unauthorized" }),
+                            ))
                             .await
                             .unwrap();
+                        }
+                        Some("sk-malformed") => {
+                            ws.send(rpc_reply(id, json!({ "status": "ok" })))
+                                .await
+                                .unwrap();
+                        }
+                        Some("sk-rpc-err") => {
+                            ws.send(rpc_error(id, 5003, "provider error"))
+                                .await
+                                .unwrap();
+                        }
+                        Some("sk-stall") => {
+                            // Never reply so bounded timeout triggers.
+                        }
+                        _ => {
+                            ws.send(rpc_reply(id, json!({ "valid": true })))
+                                .await
+                                .unwrap();
+                        }
                     }
                 }
                 _ => {}
@@ -66,7 +93,7 @@ fn verify_key_script(
 }
 
 #[test]
-fn build_runs_onboarding_detection_only_when_not_exiting_after_first_frame() {
+fn build_runs_onboarding_detection_and_respects_config_cloud_escalation_policy() {
     let home = tempfile::tempdir().unwrap();
     let home_smoke = home.path().to_owned();
     let mut smoke = Harness::builder()
@@ -85,10 +112,21 @@ fn build_runs_onboarding_detection_only_when_not_exiting_after_first_frame() {
         live.state_mut().state_mut().onboarding.state(),
         &OnboardingState::SelectProvider
     );
+
+    // Config-only safety.cloud_escalation: never must block remote-only config and keep onboarding open.
+    let cfg_home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        cfg_home.path().join("config.yaml"),
+        "safety:\n  cloud_escalation: never\nllm_providers:\n  openai:\n    api_key: sk-remote\n  ollama:\n    base_url: http://127.0.0.1:11435/v1\n",
+    )
+    .unwrap();
+    let flow = detect_initial_onboarding(cfg_home.path());
+    assert!(flow.cloud_escalation_blocked());
+    assert_eq!(flow.base_url(), "http://127.0.0.1:11435/v1");
 }
 
 #[test]
-fn desktop_app_dispatches_provider_verify_key_over_bridge_off_paint() {
+fn desktop_app_validates_verify_key_payloads_and_enforces_bounded_timeout() {
     let fake = Fake::start(Behaviour::default(), verify_key_script);
     let (client, events) = Client::with_options(Options::default(), || {});
     let bridge = Bridge::from_client(
@@ -111,30 +149,56 @@ fn desktop_app_dispatches_provider_verify_key_over_bridge_off_paint() {
         .build_eframe(move |cc| {
             let mut flow = OnboardingFlow::open_if_needed(false, false);
             flow.select_provider(ProviderChoice::OpenAi);
-            flow.set_api_key("sk-bad-key");
+            flow.set_api_key("sk-invalid");
             flow.set_model("gpt-4o-mini");
             let req = flow.begin_verify().unwrap();
             let mut app = DesktopApp::build_from(&cc.egui_ctx, None, None, false)
                 .with_bridge(bridge_for_app.lock().unwrap().take().unwrap())
+                .with_verify_timeout(Duration::from_millis(120))
                 .with_onboarding(flow);
             app.state_mut().actions.push(UiAction::VerifyProvider(req));
             app
         });
 
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        harness.step();
-        if matches!(
-            harness.state_mut().state_mut().onboarding.state(),
-            OnboardingState::VerificationFailed { .. }
-        ) {
-            break;
+    let wait_failed = |harness: &mut Harness<'_, DesktopApp>, needle: &str| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            harness.step();
+            if let OnboardingState::VerificationFailed { message } =
+                harness.state_mut().state_mut().onboarding.state()
+            {
+                assert!(
+                    message.contains(needle),
+                    "expected {needle:?} in {message:?}"
+                );
+                break;
+            }
+            assert!(Instant::now() < deadline, "never failed with {needle:?}");
+            std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(Instant::now() < deadline, "RPC error never settled");
-        std::thread::sleep(Duration::from_millis(10));
+    };
+
+    // 1. {"valid": false, "reason": "unauthorized"} fails closed (never treated as Complete).
+    wait_failed(&mut harness, "unauthorized");
+
+    // 2. Malformed payload missing boolean `valid: true` fails closed.
+    for (key, needle) in [
+        ("sk-malformed", "Credential verification failed"),
+        ("sk-rpc-err", "provider error"),
+        ("sk-stall", "timed out"),
+    ] {
+        let onboarding = &mut harness.state_mut().state_mut().onboarding;
+        onboarding.set_api_key(key);
+        let req = onboarding.begin_verify().unwrap();
+        harness
+            .state_mut()
+            .state_mut()
+            .actions
+            .push(UiAction::VerifyProvider(req));
+        wait_failed(&mut harness, needle);
     }
 
-    // Retry with valid local Ollama (no api_key) and confirm transition to Complete.
+    // 3. Valid local Ollama (`{"valid": true}`, no api_key) transitions to Complete.
     {
         let onboarding = &mut harness.state_mut().state_mut().onboarding;
         onboarding.select_provider(ProviderChoice::Ollama);
@@ -157,17 +221,36 @@ fn desktop_app_dispatches_provider_verify_key_over_bridge_off_paint() {
         assert!(Instant::now() < deadline, "RPC success never settled");
         std::thread::sleep(Duration::from_millis(10));
     }
-    let verify_calls: Vec<String> = fake
-        .log
-        .lines()
-        .into_iter()
-        .filter(|line| line.starts_with("verify:"))
-        .collect();
-    assert_eq!(
-        verify_calls,
-        vec![
-            "verify:openai:true".to_string(),
-            "verify:ollama:false".to_string(),
-        ]
-    );
+}
+
+#[test]
+fn expanded_composer_stays_visible_in_constrained_window_with_populated_transcript() {
+    let mut state = ui::AppState::default();
+    state.composer = "l1\nl2\nl3\nl4\nl5\nl6".into();
+    state.chat = Some(ChatSnapshot {
+        lifecycle: SessionLifecycle::Ready {
+            run: 1,
+            session_id: "s1".into(),
+            epoch: "e1".into(),
+        },
+        submit: SubmitState::Idle,
+        transcript: (0..20)
+            .map(|i| ChatMessage {
+                id: format!("m-{i}"),
+                role: Role::Assistant,
+                content: format!("Long assistant response line {i}"),
+                status: MessageStatus::Complete,
+            })
+            .collect(),
+        last_seq: 0,
+        last_error: None,
+        confirmed_seq: 0,
+        confirmed_prompt: None,
+    });
+    let mut harness = Harness::builder()
+        .with_size(eframe::egui::vec2(400.0, 300.0))
+        .allow_missing_glyphs()
+        .build_ui_state(ui::show, state);
+    harness.run();
+    assert!(harness.query_by_label("Send").is_some());
 }

@@ -41,6 +41,7 @@ tokio = { workspace = true }
 # version, cap this and `tungstenite` below `trace` and test that the token is never logged.
 tokio-tungstenite = { workspace = true }
 url = { workspace = true }
+serde_yaml = { workspace = true }
 zeroize = "1"
 
 # Only to force the X11 back end; the version eframe already locks.

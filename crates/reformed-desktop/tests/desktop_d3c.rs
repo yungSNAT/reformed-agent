@@ -253,12 +253,10 @@ fn onboarding_modal_blocks_background_submission_and_uses_masked_secret_input() 
     harness.run();
     harness.get_by_label("Selected provider: Local Ollama (recommended)");
 
-    harness
-        .get_by_role_and_label(A11yRole::TextInput, "Local endpoint URL")
-        .click();
-    harness.run();
-    harness.input_mut().events.push(EguiEvent::Text("/".into()));
-    harness.run();
+    harness.get_by_label("Local endpoint URL (gateway-configured)");
+    assert!(harness
+        .query_by_role_and_label(A11yRole::TextInput, "Local endpoint URL")
+        .is_none());
     harness
         .get_by_role_and_label(A11yRole::TextInput, "Model (optional)")
         .click();

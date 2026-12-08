@@ -4,7 +4,8 @@
 //! off-paint intents carrying canonicalized URLs, candidate fields are
 //! encapsulated behind generation-bumping setters, API keys are edited directly
 //! in a zeroization-aware masked widget (never entering `egui::TextEdit` or its
-//! `Undoer`), and initial onboarding state parses `hermes_config`.
+//! `Undoer`; production loopback JSON-RPC dispatch holds a short-lived plaintext
+//! payload string for transport), and initial onboarding state parses `hermes_config`.
 
 use std::fmt;
 use std::path::Path;
@@ -158,44 +159,74 @@ impl fmt::Debug for ProviderVerificationInput {
 }
 
 /// Detects initial onboarding state by parsing `home` configuration via `hermes_config`
-/// and checking `HERMES_CLOUD_ESCALATION` (fail-closed on non-UTF-8).
+/// and checking both `[safety].cloud_escalation` and `HERMES_CLOUD_ESCALATION`
+/// (fail-closed on non-UTF-8 or non-`allow` values, matching `provider.verify_key`).
 pub fn detect_initial_onboarding(home: &Path) -> OnboardingFlow {
-    let cloud_blocked = match std::env::var_os("HERMES_CLOUD_ESCALATION") {
+    let config_path = home.join("config.yaml");
+    let raw_yaml: Option<serde_yaml::Value> = config_path
+        .is_file()
+        .then(|| std::fs::read_to_string(&config_path).ok())
+        .flatten()
+        .and_then(|s| serde_yaml::from_str(&s).ok());
+    let config_cloud_blocked = raw_yaml
+        .as_ref()
+        .and_then(|v| v.get("safety"))
+        .and_then(|s| s.get("cloud_escalation"))
+        .is_some_and(|v| {
+            v.as_str()
+                .map(|s| !s.trim().eq_ignore_ascii_case("allow"))
+                .unwrap_or(true)
+        });
+    let env_cloud_blocked = match std::env::var_os("HERMES_CLOUD_ESCALATION") {
         None => false,
         Some(raw) => match raw.to_str() {
             Some(s) => !s.trim().eq_ignore_ascii_case("allow"),
             None => true,
         },
     };
-    let config_path = home.join("config.yaml");
-    let has_configured_provider = config_path
+    let cloud_blocked = config_cloud_blocked || env_cloud_blocked;
+    let parsed_cfg = config_path
         .is_file()
         .then(|| hermes_config::loader::load_from_yaml(&config_path).ok())
-        .flatten()
-        .is_some_and(|cfg| {
-            cfg.llm_providers.iter().any(|(name, entry)| {
-                let id = name.trim().to_ascii_lowercase();
-                if LOCAL_PROVIDER_IDS.contains(&id.as_str()) {
-                    entry
-                        .base_url
-                        .as_deref()
-                        .is_some_and(|u| canonicalize_endpoint_url(u, cloud_blocked).is_some())
-                } else if REMOTE_PROVIDER_IDS.contains(&id.as_str()) {
-                    !cloud_blocked
-                        && (entry
-                            .api_key
-                            .as_deref()
-                            .is_some_and(|k| !k.trim().is_empty())
-                            || entry
-                                .api_key_env
-                                .as_deref()
-                                .is_some_and(|e| !e.trim().is_empty()))
-                } else {
-                    false
-                }
+        .flatten();
+    let configured_ollama_url = parsed_cfg
+        .as_ref()
+        .and_then(|cfg| {
+            cfg.llm_providers.iter().find_map(|(name, entry)| {
+                name.trim()
+                    .eq_ignore_ascii_case("ollama")
+                    .then_some(entry.base_url.as_deref())
+                    .flatten()
+                    .and_then(|u| canonicalize_endpoint_url(u, true))
             })
-        });
-    OnboardingFlow::open_if_needed(has_configured_provider, cloud_blocked)
+        })
+        .unwrap_or_else(|| DEFAULT_OLLAMA_BASE_URL.to_string());
+    let has_configured_provider = parsed_cfg.is_some_and(|cfg| {
+        cfg.llm_providers.iter().any(|(name, entry)| {
+            let id = name.trim().to_ascii_lowercase();
+            if LOCAL_PROVIDER_IDS.contains(&id.as_str()) {
+                entry
+                    .base_url
+                    .as_deref()
+                    .is_some_and(|u| canonicalize_endpoint_url(u, cloud_blocked).is_some())
+            } else if REMOTE_PROVIDER_IDS.contains(&id.as_str()) {
+                !cloud_blocked
+                    && (entry
+                        .api_key
+                        .as_deref()
+                        .is_some_and(|k| !k.trim().is_empty())
+                        || entry
+                            .api_key_env
+                            .as_deref()
+                            .is_some_and(|e| !e.trim().is_empty()))
+            } else {
+                false
+            }
+        })
+    });
+    let mut flow = OnboardingFlow::open_if_needed(has_configured_provider, cloud_blocked);
+    flow.base_url = configured_ollama_url;
+    flow
 }
 
 /// Self-contained onboarding modal state machine with encapsulated candidate fields.
@@ -451,6 +482,10 @@ impl OnboardingFlow {
         if !self.is_active() {
             return None;
         }
+        let styled_btn = |label: &str| {
+            egui::Button::new(egui::RichText::new(label).color(palette::PLATINUM))
+                .fill(palette::TYRIAN_PURPLE)
+        };
         let mut emitted = None;
         egui::Modal::new(ui.scope_id().with("onboarding_modal")).show(ui.ctx(), |ui| {
             ui.heading("Configure your provider");
@@ -460,11 +495,7 @@ impl OnboardingFlow {
             match &self.state {
                 OnboardingState::SelectProvider => {
                     for choice in ProviderChoice::ALL {
-                        let btn = egui::Button::new(
-                            egui::RichText::new(choice.label()).color(palette::PLATINUM),
-                        )
-                        .fill(palette::TYRIAN_PURPLE);
-                        if ui.add(btn).clicked() {
+                        if ui.add(styled_btn(choice.label())).clicked() {
                             self.select_provider(choice);
                         }
                     }
@@ -486,13 +517,8 @@ impl OnboardingFlow {
                     }
 
                     if self.provider.is_local() {
-                        let url_label = ui.label("Local endpoint URL");
-                        let resp = ui
-                            .add(egui::TextEdit::singleline(&mut self.base_url))
-                            .labelled_by(url_label.id);
-                        if resp.changed() {
-                            self.invalidate_in_flight();
-                        }
+                        ui.label("Local endpoint URL (gateway-configured)");
+                        ui.monospace(&self.base_url);
                     } else {
                         ui.label("API key");
                         if masked_secret_input(ui, "API key", &mut self.api_key) {
@@ -509,18 +535,10 @@ impl OnboardingFlow {
                     }
 
                     ui.horizontal(|ui| {
-                        let back = egui::Button::new(
-                            egui::RichText::new("Back").color(palette::PLATINUM),
-                        )
-                        .fill(palette::TYRIAN_PURPLE);
-                        if ui.add(back).clicked() {
+                        if ui.add(styled_btn("Back")).clicked() {
                             self.go_back();
                         }
-                        let verify = egui::Button::new(
-                            egui::RichText::new("Verify & continue").color(palette::PLATINUM),
-                        )
-                        .fill(palette::TYRIAN_PURPLE);
-                        if ui.add_enabled(self.can_verify(), verify).clicked() {
+                        if ui.add_enabled(self.can_verify(), styled_btn("Verify & continue")).clicked() {
                             emitted = self.begin_verify();
                         }
                     });

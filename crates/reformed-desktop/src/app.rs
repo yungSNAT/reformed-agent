@@ -3,12 +3,15 @@
 
 use std::path::Path;
 use std::sync::{mpsc, Arc};
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 
 use crate::onboarding::{OnboardingFlow, ProviderVerificationInput};
 use crate::ui::UiAction;
 use crate::{bridge, ui};
+
+const DEFAULT_VERIFY_RPC_TIMEOUT: Duration = Duration::from_secs(35);
 
 /// Off-paint provider verification handler invoked on a background thread.
 pub type ProviderVerifier =
@@ -20,6 +23,7 @@ pub struct DesktopApp {
     provider_verifier: Option<ProviderVerifier>,
     verify_tx: mpsc::Sender<(u64, Result<(), String>)>,
     verify_rx: mpsc::Receiver<(u64, Result<(), String>)>,
+    verify_timeout: Duration,
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
     last_confirmed_seq: u64,
     exit_after_first_frame: bool,
@@ -56,6 +60,7 @@ impl DesktopApp {
             provider_verifier: None,
             verify_tx,
             verify_rx,
+            verify_timeout: DEFAULT_VERIFY_RPC_TIMEOUT,
             wake: None,
             last_confirmed_seq: 0,
             exit_after_first_frame,
@@ -72,6 +77,12 @@ impl DesktopApp {
     /// Attaches an off-paint provider verification handler for onboarding.
     pub fn with_provider_verifier(mut self, verifier: ProviderVerifier) -> Self {
         self.provider_verifier = Some(verifier);
+        self
+    }
+
+    /// Overrides the bounded deadline for off-paint `provider.verify_key` replies.
+    pub fn with_verify_timeout(mut self, timeout: Duration) -> Self {
+        self.verify_timeout = timeout;
         self
     }
 
@@ -170,8 +181,9 @@ impl DesktopApp {
                     }) {
                         let tx = self.verify_tx.clone();
                         let wake = self.wake.clone();
+                        let timeout = self.verify_timeout;
                         std::thread::spawn(move || {
-                            let outcome = reply.wait().map(|_| ()).map_err(|err| err.to_string());
+                            let outcome = wait_verify_reply(reply, timeout);
                             let _ = tx.send((request_id, outcome));
                             if let Some(wake) = wake {
                                 wake();
@@ -225,6 +237,11 @@ impl eframe::App for DesktopApp {
     }
 }
 
+/// Builds `provider.verify_key` JSON-RPC parameters without `base_url`.
+///
+/// Zeroisation boundary: API keys are zeroised in the onboarding widget and
+/// [`ProviderVerificationInput`]; the local loopback JSON-RPC payload holds a
+/// short-lived plaintext string for the duration of dispatch.
 fn verify_key_rpc_params(req: &ProviderVerificationInput) -> serde_json::Value {
     let mut params = serde_json::Map::new();
     params.insert(
@@ -238,6 +255,41 @@ fn verify_key_rpc_params(req: &ProviderVerificationInput) -> serde_json::Value {
         params.insert("model".into(), serde_json::Value::String(model.into()));
     }
     serde_json::Value::Object(params)
+}
+
+fn parse_verify_key_response(
+    result: Result<serde_json::Value, crate::client::Error>,
+) -> Result<(), String> {
+    match result {
+        Ok(val) if val.get("valid").and_then(serde_json::Value::as_bool) == Some(true) => Ok(()),
+        Ok(val) => {
+            let reason = val
+                .get("error")
+                .or_else(|| val.get("reason"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Credential verification failed.");
+            Err(reason.to_owned())
+        }
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+fn wait_verify_reply(
+    mut reply: crate::client::Reply<serde_json::Value>,
+    timeout: Duration,
+) -> Result<(), String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(result) = reply.poll() {
+            return parse_verify_key_response(result);
+        }
+        if Instant::now() >= deadline {
+            return Err("Provider verification timed out waiting for gateway response.".into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn report_back_end(frame: &eframe::Frame) {
