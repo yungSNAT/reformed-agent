@@ -1,6 +1,8 @@
 //! Explicit API-key self-verification with zero env/store/OAuth fallback.
 
 mod builder;
+#[cfg(test)]
+mod builder_tests;
 
 use std::fmt;
 use std::time::Duration;
@@ -216,15 +218,7 @@ async fn verify_api_key_inner(req: &ApiKeyVerificationRequest) -> ApiKeyVerifica
         .timeout_seconds
         .unwrap_or(DEFAULT_VERIFY_TIMEOUT_SECONDS)
         .clamp(1, MAX_VERIFY_TIMEOUT_SECONDS);
-    let transport_policy = if effective_policy.is_never()
-        || effective_base_url
-            .as_deref()
-            .is_some_and(is_strict_loopback_url)
-    {
-        HttpTransportPolicy::LocalOnly
-    } else {
-        HttpTransportPolicy::NoRedirect
-    };
+    let transport_policy = verify_transport_policy(effective_policy, effective_base_url.as_deref());
     let provider = match build_explicit_api_key_provider(
         &runtime_provider,
         req.api_key.trim(),
@@ -235,14 +229,7 @@ async fn verify_api_key_inner(req: &ApiKeyVerificationRequest) -> ApiKeyVerifica
     ) {
         Ok(p) => p,
         Err(err) => {
-            let (status, message, retry_after_secs) = classify_verification_error(&err);
-            return ApiKeyVerificationResult {
-                status,
-                provider: runtime_provider,
-                model,
-                message: scrub_secret(&message, &req.api_key),
-                retry_after_secs,
-            };
+            return verification_error_result(runtime_provider, model, &req.api_key, &err);
         }
     };
 
@@ -424,6 +411,33 @@ fn replace_ascii_case_insensitive(haystack: &str, needle: &str, replacement: &st
     }
     out.push_str(&haystack[i..]);
     out
+}
+
+pub(crate) fn verify_transport_policy(
+    effective_policy: CloudEscalationPolicy,
+    effective_base_url: Option<&str>,
+) -> HttpTransportPolicy {
+    if effective_policy.is_never() || effective_base_url.is_some_and(is_strict_loopback_url) {
+        HttpTransportPolicy::LocalOnly
+    } else {
+        HttpTransportPolicy::NoRedirect
+    }
+}
+
+pub(crate) fn verification_error_result(
+    runtime_provider: String,
+    model: String,
+    api_key: &str,
+    err: &AgentError,
+) -> ApiKeyVerificationResult {
+    let (status, message, retry_after_secs) = classify_verification_error(err);
+    ApiKeyVerificationResult {
+        status,
+        provider: runtime_provider,
+        model,
+        message: scrub_secret(&message, api_key),
+        retry_after_secs,
+    }
 }
 
 pub(crate) fn scrub_secret(text: &str, api_key: &str) -> String {

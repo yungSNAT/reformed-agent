@@ -874,27 +874,13 @@ pub fn build_provider_with_policy(
                 .with_optional_request_timeout_seconds(request_timeout_seconds)
                 .with_base_url(local_url)
                 .with_transport_policy(HttpTransportPolicy::LocalOnly);
-            return built
-                .map(|p| Arc::new(p) as Arc<dyn LlmProvider>)
-                .unwrap_or_else(|e| {
-                    Arc::new(CloudEscalationBlockedProvider {
-                        model: model_name,
-                        reason: e.to_string(),
-                    })
-                });
+            return finish_local_provider(built, model_name);
         }
         let built = GenericProvider::new(local_url, &api_key, model_name.as_str())
             .with_optional_request_timeout_seconds(request_timeout_seconds)
             .with_provider_profile(runtime_provider.as_str())
             .with_transport_policy(HttpTransportPolicy::LocalOnly);
-        return built
-            .map(|p| Arc::new(p) as Arc<dyn LlmProvider>)
-            .unwrap_or_else(|e| {
-                Arc::new(CloudEscalationBlockedProvider {
-                    model: model_name,
-                    reason: e.to_string(),
-                })
-            });
+        return finish_local_provider(built, model_name);
     }
     let base_url = if use_openai_pro_backend {
         Some(base_url.unwrap_or_else(|| OPENAI_CODEX_BASE_URL.to_string()))
@@ -1080,6 +1066,19 @@ impl LlmProvider for NoBackendProvider {
             ))
         })
         .boxed()
+    }
+}
+
+pub(crate) fn finish_local_provider<P: LlmProvider + 'static>(
+    built: Result<P, AgentError>,
+    model: String,
+) -> Arc<dyn LlmProvider> {
+    match built {
+        Ok(p) => Arc::new(p),
+        Err(e) => Arc::new(CloudEscalationBlockedProvider {
+            model,
+            reason: e.to_string(),
+        }),
     }
 }
 

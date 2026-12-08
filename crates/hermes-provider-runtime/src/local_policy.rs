@@ -158,16 +158,15 @@ pub fn sanitize_url_for_diagnostic(raw: &str) -> String {
     {
         return "<invalid-url>".to_string();
     }
-    let Ok(parsed) = url::Url::parse(trimmed) else {
-        return "<invalid-url>".to_string();
-    };
-    let Some(host) = parsed.host_str() else {
-        return "<invalid-url>".to_string();
-    };
-    match parsed.port() {
-        Some(port) => format!("{}://{host}:{port}", parsed.scheme()),
-        None => format!("{}://{host}", parsed.scheme()),
+    if let Ok(parsed) = url::Url::parse(trimmed) {
+        if let Some(host) = parsed.host_str() {
+            return match parsed.port() {
+                Some(port) => format!("{}://{host}:{port}", parsed.scheme()),
+                None => format!("{}://{host}", parsed.scheme()),
+            };
+        }
     }
+    "<invalid-url>".to_string()
 }
 
 /// Strictly validate that `raw` is an `http` or `https` URL pointing to a loopback host
@@ -242,19 +241,18 @@ pub fn is_safe_custom_endpoint_url(raw: &str) -> bool {
     {
         return false;
     }
-    let Ok(parsed) = url::Url::parse(raw) else {
+    let Some(parsed) = url::Url::parse(raw)
+        .ok()
+        .filter(|u| u.scheme() == "https" && u.username().is_empty() && u.password().is_none())
+    else {
         return false;
     };
-    if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
-        return false;
-    }
     if let Some(after_open) = authority.strip_prefix('[') {
-        let Some((host, tail)) = after_open.split_once(']') else {
-            return false;
-        };
-        return valid_optional_port(tail)
-            && host.parse::<Ipv6Addr>().is_ok()
-            && matches!(parsed.host(), Some(url::Host::Ipv6(_)));
+        return after_open.split_once(']').is_some_and(|(host, tail)| {
+            valid_optional_port(tail)
+                && host.parse::<Ipv6Addr>().is_ok()
+                && matches!(parsed.host(), Some(url::Host::Ipv6(_)))
+        });
     }
     let (raw_host, port_tail) = match authority.split_once(':') {
         Some((h, p)) => (h, Some(p)),
@@ -268,13 +266,8 @@ pub fn is_safe_custom_endpoint_url(raw: &str) -> bool {
             return false;
         }
     }
-    match parsed.host() {
-        Some(url::Host::Ipv4(ip)) => raw_host == ip.to_string(),
-        Some(url::Host::Domain(dom)) => {
-            !dom.is_empty() && dom != "." && raw_host.eq_ignore_ascii_case(dom)
-        }
-        _ => false,
-    }
+    matches!(parsed.host(), Some(url::Host::Ipv4(ip)) if raw_host == ip.to_string())
+        || matches!(parsed.host(), Some(url::Host::Domain(dom)) if !dom.is_empty() && dom != "." && raw_host.eq_ignore_ascii_case(dom))
 }
 
 fn strip_scheme_ignore_ascii_case<'a>(raw: &'a str, scheme: &str) -> Option<&'a str> {

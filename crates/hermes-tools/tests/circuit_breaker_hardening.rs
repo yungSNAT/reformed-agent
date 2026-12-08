@@ -161,4 +161,17 @@ fn canonical_param_hashing_is_unambiguous_and_before_call_works() {
         .err()
         .expect("reordered identical object must trip");
     assert_eq!(err.kind, TripKind::IdenticalCallLoop);
+
+    // Array element exhausting remaining budget right before Null/Bool (hash.rs:31,66).
+    let arr_payload = json!(["x".repeat(238), null, true]);
+    cb.before_call("hash_arr", &arr_payload)
+        .expect("array budget exhaustion handled cleanly")
+        .complete_success();
+
+    // Object with single oversized key triggers min_entries_cost bailout (hash.rs:81).
+    let mut map = serde_json::Map::new();
+    map.insert("k".repeat(300), json!(1));
+    cb.before_call("hash_obj", &serde_json::Value::Object(map))
+        .expect("oversized object key bailout handled cleanly")
+        .complete_success();
 }
