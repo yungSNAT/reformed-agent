@@ -59,10 +59,8 @@ pub fn detect_initial_onboarding(home: &Path) -> OnboardingFlow {
             Err(_) => true,
         },
     };
-    let env_cloud_blocked = std::env::var_os("HERMES_CLOUD_ESCALATION").is_some_and(|raw| {
-        raw.to_str()
-            .is_none_or(|s| !s.trim().eq_ignore_ascii_case("allow"))
-    });
+    let env_cloud_blocked =
+        env_blocks_cloud_escalation(std::env::var_os("HERMES_CLOUD_ESCALATION").as_deref());
     let cloud_blocked = config_cloud_blocked || env_cloud_blocked;
     let parsed_cfg = config_path
         .is_file()
@@ -107,4 +105,24 @@ pub fn detect_initial_onboarding(home: &Path) -> OnboardingFlow {
     });
     OnboardingFlow::open_if_needed(has_configured_provider, cloud_blocked)
         .with_configured_ollama_url(configured_ollama_url)
+}
+
+fn env_blocks_cloud_escalation(raw: Option<&std::ffi::OsStr>) -> bool {
+    raw.is_some_and(|v| {
+        v.to_str()
+            .is_none_or(|s| !s.trim().eq_ignore_ascii_case("allow"))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::env_blocks_cloud_escalation;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn env_cloud_escalation_policy_parses_allow_vs_block() {
+        assert!(!env_blocks_cloud_escalation(None));
+        assert!(!env_blocks_cloud_escalation(Some(OsStr::new("allow"))));
+        assert!(env_blocks_cloud_escalation(Some(OsStr::new("never"))));
+    }
 }

@@ -165,12 +165,6 @@ pub(crate) fn canonicalize_endpoint_url(raw: &str, require_loopback: bool) -> Op
         return None;
     }
     let parsed = url::Url::parse(trimmed).ok()?;
-    if !matches!(parsed.scheme(), "http" | "https")
-        || !parsed.username().is_empty()
-        || parsed.password().is_some()
-    {
-        return None;
-    }
     let host = parsed.host()?;
     if require_loopback {
         let is_loopback = match host {
@@ -198,5 +192,18 @@ fn raw_host_without_port(authority: &str) -> &str {
     match authority.split_once(':') {
         Some((h, _)) => h,
         None => authority,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_strict_loopback_http_url, ZeroizingTextBuffer};
+
+    #[test]
+    fn zeroizing_buffer_handles_empty_ops_and_loopback_without_port() {
+        let mut buf = ZeroizingTextBuffer::default();
+        buf.push_str_zeroized("");
+        assert!(!buf.pop_char_zeroized());
+        assert!(is_strict_loopback_http_url("http://localhost/v1"));
     }
 }

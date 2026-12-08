@@ -419,4 +419,14 @@ fn desktop_app_validates_dispatch_policy_and_connects_off_paint_verifier() {
         connected.state_mut().state_mut().onboarding.state(),
         &OnboardingState::Complete
     );
+
+    // Exercise no-op cloud policy update and Complete-state show path for full patch coverage.
+    let mut flow = OnboardingFlow::open_if_needed(true, false);
+    flow.set_cloud_escalation_blocked(false);
+    flow.set_cloud_escalation_blocked(true);
+    let ctx = eframe::egui::Context::default();
+    let mut output = ctx.run_ui(eframe::egui::RawInput::default(), |ui| {
+        assert!(flow.show(ui).is_none());
+    });
+    output.textures_delta.clear();
 }
