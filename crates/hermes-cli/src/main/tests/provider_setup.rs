@@ -1594,20 +1594,29 @@
             .mount(&server)
             .await;
 
-        let saved: Vec<(&str, Option<String>)> = ["HERMES_PORTAL_BASE_URL", "HERMES_AUTH_FILE"]
-            .into_iter()
-            .map(|k| (k, std::env::var(k).ok()))
-            .collect();
+        struct EnvRestore(Vec<(&'static str, Option<String>)>);
+        impl Drop for EnvRestore {
+            fn drop(&mut self) {
+                for (k, v) in self.0.drain(..) {
+                    v.map_or_else(|| std::env::remove_var(k), |val| std::env::set_var(k, val));
+                }
+            }
+        }
+        let _restore = EnvRestore(
+            ["HERMES_PORTAL_BASE_URL", "HERMES_AUTH_FILE", "PATH"]
+                .into_iter()
+                .map(|k| (k, std::env::var(k).ok()))
+                .collect(),
+        );
         std::env::set_var("HERMES_PORTAL_BASE_URL", server.uri());
         std::env::set_var("HERMES_AUTH_FILE", &auth_path);
+        // Keep `xdg-open`/`open` from spawning a browser under `xvfb-run` or macOS CI whilst
+        // `env_lock_async` is held.
+        std::env::set_var("PATH", tmp.path());
 
-        let outcome = fresh_nous_login_and_save(&manager).await;
-
-        for (k, v) in saved {
-            v.map_or_else(|| std::env::remove_var(k), |val| std::env::set_var(k, val));
-        }
-
-        let (resolved, saved_path, _state) = outcome.expect("fresh nous login");
+        let (resolved, saved_path, _state) = fresh_nous_login_and_save(&manager)
+            .await
+            .expect("fresh nous login");
         assert_eq!(saved_path, auth_path);
         assert_eq!(resolved.refresh_token.as_deref(), Some("rt-fresh"));
     }
