@@ -86,7 +86,6 @@ impl DesktopApp {
 
     /// Builds the desktop app for production or smoke-test startup. When
     /// `exit_after_first_frame` is true, no engine bridge or onboarding modal is started.
-    /// Production onboarding activation is gated on a connected verifier (wired in PR 3b-2).
     pub fn build(
         ctx: &egui::Context,
         fonts: Option<egui::FontDefinitions>,
@@ -94,7 +93,11 @@ impl DesktopApp {
         exit_after_first_frame: bool,
     ) -> Self {
         let config = (!exit_after_first_frame).then(|| crate::engine::Config::discover(home));
-        Self::build_from(ctx, fonts, config, exit_after_first_frame)
+        let app = Self::build_from(ctx, fonts, config, exit_after_first_frame);
+        if exit_after_first_frame {
+            return app;
+        }
+        app.with_onboarding(crate::onboarding::detect_initial_onboarding(home))
     }
 
     /// Builds the desktop app from an optional resolved engine config.
@@ -159,6 +162,21 @@ impl DesktopApp {
                                 wake();
                             }
                         });
+                    } else if let Some(reply) = self.bridge.as_ref().and_then(|bridge| {
+                        bridge.request::<serde_json::Value>(
+                            "provider.verify_key",
+                            verify_key_rpc_params(&req),
+                        )
+                    }) {
+                        let tx = self.verify_tx.clone();
+                        let wake = self.wake.clone();
+                        std::thread::spawn(move || {
+                            let outcome = reply.wait().map(|_| ()).map_err(|err| err.to_string());
+                            let _ = tx.send((request_id, outcome));
+                            if let Some(wake) = wake {
+                                wake();
+                            }
+                        });
                     } else {
                         self.state.onboarding.apply_verification_result(
                             request_id,
@@ -205,6 +223,21 @@ impl eframe::App for DesktopApp {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
+}
+
+fn verify_key_rpc_params(req: &ProviderVerificationInput) -> serde_json::Value {
+    let mut params = serde_json::Map::new();
+    params.insert(
+        "provider".into(),
+        serde_json::Value::String(req.provider().into()),
+    );
+    if let Some(api_key) = req.api_key() {
+        params.insert("api_key".into(), serde_json::Value::String(api_key.into()));
+    }
+    if let Some(model) = req.model() {
+        params.insert("model".into(), serde_json::Value::String(model.into()));
+    }
+    serde_json::Value::Object(params)
 }
 
 fn report_back_end(frame: &eframe::Frame) {
