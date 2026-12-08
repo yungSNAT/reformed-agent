@@ -14,7 +14,7 @@ const SEARCH_LIMIT: usize = 20;
 const MAX_RESPONSE_BYTES: usize = 512 * 1024;
 const MAX_RAW_RESULTS: usize = 40;
 const MAX_TITLE_CHARS: usize = 300;
-const MAX_URL_CHARS: usize = 2048;
+const MAX_URL_BYTES: usize = 2048;
 const MAX_DESCRIPTION_CHARS: usize = 2000;
 
 pub(super) struct KeenableSearchBackend {
@@ -22,18 +22,6 @@ pub(super) struct KeenableSearchBackend {
     base_url: String,
     api_key: Option<String>,
     max_response_bytes: usize,
-}
-
-#[derive(Deserialize)]
-struct SearchResponse {
-    results: ResultsField,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum ResultsField {
-    List(Vec<SearchRow>),
-    Null(()),
 }
 
 #[derive(Deserialize)]
@@ -53,12 +41,37 @@ fn truncate_chars(input: &str, max_chars: usize) -> String {
 }
 
 fn is_allowed_result_url(raw: &str) -> bool {
-    if raw.len() > MAX_URL_CHARS {
+    if raw.len() > MAX_URL_BYTES {
         return false;
     }
     Url::parse(raw)
         .map(|u| matches!(u.scheme(), "http" | "https"))
         .unwrap_or(false)
+}
+
+fn decode_search_results(body: &[u8]) -> Result<Vec<SearchRow>, ToolError> {
+    let envelope: serde_json::Value = serde_json::from_slice(body).map_err(|e| {
+        ToolError::ExecutionFailed(format!("Failed to decode Keenable search response: {e}"))
+    })?;
+    let results_val = envelope
+        .as_object()
+        .and_then(|obj| obj.get("results"))
+        .ok_or_else(|| {
+            ToolError::ExecutionFailed(
+                "Failed to decode Keenable search response: missing results field in object envelope"
+                    .to_string(),
+            )
+        })?;
+    match results_val {
+        serde_json::Value::Null => Ok(Vec::new()),
+        serde_json::Value::Array(_) => serde_json::from_value(results_val.clone()).map_err(|e| {
+            ToolError::ExecutionFailed(format!("Failed to decode Keenable search response: {e}"))
+        }),
+        _ => Err(ToolError::ExecutionFailed(
+            "Failed to decode Keenable search response: results must be an array or null"
+                .to_string(),
+        )),
+    }
 }
 
 async fn read_bounded_body(mut response: Response, max_bytes: usize) -> Result<Vec<u8>, ToolError> {
@@ -139,13 +152,7 @@ impl WebSearchBackend for KeenableSearchBackend {
             )));
         }
         let body = read_bounded_body(response, self.max_response_bytes).await?;
-        let response: SearchResponse = serde_json::from_slice(&body).map_err(|e| {
-            ToolError::ExecutionFailed(format!("Failed to decode Keenable search response: {e}"))
-        })?;
-        let raw_rows = match response.results {
-            ResultsField::List(rows) => rows,
-            ResultsField::Null(()) => Vec::new(),
-        };
+        let raw_rows = decode_search_results(&body)?;
         let rows = raw_rows
             .into_iter()
             .take(MAX_RAW_RESULTS)
@@ -310,19 +317,30 @@ mod tests {
     #[tokio::test]
     async fn missing_results_field_and_invalid_json_are_rejected() {
         let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v1/search/public"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": true})))
-            .mount(&server)
-            .await;
-
         let backend = KeenableSearchBackend::new(&server.uri(), None).unwrap();
-        let err = backend
-            .search("query", 2, None)
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("Failed to decode Keenable search response"));
+        for body in [
+            r#"{"ok": true}"#,
+            r#"[null]"#,
+            r#"{"results": 42}"#,
+            r#"{"results": ["not-an-object"]}"#,
+            r#"{not-json"#,
+        ] {
+            server.reset().await;
+            Mock::given(method("POST"))
+                .and(path("/v1/search/public"))
+                .respond_with(ResponseTemplate::new(200).set_body_string(body))
+                .mount(&server)
+                .await;
+            let err = backend
+                .search("query", 2, None)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("Failed to decode Keenable search response"),
+                "body={body} err={err}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -330,6 +348,25 @@ mod tests {
         let server = MockServer::start().await;
         let long_title = "t".repeat(MAX_TITLE_CHARS + 50);
         let long_desc = "d".repeat(MAX_DESCRIPTION_CHARS + 50);
+        // Supply > MAX_RAW_RESULTS (45) rows where rows 0..40 are invalid URLs and
+        // rows 40..45 are valid; proving .take(MAX_RAW_RESULTS) stops before row 40.
+        let mut raw_cap_rows: Vec<Value> = (0..MAX_RAW_RESULTS)
+            .map(|i| json!({"url": format!("ftp://bad.example/{i}"), "title": "Skip"}))
+            .collect();
+        raw_cap_rows.push(json!({"url": "https://example.com/after-cap", "title": "AfterCap"}));
+        Mock::given(method("POST"))
+            .and(path("/v1/search/public"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"results": raw_cap_rows})),
+            )
+            .mount(&server)
+            .await;
+        let backend = KeenableSearchBackend::new(&server.uri(), None).unwrap();
+        let cap_out: Value =
+            serde_json::from_str(&backend.search("query", 20, None).await.unwrap()).unwrap();
+        assert_eq!(cap_out["results"], json!([]));
+
+        server.reset().await;
         let rows: Vec<Value> = (0..5)
             .map(|i| {
                 json!({
@@ -345,7 +382,6 @@ mod tests {
             .mount(&server)
             .await;
 
-        let backend = KeenableSearchBackend::new(&server.uri(), None).unwrap();
         let output: Value =
             serde_json::from_str(&backend.search("query", 2, None).await.unwrap()).unwrap();
         let results = output["results"].as_array().unwrap();
@@ -357,7 +393,7 @@ mod tests {
         );
         assert!(!is_allowed_result_url(&format!(
             "https://example.com/{}",
-            "x".repeat(MAX_URL_CHARS)
+            "x".repeat(MAX_URL_BYTES)
         )));
     }
 }
