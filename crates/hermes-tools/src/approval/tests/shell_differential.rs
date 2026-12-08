@@ -162,7 +162,7 @@ mod shell_differential {
         env -S \"FOO='a\\\\''\" reboot\x1e\
         env -S \"FOO=1\\\\c'\" reboot\x1e\
         env -S 'sh\\_-c\\_reboot'\x1e\
-        env --split='reboot'\x1e\
+        env --split-string='reboot'\x1e\
         flock hermes.lock -c 'reboot'\x1e\
         eval 'reboot'\x1e\
         eval \"--\" reboot\x1e\
