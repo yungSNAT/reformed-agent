@@ -29,6 +29,12 @@ impl ChatState {
             return Err(SubmitRejected::Empty);
         }
         let op_id = self.alloc_id("sub");
+        for aid in self.seen_admissions.clone() {
+            push_bounded(&mut self.prior_admissions, aid);
+        }
+        if let Some(active) = self.active_assistant_id.clone() {
+            push_bounded(&mut self.prior_admissions, active);
+        }
         self.last_error = None;
         self.submit = SubmitState::Submitting {
             op_id: op_id.clone(),
@@ -48,7 +54,11 @@ impl ChatState {
 
     /// Explicitly resolves an uncertain submission back to `Idle` whilst keeping the composer draft.
     pub fn resolve_uncertainty(&mut self) {
-        if matches!(self.submit, SubmitState::Uncertain { .. }) {
+        if let SubmitState::Uncertain { admission_id, .. } = &self.submit {
+            if let Some(aid) = admission_id.clone() {
+                push_bounded(&mut self.dismissed_admissions, aid.clone());
+                push_bounded(&mut self.seen_admissions, aid);
+            }
             self.submit = SubmitState::Idle;
         }
     }
@@ -68,19 +78,20 @@ impl ChatState {
         if !matches!(&self.known_session, Some((sid, ep)) if sid == session_id && ep == epoch) {
             return false;
         }
-        let prompt = match &self.submit {
+        let (prompt, existing_admission) = match &self.submit {
             SubmitState::Submitting {
                 op_id: cur,
                 session_id: sid,
                 epoch: ep,
                 prompt,
                 ..
-            }
-            | SubmitState::Streaming {
+            } if cur == op_id && sid == session_id && ep == epoch => (prompt.clone(), None),
+            SubmitState::Streaming {
                 op_id: cur,
                 session_id: sid,
                 epoch: ep,
                 prompt,
+                admission_id,
                 ..
             }
             | SubmitState::Uncertain {
@@ -88,13 +99,20 @@ impl ChatState {
                 session_id: sid,
                 epoch: ep,
                 prompt,
+                admission_id,
                 ..
-            } if cur == op_id && sid == session_id && ep == epoch => prompt.clone(),
+            } if cur == op_id && sid == session_id && ep == epoch => {
+                (prompt.clone(), admission_id.clone())
+            }
             _ => return false,
         };
 
         match result {
             Ok(receipt) => {
+                let bound_admission = receipt.admission_id.or(existing_admission);
+                if let Some(aid) = bound_admission.as_ref() {
+                    push_bounded(&mut self.seen_admissions, aid.clone());
+                }
                 self.confirm_submitted_prompt(op_id, &prompt);
                 if receipt.terminal {
                     if receipt.failed {
@@ -106,13 +124,14 @@ impl ChatState {
                     } else {
                         self.submit = SubmitState::Idle;
                     }
-                } else if !matches!(self.submit, SubmitState::Streaming { .. }) {
+                } else {
                     self.submit = SubmitState::Streaming {
                         op_id: op_id.to_owned(),
                         run,
                         session_id: session_id.to_owned(),
                         epoch: epoch.to_owned(),
                         prompt,
+                        admission_id: bound_admission,
                     };
                 }
             }
@@ -123,6 +142,7 @@ impl ChatState {
                     session_id: session_id.to_owned(),
                     epoch: epoch.to_owned(),
                     prompt,
+                    admission_id: existing_admission,
                     reason,
                 };
             }
@@ -163,8 +183,11 @@ impl ChatState {
                 return None;
             }
             if seq > self.last_seq + 1 {
-                if !allow_gap_replay || matches!(self.lifecycle, SessionLifecycle::Replaying { .. })
-                {
+                if !allow_gap_replay {
+                    return None;
+                }
+                self.replay_target_seq = self.replay_target_seq.max(seq);
+                if matches!(self.lifecycle, SessionLifecycle::Replaying { .. }) {
                     return None;
                 }
                 let session_id = active_session.clone();
@@ -201,6 +224,9 @@ impl ChatState {
                 admission_id,
             } => {
                 self.promote_pending_submission(admission_id.as_deref());
+                if let Some(aid) = admission_id.as_ref() {
+                    push_bounded(&mut self.seen_admissions, aid.clone());
+                }
                 let msg_id = admission_id
                     .or(turn_id)
                     .unwrap_or_else(|| format!("assistant-{}", seq.unwrap_or(0)));
@@ -213,12 +239,16 @@ impl ChatState {
                 text,
             } => {
                 self.promote_pending_submission(admission_id.as_deref());
+                if let Some(aid) = admission_id.as_ref() {
+                    push_bounded(&mut self.seen_admissions, aid.clone());
+                }
                 let msg_id = admission_id
                     .or(turn_id)
                     .or_else(|| self.active_assistant_id.clone())
                     .unwrap_or_else(|| format!("assistant-{}", seq.unwrap_or(0)));
+                let limit = self.max_message_bytes;
                 let msg = self.ensure_assistant_message(&msg_id);
-                msg.content.push_str(&text);
+                append_bounded(&mut msg.content, &text, limit);
                 self.active_assistant_id = Some(msg_id);
             }
             GatewayEventKind::MessageComplete {
@@ -228,33 +258,42 @@ impl ChatState {
                 status,
                 error,
             } => {
-                let is_completed_prior = admission_id
-                    .as_deref()
-                    .is_some_and(|aid| self.completed_admissions.iter().any(|c| c == aid));
-                self.promote_pending_submission(admission_id.as_deref());
+                let promoted = self.promote_pending_submission(admission_id.as_deref());
+                let already_closed = admission_id.as_deref().is_some_and(|aid| {
+                    self.completed_admissions.iter().any(|c| c == aid)
+                        || self.dismissed_admissions.iter().any(|c| c == aid)
+                });
+                let settles_active = !already_closed
+                    && self.completion_owns_active(admission_id.as_deref(), promoted);
+                if let Some(aid) = admission_id.as_ref() {
+                    push_bounded(&mut self.seen_admissions, aid.clone());
+                }
                 let msg_id = admission_id
                     .clone()
                     .or(turn_id)
                     .or_else(|| self.active_assistant_id.clone())
                     .unwrap_or_else(|| format!("assistant-{}", seq.unwrap_or(0)));
                 if let Some(aid) = admission_id {
-                    self.record_completed_admission(aid);
+                    push_bounded(&mut self.completed_admissions, aid);
                 }
+                let limit = self.max_message_bytes;
                 if status == "complete" {
                     let msg = self.ensure_assistant_message(&msg_id);
-                    if msg.content.is_empty() && !text.is_empty() {
-                        msg.content = text;
+                    if !text.is_empty() {
+                        msg.content = bound_text(&text, limit);
                     }
                     msg.status = MessageStatus::Complete;
-                    self.active_assistant_id = None;
-                    if !is_completed_prior {
+                    if self.active_assistant_id.as_deref() == Some(msg_id.as_str()) {
+                        self.active_assistant_id = None;
+                    }
+                    if settles_active {
                         self.submit = SubmitState::Idle;
                         self.last_error = None;
                     }
                 } else {
                     if let Some(msg) = self.transcript.iter_mut().find(|m| m.id == msg_id) {
-                        if msg.content.is_empty() && !text.is_empty() {
-                            msg.content = text;
+                        if !text.is_empty() {
+                            msg.content = bound_text(&text, limit);
                         }
                         msg.status = MessageStatus::Failed;
                     }
@@ -266,8 +305,12 @@ impl ChatState {
                         content: reason.clone(),
                         status: MessageStatus::Failed,
                     });
-                    self.active_assistant_id = None;
-                    if !is_completed_prior {
+                    if self.active_assistant_id.as_deref() == Some(msg_id.as_str()) {
+                        self.active_assistant_id = None;
+                    }
+                    if settles_active
+                        || (!already_closed && matches!(self.submit, SubmitState::Idle))
+                    {
                         self.last_error = Some(reason.clone());
                         self.submit = SubmitState::Failed { reason };
                     }
@@ -277,22 +320,34 @@ impl ChatState {
         }
     }
 
-    fn record_completed_admission(&mut self, admission_id: String) {
-        if self.completed_admissions.iter().any(|c| c == &admission_id) {
-            return;
-        }
-        while self.completed_admissions.len() >= MAX_COMPLETED_ADMISSIONS {
-            self.completed_admissions.pop_front();
-        }
-        self.completed_admissions.push_back(admission_id);
+    fn is_non_promotable(&self, aid: &str) -> bool {
+        self.completed_admissions.iter().any(|c| c == aid)
+            || self.dismissed_admissions.iter().any(|c| c == aid)
+            || self.prior_admissions.iter().any(|c| c == aid)
     }
 
-    fn promote_pending_submission(&mut self, event_admission_id: Option<&str>) {
-        if let Some(aid) = event_admission_id {
-            if self.completed_admissions.iter().any(|c| c == aid) {
-                return;
+    fn completion_owns_active(&self, event_admission_id: Option<&str>, promoted: bool) -> bool {
+        match &self.submit {
+            SubmitState::Streaming {
+                admission_id: Some(bound),
+                ..
             }
+            | SubmitState::Uncertain {
+                admission_id: Some(bound),
+                ..
+            } => event_admission_id == Some(bound.as_str()),
+            SubmitState::Streaming {
+                admission_id: None, ..
+            }
+            | SubmitState::Uncertain {
+                admission_id: None, ..
+            } => event_admission_id.is_none_or(|aid| !self.is_non_promotable(aid)),
+            SubmitState::Submitting { .. } => promoted,
+            SubmitState::Idle | SubmitState::Failed { .. } => false,
         }
+    }
+
+    fn promote_pending_submission(&mut self, event_admission_id: Option<&str>) -> bool {
         let promoted = match &self.submit {
             SubmitState::Submitting {
                 op_id,
@@ -300,22 +355,46 @@ impl ChatState {
                 epoch,
                 prompt,
                 ..
+            } => {
+                if event_admission_id.is_some_and(|aid| self.is_non_promotable(aid)) {
+                    None
+                } else {
+                    Some((
+                        op_id.clone(),
+                        session_id.clone(),
+                        epoch.clone(),
+                        prompt.clone(),
+                        event_admission_id.map(str::to_owned),
+                    ))
+                }
             }
-            | SubmitState::Uncertain {
+            SubmitState::Uncertain {
                 op_id,
                 session_id,
                 epoch,
                 prompt,
+                admission_id,
                 ..
-            } => Some((
-                op_id.clone(),
-                session_id.clone(),
-                epoch.clone(),
-                prompt.clone(),
-            )),
+            } => {
+                let matches_bound = match admission_id.as_deref() {
+                    Some(bound) => event_admission_id == Some(bound),
+                    None => event_admission_id.is_none_or(|aid| !self.is_non_promotable(aid)),
+                };
+                matches_bound.then(|| {
+                    (
+                        op_id.clone(),
+                        session_id.clone(),
+                        epoch.clone(),
+                        prompt.clone(),
+                        admission_id
+                            .clone()
+                            .or_else(|| event_admission_id.map(str::to_owned)),
+                    )
+                })
+            }
             _ => None,
         };
-        if let Some((op_id, session_id, epoch, prompt)) = promoted {
+        if let Some((op_id, session_id, epoch, prompt, admission_id)) = promoted {
             self.confirm_submitted_prompt(&op_id, &prompt);
             self.submit = SubmitState::Streaming {
                 op_id,
@@ -323,11 +402,19 @@ impl ChatState {
                 session_id,
                 epoch,
                 prompt,
+                admission_id,
             };
+            true
+        } else {
+            false
         }
     }
 
     fn confirm_submitted_prompt(&mut self, op_id: &str, prompt: &str) {
+        if self.confirmed_ops.iter().any(|id| id == op_id) {
+            return;
+        }
+        push_bounded(&mut self.confirmed_ops, op_id.to_owned());
         let user_id = format!("user-{op_id}");
         if !self.transcript.iter().any(|m| m.id == user_id) {
             self.push_message(ChatMessage {
@@ -363,4 +450,28 @@ impl ChatState {
         }
         self.transcript.push_back(message);
     }
+}
+
+fn push_bounded(queue: &mut std::collections::VecDeque<String>, value: String) {
+    if queue.iter().any(|existing| existing == &value) {
+        return;
+    }
+    while queue.len() >= MAX_COMPLETED_ADMISSIONS {
+        queue.pop_front();
+    }
+    queue.push_back(value);
+}
+
+fn append_bounded(dst: &mut String, chunk: &str, max_bytes: usize) {
+    let remaining = max_bytes.saturating_sub(dst.len());
+    if remaining == 0 || chunk.is_empty() {
+        return;
+    }
+    let end = chunk.floor_char_boundary(remaining.min(chunk.len()));
+    dst.push_str(&chunk[..end]);
+}
+
+fn bound_text(text: &str, max_bytes: usize) -> String {
+    let end = text.floor_char_boundary(max_bytes.min(text.len()));
+    text[..end].to_owned()
 }

@@ -15,11 +15,19 @@ pub struct ChatState {
     lifecycle: SessionLifecycle,
     active_run: u64,
     known_session: Option<(String, String)>,
+    pending_create: Option<(String, String)>,
     last_seq: u64,
+    replay_target_seq: u64,
+    replay_zero_progress_retried: bool,
     transcript: VecDeque<ChatMessage>,
     max_messages: usize,
+    max_message_bytes: usize,
     active_assistant_id: Option<String>,
     completed_admissions: VecDeque<String>,
+    seen_admissions: VecDeque<String>,
+    prior_admissions: VecDeque<String>,
+    dismissed_admissions: VecDeque<String>,
+    confirmed_ops: VecDeque<String>,
     composer: String,
     submit: SubmitState,
     last_error: Option<String>,
@@ -41,15 +49,27 @@ impl ChatState {
     }
 
     pub fn with_max_messages(max_messages: usize) -> Self {
+        Self::with_limits(max_messages, MAX_MESSAGE_BYTES)
+    }
+
+    pub fn with_limits(max_messages: usize, max_message_bytes: usize) -> Self {
         Self {
             lifecycle: SessionLifecycle::Disconnected,
             active_run: 0,
             known_session: None,
+            pending_create: None,
             last_seq: 0,
+            replay_target_seq: 0,
+            replay_zero_progress_retried: false,
             transcript: VecDeque::new(),
             max_messages: max_messages.max(1),
+            max_message_bytes: max_message_bytes.max(1),
             active_assistant_id: None,
             completed_admissions: VecDeque::new(),
+            seen_admissions: VecDeque::new(),
+            prior_admissions: VecDeque::new(),
+            dismissed_admissions: VecDeque::new(),
+            confirmed_ops: VecDeque::new(),
             composer: String::new(),
             submit: SubmitState::Idle,
             last_error: None,
@@ -177,7 +197,14 @@ impl ChatState {
             self.invalidate_for_new_epoch();
         }
 
-        let request_id = self.alloc_id("crt");
+        let request_id = match &self.pending_create {
+            Some((pending_epoch, pending_id)) if pending_epoch == &epoch => pending_id.clone(),
+            _ => {
+                let id = self.alloc_id("crt");
+                self.pending_create = Some((epoch.clone(), id.clone()));
+                id
+            }
+        };
         self.lifecycle = SessionLifecycle::CreatingSession {
             run,
             epoch: epoch.clone(),
@@ -190,12 +217,33 @@ impl ChatState {
         })
     }
 
+    /// Invalidates any prior run's active session lifecycle immediately when a newer run is
+    /// selected, preventing stale replies from mutating state before the new run connects.
+    pub fn on_run_selected(&mut self, run: u64) {
+        if run == 0 || run == self.active_run {
+            return;
+        }
+        self.active_run = run;
+        self.lifecycle = SessionLifecycle::Disconnected;
+        self.mark_stale_run_submission_uncertain(
+            run,
+            "Engine restarted before reply was confirmed.".to_owned(),
+        );
+    }
+
     fn invalidate_for_new_epoch(&mut self) {
         self.known_session = None;
+        self.pending_create = None;
         self.last_seq = 0;
+        self.replay_target_seq = 0;
+        self.replay_zero_progress_retried = false;
         self.transcript.clear();
         self.active_assistant_id = None;
         self.completed_admissions.clear();
+        self.seen_admissions.clear();
+        self.prior_admissions.clear();
+        self.dismissed_admissions.clear();
+        self.confirmed_ops.clear();
         self.submit = SubmitState::Idle;
     }
 
@@ -207,18 +255,27 @@ impl ChatState {
                 session_id,
                 epoch,
                 prompt,
-            }
-            | SubmitState::Streaming {
-                op_id,
-                run,
-                session_id,
-                epoch,
-                prompt,
             } if *run != new_run => Some(SubmitState::Uncertain {
                 op_id: op_id.clone(),
                 session_id: session_id.clone(),
                 epoch: epoch.clone(),
                 prompt: prompt.clone(),
+                admission_id: None,
+                reason,
+            }),
+            SubmitState::Streaming {
+                op_id,
+                run,
+                session_id,
+                epoch,
+                prompt,
+                admission_id,
+            } if *run != new_run => Some(SubmitState::Uncertain {
+                op_id: op_id.clone(),
+                session_id: session_id.clone(),
+                epoch: epoch.clone(),
+                prompt: prompt.clone(),
+                admission_id: admission_id.clone(),
                 reason,
             }),
             _ => None,
@@ -261,7 +318,10 @@ impl ChatState {
         match result {
             Ok(session_id) => {
                 self.known_session = Some((session_id.clone(), epoch.to_owned()));
+                self.pending_create = None;
                 self.last_seq = 0;
+                self.replay_target_seq = 0;
+                self.replay_zero_progress_retried = false;
                 self.lifecycle = SessionLifecycle::Ready {
                     run,
                     session_id,
@@ -311,6 +371,7 @@ impl ChatState {
                         let new_epoch = batch_epoch.to_owned();
                         self.invalidate_for_new_epoch();
                         let new_req = self.alloc_id("crt");
+                        self.pending_create = Some((new_epoch.clone(), new_req.clone()));
                         self.lifecycle = SessionLifecycle::CreatingSession {
                             run,
                             epoch: new_epoch.clone(),
@@ -324,6 +385,8 @@ impl ChatState {
                     }
                 }
 
+                let prev_last_seq = self.last_seq;
+                self.replay_target_seq = self.replay_target_seq.max(batch.latest_seq);
                 batch.events.sort_by_key(|ev| ev.seq.unwrap_or(u64::MAX));
                 if batch.truncated {
                     let id = self.alloc_id("sys");
@@ -360,6 +423,36 @@ impl ChatState {
                     self.apply_contiguous_event(ev, false);
                 }
 
+                if self.last_seq < self.replay_target_seq {
+                    if self.last_seq > prev_last_seq || !self.replay_zero_progress_retried {
+                        self.replay_zero_progress_retried = self.last_seq == prev_last_seq;
+                        let next_req = self.alloc_id("rpl");
+                        self.lifecycle = SessionLifecycle::Replaying {
+                            run,
+                            session_id: session_id.to_owned(),
+                            epoch: epoch.to_owned(),
+                            request_id: next_req.clone(),
+                        };
+                        return Some(ChatEffect::ReplayEvents {
+                            run,
+                            session_id: session_id.to_owned(),
+                            epoch: epoch.to_owned(),
+                            last_seen: self.last_seq,
+                            request_id: next_req,
+                        });
+                    }
+                    self.lifecycle = SessionLifecycle::Disconnected;
+                    self.last_error = Some(format!(
+                        "Replay stalled at event {}, expected {}.",
+                        self.last_seq, self.replay_target_seq
+                    ));
+                    self.replay_target_seq = 0;
+                    self.replay_zero_progress_retried = false;
+                    return None;
+                }
+
+                self.replay_target_seq = 0;
+                self.replay_zero_progress_retried = false;
                 self.lifecycle = SessionLifecycle::Ready {
                     run,
                     session_id: session_id.to_owned(),

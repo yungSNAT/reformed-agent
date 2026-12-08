@@ -2,6 +2,8 @@
 
 /// Maximum messages retained in the visible transcript before the oldest is evicted.
 pub const MAX_TRANSCRIPT_MESSAGES: usize = 200;
+/// Maximum UTF-8 bytes retained per message across streamed deltas or terminal payloads.
+pub const MAX_MESSAGE_BYTES: usize = 512 * 1024;
 pub(super) const MAX_COMPLETED_ADMISSIONS: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,12 +66,14 @@ pub enum SubmitState {
         session_id: String,
         epoch: String,
         prompt: String,
+        admission_id: Option<String>,
     },
     Uncertain {
         op_id: String,
         session_id: String,
         epoch: String,
         prompt: String,
+        admission_id: Option<String>,
         reason: String,
     },
     Failed {
@@ -94,6 +98,7 @@ pub enum SubmitError {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubmitReceipt {
+    pub admission_id: Option<String>,
     pub terminal: bool,
     pub failed: bool,
     pub error: Option<String>,
@@ -121,6 +126,16 @@ pub enum ChatEffect {
         op_id: String,
         text: String,
     },
+}
+
+impl ChatEffect {
+    pub fn run(&self) -> u64 {
+        match self {
+            ChatEffect::CreateSession { run, .. }
+            | ChatEffect::ReplayEvents { run, .. }
+            | ChatEffect::SubmitPrompt { run, .. } => *run,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

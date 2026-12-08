@@ -113,6 +113,7 @@ fn submit_targets_active_session_and_rejects_not_ready_or_empty() {
         "ep-1",
         &op_id,
         Ok(SubmitReceipt {
+            admission_id: None,
             terminal: false,
             failed: false,
             error: None,
@@ -142,6 +143,7 @@ fn double_submit_is_rejected_in_state_model() {
         "ep-1",
         &op_id,
         Ok(SubmitReceipt {
+            admission_id: None,
             terminal: false,
             failed: false,
             error: None,

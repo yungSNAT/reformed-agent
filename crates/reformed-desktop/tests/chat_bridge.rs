@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use chat_helpers::{ready_with_epoch, rpc_error, rpc_reply, token, wait_until};
+use chat_helpers::{ev, ready_chat, ready_with_epoch, rpc_error, rpc_reply, token, wait_until};
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 use fake::{Behaviour, Fake, Log, Ws};
@@ -22,8 +22,8 @@ use futures::{SinkExt, StreamExt};
 use reformed_desktop::app::DesktopApp;
 use reformed_desktop::bridge::{Bridge, Status, MAX_NOTIFICATIONS};
 use reformed_desktop::chat::{
-    ChatEffect, ChatState, GatewayEvent, GatewayEventKind, MessageStatus, ReplayBatch, Role,
-    SessionLifecycle, SubmitRejected, SubmitState,
+    ChatEffect, GatewayEventKind, MessageStatus, ReplayBatch, Role, SessionLifecycle,
+    SubmitRejected, SubmitState,
 };
 use reformed_desktop::client::{Client, Options};
 use reformed_desktop::engine;
@@ -361,30 +361,6 @@ fn desktop_app_dispatches_actions_and_clears_composer_after_confirmation() {
     ]);
     harness.step();
     wait_until("restart dispatched", || lost.lock().unwrap().contains(&1));
-}
-
-fn ready_chat() -> (ChatState, String) {
-    let mut chat = ChatState::new();
-    let Some(ChatEffect::CreateSession {
-        run,
-        epoch,
-        request_id,
-    }) = chat.on_connected(1, "ep-1".into())
-    else {
-        panic!("expected CreateSession");
-    };
-    assert!(chat.on_session_created(run, &epoch, &request_id, Ok("sess-1".into())));
-    (chat, "sess-1".into())
-}
-
-fn ev(run: u64, session_id: &str, seq: u64, kind: GatewayEventKind) -> GatewayEvent {
-    GatewayEvent {
-        run,
-        session_id: Some(session_id.to_owned()),
-        seq: Some(seq),
-        replay_epoch: Some("ep-1".to_owned()),
-        kind,
-    }
 }
 
 /// 17 (explicit Alcuin requirement). Ambiguous submission: gateway accepts prompt, transport drops

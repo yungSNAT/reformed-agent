@@ -126,14 +126,77 @@ fn ui_composer_respects_ready_state_ime_and_enter_vs_shift_enter() {
     harness.step();
     assert!(harness.state_mut().take_actions().is_empty());
 
-    // Deprecated Enabled is a no-op; deprecated Disabled clears composition; Shift+Enter inserts newline and does NOT submit.
-    #[allow(deprecated)]
-    harness.event(EguiEvent::Ime(ImeEvent::Enabled));
+    // S6: Enter during composition followed by Preedit("") or Disabled in the same frame must not submit.
+    harness.event(EguiEvent::Ime(ImeEvent::Preedit {
+        text: "ka".into(),
+        active_range_chars: None,
+    }));
+    harness.step();
+    harness.event(EguiEvent::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    });
+    harness.event(EguiEvent::Ime(ImeEvent::Preedit {
+        text: String::new(),
+        active_range_chars: None,
+    }));
+    harness.step();
+    assert!(harness.state_mut().take_actions().is_empty());
+
+    harness.event(EguiEvent::Ime(ImeEvent::Preedit {
+        text: "ki".into(),
+        active_range_chars: None,
+    }));
+    harness.step();
+    harness.event(EguiEvent::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    });
     #[allow(deprecated)]
     harness.event(EguiEvent::Ime(ImeEvent::Disabled));
+    harness.step();
+    assert!(harness.state_mut().take_actions().is_empty());
+
+    // Shift+Enter inserts newline and does NOT submit; Ctrl/Alt/Command+Enter do not submit.
+    #[allow(deprecated)]
+    harness.event(EguiEvent::Ime(ImeEvent::Enabled));
+    harness.step();
+    let before_shift = harness.state().composer.clone();
     harness.key_press_modifiers(Modifiers::SHIFT, Key::Enter);
     harness.run();
     assert!(harness.state_mut().take_actions().is_empty());
+    assert!(
+        harness.state().composer.contains('\n') && harness.state().composer != before_shift,
+        "Shift+Enter must insert a newline"
+    );
+    for mods in [Modifiers::CTRL, Modifiers::ALT, Modifiers::COMMAND] {
+        harness.key_press_modifiers(mods, Key::Enter);
+        harness.run();
+        assert!(harness.state_mut().take_actions().is_empty());
+    }
+
+    // S7: Typing into an empty focused composer and pressing plain Enter in the same frame submits.
+    harness.state_mut().composer.clear();
+    harness.step();
+    harness.event(EguiEvent::Text("same-frame".into()));
+    harness.event(EguiEvent::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    });
+    harness.step();
+    assert_eq!(
+        harness.state_mut().take_actions(),
+        vec![UiAction::Submit("same-frame".into())]
+    );
 
     // Plain Enter on a non-IME frame submits!
     harness.key_press(Key::Enter);
@@ -210,6 +273,7 @@ fn ui_chat_banners_and_uncertain_dismiss() {
         session_id: "s1".into(),
         epoch: "ep-1".into(),
         prompt: "Draft".into(),
+        admission_id: None,
         reason: "timeout".into(),
     };
     harness.run();
@@ -218,5 +282,19 @@ fn ui_chat_banners_and_uncertain_dismiss() {
     assert_eq!(
         harness.state_mut().take_actions(),
         vec![UiAction::ResolveUncertainty]
+    );
+
+    // S5: Connected transport with Disconnected chat still shows Reconnect button.
+    harness.state_mut().engine_status = Some(reformed_desktop::bridge::Status::Connected {
+        run: 1,
+        version: "0.22.0".into(),
+    });
+    harness.state_mut().chat.as_mut().unwrap().lifecycle = SessionLifecycle::Disconnected;
+    harness.run();
+    harness.get_by_label("Reconnect").click();
+    harness.run();
+    assert_eq!(
+        harness.state_mut().take_actions(),
+        vec![UiAction::Reconnect]
     );
 }

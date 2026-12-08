@@ -284,6 +284,7 @@ fn submission_timeout_preserves_draft_and_uncertainty() {
         "ep-1",
         &op3,
         Ok(SubmitReceipt {
+            admission_id: None,
             terminal: true,
             failed: false,
             error: None,
@@ -301,6 +302,7 @@ fn submission_timeout_preserves_draft_and_uncertainty() {
         "ep-1",
         &op4,
         Ok(SubmitReceipt {
+            admission_id: None,
             terminal: true,
             failed: true,
             error: None,
@@ -373,6 +375,7 @@ fn disconnect_during_streaming_recovers_on_same_epoch_reconnect() {
         "ep-1",
         &op_id,
         Ok(SubmitReceipt {
+            admission_id: None,
             terminal: false,
             failed: false,
             error: None,

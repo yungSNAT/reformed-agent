@@ -127,6 +127,7 @@ fn chat_submit_guards_early_promotion_and_streaming_receipt() {
     // Wrong run (0 and stale) and wrong session/epoch are rejected before matching submit state.
     let ok = || {
         Ok(SubmitReceipt {
+            admission_id: None,
             terminal: false,
             failed: false,
             error: None,
@@ -231,8 +232,22 @@ fn chat_replay_same_epoch_unsequenced_failed_orphan_and_admission_eviction() {
                     replay_epoch: Some("ep-1".into()),
                     kind: GatewayEventKind::Other,
                 },
+                GatewayEvent {
+                    run: 1,
+                    session_id: Some(sid.clone()),
+                    seq: Some(2),
+                    replay_epoch: Some("ep-1".into()),
+                    kind: GatewayEventKind::Other,
+                },
+                GatewayEvent {
+                    run: 1,
+                    session_id: Some(sid.clone()),
+                    seq: Some(3),
+                    replay_epoch: Some("ep-1".into()),
+                    kind: GatewayEventKind::Other,
+                },
             ],
-            latest_seq: 1,
+            latest_seq: 3,
             truncated: false,
             epoch: Some("ep-1".into()),
         }),
@@ -247,7 +262,7 @@ fn chat_replay_same_epoch_unsequenced_failed_orphan_and_admission_eviction() {
     chat.on_event(GatewayEvent {
         run: 1,
         session_id: Some(sid.clone()),
-        seq: Some(2),
+        seq: Some(4),
         replay_epoch: Some("ep-1".into()),
         kind: GatewayEventKind::MessageComplete {
             turn_id: None,
@@ -291,6 +306,7 @@ fn chat_replay_same_epoch_unsequenced_failed_orphan_and_admission_eviction() {
         }) else {
             panic!("expected ReplayEvents");
         };
+        let cur = chat.snapshot().last_seq;
         assert!(chat
             .on_replay_result(
                 1,
@@ -298,8 +314,23 @@ fn chat_replay_same_epoch_unsequenced_failed_orphan_and_admission_eviction() {
                 "ep-1",
                 &request_id,
                 Ok(ReplayBatch {
-                    events: Vec::new(),
-                    latest_seq: chat.snapshot().last_seq,
+                    events: vec![
+                        GatewayEvent {
+                            run: 1,
+                            session_id: Some(sid.clone()),
+                            seq: Some(cur + 1),
+                            replay_epoch: None,
+                            kind: GatewayEventKind::Other,
+                        },
+                        GatewayEvent {
+                            run: 1,
+                            session_id: Some(sid.clone()),
+                            seq: Some(gap_seq),
+                            replay_epoch: None,
+                            kind: GatewayEventKind::Other,
+                        },
+                    ],
+                    latest_seq: gap_seq,
                     truncated: false,
                     epoch,
                 }),

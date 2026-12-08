@@ -8,15 +8,14 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
-use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::Value;
 
-use crate::chat::{
-    ChatEffect, ChatSnapshot, ChatState, GatewayEvent, GatewayEventKind, ReplayBatch, SubmitError,
-    SubmitReceipt, SubmitRejected,
-};
+use crate::chat::{ChatEffect, ChatSnapshot, ChatState, SessionLifecycle, SubmitRejected};
 use crate::client::{self, Client, Event, Events, Notification, Options, Reply};
 use crate::engine::{self, EngineState, Supervisor};
+
+mod dispatch;
+use dispatch::{random_prefix, to_chat_event, Dispatcher, OnLost};
 
 /// Maximum gateway notifications retained in memory before the oldest entry is evicted.
 pub const MAX_NOTIFICATIONS: usize = 256;
@@ -79,6 +78,7 @@ struct BridgeState {
     shutting_down: bool,
     chat: ChatState,
     last_endpoint: Option<(SocketAddr, engine::Token)>,
+    last_replay_epoch: Option<String>,
 }
 
 impl BridgeState {
@@ -92,6 +92,7 @@ impl BridgeState {
             shutting_down: false,
             chat: ChatState::new().with_id_prefix(random_prefix()),
             last_endpoint: None,
+            last_replay_epoch: None,
         }
     }
 
@@ -99,6 +100,8 @@ impl BridgeState {
         self.active_run = run;
         self.status = Status::Starting;
         self.notifications.clear();
+        self.last_replay_epoch = None;
+        self.chat.on_run_selected(run);
     }
 
     fn snapshot(&self) -> Snapshot {
@@ -129,6 +132,7 @@ impl BridgeState {
                 replay_epoch,
             } if run == self.active_run => {
                 self.status = Status::Connected { run, version };
+                self.last_replay_epoch = Some(replay_epoch.clone());
                 EventOutcome {
                     lost_run: None,
                     effect: self.chat.on_connected(run, replay_epoch),
@@ -145,6 +149,7 @@ impl BridgeState {
                 }
             }
             Event::Disconnected { run, error } if run == self.active_run => {
+                self.last_replay_epoch = None;
                 self.chat.on_disconnected(run, error.to_string());
                 let notify_lost = !matches!(
                     self.status,
@@ -166,199 +171,6 @@ impl BridgeState {
             },
         }
     }
-}
-
-type OnLost = Arc<dyn Fn(u64) + Send + Sync>;
-type Waiters = Arc<Mutex<Vec<JoinHandle<()>>>>;
-
-#[derive(Clone)]
-struct Dispatcher {
-    state: Arc<Mutex<BridgeState>>,
-    client: Arc<Mutex<Option<Client>>>,
-    wake: Arc<dyn Fn() + Send + Sync>,
-    waiters: Waiters,
-}
-
-impl Dispatcher {
-    fn dispatch(&self, effect: ChatEffect) {
-        if self.state.lock().unwrap().shutting_down {
-            return;
-        }
-        let Some(client) = self.client.lock().unwrap().clone() else {
-            return;
-        };
-        let handle = match effect {
-            ChatEffect::CreateSession {
-                run,
-                epoch,
-                request_id,
-            } => self.spawn_create_session(client, run, epoch, request_id),
-            ChatEffect::ReplayEvents {
-                run,
-                session_id,
-                epoch,
-                last_seen,
-                request_id,
-            } => self.spawn_replay(client, run, session_id, epoch, last_seen, request_id),
-            ChatEffect::SubmitPrompt {
-                run,
-                session_id,
-                epoch,
-                op_id,
-                text,
-            } => self.spawn_submit(client, run, session_id, epoch, op_id, text),
-        };
-
-        let mut waiters = self.waiters.lock().unwrap();
-        waiters.retain(|h| !h.is_finished());
-        waiters.push(handle);
-    }
-
-    fn spawn_create_session(
-        &self,
-        client: Client,
-        run: u64,
-        epoch: String,
-        request_id: String,
-    ) -> JoinHandle<()> {
-        let dispatcher = self.clone();
-        let reply = client.request::<CreateReply>(
-            "session.create",
-            json!({"request_id": request_id, "source": "gui"}),
-        );
-        std::thread::Builder::new()
-            .name("desktop-create".into())
-            .spawn(move || {
-                let res = reply
-                    .wait()
-                    .map(|r| r.session_id)
-                    .map_err(|e| e.to_string());
-                let mut guard = dispatcher.state.lock().unwrap();
-                if guard.shutting_down {
-                    return;
-                }
-                guard.chat.on_session_created(run, &epoch, &request_id, res);
-                drop(guard);
-                (dispatcher.wake)();
-            })
-            .expect("desktop-create waiter starts")
-    }
-
-    fn spawn_replay(
-        &self,
-        client: Client,
-        run: u64,
-        session_id: String,
-        epoch: String,
-        last_seen: u64,
-        request_id: String,
-    ) -> JoinHandle<()> {
-        let dispatcher = self.clone();
-        let reply = client.request::<ReplayReply>(
-            "session.events.since",
-            json!({"session_id": session_id, "last_seen": last_seen}),
-        );
-        std::thread::Builder::new()
-            .name("desktop-replay".into())
-            .spawn(move || {
-                let res = reply
-                    .wait()
-                    .map(|r| ReplayBatch {
-                        events: r.events.iter().map(|n| to_chat_event(run, n)).collect(),
-                        latest_seq: r.latest_seq,
-                        truncated: r.truncated,
-                        epoch: r.epoch,
-                    })
-                    .map_err(|e| e.to_string());
-                let follow_up = {
-                    let mut guard = dispatcher.state.lock().unwrap();
-                    if guard.shutting_down {
-                        return;
-                    }
-                    guard
-                        .chat
-                        .on_replay_result(run, &session_id, &epoch, &request_id, res)
-                };
-                if let Some(next) = follow_up {
-                    dispatcher.dispatch(next);
-                }
-                (dispatcher.wake)();
-            })
-            .expect("desktop-replay waiter starts")
-    }
-
-    fn spawn_submit(
-        &self,
-        client: Client,
-        run: u64,
-        session_id: String,
-        epoch: String,
-        op_id: String,
-        text: String,
-    ) -> JoinHandle<()> {
-        let dispatcher = self.clone();
-        let reply = client.request::<SubmitReply>(
-            "prompt.submit",
-            json!({
-                "session_id": session_id,
-                "text": text,
-                "submission_id": op_id,
-            }),
-        );
-        std::thread::Builder::new()
-            .name("desktop-submit".into())
-            .spawn(move || {
-                let res = match reply.wait() {
-                    Ok(r) => Ok(SubmitReceipt {
-                        terminal: r.status == "terminal",
-                        failed: r.outcome.as_deref() == Some("failed"),
-                        error: r.error,
-                    }),
-                    Err(client::Error::Timeout) => {
-                        Err(SubmitError::Timeout(client::Error::Timeout.to_string()))
-                    }
-                    Err(client::Error::Rpc { message, .. }) => Err(SubmitError::Rejected(message)),
-                    Err(err) => Err(SubmitError::Transport(err.to_string())),
-                };
-                let mut guard = dispatcher.state.lock().unwrap();
-                if guard.shutting_down {
-                    return;
-                }
-                guard
-                    .chat
-                    .on_submit_result(run, &session_id, &epoch, &op_id, res);
-                drop(guard);
-                (dispatcher.wake)();
-            })
-            .expect("desktop-submit waiter starts")
-    }
-}
-
-#[derive(Deserialize)]
-struct CreateReply {
-    session_id: String,
-}
-
-#[derive(Deserialize)]
-struct ReplayReply {
-    #[serde(default)]
-    events: Vec<Notification>,
-    #[serde(default)]
-    latest_seq: u64,
-    #[serde(default)]
-    truncated: bool,
-    #[serde(default)]
-    epoch: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct SubmitReply {
-    #[serde(default)]
-    status: String,
-    #[serde(default)]
-    outcome: Option<String>,
-    #[serde(default)]
-    error: Option<String>,
 }
 
 /// Owns the engine supervisor, gateway client and off-paint FIFO event consumer.
@@ -553,19 +365,37 @@ impl Bridge {
         self.state.lock().unwrap().last_endpoint = Some((addr, token));
     }
 
-    /// Reconnects the client socket to the last known gateway endpoint when not already connected,
-    /// without restarting the supervised engine process.
+    /// Reconnects the client socket when disconnected, or retries session creation/replay
+    /// over an already-connected transport when the chat session is disconnected.
     pub fn reconnect(&self) -> bool {
-        let target = {
-            let guard = self.state.lock().unwrap();
-            if guard.active_run == 0 || matches!(guard.status, Status::Connected { .. }) {
+        let (session_effect, target) = {
+            let mut guard = self.state.lock().unwrap();
+            if guard.active_run == 0 {
                 return false;
             }
-            guard
-                .last_endpoint
-                .as_ref()
-                .map(|(addr, tok)| (*addr, tok.clone(), guard.active_run))
+            if matches!(guard.status, Status::Connected { .. }) {
+                if !matches!(guard.chat.lifecycle(), SessionLifecycle::Disconnected) {
+                    return false;
+                }
+                let run = guard.active_run;
+                let effect = guard
+                    .last_replay_epoch
+                    .clone()
+                    .and_then(|epoch| guard.chat.on_connected(run, epoch));
+                (effect, None)
+            } else {
+                let target = guard
+                    .last_endpoint
+                    .as_ref()
+                    .map(|(addr, tok)| (*addr, tok.clone(), guard.active_run));
+                (None, target)
+            }
         };
+        if let Some(effect) = session_effect {
+            self.dispatcher.dispatch(effect);
+            (self.dispatcher.wake)();
+            return true;
+        }
         let Some((addr, token, run)) = target else {
             return false;
         };
@@ -708,120 +538,5 @@ fn spawn_consumer(
         .expect("the desktop bridge consumer thread starts")
 }
 
-fn to_chat_event(run: u64, n: &Notification) -> GatewayEvent {
-    let kind = match n.kind.as_str() {
-        "message.start" => GatewayEventKind::MessageStart {
-            turn_id: n.payload["turn_id"].as_str().map(str::to_owned),
-            admission_id: n.admission_id.clone(),
-        },
-        "message.delta" => GatewayEventKind::MessageDelta {
-            turn_id: n.payload["turn_id"].as_str().map(str::to_owned),
-            admission_id: n.admission_id.clone(),
-            text: n.payload["text"].as_str().unwrap_or_default().to_owned(),
-        },
-        "message.complete" => GatewayEventKind::MessageComplete {
-            turn_id: n.payload["turn_id"].as_str().map(str::to_owned),
-            admission_id: n
-                .admission_id
-                .clone()
-                .or_else(|| n.payload["admission_id"].as_str().map(str::to_owned)),
-            text: n.payload["text"]
-                .as_str()
-                .or_else(|| n.payload["content"].as_str())
-                .unwrap_or_default()
-                .to_owned(),
-            status: n.payload["status"]
-                .as_str()
-                .unwrap_or("complete")
-                .to_owned(),
-            error: n.payload["error"].as_str().map(str::to_owned),
-        },
-        _ => GatewayEventKind::Other,
-    };
-    GatewayEvent {
-        run,
-        session_id: n.session_id.clone(),
-        seq: n.seq,
-        replay_epoch: n.replay_epoch.clone(),
-        kind,
-    }
-}
-
-fn random_prefix() -> String {
-    let mut bytes = [0u8; 8];
-    let _ = getrandom::fill(&mut bytes);
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn trailing_disconnect_does_not_clobber_restarting_or_stopped_and_run_zero_is_ignored() {
-        let mut s = BridgeState::new(Status::Starting, 4);
-        assert_eq!(
-            s.apply_event(Event::Connected {
-                run: 0,
-                version: "0.22.0".into(),
-                replay_epoch: "ep1".into(),
-            })
-            .lost_run,
-            None
-        );
-        assert_eq!(s.status, Status::Starting);
-
-        s.select_run(1);
-        s.status = Status::Restarting {
-            retry_in: Duration::from_secs(2),
-            reason: "exited".into(),
-        };
-        assert_eq!(
-            s.apply_event(Event::Disconnected {
-                run: 1,
-                error: client::Error::Closed,
-            })
-            .lost_run,
-            None
-        );
-        assert!(matches!(s.status, Status::Restarting { .. }));
-
-        s.status = Status::Stopped {
-            reason: "stopped".into(),
-        };
-        assert_eq!(
-            s.apply_event(Event::Disconnected {
-                run: 1,
-                error: client::Error::Closed,
-            })
-            .lost_run,
-            None
-        );
-        assert!(matches!(s.status, Status::Stopped { .. }));
-    }
-
-    #[test]
-    fn dispatcher_ignores_effects_when_shutting_down_or_without_client() {
-        let state = Arc::new(Mutex::new(BridgeState::new(Status::Starting, 4)));
-        let waiters: Waiters = Arc::new(Mutex::new(Vec::new()));
-        let dispatcher = Dispatcher {
-            state: Arc::clone(&state),
-            client: Arc::new(Mutex::new(None)),
-            wake: Arc::new(|| {}),
-            waiters: Arc::clone(&waiters),
-        };
-        let effect = ChatEffect::CreateSession {
-            run: 1,
-            epoch: "ep-1".into(),
-            request_id: "req-1".into(),
-        };
-
-        state.lock().unwrap().shutting_down = true;
-        dispatcher.dispatch(effect.clone());
-        assert!(waiters.lock().unwrap().is_empty());
-
-        state.lock().unwrap().shutting_down = false;
-        dispatcher.dispatch(effect);
-        assert!(waiters.lock().unwrap().is_empty());
-    }
-}
+mod tests;

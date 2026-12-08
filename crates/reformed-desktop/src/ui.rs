@@ -53,8 +53,8 @@ pub struct AppState {
     composer_focused: bool,
     /// True whilst an IME composition is active, suppressing Enter-to-send.
     ime_composing: bool,
-    /// True on a frame that committed an IME composition, suppressing same-frame Enter-to-send.
-    ime_committed_this_frame: bool,
+    /// True on any frame that started or saw IME composition, suppressing same-frame Enter-to-send.
+    ime_active_this_frame: bool,
     typed: String,
 }
 
@@ -119,10 +119,16 @@ fn home(ui: &mut Ui, state: &mut AppState) {
         }
         if let Some(status) = &state.engine_status {
             ui.label(format!("Engine: {} ({})", status.label(), status.detail()));
-            if matches!(
+            let session_disconnected = state
+                .chat
+                .as_ref()
+                .is_some_and(|c| matches!(c.lifecycle, SessionLifecycle::Disconnected));
+            let needs_recovery = matches!(
                 status,
                 bridge::Status::Starting | bridge::Status::Restarting { .. }
-            ) {
+            ) || (matches!(status, bridge::Status::Connected { .. })
+                && session_disconnected);
+            if needs_recovery {
                 if button(ui, "Reconnect").clicked() {
                     state.actions.push(UiAction::Reconnect);
                 }
@@ -208,13 +214,14 @@ fn transcript_pane(ui: &mut Ui, state: &AppState) {
 }
 
 fn composer_pane(ui: &mut Ui, state: &mut AppState) {
-    let can_send = state.chat.as_ref().is_some_and(ChatSnapshot::can_submit)
-        && !state.composer.trim().is_empty();
+    let chat_ready = state.chat.as_ref().is_some_and(ChatSnapshot::can_submit);
+    let will_have_text = !state.composer.trim().is_empty() || frame_has_nonempty_text(ui);
 
     let enter_sends = state.composer_focused
         && !state.ime_composing
-        && !state.ime_committed_this_frame
-        && can_send
+        && !state.ime_active_this_frame
+        && chat_ready
+        && will_have_text
         && consume_plain_enter(ui);
 
     let label = ui.label("Message");
@@ -228,11 +235,21 @@ fn composer_pane(ui: &mut Ui, state: &mut AppState) {
         .labelled_by(label.id);
     state.composer_focused = response.has_focus();
 
+    let can_send = chat_ready && !state.composer.trim().is_empty();
     let send_clicked = ui.add_enabled(can_send, styled_button("Send")).clicked();
 
     if (enter_sends || send_clicked) && can_send {
         state.actions.push(UiAction::Submit(state.composer.clone()));
     }
+}
+
+fn frame_has_nonempty_text(ui: &Ui) -> bool {
+    ui.input(|input| {
+        input
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::Text(text) if !text.trim().is_empty()))
+    })
 }
 
 fn consume_plain_enter(ui: &mut Ui) -> bool {
@@ -295,18 +312,15 @@ fn focus_once(state: &mut AppState, button: &egui::Response) {
 }
 
 fn update_ime_state(ui: &Ui, state: &mut AppState) {
-    state.ime_committed_this_frame = false;
+    state.ime_active_this_frame = state.ime_composing;
     ui.input(|input| {
         for event in &input.events {
             if let Event::Ime(ime) = event {
+                state.ime_active_this_frame = true;
                 #[allow(deprecated)]
                 match ime {
                     ImeEvent::Preedit { text, .. } => state.ime_composing = !text.is_empty(),
-                    ImeEvent::Commit(_) => {
-                        state.ime_composing = false;
-                        state.ime_committed_this_frame = true;
-                    }
-                    ImeEvent::Disabled => state.ime_composing = false,
+                    ImeEvent::Commit(_) | ImeEvent::Disabled => state.ime_composing = false,
                     _ => {}
                 }
             }
