@@ -60,6 +60,14 @@ fn missing_or_malformed_owner_fails_closed() {
         tool_scope: vec!["read_file".to_string()],
     };
     assert!(validate_and_intersect_owner(Some(&wildcard_chat), &cur, None).is_err());
+
+    let control_chat = CronJobOwner {
+        platform: "telegram".to_string(),
+        chat_id: Some("\n123".to_string()),
+        user_id: Some("456".to_string()),
+        tool_scope: vec!["read_file".to_string()],
+    };
+    assert!(validate_and_intersect_owner(Some(&control_chat), &cur, None).is_err());
 }
 
 #[test]

@@ -149,4 +149,25 @@ async fn vision_local_only_client_blocks_redirects_under_cloud_escalation_never(
         .to_string();
     assert!(err.contains("302"), "expected 302 error, got: {err}");
     assert!(target.received_requests().await.unwrap().is_empty());
+
+    // Direct OpenAiVisionBackend::new() also fails closed on remote URLs under ask/never.
+    let direct_blocked = {
+        let _lock = tests::ENV_LOCK.lock().expect("env lock");
+        let _guard = tests::EnvGuard::clear(OLLAMA_VISION_ENV_KEYS);
+        std::env::set_var("HERMES_CLOUD_ESCALATION", "ask");
+        OpenAiVisionBackend::new(
+            "fixture".into(),
+            "https://api.openai.com/v1".into(),
+            "gpt-4o".into(),
+        )
+    };
+    let direct_err = direct_blocked
+        .analyze(img.to_str().unwrap(), "describe")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        direct_err.contains("cloud_escalation=never"),
+        "{direct_err}"
+    );
 }

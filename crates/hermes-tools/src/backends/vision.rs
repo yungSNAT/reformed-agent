@@ -13,7 +13,7 @@ use hermes_core::ToolError;
 
 /// Vision backend that calls an OpenAI-compatible vision endpoint.
 pub struct OpenAiVisionBackend {
-    client: Client,
+    client: Result<Client, String>,
     api_key: String,
     base_url: String,
     model: String,
@@ -30,6 +30,12 @@ struct VisionEndpointConfig {
 fn build_vision_http_client(base_url: &str) -> Result<Client, ToolError> {
     if !cloud_escalation_is_never() {
         return Ok(Client::new());
+    }
+    if !is_strict_loopback_vision_url(base_url) {
+        return Err(ToolError::ExecutionFailed(
+            "Vision endpoint blocked by cloud_escalation=never: non-loopback base_url is not allowed"
+                .into(),
+        ));
     }
     let mut builder = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -53,11 +59,16 @@ fn build_vision_http_client(base_url: &str) -> Result<Client, ToolError> {
 
 impl OpenAiVisionBackend {
     pub fn new(api_key: String, base_url: String, model: String) -> Self {
-        let client = build_vision_http_client(&base_url).unwrap_or_else(|_| Client::new());
+        let client = build_vision_http_client(&base_url).map_err(|e| e.to_string());
         Self::with_client(client, api_key, base_url, model)
     }
 
-    fn with_client(client: Client, api_key: String, base_url: String, model: String) -> Self {
+    fn with_client(
+        client: Result<Client, String>,
+        api_key: String,
+        base_url: String,
+        model: String,
+    ) -> Self {
         Self {
             client,
             api_key,
@@ -70,7 +81,7 @@ impl OpenAiVisionBackend {
         let cfg = VisionEndpointConfig::from_env()?;
         let client = build_vision_http_client(&cfg.base_url)?;
         Ok(Self::with_client(
-            client,
+            Ok(client),
             cfg.api_key,
             cfg.base_url,
             cfg.model,
@@ -321,6 +332,10 @@ pub(crate) fn vision_response_content(data: &Value) -> String {
 #[async_trait]
 impl VisionBackend for OpenAiVisionBackend {
     async fn analyze(&self, image_url: &str, question: &str) -> Result<String, ToolError> {
+        let client = self
+            .client
+            .as_ref()
+            .map_err(|msg| ToolError::ExecutionFailed(msg.clone()))?;
         let image_content = self.encode_image_if_local(image_url).await?;
 
         let body = json!({
@@ -335,8 +350,7 @@ impl VisionBackend for OpenAiVisionBackend {
             "max_tokens": 1024,
         });
 
-        let resp = self
-            .client
+        let resp = client
             .post(format!("{}/chat/completions", self.base_url))
             .header("Authorization", format!("Bearer {}", self.api_key))
             .json(&body)
@@ -422,11 +436,11 @@ mod tests {
                 .await;
         }
         let backend = OpenAiVisionBackend {
-            client: Client::builder()
+            client: Ok(Client::builder()
                 .no_proxy()
                 .timeout(std::time::Duration::from_secs(3))
                 .build()
-                .unwrap(),
+                .unwrap()),
             api_key: "fixture".into(),
             base_url: api.uri(),
             model: "fixture-model".into(),
