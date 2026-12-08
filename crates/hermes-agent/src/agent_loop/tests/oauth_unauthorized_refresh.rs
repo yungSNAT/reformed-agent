@@ -667,6 +667,49 @@
         assert_eq!(stored_anthropic_token(&home).0, "old-access");
     }
 
+    #[tokio::test]
+    async fn runtime_api_key_source_covers_copilot_env_override_and_codex_oauth_store() {
+        let (home, _server, cfg) = anthropic_oauth_fixture("old-access").await;
+        std::fs::write(
+            home.path().join("auth").join("tokens.json"),
+            serde_json::json!({
+                "openai-codex": {
+                    "provider": "openai-codex",
+                    "access_token": "codex-oauth-access",
+                    "refresh_token": "codex-refresh",
+                    "token_type": "Bearer",
+                    "expires_at": "2099-01-01T00:00:00Z"
+                }
+            })
+            .to_string(),
+        )
+        .expect("write codex token store");
+        let agent = AgentLoop::new(
+            cfg,
+            Arc::new(ToolRegistry::new()),
+            UnauthorizedUntilRefreshed::new("unused", "unused"),
+        );
+
+        assert_eq!(
+            agent.resolve_runtime_api_key("copilot-acp", None, None).as_deref(),
+            Some("copilot-acp")
+        );
+        assert!(agent.resolve_runtime_api_key("anthropic", Some("PATH"), None).is_some());
+        let codex = agent
+            .build_runtime_provider(
+                "openai-codex",
+                "gpt-5.3-codex",
+                Some("http://127.0.0.1:1"),
+                None,
+                None,
+                None,
+                None,
+            )
+            .expect("build codex runtime provider from tokens.json");
+        assert!(codex.credential_from_oauth_store());
+        assert_eq!(codex.active_credential().as_deref(), Some("codex-oauth-access"));
+    }
+
     #[test]
     fn oauth_unauthorized_retry_bounds_adoption_and_refresh() {
         let mut retry = OAuthUnauthorizedRetry::default();

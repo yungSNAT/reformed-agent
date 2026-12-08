@@ -128,15 +128,6 @@ pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), ConfigError> 
     atomic_write_bytes_with_mode(path, bytes, AtomicWriteMode::PreserveExisting, None)
 }
 
-/// Atomically write private bytes to `path`, keeping a symlinked store linked
-/// whilst refusing a link whose target folder is missing. The file is
-/// owner-only from creation (`0o600` on Unix; on Windows the DACL of
-/// [`crate::owner_only`]), and a looser file it replaces, or a link's target,
-/// ends owner-only too. A file with more than one hard link is refused, not
-/// rewritten: a new file renamed over one name would leave the old content,
-/// with its old access, under the others. On Unix a file already `0o600` is
-/// rewritten all the same, as its other names show nothing to anyone else and
-/// another account can hard-link a file it cannot read.
 /// Refuses to overwrite an existing regular file that has another hard link
 /// (and on Unix is accessible beyond its owner), matching
 /// `atomic_write_owner_only`'s hard-link guard.
@@ -165,6 +156,15 @@ pub fn check_owner_only_hard_links(path: &Path, target: &Path) -> std::io::Resul
     Ok(())
 }
 
+/// Atomically write private bytes to `path`, keeping a symlinked store linked
+/// whilst refusing a link whose target folder is missing. The file is
+/// owner-only from creation (`0o600` on Unix; on Windows the DACL of
+/// [`crate::owner_only`]), and a looser file it replaces, or a link's target,
+/// ends owner-only too. A file with more than one hard link is refused, not
+/// rewritten: a new file renamed over one name would leave the old content,
+/// with its old access, under the others. On Unix a file already `0o600` is
+/// rewritten all the same, as its other names show nothing to anyone else and
+/// another account can hard-link a file it cannot read.
 pub fn atomic_write_owner_only(path: &Path, bytes: &[u8]) -> Result<(), ConfigError> {
     atomic_write_bytes_with_mode(path, bytes, AtomicWriteMode::OwnerOnly, None)
 }
