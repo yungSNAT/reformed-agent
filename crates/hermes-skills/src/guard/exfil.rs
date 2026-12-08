@@ -457,4 +457,6 @@ fn is_not_only(rest: &str, neg: Match<'_>) -> bool {
 }
 
 #[cfg(test)]
+mod python_tests;
+#[cfg(test)]
 mod tests;
