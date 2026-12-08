@@ -132,7 +132,9 @@ fn lock_auth_store_file(path: &Path, suffix: &str) -> Result<std::fs::File, Agen
 
 /// Acquires `.nous-refresh.lock` without holding a blocking-pool thread while waiting.
 async fn acquire_nous_refresh_lock_async(path: &Path) -> Result<std::fs::File, AgentError> {
-    let file = open_auth_store_lock_file(path, ".nous-refresh.lock")?;
+    let open_path = path.to_path_buf();
+    let file = run_blocking_io(move || open_auth_store_lock_file(&open_path, ".nous-refresh.lock"))
+        .await?;
     while let Err(err) = file.try_lock() {
         let wait = matches!(err, std::fs::TryLockError::WouldBlock).then_some(());
         wait.ok_or_else(|| auth_store_lock_err(path, err))?;
@@ -251,24 +253,47 @@ pub fn clear_provider_auth_state(provider: &str) -> Result<bool, AgentError> {
     clear_provider_auth_state_at(&path, &provider)
 }
 
+#[cfg(test)]
+static BLOCKING_SAVE_ENTERED: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>> =
+    std::sync::Mutex::new(None);
+
+async fn run_blocking_io<T, F>(work: F) -> Result<T, AgentError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, AgentError> + Send + 'static,
+{
+    let joined = tokio::task::spawn_blocking(work).await;
+    joined.map_err(|e| AgentError::Io(e.to_string()))?
+}
+
 async fn run_blocking_with_refresh_lock<T, L, F>(lock: L, work: F) -> Result<T, AgentError>
 where
     T: Send + 'static,
     L: Send + 'static,
     F: FnOnce() -> Result<T, AgentError> + Send + 'static,
 {
-    let joined = tokio::task::spawn_blocking(move || {
+    run_blocking_io(move || {
         let _hold = lock;
+        #[cfg(test)]
+        let _ = BLOCKING_SAVE_ENTERED
+            .lock()
+            .unwrap()
+            .take()
+            .map(|tx| tx.send(()));
         work()
     })
-    .await;
-    joined.map_err(|e| AgentError::Io(e.to_string()))?
+    .await
 }
 
 pub async fn clear_provider_auth_state_async(provider: &str) -> Result<bool, AgentError> {
     let path = auth_json_path();
     let provider = provider.trim().to_ascii_lowercase();
-    if !auth_store_or_lock_exists(&path, &provider) {
+    let check_path = path.clone();
+    let check_provider = provider.clone();
+    let exists =
+        run_blocking_io(move || Ok(auth_store_or_lock_exists(&check_path, &check_provider)))
+            .await?;
+    if !exists {
         return Ok(false);
     }
     let refresh_lock = if provider == "nous" {

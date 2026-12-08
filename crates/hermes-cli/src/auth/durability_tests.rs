@@ -703,13 +703,14 @@ async fn aborting_nous_refresh_during_save_keeps_refresh_lock_until_save_finishe
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("auth.json");
     let _auth = AuthFile::at(&path).await;
-    let (server, arrived) = delayed_nous_refresh_server(Duration::from_millis(50)).await;
+    let (server, _arrived) = delayed_nous_refresh_server(Duration::ZERO).await;
     save_nous_auth_state(&nous_state(server.uri())).unwrap();
     let held = lock_auth_store(&path).unwrap();
 
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    *BLOCKING_SAVE_ENTERED.lock().unwrap() = Some(entered_tx);
     let refresh = tokio::spawn(resolve_nous_runtime_credentials(false, true, 0, 0));
-    arrived.await.unwrap();
-    tokio::time::sleep(Duration::from_millis(120)).await;
+    entered_rx.await.unwrap();
     refresh.abort();
     let _ = refresh.await;
 
@@ -721,7 +722,7 @@ async fn aborting_nous_refresh_during_save_keeps_refresh_lock_until_save_finishe
     drop(probe);
 
     let clear = tokio::spawn(clear_provider_auth_state_async("nous"));
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    tokio::task::yield_now().await;
     assert!(
         !clear.is_finished(),
         "clear ran before aborted refresh finished its blocking save"
