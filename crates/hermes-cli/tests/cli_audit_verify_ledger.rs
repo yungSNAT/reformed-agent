@@ -8,7 +8,7 @@ use hermes_core::audit_ledger::store::FileDecisionLedger;
 use hermes_core::authority::{
     ActionKind, ApprovalPolicy, AuthorityDecision, AuthorityDecisionSink, DecisionOutcome,
     DecisionReason, ExecutionAttendance, ExecutionAuthority, ExecutionOrigin, NetworkPolicy,
-    PolicyRule, TargetDescriptor,
+    PolicyRevision, PolicyRule, PrincipalId, PrincipalKind, ProfileId, RequestId, TargetDescriptor,
 };
 
 fn build_sample_ledger(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
@@ -16,23 +16,22 @@ fn build_sample_ledger(dir: &std::path::Path) -> (std::path::PathBuf, std::path:
     let ledger = FileDecisionLedger::open(ledger_path.clone(), "ledger:cli-test").unwrap();
     let auth = ExecutionAuthority::new(
         ExecutionOrigin::Cron,
-        "cron:job-1",
-        "default",
+        PrincipalId::opaque(PrincipalKind::Cron, "job-1"),
+        ProfileId::default_profile(),
         ExecutionAttendance::Unattended,
         ApprovalPolicy::Strict,
         NetworkPolicy::LocalOnly,
     );
-    let decision = AuthorityDecision::try_from_authority(
+    let decision = AuthorityDecision::from_authority(
         &auth,
-        "req-cli-1",
+        RequestId::opaque("req", "cli-1"),
         ActionKind::ShipCode,
         TargetDescriptor::ShipCodeGitPush,
         DecisionOutcome::Denied,
         PolicyRule::UnattendedShipCode,
-        "v1",
+        PolicyRevision::V1,
         DecisionReason::InteractiveApprovalRequired,
-    )
-    .unwrap();
+    );
     ledger.record(&decision).unwrap();
 
     let cp = ledger.checkpoint().unwrap();
@@ -81,7 +80,9 @@ fn cli_audit_verify_ledger_offline_json_anchored_and_tamper_exit_codes() {
 
     // 3. Tampered ledger exits non-zero with deterministic reason_code.
     let raw = fs::read_to_string(&ledger_path).unwrap();
-    fs::write(&ledger_path, raw.replace("req-cli-1", "req-cli-9")).unwrap();
+    let tampered_raw = raw.replacen("\"decision\":\"denied\"", "\"decision\":\"approved\"", 1);
+    assert_ne!(tampered_raw, raw);
+    fs::write(&ledger_path, tampered_raw).unwrap();
     let tampered = Command::new(bin)
         .args(["audit", "verify-ledger"])
         .arg(&ledger_path)

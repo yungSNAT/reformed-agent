@@ -11,29 +11,28 @@ use hermes_core::audit_ledger::{canonical_checkpoint_json, to_canonical_json, GE
 use hermes_core::authority::{
     ActionKind, ApprovalPolicy, AuthorityDecision, AuthorityDecisionSink, DecisionOutcome,
     DecisionReason, ExecutionAttendance, ExecutionAuthority, ExecutionOrigin, NetworkPolicy,
-    PolicyRule, TargetDescriptor,
+    PolicyRevision, PolicyRule, PrincipalId, PrincipalKind, ProfileId, RequestId, TargetDescriptor,
 };
 
 fn sample_decision(req: &str, outcome: DecisionOutcome) -> AuthorityDecision {
     let auth = ExecutionAuthority::new(
         ExecutionOrigin::Cron,
-        "cron:nightly",
-        "default",
+        PrincipalId::opaque(PrincipalKind::Cron, "nightly"),
+        ProfileId::default_profile(),
         ExecutionAttendance::Unattended,
         ApprovalPolicy::Strict,
         NetworkPolicy::Restricted,
     );
-    AuthorityDecision::try_from_authority(
+    AuthorityDecision::from_authority(
         &auth,
-        req,
+        RequestId::opaque("req", req),
         ActionKind::ShipCode,
         TargetDescriptor::ShipCodeGitPush,
         outcome,
         PolicyRule::UnattendedShipCode,
-        "v1",
+        PolicyRevision::V1,
         DecisionReason::InteractiveApprovalRequired,
     )
-    .expect("valid sample decision")
 }
 
 #[test]
@@ -141,7 +140,8 @@ fn verifier_detects_tampering_non_canonical_bom_duplicate_keys_and_corrupt_artif
     );
 
     // 4. Modified field without recomputing hash rejected.
-    let tampered = text.replace("req-1", "req-9");
+    let tampered = text.replacen("\"decision\":\"denied\"", "\"decision\":\"approved\"", 1);
+    assert_ne!(tampered, text);
     fs::write(&ledger_path, tampered).unwrap();
     assert_eq!(
         verify_ledger_file(&ledger_path, None).reason_code,
