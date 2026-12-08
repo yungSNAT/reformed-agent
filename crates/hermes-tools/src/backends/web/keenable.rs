@@ -420,14 +420,13 @@ mod tests {
         let trunc = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let trunc_port = trunc.local_addr().unwrap().port();
         let srv = tokio::spawn(async move {
-            if let Ok((mut stream, _)) = trunc.accept().await {
-                use tokio::io::{AsyncReadExt, AsyncWriteExt};
-                let mut req = [0u8; 512];
-                let _ = stream.read(&mut req).await;
-                let _ = stream
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial")
-                    .await;
-            }
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut stream, _) = trunc.accept().await.unwrap();
+            let mut req = [0u8; 512];
+            let _ = stream.read(&mut req).await;
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial")
+                .await;
         });
         let trunc_backend =
             KeenableSearchBackend::new(&format!("http://127.0.0.1:{trunc_port}"), None).unwrap();
