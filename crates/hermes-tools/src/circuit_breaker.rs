@@ -31,7 +31,7 @@ impl Default for CircuitBreakerConfig {
         Self {
             max_consecutive_tool_failures: 5,
             max_consecutive_global_failures: 12,
-            max_identical_calls: 6,
+            max_identical_calls: 16,
             identical_call_window: Duration::from_secs(60),
             recovery_timeout: Duration::from_secs(30),
             max_param_bytes: 65_536,
