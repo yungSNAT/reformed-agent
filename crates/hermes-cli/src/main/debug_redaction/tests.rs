@@ -254,6 +254,7 @@ fn redacts_url_params_encoded_at_any_depth_but_keeps_benign_ones() {
         "https://host.invalid/?r=x%25253Fpage%25253D2&b=%2525&%zz=keep",
         "https://host.invalid/?token%3DcanaryMixQzx&page=2",
         "https://host.invalid/?ticket%25%33%44canarySplitEqQzx",
+        "https://host.invalid/?flag&ticket%25%32%36=canaryInnerSepKeyQzx",
         "https://host.invalid/%25%33%46ticket%25%33%44canarySplitAllQzx%25%32%36page%25%33%442",
         "https://host.invalid/?token=a%26bCanaryQzx&page=2",
         "https://host.invalid/?ws_ticket=a%26bTicketCanaryQzx&page=2",
@@ -270,6 +271,7 @@ fn redacts_url_params_encoded_at_any_depth_but_keeps_benign_ones() {
             "canaryMultiSplitQzx",
             "canaryMixQzx",
             "canarySplitEqQzx",
+            "canaryInnerSepKeyQzx",
             "canarySplitAllQzx",
             "bCanaryQzx",
             "bTicketCanaryQzx",
@@ -287,6 +289,7 @@ fn redacts_url_params_encoded_at_any_depth_but_keeps_benign_ones() {
             "https://host.invalid/?r=x%25253Fpage%25253D2&b=%2525&%zz=keep",
             "https://host.invalid/?token%3D%2A%2A%2A&page=2",
             "https://host.invalid/?ticket%25%33%44***",
+            "https://host.invalid/?flag&ticket%25%32%36=***",
             "https://host.invalid/%25%33%46ticket%25%33%44***%25%32%36page%25%33%442",
             "https://host.invalid/?token=***&page=2",
             "https://host.invalid/?ws_ticket=***&page=2",
@@ -294,6 +297,18 @@ fn redacts_url_params_encoded_at_any_depth_but_keeps_benign_ones() {
             "https://host.invalid/?r=x%3Fpage%3D2&token%3D%2A%2A%2A",
         ]
         .join("\n")
+    );
+
+    // Percent-encoding depth must not saturate at u16::MAX (65535).
+    let deep_url = format!(
+        "https://host.invalid/%{}3Fticket=abc%{}26canaryDepthTailQzx",
+        "25".repeat(65534),
+        "25".repeat(65535)
+    );
+    let deep_out = redacted_without(&deep_url, &["canaryDepthTailQzx"]);
+    assert_eq!(
+        deep_out,
+        format!("https://host.invalid/%{}3Fticket=***", "25".repeat(65534))
     );
 }
 

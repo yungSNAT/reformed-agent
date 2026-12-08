@@ -150,7 +150,7 @@ struct DecodedByte {
     byte: u8,
     start: usize,
     end: usize,
-    depth: u16,
+    depth: usize,
 }
 
 fn is_url_sep(byte: u8) -> bool {
@@ -186,7 +186,7 @@ fn decode_percent_spans(slice: &str) -> Vec<DecodedByte> {
                 .depth
                 .max(out[n - 2].depth)
                 .max(out[n - 1].depth)
-                .saturating_add(1);
+                + 1;
             out.truncate(n - 3);
             out.push(DecodedByte {
                 byte: ((hi << 4) | lo) as u8,
@@ -216,6 +216,34 @@ fn eq_mask_unit(raw_eq: &str) -> String {
     }
 }
 
+fn find_param_eq(decoded: &[DecodedByte], slice: &str, sep_idx: usize) -> Option<usize> {
+    let sep = &decoded[sep_idx];
+    let mut min_inner_sep_depth = usize::MAX;
+    for (j, item) in decoded.iter().enumerate().skip(sep_idx + 1) {
+        if is_url_sep(item.byte) {
+            if item.depth <= sep.depth {
+                break;
+            }
+            min_inner_sep_depth = min_inner_sep_depth.min(item.depth);
+            continue;
+        }
+        if item.byte != b'=' || item.depth >= min_inner_sep_depth {
+            continue;
+        }
+        let raw_key = &slice[sep.end..item.start];
+        if !raw_key.is_empty()
+            && raw_key.bytes().all(is_url_key_byte)
+            && is_secret_url_param(raw_key)
+        {
+            return Some(j);
+        }
+        if item.depth <= sep.depth {
+            break;
+        }
+    }
+    None
+}
+
 fn redact_url_slice(slice: &str) -> String {
     let decoded = decode_percent_spans(slice);
     let seps: Vec<usize> = decoded
@@ -230,17 +258,9 @@ fn redact_url_slice(slice: &str) -> String {
         if sep.start < copied {
             continue;
         }
-        let next_sep_idx = seps.get(si + 1).copied().unwrap_or(decoded.len());
-        let Some(eq_idx) = (sep_idx + 1..next_sep_idx).find(|&j| decoded[j].byte == b'=') else {
+        let Some(eq_idx) = find_param_eq(&decoded, slice, sep_idx) else {
             continue;
         };
-        let raw_key = &slice[sep.end..decoded[eq_idx].start];
-        if raw_key.is_empty()
-            || !raw_key.bytes().all(is_url_key_byte)
-            || !is_secret_url_param(raw_key)
-        {
-            continue;
-        }
         let eq = &decoded[eq_idx];
         let max_depth = sep.depth.max(eq.depth);
         let val_end = seps[si + 1..]
@@ -292,12 +312,11 @@ fn redact_free_bearer(text: &str) -> String {
         let (end, closed, quote, token) = match c.name("q") {
             Some(open) => {
                 let (end, closed) = scan_quoted_value(text, open.start(), open.end());
-                let inner_end = if closed {
-                    end - open.as_str().len()
+                let (inner_end, q) = if closed {
+                    (end - open.as_str().len(), open.as_str())
                 } else {
-                    end
+                    (end, "")
                 };
-                let q = if closed { open.as_str() } else { "" };
                 (end, closed, q, &text[open.end()..inner_end])
             }
             None => (whole.end(), true, "", &c[4]),
