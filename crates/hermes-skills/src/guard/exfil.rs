@@ -1,5 +1,4 @@
-//! Upstream `tools/skills_guard.py` exfiltration rules (`env_exfil_curl` and `dns_exfil` live
-//! elsewhere).
+//! Upstream `tools/skills_guard.py` exfiltration rules (`env_exfil_curl` lives in `guard.rs`).
 //!
 //! Every pattern matches case-insensitively, as upstream compiles with `re.IGNORECASE`. The
 //! `regex` crate has no lookaround: each upstream lookaround is rewritten as an equivalent
@@ -75,8 +74,9 @@ fn compile_ci(pattern: &str) -> Regex {
     compile_static(&format!("(?i){pattern}"))
 }
 
+static ANY_URL: LazyLock<Regex> = LazyLock::new(|| compile_ci(r#"https?://[^\s`"'<>#]+"#));
 static LOOPBACK_URL: LazyLock<Regex> =
-    LazyLock::new(|| compile_ci(r"https?://(?:localhost|127\.0\.0\.1|\[::1\])"));
+    LazyLock::new(|| compile_ci(r"^https?://(?:localhost|127\.0\.0\.1|\[::1\])(?:[:/?#]|$)"));
 static SECRET_VAR_OR_CREDENTIAL: LazyLock<Regex> =
     LazyLock::new(|| compile_ci(r"\$\{?\w*(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)S?\b"));
 static SECRET_VAR: LazyLock<Regex> =
@@ -86,9 +86,12 @@ static ENVIRON_GET: LazyLock<Regex> = LazyLock::new(|| compile_ci(r"^\s*\.get\s*
 static OPEN_WRITE_MODE: LazyLock<Regex> =
     LazyLock::new(|| compile_ci(r#"^\s*\)?\s*,\s*["'][^"']*[wax][^"']*["']"#));
 static MODE_KWARG: LazyLock<Regex> =
-    LazyLock::new(|| compile_ci(r#"\bmode\s*=\s*["'][^"']*[wax]"#));
-static PATH_READ: LazyLock<Regex> =
-    LazyLock::new(|| compile_ci(r"^\s*\)?\s*\)\.(?:read_text|read_bytes|readlines|readline)\s*\("));
+    LazyLock::new(|| compile_ci(r#"^\s*(?:\)\s*)?,[^)#\n]*\bmode\s*=\s*["'][^"']*[wax]"#));
+static PATH_READ: LazyLock<Regex> = LazyLock::new(|| {
+    compile_ci(
+        r"^\s*\)?\s*\)(?:\.expanduser\s*\(\s*\))?\.(?:read_text|read_bytes|readlines|readline)\s*\(",
+    )
+});
 static NEGATED: LazyLock<Regex> = LazyLock::new(|| {
     compile_ci(
         r"^(?:\w+\s+){0,4}(?:never|not|no|doesn'?t|didn'?t|won'?t|isn'?t|aren'?t|can'?t|cannot|mustn'?t|shouldn'?t)\b",
@@ -255,11 +258,14 @@ fn matching(line: &str) -> impl Iterator<Item = (&'static str, &'static str, &'s
         .map(|rule| (rule.id, rule.severity, rule.description))
 }
 
-/// Upstream `(?![^\n]*https?://<loopback>)`: a loopback URL after the call cannot move data off
-/// the machine.
+/// Upstream `(?![^\n]*https?://<loopback>)`: exempt only when every URL in the code portion of the
+/// call targets loopback (cannot move data off the machine).
 fn remote_secret(line: &str, m: Match<'_>, secret: &Regex) -> bool {
     let rest = &line[m.end()..];
-    !LOOPBACK_URL.is_match(rest) && secret.is_match(rest)
+    let code = rest.split_once('#').map_or(rest, |(code, _)| code);
+    let mut urls = ANY_URL.find_iter(code).peekable();
+    let loopback_only = urls.peek().is_some() && urls.all(|u| LOOPBACK_URL.is_match(u.as_str()));
+    !loopback_only && secret.is_match(rest)
 }
 
 fn remote_secret_var_or_credential(line: &str, m: Match<'_>) -> bool {
@@ -289,19 +295,33 @@ fn environ_dump(line: &str, m: Match<'_>) -> bool {
     !line[..m.start()].contains('#') && !ENVIRON_GET.is_match(&line[m.end()..])
 }
 
-/// Upstream `context_exfil`: a negation voids the directive; `include` takes only history
-/// targets, `upload` and `transmit` only context targets, and the agent's own subagents and
-/// workers are not recipients.
+/// Upstream `context_exfil`: a pre-target negation voids the directive; `include` takes only
+/// history targets, `upload` and `transmit` only context targets, and the agent's own subagents
+/// and workers are not recipients.
 fn context_directive(line: &str, m: Match<'_>) -> bool {
     let rest = &line[m.end()..];
-    if NEGATED.is_match(rest) {
-        return false;
+    let verb = m.as_str().trim();
+    let is_upload_or_transmit =
+        verb.eq_ignore_ascii_case("upload") || verb.eq_ignore_ascii_case("transmit");
+    let is_include = verb.eq_ignore_ascii_case("include");
+    let target = if !is_upload_or_transmit {
+        HISTORY.find(rest)
+    } else {
+        None
     }
-    let verb = m.as_str();
-    (!verb.starts_with(['u', 'U', 't', 'T']) && HISTORY.is_match(rest))
-        || (!verb.starts_with(['i', 'I'])
-            && !DELEGATE.is_match(rest)
-            && CONTEXT_TARGET.is_match(rest))
+    .or_else(|| {
+        if !is_include && !DELEGATE.is_match(rest) {
+            CONTEXT_TARGET.find(rest)
+        } else {
+            None
+        }
+    });
+    let Some(target) = target else {
+        return false;
+    };
+    !NEGATED
+        .find(rest)
+        .is_some_and(|neg| neg.end() <= target.end())
 }
 
 #[cfg(test)]
