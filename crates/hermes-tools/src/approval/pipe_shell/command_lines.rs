@@ -246,7 +246,11 @@ fn handle_word<'t>(word: &'t Word, current: &mut Simple<'t>, out: &mut Lines) {
         }
         Some(_) => {}
         None => {
-            if !word.quoted && word.value == "esac" && current.case_depth > 0 {
+            if !word.quoted
+                && word.value == "esac"
+                && current.case_depth > 0
+                && first_non_reserved(&current.words).is_none()
+            {
                 current.case_depth -= 1;
                 current.expect_case_pat = false;
             }
@@ -271,11 +275,12 @@ fn handle_op(
     current.redirect = None;
     let words = std::mem::take(&mut current.words);
     let pat_end = ends_pattern(text, &tokens[index..]);
-    if !fish && op == Op::Terminator {
+    if !fish {
         if starts_keyword(&words, "case") {
             current.case_depth += 1;
-            current.expect_case_pat = true;
-        } else if current.case_depth > 0
+            current.expect_case_pat = !pat_end && op == Op::Terminator;
+        } else if op == Op::Terminator
+            && current.case_depth > 0
             && (text[at..].starts_with(";;") || text[at..].starts_with(";&"))
         {
             current.expect_case_pat = true;

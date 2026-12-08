@@ -151,6 +151,40 @@ fn long_prefix(list: &[&str], name: &str) -> bool {
     !name.is_empty() && list.iter().any(|opt| opt.starts_with(name))
 }
 
+/// Drops a `#` comment starting at an unquoted word boundary inside `env -S`
+/// so trailing operands appended after it are not commented out.
+fn strip_env_split_comment(code: &str) -> &str {
+    let (mut in_single, mut in_double, mut escaped, mut word_start) = (false, false, false, true);
+    for (idx, ch) in code.char_indices() {
+        if escaped {
+            escaped = false;
+            word_start = false;
+            continue;
+        }
+        if !in_single && ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if !in_double && ch == '\'' {
+            in_single = !in_single;
+            word_start = false;
+            continue;
+        }
+        if !in_single && ch == '"' {
+            in_double = !in_double;
+            word_start = false;
+            continue;
+        }
+        if !in_single && !in_double {
+            if ch == '#' && word_start {
+                return &code[..idx];
+            }
+            word_start = ch.is_ascii_whitespace();
+        }
+    }
+    code
+}
+
 impl Wrapper {
     /// Scans this wrapper's options and positionals from `at`.
     fn scan(
@@ -206,7 +240,7 @@ impl Wrapper {
         if self.name != "env" {
             return code.to_string();
         }
-        let mut combined = format!("env {code}");
+        let mut combined = format!("env {}", strip_env_split_comment(code));
         for word in rest {
             combined.push(' ');
             combined.push_str(&text[word.start..word.end]);
@@ -316,7 +350,7 @@ pub(super) fn shell_code<'w>(args: &[&'w Word]) -> (Option<&'w str>, usize) {
     (script, check_end)
 }
 
-const FISH_VALUED_SHORT: &str = "pPdof";
+const FISH_VALUED_SHORT: &str = "pdof";
 const FISH_VALUED_LONG: &[&str] = &[
     "profile",
     "profile-startup",

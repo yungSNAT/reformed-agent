@@ -301,3 +301,26 @@ fn hardening_avoids_false_positives_on_heredocs_globs_data_and_backticks() {
         assert_eq!(detect_dangerous_command(command), None, "{command:?}");
     }
 }
+
+#[test]
+fn hardening_case_depth_fish_private_env_comments_and_sudo_list() {
+    assert_hardline(&[
+        "case x in x) (/sbin/reboot);; esac",
+        "case x in a) echo 1;; b|c) (reboot);; esac",
+        "fish -P -c '/sbin/reboot'",
+        "env -S 'FOO=1 #' /sbin/reboot",
+        "env -S 'rm #' -rf /",
+    ]);
+    assert_no_hardline(&[
+        "case x in a|b) echo 1;; (*.log) echo 2;; esac",
+        "case x in (a) echo esac;; (reboot) :;; esac",
+        "env -S \"echo '#'\" /sbin/reboot",
+        "env -S 'echo \"#\"' /sbin/reboot",
+        "env -S 'echo a\\#b' /sbin/reboot",
+        "sudo --list /sbin/reboot",
+    ]);
+    assert_eq!(
+        hardline_reason("sudo --list /sbin/reboot", false),
+        None
+    );
+}
