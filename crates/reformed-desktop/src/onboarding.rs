@@ -1,25 +1,57 @@
 //! Pure egui five-state first-run provider onboarding modal (Desktop D3c).
 //!
-//! No network I/O occurs during painting: verification requests are returned to
-//! the application shell as off-paint intents, candidate fields are encapsulated
-//! behind generation-bumping setters, API keys are stored in a zeroization-aware
-//! `egui::TextBuffer` with widget undo state cleared after edits, and URL
-//! validation uses the WHATWG `url` parser with strict loopback checks.
+//! No network I/O occurs during painting: verification requests are immutable
+//! off-paint intents carrying canonicalized URLs, candidate fields are
+//! encapsulated behind generation-bumping setters, API keys are edited directly
+//! in a zeroization-aware masked widget (never entering `egui::TextEdit` or its
+//! `Undoer`), and initial onboarding state parses `hermes_config`.
 
 use std::fmt;
 use std::path::Path;
 
-use eframe::egui::{self, TextBuffer, Ui};
+use eframe::egui::{self, Ui};
 use zeroize::Zeroizing;
 
 use crate::palette;
 
 mod security;
 pub use security::is_strict_loopback_http_url;
-use security::{is_valid_http_endpoint_url, ZeroizingTextBuffer};
+use security::{canonicalize_endpoint_url, masked_secret_input, ZeroizingTextBuffer};
 
 /// Default local Ollama OpenAI-compatible endpoint shown first in onboarding.
 pub const DEFAULT_OLLAMA_BASE_URL: &str = "http://127.0.0.1:11434/v1";
+
+const LOCAL_PROVIDER_IDS: &[&str] = &[
+    "ollama",
+    "lmstudio",
+    "vllm",
+    "llama_cpp",
+    "llamacpp",
+    "sglang",
+    "mlx",
+    "mlx_lm",
+];
+
+const REMOTE_PROVIDER_IDS: &[&str] = &[
+    "openai",
+    "anthropic",
+    "openrouter",
+    "google",
+    "gemini",
+    "deepseek",
+    "xai",
+    "mistral",
+    "groq",
+    "together",
+    "fireworks",
+    "bedrock",
+    "vertex",
+    "nous",
+    "qwen",
+    "kimi",
+    "minimax",
+    "copilot",
+];
 
 /// Explicit provider choices presented in onboarding, local-first.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -80,15 +112,37 @@ pub enum OnboardingState {
     Complete,
 }
 
-/// Off-paint verification request emitted when the user submits onboarding credentials.
+/// Immutable off-paint verification request emitted when submitting onboarding credentials.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ProviderVerificationInput {
-    pub request_id: u64,
-    pub provider: String,
-    pub base_url: Option<String>,
-    pub model: Option<String>,
+    request_id: u64,
+    provider: String,
+    base_url: Option<String>,
+    model: Option<String>,
     /// `None` for unauthenticated local Ollama (never fabricated).
-    pub api_key: Option<Zeroizing<String>>,
+    api_key: Option<Zeroizing<String>>,
+}
+
+impl ProviderVerificationInput {
+    pub fn request_id(&self) -> u64 {
+        self.request_id
+    }
+
+    pub fn provider(&self) -> &str {
+        &self.provider
+    }
+
+    pub fn base_url(&self) -> Option<&str> {
+        self.base_url.as_deref()
+    }
+
+    pub fn model(&self) -> Option<&str> {
+        self.model.as_deref()
+    }
+
+    pub fn api_key(&self) -> Option<&str> {
+        self.api_key.as_deref().map(String::as_str)
+    }
 }
 
 impl fmt::Debug for ProviderVerificationInput {
@@ -103,8 +157,8 @@ impl fmt::Debug for ProviderVerificationInput {
     }
 }
 
-/// Detects initial onboarding state from the desktop home directory and
-/// `HERMES_CLOUD_ESCALATION` environment policy.
+/// Detects initial onboarding state by parsing `home` configuration via `hermes_config`
+/// and checking `HERMES_CLOUD_ESCALATION` (fail-closed on non-UTF-8).
 pub fn detect_initial_onboarding(home: &Path) -> OnboardingFlow {
     let cloud_blocked = match std::env::var_os("HERMES_CLOUD_ESCALATION") {
         None => false,
@@ -114,10 +168,33 @@ pub fn detect_initial_onboarding(home: &Path) -> OnboardingFlow {
         },
     };
     let config_path = home.join("config.yaml");
-    let has_configured_provider = config_path.is_file()
-        && std::fs::read_to_string(&config_path)
-            .ok()
-            .is_some_and(|text| !text.trim().is_empty());
+    let has_configured_provider = config_path
+        .is_file()
+        .then(|| hermes_config::loader::load_from_yaml(&config_path).ok())
+        .flatten()
+        .is_some_and(|cfg| {
+            cfg.llm_providers.iter().any(|(name, entry)| {
+                let id = name.trim().to_ascii_lowercase();
+                if LOCAL_PROVIDER_IDS.contains(&id.as_str()) {
+                    entry
+                        .base_url
+                        .as_deref()
+                        .is_some_and(|u| canonicalize_endpoint_url(u, cloud_blocked).is_some())
+                } else if REMOTE_PROVIDER_IDS.contains(&id.as_str()) {
+                    !cloud_blocked
+                        && (entry
+                            .api_key
+                            .as_deref()
+                            .is_some_and(|k| !k.trim().is_empty())
+                            || entry
+                                .api_key_env
+                                .as_deref()
+                                .is_some_and(|e| !e.trim().is_empty()))
+                } else {
+                    false
+                }
+            })
+        });
     OnboardingFlow::open_if_needed(has_configured_provider, cloud_blocked)
 }
 
@@ -262,6 +339,14 @@ impl OnboardingFlow {
         !self.provider.is_local() || !is_strict_loopback_http_url(&self.base_url)
     }
 
+    fn canonical_base_url(&self) -> Option<String> {
+        if self.provider.is_local() {
+            canonicalize_endpoint_url(&self.base_url, self.cloud_escalation_blocked)
+        } else {
+            None
+        }
+    }
+
     pub fn can_verify(&self) -> bool {
         if !self.active
             || !matches!(
@@ -273,36 +358,48 @@ impl OnboardingFlow {
             return false;
         }
         if self.provider.is_local() {
-            is_valid_http_endpoint_url(&self.base_url)
+            self.canonical_base_url().is_some()
         } else {
             !self.api_key.as_str().trim().is_empty()
         }
     }
 
-    /// Revalidates a queued verification request immediately before off-paint dispatch.
+    /// Revalidates a queued verification request and its actual destination before dispatch.
     pub fn can_dispatch_request(&self, req: &ProviderVerificationInput) -> bool {
-        self.active
-            && self.state
-                == (OnboardingState::Verifying {
+        if !self.active
+            || self.state
+                != (OnboardingState::Verifying {
                     request_id: req.request_id,
                 })
-            && req.request_id == self.generation
-            && req.provider == self.provider.id()
-            && !self.is_destination_blocked()
+            || req.request_id != self.generation
+            || req.provider != self.provider.id()
+            || self.is_destination_blocked()
+        {
+            return false;
+        }
+        if self.provider.is_local() {
+            let expected = self.canonical_base_url();
+            req.base_url.is_some()
+                && req.base_url == expected
+                && req.base_url.as_deref().is_some_and(|u| {
+                    canonicalize_endpoint_url(u, self.cloud_escalation_blocked).is_some()
+                })
+        } else {
+            req.base_url.is_none()
+        }
     }
 
-    /// Transitions to [`OnboardingState::Verifying`] and builds the off-paint verification payload.
+    /// Transitions to [`OnboardingState::Verifying`] and builds the immutable verification payload.
     pub fn begin_verify(&mut self) -> Option<ProviderVerificationInput> {
         if !self.can_verify() {
             return None;
         }
+        let base_url = self.canonical_base_url();
         self.generation += 1;
         let request_id = self.generation;
         self.state = OnboardingState::Verifying { request_id };
         let trimmed_key = self.api_key.as_str().trim();
         let api_key = (!trimmed_key.is_empty()).then(|| Zeroizing::new(trimmed_key.to_string()));
-        let trimmed_url = self.base_url.trim();
-        let base_url = (!trimmed_url.is_empty()).then(|| trimmed_url.to_string());
         let trimmed_model = self.model.trim();
         let model = (!trimmed_model.is_empty()).then(|| trimmed_model.to_string());
         Some(ProviderVerificationInput {
@@ -397,17 +494,8 @@ impl OnboardingFlow {
                             self.invalidate_in_flight();
                         }
                     } else {
-                        let key_label = ui.label("API key");
-                        let resp = ui
-                            .add(egui::TextEdit::singleline(&mut self.api_key).password(true))
-                            .labelled_by(key_label.id);
-                        if resp.changed() {
-                            if let Some(mut edit_state) =
-                                egui::TextEdit::load_state(ui.ctx(), resp.id)
-                            {
-                                edit_state.clear_undoer();
-                                edit_state.store(ui.ctx(), resp.id);
-                            }
+                        ui.label("API key");
+                        if masked_secret_input(ui, "API key", &mut self.api_key) {
                             self.invalidate_in_flight();
                         }
                     }

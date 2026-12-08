@@ -1,5 +1,5 @@
-//! Desktop D3c onboarding state machine, endpoint policy, modal containment,
-//! and off-paint verification lifecycle tests.
+//! Desktop D3c onboarding state machine, endpoint policy, masked secret input,
+//! modal containment, config detection, and off-paint verification lifecycle tests.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -12,8 +12,8 @@ use egui_kittest::Harness;
 use reformed_desktop::app::DesktopApp;
 use reformed_desktop::chat::{ChatSnapshot, SessionLifecycle, SubmitState};
 use reformed_desktop::onboarding::{
-    is_strict_loopback_http_url, OnboardingFlow, OnboardingState, ProviderChoice,
-    DEFAULT_OLLAMA_BASE_URL,
+    detect_initial_onboarding, is_strict_loopback_http_url, OnboardingFlow, OnboardingState,
+    ProviderChoice, DEFAULT_OLLAMA_BASE_URL,
 };
 use reformed_desktop::ui::{self, AppState, UiAction};
 
@@ -34,7 +34,7 @@ fn ready_chat() -> ChatSnapshot {
 }
 
 #[test]
-fn loopback_validation_and_endpoint_policy_block_remote_ollama_urls() {
+fn loopback_validation_and_full_url_restrictions_block_remote_and_malformed_urls() {
     assert!(is_strict_loopback_http_url("http://127.0.0.1:11434/v1"));
     assert!(is_strict_loopback_http_url("https://localhost:8443/v1"));
     assert!(is_strict_loopback_http_url("http://[::1]:11434/v1"));
@@ -47,22 +47,32 @@ fn loopback_validation_and_endpoint_policy_block_remote_ollama_urls() {
         "http://u:p@127.0.0.1:11434/v1"
     ));
     assert!(!is_strict_loopback_http_url("http://127.0.0.1\\@evil/v1"));
+    assert!(!is_strict_loopback_http_url(
+        "http://127.0.0.1:11434/v1\\models"
+    ));
+    assert!(!is_strict_loopback_http_url(
+        "http://127.0.0.1:11434/v1\tmodels"
+    ));
+    assert!(!is_strict_loopback_http_url(
+        "http://127.0.0.1:11434/v1\nmodels"
+    ));
     assert!(!is_strict_loopback_http_url("http://%31%32%37.0.0.1/v1"));
     assert!(!is_strict_loopback_http_url("http://[::1/v1"));
     assert!(!is_strict_loopback_http_url("http://[::1]extra/v1"));
     assert!(!is_strict_loopback_http_url("http://127.0.0.1:99999/v1"));
     assert!(!is_strict_loopback_http_url("http://127.0.0.1:/v1"));
+    assert!(!is_strict_loopback_http_url("éééé"));
 
     let mut flow = OnboardingFlow::open_if_needed(false, true);
     flow.select_provider(ProviderChoice::Ollama);
     assert!(!flow.is_destination_blocked());
     assert!(flow.can_verify());
 
-    // Non-local Ollama endpoints must be blocked under cloud_escalation_blocked=true.
     for remote in [
         "https://evil.example/v1",
         "http://192.168.1.10:11434/v1",
         "http://127.1:11434/v1",
+        "http://127.0.0.1:11434/v1\\models",
     ] {
         flow.set_base_url(remote);
         assert!(flow.is_destination_blocked(), "must block {remote}");
@@ -70,8 +80,6 @@ fn loopback_validation_and_endpoint_policy_block_remote_ollama_urls() {
         assert!(flow.begin_verify().is_none());
     }
 
-    // Even when cloud escalation is allowed, malformed URLs and non-ASCII Unicode are rejected without panicking.
-    assert!(!is_strict_loopback_http_url("éééé"));
     flow.set_base_url("éééé");
     assert!(!flow.can_verify());
     flow.set_cloud_escalation_blocked(false);
@@ -83,12 +91,55 @@ fn loopback_validation_and_endpoint_policy_block_remote_ollama_urls() {
         "http://u:p@host/v1",
         "http://[::1/v1",
         "http://:11434/v1",
+        "http://example.com/v1\\bad",
     ] {
         flow.set_base_url(bad);
         assert!(!flow.can_verify(), "malformed URL must fail: {bad}");
     }
     flow.set_base_url("https://[2001:db8::1]:443/v1");
     assert!(flow.can_verify());
+    let req = flow.begin_verify().unwrap();
+    // Canonicalized URL strips default HTTPS port 443.
+    assert_eq!(req.base_url(), Some("https://[2001:db8::1]/v1"));
+}
+
+#[test]
+fn detect_initial_onboarding_requires_valid_explicit_provider_configuration() {
+    let cases = [
+        ("empty_dir", None, true),
+        ("comments_only", Some("# just a comment\n"), true),
+        ("empty_mapping", Some("{}\n"), true),
+        ("unrelated_keys", Some("max_turns: 12\n"), true),
+        ("malformed_yaml", Some(":::invalid[[[\n"), true),
+        (
+            "unsupported_provider",
+            Some("llm_providers:\n  bogus_provider:\n    api_key: sk-1\n"),
+            true,
+        ),
+        (
+            "ollama_valid",
+            Some("llm_providers:\n  ollama:\n    base_url: http://127.0.0.1:11434/v1\n"),
+            false,
+        ),
+        (
+            "openai_valid",
+            Some("llm_providers:\n  openai:\n    api_key_env: OPENAI_API_KEY\n"),
+            false,
+        ),
+    ];
+
+    for (label, content, expect_active) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        if let Some(yaml) = content {
+            std::fs::write(dir.path().join("config.yaml"), yaml).unwrap();
+        }
+        let flow = detect_initial_onboarding(dir.path());
+        assert_eq!(
+            flow.is_active(),
+            expect_active,
+            "case '{label}' expected active={expect_active}"
+        );
+    }
 }
 
 #[test]
@@ -107,14 +158,12 @@ fn onboarding_state_machine_invariants_zeroization_and_policy_invalidation() {
         );
     }
 
-    // Configured provider keeps onboarding closed and complete.
     let mut closed = OnboardingFlow::open_if_needed(true, false);
     assert!(!closed.is_active());
     assert_eq!(closed.state(), &OnboardingState::Complete);
     assert!(!closed.can_verify());
     assert!(closed.begin_verify().is_none());
 
-    // SelectProvider must NOT permit begin_verify() directly (Finding #4).
     let mut flow = OnboardingFlow::open_if_needed(false, false);
     assert!(flow.is_active());
     assert_eq!(flow.state(), &OnboardingState::SelectProvider);
@@ -125,41 +174,42 @@ fn onboarding_state_machine_invariants_zeroization_and_policy_invalidation() {
     assert!(!flow.can_verify());
     assert!(flow.begin_verify().is_none());
 
-    // Start remote verification, then enable cloud_escalation_blocked mid-flight -> invalidated!
     flow.select_provider(ProviderChoice::OpenAi);
     flow.set_api_key("sk-test-secret");
-    flow.set_api_key("sk-test-secret"); // no-op
+    flow.set_api_key("sk-test-secret");
     assert_eq!(flow.api_key(), "sk-test-secret");
     let flow_dbg = format!("{flow:?}");
     assert!(!flow_dbg.contains("sk-test-secret"));
     assert!(flow_dbg.contains("[REDACTED]"));
 
     let req_remote = flow.begin_verify().expect("remote verify starts");
+    assert!(flow.can_dispatch_request(&req_remote));
     flow.set_cloud_escalation_blocked(true);
+    assert!(!flow.can_dispatch_request(&req_remote));
     assert_eq!(flow.state(), &OnboardingState::EnterCredentials);
-    assert!(!flow.apply_verification_result(req_remote.request_id, Ok(())));
+    assert!(!flow.apply_verification_result(req_remote.request_id(), Ok(())));
     assert!(flow.is_active());
 
-    // Back clears API key and returns to SelectProvider where begin_verify() is rejected.
     flow.go_back();
     assert_eq!(flow.state(), &OnboardingState::SelectProvider);
     assert!(flow.api_key().is_empty());
     assert!(flow.begin_verify().is_none());
 
-    // Ollama works when blocked; editing model mid-flight invalidates stale result.
     flow.select_provider(ProviderChoice::Ollama);
-    flow.set_base_url(DEFAULT_OLLAMA_BASE_URL); // no-op
-    flow.set_model(""); // no-op
+    flow.set_base_url(DEFAULT_OLLAMA_BASE_URL);
+    flow.set_model("");
     let req1 = flow.begin_verify().expect("ollama verify starts");
-    assert_eq!(req1.provider, "ollama");
-    assert!(req1.api_key.is_none());
+    assert_eq!(req1.provider(), "ollama");
+    assert!(req1.api_key().is_none());
+    assert!(flow.can_dispatch_request(&req1));
     flow.set_model("llama3.2");
+    assert!(!flow.can_dispatch_request(&req1));
     assert_eq!(flow.state(), &OnboardingState::EnterCredentials);
-    assert!(!flow.apply_verification_result(req1.request_id, Ok(())));
+    assert!(!flow.apply_verification_result(req1.request_id(), Ok(())));
 
     let req2 = flow.begin_verify().expect("second verify starts");
-    assert_eq!(req2.model.as_deref(), Some("llama3.2"));
-    assert!(flow.apply_verification_result(req2.request_id, Err("connection refused".into())));
+    assert_eq!(req2.model(), Some("llama3.2"));
+    assert!(flow.apply_verification_result(req2.request_id(), Err("connection refused".into())));
     assert_eq!(
         flow.state(),
         &OnboardingState::VerificationFailed {
@@ -167,19 +217,18 @@ fn onboarding_state_machine_invariants_zeroization_and_policy_invalidation() {
         }
     );
 
-    // Succeeding on cloud provider zeroizes stored api_key on Complete.
     flow.set_cloud_escalation_blocked(false);
     flow.select_provider(ProviderChoice::OpenAi);
     flow.set_api_key("sk-cleared-on-complete");
     let req3 = flow.begin_verify().expect("third verify starts");
-    assert!(flow.apply_verification_result(req3.request_id, Ok(())));
+    assert!(flow.apply_verification_result(req3.request_id(), Ok(())));
     assert_eq!(flow.state(), &OnboardingState::Complete);
     assert!(!flow.is_active());
     assert!(flow.api_key().is_empty());
 }
 
 #[test]
-fn onboarding_modal_blocks_background_submission_and_drives_all_states() {
+fn onboarding_modal_blocks_background_submission_and_uses_masked_secret_input() {
     let mut state = AppState::default();
     state.chat = Some(ready_chat());
     state.composer = "Background draft".into();
@@ -189,7 +238,6 @@ fn onboarding_modal_blocks_background_submission_and_drives_all_states() {
         .build_ui_state(ui::show, state);
     harness.run();
 
-    // Background composer Enter must never submit while modal is active.
     harness.input_mut().events.push(EguiEvent::Key {
         key: Key::Enter,
         physical_key: Some(Key::Enter),
@@ -227,9 +275,9 @@ fn onboarding_modal_blocks_background_submission_and_drives_all_states() {
     let actions = harness.state_mut().take_actions();
     let req_id = match &actions[0] {
         UiAction::VerifyProvider(req) => {
-            assert_eq!(req.provider, "ollama");
-            assert!(req.api_key.is_none());
-            req.request_id
+            assert_eq!(req.provider(), "ollama");
+            assert!(req.api_key().is_none());
+            req.request_id()
         }
         other => panic!("expected VerifyProvider, got {other:?}"),
     };
@@ -267,7 +315,8 @@ fn onboarding_modal_blocks_background_submission_and_drives_all_states() {
         .events
         .push(EguiEvent::Text("sk-live-testX".into()));
     harness.run();
-    // Exercise delete_char_range on ZeroizingTextBuffer via Backspace.
+    // Unchanged focused frames must not leak or corrupt the secret buffer.
+    harness.run();
     harness.input_mut().events.push(EguiEvent::Key {
         key: Key::Backspace,
         physical_key: Some(Key::Backspace),
@@ -281,13 +330,10 @@ fn onboarding_modal_blocks_background_submission_and_drives_all_states() {
     let actions = harness.state_mut().take_actions();
     let cloud_id = match &actions[0] {
         UiAction::VerifyProvider(req) => {
-            assert_eq!(req.provider, "openai");
-            assert_eq!(
-                req.api_key.as_ref().map(|k| k.as_str()),
-                Some("sk-live-test")
-            );
+            assert_eq!(req.provider(), "openai");
+            assert_eq!(req.api_key(), Some("sk-live-test"));
             assert!(!format!("{req:?}").contains("sk-live-test"));
-            req.request_id
+            req.request_id()
         }
         other => panic!("expected VerifyProvider, got {other:?}"),
     };
@@ -300,8 +346,8 @@ fn onboarding_modal_blocks_background_submission_and_drives_all_states() {
 }
 
 #[test]
-fn desktop_app_connects_off_paint_verifier_and_fails_cleanly_when_disconnected() {
-    // 1. Disconnected verifier fails cleanly to VerificationFailed instead of hanging in Verifying.
+fn desktop_app_validates_dispatch_policy_and_connects_off_paint_verifier() {
+    // 1. Disconnected verifier fails cleanly to VerificationFailed.
     let mut disconnected = Harness::builder()
         .allow_missing_glyphs()
         .build_eframe(move |cc| {
@@ -321,7 +367,7 @@ fn desktop_app_connects_off_paint_verifier_and_fails_cleanly_when_disconnected()
         }
     );
 
-    // 2. Policy-invalidated queued VerifyProvider must NEVER invoke the verifier (Finding #1).
+    // 2. Policy-invalidated queued VerifyProvider must NEVER invoke the verifier.
     let calls = Arc::new(AtomicUsize::new(0));
     let calls_ref = Arc::clone(&calls);
     let mut blocked_dispatch = Harness::builder()
@@ -332,6 +378,7 @@ fn desktop_app_connects_off_paint_verifier_and_fails_cleanly_when_disconnected()
             flow.set_api_key("sk-blocked-before-dispatch");
             let req = flow.begin_verify().unwrap();
             flow.set_cloud_escalation_blocked(true);
+            assert!(!flow.can_dispatch_request(&req));
             let mut app = DesktopApp::build_from(&cc.egui_ctx, None, None, false)
                 .with_onboarding(flow)
                 .with_provider_verifier(Arc::new(move |_| {
@@ -342,49 +389,36 @@ fn desktop_app_connects_off_paint_verifier_and_fails_cleanly_when_disconnected()
             app
         });
     blocked_dispatch.step();
+    std::thread::yield_now();
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 
-    // 3. Production startup path: empty home opens onboarding automatically; configured home keeps it closed.
-    let unconfigured_home = tempfile::tempdir().unwrap();
-    let uncfg_dir = unconfigured_home.path().to_owned();
-    let mut startup = Harness::builder()
+    // 3. Connected off-paint verifier without bridge still wakes UI and completes onboarding.
+    let mut connected = Harness::builder()
         .allow_missing_glyphs()
         .build_eframe(move |cc| {
-            DesktopApp::build(&cc.egui_ctx, None, &uncfg_dir, false).with_provider_verifier(
-                Arc::new(|input| {
-                    assert_eq!(input.provider, "ollama");
+            let mut flow = OnboardingFlow::open_if_needed(false, false);
+            flow.select_provider(ProviderChoice::Ollama);
+            let req = flow.begin_verify().unwrap();
+            let mut app = DesktopApp::build_from(&cc.egui_ctx, None, None, false)
+                .with_onboarding(flow)
+                .with_provider_verifier(Arc::new(|input| {
+                    assert_eq!(input.provider(), "ollama");
+                    assert_eq!(input.base_url(), Some(DEFAULT_OLLAMA_BASE_URL));
                     Ok(())
-                }),
-            )
+                }));
+            app.state_mut().actions.push(UiAction::VerifyProvider(req));
+            app
         });
-    startup.step();
-    assert!(startup.state_mut().state_mut().onboarding.is_active());
-    startup.get_by_label("Local Ollama (recommended)").click();
-    startup.run();
-    startup.get_by_label("Verify & continue").click();
-    startup.step();
+    connected.step();
     for _ in 0..40 {
         std::thread::sleep(Duration::from_millis(10));
-        startup.step();
-        if !startup.state_mut().state_mut().onboarding.is_active() {
+        connected.step();
+        if !connected.state_mut().state_mut().onboarding.is_active() {
             break;
         }
     }
     assert_eq!(
-        startup.state_mut().state_mut().onboarding.state(),
+        connected.state_mut().state_mut().onboarding.state(),
         &OnboardingState::Complete
     );
-
-    let configured_home = tempfile::tempdir().unwrap();
-    std::fs::write(
-        configured_home.path().join("config.yaml"),
-        "model:\n  provider: ollama\n",
-    )
-    .unwrap();
-    let cfg_dir = configured_home.path().to_owned();
-    let mut already_cfg = Harness::builder()
-        .allow_missing_glyphs()
-        .build_eframe(move |cc| DesktopApp::build(&cc.egui_ctx, None, &cfg_dir, false));
-    already_cfg.step();
-    assert!(!already_cfg.state_mut().state_mut().onboarding.is_active());
 }

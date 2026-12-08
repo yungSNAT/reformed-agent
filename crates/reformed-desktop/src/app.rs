@@ -6,7 +6,7 @@ use std::sync::{mpsc, Arc};
 
 use eframe::egui;
 
-use crate::onboarding::{detect_initial_onboarding, OnboardingFlow, ProviderVerificationInput};
+use crate::onboarding::{OnboardingFlow, ProviderVerificationInput};
 use crate::ui::UiAction;
 use crate::{bridge, ui};
 
@@ -86,6 +86,7 @@ impl DesktopApp {
 
     /// Builds the desktop app for production or smoke-test startup. When
     /// `exit_after_first_frame` is true, no engine bridge or onboarding modal is started.
+    /// Production onboarding activation is gated on a connected verifier (wired in PR 3b-2).
     pub fn build(
         ctx: &egui::Context,
         fonts: Option<egui::FontDefinitions>,
@@ -93,11 +94,7 @@ impl DesktopApp {
         exit_after_first_frame: bool,
     ) -> Self {
         let config = (!exit_after_first_frame).then(|| crate::engine::Config::discover(home));
-        let mut app = Self::build_from(ctx, fonts, config, exit_after_first_frame);
-        if !exit_after_first_frame {
-            app.state.onboarding = detect_initial_onboarding(home);
-        }
-        app
+        Self::build_from(ctx, fonts, config, exit_after_first_frame)
     }
 
     /// Builds the desktop app from an optional resolved engine config.
@@ -150,11 +147,11 @@ impl DesktopApp {
                     if !self.state.onboarding.can_dispatch_request(&req) {
                         continue;
                     }
+                    let request_id = req.request_id();
                     if let Some(verifier) = &self.provider_verifier {
                         let verifier = Arc::clone(verifier);
                         let tx = self.verify_tx.clone();
                         let wake = self.wake.clone();
-                        let request_id = req.request_id;
                         std::thread::spawn(move || {
                             let outcome = verifier(req);
                             let _ = tx.send((request_id, outcome));
@@ -164,7 +161,7 @@ impl DesktopApp {
                         });
                     } else {
                         self.state.onboarding.apply_verification_result(
-                            req.request_id,
+                            request_id,
                             Err("Provider verification service is not connected.".to_string()),
                         );
                     }
