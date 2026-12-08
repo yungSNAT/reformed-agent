@@ -106,7 +106,7 @@ pub fn try_open_url(url: &str) -> Result<(), hermes_core::AgentError> {
 }
 
 #[cfg(test)]
-pub(crate) fn with_no_browser_env<R>(value: Option<&str>, f: impl FnOnce() -> R) -> R {
+fn with_no_browser_env_unlocked<R>(value: Option<&str>, f: impl FnOnce() -> R) -> R {
     struct Restore(Option<std::ffi::OsString>);
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -116,7 +116,6 @@ pub(crate) fn with_no_browser_env<R>(value: Option<&str>, f: impl FnOnce() -> R)
             }
         }
     }
-    let _guard = crate::test_env_lock::lock();
     let _restore = Restore(std::env::var_os("HERMES_NO_BROWSER"));
     match value {
         Some(v) => std::env::set_var("HERMES_NO_BROWSER", v),
@@ -126,12 +125,22 @@ pub(crate) fn with_no_browser_env<R>(value: Option<&str>, f: impl FnOnce() -> R)
 }
 
 #[cfg(test)]
+pub(crate) fn with_no_browser_env<R>(value: Option<&str>, f: impl FnOnce() -> R) -> R {
+    let _guard = crate::test_env_lock::lock();
+    with_no_browser_env_unlocked(value, f)
+}
+
+#[cfg(test)]
 mod browser_guard_tests {
-    use super::{browser_open_disabled, with_no_browser_env};
+    use super::{browser_open_disabled, with_no_browser_env, with_no_browser_env_unlocked};
 
     #[test]
     fn browser_open_disabled_respects_hermes_no_browser_env() {
-        with_no_browser_env(None, || assert!(!browser_open_disabled()));
+        with_no_browser_env(None, || {
+            assert!(!browser_open_disabled());
+            with_no_browser_env_unlocked(Some("1"), || assert!(browser_open_disabled()));
+            assert!(std::env::var_os("HERMES_NO_BROWSER").is_none());
+        });
         for falsy in ["", "   ", "0", "false", "no", "off", "2"] {
             with_no_browser_env(Some(falsy), || {
                 assert!(
@@ -146,6 +155,8 @@ mod browser_guard_tests {
                     browser_open_disabled(),
                     "expected {truthy:?} to disable browser opening"
                 );
+                with_no_browser_env_unlocked(Some("0"), || assert!(!browser_open_disabled()));
+                assert!(browser_open_disabled());
             });
         }
     }
