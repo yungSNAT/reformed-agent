@@ -90,8 +90,8 @@ fn redact_display_masks_signature_and_encoded_query_names() {
             "https://mcp.example.com/mcp?access_token[]=***",
         ),
         (
-            "https://mcp.example.com/mcp?%25252574oken=canary&%252525252525252574icket=canaryDeepQzx&%FF=keep",
-            "https://mcp.example.com/mcp?%25252574oken=***&%252525252525252574icket=***&%FF=keep",
+            "https://mcp.example.com/mcp?%25252574oken=canary&%252525252525252574icket=canaryDeepQzx&%25252525%252525%2525%25%333374icket=canarySplitQzx&%FF=keep&%zz=keep",
+            "https://mcp.example.com/mcp?%25252574oken=***&%252525252525252574icket=***&%25252525%252525%2525%25%333374icket=***&%FF=keep&%zz=keep",
         ),
         (
             "https://mcp.example.com/mcp?bearer=canary&pass=canary&passphrase=canary&pat=canary&cookie=canary&authorization=canary&signing_key=canary&bypass=1&compat=1&monkey=keep&hotkey=keep&api_key_file=/run/key",

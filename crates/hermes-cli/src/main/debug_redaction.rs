@@ -4,7 +4,7 @@
 //! userinfo, auth headers, secret CLI flags and secret-named config keys.
 
 use hermes_cli::mcp_config::is_secret_url_param;
-use regex::{Captures, Regex};
+use regex::Regex;
 use std::sync::LazyLock;
 
 const REDACTED: &str = "[REDACTED]";
@@ -13,10 +13,6 @@ const SECRET_HEADERS: &str = "authorization|proxy-authorization|cookie|set-cooki
 // Any words may lead the credential word (`--github-token`, `--client-secret`),
 // and a plural counts too.
 const SECRET_FLAG: &str = r"--(?:[A-Za-z0-9]+[-_])*(?:(?:api|access|account|private|secret)?key|password|passwd|passphrase|pass|pat|cookie|authorization|credential|token|secret|bearer)s?";
-// Capture group 2: a quoted value, which stays quoted once redacted. Escaped
-// quotes inside raw strings (`\"`, `\'`) and JSON strings logged inside another
-// string (`\"abc\"`, `\\\"abc\\\"`) stay inside the value.
-const QUOTED: &str = r#"("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\\"(?:[^"\\\n]|\\\\\\"|\\\\\\\\|\\[^"\n])*\\"|\\{3}"(?:[^"\\\n]|\\{8}|\\{4,}"|\\{1,7}[^"\n])*\\{3}"|\\{2,}"[^"\n]*?\\{2,}")"#;
 // A quote around a key, escaped at any depth or not.
 const QUOTE: &str = r#"(?:\\*['"])"#;
 // The shared redactor can mask part of a value (`[REDACTED_PHONE]abcdef`), which
@@ -40,10 +36,7 @@ static URL_SEP_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)[?#&;]|%(?:25)*(?:3f|23|26|3b)").unwrap());
 static ENCODED_EQ_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)%(?:25)*3d|=").unwrap());
 static FREE_BEARER_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(
-        r#"(?i)\b(Bearer|Basic)([ \t]+)(?:{QUOTED}|([^\s"',}}\]]+))"#
-    ))
-    .unwrap()
+    Regex::new(r#"(?i)\b(Bearer|Basic)([ \t]+)(?:(?P<q>\\*['"])|([^\s"',}\]]+))"#).unwrap()
 });
 static WORD_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:[A-Z]?[a-z]{1,19}|[A-Z]{1,19})$").unwrap());
@@ -52,7 +45,7 @@ static WORD_RE: LazyLock<Regex> =
 static PREFIX_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     let (h, f, q) = (SECRET_HEADERS, SECRET_FLAG, QUOTE);
     [
-        format!(r#"(?i)({q}?(?:{h}){q}?[ \t]*[:=][ \t]*){QUOTED}"#),
+        format!(r#"(?i)({q}?(?:{h}){q}?[ \t]*[:=][ \t]*)(?P<q>\\*['"])"#),
         // Cookie headers may hold spaces around `=` or commas in `Expires=`.
         format!(
             r#"(?i)(\b(?:set-)?cookie\b[ \t]*[:=][ \t]*)(?:(?P<masked>\*\*\*(?:[&#; \t]|$))|(?:{MASKED}|[^\r\n}}\]])+)"#
@@ -66,20 +59,20 @@ static PREFIX_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
             r#"(?i)(\b(?:{h})\b[ \t]*[:=][ \t]*)(?:(?P<masked>(?:\*\*\*|{MASKED})[&#;])|['"]{MASKED}['"]|{SCHEME}(?:;[ \t]+|{MASKED}|[^\s,}}\]])+)"#
         ),
         format!(
-            r#"(?i)(['"]--header['"]\s*,\s*['"](?:{h})['"]\s*,\s*(?:['"](?:Bearer|Basic|Digest)['"]\s*,\s*)?){QUOTED}"#
+            r#"(?i)(['"]--header['"]\s*,\s*['"](?:{h})['"]\s*,\s*(?:['"](?:Bearer|Basic|Digest)['"]\s*,\s*)?)(?P<q>\\*['"])"#
         ),
-        format!(r#"(?i)(['"]{f}['"]\s*,\s*){QUOTED}"#),
+        format!(r#"(?i)(['"]{f}['"]\s*,\s*)(?P<q>\\*['"])"#),
         // A quote left open masks to the end of its line.
         format!(
-            r#"(?i)({f}(?:[ \t]*=[ \t]*|[ \t]+))(?:{QUOTED}|\\*['"][^\n]*|(?:{MASKED}|[^\s,}}\]'"])+)"#
+            r#"(?i)({f}(?:[ \t]*=[ \t]*|[ \t]+))(?:(?P<q>\\*['"])|(?:{MASKED}|[^\s,}}\]'"])+)"#
         ),
         format!(
-            r#"(?i)(--header[ \t]+(?:{h})[ \t]+)(?:{QUOTED}|\\*['"][^\n]*|{SCHEME}(?:{MASKED}|[^\s,}}\]])+)"#
+            r#"(?i)(--header[ \t]+(?:{h})[ \t]+)(?:(?P<q>\\*['"])|{SCHEME}(?:{MASKED}|[^\s,}}\]])+)"#
         ),
         // A URL parameter the URL pass already masked ends at its separator, so the
         // parameters after it (`&page=2`) stay and are still scanned.
         format!(
-            r#"(?i)(\b(?:[A-Za-z0-9_.-]*(?:(?:api|access|account|private|secret)[_-]?key|[_-]key|token|secret|password|passwd|passphrase|credentials?|secret[_-]?(?:value|input)|key[_-]?material|cookie|authorization|bearer)|(?:[A-Za-z0-9_.-]*[_.-])?(?:pass|pat)){q}?[ \t]*[:=][ \t]*)(?:{QUOTED}|\\*['"][^\n]*|(?P<masked>(?:\*\*\*|{MASKED})[&#;])|(?:{MASKED}|[^\s,}}\]'"])+)"#
+            r#"(?i)(\b(?:[A-Za-z0-9_.-]*(?:(?:api|access|account|private|secret)[_-]?key|[_-]key|token|secret|password|passwd|passphrase|credentials?|secret[_-]?(?:value|input)|key[_-]?material|cookie|authorization|bearer)|(?:[A-Za-z0-9_.-]*[_.-])?(?:pass|pat)){q}?[ \t]*[:=][ \t]*)(?:(?P<q>\\*['"])|(?P<masked>(?:\*\*\*|{MASKED})[&#;])|(?:{MASKED}|[^\s,}}\]'"])+)"#
         ),
     ]
     .iter()
@@ -97,21 +90,64 @@ pub(crate) fn redact_debug_report(report: &str) -> String {
         .into_owned();
     let mut text = redact_url_params(&text);
     for re in PREFIX_PATTERNS.iter() {
-        text = re
-            .replace_all(&text, |c: &Captures| {
-                if c.name("masked").is_some() {
-                    return c[0].to_string();
-                }
-                // `"`, `'` or `\"`: the value up to its opening quote.
-                let quote = c.get(2).map_or("", |m| {
-                    let value = m.as_str();
-                    &value[..=value.find(['"', '\'']).unwrap_or(0)]
-                });
-                format!("{}{quote}{REDACTED}{quote}", &c[1])
-            })
-            .into_owned();
+        text = apply_prefix_pattern(&text, re);
     }
     redact_free_bearer(&text)
+}
+
+/// Scans a quoted value opened at `open_start..open_end` (`\\*"` or `\\*'`) at
+/// arbitrary JSON escape depth `k = open.len() - 1`. A closing quote has
+/// `n >= k` contiguous backslashes with `(n - k) % (2 * (k + 1)) == 0`.
+/// Returns `(end_byte, closed)`; unclosed quotes stop at the line end.
+fn scan_quoted_value(text: &str, open_start: usize, open_end: usize) -> (usize, bool) {
+    let open = &text.as_bytes()[open_start..open_end];
+    let delim = open[open.len() - 1];
+    let k = open.len() - 1;
+    let period = 2 * (k + 1);
+    let rest = &text.as_bytes()[open_end..];
+    let mut slashes = 0usize;
+    for (idx, &b) in rest.iter().enumerate() {
+        if b == b'\n' {
+            return (open_end + idx, false);
+        }
+        if b == b'\\' {
+            slashes += 1;
+            continue;
+        }
+        if b == delim && slashes >= k && (slashes - k).is_multiple_of(period) {
+            return (open_end + idx + 1, true);
+        }
+        slashes = 0;
+    }
+    (text.len(), false)
+}
+
+fn apply_prefix_pattern(text: &str, re: &Regex) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    while let Some(c) = re.captures_at(text, pos) {
+        let whole = c.get(0).unwrap();
+        if c.name("masked").is_some() {
+            out.push_str(&text[pos..whole.end()]);
+            pos = whole.end();
+            continue;
+        }
+        let prefix = c.get(1).unwrap();
+        out.push_str(&text[pos..prefix.end()]);
+        if let Some(open) = c.name("q") {
+            let (end, closed) = scan_quoted_value(text, open.start(), open.end());
+            let q = if closed { open.as_str() } else { "" };
+            out.push_str(q);
+            out.push_str(REDACTED);
+            out.push_str(q);
+            pos = end;
+        } else {
+            out.push_str(REDACTED);
+            pos = whole.end();
+        }
+    }
+    out.push_str(&text[pos..]);
+    out
 }
 
 fn encoding_depth(token: &str) -> usize {
@@ -173,34 +209,43 @@ fn redact_url_params(text: &str) -> String {
 /// `Bearer`/`Basic` credentials in free text. A short run, a challenge's auth-params
 /// and `Basic <word>` prose stay.
 fn redact_free_bearer(text: &str) -> String {
-    FREE_BEARER_RE
-        .replace_all(text, |c: &Captures| {
-            let (quote, token) = match c.get(3) {
-                Some(quoted) => {
-                    let value = quoted.as_str();
-                    let quote = &value[..=value.find(['"', '\'']).unwrap_or(0)];
-                    let inner = value
-                        .strip_prefix(quote)
-                        .unwrap_or(value)
-                        .strip_suffix(['"', '\''])
-                        .unwrap_or("")
-                        .trim_end_matches('\\');
-                    (quote, inner)
-                }
-                None => ("", &c[4]),
-            };
-            let lower = token.to_ascii_lowercase();
-            let keep = token.starts_with("[REDACTED")
-                || token.chars().count() < 8
-                || AUTH_PARAMS.iter().any(|param| lower.starts_with(param))
-                || (c[1].eq_ignore_ascii_case("basic")
-                    && WORD_RE.is_match(token.trim_end_matches('.')));
-            match keep {
-                true => c[0].to_string(),
-                false => format!("{}{}{quote}{REDACTED}{quote}", &c[1], &c[2]),
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    while let Some(c) = FREE_BEARER_RE.captures_at(text, pos) {
+        let whole = c.get(0).unwrap();
+        let (end, quote, token) = match c.name("q") {
+            Some(open) => {
+                let (end, closed) = scan_quoted_value(text, open.start(), open.end());
+                let inner_end = if closed {
+                    end - open.as_str().len()
+                } else {
+                    end
+                };
+                let q = if closed { open.as_str() } else { "" };
+                (end, q, &text[open.end()..inner_end])
             }
-        })
-        .into_owned()
+            None => (whole.end(), "", &c[4]),
+        };
+        let lower = token.to_ascii_lowercase();
+        let keep = token.starts_with("[REDACTED")
+            || token.chars().count() < 8
+            || AUTH_PARAMS.iter().any(|param| lower.starts_with(param))
+            || (c[1].eq_ignore_ascii_case("basic")
+                && WORD_RE.is_match(token.trim_end_matches('.')));
+        out.push_str(&text[pos..whole.start()]);
+        if keep {
+            out.push_str(&text[whole.start()..end]);
+        } else {
+            out.push_str(&c[1]);
+            out.push_str(&c[2]);
+            out.push_str(quote);
+            out.push_str(REDACTED);
+            out.push_str(quote);
+        }
+        pos = end;
+    }
+    out.push_str(&text[pos..]);
+    out
 }
 
 #[cfg(test)]

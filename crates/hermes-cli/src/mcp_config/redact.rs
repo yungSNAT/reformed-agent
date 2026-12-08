@@ -24,10 +24,6 @@ static STANDALONE_IPV4: LazyLock<Regex> = LazyLock::new(|| {
 /// rule with a minimum value length (`pwd: <value>`) still swallows one.
 const HOST_MARK: &str = "\u{E000}\u{E000}\u{E000}\u{E000}";
 
-/// Repeated `%25` runs ahead of a percent-encoded byte (`%2525...74`).
-static ENCODED_PERCENT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)%(?:25)+").expect("valid pattern"));
-
 /// A name and separator ahead of a value: a flag (`--api-key=abc`), a query
 /// parameter (`?%74oken=abc`), an environment assignment, a header
 /// (`Authorization : Bearer abc`) or a JSON key (`{"notionToken":"..."}`).
@@ -105,20 +101,31 @@ pub(crate) fn serde_error_without_values(err: &serde_json::Error) -> String {
     format!("{head}<value>{expected}")
 }
 
+/// Decodes percent-encoding to a fixed point in O(n) time, handling arbitrary
+/// nesting depths (`%2525...`, `%25%33374`, etc.).
+fn decode_percent_fixed_point(input: &str) -> String {
+    let mut out = Vec::with_capacity(input.len());
+    for &b in input.as_bytes() {
+        out.push(b);
+        while out.len() >= 3 && out[out.len() - 3] == b'%' {
+            let (Some(hi), Some(lo)) = (
+                (out[out.len() - 2] as char).to_digit(16),
+                (out[out.len() - 1] as char).to_digit(16),
+            ) else {
+                break;
+            };
+            let len = out.len();
+            out.truncate(len - 3);
+            out.push(((hi << 4) | lo) as u8);
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// Whether a URL query parameter name, in any spelling or percent-encoding,
 /// names a credential.
 pub fn is_secret_url_param(key: &str) -> bool {
-    let mut decoded = key.to_string();
-    for _ in 0..4 {
-        let collapsed = ENCODED_PERCENT.replace_all(&decoded, "%");
-        let Ok(next) = urlencoding::decode(&collapsed) else {
-            break;
-        };
-        if next == decoded {
-            break;
-        }
-        decoded = next.into_owned();
-    }
+    let decoded = decode_percent_fixed_point(key);
     let words: Vec<String> = decoded
         .split(|c: char| !c.is_ascii_alphanumeric())
         .filter(|word| !word.is_empty())

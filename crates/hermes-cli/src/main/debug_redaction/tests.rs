@@ -181,6 +181,24 @@ fn redacts_json_escaped_at_any_depth() {
         deep,
         r#"{\\\"X-Hermes-Session-Token\\\":\\\"[REDACTED]\\\"}"#
     );
+
+    let depth3 = redacted_without(
+        r#"{\\\\\\\"X-Hermes-Session-Token\\\\\\\":\\\\\\\"abc\\\\\\\\\\\\\\\"canaryDeepQzx\\\\\\\"}"#,
+        &["canaryDeepQzx"],
+    );
+    assert_eq!(
+        depth3,
+        r#"{\\\\\\\"X-Hermes-Session-Token\\\\\\\":\\\\\\\"[REDACTED]\\\\\\\"}"#
+    );
+
+    let unclosed = redacted_without(
+        r#"{\\\\\\\"X-Hermes-Session-Token\\\\\\\":\\\\\\\"abc\\\\\\\\\\\\\\\"canaryTruncQzx"#,
+        &["canaryTruncQzx"],
+    );
+    assert_eq!(
+        unclosed,
+        r#"{\\\\\\\"X-Hermes-Session-Token\\\\\\\":[REDACTED]"#
+    );
 }
 
 #[test]
@@ -232,6 +250,7 @@ fn redacts_url_params_encoded_at_any_depth_but_keeps_benign_ones() {
         "https://host.invalid/?r=x%25253Ftoken%25253DcanaryLeakQzx",
         "https://host.invalid/?r=x%2525253F%25252574oken%2525253DcanaryDeepQzx",
         "https://host.invalid/?%252525252525252574icket=canaryVeryDeepQzx",
+        "https://host.invalid/?%25252525%252525%2525%25%333374icket=canaryMultiSplitQzx",
         "https://host.invalid/?r=x%25253Fpage%25253D2&b=%2525",
         "https://host.invalid/?token%3DcanaryMixQzx&page=2",
         "https://host.invalid/?token=a%26bCanaryQzx&page=2",
@@ -246,6 +265,7 @@ fn redacts_url_params_encoded_at_any_depth_but_keeps_benign_ones() {
             "canaryLeakQzx",
             "canaryDeepQzx",
             "canaryVeryDeepQzx",
+            "canaryMultiSplitQzx",
             "canaryMixQzx",
             "bCanaryQzx",
             "bTicketCanaryQzx",
@@ -259,6 +279,7 @@ fn redacts_url_params_encoded_at_any_depth_but_keeps_benign_ones() {
             "https://host.invalid/?r=x%25253Ftoken%25253D%25252A%25252A%25252A",
             "https://host.invalid/?r=x%2525253F%25252574oken%2525253D%2525252A%2525252A%2525252A",
             "https://host.invalid/?%252525252525252574icket=***",
+            "https://host.invalid/?%25252525%252525%2525%25%333374icket=***",
             "https://host.invalid/?r=x%25253Fpage%25253D2&b=%2525",
             "https://host.invalid/?token%3D%2A%2A%2A&page=2",
             "https://host.invalid/?token=***&page=2",
