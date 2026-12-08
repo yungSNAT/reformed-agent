@@ -1,5 +1,6 @@
 use super::super::lexer::Word;
 use super::super::{is_assignment, CommandName};
+use super::env_split::format_env_carrier;
 
 /// Unquoted words that may come before a command's program: bash's reserved
 /// words, fish's `and`, `or`, `not` and `begin`, and zsh's precommand
@@ -151,40 +152,6 @@ fn long_prefix(list: &[&str], name: &str) -> bool {
     !name.is_empty() && list.iter().any(|opt| opt.starts_with(name))
 }
 
-/// Drops a `#` comment starting at an unquoted word boundary inside `env -S`
-/// so trailing operands appended after it are not commented out.
-fn strip_env_split_comment(code: &str) -> &str {
-    let (mut in_single, mut in_double, mut escaped, mut word_start) = (false, false, false, true);
-    for (idx, ch) in code.char_indices() {
-        if escaped {
-            escaped = false;
-            word_start = false;
-            continue;
-        }
-        if !in_single && ch == '\\' {
-            escaped = true;
-            continue;
-        }
-        if !in_double && ch == '\'' {
-            in_single = !in_single;
-            word_start = false;
-            continue;
-        }
-        if !in_single && ch == '"' {
-            in_double = !in_double;
-            word_start = false;
-            continue;
-        }
-        if !in_single && !in_double {
-            if ch == '#' && word_start {
-                return &code[..idx];
-            }
-            word_start = ch.is_ascii_whitespace();
-        }
-    }
-    code
-}
-
 impl Wrapper {
     /// Scans this wrapper's options and positionals from `at`.
     fn scan(
@@ -193,7 +160,7 @@ impl Wrapper {
         words: &[&Word],
         mut at: usize,
         carrier: &mut Vec<String>,
-    ) -> Result<usize, usize> {
+    ) -> Result<Result<usize, usize>, &'static str> {
         let mut positionals = self.positionals;
         let mut end_options = false;
         while let Some(word) = words.get(at) {
@@ -208,12 +175,12 @@ impl Wrapper {
                     Some(flag) => {
                         let Some((skip, code)) = self.option(flag, words.get(at + 1).copied())
                         else {
-                            return Err(words.len());
+                            return Ok(Err(words.len()));
                         };
                         if let Some(code) = code {
                             let code_end = at + 1 + skip;
-                            carrier.push(self.carrier_code(text, code, &words[code_end..]));
-                            return Err(code_end);
+                            carrier.push(self.carrier_code(text, code, &words[code_end..])?);
+                            return Ok(Err(code_end));
                         }
                         at += 1 + skip;
                         continue;
@@ -230,22 +197,17 @@ impl Wrapper {
                 break;
             }
         }
-        Ok(at)
+        Ok(Ok(at))
     }
 
-    /// Formats carrier code: `env -S <code> <rest...>` prepends `<code>`
-    /// before trailing operands under `env`, while `flock -c <code>` runs
-    /// `<code>` directly.
-    fn carrier_code(&self, text: &str, code: &str, rest: &[&Word]) -> String {
+    /// Formats carrier code: `env -S <code> <rest...>` splits `<code>` per GNU
+    /// `env -S` rules and prepends it before trailing operands under `env`,
+    /// while `flock -c <code>` runs `<code>` directly.
+    fn carrier_code(&self, text: &str, code: &str, rest: &[&Word]) -> Result<String, &'static str> {
         if self.name != "env" {
-            return code.to_string();
+            return Ok(code.to_string());
         }
-        let mut combined = format!("env {}", strip_env_split_comment(code));
-        for word in rest {
-            combined.push(' ');
-            combined.push_str(&text[word.start..word.end]);
-        }
-        combined
+        format_env_carrier(code, rest.iter().map(|word| &text[word.start..word.end]))
     }
 
     /// How many words option `-<flag>` takes after it and any carrier code it
@@ -425,16 +387,20 @@ pub(super) fn first_non_reserved<'a>(words: &[&'a Word]) -> Option<&'a Word> {
 
 /// Scans `words` past assignments, reserved words and wrappers, recording each
 /// wrapper's and the program's index in `commands`.
-pub(super) fn program(text: &str, words: &[&Word], commands: &mut Vec<usize>) -> ProgramResult {
+pub(super) fn program(
+    text: &str,
+    words: &[&Word],
+    commands: &mut Vec<usize>,
+) -> Result<ProgramResult, &'static str> {
     let mut at = 0;
     let mut carrier = Vec::new();
     loop {
         let Some(word) = words.get(at) else {
-            return ProgramResult {
+            return Ok(ProgramResult {
                 start: None,
                 check_end: words.len(),
                 carrier,
-            };
+            });
         };
         let raw = &text[word.start..word.end];
         if is_assignment(raw) || reserved(word) {
@@ -446,22 +412,22 @@ pub(super) fn program(text: &str, words: &[&Word], commands: &mut Vec<usize>) ->
         commands.push(at);
         let name = CommandName::new(raw, &word.value);
         match WRAPPERS.iter().find(|wrapper| name.is(&[wrapper.name])) {
-            Some(wrapper) => match wrapper.scan(text, words, at + 1, &mut carrier) {
+            Some(wrapper) => match wrapper.scan(text, words, at + 1, &mut carrier)? {
                 Ok(next) => at = next,
                 Err(check_end) => {
-                    return ProgramResult {
+                    return Ok(ProgramResult {
                         start: None,
                         check_end,
                         carrier,
-                    };
+                    });
                 }
             },
             None => {
-                return ProgramResult {
+                return Ok(ProgramResult {
                     start: Some(at),
                     check_end: at + 1,
                     carrier,
-                };
+                });
             }
         }
     }

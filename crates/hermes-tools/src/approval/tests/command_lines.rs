@@ -193,7 +193,7 @@ fn ansi_c_quotes_are_read_decoded() {
         lines(r"bash -c $'echo \q\ud800\x\cA\c'"),
         [r"bash -c $'echo \q\ud800\x\cA\c'", "echo \\q\\ud800\\x\u{1}\\c"]
     );
-    assert_eq!(lines(r"echo $'a\"), [r"echo $'a\"]);
+    assert_eq!(lines("echo $'a\\"), ["echo $'a\\"]);
 }
 
 #[test]

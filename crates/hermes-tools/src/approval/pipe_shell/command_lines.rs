@@ -33,6 +33,7 @@
 //! Out of scope: wrappers outside `WRAPPERS` (`nice`, `timeout`, `xargs`),
 //! `su -c` and code a shell reads from a here-document.
 
+mod env_split;
 mod wrappers;
 
 use super::lexer::{complete_tokens, Frame, Op, Token, Word};
@@ -363,7 +364,7 @@ fn add_command(
         return Ok(());
     }
     let mut commands = Vec::new();
-    let result = program(text, words, &mut commands);
+    let result = program(text, words, &mut commands)?;
     let end = result.check_end;
     let first = commands.first().copied().unwrap_or(end);
     if expands(&words[first..end]) {
