@@ -1504,21 +1504,19 @@ fn ui_composer_respects_ready_state_ime_and_enter_vs_shift_enter() {
 
 #[test]
 fn ui_chat_banners_and_uncertain_dismiss() {
-    let mut harness = Harness::builder().build_state(
-        |ui, state: &mut ui::AppState| ui::show(ui, state),
-        ui::AppState {
+    let mut harness = Harness::builder().allow_missing_glyphs().build_ui_state(
+        ui::show,
+        AppState {
             chat: Some(ChatSnapshot {
                 lifecycle: SessionLifecycle::Disconnected,
-                session_id: Some("s1".into()),
-                epoch: Some("ep-1".into()),
-                last_seq: 0,
-                messages: Vec::new(),
                 submit: SubmitState::Idle,
+                transcript: Vec::new(),
+                last_seq: 0,
                 last_error: Some("offline".into()),
                 confirmed_seq: 0,
                 confirmed_prompt: None,
             }),
-            ..ui::AppState::default()
+            ..AppState::default()
         },
     );
 
