@@ -156,7 +156,8 @@ impl CredentialPool {
                 .unwrap_or(now + RATE_LIMIT_COOLDOWN);
             for entry in &mut inner.keys {
                 if entry.key == key {
-                    entry.rate_limited_until = Some(until);
+                    entry.rate_limited_until =
+                        Some(entry.rate_limited_until.map_or(until, |cur| cur.max(until)));
                     break;
                 }
             }
@@ -357,10 +358,13 @@ mod tests {
             StatusCode::INTERNAL_SERVER_ERROR,
             &HeaderMap::new(),
         );
+        // Full round-robin proves neither key is benched (Retry-After: 0 and HTTP 500).
+        assert_eq!(pool.get_key(), "key-a");
+        assert_eq!(pool.get_key(), "key-b");
         assert_eq!(
             pool.get_key(),
             "key-a",
-            "Retry-After: 0 frees the key at once"
+            "Retry-After: 0 frees the key across rotation"
         );
 
         mark_if_rate_limited(
@@ -400,6 +404,18 @@ mod tests {
         );
         pool.mark_rate_limited("key-b", Duration::MAX);
         assert_eq!(pool.len(), 2, "pool mutex must remain unpoisoned");
+
+        // A shorter concurrent 429 cooldown must not shorten an existing longer cooldown.
+        mark_if_rate_limited(
+            Some(&pool),
+            "key-a",
+            StatusCode::TOO_MANY_REQUESTS,
+            &retry_now,
+        );
+        assert!(
+            !pool.has_available(),
+            "shorter cooldown must not overwrite existing longer cooldown"
+        );
     }
 
     #[test]

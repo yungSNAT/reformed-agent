@@ -387,4 +387,44 @@ async fn generic_and_anthropic_bench_a_pooled_key_that_gets_429() {
         .is_err());
     assert_eq!(pool.get_key(), "key-b");
     assert_eq!(pool.get_key(), "key-b", "the 429 key stays out of rotation");
+
+    // Streaming 429 on GenericProvider, AnthropicProvider and OpenRouterProvider benches key-a.
+    use futures::StreamExt;
+
+    let pool = Arc::new(CredentialPool::new(vec!["key-a".into(), "key-b".into()]));
+    let generic_stream = GenericProvider::new(server.uri(), "unused", "fixture-model")
+        .with_credential_pool(pool.clone());
+    assert!(generic_stream
+        .chat_completion_stream(&messages, &[], None, None, None, None)
+        .next()
+        .await
+        .expect("stream yields 429 error")
+        .is_err());
+    assert_eq!(pool.get_key(), "key-b");
+    assert_eq!(pool.get_key(), "key-b");
+
+    let pool = Arc::new(CredentialPool::new(vec!["key-a".into(), "key-b".into()]));
+    let anthropic_stream = AnthropicProvider::new("unused")
+        .with_base_url(server.uri())
+        .with_credential_pool(pool.clone());
+    assert!(anthropic_stream
+        .chat_completion_stream(&messages, &[], None, None, None, None)
+        .next()
+        .await
+        .expect("stream yields 429 error")
+        .is_err());
+    assert_eq!(pool.get_key(), "key-b");
+    assert_eq!(pool.get_key(), "key-b");
+
+    let pool = Arc::new(CredentialPool::new(vec!["key-a".into(), "key-b".into()]));
+    let mut openrouter = OpenRouterProvider::new("unused").with_credential_pool(pool.clone());
+    openrouter.inner.base_url = server.uri();
+    assert!(openrouter
+        .chat_completion_stream(&messages, &[], None, None, None, None)
+        .next()
+        .await
+        .expect("stream yields 429 error")
+        .is_err());
+    assert_eq!(pool.get_key(), "key-b");
+    assert_eq!(pool.get_key(), "key-b");
 }
