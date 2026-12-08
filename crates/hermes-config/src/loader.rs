@@ -247,7 +247,7 @@ mod unix_remove {
         aside: &'a Path,
     }
 
-    fn c_bytes(bytes: &[u8]) -> Result<CString, ConfigError> {
+    pub(super) fn c_bytes(bytes: &[u8]) -> Result<CString, ConfigError> {
         CString::new(bytes).map_err(|_| ConfigError::ParseError("path contains NUL byte".into()))
     }
 
@@ -372,6 +372,13 @@ mod unix_remove {
         remove_file_no_follow_with(path, read, real_renameat, real_unlinkat)
     }
 
+    fn concurrent_err(path: &Path, kept: &str) -> ConfigError {
+        ConfigError::ParseError(format!(
+            "target file changed concurrently at {}; not removing it{kept}",
+            path.display()
+        ))
+    }
+
     pub(super) fn remove_file_no_follow_with(
         path: &Path,
         read: NoFollowRead,
@@ -384,10 +391,7 @@ mod unix_remove {
                 && crate::file_identity_from_file(&read.open) == Some(read.identity)
         };
         if !matches(parent_fd.as_raw_fd(), &c_name) {
-            return Err(ConfigError::ParseError(format!(
-                "target file changed concurrently at {}; not removing it",
-                path.display()
-            )));
+            return Err(concurrent_err(path, ""));
         }
         let stage_path = atomic_temp_path(&real_parent.join(path.file_name().unwrap_or_default()))?;
         let stage_name = c_bytes(stage_path.file_name().unwrap_or_default().as_bytes())?;
@@ -404,23 +408,14 @@ mod unix_remove {
             name: &c_name,
             aside: &aside,
         };
-        if same {
-            return match remove(stage_fd.as_raw_fd(), target) {
-                Ok(()) => Ok(()),
-                Err(err) => {
-                    let kept = restore_staged(&ctx, &mut guard);
-                    Err(io_to_config_error(std::io::Error::new(
-                        err.kind(),
-                        format!("failed to remove {}: {err}{kept}", path.display()),
-                    )))
-                }
-            };
+        if !same {
+            return Err(concurrent_err(path, &restore_staged(&ctx, &mut guard)));
         }
-        let kept = restore_staged(&ctx, &mut guard);
-        Err(ConfigError::ParseError(format!(
-            "target file changed concurrently at {}; not removing it{kept}",
-            path.display()
-        )))
+        remove(stage_fd.as_raw_fd(), target).map_err(|err| {
+            let kept = restore_staged(&ctx, &mut guard);
+            let msg = format!("failed to remove {}: {err}{kept}", path.display());
+            io_to_config_error(std::io::Error::new(err.kind(), msg))
+        })
     }
 }
 

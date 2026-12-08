@@ -1140,13 +1140,38 @@ fn remove_no_follow_removes_only_the_file_read() {
     assert_eq!(names(), 1);
     std::fs::remove_dir(&path).unwrap();
 
+    #[cfg(windows)]
+    {
+        // A read-only file opens with DELETE | FILE_READ_ATTRIBUTES but rejects
+        // SetFileInformationByHandle(FileDispositionInfo) with access denied.
+        std::fs::write(&path, "readonly").unwrap();
+        let read = read_regular_file_no_follow(&path).unwrap();
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&path, perms).unwrap();
+        assert!(remove_file_no_follow(&path, read).is_err());
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_readonly(false);
+        std::fs::set_permissions(&path, perms).unwrap();
+        std::fs::remove_file(&path).unwrap();
+    }
+
     #[cfg(unix)]
     {
+        assert!(unix_remove::c_bytes(b"a\0b").is_err());
         assert!(unix_remove::cvt_rc(-1).is_err());
         assert!(unix_remove::cvt_fd(-1).is_err());
         assert!(unix_remove::check_stage_stat(1000, 1000, 0o40700).is_ok());
         assert!(unix_remove::check_stage_stat(1000, 1001, 0o40700).is_err());
         assert!(unix_remove::check_stage_stat(1000, 1000, 0o40755).is_err());
+
+        std::fs::write(&path, "root-check").unwrap();
+        let read = read_regular_file_no_follow(&path).unwrap();
+        let err = remove_file_no_follow(Path::new("/"), read)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("invalid config path"), "{err}");
+        std::fs::remove_file(&path).unwrap();
 
         // A renameat failure cleans up the empty private staging directory.
         std::fs::write(&path, "rename-fail").unwrap();
