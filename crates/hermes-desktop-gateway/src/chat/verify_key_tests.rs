@@ -337,24 +337,32 @@ async fn unauthenticated_ollama_rejects_non_loopback_and_checks_local_server() {
     );
     server.abort();
 
-    // Valid JSON missing `models` array -> PROVIDER_ERROR, oversized body -> PROVIDER_ERROR.
+    // Valid JSON missing `models` array -> PROVIDER_ERROR.
     let (base, server) =
         spawn_mock_server(Router::new().route("/api/tags", get(|| async { r#"{"ok":true}"# })))
+            .await;
+    let err = probe_unauthenticated_local_ollama_with_limit(&format!("{base}/v1"), 1024)
+        .await
+        .unwrap_err();
+    assert_eq!(err.0, PROVIDER_ERROR);
+    assert!(err.1.contains("unexpected response structure"));
+    server.abort();
+
+    // Structurally valid Ollama payload succeeds under generous limit and fails under 4-byte limit.
+    let (base, server) =
+        spawn_mock_server(Router::new().route("/api/tags", get(|| async { r#"{"models":[]}"# })))
             .await;
     assert_eq!(
         probe_unauthenticated_local_ollama_with_limit(&format!("{base}/v1"), 1024)
             .await
-            .unwrap_err()
-            .0,
-        PROVIDER_ERROR
+            .unwrap(),
+        json!({ "valid": true })
     );
-    assert_eq!(
-        probe_unauthenticated_local_ollama_with_limit(&format!("{base}/v1"), 4)
-            .await
-            .unwrap_err()
-            .0,
-        PROVIDER_ERROR
-    );
+    let oversized = probe_unauthenticated_local_ollama_with_limit(&format!("{base}/v1"), 4)
+        .await
+        .unwrap_err();
+    assert_eq!(oversized.0, PROVIDER_ERROR);
+    assert!(oversized.1.contains("size limit"));
     server.abort();
 
     // Redirect is rejected without contacting destination.
