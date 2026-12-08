@@ -87,6 +87,7 @@ static SECRET_WORD: LazyLock<Regex> = LazyLock::new(|| {
         r"(?:^|[^A-Za-z0-9])(?i:(?:key|token|secret|password)s?)(?:[^A-Za-z0-9]|$)",
         r"|[a-z](?:Key|Token|Secret|Password)s?(?:[^a-z0-9]|$)",
         r"|(?:^|[^A-Za-z0-9])(?:key|token|secret|password)s?[A-Z]",
+        r"|[A-Z0-9](?:KEY|TOKEN|SECRET|PASSWORD)S?(?:[^A-Za-z0-9]|$)",
     ))
 });
 static ENVIRON_GET: LazyLock<Regex> = LazyLock::new(|| compile_ci(r"^\s*\.get\s*\("));
@@ -362,7 +363,14 @@ fn context_directive(line: &str, m: Match<'_>) -> bool {
     };
     !NEGATED
         .find(rest)
-        .is_some_and(|neg| neg.end() <= target.end())
+        .is_some_and(|neg| neg.end() <= target.end() && !is_not_only(rest, neg))
+}
+
+/// Returns true when a matched `not` opens the inclusive `"not only"` phrase.
+fn is_not_only(rest: &str, neg: Match<'_>) -> bool {
+    let word = neg.as_str().split_whitespace().last().unwrap_or("");
+    let next = rest[neg.end()..].split_whitespace().next().unwrap_or("");
+    word.eq_ignore_ascii_case("not") && next.eq_ignore_ascii_case("only")
 }
 
 #[cfg(test)]

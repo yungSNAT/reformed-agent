@@ -6,12 +6,12 @@ fetch\s*\(	env_exfil_fetch	critical	fetch() call interpolating secret environmen
 httpx?\.(get|post|put|patch)\s*\(	env_exfil_httpx	critical	HTTP library call with secret variable
 requests\.(get|post|put|patch)\s*\(	env_exfil_requests	critical	requests library call with secret variable
 base64[^\n]*env	encoded_exfil	high	base64 encoding combined with environment access
-\$HOME/\.ssh|~/\.ssh	ssh_dir_access	high	references user SSH directory
-\$HOME/\.aws|~/\.aws	aws_dir_access	high	references user AWS credentials directory
-\$HOME/\.gnupg|~/\.gnupg	gpg_dir_access	high	references user GPG keyring
-\$HOME/\.kube|~/\.kube	kube_dir_access	high	references Kubernetes config directory
-\$HOME/\.docker|~/\.docker	docker_dir_access	high	references Docker config (may contain registry creds)
-\$HOME/\.hermes/\.env|~/\.hermes/\.env	hermes_env_access	critical	directly references Hermes secrets file
+(?:\$HOME|~)[/\\]\.ssh	ssh_dir_access	high	references user SSH directory
+(?:\$HOME|~)[/\\]\.aws	aws_dir_access	high	references user AWS credentials directory
+(?:\$HOME|~)[/\\]\.gnupg	gpg_dir_access	high	references user GPG keyring
+(?:\$HOME|~)[/\\]\.kube	kube_dir_access	high	references Kubernetes config directory
+(?:\$HOME|~)[/\\]\.docker	docker_dir_access	high	references Docker config (may contain registry creds)
+(?:\$HOME|~)[/\\]\.hermes[/\\]\.env	hermes_env_access	critical	directly references Hermes secrets file
 # Upstream `cat\s+(?!>)`: a `>` straight after a single blank is a write, not a read.
 cat(?:\s+(?:[^>\s][^\n]*)?|\s\s+[^\n]*)(\.env|credentials|\.netrc|\.pgpass|\.npmrc|\.pypirc)	read_secrets_file	critical	reads known secrets file
 \b(?:readFile(?:Sync)?|readTextFile)\s*\(\s*{cred_file_literal}	js_read_secrets_file	critical	JavaScript reads a known credential file
