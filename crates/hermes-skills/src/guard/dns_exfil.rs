@@ -469,7 +469,7 @@ fn normalize_single_quotes_for_scan(line: &str) -> String {
                 let seg = &line[i..end];
                 out.push_str(seg);
                 at_word_start = seg.chars().next().is_some_and(|c| {
-                    c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')' | '<' | '>' | '`')
+                    c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | '<' | '>')
                 });
                 i = end;
             }
