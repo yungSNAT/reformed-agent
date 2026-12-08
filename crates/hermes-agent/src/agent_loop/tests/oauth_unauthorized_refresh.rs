@@ -670,6 +670,7 @@
     #[tokio::test]
     async fn runtime_api_key_source_covers_copilot_env_override_and_codex_oauth_store() {
         let (home, _server, cfg) = anthropic_oauth_fixture("old-access").await;
+        let _env_lock = env_test_lock();
         std::fs::write(
             home.path().join("auth").join("tokens.json"),
             serde_json::json!({
@@ -832,6 +833,51 @@
         std::env::remove_var(EXTERNAL_VAR);
         assert_eq!(ext_ref, Some(("old-access".to_string(), false)));
         assert_eq!(lit, Some(("sk-ant-literal".to_string(), false)));
+    }
+
+    #[tokio::test]
+    async fn yaml_expanded_env_ref_and_env_bridge_preserve_oauth_provenance_and_adopt() {
+        const YAML_VAR: &str = "HERMES_TEST_YAML_EXPANDED_ANTHROPIC_KEY";
+        const CODEX_VAR: &str = "HERMES_OPENAI_CODEX_API_KEY";
+        struct ClearEnv(&'static str);
+        impl Drop for ClearEnv {
+            fn drop(&mut self) {
+                std::env::remove_var(self.0);
+            }
+        }
+        let (home, server, mut cfg) = anthropic_oauth_fixture("old-access").await;
+        let store = home.path().join("auth").join("tokens.json");
+        let (agent, built_anth) = {
+            let _env_lock = env_test_lock();
+            let (_g1, _g2) = (ClearEnv(YAML_VAR), ClearEnv(CODEX_VAR));
+            std::env::set_var(YAML_VAR, "old-access");
+            std::env::set_var(CODEX_VAR, "codex-old-access");
+            crate::provider_profiles::record_hydrated_oauth_env_token_for_store(YAML_VAR, &store, "anthropic", "old-access");
+            crate::provider_profiles::record_hydrated_oauth_env_token_for_store(CODEX_VAR, &store, "openai-codex", "codex-old-access");
+
+            let yaml_path = home.path().join("config.yaml");
+            std::fs::write(&yaml_path, format!("llm_providers:\n  anthropic:\n    api_key: \"${{{YAML_VAR}}}\"\n")).expect("write config.yaml");
+            let loaded = hermes_config::load_config(home.path().to_str()).expect("load config");
+            let (anth, codex) = (&loaded.llm_providers["anthropic"], &loaded.llm_providers["openai-codex"]);
+            assert_eq!((anth.api_key.as_deref(), anth.api_key_env_source.as_deref()), (Some("old-access"), Some(YAML_VAR)));
+            assert_eq!(codex.api_key_env_source.as_deref(), Some(CODEX_VAR));
+
+            store_anthropic_token(&home, "rotated-yaml-access", "rot-ref", "2099-01-01T00:00:00Z");
+            for (name, p) in [("anthropic", anth), ("openai-codex", codex)] {
+                let entry = cfg.runtime_providers.entry(name.to_string()).or_default();
+                entry.api_key = p.api_key.clone();
+                entry.api_key_env_source = p.api_key_env_source.clone();
+            }
+            let agent = AgentLoop::new(cfg, Arc::new(ToolRegistry::new()), UnauthorizedUntilRefreshed::new("unused", "unused"));
+            let built_anth = agent.build_runtime_provider("anthropic", "claude-test", Some("http://127.0.0.1:1"), None, None, None, None).expect("build anthropic");
+            let built_codex = agent.build_runtime_provider("openai-codex", "gpt-5.3-codex", Some("http://127.0.0.1:1"), None, None, None, None).expect("build codex");
+            assert!(built_anth.credential_from_oauth_store() && built_codex.credential_from_oauth_store());
+            (agent, built_anth)
+        };
+        let action = agent.oauth_refresher().refresh_oauth_store_after_unauthorized("anthropic", built_anth.as_ref(), Some("old-access")).await;
+        assert_eq!(action, OAuthUnauthorizedAction::Adopted);
+        assert_eq!(built_anth.active_credential().as_deref(), Some("rotated-yaml-access"));
+        assert_eq!(token_requests(&server).await, 0);
     }
 
     #[test]

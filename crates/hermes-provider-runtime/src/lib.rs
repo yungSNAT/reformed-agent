@@ -39,7 +39,7 @@ pub use hermes_agent::provider_profiles::{
     ZAI_BASE_URL,
 };
 use hermes_agent::provider_profiles::{
-    resolve_api_key_literal_or_env_ref, resolve_provider_api_key_with_source,
+    resolve_api_key_literal_or_env_ref, resolve_provider_api_key_with_env_source,
 };
 
 pub const GEMINI_BASE_URL: &str = provider_profiles::GEMINI_OPENAI_BASE_URL;
@@ -721,9 +721,10 @@ pub fn build_provider_with_auth_resolver(
         .or_else(|| provider_base_url_from_env(runtime_provider.as_str()))
         .or_else(|| default_base_url.map(ToString::to_string));
 
-    let resolved = resolve_provider_api_key_with_source(
+    let resolved = resolve_provider_api_key_with_env_source(
         &[provider_name.as_str(), runtime_provider.as_str()],
         provider_config.and_then(|c| c.api_key.as_deref()),
+        provider_config.and_then(|c| c.api_key_env_source.as_deref()),
         provider_config.and_then(|c| c.api_key_env.as_deref()),
         |name| oauth_token_resolver.and_then(|resolver| resolver(name)),
     );

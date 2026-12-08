@@ -50,6 +50,8 @@ pub struct RuntimeProviderConfig {
     pub api_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key_env: Option<String>,
+    #[serde(skip)]
+    pub api_key_env_source: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
     /// Per-request timeout in seconds for this provider transport.

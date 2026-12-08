@@ -147,9 +147,10 @@ impl AgentLoop {
         }
         let cfg = self.runtime_provider_config(provider);
         let canonical = crate::provider_profiles::normalize_runtime_provider_name(provider);
-        crate::provider_profiles::resolve_provider_api_key_with_source(
+        crate::provider_profiles::resolve_provider_api_key_with_env_source(
             &[provider, canonical.as_str()],
             cfg.and_then(|c| c.api_key.as_deref()),
+            cfg.and_then(|c| c.api_key_env_source.as_deref()),
             cfg.and_then(|c| c.api_key_env.as_deref()),
             |name| self.resolve_oauth_store_api_key(name),
         )

@@ -1529,20 +1529,54 @@ fn load_from_yaml_inner(path: &Path, expand_env_refs: bool) -> Result<GatewayCon
     let contents = std::fs::read_to_string(path).map_err(io_to_config_error)?;
     let mut root: serde_yaml::Value =
         serde_yaml::from_str(&contents).map_err(yaml_to_config_error)?;
-    if expand_env_refs {
+    let api_key_env_sources = if expand_env_refs {
+        let sources = collect_provider_api_key_env_sources(&root);
         expand_env_vars_in_yaml(&mut root);
-    }
+        sources
+    } else {
+        std::collections::HashMap::new()
+    };
     if let serde_yaml::Value::Mapping(ref mut m) = root {
         crate::python_yaml_compat::normalize_config_yaml_root(m);
     }
     mark_platform_enabled_explicit(&mut root, "slack");
     mark_platform_enabled_explicit(&mut root, "ntfy");
     let mut config: GatewayConfig = serde_yaml::from_value(root).map_err(yaml_to_config_error)?;
+    for (provider_name, env_var) in api_key_env_sources {
+        if let Some(provider) = config.llm_providers.get_mut(&provider_name) {
+            provider.api_key_env_source = Some(env_var);
+        }
+    }
     crate::python_yaml_compat::drop_written_default_platform_toolsets(
         &mut config.platform_toolsets,
     );
     normalize_platform_aliases(&mut config);
     Ok(config)
+}
+
+fn collect_provider_api_key_env_sources(
+    root: &serde_yaml::Value,
+) -> std::collections::HashMap<String, String> {
+    let Some(providers) = root
+        .get("llm_providers")
+        .and_then(serde_yaml::Value::as_mapping)
+    else {
+        return std::collections::HashMap::new();
+    };
+    providers
+        .iter()
+        .filter_map(|(name, entry)| {
+            let provider_name = name.as_str()?;
+            let env_var = entry
+                .get("api_key")
+                .and_then(serde_yaml::Value::as_str)?
+                .trim()
+                .strip_prefix("${")?
+                .strip_suffix('}')?
+                .trim();
+            (!env_var.is_empty()).then(|| (provider_name.to_string(), env_var.to_string()))
+        })
+        .collect()
 }
 
 pub(crate) fn expand_env_vars_in_yaml(value: &mut serde_yaml::Value) {

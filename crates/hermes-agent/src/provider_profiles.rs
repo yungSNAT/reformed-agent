@@ -387,11 +387,10 @@ pub fn provider_default_base_url(provider: &str) -> Option<&'static str> {
 }
 
 /// A configured key: a literal, or a `${ENV}` reference to an environment variable.
-pub fn resolve_api_key_literal_or_env_ref(value: &str) -> Option<String> {
-    resolve_api_key_literal_or_env_ref_with_source(value).map(|(key, _)| key)
-}
-
-fn resolve_api_key_literal_or_env_ref_with_source(value: &str) -> Option<(String, bool)> {
+fn resolve_api_key_literal_or_env_ref_with_source(
+    value: &str,
+    env_source: Option<&str>,
+) -> Option<(String, bool)> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
         return None;
@@ -403,7 +402,12 @@ fn resolve_api_key_literal_or_env_ref_with_source(value: &str) -> Option<(String
         let hydrated = is_hydrated_oauth_env_token(env_ref, &val);
         return Some((val, hydrated));
     }
-    Some((trimmed.to_string(), false))
+    let hydrated = env_source.is_some_and(|env_var| is_hydrated_oauth_env_token(env_var, trimmed));
+    Some((trimmed.to_string(), hydrated))
+}
+
+pub fn resolve_api_key_literal_or_env_ref(value: &str) -> Option<String> {
+    resolve_api_key_literal_or_env_ref_with_source(value, None).map(|(key, _)| key)
 }
 
 /// Resolve API key / token for a named LLM provider from well-known environment variables.
@@ -465,8 +469,29 @@ pub fn resolve_provider_api_key_with_source(
     configured_api_key_env: Option<&str>,
     oauth_token: impl Fn(&str) -> Option<String>,
 ) -> Option<(String, bool)> {
+    resolve_provider_api_key_with_env_source(
+        provider_names,
+        configured_api_key,
+        None,
+        configured_api_key_env,
+        oauth_token,
+    )
+}
+
+/// Same resolution order as [`resolve_provider_api_key_with_source`], also
+/// consulting `configured_api_key_env_source` when config loading or env
+/// bridges already expanded an environment variable into `configured_api_key`.
+pub fn resolve_provider_api_key_with_env_source(
+    provider_names: &[&str],
+    configured_api_key: Option<&str>,
+    configured_api_key_env_source: Option<&str>,
+    configured_api_key_env: Option<&str>,
+    oauth_token: impl Fn(&str) -> Option<String>,
+) -> Option<(String, bool)> {
     configured_api_key
-        .and_then(resolve_api_key_literal_or_env_ref_with_source)
+        .and_then(|key| {
+            resolve_api_key_literal_or_env_ref_with_source(key, configured_api_key_env_source)
+        })
         .or_else(|| {
             let env_name = configured_api_key_env
                 .map(str::trim)

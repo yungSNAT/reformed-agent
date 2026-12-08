@@ -69,6 +69,7 @@
             RuntimeProviderConfig {
                 api_key: None,
                 api_key_env: None,
+                api_key_env_source: None,
                 base_url: None,
                 request_timeout_seconds: None,
                 api_mode: None,
@@ -85,6 +86,7 @@
             RuntimeProviderConfig {
                 api_key: None,
                 api_key_env: None,
+                api_key_env_source: None,
                 base_url: None,
                 request_timeout_seconds: None,
                 api_mode: None,
@@ -133,6 +135,7 @@
             RuntimeProviderConfig {
                 api_key: None,
                 api_key_env: Some("MY_FALLBACK_KEY".to_string()),
+                api_key_env_source: None,
                 base_url: None,
                 request_timeout_seconds: None,
                 api_mode: None,
@@ -488,6 +491,7 @@
             "zai".to_string(),
             RuntimeProviderConfig {
                 api_key_env: Some("ZAI_CONFIG_KEY".to_string()),
+                api_key_env_source: None,
                 base_url: Some("https://api.z.ai/api/paas/v4".to_string()),
                 ..RuntimeProviderConfig::default()
             },
