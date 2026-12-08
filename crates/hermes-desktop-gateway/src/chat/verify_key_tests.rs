@@ -489,3 +489,42 @@ fn maps_all_verification_statuses() {
         assert_eq!(map_verification_status(status).unwrap_err().0, code);
     }
 }
+
+#[tokio::test]
+async fn covers_empty_safety_section_llm_provider_url_and_truncated_ollama_stream() {
+    assert_eq!(
+        resolve_effective_policy(Some(&json!({ "safety": {} })), Err(VarError::NotPresent))
+            .unwrap(),
+        CloudEscalationPolicy::Allow
+    );
+    assert_eq!(
+        super::verify_key::configured_base_url(
+            Some(&json!({
+                "llm_providers": { "ollama": { "base_url": "http://127.0.0.1:11434" } }
+            })),
+            "ollama",
+            "ollama"
+        )
+        .as_deref(),
+        Some("http://127.0.0.1:11434")
+    );
+
+    let trunc = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = trunc.local_addr().unwrap().port();
+    let srv = tokio::spawn(async move {
+        if let Ok((mut stream, _)) = trunc.accept().await {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let mut req = [0u8; 512];
+            let _ = stream.read(&mut req).await;
+            let _ = stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\npartial")
+                .await;
+        }
+    });
+    let err =
+        probe_unauthenticated_local_ollama_with_limit(&format!("http://127.0.0.1:{port}/v1"), 1024)
+            .await
+            .unwrap_err();
+    assert_eq!(err.0, TRANSPORT_ERROR);
+    let _ = srv.await;
+}

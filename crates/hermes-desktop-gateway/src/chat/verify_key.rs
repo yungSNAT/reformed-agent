@@ -209,7 +209,7 @@ fn is_ollama_provider(raw_provider: &str, runtime_provider: &str) -> bool {
     raw_provider.eq_ignore_ascii_case("ollama") || runtime_provider.eq_ignore_ascii_case("ollama")
 }
 
-fn configured_base_url(
+pub(super) fn configured_base_url(
     config: Option<&Value>,
     raw_provider: &str,
     runtime_provider: &str,
