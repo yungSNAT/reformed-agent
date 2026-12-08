@@ -80,7 +80,7 @@ mod tests {
     use crate::managed_gateway::test_lock;
     use serde_json::json;
 
-    /// Combined HERMES_HOME + env-flag + token-override guard.
+    /// Combined HERMES_HOME + HERMES_AUTH_FILE + env-flag + token-override guard.
     struct Guard {
         _tmp: tempfile::TempDir,
         _env: test_lock::EnvGuard,
@@ -90,6 +90,7 @@ mod tests {
         fn new(payload: Option<&serde_json::Value>) -> Self {
             let env = test_lock::EnvGuard::new(&[
                 "HERMES_HOME",
+                "HERMES_AUTH_FILE",
                 "HERMES_ENABLE_NOUS_MANAGED_TOOLS",
                 "TOOL_GATEWAY_USER_TOKEN",
                 "TOOL_GATEWAY_DOMAIN",
