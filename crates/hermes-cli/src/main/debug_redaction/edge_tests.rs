@@ -191,6 +191,18 @@ fn redacts_escaped_quotes_extra_keywords_cookies_and_free_bearer_edges() {
     nested_seps.push_str(&"a".repeat(20_000));
     nested_seps.push_str("=2");
     assert!(redact_debug_report(&nested_seps).ends_with("=***"));
+    // Long secret key followed by descending-depth encoded `=` must stay linear in
+    // `shield_url_slice` (no repeated prefix scan for `%`).
+    let mut desc_eqs = format!("https://host.invalid/?key-{}", "a".repeat(20_000));
+    for depth in (1..=40).rev() {
+        desc_eqs.push('%');
+        desc_eqs.push_str(&"25".repeat(depth));
+        desc_eqs.push_str("3D");
+    }
+    desc_eqs.push_str("=canaryDescEqQzx");
+    let redacted_desc = redact_debug_report(&desc_eqs);
+    assert!(!redacted_desc.contains("canaryDescEqQzx"));
+    assert!(redacted_desc.ends_with(&format!("%{}2A", "25".repeat(40)).repeat(3)));
 }
 
 #[tokio::test]

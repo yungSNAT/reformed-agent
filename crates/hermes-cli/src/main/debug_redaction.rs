@@ -385,11 +385,15 @@ fn scrub_shielded_key(raw: &str) -> String {
 
 fn shield_url_slice(slice: &str, tag: &str, out: &mut String, originals: &mut Vec<String>) {
     let decoded = decode_percent_spans(slice);
+    let mut next_pct = vec![slice.len(); slice.len() + 1];
+    for (i, &b) in slice.as_bytes().iter().enumerate().rev() {
+        next_pct[i] = if b == b'%' { i } else { next_pct[i + 1] };
+    }
     let mut key_spans: Vec<(usize, usize)> = collect_url_matches(&decoded, slice)
         .into_iter()
         .filter_map(|m| {
-            let rel = slice[m.span_start..m.val_start].find('%')?;
-            Some((m.span_start + rel, m.val_start))
+            let pct = next_pct[m.span_start];
+            (pct < m.val_start).then_some((pct, m.val_start))
         })
         .collect();
     key_spans.sort_unstable();
