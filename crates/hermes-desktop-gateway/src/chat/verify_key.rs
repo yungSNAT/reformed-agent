@@ -216,18 +216,19 @@ pub(super) fn configured_base_url(
 ) -> Option<String> {
     let root = config?;
     let raw_lower = raw_provider.to_ascii_lowercase();
-    if let Some(providers) = root.get("llm_providers") {
-        for key in [raw_lower.as_str(), runtime_provider] {
-            if let Some(url) = providers
-                .get(key)
-                .and_then(|entry| entry.get("base_url"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                return Some(url.to_owned());
-            }
-        }
+    if let Some(url) = root.get("llm_providers").and_then(|providers| {
+        [raw_lower.as_str(), runtime_provider]
+            .into_iter()
+            .find_map(|key| {
+                providers
+                    .get(key)
+                    .and_then(|entry| entry.get("base_url"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+    }) {
+        return Some(url.to_owned());
     }
     let model = root.get("model")?;
     let model_provider = model.get("provider").and_then(Value::as_str)?;
