@@ -59,13 +59,10 @@ pub fn detect_initial_onboarding(home: &Path) -> OnboardingFlow {
             Err(_) => true,
         },
     };
-    let env_cloud_blocked = match std::env::var_os("HERMES_CLOUD_ESCALATION") {
-        None => false,
-        Some(raw) => match raw.to_str() {
-            Some(s) => !s.trim().eq_ignore_ascii_case("allow"),
-            None => true,
-        },
-    };
+    let env_cloud_blocked = std::env::var_os("HERMES_CLOUD_ESCALATION").is_some_and(|raw| {
+        raw.to_str()
+            .is_none_or(|s| !s.trim().eq_ignore_ascii_case("allow"))
+    });
     let cloud_blocked = config_cloud_blocked || env_cloud_blocked;
     let parsed_cfg = config_path
         .is_file()

@@ -146,8 +146,14 @@ fn build_runs_onboarding_detection_and_respects_config_cloud_escalation_policy()
     assert!(ollama_flow.is_destination_blocked());
     assert!(!ollama_flow.can_verify());
 
-    // 3. Unparseable or non-UTF-8 existing config.yaml fails closed (cloud policy blocked, onboarding open).
-    for bad_bytes in [b"safety: [unclosed".as_slice(), b"\xff\xfe".as_slice()] {
+    // 3. Unparseable, non-mapping, or non-UTF-8 existing config.yaml fails closed.
+    for bad_bytes in [
+        b"safety: [unclosed".as_slice(),
+        b"plain-scalar".as_slice(),
+        b"safety: true\n".as_slice(),
+        b"safety:\n  cloud_escalation: 1\n".as_slice(),
+        b"\xff\xfe".as_slice(),
+    ] {
         let broken_home = tempfile::tempdir().unwrap();
         std::fs::write(broken_home.path().join("config.yaml"), bad_bytes).unwrap();
         let broken_flow = detect_initial_onboarding(broken_home.path());
