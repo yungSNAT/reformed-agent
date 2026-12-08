@@ -1865,5 +1865,15 @@ mod tests {
             key_verify::classify_verification_error(&AgentError::MaxTurnsExceeded).0,
             ApiKeyVerificationStatus::ProviderError
         );
+        // OpenRouter without explicit base_url, non-3-digit status code, blank scrub key
+        let _or_provider = key_verify::build_explicit_api_key_provider(
+            "openrouter",
+            secret,
+            "openai/gpt-4o-mini",
+            None,
+            5,
+        );
+        assert_eq!(key_verify::extract_http_status_code("API error 42"), None);
+        assert_eq!(key_verify::scrub_secret("plain msg", "   "), "plain msg");
     }
 }

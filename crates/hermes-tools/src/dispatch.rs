@@ -365,4 +365,51 @@ mod tests {
         assert_eq!(batch.len(), 1);
         assert!(!batch[0].is_error);
     }
+
+    struct PanickingHandler;
+
+    #[async_trait]
+    impl ToolHandler for PanickingHandler {
+        async fn execute(&self, _params: Value) -> Result<String, ToolError> {
+            panic!("simulated tool panic");
+        }
+
+        fn schema(&self) -> ToolSchema {
+            tool_schema(
+                "panicking_tool",
+                "Panics on execute",
+                JsonSchema::new("object"),
+            )
+        }
+    }
+
+    #[tokio::test]
+    async fn dispatch_tools_maps_panicking_task_to_join_error_result() {
+        let registry = Arc::new(ToolRegistry::new());
+        let handler = Arc::new(PanickingHandler);
+        registry.register(
+            "panicking_tool",
+            "test",
+            handler.schema(),
+            handler,
+            Arc::new(|| true),
+            vec![],
+            false,
+            "panic",
+            "",
+            None,
+        );
+        let call = ToolCall {
+            id: "c-panic".into(),
+            function: FunctionCall {
+                name: "panicking_tool".into(),
+                arguments: "{}".into(),
+            },
+            extra_content: None,
+        };
+        let batch = dispatch_tools(vec![call], registry, BudgetConfig::default(), 2).await;
+        assert_eq!(batch.len(), 1);
+        assert!(batch[0].is_error);
+        assert!(batch[0].content.contains("Task join error"));
+    }
 }

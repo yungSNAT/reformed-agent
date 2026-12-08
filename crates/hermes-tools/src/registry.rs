@@ -1828,7 +1828,7 @@ mod tests {
             .await
             .is_error());
 
-        // 3rd call is rejected by circuit breaker with structured JSON
+        // 3rd call is rejected by circuit breaker with structured JSON (both async and sync)
         let tripped = registry
             .dispatch_async_outcome("flaky", serde_json::json!({}))
             .await;
@@ -1836,6 +1836,44 @@ mod tests {
         let parsed: Value = serde_json::from_str(tripped.content()).expect("valid JSON");
         assert_eq!(parsed["circuit_breaker"]["tripped"], true);
         assert_eq!(parsed["circuit_breaker"]["kind"], "tool_open");
+
+        let sync_tripped = registry.dispatch_with("flaky", serde_json::json!({}), &HashMap::new());
+        assert!(sync_tripped.contains("\"tool_open\""));
+
+        // Exercise CircuitBreaker::default(), global half-open probe, and bounded-hash exhaustion
+        let default_cb = crate::circuit_breaker::CircuitBreaker::default();
+        assert_eq!(
+            default_cb.global_state(),
+            crate::circuit_breaker::BreakerState::Closed
+        );
+        let global_cb = crate::circuit_breaker::CircuitBreaker::new(
+            crate::circuit_breaker::CircuitBreakerConfig {
+                max_consecutive_global_failures: 1,
+                max_consecutive_tool_failures: 10,
+                recovery_timeout: std::time::Duration::from_millis(10),
+                max_identical_calls: 2,
+                max_param_bytes: 8,
+                ..Default::default()
+            },
+        );
+        let t0 = std::time::Instant::now();
+        let big_params = serde_json::json!(["abcdefghijkl", "second-element-past-rem-zero"]);
+        global_cb
+            .before_call_at("gtool", &big_params, t0)
+            .expect("initial admission")
+            .complete_failure_at(t0);
+        let probe = global_cb
+            .before_call_at(
+                "gtool",
+                &big_params,
+                t0 + std::time::Duration::from_millis(20),
+            )
+            .expect("global half-open probe admitted");
+        probe.complete_success();
+        assert_eq!(
+            global_cb.global_state(),
+            crate::circuit_breaker::BreakerState::Closed
+        );
 
         // Resetting tool allows execution again
         registry.reset_tool_circuit_breaker("flaky");

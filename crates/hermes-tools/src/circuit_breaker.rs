@@ -440,13 +440,11 @@ fn prune_identical_calls(
         return;
     }
     while map.len() >= max_keys {
-        let Some(key) = map
+        let key = map
             .iter()
             .min_by_key(|(_, q)| q.back().copied())
             .map(|(k, _)| k.clone())
-        else {
-            break;
-        };
+            .expect("map is non-empty when len >= max_keys >= 1");
         map.remove(&key);
     }
 }

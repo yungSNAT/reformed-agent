@@ -197,7 +197,7 @@ fn resolve_probe_model(runtime_provider: &str, requested: Option<&str>) -> Strin
     }
 }
 
-fn build_explicit_api_key_provider(
+pub(crate) fn build_explicit_api_key_provider(
     runtime_provider: &str,
     api_key: &str,
     model: &str,
@@ -403,7 +403,7 @@ fn classify_llm_api_error(msg: &str) -> (ApiKeyVerificationStatus, String, Optio
     )
 }
 
-fn extract_http_status_code(msg: &str) -> Option<u16> {
+pub(crate) fn extract_http_status_code(msg: &str) -> Option<u16> {
     let rest = msg.strip_prefix("API error ")?;
     let digits = rest.split(|c: char| !c.is_ascii_digit()).next()?;
     if digits.len() == 3 {
@@ -413,7 +413,7 @@ fn extract_http_status_code(msg: &str) -> Option<u16> {
     }
 }
 
-fn scrub_secret(text: &str, api_key: &str) -> String {
+pub(crate) fn scrub_secret(text: &str, api_key: &str) -> String {
     let key = api_key.trim();
     if key.is_empty() {
         text.to_string()
