@@ -179,7 +179,13 @@ fn redact_free_bearer(text: &str) -> String {
                 Some(quoted) => {
                     let value = quoted.as_str();
                     let quote = &value[..=value.find(['"', '\'']).unwrap_or(0)];
-                    (quote, &value[quote.len()..value.len() - quote.len()])
+                    let inner = value
+                        .strip_prefix(quote)
+                        .unwrap_or(value)
+                        .strip_suffix(['"', '\''])
+                        .unwrap_or("")
+                        .trim_end_matches('\\');
+                    (quote, inner)
                 }
                 None => ("", &c[4]),
             };
@@ -544,6 +550,9 @@ mod tests {
             redact_debug_report("Bearer [REDACTED] Basic [REDACTED] Bearer [REDACTED_TOKEN]"),
             "Bearer [REDACTED] Basic [REDACTED] Bearer [REDACTED_TOKEN]"
         );
+        // Asymmetric escaped-quote runs must never panic on byte-slice boundaries.
+        assert_eq!(redact_debug_report(r#"Bearer \\\"\\""#), r#"Bearer \\\"\\""#);
+        assert_eq!(redact_debug_report(r#"Bearer \\\"é\\""#), r#"Bearer \\\"é\\""#);
     }
 
     #[tokio::test]
