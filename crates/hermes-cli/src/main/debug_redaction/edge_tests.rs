@@ -191,6 +191,10 @@ fn redacts_escaped_quotes_extra_keywords_cookies_and_free_bearer_edges() {
     nested_seps.push_str(&"a".repeat(20_000));
     nested_seps.push_str("=2");
     assert!(redact_debug_report(&nested_seps).ends_with("=***"));
+}
+
+#[test]
+fn redacts_descending_depth_encoded_equals_in_linear_time() {
     // Long secret key followed by descending-depth encoded `=` must stay linear in
     // `shield_url_slice` (no repeated prefix scan for `%`).
     let mut desc_eqs = format!("https://host.invalid/?key-{}", "a".repeat(20_000));
