@@ -65,6 +65,12 @@ fn dispatcher_ignores_effects_when_shutting_down_or_without_client() {
     assert!(waiters.lock().unwrap().is_empty());
 
     state.lock().unwrap().shutting_down = false;
+    state.lock().unwrap().active_run = 2;
+    // Mismatched run (effect.run() == 1 != active_run == 2) returns early before client lookup.
+    dispatcher.dispatch(effect.clone());
+    assert!(waiters.lock().unwrap().is_empty());
+
+    state.lock().unwrap().active_run = 1;
     dispatcher.dispatch(effect);
     assert!(waiters.lock().unwrap().is_empty());
 }
