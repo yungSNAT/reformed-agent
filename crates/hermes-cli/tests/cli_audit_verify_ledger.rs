@@ -1,0 +1,106 @@
+//! Integration tests for offline `reformed audit verify-ledger` CLI command (C2C-3).
+
+use std::fs;
+use std::process::Command;
+
+use hermes_core::audit_ledger::canonical_checkpoint_json;
+use hermes_core::audit_ledger::store::FileDecisionLedger;
+use hermes_core::authority::{
+    ActionKind, ApprovalPolicy, AuthorityDecision, AuthorityDecisionSink, DecisionOutcome,
+    DecisionReason, ExecutionAttendance, ExecutionAuthority, ExecutionOrigin, NetworkPolicy,
+    PolicyRule, TargetDescriptor,
+};
+
+fn build_sample_ledger(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let ledger_path = dir.join("refusal-ledger.ndjson");
+    let ledger = FileDecisionLedger::open(ledger_path.clone(), "ledger:cli-test").unwrap();
+    let auth = ExecutionAuthority::new(
+        ExecutionOrigin::Cron,
+        "cron:job-1",
+        "default",
+        ExecutionAttendance::Unattended,
+        ApprovalPolicy::Strict,
+        NetworkPolicy::LocalOnly,
+    );
+    let decision = AuthorityDecision::try_from_authority(
+        &auth,
+        "req-cli-1",
+        ActionKind::ShipCode,
+        TargetDescriptor::ShipCodeGitPush,
+        DecisionOutcome::Denied,
+        PolicyRule::UnattendedShipCode,
+        "v1",
+        DecisionReason::InteractiveApprovalRequired,
+    )
+    .unwrap();
+    ledger.record(&decision).unwrap();
+
+    let cp = ledger.checkpoint().unwrap();
+    let cp_path = dir.join("trusted-checkpoint.json");
+    fs::write(&cp_path, canonical_checkpoint_json(&cp).unwrap()).unwrap();
+    (ledger_path, cp_path)
+}
+
+#[test]
+fn cli_audit_verify_ledger_offline_json_anchored_and_tamper_exit_codes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (ledger_path, cp_path) = build_sample_ledger(dir.path());
+    let bin = env!("CARGO_BIN_EXE_reformed");
+
+    // 1. Unanchored verification succeeds (exit 0) and marks authenticity_verified = false.
+    let unanchored = Command::new(bin)
+        .args(["audit", "verify-ledger"])
+        .arg(&ledger_path)
+        .arg("--json")
+        .output()
+        .expect("run reformed audit verify-ledger");
+    assert!(
+        unanchored.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&unanchored.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&unanchored.stdout).unwrap();
+    assert_eq!(v["valid"], true);
+    assert_eq!(v["authenticity_verified"], false);
+    assert_eq!(v["reason_code"], "ok_unanchored");
+
+    // 2. Anchored verification with matching checkpoint succeeds (exit 0) and proves authenticity.
+    let anchored = Command::new(bin)
+        .args(["audit", "verify-ledger"])
+        .arg(&ledger_path)
+        .arg("--expected-checkpoint")
+        .arg(&cp_path)
+        .arg("--json")
+        .output()
+        .expect("run anchored verify-ledger");
+    assert!(anchored.status.success());
+    let v2: serde_json::Value = serde_json::from_slice(&anchored.stdout).unwrap();
+    assert_eq!(v2["valid"], true);
+    assert_eq!(v2["authenticity_verified"], true);
+    assert_eq!(v2["reason_code"], "ok_anchored");
+
+    // 3. Tampered ledger exits non-zero with deterministic reason_code.
+    let raw = fs::read_to_string(&ledger_path).unwrap();
+    fs::write(&ledger_path, raw.replace("req-cli-1", "req-cli-9")).unwrap();
+    let tampered = Command::new(bin)
+        .args(["audit", "verify-ledger"])
+        .arg(&ledger_path)
+        .arg("--json")
+        .output()
+        .expect("run tampered verify-ledger");
+    assert!(!tampered.status.success());
+    let v3: serde_json::Value = serde_json::from_slice(&tampered.stdout).unwrap();
+    assert_eq!(v3["valid"], false);
+    assert_eq!(v3["reason_code"], "entry_hash_mismatch");
+
+    // 4. Missing checkpoint file exits non-zero.
+    let missing_cp = Command::new(bin)
+        .args(["audit", "verify-ledger"])
+        .arg(&ledger_path)
+        .arg("--expected-checkpoint")
+        .arg(dir.path().join("does-not-exist.json"))
+        .arg("--json")
+        .output()
+        .expect("run missing checkpoint");
+    assert!(!missing_cp.status.success());
+}

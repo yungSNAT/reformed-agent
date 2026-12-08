@@ -85,6 +85,8 @@ use crate::providers::canonical_provider_id;
 use crate::skin_engine::{canonical_skin_name, BUILTIN_SKINS};
 use hermes_config::{find_node_executable, set_user_config_value, GatewayConfig};
 
+mod audit;
+pub use audit::run_verify_ledger;
 mod backup_command;
 mod diff_command;
 mod hermes_history;

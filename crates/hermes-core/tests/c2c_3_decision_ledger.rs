@@ -10,7 +10,8 @@ use hermes_core::audit_ledger::verify::verify_ledger_file;
 use hermes_core::audit_ledger::{canonical_checkpoint_json, to_canonical_json, GENESIS_PREV_HASH};
 use hermes_core::authority::{
     ActionKind, ApprovalPolicy, AuthorityDecision, AuthorityDecisionSink, DecisionOutcome,
-    ExecutionAttendance, ExecutionAuthority, ExecutionOrigin, NetworkPolicy,
+    DecisionReason, ExecutionAttendance, ExecutionAuthority, ExecutionOrigin, NetworkPolicy,
+    PolicyRule, TargetDescriptor,
 };
 
 fn sample_decision(req: &str, outcome: DecisionOutcome) -> AuthorityDecision {
@@ -26,11 +27,11 @@ fn sample_decision(req: &str, outcome: DecisionOutcome) -> AuthorityDecision {
         &auth,
         req,
         ActionKind::ShipCode,
-        "ship_code:git_push",
+        TargetDescriptor::ShipCodeGitPush,
         outcome,
-        "v1_1b:unattended_ship_code",
+        PolicyRule::UnattendedShipCode,
         "v1",
-        "interactive_approval_required",
+        DecisionReason::InteractiveApprovalRequired,
     )
     .expect("valid sample decision")
 }
