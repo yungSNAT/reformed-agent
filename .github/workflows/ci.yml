@@ -589,3 +589,8 @@ jobs:
       - name: Plugin provenance tests
         if: ${{ !cancelled() }}
         run: cargo test --locked -p hermes-agent --lib plugin_provenance
+      - name: Windows CLI binary unit tests
+        if: ${{ !cancelled() }}
+        run: >-
+          cargo test --locked -p hermes-cli --bin reformed isolated_test_profile
+          && cargo test --locked -p hermes-cli --bin reformed debug_redaction
