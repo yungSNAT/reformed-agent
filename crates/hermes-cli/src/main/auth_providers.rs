@@ -1478,8 +1478,8 @@ mod vault_hydration_tests {
         std::fs::write(
             auth_dir.join("tokens.json"),
             serde_json::json!({
-                "anthropic": { "provider": "anthropic", "access_token": "vault-anthropic-token" },
-                "nous": { "provider": "nous", "access_token": "vault-nous-token" }
+                "anthropic": { "provider": "anthropic", "access_token": "vault-anthropic-token", "token_type": "Bearer" },
+                "nous": { "provider": "nous", "access_token": "vault-nous-token", "token_type": "Bearer" }
             })
             .to_string(),
         )

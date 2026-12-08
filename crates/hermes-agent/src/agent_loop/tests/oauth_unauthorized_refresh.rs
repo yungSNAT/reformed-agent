@@ -1392,10 +1392,13 @@
         use wiremock::{Mock, ResponseTemplate};
 
         let (home, server, mut cfg) = anthropic_oauth_fixture("old-access").await;
-        // The route's configured key is the stored token, so a rebuilt route
-        // would send it again.
+        // The route's configured key came from a vault-hydrated env var holding
+        // the stored token, so a rebuilt route would send it again.
+        const HYDRATED_VAR: &str = "HERMES_TEST_ROUTED_REPLAY_OAUTH_KEY";
+        crate::provider_profiles::record_hydrated_oauth_env_token(HYDRATED_VAR, "old-access");
         if let Some(anthropic) = cfg.runtime_providers.get_mut("anthropic") {
             anthropic.api_key = Some("old-access".to_string());
+            anthropic.api_key_env_source = Some(HYDRATED_VAR.to_string());
         }
         Mock::given(method("POST"))
             .and(path("/v1/messages"))
