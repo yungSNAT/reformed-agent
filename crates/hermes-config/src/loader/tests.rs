@@ -1173,6 +1173,44 @@ fn remove_no_follow_removes_only_the_file_read() {
         perms.set_readonly(false);
         std::fs::set_permissions(&path, perms).unwrap();
         std::fs::remove_file(&path).unwrap();
+
+        // Exercise legacy FileDispositionInfo fallback (both Ok and Err) when
+        // FileDispositionInfoEx reports unsupported on older/non-NTFS volumes.
+        use windows_sys::Win32::Foundation::{
+            ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+        };
+        use windows_sys::Win32::Storage::FileSystem::{FileDispositionInfo, FileDispositionInfoEx};
+        for code in [
+            ERROR_NOT_SUPPORTED,
+            ERROR_INVALID_FUNCTION,
+            ERROR_INVALID_PARAMETER,
+        ] {
+            let mut classes = Vec::new();
+            set_delete_disposition_with(|class, _, _| {
+                classes.push(class);
+                if class == FileDispositionInfoEx {
+                    Err(std::io::Error::from_raw_os_error(code as i32))
+                } else {
+                    Ok(())
+                }
+            })
+            .unwrap();
+            assert_eq!(classes, vec![FileDispositionInfoEx, FileDispositionInfo]);
+        }
+        let err = set_delete_disposition_with(|class, _, _| {
+            if class == FileDispositionInfoEx {
+                Err(std::io::Error::from_raw_os_error(
+                    ERROR_NOT_SUPPORTED as i32,
+                ))
+            } else {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "legacy fallback denied",
+                ))
+            }
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("legacy fallback denied"), "{err}");
     }
 
     #[cfg(unix)]

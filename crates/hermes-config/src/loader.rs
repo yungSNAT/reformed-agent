@@ -178,31 +178,27 @@ pub fn remove_file_no_follow(path: &Path, read: NoFollowRead) -> Result<(), Conf
 }
 
 #[cfg(windows)]
-fn set_delete_disposition(handle: std::os::windows::io::RawHandle) -> std::io::Result<()> {
+fn set_delete_disposition_with(
+    mut set_info: impl FnMut(i32, *const std::ffi::c_void, u32) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     use windows_sys::Win32::Foundation::{
         ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
     };
     use windows_sys::Win32::Storage::FileSystem::{
-        FileDispositionInfo, FileDispositionInfoEx, SetFileInformationByHandle,
-        FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO,
-        FILE_DISPOSITION_INFO_EX,
+        FileDispositionInfo, FileDispositionInfoEx, FILE_DISPOSITION_FLAG_DELETE,
+        FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
     };
     let ex = FILE_DISPOSITION_INFO_EX {
         Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
     };
-    // SAFETY: `handle` is open with `DELETE` access and `ex` is valid for its size.
-    if unsafe {
-        SetFileInformationByHandle(
-            handle,
-            FileDispositionInfoEx,
-            (&raw const ex).cast(),
-            std::mem::size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
-        )
-    } != 0
-    {
-        return Ok(());
-    }
-    let err = std::io::Error::last_os_error();
+    let err = match set_info(
+        FileDispositionInfoEx,
+        (&raw const ex).cast(),
+        std::mem::size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
+    ) {
+        Ok(()) => return Ok(()),
+        Err(err) => err,
+    };
     let unsupported = matches!(
         err.raw_os_error().map(|code| code as u32),
         Some(ERROR_INVALID_FUNCTION | ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED)
@@ -211,20 +207,24 @@ fn set_delete_disposition(handle: std::os::windows::io::RawHandle) -> std::io::R
         return Err(err);
     }
     let legacy = FILE_DISPOSITION_INFO { DeleteFile: true };
-    // SAFETY: `handle` is open with `DELETE` access and `legacy` is valid for its size.
-    if unsafe {
-        SetFileInformationByHandle(
-            handle,
-            FileDispositionInfo,
-            (&raw const legacy).cast(),
-            std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
-        )
-    } != 0
-    {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error())
-    }
+    set_info(
+        FileDispositionInfo,
+        (&raw const legacy).cast(),
+        std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
+    )
+}
+
+#[cfg(windows)]
+fn set_delete_disposition(handle: std::os::windows::io::RawHandle) -> std::io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::SetFileInformationByHandle;
+    set_delete_disposition_with(|class, ptr, size| {
+        // SAFETY: `handle` is open with `DELETE` access and `ptr` is valid for `size` bytes.
+        if unsafe { SetFileInformationByHandle(handle, class, ptr, size) } != 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error())
+        }
+    })
 }
 
 #[cfg(windows)]
