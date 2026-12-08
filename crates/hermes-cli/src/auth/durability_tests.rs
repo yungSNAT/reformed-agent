@@ -346,3 +346,42 @@ async fn nous_refresh_without_a_rotated_token_keeps_the_old_one_and_saves_nothin
     assert_eq!(state.refresh_token.as_deref(), Some("fixture-old-refresh"));
     assert!(!tmp.path().join("auth.json").exists());
 }
+
+// Without the store lock both callers read the same refresh token and both send it.
+#[tokio::test]
+async fn concurrent_nous_resolves_spend_one_refresh_token_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let _auth = AuthFile::at(&tmp.path().join("auth.json")).await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/oauth/token"))
+        .and(wiremock::matchers::body_string_contains(
+            "refresh_token=fixture-old-refresh",
+        ))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({
+                    "access_token": super::tests::nous_test_jwt(
+                        900,
+                        json!(NOUS_INFERENCE_INVOKE_SCOPE),
+                    ),
+                    "refresh_token": "fixture-rotated-refresh",
+                }))
+                .set_delay(Duration::from_millis(300)),
+        )
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    save_nous_auth_state(&nous_state(server.uri())).unwrap();
+
+    let resolve = || resolve_nous_runtime_credentials(false, true, 0, 0);
+    let (first, second) = tokio::join!(resolve(), resolve());
+
+    first.unwrap();
+    second.unwrap();
+    assert_eq!(
+        saved_refresh_token().as_deref(),
+        Some("fixture-rotated-refresh")
+    );
+}
