@@ -2,7 +2,6 @@
 
 use std::env::VarError;
 use std::ffi::OsString;
-use std::sync::Mutex;
 use std::time::Duration;
 
 use hermes_config::{GatewayConfig, LlmProviderConfig};
@@ -19,7 +18,7 @@ use hermes_provider_runtime::local_policy::{
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-static ENV_LOCK: Mutex<()> = Mutex::new(());
+static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[test]
 fn env_not_unicode_fails_closed_and_unknown_provider_rejected_under_never() {
@@ -106,7 +105,7 @@ fn url_sanitization_and_custom_endpoint_validation() {
 async fn verify_api_key_enforces_env_never_custom_opt_in_redirect_block_and_deadline() {
     // B1: HERMES_CLOUD_ESCALATION=never overrides explicit Allow in verify_api_key
     {
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = ENV_LOCK.lock().await;
         let prev = std::env::var_os(CLOUD_ESCALATION_ENV);
         std::env::set_var(CLOUD_ESCALATION_ENV, "never");
         let res = verify_api_key(&ApiKeyVerificationRequest {
