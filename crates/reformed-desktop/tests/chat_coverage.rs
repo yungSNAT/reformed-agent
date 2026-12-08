@@ -21,7 +21,7 @@ use futures::{SinkExt, StreamExt};
 use reformed_desktop::bridge::{Bridge, Status};
 use reformed_desktop::chat::{
     ChatEffect, GatewayEvent, GatewayEventKind, MessageStatus, ReplayBatch, Role, SessionLifecycle,
-    SubmitReceipt, SubmitState,
+    SubmitError, SubmitReceipt, SubmitState,
 };
 use reformed_desktop::client::{Client, Options};
 use reformed_desktop::engine;
@@ -161,6 +161,37 @@ fn chat_submit_guards_early_promotion_and_streaming_receipt() {
         chat.snapshot().submit,
         SubmitState::Streaming { .. }
     ));
+
+    // Timeout marks submission Uncertain, then a late receipt resolves the Uncertain arm.
+    assert!(chat.on_submit_result(
+        1,
+        &sid,
+        "ep-1",
+        &op_id,
+        Err(SubmitError::Timeout("slow".into())),
+    ));
+    assert!(matches!(
+        chat.snapshot().submit,
+        SubmitState::Uncertain { .. }
+    ));
+    assert!(chat.on_submit_result(1, &sid, "ep-1", &op_id, ok()));
+    assert!(matches!(
+        chat.snapshot().submit,
+        SubmitState::Streaming { .. }
+    ));
+
+    // Events with missing or empty replay_epoch bypass the epoch-mismatch guard.
+    for replay_epoch in [None, Some(String::new())] {
+        assert!(chat
+            .on_event(GatewayEvent {
+                run: 1,
+                session_id: Some(sid.clone()),
+                seq: None,
+                replay_epoch,
+                kind: GatewayEventKind::Other,
+            })
+            .is_none());
+    }
 }
 
 #[test]
@@ -247,6 +278,34 @@ fn chat_replay_same_epoch_unsequenced_failed_orphan_and_admission_eviction() {
         });
     }
     assert_eq!(chat.snapshot().last_seq, 36);
+
+    // Replay response with missing/empty epoch bypasses epoch-rotation check.
+    for epoch in [None, Some(String::new())] {
+        let gap_seq = chat.snapshot().last_seq + 2;
+        let Some(ChatEffect::ReplayEvents { request_id, .. }) = chat.on_event(GatewayEvent {
+            run: 1,
+            session_id: Some(sid.clone()),
+            seq: Some(gap_seq),
+            replay_epoch: None,
+            kind: GatewayEventKind::Other,
+        }) else {
+            panic!("expected ReplayEvents");
+        };
+        assert!(chat
+            .on_replay_result(
+                1,
+                &sid,
+                "ep-1",
+                &request_id,
+                Ok(ReplayBatch {
+                    events: Vec::new(),
+                    latest_seq: chat.snapshot().last_seq,
+                    truncated: false,
+                    epoch,
+                }),
+            )
+            .is_none());
+    }
 }
 
 #[test]
