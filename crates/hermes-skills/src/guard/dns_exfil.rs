@@ -396,19 +396,16 @@ fn decode_ansi_c_span(line: &str, start: usize) -> Option<(String, usize)> {
 
 /// Normalises single-quoted spans for `dns_exfil` scanning: unwraps simple quote-concatenated
 /// spans (e.g. `h'o'st`, `h$'\x6f'st`), blanks argument-position single-quoted strings containing
-/// whitespace or `$`, stops at unquoted comments, and preserves unclosed quote tails verbatim.
+/// whitespace or `$`, leaves unquoted comments verbatim from `#` onward without further
+/// normalisation, and preserves unclosed quote tails verbatim.
 fn normalize_single_quotes_for_scan(line: &str) -> String {
     let bytes = line.as_bytes();
     let mut out = String::with_capacity(line.len());
     let mut i = 0;
+    let mut at_word_start = true;
     while i < bytes.len() {
         match bytes[i] {
-            b'#' if i == 0
-                || line[..i]
-                    .chars()
-                    .next_back()
-                    .is_some_and(|c| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(')) =>
-            {
+            b'#' if at_word_start => {
                 out.push_str(&line[i..]);
                 break;
             }
@@ -416,6 +413,7 @@ fn normalize_single_quotes_for_scan(line: &str) -> String {
                 let end = char_after(line, (i + 1).min(bytes.len()));
                 out.push_str(&line[i..end]);
                 i = end;
+                at_word_start = false;
             }
             b'"' => {
                 let start = i;
@@ -431,6 +429,7 @@ fn normalize_single_quotes_for_scan(line: &str) -> String {
                     }
                 }
                 out.push_str(&line[start..i]);
+                at_word_start = false;
             }
             b'$' if bytes.get(i + 1) == Some(&b'\'') => {
                 let Some((decoded, end)) = decode_ansi_c_span(line, i) else {
@@ -443,6 +442,7 @@ fn normalize_single_quotes_for_scan(line: &str) -> String {
                     out.push_str(&line[i..end]);
                 }
                 i = end;
+                at_word_start = false;
             }
             b'\'' => {
                 let open = i;
@@ -462,10 +462,15 @@ fn normalize_single_quotes_for_scan(line: &str) -> String {
                     out.push_str(&line[open..=close]);
                 }
                 i = close + 1;
+                at_word_start = false;
             }
             _ => {
                 let end = char_after(line, i);
-                out.push_str(&line[i..end]);
+                let seg = &line[i..end];
+                out.push_str(seg);
+                at_word_start = seg.chars().next().is_some_and(|c| {
+                    c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')' | '<' | '>' | '`')
+                });
                 i = end;
             }
         }
