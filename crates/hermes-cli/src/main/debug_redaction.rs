@@ -293,42 +293,50 @@ fn redact_url_slice(slice: &str) -> String {
     out
 }
 
+/// Returns `(slice_end, next_pos)` for the next URL-bearing slice in `rest`.
+/// Stops at whitespace, quotes, angle brackets or escaped whitespace (`\n`, `\r`,
+/// `\t`), preserving any odd backslash run ahead of a quote or `n`/`r`/`t`.
+fn url_slice_boundary(rest: &str) -> (usize, usize) {
+    let bytes = rest.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            let run_start = i;
+            while i < bytes.len() && bytes[i] == b'\\' {
+                i += 1;
+            }
+            let odd = (i - run_start) % 2 == 1;
+            if odd && matches!(bytes.get(i), Some(b'"' | b'\'' | b'n' | b'r' | b't')) {
+                return (run_start, i + 1);
+            }
+            continue;
+        }
+        let ch = rest[i..].chars().next().unwrap();
+        if ch.is_whitespace() || "\"'<>".contains(ch) {
+            return (i, i + ch.len_utf8());
+        }
+        i += ch.len_utf8();
+    }
+    (rest.len(), rest.len())
+}
+
 /// Raw and percent-encoded URL parameters (`?token=…`, `?token%3D…`, `%3Fticket%3D…`,
 /// split-encoded `%25%33%44`), each running to the next separator at the same or
-/// shallower encoding depth, whitespace, quote or angle bracket.
+/// shallower encoding depth, whitespace, quote, escaped whitespace or angle bracket.
 fn redact_url_params(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut pos = 0;
     while pos < text.len() {
         let rest = &text[pos..];
-        let delim = rest
-            .find(|c: char| c.is_whitespace() || "\"'<>".contains(c))
-            .unwrap_or(rest.len());
-        let mut span = delim;
-        // Preserve an odd backslash run immediately before a quote (`\"`, `\\\"`)
-        // so escaped quotes stay intact for the JSON/quoted redactors.
-        if matches!(rest.as_bytes().get(delim), Some(b'"' | b'\'')) {
-            let slashes = rest[..delim]
-                .bytes()
-                .rev()
-                .take_while(|&b| b == b'\\')
-                .count();
-            if slashes % 2 == 1 {
-                span -= slashes;
-            }
-        }
+        let (span, next) = url_slice_boundary(rest);
         let slice = &rest[..span];
         if slice.bytes().any(|b| is_url_sep(b) || b == b'%') {
             out.push_str(&redact_url_slice(slice));
         } else {
             out.push_str(slice);
         }
-        out.push_str(&rest[span..delim]);
-        pos += delim;
-        if let Some(ch) = text[pos..].chars().next() {
-            out.push(ch);
-            pos += ch.len_utf8();
-        }
+        out.push_str(&rest[span..next]);
+        pos += next;
     }
     out
 }

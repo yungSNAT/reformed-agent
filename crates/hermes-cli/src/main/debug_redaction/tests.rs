@@ -442,6 +442,14 @@ fn redacts_escaped_quotes_extra_keywords_cookies_and_free_bearer_edges() {
         &["canarySlashTailQzx"],
     );
     assert_eq!(slash_url, "https://host.invalid/?ticket=***");
+    let escaped_nl_url = redacted_without(
+        r#"{"message":"https://host.invalid/?ticket=abc\n--token canaryNextQzx"}"#,
+        &["canaryNextQzx"],
+    );
+    assert_eq!(
+        escaped_nl_url,
+        r#"{"message":"https://host.invalid/?ticket=***\n--token [REDACTED]"}"#
+    );
 }
 
 #[tokio::test]
