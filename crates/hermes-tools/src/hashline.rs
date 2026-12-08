@@ -8,6 +8,18 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fmt;
+use std::io::Read;
+use std::path::Path;
+
+/// Maximum raw file / output byte size permitted for opt-in hashline patches (512 KiB).
+pub const MAX_HASHLINE_PATCH_BYTES: usize = 512 * 1024;
+
+/// Parsed `addressing` parameter mode for `read_file` and `patch`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AddressingMode {
+    Default,
+    Hashline,
+}
 
 /// Rendered hashline view paired with the exact SHA-256 file revision.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +57,8 @@ pub enum HashlineError {
         expected: String,
         actual: String,
     },
+    MixedLineEndings,
+    EmbeddedNewlineInReplacement,
 }
 
 impl fmt::Display for HashlineError {
@@ -77,6 +91,14 @@ impl fmt::Display for HashlineError {
             } => write!(
                 f,
                 "hash mismatch at L{line}: expected {expected}, current line is {actual}"
+            ),
+            Self::MixedLineEndings => write!(
+                f,
+                "hashline edit refused: file mixes CRLF and LF line endings"
+            ),
+            Self::EmbeddedNewlineInReplacement => write!(
+                f,
+                "hashline edit refused: replacement_lines entries must not contain embedded newlines"
             ),
         }
     }
@@ -175,6 +197,15 @@ pub fn apply_hashline_edit(content: &str, edit: &HashlineEdit) -> Result<String,
             actual: actual_rev,
         });
     }
+    let has_crlf = content.contains("\r\n");
+    let has_bare_lf = content
+        .as_bytes()
+        .windows(2)
+        .any(|w| w[1] == b'\n' && w[0] != b'\r')
+        || content.starts_with('\n');
+    if has_crlf && has_bare_lf {
+        return Err(HashlineError::MixedLineEndings);
+    }
     let (start_line, start_hash) = parse_anchor(&edit.start)?;
     let (end_line, end_hash) = parse_anchor(&edit.end)?;
     let (lines, eol, trailing_newline) = split_preserving_endings(content);
@@ -211,6 +242,9 @@ pub fn apply_hashline_edit(content: &str, edit: &HashlineEdit) -> Result<String,
             .strip_suffix("\r\n")
             .or_else(|| rep.strip_suffix('\n'))
             .unwrap_or(rep.as_str());
+        if trimmed.contains('\n') || trimmed.contains('\r') {
+            return Err(HashlineError::EmbeddedNewlineInReplacement);
+        }
         next.push(trimmed);
     }
     next.extend_from_slice(&lines[end_line..]);
@@ -225,22 +259,49 @@ pub fn apply_hashline_edit(content: &str, edit: &HashlineEdit) -> Result<String,
     Ok(result)
 }
 
-/// Returns `true` when tool params explicitly request hashline addressing.
-pub(crate) fn is_hashline_addressing(params: &serde_json::Value) -> bool {
-    params
-        .get("addressing")
-        .and_then(|v| v.as_str())
-        .is_some_and(|mode| mode.eq_ignore_ascii_case("hashline"))
+/// Parse and strictly validate the optional `addressing` parameter.
+pub(crate) fn parse_addressing_mode(
+    params: &serde_json::Value,
+) -> Result<AddressingMode, hermes_core::ToolError> {
+    match params.get("addressing") {
+        None | Some(serde_json::Value::Null) => Ok(AddressingMode::Default),
+        Some(serde_json::Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default") {
+                Ok(AddressingMode::Default)
+            } else if trimmed.eq_ignore_ascii_case("hashline") {
+                Ok(AddressingMode::Hashline)
+            } else {
+                Err(hermes_core::ToolError::InvalidParams(format!(
+                    "Unsupported addressing mode '{trimmed}'; expected 'default' or 'hashline'"
+                )))
+            }
+        }
+        Some(_) => Err(hermes_core::ToolError::InvalidParams(
+            "Parameter 'addressing' must be a string ('default' or 'hashline')".into(),
+        )),
+    }
 }
 
-/// Execute an opt-in hashline `read_file` with local-backend and size-limit enforcement.
-pub(crate) async fn execute_hashline_read(
-    effective_path: &str,
-    display_path: &str,
+/// Reject mixed V4A / search-replace parameters when hashline mode is selected.
+pub(crate) fn reject_conflicting_patch_params(
+    params: &serde_json::Value,
+) -> Result<(), hermes_core::ToolError> {
+    for forbidden in ["patch", "v4a", "old_string", "new_string", "replace_all"] {
+        if params.get(forbidden).is_some_and(|v| !v.is_null()) {
+            return Err(hermes_core::ToolError::InvalidParams(format!(
+                "Parameter '{forbidden}' cannot be combined with addressing='hashline'"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Validate opt-in enablement and local backend capability before any target I/O.
+pub(crate) fn require_hashline_enabled_and_local(
     is_local: bool,
     enabled: bool,
-    max_chars: usize,
-) -> Result<String, hermes_core::ToolError> {
+) -> Result<(), hermes_core::ToolError> {
     if !enabled {
         return Err(hermes_core::ToolError::InvalidParams(
             HashlineError::Disabled.to_string(),
@@ -251,12 +312,84 @@ pub(crate) async fn execute_hashline_read(
             "hashline addressing is only supported on the local backend".into(),
         ));
     }
-    let raw = tokio::fs::read_to_string(effective_path)
-        .await
-        .map_err(|err| hermes_core::ToolError::ExecutionFailed(err.to_string()))?;
+    Ok(())
+}
+
+/// Open a regular file without following symlinks and read at most `max_bytes`
+/// before allocating the full buffer.
+fn read_regular_file_bounded_no_follow(
+    path: &Path,
+    display_path: &str,
+    max_bytes: usize,
+) -> Result<String, hermes_core::ToolError> {
+    let meta = std::fs::symlink_metadata(path).map_err(|err| {
+        hermes_core::ToolError::ExecutionFailed(format!("Failed to stat '{display_path}': {err}"))
+    })?;
+    if meta.file_type().is_symlink() {
+        return Err(hermes_core::ToolError::InvalidParams(format!(
+            "hashline refuses symlink path '{display_path}'"
+        )));
+    }
+    if !meta.file_type().is_file() {
+        return Err(hermes_core::ToolError::InvalidParams(format!(
+            "hashline requires a regular file: '{display_path}'"
+        )));
+    }
+    if meta.len() > max_bytes as u64 {
+        return Err(hermes_core::ToolError::ExecutionFailed(format!(
+            "Hashline size limit ({max_bytes} bytes) exceeded for '{display_path}'; hashline mode requires a bounded file"
+        )));
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = opts.open(path).map_err(|err| {
+        hermes_core::ToolError::ExecutionFailed(format!("Failed to open '{display_path}': {err}"))
+    })?;
+    let opened_meta = file.metadata().map_err(|err| {
+        hermes_core::ToolError::ExecutionFailed(format!("Failed to stat '{display_path}': {err}"))
+    })?;
+    if !opened_meta.file_type().is_file() {
+        return Err(hermes_core::ToolError::InvalidParams(format!(
+            "hashline requires a regular file: '{display_path}'"
+        )));
+    }
+    let cap = max_bytes.saturating_add(1);
+    let mut buf = Vec::new();
+    file.take(cap as u64).read_to_end(&mut buf).map_err(|err| {
+        hermes_core::ToolError::ExecutionFailed(format!("Failed to read '{display_path}': {err}"))
+    })?;
+    if buf.len() > max_bytes {
+        return Err(hermes_core::ToolError::ExecutionFailed(format!(
+            "Hashline size limit ({max_bytes} bytes) exceeded for '{display_path}'; hashline mode requires a bounded file"
+        )));
+    }
+    String::from_utf8(buf).map_err(|_| {
+        hermes_core::ToolError::ExecutionFailed(format!(
+            "hashline requires valid UTF-8 content: '{display_path}'"
+        ))
+    })
+}
+
+/// Execute an opt-in hashline `read_file` with local-backend, no-follow and size-limit enforcement.
+pub(crate) async fn execute_hashline_read(
+    effective_path: &str,
+    display_path: &str,
+    is_local: bool,
+    enabled: bool,
+    max_chars: usize,
+) -> Result<String, hermes_core::ToolError> {
+    require_hashline_enabled_and_local(is_local, enabled)?;
+    let max_bytes = max_chars.saturating_mul(4);
+    let raw =
+        read_regular_file_bounded_no_follow(Path::new(effective_path), display_path, max_bytes)?;
     if raw.chars().count() > max_chars {
         return Err(hermes_core::ToolError::ExecutionFailed(format!(
-            "Read safety limit exceeded for '{display_path}'; use offset and limit to read smaller chunks"
+            "Hashline read safety limit ({max_chars} chars) exceeded for '{display_path}'; hashline mode requires a bounded file (omit addressing='hashline' to use offset/limit pagination)"
         )));
     }
     let view = format_hashline_view(&raw);
@@ -311,41 +444,36 @@ pub(crate) fn parse_hashline_edit(
     })
 }
 
-/// Apply an opt-in hashline patch under the per-file edit lock and write guard.
+/// Apply an opt-in hashline patch under the shared per-file edit lock and write guard.
+///
+/// Note: `file_edit_lock` serialises cooperating in-process callers; concurrent
+/// external writers outside this process cannot be excluded without OS mandatory locks.
 pub(crate) async fn execute_hashline_patch(
     params: &serde_json::Value,
     is_local: bool,
     enabled: bool,
 ) -> Result<String, hermes_core::ToolError> {
-    if !enabled {
-        return Err(hermes_core::ToolError::InvalidParams(
-            HashlineError::Disabled.to_string(),
-        ));
-    }
-    if !is_local {
-        return Err(hermes_core::ToolError::InvalidParams(
-            "hashline addressing is only supported on the local backend".into(),
-        ));
-    }
+    require_hashline_enabled_and_local(is_local, enabled)?;
+    reject_conflicting_patch_params(params)?;
     let path = params
         .get("path")
         .and_then(|v| v.as_str())
         .ok_or_else(|| hermes_core::ToolError::InvalidParams("Missing 'path' parameter".into()))?;
     let edit = parse_hashline_edit(params)?;
-    let absolute = crate::credential_guard::local_write_path(std::path::Path::new(path))
+    let absolute = crate::credential_guard::local_write_path(Path::new(path))
         .unwrap_or_else(|| std::path::PathBuf::from(path));
     let guard = crate::credential_guard::CredentialGuard::new();
     guard.check_write_access(&absolute, "")?;
     let lock = hermes_core::file_edit::file_edit_lock(&absolute).await;
     let _guard = lock.lock().await;
-    let current = tokio::fs::read_to_string(&absolute).await.map_err(|err| {
-        hermes_core::ToolError::ExecutionFailed(format!(
-            "Failed to read '{}' for hashline patch: {err}",
-            path
-        ))
-    })?;
+    let current = read_regular_file_bounded_no_follow(&absolute, path, MAX_HASHLINE_PATCH_BYTES)?;
     let updated = apply_hashline_edit(&current, &edit)
         .map_err(|err| hermes_core::ToolError::InvalidParams(err.to_string()))?;
+    if updated.len() > MAX_HASHLINE_PATCH_BYTES {
+        return Err(hermes_core::ToolError::ExecutionFailed(format!(
+            "Hashline patch output exceeds {MAX_HASHLINE_PATCH_BYTES}-byte limit for '{path}'"
+        )));
+    }
     guard.check_write_access(&absolute, &updated)?;
     hermes_config::atomic_write_bytes_no_follow(&absolute, updated.as_bytes(), None).map_err(
         |err| {

@@ -162,9 +162,18 @@ async fn hashline_tool_bridge_enforces_opt_in_and_applies_edits() {
     use serde_json::json;
     use std::sync::Arc;
 
-    assert!(is_hashline_addressing(&json!({"addressing": "hashline"})));
-    assert!(is_hashline_addressing(&json!({"addressing": "HASHLINE"})));
-    assert!(!is_hashline_addressing(&json!({})));
+    assert_eq!(
+        parse_addressing_mode(&json!({"addressing": "hashline"})).unwrap(),
+        AddressingMode::Hashline
+    );
+    assert_eq!(
+        parse_addressing_mode(&json!({"addressing": "HASHLINE"})).unwrap(),
+        AddressingMode::Hashline
+    );
+    assert_eq!(
+        parse_addressing_mode(&json!({})).unwrap(),
+        AddressingMode::Default
+    );
 
     let tmp = tempfile::tempdir().unwrap();
     let file_path = tmp.path().join("sample.txt");
@@ -212,7 +221,7 @@ async fn hashline_tool_bridge_enforces_opt_in_and_applies_edits() {
     let too_large = execute_hashline_read(&path_str, "sample.txt", true, true, 4)
         .await
         .unwrap_err();
-    assert!(too_large.to_string().contains("Read safety limit exceeded"));
+    assert!(too_large.to_string().contains("safety limit"));
 
     let rendered = execute_hashline_read(&path_str, "sample.txt", true, true, 1024)
         .await
@@ -283,4 +292,79 @@ async fn hashline_tool_bridge_enforces_opt_in_and_applies_edits() {
         reply_json["file_revision"],
         file_revision(updated.as_bytes())
     );
+
+    // Reject unknown/non-string addressing modes and conflicting V4A/replace params.
+    assert_eq!(
+        parse_addressing_mode(&json!({})).unwrap(),
+        AddressingMode::Default
+    );
+    assert_eq!(
+        parse_addressing_mode(&json!({"addressing": "default"})).unwrap(),
+        AddressingMode::Default
+    );
+    assert_eq!(
+        parse_addressing_mode(&json!({"addressing": "hashline"})).unwrap(),
+        AddressingMode::Hashline
+    );
+    assert!(parse_addressing_mode(&json!({"addressing": "bogus"})).is_err());
+    assert!(parse_addressing_mode(&json!({"addressing": 42})).is_err());
+    assert!(reject_conflicting_patch_params(&json!({"patch": "*** Begin Patch"})).is_err());
+    assert!(reject_conflicting_patch_params(&json!({"old_string": "a"})).is_err());
+
+    // Reject mixed CRLF/LF endings and embedded newlines in replacement_lines.
+    let mixed = "alpha\r\nbeta\ngamma\n";
+    let mixed_edit = HashlineEdit {
+        file_revision: file_revision(mixed.as_bytes()),
+        start: format!("L1:{}", line_hash("alpha")),
+        end: format!("L1:{}", line_hash("alpha")),
+        replacement_lines: vec!["ALPHA".into()],
+    };
+    assert_eq!(
+        apply_hashline_edit(mixed, &mixed_edit).unwrap_err(),
+        HashlineError::MixedLineEndings
+    );
+    assert!(HashlineError::MixedLineEndings
+        .to_string()
+        .contains("mixes CRLF and LF"));
+    let embedded_edit = HashlineEdit {
+        file_revision: file_revision(b"one\ntwo\n"),
+        start: format!("L1:{}", line_hash("one")),
+        end: format!("L1:{}", line_hash("one")),
+        replacement_lines: vec!["a\nb".into()],
+    };
+    assert_eq!(
+        apply_hashline_edit("one\ntwo\n", &embedded_edit).unwrap_err(),
+        HashlineError::EmbeddedNewlineInReplacement
+    );
+    assert!(HashlineError::EmbeddedNewlineInReplacement
+        .to_string()
+        .contains("embedded newlines"));
+
+    // Directory and oversized output are refused fail-closed.
+    assert!(execute_hashline_read(
+        tmp.path().to_str().unwrap(),
+        tmp.path().to_str().unwrap(),
+        true,
+        true,
+        1024,
+    )
+    .await
+    .is_err());
+    let rev2 = file_revision(updated.as_bytes());
+    let big_line = "x".repeat(MAX_HASHLINE_PATCH_BYTES + 16);
+    assert!(execute_hashline_patch(
+        &json!({
+            "path": path_str,
+            "file_revision": rev2,
+            "start": format!("L1:{}", line_hash("greetings")),
+            "end": format!("L1:{}", line_hash("greetings")),
+            "replacement_lines": [big_line]
+        }),
+        true,
+        true,
+    )
+    .await
+    .unwrap_err()
+    .to_string()
+    .contains("limit"));
 }

@@ -2327,9 +2327,11 @@
         .build_system_prompt("", &tools, "gpt-5.4");
         assert!(minimal.contains(policy));
         assert!(minimal.contains(STEER_CHANNEL_NOTE));
+        assert!(minimal.contains(TOOL_USE_ENFORCEMENT_GUIDANCE));
+        let est_tokens = (minimal.split_whitespace().count() * 4).div_ceil(3);
         assert!(
-            minimal.len() < 4000,
-            "minimal prompt should stay under ~1k tokens, got {} chars",
+            est_tokens <= 1000,
+            "minimal prompt should stay <= 1000 estimated tokens, got {est_tokens} ({} bytes)",
             minimal.len()
         );
         assert!(
@@ -2338,6 +2340,21 @@
             minimal.len(),
             standard.len()
         );
+        // Without tools, minimal still preserves identity + explicit policy and omits steering/tool enforcement.
+        let minimal_no_tools = AgentLoop::new(
+            AgentConfig {
+                system_prompt: Some(policy.to_string()),
+                prompt_profile: PromptProfile::Minimal,
+                hermes_home: Some(home.path().to_string_lossy().into_owned()),
+                ..AgentConfig::default()
+            },
+            Arc::new(ToolRegistry::new()),
+            Arc::new(DummyProvider),
+        )
+        .build_system_prompt("", &[], "gpt-5.4");
+        assert!(minimal_no_tools.contains(policy));
+        assert!(!minimal_no_tools.contains(STEER_CHANNEL_NOTE));
+        assert!(!minimal_no_tools.contains(TOOL_USE_ENFORCEMENT_GUIDANCE));
         let parsed: PromptProfile = serde_json::from_str("\"minimal\"").unwrap();
         assert_eq!(parsed, PromptProfile::Minimal);
     }
