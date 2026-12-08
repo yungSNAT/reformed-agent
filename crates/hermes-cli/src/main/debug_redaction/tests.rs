@@ -471,6 +471,11 @@ fn redacts_escaped_quotes_extra_keywords_cookies_and_free_bearer_edges() {
         let out = redacted_without(input, &["canaryNextQzx"]);
         assert!(out.contains("[REDACTED]"), "{out}");
     }
+    let out = redacted_without(
+        "https://host.invalid/?ticket=abc--token=def&page=2",
+        &["abc", "def"],
+    );
+    assert_eq!(out, "https://host.invalid/?ticket=***&page=2");
 }
 
 #[tokio::test]

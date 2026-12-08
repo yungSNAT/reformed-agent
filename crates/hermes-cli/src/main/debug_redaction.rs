@@ -51,7 +51,7 @@ static PRE_URL_PATTERNS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         format!(r#"(?i)(['"]{f}['"]\s*,\s*)(?P<q>\\*['"])"#),
         // A quote left open masks to the end of its line.
         format!(
-            r#"(?i)({f}(?:[ \t]*=[ \t]*|[ \t]+))(?:(?P<q>\\*['"])|(?:{MASKED}|[^\s,}}\]'"])+)"#
+            r#"(?im)((?:^|[\s"'(\[{{,;]|\\[nrt]){f}(?:[ \t]*=[ \t]*|[ \t]+))(?:(?P<q>\\*['"])|(?:{MASKED}|[^\s,}}\]'"])+)"#
         ),
         format!(
             r#"(?i)(--header[ \t]+(?:{h})[ \t]+)(?:(?P<q>\\*['"])|{SCHEME}(?:{MASKED}|[^\s,}}\]])+)"#

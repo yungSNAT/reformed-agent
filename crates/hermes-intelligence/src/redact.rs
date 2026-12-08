@@ -326,12 +326,30 @@ fn has_builtin_patterns(patterns: &[RedactionPattern]) -> bool {
     })
 }
 
-fn is_percent_encoded_digits(text: &str, start: usize) -> bool {
-    text.as_bytes()[..start]
-        .iter()
-        .rev()
-        .find(|b| !b.is_ascii_hexdigit())
-        == Some(&b'%')
+static PERCENT_25_RUN_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)%(?:25)+(?:[0-9a-f]{2})?").unwrap());
+
+fn redact_outside_percent_runs(text: &str, re: &Regex, replacement: &str) -> String {
+    let runs: Vec<(usize, usize)> = PERCENT_25_RUN_RE
+        .find_iter(text)
+        .map(|m| (m.start(), m.end()))
+        .collect();
+    let mut run_idx = 0;
+    re.replace_all(text, |caps: &regex::Captures<'_>| {
+        let m = caps.get(0).unwrap();
+        while run_idx < runs.len() && runs[run_idx].1 < m.start() {
+            run_idx += 1;
+        }
+        let in_run = runs
+            .get(run_idx)
+            .is_some_and(|&(start, end)| m.start() >= start && m.end() <= end);
+        if in_run && m.as_str().bytes().all(|b| b.is_ascii_digit()) {
+            m.as_str().to_string()
+        } else {
+            replacement.to_string()
+        }
+    })
+    .into_owned()
 }
 
 fn redact_builtin_text(text: &str) -> String {
@@ -458,29 +476,11 @@ fn redact_builtin_text(text: &str) -> String {
         })
         .to_string();
 
-    result = CREDIT_CARD_RE
-        .replace_all(&result, |caps: &regex::Captures<'_>| {
-            let m = caps.get(0).unwrap();
-            if is_percent_encoded_digits(&result, m.start()) {
-                m.as_str().to_string()
-            } else {
-                "[REDACTED_CC]".to_string()
-            }
-        })
-        .into_owned();
+    result = redact_outside_percent_runs(&result, &CREDIT_CARD_RE, "[REDACTED_CC]");
     result = EMAIL_RE
         .replace_all(&result, "[REDACTED_EMAIL]")
         .to_string();
-    result = PHONE_RE
-        .replace_all(&result, |caps: &regex::Captures<'_>| {
-            let m = caps.get(0).unwrap();
-            if is_percent_encoded_digits(&result, m.start()) {
-                m.as_str().to_string()
-            } else {
-                "[REDACTED_PHONE]".to_string()
-            }
-        })
-        .into_owned();
+    result = redact_outside_percent_runs(&result, &PHONE_RE, "[REDACTED_PHONE]");
     result = IPV4_RE.replace_all(&result, "[REDACTED_IP]").to_string();
 
     result
@@ -937,9 +937,18 @@ mod tests {
     fn test_percent_encoded_digit_runs_are_not_mangled_as_phone_or_card() {
         let url = "https://host.invalid/?%252525252525252574icket=val&b=%2525252525252525";
         assert_eq!(redact_sensitive_text(url), url);
-        let pii = redact_sensitive_text("Call 555-123-4567 or card 4111 1111 1111 1111");
-        assert!(pii.contains("[REDACTED_PHONE]"), "{pii}");
-        assert!(pii.contains("[REDACTED_CC]"), "{pii}");
+        let mixed = redact_sensitive_text(format!("{url} call 555-123-4567"));
+        assert!(mixed.starts_with(url), "{mixed}");
+        assert!(mixed.ends_with(" call [REDACTED_PHONE]"), "{mixed}");
+        assert_eq!(
+            redact_sensitive_text("%4111 1111 1111 1111"),
+            "%[REDACTED_CC]"
+        );
+        assert_eq!(
+            redact_sensitive_text("%20555-123-4567"),
+            "%[REDACTED_PHONE]"
+        );
+        assert_eq!(redact_sensitive_text("%255551234567"), "%[REDACTED_PHONE]");
     }
 
     #[test]
