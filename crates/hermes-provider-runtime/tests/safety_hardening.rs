@@ -64,6 +64,9 @@ fn url_sanitization_and_custom_endpoint_validation() {
 
     assert!(is_safe_custom_endpoint_url("http://127.0.0.1:11434/v1"));
     assert!(is_safe_custom_endpoint_url("https://api.example.com/v1"));
+    assert!(is_safe_custom_endpoint_url(
+        "https://api.example.com:8443/v1"
+    ));
     assert!(is_safe_custom_endpoint_url("https://[2001:db8::1]:443/v1"));
     assert!(!is_safe_custom_endpoint_url("http://api.example.com/v1"));
     assert!(!is_safe_custom_endpoint_url(
