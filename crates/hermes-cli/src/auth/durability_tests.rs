@@ -265,7 +265,11 @@ fn a_store_update_waits_for_the_lock_and_keeps_the_holders_save() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("auth.json");
     add_provider(&path, "first").unwrap();
-    let held = std::fs::File::open(tmp.path().join("auth.json.lock")).unwrap();
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(tmp.path().join("auth.json.lock"))
+        .unwrap();
     held.lock().unwrap();
 
     let (done, finished) = std::sync::mpsc::channel();
@@ -382,6 +386,152 @@ async fn concurrent_nous_resolves_spend_one_refresh_token_once() {
     second.unwrap();
     assert_eq!(
         saved_refresh_token().as_deref(),
+        Some("fixture-rotated-refresh")
+    );
+}
+
+#[tokio::test]
+async fn clear_provider_auth_state_missing_store_does_not_create_dir_or_lock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let missing_dir = tmp.path().join("missing-profile");
+    {
+        let _auth = AuthFile::at(&missing_dir.join("auth.json")).await;
+        assert!(!clear_provider_auth_state("nous").unwrap());
+    }
+    assert!(!missing_dir.exists());
+
+    let blocker = tmp.path().join("not-a-directory");
+    std::fs::write(&blocker, "").unwrap();
+    let _auth = AuthFile::at(&blocker.join("auth.json")).await;
+    assert!(!clear_provider_auth_state("nous").unwrap());
+}
+
+#[tokio::test]
+async fn clear_provider_auth_state_waits_for_the_lock_and_keeps_the_holders_save() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("auth.json");
+    let _auth = AuthFile::at(&path).await;
+    save_provider_auth_state("nous", json!({"token": "old"})).unwrap();
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(tmp.path().join("auth.json.lock"))
+        .unwrap();
+    held.lock().unwrap();
+
+    let (done, finished) = std::sync::mpsc::channel();
+    let waiting = std::thread::spawn(move || {
+        let removed = clear_provider_auth_state("nous");
+        done.send(()).unwrap();
+        removed
+    });
+    assert_eq!(
+        finished.recv_timeout(Duration::from_millis(300)),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout),
+        "clear_provider_auth_state did not wait for the lock"
+    );
+    let mut store = load_auth_store(&path).unwrap();
+    store
+        .providers
+        .insert("openai-codex".to_string(), json!({"token": "kept"}));
+    save_auth_store(&path, &store).unwrap();
+    drop(held);
+
+    finished.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(waiting.join().unwrap().unwrap());
+    let providers = load_auth_store(&path).unwrap().providers;
+    assert!(!providers.contains_key("nous"));
+    assert!(providers.contains_key("openai-codex"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_store_locks_beside_its_target() {
+    let tmp = tempfile::tempdir().unwrap();
+    let target_dir = tmp.path().join("target");
+    let link_dir = tmp.path().join("link");
+    std::fs::create_dir_all(&target_dir).unwrap();
+    std::fs::create_dir_all(&link_dir).unwrap();
+    let target = target_dir.join("auth.json");
+    let link = link_dir.join("auth.json");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+
+    add_provider(&link, "first").unwrap();
+    let target_lock = target_dir.join("auth.json.lock");
+    assert!(target_lock.exists());
+    assert!(!link_dir.join("auth.json.lock").exists());
+
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&target_lock)
+        .unwrap();
+    held.lock().unwrap();
+    let (done, finished) = std::sync::mpsc::channel();
+    let waiting = {
+        let link = link.clone();
+        std::thread::spawn(move || {
+            let saved = add_provider(&link, "second");
+            done.send(()).unwrap();
+            saved
+        })
+    };
+    assert_eq!(
+        finished.recv_timeout(Duration::from_millis(300)),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout),
+        "linked store update did not wait for target lock"
+    );
+    drop(held);
+
+    finished.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(waiting.join().unwrap().unwrap());
+    let providers = load_auth_store(&target).unwrap().providers;
+    assert!(providers.contains_key("first"));
+    assert!(providers.contains_key("second"));
+}
+
+#[tokio::test]
+async fn unrelated_provider_save_does_not_wait_for_a_nous_http_refresh() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("auth.json");
+    let _auth = AuthFile::at(&path).await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/oauth/token"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({
+                    "access_token": super::tests::nous_test_jwt(
+                        900,
+                        json!(NOUS_INFERENCE_INVOKE_SCOPE),
+                    ),
+                    "refresh_token": "fixture-rotated-refresh",
+                }))
+                .set_delay(Duration::from_millis(600)),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    save_nous_auth_state(&nous_state(server.uri())).unwrap();
+
+    let refresh = tokio::spawn(resolve_nous_runtime_credentials(false, true, 0, 0));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let started = Instant::now();
+    save_provider_auth_state("openai-codex", json!({"token": "codex-kept"})).unwrap();
+    assert!(
+        started.elapsed() < Duration::from_millis(300),
+        "unrelated save blocked on Nous HTTP refresh ({:?})",
+        started.elapsed()
+    );
+
+    refresh.await.unwrap().unwrap();
+    let providers = load_auth_store(&path).unwrap().providers;
+    assert_eq!(
+        providers["openai-codex"]["token"].as_str(),
+        Some("codex-kept")
+    );
+    assert_eq!(
+        providers["nous"]["refresh_token"].as_str(),
         Some("fixture-rotated-refresh")
     );
 }
