@@ -54,11 +54,7 @@ fn cli_audit_verify_ledger_offline_json_anchored_and_tamper_exit_codes() {
         .arg("--json")
         .output()
         .expect("run reformed audit verify-ledger");
-    assert!(
-        unanchored.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&unanchored.stderr)
-    );
+    assert_eq!(unanchored.status.code(), Some(0));
     let v: serde_json::Value = serde_json::from_slice(&unanchored.stdout).unwrap();
     assert_eq!(v["valid"], true);
     assert_eq!(v["authenticity_verified"], false);
@@ -73,7 +69,7 @@ fn cli_audit_verify_ledger_offline_json_anchored_and_tamper_exit_codes() {
         .arg("--json")
         .output()
         .expect("run anchored verify-ledger");
-    assert!(anchored.status.success());
+    assert_eq!(anchored.status.code(), Some(0));
     let v2: serde_json::Value = serde_json::from_slice(&anchored.stdout).unwrap();
     assert_eq!(v2["valid"], true);
     assert_eq!(v2["authenticity_verified"], true);
@@ -90,7 +86,7 @@ fn cli_audit_verify_ledger_offline_json_anchored_and_tamper_exit_codes() {
         .arg("--json")
         .output()
         .expect("run tampered verify-ledger");
-    assert!(!tampered.status.success());
+    assert_eq!(tampered.status.code(), Some(1));
     let v3: serde_json::Value = serde_json::from_slice(&tampered.stdout).unwrap();
     assert_eq!(v3["valid"], false);
     assert_eq!(v3["reason_code"], "entry_hash_mismatch");
@@ -104,18 +100,28 @@ fn cli_audit_verify_ledger_offline_json_anchored_and_tamper_exit_codes() {
         .arg("--json")
         .output()
         .expect("run missing checkpoint");
-    assert!(!missing_cp.status.success());
+    assert_eq!(missing_cp.status.code(), Some(2));
 
     // 5. Direct in-process coverage of human-readable and checkpoint error formatting.
     let dir2 = tempfile::tempdir().unwrap();
     let (lp2, cp2) = build_sample_ledger(dir2.path());
     let (code_u, out_u) = hermes_cli::commands::run_verify_ledger(&lp2, None, false);
     assert_eq!(code_u, 0);
-    assert!(out_u.contains("PASS") && out_u.contains("unanchored"));
+    assert!(out_u.contains("PASS") && out_u.contains("Not supplied (unanchored)"));
 
     let (code_a, out_a) = hermes_cli::commands::run_verify_ledger(&lp2, Some(&cp2), false);
     assert_eq!(code_a, 0);
     assert!(out_a.contains("PASS (anchored)"));
+
+    let wrong_cp_path = dir2.path().join("wrong-cp.json");
+    let mut wrong_cp: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&cp2).unwrap()).unwrap();
+    wrong_cp["last_seq"] = serde_json::json!(99);
+    fs::write(&wrong_cp_path, serde_json::to_string(&wrong_cp).unwrap()).unwrap();
+    let (code_mm, out_mm) =
+        hermes_cli::commands::run_verify_ledger(&lp2, Some(&wrong_cp_path), false);
+    assert_eq!(code_mm, 1);
+    assert!(out_mm.contains("External checkpoint: FAIL (mismatch or unreadable)"));
 
     let (code_miss, out_miss) =
         hermes_cli::commands::run_verify_ledger(&lp2, Some(&dir2.path().join("nope.json")), true);
@@ -127,5 +133,8 @@ fn cli_audit_verify_ledger_offline_json_anchored_and_tamper_exit_codes() {
     let (code_parse, out_parse) =
         hermes_cli::commands::run_verify_ledger(&lp2, Some(&bad_cp), false);
     assert_eq!(code_parse, 2);
-    assert!(out_parse.contains("FAIL") && out_parse.contains("checkpoint_parse_error"));
+    assert!(
+        out_parse.contains("External checkpoint: FAIL (mismatch or unreadable)")
+            && out_parse.contains("checkpoint_parse_error")
+    );
 }

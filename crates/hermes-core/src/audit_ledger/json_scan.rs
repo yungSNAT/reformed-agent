@@ -2,14 +2,20 @@
 
 use std::collections::HashSet;
 
-/// Scans a raw JSON line to reject duplicate object keys before `serde_json` deduplicates them.
-pub(super) fn reject_duplicate_json_keys(input: &str) -> Result<(), String> {
+/// Maximum permitted JSON container nesting depth before failing closed.
+const MAX_JSON_DEPTH: usize = 32;
+
+/// Scans a raw JSON line to reject duplicate object keys and excessive nesting before `serde_json`.
+pub(super) fn reject_duplicate_json_keys(input: &str) -> Result<(), (&'static str, String)> {
     let bytes = input.as_bytes();
     let mut pos = 0;
-    scan_value(bytes, &mut pos)?;
+    scan_value(bytes, &mut pos, 0)?;
     skip_ws(bytes, &mut pos);
     if pos != bytes.len() {
-        return Err("trailing characters after JSON object".into());
+        return Err((
+            "malformed_record",
+            "trailing characters after JSON object".into(),
+        ));
     }
     Ok(())
 }
@@ -20,9 +26,9 @@ fn skip_ws(b: &[u8], pos: &mut usize) {
     }
 }
 
-fn scan_string(b: &[u8], pos: &mut usize) -> Result<String, String> {
+fn scan_string(b: &[u8], pos: &mut usize) -> Result<String, (&'static str, String)> {
     if b.get(*pos) != Some(&b'"') {
-        return Err("expected string".into());
+        return Err(("malformed_record", "expected string".into()));
     }
     let start = *pos;
     *pos += 1;
@@ -31,16 +37,24 @@ fn scan_string(b: &[u8], pos: &mut usize) -> Result<String, String> {
             b'\\' => *pos += 2,
             b'"' => {
                 *pos += 1;
-                let slice = std::str::from_utf8(&b[start..*pos]).map_err(|e| e.to_string())?;
-                return serde_json::from_str(slice).map_err(|e| e.to_string());
+                let slice = std::str::from_utf8(&b[start..*pos])
+                    .map_err(|e| ("malformed_record", e.to_string()))?;
+                return serde_json::from_str(slice)
+                    .map_err(|e| ("malformed_record", e.to_string()));
             }
             _ => *pos += 1,
         }
     }
-    Err("unterminated JSON string".into())
+    Err(("malformed_record", "unterminated JSON string".into()))
 }
 
-fn scan_value(b: &[u8], pos: &mut usize) -> Result<(), String> {
+fn scan_value(b: &[u8], pos: &mut usize, depth: usize) -> Result<(), (&'static str, String)> {
+    if depth > MAX_JSON_DEPTH {
+        return Err((
+            "json_nesting_exceeded",
+            format!("JSON nesting exceeds maximum depth {MAX_JSON_DEPTH}"),
+        ));
+    }
     skip_ws(b, pos);
     match b.get(*pos) {
         Some(b'{') => {
@@ -55,14 +69,14 @@ fn scan_value(b: &[u8], pos: &mut usize) -> Result<(), String> {
                 skip_ws(b, pos);
                 let key = scan_string(b, pos)?;
                 if !seen.insert(key.clone()) {
-                    return Err(format!("duplicate JSON key '{key}'"));
+                    return Err(("duplicate_json_key", format!("duplicate JSON key '{key}'")));
                 }
                 skip_ws(b, pos);
                 if b.get(*pos) != Some(&b':') {
-                    return Err("expected ':' after object key".into());
+                    return Err(("malformed_record", "expected ':' after object key".into()));
                 }
                 *pos += 1;
-                scan_value(b, pos)?;
+                scan_value(b, pos, depth + 1)?;
                 skip_ws(b, pos);
                 match b.get(*pos) {
                     Some(b',') => *pos += 1,
@@ -70,7 +84,7 @@ fn scan_value(b: &[u8], pos: &mut usize) -> Result<(), String> {
                         *pos += 1;
                         return Ok(());
                     }
-                    _ => return Err("expected ',' or '}' in object".into()),
+                    _ => return Err(("malformed_record", "expected ',' or '}' in object".into())),
                 }
             }
         }
@@ -82,7 +96,7 @@ fn scan_value(b: &[u8], pos: &mut usize) -> Result<(), String> {
                 return Ok(());
             }
             loop {
-                scan_value(b, pos)?;
+                scan_value(b, pos, depth + 1)?;
                 skip_ws(b, pos);
                 match b.get(*pos) {
                     Some(b',') => *pos += 1,
@@ -90,7 +104,7 @@ fn scan_value(b: &[u8], pos: &mut usize) -> Result<(), String> {
                         *pos += 1;
                         return Ok(());
                     }
-                    _ => return Err("expected ',' or ']' in array".into()),
+                    _ => return Err(("malformed_record", "expected ',' or ']' in array".into())),
                 }
             }
         }
@@ -104,6 +118,6 @@ fn scan_value(b: &[u8], pos: &mut usize) -> Result<(), String> {
             }
             Ok(())
         }
-        None => Err("unexpected end of JSON".into()),
+        None => Err(("malformed_record", "unexpected end of JSON".into())),
     }
 }

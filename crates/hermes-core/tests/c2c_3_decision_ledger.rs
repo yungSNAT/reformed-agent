@@ -424,3 +424,161 @@ fn canonical_escapes_validation_and_store_edge_paths() {
         );
     }
 }
+
+#[test]
+fn rfc8785_unicode_order_safe_ints_calendar_nesting_and_artifact_guards() {
+    use hermes_core::audit_ledger::{
+        is_valid_utc_timestamp, validate_record_fields, ArtifactRef, MAX_INTEROP_SEQ,
+    };
+
+    // 1. UTF-16 key ordering across supplementary Unicode characters (U+10000 surrogate 0xD800 < U+E000).
+    let uni = serde_json::json!({"\u{E000}": 1, "\u{10000}": 2});
+    assert_eq!(
+        to_canonical_json(&uni).unwrap(),
+        "{\"\u{10000}\":2,\"\u{E000}\":1}"
+    );
+
+    // 2. Non-interoperable integers rejected in canonical encoder and artifact byte_length.
+    assert!(to_canonical_json(&serde_json::json!(MAX_INTEROP_SEQ + 1)).is_err());
+    assert!(to_canonical_json(&serde_json::json!(-(MAX_INTEROP_SEQ as i64) - 1)).is_err());
+
+    // 3. Calendar-invalid UTC timestamps rejected despite matching 24-byte syntax.
+    assert!(!is_valid_utc_timestamp("2026-99-99T99:99:99.999Z"));
+    assert!(!is_valid_utc_timestamp("2026-02-30T00:00:00.000Z"));
+    assert!(is_valid_utc_timestamp("2026-02-28T23:59:59.999Z"));
+
+    let dir = tempfile::tempdir().unwrap();
+    // 4. Escaped duplicate JSON key rejected.
+    let esc_dup = dir.path().join("esc_dup.ndjson");
+    fs::write(&esc_dup, "{\"seq\":1,\"\\u0073eq\":1}\n").unwrap();
+    assert_eq!(
+        verify_ledger_file(&esc_dup, None).reason_code,
+        "duplicate_json_key"
+    );
+
+    // 5. Deeply nested JSON rejected before stack exhaustion.
+    let deep = dir.path().join("deep.ndjson");
+    let nested = format!("{}{}\n", "[".repeat(40), "]".repeat(40));
+    fs::write(&deep, nested).unwrap();
+    assert_eq!(
+        verify_ledger_file(&deep, None).reason_code,
+        "json_nesting_exceeded"
+    );
+
+    // 6. append_decision rejects invalid incoming artifacts without corrupting on-disk ledger.
+    let ledger_path = dir.path().join("guard.ndjson");
+    let ledger = FileDecisionLedger::open(ledger_path.clone(), "ledger:guard").unwrap();
+    let art = ledger.store_artifact("log", b"good-bytes").unwrap();
+    let valid_rec = ledger
+        .append_decision(
+            &sample_decision("req-ok", DecisionOutcome::Denied),
+            vec![art.clone()],
+        )
+        .unwrap();
+    let mut bad_len_rec = valid_rec.clone();
+    bad_len_rec.artifacts = vec![ArtifactRef {
+        kind: "log".into(),
+        sha256: GENESIS_PREV_HASH.into(),
+        byte_length: MAX_INTEROP_SEQ + 1,
+    }];
+    assert!(validate_record_fields(&bad_len_rec).is_err());
+
+    let missing_art = ArtifactRef {
+        kind: "log".into(),
+        sha256: GENESIS_PREV_HASH.into(),
+        byte_length: 4,
+    };
+    assert!(ledger
+        .append_decision(
+            &sample_decision("req-bad", DecisionOutcome::Denied),
+            vec![missing_art]
+        )
+        .is_err());
+    let report = verify_ledger_file(&ledger_path, None);
+    assert!(report.valid && report.record_count == 1);
+
+    // 7. store_artifact rejects corrupted existing artifact rather than silently reusing it.
+    let art_path = dir
+        .path()
+        .join("artifacts")
+        .join("sha256")
+        .join(&art.sha256);
+    fs::write(&art_path, b"corrupted!").unwrap();
+    assert!(ledger.store_artifact("log", b"good-bytes").is_err());
+
+    // 8. Independent FileDecisionLedger handles serialize safely under file lock.
+    let multi_path = dir.path().join("multi-handle.ndjson");
+    let barrier = Arc::new(Barrier::new(3));
+    let mut handles = Vec::new();
+    for t in 0..3 {
+        let p = multi_path.clone();
+        let b = Arc::clone(&barrier);
+        handles.push(thread::spawn(move || {
+            let l = FileDecisionLedger::open(p, "ledger:multi").unwrap();
+            b.wait();
+            for i in 0..3 {
+                l.record(&sample_decision(
+                    &format!("mh-{t}-{i}"),
+                    DecisionOutcome::Denied,
+                ))
+                .unwrap();
+            }
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+    let mr = verify_ledger_file(&multi_path, None);
+    assert!(mr.valid && mr.record_count == 9 && mr.last_seq == 9);
+}
+
+#[test]
+fn json_scanner_malformed_inputs_and_reader_edge_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let cases = [
+        "{} trailing\n",
+        "{1:2}\n",
+        "{\"a\":\"unterminated}\n",
+        "{}\n",
+        "{\"a\" 1}\n",
+        "{\"a\":1 2}\n",
+        "{\"a\":[1,2]}\n",
+        "{\"a\":[1 2]}\n",
+        " \n",
+    ];
+    for (idx, body) in cases.iter().enumerate() {
+        let p = dir.path().join(format!("malformed-{idx}.ndjson"));
+        fs::write(&p, body).unwrap();
+        let rep = verify_ledger_file(&p, None);
+        assert!(!rep.valid, "case {idx} must fail verification");
+    }
+
+    // Oversize record without trailing newline hits Partial/TooLarge branch.
+    let big_no_lf = dir.path().join("big-no-lf.ndjson");
+    fs::write(
+        &big_no_lf,
+        "a".repeat(hermes_core::audit_ledger::MAX_RECORD_BYTES + 16),
+    )
+    .unwrap();
+    assert_eq!(
+        verify_ledger_file(&big_no_lf, None).reason_code,
+        "record_too_large"
+    );
+
+    // Passing a directory as ledger_path fails closed with ledger_read_error.
+    assert_eq!(
+        verify_ledger_file(dir.path(), None).reason_code,
+        "ledger_read_error"
+    );
+
+    #[cfg(unix)]
+    {
+        let sym_dir = dir.path().join("sym-store");
+        fs::create_dir(&sym_dir).unwrap();
+        let target_dir = dir.path().join("real-art");
+        fs::create_dir(&target_dir).unwrap();
+        std::os::unix::fs::symlink(&target_dir, sym_dir.join("artifacts")).unwrap();
+        let l = FileDecisionLedger::open(sym_dir.join("l.ndjson"), "ledger:sym").unwrap();
+        assert!(l.store_artifact("log", b"x").is_err());
+    }
+}

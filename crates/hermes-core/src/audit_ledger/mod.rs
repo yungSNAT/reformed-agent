@@ -89,7 +89,11 @@ pub(crate) fn encode_lower_hex(bytes: &[u8]) -> String {
     out
 }
 
-/// Validates fixed UTC timestamp format `YYYY-MM-DDTHH:MM:SS.sssZ`.
+/// Maximum and minimum IEEE-754 binary64 exact integers per RFC 8785 (`±(2^53 - 1)`).
+pub const MAX_SAFE_INT: i64 = MAX_INTEROP_SEQ as i64;
+pub const MIN_SAFE_INT: i64 = -MAX_SAFE_INT;
+
+/// Validates fixed UTC timestamp format `YYYY-MM-DDTHH:MM:SS.sssZ` and calendar validity.
 pub fn is_valid_utc_timestamp(s: &str) -> bool {
     let b = s.as_bytes();
     if b.len() != 24 {
@@ -104,6 +108,7 @@ pub fn is_valid_utc_timestamp(s: &str) -> bool {
         && b[16] == b':'
         && b[19] == b'.'
         && b[23] == b'Z'
+        && s.parse::<jiff::Timestamp>().is_ok()
 }
 
 /// Formats the current UTC timestamp in canonical `YYYY-MM-DDTHH:MM:SS.sssZ` format.
@@ -158,8 +163,14 @@ fn encode_canonical(value: &serde_json::Value, out: &mut String) -> Result<(), S
         serde_json::Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
         serde_json::Value::Number(n) => {
             if let Some(u) = n.as_u64() {
+                if u > MAX_INTEROP_SEQ {
+                    return Err("integer exceeds RFC 8785 IEEE-754 safe range".into());
+                }
                 out.push_str(&u.to_string());
             } else if let Some(i) = n.as_i64() {
+                if !(MIN_SAFE_INT..=MAX_SAFE_INT).contains(&i) {
+                    return Err("integer exceeds RFC 8785 IEEE-754 safe range".into());
+                }
                 out.push_str(&i.to_string());
             } else {
                 return Err(
@@ -262,6 +273,9 @@ pub fn validate_record_fields(record: &LedgerRecord) -> Result<(), String> {
         validate_audit_token(&art.kind).map_err(|e| format!("invalid artifact kind: {e}"))?;
         if !is_valid_sha256_hex(&art.sha256) {
             return Err("artifact sha256 must be 64 lowercase hex characters".into());
+        }
+        if art.byte_length > MAX_INTEROP_SEQ {
+            return Err("artifact byte_length exceeds RFC 8785 IEEE-754 safe range".into());
         }
     }
     Ok(())

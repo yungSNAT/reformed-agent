@@ -34,12 +34,22 @@ pub fn allocate_next_seq(last_seq: u64) -> Result<u64, String> {
 }
 
 fn write_artifact_io(tmp: &Path, target: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    {
+    let res = (|| {
         let mut f = File::create(tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
+        drop(f);
+        fs::rename(tmp, target)?;
+        #[cfg(unix)]
+        if let Some(dir) = target.parent() {
+            File::open(dir)?.sync_all()?;
+        }
+        Ok(())
+    })();
+    if res.is_err() {
+        let _ = fs::remove_file(tmp);
     }
-    fs::rename(tmp, target)
+    res
 }
 
 fn append_line_io(ledger_path: &Path, line: &[u8]) -> std::io::Result<()> {
@@ -125,19 +135,32 @@ impl FileDecisionLedger {
             .ledger_path
             .parent()
             .ok_or("ledger path has no parent")?;
-        let sha_dir = parent.join("artifacts").join("sha256");
+        let artifacts_dir = parent.join("artifacts");
+        let sha_dir = artifacts_dir.join("sha256");
+        for dir in [&artifacts_dir, &sha_dir] {
+            if let Ok(meta) = fs::symlink_metadata(dir) {
+                if meta.file_type().is_symlink() {
+                    return Err("artifact storage path must not traverse symlinks".into());
+                }
+            }
+        }
         fs::create_dir_all(&sha_dir).map_err(|e| format!("create artifacts dir failed: {e}"))?;
+        let artifact_ref = ArtifactRef {
+            kind: kind.to_string(),
+            sha256: digest.clone(),
+            byte_length: bytes.len() as u64,
+        };
         let target = sha_dir.join(&digest);
-        if !target.exists() {
+        if fs::symlink_metadata(&target).is_ok() {
+            super::verify::verify_artifact(parent, &artifact_ref).map_err(|(code, msg)| {
+                format!("existing artifact failed validation ({code}): {msg}")
+            })?;
+        } else {
             let tmp = sha_dir.join(format!(".tmp-{}-{}", digest, uuid::Uuid::new_v4()));
             write_artifact_io(&tmp, &target, bytes)
                 .map_err(|e| format!("commit artifact failed: {e}"))?;
         }
-        Ok(ArtifactRef {
-            kind: kind.to_string(),
-            sha256: digest,
-            byte_length: bytes.len() as u64,
-        })
+        Ok(artifact_ref)
     }
 
     /// Appends a decision with optional pre-stored artifacts atomically under the
@@ -172,6 +195,11 @@ impl FileDecisionLedger {
             };
             record.entry_hash = compute_entry_hash(&record)?;
             validate_record_fields(&record)?;
+            let export_root = s.ledger_path.parent().unwrap_or_else(|| Path::new("."));
+            for art in &record.artifacts {
+                super::verify::verify_artifact(export_root, art)
+                    .map_err(|(code, msg)| format!("invalid incoming artifact ({code}): {msg}"))?;
+            }
             let mut line = canonical_record_line(&record)?;
             line.push('\n');
             append_line_io(&s.ledger_path, line.as_bytes())
@@ -241,5 +269,20 @@ impl FileDecisionLedger {
 impl AuthorityDecisionSink for FileDecisionLedger {
     fn record(&self, decision: &AuthorityDecision) -> Result<(), String> {
         self.append_decision(decision, Vec::new()).map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_artifact_io_cleans_temp_file_on_rename_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join(".tmp-cleanup");
+        let target_dir = dir.path().join("existing-dir");
+        fs::create_dir(&target_dir).unwrap();
+        assert!(write_artifact_io(&tmp, &target_dir, b"payload").is_err());
+        assert!(!tmp.exists(), "temp file must be removed when rename fails");
     }
 }

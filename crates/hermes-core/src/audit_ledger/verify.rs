@@ -4,8 +4,8 @@
 //! the export root, and an optional independently trusted external checkpoint. Performs
 //! zero network, provider, credential, or agent-loop initialisation.
 
-use std::fs::File;
-use std::io::Read;
+use std::fs::{File, OpenOptions};
+use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -87,6 +87,36 @@ impl VerifyState {
     }
 }
 
+enum LineRead {
+    Eof,
+    Line,
+    Partial,
+    TooLarge,
+}
+
+fn read_bounded_line(
+    reader: &mut BufReader<File>,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<LineRead> {
+    buf.clear();
+    let cap = (max_bytes + 2) as u64;
+    let n = reader.by_ref().take(cap).read_until(b'\n', buf)?;
+    if n == 0 {
+        return Ok(LineRead::Eof);
+    }
+    if buf.ends_with(b"\n") {
+        if buf.len() - 1 > max_bytes {
+            return Ok(LineRead::TooLarge);
+        }
+        Ok(LineRead::Line)
+    } else if buf.len() > max_bytes {
+        Ok(LineRead::TooLarge)
+    } else {
+        Ok(LineRead::Partial)
+    }
+}
+
 /// Independently verifies a canonical NDJSON decision ledger file and its referenced
 /// content-addressed artifacts (`<ledger_dir>/artifacts/sha256/<digest>`), optionally
 /// anchoring authenticity and completeness against an externally trusted checkpoint.
@@ -94,8 +124,8 @@ pub fn verify_ledger_file(
     ledger_path: &Path,
     expected_checkpoint: Option<&LedgerCheckpoint>,
 ) -> VerificationReport {
-    let raw = match std::fs::read(ledger_path) {
-        Ok(bytes) => bytes,
+    let file = match File::open(ledger_path) {
+        Ok(f) => f,
         Err(e) => {
             return VerificationReport::failed_empty(
                 "ledger_read_error",
@@ -103,72 +133,57 @@ pub fn verify_ledger_file(
             );
         }
     };
-    if raw.starts_with(&[0xEF, 0xBB, 0xBF]) {
-        return VerificationReport::failed_empty(
-            "utf8_bom_prohibited",
-            "ledger must be UTF-8 without BOM",
-        );
-    }
-    if raw.contains(&b'\r') {
-        return VerificationReport::failed_empty(
-            "crlf_prohibited",
-            "ledger must use LF line delimiters only",
-        );
-    }
-    let text = match std::str::from_utf8(&raw) {
-        Ok(s) => s,
-        Err(e) => {
-            return VerificationReport::failed_empty(
-                "invalid_utf8",
-                format!("ledger is not valid UTF-8: {e}"),
-            );
-        }
-    };
-    if text.is_empty() {
-        return match expected_checkpoint {
-            Some(cp) => VerificationReport::failed_empty(
-                "checkpoint_mismatch",
-                format!(
-                    "ledger is empty but expected checkpoint requires last_seq={}",
-                    cp.last_seq
-                ),
-            ),
-            None => VerificationReport {
-                valid: true,
-                authenticity_verified: false,
-                ledger_id: None,
-                record_count: 0,
-                last_seq: 0,
-                head_hash: None,
-                artifacts_checked: 0,
-                reason_code: "ok_empty_unanchored".to_string(),
-                message: "Empty ledger verified. Authenticity and completeness against an external checkpoint remain unverified.".to_string(),
-            },
-        };
-    }
-    if !text.ends_with('\n') {
-        return VerificationReport::failed_empty(
-            "partial_final_record",
-            "ledger does not terminate with LF (partial or truncated final record)",
-        );
-    }
-
+    let mut reader = BufReader::new(file);
+    let mut buf = Vec::new();
     let export_root = ledger_path.parent().unwrap_or_else(|| Path::new("."));
     let mut state = VerifyState::new();
+    let mut line_no: usize = 0;
 
-    for (idx, line) in text[..text.len() - 1].split('\n').enumerate() {
-        let line_no = idx + 1;
+    loop {
+        let kind = match read_bounded_line(&mut reader, &mut buf, MAX_RECORD_BYTES) {
+            Ok(k) => k,
+            Err(e) => {
+                return state.fail("ledger_read_error", format!("failed to read ledger: {e}"))
+            }
+        };
+        if matches!(kind, LineRead::Eof) {
+            break;
+        }
+        line_no += 1;
+        if line_no == 1 && buf.starts_with(&[0xEF, 0xBB, 0xBF]) {
+            return VerificationReport::failed_empty(
+                "utf8_bom_prohibited",
+                "ledger must be UTF-8 without BOM",
+            );
+        }
+        if buf.contains(&b'\r') {
+            return state.fail("crlf_prohibited", "ledger must use LF line delimiters only");
+        }
+        match kind {
+            LineRead::TooLarge => {
+                return state.fail(
+                    "record_too_large",
+                    format!("record {line_no} exceeds {MAX_RECORD_BYTES} bytes"),
+                );
+            }
+            LineRead::Partial => {
+                return state.fail(
+                    "partial_final_record",
+                    "ledger does not terminate with LF (partial or truncated final record)",
+                );
+            }
+            LineRead::Line | LineRead::Eof => {}
+        }
+        let line_bytes = &buf[..buf.len() - 1];
+        let line = match std::str::from_utf8(line_bytes) {
+            Ok(s) => s,
+            Err(e) => return state.fail("invalid_utf8", format!("ledger is not valid UTF-8: {e}")),
+        };
         if line.is_empty() {
             return state.fail("blank_line", format!("blank line at record {line_no}"));
         }
-        if line.len() > MAX_RECORD_BYTES {
-            return state.fail(
-                "record_too_large",
-                format!("record {line_no} exceeds {MAX_RECORD_BYTES} bytes"),
-            );
-        }
-        if let Err(err) = reject_duplicate_json_keys(line) {
-            return state.fail("duplicate_json_key", format!("record {line_no}: {err}"));
+        if let Err((code, err)) = reject_duplicate_json_keys(line) {
+            return state.fail(code, format!("record {line_no}: {err}"));
         }
         let record: LedgerRecord = match serde_json::from_str(line) {
             Ok(rec) => rec,
@@ -231,6 +246,29 @@ pub fn verify_ledger_file(
         state.expected_seq += 1;
     }
 
+    if line_no == 0 {
+        return match expected_checkpoint {
+            Some(cp) => VerificationReport::failed_empty(
+                "checkpoint_mismatch",
+                format!(
+                    "ledger is empty but expected checkpoint requires last_seq={}",
+                    cp.last_seq
+                ),
+            ),
+            None => VerificationReport {
+                valid: true,
+                authenticity_verified: false,
+                ledger_id: None,
+                record_count: 0,
+                last_seq: 0,
+                head_hash: None,
+                artifacts_checked: 0,
+                reason_code: "ok_empty_unanchored".to_string(),
+                message: "Empty ledger verified. Authenticity and completeness against an external checkpoint remain unverified.".to_string(),
+            },
+        };
+    }
+
     let last_seq = state.expected_seq - 1;
     if let Some(cp) = expected_checkpoint {
         if cp.schema_version != LEDGER_SCHEMA_VERSION
@@ -270,8 +308,18 @@ pub fn verify_ledger_file(
     }
 }
 
-fn hash_artifact_io(art_path: &Path) -> std::io::Result<(String, u64)> {
-    let mut file = File::open(art_path)?;
+fn open_artifact_nofollow(art_path: &Path) -> std::io::Result<File> {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
+    }
+    opts.open(art_path)
+}
+
+fn hash_artifact_handle(mut file: File) -> std::io::Result<(String, u64)> {
     let mut hasher = Sha256::new();
     let mut total_bytes: u64 = 0;
     let mut buf = [0u8; 8192];
@@ -286,13 +334,50 @@ fn hash_artifact_io(art_path: &Path) -> std::io::Result<(String, u64)> {
     Ok((super::encode_lower_hex(&hasher.finalize()), total_bytes))
 }
 
-fn verify_artifact(export_root: &Path, art: &ArtifactRef) -> Result<(), (&'static str, String)> {
+fn map_open_artifact_error(e: std::io::Error, _sha256: &str) -> (&'static str, String) {
+    #[cfg(unix)]
+    if e.raw_os_error() == Some(libc::ELOOP) {
+        return (
+            "artifact_symlink_prohibited",
+            format!("artifact path {_sha256} must not traverse symlinks"),
+        );
+    }
+    ("artifact_read_error", format!("open artifact failed: {e}"))
+}
+
+fn validate_opened_artifact_meta(
+    _expected_meta: &std::fs::Metadata,
+    fd_meta: &std::fs::Metadata,
+    sha256: &str,
+) -> Result<(), (&'static str, String)> {
+    if !fd_meta.file_type().is_file() {
+        return Err((
+            "artifact_not_regular_file",
+            format!("artifact {sha256} is not a regular file"),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if fd_meta.dev() != _expected_meta.dev() || fd_meta.ino() != _expected_meta.ino() {
+            return Err((
+                "artifact_identity_changed",
+                format!("artifact {sha256} changed between check and open"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn verify_artifact(
+    export_root: &Path,
+    art: &ArtifactRef,
+) -> Result<(), (&'static str, String)> {
     let artifacts_dir = export_root.join("artifacts");
     let sha_dir = artifacts_dir.join("sha256");
     let art_path = sha_dir.join(&art.sha256);
 
-    let mut leaf_meta = None;
-    for ancestor in [&artifacts_dir, &sha_dir, &art_path] {
+    for ancestor in [&artifacts_dir, &sha_dir] {
         let meta = std::fs::symlink_metadata(ancestor).map_err(|e| {
             (
                 "artifact_missing",
@@ -305,15 +390,32 @@ fn verify_artifact(export_root: &Path, art: &ArtifactRef) -> Result<(), (&'stati
                 format!("artifact path {} must not traverse symlinks", art.sha256),
             ));
         }
-        leaf_meta = Some(meta);
     }
-    if !leaf_meta.is_some_and(|m| m.file_type().is_file()) {
+    let expected_meta = std::fs::symlink_metadata(&art_path).map_err(|e| {
+        (
+            "artifact_missing",
+            format!("artifact {} unavailable: {e}", art.sha256),
+        )
+    })?;
+    if expected_meta.file_type().is_symlink() {
+        return Err((
+            "artifact_symlink_prohibited",
+            format!("artifact path {} must not traverse symlinks", art.sha256),
+        ));
+    }
+    if !expected_meta.file_type().is_file() {
         return Err((
             "artifact_not_regular_file",
             format!("artifact {} is not a regular file", art.sha256),
         ));
     }
-    let (actual_digest, total_bytes) = hash_artifact_io(&art_path)
+    let file =
+        open_artifact_nofollow(&art_path).map_err(|e| map_open_artifact_error(e, &art.sha256))?;
+    let fd_meta = file
+        .metadata()
+        .map_err(|e| ("artifact_read_error", format!("artifact fstat failed: {e}")))?;
+    validate_opened_artifact_meta(&expected_meta, &fd_meta, &art.sha256)?;
+    let (actual_digest, total_bytes) = hash_artifact_handle(file)
         .map_err(|e| ("artifact_read_error", format!("read artifact failed: {e}")))?;
     if total_bytes != art.byte_length {
         return Err((
@@ -331,4 +433,43 @@ fn verify_artifact(export_root: &Path, art: &ArtifactRef) -> Result<(), (&'stati
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_error_and_opened_meta_validation_cover_fail_closed_branches() {
+        let dir = tempfile::tempdir().unwrap();
+        let f1 = dir.path().join("a");
+        let f2 = dir.path().join("b");
+        std::fs::write(&f1, b"a").unwrap();
+        std::fs::write(&f2, b"b").unwrap();
+        let m1 = std::fs::metadata(&f1).unwrap();
+        let m2 = std::fs::metadata(&f2).unwrap();
+        let mdir = std::fs::metadata(dir.path()).unwrap();
+
+        let (code, _) = map_open_artifact_error(std::io::Error::other("io"), "abc");
+        assert_eq!(code, "artifact_read_error");
+        #[cfg(unix)]
+        {
+            let (code, _) =
+                map_open_artifact_error(std::io::Error::from_raw_os_error(libc::ELOOP), "abc");
+            assert_eq!(code, "artifact_symlink_prohibited");
+            assert_eq!(
+                validate_opened_artifact_meta(&m1, &m2, "abc")
+                    .unwrap_err()
+                    .0,
+                "artifact_identity_changed"
+            );
+        }
+        assert_eq!(
+            validate_opened_artifact_meta(&m1, &mdir, "abc")
+                .unwrap_err()
+                .0,
+            "artifact_not_regular_file"
+        );
+        let _ = m2;
+    }
 }

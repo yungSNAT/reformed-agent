@@ -19,7 +19,7 @@ fn checkpoint_error(reason_code: &str, message: String, json_output: bool) -> (i
         reason_code: reason_code.to_string(),
         message,
     };
-    (2, format_report(&report, json_output))
+    (2, format_report(&report, json_output, true))
 }
 
 /// Runs offline ledger verification and returns `(exit_code, formatted_stdout)`.
@@ -28,6 +28,7 @@ pub fn run_verify_ledger(
     expected_checkpoint_path: Option<&Path>,
     json_output: bool,
 ) -> (i32, String) {
+    let checkpoint_supplied = expected_checkpoint_path.is_some();
     let checkpoint = match expected_checkpoint_path {
         Some(cp_path) => match std::fs::read_to_string(cp_path) {
             Ok(raw) => match serde_json::from_str::<LedgerCheckpoint>(&raw) {
@@ -53,16 +54,25 @@ pub fn run_verify_ledger(
 
     let report = verify_ledger_file(ledger_path, checkpoint.as_ref());
     let exit_code = if report.valid { 0 } else { 1 };
-    (exit_code, format_report(&report, json_output))
+    (
+        exit_code,
+        format_report(&report, json_output, checkpoint_supplied),
+    )
 }
 
-fn format_report(report: &VerificationReport, json_output: bool) -> String {
+fn format_report(
+    report: &VerificationReport,
+    json_output: bool,
+    checkpoint_supplied: bool,
+) -> String {
     if json_output {
         return serde_json::to_string(report).unwrap_or_default();
     }
     let status = if report.valid { "PASS" } else { "FAIL" };
     let auth_line = if report.authenticity_verified {
         "External checkpoint: PASS (anchored)"
+    } else if checkpoint_supplied {
+        "External checkpoint: FAIL (mismatch or unreadable)"
     } else {
         "External checkpoint: Not supplied (unanchored)"
     };
