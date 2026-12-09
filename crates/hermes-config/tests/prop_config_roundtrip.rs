@@ -167,6 +167,7 @@ fn gateway_config(
         sessions: SessionsMaintenanceConfig::default(),
         streaming,
         display: Default::default(),
+        harness: Default::default(),
         terminal: TerminalConfig::default(),
         web: Default::default(),
         vertex: Default::default(),
