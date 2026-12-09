@@ -31,6 +31,7 @@ pub enum GrantError {
     SessionWidening(String),
     ExpiryWidening { requested_ms: u64, parent_ms: u64 },
     DelegationDepthExhausted,
+    DelegationDepthWidening { requested: u8, max_allowed: u8 },
     Expired,
     Revoked { grant_gen: u64, active_gen: u64 },
     UnauthorizedScope(GrantScope),
@@ -56,13 +57,20 @@ impl fmt::Display for GrantError {
                 "child expiry {requested_ms}ms exceeds parent expiry {parent_ms}ms"
             ),
             Self::DelegationDepthExhausted => write!(f, "parent grant delegation depth exhausted"),
+            Self::DelegationDepthWidening {
+                requested,
+                max_allowed,
+            } => write!(
+                f,
+                "requested delegation depth {requested} exceeds parent allowance {max_allowed}"
+            ),
             Self::Expired => write!(f, "authorization grant has expired"),
             Self::Revoked {
                 grant_gen,
                 active_gen,
             } => write!(
                 f,
-                "authorization grant generation {grant_gen} revoked (active >= {active_gen})"
+                "authorization grant generation {grant_gen} does not match active {active_gen}"
             ),
             Self::UnauthorizedScope(s) => write!(f, "grant lacks required scope {s:?}"),
             Self::UnauthorizedSession(s) => write!(f, "grant is not authorized for session '{s}'"),
@@ -83,20 +91,65 @@ pub struct DelegateRequest {
 }
 
 /// Scoped, time-bounded, revocable authorization grant.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Authority-bearing fields are private and `Deserialize` is intentionally omitted
+/// so grants can only be constructed through checked root issuance or narrowing
+/// [`AuthGrant::delegate`] calls within a trusted process boundary.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AuthGrant {
-    pub grant_id: String,
-    pub parent_grant_id: Option<String>,
-    pub scopes: BTreeSet<GrantScope>,
+    grant_id: String,
+    parent_grant_id: Option<String>,
+    scopes: BTreeSet<GrantScope>,
     /// `None` means unrestricted by session; `Some(set)` confines access strictly to `set`.
-    pub allowed_sessions: Option<BTreeSet<String>>,
-    pub revocation_generation: u64,
-    pub max_delegation_depth: u8,
-    /// Monotonic clock deadline in milliseconds (deterministic seam for testing).
-    pub expires_at_ms: u64,
+    allowed_sessions: Option<BTreeSet<String>>,
+    revocation_generation: u64,
+    max_delegation_depth: u8,
+    /// Process-local monotonic clock deadline in milliseconds (deterministic seam for testing).
+    expires_at_ms: u64,
 }
 
 impl AuthGrant {
+    /// Returns the grant identifier.
+    #[must_use]
+    pub fn grant_id(&self) -> &str {
+        &self.grant_id
+    }
+
+    /// Returns the parent grant identifier, if delegated.
+    #[must_use]
+    pub fn parent_grant_id(&self) -> Option<&str> {
+        self.parent_grant_id.as_deref()
+    }
+
+    /// Returns the authorized scopes.
+    #[must_use]
+    pub fn scopes(&self) -> &BTreeSet<GrantScope> {
+        &self.scopes
+    }
+
+    /// Returns the allowed session set, or `None` if unrestricted by session.
+    #[must_use]
+    pub fn allowed_sessions(&self) -> Option<&BTreeSet<String>> {
+        self.allowed_sessions.as_ref()
+    }
+
+    /// Returns the revocation generation bound to this grant.
+    #[must_use]
+    pub fn revocation_generation(&self) -> u64 {
+        self.revocation_generation
+    }
+
+    /// Returns the remaining delegation depth.
+    #[must_use]
+    pub fn max_delegation_depth(&self) -> u8 {
+        self.max_delegation_depth
+    }
+
+    /// Returns the process-local monotonic expiration deadline in milliseconds.
+    #[must_use]
+    pub fn expires_at_ms(&self) -> u64 {
+        self.expires_at_ms
+    }
     /// Creates a root authorization grant. Rejects empty scopes or already-expired deadlines.
     pub fn new_root(
         grant_id: impl Into<String>,
@@ -125,8 +178,9 @@ impl AuthGrant {
     }
 
     /// Checks whether this grant is currently valid against `now_ms` and `active_revocation_gen`.
+    /// Requires exact epoch equality so both stale and future generations fail closed.
     pub fn check_live(&self, now_ms: u64, active_revocation_gen: u64) -> Result<(), GrantError> {
-        if self.revocation_generation < active_revocation_gen {
+        if self.revocation_generation != active_revocation_gen {
             return Err(GrantError::Revoked {
                 grant_gen: self.revocation_generation,
                 active_gen: active_revocation_gen,
@@ -201,280 +255,25 @@ impl AuthGrant {
                 }
             }
         }
-        let child_depth = req.max_delegation_depth.min(self.max_delegation_depth - 1);
+        let max_allowed = self.max_delegation_depth - 1;
+        if req.max_delegation_depth > max_allowed {
+            return Err(GrantError::DelegationDepthWidening {
+                requested: req.max_delegation_depth,
+                max_allowed,
+            });
+        }
         Ok(Self {
             grant_id: req.grant_id,
             parent_grant_id: Some(self.grant_id.clone()),
             scopes: req.scopes,
             allowed_sessions: req.allowed_sessions,
             revocation_generation: self.revocation_generation,
-            max_delegation_depth: child_depth,
+            max_delegation_depth: req.max_delegation_depth,
             expires_at_ms: req.expires_at_ms,
         })
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn scope_set(items: &[GrantScope]) -> BTreeSet<GrantScope> {
-        items.iter().copied().collect()
-    }
-
-    fn str_set(items: &[&str]) -> BTreeSet<String> {
-        items.iter().map(|s| (*s).to_owned()).collect()
-    }
-
-    #[test]
-    fn root_creation_authorization_expiry_and_revocation_boundaries() {
-        assert_eq!(
-            AuthGrant::new_root("g0", BTreeSet::new(), None, 1, 1, 1000, 100),
-            Err(GrantError::EmptyScopes)
-        );
-        assert_eq!(
-            AuthGrant::new_root(
-                "g0",
-                scope_set(&[GrantScope::SessionRead]),
-                None,
-                1,
-                1,
-                100,
-                100
-            ),
-            Err(GrantError::Expired)
-        );
-
-        let root = AuthGrant::new_root(
-            "root-1",
-            scope_set(&[GrantScope::SessionRead, GrantScope::SessionWrite]),
-            Some(str_set(&["s1", "s2"])),
-            2,
-            2,
-            1000,
-            100,
-        )
-        .expect("root");
-
-        assert!(root
-            .authorize(GrantScope::SessionRead, Some("s1"), 999, 2)
-            .is_ok());
-        assert_eq!(
-            root.authorize(GrantScope::SessionRead, Some("s1"), 1000, 2),
-            Err(GrantError::Expired)
-        );
-        assert_eq!(
-            root.authorize(GrantScope::SessionRead, Some("s1"), 500, 3),
-            Err(GrantError::Revoked {
-                grant_gen: 2,
-                active_gen: 3,
-            })
-        );
-        assert_eq!(
-            root.authorize(GrantScope::GatewayAdmin, Some("s1"), 500, 2),
-            Err(GrantError::UnauthorizedScope(GrantScope::GatewayAdmin))
-        );
-        assert_eq!(
-            root.authorize(GrantScope::SessionRead, Some("s3"), 500, 2),
-            Err(GrantError::UnauthorizedSession("s3".into()))
-        );
-        assert_eq!(
-            root.authorize(GrantScope::SessionRead, None, 500, 2),
-            Err(GrantError::UnauthorizedSession("<unspecified>".into()))
-        );
-
-        // Unrestricted-session root allows any session and delegates narrowed sessions.
-        let any_sess = AuthGrant::new_root(
-            "any-1",
-            scope_set(&[GrantScope::PolicyRead]),
-            None,
-            1,
-            1,
-            1000,
-            100,
-        )
-        .expect("any");
-        assert!(any_sess
-            .authorize(GrantScope::PolicyRead, None, 200, 1)
-            .is_ok());
-        assert!(any_sess
-            .delegate(
-                DelegateRequest {
-                    grant_id: "any-child".into(),
-                    scopes: scope_set(&[GrantScope::PolicyRead]),
-                    allowed_sessions: Some(str_set(&["s1"])),
-                    max_delegation_depth: 0,
-                    expires_at_ms: 500,
-                },
-                200,
-                1,
-            )
-            .is_ok());
-    }
-
-    #[test]
-    fn delegation_enforces_strict_narrowing_and_rejects_widening() {
-        let root = AuthGrant::new_root(
-            "root-1",
-            scope_set(&[GrantScope::SessionRead, GrantScope::SessionWrite]),
-            Some(str_set(&["s1", "s2"])),
-            1,
-            1,
-            1000,
-            100,
-        )
-        .expect("root");
-
-        // Widening scope rejected.
-        assert_eq!(
-            root.delegate(
-                DelegateRequest {
-                    grant_id: "c1".into(),
-                    scopes: scope_set(&[GrantScope::SessionRead, GrantScope::GatewayAdmin]),
-                    allowed_sessions: Some(str_set(&["s1"])),
-                    max_delegation_depth: 0,
-                    expires_at_ms: 900,
-                },
-                200,
-                1,
-            ),
-            Err(GrantError::ScopeWidening(GrantScope::GatewayAdmin))
-        );
-
-        // Widening expiry rejected.
-        assert_eq!(
-            root.delegate(
-                DelegateRequest {
-                    grant_id: "c2".into(),
-                    scopes: scope_set(&[GrantScope::SessionRead]),
-                    allowed_sessions: Some(str_set(&["s1"])),
-                    max_delegation_depth: 0,
-                    expires_at_ms: 1001,
-                },
-                200,
-                1,
-            ),
-            Err(GrantError::ExpiryWidening {
-                requested_ms: 1001,
-                parent_ms: 1000,
-            })
-        );
-
-        // Already-expired child deadline rejected.
-        assert_eq!(
-            root.delegate(
-                DelegateRequest {
-                    grant_id: "c3".into(),
-                    scopes: scope_set(&[GrantScope::SessionRead]),
-                    allowed_sessions: Some(str_set(&["s1"])),
-                    max_delegation_depth: 0,
-                    expires_at_ms: 200,
-                },
-                200,
-                1,
-            ),
-            Err(GrantError::Expired)
-        );
-
-        // Widening sessions (None or extra session) and empty scopes rejected.
-        assert_eq!(
-            root.delegate(
-                DelegateRequest {
-                    grant_id: "c4".into(),
-                    scopes: BTreeSet::new(),
-                    allowed_sessions: Some(str_set(&["s1"])),
-                    max_delegation_depth: 0,
-                    expires_at_ms: 500,
-                },
-                200,
-                1,
-            ),
-            Err(GrantError::EmptyScopes)
-        );
-        assert_eq!(
-            root.delegate(
-                DelegateRequest {
-                    grant_id: "c5".into(),
-                    scopes: scope_set(&[GrantScope::SessionRead]),
-                    allowed_sessions: None,
-                    max_delegation_depth: 0,
-                    expires_at_ms: 500,
-                },
-                200,
-                1,
-            ),
-            Err(GrantError::SessionWidening("*".into()))
-        );
-        assert_eq!(
-            root.delegate(
-                DelegateRequest {
-                    grant_id: "c6".into(),
-                    scopes: scope_set(&[GrantScope::SessionRead]),
-                    allowed_sessions: Some(str_set(&["s1", "s3"])),
-                    max_delegation_depth: 0,
-                    expires_at_ms: 500,
-                },
-                200,
-                1,
-            ),
-            Err(GrantError::SessionWidening("s3".into()))
-        );
-
-        // Valid narrowed child succeeds, inherits revocation_generation, and hits depth 0.
-        let child = root
-            .delegate(
-                DelegateRequest {
-                    grant_id: "child-1".into(),
-                    scopes: scope_set(&[GrantScope::SessionRead]),
-                    allowed_sessions: Some(str_set(&["s1"])),
-                    max_delegation_depth: 5,
-                    expires_at_ms: 800,
-                },
-                200,
-                1,
-            )
-            .expect("child");
-        assert_eq!(child.parent_grant_id.as_deref(), Some("root-1"));
-        assert_eq!(child.max_delegation_depth, 0);
-        assert!(child
-            .authorize(GrantScope::SessionRead, Some("s1"), 799, 1)
-            .is_ok());
-
-        // Further delegation from depth-0 child fails closed.
-        assert_eq!(
-            child.delegate(
-                DelegateRequest {
-                    grant_id: "grandchild".into(),
-                    scopes: scope_set(&[GrantScope::SessionRead]),
-                    allowed_sessions: Some(str_set(&["s1"])),
-                    max_delegation_depth: 0,
-                    expires_at_ms: 700,
-                },
-                200,
-                1,
-            ),
-            Err(GrantError::DelegationDepthExhausted)
-        );
-
-        // Display coverage for every GrantError variant.
-        for e in [
-            GrantError::EmptyScopes,
-            GrantError::ScopeWidening(GrantScope::PolicyRead),
-            GrantError::SessionWidening("s".into()),
-            GrantError::ExpiryWidening {
-                requested_ms: 2,
-                parent_ms: 1,
-            },
-            GrantError::DelegationDepthExhausted,
-            GrantError::Expired,
-            GrantError::Revoked {
-                grant_gen: 1,
-                active_gen: 2,
-            },
-            GrantError::UnauthorizedScope(GrantScope::ToolApprove),
-            GrantError::UnauthorizedSession("s".into()),
-        ] {
-            assert!(!e.to_string().is_empty());
-        }
-    }
-}
+#[path = "grants_tests.rs"]
+mod tests;
