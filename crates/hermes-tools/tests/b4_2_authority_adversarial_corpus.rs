@@ -16,9 +16,11 @@ use hermes_core::authority::{
 use hermes_tools::approval::{
     check_all_command_guards_with_authority, clear_session, CommandGuardContext,
 };
+#[cfg(windows)]
+use hermes_tools::credential_guard::CredentialGuard;
 use hermes_tools::credential_guard::{
     is_protected_file, is_write_denied, is_write_denied_with_roots,
-    is_write_denied_with_roots_and_safe_root, local_write_path, CredentialGuard, ProtectedPaths,
+    is_write_denied_with_roots_and_safe_root, local_write_path, ProtectedPaths,
 };
 
 struct CapturingSink {
