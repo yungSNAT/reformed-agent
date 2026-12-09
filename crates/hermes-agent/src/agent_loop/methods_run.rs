@@ -241,6 +241,8 @@ impl AgentLoop {
         );
 
         let mut total_turns: u32 = 0;
+        let run_meter_start = Instant::now();
+        let mut turn_meter = crate::resource_meter::TurnResourceMeter::new();
         let mut _total_api_time_ms: u64 = 0;
         let mut _total_tool_time_ms: u64 = 0;
         let mut accumulated_usage: Option<UsageStats> = None;
@@ -616,6 +618,11 @@ impl AgentLoop {
 
             // Accumulate usage (merged across semantic-retried sub-calls)
             if let Some(ref usage) = turn_usage_acc {
+                turn_meter.record_tokens(
+                    usage.prompt_tokens,
+                    usage.completion_tokens,
+                    usage.cache_read_tokens,
+                );
                 accumulated_usage = Some(merge_usage(accumulated_usage, usage));
             }
 
@@ -921,6 +928,8 @@ impl AgentLoop {
                         "session_cost_usd": session_cost_usd,
                     }),
                 );
+                turn_meter.set_elapsed(run_meter_start.elapsed());
+                self.finalize_turn_meter(turn_meter);
                 return Ok(AgentResult {
                     messages: self.messages_for_persisted_result(
                         &ctx,
@@ -948,6 +957,9 @@ impl AgentLoop {
             ) else {
                 continue;
             };
+            for _ in &tool_calls {
+                turn_meter.record_tool_call();
+            }
             let invalid_tool_calls: Vec<String> = tool_calls
                 .iter()
                 .filter(|tc| !advertised_tool_names.contains(tc.function.name.as_str()))

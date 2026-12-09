@@ -27,9 +27,28 @@ fn harness_presentation_profile_resolves_conservatively_and_trims_nothing_by_def
     );
     assert_eq!(
         HarnessPresentationProfile::Auto
-            .resolve_prompt_profile("ollama/qwen2.5-coder:7b", PromptProfile::Standard),
-        PromptProfile::Standard
+            .resolve_prompt_profile("openai/gpt-6", PromptProfile::Standard),
+        PromptProfile::Minimal
     );
+    // Conservative Auto negative tests: prefix collisions and local/unrecognised providers stay Full/explicit.
+    for non_frontier in [
+        "",
+        "gpt-50",
+        "gpt-5-custom",
+        "ollama/gpt-5-custom",
+        "ollama/gpt-5",
+        "ollama/qwen2.5-coder:7b",
+        "local/claude-opus-4",
+        "custom/gemini-3",
+        "lmstudio/o3",
+    ] {
+        assert_eq!(
+            HarnessPresentationProfile::Auto
+                .resolve_prompt_profile(non_frontier, PromptProfile::Standard),
+            PromptProfile::Standard,
+            "non-frontier or unrecognised provider must not select Thin: {non_frontier}"
+        );
+    }
 
     for p in [
         HarnessPresentationProfile::Full,
@@ -55,6 +74,15 @@ fn yaml_roundtrip_for_harness_profile_and_turn_resource_meter() {
     assert_eq!(cfg.harness.profile, HarnessPresentationProfile::Thin);
     assert!(!cfg.harness.is_default());
     assert!(cfg.display.turn_resource_meter);
+
+    // Serialize and deserialize back to verify true round-trip fidelity.
+    let serialized = serde_yaml::to_string(&cfg).unwrap();
+    let roundtripped: GatewayConfig = serde_yaml::from_str(&serialized).unwrap();
+    assert_eq!(roundtripped.harness, cfg.harness);
+    assert_eq!(
+        roundtripped.display.turn_resource_meter,
+        cfg.display.turn_resource_meter
+    );
 
     let display: DisplayConfig = serde_yaml::from_str("turn_resource_meter: false\n").unwrap();
     assert!(!display.turn_resource_meter);

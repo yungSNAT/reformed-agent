@@ -246,6 +246,31 @@ impl AgentLoop {
             route_learning,
             session_spent_usd: std::sync::atomic::AtomicU64::new(0),
             session_budget_root: None,
+            last_turn_meter: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// Returns the most recent per-turn resource meter snapshot (C2C-1).
+    pub fn last_turn_meter(&self) -> Option<crate::resource_meter::TurnResourceMeter> {
+        self.last_turn_meter
+            .lock()
+            .ok()
+            .and_then(|guard| *guard)
+    }
+
+    /// Formats the most recent per-turn resource meter when `display.turn_resource_meter` is enabled.
+    pub fn format_last_turn_meter(&self) -> Option<String> {
+        self.last_turn_meter()
+            .and_then(|m| m.format_if_enabled(self.config.turn_resource_meter))
+    }
+
+    /// Records the finished turn's resource meter and emits it via status callback when enabled.
+    pub(super) fn finalize_turn_meter(&self, meter: crate::resource_meter::TurnResourceMeter) {
+        if let Ok(mut guard) = self.last_turn_meter.lock() {
+            *guard = Some(meter);
+        }
+        if let Some(summary) = meter.format_if_enabled(self.config.turn_resource_meter) {
+            self.emit_status("meter", &summary);
         }
     }
 
@@ -277,6 +302,7 @@ impl AgentLoop {
             route_learning,
             session_spent_usd: std::sync::atomic::AtomicU64::new(0),
             session_budget_root: None,
+            last_turn_meter: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -540,6 +566,7 @@ impl AgentLoop {
                 self.session_spent_usd.load(Ordering::Relaxed),
             ),
             session_budget_root: self.session_budget_root.clone(),
+            last_turn_meter: Arc::new(Mutex::new(None)),
         }
     }
 }

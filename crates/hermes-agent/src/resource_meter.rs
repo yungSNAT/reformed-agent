@@ -7,6 +7,12 @@
 use std::time::Duration;
 
 /// Deterministic per-turn resource usage snapshot.
+///
+/// Accounting contract (matching `UsageStats`):
+/// - `input_tokens` is total prompt tokens (including any cache-read tokens).
+/// - `cached_tokens` is the cached subset of `input_tokens` (`cache_read_tokens`).
+/// - `output_tokens` is completion tokens.
+/// - [`Self::total_tokens`] returns `input_tokens + output_tokens` without double-counting `cached_tokens`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TurnResourceMeter {
     pub input_tokens: u64,
@@ -28,11 +34,11 @@ impl TurnResourceMeter {
         }
     }
 
-    /// Accumulates token counts from a provider response.
+    /// Accumulates token counts from a provider response (`cached` is clamped to `input`).
     pub fn record_tokens(&mut self, input: u64, output: u64, cached: u64) {
         self.input_tokens = self.input_tokens.saturating_add(input);
         self.output_tokens = self.output_tokens.saturating_add(output);
-        self.cached_tokens = self.cached_tokens.saturating_add(cached);
+        self.cached_tokens = self.cached_tokens.saturating_add(cached.min(input));
     }
 
     /// Records a completed tool invocation.
@@ -45,7 +51,7 @@ impl TurnResourceMeter {
         self.elapsed_ms = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
     }
 
-    /// Total non-cached + output tokens processed on this turn.
+    /// Total prompt + completion tokens processed on this turn (`cached_tokens` is already a subset of `input_tokens`).
     pub const fn total_tokens(&self) -> u64 {
         self.input_tokens.saturating_add(self.output_tokens)
     }

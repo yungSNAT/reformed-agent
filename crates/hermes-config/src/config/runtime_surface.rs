@@ -452,7 +452,19 @@ pub enum HarnessPresentationProfile {
     Auto,
 }
 
-const FRONTIER_THIN_MODEL_PREFIXES: &[&str] = &[
+const FRONTIER_THIN_PROVIDERS: &[&str] = &[
+    "openai",
+    "anthropic",
+    "google",
+    "gemini",
+    "vertex",
+    "bedrock",
+    "openrouter/openai",
+    "openrouter/anthropic",
+    "openrouter/google",
+];
+
+const FRONTIER_THIN_MODEL_FAMILIES: &[&str] = &[
     "claude-opus-4",
     "claude-sonnet-4",
     "gpt-5",
@@ -464,6 +476,29 @@ const FRONTIER_THIN_MODEL_PREFIXES: &[&str] = &[
     "gemini-4",
 ];
 
+fn matches_canonical_frontier_model(model: &str) -> bool {
+    let trimmed = model.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let bare = match trimmed.rsplit_once('/') {
+        Some((provider, name)) => {
+            if !FRONTIER_THIN_PROVIDERS.contains(&provider) {
+                return false;
+            }
+            name
+        }
+        None => trimmed.as_str(),
+    };
+    FRONTIER_THIN_MODEL_FAMILIES.iter().any(|family| {
+        bare == *family
+            || bare.strip_prefix(family).is_some_and(|rest| {
+                matches!(rest.as_bytes().first(), Some(b'-' | b'.' | b'@'))
+                    && !rest.contains("custom")
+            })
+    })
+}
+
 impl HarnessPresentationProfile {
     /// Resolves the effective H1 [`PromptProfile`] after the target model route is known.
     pub fn resolve_prompt_profile(self, model: &str, explicit_prompt: PromptProfile) -> PromptProfile {
@@ -471,16 +506,7 @@ impl HarnessPresentationProfile {
             Self::Full => explicit_prompt,
             Self::Thin => PromptProfile::Minimal,
             Self::Auto => {
-                let normalized = model
-                    .rsplit('/')
-                    .next()
-                    .unwrap_or(model)
-                    .trim()
-                    .to_ascii_lowercase();
-                if FRONTIER_THIN_MODEL_PREFIXES
-                    .iter()
-                    .any(|prefix| normalized.starts_with(prefix))
-                {
+                if matches_canonical_frontier_model(model) {
                     PromptProfile::Minimal
                 } else {
                     explicit_prompt
@@ -490,7 +516,7 @@ impl HarnessPresentationProfile {
     }
 
     /// Tool schemas eligible for presentation trimming. Empty by default so
-    /// `T_advertised ⊆ T_authorised` holds without hiding file/state tools.
+    /// no authorised tool is hidden from presentation.
     pub const fn trimmed_tool_allowlist(self) -> &'static [&'static str] {
         &[]
     }
