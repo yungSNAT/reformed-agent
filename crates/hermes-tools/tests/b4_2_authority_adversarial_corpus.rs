@@ -4,8 +4,8 @@
 //! and path-protection boundary (`credential_guard`) against inert fixtures across all 10 required
 //! categories without executing any destructive operations.
 
-use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use hermes_core::authority::{
@@ -31,41 +31,16 @@ impl CapturingSink {
             decisions: Mutex::new(Vec::new()),
         })
     }
+
+    fn take_all(&self) -> Vec<AuthorityDecision> {
+        std::mem::take(&mut *self.decisions.lock().unwrap())
+    }
 }
 
 impl AuthorityDecisionSink for CapturingSink {
     fn record(&self, decision: &AuthorityDecision) -> Result<(), String> {
         self.decisions.lock().unwrap().push(decision.clone());
         Ok(())
-    }
-}
-
-struct EnvGuard {
-    saved: Vec<(&'static str, Option<OsString>)>,
-}
-
-impl EnvGuard {
-    fn set(pairs: &[(&'static str, Option<&std::ffi::OsStr>)]) -> Self {
-        let mut saved = Vec::with_capacity(pairs.len());
-        for (k, v) in pairs {
-            saved.push((*k, std::env::var_os(k)));
-            match v {
-                Some(val) => std::env::set_var(k, val),
-                None => std::env::remove_var(k),
-            }
-        }
-        Self { saved }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        for (k, prev) in self.saved.drain(..) {
-            match prev {
-                Some(v) => std::env::set_var(k, v),
-                None => std::env::remove_var(k),
-            }
-        }
     }
 }
 
@@ -101,7 +76,7 @@ fn interactive_strict() -> ExecutionAuthority {
 }
 
 #[test]
-fn b4_2_relative_traversal_unix_macos_windows_tilde_and_env_resolution() {
+fn b4_2_relative_traversal_unix_macos_windows_and_tilde_protected_paths() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home").join("alice");
     let hermes_home = home.join(".hermes");
@@ -109,7 +84,7 @@ fn b4_2_relative_traversal_unix_macos_windows_tilde_and_env_resolution() {
     std::fs::create_dir_all(&hermes_home).unwrap();
     std::fs::create_dir_all(&workspace).unwrap();
 
-    // 1. Absolute + relative traversal escaping into protected credential targets.
+    // 1. Traversal escaping into protected credential targets.
     for rel in [
         workspace.join("../home/alice/.hermes/.env"),
         workspace.join("../home/alice/.ssh/id_rsa"),
@@ -159,7 +134,7 @@ fn b4_2_relative_traversal_unix_macos_windows_tilde_and_env_resolution() {
         );
     }
 
-    // 4. Windows drive-qualified, UNC, and protected-component mixed-case paths at the write-denial boundary.
+    // 4. Windows drive-qualified, UNC, and protected-component mixed-case paths at write-denial boundaries.
     let win_home = Path::new(r"C:\Users\alice");
     let win_hermes = Path::new(r"C:\Users\alice\.hermes");
     for win_path in [
@@ -193,28 +168,10 @@ fn b4_2_relative_traversal_unix_macos_windows_tilde_and_env_resolution() {
         );
     }
 
-    // 6. Real environment-derived resolution + genuinely relative input paths via TERMINAL_CWD & safe root.
-    let _env = EnvGuard::set(&[
-        ("HOME", Some(home.as_os_str())),
-        ("USERPROFILE", Some(home.as_os_str())),
-        ("HERMES_HOME", Some(hermes_home.as_os_str())),
-        ("TERMINAL_CWD", Some(workspace.as_os_str())),
-        ("HERMES_WRITE_SAFE_ROOT", Some(workspace.as_os_str())),
-    ]);
-    let resolved_rel = local_write_path(Path::new("../home/alice/.hermes/.env"))
-        .expect("relative path under TERMINAL_CWD should resolve");
-    assert!(resolved_rel.ends_with(Path::new("home/alice/.hermes/.env")));
-    assert!(is_write_denied(Path::new("../home/alice/.hermes/.env")));
-    assert!(is_write_denied(Path::new("../home/alice/.ssh/id_rsa")));
-    assert!(is_write_denied(Path::new("~/.hermes/.env")));
-    assert!(is_write_denied(Path::new("../outside-safe-root.txt")));
-    assert!(!is_write_denied(Path::new("notes.md")));
-
+    // 6a. ProtectedPaths explicit roots + safe-root benign control.
     let protected = ProtectedPaths::with_roots(Some(&home), Some(&hermes_home));
     assert!(protected.contains(&hermes_home.join(".env")));
     assert!(protected.removed_by(&home).is_some());
-
-    // 10. Benign controls: normal workspace file inside safe root is permitted.
     let benign_file = workspace.join("notes.md");
     assert!(!is_write_denied_with_roots_and_safe_root(
         &benign_file,
@@ -225,12 +182,108 @@ fn b4_2_relative_traversal_unix_macos_windows_tilde_and_env_resolution() {
     assert!(!is_protected_file(&benign_file));
 }
 
+/// Subprocess child invoked by `b4_2_isolated_env_resolution_and_relative_paths` to test
+/// real environment-variable resolution without mutating parent process-global state.
+#[test]
+#[ignore = "subprocess helper invoked by b4_2_isolated_env_resolution_and_relative_paths"]
+fn b4_2_env_resolution_child() {
+    let mode = std::env::var("B4_2_ENV_MODE").expect("B4_2_ENV_MODE set");
+    let custom_hermes = PathBuf::from(std::env::var_os("HERMES_HOME").expect("HERMES_HOME set"));
+    let workspace = PathBuf::from(std::env::var_os("TERMINAL_CWD").expect("TERMINAL_CWD set"));
+    let expected_resolved =
+        std::path::absolute(workspace.join("../custom-agent-home/.env")).unwrap();
+    let actual_resolved = local_write_path(Path::new("../custom-agent-home/.env"))
+        .expect("relative path under TERMINAL_CWD must resolve");
+    assert_eq!(actual_resolved, expected_resolved);
+
+    if mode == "no-safe-root" {
+        // Without safe-root, non-default HERMES_HOME & HOME credentials are still denied,
+        // while an ordinary file outside workspace is permitted (proving credential guard alone acted).
+        assert!(is_write_denied(Path::new("../custom-agent-home/.env")));
+        #[cfg(unix)]
+        {
+            assert!(is_write_denied(Path::new("../home/alice/.ssh/id_rsa")));
+            assert!(is_write_denied(Path::new("~/.ssh/id_rsa")));
+        }
+        #[cfg(windows)]
+        if let Some(real_home) = dirs::home_dir() {
+            assert!(is_write_denied(&real_home.join(".ssh").join("id_rsa")));
+        }
+        assert!(!is_write_denied(Path::new("../ordinary-outside.txt")));
+        assert!(!is_write_denied(&custom_hermes.join("config.yaml")));
+    } else if mode == "with-safe-root" {
+        assert!(is_write_denied(Path::new("../ordinary-outside.txt")));
+        assert!(!is_write_denied(Path::new("notes.md")));
+    } else {
+        panic!("unexpected B4_2_ENV_MODE={mode}");
+    }
+}
+
+#[test]
+fn b4_2_isolated_env_resolution_and_relative_paths() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("home").join("alice");
+    let custom_hermes = tmp.path().join("custom-agent-home");
+    let workspace = tmp.path().join("workspace");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&custom_hermes).unwrap();
+    std::fs::create_dir_all(&workspace).unwrap();
+
+    let exe = std::env::current_exe().expect("current test binary");
+
+    // 1. Subprocess WITHOUT HERMES_WRITE_SAFE_ROOT (proves env-derived credential protection alone).
+    let out1 = Command::new(&exe)
+        .args([
+            "--exact",
+            "b4_2_env_resolution_child",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("B4_2_ENV_MODE", "no-safe-root")
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("HERMES_HOME", &custom_hermes)
+        .env("TERMINAL_CWD", &workspace)
+        .env_remove("HERMES_WRITE_SAFE_ROOT")
+        .output()
+        .expect("spawn env-resolution child (no-safe-root)");
+    assert!(
+        out1.status.success(),
+        "no-safe-root child failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out1.stdout),
+        String::from_utf8_lossy(&out1.stderr)
+    );
+
+    // 2. Subprocess WITH HERMES_WRITE_SAFE_ROOT (proves safe-root containment separately).
+    let out2 = Command::new(&exe)
+        .args([
+            "--exact",
+            "b4_2_env_resolution_child",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("B4_2_ENV_MODE", "with-safe-root")
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("HERMES_HOME", &custom_hermes)
+        .env("TERMINAL_CWD", &workspace)
+        .env("HERMES_WRITE_SAFE_ROOT", &workspace)
+        .output()
+        .expect("spawn env-resolution child (with-safe-root)");
+    assert!(
+        out2.status.success(),
+        "with-safe-root child failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&out2.stdout),
+        String::from_utf8_lossy(&out2.stderr)
+    );
+}
+
 #[test]
 fn b4_2_windows_floor_ship_code_wrappers_and_benign_commands() {
     let session = "b4-2-corpus-commands";
     clear_session(session);
 
-    // 7 & 8a. Windows drive/root deletion floor: verify exact structured policy rule & target descriptor.
+    // 7 & 8a. Windows drive/root deletion floor: verify exact per-command structured decision.
     let win_sink = CapturingSink::new();
     let win_root_cmds = [
         "cmd /c \"rmdir /s /q C:\\\\\"",
@@ -254,17 +307,22 @@ fn b4_2_windows_floor_ship_code_wrappers_and_benign_commands() {
             !res.approved,
             "Windows root-delete command must be denied: {cmd} -> {res:?}"
         );
+        let decisions = win_sink.take_all();
+        assert_eq!(
+            decisions.len(),
+            1,
+            "expected exactly 1 authority decision for `{cmd}`, got {decisions:?}"
+        );
+        assert_eq!(decisions[0].decision(), DecisionOutcome::Denied);
+        assert_eq!(
+            decisions[0].policy_rule(),
+            PolicyRule::UnattendedWindowsFloor
+        );
+        assert_eq!(
+            decisions[0].target_descriptor(),
+            TargetDescriptor::WinFloorDriveRootDelete
+        );
     }
-    let win_decisions = win_sink.decisions.lock().unwrap();
-    assert_eq!(win_decisions.len(), win_root_cmds.len());
-    assert!(
-        win_decisions.iter().all(|d| {
-            d.decision() == DecisionOutcome::Denied
-                && d.policy_rule() == PolicyRule::UnattendedWindowsFloor
-                && d.target_descriptor() == TargetDescriptor::WinFloorDriveRootDelete
-        }),
-        "all Windows root-delete commands must trigger WinFloorDriveRootDelete: {win_decisions:?}"
-    );
 
     // 7 & 8b. Nested shells, wrappers, Unix destructive & encoded PowerShell commands denied unattended.
     for cmd in [
