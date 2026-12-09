@@ -287,11 +287,7 @@ fn line_has_unquoted_heredoc(trimmed: &str) -> bool {
         if b == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
             break;
         }
-        if b == b'<'
-            && i + 1 < bytes.len()
-            && bytes[i + 1] == b'<'
-            && bytes.get(i + 2) != Some(&b'<')
-        {
+        if b == b'<' && bytes.get(i + 1) == Some(&b'<') {
             return true;
         }
         i += 1;
@@ -338,11 +334,10 @@ fn parse_strict_literal_heredoc(trimmed: &str) -> Result<(String, bool), &'stati
             i += 1;
             continue;
         }
-        if b == b'<'
-            && i + 1 < bytes.len()
-            && bytes[i + 1] == b'<'
-            && bytes.get(i + 2) != Some(&b'<')
-        {
+        if b == b'<' && bytes.get(i + 1) == Some(&b'<') {
+            if bytes.get(i + 2) == Some(&b'<') {
+                return Err("here-string operator fails closed");
+            }
             if found.is_some() {
                 return Err("multiple heredocs on one line fail closed");
             }
