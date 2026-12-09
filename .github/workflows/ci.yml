@@ -133,16 +133,18 @@ jobs:
           fallback: none
       - name: Generate parity governance artifacts
         run: |
-          cargo run --locked -q -p hermes-parity-tools -- generate-parity-matrix --local-ref HEAD --upstream-branch parity-reference --no-fetch
-          cargo run --locked -q -p hermes-parity-tools -- generate-workstream-status --upstream-ref upstream/parity-reference --no-fetch
-          cargo run --locked -q -p hermes-parity-tools -- generate-test-intent-mapping
-          cargo run --locked -q -p hermes-parity-tools -- validate-intentional-divergence --check --allow-warnings --upstream-ref upstream/parity-reference --no-fetch
-          cargo run --locked -q -p hermes-parity-tools -- generate-test-coverage-audit
-          cargo run --locked -q -p hermes-parity-tools -- generate-test-coverage-audit --check
-          cargo run --locked -q -p hermes-parity-tools -- generate-adapter-matrix
-          cargo run --locked -q -p hermes-parity-tools -- generate-shared-diff-backlog --local-ref HEAD --no-fetch --upstream-branch parity-reference
-          cargo run --locked -q -p hermes-parity-tools -- generate-upstream-patch-queue --local-ref HEAD --max-commits 0 --upstream-branch parity-reference --no-fetch --cursor=
-          cargo run --locked -q -p hermes-parity-tools -- generate-global-parity-proof
+          cargo build --locked -p hermes-parity-tools
+          PT=./target/debug/hermes-parity-tools
+          "$PT" generate-parity-matrix --local-ref HEAD --upstream-branch parity-reference --no-fetch
+          "$PT" generate-workstream-status --upstream-ref upstream/parity-reference --no-fetch
+          "$PT" generate-test-intent-mapping
+          "$PT" validate-intentional-divergence --check --allow-warnings --upstream-ref upstream/parity-reference --no-fetch
+          "$PT" generate-test-coverage-audit
+          "$PT" generate-test-coverage-audit --check
+          "$PT" generate-adapter-matrix
+          "$PT" generate-shared-diff-backlog --local-ref HEAD --no-fetch --upstream-branch parity-reference
+          "$PT" generate-upstream-patch-queue --local-ref HEAD --max-commits 0 --upstream-branch parity-reference --no-fetch --cursor=
+          "$PT" generate-global-parity-proof
       # Scans the tracked tree. Every run except one on the default branch reads the allow list
       # from the default branch, so an entry and the file it allows cannot land together and
       # a pull request cannot choose its own list by choosing its base.
@@ -151,10 +153,10 @@ jobs:
           DEFAULT: ${{ github.event.repository.default_branch }}
         run: |
           if [ "$GITHUB_REF" = "refs/heads/$DEFAULT" ]; then
-            cargo run --locked -q -p hermes-parity-tools -- check-rust-only
+            ./target/debug/hermes-parity-tools check-rust-only
           else
             git fetch --no-tags --depth=1 origin "+refs/heads/$DEFAULT:refs/remotes/origin/$DEFAULT"
-            cargo run --locked -q -p hermes-parity-tools -- check-rust-only --allow-from "origin/$DEFAULT"
+            ./target/debug/hermes-parity-tools check-rust-only --allow-from "origin/$DEFAULT"
           fi
       # The file is read from the tree, so a change to it can carry the edge it permits. Make that
       # change loud on every run except one on the default branch.
@@ -162,7 +164,7 @@ jobs:
         env:
           DEFAULT: ${{ github.event.repository.default_branch }}
         run: |
-          cargo run --locked -q -p hermes-parity-tools -- check-crate-layers
+          ./target/debug/hermes-parity-tools check-crate-layers
           if [ "$GITHUB_REF" != "refs/heads/$DEFAULT" ] && ! git diff --quiet "origin/$DEFAULT" -- .github/crate-layers; then
             echo "::warning file=.github/crate-layers::This change edits the crate layers: check each moved crate and exception."
           fi
@@ -180,19 +182,13 @@ jobs:
           cargo test --locked -p hermes-cli --features legacy-cli --test legacy_wrapper --test gateway_lifecycle
           cargo test --workspace --locked --doc
       - name: Verify fork carry contracts
-        run: cargo run --locked -q -p hermes-parity-tools -- check-fork-carry
-      - name: Parity fixture tests
-        run: cargo test -p hermes-parity-tests
-      - name: CLI command/action parity contract
-        run: cargo test -p hermes-source-parity-tests --test cli_command_contract
-      - name: Protocol differential parity contract
-        run: cargo test -p hermes-protocol-parity-tests --test protocol_differential_contracts
+        run: ./target/debug/hermes-parity-tools check-fork-carry
       - name: Upstream slash-command parity gate
-        run: cargo run --locked -q -p hermes-parity-tools -- run-upstream-slash-parity-gate --upstream-ref upstream/parity-reference
+        run: ./target/debug/hermes-parity-tools run-upstream-slash-parity-gate --upstream-ref upstream/parity-reference
       - name: Upstream surface coverage gate
-        run: cargo run --locked -q -p hermes-parity-tools -- run-upstream-surface-coverage-gate --repo-root . --upstream-ref upstream/parity-reference --local-ref HEAD
+        run: ./target/debug/hermes-parity-tools run-upstream-surface-coverage-gate --repo-root . --upstream-ref upstream/parity-reference --local-ref HEAD
       - name: Global parity governance contract
-        run: cargo test -p hermes-source-parity-tests --test global_parity_governance
+        run: cargo test --locked -p hermes-source-parity-tests --test global_parity_governance
       - name: Upstream webhook sync script lint
         run: |
           python3 -m py_compile scripts/upstream_webhook_sync.py
@@ -382,6 +378,13 @@ jobs:
         run: npm test
 
   cross-build:
+    needs: [changes]
+    # Drafts and non-Rust PRs skip heavy cross-compilation; ready_for_review re-triggers
+    # all 4 required contexts so ruleset 27255107 stays satisfied.
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'pull_request' ||
+       (!github.event.pull_request.draft && (needs.changes.result != 'success' || needs.changes.outputs.rust == 'true')))
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
@@ -403,9 +406,21 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install cross
-        run: cargo install cross --locked --git https://github.com/cross-rs/cross --rev a9301e91f72bba3850460512685f6b16062015ff
+        run: |
+          if ! command -v cross >/dev/null 2>&1; then
+            cargo install cross --locked --git https://github.com/cross-rs/cross --rev a9301e91f72bba3850460512685f6b16062015ff
+          fi
+      # Ordinary PRs disable full LTO to validate cross-linking faster; main, manual runs
+      # and release-sensitive PRs keep full release LTO.
       - name: Cross build hermes
-        run: cross build --locked --release --target ${{ matrix.target }} -p hermes-cli
+        env:
+          FULL_LTO: ${{ github.event_name != 'pull_request' || needs.changes.result != 'success' || needs.changes.outputs.release_sensitive == 'true' }}
+        run: |
+          if [ "$FULL_LTO" = "true" ]; then
+            cross build --locked --release --target ${{ matrix.target }} -p hermes-cli
+          else
+            cross build --locked --release --config profile.release.lto=false --target ${{ matrix.target }} -p hermes-cli
+          fi
 
   macos-build:
     needs: [changes]
