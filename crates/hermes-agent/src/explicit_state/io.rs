@@ -52,6 +52,7 @@ fn reject_symlink_ancestors(path: &Path) -> Result<(), String> {
 /// OS-managed advisory lock guard on `.STATE.md.lock`. The lockfile is never
 /// unlinked on drop so there is no unlink-vs-recreate race and abrupt process
 /// termination releases the OS lock automatically without leaving stale locks.
+#[derive(Debug)]
 struct StateLockGuard {
     _file: fs::File,
 }
