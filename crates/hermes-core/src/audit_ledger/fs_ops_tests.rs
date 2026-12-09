@@ -137,8 +137,12 @@ fn non_unix_artifact_missing_and_rename_cleanup_paths() {
         open_artifact_readonly(dir.path(), &digest).unwrap_err().0,
         "artifact_missing"
     );
-    // Target being a directory forces rename failure and temp-file cleanup.
+    // Target being a directory forces artifact_not_regular_file on read and rename failure + temp cleanup on write.
     fs::create_dir_all(sha_dir.join(&digest)).unwrap();
+    assert_eq!(
+        open_artifact_readonly(dir.path(), &digest).unwrap_err().0,
+        "artifact_not_regular_file"
+    );
     assert!(write_artifact_anchored(dir.path(), &digest, b"payload").is_err());
     let leftovers: Vec<_> = fs::read_dir(&sha_dir)
         .unwrap()
@@ -146,4 +150,33 @@ fn non_unix_artifact_missing_and_rename_cleanup_paths() {
         .filter(|e| e.file_name().to_string_lossy().starts_with(".tmp-"))
         .collect();
     assert!(leftovers.is_empty(), "temp file must be unlinked on error");
+
+    // NTFS directory junction (no admin required on Windows) exercises symlink/reparse rejection.
+    #[cfg(windows)]
+    {
+        let j_root = dir.path().join("junction-root");
+        let target_dir = dir.path().join("real-artifacts");
+        fs::create_dir_all(&j_root).unwrap();
+        fs::create_dir_all(&target_dir).unwrap();
+        let junction = j_root.join("artifacts");
+        let status = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &junction.to_string_lossy(),
+                &target_dir.to_string_lossy(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success(), "mklink /J must succeed");
+        assert_eq!(
+            open_artifact_readonly(&j_root, &digest).unwrap_err().0,
+            "artifact_symlink_prohibited"
+        );
+        assert!(write_artifact_anchored(&j_root, &digest, b"payload")
+            .unwrap_err()
+            .contains("symlinks"));
+        let _ = fs::remove_dir(&junction);
+    }
 }

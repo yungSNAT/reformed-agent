@@ -365,6 +365,21 @@ pub(super) fn write_artifact_anchored(
 }
 
 #[cfg(not(unix))]
+fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        meta.file_type().is_symlink()
+            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+#[cfg(not(unix))]
 pub(super) fn open_artifact_readonly(
     export_root: &Path,
     sha256: &str,
@@ -372,6 +387,7 @@ pub(super) fn open_artifact_readonly(
     let artifacts_dir = export_root.join("artifacts");
     let sha_dir = artifacts_dir.join("sha256");
     let art_path = sha_dir.join(sha256);
+    let mut is_regular = false;
     for ancestor in [&artifacts_dir, &sha_dir, &art_path] {
         let meta = fs::symlink_metadata(ancestor).map_err(|e| {
             (
@@ -379,20 +395,15 @@ pub(super) fn open_artifact_readonly(
                 format!("artifact {sha256} unavailable: {e}"),
             )
         })?;
-        if meta.file_type().is_symlink() {
+        if is_symlink_or_reparse(&meta) {
             return Err((
                 "artifact_symlink_prohibited",
                 format!("artifact path {sha256} must not traverse symlinks"),
             ));
         }
+        is_regular = meta.file_type().is_file();
     }
-    let expected_meta = fs::symlink_metadata(&art_path).map_err(|e| {
-        (
-            "artifact_missing",
-            format!("artifact {sha256} unavailable: {e}"),
-        )
-    })?;
-    if !expected_meta.file_type().is_file() {
+    if !is_regular {
         return Err((
             "artifact_not_regular_file",
             format!("artifact {sha256} is not a regular file"),
@@ -412,7 +423,7 @@ pub(super) fn write_artifact_anchored(
     let sha_dir = artifacts_dir.join("sha256");
     for dir in [&artifacts_dir, &sha_dir] {
         if let Ok(meta) = fs::symlink_metadata(dir) {
-            if meta.file_type().is_symlink() {
+            if is_symlink_or_reparse(&meta) {
                 return Err("artifact storage path must not traverse symlinks".into());
             }
         }
