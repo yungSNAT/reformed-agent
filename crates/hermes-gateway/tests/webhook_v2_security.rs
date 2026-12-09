@@ -376,13 +376,12 @@ async fn adapter_refuses_missing_replay_store_invalid_scheme_and_insecure_no_aut
         let store = WebhookReplayStore::open(ro_path.clone()).unwrap();
         assert!(store.check_and_record("p", "r", "seed", NOW).unwrap());
     }
-    let mut perms = std::fs::metadata(&ro_path).unwrap().permissions();
+    let orig_perms = std::fs::metadata(&ro_path).unwrap().permissions();
+    let mut perms = orig_perms.clone();
     perms.set_readonly(true);
     std::fs::set_permissions(&ro_path, perms).unwrap();
     let ro_result = WebhookReplayStore::open(ro_path.clone());
-    let mut restore = std::fs::metadata(&ro_path).unwrap().permissions();
-    restore.set_readonly(false);
-    std::fs::set_permissions(&ro_path, restore).unwrap();
+    std::fs::set_permissions(&ro_path, orig_perms).unwrap();
     assert!(
         ro_result.is_err(),
         "read-only SQLite replay database must fail closed at startup"
