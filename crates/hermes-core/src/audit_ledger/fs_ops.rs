@@ -72,8 +72,29 @@ pub(super) fn sync_parent_dir(path: &Path) -> io::Result<()> {
     sync_dir(effective_parent(path))
 }
 
-/// Creates `dir` and any missing ancestors, fsyncing newly created parents as well as
-/// existing ancestor directories on Unix (stopping cleanly at OS-managed read-only mounts).
+fn sync_existing_ancestors<F>(target: &Path, mut sync_fn: F) -> io::Result<()>
+where
+    F: FnMut(&Path) -> io::Result<()>,
+{
+    sync_fn(target)?;
+    for anc in target.ancestors().skip(1) {
+        let dir = if anc.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            anc
+        };
+        if dir != target {
+            sync_fn(dir)?;
+        }
+        if anc.as_os_str().is_empty() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Creates `dir` and any missing ancestors, fsyncing newly created parents and all
+/// existing ancestor directories (including `.` for relative paths) on Unix.
 pub(super) fn create_dir_all_durable(dir: &Path) -> io::Result<()> {
     let target = if dir.as_os_str().is_empty() {
         Path::new(".")
@@ -96,24 +117,7 @@ pub(super) fn create_dir_all_durable(dir: &Path) -> io::Result<()> {
             Err(e) => return Err(e),
         }
     }
-    sync_dir(target)?;
-    sync_parent_dir(target)?;
-    #[cfg(unix)]
-    for anc in target.ancestors().skip(2) {
-        if anc.as_os_str().is_empty() {
-            break;
-        }
-        if let Err(e) = sync_dir(anc) {
-            if matches!(
-                e.raw_os_error(),
-                Some(libc::EACCES | libc::EPERM | libc::EROFS | libc::EINVAL)
-            ) {
-                break;
-            }
-            return Err(e);
-        }
-    }
-    Ok(())
+    sync_existing_ancestors(target, sync_dir)
 }
 
 #[cfg(unix)]
@@ -422,59 +426,5 @@ pub(super) fn write_artifact_anchored(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn effective_parent_and_durable_dir_creation_handle_relative_paths() {
-        assert_eq!(effective_parent(Path::new("ledger.ndjson")), Path::new("."));
-        assert_eq!(
-            effective_parent(Path::new("sub/ledger.ndjson")),
-            Path::new("sub")
-        );
-        assert!(sync_parent_dir(Path::new("ledger.ndjson")).is_ok());
-
-        let dir = tempfile::tempdir().unwrap();
-        let nested = dir.path().join("a").join("b").join("c");
-        // Simulate interrupted prior creation (parent dirs exist already) and retry.
-        fs::create_dir_all(dir.path().join("a").join("b")).unwrap();
-        create_dir_all_durable(&nested).unwrap();
-        assert!(nested.is_dir());
-        // Retry on fully existing nested directory must also sync ancestors cleanly.
-        create_dir_all_durable(&nested).unwrap();
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn unix_error_mapping_and_rename_cleanup_cover_fail_closed_paths() {
-        assert_eq!(
-            map_artifact_io_err(io::Error::from_raw_os_error(libc::ELOOP), "d").0,
-            "artifact_symlink_prohibited"
-        );
-        assert_eq!(
-            map_artifact_io_err(io::Error::from_raw_os_error(libc::ENOENT), "d").0,
-            "artifact_missing"
-        );
-        assert_eq!(
-            map_artifact_io_err(io::Error::from_raw_os_error(libc::ENOTDIR), "d").0,
-            "artifact_not_regular_file"
-        );
-        assert_eq!(
-            map_artifact_io_err(io::Error::from_raw_os_error(libc::EACCES), "d").0,
-            "artifact_read_error"
-        );
-        assert!(c_name("bad\0name").is_err());
-
-        let dir = tempfile::tempdir().unwrap();
-        let digest = "a".repeat(64);
-        let sha_dir = dir.path().join("artifacts").join("sha256");
-        fs::create_dir_all(sha_dir.join(&digest)).unwrap();
-        assert!(write_artifact_anchored(dir.path(), &digest, b"payload").is_err());
-        let leftovers: Vec<_> = fs::read_dir(&sha_dir)
-            .unwrap()
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_name().to_string_lossy().starts_with(".tmp-"))
-            .collect();
-        assert!(leftovers.is_empty(), "temp file must be unlinked on error");
-    }
-}
+#[path = "fs_ops_tests.rs"]
+mod tests;
