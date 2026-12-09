@@ -115,14 +115,8 @@ fn unix_error_mapping_and_rename_cleanup_cover_fail_closed_paths() {
     let ro_root = dir.path().join("ro-root");
     let ro_sha = ro_root.join("artifacts").join("sha256");
     fs::create_dir_all(&ro_sha).unwrap();
-    let mut perms = fs::metadata(&ro_sha).unwrap().permissions();
-    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o500);
-    fs::set_permissions(&ro_sha, perms).unwrap();
-    let ro_res = write_artifact_anchored(&ro_root, &digest, b"payload");
-    let mut restore = fs::metadata(&ro_sha).unwrap().permissions();
-    std::os::unix::fs::PermissionsExt::set_mode(&mut restore, 0o700);
-    fs::set_permissions(&ro_sha, restore).unwrap();
-    assert!(ro_res.is_err());
+    // Deterministic openat failure (non-existent subdirectory component in temp name) works even as root.
+    assert!(write_artifact_anchored(&ro_root, "missing/sub", b"payload").is_err());
 }
 
 #[cfg(not(unix))]
@@ -140,4 +134,10 @@ fn non_unix_artifact_missing_and_rename_cleanup_paths() {
     // Target being a directory forces rename failure and temp-file cleanup.
     fs::create_dir_all(sha_dir.join(&digest)).unwrap();
     assert!(write_artifact_anchored(dir.path(), &digest, b"payload").is_err());
+    let leftovers: Vec<_> = fs::read_dir(&sha_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().starts_with(".tmp-"))
+        .collect();
+    assert!(leftovers.is_empty(), "temp file must be unlinked on error");
 }
