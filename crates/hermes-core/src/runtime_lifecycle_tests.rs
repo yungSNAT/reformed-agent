@@ -7,7 +7,7 @@ use crate::authority::{
 fn cron_authority() -> ExecutionAuthority {
     ExecutionAuthority::try_new(
         ExecutionOrigin::Cron,
-        PrincipalId::opaque(PrincipalKind::Cron, "nightly-job"),
+        PrincipalId::opaque(PrincipalKind::Cron, "job-1"),
         ProfileId::default_profile(),
         ExecutionAttendance::Unattended,
         ApprovalPolicy::Strict,
@@ -17,116 +17,107 @@ fn cron_authority() -> ExecutionAuthority {
 }
 
 #[test]
-fn trusted_osc_formatting_validates_bounds_controls_secrets_and_paths() {
-    let s = format_trusted_osc_7501(&TrustedOscEvent::Status {
-        label: "ready".into(),
-    })
-    .expect("7501 status");
-    assert_eq!(s, "\x1b]7501;status;ready\x1b\\");
-
-    let p = format_trusted_osc_7577(&TrustedOscEvent::Progress {
-        percent: 42,
-        label: "indexing".into(),
-    })
-    .expect("7577 progress");
-    assert_eq!(p, "\x1b]7577;progress;42;indexing\x1b\\");
-
-    let t = format_trusted_osc_7501(&TrustedOscEvent::SessionTitle {
-        title: "Session A".into(),
-    })
-    .expect("7501 title");
-    assert_eq!(t, "\x1b]7501;title;Session A\x1b\\");
-
+fn trusted_osc_formatting_enforces_metadata_bounds_and_rejects_secrets_and_paths() {
+    let st = TrustedOscEvent::status("Thinking 50%").expect("status");
     assert_eq!(
-        format_trusted_osc_7501(&TrustedOscEvent::Status {
-            label: "   ".into()
-        }),
-        Err(OscError::EmptyPayload)
+        format_trusted_osc_7501(&st),
+        "\x1b]7501;status;Thinking 50%\x1b\\"
     );
+    let pr = TrustedOscEvent::progress(42, "Compiling crate").expect("progress");
     assert_eq!(
-        format_trusted_osc_7501(&TrustedOscEvent::Progress {
-            percent: 101,
-            label: "bad".into()
-        }),
+        format_trusted_osc_7577(&pr),
+        "\x1b]7577;progress;42;Compiling crate\x1b\\"
+    );
+    let title = TrustedOscEvent::session_title("Session Alpha").expect("title");
+    assert!(format_trusted_osc_7501(&title).contains("title;Session Alpha"));
+
+    assert_eq!(TrustedOscEvent::status("   "), Err(OscError::EmptyPayload));
+    assert!(matches!(
+        TrustedOscEvent::status(&"a".repeat(MAX_OSC_LABEL_BYTES + 1)),
+        Err(OscError::PayloadTooLarge { .. })
+    ));
+    assert_eq!(
+        TrustedOscEvent::progress(101, "x"),
         Err(OscError::InvalidPercent(101))
     );
-    assert!(matches!(
-        format_trusted_osc_7501(&TrustedOscEvent::Status {
-            label: "x".repeat(MAX_OSC_PAYLOAD_BYTES + 1)
-        }),
-        Err(OscError::PayloadTooLarge { .. })
-    ));
-    assert!(matches!(
-        format_trusted_osc_7501(&TrustedOscEvent::Status {
-            label: "x".repeat(MAX_OSC_PAYLOAD_BYTES - 2)
-        }),
-        Err(OscError::PayloadTooLarge { .. })
-    ));
     assert_eq!(
-        format_trusted_osc_7501(&TrustedOscEvent::Status {
-            label: "bad\x1b]0;pwn\x07".into()
-        }),
+        TrustedOscEvent::status("bad\x1bctrl"),
         Err(OscError::ControlCharacter)
     );
     assert_eq!(
-        format_trusted_osc_7501(&TrustedOscEvent::Status {
-            label: "Bearer secret".into()
-        }),
-        Err(OscError::SecretMaterial)
+        TrustedOscEvent::status("bad;semi"),
+        Err(OscError::InvalidMetadataFormat)
     );
-    assert_eq!(
-        format_trusted_osc_7501(&TrustedOscEvent::Status {
-            label: "https://user:pass@example.com/hook".into()
-        }),
-        Err(OscError::SecretMaterial)
-    );
-    assert_eq!(
-        format_trusted_osc_7501(&TrustedOscEvent::Status {
-            label: "https://example.com/ok".into()
-        }),
-        Ok("\x1b]7501;status;https://example.com/ok\x1b\\".into())
-    );
-    assert_eq!(
-        format_trusted_osc_7501(&TrustedOscEvent::Status {
-            label: r"C:\Users\secret".into()
-        }),
-        Err(OscError::LocalPathMaterial)
-    );
+    for secret in [
+        "SK-LIVE-1234",
+        "bearer abc",
+        "https://ok.test then https://user:pass@evil.test/x",
+        "https://ok.test/path?token=123",
+        "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6",
+    ] {
+        assert_eq!(
+            TrustedOscEvent::status(secret),
+            Err(OscError::SecretMaterial)
+        );
+    }
+    for path in [
+        "/etc/passwd",
+        "D:/secret/file",
+        r"C:\Users\me",
+        "../rel",
+        "./rel",
+    ] {
+        assert_eq!(
+            TrustedOscEvent::status(path),
+            Err(OscError::LocalPathMaterial)
+        );
+    }
 }
 
 #[test]
-fn strip_untrusted_osc_removes_bel_st_and_unterminated_sequences() {
-    let raw =
-        "hello \x1b]7501;status;spoof\x07mid \x1b]7577;progress;99;fake\x1b\\ok \x1b]7501;dangling";
-    assert_eq!(strip_untrusted_osc_sequences(raw), "hello mid ok ");
-    assert_eq!(
-        strip_untrusted_osc_sequences("plain utf8 ✓ text"),
-        "plain utf8 ✓ text"
+fn untrusted_osc_stripping_handles_seven_bit_c1_nested_and_unterminated() {
+    let mixed = concat!(
+        "A",
+        "\x1b]7501;status;fake\x07",
+        "B",
+        "\x1b]7577;title;spoof\x1b\\",
+        "C",
+        "\u{009d}7501;status;c1-bel\x07",
+        "D",
+        "\u{009d}7577;title;c1-st\u{009c}",
+        "E",
+        "\x1b]7501;unterminated"
     );
+    let cleaned = strip_untrusted_osc_sequences(mixed);
+    assert_eq!(cleaned, "ABCDE");
+    assert_eq!(strip_untrusted_osc_sequences(&cleaned), "ABCDE");
+
+    // Nested/spliced sequence cannot reconstruct a prohibited OSC after outer removal.
+    let spliced = "pre\x1b]\x1b]7501;inner\x077501;outer\x07post";
+    let res = strip_untrusted_osc_sequences(spliced);
+    assert_eq!(res, "prepost");
+    assert_eq!(strip_untrusted_osc_sequences(&res), "prepost");
 }
 
 #[test]
-fn cron_run_policy_preserves_authority_and_handles_flags() {
+fn cron_policy_isolates_fresh_runs_and_update_policy_keeps_unconditional_invariants() {
     let auth = cron_authority();
-    let keep = CronRunPolicy {
-        no_wrap_response: false,
-        fresh_thread_per_run: false,
-    };
-    let p1 = keep.plan_run("cron-daily", 1, &auth).expect("plan 1");
-    assert_eq!(p1.session_id, "cron-daily");
-    assert!(p1.wrap_response);
-    assert_eq!(p1.authority, auth);
-
     let fresh = CronRunPolicy {
         no_wrap_response: true,
         fresh_thread_per_run: true,
     };
-    let p2 = fresh.plan_run("cron-daily", 7, &auth).expect("plan 2");
-    assert_eq!(p2.session_id, "cron-daily::run-7");
-    assert!(!p2.wrap_response);
-    assert_eq!(p2.authority, auth);
+    let p1 = fresh.plan_run("daily", 1, &auth).expect("p1");
+    let p2 = fresh.plan_run("daily", 1, &auth).expect("p2");
+    assert!(p1.session_id.starts_with("cron-fresh:daily:"));
+    assert_ne!(p1.session_id, p2.session_id);
+    assert!(!p1.wrap_response);
+    assert_eq!(p1.authority, auth);
 
-    assert!(fresh.plan_run("  ", 1, &auth).is_err());
+    let reuse = CronRunPolicy::default();
+    let p3 = reuse.plan_run("daily", 2, &auth).expect("p3");
+    assert_eq!(p3.session_id, "daily");
+    assert!(p3.wrap_response);
+    assert!(reuse.plan_run("  ", 1, &auth).is_err());
 
     let cli_auth = ExecutionAuthority::try_new(
         ExecutionOrigin::Cli,
@@ -134,39 +125,24 @@ fn cron_run_policy_preserves_authority_and_handles_flags() {
         ProfileId::default_profile(),
         ExecutionAttendance::Interactive,
         ApprovalPolicy::Strict,
-        NetworkPolicy::LocalOnly,
+        NetworkPolicy::Full,
     )
     .expect("cli");
-    assert!(fresh.plan_run("cron-daily", 1, &cli_auth).is_err());
-}
+    assert!(fresh.plan_run("daily", 1, &cli_auth).is_err());
 
-#[test]
-fn update_force_policy_alters_draining_only_and_enforces_safety_invariants() {
     let normal = UpdateDrainPolicy::from_force_flag(false);
-    assert!(!normal.force_shutdown);
-    assert!(normal.drain_active_sessions);
-    assert_eq!(normal.grace_period_secs, 30);
-    assert!(normal.verify_invariants().is_ok());
+    assert!(!normal.force_shutdown());
+    assert!(normal.drain_active_sessions());
+    assert_eq!(normal.grace_period_secs(), 30);
 
     let forced = UpdateDrainPolicy::from_force_flag(true);
-    assert!(forced.force_shutdown);
-    assert!(!forced.drain_active_sessions);
-    assert_eq!(forced.grace_period_secs, 0);
-    assert!(forced.verify_invariants().is_ok());
-
-    let mut bad = forced;
-    bad.require_signature_verification = false;
-    assert!(bad.verify_invariants().is_err());
-
-    let mut bad2 = forced;
-    bad2.require_ownership_and_symlink_guards = false;
-    assert!(bad2.verify_invariants().is_err());
-
-    let mut bad3 = forced;
-    bad3.preserve_state_database = false;
-    assert!(bad3.verify_invariants().is_err());
-
-    let mut bad4 = forced;
-    bad4.require_rollback_snapshot = false;
-    assert!(bad4.verify_invariants().is_err());
+    assert!(forced.force_shutdown());
+    assert!(!forced.drain_active_sessions());
+    assert_eq!(forced.grace_period_secs(), 0);
+    for p in [normal, forced] {
+        assert!(p.require_signature_verification());
+        assert!(p.require_ownership_and_symlink_guards());
+        assert!(p.preserve_state_database());
+        assert!(p.require_rollback_snapshot());
+    }
 }

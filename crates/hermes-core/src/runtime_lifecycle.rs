@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use uuid::Uuid;
 
 use crate::authority::{ExecutionAuthority, ExecutionOrigin};
 
@@ -12,15 +13,72 @@ mod tests;
 
 /// Maximum UTF-8 byte length for a trusted OSC 7501/7577 payload.
 pub const MAX_OSC_PAYLOAD_BYTES: usize = 256;
+/// Maximum UTF-8 byte length for a single validated OSC metadata label.
+pub const MAX_OSC_LABEL_BYTES: usize = 120;
 
-const SECRET_MARKERS: [&str; 6] = ["sk-", "ghp_", "gho_", "Bearer ", "API_KEY=", "TOKEN="];
+const SECRET_MARKERS_LOWER: [&str; 10] = [
+    "sk-",
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "bearer ",
+    "api_key=",
+    "token=",
+    "eyj",
+    "-----begin",
+];
 
-/// Closed set of runtime-originated terminal events permitted to emit OSC 7501/7577.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum TrustedOscEvent {
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum TrustedOscKind {
     Status { label: String },
     Progress { percent: u8, label: String },
     SessionTitle { title: String },
+}
+
+/// Runtime-validated terminal event permitted to emit OSC 7501/7577.
+///
+/// Fields are private and `Deserialize` is intentionally omitted so untrusted
+/// input cannot directly construct or bypass structured metadata validation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustedOscEvent {
+    kind: TrustedOscKind,
+}
+
+impl TrustedOscEvent {
+    /// Constructs a validated runtime status event.
+    pub fn status(label: &str) -> Result<Self, OscError> {
+        let clean = validate_osc_text(label)?;
+        Ok(Self {
+            kind: TrustedOscKind::Status {
+                label: clean.to_owned(),
+            },
+        })
+    }
+
+    /// Constructs a validated runtime progress event (`0..=100`).
+    pub fn progress(percent: u8, label: &str) -> Result<Self, OscError> {
+        if percent > 100 {
+            return Err(OscError::InvalidPercent(percent));
+        }
+        let clean = validate_osc_text(label)?;
+        Ok(Self {
+            kind: TrustedOscKind::Progress {
+                percent,
+                label: clean.to_owned(),
+            },
+        })
+    }
+
+    /// Constructs a validated runtime session title event.
+    pub fn session_title(title: &str) -> Result<Self, OscError> {
+        let clean = validate_osc_text(title)?;
+        Ok(Self {
+            kind: TrustedOscKind::SessionTitle {
+                title: clean.to_owned(),
+            },
+        })
+    }
 }
 
 /// Typed validation errors for trusted OSC emission.
@@ -28,10 +86,12 @@ pub enum TrustedOscEvent {
 pub enum OscError {
     #[error("OSC payload must not be empty")]
     EmptyPayload,
-    #[error("OSC payload exceeds {MAX_OSC_PAYLOAD_BYTES} bytes ({bytes})")]
+    #[error("OSC payload exceeds {MAX_OSC_LABEL_BYTES}..={MAX_OSC_PAYLOAD_BYTES} bytes ({bytes})")]
     PayloadTooLarge { bytes: usize },
     #[error("OSC payload contains forbidden control character")]
     ControlCharacter,
+    #[error("OSC payload contains disallowed metadata character")]
+    InvalidMetadataFormat,
     #[error("OSC payload contains potential credential or secret material")]
     SecretMaterial,
     #[error("OSC payload contains local filesystem path material")]
@@ -48,109 +108,147 @@ fn contains_control_char(s: &str) -> bool {
 }
 
 fn contains_secret_material(s: &str) -> bool {
-    if SECRET_MARKERS.iter().any(|m| s.contains(m)) {
+    let lower = s.to_ascii_lowercase();
+    if SECRET_MARKERS_LOWER.iter().any(|m| lower.contains(m)) {
         return true;
     }
-    if let Some(scheme_pos) = s.find("://") {
-        let after = &s[scheme_pos + 3..];
-        let host_part = after.split('/').next().unwrap_or(after);
-        if host_part.contains('@') {
+    let mut rest = lower.as_str();
+    while let Some(pos) = rest.find("://") {
+        let after = &rest[pos + 3..];
+        let authority = after.split(['/', '?', '#']).next().unwrap_or(after);
+        if authority.contains('@') || after.contains('?') {
             return true;
         }
+        rest = after;
     }
-    false
+    s.split_whitespace().any(|tok| {
+        tok.len() >= 32
+            && tok.bytes().any(|b| b.is_ascii_digit())
+            && tok.bytes().any(|b| b.is_ascii_alphabetic())
+    })
 }
 
 fn contains_local_path(s: &str) -> bool {
-    s.contains("/Users/")
-        || s.contains("/home/")
-        || s.contains(r"C:\")
-        || s.contains(r"c:\")
-        || s.contains(r"\\")
+    let bytes = s.as_bytes();
+    let has_drive = bytes
+        .windows(3)
+        .any(|w| w[0].is_ascii_alphabetic() && w[1] == b':' && (w[2] == b'\\' || w[2] == b'/'));
+    has_drive
+        || s.contains("..")
+        || s.contains('\\')
+        || s.starts_with('/')
+        || s.contains(" /")
+        || s.starts_with("./")
+        || s.contains(" ./")
+}
+
+fn is_allowed_metadata_char(c: char) -> bool {
+    c.is_ascii_alphanumeric()
+        || matches!(c, ' ' | '_' | '-' | '.' | ':' | ',' | '/' | '(' | ')' | '%')
 }
 
 fn validate_osc_text(text: &str) -> Result<&str, OscError> {
-    if text.trim().is_empty() {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
         return Err(OscError::EmptyPayload);
     }
-    if text.len() > MAX_OSC_PAYLOAD_BYTES {
-        return Err(OscError::PayloadTooLarge { bytes: text.len() });
-    }
-    if contains_control_char(text) {
-        return Err(OscError::ControlCharacter);
-    }
-    if contains_secret_material(text) {
-        return Err(OscError::SecretMaterial);
-    }
-    if contains_local_path(text) {
-        return Err(OscError::LocalPathMaterial);
-    }
-    Ok(text)
-}
-
-fn encode_event_payload(event: &TrustedOscEvent) -> Result<String, OscError> {
-    let payload = match event {
-        TrustedOscEvent::Status { label } => {
-            format!("status;{}", validate_osc_text(label)?)
-        }
-        TrustedOscEvent::Progress { percent, label } => {
-            if *percent > 100 {
-                return Err(OscError::InvalidPercent(*percent));
-            }
-            format!("progress;{};{}", percent, validate_osc_text(label)?)
-        }
-        TrustedOscEvent::SessionTitle { title } => {
-            format!("title;{}", validate_osc_text(title)?)
-        }
-    };
-    if payload.len() > MAX_OSC_PAYLOAD_BYTES {
+    if trimmed.len() > MAX_OSC_LABEL_BYTES {
         return Err(OscError::PayloadTooLarge {
-            bytes: payload.len(),
+            bytes: trimmed.len(),
         });
     }
-    Ok(payload)
+    if contains_control_char(trimmed) {
+        return Err(OscError::ControlCharacter);
+    }
+    if contains_secret_material(trimmed) {
+        return Err(OscError::SecretMaterial);
+    }
+    if contains_local_path(trimmed) {
+        return Err(OscError::LocalPathMaterial);
+    }
+    if !trimmed.chars().all(is_allowed_metadata_char) {
+        return Err(OscError::InvalidMetadataFormat);
+    }
+    Ok(trimmed)
+}
+
+fn encode_event_payload(event: &TrustedOscEvent) -> String {
+    match &event.kind {
+        TrustedOscKind::Status { label } => format!("status;{label}"),
+        TrustedOscKind::Progress { percent, label } => format!("progress;{percent};{label}"),
+        TrustedOscKind::SessionTitle { title } => format!("title;{title}"),
+    }
 }
 
 /// Formats a trusted runtime-only OSC 7501 sequence terminated by ST (`ESC \`).
-pub fn format_trusted_osc_7501(event: &TrustedOscEvent) -> Result<String, OscError> {
-    let payload = encode_event_payload(event)?;
-    Ok(format!("\x1b]7501;{payload}\x1b\\"))
+#[must_use]
+pub fn format_trusted_osc_7501(event: &TrustedOscEvent) -> String {
+    let payload = encode_event_payload(event);
+    format!("\x1b]7501;{payload}\x1b\\")
 }
 
 /// Formats a trusted runtime-only OSC 7577 sequence terminated by ST (`ESC \`).
-pub fn format_trusted_osc_7577(event: &TrustedOscEvent) -> Result<String, OscError> {
-    let payload = encode_event_payload(event)?;
-    Ok(format!("\x1b]7577;{payload}\x1b\\"))
+#[must_use]
+pub fn format_trusted_osc_7577(event: &TrustedOscEvent) -> String {
+    let payload = encode_event_payload(event);
+    format!("\x1b]7577;{payload}\x1b\\")
 }
 
-/// Strips any untrusted OSC 7501 or OSC 7577 control sequences (BEL or ST terminated,
-/// or unterminated trailing sequences) from model output, webhook text or MCP results.
-pub fn strip_untrusted_osc_sequences(raw: &str) -> String {
-    let bytes = raw.as_bytes();
+fn osc_introducer_len(rest: &str) -> Option<usize> {
+    for prefix in ["\x1b]7501;", "\x1b]7577;", "\u{009d}7501;", "\u{009d}7577;"] {
+        if rest.starts_with(prefix) {
+            return Some(prefix.len());
+        }
+    }
+    None
+}
+
+fn strip_osc_once(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut i = 0usize;
-    while i < bytes.len() {
+    while i < raw.len() {
         let rest = &raw[i..];
-        if rest.starts_with("\x1b]7501;") || rest.starts_with("\x1b]7577;") {
-            i += 7;
-            while i < bytes.len() {
-                if bytes[i] == 0x07 {
+        if let Some(intro_len) = osc_introducer_len(rest) {
+            i += intro_len;
+            while i < raw.len() {
+                let tail = &raw[i..];
+                if tail.starts_with('\x07') {
                     i += 1;
                     break;
                 }
-                if bytes[i] == 0x1B && i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
+                if tail.starts_with("\x1b\\") {
                     i += 2;
                     break;
                 }
-                i += 1;
+                if tail.starts_with('\u{009c}') {
+                    i += '\u{009c}'.len_utf8();
+                    break;
+                }
+                let ch = tail.chars().next().expect("non-empty");
+                i += ch.len_utf8();
             }
             continue;
         }
-        let ch = rest.chars().next().unwrap_or_default();
+        let ch = rest.chars().next().expect("non-empty");
         out.push(ch);
         i += ch.len_utf8();
     }
     out
+}
+
+/// Strips untrusted OSC 7501/7577 sequences (7-bit `ESC ]` and C1 `U+009D` introducers;
+/// BEL, 7-bit ST `ESC \`, C1 ST `U+009C`, or unterminated trailing sequences) in a
+/// fixpoint loop so removing nested sequences cannot splice surrounding text into a new OSC.
+#[must_use]
+pub fn strip_untrusted_osc_sequences(raw: &str) -> String {
+    let mut cur = strip_osc_once(raw);
+    loop {
+        let next = strip_osc_once(&cur);
+        if next == cur {
+            return cur;
+        }
+        cur = next;
+    }
 }
 
 /// Cron presentation and session-continuity options (`--no-wrap-response`, `cron_fresh_thread_per_run`).
@@ -171,6 +269,8 @@ pub struct CronRunPlan {
 
 impl CronRunPolicy {
     /// Plans a cron execution whilst preserving exact originating cron authority.
+    /// Fresh runs use a dedicated `cron-fresh:` namespace with a unique UUIDv4 nonce
+    /// so runs cannot collide across restarts or with ordinary session identifiers.
     pub fn plan_run(
         &self,
         base_session_id: &str,
@@ -187,9 +287,13 @@ impl CronRunPolicy {
             );
         }
         let session_id = if self.fresh_thread_per_run {
-            format!("{base_session_id}::run-{run_seq}")
+            format!(
+                "cron-fresh:{}:{}:{run_seq}",
+                base_session_id.trim(),
+                Uuid::new_v4()
+            )
         } else {
-            base_session_id.to_owned()
+            base_session_id.trim().to_owned()
         };
         Ok(CronRunPlan {
             session_id,
@@ -200,47 +304,60 @@ impl CronRunPolicy {
 }
 
 /// Update shutdown/drain policy for `hermes update [--force]`.
-/// `--force` may skip active-session draining, but NEVER bypasses integrity,
-/// filesystem ownership/symlink, state-database or rollback safeguards.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Only active-session draining depends on `--force`. Mandatory integrity,
+/// ownership/symlink, state-database and rollback safeguards are unconditional
+/// type-level invariants and cannot be disabled or deserialized into an invalid state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct UpdateDrainPolicy {
-    pub force_shutdown: bool,
-    pub drain_active_sessions: bool,
-    pub grace_period_secs: u64,
-    pub require_signature_verification: bool,
-    pub require_ownership_and_symlink_guards: bool,
-    pub preserve_state_database: bool,
-    pub require_rollback_snapshot: bool,
+    force_shutdown: bool,
 }
 
 impl UpdateDrainPolicy {
     /// Builds the canonical update policy for normal or `--force` mode.
+    #[must_use]
     pub const fn from_force_flag(force: bool) -> Self {
         Self {
             force_shutdown: force,
-            drain_active_sessions: !force,
-            grace_period_secs: if force { 0 } else { 30 },
-            require_signature_verification: true,
-            require_ownership_and_symlink_guards: true,
-            preserve_state_database: true,
-            require_rollback_snapshot: true,
         }
     }
 
-    /// Verifies that mandatory update safety invariants remain enabled.
-    pub const fn verify_invariants(&self) -> Result<(), &'static str> {
-        if !self.require_signature_verification {
-            return Err("update --force cannot bypass signature verification");
+    #[must_use]
+    pub const fn force_shutdown(&self) -> bool {
+        self.force_shutdown
+    }
+
+    #[must_use]
+    pub const fn drain_active_sessions(&self) -> bool {
+        !self.force_shutdown
+    }
+
+    #[must_use]
+    pub const fn grace_period_secs(&self) -> u64 {
+        if self.force_shutdown {
+            0
+        } else {
+            30
         }
-        if !self.require_ownership_and_symlink_guards {
-            return Err("update --force cannot bypass ownership and symlink guards");
-        }
-        if !self.preserve_state_database {
-            return Err("update --force cannot discard the state database");
-        }
-        if !self.require_rollback_snapshot {
-            return Err("update --force cannot bypass rollback snapshot creation");
-        }
-        Ok(())
+    }
+
+    #[must_use]
+    pub const fn require_signature_verification(&self) -> bool {
+        true
+    }
+
+    #[must_use]
+    pub const fn require_ownership_and_symlink_guards(&self) -> bool {
+        true
+    }
+
+    #[must_use]
+    pub const fn preserve_state_database(&self) -> bool {
+        true
+    }
+
+    #[must_use]
+    pub const fn require_rollback_snapshot(&self) -> bool {
+        true
     }
 }
