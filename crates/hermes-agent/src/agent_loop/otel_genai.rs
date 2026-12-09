@@ -248,14 +248,12 @@ mod tests {
             values: &tracing::span::Record<'_>,
             ctx: tracing_subscriber::layer::Context<'_, S>,
         ) {
-            if let Some(span) = ctx.span(id) {
-                let mut exts = span.extensions_mut();
-                if let Some(map) = exts.get_mut::<BTreeMap<String, String>>() {
-                    let mut fm = FieldMap(std::mem::take(map));
-                    values.record(&mut fm);
-                    *map = fm.0;
-                }
-            }
+            let span = ctx.span(id).expect("span");
+            let mut exts = span.extensions_mut();
+            let map = exts.get_mut::<BTreeMap<String, String>>().expect("map");
+            let mut fm = FieldMap(std::mem::take(map));
+            values.record(&mut fm);
+            *map = fm.0;
         }
 
         fn on_close(&self, id: tracing::span::Id, ctx: tracing_subscriber::layer::Context<'_, S>) {
