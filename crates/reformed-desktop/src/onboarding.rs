@@ -402,58 +402,55 @@ impl OnboardingFlow {
             ui.label("Choose how your local agent connects to a model.");
             ui.separator();
 
-            match &self.state {
-                OnboardingState::SelectProvider => {
-                    for choice in ProviderChoice::ALL {
-                        if ui.add(styled_btn(choice.label())).clicked() {
-                            self.select_provider(choice);
-                        }
+            if matches!(self.state, OnboardingState::SelectProvider) {
+                for choice in ProviderChoice::ALL {
+                    if ui.add(styled_btn(choice.label())).clicked() {
+                        self.select_provider(choice);
                     }
                 }
-                OnboardingState::EnterCredentials
-                | OnboardingState::Verifying { .. }
-                | OnboardingState::VerificationFailed { .. } => {
-                    ui.label(format!("Selected provider: {}", self.provider.label()));
-                    if self.is_destination_blocked() {
-                        ui.label(
-                            "Remote endpoint verification is disabled by the active cloud escalation policy. Use a local loopback Ollama endpoint to continue.",
-                        );
-                    }
-                    if let OnboardingState::VerificationFailed { message } = &self.state {
-                        ui.label(format!("Verification failed: {message}"));
-                    }
-                    if matches!(self.state, OnboardingState::Verifying { .. }) {
-                        ui.label("Verifying provider connection...");
-                    }
+            } else {
+                ui.label(format!("Selected provider: {}", self.provider.label()));
+                if self.is_destination_blocked() {
+                    ui.label(
+                        "Remote endpoint verification is disabled by the active cloud escalation policy. Use a local loopback Ollama endpoint to continue.",
+                    );
+                }
+                if let OnboardingState::VerificationFailed { message } = &self.state {
+                    ui.label(format!("Verification failed: {message}"));
+                }
+                if matches!(self.state, OnboardingState::Verifying { .. }) {
+                    ui.label("Verifying provider connection...");
+                }
 
-                    if self.provider.is_local() {
-                        ui.label("Local endpoint URL (gateway-configured)");
-                        ui.monospace(&self.base_url);
-                    } else {
-                        ui.label("API key");
-                        if masked_secret_input(ui, "API key", &mut self.api_key) {
-                            self.invalidate_in_flight();
-                        }
-                    }
-
-                    let model_label = ui.label("Model (optional)");
-                    let resp = ui
-                        .add(egui::TextEdit::singleline(&mut self.model))
-                        .labelled_by(model_label.id);
-                    if resp.changed() {
+                if self.provider.is_local() {
+                    ui.label("Local endpoint URL (gateway-configured)");
+                    ui.monospace(&self.base_url);
+                } else {
+                    ui.label("API key");
+                    if masked_secret_input(ui, "API key", &mut self.api_key) {
                         self.invalidate_in_flight();
                     }
-
-                    ui.horizontal(|ui| {
-                        if ui.add(styled_btn("Back")).clicked() {
-                            self.go_back();
-                        }
-                        if ui.add_enabled(self.can_verify(), styled_btn("Verify & continue")).clicked() {
-                            emitted = self.begin_verify();
-                        }
-                    });
                 }
-                OnboardingState::Complete => {}
+
+                let model_label = ui.label("Model (optional)");
+                let resp = ui
+                    .add(egui::TextEdit::singleline(&mut self.model))
+                    .labelled_by(model_label.id);
+                if resp.changed() {
+                    self.invalidate_in_flight();
+                }
+
+                ui.horizontal(|ui| {
+                    if ui.add(styled_btn("Back")).clicked() {
+                        self.go_back();
+                    }
+                    if ui
+                        .add_enabled(self.can_verify(), styled_btn("Verify & continue"))
+                        .clicked()
+                    {
+                        emitted = self.begin_verify();
+                    }
+                });
             }
         });
         emitted
