@@ -120,7 +120,7 @@ impl FileDecisionLedger {
         };
         match super::verify::verify_artifact(parent, &artifact_ref) {
             Ok(()) => {
-                super::fs_ops::sync_artifact_chain(parent)?;
+                super::fs_ops::sync_artifact_and_chain(parent, &digest)?;
                 Ok(artifact_ref)
             }
             Err(("artifact_missing", _)) => {

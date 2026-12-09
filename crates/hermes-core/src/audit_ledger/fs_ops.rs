@@ -72,16 +72,14 @@ pub(super) fn sync_parent_dir(path: &Path) -> io::Result<()> {
     sync_dir(effective_parent(path))
 }
 
-/// Creates `dir` and any missing ancestors, fsyncing each newly created parent directory on Unix.
+/// Creates `dir` and any missing ancestors, fsyncing newly created parents as well as
+/// existing ancestor directories on Unix (stopping cleanly at OS-managed read-only mounts).
 pub(super) fn create_dir_all_durable(dir: &Path) -> io::Result<()> {
     let target = if dir.as_os_str().is_empty() {
         Path::new(".")
     } else {
         dir
     };
-    if target.exists() {
-        return sync_dir(target);
-    }
     let mut missing = Vec::new();
     let mut cur = target;
     while !cur.exists() {
@@ -98,7 +96,24 @@ pub(super) fn create_dir_all_durable(dir: &Path) -> io::Result<()> {
             Err(e) => return Err(e),
         }
     }
-    sync_dir(target)
+    sync_dir(target)?;
+    sync_parent_dir(target)?;
+    #[cfg(unix)]
+    for anc in target.ancestors().skip(2) {
+        if anc.as_os_str().is_empty() {
+            break;
+        }
+        if let Err(e) = sync_dir(anc) {
+            if matches!(
+                e.raw_os_error(),
+                Some(libc::EACCES | libc::EPERM | libc::EROFS | libc::EINVAL)
+            ) {
+                break;
+            }
+            return Err(e);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -247,11 +262,16 @@ pub(super) fn open_artifact_readonly(
     Ok(file)
 }
 
-/// Synchronises the `export_root -> artifacts -> sha256` directory chain on Unix so
-/// reused artifacts carry the same directory-entry durability guarantee as fresh writes.
-pub(super) fn sync_artifact_chain(export_root: &Path) -> Result<(), String> {
+/// Synchronises a validated reused artifact file's contents and the
+/// `export_root -> artifacts -> sha256` directory chain on Unix so reused artifacts
+/// carry the same durability guarantee as fresh writes.
+pub(super) fn sync_artifact_and_chain(export_root: &Path, sha256: &str) -> Result<(), String> {
     #[cfg(unix)]
     {
+        let file = open_artifact_readonly(export_root, sha256)
+            .map_err(|(code, msg)| format!("sync artifact failed ({code}): {msg}"))?;
+        file.sync_all()
+            .map_err(|e| format!("sync artifact contents failed: {e}"))?;
         let root_fd =
             open_root_dir(export_root).map_err(|e| format!("open export root failed: {e}"))?;
         let art_fd = open_dir_at(root_fd.as_fd(), "artifacts")
@@ -263,7 +283,7 @@ pub(super) fn sync_artifact_chain(export_root: &Path) -> Result<(), String> {
         fsync_fd(sha_fd.as_fd()).map_err(|e| format!("sync sha256 dir failed: {e}"))?;
     }
     #[cfg(not(unix))]
-    let _ = export_root;
+    let _ = (export_root, sha256);
     Ok(())
 }
 
@@ -416,8 +436,11 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let nested = dir.path().join("a").join("b").join("c");
+        // Simulate interrupted prior creation (parent dirs exist already) and retry.
+        fs::create_dir_all(dir.path().join("a").join("b")).unwrap();
         create_dir_all_durable(&nested).unwrap();
         assert!(nested.is_dir());
+        // Retry on fully existing nested directory must also sync ancestors cleanly.
         create_dir_all_durable(&nested).unwrap();
     }
 
