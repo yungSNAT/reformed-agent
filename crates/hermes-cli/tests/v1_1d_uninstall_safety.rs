@@ -233,6 +233,38 @@ fn preserves_user_data_by_default_and_purges_only_with_explicit_flag() {
         )
         .unwrap();
         assert!(again.contains("Nothing to uninstall:"), "{again}");
+
+        // Markerless legacy home: default uninstall persists `.reformed-install` so follow-up `--purge-data` succeeds.
+        let legacy = user_home.join(".hermes-agent-ultra");
+        fs::create_dir_all(&legacy).unwrap();
+        fs::write(legacy.join("config.yaml"), "model: local\n").unwrap();
+        fs::write(legacy.join("state.db"), b"sqlite").unwrap();
+        fs::write(legacy.join(".env"), "KEY=val\n").unwrap();
+        let cleaned = uninstall_home_with_options(
+            &legacy,
+            UninstallOptions {
+                yes: true,
+                force: false,
+                purge_data: false,
+            },
+        )
+        .unwrap();
+        assert!(cleaned.contains("preserved user data:"), "{cleaned}");
+        assert!(legacy.join(".reformed-install").is_file());
+        assert!(!legacy.join("config.yaml").exists());
+        assert!(legacy.join("state.db").is_file());
+
+        let purged_legacy = uninstall_home_with_options(
+            &legacy,
+            UninstallOptions {
+                yes: true,
+                force: false,
+                purge_data: true,
+            },
+        )
+        .unwrap();
+        assert!(purged_legacy.contains("Removed "), "{purged_legacy}");
+        assert!(!legacy.exists());
     });
 }
 

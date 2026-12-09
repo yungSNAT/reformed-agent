@@ -1,19 +1,29 @@
 //! Fail-closed uninstall and filesystem deletion safety for Reformed Agent.
 //!
-//! Enforces positive Reformed ownership (validated `.reformed-install` marker
-//! or conservative legacy home layout), protected-root refusal, upstream
-//! `.hermes` subtree protection, symlink/Windows reparse-point non-traversal,
-//! Unix mount-point boundary checks, and default preservation of named
-//! profiles, user-created skills, session databases (`state.db*`),
-//! `.reformed-install` identity and credentials. `--force` never weakens any
-//! safety guard.
+//! Enforces substantive Reformed ownership (validated `.reformed-install`
+//! marker or conservative legacy home layout), protected-root & ancestor
+//! refusal, upstream `.hermes` subtree protection, symlink/Windows
+//! reparse-point non-traversal, fail-closed root + nested Unix mount-point
+//! verification, preflight tree scanning, and default preservation of named
+//! profiles, user-created skills, `state.db*` databases, `.reformed-install`
+//! identity and credentials. `--force` never weakens any safety guard.
 
-use std::ffi::OsStr;
+mod safety;
+
 use std::fs;
 use std::io::ErrorKind;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use hermes_core::AgentError;
+
+use safety::{
+    io_err, is_preserved_entry, is_protected_system_path, is_symlink_or_reparse, name_matches,
+    preflight_scan_tree, resolve_path, FOREIGN_PROJECT_MARKERS, REFORMED_HOME_NAMES,
+    REFORMED_INSTALL_CONTENT, REFORMED_INSTALL_MARKER,
+};
+
+#[cfg(target_os = "linux")]
+use safety::{load_linux_mount_targets, path_is_linux_mount};
 
 /// Options controlling `reformed uninstall`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -28,184 +38,50 @@ pub struct UninstallOptions {
     pub purge_data: bool,
 }
 
-const REFORMED_INSTALL_MARKER: &str = ".reformed-install";
-const REFORMED_HOME_NAMES: &[&str] = &[".reformed-agent", ".hermes-agent-ultra"];
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OwnershipKind {
+    ExplicitMarker,
+    LegacyHome,
+}
 
-const FOREIGN_PROJECT_MARKERS: &[&str] = &[
-    ".git",
-    "Cargo.toml",
-    "package.json",
-    "pyproject.toml",
-    "go.mod",
-];
-
-const PRESERVED_USER_DATA_EXACT: &[&str] = &[
-    REFORMED_INSTALL_MARKER,
-    "profiles",
-    "skills",
-    "sessions",
-    ".env",
-    "vault.json",
-    "vault.enc",
-    "auth.json",
-    "credentials.json",
-    "lumio_token.json",
-];
-
-#[cfg(unix)]
-const PROTECTED_SYSTEM_PREFIXES: &[&str] = &[
-    "/bin",
-    "/boot",
-    "/dev",
-    "/etc",
-    "/lib",
-    "/lib64",
-    "/proc",
-    "/root",
-    "/sbin",
-    "/sys",
-    "/usr",
-    "/System",
-    "/Library",
-    "/Applications",
-];
-
-#[cfg(unix)]
-const PROTECTED_EXACT_ROOTS: &[&str] = &[
-    "/home", "/opt", "/run", "/srv", "/tmp", "/var", "/Users", "/Volumes",
-];
-
-fn name_matches(entry: &OsStr, expected: &str) -> bool {
-    let Some(s) = entry.to_str() else {
-        return false;
-    };
-    if cfg!(any(windows, target_os = "macos")) {
-        s.eq_ignore_ascii_case(expected)
+fn validate_install_marker_file(path: &Path) -> Result<(), &'static str> {
+    let meta = fs::symlink_metadata(path).map_err(|_| "invalid .reformed-install marker")?;
+    if is_symlink_or_reparse(&meta) || !meta.is_file() {
+        return Err(".reformed-install marker must be a regular non-symlink file");
+    }
+    let text = fs::read_to_string(path).map_err(|_| "unreadable .reformed-install marker")?;
+    let valid = text
+        .lines()
+        .any(|line| line.trim().eq_ignore_ascii_case("reformed-agent"));
+    if valid {
+        Ok(())
     } else {
-        s == expected
+        Err(".reformed-install marker has unrecognised content")
     }
 }
 
-fn is_state_db_family(name: &OsStr) -> bool {
-    let Some(s) = name.to_str() else {
-        return false;
-    };
-    let lower = s.to_ascii_lowercase();
-    lower == "state.db" || lower.starts_with("state.db-") || lower.starts_with("state.db.")
-}
-
-fn resolve_path(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
-}
-
-fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-            return true;
-        }
-    }
-    false
-}
-
-#[cfg(unix)]
-fn is_protected_system_path(resolved: &Path) -> bool {
-    PROTECTED_SYSTEM_PREFIXES.iter().any(|root| {
-        let root_path = Path::new(root);
-        let canon = resolve_path(root_path);
-        resolved == root_path
-            || resolved.starts_with(root_path)
-            || resolved == canon
-            || resolved.starts_with(&canon)
-    }) || PROTECTED_EXACT_ROOTS.iter().any(|root| {
-        let root_path = Path::new(root);
-        resolved == root_path || resolved == resolve_path(root_path)
-    })
-}
-
-#[cfg(windows)]
-fn normalize_windows_path(path: &Path) -> String {
-    path.to_string_lossy()
-        .trim_start_matches(r"\\?\")
-        .trim_end_matches(['\\', '/'])
-        .replace('/', "\\")
-        .to_ascii_lowercase()
-}
-
-#[cfg(windows)]
-fn is_protected_system_path(resolved: &Path) -> bool {
-    let norm = normalize_windows_path(resolved);
-    // Reject bare drive roots (e.g. `c:`, `d:`).
-    let b = norm.as_bytes();
-    if b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
-        return true;
-    }
-    let drive = std::env::var("SystemDrive")
-        .unwrap_or_else(|_| "C:".to_string())
-        .trim_end_matches(['\\', '/'])
-        .to_ascii_lowercase();
-    let mut protected_prefixes = vec![
-        format!(r"{drive}\windows"),
-        format!(r"{drive}\program files"),
-        format!(r"{drive}\program files (x86)"),
-        format!(r"{drive}\programdata"),
-    ];
-    for env_key in [
-        "SystemRoot",
-        "WINDIR",
-        "ProgramFiles",
-        "ProgramFiles(x86)",
-        "ProgramData",
-    ] {
-        if let Ok(val) = std::env::var(env_key) {
-            let trimmed = val
-                .trim()
-                .trim_end_matches(['\\', '/'])
-                .replace('/', "\\")
-                .to_ascii_lowercase();
-            if !trimmed.is_empty() && !protected_prefixes.contains(&trimmed) {
-                protected_prefixes.push(trimmed);
-            }
-        }
-    }
-    let protected_exact = [format!(r"{drive}\users"), format!(r"{drive}\temp")];
-    protected_prefixes
-        .iter()
-        .any(|p| norm == *p || norm.starts_with(&format!(r"{p}\")))
-        || protected_exact.contains(&norm)
-}
-
-fn is_preserved_entry(name: &OsStr) -> bool {
-    is_state_db_family(name)
-        || name.to_str().is_some_and(|s| {
-            PRESERVED_USER_DATA_EXACT
-                .iter()
-                .any(|p| s.eq_ignore_ascii_case(p))
-        })
-}
-
-fn has_valid_install_marker(home: &Path, entry_name: &OsStr) -> bool {
-    if !name_matches(entry_name, REFORMED_INSTALL_MARKER) {
-        return false;
-    }
-    let marker_path = home.join(entry_name);
-    fs::symlink_metadata(&marker_path)
-        .map(|m| !is_symlink_or_reparse(&m) && m.is_file())
+fn is_regular_non_empty_file(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .map(|m| !is_symlink_or_reparse(&m) && m.is_file() && m.len() > 0)
         .unwrap_or(false)
 }
 
-fn verify_positive_ownership(home: &Path) -> Result<(), &'static str> {
+fn is_valid_gateway_pid_file(path: &Path) -> bool {
+    if !is_regular_non_empty_file(path) {
+        return false;
+    }
+    fs::read_to_string(path)
+        .map(|s| s.trim().parse::<u32>().is_ok_and(|pid| pid > 0))
+        .unwrap_or(false)
+}
+
+fn verify_positive_ownership(home: &Path) -> Result<OwnershipKind, &'static str> {
     let dir_iter = fs::read_dir(home).map_err(|_| "its contents cannot be inspected")?;
     let mut entry_count = 0usize;
-    let mut has_install_marker = false;
-    let mut has_gateway_pid = false;
-    let mut has_config_file = false;
-    let mut has_agent_state = false;
+    let mut saw_install_marker: Option<std::ffi::OsString> = None;
+    let mut has_valid_gateway_pid = false;
+    let mut has_regular_config = false;
+    let mut has_regular_state_db = false;
 
     for raw in dir_iter {
         let entry = raw.map_err(|_| "directory enumeration failed")?;
@@ -217,41 +93,52 @@ fn verify_positive_ownership(home: &Path) -> Result<(), &'static str> {
         {
             return Err("it contains foreign project markers (ambiguous ownership)");
         }
-        if has_valid_install_marker(home, &name) {
-            has_install_marker = true;
+        if name_matches(&name, REFORMED_INSTALL_MARKER) {
+            saw_install_marker = Some(name);
+            continue;
         }
-        if name_matches(&name, "gateway.pid") {
-            has_gateway_pid = true;
+        let child = entry.path();
+        if name_matches(&name, "gateway.pid") && is_valid_gateway_pid_file(&child) {
+            has_valid_gateway_pid = true;
         }
-        if name_matches(&name, "config.yaml") || name_matches(&name, "config.toml") {
-            has_config_file = true;
-        }
-        if is_state_db_family(&name)
-            || name_matches(&name, "profiles")
-            || name_matches(&name, "sessions")
-            || name_matches(&name, "skills")
+        if (name_matches(&name, "config.yaml") || name_matches(&name, "config.toml"))
+            && is_regular_non_empty_file(&child)
         {
-            has_agent_state = true;
+            has_regular_config = true;
+        }
+        if name_matches(&name, "state.db") && is_regular_non_empty_file(&child) {
+            has_regular_state_db = true;
         }
     }
 
-    if has_install_marker {
-        return Ok(());
+    // If `.reformed-install` is present, it MUST be valid; never fall back to weaker heuristics.
+    if let Some(marker_name) = saw_install_marker {
+        validate_install_marker_file(&home.join(marker_name))?;
+        return Ok(OwnershipKind::ExplicitMarker);
     }
 
     let is_named_reformed_home = home
         .file_name()
         .is_some_and(|n| REFORMED_HOME_NAMES.iter().any(|h| name_matches(n, h)));
     if is_named_reformed_home
-        && (entry_count == 0 || has_gateway_pid || (has_config_file && has_agent_state))
+        && (entry_count == 0
+            || has_valid_gateway_pid
+            || (has_regular_config && has_regular_state_db))
     {
-        Ok(())
+        Ok(OwnershipKind::LegacyHome)
     } else {
         Err("it lacks positive Reformed installation ownership markers")
     }
 }
 
-fn validate_uninstall_target(home: &Path) -> Result<bool, AgentError> {
+struct ValidatedTarget {
+    exists: bool,
+    ownership: Option<OwnershipKind>,
+    #[cfg(unix)]
+    root_identity: Option<(u64, u64)>,
+}
+
+fn validate_uninstall_target(home: &Path) -> Result<ValidatedTarget, AgentError> {
     let refuse = |reason: &str| {
         AgentError::Config(format!(
             "Refusing to uninstall {}: {reason}. Set HERMES_HOME to this agent's own home.",
@@ -264,7 +151,7 @@ fn validate_uninstall_target(home: &Path) -> Result<bool, AgentError> {
         return Err(refuse("the user's home is unknown"));
     }
 
-    let exists = match fs::symlink_metadata(home) {
+    let meta_opt = match fs::symlink_metadata(home) {
         Ok(meta) => {
             if is_symlink_or_reparse(&meta) {
                 return Err(refuse("it is a symbolic link or reparse point"));
@@ -272,9 +159,9 @@ fn validate_uninstall_target(home: &Path) -> Result<bool, AgentError> {
             if !meta.is_dir() {
                 return Err(refuse("it is not a directory"));
             }
-            true
+            Some(meta)
         }
-        Err(e) if e.kind() == ErrorKind::NotFound => false,
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
         Err(e) => return Err(io_err(home, e)),
     };
 
@@ -289,35 +176,32 @@ fn validate_uninstall_target(home: &Path) -> Result<bool, AgentError> {
     if is_protected_system_path(&resolved) {
         return Err(refuse("it is a protected system directory"));
     }
-    if exists {
-        verify_positive_ownership(home).map_err(refuse)?;
-    }
-    Ok(exists)
-}
 
-fn io_err(path: &Path, e: std::io::Error) -> AgentError {
-    AgentError::Io(format!("Uninstall I/O error on {}: {e}", path.display()))
-}
-
-#[cfg(target_os = "linux")]
-fn is_linux_mount_point(resolved: &Path) -> bool {
-    let Ok(mountinfo) = fs::read_to_string("/proc/self/mountinfo") else {
-        return false;
+    let ownership = if meta_opt.is_some() {
+        Some(verify_positive_ownership(home).map_err(refuse)?)
+    } else {
+        None
     };
-    let target = resolved.to_string_lossy();
-    mountinfo.lines().any(|line| {
-        line.split_whitespace()
-            .nth(4)
-            .is_some_and(|mp| mp == target.as_ref())
+
+    #[cfg(unix)]
+    let root_identity = meta_opt.as_ref().map(|m| {
+        use std::os::unix::fs::MetadataExt;
+        (m.dev(), m.ino())
+    });
+
+    Ok(ValidatedTarget {
+        exists: meta_opt.is_some(),
+        ownership,
+        #[cfg(unix)]
+        root_identity,
     })
 }
 
-/// Remove a path inside `boundary` without following symlinks, Windows reparse
-/// points or Unix mount boundaries.
 fn remove_entry_no_follow(
     path: &Path,
     boundary: &Path,
     #[cfg(unix)] root_dev: u64,
+    #[cfg(target_os = "linux")] mounts: &[Vec<u8>],
 ) -> Result<(), AgentError> {
     let meta = fs::symlink_metadata(path).map_err(|e| io_err(path, e))?;
     if is_symlink_or_reparse(&meta) {
@@ -349,7 +233,7 @@ fn remove_entry_no_follow(
             )));
         }
         #[cfg(target_os = "linux")]
-        if meta.is_dir() && is_linux_mount_point(&resolved) {
+        if meta.is_dir() && path_is_linux_mount(&resolved, mounts) {
             return Err(AgentError::Config(format!(
                 "Refusing to traverse bind-mount boundary at {}",
                 path.display()
@@ -364,6 +248,8 @@ fn remove_entry_no_follow(
                 boundary,
                 #[cfg(unix)]
                 root_dev,
+                #[cfg(target_os = "linux")]
+                mounts,
             )?;
         }
         fs::remove_dir(path).map_err(|e| io_err(path, e))
@@ -377,7 +263,7 @@ pub fn uninstall_home_with_options(
     home: &Path,
     options: UninstallOptions,
 ) -> Result<String, AgentError> {
-    let exists = validate_uninstall_target(home)?;
+    let target = validate_uninstall_target(home)?;
 
     if !options.yes {
         if options.purge_data {
@@ -392,7 +278,7 @@ pub fn uninstall_home_with_options(
         ));
     }
 
-    if !exists {
+    if !target.exists {
         return Ok(format!(
             "Nothing to uninstall: {} does not exist.",
             home.display()
@@ -403,23 +289,79 @@ pub fn uninstall_home_with_options(
     #[cfg(unix)]
     let root_dev = {
         use std::os::unix::fs::MetadataExt;
-        fs::symlink_metadata(&boundary)
-            .map_err(|e| io_err(&boundary, e))?
-            .dev()
+        let cur = fs::symlink_metadata(&boundary).map_err(|e| io_err(&boundary, e))?;
+        if target.root_identity != Some((cur.dev(), cur.ino())) {
+            return Err(AgentError::Config(format!(
+                "Refusing to uninstall {}: directory identity changed after validation",
+                home.display()
+            )));
+        }
+        if let Some(parent) = boundary.parent() {
+            let parent_meta = fs::symlink_metadata(parent).map_err(|e| io_err(parent, e))?;
+            if parent_meta.dev() != cur.dev() {
+                return Err(AgentError::Config(format!(
+                    "Refusing to uninstall {}: target is a filesystem mount point",
+                    home.display()
+                )));
+            }
+        }
+        cur.dev()
     };
+    #[cfg(target_os = "linux")]
+    let mounts = {
+        let m = load_linux_mount_targets()?;
+        if path_is_linux_mount(&boundary, &m) {
+            return Err(AgentError::Config(format!(
+                "Refusing to uninstall {}: target is a Linux mount or bind-mount point",
+                home.display()
+            )));
+        }
+        m
+    };
+
+    // Preflight scan entire tree before removing any entry so nested mount
+    // boundaries refuse cleanly without partial deletion.
+    preflight_scan_tree(
+        &boundary,
+        &boundary,
+        #[cfg(unix)]
+        root_dev,
+        #[cfg(target_os = "linux")]
+        &mounts,
+    )?;
+
     let mut preserved = Vec::new();
+    let mut to_remove = Vec::new();
     for entry in fs::read_dir(&boundary).map_err(|e| io_err(&boundary, e))? {
         let entry = entry.map_err(|e| io_err(&boundary, e))?;
         let name = entry.file_name();
         if !options.purge_data && is_preserved_entry(&name) {
             preserved.push(name.to_string_lossy().into_owned());
-            continue;
+        } else {
+            to_remove.push(entry.path());
         }
+    }
+
+    // For a validated markerless legacy home keeping preserved user data, persist
+    // `.reformed-install` before removing config/pid so a follow-up `--purge-data`
+    // remains positively authorised.
+    if !options.purge_data
+        && !preserved.is_empty()
+        && target.ownership == Some(OwnershipKind::LegacyHome)
+    {
+        let marker_path = boundary.join(REFORMED_INSTALL_MARKER);
+        fs::write(&marker_path, REFORMED_INSTALL_CONTENT).map_err(|e| io_err(&marker_path, e))?;
+        preserved.push(REFORMED_INSTALL_MARKER.to_string());
+    }
+
+    for path in to_remove {
         remove_entry_no_follow(
-            &entry.path(),
+            &path,
             &boundary,
             #[cfg(unix)]
             root_dev,
+            #[cfg(target_os = "linux")]
+            &mounts,
         )?;
     }
 
@@ -449,6 +391,8 @@ mod tests {
             use std::os::unix::fs::MetadataExt;
             fs::symlink_metadata(&boundary).unwrap().dev()
         };
+        #[cfg(target_os = "linux")]
+        let mounts: Vec<Vec<u8>> = Vec::new();
         let outside = tempfile::tempdir().unwrap();
         let outside_file = outside.path().join("keep.txt");
         fs::write(&outside_file, "safe").unwrap();
@@ -458,6 +402,8 @@ mod tests {
             &boundary,
             #[cfg(unix)]
             root_dev,
+            #[cfg(target_os = "linux")]
+            &mounts,
         )
         .unwrap_err();
         assert!(err
@@ -471,8 +417,31 @@ mod tests {
             &boundary,
             #[cfg(unix)]
             root_dev,
+            #[cfg(target_os = "linux")]
+            &mounts,
         )
         .unwrap_err();
         assert!(io.to_string().contains("Uninstall I/O error"));
+    }
+
+    #[test]
+    fn invalid_install_marker_fails_closed_without_legacy_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join(".reformed-agent");
+        fs::create_dir_all(&home).unwrap();
+        fs::write(home.join(".reformed-install"), "wrong-content\n").unwrap();
+        fs::write(home.join("config.yaml"), "model: local\n").unwrap();
+        fs::write(home.join("state.db"), b"sqlite").unwrap();
+        assert!(verify_positive_ownership(&home).is_err());
+
+        // Markerless legacy home with config.yaml + state.db validates as LegacyHome.
+        fs::remove_file(home.join(".reformed-install")).unwrap();
+        assert_eq!(
+            verify_positive_ownership(&home).unwrap(),
+            OwnershipKind::LegacyHome
+        );
+
+        // Suppress unused import warning on OsStr if needed.
+        assert!(name_matches(OsStr::new("state.db"), "state.db"));
     }
 }
