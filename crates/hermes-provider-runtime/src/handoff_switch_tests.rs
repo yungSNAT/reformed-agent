@@ -1,0 +1,306 @@
+use super::*;
+use hermes_core::authority::{
+    ApprovalPolicy, ExecutionAttendance, ExecutionOrigin, NetworkPolicy, PermissionEnvelope,
+    PermissionMode, PrincipalId, PrincipalKind, ProfileId,
+};
+
+fn base_session() -> SessionInvariants {
+    let authority = ExecutionAuthority::try_new_with_permissions(
+        ExecutionOrigin::Cli,
+        PrincipalId::opaque(PrincipalKind::Cli, "operator"),
+        ProfileId::default_profile(),
+        ExecutionAttendance::Interactive,
+        ApprovalPolicy::Strict,
+        NetworkPolicy::Full,
+        PermissionEnvelope::from_mode(PermissionMode::AutoAcceptEdits),
+    )
+    .expect("authority");
+    SessionInvariants {
+        session_id: "sess-1".into(),
+        session_generation: 3,
+        source_provider: "anthropic".into(),
+        source_base_url: None,
+        active_tool_calls: 0,
+        authority,
+        spent_usd: 1.25,
+        max_spend_usd: Some(5.0),
+    }
+}
+
+fn base_dest(provider: &str, base_url: Option<&str>) -> DestinationCapabilities {
+    DestinationCapabilities {
+        provider: provider.into(),
+        model: "test-model".into(),
+        base_url: base_url.map(str::to_string),
+        context_window_tokens: 32_768,
+        reserved_output_tokens: 4_096,
+        safety_margin_tokens: 1_024,
+        supports_images: true,
+        supports_other_attachments: true,
+    }
+}
+
+fn base_history() -> Vec<HistoryEntry> {
+    vec![HistoryEntry::UserMessage {
+        text: "Summarize auth flow".into(),
+    }]
+}
+
+#[test]
+fn enforces_active_tools_consent_cloud_policy_retries_and_attachments() {
+    let mut sess = base_session();
+    let hist = base_history();
+    let dest_openai = base_dest("openai", None);
+
+    sess.active_tool_calls = 1;
+    let err = prepare_provider_handoff(&ProviderHandoffInput {
+        trigger: HandoffTrigger::ProviderOrModelSwitch {
+            explicit_cross_provider_consent: true,
+        },
+        session: &sess,
+        destination: &dest_openai,
+        cloud_policy: CloudEscalationPolicy::Allow,
+        handoff_cap_tokens: 16_384,
+        system_overhead_tokens: 1_024,
+        original_objective: "Ship T3C",
+        new_user_prompt: "Continue",
+        attachments: &[],
+        history: &hist,
+    })
+    .expect_err("active tool must block");
+    assert_eq!(
+        err,
+        HandoffSwitchError::ActiveToolExecutionInProgress {
+            active_tool_calls: 1
+        }
+    );
+
+    sess.active_tool_calls = 0;
+    let err = prepare_provider_handoff(&ProviderHandoffInput {
+        trigger: HandoffTrigger::ProviderOrModelSwitch {
+            explicit_cross_provider_consent: false,
+        },
+        session: &sess,
+        destination: &dest_openai,
+        cloud_policy: CloudEscalationPolicy::Allow,
+        handoff_cap_tokens: 16_384,
+        system_overhead_tokens: 1_024,
+        original_objective: "Ship T3C",
+        new_user_prompt: "Continue",
+        attachments: &[],
+        history: &hist,
+    })
+    .expect_err("missing consent must fail");
+    assert!(matches!(
+        err,
+        HandoffSwitchError::CrossProviderConsentRequired { .. }
+    ));
+
+    // Same provider name with a different endpoint still requires explicit disclosure consent.
+    let same_name_other_endpoint = base_dest("anthropic", Some("https://proxy.example.test/v1/"));
+    assert!(matches!(
+        prepare_provider_handoff(&ProviderHandoffInput {
+            trigger: HandoffTrigger::ContextExhaustion { prior_attempts: 0 },
+            session: &sess,
+            destination: &same_name_other_endpoint,
+            cloud_policy: CloudEscalationPolicy::Allow,
+            handoff_cap_tokens: 16_384,
+            system_overhead_tokens: 1_024,
+            original_objective: "Ship T3C",
+            new_user_prompt: "Continue",
+            attachments: &[],
+            history: &hist,
+        }),
+        Err(HandoffSwitchError::CrossProviderConsentRequired { .. })
+    ));
+
+    assert_eq!(
+        prepare_provider_handoff(&ProviderHandoffInput {
+            trigger: HandoffTrigger::ContextExhaustion { prior_attempts: 1 },
+            session: &sess,
+            destination: &base_dest("anthropic", Some("  ")),
+            cloud_policy: CloudEscalationPolicy::Allow,
+            handoff_cap_tokens: 16_384,
+            system_overhead_tokens: 1_024,
+            original_objective: "Ship T3C",
+            new_user_prompt: "Continue",
+            attachments: &[],
+            history: &hist,
+        }),
+        Err(HandoffSwitchError::ExhaustionRetryLimitReached { prior_attempts: 1 })
+    );
+
+    assert!(matches!(
+        prepare_provider_handoff(&ProviderHandoffInput {
+            trigger: HandoffTrigger::ProviderOrModelSwitch {
+                explicit_cross_provider_consent: true,
+            },
+            session: &sess,
+            destination: &dest_openai,
+            cloud_policy: CloudEscalationPolicy::Never,
+            handoff_cap_tokens: 16_384,
+            system_overhead_tokens: 1_024,
+            original_objective: "Ship T3C",
+            new_user_prompt: "Continue",
+            attachments: &[],
+            history: &hist,
+        }),
+        Err(HandoffSwitchError::CloudEscalationBlocked { .. })
+    ));
+
+    let mut no_img = base_dest("anthropic", None);
+    no_img.supports_images = false;
+    let img = [AttachmentBudgetSpec {
+        kind: AttachmentKind::Image,
+        provider_tokens: Some(512),
+        supported_by_destination: true,
+    }];
+    assert!(matches!(
+        prepare_provider_handoff(&ProviderHandoffInput {
+            trigger: HandoffTrigger::ContextExhaustion { prior_attempts: 0 },
+            session: &sess,
+            destination: &no_img,
+            cloud_policy: CloudEscalationPolicy::Allow,
+            handoff_cap_tokens: 16_384,
+            system_overhead_tokens: 1_024,
+            original_objective: "Ship T3C",
+            new_user_prompt: "Continue",
+            attachments: &img,
+            history: &hist,
+        }),
+        Err(HandoffSwitchError::UnsupportedAttachment { kind: "image", .. })
+    ));
+
+    let mut no_other = base_dest("anthropic", None);
+    no_other.supports_other_attachments = false;
+    let other = [AttachmentBudgetSpec {
+        kind: AttachmentKind::Other,
+        provider_tokens: Some(256),
+        supported_by_destination: true,
+    }];
+    assert!(matches!(
+        prepare_provider_handoff(&ProviderHandoffInput {
+            trigger: HandoffTrigger::ContextExhaustion { prior_attempts: 0 },
+            session: &sess,
+            destination: &no_other,
+            cloud_policy: CloudEscalationPolicy::Allow,
+            handoff_cap_tokens: 16_384,
+            system_overhead_tokens: 1_024,
+            original_objective: "Ship T3C",
+            new_user_prompt: "Continue",
+            attachments: &other,
+            history: &hist,
+        }),
+        Err(HandoffSwitchError::UnsupportedAttachment { kind: "other", .. })
+    ));
+}
+
+#[test]
+fn preserves_authority_endpoint_prompt_budget_and_execution_boundary() {
+    let sess = base_session();
+    let hist = base_history();
+    let att = [AttachmentBudgetSpec {
+        kind: AttachmentKind::Image,
+        provider_tokens: Some(512),
+        supported_by_destination: true,
+    }];
+    let out = prepare_provider_handoff(&ProviderHandoffInput {
+        trigger: HandoffTrigger::ProviderOrModelSwitch {
+            explicit_cross_provider_consent: true,
+        },
+        session: &sess,
+        destination: &base_dest("openai", Some("https://API.Example.Test/v1/")),
+        cloud_policy: CloudEscalationPolicy::Allow,
+        handoff_cap_tokens: 16_384,
+        system_overhead_tokens: 1_024,
+        original_objective: "Ship T3C",
+        new_user_prompt: "Continue on new model",
+        attachments: &att,
+        history: &hist,
+    })
+    .expect("consented switch succeeds");
+
+    assert!(out.cross_provider);
+    assert_eq!(out.target_provider, "openai");
+    assert_eq!(
+        out.target_base_url.as_deref(),
+        Some("https://api.example.test/v1")
+    );
+    assert_eq!(out.authority, sess.authority);
+    assert_eq!(out.spent_usd, 1.25);
+    assert_eq!(out.max_spend_usd, Some(5.0));
+    assert_eq!(out.session_generation, 3);
+    assert!(!out.plan.selected_messages.is_empty());
+
+    // Execution-boundary revalidation catches active tools, generation drift and spend drift.
+    assert!(out.validate_execution_boundary(3, 0, 1.25).is_ok());
+    assert!(matches!(
+        out.validate_execution_boundary(3, 1, 1.25),
+        Err(HandoffSwitchError::ActiveToolExecutionInProgress {
+            active_tool_calls: 1
+        })
+    ));
+    assert!(matches!(
+        out.validate_execution_boundary(4, 0, 1.25),
+        Err(HandoffSwitchError::ExecutionBoundaryChanged { .. })
+    ));
+    assert!(matches!(
+        out.validate_execution_boundary(3, 0, 2.0),
+        Err(HandoffSwitchError::ExecutionBoundaryChanged { .. })
+    ));
+
+    // Large new_user_prompt is accounted for by build_handoff and overflows tight context.
+    let huge_prompt = "token ".repeat(4_000);
+    let tight_ctx = DestinationCapabilities {
+        context_window_tokens: 6_000,
+        reserved_output_tokens: 1_000,
+        safety_margin_tokens: 500,
+        ..base_dest("anthropic", None)
+    };
+    let prompt_err = prepare_provider_handoff(&ProviderHandoffInput {
+        trigger: HandoffTrigger::ContextExhaustion { prior_attempts: 0 },
+        session: &sess,
+        destination: &tight_ctx,
+        cloud_policy: CloudEscalationPolicy::Allow,
+        handoff_cap_tokens: 16_384,
+        system_overhead_tokens: 1_000,
+        original_objective: "Ship T3C",
+        new_user_prompt: &huge_prompt,
+        attachments: &[],
+        history: &hist,
+    })
+    .expect_err("large prompt must exceed destination context");
+    assert!(matches!(
+        prompt_err,
+        HandoffSwitchError::Handoff(HandoffError::MandatoryContentExceedsContext { .. })
+    ));
+
+    let msgs = [
+        HandoffSwitchError::ActiveToolExecutionInProgress {
+            active_tool_calls: 2,
+        }
+        .to_string(),
+        HandoffSwitchError::ExecutionBoundaryChanged {
+            reason: "drifted".into(),
+        }
+        .to_string(),
+        HandoffSwitchError::ExhaustionRetryLimitReached { prior_attempts: 1 }.to_string(),
+        HandoffSwitchError::CrossProviderConsentRequired {
+            from: "anthropic".into(),
+            to: "openai".into(),
+        }
+        .to_string(),
+        HandoffSwitchError::CloudEscalationBlocked {
+            reason: "blocked".into(),
+        }
+        .to_string(),
+        HandoffSwitchError::UnsupportedAttachment {
+            provider: "anthropic".into(),
+            model: "test-model".into(),
+            kind: "image",
+        }
+        .to_string(),
+        prompt_err.to_string(),
+    ];
+    assert!(msgs.iter().all(|m| !m.is_empty()));
+}

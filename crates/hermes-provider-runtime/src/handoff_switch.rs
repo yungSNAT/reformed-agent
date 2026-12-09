@@ -52,6 +52,8 @@ pub struct SessionInvariants {
     pub session_id: String,
     pub session_generation: u64,
     pub source_provider: String,
+    /// Optional custom endpoint URL of the source provider (normalized for recipient comparison).
+    pub source_base_url: Option<String>,
     pub active_tool_calls: usize,
     pub authority: ExecutionAuthority,
     pub spent_usd: f64,
@@ -73,7 +75,12 @@ pub struct ProviderHandoffInput<'a> {
     pub history: &'a [HistoryEntry],
 }
 
-/// Verified handoff output preserving session authority and spend state.
+/// Verified handoff output preserving session authority, spend state and validated endpoint.
+///
+/// Integration contract: callers MUST consume any context-exhaustion retry budget
+/// atomically with session state and invoke [`Self::validate_execution_boundary`]
+/// immediately before applying the handoff to ensure no concurrent tool call,
+/// generation advance or spend increase invalidated the prepared snapshot.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PreparedProviderHandoff {
     pub plan: HandoffPlan,
@@ -83,7 +90,43 @@ pub struct PreparedProviderHandoff {
     pub session_generation: u64,
     pub target_provider: String,
     pub target_model: String,
+    /// Validated destination endpoint bound to this handoff (execution must use this endpoint).
+    pub target_base_url: Option<String>,
     pub cross_provider: bool,
+}
+
+impl PreparedProviderHandoff {
+    /// Revalidates that session generation, active tool calls and spend have not
+    /// drifted between handoff preparation and execution.
+    pub fn validate_execution_boundary(
+        &self,
+        current_session_generation: u64,
+        current_active_tool_calls: usize,
+        current_spent_usd: f64,
+    ) -> Result<(), HandoffSwitchError> {
+        if current_active_tool_calls > 0 {
+            return Err(HandoffSwitchError::ActiveToolExecutionInProgress {
+                active_tool_calls: current_active_tool_calls,
+            });
+        }
+        if current_session_generation != self.session_generation {
+            return Err(HandoffSwitchError::ExecutionBoundaryChanged {
+                reason: format!(
+                    "session generation changed from {} to {current_session_generation}",
+                    self.session_generation
+                ),
+            });
+        }
+        if !current_spent_usd.is_finite() || current_spent_usd > self.spent_usd {
+            return Err(HandoffSwitchError::ExecutionBoundaryChanged {
+                reason: format!(
+                    "session spend drifted from {} to {current_spent_usd}",
+                    self.spent_usd
+                ),
+            });
+        }
+        Ok(())
+    }
 }
 
 /// Explicit failure reasons when preparing a provider or exhaustion handoff.
@@ -91,6 +134,9 @@ pub struct PreparedProviderHandoff {
 pub enum HandoffSwitchError {
     ActiveToolExecutionInProgress {
         active_tool_calls: usize,
+    },
+    ExecutionBoundaryChanged {
+        reason: String,
     },
     ExhaustionRetryLimitReached {
         prior_attempts: u8,
@@ -117,6 +163,9 @@ impl fmt::Display for HandoffSwitchError {
                 f,
                 "cannot switch provider or rebuild handoff while {active_tool_calls} tool call(s) are still active"
             ),
+            Self::ExecutionBoundaryChanged { reason } => {
+                write!(f, "session state changed before handoff execution: {reason}")
+            }
             Self::ExhaustionRetryLimitReached { prior_attempts } => write!(
                 f,
                 "context-exhaustion handoff retry limit reached ({prior_attempts} prior attempt(s)); manual intervention required"
@@ -147,6 +196,21 @@ impl From<HandoffError> for HandoffSwitchError {
     }
 }
 
+fn normalize_endpoint(url: Option<&str>) -> Option<String> {
+    let trimmed = url?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(trimmed.trim_end_matches('/').to_ascii_lowercase())
+}
+
+fn recipient_label(provider: &str, endpoint: Option<&str>) -> String {
+    match endpoint {
+        Some(url) => format!("{provider}@{url}"),
+        None => provider.to_owned(),
+    }
+}
+
 /// Validates switch boundaries, cloud-escalation policy, attachment support and
 /// builds a deterministic portable handoff without resetting authority or spend.
 pub fn prepare_provider_handoff(
@@ -160,7 +224,11 @@ pub fn prepare_provider_handoff(
 
     let src_norm = normalize_runtime_provider_name(&input.session.source_provider);
     let dst_norm = normalize_runtime_provider_name(&input.destination.provider);
-    let cross_provider = src_norm != dst_norm;
+    let src_endpoint = normalize_endpoint(input.session.source_base_url.as_deref());
+    let dst_endpoint = normalize_endpoint(input.destination.base_url.as_deref());
+    let cross_provider = src_norm != dst_norm || src_endpoint != dst_endpoint;
+    let src_label = recipient_label(&src_norm, src_endpoint.as_deref());
+    let dst_label = recipient_label(&dst_norm, dst_endpoint.as_deref());
 
     match input.trigger {
         HandoffTrigger::ContextExhaustion { prior_attempts } => {
@@ -169,8 +237,8 @@ pub fn prepare_provider_handoff(
             }
             if cross_provider {
                 return Err(HandoffSwitchError::CrossProviderConsentRequired {
-                    from: src_norm,
-                    to: dst_norm,
+                    from: src_label,
+                    to: dst_label,
                 });
             }
         }
@@ -179,8 +247,8 @@ pub fn prepare_provider_handoff(
         } => {
             if cross_provider && !explicit_cross_provider_consent {
                 return Err(HandoffSwitchError::CrossProviderConsentRequired {
-                    from: src_norm,
-                    to: dst_norm,
+                    from: src_label,
+                    to: dst_label,
                 });
             }
         }
@@ -190,7 +258,7 @@ pub fn prepare_provider_handoff(
         input.cloud_policy,
         &input.destination.provider,
         &dst_norm,
-        input.destination.base_url.as_deref(),
+        dst_endpoint.as_deref(),
     )
     .map_err(|reason| HandoffSwitchError::CloudEscalationBlocked { reason })?;
 
@@ -224,6 +292,8 @@ pub fn prepare_provider_handoff(
             handoff_cap: input.handoff_cap_tokens,
             destination_context_window: input.destination.context_window_tokens,
             system_overhead_tokens: input.system_overhead_tokens,
+            // `build_handoff` computes `estimate_text_tokens(new_user_prompt)` + attachments
+            // and uses `computed.max(new_prompt_tokens)`.
             new_prompt_tokens: 0,
             reserved_output_tokens: input.destination.reserved_output_tokens,
             safety_margin_tokens: input.destination.safety_margin_tokens,
@@ -239,302 +309,11 @@ pub fn prepare_provider_handoff(
         session_generation: input.session.session_generation,
         target_provider: dst_norm,
         target_model: input.destination.model.clone(),
+        target_base_url: dst_endpoint,
         cross_provider,
     })
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use hermes_core::authority::{
-        ApprovalPolicy, ExecutionAttendance, ExecutionOrigin, NetworkPolicy, PermissionEnvelope,
-        PermissionMode, PrincipalId, PrincipalKind, ProfileId,
-    };
-
-    fn base_session() -> SessionInvariants {
-        let authority = ExecutionAuthority::try_new_with_permissions(
-            ExecutionOrigin::Cli,
-            PrincipalId::opaque(PrincipalKind::Cli, "operator"),
-            ProfileId::default_profile(),
-            ExecutionAttendance::Interactive,
-            ApprovalPolicy::Strict,
-            NetworkPolicy::Full,
-            PermissionEnvelope::from_mode(PermissionMode::AutoAcceptEdits),
-        )
-        .expect("authority");
-        SessionInvariants {
-            session_id: "sess-1".into(),
-            session_generation: 3,
-            source_provider: "anthropic".into(),
-            active_tool_calls: 0,
-            authority,
-            spent_usd: 1.25,
-            max_spend_usd: Some(5.0),
-        }
-    }
-
-    fn base_dest(provider: &str, base_url: Option<&str>) -> DestinationCapabilities {
-        DestinationCapabilities {
-            provider: provider.into(),
-            model: "test-model".into(),
-            base_url: base_url.map(str::to_string),
-            context_window_tokens: 32_768,
-            reserved_output_tokens: 4_096,
-            safety_margin_tokens: 1_024,
-            supports_images: true,
-            supports_other_attachments: true,
-        }
-    }
-
-    fn base_history() -> Vec<HistoryEntry> {
-        vec![HistoryEntry::UserMessage {
-            text: "Summarize auth flow".into(),
-        }]
-    }
-
-    #[test]
-    fn enforces_active_tools_consent_cloud_policy_retries_and_attachments() {
-        let mut sess = base_session();
-        let hist = base_history();
-        let dest_openai = base_dest("openai", None);
-
-        // Active tool call blocks switch.
-        sess.active_tool_calls = 1;
-        let err = prepare_provider_handoff(&ProviderHandoffInput {
-            trigger: HandoffTrigger::ProviderOrModelSwitch {
-                explicit_cross_provider_consent: true,
-            },
-            session: &sess,
-            destination: &dest_openai,
-            cloud_policy: CloudEscalationPolicy::Allow,
-            handoff_cap_tokens: 16_384,
-            system_overhead_tokens: 1_024,
-            original_objective: "Ship T3C",
-            new_user_prompt: "Continue",
-            attachments: &[],
-            history: &hist,
-        })
-        .expect_err("active tool must block");
-        assert_eq!(
-            err,
-            HandoffSwitchError::ActiveToolExecutionInProgress {
-                active_tool_calls: 1
-            }
-        );
-
-        // Cross-provider without consent rejected.
-        sess.active_tool_calls = 0;
-        let err = prepare_provider_handoff(&ProviderHandoffInput {
-            trigger: HandoffTrigger::ProviderOrModelSwitch {
-                explicit_cross_provider_consent: false,
-            },
-            session: &sess,
-            destination: &dest_openai,
-            cloud_policy: CloudEscalationPolicy::Allow,
-            handoff_cap_tokens: 16_384,
-            system_overhead_tokens: 1_024,
-            original_objective: "Ship T3C",
-            new_user_prompt: "Continue",
-            attachments: &[],
-            history: &hist,
-        })
-        .expect_err("missing consent must fail");
-        assert!(matches!(
-            err,
-            HandoffSwitchError::CrossProviderConsentRequired { .. }
-        ));
-
-        // Context exhaustion cannot silently switch providers or exceed retry cap.
-        assert!(matches!(
-            prepare_provider_handoff(&ProviderHandoffInput {
-                trigger: HandoffTrigger::ContextExhaustion { prior_attempts: 0 },
-                session: &sess,
-                destination: &dest_openai,
-                cloud_policy: CloudEscalationPolicy::Allow,
-                handoff_cap_tokens: 16_384,
-                system_overhead_tokens: 1_024,
-                original_objective: "Ship T3C",
-                new_user_prompt: "Continue",
-                attachments: &[],
-                history: &hist,
-            }),
-            Err(HandoffSwitchError::CrossProviderConsentRequired { .. })
-        ));
-        assert_eq!(
-            prepare_provider_handoff(&ProviderHandoffInput {
-                trigger: HandoffTrigger::ContextExhaustion { prior_attempts: 1 },
-                session: &sess,
-                destination: &base_dest("anthropic", None),
-                cloud_policy: CloudEscalationPolicy::Allow,
-                handoff_cap_tokens: 16_384,
-                system_overhead_tokens: 1_024,
-                original_objective: "Ship T3C",
-                new_user_prompt: "Continue",
-                attachments: &[],
-                history: &hist,
-            }),
-            Err(HandoffSwitchError::ExhaustionRetryLimitReached { prior_attempts: 1 })
-        );
-
-        // Cloud escalation blocked under Never.
-        assert!(matches!(
-            prepare_provider_handoff(&ProviderHandoffInput {
-                trigger: HandoffTrigger::ProviderOrModelSwitch {
-                    explicit_cross_provider_consent: true,
-                },
-                session: &sess,
-                destination: &dest_openai,
-                cloud_policy: CloudEscalationPolicy::Never,
-                handoff_cap_tokens: 16_384,
-                system_overhead_tokens: 1_024,
-                original_objective: "Ship T3C",
-                new_user_prompt: "Continue",
-                attachments: &[],
-                history: &hist,
-            }),
-            Err(HandoffSwitchError::CloudEscalationBlocked { .. })
-        ));
-
-        // Unsupported image or other attachment fails explicitly.
-        let mut no_img = base_dest("anthropic", None);
-        no_img.supports_images = false;
-        let img = [AttachmentBudgetSpec {
-            kind: AttachmentKind::Image,
-            provider_tokens: Some(512),
-            supported_by_destination: true,
-        }];
-        assert!(matches!(
-            prepare_provider_handoff(&ProviderHandoffInput {
-                trigger: HandoffTrigger::ContextExhaustion { prior_attempts: 0 },
-                session: &sess,
-                destination: &no_img,
-                cloud_policy: CloudEscalationPolicy::Allow,
-                handoff_cap_tokens: 16_384,
-                system_overhead_tokens: 1_024,
-                original_objective: "Ship T3C",
-                new_user_prompt: "Continue",
-                attachments: &img,
-                history: &hist,
-            }),
-            Err(HandoffSwitchError::UnsupportedAttachment { kind: "image", .. })
-        ));
-
-        let mut no_other = base_dest("anthropic", None);
-        no_other.supports_other_attachments = false;
-        let other = [AttachmentBudgetSpec {
-            kind: AttachmentKind::Other,
-            provider_tokens: Some(256),
-            supported_by_destination: true,
-        }];
-        assert!(matches!(
-            prepare_provider_handoff(&ProviderHandoffInput {
-                trigger: HandoffTrigger::ContextExhaustion { prior_attempts: 0 },
-                session: &sess,
-                destination: &no_other,
-                cloud_policy: CloudEscalationPolicy::Allow,
-                handoff_cap_tokens: 16_384,
-                system_overhead_tokens: 1_024,
-                original_objective: "Ship T3C",
-                new_user_prompt: "Continue",
-                attachments: &other,
-                history: &hist,
-            }),
-            Err(HandoffSwitchError::UnsupportedAttachment { kind: "other", .. })
-        ));
-    }
-
-    #[test]
-    fn preserves_authority_and_spend_across_consented_switch_and_exhaustion() {
-        let sess = base_session();
-        let hist = base_history();
-        let att = [AttachmentBudgetSpec {
-            kind: AttachmentKind::Image,
-            provider_tokens: Some(512),
-            supported_by_destination: true,
-        }];
-        let out = prepare_provider_handoff(&ProviderHandoffInput {
-            trigger: HandoffTrigger::ProviderOrModelSwitch {
-                explicit_cross_provider_consent: true,
-            },
-            session: &sess,
-            destination: &base_dest("openai", None),
-            cloud_policy: CloudEscalationPolicy::Allow,
-            handoff_cap_tokens: 16_384,
-            system_overhead_tokens: 1_024,
-            original_objective: "Ship T3C",
-            new_user_prompt: "Continue on new model",
-            attachments: &att,
-            history: &hist,
-        })
-        .expect("consented switch succeeds");
-
-        assert!(out.cross_provider);
-        assert_eq!(out.target_provider, "openai");
-        assert_eq!(out.authority, sess.authority);
-        assert_eq!(out.spent_usd, 1.25);
-        assert_eq!(out.max_spend_usd, Some(5.0));
-        assert_eq!(out.session_generation, 3);
-        assert!(!out.plan.selected_messages.is_empty());
-
-        // Same-provider exhaustion recovery on attempt 0 succeeds.
-        let same = prepare_provider_handoff(&ProviderHandoffInput {
-            trigger: HandoffTrigger::ContextExhaustion { prior_attempts: 0 },
-            session: &sess,
-            destination: &base_dest("anthropic", None),
-            cloud_policy: CloudEscalationPolicy::Allow,
-            handoff_cap_tokens: 16_384,
-            system_overhead_tokens: 1_024,
-            original_objective: "Ship T3C",
-            new_user_prompt: "Continue",
-            attachments: &[],
-            history: &hist,
-        })
-        .expect("same-provider exhaustion succeeds");
-        assert!(!same.cross_provider);
-
-        // Cover Display formatting for every error variant including From<HandoffError>.
-        let tiny = DestinationCapabilities {
-            context_window_tokens: 16,
-            reserved_output_tokens: 16,
-            safety_margin_tokens: 16,
-            ..base_dest("anthropic", None)
-        };
-        let handoff_err = prepare_provider_handoff(&ProviderHandoffInput {
-            trigger: HandoffTrigger::ContextExhaustion { prior_attempts: 0 },
-            session: &sess,
-            destination: &tiny,
-            cloud_policy: CloudEscalationPolicy::Allow,
-            handoff_cap_tokens: 16_384,
-            system_overhead_tokens: 1_024,
-            original_objective: "Ship T3C",
-            new_user_prompt: "Continue",
-            attachments: &[],
-            history: &hist,
-        })
-        .expect_err("tiny context window must surface HandoffError");
-        let msgs = [
-            HandoffSwitchError::ActiveToolExecutionInProgress {
-                active_tool_calls: 2,
-            }
-            .to_string(),
-            HandoffSwitchError::ExhaustionRetryLimitReached { prior_attempts: 1 }.to_string(),
-            HandoffSwitchError::CrossProviderConsentRequired {
-                from: "anthropic".into(),
-                to: "openai".into(),
-            }
-            .to_string(),
-            HandoffSwitchError::CloudEscalationBlocked {
-                reason: "blocked".into(),
-            }
-            .to_string(),
-            HandoffSwitchError::UnsupportedAttachment {
-                provider: "anthropic".into(),
-                model: "test-model".into(),
-                kind: "image",
-            }
-            .to_string(),
-            handoff_err.to_string(),
-        ];
-        assert!(msgs.iter().all(|m| !m.is_empty()));
-    }
-}
+#[path = "handoff_switch_tests.rs"]
+mod tests;
