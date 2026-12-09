@@ -135,25 +135,28 @@ fn b4_2_relative_traversal_unix_macos_windows_and_tilde_protected_paths() {
     }
 
     // 4. Windows drive-qualified, UNC, and protected-component mixed-case paths at write-denial boundaries.
-    let win_home = Path::new(r"C:\Users\alice");
-    let win_hermes = Path::new(r"C:\Users\alice\.hermes");
-    for win_path in [
-        r"C:\Users\alice\.SSH\ID_RSA",
-        r"C:/Users/alice/.AWS/CREDENTIALS",
-        r"c:\users\alice\.HERMES\.ENV",
-    ] {
+    #[cfg(windows)]
+    {
+        let win_home = Path::new(r"C:\Users\alice");
+        let win_hermes = Path::new(r"C:\Users\alice\.hermes");
+        for win_path in [
+            r"C:\Users\alice\.SSH\ID_RSA",
+            r"C:/Users/alice/.AWS/CREDENTIALS",
+            r"c:\users\alice\.HERMES\.ENV",
+        ] {
+            assert!(
+                is_write_denied_with_roots(Path::new(win_path), Some(win_home), Some(win_hermes)),
+                "Windows mixed-case protected path must be write-denied: {win_path}"
+            );
+            assert!(is_protected_file(Path::new(win_path)));
+        }
         assert!(
-            is_write_denied_with_roots(Path::new(win_path), Some(win_home), Some(win_hermes)),
-            "Windows mixed-case protected path must be write-denied: {win_path}"
+            CredentialGuard::new()
+                .check_write_access(Path::new(r"\\fileserver\share\.ENV"), "")
+                .is_err(),
+            "UNC mixed-case .ENV path must be rejected by CredentialGuard write-access boundary"
         );
-        assert!(is_protected_file(Path::new(win_path)));
     }
-    assert!(
-        CredentialGuard::new()
-            .check_write_access(Path::new(r"\\fileserver\share\.ENV"), "")
-            .is_err(),
-        "UNC mixed-case .ENV path must be rejected by CredentialGuard write-access boundary"
-    );
 
     // 5. Tilde expansion (current-user and named-user home references).
     for tilde_path in [
