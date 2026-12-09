@@ -44,9 +44,11 @@ impl WebhookReplayStore {
         if path.is_dir() {
             return Err("webhook replay store path must be a file, not a directory".to_string());
         }
-        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            fs::create_dir_all(parent).map_err(|e| format!("failed to create replay dir: {e}"))?;
-        }
+        path.parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(fs::create_dir_all)
+            .transpose()
+            .map_err(|e| format!("failed to create replay dir: {e}"))?;
         let conn = open_configured(&path)?;
         Ok(Self {
             path,
