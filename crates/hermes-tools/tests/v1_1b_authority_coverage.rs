@@ -448,4 +448,33 @@ fn check_all_command_guards_with_authority_governs_windows_floor_and_fails_close
         "Windows floor command must invoke confirmation callback"
     );
     assert!(!win_prompted.approved);
+
+    // 5. Unattended cron with CronRecoverableApprove permits recoverable dangerous command
+    //    when cron_session=true and cron_approval_deny=false (approval.rs:1185-1196).
+    let cron_auth = ExecutionAuthority::new(
+        ExecutionOrigin::Cron,
+        PrincipalId::opaque(PrincipalKind::Cron, "cleanup-job"),
+        ProfileId::try_new("work").unwrap(),
+        ExecutionAttendance::Unattended,
+        ApprovalPolicy::CronRecoverableApprove,
+        NetworkPolicy::LocalOnly,
+    );
+    let cron_ctx = CommandGuardContext {
+        cron_session: true,
+        cron_approval_deny: false,
+        authority: Some(cron_auth),
+        ..CommandGuardContext::default()
+    };
+    let cron_ok = check_all_command_guards_with_authority(
+        "rm -rf /tmp/nonexistent-cron-recoverable",
+        "local",
+        cron_ctx,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(
+        cron_ok.approved,
+        "expected CronRecoverableApprove to permit recoverable command"
+    );
 }
