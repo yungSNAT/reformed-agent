@@ -24,8 +24,12 @@ fn effective_parent_and_durable_dir_creation_handle_relative_paths() {
     let blocker = dir.path().join("blocker");
     fs::write(&blocker, b"file").unwrap();
     assert!(create_dir_all_durable(&blocker.join("child")).is_err());
-    // Single-component relative path exercises the root-parent break in create_dir_all_durable.
+    // Single-component relative path exercises the root-parent break in missing_ancestors_with.
     assert!(create_dir_all_durable(Path::new(".")).is_ok());
+    assert_eq!(
+        missing_ancestors_with(Path::new("single_rel"), |_| false),
+        vec![std::path::PathBuf::from("single_rel")]
+    );
 
     // Relative paths include `.` in the ancestor sync chain, and sync errors propagate.
     let mut synced = Vec::new();
@@ -98,7 +102,7 @@ fn unix_error_mapping_and_rename_cleanup_cover_fail_closed_paths() {
     assert!(leftovers.is_empty(), "temp file must be unlinked on error");
 
     // Cover open_root_dir empty/symlink/missing, is_symlink_at missing, ensure_dir_at error,
-    // and write_artifact_anchored openat error on read-only sha256 dir.
+    // fsync_fd error on /dev/null, and deterministic write_artifact_anchored openat failure.
     assert!(open_root_dir(Path::new("")).is_ok());
     assert!(open_root_dir(&dir.path().join("does-not-exist")).is_err());
     let link_root = dir.path().join("link-root");
@@ -111,6 +115,8 @@ fn unix_error_mapping_and_rename_cleanup_cover_fail_closed_paths() {
     let missing_c = c_name("no-such-entry").unwrap();
     assert!(!is_symlink_at(root_fd.as_fd(), &missing_c));
     assert!(ensure_dir_at(root_fd.as_fd(), "a/b").is_err());
+    let devnull = File::open("/dev/null").unwrap();
+    assert!(fsync_fd(devnull.as_fd()).is_err());
 
     let ro_root = dir.path().join("ro-root");
     let ro_sha = ro_root.join("artifacts").join("sha256");

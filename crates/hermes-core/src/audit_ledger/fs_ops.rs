@@ -93,6 +93,22 @@ where
     Ok(())
 }
 
+fn missing_ancestors_with(
+    target: &Path,
+    exists: impl Fn(&Path) -> bool,
+) -> Vec<std::path::PathBuf> {
+    let mut missing = Vec::new();
+    let mut cur = target;
+    while !exists(cur) {
+        missing.push(cur.to_path_buf());
+        match cur.parent() {
+            Some(p) if !p.as_os_str().is_empty() && p != cur => cur = p,
+            _ => break,
+        }
+    }
+    missing
+}
+
 /// Creates `dir` and any missing ancestors, fsyncing newly created parents and all
 /// existing ancestor directories (including `.` for relative paths) on Unix.
 pub(super) fn create_dir_all_durable(dir: &Path) -> io::Result<()> {
@@ -101,15 +117,7 @@ pub(super) fn create_dir_all_durable(dir: &Path) -> io::Result<()> {
     } else {
         dir
     };
-    let mut missing = Vec::new();
-    let mut cur = target;
-    while !cur.exists() {
-        missing.push(cur.to_path_buf());
-        match cur.parent() {
-            Some(p) if !p.as_os_str().is_empty() && p != cur => cur = p,
-            _ => break,
-        }
-    }
+    let missing = missing_ancestors_with(target, |p| p.exists());
     for d in missing.into_iter().rev() {
         match fs::create_dir(&d) {
             Ok(()) => sync_parent_dir(&d)?,
