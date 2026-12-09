@@ -2888,6 +2888,7 @@ dependencies = [
  "regex",
  "reqwest",
  "ruma",
+ "rusqlite",
  "rustls",
  "serde",
  "serde_json",
