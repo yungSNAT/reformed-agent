@@ -196,3 +196,149 @@ async fn agent_loop_wires_harness_profile_and_resets_turn_resource_meter() {
     assert_eq!(m2.output_tokens, 30);
     assert_eq!(m2.cached_tokens, 20);
 }
+
+struct SequenceProvider {
+    responses: Arc<Mutex<std::collections::VecDeque<LlmResponse>>>,
+}
+
+#[async_trait]
+impl LlmProvider for SequenceProvider {
+    async fn chat_completion(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolSchema],
+        _max_tokens: Option<u32>,
+        _temperature: Option<f64>,
+        _model: Option<&str>,
+        _extra_body: Option<&Value>,
+    ) -> Result<LlmResponse, AgentError> {
+        let next = self
+            .responses
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| LlmResponse {
+                message: Message::assistant("fallback"),
+                finish_reason: Some("stop".into()),
+                model: "test-model".into(),
+                usage: None,
+            });
+        Ok(next)
+    }
+
+    fn chat_completion_stream(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolSchema],
+        _max_tokens: Option<u32>,
+        _temperature: Option<f64>,
+        _model: Option<&str>,
+        _extra_body: Option<&Value>,
+    ) -> BoxStream<'static, Result<StreamChunk, AgentError>> {
+        Box::pin(futures::stream::empty())
+    }
+}
+
+#[tokio::test]
+async fn turn_resource_meter_excludes_rejected_tool_calls_in_agent_loop() {
+    use hermes_core::{FunctionCall, JsonSchema, ToolCall};
+    use std::collections::VecDeque;
+
+    let mut registry = ToolRegistry::new();
+    registry.register(
+        "dummy_tool",
+        ToolSchema {
+            name: "dummy_tool".into(),
+            description: "dummy".into(),
+            parameters: JsonSchema::new("object"),
+        },
+        Arc::new(|_| Ok("ok".into())),
+    );
+    let registry = Arc::new(registry);
+
+    let invalid_name_msg = Message::assistant_with_tool_calls(
+        None,
+        vec![ToolCall {
+            id: "call_bad_name".into(),
+            function: FunctionCall {
+                name: "nonexistent_tool".into(),
+                arguments: "{}".into(),
+            },
+            extra_content: None,
+        }],
+    );
+    let invalid_json_msg = Message::assistant_with_tool_calls(
+        None,
+        vec![ToolCall {
+            id: "call_bad_json".into(),
+            function: FunctionCall {
+                name: "dummy_tool".into(),
+                arguments: "{not-json".into(),
+            },
+            extra_content: None,
+        }],
+    );
+    let valid_call_msg = Message::assistant_with_tool_calls(
+        None,
+        vec![ToolCall {
+            id: "call_valid".into(),
+            function: FunctionCall {
+                name: "dummy_tool".into(),
+                arguments: "{}".into(),
+            },
+            extra_content: None,
+        }],
+    );
+    let final_msg = Message::assistant("recovered");
+
+    let provider = Arc::new(SequenceProvider {
+        responses: Arc::new(Mutex::new(VecDeque::from([
+            LlmResponse {
+                message: invalid_name_msg,
+                finish_reason: Some("tool_calls".into()),
+                model: "anthropic/claude-opus-4.6".into(),
+                usage: None,
+            },
+            LlmResponse {
+                message: invalid_json_msg,
+                finish_reason: Some("tool_calls".into()),
+                model: "anthropic/claude-opus-4.6".into(),
+                usage: None,
+            },
+            LlmResponse {
+                message: valid_call_msg,
+                finish_reason: Some("tool_calls".into()),
+                model: "anthropic/claude-opus-4.6".into(),
+                usage: None,
+            },
+            LlmResponse {
+                message: final_msg,
+                finish_reason: Some("stop".into()),
+                model: "anthropic/claude-opus-4.6".into(),
+                usage: None,
+            },
+        ]))),
+    });
+
+    let config = AgentConfig {
+        model: "anthropic/claude-opus-4.6".to_string(),
+        harness_profile: HarnessPresentationProfile::Thin,
+        turn_resource_meter: true,
+        quiet_mode: true,
+        ..AgentConfig::default()
+    };
+    let agent = AgentLoop::new(config, registry, provider);
+    agent
+        .run(
+            vec![Message::user("trigger rejected and valid calls")],
+            None,
+        )
+        .await
+        .unwrap();
+
+    let meter = agent.last_turn_meter().expect("turn meter recorded");
+    assert_eq!(
+        meter.tool_calls, 1,
+        "only the 1 validated tool call should be counted (invalid-name and invalid-json calls excluded)"
+    );
+}
