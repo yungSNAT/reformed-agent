@@ -4,7 +4,7 @@
 //! tail-validation -> sequence-allocation -> canonical-encode -> hash -> append -> sync
 //! critical section. Fails closed on corruption, lock failure, or I/O errors.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -60,10 +60,9 @@ impl FileDecisionLedger {
     pub fn open(ledger_path: PathBuf, ledger_id: impl Into<String>) -> Result<Self, String> {
         let ledger_id = ledger_id.into();
         validate_audit_token(&ledger_id).map_err(|e| format!("invalid ledger_id: {e}"))?;
-        let parent = ledger_path
-            .parent()
-            .ok_or("ledger path must have a parent directory")?;
-        fs::create_dir_all(parent).map_err(|e| format!("create ledger directory failed: {e}"))?;
+        let parent = super::fs_ops::effective_parent(&ledger_path);
+        super::fs_ops::create_dir_all_durable(parent)
+            .map_err(|e| format!("create ledger directory failed: {e}"))?;
 
         let mut lock_os = ledger_path.as_os_str().to_os_string();
         lock_os.push(".lock");
@@ -113,17 +112,17 @@ impl FileDecisionLedger {
     pub fn store_artifact(&self, kind: &str, bytes: &[u8]) -> Result<ArtifactRef, String> {
         validate_audit_token(kind).map_err(|e| format!("invalid artifact kind: {e}"))?;
         let digest = sha256_hex(bytes);
-        let parent = self
-            .ledger_path
-            .parent()
-            .ok_or("ledger path has no parent")?;
+        let parent = super::fs_ops::effective_parent(&self.ledger_path);
         let artifact_ref = ArtifactRef {
             kind: kind.to_string(),
             sha256: digest.clone(),
             byte_length: bytes.len() as u64,
         };
         match super::verify::verify_artifact(parent, &artifact_ref) {
-            Ok(()) => Ok(artifact_ref),
+            Ok(()) => {
+                super::fs_ops::sync_artifact_chain(parent)?;
+                Ok(artifact_ref)
+            }
             Err(("artifact_missing", _)) => {
                 super::fs_ops::write_artifact_anchored(parent, &digest, bytes)?;
                 Ok(artifact_ref)
@@ -166,7 +165,7 @@ impl FileDecisionLedger {
             };
             record.entry_hash = compute_entry_hash(&record)?;
             validate_record_fields(&record)?;
-            let export_root = s.ledger_path.parent().unwrap_or_else(|| Path::new("."));
+            let export_root = super::fs_ops::effective_parent(&s.ledger_path);
             for art in &record.artifacts {
                 super::verify::verify_artifact(export_root, art)
                     .map_err(|(code, msg)| format!("invalid incoming artifact ({code}): {msg}"))?;

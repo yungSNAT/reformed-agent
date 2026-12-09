@@ -134,7 +134,7 @@ pub fn verify_ledger_file(
         }
     };
     let mut reader = BufReader::new(file);
-    let export_root = ledger_path.parent().unwrap_or_else(|| Path::new("."));
+    let export_root = super::fs_ops::effective_parent(ledger_path);
     verify_ledger_reader(&mut reader, export_root, expected_checkpoint)
 }
 

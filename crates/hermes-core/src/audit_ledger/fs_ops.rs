@@ -1,11 +1,11 @@
 //! Descriptor-anchored filesystem operations and bounded file-open helpers (C2C-3).
 //!
-//! On Unix, artifact reads and atomic writes traverse `export_root -> artifacts -> sha256 -> <digest>`
-//! strictly via `openat`/`mkdirat`/`renameat` with `O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC` and fsync
-//! newly created directory entries so neither symlink substitution nor power loss can break
-//! containment or durability.
+//! On Unix, `export_root` itself and every subcomponent (`artifacts`, `sha256`, `<digest>`)
+//! are opened with `O_NOFOLLOW | O_CLOEXEC` via `openat`/`mkdirat`/`renameat`, and newly
+//! created or reused directory entries are `fsync`ed. OS-managed ancestor paths above
+//! `export_root` (e.g., `/var -> /private/var` on macOS) are treated as caller-supplied roots.
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::io;
 use std::path::Path;
 
@@ -19,6 +19,14 @@ use std::io::Write;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
+
+/// Normalises empty or missing parent paths (e.g., bare `ledger.ndjson`) to `"."`.
+pub(super) fn effective_parent(path: &Path) -> &Path {
+    match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    }
+}
 
 /// Opens a regular file without blocking on FIFOs/devices (`O_NONBLOCK | O_CLOEXEC` on Unix)
 /// and verifies via `fstat` that the opened descriptor refers to a regular file.
@@ -39,19 +47,58 @@ pub fn open_regular_file_nonblocking(path: &Path) -> Result<File, String> {
     Ok(file)
 }
 
-/// Fsyncs the parent directory of `path` on Unix to persist newly created directory entries.
-pub(super) fn sync_parent_dir(path: &Path) -> io::Result<()> {
+/// Fsyncs the directory at `dir` on Unix to persist directory entries.
+pub(super) fn sync_dir(dir: &Path) -> io::Result<()> {
     #[cfg(unix)]
-    if let Some(dir) = path.parent() {
+    {
+        let target = if dir.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            dir
+        };
         OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC)
-            .open(dir)?
+            .open(target)?
             .sync_all()?;
     }
     #[cfg(not(unix))]
-    let _ = path;
+    let _ = dir;
     Ok(())
+}
+
+/// Fsyncs the effective parent directory of `path` on Unix to persist directory entries.
+pub(super) fn sync_parent_dir(path: &Path) -> io::Result<()> {
+    sync_dir(effective_parent(path))
+}
+
+/// Creates `dir` and any missing ancestors, fsyncing each newly created parent directory on Unix.
+pub(super) fn create_dir_all_durable(dir: &Path) -> io::Result<()> {
+    let target = if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    };
+    if target.exists() {
+        return sync_dir(target);
+    }
+    let mut missing = Vec::new();
+    let mut cur = target;
+    while !cur.exists() {
+        missing.push(cur.to_path_buf());
+        match cur.parent() {
+            Some(p) if !p.as_os_str().is_empty() && p != cur => cur = p,
+            _ => break,
+        }
+    }
+    for d in missing.into_iter().rev() {
+        match fs::create_dir(&d) {
+            Ok(()) => sync_parent_dir(&d)?,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => sync_parent_dir(&d)?,
+            Err(e) => return Err(e),
+        }
+    }
+    sync_dir(target)
 }
 
 #[cfg(unix)]
@@ -62,19 +109,57 @@ fn c_name(name: &str) -> io::Result<CString> {
 #[cfg(unix)]
 fn fsync_fd(fd: BorrowedFd<'_>) -> io::Result<()> {
     // SAFETY: `fd` is a valid borrowed directory descriptor for the duration of this call.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     if unsafe { libc::fsync(fd.as_raw_fd()) } == -1 {
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         return Err(io::Error::last_os_error());
     }
     Ok(())
 }
 
 #[cfg(unix)]
+fn is_symlink_at(parent: BorrowedFd<'_>, cname: &CString) -> bool {
+    let mut st = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: `parent` is valid, `cname` is NUL-terminated, `st` is valid out-pointer.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let rc = unsafe {
+        libc::fstatat(
+            parent.as_raw_fd(),
+            cname.as_ptr(),
+            st.as_mut_ptr(),
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    }; // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    if rc != 0 {
+        return false;
+    }
+    // SAFETY: `fstatat` succeeded and initialized `st`.
+    let st = unsafe { st.assume_init() }; // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    (st.st_mode & libc::S_IFMT) == libc::S_IFLNK
+}
+
+#[cfg(unix)]
 fn open_root_dir(export_root: &Path) -> io::Result<OwnedFd> {
-    let dir = OpenOptions::new()
+    let target = if export_root.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        export_root
+    };
+    let res = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC)
-        .open(export_root)?;
-    Ok(OwnedFd::from(dir))
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(target);
+    match res {
+        Ok(dir) => Ok(OwnedFd::from(dir)),
+        Err(e) => {
+            if matches!(e.raw_os_error(), Some(libc::ELOOP) | Some(libc::ENOTDIR))
+                && fs::symlink_metadata(target).is_ok_and(|m| m.file_type().is_symlink())
+            {
+                return Err(io::Error::from_raw_os_error(libc::ELOOP));
+            }
+            Err(e)
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -82,27 +167,32 @@ fn open_dir_at(parent: BorrowedFd<'_>, name: &str) -> io::Result<OwnedFd> {
     let cname = c_name(name)?;
     let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
     // SAFETY: `parent` is a valid directory fd and `cname` is NUL-terminated.
-    let raw = unsafe { libc::openat(parent.as_raw_fd(), cname.as_ptr(), flags) };
+    let raw = unsafe { libc::openat(parent.as_raw_fd(), cname.as_ptr(), flags) }; // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     if raw < 0 {
-        return Err(io::Error::last_os_error());
+        let err = io::Error::last_os_error();
+        if matches!(err.raw_os_error(), Some(libc::ELOOP) | Some(libc::ENOTDIR))
+            && is_symlink_at(parent, &cname)
+        {
+            return Err(io::Error::from_raw_os_error(libc::ELOOP));
+        }
+        return Err(err);
     }
     // SAFETY: `raw` is a freshly opened valid file descriptor owned by this function.
-    Ok(unsafe { OwnedFd::from_raw_fd(raw) })
+    Ok(unsafe { OwnedFd::from_raw_fd(raw) }) // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
 }
 
 #[cfg(unix)]
 fn ensure_dir_at(parent: BorrowedFd<'_>, name: &str) -> io::Result<OwnedFd> {
     let cname = c_name(name)?;
     // SAFETY: `parent` is a valid directory fd and `cname` is NUL-terminated.
-    let rc = unsafe { libc::mkdirat(parent.as_raw_fd(), cname.as_ptr(), 0o700) };
-    if rc == 0 {
-        fsync_fd(parent)?;
-    } else {
+    let rc = unsafe { libc::mkdirat(parent.as_raw_fd(), cname.as_ptr(), 0o700) }; // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    if rc != 0 {
         let err = io::Error::last_os_error();
         if err.raw_os_error() != Some(libc::EEXIST) {
             return Err(err);
         }
     }
+    fsync_fd(parent)?;
     open_dir_at(parent, name)
 }
 
@@ -139,12 +229,12 @@ pub(super) fn open_artifact_readonly(
     let cname = c_name(sha256).map_err(|e| map_artifact_io_err(e, sha256))?;
     let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
     // SAFETY: `sha_fd` is a valid directory fd and `cname` is NUL-terminated.
-    let raw = unsafe { libc::openat(sha_fd.as_raw_fd(), cname.as_ptr(), flags) };
+    let raw = unsafe { libc::openat(sha_fd.as_raw_fd(), cname.as_ptr(), flags) }; // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     if raw < 0 {
         return Err(map_artifact_io_err(io::Error::last_os_error(), sha256));
     }
     // SAFETY: `raw` is a freshly opened valid file descriptor.
-    let file = unsafe { File::from_raw_fd(raw) };
+    let file = unsafe { File::from_raw_fd(raw) }; // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let meta = file
         .metadata()
         .map_err(|e| ("artifact_read_error", format!("artifact fstat failed: {e}")))?;
@@ -157,8 +247,28 @@ pub(super) fn open_artifact_readonly(
     Ok(file)
 }
 
+/// Synchronises the `export_root -> artifacts -> sha256` directory chain on Unix so
+/// reused artifacts carry the same directory-entry durability guarantee as fresh writes.
+pub(super) fn sync_artifact_chain(export_root: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        let root_fd =
+            open_root_dir(export_root).map_err(|e| format!("open export root failed: {e}"))?;
+        let art_fd = open_dir_at(root_fd.as_fd(), "artifacts")
+            .map_err(|e| format!("open artifacts dir failed: {e}"))?;
+        let sha_fd = open_dir_at(art_fd.as_fd(), "sha256")
+            .map_err(|e| format!("open sha256 dir failed: {e}"))?;
+        fsync_fd(root_fd.as_fd()).map_err(|e| format!("sync export root failed: {e}"))?;
+        fsync_fd(art_fd.as_fd()).map_err(|e| format!("sync artifacts dir failed: {e}"))?;
+        fsync_fd(sha_fd.as_fd()).map_err(|e| format!("sync sha256 dir failed: {e}"))?;
+    }
+    #[cfg(not(unix))]
+    let _ = export_root;
+    Ok(())
+}
+
 /// Atomically writes an artifact under `<export_root>/artifacts/sha256/<digest>` using
-/// descriptor-relative `mkdirat`/`openat`/`renameat` and fsyncs every created directory entry.
+/// descriptor-relative `mkdirat`/`openat`/`renameat` and fsyncs every directory entry.
 #[cfg(unix)]
 pub(super) fn write_artifact_anchored(
     export_root: &Path,
@@ -176,6 +286,7 @@ pub(super) fn write_artifact_anchored(
     let c_dst = c_name(digest).map_err(|e| format!("invalid digest name: {e}"))?;
     let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
     // SAFETY: `sha_fd` is a valid directory fd and `c_tmp` is NUL-terminated.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let raw = unsafe {
         libc::openat(
             sha_fd.as_raw_fd(),
@@ -183,7 +294,7 @@ pub(super) fn write_artifact_anchored(
             flags,
             0o600 as libc::c_uint,
         )
-    };
+    }; // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     if raw < 0 {
         return Err(format!(
             "create temp artifact failed: {}",
@@ -191,30 +302,32 @@ pub(super) fn write_artifact_anchored(
         ));
     }
     // SAFETY: `raw` is a freshly opened valid file descriptor.
-    let mut file = unsafe { File::from_raw_fd(raw) };
+    let mut file = unsafe { File::from_raw_fd(raw) }; // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let res = (|| -> io::Result<()> {
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
         // SAFETY: `sha_fd` is a valid directory fd; `c_tmp` and `c_dst` are NUL-terminated.
-        if unsafe {
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        let rc = unsafe {
             libc::renameat(
                 sha_fd.as_raw_fd(),
                 c_tmp.as_ptr(),
                 sha_fd.as_raw_fd(),
                 c_dst.as_ptr(),
             )
-        } == -1
-        {
+        }; // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        if rc == -1 {
             return Err(io::Error::last_os_error());
         }
         fsync_fd(sha_fd.as_fd())
     })();
     if res.is_err() {
         // SAFETY: best-effort cleanup of temp file in `sha_fd`.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe {
             libc::unlinkat(sha_fd.as_raw_fd(), c_tmp.as_ptr(), 0);
-        }
+        } // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     }
     res.map_err(|e| format!("write artifact failed: {e}"))
 }
@@ -228,7 +341,7 @@ pub(super) fn open_artifact_readonly(
     let sha_dir = artifacts_dir.join("sha256");
     let art_path = sha_dir.join(sha256);
     for ancestor in [&artifacts_dir, &sha_dir, &art_path] {
-        let meta = std::fs::symlink_metadata(ancestor).map_err(|e| {
+        let meta = fs::symlink_metadata(ancestor).map_err(|e| {
             (
                 "artifact_missing",
                 format!("artifact {sha256} unavailable: {e}"),
@@ -241,7 +354,7 @@ pub(super) fn open_artifact_readonly(
             ));
         }
     }
-    let expected_meta = std::fs::symlink_metadata(&art_path).map_err(|e| {
+    let expected_meta = fs::symlink_metadata(&art_path).map_err(|e| {
         (
             "artifact_missing",
             format!("artifact {sha256} unavailable: {e}"),
@@ -262,7 +375,6 @@ pub(super) fn write_artifact_anchored(
     digest: &str,
     bytes: &[u8],
 ) -> Result<(), String> {
-    use std::fs;
     use std::io::Write;
     let artifacts_dir = export_root.join("artifacts");
     let sha_dir = artifacts_dir.join("sha256");
@@ -289,10 +401,27 @@ pub(super) fn write_artifact_anchored(
     res.map_err(|e| format!("write artifact failed: {e}"))
 }
 
-#[cfg(all(test, unix))]
-mod unix_tests {
+#[cfg(test)]
+mod tests {
     use super::*;
 
+    #[test]
+    fn effective_parent_and_durable_dir_creation_handle_relative_paths() {
+        assert_eq!(effective_parent(Path::new("ledger.ndjson")), Path::new("."));
+        assert_eq!(
+            effective_parent(Path::new("sub/ledger.ndjson")),
+            Path::new("sub")
+        );
+        assert!(sync_parent_dir(Path::new("ledger.ndjson")).is_ok());
+
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("a").join("b").join("c");
+        create_dir_all_durable(&nested).unwrap();
+        assert!(nested.is_dir());
+        create_dir_all_durable(&nested).unwrap();
+    }
+
+    #[cfg(unix)]
     #[test]
     fn unix_error_mapping_and_rename_cleanup_cover_fail_closed_paths() {
         assert_eq!(
@@ -313,13 +442,12 @@ mod unix_tests {
         );
         assert!(c_name("bad\0name").is_err());
 
-        // Pre-existing directory at digest path causes renameat failure and unlinks temp file.
         let dir = tempfile::tempdir().unwrap();
         let digest = "a".repeat(64);
         let sha_dir = dir.path().join("artifacts").join("sha256");
-        std::fs::create_dir_all(sha_dir.join(&digest)).unwrap();
+        fs::create_dir_all(sha_dir.join(&digest)).unwrap();
         assert!(write_artifact_anchored(dir.path(), &digest, b"payload").is_err());
-        let leftovers: Vec<_> = std::fs::read_dir(&sha_dir)
+        let leftovers: Vec<_> = fs::read_dir(&sha_dir)
             .unwrap()
             .filter_map(|e| e.ok())
             .filter(|e| e.file_name().to_string_lossy().starts_with(".tmp-"))

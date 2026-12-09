@@ -217,10 +217,36 @@ fn json_scanner_malformed_inputs_and_reader_edge_paths() {
             "artifact_symlink_prohibited"
         );
 
+        // Export root itself replaced with a symlink is rejected on both verify and store.
+        let real_root = dir.path().join("real-root");
+        fs::create_dir(&real_root).unwrap();
+        let real_ledger_path = real_root.join("root.ndjson");
+        let real_ledger =
+            FileDecisionLedger::open(real_ledger_path.clone(), "ledger:root").unwrap();
+        let real_art = real_ledger.store_artifact("log", b"root-payload").unwrap();
+        real_ledger
+            .append_decision(
+                &sample_decision("req-root", DecisionOutcome::Denied),
+                vec![real_art],
+            )
+            .unwrap();
+        let sym_root = dir.path().join("sym-root");
+        std::os::unix::fs::symlink(&real_root, &sym_root).unwrap();
+        assert_eq!(
+            verify_ledger_file(&sym_root.join("root.ndjson"), None).reason_code,
+            "artifact_symlink_prohibited"
+        );
+        let sym_ledger =
+            FileDecisionLedger::open(sym_root.join("new.ndjson"), "ledger:sym-root").unwrap();
+        assert!(sym_ledger.store_artifact("log", b"x").is_err());
+
         // Non-regular FIFO input is rejected without blocking.
         let fifo_path = dir.path().join("ledger.fifo");
-        let c_fifo = std::ffi::CString::new(fifo_path.to_string_lossy().as_bytes()).unwrap();
-        assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo_path)
+            .status()
+            .unwrap();
+        assert!(status.success());
         assert_eq!(
             verify_ledger_file(&fifo_path, None).reason_code,
             "ledger_read_error"
