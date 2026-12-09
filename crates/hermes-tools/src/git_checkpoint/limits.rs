@@ -376,7 +376,7 @@ pub(crate) fn resolve_worktree_info(
     let top = PathBuf::from(lines.next().ok_or(CheckpointError::NotAGitRepo)?.trim());
     let common = PathBuf::from(lines.next().ok_or(CheckpointError::NotAGitRepo)?.trim());
     let mut head_cmd = hardened_git_cmd(&top, hooks_dir, None)?;
-    head_cmd.args(["rev-parse", "--verify", "--quiet", "HEAD"]);
+    head_cmd.args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
     let head_out = run_git_bounded(head_cmd, None, deadline, MAX_META_STDOUT_BYTES)?;
     if head_out.status.success() {
         let oid = String::from_utf8_lossy(&head_out.stdout).trim().to_owned();
