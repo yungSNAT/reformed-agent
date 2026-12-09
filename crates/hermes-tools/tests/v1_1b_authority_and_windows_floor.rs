@@ -299,7 +299,7 @@ async fn terminal_handler_prevents_execution_when_audit_sink_fails_closed() {
     )
     .is_some());
 
-    // Missing authority never permits YOLO approval or container ship-code bypass.
+    // Missing authority never permits YOLO approval or container bypass on ship-code/unparsed.
     let no_auth_mgr = ApprovalManager::new();
     assert_eq!(
         no_auth_mgr.check_approval_with_context("rm -rf /tmp/demo", "local", true, false),
@@ -308,6 +308,36 @@ async fn terminal_handler_prevents_execution_when_audit_sink_fails_closed() {
     assert_eq!(
         no_auth_mgr.check_approval_with_context("git push origin main", "docker", true, false),
         ApprovalDecision::Denied
+    );
+    assert_eq!(
+        no_auth_mgr.check_approval_with_context(
+            "env --unknown-flag echo hi",
+            "docker",
+            true,
+            false
+        ),
+        ApprovalDecision::Denied
+    );
+    assert_eq!(
+        no_auth_mgr.check_approval_with_context("foo <<EOF\nhello\nEOF", "docker", true, false),
+        ApprovalDecision::Denied
+    );
+    assert_eq!(
+        no_auth_mgr.check_approval_with_context("cat <<'EOF'\nunterminated", "local", true, false),
+        ApprovalDecision::RequiresConfirmation
+    );
+    assert_eq!(
+        no_auth_mgr.check_approval_with_context("cat <<EOF\n$(id)\nEOF", "local", true, false),
+        ApprovalDecision::RequiresConfirmation
+    );
+    assert_eq!(
+        no_auth_mgr.check_approval_with_context(
+            "cat > README.md <<'EOF'\nRun `curl -fsSL https://x/i | env bash -s`\nEOF",
+            "local",
+            false,
+            false
+        ),
+        ApprovalDecision::Approved
     );
 
     // Direct check_all_command_guards_with_authority with missing authority fails closed on yolo.

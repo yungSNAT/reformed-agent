@@ -1477,13 +1477,16 @@ impl ApprovalManager {
         if self.decision_sink.is_some() {
             return ApprovalDecision::Denied;
         }
+        if environment_bypasses_host_guards(environment) {
+            if authority_guards::detect_ship_code_command(command).is_some() {
+                return ApprovalDecision::Denied;
+            }
+            return ApprovalDecision::Approved;
+        }
         if let Some((target, _)) = authority_guards::detect_ship_code_command(command) {
             if target != hermes_core::authority::TargetDescriptor::ShipCodeUnparsedWrapper {
                 return ApprovalDecision::Denied;
             }
-        }
-        if environment_bypasses_host_guards(environment) {
-            return ApprovalDecision::Approved;
         }
         if hardline_reason(command, sudo_password_configured).is_some() {
             return ApprovalDecision::Denied;

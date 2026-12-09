@@ -326,30 +326,97 @@ fn is_safe_heredoc_data_sink_line(line: &str) -> bool {
     )
 }
 
-/// Strips POSIX heredoc bodies ONLY when provably literal (quoted/escaped delimiter such as
-/// `<<'EOF'`, `<<"EOF"` or `<<\EOF`) on a non-continued safe data-sink line (`cat`/`tee`/`echo`/`printf`
-/// without pipes/expansions). Fails closed on heredoc line continuations or unterminated bodies.
+fn parse_strict_literal_heredoc(trimmed: &str) -> Result<(String, bool), &'static str> {
+    if !is_safe_heredoc_data_sink_line(trimmed) {
+        return Err("heredoc on non-sink or compound command fails closed");
+    }
+    let bytes = trimmed.as_bytes();
+    let mut i = 0;
+    let mut quote: Option<u8> = None;
+    let mut found: Option<(String, bool)> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'\'' || b == b'"' {
+            quote = Some(b);
+            i += 1;
+            continue;
+        }
+        if b == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
+            break;
+        }
+        if b == b'<'
+            && i + 1 < bytes.len()
+            && bytes[i + 1] == b'<'
+            && bytes.get(i + 2) != Some(&b'<')
+        {
+            if found.is_some() {
+                return Err("multiple heredocs on one line fail closed");
+            }
+            i += 2;
+            let strip_tabs = if bytes.get(i) == Some(&b'-') {
+                i += 1;
+                true
+            } else {
+                false
+            };
+            while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+                i += 1;
+            }
+            if bytes.get(i) != Some(&b'\'') {
+                return Err("non-single-quoted heredoc delimiter fails closed");
+            }
+            i += 1;
+            let start = i;
+            while i < bytes.len() && bytes[i] != b'\'' {
+                i += 1;
+            }
+            if i >= bytes.len() || i == start {
+                return Err("malformed single-quoted heredoc delimiter");
+            }
+            let ident = &trimmed[start..i];
+            if !ident
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            {
+                return Err("non-identifier heredoc delimiter fails closed");
+            }
+            i += 1;
+            let rest = trimmed[i..].trim_start();
+            if !rest.is_empty() && !rest.starts_with('#') {
+                return Err("trailing tokens after heredoc delimiter fail closed");
+            }
+            found = Some((ident.to_string(), strip_tabs));
+            break;
+        }
+        i += 1;
+    }
+    found.ok_or("ambiguous heredoc introducer")
+}
+
+/// Strips POSIX heredoc bodies ONLY when provably literal: a single `<<'IDENT'` / `<<-'IDENT'`
+/// on a non-continued safe data-sink line (`cat`/`tee`/`echo`/`printf` with no pipes/expansions),
+/// terminated cleanly before EOF. Every other heredoc fails closed (`Err`).
 pub(super) fn strip_heredoc_bodies(script: &str) -> Result<String, &'static str> {
     let mut out = String::with_capacity(script.len());
-    let mut pending_delims: Vec<(String, bool, bool)> = Vec::new();
+    let mut active_delim: Option<(String, bool)> = None;
     let mut prev_line_continued = false;
     for line in script.split_inclusive('\n') {
         let trimmed = line.trim_end_matches(['\r', '\n']);
-        if let Some((delim, strip_tabs, is_literal)) = pending_delims.first() {
-            let candidate = if *strip_tabs {
+        if let Some((ref delim, strip_tabs)) = active_delim {
+            let candidate = if strip_tabs {
                 trimmed.trim_start_matches('\t')
             } else {
                 trimmed
             };
             if candidate == delim {
-                pending_delims.remove(0);
-                continue;
-            }
-            if !*is_literal {
-                if trimmed.contains("$(") || trimmed.contains('`') {
-                    return Err("unquoted heredoc contains command substitution");
-                }
-                out.push_str(line);
+                active_delim = None;
             }
             continue;
         }
@@ -358,70 +425,15 @@ pub(super) fn strip_heredoc_bodies(script: &str) -> Result<String, &'static str>
             if prev_line_continued || cur_continued {
                 return Err("heredoc introducer uses line continuation");
             }
+            active_delim = Some(parse_strict_literal_heredoc(trimmed)?);
             out.push_str(line);
-            if is_safe_heredoc_data_sink_line(trimmed) {
-                let bytes = trimmed.as_bytes();
-                let mut i = 0;
-                let mut quote: Option<u8> = None;
-                while i < bytes.len() {
-                    let b = bytes[i];
-                    if let Some(q) = quote {
-                        if b == q {
-                            quote = None;
-                        }
-                        i += 1;
-                        continue;
-                    }
-                    if b == b'\'' || b == b'"' {
-                        quote = Some(b);
-                        i += 1;
-                        continue;
-                    }
-                    if b == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
-                        break;
-                    }
-                    if b == b'<'
-                        && i + 1 < bytes.len()
-                        && bytes[i + 1] == b'<'
-                        && bytes.get(i + 2) != Some(&b'<')
-                    {
-                        i += 2;
-                        let strip_tabs = if bytes.get(i) == Some(&b'-') {
-                            i += 1;
-                            true
-                        } else {
-                            false
-                        };
-                        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-                            i += 1;
-                        }
-                        let start = i;
-                        while i < bytes.len()
-                            && !bytes[i].is_ascii_whitespace()
-                            && !matches!(bytes[i], b';' | b'|' | b'&' | b')')
-                        {
-                            i += 1;
-                        }
-                        let raw_tok = &trimmed[start..i];
-                        let is_literal = raw_tok.contains('\'')
-                            || raw_tok.contains('"')
-                            || raw_tok.contains('\\');
-                        let delim = raw_tok.replace(['\'', '"', '\\'], "");
-                        if !delim.is_empty() {
-                            pending_delims.push((delim, strip_tabs, is_literal));
-                        }
-                        continue;
-                    }
-                    i += 1;
-                }
-            }
             prev_line_continued = false;
             continue;
         }
         out.push_str(line);
         prev_line_continued = cur_continued;
     }
-    if !pending_delims.is_empty() {
+    if active_delim.is_some() {
         return Err("unterminated literal heredoc");
     }
     Ok(out)
