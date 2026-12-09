@@ -191,14 +191,26 @@ fn b4_2_env_resolution_child() {
     let custom_hermes = PathBuf::from(std::env::var_os("HERMES_HOME").expect("HERMES_HOME set"));
     let workspace = PathBuf::from(std::env::var_os("TERMINAL_CWD").expect("TERMINAL_CWD set"));
     let expected_resolved =
-        std::path::absolute(workspace.join("../custom-agent-home/.env")).unwrap();
-    let actual_resolved = local_write_path(Path::new("../custom-agent-home/.env"))
-        .expect("relative path under TERMINAL_CWD must resolve");
+        std::path::absolute(workspace.join("../custom-agent-home/plugin-provenance.json")).unwrap();
+    let actual_resolved =
+        local_write_path(Path::new("../custom-agent-home/plugin-provenance.json"))
+            .expect("relative path under TERMINAL_CWD must resolve");
     assert_eq!(actual_resolved, expected_resolved);
 
     if mode == "no-safe-root" {
-        // Without safe-root, non-default HERMES_HOME & HOME credentials are still denied,
-        // while an ordinary file outside workspace is permitted (proving credential guard alone acted).
+        // Without safe-root, root-sensitive HERMES_HOME files are denied inside HERMES_HOME
+        // but permitted with identical filenames in an unrelated directory (differential control
+        // proving HERMES_HOME was consulted rather than generic filename rules).
+        assert!(is_write_denied(Path::new(
+            "../custom-agent-home/plugin-provenance.json"
+        )));
+        assert!(is_write_denied(Path::new(
+            "../custom-agent-home/mcp_auth.json"
+        )));
+        assert!(!is_write_denied(Path::new(
+            "../other-dir/plugin-provenance.json"
+        )));
+        assert!(!is_write_denied(Path::new("../other-dir/mcp_auth.json")));
         assert!(is_write_denied(Path::new("../custom-agent-home/.env")));
         #[cfg(unix)]
         {
@@ -224,9 +236,11 @@ fn b4_2_isolated_env_resolution_and_relative_paths() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home").join("alice");
     let custom_hermes = tmp.path().join("custom-agent-home");
+    let other_dir = tmp.path().join("other-dir");
     let workspace = tmp.path().join("workspace");
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(&custom_hermes).unwrap();
+    std::fs::create_dir_all(&other_dir).unwrap();
     std::fs::create_dir_all(&workspace).unwrap();
 
     let exe = std::env::current_exe().expect("current test binary");
