@@ -118,7 +118,7 @@ async fn webhook_adapter_covers_oversized_head_duplicate_headers_clock_and_repla
     let body = br#"{"ok":true}"#;
     let sig = sign_v2(secret, &NOW.to_string(), body);
     let req = format!(
-        "POST /webhook HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nX-Webhook-Timestamp: {NOW}\r\nX-Webhook-Signature-V2: sha256={sig}\r\n\r\n",
+        "POST /webhook HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nX-Webhook-Timestamp: {NOW}\r\nX-Webhook-Signature-V2: {sig}\r\n\r\n",
         body.len()
     );
     let mut full_req = req.into_bytes();
@@ -151,7 +151,7 @@ async fn webhook_adapter_covers_oversized_head_duplicate_headers_clock_and_repla
 
     for hdr_name in ["X-GitHub-Delivery", "X-GitHub-Event", "webhook-id"] {
         let dup_req = format!(
-            "POST /webhook HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nX-Webhook-Timestamp: {NOW}\r\nX-Webhook-Signature-V2: sha256={sig}\r\n{hdr_name}: one\r\n{hdr_name}: two\r\n\r\n",
+            "POST /webhook HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nX-Webhook-Timestamp: {NOW}\r\nX-Webhook-Signature-V2: {sig}\r\n{hdr_name}: one\r\n{hdr_name}: two\r\n\r\n",
             body.len()
         );
         let mut bytes = dup_req.into_bytes();
@@ -195,7 +195,7 @@ async fn webhook_adapter_covers_oversized_head_duplicate_headers_clock_and_repla
 
     // Duplicate custom idempotency header on route -> 400 (lines 700-701).
     let req_dup_idem = format!(
-        "POST /webhook/with_idem HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nX-Webhook-Timestamp: {NOW}\r\nX-Webhook-Signature-V2: sha256={sig}\r\nX-Custom-Id: a\r\nX-Custom-Id: b\r\n\r\n",
+        "POST /webhook/with_idem HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nX-Webhook-Timestamp: {NOW}\r\nX-Webhook-Signature-V2: {sig}\r\nX-Custom-Id: a\r\nX-Custom-Id: b\r\n\r\n",
         body.len()
     );
     let mut b_idem = req_dup_idem.into_bytes();
@@ -206,7 +206,7 @@ async fn webhook_adapter_covers_oversized_head_duplicate_headers_clock_and_repla
 
     // Duplicate event header on route -> 400 (lines 721-722; consumes the 1 replay slot).
     let req_dup_ev = format!(
-        "POST /webhook/plain HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nX-Webhook-Timestamp: {NOW}\r\nX-Webhook-Signature-V2: sha256={sig}\r\nX-GitHub-Event: push\r\nX-GitHub-Event: pull_request\r\n\r\n",
+        "POST /webhook/plain HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nX-Webhook-Timestamp: {NOW}\r\nX-Webhook-Signature-V2: {sig}\r\nX-GitHub-Event: push\r\nX-GitHub-Event: pull_request\r\n\r\n",
         body.len()
     );
     let mut b_ev = req_dup_ev.into_bytes();
@@ -219,7 +219,7 @@ async fn webhook_adapter_covers_oversized_head_duplicate_headers_clock_and_repla
     let body2 = br#"{"ok":false}"#;
     let sig2 = sign_v2(secret, &NOW.to_string(), body2);
     let req_cap = format!(
-        "POST /webhook/plain HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nX-Webhook-Timestamp: {NOW}\r\nX-Webhook-Signature-V2: sha256={sig2}\r\n\r\n",
+        "POST /webhook/plain HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nX-Webhook-Timestamp: {NOW}\r\nX-Webhook-Signature-V2: {sig2}\r\n\r\n",
         body2.len()
     );
     let mut b_cap = req_cap.into_bytes();
@@ -244,7 +244,7 @@ async fn webhook_adapter_covers_oversized_head_duplicate_headers_clock_and_repla
         .with_clock(Arc::new(|| Some(NOW)));
     adapter_dd.start().await.unwrap();
     let req_dup_del = format!(
-        "POST /webhook/plain HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nX-Webhook-Timestamp: {NOW}\r\nX-Webhook-Signature-V2: sha256={sig}\r\nX-GitHub-Event: push\r\nX-GitHub-Delivery: d1\r\nX-GitHub-Delivery: d2\r\n\r\n",
+        "POST /webhook/plain HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nX-Webhook-Timestamp: {NOW}\r\nX-Webhook-Signature-V2: {sig}\r\nX-GitHub-Event: push\r\nX-GitHub-Delivery: d1\r\nX-GitHub-Delivery: d2\r\n\r\n",
         body.len()
     );
     let mut b_del = req_dup_del.into_bytes();
