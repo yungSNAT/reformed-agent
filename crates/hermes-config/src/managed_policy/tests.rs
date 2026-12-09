@@ -273,6 +273,10 @@ fn loader_handles_absent_oversized_non_utf8_errors_and_system_fs() {
             Err(ManagedPolicyError::UntrustedLocation(_))
         ));
         assert!(matches!(
+            super::windows::check_owner_sid(Some("S-1-5-32-545")),
+            Err(ManagedPolicyError::UntrustedLocation(_))
+        ));
+        assert!(matches!(
             super::windows::check_write_ace_trust(0x4000_0000, "S-1-5-32-545"),
             Err(ManagedPolicyError::UntrustedLocation(_))
         ));
