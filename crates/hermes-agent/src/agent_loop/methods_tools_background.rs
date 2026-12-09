@@ -919,7 +919,12 @@ impl AgentLoop {
             let plugin_manager = self.plugin_manager.clone();
             let session_id = self.config.session_id.clone();
 
-            join_set.spawn(async move {
+            let tool_span = otel_genai::start_tool_span(
+                &tool_name,
+                &tool_call_id,
+                session_id.as_deref().unwrap_or(""),
+            );
+            join_set.spawn(tracing::Instrument::instrument(async move {
                 let params: Value = match serde_json::from_str(&raw_args) {
                     Ok(v) => v,
                     Err(e) => {
@@ -968,7 +973,7 @@ impl AgentLoop {
                 } else {
                     terminal(params)
                 }
-            });
+            }, tool_span));
             if join_set.len() >= tool_concurrency {
                 if let Some(result) = join_set.join_next().await {
                     match result {

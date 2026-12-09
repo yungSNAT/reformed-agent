@@ -430,15 +430,7 @@ impl AgentLoop {
             self.inject_hook_context(&pre_results, &mut ctx);
 
             // --- LLM API call with transport retry + semantic empty/thinking recovery (Python parity) ---
-            let llm_span = tracing::info_span!(
-                "hermes.llm",
-                turn = total_turns,
-                request_model = %active_model,
-                response_model = tracing::field::Empty,
-                api_time_ms = tracing::field::Empty,
-                finish_reason = tracing::field::Empty,
-                tool_call_count = tracing::field::Empty
-            );
+            let llm_span = otel_genai::start_llm_span(total_turns, active_model, session_id, false);
             let api_start = Instant::now();
             let mut inner_empty = 0u32;
             let mut inner_thinking = 0u32;
@@ -572,12 +564,14 @@ impl AgentLoop {
                 .as_ref()
                 .map(|v| v.len())
                 .unwrap_or(0);
-            llm_span.record("response_model", response.model.as_str());
-            llm_span.record("api_time_ms", api_elapsed);
-            if let Some(finish_reason) = response.finish_reason.as_deref() {
-                llm_span.record("finish_reason", finish_reason);
-            }
-            llm_span.record("tool_call_count", response_tool_call_count);
+            otel_genai::record_llm_response(
+                &llm_span,
+                response.model.as_str(),
+                api_elapsed,
+                response.finish_reason.as_deref(),
+                response_tool_call_count,
+                turn_usage_acc.as_ref(),
+            );
             llm_span.in_scope(|| {
                 tracing::info!(
                     target: "hermes.langfuse",
