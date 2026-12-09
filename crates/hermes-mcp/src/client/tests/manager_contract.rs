@@ -508,4 +508,30 @@ async fn registered_mcp_tool_handler_enforces_exact_names_schema_approval_and_ze
         "invisible char leaked in denial error: {denied_text}"
     );
     assert_eq!(count_tool_calls(&sent_deny), 0);
+
+    // 3. Corrupt registered parameter schema fails closed with sanitized InvalidParams error.
+    let broken_client = Arc::new(tokio::sync::Mutex::new(McpClient::new(
+        McpServerConfig::stdio("fake", vec![]),
+    )));
+    let broken_handler = super::super::RegisteredMcpToolHandler {
+        client: broken_client,
+        server_name: "broken".into(),
+        original_tool_name: "bad\u{200B}_tool".into(),
+        schema: hermes_core::ToolSchema {
+            name: "mcp_broken_bad_tool".into(),
+            description: "broken".into(),
+            parameters: hermes_core::JsonSchema::new("object"),
+        },
+        param_schema: Err("corrupt\u{200B} schema".into()),
+        available: Arc::new(AtomicBool::new(true)),
+        untrusted: false,
+        approval_gate: None,
+    };
+    let err = hermes_core::ToolHandler::execute(&broken_handler, json!({}))
+        .await
+        .unwrap_err();
+    let err_str = err.to_string();
+    assert!(err_str.contains("invalid registered parameter schema"));
+    assert!(err_str.contains("corrupt schema"));
+    assert!(!err_str.contains('\u{200B}'));
 }

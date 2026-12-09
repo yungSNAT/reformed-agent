@@ -102,6 +102,12 @@ fn validate_mcp_tool_arguments_fails_closed_on_malformed_schema_and_enforces_req
     assert!(validate_mcp_tool_arguments("search", &json!({}), &json!("freeform")).is_ok());
     assert!(validate_mcp_tool_arguments(
         "search",
+        &json!({"type": "object", "required": ["extra"]}),
+        &json!({"extra": null})
+    )
+    .is_ok());
+    assert!(validate_mcp_tool_arguments(
+        "search",
         &schema,
         &json!({"query": "rust", "nullable_note": null, "any_val": null})
     )
