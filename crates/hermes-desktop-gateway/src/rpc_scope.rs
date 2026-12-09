@@ -38,12 +38,17 @@ pub struct MethodPolicy {
     pub session_binding: SessionBinding,
 }
 
+use RpcScope as S;
+const NO_SID: SessionBinding = SessionBinding::None;
+const REQ_SID: SessionBinding = SessionBinding::RequiredParam("session_id");
+const OPT_SID: SessionBinding = SessionBinding::OptionalParam("session_id");
+
 macro_rules! p {
-    ($method:expr, $scope:expr, $session_binding:expr $(,)?) => {
+    ($m:expr, $s:expr, $b:expr) => {
         MethodPolicy {
-            method: $method,
-            scope: $scope,
-            session_binding: $session_binding,
+            method: $m,
+            scope: $s,
+            session_binding: $b,
         }
     };
 }
@@ -51,154 +56,45 @@ macro_rules! p {
 /// Complete compile-time authorization table for all gateway JSON-RPC methods.
 pub const METHOD_POLICIES: &[MethodPolicy] = &[
     // Diagnostics & readiness probes
-    p!(
-        "setup.runtime_check",
-        RpcScope::DiagnosticsRead,
-        SessionBinding::None,
-    ),
-    p!(
-        "setup.status",
-        RpcScope::DiagnosticsRead,
-        SessionBinding::None,
-    ),
-    p!(
-        "wake.status",
-        RpcScope::DiagnosticsRead,
-        SessionBinding::None,
-    ),
-    p!(
-        "profiles.list",
-        RpcScope::DiagnosticsRead,
-        SessionBinding::None,
-    ),
-    p!(
-        "commands.catalog",
-        RpcScope::DiagnosticsRead,
-        SessionBinding::None,
-    ),
-    p!(
-        "complete.slash",
-        RpcScope::DiagnosticsRead,
-        SessionBinding::None,
-    ),
-    p!("complete.path", RpcScope::HostExec, SessionBinding::None),
+    p!("setup.runtime_check", S::DiagnosticsRead, NO_SID),
+    p!("setup.status", S::DiagnosticsRead, NO_SID),
+    p!("wake.status", S::DiagnosticsRead, NO_SID),
+    p!("profiles.list", S::DiagnosticsRead, NO_SID),
+    p!("commands.catalog", S::DiagnosticsRead, NO_SID),
+    p!("complete.slash", S::DiagnosticsRead, NO_SID),
+    p!("complete.path", S::HostExec, NO_SID),
     // Session lifecycle & reads
-    p!(
-        "session.create",
-        RpcScope::SessionCreate,
-        SessionBinding::None,
-    ),
-    p!("session.list", RpcScope::SessionRead, SessionBinding::None),
-    p!(
-        "session.resume",
-        RpcScope::SessionRead,
-        SessionBinding::RequiredParam("session_id"),
-    ),
-    p!(
-        "session.title",
-        RpcScope::SessionRead,
-        SessionBinding::RequiredParam("session_id"),
-    ),
-    p!(
-        "session.status",
-        RpcScope::SessionRead,
-        SessionBinding::RequiredParam("session_id"),
-    ),
-    p!(
-        "session.events.since",
-        RpcScope::SessionRead,
-        SessionBinding::RequiredParam("session_id"),
-    ),
+    p!("session.create", S::SessionCreate, NO_SID),
+    p!("session.list", S::SessionRead, NO_SID),
+    p!("session.resume", S::SessionRead, REQ_SID),
+    p!("session.title", S::SessionRead, REQ_SID),
+    p!("session.status", S::SessionRead, REQ_SID),
+    p!("session.events.since", S::SessionRead, REQ_SID),
     // Session mutations, attachments & interrupts
-    p!(
-        "prompt.submit",
-        RpcScope::SessionWrite,
-        SessionBinding::RequiredParam("session_id"),
-    ),
-    p!(
-        "file.attach",
-        RpcScope::SessionWrite,
-        SessionBinding::RequiredParam("session_id"),
-    ),
-    p!(
-        "image.attach_bytes",
-        RpcScope::SessionWrite,
-        SessionBinding::RequiredParam("session_id"),
-    ),
-    p!(
-        "image.attach",
-        RpcScope::SessionWrite,
-        SessionBinding::RequiredParam("session_id"),
-    ),
-    p!(
-        "image.detach",
-        RpcScope::SessionWrite,
-        SessionBinding::RequiredParam("session_id"),
-    ),
-    p!(
-        "slash.exec",
-        RpcScope::SessionWrite,
-        SessionBinding::OptionalParam("session_id"),
-    ),
-    p!(
-        "command.dispatch",
-        RpcScope::SessionWrite,
-        SessionBinding::OptionalParam("session_id"),
-    ),
-    p!(
-        "paste.collapse",
-        RpcScope::SessionWrite,
-        SessionBinding::OptionalParam("session_id"),
-    ),
-    p!("llm.oneshot", RpcScope::SessionWrite, SessionBinding::None),
-    p!(
-        "session.interrupt",
-        RpcScope::SessionInterrupt,
-        SessionBinding::RequiredParam("session_id"),
-    ),
-    // Approvals
-    p!(
-        "approval.respond",
-        RpcScope::ApprovalRespond,
-        SessionBinding::OptionalParam("session_id"),
-    ),
-    // Host command execution
-    p!("shell.exec", RpcScope::HostExec, SessionBinding::None),
-    p!("cli.exec", RpcScope::HostExec, SessionBinding::None),
+    p!("prompt.submit", S::SessionWrite, REQ_SID),
+    p!("file.attach", S::SessionWrite, REQ_SID),
+    p!("image.attach_bytes", S::SessionWrite, REQ_SID),
+    p!("image.attach", S::SessionWrite, REQ_SID),
+    p!("image.detach", S::SessionWrite, REQ_SID),
+    p!("slash.exec", S::SessionWrite, OPT_SID),
+    p!("command.dispatch", S::SessionWrite, OPT_SID),
+    p!("paste.collapse", S::SessionWrite, OPT_SID),
+    p!("llm.oneshot", S::SessionWrite, NO_SID),
+    p!("session.interrupt", S::SessionInterrupt, REQ_SID),
+    // Approvals & host command execution
+    p!("approval.respond", S::ApprovalRespond, OPT_SID),
+    p!("shell.exec", S::HostExec, NO_SID),
+    p!("cli.exec", S::HostExec, NO_SID),
     // Configuration & provider management
-    p!("config.get", RpcScope::ConfigRead, SessionBinding::None),
-    p!(
-        "config.set",
-        RpcScope::ConfigManage,
-        SessionBinding::OptionalParam("session_id"),
-    ),
-    p!(
-        "skills.reload",
-        RpcScope::ConfigManage,
-        SessionBinding::None,
-    ),
-    p!("reload.env", RpcScope::ConfigManage, SessionBinding::None),
-    p!(
-        "bot_relay.roster.sync",
-        RpcScope::ConfigManage,
-        SessionBinding::None,
-    ),
-    p!("model.options", RpcScope::ConfigRead, SessionBinding::None),
-    p!(
-        "model.save_key",
-        RpcScope::ProviderManage,
-        SessionBinding::None,
-    ),
-    p!(
-        "model.disconnect",
-        RpcScope::ProviderManage,
-        SessionBinding::None,
-    ),
-    p!(
-        "provider.verify_key",
-        RpcScope::ProviderManage,
-        SessionBinding::None,
-    ),
+    p!("config.get", S::ConfigRead, NO_SID),
+    p!("config.set", S::ConfigManage, OPT_SID),
+    p!("skills.reload", S::ConfigManage, NO_SID),
+    p!("reload.env", S::ConfigManage, NO_SID),
+    p!("bot_relay.roster.sync", S::ConfigManage, NO_SID),
+    p!("model.options", S::ConfigRead, NO_SID),
+    p!("model.save_key", S::ProviderManage, NO_SID),
+    p!("model.disconnect", S::ProviderManage, NO_SID),
+    p!("provider.verify_key", S::ProviderManage, NO_SID),
 ];
 
 /// Looks up the explicit authorization declaration for `method`, or `None` if unknown.
