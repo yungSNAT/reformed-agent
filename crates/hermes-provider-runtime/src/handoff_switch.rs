@@ -77,10 +77,11 @@ pub struct ProviderHandoffInput<'a> {
 
 /// Verified handoff output preserving session authority, spend state and validated endpoint.
 ///
-/// Integration contract: callers MUST consume any context-exhaustion retry budget
-/// atomically with session state and invoke [`Self::validate_execution_boundary`]
-/// immediately before applying the handoff to ensure no concurrent tool call,
-/// generation advance or spend increase invalidated the prepared snapshot.
+/// Integration contract: callers MUST execute retry consumption, boundary
+/// validation and handoff commitment inside the same synchronized session lock
+/// or transaction (via [`Self::commit_within_transaction`]) so no concurrent
+/// tool call, generation advance or spend increase can race between validation
+/// and application.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PreparedProviderHandoff {
     pub plan: HandoffPlan,
@@ -126,6 +127,23 @@ impl PreparedProviderHandoff {
             });
         }
         Ok(())
+    }
+
+    /// Validates the execution boundary and invokes `commit` atomically within
+    /// the caller's synchronized session transaction/lock.
+    pub fn commit_within_transaction<T>(
+        &self,
+        current_session_generation: u64,
+        current_active_tool_calls: usize,
+        current_spent_usd: f64,
+        commit: impl FnOnce(&Self) -> T,
+    ) -> Result<T, HandoffSwitchError> {
+        self.validate_execution_boundary(
+            current_session_generation,
+            current_active_tool_calls,
+            current_spent_usd,
+        )?;
+        Ok(commit(self))
     }
 }
 
@@ -196,12 +214,22 @@ impl From<HandoffError> for HandoffSwitchError {
     }
 }
 
+/// Normalizes only case-insensitive URL scheme and host components, preserving
+/// case-sensitive path, query and trailing-slash semantics verbatim.
 fn normalize_endpoint(url: Option<&str>) -> Option<String> {
     let trimmed = url?.trim();
     if trimmed.is_empty() {
         return None;
     }
-    Some(trimmed.trim_end_matches('/').to_ascii_lowercase())
+    if let Some(scheme_pos) = trimmed.find("://") {
+        let scheme = trimmed[..scheme_pos].to_ascii_lowercase();
+        let after = &trimmed[scheme_pos + 3..];
+        let split_at = after.find(['/', '?', '#']).unwrap_or(after.len());
+        let host = after[..split_at].to_ascii_lowercase();
+        let rest = &after[split_at..];
+        return Some(format!("{scheme}://{host}{rest}"));
+    }
+    Some(trimmed.to_owned())
 }
 
 fn recipient_label(provider: &str, endpoint: Option<&str>) -> String {

@@ -96,13 +96,33 @@ fn enforces_active_tools_consent_cloud_policy_retries_and_attachments() {
         HandoffSwitchError::CrossProviderConsentRequired { .. }
     ));
 
-    // Same provider name with a different endpoint still requires explicit disclosure consent.
-    let same_name_other_endpoint = base_dest("anthropic", Some("https://proxy.example.test/v1/"));
+    // Same provider name with a different endpoint or case-sensitive path requires consent.
+    let same_name_other_endpoint =
+        base_dest("anthropic", Some("https://proxy.example.test/TenantA"));
     assert!(matches!(
         prepare_provider_handoff(&ProviderHandoffInput {
             trigger: HandoffTrigger::ContextExhaustion { prior_attempts: 0 },
             session: &sess,
             destination: &same_name_other_endpoint,
+            cloud_policy: CloudEscalationPolicy::Allow,
+            handoff_cap_tokens: 16_384,
+            system_overhead_tokens: 1_024,
+            original_objective: "Ship T3C",
+            new_user_prompt: "Continue",
+            attachments: &[],
+            history: &hist,
+        }),
+        Err(HandoffSwitchError::CrossProviderConsentRequired { .. })
+    ));
+    let mut sess_ep = base_session();
+    sess_ep.source_base_url = Some("https://proxy.example.test/TenantA".into());
+    assert!(matches!(
+        prepare_provider_handoff(&ProviderHandoffInput {
+            trigger: HandoffTrigger::ProviderOrModelSwitch {
+                explicit_cross_provider_consent: false,
+            },
+            session: &sess_ep,
+            destination: &base_dest("anthropic", Some("https://proxy.example.test/tenanta")),
             cloud_policy: CloudEscalationPolicy::Allow,
             handoff_cap_tokens: 16_384,
             system_overhead_tokens: 1_024,
@@ -209,7 +229,7 @@ fn preserves_authority_endpoint_prompt_budget_and_execution_boundary() {
             explicit_cross_provider_consent: true,
         },
         session: &sess,
-        destination: &base_dest("openai", Some("https://API.Example.Test/v1/")),
+        destination: &base_dest("openai", Some("HTTPS://API.Example.Test/TenantA/")),
         cloud_policy: CloudEscalationPolicy::Allow,
         handoff_cap_tokens: 16_384,
         system_overhead_tokens: 1_024,
@@ -224,13 +244,39 @@ fn preserves_authority_endpoint_prompt_budget_and_execution_boundary() {
     assert_eq!(out.target_provider, "openai");
     assert_eq!(
         out.target_base_url.as_deref(),
-        Some("https://api.example.test/v1")
+        Some("https://api.example.test/TenantA/")
     );
     assert_eq!(out.authority, sess.authority);
     assert_eq!(out.spent_usd, 1.25);
     assert_eq!(out.max_spend_usd, Some(5.0));
     assert_eq!(out.session_generation, 3);
     assert!(!out.plan.selected_messages.is_empty());
+
+    // Same-provider exhaustion recovery on attempt 0 succeeds.
+    let same = prepare_provider_handoff(&ProviderHandoffInput {
+        trigger: HandoffTrigger::ContextExhaustion { prior_attempts: 0 },
+        session: &sess,
+        destination: &base_dest("anthropic", None),
+        cloud_policy: CloudEscalationPolicy::Allow,
+        handoff_cap_tokens: 16_384,
+        system_overhead_tokens: 1_024,
+        original_objective: "Ship T3C",
+        new_user_prompt: "Continue",
+        attachments: &[],
+        history: &hist,
+    })
+    .expect("same-provider exhaustion succeeds");
+    assert!(!same.cross_provider);
+
+    // Atomic transaction helper validates boundary and commits in one step.
+    let committed = out
+        .commit_within_transaction(3, 0, 1.25, |h| h.target_provider.clone())
+        .expect("commit succeeds");
+    assert_eq!(committed, "openai");
+    assert_eq!(
+        normalize_endpoint(Some("bare-endpoint")),
+        Some("bare-endpoint".into())
+    );
 
     // Execution-boundary revalidation catches active tools, generation drift and spend drift.
     assert!(out.validate_execution_boundary(3, 0, 1.25).is_ok());
