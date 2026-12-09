@@ -27,6 +27,7 @@ impl Gateway {
             background_tasks: Arc::new(BackgroundTaskManager::new(8)),
             mcp_reload_generation: RwLock::new(0),
             hook_registry: RwLock::new(None),
+            decision_sink: RwLock::new(None),
             platform_access_policies: RwLock::new(HashMap::new()),
             fail_closed_default_warnings: RwLock::new(HashSet::new()),
             message_deduplicator: RwLock::new(MessageDeduplicator::default()),
@@ -45,6 +46,26 @@ impl Gateway {
     pub fn with_browser_retirement(mut self, retirer: BrowserRetirer) -> Self {
         self.browser_retirer = Some(retirer);
         self
+    }
+
+    /// Attach an authoritative policy decision sink for fail-closed audit logging.
+    pub async fn set_decision_sink(
+        &self,
+        sink: hermes_core::authority::SharedDecisionSink,
+    ) {
+        *self.decision_sink.write().await = Some(sink);
+    }
+
+    /// Emit an authoritative policy decision to the configured sink, if any.
+    pub(crate) async fn record_authority_decision(
+        &self,
+        decision: &hermes_core::authority::AuthorityDecision,
+    ) -> Result<(), String> {
+        let sink = self.decision_sink.read().await.clone();
+        match sink {
+            Some(sink) => sink.record(decision),
+            None => Ok(()),
+        }
     }
 
     /// Merge per-request runtime hints (HTTP API, webhooks) for the composed session key.

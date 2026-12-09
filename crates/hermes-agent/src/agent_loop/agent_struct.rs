@@ -37,6 +37,8 @@ pub struct AgentLoop {
     /// guard counts it against `max_cost_usd`.
     session_spent_usd: std::sync::atomic::AtomicU64,
     session_budget_root: Option<std::path::PathBuf>,
+    /// Per-turn resource meter snapshot recorded on each completed run (C2C-1).
+    last_turn_meter: Arc<Mutex<Option<crate::resource_meter::TurnResourceMeter>>>,
 }
 
 #[derive(Debug, Clone)]

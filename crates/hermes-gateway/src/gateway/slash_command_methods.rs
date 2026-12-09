@@ -179,14 +179,103 @@ impl Gateway {
         session_key: &str,
         generation: Option<SessionGeneration>,
     ) -> &'static str {
+        use hermes_core::authority::{
+            ActionKind, ApprovalPolicy, AuthorityDecision, DecisionOutcome, DecisionReason,
+            ExecutionAttendance, ExecutionAuthority, ExecutionOrigin, NetworkPolicy,
+            PolicyRevision, PolicyRule, PrincipalId, PrincipalKind, ProfileId, RequestId,
+            TargetDescriptor,
+        };
+
         // Decided once, so the checks guard the state actually written even if another /yolo
         // turns the bypass off in between.
         let enable = !hermes_tools::approval::is_session_yolo_enabled(session_key);
+        let attendance = Self::gateway_turn_attendance(incoming);
+        let is_private = Self::yolo_session_is_private(incoming);
+        let authority = ExecutionAuthority::new(
+            ExecutionOrigin::Gateway,
+            PrincipalId::opaque(
+                PrincipalKind::Gateway,
+                &format!("{}:{}", incoming.platform, incoming.user_id),
+            ),
+            ProfileId::default_profile(),
+            attendance,
+            if enable {
+                ApprovalPolicy::Strict
+            } else {
+                ApprovalPolicy::Yolo
+            },
+            NetworkPolicy::Restricted,
+        );
+        let request_id = RequestId::opaque(hermes_core::authority::RequestScope::Yolo, session_key);
+
+        if enable && attendance == ExecutionAttendance::Unattended {
+            let decision = AuthorityDecision::from_authority(
+                &authority,
+                request_id.clone(),
+                ActionKind::YoloToggle,
+                TargetDescriptor::YoloEnable,
+                DecisionOutcome::Denied,
+                PolicyRule::YoloUnattendedRefused,
+                PolicyRevision::V1,
+                DecisionReason::UnattendedOriginRefused,
+            );
+            let _ = self.record_authority_decision(&decision).await;
+            return "🚫 /yolo can't be turned on in an unattended session.";
+        }
         if enable && !self.is_gateway_admin(incoming).await {
+            let decision = AuthorityDecision::from_authority(
+                &authority,
+                request_id.clone(),
+                ActionKind::YoloToggle,
+                TargetDescriptor::YoloEnable,
+                DecisionOutcome::Denied,
+                PolicyRule::YoloAdminRequired,
+                PolicyRevision::V1,
+                DecisionReason::AdminPrivilegesRequired,
+            );
+            let _ = self.record_authority_decision(&decision).await;
             return "🚫 Turning /yolo on requires admin privileges.";
         }
-        if enable && !Self::yolo_session_is_private(incoming) {
+        if enable && !is_private {
+            let decision = AuthorityDecision::from_authority(
+                &authority,
+                request_id.clone(),
+                ActionKind::YoloToggle,
+                TargetDescriptor::YoloEnable,
+                DecisionOutcome::Denied,
+                PolicyRule::YoloPrivateDmRequired,
+                PolicyRevision::V1,
+                DecisionReason::SharedChatRefused,
+            );
+            let _ = self.record_authority_decision(&decision).await;
             return "🚫 /yolo can't be turned on in a shared chat: others would inherit auto-approval. Use a direct message.";
+        }
+        if enable {
+            let decision = AuthorityDecision::from_authority(
+                &authority,
+                request_id,
+                ActionKind::YoloToggle,
+                TargetDescriptor::YoloEnable,
+                DecisionOutcome::Approved,
+                PolicyRule::YoloAdminPrivateDm,
+                PolicyRevision::V1,
+                DecisionReason::AdminEnabledYolo,
+            );
+            if self.record_authority_decision(&decision).await.is_err() {
+                return "🚫 /yolo cannot be turned on whilst the authority audit sink is unavailable.";
+            }
+        } else {
+            let decision = AuthorityDecision::from_authority(
+                &authority,
+                request_id,
+                ActionKind::YoloToggle,
+                TargetDescriptor::YoloDisable,
+                DecisionOutcome::Approved,
+                PolicyRule::YoloDisableAlwaysAllowed,
+                PolicyRevision::V1,
+                DecisionReason::SessionYoloDisabled,
+            );
+            let _ = self.record_authority_decision(&decision).await;
         }
         let applied = self
             .session_manager
@@ -216,6 +305,21 @@ impl Gateway {
                 .is_some_and(|policy| {
                     PlatformAccessPolicy::user_matches_any(&incoming.user_id, &policy.admin_users)
                 })
+    }
+
+    /// Independently classifies whether the incoming gateway message originates from an
+    /// interactive human session or an unattended/automated transport.
+    fn gateway_turn_attendance(
+        incoming: &IncomingMessage,
+    ) -> hermes_core::authority::ExecutionAttendance {
+        use hermes_core::authority::ExecutionAttendance;
+        if incoming.user_id.trim().is_empty() {
+            return ExecutionAttendance::Unattended;
+        }
+        match incoming.platform.trim().to_ascii_lowercase().as_str() {
+            "webhook" | "cron" | "ntfy" | "api_server" => ExecutionAttendance::Unattended,
+            _ => ExecutionAttendance::Interactive,
+        }
     }
 
     /// Whether this chat's session belongs to its sender alone. Unknown means shared.

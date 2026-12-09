@@ -95,6 +95,10 @@ pub struct GatewayConfig {
     #[serde(default)]
     pub display: DisplayConfig,
 
+    /// Harness presentation profile (`full | thin | auto`, never alters authority).
+    #[serde(default, skip_serializing_if = "HarnessConfig::is_default")]
+    pub harness: HarnessConfig,
+
     /// Terminal / command-execution backend settings.
     #[serde(default)]
     pub terminal: TerminalConfig,
@@ -218,6 +222,7 @@ impl Default for GatewayConfig {
             context_policy: crate::ContextPolicyConfig::default(),
             streaming: StreamingConfig::default(),
             display: DisplayConfig::default(),
+            harness: HarnessConfig::default(),
             terminal: TerminalConfig::default(),
             web: WebConfig::default(),
             vertex: VertexConfig::default(),
@@ -404,6 +409,14 @@ pub struct DisplayConfig {
     )]
     pub friendly_tool_labels: bool,
 
+    /// Show a compact per-turn token, tool-call and elapsed-time meter in CLI output.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_boolish",
+        skip_serializing_if = "is_false"
+    )]
+    pub turn_resource_meter: bool,
+
     /// Per-platform display overrides keyed by normalized platform name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub platforms: BTreeMap<String, PlatformDisplayConfig>,
@@ -418,6 +431,7 @@ impl Default for DisplayConfig {
             busy_ack_enabled: None,
             memory_notifications: None,
             friendly_tool_labels: true,
+            turn_resource_meter: false,
             platforms: BTreeMap::new(),
         }
     }

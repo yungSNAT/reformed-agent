@@ -2,16 +2,29 @@
 //! hook used by start-up smoke tests.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 
+use crate::onboarding::{OnboardingFlow, ProviderVerificationInput};
 use crate::ui::UiAction;
 use crate::{bridge, ui};
+
+const DEFAULT_VERIFY_RPC_TIMEOUT: Duration = Duration::from_secs(35);
+
+/// Off-paint provider verification handler invoked on a background thread.
+pub type ProviderVerifier =
+    Arc<dyn Fn(ProviderVerificationInput) -> Result<(), String> + Send + Sync>;
 
 pub struct DesktopApp {
     state: ui::AppState,
     bridge: Option<bridge::Bridge>,
+    provider_verifier: Option<ProviderVerifier>,
+    verify_tx: mpsc::Sender<(u64, Result<(), String>)>,
+    verify_rx: mpsc::Receiver<(u64, Result<(), String>)>,
+    verify_timeout: Duration,
+    wake: Option<Arc<dyn Fn() + Send + Sync>>,
     last_confirmed_seq: u64,
     exit_after_first_frame: bool,
     reported: bool,
@@ -40,13 +53,37 @@ pub fn native_options() -> eframe::NativeOptions {
 
 impl DesktopApp {
     pub fn new(state: ui::AppState, exit_after_first_frame: bool) -> Self {
+        let (verify_tx, verify_rx) = mpsc::channel();
         Self {
             state,
             bridge: None,
+            provider_verifier: None,
+            verify_tx,
+            verify_rx,
+            verify_timeout: DEFAULT_VERIFY_RPC_TIMEOUT,
+            wake: None,
             last_confirmed_seq: 0,
             exit_after_first_frame,
             reported: false,
         }
+    }
+
+    /// Configures the initial onboarding flow (for first-run or explicit policy gating).
+    pub fn with_onboarding(mut self, onboarding: OnboardingFlow) -> Self {
+        self.state.onboarding = onboarding;
+        self
+    }
+
+    /// Attaches an off-paint provider verification handler for onboarding.
+    pub fn with_provider_verifier(mut self, verifier: ProviderVerifier) -> Self {
+        self.provider_verifier = Some(verifier);
+        self
+    }
+
+    /// Overrides the bounded deadline for off-paint `provider.verify_key` replies.
+    pub fn with_verify_timeout(mut self, timeout: Duration) -> Self {
+        self.verify_timeout = timeout;
+        self
     }
 
     /// Attaches a live [`bridge::Bridge`] after UI construction, keeping unit tests and
@@ -59,7 +96,7 @@ impl DesktopApp {
     }
 
     /// Builds the desktop app for production or smoke-test startup. When
-    /// `exit_after_first_frame` is true, no engine bridge is started.
+    /// `exit_after_first_frame` is true, no engine bridge or onboarding modal is started.
     pub fn build(
         ctx: &egui::Context,
         fonts: Option<egui::FontDefinitions>,
@@ -67,7 +104,11 @@ impl DesktopApp {
         exit_after_first_frame: bool,
     ) -> Self {
         let config = (!exit_after_first_frame).then(|| crate::engine::Config::discover(home));
-        Self::build_from(ctx, fonts, config, exit_after_first_frame)
+        let app = Self::build_from(ctx, fonts, config, exit_after_first_frame);
+        if exit_after_first_frame {
+            return app;
+        }
+        app.with_onboarding(crate::onboarding::detect_initial_onboarding(home))
     }
 
     /// Builds the desktop app from an optional resolved engine config.
@@ -77,12 +118,13 @@ impl DesktopApp {
         config: Option<Result<crate::engine::Config, String>>,
         exit_after_first_frame: bool,
     ) -> Self {
-        let app = Self::new(ui::setup(ctx, fonts), exit_after_first_frame);
+        let wake_ctx = ctx.clone();
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || wake_ctx.request_repaint());
+        let mut app = Self::new(ui::setup(ctx, fonts), exit_after_first_frame);
+        app.wake = Some(Arc::clone(&wake));
         let Some(config) = config else {
             return app;
         };
-        let wake_ctx = ctx.clone();
-        let wake = Arc::new(move || wake_ctx.request_repaint());
         app.with_bridge(bridge::Bridge::start_from(config, wake))
     }
 
@@ -92,6 +134,11 @@ impl DesktopApp {
     }
 
     fn sync_from_bridge(&mut self) {
+        while let Ok((request_id, outcome)) = self.verify_rx.try_recv() {
+            self.state
+                .onboarding
+                .apply_verification_result(request_id, outcome);
+        }
         let Some(bridge) = &self.bridge else {
             return;
         };
@@ -108,20 +155,66 @@ impl DesktopApp {
 
     fn dispatch_actions(&mut self) {
         let actions = self.state.take_actions();
-        let Some(bridge) = &self.bridge else {
-            return;
-        };
         for action in actions {
             match action {
-                UiAction::Submit(text) => {
-                    let _ = bridge.submit_prompt(&text);
+                UiAction::VerifyProvider(req) => {
+                    if !self.state.onboarding.can_dispatch_request(&req) {
+                        continue;
+                    }
+                    let request_id = req.request_id();
+                    if let Some(verifier) = &self.provider_verifier {
+                        let verifier = Arc::clone(verifier);
+                        let tx = self.verify_tx.clone();
+                        let wake = self.wake.clone();
+                        std::thread::spawn(move || {
+                            let outcome = verifier(req);
+                            let _ = tx.send((request_id, outcome));
+                            if let Some(wake) = wake {
+                                wake();
+                            }
+                        });
+                    } else if let Some(reply) = self.bridge.as_ref().and_then(|bridge| {
+                        bridge.request::<serde_json::Value>(
+                            "provider.verify_key",
+                            verify_key_rpc_params(&req),
+                        )
+                    }) {
+                        let tx = self.verify_tx.clone();
+                        let wake = self.wake.clone();
+                        let timeout = self.verify_timeout;
+                        std::thread::spawn(move || {
+                            let outcome = wait_verify_reply(reply, timeout);
+                            let _ = tx.send((request_id, outcome));
+                            if let Some(wake) = wake {
+                                wake();
+                            }
+                        });
+                    } else {
+                        self.state.onboarding.apply_verification_result(
+                            request_id,
+                            Err("Provider verification service is not connected.".to_string()),
+                        );
+                    }
                 }
-                UiAction::ResolveUncertainty => bridge.resolve_uncertainty(),
+                UiAction::Submit(text) => {
+                    if let Some(bridge) = &self.bridge {
+                        let _ = bridge.submit_prompt(&text);
+                    }
+                }
+                UiAction::ResolveUncertainty => {
+                    if let Some(bridge) = &self.bridge {
+                        bridge.resolve_uncertainty();
+                    }
+                }
                 UiAction::Reconnect => {
-                    let _ = bridge.reconnect();
+                    if let Some(bridge) = &self.bridge {
+                        let _ = bridge.reconnect();
+                    }
                 }
                 UiAction::RestartEngine => {
-                    let _ = bridge.restart_engine();
+                    if let Some(bridge) = &self.bridge {
+                        let _ = bridge.restart_engine();
+                    }
                 }
             }
         }
@@ -141,6 +234,61 @@ impl eframe::App for DesktopApp {
             }
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
+    }
+}
+
+/// Builds `provider.verify_key` JSON-RPC parameters without `base_url`.
+///
+/// Zeroisation boundary: API keys are zeroised in the onboarding widget and
+/// [`ProviderVerificationInput`]; the local loopback JSON-RPC payload holds a
+/// short-lived plaintext string for the duration of dispatch.
+fn verify_key_rpc_params(req: &ProviderVerificationInput) -> serde_json::Value {
+    let mut params = serde_json::Map::new();
+    params.insert(
+        "provider".into(),
+        serde_json::Value::String(req.provider().into()),
+    );
+    if let Some(api_key) = req.api_key() {
+        params.insert("api_key".into(), serde_json::Value::String(api_key.into()));
+    }
+    if let Some(model) = req.model() {
+        params.insert("model".into(), serde_json::Value::String(model.into()));
+    }
+    serde_json::Value::Object(params)
+}
+
+fn parse_verify_key_response(
+    result: Result<serde_json::Value, crate::client::Error>,
+) -> Result<(), String> {
+    match result {
+        Ok(val) if val.get("valid").and_then(serde_json::Value::as_bool) == Some(true) => Ok(()),
+        Ok(val) => {
+            let reason = val
+                .get("error")
+                .or_else(|| val.get("reason"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Credential verification failed.");
+            Err(reason.to_owned())
+        }
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+fn wait_verify_reply(
+    mut reply: crate::client::Reply<serde_json::Value>,
+    timeout: Duration,
+) -> Result<(), String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(result) = reply.poll() {
+            return parse_verify_key_response(result);
+        }
+        if Instant::now() >= deadline {
+            return Err("Provider verification timed out waiting for gateway response.".into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
