@@ -4,6 +4,7 @@
 //! used across the hermes-agent-rust workspace.
 
 pub mod auth_gate;
+pub mod authority;
 pub mod credits;
 pub mod errors;
 pub mod file_edit;

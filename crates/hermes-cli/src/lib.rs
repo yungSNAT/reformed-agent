@@ -40,12 +40,13 @@ pub mod terminal_backend;
 pub mod theme;
 pub mod tool_preview;
 pub mod tui;
+pub mod uninstall;
 pub mod update;
 #[cfg(unix)]
 pub mod webapp_launcher;
 pub mod webhook_delivery;
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod isolated_test_profile;
 
 #[cfg(test)]

@@ -1,4 +1,46 @@
 impl Gateway {
+    async fn rewind_gateway_messages(
+        &self,
+        key: &str,
+        generation: &SessionGeneration,
+        user_turns_back: usize,
+        no_handler_update: impl FnOnce(&mut Vec<Message>) -> usize,
+    ) -> Result<Option<usize>, GatewayError> {
+        let handler = self.session_rewind_handler.read().await.clone();
+        let Some(handler) = handler else {
+            return Ok(self
+                .session_manager
+                .update_turn_messages(key, generation, no_handler_update)
+                .await);
+        };
+        let home = self
+            .runtime_state
+            .read()
+            .await
+            .get(key)
+            .and_then(|state| state.home.clone());
+        self.session_manager
+            .rewind_turn_messages(
+                key,
+                generation,
+                user_turns_back,
+                move |logical_session_id,
+                      expected_active_user_turns,
+                      expected_target_content,
+                      count| {
+                    handler(crate::gateway::SessionRewindRequest {
+                        home: home.clone(),
+                        logical_session_id,
+                        expected_active_user_turns,
+                        expected_target_content,
+                        user_turns_back: count,
+                    })
+                },
+            )
+            .await
+            .map_err(GatewayError::Platform)
+    }
+
     fn normalize_tool_progress_mode(raw: &str) -> Option<String> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "off" | "none" | "false" | "0" => Some("off".to_string()),
@@ -137,14 +179,103 @@ impl Gateway {
         session_key: &str,
         generation: Option<SessionGeneration>,
     ) -> &'static str {
+        use hermes_core::authority::{
+            ActionKind, ApprovalPolicy, AuthorityDecision, DecisionOutcome, DecisionReason,
+            ExecutionAttendance, ExecutionAuthority, ExecutionOrigin, NetworkPolicy,
+            PolicyRevision, PolicyRule, PrincipalId, PrincipalKind, ProfileId, RequestId,
+            TargetDescriptor,
+        };
+
         // Decided once, so the checks guard the state actually written even if another /yolo
         // turns the bypass off in between.
         let enable = !hermes_tools::approval::is_session_yolo_enabled(session_key);
+        let attendance = Self::gateway_turn_attendance(incoming);
+        let is_private = Self::yolo_session_is_private(incoming);
+        let authority = ExecutionAuthority::new(
+            ExecutionOrigin::Gateway,
+            PrincipalId::opaque(
+                PrincipalKind::Gateway,
+                &format!("{}:{}", incoming.platform, incoming.user_id),
+            ),
+            ProfileId::default_profile(),
+            attendance,
+            if enable {
+                ApprovalPolicy::Strict
+            } else {
+                ApprovalPolicy::Yolo
+            },
+            NetworkPolicy::Restricted,
+        );
+        let request_id = RequestId::opaque(hermes_core::authority::RequestScope::Yolo, session_key);
+
+        if enable && attendance == ExecutionAttendance::Unattended {
+            let decision = AuthorityDecision::from_authority(
+                &authority,
+                request_id.clone(),
+                ActionKind::YoloToggle,
+                TargetDescriptor::YoloEnable,
+                DecisionOutcome::Denied,
+                PolicyRule::YoloUnattendedRefused,
+                PolicyRevision::V1,
+                DecisionReason::UnattendedOriginRefused,
+            );
+            let _ = self.record_authority_decision(&decision).await;
+            return "🚫 /yolo can't be turned on in an unattended session.";
+        }
         if enable && !self.is_gateway_admin(incoming).await {
+            let decision = AuthorityDecision::from_authority(
+                &authority,
+                request_id.clone(),
+                ActionKind::YoloToggle,
+                TargetDescriptor::YoloEnable,
+                DecisionOutcome::Denied,
+                PolicyRule::YoloAdminRequired,
+                PolicyRevision::V1,
+                DecisionReason::AdminPrivilegesRequired,
+            );
+            let _ = self.record_authority_decision(&decision).await;
             return "🚫 Turning /yolo on requires admin privileges.";
         }
-        if enable && !Self::yolo_session_is_private(incoming) {
+        if enable && !is_private {
+            let decision = AuthorityDecision::from_authority(
+                &authority,
+                request_id.clone(),
+                ActionKind::YoloToggle,
+                TargetDescriptor::YoloEnable,
+                DecisionOutcome::Denied,
+                PolicyRule::YoloPrivateDmRequired,
+                PolicyRevision::V1,
+                DecisionReason::SharedChatRefused,
+            );
+            let _ = self.record_authority_decision(&decision).await;
             return "🚫 /yolo can't be turned on in a shared chat: others would inherit auto-approval. Use a direct message.";
+        }
+        if enable {
+            let decision = AuthorityDecision::from_authority(
+                &authority,
+                request_id,
+                ActionKind::YoloToggle,
+                TargetDescriptor::YoloEnable,
+                DecisionOutcome::Approved,
+                PolicyRule::YoloAdminPrivateDm,
+                PolicyRevision::V1,
+                DecisionReason::AdminEnabledYolo,
+            );
+            if self.record_authority_decision(&decision).await.is_err() {
+                return "🚫 /yolo cannot be turned on whilst the authority audit sink is unavailable.";
+            }
+        } else {
+            let decision = AuthorityDecision::from_authority(
+                &authority,
+                request_id,
+                ActionKind::YoloToggle,
+                TargetDescriptor::YoloDisable,
+                DecisionOutcome::Approved,
+                PolicyRule::YoloDisableAlwaysAllowed,
+                PolicyRevision::V1,
+                DecisionReason::SessionYoloDisabled,
+            );
+            let _ = self.record_authority_decision(&decision).await;
         }
         let applied = self
             .session_manager
@@ -174,6 +305,21 @@ impl Gateway {
                 .is_some_and(|policy| {
                     PlatformAccessPolicy::user_matches_any(&incoming.user_id, &policy.admin_users)
                 })
+    }
+
+    /// Independently classifies whether the incoming gateway message originates from an
+    /// interactive human session or an unattended/automated transport.
+    fn gateway_turn_attendance(
+        incoming: &IncomingMessage,
+    ) -> hermes_core::authority::ExecutionAttendance {
+        use hermes_core::authority::ExecutionAttendance;
+        if incoming.user_id.trim().is_empty() {
+            return ExecutionAttendance::Unattended;
+        }
+        match incoming.platform.trim().to_ascii_lowercase().as_str() {
+            "webhook" | "cron" | "ntfy" | "api_server" => ExecutionAttendance::Unattended,
+            _ => ExecutionAttendance::Interactive,
+        }
     }
 
     /// Whether this chat's session belongs to its sender alone. Unknown means shared.
@@ -891,12 +1037,16 @@ impl Gateway {
                 let Some(generation) = generation.as_ref() else {
                     return Ok(true);
                 };
-                let Some(removed) = self.session_manager
-                    .update_turn_messages(session_key, generation, |messages| {
+                let Some(removed) = self
+                    .rewind_gateway_messages(session_key, generation, steps, |messages| {
                         let count = steps.min(messages.len());
                         messages.truncate(messages.len() - count);
                         count
-                    }).await else { return Ok(true); };
+                    })
+                    .await?
+                else {
+                    return Ok(true);
+                };
                 self.send_message(
                     &incoming.platform,
                     &incoming.chat_id,
@@ -996,13 +1146,14 @@ impl Gateway {
                 let Some(generation) = generation.as_ref() else {
                     return Ok(true);
                 };
-                let Some(removed) = self.session_manager
-                    .update_turn_messages(session_key, generation, |messages| {
-                        let Some(last) = messages.pop() else { return 0; };
-                        let prior_user = last.role == MessageRole::Assistant
-                            && messages.pop().is_some_and(|prior| prior.role == MessageRole::User);
-                        1 + usize::from(prior_user)
-                    }).await else { return Ok(true); };
+                let Some(removed) = self
+                    .rewind_gateway_messages(session_key, generation, 1, |messages| {
+                        crate::session::rewind_complete_user_turns(messages, 1).0
+                    })
+                    .await?
+                else {
+                    return Ok(true);
+                };
                 let reply = if removed == 0 {
                     "Nothing to undo.".to_string()
                 } else {

@@ -80,6 +80,13 @@ pub struct GatewayConfig {
     #[serde(default)]
     pub sessions: SessionsMaintenanceConfig,
 
+    /// Explicit file-backed state mode and compaction policy (C2C-2).
+    #[serde(
+        default,
+        skip_serializing_if = "crate::ContextPolicyConfig::is_default"
+    )]
+    pub context_policy: crate::ContextPolicyConfig,
+
     /// Streaming / progressive-output settings.
     #[serde(default)]
     pub streaming: StreamingConfig,
@@ -87,6 +94,10 @@ pub struct GatewayConfig {
     /// Display controls shared by CLI/gateway surfaces.
     #[serde(default)]
     pub display: DisplayConfig,
+
+    /// Harness presentation profile (`full | thin | auto`, never alters authority).
+    #[serde(default, skip_serializing_if = "HarnessConfig::is_default")]
+    pub harness: HarnessConfig,
 
     /// Terminal / command-execution backend settings.
     #[serde(default)]
@@ -178,6 +189,10 @@ pub struct GatewayConfig {
     #[serde(default)]
     pub agent: AgentLoopBehaviorConfig,
 
+    /// System prompt construction settings (`[prompt]`).
+    #[serde(default, skip_serializing_if = "PromptConfig::is_default")]
+    pub prompt: PromptConfig,
+
     /// Prompt-cache lifetime, keep-alive and cold-return compaction.
     #[serde(default, skip_serializing_if = "PromptCachingConfig::is_default")]
     pub prompt_caching: PromptCachingConfig,
@@ -204,8 +219,10 @@ impl Default for GatewayConfig {
             delegation: DelegationConfig::default(),
             session: SessionConfig::default(),
             sessions: SessionsMaintenanceConfig::default(),
+            context_policy: crate::ContextPolicyConfig::default(),
             streaming: StreamingConfig::default(),
             display: DisplayConfig::default(),
+            harness: HarnessConfig::default(),
             terminal: TerminalConfig::default(),
             web: WebConfig::default(),
             vertex: VertexConfig::default(),
@@ -226,6 +243,7 @@ impl Default for GatewayConfig {
             mcp_tool_mode: McpToolMode::default(),
             profile: ProfileConfig::default(),
             agent: AgentLoopBehaviorConfig::default(),
+            prompt: PromptConfig::default(),
             prompt_caching: PromptCachingConfig::default(),
             home_dir: None,
         }
@@ -391,6 +409,14 @@ pub struct DisplayConfig {
     )]
     pub friendly_tool_labels: bool,
 
+    /// Show a compact per-turn token, tool-call and elapsed-time meter in CLI output.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_boolish",
+        skip_serializing_if = "is_false"
+    )]
+    pub turn_resource_meter: bool,
+
     /// Per-platform display overrides keyed by normalized platform name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub platforms: BTreeMap<String, PlatformDisplayConfig>,
@@ -405,6 +431,7 @@ impl Default for DisplayConfig {
             busy_ack_enabled: None,
             memory_notifications: None,
             friendly_tool_labels: true,
+            turn_resource_meter: false,
             platforms: BTreeMap::new(),
         }
     }

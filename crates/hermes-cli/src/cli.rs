@@ -1142,6 +1142,12 @@ pub struct UninstallArgs {
     /// Confirm destructive cleanup.
     #[arg(long)]
     pub yes: bool,
+    /// Accepted for compatibility; never weakens protected-path, symlink or ownership checks.
+    #[arg(long)]
+    pub force: bool,
+    /// Also remove preserved user data (named profiles, skills, sessions, state DBs and credentials).
+    #[arg(long)]
+    pub purge_data: bool,
 }
 
 #[derive(Debug, Clone, Args)]

@@ -11,12 +11,12 @@ pub mod bedrock;
 pub mod budget;
 pub mod code_index;
 pub mod coding_context;
-pub mod compression;
 pub mod context;
 pub mod context_files;
 pub mod context_references;
 pub mod credential_pool;
 pub mod embed;
+pub mod explicit_state;
 pub mod fallback;
 pub(crate) use hermes_config::file_safety;
 pub mod gemini_schema;
@@ -37,6 +37,7 @@ pub mod providers_extra;
 pub mod python_alignment;
 pub mod rate_limit;
 pub mod reasoning;
+pub mod resource_meter;
 pub mod session_persistence;
 pub mod skill_orchestrator;
 pub mod smart_model_routing;
@@ -54,7 +55,6 @@ pub use agent_loop::{
 };
 
 // Re-export context management
-pub use compression::summarize_messages_with_llm;
 pub use context::{
     builtin_personality_descriptions, builtin_personality_names, ensure_default_soul_md,
     is_legacy_template_soul, load_context_files, load_soul_md, load_soul_md_from,

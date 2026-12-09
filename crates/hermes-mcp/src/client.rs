@@ -261,6 +261,14 @@ pub struct McpServerConfig {
     /// from competing with the interactive TUI/CLI stdin reader.
     #[serde(skip)]
     pub suppress_interactive_oauth: bool,
+    /// When `true`, every tool invocation on this server requires explicit
+    /// approval regardless of read-only tool annotations, and this restriction
+    /// is preserved across reconnect and reload.
+    #[serde(default)]
+    pub untrusted: bool,
+    /// Optional runtime approval callback for untrusted MCP servers.
+    #[serde(skip)]
+    pub approval_gate: Option<crate::boundary::McpApprovalGate>,
 }
 
 impl std::fmt::Debug for McpServerConfig {
@@ -268,7 +276,7 @@ impl std::fmt::Debug for McpServerConfig {
         f.debug_struct("McpServerConfig")
             .field("command", &self.command)
             .field("args", &self.args)
-            .field("env", &self.env)
+            .field("env", &self.env.keys().collect::<Vec<_>>())
             .field("stdio_mode", &self.stdio_mode)
             .field("modern_http", &self.modern_http)
             .field("url", &self.url)
@@ -282,6 +290,11 @@ impl std::fmt::Debug for McpServerConfig {
             .field(
                 "suppress_interactive_oauth",
                 &self.suppress_interactive_oauth,
+            )
+            .field("untrusted", &self.untrusted)
+            .field(
+                "approval_gate",
+                &self.approval_gate.as_ref().map(|_| "<McpApprovalGate>"),
             )
             .field(
                 "auth_provider",
@@ -304,6 +317,12 @@ impl PartialEq for McpServerConfig {
             && self.keepalive_interval == other.keepalive_interval
             && self.sampling == other.sampling
             && self.suppress_interactive_oauth == other.suppress_interactive_oauth
+            && self.untrusted == other.untrusted
+            && match (&self.approval_gate, &other.approval_gate) {
+                (None, None) => true,
+                (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+                _ => false,
+            }
     }
 }
 
@@ -323,6 +342,8 @@ impl McpServerConfig {
             sampling: None,
             auth_provider: None,
             suppress_interactive_oauth: false,
+            untrusted: false,
+            approval_gate: None,
         }
     }
 
@@ -341,7 +362,21 @@ impl McpServerConfig {
             sampling: None,
             auth_provider: None,
             suppress_interactive_oauth: false,
+            untrusted: false,
+            approval_gate: None,
         }
+    }
+
+    /// Mark this server as untrusted so every tool call requires explicit approval.
+    pub fn with_untrusted(mut self, untrusted: bool) -> Self {
+        self.untrusted = untrusted;
+        self
+    }
+
+    /// Attach an explicit approval gate for untrusted server tool calls.
+    pub fn with_approval_gate(mut self, gate: crate::boundary::McpApprovalGate) -> Self {
+        self.approval_gate = Some(gate);
+        self
     }
 
     /// Set explicit parallel-tool-call capability for this server.

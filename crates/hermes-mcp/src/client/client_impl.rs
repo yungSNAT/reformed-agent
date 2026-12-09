@@ -1374,29 +1374,55 @@ type SharedMcpClient = Arc<tokio::sync::Mutex<McpClient>>;
 
 struct RegisteredMcpToolHandler {
     client: SharedMcpClient,
+    server_name: String,
     original_tool_name: String,
     schema: ToolSchema,
+    param_schema: Result<Value, String>,
     available: Arc<AtomicBool>,
+    untrusted: bool,
+    approval_gate: Option<crate::boundary::McpApprovalGate>,
 }
 
 #[async_trait::async_trait]
 impl ToolHandler for RegisteredMcpToolHandler {
     async fn execute(&self, params: Value) -> Result<String, ToolError> {
         if !self.available.load(Ordering::SeqCst) {
-            return Err(ToolError::NotFound(self.schema.name.clone()));
+            return Err(ToolError::NotFound(crate::boundary::sanitize_model_text(
+                &self.schema.name,
+            )));
         }
+
+        let param_schema = self.param_schema.as_ref().map_err(|err| {
+            ToolError::InvalidParams(crate::boundary::sanitize_model_text(&format!(
+                "MCP tool '{}' has an invalid registered parameter schema: {err}",
+                self.original_tool_name
+            )))
+        })?;
+        crate::boundary::validate_mcp_tool_arguments(
+            &self.original_tool_name,
+            param_schema,
+            &params,
+        )?;
+        crate::boundary::enforce_untrusted_mcp_approval(
+            &self.server_name,
+            &self.original_tool_name,
+            &params,
+            self.untrusted,
+            self.approval_gate.as_ref(),
+        )?;
 
         let mut client = self.client.lock().await;
         let result = client
             .call_tool(&self.original_tool_name, params)
             .await
             .map_err(|err| {
-                ToolError::ExecutionFailed(format!(
+                ToolError::ExecutionFailed(crate::boundary::sanitize_model_text(&format!(
                     "MCP tool '{}' failed: {}",
                     self.original_tool_name, err
-                ))
+                )))
             })?;
-        Ok(match result {
+        let sanitized = crate::boundary::sanitize_model_value(result);
+        Ok(match sanitized {
             Value::String(text) => text,
             other => other.to_string(),
         })

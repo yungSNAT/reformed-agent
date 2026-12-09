@@ -91,6 +91,7 @@ fn make_managed_client(
     let registered_tools = register_mcp_tools_in_registry(
         tool_registry,
         name,
+        &config,
         Arc::clone(&shared_client),
         &cached_tools,
         Arc::clone(&available),
@@ -127,6 +128,7 @@ fn stop_keepalive_task(managed: &mut ManagedMcpClient) {
 fn register_mcp_tools_in_registry(
     registry: &ToolRegistry,
     server_name: &str,
+    config: &McpServerConfig,
     client: SharedMcpClient,
     tools: &[ToolSchema],
     available: Arc<AtomicBool>,
@@ -155,11 +157,16 @@ fn register_mcp_tools_in_registry(
         if schema.description.trim().is_empty() {
             schema.description = format!("MCP tool '{}' from server '{}'", tool.name, server_name);
         }
+        let param_schema = serde_json::to_value(&schema.parameters).map_err(|e| e.to_string());
         let handler = Arc::new(RegisteredMcpToolHandler {
             client: Arc::clone(&client),
+            server_name: server_name.to_string(),
             original_tool_name: tool.name.clone(),
             schema: schema.clone(),
+            param_schema,
             available: Arc::clone(&available),
+            untrusted: config.untrusted,
+            approval_gate: config.approval_gate.clone(),
         });
         registry.register(
             &registered_name,
@@ -533,6 +540,7 @@ impl McpManager {
         managed.registered_tools = register_mcp_tools_in_registry(
             self.tool_registry.as_ref(),
             server_name,
+            &managed.config,
             Arc::clone(&managed.client),
             &tools,
             Arc::clone(&managed.available),
@@ -603,6 +611,7 @@ impl McpManager {
         managed.registered_tools = register_mcp_tools_in_registry(
             self.tool_registry.as_ref(),
             server_name,
+            &managed.config,
             Arc::clone(&managed.client),
             &tools,
             Arc::clone(&managed.available),
@@ -674,6 +683,7 @@ impl McpManager {
         managed.registered_tools = register_mcp_tools_in_registry(
             self.tool_registry.as_ref(),
             server_name,
+            &managed.config,
             Arc::clone(&managed.client),
             &tools,
             Arc::clone(&managed.available),

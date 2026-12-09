@@ -167,6 +167,14 @@ fn gateway_config(
         sessions: SessionsMaintenanceConfig::default(),
         streaming,
         display: Default::default(),
+        context_policy: Default::default(),
+        harness: hermes_config::HarnessConfig {
+            profile: match max_turns % 3 {
+                0 => hermes_config::HarnessPresentationProfile::Full,
+                1 => hermes_config::HarnessPresentationProfile::Thin,
+                _ => hermes_config::HarnessPresentationProfile::Auto,
+            },
+        },
         terminal: TerminalConfig::default(),
         web: Default::default(),
         vertex: Default::default(),
@@ -187,6 +195,7 @@ fn gateway_config(
         mcp_tool_mode: Default::default(),
         profile: ProfileConfig::default(),
         agent: AgentLoopBehaviorConfig::default(),
+        prompt: Default::default(),
         prompt_caching: Default::default(),
         home_dir: None,
     }
