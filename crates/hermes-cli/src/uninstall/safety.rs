@@ -66,9 +66,12 @@ pub(super) fn name_matches(entry: &OsStr, expected: &str) -> bool {
     let Some(s) = entry.to_str() else {
         return false;
     };
-    if cfg!(any(windows, target_os = "macos")) {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
         s.eq_ignore_ascii_case(expected)
-    } else {
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
         s == expected
     }
 }
@@ -121,11 +124,7 @@ pub(super) fn resolve_target_or_raw(path: &Path) -> Result<PathBuf, AgentError> 
 /// so `symlink_metadata` inspects the terminal symlink itself rather than
 /// following it through `/path/to/link/` or `/path/to/link/.`.
 pub(super) fn strip_trailing_curdir(path: &Path) -> PathBuf {
-    let mut comps: Vec<std::path::Component<'_>> = path.components().collect();
-    while comps.len() > 1 && matches!(comps.last(), Some(std::path::Component::CurDir)) {
-        comps.pop();
-    }
-    comps.iter().collect()
+    path.components().collect()
 }
 
 /// Checks on Unix whether `target` or any of its ancestors shares `(dev, ino)`
@@ -288,6 +287,8 @@ pub(super) fn is_protected_system_path(resolved: &Path) -> Result<bool, AgentErr
 
 #[cfg(target_os = "linux")]
 pub(super) use super::mounts::load_linux_mount_entries;
+#[cfg(all(test, target_os = "linux"))]
+pub(super) use super::mounts::load_mount_entries_from;
 #[cfg(any(target_os = "linux", test))]
 pub(super) use super::mounts::{backing_path_aliases_protected, path_is_linux_mount};
 #[cfg(test)]

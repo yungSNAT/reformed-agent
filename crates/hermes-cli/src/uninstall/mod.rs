@@ -40,7 +40,9 @@ use safety::{
 };
 
 #[cfg(target_os = "linux")]
-use safety::{backing_path_aliases_protected, load_linux_mount_entries, path_is_linux_mount};
+use safety::load_linux_mount_entries;
+#[cfg(any(target_os = "linux", test))]
+use safety::{backing_path_aliases_protected, path_is_linux_mount};
 
 /// Options controlling `reformed uninstall`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -195,16 +197,13 @@ fn validate_uninstall_target(home: &Path) -> Result<ValidatedTarget, AgentError>
         return Err(refuse("it is a protected system directory"));
     }
     #[cfg(unix)]
-    if meta_opt.is_some()
-        && shares_inode_with_protected_prefix(
+    if meta_opt.is_some() {
+        check_unix_inode_alias(
+            home,
             &resolved,
             &protected_unix_prefix_paths(&user_home),
             &protected_unix_exact_paths(&user_home),
-        )?
-    {
-        return Err(refuse(
-            "it aliases a protected system, user-home or upstream .hermes directory",
-        ));
+        )?;
     }
 
     let ownership = if meta_opt.is_some() {
@@ -225,6 +224,81 @@ fn validate_uninstall_target(home: &Path) -> Result<ValidatedTarget, AgentError>
         #[cfg(unix)]
         root_identity,
     })
+}
+
+#[cfg(unix)]
+fn check_unix_inode_alias(
+    home: &Path,
+    resolved: &Path,
+    prefixes: &[std::path::PathBuf],
+    exacts: &[std::path::PathBuf],
+) -> Result<(), AgentError> {
+    if shares_inode_with_protected_prefix(resolved, prefixes, exacts)? {
+        return Err(AgentError::Config(format!(
+            "Refusing to uninstall {}: it aliases a protected system, user-home or upstream .hermes directory. Set HERMES_HOME to this agent's own home.",
+            home.display()
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn check_unix_root_identity(
+    home: &Path,
+    expected: Option<(u64, u64)>,
+    actual: (u64, u64),
+    phase: &str,
+) -> Result<(), AgentError> {
+    if expected != Some(actual) {
+        return Err(AgentError::Config(format!(
+            "Refusing to uninstall {}: directory identity changed {phase}",
+            home.display()
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn check_unix_parent_dev(home: &Path, parent_dev: u64, cur_dev: u64) -> Result<(), AgentError> {
+    if parent_dev != cur_dev {
+        return Err(AgentError::Config(format!(
+            "Refusing to uninstall {}: target is a filesystem mount point",
+            home.display()
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn check_linux_root_mounts(
+    home: &Path,
+    boundary: &Path,
+    boundary_bytes: &[u8],
+    entries: &[mounts::MountInfoEntry],
+    mounts: &HashSet<Vec<u8>>,
+    prefixes: &[Vec<u8>],
+    exacts: &[Vec<u8>],
+) -> Result<(), AgentError> {
+    if path_is_linux_mount(boundary, mounts) {
+        return Err(AgentError::Config(format!(
+            "Refusing to uninstall {}: target is a Linux mount or bind-mount point",
+            home.display()
+        )));
+    }
+    let aliases = backing_path_aliases_protected(boundary_bytes, prefixes, exacts, entries)
+        .map_err(|reason| {
+            AgentError::Config(format!(
+                "Refusing to uninstall {}: cannot verify mount backing location ({reason})",
+                home.display()
+            ))
+        })?;
+    if aliases {
+        return Err(AgentError::Config(format!(
+            "Refusing to uninstall {}: target aliases a protected directory through a bind mount",
+            home.display()
+        )));
+    }
+    Ok(())
 }
 
 fn create_install_marker_exclusive(boundary: &Path) -> Result<(), AgentError> {
@@ -300,12 +374,6 @@ pub fn uninstall_home_with_options(
     let target = validate_uninstall_target(home)?;
 
     if !target.exists {
-        if !options.yes {
-            return Ok(format!(
-                "Nothing to uninstall: {} does not exist.",
-                home.display()
-            ));
-        }
         return Ok(format!(
             "Nothing to uninstall: {} does not exist.",
             home.display()
@@ -317,20 +385,15 @@ pub fn uninstall_home_with_options(
     let root_dev = {
         use std::os::unix::fs::MetadataExt;
         let cur = fs::symlink_metadata(&boundary).map_err(|e| io_err(&boundary, e))?;
-        if target.root_identity != Some((cur.dev(), cur.ino())) {
-            return Err(AgentError::Config(format!(
-                "Refusing to uninstall {}: directory identity changed after validation",
-                home.display()
-            )));
-        }
+        check_unix_root_identity(
+            home,
+            target.root_identity,
+            (cur.dev(), cur.ino()),
+            "after validation",
+        )?;
         if let Some(parent) = boundary.parent() {
             let parent_meta = fs::symlink_metadata(parent).map_err(|e| io_err(parent, e))?;
-            if parent_meta.dev() != cur.dev() {
-                return Err(AgentError::Config(format!(
-                    "Refusing to uninstall {}: target is a filesystem mount point",
-                    home.display()
-                )));
-            }
+            check_unix_parent_dev(home, parent_meta.dev(), cur.dev())?;
         }
         cur.dev()
     };
@@ -338,12 +401,6 @@ pub fn uninstall_home_with_options(
     let mounts = {
         use std::os::unix::ffi::OsStrExt;
         let (entries, m) = load_linux_mount_entries()?;
-        if path_is_linux_mount(&boundary, &m) {
-            return Err(AgentError::Config(format!(
-                "Refusing to uninstall {}: target is a Linux mount or bind-mount point",
-                home.display()
-            )));
-        }
         let user_home = hermes_config::user_home_dir();
         let prefixes: Vec<Vec<u8>> = protected_unix_prefix_paths(&user_home)
             .into_iter()
@@ -365,23 +422,15 @@ pub fn uninstall_home_with_options(
                     .to_vec()
             })
             .collect();
-        if backing_path_aliases_protected(
+        check_linux_root_mounts(
+            home,
+            &boundary,
             boundary.as_os_str().as_bytes(),
+            &entries,
+            &m,
             &prefixes,
             &exacts,
-            &entries,
-        )
-        .map_err(|reason| {
-            AgentError::Config(format!(
-                "Refusing to uninstall {}: cannot verify mount backing location ({reason})",
-                home.display()
-            ))
-        })? {
-            return Err(AgentError::Config(format!(
-                "Refusing to uninstall {}: target aliases a protected directory through a bind mount",
-                home.display()
-            )));
-        }
+        )?;
         m
     };
     #[cfg(all(test, not(target_os = "linux")))]
@@ -429,12 +478,12 @@ pub fn uninstall_home_with_options(
     {
         use std::os::unix::fs::MetadataExt;
         let cur = fs::symlink_metadata(&boundary).map_err(|e| io_err(&boundary, e))?;
-        if target.root_identity != Some((cur.dev(), cur.ino())) {
-            return Err(AgentError::Config(format!(
-                "Refusing to uninstall {}: directory identity changed before deletion",
-                home.display()
-            )));
-        }
+        check_unix_root_identity(
+            home,
+            target.root_identity,
+            (cur.dev(), cur.ino()),
+            "before deletion",
+        )?;
     }
 
     // For a validated markerless legacy home keeping preserved user data, persist
@@ -474,76 +523,5 @@ pub fn uninstall_home_with_options(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::ffi::OsStr;
-
-    #[test]
-    fn remove_entry_no_follow_refuses_out_of_boundary_and_missing_paths() {
-        let dir = tempfile::tempdir().unwrap();
-        let boundary = fs::canonicalize(dir.path()).unwrap();
-        #[cfg(unix)]
-        let root_dev = {
-            use std::os::unix::fs::MetadataExt;
-            fs::symlink_metadata(&boundary).unwrap().dev()
-        };
-        let mounts: HashSet<Vec<u8>> = HashSet::new();
-        let outside = tempfile::tempdir().unwrap();
-        let outside_file = outside.path().join("keep.txt");
-        fs::write(&outside_file, "safe").unwrap();
-
-        let err = remove_entry_no_follow(
-            &outside_file,
-            &boundary,
-            0,
-            #[cfg(unix)]
-            root_dev,
-            &mounts,
-        )
-        .unwrap_err();
-        assert!(err
-            .to_string()
-            .contains("escapes validated installation boundary"));
-        assert!(outside_file.is_file());
-
-        let missing = dir.path().join("does-not-exist");
-        let io = remove_entry_no_follow(
-            &missing,
-            &boundary,
-            0,
-            #[cfg(unix)]
-            root_dev,
-            &mounts,
-        )
-        .unwrap_err();
-        assert!(io.to_string().contains("Uninstall I/O error"));
-    }
-
-    #[test]
-    fn exclusive_marker_creation_refuses_preexisting_file() {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join(REFORMED_INSTALL_MARKER), "existing").unwrap();
-        assert!(create_install_marker_exclusive(dir.path()).is_err());
-    }
-
-    #[test]
-    fn invalid_install_marker_fails_closed_without_legacy_fallback() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().join(".reformed-agent");
-        fs::create_dir_all(&home).unwrap();
-        fs::write(home.join(".reformed-install"), "wrong-content\n").unwrap();
-        fs::write(home.join("config.yaml"), "model: local\n").unwrap();
-        fs::write(home.join("state.db"), b"sqlite").unwrap();
-        assert!(verify_positive_ownership(&home).is_err());
-
-        // Markerless legacy home with config.yaml + state.db validates as LegacyHome.
-        fs::remove_file(home.join(".reformed-install")).unwrap();
-        assert_eq!(
-            verify_positive_ownership(&home).unwrap(),
-            OwnershipKind::LegacyHome
-        );
-
-        // Suppress unused import warning on OsStr if needed.
-        assert!(name_matches(OsStr::new("state.db"), "state.db"));
-    }
-}
+#[path = "mod_tests.rs"]
+mod tests;

@@ -197,9 +197,17 @@ pub(super) fn backing_path_aliases_protected(
 #[cfg(target_os = "linux")]
 pub(super) fn load_linux_mount_entries(
 ) -> Result<(Vec<MountInfoEntry>, HashSet<Vec<u8>>), AgentError> {
-    let bytes = fs::read("/proc/self/mountinfo").map_err(|e| {
+    load_mount_entries_from(Path::new("/proc/self/mountinfo"))
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn load_mount_entries_from(
+    path: &Path,
+) -> Result<(Vec<MountInfoEntry>, HashSet<Vec<u8>>), AgentError> {
+    let bytes = fs::read(path).map_err(|e| {
         AgentError::Config(format!(
-            "Refusing to uninstall: cannot read /proc/self/mountinfo to verify mount boundaries ({e})"
+            "Refusing to uninstall: cannot read {} to verify mount boundaries ({e})",
+            path.display()
         ))
     })?;
     let entries = parse_mountinfo_entries(&bytes).map_err(|reason| {

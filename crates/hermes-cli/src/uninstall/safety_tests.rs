@@ -172,5 +172,118 @@ fn state_db_family_matches_suffixes_including_raw_non_utf8() {
         use std::os::unix::ffi::OsStrExt;
         let raw = OsStr::from_bytes(b"state.db-\xffbak");
         assert!(is_state_db_family(raw));
+        assert!(!name_matches(OsStr::from_bytes(b"\xff"), "config.yaml"));
+    }
+}
+
+#[test]
+fn mount_and_safety_error_paths_fail_closed() {
+    // Trailing slashes in mountinfo and invalid dev_id without colon.
+    let trailing = b"22 1 8:1 / / rw - ext4 /dev/sda1 rw\n\
+                     30 22 8:2 /sub/ /home/sub/ rw - ext4 /dev/sda2 rw\n";
+    let entries = parse_mountinfo_entries(trailing).unwrap();
+    assert_eq!(entries[1].mount_point, b"/home/sub");
+    assert_eq!(entries[1].root, b"/sub");
+    assert!(parse_mountinfo_targets(b"1 2 81 / /mnt rw - ext4 /dev/sda1 rw\n").is_err());
+
+    // Exact protected root match when not shadowed by protected_prefixes, and ancestor of nested mount root.
+    let multi = b"22 1 8:1 / / rw - ext4 /dev/sda1 rw\n\
+                  30 22 8:2 / /home rw - ext4 /dev/sda2 rw\n\
+                  40 30 8:3 /sub/inner /home/u/.hermes/data rw - ext4 /dev/sda3 rw\n\
+                  41 22 8:3 /sub /mnt/alt rw - ext4 /dev/sda3 rw\n";
+    let multi_entries = parse_mountinfo_entries(multi).unwrap();
+    assert!(backing_path_aliases_protected(
+        b"/home/",
+        &[b"/etc".to_vec()],
+        &[b"/home".to_vec()],
+        &multi_entries
+    )
+    .unwrap());
+    assert!(backing_path_aliases_protected(
+        b"/mnt/alt",
+        &[b"/home/u/.hermes".to_vec()],
+        &[],
+        &multi_entries
+    )
+    .unwrap());
+
+    let dir = tempfile::tempdir().unwrap();
+    let boundary = fs::canonicalize(dir.path()).unwrap();
+    let nested_dir = boundary.join("sub");
+    fs::create_dir_all(&nested_dir).unwrap();
+    let file = nested_dir.join("leaf.txt");
+    fs::write(&file, "x").unwrap();
+
+    // Depth limit refusal in preflight_scan_tree.
+    #[cfg(unix)]
+    let root_dev = {
+        use std::os::unix::fs::MetadataExt;
+        fs::symlink_metadata(&boundary).unwrap().dev()
+    };
+    let empty_mounts = HashSet::new();
+    let depth_err = preflight_scan_tree(
+        &boundary,
+        &boundary,
+        MAX_RECURSION_DEPTH + 1,
+        #[cfg(unix)]
+        root_dev,
+        &empty_mounts,
+    )
+    .unwrap_err();
+    assert!(depth_err.to_string().contains("maximum depth"));
+
+    // Recursive preflight_scan_tree error propagation through subdirectory.
+    let mut sub_mounts = HashSet::new();
+    let canon_leaf = fs::canonicalize(&file).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        sub_mounts.insert(canon_leaf.as_os_str().as_bytes().to_vec());
+    }
+    #[cfg(not(unix))]
+    {
+        sub_mounts.insert(canon_leaf.as_os_str().as_encoded_bytes().to_vec());
+    }
+    assert!(preflight_scan_tree(
+        &boundary,
+        &boundary,
+        0,
+        #[cfg(unix)]
+        root_dev,
+        &sub_mounts,
+    )
+    .is_err());
+
+    #[cfg(unix)]
+    {
+        // Non-NotFound canonicalize error (ENOTDIR through regular file).
+        assert!(try_resolve_existing(&file.join("child")).is_err());
+        // Protected exact and canonical system paths.
+        assert!(is_protected_system_path(Path::new("/tmp")).unwrap());
+        if let Ok(canon_bin) = fs::canonicalize("/bin") {
+            assert!(is_protected_system_path(&canon_bin).unwrap());
+        }
+        if let Ok(canon_tmp) = fs::canonicalize("/tmp") {
+            assert!(is_protected_system_path(&canon_tmp).unwrap());
+        }
+        // Device mismatch in verify_entry_boundary.
+        let file_meta = fs::symlink_metadata(&file).unwrap();
+        let dev_err = verify_entry_boundary(
+            &file,
+            &file_meta,
+            &boundary,
+            root_dev.wrapping_add(1),
+            &empty_mounts,
+        )
+        .unwrap_err();
+        assert!(dev_err.to_string().contains("mount boundary"));
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        assert!(load_mount_entries_from(&dir.path().join("missing")).is_err());
+        let bad = dir.path().join("bad-mountinfo");
+        fs::write(&bad, "not a mountinfo line\n").unwrap();
+        assert!(load_mount_entries_from(&bad).is_err());
     }
 }
