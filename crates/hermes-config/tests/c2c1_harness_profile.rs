@@ -30,11 +30,16 @@ fn harness_presentation_profile_resolves_conservatively_and_trims_nothing_by_def
             .resolve_prompt_profile("openai/gpt-6", PromptProfile::Standard),
         PromptProfile::Minimal
     );
-    // Conservative Auto negative tests: prefix collisions and local/unrecognised providers stay Full/explicit.
+    // Conservative Auto negative tests: prefix collisions, unknown suffixes and local/unrecognised providers stay Full/explicit.
     for non_frontier in [
         "",
         "gpt-50",
+        "gpt-5-",
+        "gpt-5-unknown",
+        "gpt-5-finetuned",
         "gpt-5-custom",
+        "openai/gpt-5.experimental",
+        "anthropic/claude-opus-4@unrecognised",
         "ollama/gpt-5-custom",
         "ollama/gpt-5",
         "ollama/qwen2.5-coder:7b",

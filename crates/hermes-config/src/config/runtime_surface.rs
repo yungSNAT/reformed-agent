@@ -476,6 +476,54 @@ const FRONTIER_THIN_MODEL_FAMILIES: &[&str] = &[
     "gemini-4",
 ];
 
+const CANONICAL_FRONTIER_SUFFIX_TOKENS: &[&str] = &[
+    "pro", "mini", "nano", "max", "high", "thinking", "preview", "latest", "codex", "sonnet",
+    "opus",
+];
+
+fn is_canonical_version_or_variant_suffix(rest: &str) -> bool {
+    if rest.is_empty() {
+        return true;
+    }
+    if let Some(after_dot) = rest.strip_prefix('.') {
+        // e.g. `.6`, `.5-pro`, `.4-20260101`
+        let mut parts = after_dot.splitn(2, '-');
+        let minor = parts.next().unwrap_or("");
+        if minor.is_empty() || !minor.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        return match parts.next() {
+            None => true,
+            Some(tail) => is_canonical_dash_tail(tail),
+        };
+    }
+    if let Some(after_dash) = rest.strip_prefix('-') {
+        return is_canonical_dash_tail(after_dash);
+    }
+    false
+}
+
+fn is_canonical_dash_tail(tail: &str) -> bool {
+    if tail.is_empty() {
+        return false;
+    }
+    // Accept YYYYMMDD or YYYY-MM-DD dates, or recognised variant tokens separated by `-`.
+    let segs: Vec<&str> = tail.split('-').collect();
+    if segs.len() == 3
+        && segs[0].len() == 4
+        && segs[1].len() == 2
+        && segs[2].len() == 2
+        && segs.iter().all(|s| s.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return true;
+    }
+    segs.iter().all(|seg| {
+        !seg.is_empty()
+            && ((seg.len() == 8 && seg.bytes().all(|b| b.is_ascii_digit()))
+                || CANONICAL_FRONTIER_SUFFIX_TOKENS.contains(seg))
+    })
+}
+
 fn matches_canonical_frontier_model(model: &str) -> bool {
     let trimmed = model.trim().to_ascii_lowercase();
     if trimmed.is_empty() {
@@ -491,11 +539,8 @@ fn matches_canonical_frontier_model(model: &str) -> bool {
         None => trimmed.as_str(),
     };
     FRONTIER_THIN_MODEL_FAMILIES.iter().any(|family| {
-        bare == *family
-            || bare.strip_prefix(family).is_some_and(|rest| {
-                matches!(rest.as_bytes().first(), Some(b'-' | b'.' | b'@'))
-                    && !rest.contains("custom")
-            })
+        bare.strip_prefix(family)
+            .is_some_and(is_canonical_version_or_variant_suffix)
     })
 }
 

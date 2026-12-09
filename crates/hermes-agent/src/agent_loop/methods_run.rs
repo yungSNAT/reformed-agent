@@ -957,9 +957,6 @@ impl AgentLoop {
             ) else {
                 continue;
             };
-            for _ in &tool_calls {
-                turn_meter.record_tool_call();
-            }
             let invalid_tool_calls: Vec<String> = tool_calls
                 .iter()
                 .filter(|tc| !advertised_tool_names.contains(tc.function.name.as_str()))
@@ -1104,6 +1101,7 @@ impl AgentLoop {
 
             // --- Pre-tool hook ---
             for tc in &tool_calls {
+                turn_meter.record_tool_call();
                 let tc_ctx = serde_json::json!({
                     "tool": &tc.function.name,
                     "turn": total_turns,

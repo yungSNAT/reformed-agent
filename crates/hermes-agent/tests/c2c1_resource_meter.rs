@@ -34,6 +34,12 @@ fn turn_resource_meter_tracks_tokens_tools_duration_and_formats_cleanly() {
         meter.format_if_enabled(true).as_deref(),
         Some("[meter] 2200 in / 400 out (800 cached) | 2 tools | 1.4s")
     );
+
+    // Cached tokens exceeding input tokens are clamped to input tokens.
+    let mut clamped = TurnResourceMeter::new();
+    clamped.record_tokens(100, 25, 999);
+    assert_eq!(clamped.cached_tokens, 100);
+    assert_eq!(clamped.total_tokens(), 125);
 }
 
 struct CapturingProvider {
@@ -111,6 +117,7 @@ async fn agent_loop_wires_harness_profile_and_resets_turn_resource_meter() {
         (sys, agent.last_turn_meter(), agent.format_last_turn_meter())
     };
 
+    // Same-model Full vs Thin comparison avoids confounding model differences.
     let (full_sys, full_meter, full_fmt) = run_once(
         "anthropic/claude-opus-4.6",
         HarnessPresentationProfile::Full,
@@ -119,20 +126,19 @@ async fn agent_loop_wires_harness_profile_and_resets_turn_resource_meter() {
         100,
     )
     .await;
-    assert_eq!(full_meter.unwrap().input_tokens, 500);
-    assert_eq!(full_fmt, None);
-
     let (thin_sys, thin_meter, thin_fmt) = run_once(
-        "ollama/qwen2.5-coder:7b",
+        "anthropic/claude-opus-4.6",
         HarnessPresentationProfile::Thin,
         true,
         300,
         200,
     )
     .await;
+    assert_eq!(full_meter.unwrap().input_tokens, 500);
+    assert_eq!(full_fmt, None);
     assert!(
         thin_sys.len() < full_sys.len(),
-        "Thin harness profile must produce shorter H1 minimal system prompt"
+        "Thin harness profile must produce shorter H1 minimal system prompt for the same model"
     );
     assert_eq!(thin_meter.unwrap().cached_tokens, 200);
     assert!(thin_fmt.unwrap().contains("300 in / 40 out (200 cached)"));
@@ -154,4 +160,39 @@ async fn agent_loop_wires_harness_profile_and_resets_turn_resource_meter() {
     )
     .await;
     assert!(auto_frontier_sys.len() < auto_local_sys.len());
+
+    // Consecutive runs on the SAME AgentLoop must reset TurnResourceMeter per run
+    // (no accumulation across runs).
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let provider = Arc::new(CapturingProvider {
+        captured_system: Arc::clone(&captured),
+        usage: UsageStats {
+            prompt_tokens: 120,
+            completion_tokens: 30,
+            total_tokens: 150,
+            cache_read_tokens: 20,
+            ..Default::default()
+        },
+    });
+    let config = AgentConfig {
+        model: "anthropic/claude-opus-4.6".to_string(),
+        harness_profile: HarnessPresentationProfile::Thin,
+        turn_resource_meter: true,
+        quiet_mode: true,
+        ..AgentConfig::default()
+    };
+    let agent = AgentLoop::new(config, Arc::new(ToolRegistry::new()), provider);
+    agent.run(vec![Message::user("run 1")], None).await.unwrap();
+    let m1 = agent.last_turn_meter().unwrap();
+    assert_eq!(m1.input_tokens, 120);
+    assert_eq!(m1.output_tokens, 30);
+
+    agent.run(vec![Message::user("run 2")], None).await.unwrap();
+    let m2 = agent.last_turn_meter().unwrap();
+    assert_eq!(
+        m2.input_tokens, 120,
+        "meter must reset per run rather than accumulating across runs"
+    );
+    assert_eq!(m2.output_tokens, 30);
+    assert_eq!(m2.cached_tokens, 20);
 }
