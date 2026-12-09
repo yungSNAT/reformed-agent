@@ -438,8 +438,7 @@ async fn handle_webhook_request(
         }
         let mut chunk = [0u8; 4096];
         let read = match tokio::time::timeout_at(deadline, reader.read(&mut chunk)).await {
-            Ok(Ok(n)) => n,
-            Ok(Err(e)) => return Err(e.into()),
+            Ok(res) => res?,
             Err(_) => {
                 write_json_response(&mut writer, 400, r#"{"error":"request head timeout"}"#)
                     .await?;
@@ -493,8 +492,7 @@ async fn handle_webhook_request(
         let remaining = content_len - buf.len().saturating_sub(body_start);
         let mut chunk = vec![0u8; remaining.min(8192)];
         let read = match tokio::time::timeout_at(deadline, reader.read(&mut chunk)).await {
-            Ok(Ok(n)) => n,
-            Ok(Err(e)) => return Err(e.into()),
+            Ok(res) => res?,
             Err(_) => {
                 write_json_response(&mut writer, 400, r#"{"error":"body read timeout"}"#).await?;
                 return Ok(());
@@ -633,16 +631,13 @@ async fn admit_authenticated_with_idempotency(req: AdmissionRequest<'_>) -> Admi
         )
     })
     .await
+    .unwrap_or_else(|err| Err(format!("replay task failed: {err}")))
     {
-        Ok(Ok(Ok(true))) => AdmissionOutcome::Admitted,
-        Ok(Ok(Ok(false))) => AdmissionOutcome::Rejected,
-        Ok(Ok(Err(()))) => AdmissionOutcome::DuplicateDeliveryHeader,
-        Ok(Err(err)) => {
+        Ok(Ok(true)) => AdmissionOutcome::Admitted,
+        Ok(Ok(false)) => AdmissionOutcome::Rejected,
+        Ok(Err(())) => AdmissionOutcome::DuplicateDeliveryHeader,
+        Err(err) => {
             warn!("webhook admission failed closed: {err}");
-            AdmissionOutcome::Rejected
-        }
-        Err(_) => {
-            warn!("webhook admission failed closed: replay task panicked");
             AdmissionOutcome::Rejected
         }
     }
