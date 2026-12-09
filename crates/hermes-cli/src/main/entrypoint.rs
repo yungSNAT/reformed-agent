@@ -993,7 +993,18 @@ async fn run_main() {
         }
         CliCommand::Dump(DumpArgs { session, output }) => run_dump(cli, session, output),
         CliCommand::Completion(CompletionArgs { shell }) => run_completion(shell),
-        CliCommand::Uninstall(UninstallArgs { yes }) => run_uninstall(yes).await,
+        CliCommand::Uninstall(UninstallArgs {
+            yes,
+            force,
+            purge_data,
+        }) => {
+            run_uninstall(hermes_cli::uninstall::UninstallOptions {
+                yes,
+                force,
+                purge_data,
+            })
+            .await
+        }
         CliCommand::Lumio(LumioArgs { action, model }) => run_lumio(action, model).await,
         CliCommand::PluginExternal(raw) => {
             hermes_cli::commands::handle_cli_external_plugin_subcommand(raw).await

@@ -1034,48 +1034,29 @@ _reformed_agent_provider_values() {
     script
 }
 
-async fn run_uninstall(yes: bool) -> Result<(), AgentError> {
-    println!("{}", uninstall_home(&hermes_config::hermes_home(), yes)?);
+async fn run_uninstall(
+    options: hermes_cli::uninstall::UninstallOptions,
+) -> Result<(), AgentError> {
+    println!(
+        "{}",
+        hermes_cli::uninstall::uninstall_home_with_options(
+            &hermes_config::hermes_home(),
+            options,
+        )?
+    );
     Ok(())
 }
 
-/// Remove `home` when `yes` is set; return what to tell the user. Refuses,
-/// with or without `yes`, a home that is or holds the user's home or upstream
-/// Hermes's `~/.hermes`, judged after resolving `..` and symlinks, and any home
-/// when the user's home is unknown.
+/// Remove `home` when `yes` is set using the V1-1D fail-closed uninstall guards.
+#[cfg(test)]
 fn uninstall_home(home: &std::path::Path, yes: bool) -> Result<String, AgentError> {
-    let resolve =
-        |path: &std::path::Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let resolved = resolve(home);
-    let user_home = hermes_config::user_home_dir();
-    let refusal = if !user_home.is_absolute() {
-        Some("the user's home is unknown")
-    } else if resolve(&user_home).starts_with(&resolved) || resolved.parent().is_none() {
-        Some("it is the user's home or holds it")
-    } else if resolve(&user_home.join(".hermes")).starts_with(&resolved) {
-        Some("it is upstream Hermes's home or holds it")
-    } else {
-        None
-    };
-    if let Some(reason) = refusal {
-        return Err(AgentError::Config(format!(
-            "Refusing to uninstall {}: {reason}. Set HERMES_HOME to this agent's own home.",
-            home.display()
-        )));
-    }
-    if !yes {
-        return Ok(format!(
-            "Uninstall would remove {} and everything in it. Re-run uninstall with --yes to remove it.",
-            home.display()
-        ));
-    }
-    if home.exists() {
-        std::fs::remove_dir_all(home)
-            .map_err(|e| AgentError::Io(format!("Failed to remove {}: {}", home.display(), e)))?;
-        Ok(format!("Removed {}", home.display()))
-    } else {
-        Ok(format!("Nothing to uninstall: {} does not exist.", home.display()))
-    }
+    hermes_cli::uninstall::uninstall_home_with_options(
+        home,
+        hermes_cli::uninstall::UninstallOptions {
+            yes,
+            ..Default::default()
+        },
+    )
 }
 
 /// Handle `hermes lumio [action]`.
