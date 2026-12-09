@@ -943,59 +943,65 @@ impl AgentLoop {
                 &tool_call_id,
                 session_id.as_deref().unwrap_or(""),
             );
-            join_set.spawn(tracing::Instrument::instrument(async move {
-                let res = match serde_json::from_str::<Value>(&raw_args) {
-                    Ok(params) => {
-                        let middleware_ctx = ToolExecutionMiddlewareContext {
-                            tool_name: tool_name.clone(),
-                            tool_call_id: tool_call_id.clone(),
-                            args: params.clone(),
-                            original_args: params.clone(),
-                            turn,
-                        };
-                        let terminal = |mut next_params: Value| {
-                            hermes_core::file_edit::scope_file_tool_params(
-                                &tool_name,
-                                &mut next_params,
-                                session_id.as_deref(),
-                                &tool_call_id,
-                            );
-                            Self::execute_tool_call_terminal(
-                                &registry,
-                                &tool_call_id,
-                                &tool_name,
-                                next_params,
-                                max_delegate_depth,
-                                current_delegate_depth,
-                                parent_budget_remaining_usd,
-                            )
-                        };
-                        if let Some(pm) = plugin_manager {
-                            match pm.lock() {
-                                Ok(pm) => pm.run_tool_execution_middleware(middleware_ctx, terminal),
-                                Err(_) => {
-                                    tracing::warn!(
-                                        "Plugin manager lock poisoned while running tool execution middleware"
-                                    );
-                                    terminal(params)
-                                }
-                            }
-                        } else {
-                            terminal(params)
-                        }
-                    }
+            let tool_span_done = tool_span.clone();
+            let fut = async move {
+                let params: Value = match serde_json::from_str(&raw_args) {
+                    Ok(v) => v,
                     Err(e) => {
                         let error_msg = format!(
                             "Invalid JSON params for tool '{}': {}. \
                              Please check your parameters and retry with valid JSON.",
                             tool_name, e
                         );
-                        ToolResult::err(&tool_call_id, error_msg)
+                        return ToolResult::err(&tool_call_id, error_msg);
                     }
                 };
-                otel_genai::record_tool_outcome(&tracing::Span::current(), res.is_error);
-                res
-            }, tool_span));
+                let middleware_ctx = ToolExecutionMiddlewareContext {
+                    tool_name: tool_name.clone(),
+                    tool_call_id: tool_call_id.clone(),
+                    args: params.clone(),
+                    original_args: params.clone(),
+                    turn,
+                };
+                let terminal = |mut next_params: Value| {
+                    hermes_core::file_edit::scope_file_tool_params(
+                        &tool_name,
+                        &mut next_params,
+                        session_id.as_deref(),
+                        &tool_call_id,
+                    );
+                    Self::execute_tool_call_terminal(
+                        &registry,
+                        &tool_call_id,
+                        &tool_name,
+                        next_params,
+                        max_delegate_depth,
+                        current_delegate_depth,
+                        parent_budget_remaining_usd,
+                    )
+                };
+                if let Some(pm) = plugin_manager {
+                    match pm.lock() {
+                        Ok(pm) => pm.run_tool_execution_middleware(middleware_ctx, terminal),
+                        Err(_) => {
+                            tracing::warn!(
+                                "Plugin manager lock poisoned while running tool execution middleware"
+                            );
+                            terminal(params)
+                        }
+                    }
+                } else {
+                    terminal(params)
+                }
+            };
+            join_set.spawn(tracing::Instrument::instrument(
+                async move {
+                    let res = fut.await;
+                    otel_genai::record_tool_outcome(&tool_span_done, res.is_error);
+                    res
+                },
+                tool_span,
+            ));
             if join_set.len() >= tool_concurrency {
                 if let Some(result) = join_set.join_next().await {
                     match result {

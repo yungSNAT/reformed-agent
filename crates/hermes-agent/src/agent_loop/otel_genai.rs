@@ -483,6 +483,8 @@ mod tests {
             drop(tool);
         });
         let raw = String::from_utf8(buf.0.lock().expect("lock").clone()).expect("utf8");
+        let mut flush_buf = buf.clone();
+        flush_buf.flush().expect("flush");
         assert!(raw.contains("\"gen_ai.operation.name\":\"chat\""));
         assert!(raw.contains("\"gen_ai.usage.input_tokens\":1000"));
         assert!(raw.contains("\"gen_ai.usage.cache_read.input_tokens\":600"));
