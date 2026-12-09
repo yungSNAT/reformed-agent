@@ -347,3 +347,103 @@ async fn terminal_handler_covers_retired_gateway_generation_and_sudo_password_en
     }
     assert!(res.is_ok(), "benign command should succeed: {res:?}");
 }
+
+#[test]
+fn check_all_command_guards_with_authority_governs_windows_floor_and_fails_closed_on_inconsistency()
+{
+    use hermes_tools::approval::{
+        check_all_command_guards_with_authority, ApprovalChoice, CommandGuardContext,
+    };
+
+    let interactive = interactive_yolo_authority();
+    let unattended = unattended_authority();
+
+    // 1. Contradictory interactive authority + cron_session=true fails closed.
+    let inconsistent_ctx = CommandGuardContext {
+        cron_session: true,
+        authority: Some(interactive.clone()),
+        ..CommandGuardContext::default()
+    };
+    let inconsistent =
+        check_all_command_guards_with_authority("echo hi", "local", inconsistent_ctx, None, None)
+            .unwrap();
+    assert!(!inconsistent.approved);
+    assert_eq!(
+        inconsistent.pattern_key.as_deref(),
+        Some("inconsistent_authority_context")
+    );
+
+    // 2. Unattended Strict authority with cron_session=false + dangerous command fails closed
+    // (never silently approved by !is_interactive_surface()).
+    let unattended_ctx = CommandGuardContext {
+        cron_session: false,
+        interactive: false,
+        authority: Some(unattended.clone()),
+        ..CommandGuardContext::default()
+    };
+    let denied_unattended = check_all_command_guards_with_authority(
+        "rm -rf /tmp/nonexistent-test",
+        "local",
+        unattended_ctx.clone(),
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(!denied_unattended.approved);
+    let benign_unattended =
+        check_all_command_guards_with_authority("echo safe", "local", unattended_ctx, None, None)
+            .unwrap();
+    assert!(benign_unattended.approved);
+
+    // 3. Non-interactive surface + Windows floor OR interactive authority + dangerous command blocks.
+    let non_interactive_ctx = CommandGuardContext {
+        interactive: false,
+        gateway: false,
+        authority: Some(interactive.clone()),
+        ..CommandGuardContext::default()
+    };
+    let win_non_interactive = check_all_command_guards_with_authority(
+        "rd /s c:\\windows\\system32",
+        "local",
+        non_interactive_ctx.clone(),
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(!win_non_interactive.approved);
+    let danger_non_interactive = check_all_command_guards_with_authority(
+        "rm -rf /tmp/nonexistent-test",
+        "local",
+        non_interactive_ctx,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(!danger_non_interactive.approved);
+
+    // 4. Interactive surface + Windows floor command ALWAYS invokes confirmation callback.
+    let interactive_ctx = CommandGuardContext {
+        interactive: true,
+        yolo_mode: true,
+        authority: Some(interactive),
+        ..CommandGuardContext::default()
+    };
+    let mut prompted = false;
+    let mut deny_cb = |_prompt: hermes_tools::approval::ApprovalPrompt| {
+        prompted = true;
+        ApprovalChoice::Deny
+    };
+    let win_prompted = check_all_command_guards_with_authority(
+        "rd /s c:\\windows\\system32",
+        "local",
+        interactive_ctx,
+        Some(&mut deny_cb),
+        None,
+    )
+    .unwrap();
+    assert!(
+        prompted,
+        "Windows floor command must invoke confirmation callback"
+    );
+    assert!(!win_prompted.approved);
+}

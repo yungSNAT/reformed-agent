@@ -1168,6 +1168,34 @@ pub fn check_all_command_guards_with_authority(
         return Ok(CommandGuardResult::approved());
     }
 
+    if let Some(ref auth) = context.authority {
+        if !auth.is_unattended() && context.cron_session {
+            return Ok(CommandGuardResult::blocked(
+                "BLOCKED: Inconsistent execution authority: interactive authority cannot execute in a cron session.".to_string(),
+                Some("inconsistent_authority_context".to_string()),
+                Some("interactive authority paired with cron_session=true".to_string()),
+            ));
+        }
+        if auth.is_unattended() {
+            if let Some(finding) = detect_dangerous_command_detail(command) {
+                let allowed_cron_recoverable = auth.allows_cron_recoverable_approve()
+                    && context.cron_session
+                    && !context.cron_approval_deny;
+                if !allowed_cron_recoverable {
+                    return Ok(CommandGuardResult::blocked(
+                        format!(
+                            "BLOCKED: Command flagged as dangerous ({}) under unattended execution authority.",
+                            finding.description
+                        ),
+                        Some(finding.pattern_key),
+                        Some(finding.description),
+                    ));
+                }
+            }
+            return Ok(CommandGuardResult::approved());
+        }
+    }
+
     if context.cron_session {
         if context.cron_approval_deny {
             if let Some(finding) = detect_dangerous_command_detail(command) {
@@ -1185,6 +1213,27 @@ pub fn check_all_command_guards_with_authority(
     }
 
     if !context.is_interactive_surface() {
+        if let Some((_, win_desc)) = windows_floor_hit {
+            return Ok(CommandGuardResult::blocked(
+                format!(
+                    "BLOCKED: Windows dangerous command floor ({win_desc}) requires an interactive confirmation surface."
+                ),
+                Some(format!("windows_floor:{win_desc}")),
+                Some(win_desc.to_string()),
+            ));
+        }
+        if context.authority.is_some() {
+            if let Some(finding) = detect_dangerous_command_detail(command) {
+                return Ok(CommandGuardResult::blocked(
+                    format!(
+                        "BLOCKED: Interactive execution authority requires an interactive confirmation surface for dangerous command ({}).",
+                        finding.description
+                    ),
+                    Some(finding.pattern_key),
+                    Some(finding.description),
+                ));
+            }
+        }
         return Ok(CommandGuardResult::approved());
     }
 
@@ -1203,6 +1252,17 @@ pub fn check_all_command_guards_with_authority(
                     is_tirith: true,
                 });
             }
+        }
+    }
+
+    if let Some((_, win_desc)) = windows_floor_hit {
+        let pattern_key = format!("windows_floor:{win_desc}");
+        if !is_approved(&session_key, &pattern_key) {
+            warnings.push(GuardWarning {
+                pattern_key,
+                description: format!("Windows dangerous command floor: {win_desc}"),
+                is_tirith: false,
+            });
         }
     }
 
