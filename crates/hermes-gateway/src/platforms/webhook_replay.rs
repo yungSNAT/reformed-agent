@@ -141,19 +141,9 @@ fn open_configured(path: &Path) -> Result<Connection, String> {
     let journal_mode: String = conn
         .query_row("PRAGMA journal_mode;", [], |row| row.get(0))
         .map_err(|e| format!("failed to verify replay store journal_mode: {e}"))?;
-    if !journal_mode.eq_ignore_ascii_case("wal") {
-        return Err(format!(
-            "replay store requires durable WAL journal_mode, got '{journal_mode}'"
-        ));
-    }
     let sync_mode: i64 = conn
         .query_row("PRAGMA synchronous;", [], |row| row.get(0))
         .map_err(|e| format!("failed to verify replay store synchronous mode: {e}"))?;
-    if sync_mode != 2 {
-        return Err(format!(
-            "replay store requires synchronous=FULL (2), got {sync_mode}"
-        ));
-    }
     let db_file: String = conn
         .query_row(
             "SELECT file FROM pragma_database_list WHERE name = 'main';",
@@ -161,9 +151,7 @@ fn open_configured(path: &Path) -> Result<Connection, String> {
             |row| row.get(0),
         )
         .map_err(|e| format!("failed to verify replay store backing file: {e}"))?;
-    if db_file.trim().is_empty() {
-        return Err("replay store database is not backed by a persistent file".to_string());
-    }
+    verify_connection_durability(&journal_mode, sync_mode, &db_file)?;
     let is_readonly = conn
         .is_readonly(rusqlite::MAIN_DB)
         .map_err(|e| format!("failed to verify replay store writability: {e}"))?;
@@ -173,4 +161,45 @@ fn open_configured(path: &Path) -> Result<Connection, String> {
     conn.execute_batch("BEGIN IMMEDIATE; ROLLBACK;")
         .map_err(|e| format!("replay store database is not writable: {e}"))?;
     Ok(conn)
+}
+
+fn verify_connection_durability(
+    journal_mode: &str,
+    sync_mode: i64,
+    db_file: &str,
+) -> Result<(), String> {
+    if !journal_mode.eq_ignore_ascii_case("wal") {
+        return Err(format!(
+            "replay store requires durable WAL journal_mode, got '{journal_mode}'"
+        ));
+    }
+    if sync_mode != 2 {
+        return Err(format!(
+            "replay store requires synchronous=FULL (2), got {sync_mode}"
+        ));
+    }
+    if db_file.trim().is_empty() {
+        return Err("replay store database is not backed by a persistent file".to_string());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod durability_tests {
+    use super::*;
+
+    #[test]
+    fn verify_connection_durability_rejects_non_wal_non_full_and_memory() {
+        assert!(verify_connection_durability("wal", 2, "/tmp/replay.db").is_ok());
+        assert!(verify_connection_durability("memory", 2, "/tmp/replay.db")
+            .unwrap_err()
+            .contains("WAL"));
+        assert!(verify_connection_durability("wal", 1, "/tmp/replay.db")
+            .unwrap_err()
+            .contains("synchronous=FULL"));
+        assert!(verify_connection_durability("wal", 2, "   ")
+            .unwrap_err()
+            .contains("persistent file"));
+        assert!(WebhookReplayStore::open(PathBuf::from(":memory:")).is_err());
+    }
 }

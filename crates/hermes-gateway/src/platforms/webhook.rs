@@ -612,12 +612,8 @@ async fn record_replay_digest(
     .await
     {
         Ok(Ok(admitted)) => admitted,
-        Ok(Err(err)) => {
-            warn!("webhook admission failed closed: replay store error ({err})");
-            false
-        }
-        Err(err) => {
-            warn!("webhook admission failed closed: replay task join error ({err})");
+        Ok(Err(_)) | Err(_) => {
+            warn!("webhook admission failed closed: replay store or task error");
             false
         }
     }

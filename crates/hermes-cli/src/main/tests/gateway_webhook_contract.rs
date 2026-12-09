@@ -150,6 +150,16 @@ async fn gateway_webhook_routes_explicit_and_default_senders_to_their_chats() {
 
 #[tokio::test]
 async fn build_webhook_config_rejects_invalid_scheme_and_routes_at_startup() {
+    let mut valid_scheme = PlatformConfig::default();
+    valid_scheme
+        .extra
+        .insert("host".into(), serde_json::json!("127.0.0.1"));
+    valid_scheme
+        .extra
+        .insert("signature_scheme".into(), serde_json::json!("v2"));
+    let valid_cfg = build_webhook_config(&valid_scheme, "fixture-secret".into());
+    assert!(valid_cfg.invalid_config_error.is_none());
+
     let mut bad_scheme = PlatformConfig::default();
     bad_scheme
         .extra
