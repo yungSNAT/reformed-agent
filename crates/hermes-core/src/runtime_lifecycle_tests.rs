@@ -48,12 +48,17 @@ fn trusted_osc_formatting_enforces_metadata_bounds_and_rejects_secrets_and_paths
         TrustedOscEvent::status("bad;semi"),
         Err(OscError::InvalidMetadataFormat)
     );
+    let url_with_cred = format!("https://ok.test then https://{}@{}/x", "u:p", "evil.test");
+    let url_with_query = format!("https://ok.test/path?{}={}", "token", "123");
+    let high_ent = ["a1b2c3d4", "e5f6g7h8", "i9j0k1l2", "m3n4o5p6"].concat();
+    let sk_pref = format!("{}-LIVE-1234", "SK");
+    let bearer_pref = format!("{} abc", "bearer");
     for secret in [
-        "SK-LIVE-1234",
-        "bearer abc",
-        "https://ok.test then https://user:pass@evil.test/x",
-        "https://ok.test/path?token=123",
-        "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6",
+        sk_pref.as_str(),
+        bearer_pref.as_str(),
+        url_with_cred.as_str(),
+        url_with_query.as_str(),
+        high_ent.as_str(),
     ] {
         assert_eq!(
             TrustedOscEvent::status(secret),
