@@ -283,3 +283,105 @@ fn continuation_persistence_round_trip_and_id_validation() {
         Err(SubAgentResumeError::UnsupportedSchemaVersion(2))
     ));
 }
+
+#[test]
+fn durable_narrowing_spend_validation_identity_binding_and_subsecond_rollback() {
+    let tmp = tempfile::tempdir().expect("tmp");
+    let t0 = Timestamp::from_nanosecond(1_700_000_000_500_000_000).expect("t0");
+    let permissive = base_authority(
+        ExecutionAttendance::Interactive,
+        ApprovalPolicy::Strict,
+        NetworkPolicy::Full,
+        "default",
+        "op-1",
+    );
+    let restricted = base_authority(
+        ExecutionAttendance::Unattended,
+        ApprovalPolicy::Strict,
+        NetworkPolicy::LocalOnly,
+        "default",
+        "op-1",
+    );
+
+    // Negative / NaN / infinite spend rejected even when max_spend_usd is None.
+    let mut budget = SubAgentExecutionBudget::default();
+    assert!(budget.check_child_admission(3).is_ok());
+    assert!(matches!(
+        budget.check_child_admission(4),
+        Err(SubAgentBudgetViolation::ConcurrencyExhausted {
+            active: 4,
+            limit: 4
+        })
+    ));
+    for bad_spend in [-0.01, f64::NAN, f64::INFINITY] {
+        let u = SubAgentBudgetUsage {
+            spend_usd: bad_spend,
+            ..SubAgentBudgetUsage::default()
+        };
+        assert!(u.validate().is_err());
+        assert!(matches!(
+            budget.check_usage(&u),
+            Err(SubAgentBudgetViolation::InvalidSpend { .. })
+        ));
+    }
+
+    // Stored record identity mismatch and invalid embedded ID fail closed.
+    let mut rec = sample_record(permissive.clone(), t0);
+    rec.sub_agent_id = "agent-b".into();
+    let mismatch_path = continuation_path(tmp.path(), "agent-a").expect("path");
+    std::fs::create_dir_all(mismatch_path.parent().expect("parent")).expect("mkdir");
+    std::fs::write(&mismatch_path, serde_json::to_vec(&rec).expect("ser")).expect("write");
+    assert!(matches!(
+        load_continuation(tmp.path(), "agent-a"),
+        Err(SubAgentResumeError::IdentityMismatch { .. })
+    ));
+    rec.sub_agent_id = "../bad".into();
+    std::fs::write(&mismatch_path, serde_json::to_vec(&rec).expect("ser")).expect("write");
+    assert!(matches!(
+        load_continuation(tmp.path(), "agent-a"),
+        Err(SubAgentResumeError::InvalidSubAgentId(_))
+    ));
+
+    // Subsecond rollback (-1ms) rejected; +1ms rounds elapsed up conservatively to +1s.
+    let mut good = sample_record(permissive.clone(), t0);
+    good.sub_agent_id = "agent-mono".into();
+    good.budget = budget.clone();
+    save_continuation(tmp.path(), &good).expect("save");
+    let t_back = Timestamp::from_nanosecond(1_700_000_000_499_000_000).expect("back");
+    assert!(matches!(
+        revalidate_subagent_resume(&good, &permissive, false, t_back),
+        Err(SubAgentResumeError::ClockRollback)
+    ));
+
+    // Successive resumptions: permissive -> restricted -> permissive stays restricted!
+    let t1 = Timestamp::from_nanosecond(1_700_000_000_501_000_000).expect("t1");
+    let first = revalidate_and_persist_resume(tmp.path(), "agent-mono", &restricted, false, t1)
+        .expect("first resume");
+    assert_eq!(
+        first.updated_usage.elapsed_secs,
+        good.usage.elapsed_secs + 1
+    );
+    assert_eq!(
+        first.effective_authority.network_policy(),
+        NetworkPolicy::LocalOnly
+    );
+
+    let t2 = Timestamp::from_nanosecond(1_700_000_002_501_000_000).expect("t2");
+    let second = revalidate_and_persist_resume(tmp.path(), "agent-mono", &permissive, false, t2)
+        .expect("second resume");
+    assert_eq!(
+        second.effective_authority.network_policy(),
+        NetworkPolicy::LocalOnly
+    );
+    assert_eq!(
+        second.effective_authority.attendance(),
+        ExecutionAttendance::Unattended
+    );
+    budget.max_spend_usd = Some(1.0);
+    assert!(budget
+        .check_usage(&SubAgentBudgetUsage {
+            spend_usd: 1.5,
+            ..SubAgentBudgetUsage::default()
+        })
+        .is_err());
+}

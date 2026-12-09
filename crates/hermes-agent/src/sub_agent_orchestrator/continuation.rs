@@ -79,6 +79,18 @@ pub struct SubAgentBudgetUsage {
     pub depth: u32,
 }
 
+impl SubAgentBudgetUsage {
+    /// Rejects negative, NaN or infinite observed spend regardless of whether a spend cap is set.
+    pub fn validate(&self) -> Result<(), SubAgentResumeError> {
+        if !self.spend_usd.is_finite() || self.spend_usd < 0.0 {
+            return Err(SubAgentResumeError::InvalidBudget(
+                "observed spend_usd must be finite and >= 0.0".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Typed budget exhaustion reasons.
 #[derive(Debug, Clone, PartialEq, Error)]
 pub enum SubAgentBudgetViolation {
@@ -88,6 +100,8 @@ pub enum SubAgentBudgetViolation {
     WallClockExhausted { elapsed_secs: u64, limit_secs: u64 },
     #[error("subagent token budget reached ({used}/{limit})")]
     TokensExhausted { used: u64, limit: u64 },
+    #[error("invalid observed subagent spend (${used})")]
+    InvalidSpend { used: f64 },
     #[error("subagent spend budget reached (${used:.4}/${limit:.4})")]
     SpendExhausted { used: f64, limit: f64 },
     #[error("subagent concurrency limit reached ({active}/{limit})")]
@@ -148,8 +162,13 @@ impl SubAgentExecutionBudget {
                 });
             }
         }
+        if !usage.spend_usd.is_finite() || usage.spend_usd < 0.0 {
+            return Err(SubAgentBudgetViolation::InvalidSpend {
+                used: usage.spend_usd,
+            });
+        }
         if let Some(limit) = self.max_spend_usd {
-            if !usage.spend_usd.is_finite() || usage.spend_usd >= limit {
+            if usage.spend_usd >= limit {
                 return Err(SubAgentBudgetViolation::SpendExhausted {
                     used: usage.spend_usd,
                     limit,
@@ -166,6 +185,20 @@ impl SubAgentExecutionBudget {
             return Err(SubAgentBudgetViolation::DepthExceeded {
                 depth: usage.depth,
                 limit: self.max_depth,
+            });
+        }
+        Ok(())
+    }
+
+    /// Admission check before spawning another child subagent (`>= max_concurrency` denied).
+    pub fn check_child_admission(
+        &self,
+        current_active_children: usize,
+    ) -> Result<(), SubAgentBudgetViolation> {
+        if current_active_children >= self.max_concurrency {
+            return Err(SubAgentBudgetViolation::ConcurrencyExhausted {
+                active: current_active_children,
+                limit: self.max_concurrency,
             });
         }
         Ok(())
@@ -191,13 +224,15 @@ pub struct SubAgentContinuationRecord {
     pub paused_at: Timestamp,
 }
 
-/// Validated resume plan with monotonically intersected execution authority.
+/// Validated resume plan with monotonically intersected execution authority
+/// and the updated continuation record carrying the narrowed authority ceiling.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResumedSubAgentPlan {
     pub sub_agent_id: String,
     pub effective_authority: ExecutionAuthority,
     pub updated_usage: SubAgentBudgetUsage,
     pub remaining_wall_clock_secs: u64,
+    pub updated_record: SubAgentContinuationRecord,
 }
 
 /// Typed failures when persisting, loading or revalidating subagent continuation.
@@ -205,6 +240,8 @@ pub struct ResumedSubAgentPlan {
 pub enum SubAgentResumeError {
     #[error("invalid subagent identifier: {0}")]
     InvalidSubAgentId(String),
+    #[error("continuation record identity mismatch (expected '{expected}', found '{found}')")]
+    IdentityMismatch { expected: String, found: String },
     #[error("unsupported continuation schema version: {0}")]
     UnsupportedSchemaVersion(u32),
     #[error("invalid subagent budget: {0}")]
@@ -263,6 +300,7 @@ pub fn save_continuation(
         ));
     }
     record.budget.validate()?;
+    record.usage.validate()?;
     let path = continuation_path(hermes_home, &record.sub_agent_id)?;
     hermes_config::create_dir_owner_only(&continuation_dir(hermes_home))
         .map_err(|e| SubAgentResumeError::Storage(e.to_string()))?;
@@ -273,7 +311,7 @@ pub fn save_continuation(
     Ok(path)
 }
 
-/// Loads and schema-validates a persisted continuation record.
+/// Loads, identity-binds and validates a persisted continuation record.
 pub fn load_continuation(
     hermes_home: &Path,
     sub_agent_id: &str,
@@ -287,7 +325,15 @@ pub fn load_continuation(
             record.schema_version,
         ));
     }
+    validate_sub_agent_id(&record.sub_agent_id)?;
+    if record.sub_agent_id != sub_agent_id {
+        return Err(SubAgentResumeError::IdentityMismatch {
+            expected: sub_agent_id.to_owned(),
+            found: record.sub_agent_id,
+        });
+    }
     record.budget.validate()?;
+    record.usage.validate()?;
     Ok(record)
 }
 
@@ -320,6 +366,7 @@ pub fn revalidate_subagent_resume(
     }
     validate_sub_agent_id(&record.sub_agent_id)?;
     record.budget.validate()?;
+    record.usage.validate()?;
     if record.awaiting_approval {
         return Err(SubAgentResumeError::AwaitingApproval);
     }
@@ -334,10 +381,11 @@ pub fn revalidate_subagent_resume(
     if current_authority.principal() != record.origin_authority.principal() {
         return Err(SubAgentResumeError::PrincipalMismatch);
     }
-    let delta_secs = now.as_second() - record.paused_at.as_second();
-    if delta_secs < 0 {
+    if now < record.paused_at {
         return Err(SubAgentResumeError::ClockRollback);
     }
+    let elapsed_nanos = now.as_nanosecond() - record.paused_at.as_nanosecond();
+    let delta_secs = ((elapsed_nanos + 999_999_999) / 1_000_000_000) as u64;
 
     let effective_authority = record
         .origin_authority
@@ -350,17 +398,44 @@ pub fn revalidate_subagent_resume(
         .intersect_permissions(current_authority.permission_envelope());
 
     let mut updated_usage = record.usage.clone();
-    updated_usage.elapsed_secs = updated_usage.elapsed_secs.saturating_add(delta_secs as u64);
+    updated_usage.elapsed_secs = updated_usage.elapsed_secs.saturating_add(delta_secs);
     record.budget.check_usage(&updated_usage)?;
     let remaining_wall_clock_secs = record
         .budget
         .max_wall_clock_secs
         .saturating_sub(updated_usage.elapsed_secs);
 
+    let mut updated_record = record.clone();
+    updated_record.origin_authority = effective_authority.clone();
+    updated_record.usage = updated_usage.clone();
+    updated_record.paused_at = now;
+    updated_record.pending_non_idempotent_tool = None;
+
     Ok(ResumedSubAgentPlan {
         sub_agent_id: record.sub_agent_id.clone(),
         effective_authority,
         updated_usage,
         remaining_wall_clock_secs,
+        updated_record,
     })
+}
+
+/// Loads, revalidates and atomically persists the narrowed authority ceiling
+/// before execution resumes so successive resumptions remain monotonically narrowed.
+pub fn revalidate_and_persist_resume(
+    hermes_home: &Path,
+    sub_agent_id: &str,
+    current_authority: &ExecutionAuthority,
+    operator_acknowledged_non_idempotent: bool,
+    now: Timestamp,
+) -> Result<ResumedSubAgentPlan, SubAgentResumeError> {
+    let record = load_continuation(hermes_home, sub_agent_id)?;
+    let plan = revalidate_subagent_resume(
+        &record,
+        current_authority,
+        operator_acknowledged_non_idempotent,
+        now,
+    )?;
+    save_continuation(hermes_home, &plan.updated_record)?;
+    Ok(plan)
 }
