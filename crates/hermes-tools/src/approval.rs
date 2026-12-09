@@ -1454,9 +1454,10 @@ impl ApprovalManager {
         )
     }
 
-    /// Static deterministic policy classifier. Never synthesizes interactive authority:
+    /// Static deterministic policy classifier. Never synthesizes interactive authority or
+    /// authorizes YOLO without explicit [`ExecutionAuthority`]:
     /// if `self.authority` is configured, delegates to [`Self::check_approval_with_authority`];
-    /// otherwise fails closed if an audit sink is attached and evaluates static rules only.
+    /// otherwise fails closed on audit sinks and unattended ship-code, and never permits YOLO.
     pub fn check_approval_with_context(
         &self,
         command: &str,
@@ -1476,6 +1477,11 @@ impl ApprovalManager {
         if self.decision_sink.is_some() {
             return ApprovalDecision::Denied;
         }
+        if let Some((target, _)) = authority_guards::detect_ship_code_command(command) {
+            if target != hermes_core::authority::TargetDescriptor::ShipCodeUnparsedWrapper {
+                return ApprovalDecision::Denied;
+            }
+        }
         if environment_bypasses_host_guards(environment) {
             return ApprovalDecision::Approved;
         }
@@ -1487,11 +1493,7 @@ impl ApprovalManager {
                 return ApprovalDecision::Denied;
             }
         }
-        let windows_floor_hit = authority_guards::detect_windows_dangerous_command(command);
-        if yolo_mode && windows_floor_hit.is_none() {
-            return ApprovalDecision::Approved;
-        }
-        if windows_floor_hit.is_some() {
+        if authority_guards::detect_windows_dangerous_command(command).is_some() {
             return ApprovalDecision::RequiresConfirmation;
         }
         self.evaluate_confirmation_patterns(command)

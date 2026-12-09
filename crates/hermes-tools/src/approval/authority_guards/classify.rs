@@ -261,6 +261,44 @@ pub(super) fn classify_windows_floor_tokens(
     None
 }
 
+fn ends_with_line_continuation(trimmed: &str) -> bool {
+    let trailing_bs = trimmed.bytes().rev().take_while(|&b| b == b'\\').count();
+    trailing_bs % 2 == 1
+}
+
+fn line_has_unquoted_heredoc(trimmed: &str) -> bool {
+    let bytes = trimmed.as_bytes();
+    let mut i = 0;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'\'' || b == b'"' {
+            quote = Some(b);
+            i += 1;
+            continue;
+        }
+        if b == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
+            break;
+        }
+        if b == b'<'
+            && i + 1 < bytes.len()
+            && bytes[i + 1] == b'<'
+            && bytes.get(i + 2) != Some(&b'<')
+        {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 fn is_safe_heredoc_data_sink_line(line: &str) -> bool {
     let mut quote: Option<u8> = None;
     for b in line.bytes() {
@@ -274,7 +312,7 @@ fn is_safe_heredoc_data_sink_line(line: &str) -> bool {
             quote = Some(b);
             continue;
         }
-        if matches!(b, b'|' | b';' | b'&' | b'`') {
+        if matches!(b, b'|' | b';' | b'&' | b'`' | b'$' | b'(' | b')') {
             return false;
         }
     }
@@ -288,15 +326,16 @@ fn is_safe_heredoc_data_sink_line(line: &str) -> bool {
     )
 }
 
-/// Strips POSIX heredoc bodies (`<<EOF` / `<<'EOF'` / `<<-EOF`) only for non-executing
-/// data sinks (`cat`, `tee`, `echo`, `printf` without pipes) so executable heredocs
-/// fed to shells or interpreters are never discarded.
-pub(super) fn strip_heredoc_bodies(script: &str) -> String {
+/// Strips POSIX heredoc bodies ONLY when provably literal (quoted/escaped delimiter such as
+/// `<<'EOF'`, `<<"EOF"` or `<<\EOF`) on a non-continued safe data-sink line (`cat`/`tee`/`echo`/`printf`
+/// without pipes/expansions). Fails closed on heredoc line continuations or unterminated bodies.
+pub(super) fn strip_heredoc_bodies(script: &str) -> Result<String, &'static str> {
     let mut out = String::with_capacity(script.len());
-    let mut pending_delims: Vec<(String, bool)> = Vec::new();
+    let mut pending_delims: Vec<(String, bool, bool)> = Vec::new();
+    let mut prev_line_continued = false;
     for line in script.split_inclusive('\n') {
         let trimmed = line.trim_end_matches(['\r', '\n']);
-        if let Some((delim, strip_tabs)) = pending_delims.first() {
+        if let Some((delim, strip_tabs, is_literal)) = pending_delims.first() {
             let candidate = if *strip_tabs {
                 trimmed.trim_start_matches('\t')
             } else {
@@ -304,65 +343,88 @@ pub(super) fn strip_heredoc_bodies(script: &str) -> String {
             };
             if candidate == delim {
                 pending_delims.remove(0);
+                continue;
             }
+            if !*is_literal {
+                if trimmed.contains("$(") || trimmed.contains('`') {
+                    return Err("unquoted heredoc contains command substitution");
+                }
+                out.push_str(line);
+            }
+            continue;
+        }
+        let cur_continued = ends_with_line_continuation(trimmed);
+        if line_has_unquoted_heredoc(trimmed) {
+            if prev_line_continued || cur_continued {
+                return Err("heredoc introducer uses line continuation");
+            }
+            out.push_str(line);
+            if is_safe_heredoc_data_sink_line(trimmed) {
+                let bytes = trimmed.as_bytes();
+                let mut i = 0;
+                let mut quote: Option<u8> = None;
+                while i < bytes.len() {
+                    let b = bytes[i];
+                    if let Some(q) = quote {
+                        if b == q {
+                            quote = None;
+                        }
+                        i += 1;
+                        continue;
+                    }
+                    if b == b'\'' || b == b'"' {
+                        quote = Some(b);
+                        i += 1;
+                        continue;
+                    }
+                    if b == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
+                        break;
+                    }
+                    if b == b'<'
+                        && i + 1 < bytes.len()
+                        && bytes[i + 1] == b'<'
+                        && bytes.get(i + 2) != Some(&b'<')
+                    {
+                        i += 2;
+                        let strip_tabs = if bytes.get(i) == Some(&b'-') {
+                            i += 1;
+                            true
+                        } else {
+                            false
+                        };
+                        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                            i += 1;
+                        }
+                        let start = i;
+                        while i < bytes.len()
+                            && !bytes[i].is_ascii_whitespace()
+                            && !matches!(bytes[i], b';' | b'|' | b'&' | b')')
+                        {
+                            i += 1;
+                        }
+                        let raw_tok = &trimmed[start..i];
+                        let is_literal = raw_tok.contains('\'')
+                            || raw_tok.contains('"')
+                            || raw_tok.contains('\\');
+                        let delim = raw_tok.replace(['\'', '"', '\\'], "");
+                        if !delim.is_empty() {
+                            pending_delims.push((delim, strip_tabs, is_literal));
+                        }
+                        continue;
+                    }
+                    i += 1;
+                }
+            }
+            prev_line_continued = false;
             continue;
         }
         out.push_str(line);
-        if !is_safe_heredoc_data_sink_line(trimmed) {
-            continue;
-        }
-        let bytes = trimmed.as_bytes();
-        let mut i = 0;
-        let mut quote: Option<u8> = None;
-        while i < bytes.len() {
-            let b = bytes[i];
-            if let Some(q) = quote {
-                if b == q {
-                    quote = None;
-                }
-                i += 1;
-                continue;
-            }
-            if b == b'\'' || b == b'"' {
-                quote = Some(b);
-                i += 1;
-                continue;
-            }
-            if b == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
-                break;
-            }
-            if b == b'<'
-                && i + 1 < bytes.len()
-                && bytes[i + 1] == b'<'
-                && bytes.get(i + 2) != Some(&b'<')
-            {
-                i += 2;
-                let strip_tabs = if bytes.get(i) == Some(&b'-') {
-                    i += 1;
-                    true
-                } else {
-                    false
-                };
-                while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-                    i += 1;
-                }
-                let start = i;
-                while i < bytes.len()
-                    && !bytes[i].is_ascii_whitespace()
-                    && !matches!(bytes[i], b';' | b'|' | b'&' | b')')
-                {
-                    i += 1;
-                }
-                let raw = trimmed[start..i].trim_matches(|c| c == '\'' || c == '"' || c == '\\');
-                if !raw.is_empty() {
-                    pending_delims.push((raw.to_string(), strip_tabs));
-                }
-                continue;
-            }
-            i += 1;
-        }
+        prev_line_continued = cur_continued;
     }
-    out
+    if !pending_delims.is_empty() {
+        return Err("unterminated literal heredoc");
+    }
+    Ok(out)
 }
 
 fn unwrap_stage_exe(mut tokens: &[String]) -> Option<String> {

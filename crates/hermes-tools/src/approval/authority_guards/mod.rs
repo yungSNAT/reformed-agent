@@ -42,7 +42,7 @@ pub(super) fn is_env_assignment(tok: &str) -> bool {
 /// Splits a script into statements (`;`, `\n`, `&&`, `||`), each statement into pipeline
 /// stages (`|`), and each stage into quote-stripped tokens preserving argument boundaries.
 fn parse_script_pipelines(script: &str) -> Result<Vec<Vec<Vec<String>>>, &'static str> {
-    let cleaned = strip_heredoc_bodies(script);
+    let cleaned = strip_heredoc_bodies(script)?;
     let mut statements: Vec<Vec<Vec<String>>> = Vec::new();
     let mut current_pipeline: Vec<Vec<String>> = Vec::new();
     let mut current_stage: Vec<String> = Vec::new();
