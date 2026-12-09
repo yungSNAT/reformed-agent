@@ -461,3 +461,23 @@ pub(super) fn classify_pipeline_fetch_then_run(
     }
     None
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn covers_shutdown_heredoc_fallback_and_deep_stage_unwrap() {
+        let shutdown_tokens: Vec<String> = ["shutdown", "/s", "/t", "0"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert!(classify_windows_floor_tokens(&shutdown_tokens).is_some());
+        assert!(parse_strict_literal_heredoc("cat plain.txt").is_err());
+        let deep: Vec<String> = ["env", "env", "env", "env", "env", "curl"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert_eq!(unwrap_stage_exe(&deep).as_deref(), Some("curl"));
+    }
+}

