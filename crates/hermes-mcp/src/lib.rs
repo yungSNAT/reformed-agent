@@ -9,6 +9,7 @@
 //! - **McpAuthProvider**: OAuth and bearer token authentication for remote MCP servers
 
 pub mod auth;
+pub mod boundary;
 pub mod client;
 mod http_request_headers;
 pub mod serve;
