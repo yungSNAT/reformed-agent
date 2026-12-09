@@ -3,7 +3,8 @@
 //! Emits standard `gen_ai.*` attributes on `hermes.llm` and `hermes.tool`
 //! `tracing` spans so any OTLP collector or telemetry consumer (including
 //! BigSister's OTLP importer) can attribute model usage, cache hits, session
-//! scope and tool calls without exposing prompts, tool arguments or outputs.
+//! scope and tool call outcomes without exposing prompts, tool arguments or
+//! outputs.
 
 use hermes_core::UsageStats;
 
@@ -39,7 +40,35 @@ pub(crate) fn start_llm_span(
     span
 }
 
-/// Records LLM response metadata and observed token usage onto `span`.
+/// Records observed token usage incrementally onto `span` so usage is preserved
+/// even when a turn is later interrupted or a semantic retry fails.
+///
+/// Cache token attributes are emitted only when `cache_read + cache_write` does
+/// not overflow `u64` and is `<= prompt_tokens`.
+pub(crate) fn record_llm_usage(span: &tracing::Span, response_model: &str, usage: &UsageStats) {
+    if !response_model.is_empty() {
+        span.record("response_model", response_model);
+        span.record("gen_ai.response.model", response_model);
+    }
+    span.record("gen_ai.usage.input_tokens", usage.prompt_tokens);
+    span.record("gen_ai.usage.output_tokens", usage.completion_tokens);
+    if usage
+        .cache_read_tokens
+        .checked_add(usage.cache_write_tokens)
+        .is_some_and(|sum| sum <= usage.prompt_tokens)
+    {
+        span.record(
+            "gen_ai.usage.cache_read.input_tokens",
+            usage.cache_read_tokens,
+        );
+        span.record(
+            "gen_ai.usage.cache_write.input_tokens",
+            usage.cache_write_tokens,
+        );
+    }
+}
+
+/// Records final LLM response metadata and observed token usage onto `span`.
 ///
 /// Only records `gen_ai.usage.*` counters when `usage` is `Some(_)`, never
 /// fabricating zero usage when a provider omitted usage statistics.
@@ -61,15 +90,7 @@ pub(crate) fn record_llm_response(
         span.record("gen_ai.response.model", response_model);
     }
     if let Some(u) = usage {
-        span.record("gen_ai.usage.input_tokens", u.prompt_tokens);
-        span.record("gen_ai.usage.output_tokens", u.completion_tokens);
-        if u.cache_read_tokens.saturating_add(u.cache_write_tokens) <= u.prompt_tokens {
-            span.record("gen_ai.usage.cache_read.input_tokens", u.cache_read_tokens);
-            span.record(
-                "gen_ai.usage.cache_write.input_tokens",
-                u.cache_write_tokens,
-            );
-        }
+        record_llm_usage(span, response_model, u);
     }
 }
 
@@ -84,11 +105,22 @@ pub(crate) fn start_tool_span(tool_name: &str, call_id: &str, session_id: &str) 
         "gen_ai.tool.name" = %tool_name,
         "gen_ai.tool.call.id" = %call_id,
         "gen_ai.conversation.id" = tracing::field::Empty,
+        "error.type" = tracing::field::Empty,
+        "otel.status_code" = tracing::field::Empty,
     );
     if !session_id.is_empty() {
         span.record("gen_ai.conversation.id", session_id);
     }
     span
+}
+
+/// Records a sanitized error classification on a `hermes.tool` span when tool
+/// execution fails, without exposing raw error messages or tool outputs.
+pub(crate) fn record_tool_outcome(span: &tracing::Span, is_error: bool) {
+    if is_error {
+        span.record("error.type", "tool_error");
+        span.record("otel.status_code", "ERROR");
+    }
 }
 
 #[cfg(test)]
@@ -165,42 +197,56 @@ mod tests {
     }
 
     #[test]
-    fn llm_and_tool_spans_emit_genai_otlp_attributes_without_fabricating_missing_usage() {
+    fn llm_and_tool_spans_emit_genai_otlp_attributes_and_handle_edges() {
         let recorded = Arc::new(Mutex::new(Vec::new()));
         let sub = tracing_subscriber::registry().with(Capture(Arc::clone(&recorded)));
         tracing::subscriber::with_default(sub, || {
-            let usage = UsageStats {
-                prompt_tokens: 1200,
+            // 1. Exact equality boundary: cache_read + cache_write == prompt_tokens.
+            let eq_usage = UsageStats {
+                prompt_tokens: 700,
                 completion_tokens: 340,
-                total_tokens: 1540,
+                total_tokens: 1040,
                 estimated_cost: None,
                 cache_read_tokens: 500,
                 cache_write_tokens: 200,
             };
             let s1 = start_llm_span(1, "claude-sonnet-4-6", "sess-42", false);
-            record_llm_response(&s1, "claude-sonnet-4-6", 250, Some("stop"), 2, Some(&usage));
+            record_llm_response(
+                &s1,
+                "claude-sonnet-4-6",
+                250,
+                Some("stop"),
+                2,
+                Some(&eq_usage),
+            );
             drop(s1);
 
+            // 2. Missing usage + empty session/response model omits usage & conversation ID.
             let s2 = start_llm_span(2, "gpt-6-sol", "", true);
             record_llm_response(&s2, "", 100, None, 0, None);
             drop(s2);
 
-            let bad_cache = UsageStats {
-                prompt_tokens: 100,
+            // 3. Overflowing cache sum (u64::MAX) is rejected by checked_add; incremental usage
+            //    recorded before an early return (interrupt / failed retry) is preserved.
+            let ovf_usage = UsageStats {
+                prompt_tokens: u64::MAX,
                 completion_tokens: 20,
-                total_tokens: 120,
+                total_tokens: u64::MAX,
                 estimated_cost: None,
-                cache_read_tokens: 80,
-                cache_write_tokens: 50,
+                cache_read_tokens: u64::MAX,
+                cache_write_tokens: 1,
             };
-            let s3 = start_llm_span(3, "gpt-6-sol", "sess-bad", false);
-            record_llm_response(&s3, "gpt-6-sol", 50, Some("stop"), 0, Some(&bad_cache));
+            let s3 = start_llm_span(3, "gpt-6-sol", "sess-ovf", true);
+            record_llm_usage(&s3, "gpt-6-sol", &ovf_usage);
             drop(s3);
 
-            let t1 = start_tool_span("read_file", "call-9", "sess-42");
-            drop(t1);
-            let t2 = start_tool_span("grep", "call-10", "");
-            drop(t2);
+            // 4. Concurrent tool spans: success vs sanitized error outcome.
+            let t_ok = start_tool_span("read_file", "call-9", "sess-42");
+            let t_err = start_tool_span("delegate_task", "call-10", "");
+            record_tool_outcome(&t_ok, false);
+            record_tool_outcome(&t_err, true);
+            drop(t_ok);
+            drop(t_err);
         });
 
         let spans = recorded.lock().expect("lock");
@@ -208,6 +254,11 @@ mod tests {
 
         let (name0, f0) = &spans[0];
         assert_eq!(name0, "hermes.llm");
+        assert_eq!(f0.get("turn").map(String::as_str), Some("1"));
+        assert_eq!(f0.get("api_time_ms").map(String::as_str), Some("250"));
+        assert_eq!(f0.get("finish_reason").map(String::as_str), Some("stop"));
+        assert_eq!(f0.get("tool_call_count").map(String::as_str), Some("2"));
+        assert_eq!(f0.get("streaming").map(String::as_str), Some("false"));
         assert_eq!(
             f0.get("gen_ai.operation.name").map(String::as_str),
             Some("chat")
@@ -226,7 +277,7 @@ mod tests {
         );
         assert_eq!(
             f0.get("gen_ai.usage.input_tokens").map(String::as_str),
-            Some("1200")
+            Some("700")
         );
         assert_eq!(
             f0.get("gen_ai.usage.output_tokens").map(String::as_str),
@@ -244,15 +295,16 @@ mod tests {
         );
 
         let (_, f1) = &spans[1];
+        assert_eq!(f1.get("streaming").map(String::as_str), Some("true"));
         assert!(!f1.contains_key("gen_ai.conversation.id"));
         assert!(!f1.contains_key("gen_ai.response.model"));
         assert!(!f1.contains_key("gen_ai.usage.input_tokens"));
-        assert!(!f1.contains_key("gen_ai.usage.output_tokens"));
+        assert!(!f1.contains_key("gen_ai.usage.cache_read.input_tokens"));
 
         let (_, f2) = &spans[2];
         assert_eq!(
             f2.get("gen_ai.usage.input_tokens").map(String::as_str),
-            Some("100")
+            Some(u64::MAX.to_string().as_str())
         );
         assert!(!f2.contains_key("gen_ai.usage.cache_read.input_tokens"));
         assert!(!f2.contains_key("gen_ai.usage.cache_write.input_tokens"));
@@ -275,9 +327,20 @@ mod tests {
             f3.get("gen_ai.conversation.id").map(String::as_str),
             Some("sess-42")
         );
+        assert!(!f3.contains_key("error.type"));
         assert!(!f3.contains_key("gen_ai.tool.call.arguments"));
 
-        let (_, f4) = &spans[4];
+        let (name4, f4) = &spans[4];
+        assert_eq!(name4, "hermes.tool");
+        assert_eq!(
+            f4.get("gen_ai.tool.name").map(String::as_str),
+            Some("delegate_task")
+        );
+        assert_eq!(f4.get("error.type").map(String::as_str), Some("tool_error"));
+        assert_eq!(
+            f4.get("otel.status_code").map(String::as_str),
+            Some("ERROR")
+        );
         assert!(!f4.contains_key("gen_ai.conversation.id"));
     }
 }

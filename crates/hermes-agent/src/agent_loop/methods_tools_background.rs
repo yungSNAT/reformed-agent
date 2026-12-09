@@ -819,7 +819,13 @@ impl AgentLoop {
                 if tc.function.name != "delegate_task" {
                     continue;
                 }
+                let orch_span = otel_genai::start_tool_span(
+                    &tc.function.name,
+                    &tc.id,
+                    self.config.session_id.as_deref().unwrap_or(""),
+                );
                 if current_delegate_depth >= max_delegate_depth {
+                    otel_genai::record_tool_outcome(&orch_span, true);
                     orchestrated.push(ToolResult::err(
                         &tc.id,
                         format!(
@@ -832,6 +838,7 @@ impl AgentLoop {
                 let parsed: Value = match serde_json::from_str(&tc.function.arguments) {
                     Ok(v) => v,
                     Err(e) => {
+                        otel_genai::record_tool_outcome(&orch_span, true);
                         orchestrated.push(ToolResult::err(
                             &tc.id,
                             format!(
@@ -849,6 +856,7 @@ impl AgentLoop {
                     .unwrap_or("")
                     .to_string();
                 if task.trim().is_empty() {
+                    otel_genai::record_tool_outcome(&orch_span, true);
                     orchestrated.push(ToolResult::err(
                         &tc.id,
                         "delegate_task requires non-empty 'task' string.",
@@ -889,7 +897,9 @@ impl AgentLoop {
                 // Orchestrator internally runs the child on its own
                 // `tokio::spawn` task, which erases the child future and breaks
                 // async recursion between parent / child `execute_tool_calls`.
-                let output = orch.execute(req).await;
+                let output =
+                    tracing::Instrument::instrument(orch.execute(req), orch_span.clone()).await;
+                otel_genai::record_tool_outcome(&orch_span, false);
                 orchestrated.push(ToolResult::ok(&tc.id, output));
             }
         }
@@ -903,6 +913,12 @@ impl AgentLoop {
                 && tc.function.name == "terminal"
                 && is_contextlattice_shell_invocation(&tc.function.arguments)
             {
+                let cl_span = otel_genai::start_tool_span(
+                    &tc.function.name,
+                    &tc.id,
+                    self.config.session_id.as_deref().unwrap_or(""),
+                );
+                otel_genai::record_tool_outcome(&cl_span, true);
                 let msg = "ContextLattice integration requests must use `contextlattice_search` / `contextlattice_context_pack`, not shell command `contextlattice`. Retry by calling `contextlattice_search` first with a scoped query.".to_string();
                 tool_errors.push(hermes_core::ToolErrorRecord {
                     tool_name: tc.function.name.clone(),
@@ -925,54 +941,57 @@ impl AgentLoop {
                 session_id.as_deref().unwrap_or(""),
             );
             join_set.spawn(tracing::Instrument::instrument(async move {
-                let params: Value = match serde_json::from_str(&raw_args) {
-                    Ok(v) => v,
+                let res = match serde_json::from_str::<Value>(&raw_args) {
+                    Ok(params) => {
+                        let middleware_ctx = ToolExecutionMiddlewareContext {
+                            tool_name: tool_name.clone(),
+                            tool_call_id: tool_call_id.clone(),
+                            args: params.clone(),
+                            original_args: params.clone(),
+                            turn,
+                        };
+                        let terminal = |mut next_params: Value| {
+                            hermes_core::file_edit::scope_file_tool_params(
+                                &tool_name,
+                                &mut next_params,
+                                session_id.as_deref(),
+                                &tool_call_id,
+                            );
+                            Self::execute_tool_call_terminal(
+                                &registry,
+                                &tool_call_id,
+                                &tool_name,
+                                next_params,
+                                max_delegate_depth,
+                                current_delegate_depth,
+                                parent_budget_remaining_usd,
+                            )
+                        };
+                        if let Some(pm) = plugin_manager {
+                            match pm.lock() {
+                                Ok(pm) => pm.run_tool_execution_middleware(middleware_ctx, terminal),
+                                Err(_) => {
+                                    tracing::warn!(
+                                        "Plugin manager lock poisoned while running tool execution middleware"
+                                    );
+                                    terminal(params)
+                                }
+                            }
+                        } else {
+                            terminal(params)
+                        }
+                    }
                     Err(e) => {
                         let error_msg = format!(
                             "Invalid JSON params for tool '{}': {}. \
                              Please check your parameters and retry with valid JSON.",
                             tool_name, e
                         );
-                        return ToolResult::err(&tool_call_id, error_msg);
+                        ToolResult::err(&tool_call_id, error_msg)
                     }
                 };
-                let middleware_ctx = ToolExecutionMiddlewareContext {
-                    tool_name: tool_name.clone(),
-                    tool_call_id: tool_call_id.clone(),
-                    args: params.clone(),
-                    original_args: params.clone(),
-                    turn,
-                };
-                let terminal = |mut next_params: Value| {
-                    hermes_core::file_edit::scope_file_tool_params(
-                        &tool_name,
-                        &mut next_params,
-                        session_id.as_deref(),
-                        &tool_call_id,
-                    );
-                    Self::execute_tool_call_terminal(
-                        &registry,
-                        &tool_call_id,
-                        &tool_name,
-                        next_params,
-                        max_delegate_depth,
-                        current_delegate_depth,
-                        parent_budget_remaining_usd,
-                    )
-                };
-                if let Some(pm) = plugin_manager {
-                    match pm.lock() {
-                        Ok(pm) => pm.run_tool_execution_middleware(middleware_ctx, terminal),
-                        Err(_) => {
-                            tracing::warn!(
-                                "Plugin manager lock poisoned while running tool execution middleware"
-                            );
-                            terminal(params)
-                        }
-                    }
-                } else {
-                    terminal(params)
-                }
+                otel_genai::record_tool_outcome(&tracing::Span::current(), res.is_error);
+                res
             }, tool_span));
             if join_set.len() >= tool_concurrency {
                 if let Some(result) = join_set.join_next().await {
