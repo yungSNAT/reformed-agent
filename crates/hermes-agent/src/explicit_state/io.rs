@@ -108,11 +108,19 @@ pub fn read_verified_state(
     expected_session_id: &str,
 ) -> Result<(ExplicitStateDoc, String), String> {
     reject_symlink_ancestors(path)?;
-    let _lock = match path.parent() {
+    let lock = match path.parent() {
         Some(parent) => StateLockGuard::acquire_shared_if_present(parent)?,
         None => None,
     };
-    read_verified_state_unlocked(path, expected_session_id)
+    let result = read_verified_state_unlocked(path, expected_session_id);
+    if lock.is_none() {
+        if let Some(parent) = path.parent() {
+            if let Some(_late_lock) = StateLockGuard::acquire_shared_if_present(parent)? {
+                return read_verified_state_unlocked(path, expected_session_id);
+            }
+        }
+    }
+    result
 }
 
 fn read_verified_state_unlocked(
@@ -175,18 +183,14 @@ pub fn write_state_cas(
     let parent = path
         .parent()
         .ok_or_else(|| "STATE.md path has no parent directory".to_string())?;
-    let created_parent = !parent.exists();
-    let created_sessions = parent.parent().is_some_and(|g| !g.exists());
     fs::create_dir_all(parent).map_err(|e| format!("cannot create STATE.md dir: {e}"))?;
-    if created_sessions {
-        if let Some(root) = parent.parent().and_then(Path::parent) {
-            sync_dir(root)?;
+    if let Some(grandparent) = parent.parent() {
+        if let Some(root) = grandparent.parent() {
+            if !root.as_os_str().is_empty() {
+                sync_dir(root, false)?;
+            }
         }
-    }
-    if created_parent {
-        if let Some(grandparent) = parent.parent() {
-            sync_dir(grandparent)?;
-        }
+        sync_dir(grandparent, false)?;
     }
     reject_symlink_ancestors(path)?;
     let _lock = StateLockGuard::acquire_exclusive(parent)?;
@@ -252,24 +256,22 @@ pub fn write_state_cas(
     ))
 }
 
-fn sync_dir(dir: &Path) -> Result<(), String> {
+fn sync_dir(dir: &Path, post_publish: bool) -> Result<(), String> {
     #[cfg(unix)]
     {
-        let handle = fs::File::open(dir).map_err(|e| {
-            format!(
-                "published STATE.md but failed to open directory {} for fsync: {e}",
-                dir.display()
-            )
-        })?;
-        handle.sync_all().map_err(|e| {
-            format!(
-                "published STATE.md but failed to fsync directory {}: {e}",
-                dir.display()
-            )
-        })?;
+        let prefix = if post_publish {
+            "published STATE.md but failed to"
+        } else {
+            "failed before publication to"
+        };
+        let handle = fs::File::open(dir)
+            .map_err(|e| format!("{prefix} open directory {} for fsync: {e}", dir.display()))?;
+        handle
+            .sync_all()
+            .map_err(|e| format!("{prefix} fsync directory {}: {e}", dir.display()))?;
     }
     #[cfg(not(unix))]
-    let _ = dir;
+    let _ = (dir, post_publish);
     Ok(())
 }
 
@@ -303,7 +305,7 @@ fn persist_atomic(
         return Err(format!("cannot atomically persist STATE.md: {e}"));
     }
     if let Some(parent) = path.parent() {
-        sync_dir(parent)?;
+        sync_dir(parent, true)?;
     }
     Ok(())
 }

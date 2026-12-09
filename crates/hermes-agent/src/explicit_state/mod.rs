@@ -7,7 +7,9 @@
 //! advisory file locks on `.STATE.md.lock` (shared for reads when present,
 //! exclusive for writes), which the OS releases automatically on abrupt process
 //! termination. Hostile concurrent same-UID filesystem tampering is outside this
-//! threat model.
+//! threat model. On Unix, both the state file and its ancestor directories are
+//! fsynced; on non-Unix platforms, file `sync_all()` is performed whilst
+//! directory fsync is a platform no-op.
 
 mod io;
 
