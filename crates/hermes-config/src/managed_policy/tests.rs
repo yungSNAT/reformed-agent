@@ -241,77 +241,6 @@ fn loader_handles_absent_oversized_non_utf8_errors_and_system_fs() {
             Ok(None)
         );
     }
-    #[cfg(unix)]
-    {
-        // Root path has no parent directory.
-        assert!(matches!(
-            SystemPolicyFs.verify_and_read(Path::new("/"), MAX_POLICY_BYTES),
-            Err(ManagedPolicyError::UntrustedLocation(_))
-        ));
-        // Non-existent ancestor directory and non-existent file under trusted /etc return Ok(None).
-        assert_eq!(
-            SystemPolicyFs.verify_and_read(
-                Path::new("/etc/reformed-agent-nonexistent-test-dir/policy.json"),
-                MAX_POLICY_BYTES
-            ),
-            Ok(None)
-        );
-        assert_eq!(
-            SystemPolicyFs.verify_and_read(
-                Path::new("/etc/reformed-agent-nonexistent-policy.json"),
-                MAX_POLICY_BYTES
-            ),
-            Ok(None)
-        );
-        // Traversal component rejected.
-        assert!(matches!(
-            SystemPolicyFs.verify_and_read(Path::new("/etc/../etc/policy.json"), MAX_POLICY_BYTES),
-            Err(ManagedPolicyError::UntrustedLocation(_))
-        ));
-        // Invalid NUL ancestor triggers Unreadable.
-        assert!(matches!(
-            SystemPolicyFs
-                .verify_and_read(Path::new("/etc/bad\0dir/policy.json"), MAX_POLICY_BYTES),
-            Err(ManagedPolicyError::Unreadable(_))
-        ));
-        // File used as ancestor directory rejected.
-        assert!(matches!(
-            SystemPolicyFs.verify_and_read(Path::new("/etc/hosts/policy.json"), MAX_POLICY_BYTES),
-            Err(ManagedPolicyError::UnsafeFileType(_))
-        ));
-        // Trusted root-owned regular file (/etc/hosts) succeeds and honors max_bytes cap.
-        assert!(SystemPolicyFs
-            .verify_and_read(Path::new("/etc/hosts"), MAX_POLICY_BYTES)
-            .expect("read /etc/hosts")
-            .is_some());
-        assert!(matches!(
-            SystemPolicyFs.verify_and_read(Path::new("/etc/hosts"), 1),
-            Err(ManagedPolicyError::TooLarge { .. })
-        ));
-        // Directory opened at target path rejected as UnsafeFileType.
-        assert!(matches!(
-            SystemPolicyFs.verify_and_read(Path::new("/etc/ssl"), MAX_POLICY_BYTES),
-            Err(ManagedPolicyError::UnsafeFileType(_))
-        ));
-        // Symlink target (/etc/mtab on Linux) rejected with ELOOP -> UnsafeFileType.
-        if std::fs::symlink_metadata("/etc/mtab").is_ok_and(|m| m.file_type().is_symlink()) {
-            assert!(matches!(
-                SystemPolicyFs.verify_and_read(Path::new("/etc/mtab"), MAX_POLICY_BYTES),
-                Err(ManagedPolicyError::UnsafeFileType(_))
-            ));
-        }
-        // Unreadable root-only file (/etc/shadow on non-root runner) rejected as Unreadable.
-        if Path::new("/etc/shadow").exists() {
-            let _ = SystemPolicyFs.verify_and_read(Path::new("/etc/shadow"), MAX_POLICY_BYTES);
-        }
-    }
-    // Exercise NoDupJson Visitor::expecting path via BytesDeserializer.
-    assert!(
-        <super::schema::NoDupJson as serde::Deserialize>::deserialize(
-            serde::de::value::BytesDeserializer::<serde::de::value::Error>::new(b"x")
-        )
-        .is_err()
-    );
     // User-owned file in temp dir must be rejected as untrusted on both Unix and Windows.
     let untrusted_file = tmp.path().join("policy.json");
     std::fs::write(
@@ -332,4 +261,69 @@ fn loader_handles_absent_oversized_non_utf8_errors_and_system_fs() {
         .expect("ok")
         .expect("some");
     assert_eq!(loaded.organization, "Ok");
+}
+
+#[test]
+fn system_fs_unix_trust_and_schema_expecting_paths() {
+    #[cfg(unix)]
+    {
+        assert!(matches!(
+            SystemPolicyFs.verify_and_read(Path::new("/"), MAX_POLICY_BYTES),
+            Err(ManagedPolicyError::UntrustedLocation(_))
+        ));
+        assert_eq!(
+            SystemPolicyFs.verify_and_read(
+                Path::new("/etc/reformed-agent-nonexistent-test-dir/policy.json"),
+                MAX_POLICY_BYTES
+            ),
+            Ok(None)
+        );
+        assert_eq!(
+            SystemPolicyFs.verify_and_read(
+                Path::new("/etc/reformed-agent-nonexistent-policy.json"),
+                MAX_POLICY_BYTES
+            ),
+            Ok(None)
+        );
+        assert!(matches!(
+            SystemPolicyFs.verify_and_read(Path::new("/etc/../etc/policy.json"), MAX_POLICY_BYTES),
+            Err(ManagedPolicyError::UntrustedLocation(_))
+        ));
+        assert!(matches!(
+            SystemPolicyFs
+                .verify_and_read(Path::new("/etc/bad\0dir/policy.json"), MAX_POLICY_BYTES),
+            Err(ManagedPolicyError::Unreadable(_))
+        ));
+        assert!(matches!(
+            SystemPolicyFs.verify_and_read(Path::new("/etc/hosts/policy.json"), MAX_POLICY_BYTES),
+            Err(ManagedPolicyError::UnsafeFileType(_))
+        ));
+        assert!(SystemPolicyFs
+            .verify_and_read(Path::new("/etc/hosts"), MAX_POLICY_BYTES)
+            .expect("read /etc/hosts")
+            .is_some());
+        assert!(matches!(
+            SystemPolicyFs.verify_and_read(Path::new("/etc/hosts"), 1),
+            Err(ManagedPolicyError::TooLarge { .. })
+        ));
+        assert!(matches!(
+            SystemPolicyFs.verify_and_read(Path::new("/etc/ssl"), MAX_POLICY_BYTES),
+            Err(ManagedPolicyError::UnsafeFileType(_))
+        ));
+        if std::fs::symlink_metadata("/etc/mtab").is_ok_and(|m| m.file_type().is_symlink()) {
+            assert!(matches!(
+                SystemPolicyFs.verify_and_read(Path::new("/etc/mtab"), MAX_POLICY_BYTES),
+                Err(ManagedPolicyError::UnsafeFileType(_))
+            ));
+        }
+        if Path::new("/etc/shadow").exists() {
+            let _ = SystemPolicyFs.verify_and_read(Path::new("/etc/shadow"), MAX_POLICY_BYTES);
+        }
+    }
+    assert!(
+        <super::schema::NoDupJson as serde::Deserialize>::deserialize(
+            serde::de::value::BytesDeserializer::<serde::de::value::Error>::new(b"x")
+        )
+        .is_err()
+    );
 }
