@@ -288,12 +288,10 @@ pub(super) fn is_protected_system_path(resolved: &Path) -> Result<bool, AgentErr
 
 #[cfg(target_os = "linux")]
 pub(super) use super::mounts::load_linux_mount_entries;
-#[cfg(test)]
-pub(super) use super::mounts::parse_mountinfo_targets;
 #[cfg(any(target_os = "linux", test))]
-pub(super) use super::mounts::{
-    backing_path_aliases_protected, parse_mountinfo_entries, path_is_linux_mount,
-};
+pub(super) use super::mounts::{backing_path_aliases_protected, path_is_linux_mount};
+#[cfg(test)]
+pub(super) use super::mounts::{parse_mountinfo_entries, parse_mountinfo_targets};
 
 pub(super) fn io_err(path: &Path, e: std::io::Error) -> AgentError {
     AgentError::Io(format!("Uninstall I/O error on {}: {e}", path.display()))
