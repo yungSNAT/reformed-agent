@@ -5,7 +5,11 @@
 //! introducing a second policy engine.
 
 mod decision;
+mod permission;
+#[cfg(test)]
+mod permission_tests;
 pub use decision::*;
+pub use permission::*;
 
 use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
@@ -309,6 +313,8 @@ pub struct ExecutionAuthority {
     attendance: ExecutionAttendance,
     approval_policy: ApprovalPolicy,
     network_policy: NetworkPolicy,
+    #[serde(default)]
+    permission_envelope: PermissionEnvelope,
 }
 
 #[derive(Deserialize)]
@@ -320,6 +326,8 @@ struct RawExecutionAuthority {
     attendance: ExecutionAttendance,
     approval_policy: ApprovalPolicy,
     network_policy: NetworkPolicy,
+    #[serde(default)]
+    permission_envelope: PermissionEnvelope,
 }
 
 impl<'de> Deserialize<'de> for ExecutionAuthority {
@@ -328,13 +336,14 @@ impl<'de> Deserialize<'de> for ExecutionAuthority {
         D: Deserializer<'de>,
     {
         let raw = RawExecutionAuthority::deserialize(deserializer)?;
-        Self::try_new(
+        Self::try_new_with_permissions(
             raw.origin,
             raw.principal,
             raw.profile_id,
             raw.attendance,
             raw.approval_policy,
             raw.network_policy,
+            raw.permission_envelope,
         )
         .map_err(serde::de::Error::custom)
     }
@@ -350,6 +359,28 @@ impl ExecutionAuthority {
         approval_policy: ApprovalPolicy,
         network_policy: NetworkPolicy,
     ) -> Result<Self, String> {
+        Self::try_new_with_permissions(
+            origin,
+            principal,
+            profile_id,
+            attendance,
+            approval_policy,
+            network_policy,
+            PermissionEnvelope::default(),
+        )
+    }
+
+    /// Trusted initial constructor binding an explicit [`PermissionEnvelope`].
+    /// Subsequent modifications on an existing authority must use monotonic narrowing.
+    pub fn try_new_with_permissions(
+        origin: ExecutionOrigin,
+        principal: PrincipalId,
+        profile_id: ProfileId,
+        attendance: ExecutionAttendance,
+        approval_policy: ApprovalPolicy,
+        network_policy: NetworkPolicy,
+        permission_envelope: PermissionEnvelope,
+    ) -> Result<Self, String> {
         if attendance == ExecutionAttendance::Unattended && approval_policy == ApprovalPolicy::Yolo
         {
             return Err("unattended execution authority cannot hold ApprovalPolicy::Yolo".into());
@@ -359,6 +390,13 @@ impl ExecutionAuthority {
         {
             return Err("CronRecoverableApprove is valid only for ExecutionOrigin::Cron".into());
         }
+        if attendance == ExecutionAttendance::Unattended
+            && permission_envelope.effective_mode() == PermissionMode::FullAccess
+        {
+            return Err(
+                "unattended execution authority cannot hold PermissionMode::FullAccess".into(),
+            );
+        }
         Ok(Self {
             origin,
             principal,
@@ -366,6 +404,7 @@ impl ExecutionAuthority {
             attendance,
             approval_policy,
             network_policy,
+            permission_envelope,
         })
     }
 
@@ -392,6 +431,7 @@ impl ExecutionAuthority {
             attendance,
             approval_policy: effective_approval,
             network_policy,
+            permission_envelope: PermissionEnvelope::default(),
         }
     }
 
@@ -413,6 +453,14 @@ impl ExecutionAuthority {
             (_, _, p) => p,
         };
         let network_policy = self.network_policy.min(requested_network);
+        let permission_envelope = if attendance == ExecutionAttendance::Unattended {
+            self.permission_envelope.narrow(&AuthorityConstraint {
+                max_mode: PermissionMode::Auto,
+                ..AuthorityConstraint::default()
+            })
+        } else {
+            self.permission_envelope.clone()
+        };
         Self {
             origin: child_origin,
             principal: self.principal.clone(),
@@ -420,6 +468,7 @@ impl ExecutionAuthority {
             attendance,
             approval_policy,
             network_policy,
+            permission_envelope,
         }
     }
 
@@ -452,5 +501,25 @@ impl ExecutionAuthority {
         self.origin == ExecutionOrigin::Cron
             && self.attendance == ExecutionAttendance::Unattended
             && self.approval_policy == ApprovalPolicy::CronRecoverableApprove
+    }
+    pub fn permission_envelope(&self) -> &PermissionEnvelope {
+        &self.permission_envelope
+    }
+    /// Monotonically narrows this authority's permission envelope by `constraint`.
+    pub fn narrow_permissions(&self, constraint: &AuthorityConstraint) -> Self {
+        let mut next = self.clone();
+        next.permission_envelope = self.permission_envelope.narrow(constraint);
+        next
+    }
+    /// Monotonically intersects this authority's permission envelope with `other`.
+    /// Cannot widen mode, remove denials/approvals, restore hooks, or roll back generation.
+    pub fn intersect_permissions(&self, other: &PermissionEnvelope) -> Self {
+        let mut next = self.clone();
+        next.permission_envelope = self.permission_envelope.intersect(other);
+        next
+    }
+    /// Evaluates the canonical execution decision for `action`.
+    pub fn evaluate_action(&self, action: ActionClass) -> ExecutionDecision {
+        self.permission_envelope.evaluate(action)
     }
 }
