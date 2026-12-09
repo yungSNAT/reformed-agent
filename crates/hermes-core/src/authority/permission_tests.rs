@@ -176,16 +176,26 @@ fn envelope_narrow_intersect_and_execution_authority_composition() {
 
     // ExecutionAuthority integration: Unattended cannot hold FullAccess, child narrowing clamps.
     let principal = PrincipalId::opaque(PrincipalKind::Cli, "operator");
-    let interactive = ExecutionAuthority::try_new(
+    assert!(ExecutionAuthority::try_new_with_permissions(
+        ExecutionOrigin::Cron,
+        principal.clone(),
+        ProfileId::default_profile(),
+        ExecutionAttendance::Unattended,
+        ApprovalPolicy::Strict,
+        NetworkPolicy::LocalOnly,
+        PermissionEnvelope::from_mode(PermissionMode::FullAccess),
+    )
+    .is_err());
+
+    let interactive = ExecutionAuthority::try_new_with_permissions(
         ExecutionOrigin::Cli,
         principal.clone(),
         ProfileId::default_profile(),
         ExecutionAttendance::Interactive,
         ApprovalPolicy::Strict,
         NetworkPolicy::Full,
+        PermissionEnvelope::from_mode(PermissionMode::FullAccess),
     )
-    .expect("interactive")
-    .with_permission_envelope(PermissionEnvelope::from_mode(PermissionMode::FullAccess))
     .expect("interactive full_access");
     assert_eq!(
         interactive.permission_envelope().effective_mode(),
@@ -206,9 +216,18 @@ fn envelope_narrow_intersect_and_execution_authority_composition() {
         child_unattended.permission_envelope().effective_mode(),
         PermissionMode::Auto
     );
-    assert!(child_unattended
-        .with_permission_envelope(PermissionEnvelope::from_mode(PermissionMode::FullAccess))
-        .is_err());
+    let child_gen = child_unattended.permission_envelope().generation();
+    // Intersecting with a broader/zero-generation envelope cannot escalate or roll back generation.
+    let no_escalate = child_unattended
+        .intersect_permissions(&PermissionEnvelope::from_mode(PermissionMode::FullAccess));
+    assert_eq!(
+        no_escalate.permission_envelope().effective_mode(),
+        PermissionMode::Auto
+    );
+    assert!(no_escalate.permission_envelope().generation() >= child_gen);
+    assert!(no_escalate
+        .permission_envelope()
+        .is_subset_of(child_unattended.permission_envelope()));
 
     let child_interactive = interactive.narrow_for_child(
         ExecutionOrigin::Cli,
@@ -223,12 +242,45 @@ fn envelope_narrow_intersect_and_execution_authority_composition() {
 
     let tighter = interactive.narrow_permissions(&AuthorityConstraint {
         max_mode: PermissionMode::Supervised,
+        deny_actions: BTreeSet::from([ActionClass::ExternalMutation]),
         ..AuthorityConstraint::default()
     });
     assert_eq!(
         tighter.evaluate_action(ActionClass::ConfinedWorkspaceEdit),
         ExecutionDecision::RequireApproval
     );
+    // Intersecting with unrestricted FullAccess cannot remove inherited denial or widen mode.
+    let still_tight =
+        tighter.intersect_permissions(&PermissionEnvelope::from_mode(PermissionMode::FullAccess));
+    assert_eq!(
+        still_tight.evaluate_action(ActionClass::ExternalMutation),
+        ExecutionDecision::Deny
+    );
+    assert_eq!(
+        still_tight.permission_envelope().effective_mode(),
+        PermissionMode::Supervised
+    );
+    assert!(
+        still_tight.permission_envelope().generation()
+            >= tighter.permission_envelope().generation()
+    );
+
+    // Deserialization rejects inconsistent allow_git_hooks_without_prompt below FullAccess.
+    let bad_env_json = serde_json::json!({
+        "effective_mode": "auto",
+        "allow_git_hooks_without_prompt": true
+    });
+    assert!(serde_json::from_value::<PermissionEnvelope>(bad_env_json).is_err());
+
+    let valid_env_json = serde_json::json!({
+        "effective_mode": "full_access",
+        "allow_git_hooks_without_prompt": true,
+        "generation": 3
+    });
+    let parsed_env: PermissionEnvelope =
+        serde_json::from_value(valid_env_json).expect("valid full_access envelope");
+    assert!(parsed_env.allow_git_hooks_without_prompt());
+    assert_eq!(parsed_env.generation(), 3);
 
     // Backward-compatible deserialization without `permission_envelope` defaults to Supervised.
     let legacy_json = serde_json::json!({

@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::str::FromStr;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// Four-level operator-facing permission mode, ordered from most restrictive
 /// to most permissive.
@@ -208,8 +208,7 @@ impl Default for AuthorityConstraint {
 }
 
 /// Monotonic permission envelope carried inside [`super::ExecutionAuthority`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PermissionEnvelope {
     effective_mode: PermissionMode,
     #[serde(default)]
@@ -220,6 +219,41 @@ pub struct PermissionEnvelope {
     allow_git_hooks_without_prompt: bool,
     #[serde(default)]
     generation: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPermissionEnvelope {
+    effective_mode: PermissionMode,
+    #[serde(default)]
+    denied_actions: BTreeSet<ActionClass>,
+    #[serde(default)]
+    mandatory_approvals: BTreeSet<ActionClass>,
+    #[serde(default)]
+    allow_git_hooks_without_prompt: bool,
+    #[serde(default)]
+    generation: u64,
+}
+
+impl<'de> Deserialize<'de> for PermissionEnvelope {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = RawPermissionEnvelope::deserialize(deserializer)?;
+        if raw.allow_git_hooks_without_prompt && raw.effective_mode != PermissionMode::FullAccess {
+            return Err(serde::de::Error::custom(
+                "allow_git_hooks_without_prompt requires PermissionMode::FullAccess",
+            ));
+        }
+        Ok(Self {
+            effective_mode: raw.effective_mode,
+            denied_actions: raw.denied_actions,
+            mandatory_approvals: raw.mandatory_approvals,
+            allow_git_hooks_without_prompt: raw.allow_git_hooks_without_prompt,
+            generation: raw.generation,
+        })
+    }
 }
 
 impl Default for PermissionEnvelope {
