@@ -80,6 +80,13 @@ pub struct GatewayConfig {
     #[serde(default)]
     pub sessions: SessionsMaintenanceConfig,
 
+    /// Explicit file-backed state mode and compaction policy (C2C-2).
+    #[serde(
+        default,
+        skip_serializing_if = "crate::ContextPolicyConfig::is_default"
+    )]
+    pub context_policy: crate::ContextPolicyConfig,
+
     /// Streaming / progressive-output settings.
     #[serde(default)]
     pub streaming: StreamingConfig,
@@ -208,6 +215,7 @@ impl Default for GatewayConfig {
             delegation: DelegationConfig::default(),
             session: SessionConfig::default(),
             sessions: SessionsMaintenanceConfig::default(),
+            context_policy: crate::ContextPolicyConfig::default(),
             streaming: StreamingConfig::default(),
             display: DisplayConfig::default(),
             terminal: TerminalConfig::default(),
