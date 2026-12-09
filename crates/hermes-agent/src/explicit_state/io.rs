@@ -121,17 +121,29 @@ pub fn read_verified_state(
     path: &Path,
     expected_session_id: &str,
 ) -> Result<(ExplicitStateDoc, String), String> {
+    read_verified_state_with_hook(path, expected_session_id, || {})
+}
+
+fn read_verified_state_with_hook<F: FnOnce()>(
+    path: &Path,
+    expected_session_id: &str,
+    after_first_read: F,
+) -> Result<(ExplicitStateDoc, String), String> {
     reject_symlink_ancestors(path)?;
     let lock = match path.parent() {
         Some(parent) => StateLockGuard::acquire_shared_if_present(parent)?,
         None => None,
     };
     let result = read_verified_state_unlocked(path, expected_session_id);
+    after_first_read();
     if lock.is_none() {
-        if let Some(parent) = path.parent() {
-            if let Some(_late_lock) = StateLockGuard::acquire_shared_if_present(parent)? {
-                return read_verified_state_unlocked(path, expected_session_id);
-            }
+        if let Some(_late_lock) = path
+            .parent()
+            .map(StateLockGuard::acquire_shared_if_present)
+            .transpose()?
+            .flatten()
+        {
+            return read_verified_state_unlocked(path, expected_session_id);
         }
     }
     result
@@ -189,14 +201,7 @@ pub fn write_state_cas(
         .parent()
         .ok_or_else(|| "STATE.md path has no parent directory".to_string())?;
     fs::create_dir_all(parent).map_err(|e| format!("cannot create STATE.md dir: {e}"))?;
-    if let Some(grandparent) = parent.parent() {
-        if let Some(root) = grandparent.parent() {
-            if !root.as_os_str().is_empty() {
-                sync_dir(root, false)?;
-            }
-        }
-        sync_dir(grandparent, false)?;
-    }
+    sync_ancestors(parent)?;
     reject_symlink_ancestors(path)?;
     let _lock = StateLockGuard::acquire_exclusive(parent)?;
 
@@ -241,12 +246,8 @@ pub fn write_state_cas(
         std::process::id(),
         uuid::Uuid::new_v4()
     ));
-    persist_atomic(
-        &tmp_path,
-        path,
-        rendered.as_bytes(),
-        expected_prev.is_none(),
-    )?;
+    let no_clobber = expected_prev.is_none();
+    persist_atomic(&tmp_path, path, rendered.as_bytes(), no_clobber)?;
 
     Ok((
         ExplicitStateDoc {
@@ -259,6 +260,16 @@ pub fn write_state_cas(
         },
         full_digest,
     ))
+}
+
+fn sync_ancestors(parent: &Path) -> Result<(), String> {
+    let Some(grandparent) = parent.parent() else {
+        return Ok(());
+    };
+    if let Some(root) = grandparent.parent().filter(|p| !p.as_os_str().is_empty()) {
+        sync_dir(root, false)?;
+    }
+    sync_dir(grandparent, false)
 }
 
 fn sync_dir(dir: &Path, post_publish: bool) -> Result<(), String> {
@@ -278,6 +289,25 @@ fn sync_dir(dir: &Path, post_publish: bool) -> Result<(), String> {
     #[cfg(not(unix))]
     let _ = (dir, post_publish);
     Ok(())
+}
+
+#[cfg(windows)]
+fn rename_atomic(from: &Path, to: &Path) -> std::io::Result<()> {
+    for attempt in 0..6 {
+        match fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == ErrorKind::PermissionDenied && attempt < 5 => {
+                std::thread::sleep(std::time::Duration::from_millis(15));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
+}
+
+#[cfg(not(windows))]
+fn rename_atomic(from: &Path, to: &Path) -> std::io::Result<()> {
+    fs::rename(from, to)
 }
 
 fn persist_atomic(
@@ -303,16 +333,16 @@ fn persist_atomic(
         let _ = fs::remove_file(tmp_path);
         link
     } else {
-        fs::rename(tmp_path, path)
+        rename_atomic(tmp_path, path)
     };
     if let Err(e) = publish_res {
         let _ = fs::remove_file(tmp_path);
         return Err(format!("cannot atomically persist STATE.md: {e}"));
     }
-    if let Some(parent) = path.parent() {
-        sync_dir(parent, true)?;
+    match path.parent() {
+        Some(parent) => sync_dir(parent, true),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -365,6 +395,18 @@ mod unit_tests {
 
         // Path with no parent fails cleanly without panicking.
         assert!(read_verified_state(Path::new("/"), "s").is_err());
+        assert!(sync_ancestors(Path::new("/")).is_ok());
+
+        // Late-appearing lockfile after unlocked read triggers a locked re-read.
+        let late_dir = dir.path().join("late_lock");
+        let late_state = late_dir.join("STATE.md");
+        write_state_cas(&late_state, "sess-late", 1, 1, "body\n", None).unwrap();
+        fs::remove_file(late_dir.join(".STATE.md.lock")).unwrap();
+        let (doc, _) = read_verified_state_with_hook(&late_state, "sess-late", || {
+            fs::write(late_dir.join(".STATE.md.lock"), b"").unwrap();
+        })
+        .unwrap();
+        assert_eq!(doc.revision, 1);
 
         #[cfg(unix)]
         {
@@ -377,14 +419,13 @@ mod unit_tests {
             let lock_dir = dir.path().join("sym_lock");
             fs::create_dir_all(&lock_dir).unwrap();
             symlink(&f1, lock_dir.join(".STATE.md.lock")).unwrap();
-            match StateLockGuard::acquire_exclusive(&lock_dir) {
-                Err(err) => assert!(err.contains("symlinked")),
-                Ok(_) => panic!("expected symlinked lock rejection"),
-            }
-            match StateLockGuard::acquire_shared_if_present(&lock_dir) {
-                Err(err) => assert!(err.contains("symlinked")),
-                Ok(_) => panic!("expected symlinked lock rejection"),
-            }
+            assert!(StateLockGuard::acquire_exclusive(&lock_dir)
+                .is_err_and(|err| err.contains("symlinked")));
+            assert!(StateLockGuard::acquire_shared_if_present(&lock_dir)
+                .is_err_and(|err| err.contains("symlinked")));
+            // sync_ancestors propagates missing-root and missing-grandparent errors.
+            assert!(sync_ancestors(&dir.path().join("no-root").join("no-gp").join("s")).is_err());
+            assert!(sync_ancestors(&dir.path().join("no-gp").join("s")).is_err());
 
             // sync_dir distinguishes pre-publication vs post-publication errors.
             let missing = dir.path().join("missing-dir");
