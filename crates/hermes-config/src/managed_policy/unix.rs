@@ -67,16 +67,19 @@ fn verify_ancestry_unix(dir: &Path) -> Result<bool, ManagedPolicyError> {
                 cursor.display()
             )));
         }
-        if meta.uid() != 0 || (meta.mode() & 0o022 != 0) {
-            return Err(ManagedPolicyError::UntrustedLocation(format!(
-                "ancestor {} must be root-owned and not group/world writable (uid={}, mode={:o})",
-                cursor.display(),
-                meta.uid(),
-                meta.mode() & 0o777
-            )));
-        }
+        check_unix_owner_and_mode(meta.uid(), meta.mode(), &cursor.display().to_string())?;
     }
     Ok(true)
+}
+
+fn check_unix_owner_and_mode(uid: u32, mode: u32, label: &str) -> Result<(), ManagedPolicyError> {
+    if uid != 0 || (mode & 0o022 != 0) {
+        return Err(ManagedPolicyError::UntrustedLocation(format!(
+            "{label} must be root-owned and not group/world writable (uid={uid}, mode={:o})",
+            mode & 0o777
+        )));
+    }
+    Ok(())
 }
 
 fn verify_opened_handle_and_read(
@@ -91,13 +94,7 @@ fn verify_opened_handle_and_read(
             "managed policy must be a regular file".into(),
         ));
     }
-    if meta.uid() != 0 || (meta.mode() & 0o022 != 0) {
-        return Err(ManagedPolicyError::UntrustedLocation(format!(
-            "managed policy must be root-owned and not group/world writable (uid={}, mode={:o})",
-            meta.uid(),
-            meta.mode() & 0o777
-        )));
-    }
+    check_unix_owner_and_mode(meta.uid(), meta.mode(), "managed policy")?;
     let mut buf = Vec::new();
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut buf)

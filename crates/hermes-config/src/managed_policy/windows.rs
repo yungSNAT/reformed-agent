@@ -195,23 +195,41 @@ fn check_owner_and_aces(owner: PSID, dacl: *mut ACL) -> Result<(), ManagedPolicy
         ));
     }
     for idx in 0..info.AceCount {
-        let mut ace_ptr = null_mut();
-        // SAFETY: `idx < info.AceCount` within `dacl`.
+        let mut ace_slot = std::mem::MaybeUninit::<*mut core::ffi::c_void>::uninit();
+        // SAFETY: `idx < info.AceCount` within `dacl`; `GetAce` initializes `ace_slot` on non-zero return.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        if unsafe { GetAce(dacl, idx, &mut ace_ptr) } == 0 || ace_ptr.is_null() {
+        if unsafe { GetAce(dacl, idx, ace_slot.as_mut_ptr()) } == 0 {
             return Err(ManagedPolicyError::UntrustedLocation(
                 "failed to inspect DACL ACE".into(),
             ));
         }
-        // SAFETY: `ace_ptr` points to a valid `ACE_HEADER` inside `dacl`.
+        // SAFETY: `GetAce` succeeded and initialized `ace_slot`.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let header = unsafe { &*(ace_ptr as *const ACE_HEADER) };
-        if header.AceType as u32 == ACCESS_ALLOWED_ACE_TYPE {
-            // SAFETY: `ACCESS_ALLOWED_ACE_TYPE` guarantees layout of `ACCESS_ALLOWED_ACE`.
+        let Some(ace_nn) = std::ptr::NonNull::new(unsafe { ace_slot.assume_init() }) else {
+            return Err(ManagedPolicyError::UntrustedLocation(
+                "failed to inspect DACL ACE".into(),
+            ));
+        };
+        // SAFETY: `ace_nn` points to a valid `ACE_HEADER` inside `dacl`.
+        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+        let header = unsafe { std::ptr::read_unaligned(ace_nn.as_ptr().cast::<ACE_HEADER>()) };
+        if header.AceType as u32 == ACCESS_ALLOWED_ACE_TYPE
+            && usize::from(header.AceSize) >= size_of::<ACCESS_ALLOWED_ACE>()
+        {
+            // SAFETY: `ACCESS_ALLOWED_ACE_TYPE` and `AceSize` guarantee `ACCESS_ALLOWED_ACE` layout.
             // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-            let allow = unsafe { &*(ace_ptr as *const ACCESS_ALLOWED_ACE) };
+            let allow =
+                unsafe { std::ptr::read_unaligned(ace_nn.as_ptr().cast::<ACCESS_ALLOWED_ACE>()) };
             if (allow.Mask & WRITE_ACCESS_MASK) != 0 {
-                let trustee = (&allow.SidStart as *const u32) as PSID;
+                // SAFETY: `SidStart` lies within `ACCESS_ALLOWED_ACE` inside `dacl`.
+                // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+                let trustee = unsafe {
+                    ace_nn
+                        .as_ptr()
+                        .cast::<u8>()
+                        .add(std::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart))
+                        .cast::<core::ffi::c_void>()
+                };
                 let sid = sid_to_string(trustee).unwrap_or_default();
                 if !TRUSTED_SIDS.contains(&sid.as_str()) {
                     return Err(ManagedPolicyError::UntrustedLocation(format!(
