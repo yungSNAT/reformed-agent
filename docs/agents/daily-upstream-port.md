@@ -107,6 +107,7 @@ request's overrides applied and confirm it writes the same commit.
 - Give each port worker that reviewer's checklist before it starts.
 - Run one heavy build at a time.
 - A partial port gets a `ported` override whose note says what was left.
+- Never mark unported `left:` commits as `superseded`; omit them from `queue-overrides.json` so they stay pending until ported or backed by an approved divergence.
 
 ## Report
 
