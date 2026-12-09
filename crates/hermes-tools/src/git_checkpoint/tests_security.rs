@@ -58,6 +58,15 @@ fn blob_hashing_and_unix_permission_policy() {
         limits::recv_pipe_bounded(&rx, Instant::now() - Duration::from_secs(1)),
         Err(CheckpointError::TimedOut)
     ));
+    #[cfg(unix)]
+    {
+        let link = repo.path().join("sym.txt");
+        std::os::unix::fs::symlink(repo.path().join("a.txt"), &link).expect("symlink");
+        assert!(matches!(
+            fs_ops::open_regular_nofollow(&link, "sym.txt"),
+            Err(CheckpointError::SymlinkOrSpecialFile(_))
+        ));
+    }
 }
 
 #[test]

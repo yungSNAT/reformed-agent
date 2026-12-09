@@ -93,10 +93,8 @@ pub(super) fn ensure_parent_dirs_nofollow(
     let segments: Vec<&str> = rel.split('/').collect();
     for seg in &segments[..segments.len().saturating_sub(1)] {
         cursor.push(seg);
-        match std::fs::create_dir(&cursor) {
-            Ok(()) => {}
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(CheckpointError::Io(e)),
+        if !cursor.exists() {
+            std::fs::create_dir(&cursor)?;
         }
     }
     Ok(cursor)
