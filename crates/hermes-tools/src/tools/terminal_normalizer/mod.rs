@@ -150,30 +150,47 @@ fn apply_backspaces_preserving_diag(s: &str) -> String {
     if !s.contains('\x08') {
         return s.to_string();
     }
-    let mut chars: Vec<char> = Vec::with_capacity(s.len());
-    let mut erased_diag: Option<String> = None;
+    const MAX_ERASED_DIAGS: usize = 8;
+    const SCAN_WINDOW_BYTES: usize = 512;
+    let mut buf = String::with_capacity(s.len().min(MAX_LINE_BYTES));
+    let mut erased_diags: Vec<String> = Vec::new();
     let mut prev_was_bs = false;
+    let mut dirty_start = 0usize;
+    let mut scanned_floor = usize::MAX;
     for ch in s.chars() {
         if ch == '\x08' {
-            if !prev_was_bs && !chars.is_empty() {
-                let snap: String = chars.iter().collect();
-                let (e, w) = scan_raw_line_signals(&snap);
-                if e || w {
-                    erased_diag = Some(snap);
+            let need_scan = !prev_was_bs || buf.len() < scanned_floor;
+            if need_scan && !buf.is_empty() && erased_diags.len() < MAX_ERASED_DIAGS {
+                let raw_start = if !prev_was_bs {
+                    dirty_start
+                        .saturating_sub(32)
+                        .max(buf.len().saturating_sub(SCAN_WINDOW_BYTES))
+                } else {
+                    buf.len().saturating_sub(SCAN_WINDOW_BYTES)
+                };
+                let win_start = buf.ceil_char_boundary(raw_start);
+                let slice = &buf[win_start..];
+                let (e, w) = scan_raw_line_signals(slice);
+                if (e || w) && !erased_diags.iter().any(|d| d == slice) {
+                    erased_diags.push(slice.to_string());
                 }
+                scanned_floor = win_start;
+                dirty_start = buf.len();
             }
-            chars.pop();
+            buf.pop();
+            dirty_start = dirty_start.min(buf.len());
             prev_was_bs = true;
         } else {
-            chars.push(ch);
+            buf.push(ch);
             prev_was_bs = false;
+            scanned_floor = usize::MAX;
         }
     }
-    let clean: String = chars.into_iter().collect();
-    if let Some(diag) = erased_diag.filter(|d| !clean.contains(d.as_str())) {
-        return format!("{diag} [overwritten by: {clean}]");
+    erased_diags.retain(|d| !buf.contains(d.as_str()));
+    if !erased_diags.is_empty() {
+        return format!("{} [overwritten by: {buf}]", erased_diags.join(" | "));
     }
-    clean
+    buf
 }
 
 /// Collapses carriage-return overwrites (`\r`) and backspaces (`\x08`) for clean display,
@@ -241,15 +258,16 @@ fn format_truncated_line(
     let marker = format!("... [truncated {label}: {} bytes{tail_note}]", line.len());
     let base_limit = preview_limit.min(max_len.saturating_sub(marker.len()));
     let base_cut = line.floor_char_boundary(base_limit.min(line.len()));
-    if let Some(pos) = find_diagnostic_beyond(line, base_cut) {
+    if let Some(mut pos) = find_diagnostic_beyond(line, base_cut) {
         let mut suffix = build_diag_suffix(line, pos, label, tail_note);
         let mut cut = line.floor_char_boundary(
             preview_limit
                 .min(max_len.saturating_sub(suffix.len()))
                 .min(line.len()),
         );
-        if let Some(earlier) = find_diagnostic_beyond(line, cut).filter(|&e| e < pos) {
-            suffix = build_diag_suffix(line, earlier, label, tail_note);
+        while let Some(earlier) = find_diagnostic_beyond(line, cut).filter(|&e| e < pos) {
+            pos = earlier;
+            suffix = build_diag_suffix(line, pos, label, tail_note);
             cut = line.floor_char_boundary(
                 preview_limit
                     .min(max_len.saturating_sub(suffix.len()))

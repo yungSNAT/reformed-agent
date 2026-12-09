@@ -273,4 +273,35 @@ fn alcuin_r1_regressions_cr_bs_overlong_priority_stack_frames_ts_ranges_and_shel
     ));
     assert!(!is_already_compressed_command("rtk echo \\>& printf raw"));
     assert!(!is_already_compressed_command("echo ok >| rtk"));
+
+    // r4 regressions:
+    // (1) Multiple overwritten backspace diagnostics are all retained.
+    let multi_bs = format!(
+        "erX\x08ror: disk full{}erX\x08ror: network down{}done",
+        "\x08".repeat(16),
+        "\x08".repeat(19),
+    );
+    let multi_bs_out = collapse_cr_bs(&multi_bs);
+    assert!(multi_bs_out.contains("error: disk full"));
+    assert!(multi_bs_out.contains("error: network down"));
+    // Long continuous erase (> 512 bytes) still captures earlier diagnostic in linear time.
+    let long_erase = format!("error: disk full{}{}", "x".repeat(600), "\x08".repeat(616));
+    assert!(collapse_cr_bs(&long_erase).contains("error: disk full"));
+    let many_bs = format!("{}{}", "x".repeat(16 * 1024), "a\x08".repeat(10_000));
+    assert_eq!(collapse_cr_bs(&many_bs).len(), 16 * 1024);
+    // (2) Boundary stabilization preserves first diagnostic across multi-step cut shrink.
+    let three_diags = format!(
+        "{}error: lost{}error: kept{}error: end",
+        "x".repeat(MAX_LINE_BYTES - 190),
+        "x".repeat(114),
+        "x".repeat(144),
+    );
+    let three_diags_out = normalize_terminal_stream(&three_diags, 1, false);
+    assert!(three_diags_out.len() <= MAX_LINE_BYTES);
+    assert!(three_diags_out.contains("error: lost"));
+    // (3) Shell line continuation (\ + newline) does not turn comments into RTK pipelines.
+    assert!(!is_already_compressed_command("echo raw \\\n# | rtk"));
+    assert!(is_already_compressed_command(
+        "rtk echo 'a\\\nb' \\\n&& rtk ls \"x\\y\""
+    ));
 }

@@ -1,8 +1,44 @@
+fn strip_line_continuations(cmd: &str) -> std::borrow::Cow<'_, str> {
+    if !cmd.contains("\\\n") {
+        return std::borrow::Cow::Borrowed(cmd);
+    }
+    let mut out = String::with_capacity(cmd.len());
+    let b = cmd.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut i = 0usize;
+    while i < b.len() {
+        let ch = b[i];
+        if ch == b'\\' && quote != Some(b'\'') && i + 1 < b.len() {
+            if b[i + 1] == b'\n' {
+                i += 2;
+                continue;
+            }
+            out.push('\\');
+            let next = cmd[i + 1..].chars().next().unwrap_or('\0');
+            out.push(next);
+            i += 1 + next.len_utf8();
+            continue;
+        }
+        if let Some(q) = quote {
+            if ch == q {
+                quote = None;
+            }
+        } else if ch == b'\'' || ch == b'"' {
+            quote = Some(ch);
+        }
+        let c = cmd[i..].chars().next().unwrap_or('\0');
+        out.push(c);
+        i += c.len_utf8();
+    }
+    std::borrow::Cow::Owned(out)
+}
+
 /// Returns true when every non-empty top-level statement in `command` explicitly invokes
 /// `rtk`/`rtk.exe` directly or as the final stage of an unquoted, unescaped pipeline.
 /// Returns false conservatively when shell syntax cannot be classified reliably (e.g. unclosed quotes).
 pub fn is_already_compressed_command(command: &str) -> bool {
-    let Some(stmts) = split_unquoted_statements(command) else {
+    let normalized = strip_line_continuations(command);
+    let Some(stmts) = split_unquoted_statements(&normalized) else {
         return false;
     };
     let mut non_empty = 0usize;
