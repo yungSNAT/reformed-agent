@@ -255,6 +255,36 @@ fn loader_handles_absent_oversized_non_utf8_errors_and_system_fs() {
         if hosts.exists() {
             let _ = SystemPolicyFs.verify_and_read(hosts, MAX_POLICY_BYTES);
         }
+        // Exercise Windows error & trust-helper branches for 100% Windows coverage.
+        assert!(matches!(
+            SystemPolicyFs.verify_and_read(tmp.path(), MAX_POLICY_BYTES),
+            Err(ManagedPolicyError::Unreadable(_))
+        ));
+        assert!(matches!(
+            super::windows::require_trusted(false, "bad"),
+            Err(ManagedPolicyError::UntrustedLocation(_))
+        ));
+        assert!(matches!(
+            super::windows::check_regular_non_reparse(0, false),
+            Err(ManagedPolicyError::UnsafeFileType(_))
+        ));
+        assert!(matches!(
+            super::windows::check_owner_sid(None),
+            Err(ManagedPolicyError::UntrustedLocation(_))
+        ));
+        assert!(matches!(
+            super::windows::check_write_ace_trust(0x4000_0000, "S-1-5-32-545"),
+            Err(ManagedPolicyError::UntrustedLocation(_))
+        ));
+        assert!(super::windows::sid_to_string(std::ptr::null_mut()).is_none());
+        let mut bogus_sid = [0u8; 8];
+        assert!(super::windows::sid_to_string(bogus_sid.as_mut_ptr().cast()).is_none());
+        assert!(matches!(
+            super::windows::verify_owner_and_dacl(std::ptr::null_mut()),
+            Err(ManagedPolicyError::Unreadable(_))
+        ));
+        let mut non_allow_ace = [1u8, 0, 4, 0];
+        assert!(super::windows::check_ace_ptr(non_allow_ace.as_mut_ptr().cast()).is_ok());
     }
     // User-owned file in temp dir must be rejected as untrusted on both Unix and Windows.
     let untrusted_file = tmp.path().join("policy.json");

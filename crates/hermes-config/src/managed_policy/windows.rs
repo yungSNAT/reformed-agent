@@ -43,6 +43,46 @@ const WRITE_ACCESS_MASK: u32 = FILE_WRITE_DATA
     | GENERIC_WRITE
     | GENERIC_ALL;
 
+pub(super) fn require_trusted(cond: bool, msg: &str) -> Result<(), ManagedPolicyError> {
+    if !cond {
+        return Err(ManagedPolicyError::UntrustedLocation(msg.to_owned()));
+    }
+    Ok(())
+}
+
+pub(super) fn check_regular_non_reparse(
+    attrs: u32,
+    is_file: bool,
+) -> Result<(), ManagedPolicyError> {
+    if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 || !is_file {
+        return Err(ManagedPolicyError::UnsafeFileType(
+            "managed policy must be a regular non-reparse file".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn check_owner_sid(owner_sid: Option<&str>) -> Result<(), ManagedPolicyError> {
+    let sid = owner_sid.ok_or_else(|| {
+        ManagedPolicyError::UntrustedLocation("unable to resolve policy file owner SID".into())
+    })?;
+    if !TRUSTED_SIDS.contains(&sid) {
+        return Err(ManagedPolicyError::UntrustedLocation(format!(
+            "policy file owner SID {sid} is not SYSTEM or Built-in Administrators"
+        )));
+    }
+    Ok(())
+}
+
+pub(super) fn check_write_ace_trust(mask: u32, sid: &str) -> Result<(), ManagedPolicyError> {
+    if (mask & WRITE_ACCESS_MASK) != 0 && !TRUSTED_SIDS.contains(&sid) {
+        return Err(ManagedPolicyError::UntrustedLocation(format!(
+            "policy file DACL grants write access to untrusted SID {sid}"
+        )));
+    }
+    Ok(())
+}
+
 /// Opens `path` without following reparse points, validates persistent ACLs,
 /// trusted owner (SYSTEM/Administrators) and non-writable DACL on the opened
 /// handle, and reads up to `max_bytes`.
@@ -50,11 +90,7 @@ pub(super) fn verify_and_read_windows(
     path: &Path,
     max_bytes: u64,
 ) -> Result<Option<Vec<u8>>, ManagedPolicyError> {
-    if !path.is_absolute() {
-        return Err(ManagedPolicyError::UntrustedLocation(
-            "managed policy path must be absolute".into(),
-        ));
-    }
+    require_trusted(path.is_absolute(), "managed policy path must be absolute")?;
     let file = match OpenOptions::new()
         .read(true)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
@@ -82,11 +118,7 @@ fn verify_handle_security(file: &File) -> Result<(), ManagedPolicyError> {
     let meta = file
         .metadata()
         .map_err(|e| ManagedPolicyError::Unreadable(e.to_string()))?;
-    if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 || !meta.file_type().is_file() {
-        return Err(ManagedPolicyError::UnsafeFileType(
-            "managed policy must be a regular non-reparse file".into(),
-        ));
-    }
+    check_regular_non_reparse(meta.file_attributes(), meta.file_type().is_file())?;
     let handle = file.as_raw_handle() as HANDLE;
     let mut flags: u32 = 0;
     // SAFETY: `handle` is an open file handle; null pointers request only volume flags.
@@ -103,15 +135,12 @@ fn verify_handle_security(file: &File) -> Result<(), ManagedPolicyError> {
             0,
         )
     };
-    if vol_ok == 0 || (flags & FILE_PERSISTENT_ACLS) == 0 {
-        return Err(ManagedPolicyError::UntrustedLocation(
-            "volume does not support persistent ACLs".into(),
-        ));
-    }
+    let has_acls = vol_ok != 0 && (flags & FILE_PERSISTENT_ACLS) != 0;
+    require_trusted(has_acls, "volume lacks persistent ACLs")?;
     verify_owner_and_dacl(handle)
 }
 
-fn sid_to_string(sid: PSID) -> Option<String> {
+pub(super) fn sid_to_string(sid: PSID) -> Option<String> {
     if sid.is_null() {
         return None;
     }
@@ -129,14 +158,13 @@ fn sid_to_string(sid: PSID) -> Option<String> {
         while *wide.add(len) != 0 {
             len += 1;
         }
-        let slice = std::slice::from_raw_parts(wide, len);
-        let out = String::from_utf16_lossy(slice);
+        let out = String::from_utf16_lossy(std::slice::from_raw_parts(wide, len));
         LocalFree(wide as _);
         Some(out)
     }
 }
 
-fn verify_owner_and_dacl(handle: HANDLE) -> Result<(), ManagedPolicyError> {
+pub(super) fn verify_owner_and_dacl(handle: HANDLE) -> Result<(), ManagedPolicyError> {
     let mut owner: PSID = null_mut();
     let mut dacl: *mut ACL = null_mut();
     let mut sd: PSECURITY_DESCRIPTOR = null_mut();
@@ -160,30 +188,16 @@ fn verify_owner_and_dacl(handle: HANDLE) -> Result<(), ManagedPolicyError> {
         )));
     }
     let result = check_owner_and_aces(owner, dacl);
-    if !sd.is_null() {
-        // SAFETY: `sd` was allocated by `GetSecurityInfo`.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        unsafe {
-            LocalFree(sd);
-        }
-    }
+    // SAFETY: `sd` was allocated by `GetSecurityInfo`.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    unsafe { LocalFree(sd) };
     result
 }
 
 fn check_owner_and_aces(owner: PSID, dacl: *mut ACL) -> Result<(), ManagedPolicyError> {
-    let owner_sid = sid_to_string(owner).ok_or_else(|| {
-        ManagedPolicyError::UntrustedLocation("unable to resolve policy file owner SID".into())
-    })?;
-    if !TRUSTED_SIDS.contains(&owner_sid.as_str()) {
-        return Err(ManagedPolicyError::UntrustedLocation(format!(
-            "policy file owner SID {owner_sid} is not SYSTEM or Built-in Administrators"
-        )));
-    }
-    if dacl.is_null() {
-        return Err(ManagedPolicyError::UntrustedLocation(
-            "policy file has a null DACL (world-writable)".into(),
-        ));
-    }
+    let owner_sid = sid_to_string(owner);
+    check_owner_sid(owner_sid.as_deref())?;
+    require_trusted(!dacl.is_null(), "policy file has a null DACL")?;
     let mut info = ACL_SIZE_INFORMATION::default();
     // SAFETY: `dacl` is a valid non-null ACL pointer from `GetSecurityInfo`.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
@@ -195,11 +209,7 @@ fn check_owner_and_aces(owner: PSID, dacl: *mut ACL) -> Result<(), ManagedPolicy
             AclSizeInformation,
         )
     };
-    if ok == 0 {
-        return Err(ManagedPolicyError::UntrustedLocation(
-            "unable to inspect policy file DACL".into(),
-        ));
-    }
+    require_trusted(ok != 0, "unable to inspect policy file DACL")?;
     for idx in 0..info.AceCount {
         check_ace_entry(dacl, idx)?;
     }
@@ -210,45 +220,35 @@ fn check_ace_entry(dacl: *mut ACL, idx: u32) -> Result<(), ManagedPolicyError> {
     let mut ace_slot = std::mem::MaybeUninit::<*mut core::ffi::c_void>::uninit();
     // SAFETY: `idx < info.AceCount` within `dacl`; `GetAce` initializes `ace_slot` on non-zero return.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    if unsafe { GetAce(dacl, idx, ace_slot.as_mut_ptr()) } == 0 {
-        return Err(ManagedPolicyError::UntrustedLocation(
-            "failed to inspect DACL ACE".into(),
-        ));
-    }
+    let got_ace = unsafe { GetAce(dacl, idx, ace_slot.as_mut_ptr()) } != 0;
+    require_trusted(got_ace, "failed to inspect DACL ACE")?;
     // SAFETY: `GetAce` succeeded and initialized `ace_slot`.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let Some(ace_nn) = std::ptr::NonNull::new(unsafe { ace_slot.assume_init() }) else {
-        return Err(ManagedPolicyError::UntrustedLocation(
-            "failed to inspect DACL ACE".into(),
-        ));
-    };
-    // SAFETY: `ace_nn` points to a valid `ACE_HEADER` inside `dacl`.
+    let ace_ptr = unsafe { ace_slot.assume_init() };
+    require_trusted(!ace_ptr.is_null(), "failed to inspect DACL ACE")?;
+    check_ace_ptr(ace_ptr)
+}
+
+pub(super) fn check_ace_ptr(ace_ptr: *mut core::ffi::c_void) -> Result<(), ManagedPolicyError> {
+    // SAFETY: `ace_ptr` points to a valid `ACE_HEADER`.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let header = unsafe { std::ptr::read_unaligned(ace_nn.as_ptr().cast::<ACE_HEADER>()) };
-    if header.AceType as u32 == ACCESS_ALLOWED_ACE_TYPE
-        && usize::from(header.AceSize) >= size_of::<ACCESS_ALLOWED_ACE>()
+    let header = unsafe { std::ptr::read_unaligned(ace_ptr.cast::<ACE_HEADER>()) };
+    if header.AceType as u32 != ACCESS_ALLOWED_ACE_TYPE
+        || usize::from(header.AceSize) < size_of::<ACCESS_ALLOWED_ACE>()
     {
-        // SAFETY: `ACCESS_ALLOWED_ACE_TYPE` and `AceSize` guarantee `ACCESS_ALLOWED_ACE` layout.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let allow =
-            unsafe { std::ptr::read_unaligned(ace_nn.as_ptr().cast::<ACCESS_ALLOWED_ACE>()) };
-        if (allow.Mask & WRITE_ACCESS_MASK) != 0 {
-            // SAFETY: `SidStart` lies within `ACCESS_ALLOWED_ACE` inside `dacl`.
-            // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-            let trustee = unsafe {
-                ace_nn
-                    .as_ptr()
-                    .cast::<u8>()
-                    .add(std::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart))
-                    .cast::<core::ffi::c_void>()
-            };
-            let sid = sid_to_string(trustee).unwrap_or_default();
-            if !TRUSTED_SIDS.contains(&sid.as_str()) {
-                return Err(ManagedPolicyError::UntrustedLocation(format!(
-                    "policy file DACL grants write access to untrusted SID {sid}"
-                )));
-            }
-        }
+        return Ok(());
     }
-    Ok(())
+    // SAFETY: `ACCESS_ALLOWED_ACE_TYPE` and `AceSize` guarantee `ACCESS_ALLOWED_ACE` layout.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let allow = unsafe { std::ptr::read_unaligned(ace_ptr.cast::<ACCESS_ALLOWED_ACE>()) };
+    // SAFETY: `SidStart` lies within `ACCESS_ALLOWED_ACE` inside `dacl`.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let trustee = unsafe {
+        ace_ptr
+            .cast::<u8>()
+            .add(std::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart))
+            .cast::<core::ffi::c_void>()
+    };
+    let sid = sid_to_string(trustee).unwrap_or_default();
+    check_write_ace_trust(allow.Mask, &sid)
 }
