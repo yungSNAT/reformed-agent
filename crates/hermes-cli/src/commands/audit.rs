@@ -125,3 +125,20 @@ fn format_report(
         report.message
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verify_rejects_non_utf8_expected_checkpoint_with_read_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = dir.path().join("ledger.ndjson");
+        std::fs::write(&ledger, "").unwrap();
+        let bad_cp = dir.path().join("checkpoint.bin");
+        std::fs::write(&bad_cp, [0xff, 0xfe, 0xfd]).unwrap();
+        let (code, out) = run_verify_ledger(&ledger, Some(&bad_cp), true);
+        assert_eq!(code, 2);
+        assert!(out.contains("checkpoint_read_error"), "unexpected: {out}");
+    }
+}

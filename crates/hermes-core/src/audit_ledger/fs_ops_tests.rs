@@ -17,6 +17,15 @@ fn effective_parent_and_durable_dir_creation_handle_relative_paths() {
     assert!(nested.is_dir());
     // Retry on fully existing nested directory must also sync ancestors cleanly.
     create_dir_all_durable(&nested).unwrap();
+    // Empty path normalizes to `.` for both sync_dir and create_dir_all_durable.
+    sync_dir(Path::new("")).unwrap();
+    create_dir_all_durable(Path::new("")).unwrap();
+    // Parent being a regular file surfaces a real creation error.
+    let blocker = dir.path().join("blocker");
+    fs::write(&blocker, b"file").unwrap();
+    assert!(create_dir_all_durable(&blocker.join("child")).is_err());
+    // Single-component relative path exercises the root-parent break in create_dir_all_durable.
+    assert!(create_dir_all_durable(Path::new(".")).is_ok());
 
     // Relative paths include `.` in the ancestor sync chain, and sync errors propagate.
     let mut synced = Vec::new();
@@ -87,4 +96,48 @@ fn unix_error_mapping_and_rename_cleanup_cover_fail_closed_paths() {
         .filter(|e| e.file_name().to_string_lossy().starts_with(".tmp-"))
         .collect();
     assert!(leftovers.is_empty(), "temp file must be unlinked on error");
+
+    // Cover open_root_dir empty/symlink/missing, is_symlink_at missing, ensure_dir_at error,
+    // and write_artifact_anchored openat error on read-only sha256 dir.
+    assert!(open_root_dir(Path::new("")).is_ok());
+    assert!(open_root_dir(&dir.path().join("does-not-exist")).is_err());
+    let link_root = dir.path().join("link-root");
+    std::os::unix::fs::symlink(dir.path(), &link_root).unwrap();
+    assert_eq!(
+        open_root_dir(&link_root).unwrap_err().raw_os_error(),
+        Some(libc::ELOOP)
+    );
+    let root_fd = open_root_dir(dir.path()).unwrap();
+    let missing_c = c_name("no-such-entry").unwrap();
+    assert!(!is_symlink_at(root_fd.as_fd(), &missing_c));
+    assert!(ensure_dir_at(root_fd.as_fd(), "a/b").is_err());
+
+    let ro_root = dir.path().join("ro-root");
+    let ro_sha = ro_root.join("artifacts").join("sha256");
+    fs::create_dir_all(&ro_sha).unwrap();
+    let mut perms = fs::metadata(&ro_sha).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o500);
+    fs::set_permissions(&ro_sha, perms).unwrap();
+    let ro_res = write_artifact_anchored(&ro_root, &digest, b"payload");
+    let mut restore = fs::metadata(&ro_sha).unwrap().permissions();
+    std::os::unix::fs::PermissionsExt::set_mode(&mut restore, 0o700);
+    fs::set_permissions(&ro_sha, restore).unwrap();
+    assert!(ro_res.is_err());
+}
+
+#[cfg(not(unix))]
+#[test]
+fn non_unix_artifact_missing_and_rename_cleanup_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let digest = "b".repeat(64);
+    let sha_dir = dir.path().join("artifacts").join("sha256");
+    fs::create_dir_all(&sha_dir).unwrap();
+    // Missing artifact surfaces artifact_missing.
+    assert_eq!(
+        open_artifact_readonly(dir.path(), &digest).unwrap_err().0,
+        "artifact_missing"
+    );
+    // Target being a directory forces rename failure and temp-file cleanup.
+    fs::create_dir_all(sha_dir.join(&digest)).unwrap();
+    assert!(write_artifact_anchored(dir.path(), &digest, b"payload").is_err());
 }
