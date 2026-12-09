@@ -47,6 +47,8 @@ pub struct HandoffMessage {
     pub untrusted_historical_data: bool,
 }
 
+const TRUNCATED_SUFFIX: &str = "...[truncated]";
+
 fn sanitize_bounded(raw: &str, max_bytes: usize) -> String {
     let cleaned: String = raw
         .chars()
@@ -62,11 +64,12 @@ fn sanitize_bounded(raw: &str, max_bytes: usize) -> String {
     if trimmed.len() <= max_bytes {
         return trimmed.to_owned();
     }
-    let mut end = max_bytes;
+    let keep = max_bytes.saturating_sub(TRUNCATED_SUFFIX.len());
+    let mut end = keep;
     while end > 0 && !trimmed.is_char_boundary(end) {
         end -= 1;
     }
-    format!("{}...[truncated]", &trimmed[..end])
+    format!("{}{TRUNCATED_SUFFIX}", &trimmed[..end])
 }
 
 /// Renders a single [`HistoryEntry`] into a provider-neutral [`HandoffMessage`].

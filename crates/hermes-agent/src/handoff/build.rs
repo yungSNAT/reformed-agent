@@ -31,6 +31,10 @@ pub enum HandoffError {
         objective_tokens: u64,
         history_budget: u64,
     },
+    #[error(
+        "mandatory original objective plus required session retrieval pointer ({required} tokens) exceed remaining history budget ({available} tokens)"
+    )]
+    HistoryBudgetInsufficientForPointer { required: u64, available: u64 },
 }
 
 /// Session-scoped retrieval pointer emitted when older history units are omitted.
@@ -110,44 +114,68 @@ pub fn build_handoff(req: &HandoffRequest) -> Result<HandoffPlan, HandoffError> 
         });
     }
 
-    let mut used = objective_tokens;
-    let mut selected_rev: Vec<HandoffMessage> = Vec::new();
-    let mut omitted = 0usize;
+    let rendered_entries: Vec<(HandoffMessage, u64)> = req
+        .history
+        .iter()
+        .map(|entry| {
+            let msg = render_history_entry(entry);
+            let cost = estimate_text_tokens(&msg.content);
+            (msg, cost)
+        })
+        .collect();
 
-    // Reserve conservative pointer overhead if history might be omitted.
+    let all_history_cost = rendered_entries
+        .iter()
+        .try_fold(0u64, |acc, (_, cost)| acc.checked_add(*cost));
+    if let Some(total) = all_history_cost
+        .and_then(|h| objective_tokens.checked_add(h))
+        .filter(|&t| t <= history_budget)
+    {
+        return Ok(HandoffPlan {
+            session_id: session_id.to_owned(),
+            original_objective: req.original_objective.clone(),
+            history_budget_tokens: history_budget,
+            used_history_tokens: total,
+            selected_messages: rendered_entries.into_iter().map(|(m, _)| m).collect(),
+            omitted_entry_count: 0,
+            retrieval_pointer: None,
+            new_user_prompt: req.new_user_prompt.clone(),
+        });
+    }
+
+    // At least one history entry must be omitted, so the session retrieval pointer is mandatory.
     let pointer_note = format!(
         "Older turns omitted from session {session_id}; query session history with current permissions."
     );
     let pointer_tokens = estimate_text_tokens(&pointer_note);
+    let min_with_pointer = objective_tokens
+        .checked_add(pointer_tokens)
+        .ok_or(HandoffError::BudgetOverflow)?;
+    if min_with_pointer > history_budget {
+        return Err(HandoffError::HistoryBudgetInsufficientForPointer {
+            required: min_with_pointer,
+            available: history_budget,
+        });
+    }
 
-    for (idx, entry) in req.history.iter().enumerate().rev() {
-        let rendered = render_history_entry(entry);
-        let cost = estimate_text_tokens(&rendered.content);
-        let needs_pointer = idx > 0 && omitted == 0;
-        let reserve = if needs_pointer { pointer_tokens } else { 0 };
-        let next_used = used.saturating_add(cost);
-        if next_used.saturating_add(reserve) <= history_budget {
-            used = next_used;
-            selected_rev.push(rendered);
-        } else {
-            // Stop at the first unit that cannot fit so chronological continuity
-            // of the recent tail is preserved without cherry-picking gaps.
-            omitted += idx + 1;
+    let total_entries = rendered_entries.len();
+    let mut used = min_with_pointer;
+    let mut selected_rev: Vec<HandoffMessage> = Vec::new();
+    for (msg, cost) in rendered_entries.into_iter().rev() {
+        let Some(next_used) = used.checked_add(cost).filter(|&n| n <= history_budget) else {
             break;
-        }
+        };
+        used = next_used;
+        selected_rev.push(msg);
     }
 
     selected_rev.reverse();
-    let retrieval_pointer = if omitted > 0 {
-        used = used.saturating_add(pointer_tokens);
-        Some(SessionRetrievalPointer {
-            session_id: session_id.to_owned(),
-            omitted_count: omitted,
-            note: pointer_note,
-        })
-    } else {
-        None
-    };
+    let omitted = total_entries - selected_rev.len();
+    let retrieval_pointer = Some(SessionRetrievalPointer {
+        session_id: session_id.to_owned(),
+        omitted_count: omitted,
+        note: pointer_note,
+    });
 
     Ok(HandoffPlan {
         session_id: session_id.to_owned(),

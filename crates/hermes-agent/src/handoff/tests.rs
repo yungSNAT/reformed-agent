@@ -150,7 +150,7 @@ fn build_handoff_preserves_order_marks_incomplete_sanitizes_tools_and_emits_poin
     assert_eq!(ptr.session_id, "sess-abc");
     assert_eq!(ptr.omitted_count, 2);
 
-    // Direct tool-outcome rendering sanitizes control chars and truncates on char boundary.
+    // Direct tool-outcome rendering sanitizes control chars and stays strictly <= MAX_TOOL_SUMMARY_BYTES.
     let rendered_tool = render_history_entry(&req.history[1]);
     assert_eq!(rendered_tool.role, HandoffRole::Assistant);
     assert!(rendered_tool.untrusted_historical_data);
@@ -159,6 +159,12 @@ fn build_handoff_preserves_order_marks_incomplete_sanitizes_tools_and_emits_poin
         .contains("status=error replay=forbidden"));
     assert!(rendered_tool.content.contains("...[truncated]"));
     assert!(!rendered_tool.content.contains('\x00'));
+    let summary_body = rendered_tool
+        .content
+        .split_once('\n')
+        .expect("header + summary")
+        .1;
+    assert!(summary_body.len() <= MAX_TOOL_SUMMARY_BYTES);
 
     let ok_tool = render_history_entry(&HistoryEntry::ToolOutcome {
         tool_name: "read_file".to_owned(),
@@ -233,8 +239,54 @@ fn build_handoff_fails_explicitly_on_invalid_or_oversized_mandatory_inputs() {
         build_handoff(&HandoffRequest {
             original_objective: "x".repeat(2_000),
             budget: base_budget(3_000, 16_000),
-            ..valid_req
+            ..valid_req.clone()
         }),
         Err(HandoffError::ObjectiveExceedsHistoryBudget { .. })
     ));
+
+    // Reproducer from ra-t3c-12-r1: objective fits alone, history cannot fit,
+    // and objective + required retrieval pointer exceeds history_budget -> must error!
+    let prompt = "Next step";
+    let prompt_tokens = estimate_text_tokens(prompt);
+    let obj_tokens = estimate_text_tokens("a");
+    let tight_window = 1_000 + prompt_tokens + 1_000 + 500 + obj_tokens;
+    assert!(matches!(
+        build_handoff(&HandoffRequest {
+            session_id: "s".to_owned(),
+            original_objective: "a".to_owned(),
+            new_user_prompt: prompt.to_owned(),
+            history: vec![HistoryEntry::UserMessage {
+                text: "too large for 17-token budget".to_owned(),
+            }],
+            budget: base_budget(tight_window, 16_000),
+            ..valid_req.clone()
+        }),
+        Err(HandoffError::HistoryBudgetInsufficientForPointer { .. })
+    ));
+
+    // Exact-fit history without omission must succeed without reserving pointer overhead.
+    let h1 = HistoryEntry::UserMessage {
+        text: "first".to_owned(),
+    };
+    let h2 = HistoryEntry::AssistantResponse {
+        text: "second".to_owned(),
+        incomplete: false,
+    };
+    let exact_needed = estimate_text_tokens("goal")
+        + estimate_text_tokens("first")
+        + estimate_text_tokens("second");
+    let exact_window = 1_000 + prompt_tokens + 1_000 + 500 + exact_needed;
+    let exact_plan = build_handoff(&HandoffRequest {
+        session_id: "sess-exact".to_owned(),
+        original_objective: "goal".to_owned(),
+        new_user_prompt: prompt.to_owned(),
+        history: vec![h1, h2],
+        budget: base_budget(exact_window, 16_000),
+        ..valid_req
+    })
+    .expect("exact fit without pointer");
+    assert_eq!(exact_plan.omitted_entry_count, 0);
+    assert!(exact_plan.retrieval_pointer.is_none());
+    assert_eq!(exact_plan.selected_messages.len(), 2);
+    assert_eq!(exact_plan.used_history_tokens, exact_needed);
 }
