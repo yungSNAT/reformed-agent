@@ -166,3 +166,60 @@ fn covers_remaining_edge_cases() {
         "Compiling a\nCompiling b\n"
     );
 }
+
+#[test]
+fn alcuin_r1_regressions_cr_bs_overlong_priority_stack_frames_ts_ranges_and_shell_escapes() {
+    // 1. Overwritten error survives subsequent warning AND backspace-only erasure.
+    let cr_err_warn = collapse_cr_bs("fatal error: disk full\rwarning: retrying");
+    assert!(cr_err_warn.contains("fatal error: disk full"));
+    assert!(cr_err_warn.contains("warning: retrying"));
+    let cr_warn_ok = collapse_cr_bs("warning: slow\rok done");
+    assert!(cr_warn_ok.contains("warning: slow"));
+    let bs_erased = collapse_cr_bs(&format!("fatal error{}", "\x08".repeat(11)));
+    assert!(bs_erased.contains("fatal error"));
+
+    // 2 & 3. Overlong non-JSON line preserves error past 1 MiB AND never_worse never restores >1 MiB line.
+    let over_with_err = format!("{} fatal error at end", "x".repeat(MAX_LINE_BYTES + 10));
+    let over_out = normalize_terminal_stream(&over_with_err, 0, false);
+    assert!(over_out.contains("fatal error at end"));
+    assert!(over_out.contains("[truncated overlong line:"));
+    let just_over = "y".repeat(MAX_LINE_BYTES + 1);
+    let just_out = normalize_terminal_stream(&just_over, 0, false);
+    assert!(just_out.contains("[truncated overlong line:"));
+
+    // 4. Middle retention prioritizes errors over warnings and keeps original order.
+    let mut mixed: Vec<String> = (1..=100).map(|i| format!("ok {i}")).collect();
+    for (k, slot) in mixed.iter_mut().enumerate().take(34).skip(22) {
+        *slot = format!("warning {k}");
+    }
+    mixed[36] = "  at src/late.rs:9".to_string();
+    mixed[38] = "fatal error: root cause".to_string();
+    let mixed_out = normalize_terminal_stream(&(mixed.join("\n") + "\n"), 1, false);
+    assert!(mixed_out.contains("fatal error: root cause"));
+
+    // 5. Timestamped stack frames are NOT collapsed as exact repeats.
+    let ts_frames =
+        "12:00:01 at src/main.rs:42\n12:00:02 at src/main.rs:42\n12:00:03 at src/main.rs:42\n";
+    assert_eq!(normalize_terminal_stream(ts_frames, 0, false), ts_frames);
+
+    // 6. Impossible calendar/clock timestamps are rejected.
+    assert_eq!(
+        strip_leading_timestamp("2026-99-99T12:00:00Z x"),
+        "2026-99-99T12:00:00Z x"
+    );
+    assert_eq!(strip_leading_timestamp("99:99:99 x"), "99:99:99 x");
+    assert_eq!(
+        strip_leading_timestamp("2026-12-00 12:00:00 x"),
+        "2026-12-00 12:00:00 x"
+    );
+    assert_eq!(
+        strip_leading_timestamp("2026-ab-01 12:00:00 x"),
+        "2026-ab-01 12:00:00 x"
+    );
+
+    // 7. Standalone &, escaped delimiters, and unclosed quotes are conservative.
+    assert!(!is_already_compressed_command("rtk ls & cargo test"));
+    assert!(!is_already_compressed_command("echo \\| rtk"));
+    assert!(!is_already_compressed_command("rtk \"unclosed"));
+    assert!(!is_already_compressed_command("echo \\; rtk"));
+}
