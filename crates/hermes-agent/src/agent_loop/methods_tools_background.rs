@@ -899,7 +899,10 @@ impl AgentLoop {
                 // async recursion between parent / child `execute_tool_calls`.
                 let output =
                     tracing::Instrument::instrument(orch.execute(req), orch_span.clone()).await;
-                otel_genai::record_tool_outcome(&orch_span, false);
+                otel_genai::record_tool_outcome(
+                    &orch_span,
+                    otel_genai::is_orchestrated_delegation_error(&output),
+                );
                 orchestrated.push(ToolResult::ok(&tc.id, output));
             }
         }

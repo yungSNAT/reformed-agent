@@ -430,7 +430,8 @@ impl AgentLoop {
             self.inject_hook_context(&pre_results, &mut ctx);
 
             // --- Streaming first attempt + same D-step semantic recovery as `run()` (retries use non-stream) ---
-            let llm_span = otel_genai::start_llm_span(total_turns, active_model, session_id, true);
+            let mut llm_span =
+                otel_genai::start_llm_span(total_turns, active_model, session_id, true);
             let api_start = Instant::now();
             let mut inner_empty = 0u32;
             let mut inner_thinking = 0u32;
@@ -471,12 +472,7 @@ impl AgentLoop {
                         }
                         Ok(StreamCollectOutcome::Interrupted(partial)) => {
                             if let Some(ref u) = partial.usage {
-                                let merged = merge_usage(turn_usage_acc, u);
-                                otel_genai::record_llm_usage(
-                                    &llm_span,
-                                    partial.model.as_str(),
-                                    &merged,
-                                );
+                                llm_span.observe_usage(partial.model.as_str(), u);
                                 accumulated_usage = Some(merge_usage(accumulated_usage.clone(), u));
                                 if let Some(cost) =
                                     estimate_usage_cost_usd(u, partial.model.as_str(), &self.config)
@@ -548,9 +544,8 @@ impl AgentLoop {
                 let cost = r.usage.as_ref().and_then(|u| estimate_usage_cost_usd(u, r.model.as_str(), &self.config)).unwrap_or(0.0);
                 session_cost_usd += cost;
                 if let Some(ref u) = r.usage {
-                    let merged = merge_usage(turn_usage_acc, u);
-                    otel_genai::record_llm_usage(&llm_span, r.model.as_str(), &merged);
-                    turn_usage_acc = Some(merged);
+                    llm_span.observe_usage(r.model.as_str(), u);
+                    turn_usage_acc = Some(merge_usage(turn_usage_acc, u));
                 }
                 // A reply that reaches the cost cap is the last request: no retry follows it.
                 let spent_usd = spent_before_run_usd + session_cost_usd;
@@ -628,15 +623,13 @@ impl AgentLoop {
                 .as_ref()
                 .map(|v| v.len())
                 .unwrap_or(0);
-            otel_genai::record_llm_response(
-                &llm_span,
+            llm_span.record_response(
                 response.model.as_str(),
                 _api_elapsed_ms,
                 response.finish_reason.as_deref(),
                 response_tool_call_count,
-                turn_usage_acc.as_ref(),
             );
-            llm_span.in_scope(|| {
+            llm_span.span().in_scope(|| {
                 tracing::info!(
                     target: "hermes.langfuse",
                     turn = total_turns,
