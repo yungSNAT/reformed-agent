@@ -233,12 +233,14 @@ fn loader_handles_absent_oversized_non_utf8_errors_and_system_fs() {
     let _ = load_managed_policy();
 
     let tmp = tempfile::tempdir().expect("tempdir");
-    let absent_path = tmp.path().join("absent_policy.json");
     #[cfg(windows)]
-    assert_eq!(
-        SystemPolicyFs.verify_and_read(&absent_path, MAX_POLICY_BYTES),
-        Ok(None)
-    );
+    {
+        let absent_path = tmp.path().join("absent_policy.json");
+        assert_eq!(
+            SystemPolicyFs.verify_and_read(&absent_path, MAX_POLICY_BYTES),
+            Ok(None)
+        );
+    }
     #[cfg(unix)]
     {
         // Non-existent path under trusted /etc returns Ok(None).
