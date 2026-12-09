@@ -213,11 +213,8 @@ pub fn capture_checkpoint(
 
     let mut candidate_set: BTreeSet<String> = BTreeSet::new();
     for p in collect_tracked_dirty_paths(&info, hooks_dir.path(), deadline)? {
-        candidate_set.insert(validate_rel_path_excluding(
-            &info.top,
-            Path::new(&p),
-            &excluded,
-        )?);
+        let safe = validate_rel_path_excluding(&info.top, Path::new(&p), &excluded)?;
+        candidate_set.insert(safe);
     }
     for rel in explicit_paths {
         candidate_set.insert(validate_rel_path_excluding(&info.top, rel, &excluded)?);
@@ -314,14 +311,8 @@ pub fn capture_checkpoint(
     ur.args(["update-ref", "--no-deref", &ref_name, &commit_oid]);
     run_git_checked(ur, None, deadline, MAX_META_STDOUT_BYTES)?;
 
-    prune_session_refs(
-        &info.top,
-        hooks_dir.path(),
-        session,
-        &ref_name,
-        limits,
-        deadline,
-    )?;
+    let hd = hooks_dir.path();
+    prune_session_refs(&info.top, hd, session, &ref_name, limits, deadline)?;
 
     Ok(CheckpointRecord {
         repo_common_dir: info.common_dir,

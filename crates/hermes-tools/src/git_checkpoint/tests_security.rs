@@ -16,11 +16,7 @@ fn git_cmd(dir: &std::path::Path, args: &[&str]) -> String {
         .args(args)
         .output()
         .expect("git");
-    assert!(
-        out.status.success(),
-        "git {args:?} failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert!(out.status.success());
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 

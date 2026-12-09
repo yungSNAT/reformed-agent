@@ -34,6 +34,7 @@ pub(super) fn open_regular_nofollow(
     path: &Path,
     rel: &str,
 ) -> Result<Option<File>, CheckpointError> {
+    #[cfg(windows)]
     match std::fs::symlink_metadata(path) {
         Ok(sym) => {
             if !sym.file_type().is_file() {
@@ -90,20 +91,11 @@ pub(super) fn ensure_parent_dirs_nofollow(
     validate_rel_path_excluding(worktree_root, Path::new(rel), excluded_dirs)?;
     let mut cursor = worktree_root.to_path_buf();
     let segments: Vec<&str> = rel.split('/').collect();
-    if segments.len() <= 1 {
-        return Ok(cursor);
-    }
-    for seg in &segments[..segments.len() - 1] {
+    for seg in &segments[..segments.len().saturating_sub(1)] {
         cursor.push(seg);
-        match std::fs::symlink_metadata(&cursor) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
-                    return Err(CheckpointError::SymlinkOrSpecialFile(rel.to_owned()));
-                }
-            }
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                std::fs::create_dir(&cursor)?;
-            }
+        match std::fs::create_dir(&cursor) {
+            Ok(()) => {}
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
             Err(e) => return Err(CheckpointError::Io(e)),
         }
     }

@@ -378,12 +378,8 @@ pub(crate) fn run_git_bounded(
         }
         std::thread::sleep(Duration::from_millis(5));
     };
-    let stdout = recv_pipe_bounded(&out_rx, deadline).inspect_err(|_| {
-        let _ = child.kill();
-    })?;
-    let stderr = recv_pipe_bounded(&err_rx, deadline).inspect_err(|_| {
-        let _ = child.kill();
-    })?;
+    let stdout = recv_pipe_bounded(&out_rx, deadline)?;
+    let stderr = recv_pipe_bounded(&err_rx, deadline)?;
     if let Some(h) = stdin_handle {
         let _ = h.join();
     }
