@@ -25,6 +25,43 @@ pub struct FileDecisionLedger {
     ledger_id: String,
 }
 
+/// Allocates the next contiguous sequence number within the RFC 8785 / IEEE-754 safe integer cap.
+pub fn allocate_next_seq(last_seq: u64) -> Result<u64, String> {
+    if last_seq >= MAX_INTEROP_SEQ {
+        return Err("ledger sequence limit reached".into());
+    }
+    Ok(last_seq + 1)
+}
+
+fn write_artifact_io(tmp: &Path, target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    {
+        let mut f = File::create(tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+    }
+    fs::rename(tmp, target)
+}
+
+fn append_line_io(ledger_path: &Path, line: &[u8]) -> std::io::Result<()> {
+    let mut file = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(ledger_path)?;
+    file.write_all(line)?;
+    file.sync_all()
+}
+
+fn lock_file_io(lock_path: &Path) -> std::io::Result<File> {
+    let lock_file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(lock_path)?;
+    lock_file.lock()?;
+    Ok(lock_file)
+}
+
 impl FileDecisionLedger {
     /// Opens or prepares a decision ledger at `ledger_path` with a stable opaque `ledger_id`.
     /// Validates parent directory and fails closed if an existing ledger is corrupt.
@@ -33,7 +70,7 @@ impl FileDecisionLedger {
         validate_audit_token(&ledger_id).map_err(|e| format!("invalid ledger_id: {e}"))?;
         let parent = ledger_path
             .parent()
-            .ok_or_else(|| "ledger path must have a parent directory".to_string())?;
+            .ok_or("ledger path must have a parent directory")?;
         fs::create_dir_all(parent).map_err(|e| format!("create ledger directory failed: {e}"))?;
 
         let mut lock_os = ledger_path.as_os_str().to_os_string();
@@ -54,13 +91,16 @@ impl FileDecisionLedger {
                         report.reason_code, report.message
                     ));
                 }
-                if let Some(existing_id) = report.ledger_id {
-                    if existing_id != s.ledger_id {
-                        return Err(format!(
-                            "ledger_id mismatch on disk ('{existing_id}' != '{}')",
-                            s.ledger_id
-                        ));
-                    }
+                if report
+                    .ledger_id
+                    .as_deref()
+                    .is_some_and(|existing_id| existing_id != s.ledger_id)
+                {
+                    return Err(format!(
+                        "ledger_id mismatch on disk ('{}' != '{}')",
+                        report.ledger_id.unwrap_or_default(),
+                        s.ledger_id
+                    ));
                 }
             }
             Ok(())
@@ -84,26 +124,14 @@ impl FileDecisionLedger {
         let parent = self
             .ledger_path
             .parent()
-            .ok_or_else(|| "ledger path has no parent".to_string())?;
+            .ok_or("ledger path has no parent")?;
         let sha_dir = parent.join("artifacts").join("sha256");
         fs::create_dir_all(&sha_dir).map_err(|e| format!("create artifacts dir failed: {e}"))?;
         let target = sha_dir.join(&digest);
         if !target.exists() {
             let tmp = sha_dir.join(format!(".tmp-{}-{}", digest, uuid::Uuid::new_v4()));
-            {
-                let mut f =
-                    File::create(&tmp).map_err(|e| format!("create temp artifact failed: {e}"))?;
-                f.write_all(bytes)
-                    .map_err(|e| format!("write temp artifact failed: {e}"))?;
-                f.sync_all()
-                    .map_err(|e| format!("sync temp artifact failed: {e}"))?;
-            }
-            if let Err(e) = fs::rename(&tmp, &target) {
-                let _ = fs::remove_file(&tmp);
-                if !target.exists() {
-                    return Err(format!("commit artifact failed: {e}"));
-                }
-            }
+            write_artifact_io(&tmp, &target, bytes)
+                .map_err(|e| format!("commit artifact failed: {e}"))?;
         }
         Ok(ArtifactRef {
             kind: kind.to_string(),
@@ -121,10 +149,7 @@ impl FileDecisionLedger {
     ) -> Result<LedgerRecord, String> {
         self.with_exclusive_lock(|s| {
             let (last_seq, prev_hash) = s.read_verified_tail()?;
-            if last_seq >= MAX_INTEROP_SEQ {
-                return Err("ledger sequence limit reached".into());
-            }
-            let next_seq = last_seq + 1;
+            let next_seq = allocate_next_seq(last_seq)?;
             let mut record = LedgerRecord {
                 schema_version: LEDGER_SCHEMA_VERSION,
                 ledger_id: s.ledger_id.clone(),
@@ -149,16 +174,8 @@ impl FileDecisionLedger {
             validate_record_fields(&record)?;
             let mut line = canonical_record_line(&record)?;
             line.push('\n');
-
-            let mut file = OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&s.ledger_path)
-                .map_err(|e| format!("open ledger for append failed: {e}"))?;
-            file.write_all(line.as_bytes())
+            append_line_io(&s.ledger_path, line.as_bytes())
                 .map_err(|e| format!("append ledger record failed: {e}"))?;
-            file.sync_all()
-                .map_err(|e| format!("fsync ledger record failed: {e}"))?;
             Ok(record)
         })
     }
@@ -190,13 +207,16 @@ impl FileDecisionLedger {
                 report.reason_code, report.message
             ));
         }
-        if let Some(existing_id) = report.ledger_id {
-            if existing_id != self.ledger_id {
-                return Err(format!(
-                    "ledger_id mismatch ('{existing_id}' != '{}')",
-                    self.ledger_id
-                ));
-            }
+        if report
+            .ledger_id
+            .as_deref()
+            .is_some_and(|existing_id| existing_id != self.ledger_id)
+        {
+            return Err(format!(
+                "ledger_id mismatch ('{}' != '{}')",
+                report.ledger_id.unwrap_or_default(),
+                self.ledger_id
+            ));
         }
         Ok((
             report.last_seq,
@@ -210,15 +230,7 @@ impl FileDecisionLedger {
     where
         F: FnOnce(&Self) -> Result<T, String>,
     {
-        let lock_file = OpenOptions::new()
-            .create(true)
-            .read(true)
-            .write(true)
-            .truncate(false)
-            .open(&self.lock_path)
-            .map_err(|e| format!("open ledger lock file failed: {e}"))?;
-        lock_file
-            .lock()
+        let lock_file = lock_file_io(&self.lock_path)
             .map_err(|e| format!("acquire exclusive ledger lock failed: {e}"))?;
         let res = f(self);
         let _ = lock_file.unlock();

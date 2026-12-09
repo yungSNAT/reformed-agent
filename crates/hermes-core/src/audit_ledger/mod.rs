@@ -4,6 +4,7 @@
 //! Uses a strict RFC 8785 canonical NDJSON wire format (schema version 1) over
 //! allowlisted typed fields produced by `V1-1B` execution authority.
 
+mod json_scan;
 pub mod store;
 pub mod verify;
 
@@ -201,7 +202,7 @@ pub fn compute_entry_hash(record: &LedgerRecord) -> Result<String, String> {
     let mut val = serde_json::to_value(record).map_err(|e| format!("serialize record: {e}"))?;
     let obj = val
         .as_object_mut()
-        .ok_or_else(|| "record must serialize to a JSON object".to_string())?;
+        .ok_or("record must serialize to a JSON object")?;
     obj.remove("entry_hash");
     let canonical = to_canonical_json(&val)?;
     Ok(sha256_hex(canonical.as_bytes()))

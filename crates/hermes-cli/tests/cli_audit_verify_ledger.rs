@@ -105,4 +105,27 @@ fn cli_audit_verify_ledger_offline_json_anchored_and_tamper_exit_codes() {
         .output()
         .expect("run missing checkpoint");
     assert!(!missing_cp.status.success());
+
+    // 5. Direct in-process coverage of human-readable and checkpoint error formatting.
+    let dir2 = tempfile::tempdir().unwrap();
+    let (lp2, cp2) = build_sample_ledger(dir2.path());
+    let (code_u, out_u) = hermes_cli::commands::run_verify_ledger(&lp2, None, false);
+    assert_eq!(code_u, 0);
+    assert!(out_u.contains("PASS") && out_u.contains("unanchored"));
+
+    let (code_a, out_a) = hermes_cli::commands::run_verify_ledger(&lp2, Some(&cp2), false);
+    assert_eq!(code_a, 0);
+    assert!(out_a.contains("PASS (anchored)"));
+
+    let (code_miss, out_miss) =
+        hermes_cli::commands::run_verify_ledger(&lp2, Some(&dir2.path().join("nope.json")), true);
+    assert_eq!(code_miss, 2);
+    assert!(out_miss.contains("checkpoint_read_error"));
+
+    let bad_cp = dir2.path().join("bad-cp.json");
+    fs::write(&bad_cp, "not-json").unwrap();
+    let (code_parse, out_parse) =
+        hermes_cli::commands::run_verify_ledger(&lp2, Some(&bad_cp), false);
+    assert_eq!(code_parse, 2);
+    assert!(out_parse.contains("FAIL") && out_parse.contains("checkpoint_parse_error"));
 }

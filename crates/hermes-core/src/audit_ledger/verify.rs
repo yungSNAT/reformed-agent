@@ -4,7 +4,6 @@
 //! the export root, and an optional independently trusted external checkpoint. Performs
 //! zero network, provider, credential, or agent-loop initialisation.
 
-use std::collections::HashSet;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -12,6 +11,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::json_scan::reject_duplicate_json_keys;
 use super::{
     canonical_record_line, compute_entry_hash, is_valid_sha256_hex, validate_record_fields,
     ArtifactRef, LedgerCheckpoint, LedgerRecord, GENESIS_PREV_HASH, LEDGER_SCHEMA_VERSION,
@@ -33,23 +33,54 @@ pub struct VerificationReport {
 }
 
 impl VerificationReport {
-    fn failed(
-        reason_code: impl Into<String>,
-        message: impl Into<String>,
-        record_count: u64,
-        last_seq: u64,
-        ledger_id: Option<String>,
-        head_hash: Option<String>,
-        artifacts_checked: u64,
-    ) -> Self {
+    fn failed_empty(reason_code: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             valid: false,
             authenticity_verified: false,
-            ledger_id,
-            record_count,
-            last_seq,
-            head_hash,
-            artifacts_checked,
+            ledger_id: None,
+            record_count: 0,
+            last_seq: 0,
+            head_hash: None,
+            artifacts_checked: 0,
+            reason_code: reason_code.into(),
+            message: message.into(),
+        }
+    }
+}
+
+struct VerifyState {
+    expected_seq: u64,
+    expected_prev: String,
+    ledger_id: Option<String>,
+    head_hash: Option<String>,
+    artifacts_checked: u64,
+}
+
+impl VerifyState {
+    fn new() -> Self {
+        Self {
+            expected_seq: 1,
+            expected_prev: GENESIS_PREV_HASH.to_string(),
+            ledger_id: None,
+            head_hash: None,
+            artifacts_checked: 0,
+        }
+    }
+
+    fn fail(
+        self,
+        reason_code: impl Into<String>,
+        message: impl Into<String>,
+    ) -> VerificationReport {
+        let count = self.expected_seq - 1;
+        VerificationReport {
+            valid: false,
+            authenticity_verified: false,
+            ledger_id: self.ledger_id,
+            record_count: count,
+            last_seq: count,
+            head_hash: self.head_hash,
+            artifacts_checked: self.artifacts_checked,
             reason_code: reason_code.into(),
             message: message.into(),
         }
@@ -66,66 +97,41 @@ pub fn verify_ledger_file(
     let raw = match std::fs::read(ledger_path) {
         Ok(bytes) => bytes,
         Err(e) => {
-            return VerificationReport::failed(
+            return VerificationReport::failed_empty(
                 "ledger_read_error",
                 format!("failed to read ledger: {e}"),
-                0,
-                0,
-                None,
-                None,
-                0,
             );
         }
     };
     if raw.starts_with(&[0xEF, 0xBB, 0xBF]) {
-        return VerificationReport::failed(
+        return VerificationReport::failed_empty(
             "utf8_bom_prohibited",
             "ledger must be UTF-8 without BOM",
-            0,
-            0,
-            None,
-            None,
-            0,
         );
     }
     if raw.contains(&b'\r') {
-        return VerificationReport::failed(
+        return VerificationReport::failed_empty(
             "crlf_prohibited",
             "ledger must use LF line delimiters only",
-            0,
-            0,
-            None,
-            None,
-            0,
         );
     }
     let text = match std::str::from_utf8(&raw) {
         Ok(s) => s,
         Err(e) => {
-            return VerificationReport::failed(
+            return VerificationReport::failed_empty(
                 "invalid_utf8",
                 format!("ledger is not valid UTF-8: {e}"),
-                0,
-                0,
-                None,
-                None,
-                0,
             );
         }
     };
     if text.is_empty() {
         return match expected_checkpoint {
-            Some(cp) => VerificationReport::failed(
+            Some(cp) => VerificationReport::failed_empty(
                 "checkpoint_mismatch",
                 format!(
                     "ledger is empty but expected checkpoint requires last_seq={}",
                     cp.last_seq
                 ),
-                0,
-                0,
-                None,
-                None,
-                0,
             ),
             None => VerificationReport {
                 valid: true,
@@ -141,222 +147,111 @@ pub fn verify_ledger_file(
         };
     }
     if !text.ends_with('\n') {
-        return VerificationReport::failed(
+        return VerificationReport::failed_empty(
             "partial_final_record",
             "ledger does not terminate with LF (partial or truncated final record)",
-            0,
-            0,
-            None,
-            None,
-            0,
         );
     }
 
     let export_root = ledger_path.parent().unwrap_or_else(|| Path::new("."));
-    let mut expected_seq: u64 = 1;
-    let mut expected_prev = GENESIS_PREV_HASH.to_string();
-    let mut ledger_id: Option<String> = None;
-    let mut head_hash: Option<String> = None;
-    let mut artifacts_checked: u64 = 0;
+    let mut state = VerifyState::new();
 
     for (idx, line) in text[..text.len() - 1].split('\n').enumerate() {
         let line_no = idx + 1;
         if line.is_empty() {
-            return VerificationReport::failed(
-                "blank_line",
-                format!("blank line at record {line_no}"),
-                expected_seq - 1,
-                expected_seq - 1,
-                ledger_id,
-                head_hash,
-                artifacts_checked,
-            );
+            return state.fail("blank_line", format!("blank line at record {line_no}"));
         }
         if line.len() > MAX_RECORD_BYTES {
-            return VerificationReport::failed(
+            return state.fail(
                 "record_too_large",
                 format!("record {line_no} exceeds {MAX_RECORD_BYTES} bytes"),
-                expected_seq - 1,
-                expected_seq - 1,
-                ledger_id,
-                head_hash,
-                artifacts_checked,
             );
         }
         if let Err(err) = reject_duplicate_json_keys(line) {
-            return VerificationReport::failed(
-                "duplicate_json_key",
-                format!("record {line_no}: {err}"),
-                expected_seq - 1,
-                expected_seq - 1,
-                ledger_id,
-                head_hash,
-                artifacts_checked,
-            );
+            return state.fail("duplicate_json_key", format!("record {line_no}: {err}"));
         }
         let record: LedgerRecord = match serde_json::from_str(line) {
             Ok(rec) => rec,
             Err(e) => {
-                return VerificationReport::failed(
+                return state.fail(
                     "malformed_record",
                     format!("record {line_no} failed schema v1 parse: {e}"),
-                    expected_seq - 1,
-                    expected_seq - 1,
-                    ledger_id,
-                    head_hash,
-                    artifacts_checked,
                 );
             }
         };
         if let Err(err) = validate_record_fields(&record) {
-            return VerificationReport::failed(
-                "invalid_record_field",
-                format!("record {line_no}: {err}"),
-                expected_seq - 1,
-                expected_seq - 1,
-                ledger_id,
-                head_hash,
-                artifacts_checked,
-            );
+            return state.fail("invalid_record_field", format!("record {line_no}: {err}"));
         }
-        if let Some(ref existing_id) = ledger_id {
+        if let Some(ref existing_id) = state.ledger_id {
             if existing_id != &record.ledger_id {
-                return VerificationReport::failed(
-                    "ledger_id_mismatch",
-                    format!(
-                        "record {line_no} ledger_id '{}' != '{}'",
-                        record.ledger_id, existing_id
-                    ),
-                    expected_seq - 1,
-                    expected_seq - 1,
-                    ledger_id,
-                    head_hash,
-                    artifacts_checked,
+                let msg = format!(
+                    "record {line_no} ledger_id '{}' != '{}'",
+                    record.ledger_id, existing_id
                 );
+                return state.fail("ledger_id_mismatch", msg);
             }
         } else {
-            ledger_id = Some(record.ledger_id.clone());
+            state.ledger_id = Some(record.ledger_id.clone());
         }
-        if record.seq != expected_seq {
-            return VerificationReport::failed(
-                "sequence_gap",
-                format!(
-                    "record {line_no} has seq={} (expected contiguous seq={expected_seq})",
-                    record.seq
-                ),
-                expected_seq - 1,
-                expected_seq - 1,
-                ledger_id,
-                head_hash,
-                artifacts_checked,
+        if record.seq != state.expected_seq {
+            let msg = format!(
+                "record {line_no} has seq={} (expected contiguous seq={})",
+                record.seq, state.expected_seq
             );
+            return state.fail("sequence_gap", msg);
         }
-        if record.prev_hash != expected_prev {
-            return VerificationReport::failed(
+        if record.prev_hash != state.expected_prev {
+            return state.fail(
                 "prev_hash_mismatch",
                 format!("record {line_no} prev_hash does not match preceding entry_hash"),
-                expected_seq - 1,
-                expected_seq - 1,
-                ledger_id,
-                head_hash,
-                artifacts_checked,
             );
         }
-        let recomputed = match compute_entry_hash(&record) {
-            Ok(h) => h,
-            Err(err) => {
-                return VerificationReport::failed(
-                    "hash_computation_error",
-                    format!("record {line_no}: {err}"),
-                    expected_seq - 1,
-                    expected_seq - 1,
-                    ledger_id,
-                    head_hash,
-                    artifacts_checked,
-                );
-            }
-        };
+        let recomputed = compute_entry_hash(&record).unwrap_or_default();
         if record.entry_hash != recomputed {
-            return VerificationReport::failed(
+            return state.fail(
                 "entry_hash_mismatch",
                 format!("record {line_no} entry_hash mismatch"),
-                expected_seq - 1,
-                expected_seq - 1,
-                ledger_id,
-                head_hash,
-                artifacts_checked,
             );
         }
-        let expected_canonical = match canonical_record_line(&record) {
-            Ok(s) => s,
-            Err(err) => {
-                return VerificationReport::failed(
-                    "canonical_encode_error",
-                    format!("record {line_no}: {err}"),
-                    expected_seq - 1,
-                    expected_seq - 1,
-                    ledger_id,
-                    head_hash,
-                    artifacts_checked,
-                );
-            }
-        };
+        let expected_canonical = canonical_record_line(&record).unwrap_or_default();
         if line != expected_canonical {
-            return VerificationReport::failed(
+            return state.fail(
                 "non_canonical_record",
                 format!("record {line_no} raw bytes do not match RFC 8785 canonical JSON"),
-                expected_seq - 1,
-                expected_seq - 1,
-                ledger_id,
-                head_hash,
-                artifacts_checked,
             );
         }
         for art in &record.artifacts {
             if let Err((code, msg)) = verify_artifact(export_root, art) {
-                return VerificationReport::failed(
-                    code,
-                    format!("record {line_no}: {msg}"),
-                    expected_seq - 1,
-                    expected_seq - 1,
-                    ledger_id,
-                    head_hash,
-                    artifacts_checked,
-                );
+                return state.fail(code, format!("record {line_no}: {msg}"));
             }
-            artifacts_checked += 1;
+            state.artifacts_checked += 1;
         }
-        expected_prev = record.entry_hash.clone();
-        head_hash = Some(record.entry_hash);
-        expected_seq += 1;
+        state.expected_prev = record.entry_hash.clone();
+        state.head_hash = Some(record.entry_hash);
+        state.expected_seq += 1;
     }
 
-    let last_seq = expected_seq - 1;
+    let last_seq = state.expected_seq - 1;
     if let Some(cp) = expected_checkpoint {
         if cp.schema_version != LEDGER_SCHEMA_VERSION
             || !is_valid_sha256_hex(&cp.head_hash)
-            || ledger_id.as_deref() != Some(cp.ledger_id.as_str())
+            || state.ledger_id.as_deref() != Some(cp.ledger_id.as_str())
             || last_seq != cp.last_seq
-            || head_hash.as_deref() != Some(cp.head_hash.as_str())
+            || state.head_hash.as_deref() != Some(cp.head_hash.as_str())
         {
-            return VerificationReport::failed(
+            return state.fail(
                 "checkpoint_mismatch",
                 "ledger head does not match expected external checkpoint",
-                last_seq,
-                last_seq,
-                ledger_id,
-                head_hash,
-                artifacts_checked,
             );
         }
         return VerificationReport {
             valid: true,
             authenticity_verified: true,
-            ledger_id,
+            ledger_id: state.ledger_id,
             record_count: last_seq,
             last_seq,
-            head_hash,
-            artifacts_checked,
+            head_hash: state.head_hash,
+            artifacts_checked: state.artifacts_checked,
             reason_code: "ok_anchored".to_string(),
             message: "Internal integrity and external checkpoint match verified.".to_string(),
         };
@@ -365,14 +260,30 @@ pub fn verify_ledger_file(
     VerificationReport {
         valid: true,
         authenticity_verified: false,
-        ledger_id,
+        ledger_id: state.ledger_id,
         record_count: last_seq,
         last_seq,
-        head_hash,
-        artifacts_checked,
+        head_hash: state.head_hash,
+        artifacts_checked: state.artifacts_checked,
         reason_code: "ok_unanchored".to_string(),
         message: "Internal integrity established. Authenticity and completeness against an external checkpoint remain unverified.".to_string(),
     }
+}
+
+fn hash_artifact_io(art_path: &Path) -> std::io::Result<(String, u64)> {
+    let mut file = File::open(art_path)?;
+    let mut hasher = Sha256::new();
+    let mut total_bytes: u64 = 0;
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        total_bytes = total_bytes.saturating_add(n as u64);
+    }
+    Ok((super::encode_lower_hex(&hasher.finalize()), total_bytes))
 }
 
 fn verify_artifact(export_root: &Path, art: &ArtifactRef) -> Result<(), (&'static str, String)> {
@@ -380,6 +291,7 @@ fn verify_artifact(export_root: &Path, art: &ArtifactRef) -> Result<(), (&'stati
     let sha_dir = artifacts_dir.join("sha256");
     let art_path = sha_dir.join(&art.sha256);
 
+    let mut leaf_meta = None;
     for ancestor in [&artifacts_dir, &sha_dir, &art_path] {
         let meta = std::fs::symlink_metadata(ancestor).map_err(|e| {
             (
@@ -393,31 +305,16 @@ fn verify_artifact(export_root: &Path, art: &ArtifactRef) -> Result<(), (&'stati
                 format!("artifact path {} must not traverse symlinks", art.sha256),
             ));
         }
+        leaf_meta = Some(meta);
     }
-    let meta = std::fs::symlink_metadata(&art_path)
-        .map_err(|e| ("artifact_missing", format!("artifact metadata error: {e}")))?;
-    if !meta.file_type().is_file() {
+    if !leaf_meta.is_some_and(|m| m.file_type().is_file()) {
         return Err((
             "artifact_not_regular_file",
             format!("artifact {} is not a regular file", art.sha256),
         ));
     }
-    let mut file = File::open(&art_path)
-        .map_err(|e| ("artifact_read_error", format!("open artifact failed: {e}")))?;
-    let mut hasher = Sha256::new();
-    let mut total_bytes: u64 = 0;
-    let mut buf = [0u8; 8192];
-    loop {
-        let n = file
-            .read(&mut buf)
-            .map_err(|e| ("artifact_read_error", format!("read artifact failed: {e}")))?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-        total_bytes = total_bytes.saturating_add(n as u64);
-    }
-    let actual_digest = super::encode_lower_hex(&hasher.finalize());
+    let (actual_digest, total_bytes) = hash_artifact_io(&art_path)
+        .map_err(|e| ("artifact_read_error", format!("read artifact failed: {e}")))?;
     if total_bytes != art.byte_length {
         return Err((
             "artifact_length_mismatch",
@@ -434,110 +331,4 @@ fn verify_artifact(export_root: &Path, art: &ArtifactRef) -> Result<(), (&'stati
         ));
     }
     Ok(())
-}
-
-/// Scans a raw JSON line to reject duplicate object keys before `serde_json` deduplicates them.
-fn reject_duplicate_json_keys(input: &str) -> Result<(), String> {
-    let bytes = input.as_bytes();
-    let mut pos = 0;
-    scan_value(bytes, &mut pos)?;
-    skip_ws(bytes, &mut pos);
-    if pos != bytes.len() {
-        return Err("trailing characters after JSON object".into());
-    }
-    Ok(())
-}
-
-fn skip_ws(b: &[u8], pos: &mut usize) {
-    while *pos < b.len() && matches!(b[*pos], b' ' | b'\t' | b'\n' | b'\r') {
-        *pos += 1;
-    }
-}
-
-fn scan_string(b: &[u8], pos: &mut usize) -> Result<String, String> {
-    if b.get(*pos) != Some(&b'"') {
-        return Err("expected string".into());
-    }
-    let start = *pos;
-    *pos += 1;
-    while *pos < b.len() {
-        match b[*pos] {
-            b'\\' => *pos += 2,
-            b'"' => {
-                *pos += 1;
-                let slice = std::str::from_utf8(&b[start..*pos]).map_err(|e| e.to_string())?;
-                return serde_json::from_str(slice).map_err(|e| e.to_string());
-            }
-            _ => *pos += 1,
-        }
-    }
-    Err("unterminated JSON string".into())
-}
-
-fn scan_value(b: &[u8], pos: &mut usize) -> Result<(), String> {
-    skip_ws(b, pos);
-    match b.get(*pos) {
-        Some(b'{') => {
-            *pos += 1;
-            let mut seen = HashSet::new();
-            skip_ws(b, pos);
-            if b.get(*pos) == Some(&b'}') {
-                *pos += 1;
-                return Ok(());
-            }
-            loop {
-                skip_ws(b, pos);
-                let key = scan_string(b, pos)?;
-                if !seen.insert(key.clone()) {
-                    return Err(format!("duplicate JSON key '{key}'"));
-                }
-                skip_ws(b, pos);
-                if b.get(*pos) != Some(&b':') {
-                    return Err("expected ':' after object key".into());
-                }
-                *pos += 1;
-                scan_value(b, pos)?;
-                skip_ws(b, pos);
-                match b.get(*pos) {
-                    Some(b',') => *pos += 1,
-                    Some(b'}') => {
-                        *pos += 1;
-                        return Ok(());
-                    }
-                    _ => return Err("expected ',' or '}' in object".into()),
-                }
-            }
-        }
-        Some(b'[') => {
-            *pos += 1;
-            skip_ws(b, pos);
-            if b.get(*pos) == Some(&b']') {
-                *pos += 1;
-                return Ok(());
-            }
-            loop {
-                scan_value(b, pos)?;
-                skip_ws(b, pos);
-                match b.get(*pos) {
-                    Some(b',') => *pos += 1,
-                    Some(b']') => {
-                        *pos += 1;
-                        return Ok(());
-                    }
-                    _ => return Err("expected ',' or ']' in array".into()),
-                }
-            }
-        }
-        Some(b'"') => {
-            scan_string(b, pos)?;
-            Ok(())
-        }
-        Some(_) => {
-            while *pos < b.len() && !matches!(b[*pos], b',' | b'}' | b']' | b' ' | b'\t') {
-                *pos += 1;
-            }
-            Ok(())
-        }
-        None => Err("unexpected end of JSON".into()),
-    }
 }

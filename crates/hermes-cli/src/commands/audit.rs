@@ -7,6 +7,21 @@ use std::path::Path;
 use hermes_core::audit_ledger::verify::{verify_ledger_file, VerificationReport};
 use hermes_core::audit_ledger::LedgerCheckpoint;
 
+fn checkpoint_error(reason_code: &str, message: String, json_output: bool) -> (i32, String) {
+    let report = VerificationReport {
+        valid: false,
+        authenticity_verified: false,
+        ledger_id: None,
+        record_count: 0,
+        last_seq: 0,
+        head_hash: None,
+        artifacts_checked: 0,
+        reason_code: reason_code.to_string(),
+        message,
+    };
+    (2, format_report(&report, json_output))
+}
+
 /// Runs offline ledger verification and returns `(exit_code, formatted_stdout)`.
 pub fn run_verify_ledger(
     ledger_path: &Path,
@@ -18,33 +33,19 @@ pub fn run_verify_ledger(
             Ok(raw) => match serde_json::from_str::<LedgerCheckpoint>(&raw) {
                 Ok(cp) => Some(cp),
                 Err(e) => {
-                    let report = VerificationReport {
-                        valid: false,
-                        authenticity_verified: false,
-                        ledger_id: None,
-                        record_count: 0,
-                        last_seq: 0,
-                        head_hash: None,
-                        artifacts_checked: 0,
-                        reason_code: "checkpoint_parse_error".to_string(),
-                        message: format!("failed to parse expected checkpoint JSON: {e}"),
-                    };
-                    return (2, format_report(&report, json_output));
+                    return checkpoint_error(
+                        "checkpoint_parse_error",
+                        format!("failed to parse expected checkpoint JSON: {e}"),
+                        json_output,
+                    );
                 }
             },
             Err(e) => {
-                let report = VerificationReport {
-                    valid: false,
-                    authenticity_verified: false,
-                    ledger_id: None,
-                    record_count: 0,
-                    last_seq: 0,
-                    head_hash: None,
-                    artifacts_checked: 0,
-                    reason_code: "checkpoint_read_error".to_string(),
-                    message: format!("failed to read expected checkpoint file: {e}"),
-                };
-                return (2, format_report(&report, json_output));
+                return checkpoint_error(
+                    "checkpoint_read_error",
+                    format!("failed to read expected checkpoint file: {e}"),
+                    json_output,
+                );
             }
         },
         None => None,
@@ -57,9 +58,7 @@ pub fn run_verify_ledger(
 
 fn format_report(report: &VerificationReport, json_output: bool) -> String {
     if json_output {
-        return serde_json::to_string(report).unwrap_or_else(|_| {
-            "{\"valid\":false,\"reason_code\":\"serialize_error\"}".to_string()
-        });
+        return serde_json::to_string(report).unwrap_or_default();
     }
     let status = if report.valid { "PASS" } else { "FAIL" };
     let auth_line = if report.authenticity_verified {
