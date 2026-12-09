@@ -204,8 +204,10 @@ mod tests {
     use tracing::field::{Field, Visit};
     use tracing_subscriber::layer::SubscriberExt;
 
+    type SpanRecord = (String, BTreeMap<String, String>);
+
     #[derive(Default)]
-    struct Capture(Arc<Mutex<Vec<(String, BTreeMap<String, String>)>>>);
+    struct Capture(Arc<Mutex<Vec<SpanRecord>>>);
 
     struct FieldMap(BTreeMap<String, String>);
 
