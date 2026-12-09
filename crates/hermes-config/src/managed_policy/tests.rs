@@ -240,6 +240,21 @@ fn loader_handles_absent_oversized_non_utf8_errors_and_system_fs() {
             SystemPolicyFs.verify_and_read(&absent_path, MAX_POLICY_BYTES),
             Ok(None)
         );
+        let services = Path::new(r"C:\Windows\System32\drivers\etc\services");
+        if services.exists() {
+            assert!(SystemPolicyFs
+                .verify_and_read(services, MAX_POLICY_BYTES)
+                .expect("read trusted Windows services")
+                .is_some());
+            assert!(matches!(
+                SystemPolicyFs.verify_and_read(services, 1),
+                Err(ManagedPolicyError::TooLarge { .. })
+            ));
+        }
+        let hosts = Path::new(r"C:\Windows\System32\drivers\etc\hosts");
+        if hosts.exists() {
+            let _ = SystemPolicyFs.verify_and_read(hosts, MAX_POLICY_BYTES);
+        }
     }
     // User-owned file in temp dir must be rejected as untrusted on both Unix and Windows.
     let untrusted_file = tmp.path().join("policy.json");

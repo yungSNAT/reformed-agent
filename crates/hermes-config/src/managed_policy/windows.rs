@@ -8,7 +8,9 @@ use std::path::Path;
 use std::ptr::null_mut;
 
 use windows_sys::core::PWSTR;
-use windows_sys::Win32::Foundation::{LocalFree, ERROR_SUCCESS, HANDLE};
+use windows_sys::Win32::Foundation::{
+    LocalFree, ERROR_SUCCESS, GENERIC_ALL, GENERIC_WRITE, HANDLE,
+};
 use windows_sys::Win32::Security::Authorization::{
     ConvertSidToStringSidW, GetSecurityInfo, SE_FILE_OBJECT,
 };
@@ -18,9 +20,9 @@ use windows_sys::Win32::Security::{
     PSECURITY_DESCRIPTOR, PSID,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    GetVolumeInformationByHandleW, FILE_APPEND_DATA, FILE_ATTRIBUTE_REPARSE_POINT,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_WRITE, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA,
-    FILE_WRITE_EA, WRITE_DAC, WRITE_OWNER,
+    GetVolumeInformationByHandleW, DELETE, FILE_APPEND_DATA, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_WRITE_ATTRIBUTES, FILE_WRITE_DATA, FILE_WRITE_EA, WRITE_DAC,
+    WRITE_OWNER,
 };
 use windows_sys::Win32::System::SystemServices::{ACCESS_ALLOWED_ACE_TYPE, FILE_PERSISTENT_ACLS};
 
@@ -29,13 +31,17 @@ use super::schema::ManagedPolicyError;
 /// Trusted Windows machine-policy owner/writer SIDs: SYSTEM and Built-in Administrators.
 const TRUSTED_SIDS: [&str; 2] = ["S-1-5-18", "S-1-5-32-544"];
 
+/// File/ACL mutation bits only (deliberately excludes `FILE_GENERIC_WRITE`, which
+/// includes `READ_CONTROL` and `SYNCHRONIZE` and would false-positive on read-only ACEs).
 const WRITE_ACCESS_MASK: u32 = FILE_WRITE_DATA
     | FILE_APPEND_DATA
     | FILE_WRITE_EA
     | FILE_WRITE_ATTRIBUTES
-    | FILE_GENERIC_WRITE
+    | DELETE
     | WRITE_DAC
-    | WRITE_OWNER;
+    | WRITE_OWNER
+    | GENERIC_WRITE
+    | GENERIC_ALL;
 
 /// Opens `path` without following reparse points, validates persistent ACLs,
 /// trusted owner (SYSTEM/Administrators) and non-writable DACL on the opened
@@ -195,47 +201,52 @@ fn check_owner_and_aces(owner: PSID, dacl: *mut ACL) -> Result<(), ManagedPolicy
         ));
     }
     for idx in 0..info.AceCount {
-        let mut ace_slot = std::mem::MaybeUninit::<*mut core::ffi::c_void>::uninit();
-        // SAFETY: `idx < info.AceCount` within `dacl`; `GetAce` initializes `ace_slot` on non-zero return.
+        check_ace_entry(dacl, idx)?;
+    }
+    Ok(())
+}
+
+fn check_ace_entry(dacl: *mut ACL, idx: u32) -> Result<(), ManagedPolicyError> {
+    let mut ace_slot = std::mem::MaybeUninit::<*mut core::ffi::c_void>::uninit();
+    // SAFETY: `idx < info.AceCount` within `dacl`; `GetAce` initializes `ace_slot` on non-zero return.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    if unsafe { GetAce(dacl, idx, ace_slot.as_mut_ptr()) } == 0 {
+        return Err(ManagedPolicyError::UntrustedLocation(
+            "failed to inspect DACL ACE".into(),
+        ));
+    }
+    // SAFETY: `GetAce` succeeded and initialized `ace_slot`.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let Some(ace_nn) = std::ptr::NonNull::new(unsafe { ace_slot.assume_init() }) else {
+        return Err(ManagedPolicyError::UntrustedLocation(
+            "failed to inspect DACL ACE".into(),
+        ));
+    };
+    // SAFETY: `ace_nn` points to a valid `ACE_HEADER` inside `dacl`.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let header = unsafe { std::ptr::read_unaligned(ace_nn.as_ptr().cast::<ACE_HEADER>()) };
+    if header.AceType as u32 == ACCESS_ALLOWED_ACE_TYPE
+        && usize::from(header.AceSize) >= size_of::<ACCESS_ALLOWED_ACE>()
+    {
+        // SAFETY: `ACCESS_ALLOWED_ACE_TYPE` and `AceSize` guarantee `ACCESS_ALLOWED_ACE` layout.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        if unsafe { GetAce(dacl, idx, ace_slot.as_mut_ptr()) } == 0 {
-            return Err(ManagedPolicyError::UntrustedLocation(
-                "failed to inspect DACL ACE".into(),
-            ));
-        }
-        // SAFETY: `GetAce` succeeded and initialized `ace_slot`.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let Some(ace_nn) = std::ptr::NonNull::new(unsafe { ace_slot.assume_init() }) else {
-            return Err(ManagedPolicyError::UntrustedLocation(
-                "failed to inspect DACL ACE".into(),
-            ));
-        };
-        // SAFETY: `ace_nn` points to a valid `ACE_HEADER` inside `dacl`.
-        // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-        let header = unsafe { std::ptr::read_unaligned(ace_nn.as_ptr().cast::<ACE_HEADER>()) };
-        if header.AceType as u32 == ACCESS_ALLOWED_ACE_TYPE
-            && usize::from(header.AceSize) >= size_of::<ACCESS_ALLOWED_ACE>()
-        {
-            // SAFETY: `ACCESS_ALLOWED_ACE_TYPE` and `AceSize` guarantee `ACCESS_ALLOWED_ACE` layout.
+        let allow =
+            unsafe { std::ptr::read_unaligned(ace_nn.as_ptr().cast::<ACCESS_ALLOWED_ACE>()) };
+        if (allow.Mask & WRITE_ACCESS_MASK) != 0 {
+            // SAFETY: `SidStart` lies within `ACCESS_ALLOWED_ACE` inside `dacl`.
             // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-            let allow =
-                unsafe { std::ptr::read_unaligned(ace_nn.as_ptr().cast::<ACCESS_ALLOWED_ACE>()) };
-            if (allow.Mask & WRITE_ACCESS_MASK) != 0 {
-                // SAFETY: `SidStart` lies within `ACCESS_ALLOWED_ACE` inside `dacl`.
-                // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-                let trustee = unsafe {
-                    ace_nn
-                        .as_ptr()
-                        .cast::<u8>()
-                        .add(std::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart))
-                        .cast::<core::ffi::c_void>()
-                };
-                let sid = sid_to_string(trustee).unwrap_or_default();
-                if !TRUSTED_SIDS.contains(&sid.as_str()) {
-                    return Err(ManagedPolicyError::UntrustedLocation(format!(
-                        "policy file DACL grants write access to untrusted SID {sid}"
-                    )));
-                }
+            let trustee = unsafe {
+                ace_nn
+                    .as_ptr()
+                    .cast::<u8>()
+                    .add(std::mem::offset_of!(ACCESS_ALLOWED_ACE, SidStart))
+                    .cast::<core::ffi::c_void>()
+            };
+            let sid = sid_to_string(trustee).unwrap_or_default();
+            if !TRUSTED_SIDS.contains(&sid.as_str()) {
+                return Err(ManagedPolicyError::UntrustedLocation(format!(
+                    "policy file DACL grants write access to untrusted SID {sid}"
+                )));
             }
         }
     }
