@@ -133,4 +133,23 @@ fn parser_rejects_bom_malformed_frontmatter_aliases_duplicates_and_bad_hashes() 
             "case: {c}"
         );
     }
+
+    // Blank lines inside frontmatter are ignored cleanly.
+    let dir = tempfile::tempdir().unwrap();
+    let p = state_file_path(dir.path(), "s").unwrap();
+    let (doc, _) = write_state_cas(&p, "s", 1, 2, "body", None).unwrap();
+    let with_blank = format!(
+        "---\nschema_version: 1\n\nsession_id: \"s\"\nrevision: 1\ncurated_through_turn: 2\ncontent_sha256: \"{}\"\n---\n{}",
+        doc.content_sha256, doc.body
+    );
+    let (parsed, _) = parse_verified_state_bytes(with_blank.as_bytes(), "s").unwrap();
+    assert_eq!(parsed.revision, 1);
+
+    #[cfg(unix)]
+    {
+        let link = dir.path().join("STATE.link.md");
+        std::os::unix::fs::symlink(&p, &link).unwrap();
+        let err = read_verified_state(&link, "s").unwrap_err();
+        assert!(err.contains("symlink"));
+    }
 }
