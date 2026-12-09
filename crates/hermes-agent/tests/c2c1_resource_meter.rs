@@ -40,6 +40,15 @@ fn turn_resource_meter_tracks_tokens_tools_duration_and_formats_cleanly() {
     clamped.record_tokens(100, 25, 999);
     assert_eq!(clamped.cached_tokens, 100);
     assert_eq!(clamped.total_tokens(), 125);
+
+    // Dotted minor + YYYY-MM-DD canonical suffix exercises both dot-tail and date branches.
+    assert_eq!(
+        HarnessPresentationProfile::Auto.resolve_prompt_profile(
+            "openai/gpt-5.4-2026-01-01",
+            hermes_config::PromptProfile::Standard
+        ),
+        hermes_config::PromptProfile::Minimal
+    );
 }
 
 struct CapturingProvider {
