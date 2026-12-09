@@ -90,15 +90,29 @@ impl StateLockGuard {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(format!("cannot inspect STATE.md lock file: {e}")),
         }
-        let file = match fs::OpenOptions::new().read(true).open(&lock_path) {
-            Ok(f) => f,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(format!("cannot open STATE.md lock file: {e}")),
-        };
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .open(&lock_path)
+            .map_err(|e| format!("cannot open STATE.md lock file: {e}"))?;
         file.lock_shared()
             .map_err(|e| format!("cannot acquire shared STATE.md lock: {e}"))?;
         Ok(Some(Self { _file: file }))
     }
+}
+
+fn verify_opened_file_identity(pre: &fs::Metadata, post: &fs::Metadata) -> Result<(), String> {
+    if !post.is_file() {
+        return Err("STATE.md must be a regular file".to_string());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if post.dev() != pre.dev() || post.ino() != pre.ino() {
+            return Err("STATE.md identity changed during open (TOCTOU)".to_string());
+        }
+    }
+    let _ = pre;
+    Ok(())
 }
 
 /// Reads and verifies `STATE.md` from disk under a shared OS lock when present,
@@ -139,16 +153,7 @@ fn read_verified_state_unlocked(
     let post = file
         .metadata()
         .map_err(|e| format!("cannot fstat STATE.md: {e}"))?;
-    if !post.is_file() {
-        return Err("STATE.md must be a regular file".to_string());
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if post.dev() != pre.dev() || post.ino() != pre.ino() {
-            return Err("STATE.md identity changed during open (TOCTOU)".to_string());
-        }
-    }
+    verify_opened_file_identity(&pre, &post)?;
     let mut bytes = Vec::new();
     file.take((MAX_STATE_FILE_BYTES as u64) + 1)
         .read_to_end(&mut bytes)
@@ -329,5 +334,65 @@ mod unit_tests {
         let err = persist_atomic(&ok_tmp, &existing_dir, b"hello", false).unwrap_err();
         assert!(err.contains("cannot atomically persist STATE.md"));
         assert!(!ok_tmp.exists());
+    }
+
+    #[test]
+    fn io_defensive_helpers_cover_identity_symlink_lock_and_sync_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let f1 = dir.path().join("a.txt");
+        let f2 = dir.path().join("b.txt");
+        fs::write(&f1, "a").unwrap();
+        fs::write(&f2, "b").unwrap();
+        let m1 = fs::metadata(&f1).unwrap();
+        let m2 = fs::metadata(&f2).unwrap();
+        let md = fs::metadata(dir.path()).unwrap();
+
+        assert!(verify_opened_file_identity(&m1, &md)
+            .unwrap_err()
+            .contains("regular file"));
+        #[cfg(unix)]
+        assert!(verify_opened_file_identity(&m1, &m2)
+            .unwrap_err()
+            .contains("TOCTOU"));
+        let _ = m2;
+
+        // Directory at STATE.md path is refused as non-regular file.
+        let dir_state = dir.path().join("as_dir");
+        fs::create_dir_all(&dir_state).unwrap();
+        assert!(read_verified_state(&dir_state, "s")
+            .unwrap_err()
+            .contains("regular file"));
+
+        // Path with no parent fails cleanly without panicking.
+        assert!(read_verified_state(Path::new("/"), "s").is_err());
+
+        // Non-directory ancestor triggers non-NotFound metadata error (ENOTDIR).
+        let not_dir_state = f1.join("sub").join("STATE.md");
+        assert!(reject_symlink_ancestors(&not_dir_state).is_err());
+        assert!(StateLockGuard::acquire_shared_if_present(&f1).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            // Symlinked lockfile is refused by both reader and writer.
+            let lock_dir = dir.path().join("sym_lock");
+            fs::create_dir_all(&lock_dir).unwrap();
+            symlink(&f1, lock_dir.join(".STATE.md.lock")).unwrap();
+            assert!(StateLockGuard::acquire_exclusive(&lock_dir)
+                .unwrap_err()
+                .contains("symlinked"));
+            assert!(StateLockGuard::acquire_shared_if_present(&lock_dir)
+                .unwrap_err()
+                .contains("symlinked"));
+
+            // sync_dir distinguishes pre-publication vs post-publication errors.
+            let missing = dir.path().join("missing-dir");
+            assert!(sync_dir(&missing, false)
+                .unwrap_err()
+                .contains("failed before publication"));
+            assert!(sync_dir(&missing, true)
+                .unwrap_err()
+                .contains("published STATE.md but failed"));
+        }
     }
 }

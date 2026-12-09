@@ -284,4 +284,13 @@ fn concurrent_initial_creation_allows_at_most_one_winner() {
     assert_eq!(winners.load(std::sync::atomic::Ordering::SeqCst), 1);
     let (doc, _) = read_verified_state(&path, "init-race").unwrap();
     assert_eq!(doc.revision, 1);
+
+    // Parser rejects invalid session_id ('..') even when frontmatter is well-formed.
+    let bad_sid = format!(
+        "---\nschema_version: 1\nsession_id: \"..\"\nrevision: 1\ncurated_through_turn: 0\ncontent_sha256: \"{}\"\n---\n",
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    assert!(parse_verified_state_bytes(bad_sid.as_bytes(), "..")
+        .unwrap_err()
+        .contains("invalid session_id"));
 }
