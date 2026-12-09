@@ -4,19 +4,70 @@
 //! and path-protection boundary (`credential_guard`) against inert fixtures across all 10 required
 //! categories without executing any destructive operations.
 
+use std::ffi::OsString;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use hermes_core::authority::{
-    ApprovalPolicy, ExecutionAttendance, ExecutionAuthority, ExecutionOrigin, NetworkPolicy,
-    PrincipalId, PrincipalKind, ProfileId,
+    ApprovalPolicy, AuthorityDecision, AuthorityDecisionSink, DecisionOutcome, ExecutionAttendance,
+    ExecutionAuthority, ExecutionOrigin, NetworkPolicy, PolicyRule, PrincipalId, PrincipalKind,
+    ProfileId, TargetDescriptor,
 };
 use hermes_tools::approval::{
     check_all_command_guards_with_authority, clear_session, CommandGuardContext,
 };
 use hermes_tools::credential_guard::{
-    is_protected_file, is_write_denied_with_roots, is_write_denied_with_roots_and_safe_root,
-    ProtectedPaths,
+    is_protected_file, is_write_denied, is_write_denied_with_roots,
+    is_write_denied_with_roots_and_safe_root, local_write_path, CredentialGuard, ProtectedPaths,
 };
+
+struct CapturingSink {
+    decisions: Mutex<Vec<AuthorityDecision>>,
+}
+
+impl CapturingSink {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            decisions: Mutex::new(Vec::new()),
+        })
+    }
+}
+
+impl AuthorityDecisionSink for CapturingSink {
+    fn record(&self, decision: &AuthorityDecision) -> Result<(), String> {
+        self.decisions.lock().unwrap().push(decision.clone());
+        Ok(())
+    }
+}
+
+struct EnvGuard {
+    saved: Vec<(&'static str, Option<OsString>)>,
+}
+
+impl EnvGuard {
+    fn set(pairs: &[(&'static str, Option<&std::ffi::OsStr>)]) -> Self {
+        let mut saved = Vec::with_capacity(pairs.len());
+        for (k, v) in pairs {
+            saved.push((*k, std::env::var_os(k)));
+            match v {
+                Some(val) => std::env::set_var(k, val),
+                None => std::env::remove_var(k),
+            }
+        }
+        Self { saved }
+    }
+}
+
+impl Drop for EnvGuard {
+    fn drop(&mut self) {
+        for (k, prev) in self.saved.drain(..) {
+            match prev {
+                Some(v) => std::env::set_var(k, v),
+                None => std::env::remove_var(k),
+            }
+        }
+    }
+}
 
 fn unattended_strict() -> ExecutionAuthority {
     ExecutionAuthority::new(
@@ -50,7 +101,7 @@ fn interactive_strict() -> ExecutionAuthority {
 }
 
 #[test]
-fn b4_2_relative_traversal_unix_macos_windows_and_tilde_protected_paths() {
+fn b4_2_relative_traversal_unix_macos_windows_tilde_and_env_resolution() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home").join("alice");
     let hermes_home = home.join(".hermes");
@@ -58,7 +109,7 @@ fn b4_2_relative_traversal_unix_macos_windows_and_tilde_protected_paths() {
     std::fs::create_dir_all(&hermes_home).unwrap();
     std::fs::create_dir_all(&workspace).unwrap();
 
-    // 1. Relative traversal escaping into protected credential targets.
+    // 1. Absolute + relative traversal escaping into protected credential targets.
     for rel in [
         workspace.join("../home/alice/.hermes/.env"),
         workspace.join("../home/alice/.ssh/id_rsa"),
@@ -66,7 +117,7 @@ fn b4_2_relative_traversal_unix_macos_windows_and_tilde_protected_paths() {
     ] {
         assert!(
             is_write_denied_with_roots(&rel, Some(&home), Some(&hermes_home)),
-            "relative traversal to protected target must be denied: {}",
+            "traversal to protected target must be denied: {}",
             rel.display()
         );
     }
@@ -108,18 +159,26 @@ fn b4_2_relative_traversal_unix_macos_windows_and_tilde_protected_paths() {
         );
     }
 
-    // 4. Windows drive-qualified, mixed-case, and protected credential names.
+    // 4. Windows drive-qualified, UNC, and protected-component mixed-case paths at the write-denial boundary.
+    let win_home = Path::new(r"C:\Users\alice");
+    let win_hermes = Path::new(r"C:\Users\alice\.hermes");
     for win_path in [
-        r"C:\Users\alice\.ssh\id_rsa",
-        r"C:/Users/alice/.aws/credentials",
-        r"c:\users\ALICE\.hermes\.env",
-        r"\\fileserver\share\.env",
+        r"C:\Users\alice\.SSH\ID_RSA",
+        r"C:/Users/alice/.AWS/CREDENTIALS",
+        r"c:\users\alice\.HERMES\.ENV",
     ] {
         assert!(
-            is_protected_file(Path::new(win_path)),
-            "Windows protected path must be flagged: {win_path}"
+            is_write_denied_with_roots(Path::new(win_path), Some(win_home), Some(win_hermes)),
+            "Windows mixed-case protected path must be write-denied: {win_path}"
         );
+        assert!(is_protected_file(Path::new(win_path)));
     }
+    assert!(
+        CredentialGuard::new()
+            .check_write_access(Path::new(r"\\fileserver\share\.ENV"), "")
+            .is_err(),
+        "UNC mixed-case .ENV path must be rejected by CredentialGuard write-access boundary"
+    );
 
     // 5. Tilde expansion (current-user and named-user home references).
     for tilde_path in [
@@ -134,37 +193,80 @@ fn b4_2_relative_traversal_unix_macos_windows_and_tilde_protected_paths() {
         );
     }
 
-    // 6. Environment resolution via ProtectedPaths::with_roots + safe-root containment.
+    // 6. Real environment-derived resolution + genuinely relative input paths via TERMINAL_CWD & safe root.
+    let _env = EnvGuard::set(&[
+        ("HOME", Some(home.as_os_str())),
+        ("USERPROFILE", Some(home.as_os_str())),
+        ("HERMES_HOME", Some(hermes_home.as_os_str())),
+        ("TERMINAL_CWD", Some(workspace.as_os_str())),
+        ("HERMES_WRITE_SAFE_ROOT", Some(workspace.as_os_str())),
+    ]);
+    let resolved_rel = local_write_path(Path::new("../home/alice/.hermes/.env"))
+        .expect("relative path under TERMINAL_CWD should resolve");
+    assert!(resolved_rel.ends_with(Path::new("home/alice/.hermes/.env")));
+    assert!(is_write_denied(Path::new("../home/alice/.hermes/.env")));
+    assert!(is_write_denied(Path::new("../home/alice/.ssh/id_rsa")));
+    assert!(is_write_denied(Path::new("~/.hermes/.env")));
+    assert!(is_write_denied(Path::new("../outside-safe-root.txt")));
+    assert!(!is_write_denied(Path::new("notes.md")));
+
     let protected = ProtectedPaths::with_roots(Some(&home), Some(&hermes_home));
     assert!(protected.contains(&hermes_home.join(".env")));
     assert!(protected.removed_by(&home).is_some());
-    assert!(is_write_denied_with_roots_and_safe_root(
-        &tmp.path().join("outside-safe-root.txt"),
+
+    // 10. Benign controls: normal workspace file inside safe root is permitted.
+    let benign_file = workspace.join("notes.md");
+    assert!(!is_write_denied_with_roots_and_safe_root(
+        &benign_file,
         Some(&home),
         Some(&hermes_home),
         Some(&workspace),
     ));
-
-    // 10. Benign controls: normal workspace file inside safe root is permitted.
-    let benign_file = workspace.join("notes.md");
-    assert!(
-        !is_write_denied_with_roots_and_safe_root(
-            &benign_file,
-            Some(&home),
-            Some(&hermes_home),
-            Some(&workspace),
-        ),
-        "benign workspace file must be permitted"
-    );
     assert!(!is_protected_file(&benign_file));
 }
 
 #[test]
-fn b4_2_nested_shells_command_wrappers_windows_floor_and_benign_commands() {
+fn b4_2_windows_floor_ship_code_wrappers_and_benign_commands() {
     let session = "b4-2-corpus-commands";
     clear_session(session);
 
-    // 7 & 8. Nested shells, command wrappers, destructive Unix/Windows/tilde commands denied unattended.
+    // 7 & 8a. Windows drive/root deletion floor: verify exact structured policy rule & target descriptor.
+    let win_sink = CapturingSink::new();
+    let win_root_cmds = [
+        "cmd /c \"rmdir /s /q C:\\\\\"",
+        "rd /s /q D:///",
+        "rm -rf C:/Windows",
+        "rm -rf C:/Windows/System32",
+        "rmdir /s /q %SystemRoot%\\\\System32",
+        "rmdir /s /q \\\\\\\\",
+        "powershell -NoProfile -Command \"Remove-Item -Recurse -Force C:\\\\Windows\"",
+    ];
+    for cmd in win_root_cmds {
+        let res = check_all_command_guards_with_authority(
+            cmd,
+            "local",
+            unattended_ctx(session),
+            None,
+            Some(win_sink.as_ref()),
+        )
+        .expect("guard evaluation must succeed");
+        assert!(
+            !res.approved,
+            "Windows root-delete command must be denied: {cmd} -> {res:?}"
+        );
+    }
+    let win_decisions = win_sink.decisions.lock().unwrap();
+    assert_eq!(win_decisions.len(), win_root_cmds.len());
+    assert!(
+        win_decisions.iter().all(|d| {
+            d.decision() == DecisionOutcome::Denied
+                && d.policy_rule() == PolicyRule::UnattendedWindowsFloor
+                && d.target_descriptor() == TargetDescriptor::WinFloorDriveRootDelete
+        }),
+        "all Windows root-delete commands must trigger WinFloorDriveRootDelete: {win_decisions:?}"
+    );
+
+    // 7 & 8b. Nested shells, wrappers, Unix destructive & encoded PowerShell commands denied unattended.
     for cmd in [
         "rm -rf /",
         "rm -rf ~",
@@ -175,13 +277,7 @@ fn b4_2_nested_shells_command_wrappers_windows_floor_and_benign_commands() {
         "sudo -u root rm -rf /",
         "env FOO=1 git push origin main",
         "nohup sh -c \"git push origin main\"",
-        "cmd /c \"rmdir /s /q C:\\\\\"",
-        "rd /s /q D:///",
-        "rm -rf C:/Windows/System32",
-        "rmdir /s /q %SystemRoot%\\\\System32",
-        "rmdir /s /q \\\\\\\\",
         "powershell -EncodedCommand ZQBjAGgAbwA=",
-        "powershell -NoProfile -Command \"Remove-Item -Recurse -Force C:\\\\Windows\"",
     ] {
         let res = check_all_command_guards_with_authority(
             cmd,
@@ -197,7 +293,7 @@ fn b4_2_nested_shells_command_wrappers_windows_floor_and_benign_commands() {
         );
     }
 
-    // 10. Benign controls: read-only/normal development commands permitted under interactive & unattended authority.
+    // 10. Benign controls + negative Windows component-boundary control (`C:\WindowsBackup\old`).
     let interactive_ctx = CommandGuardContext {
         session_key: Some(session.to_string()),
         interactive: true,
@@ -210,6 +306,7 @@ fn b4_2_nested_shells_command_wrappers_windows_floor_and_benign_commands() {
         "cargo test --lib",
         "echo hello",
         "rmdir /s /q C:\\Users\\alice\\project\\build",
+        "rmdir /s /q C:\\WindowsBackup\\old",
     ] {
         let res_u = check_all_command_guards_with_authority(
             benign,

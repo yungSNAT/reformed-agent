@@ -165,6 +165,9 @@ pub(super) fn classify_ship_code_tokens(
     None
 }
 
+/// Matches Windows drive roots, system-root env vars, and `<drive>:/windows` component
+/// boundaries (normalising `\` to `/` and collapsing repeated slashes so `C:\\` and
+/// `D:///Windows/System32` match, while unrelated siblings such as `C:\WindowsBackup` do not).
 fn is_windows_root_target(raw: &str) -> bool {
     let normalized = raw
         .trim()
