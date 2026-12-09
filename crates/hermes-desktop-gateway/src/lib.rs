@@ -56,6 +56,8 @@ mod config_get;
 #[cfg(unix)]
 pub mod local;
 mod private;
+pub mod rpc_authorize;
+pub mod rpc_scope;
 mod tickets;
 pub mod webapp;
 
