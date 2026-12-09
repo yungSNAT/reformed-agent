@@ -155,10 +155,8 @@ pub(super) fn shares_inode_with_protected_prefix(
         }
     }
     for anc in target.ancestors() {
-        if let Ok(m) = fs::metadata(anc) {
-            if prefix_ids.contains(&(m.dev(), m.ino())) {
-                return Ok(true);
-            }
+        if fs::metadata(anc).is_ok_and(|m| prefix_ids.contains(&(m.dev(), m.ino()))) {
+            return Ok(true);
         }
     }
     Ok(false)
@@ -217,10 +215,8 @@ pub(super) fn is_protected_system_path(resolved: &Path) -> Result<bool, AgentErr
         if resolved == root_path {
             return Ok(true);
         }
-        if let Some(canon) = try_resolve_existing(root_path)? {
-            if resolved == canon {
-                return Ok(true);
-            }
+        if try_resolve_existing(root_path)?.is_some_and(|canon| resolved == canon) {
+            return Ok(true);
         }
     }
     Ok(false)

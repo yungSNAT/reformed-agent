@@ -198,12 +198,9 @@ fn validate_uninstall_target(home: &Path) -> Result<ValidatedTarget, AgentError>
     }
     #[cfg(unix)]
     if meta_opt.is_some() {
-        check_unix_inode_alias(
-            home,
-            &resolved,
-            &protected_unix_prefix_paths(&user_home),
-            &protected_unix_exact_paths(&user_home),
-        )?;
+        let prefixes = protected_unix_prefix_paths(&user_home);
+        let exacts = protected_unix_exact_paths(&user_home);
+        check_unix_inode_alias(home, &resolved, &prefixes, &exacts)?;
     }
 
     let ownership = if meta_opt.is_some() {
@@ -385,15 +382,13 @@ pub fn uninstall_home_with_options(
     let root_dev = {
         use std::os::unix::fs::MetadataExt;
         let cur = fs::symlink_metadata(&boundary).map_err(|e| io_err(&boundary, e))?;
-        check_unix_root_identity(
-            home,
-            target.root_identity,
-            (cur.dev(), cur.ino()),
-            "after validation",
-        )?;
+        let id = (cur.dev(), cur.ino());
+        check_unix_root_identity(home, target.root_identity, id, "after validation")?;
         if let Some(parent) = boundary.parent() {
-            let parent_meta = fs::symlink_metadata(parent).map_err(|e| io_err(parent, e))?;
-            check_unix_parent_dev(home, parent_meta.dev(), cur.dev())?;
+            let pdev = fs::symlink_metadata(parent)
+                .map_err(|e| io_err(parent, e))?
+                .dev();
+            check_unix_parent_dev(home, pdev, cur.dev())?;
         }
         cur.dev()
     };
@@ -422,15 +417,8 @@ pub fn uninstall_home_with_options(
                     .to_vec()
             })
             .collect();
-        check_linux_root_mounts(
-            home,
-            &boundary,
-            boundary.as_os_str().as_bytes(),
-            &entries,
-            &m,
-            &prefixes,
-            &exacts,
-        )?;
+        let b_bytes = boundary.as_os_str().as_bytes();
+        check_linux_root_mounts(home, &boundary, b_bytes, &entries, &m, &prefixes, &exacts)?;
         m
     };
     #[cfg(all(test, not(target_os = "linux")))]
@@ -478,12 +466,8 @@ pub fn uninstall_home_with_options(
     {
         use std::os::unix::fs::MetadataExt;
         let cur = fs::symlink_metadata(&boundary).map_err(|e| io_err(&boundary, e))?;
-        check_unix_root_identity(
-            home,
-            target.root_identity,
-            (cur.dev(), cur.ino()),
-            "before deletion",
-        )?;
+        let id = (cur.dev(), cur.ino());
+        check_unix_root_identity(home, target.root_identity, id, "before deletion")?;
     }
 
     // For a validated markerless legacy home keeping preserved user data, persist
