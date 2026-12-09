@@ -160,12 +160,11 @@ fn deletions_unborn_timeout_caps_and_symlink_guards() {
         ])
         .output()
         .is_ok_and(|o| o.status.success());
-    if linked {
-        assert!(matches!(
-            validate_rel_path(repo.path(), Path::new("link_dir/file.txt")),
-            Err(CheckpointError::SymlinkOrSpecialFile(_))
-        ));
-    }
+    assert!(linked);
+    assert!(matches!(
+        validate_rel_path(repo.path(), Path::new("link_dir/file.txt")),
+        Err(CheckpointError::SymlinkOrSpecialFile(_))
+    ));
 }
 
 #[test]
@@ -278,6 +277,36 @@ fn internal_parsers_stdout_budget_corrupt_head_and_restore_edge_guards() {
     ));
 
     assert!(limits::validate_checkpoint_ref_or_oid("refs/reformed-checkpoints/a/b/c").is_err());
+
+    // Cover rename/copy porcelain parsing (with and without trailing orig), non-NotFound IO errors,
+    // and corrupt HEAD failing both rev-parse and symbolic-ref.
+    assert_eq!(
+        capture::parse_porcelain_z(b"R  dst.txt\0src.txt\0").expect("rename"),
+        vec!["dst.txt".to_string(), "src.txt".to_string()]
+    );
+    assert_eq!(
+        capture::parse_porcelain_z(b"R  dst.txt\0").expect("rename truncated"),
+        vec!["dst.txt".to_string()]
+    );
+    assert!(matches!(
+        capture::read_regular_bounded(repo.path(), "bad\0name", 1024),
+        Err(CheckpointError::Io(_))
+    ));
+    let long_name = "x".repeat(300);
+    assert!(matches!(
+        validate_rel_path(repo.path(), Path::new(&long_name)),
+        Err(CheckpointError::Io(_))
+    ));
+    let corrupt = init_repo();
+    std::fs::write(
+        corrupt.path().join(".git").join("HEAD"),
+        "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\n",
+    )
+    .expect("corrupt");
+    assert!(matches!(
+        capture_checkpoint(corrupt.path(), "sc", "t1", &[], &limits),
+        Err(CheckpointError::GitFailed(_))
+    ));
 
     #[cfg(unix)]
     {

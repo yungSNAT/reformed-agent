@@ -142,7 +142,7 @@ fn require_regular(ft: std::fs::FileType, rel: &str) -> Result<(), CheckpointErr
     Ok(())
 }
 
-fn read_regular_bounded(
+pub(super) fn read_regular_bounded(
     top: &Path,
     rel: &str,
     max_file_bytes: u64,
