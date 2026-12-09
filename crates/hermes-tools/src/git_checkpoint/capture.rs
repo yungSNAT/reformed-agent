@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use tempfile::TempDir;
 
 use super::fs_ops::{
-    git_blob_oid_from_file, open_regular_nofollow, reject_submodules, reject_symbolic_ref,
+    hash_file_blob_oid, open_regular_nofollow, reject_submodules, reject_symbolic_ref,
 };
 use super::limits::{
     check_deadline, empty_hooks_dir, hardened_git_cmd, resolve_worktree_info, run_git_checked,
@@ -155,10 +155,10 @@ fn collect_tracked_dirty_paths(
             None => {
                 dirty.insert(safe_rel);
             }
-            Some(mut file) => {
+            Some(file) => {
                 let meta = file.metadata()?;
                 if worktree_mode_differs(&meta, mode)
-                    || git_blob_oid_from_file(&mut file, meta.len(), oid.len())? != *oid
+                    || hash_file_blob_oid(&info.top, hooks_dir, file, deadline)? != *oid
                 {
                     dirty.insert(safe_rel);
                 }

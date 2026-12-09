@@ -1,156 +1,30 @@
 //! No-follow filesystem operations, permission policy and streaming Git blob hashing (`T3C-1`).
 
 use std::fs::{File, OpenOptions};
-use std::io::{ErrorKind, Read};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::Instant;
-
-use sha2::{Digest, Sha256};
 
 use super::limits::{
     hardened_git_cmd, run_git_bounded, run_git_checked, validate_hex_oid,
     validate_rel_path_excluding, CheckpointError, MAX_META_STDOUT_BYTES,
 };
 
-struct Sha1 {
-    state: [u32; 5],
-    buf: [u8; 64],
-    buf_len: usize,
-    total_bytes: u64,
-}
-
-impl Sha1 {
-    fn new() -> Self {
-        Self {
-            state: [
-                0x6745_2301,
-                0xEFCD_AB89,
-                0x98BA_DCFE,
-                0x1032_5476,
-                0xC3D2_E1F0,
-            ],
-            buf: [0u8; 64],
-            buf_len: 0,
-            total_bytes: 0,
-        }
-    }
-
-    fn update(&mut self, mut data: &[u8]) {
-        self.total_bytes = self.total_bytes.wrapping_add(data.len() as u64);
-        if self.buf_len > 0 {
-            let take = (64 - self.buf_len).min(data.len());
-            self.buf[self.buf_len..self.buf_len + take].copy_from_slice(&data[..take]);
-            self.buf_len += take;
-            data = &data[take..];
-            if self.buf_len == 64 {
-                let block = self.buf;
-                self.compress(&block);
-                self.buf_len = 0;
-            }
-        }
-        while data.len() >= 64 {
-            let mut block = [0u8; 64];
-            block.copy_from_slice(&data[..64]);
-            self.compress(&block);
-            data = &data[64..];
-        }
-        if !data.is_empty() {
-            self.buf[..data.len()].copy_from_slice(data);
-            self.buf_len = data.len();
-        }
-    }
-
-    fn compress(&mut self, block: &[u8; 64]) {
-        let mut w = [0u32; 80];
-        for (i, chunk) in block.as_chunks::<4>().0.iter().enumerate() {
-            w[i] = u32::from_be_bytes(*chunk);
-        }
-        for i in 16..80 {
-            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
-        }
-        let [mut a, mut b, mut c, mut d, mut e] = self.state;
-        for (i, &wi) in w.iter().enumerate() {
-            let (f, k) = match i {
-                0..=19 => ((b & c) | ((!b) & d), 0x5A82_7999u32),
-                20..=39 => (b ^ c ^ d, 0x6ED9_EBA1u32),
-                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1B_BCDC),
-                _ => (b ^ c ^ d, 0xCA62_C1D6),
-            };
-            let temp = a
-                .rotate_left(5)
-                .wrapping_add(f)
-                .wrapping_add(e)
-                .wrapping_add(k)
-                .wrapping_add(wi);
-            e = d;
-            d = c;
-            c = b.rotate_left(30);
-            b = a;
-            a = temp;
-        }
-        self.state[0] = self.state[0].wrapping_add(a);
-        self.state[1] = self.state[1].wrapping_add(b);
-        self.state[2] = self.state[2].wrapping_add(c);
-        self.state[3] = self.state[3].wrapping_add(d);
-        self.state[4] = self.state[4].wrapping_add(e);
-    }
-
-    fn finalize_hex(mut self) -> String {
-        let bit_len = self.total_bytes.wrapping_mul(8);
-        self.update(&[0x80]);
-        let pad_len = if self.buf_len <= 56 {
-            56 - self.buf_len
-        } else {
-            120 - self.buf_len
-        };
-        let zeros = [0u8; 64];
-        let mut rem = pad_len;
-        while rem > 0 {
-            let n = rem.min(64);
-            self.update(&zeros[..n]);
-            rem -= n;
-        }
-        self.update(&bit_len.to_be_bytes());
-        let mut out = [0u8; 20];
-        for (i, word) in self.state.iter().enumerate() {
-            out[i * 4..(i + 1) * 4].copy_from_slice(&word.to_be_bytes());
-        }
-        hex::encode(out)
-    }
-}
-
-/// Computes the exact Git blob OID (`"blob <len>\0" + raw bytes`) by streaming
-/// `file` directly in Rust without invoking any Git subprocess or clean filter.
-pub(super) fn git_blob_oid_from_file(
-    file: &mut File,
-    byte_len: u64,
-    oid_hex_len: usize,
-) -> std::io::Result<String> {
-    let header = format!("blob {byte_len}\0");
-    let mut chunk = [0u8; 16 * 1024];
-    if oid_hex_len == 64 {
-        let mut hasher = Sha256::new();
-        hasher.update(header.as_bytes());
-        loop {
-            let n = file.read(&mut chunk)?;
-            if n == 0 {
-                break;
-            }
-            hasher.update(&chunk[..n]);
-        }
-        Ok(hex::encode(hasher.finalize()))
-    } else {
-        let mut hasher = Sha1::new();
-        hasher.update(header.as_bytes());
-        loop {
-            let n = file.read(&mut chunk)?;
-            if n == 0 {
-                break;
-            }
-            hasher.update(&chunk[..n]);
-        }
-        Ok(hasher.finalize_hex())
-    }
+/// Computes the exact Git blob OID for an already-opened no-follow `file` handle
+/// via `git hash-object --no-filters --stdin`, streaming directly from the OS
+/// file descriptor without invoking repository clean/smudge/process filters.
+pub(super) fn hash_file_blob_oid(
+    top: &Path,
+    hooks_dir: &Path,
+    file: File,
+    deadline: Instant,
+) -> Result<String, CheckpointError> {
+    let mut cmd = hardened_git_cmd(top, hooks_dir, None)?;
+    cmd.args(["hash-object", "--no-filters", "--stdin"])
+        .stdin(Stdio::from(file));
+    let raw = run_git_checked(cmd, None, deadline, MAX_META_STDOUT_BYTES)?;
+    Ok(validate_hex_oid(String::from_utf8_lossy(&raw).trim())?.to_owned())
 }
 
 /// Opens `path` as a regular file without following symlinks/reparse points.

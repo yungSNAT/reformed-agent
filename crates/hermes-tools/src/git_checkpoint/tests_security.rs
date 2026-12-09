@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use tempfile::TempDir;
 
-use super::fs_ops::{compute_restored_unix_mode, git_blob_oid_from_file};
-use super::limits::check_deadline;
+use super::fs_ops::{compute_restored_unix_mode, hash_file_blob_oid};
+use super::limits::{check_deadline, empty_hooks_dir};
 use super::*;
 
 fn git_cmd(dir: &std::path::Path, args: &[&str]) -> String {
@@ -37,32 +37,14 @@ fn init_repo() -> TempDir {
 }
 
 #[test]
-fn sha1_sha256_blob_hashing_and_unix_permission_policy() {
-    let tmp = TempDir::new().expect("tmp");
-    let p = tmp.path().join("blob.txt");
-    // Multi-block input exercises SHA-1 buffer wrap and padding > 56 bytes.
-    let payload = "hello\n";
-    std::fs::write(&p, payload).expect("write");
-    let mut f = std::fs::File::open(&p).expect("open");
+fn blob_hashing_and_unix_permission_policy() {
+    let repo = init_repo();
+    let hooks = empty_hooks_dir().expect("hooks");
+    let f = std::fs::File::open(repo.path().join("a.txt")).expect("open");
+    let deadline = Instant::now() + Duration::from_secs(15);
     assert_eq!(
-        git_blob_oid_from_file(&mut f, payload.len() as u64, 40).expect("sha1"),
+        hash_file_blob_oid(repo.path(), hooks.path(), f, deadline).expect("hash"),
         "ce013625030ba8dba906f756967f9e9ca394464a"
-    );
-    let big = "a".repeat(200);
-    std::fs::write(&p, &big).expect("write big");
-    let mut f2 = std::fs::File::open(&p).expect("open2");
-    assert_eq!(
-        git_blob_oid_from_file(&mut f2, big.len() as u64, 40)
-            .expect("sha1 big")
-            .len(),
-        40
-    );
-    let mut f3 = std::fs::File::open(&p).expect("open3");
-    assert_eq!(
-        git_blob_oid_from_file(&mut f3, big.len() as u64, 64)
-            .expect("sha256")
-            .len(),
-        64
     );
 
     assert_eq!(compute_restored_unix_mode(Some(0o600), "100644"), 0o600);
@@ -231,8 +213,10 @@ fn restore_rejects_submodule_descendant_corrupt_symhead_and_invalid_provenance()
 #[test]
 fn retention_prunes_by_creation_date_not_lexical_refname() {
     let repo = init_repo();
-    let mut limits = CheckpointLimits::default();
-    limits.max_retained_turns = 2;
+    let limits = CheckpointLimits {
+        max_retained_turns: 2,
+        ..CheckpointLimits::default()
+    };
 
     // Create turn-z with an older timestamp (2020), then turn-m (2022), then capture turn-a (now).
     let tree = git_cmd(repo.path(), &["rev-parse", "HEAD^{tree}"]);
