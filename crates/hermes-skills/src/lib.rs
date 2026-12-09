@@ -6,6 +6,7 @@
 
 mod guard;
 mod hub;
+pub mod index_desc;
 mod provenance;
 mod skill;
 mod store;
@@ -23,6 +24,10 @@ pub use hub::{
     clawhub_file_refs, clawhub_finalize_search_results, clawhub_latest_version,
     clawhub_meta_from_payload, clawhub_metas_from_listing, ClawHubBundle, ClawHubFileRef,
     RegistrySkillMeta, SkillsHubClient,
+};
+pub use index_desc::{
+    clamp_index_desc_limit, truncate_skill_description, SkillIndexCache, SkillIndexCacheKey,
+    DEFAULT_INDEX_DESC_LIMIT, MAX_INDEX_DESC_LIMIT, MIN_INDEX_DESC_LIMIT,
 };
 pub use provenance::{
     get_current_write_origin, is_background_review, normalize_write_origin,
