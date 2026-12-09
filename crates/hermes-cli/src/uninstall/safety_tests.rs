@@ -1,0 +1,114 @@
+use super::*;
+
+#[test]
+fn mountinfo_parser_decodes_octal_and_non_utf8_and_fails_closed_on_malformed() {
+    let sample = b"22 1 8:1 / / rw - ext4 /dev/sda1 rw\n\
+                   45 22 8:1 /srv /home/u/my\\040dir\\377bind rw - ext4 /dev/sda1 rw\n";
+    let targets = parse_mountinfo_targets(sample).unwrap();
+    assert_eq!(targets.len(), 2);
+    assert!(targets.contains(b"/".as_slice()));
+    assert!(targets.contains(b"/home/u/my dir\xffbind".as_slice()));
+
+    assert!(parse_mountinfo_targets(b"").is_err());
+    assert!(parse_mountinfo_targets(b"1 2 3\n").is_err());
+    assert!(parse_mountinfo_targets(b"1 2 3 4 /missing-sep rw ext4 /dev/sda1 rw\n").is_err());
+    assert!(parse_mountinfo_targets(b"1 2 3 4 /short-tail rw - ext4 /dev/sda1\n").is_err());
+    assert!(parse_mountinfo_targets(b"1 2 3 4 relative/path rw - ext4 /dev/sda1 rw\n").is_err());
+    assert!(parse_mountinfo_targets(b"1 2 3 4 /nul\\000byte rw - ext4 /dev/sda1 rw\n").is_err());
+    assert!(parse_mountinfo_targets(b"1 2 3 4 /bad\\999 rw - ext4 /dev/sda1 rw\n").is_err());
+    assert!(parse_mountinfo_targets(b"1 2 3 4 /trunc\\04 rw - ext4 /dev/sda1 rw\n").is_err());
+}
+
+#[test]
+fn preflight_scan_refuses_regular_file_bind_mount_with_zero_deletion() {
+    let dir = tempfile::tempdir().unwrap();
+    let boundary = fs::canonicalize(dir.path()).unwrap();
+    let file = boundary.join("bound.txt");
+    fs::write(&file, "secret").unwrap();
+    let canon_file = fs::canonicalize(&file).unwrap();
+    let mut mounts = HashSet::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        mounts.insert(canon_file.as_os_str().as_bytes().to_vec());
+    }
+    #[cfg(not(unix))]
+    {
+        mounts.insert(canon_file.as_os_str().as_encoded_bytes().to_vec());
+    }
+    #[cfg(unix)]
+    let root_dev = {
+        use std::os::unix::fs::MetadataExt;
+        fs::symlink_metadata(&boundary).unwrap().dev()
+    };
+    let err = preflight_scan_tree(
+        &boundary,
+        &boundary,
+        0,
+        #[cfg(unix)]
+        root_dev,
+        &mounts,
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("bind-mount boundary"));
+    assert!(file.is_file());
+}
+
+#[test]
+fn strip_trailing_curdir_normalises_symlink_spellings() {
+    assert_eq!(
+        strip_trailing_curdir(Path::new("/tmp/link/./.")),
+        Path::new("/tmp/link")
+    );
+    assert_eq!(
+        strip_trailing_curdir(Path::new("/tmp/link/")),
+        Path::new("/tmp/link")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn inode_alias_check_catches_protected_prefix_and_allows_normal_sibling() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake_home = dir.path().join("home");
+    let upstream = fake_home.join(".hermes");
+    let nested = upstream.join("sub");
+    let ok_home = fake_home.join(".reformed-agent");
+    fs::create_dir_all(&nested).unwrap();
+    fs::create_dir_all(&ok_home).unwrap();
+    assert!(shares_inode_with_protected_prefix(
+        &nested,
+        std::slice::from_ref(&upstream),
+        std::slice::from_ref(&fake_home)
+    )
+    .unwrap());
+    assert!(shares_inode_with_protected_prefix(
+        &fake_home,
+        std::slice::from_ref(&upstream),
+        std::slice::from_ref(&fake_home)
+    )
+    .unwrap());
+    assert!(!shares_inode_with_protected_prefix(
+        &ok_home,
+        std::slice::from_ref(&upstream),
+        std::slice::from_ref(&fake_home)
+    )
+    .unwrap());
+}
+
+#[test]
+fn state_db_family_matches_suffixes_including_raw_non_utf8() {
+    assert!(is_state_db_family(OsStr::new("state.db")));
+    assert!(is_state_db_family(OsStr::new("state.db-wal")));
+    assert!(is_state_db_family(OsStr::new("state.db-shm")));
+    assert!(is_state_db_family(OsStr::new("state.db-journal")));
+    assert!(is_state_db_family(OsStr::new("state.db.bak")));
+    assert!(!is_state_db_family(OsStr::new("state.db_other")));
+    assert!(!is_state_db_family(OsStr::new("other.db")));
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let raw = OsStr::from_bytes(b"state.db-\xffbak");
+        assert!(is_state_db_family(raw));
+    }
+}

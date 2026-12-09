@@ -27,8 +27,14 @@ use hermes_core::AgentError;
 
 use safety::{
     io_err, is_preserved_entry, is_protected_system_path, is_symlink_or_reparse, name_matches,
-    preflight_scan_tree, resolve_target_or_raw, verify_entry_boundary, FOREIGN_PROJECT_MARKERS,
-    MAX_RECURSION_DEPTH, REFORMED_HOME_NAMES, REFORMED_INSTALL_CONTENT, REFORMED_INSTALL_MARKER,
+    preflight_scan_tree, resolve_target_or_raw, strip_trailing_curdir, verify_entry_boundary,
+    FOREIGN_PROJECT_MARKERS, MAX_RECURSION_DEPTH, REFORMED_HOME_NAMES, REFORMED_INSTALL_CONTENT,
+    REFORMED_INSTALL_MARKER,
+};
+
+#[cfg(unix)]
+use safety::{
+    protected_unix_exact_paths, protected_unix_prefix_paths, shares_inode_with_protected_prefix,
 };
 
 #[cfg(target_os = "linux")]
@@ -160,7 +166,8 @@ fn validate_uninstall_target(home: &Path) -> Result<ValidatedTarget, AgentError>
         return Err(refuse("the user's home is unknown"));
     }
 
-    let meta_opt = match fs::symlink_metadata(home) {
+    let clean_home = strip_trailing_curdir(home);
+    let meta_opt = match fs::symlink_metadata(&clean_home) {
         Ok(meta) => {
             if is_symlink_or_reparse(&meta) {
                 return Err(refuse("it is a symbolic link or reparse point"));
@@ -171,10 +178,10 @@ fn validate_uninstall_target(home: &Path) -> Result<ValidatedTarget, AgentError>
             Some(meta)
         }
         Err(e) if e.kind() == ErrorKind::NotFound => None,
-        Err(e) => return Err(io_err(home, e)),
+        Err(e) => return Err(io_err(&clean_home, e)),
     };
 
-    let resolved = resolve_target_or_raw(home)?;
+    let resolved = resolve_target_or_raw(&clean_home)?;
     if resolve_target_or_raw(&user_home)?.starts_with(&resolved) || resolved.parent().is_none() {
         return Err(refuse("it is the user's home or holds it"));
     }
@@ -184,6 +191,18 @@ fn validate_uninstall_target(home: &Path) -> Result<ValidatedTarget, AgentError>
     }
     if is_protected_system_path(&resolved)? {
         return Err(refuse("it is a protected system directory"));
+    }
+    #[cfg(unix)]
+    if meta_opt.is_some()
+        && shares_inode_with_protected_prefix(
+            &resolved,
+            &protected_unix_prefix_paths(&user_home),
+            &protected_unix_exact_paths(&user_home),
+        )?
+    {
+        return Err(refuse(
+            "it aliases a protected system, user-home or upstream .hermes directory",
+        ));
     }
 
     let ownership = if meta_opt.is_some() {

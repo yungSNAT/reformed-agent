@@ -307,19 +307,29 @@ fn refuses_symlink_target_and_does_not_follow_nested_symlinks() {
         fs::create_dir_all(&outside).unwrap();
         fs::write(outside.join("keep.txt"), "safe").unwrap();
 
-        // Direct symlink home is refused even with --force.
+        // Direct symlink home AND trailing-slash / `/.` spellings are refused on both dry-run and confirmed uninstall.
         let link_home = user_home.join(".reformed-agent");
         symlink(&outside, &link_home).unwrap();
-        let err = uninstall_home_with_options(
-            &link_home,
-            UninstallOptions {
-                yes: true,
-                force: true,
-                purge_data: true,
-            },
-        )
-        .unwrap_err();
-        assert!(err.to_string().contains("symbolic link"), "{err}");
+        let spellings = [
+            link_home.clone(),
+            std::path::PathBuf::from(format!("{}/", link_home.display())),
+            link_home.join("."),
+        ];
+        for spelling in &spellings {
+            for yes in [false, true] {
+                let err = uninstall_home_with_options(
+                    spelling,
+                    UninstallOptions {
+                        yes,
+                        force: true,
+                        purge_data: true,
+                    },
+                )
+                .unwrap_err();
+                assert!(err.to_string().contains("symbolic link"), "{err}");
+            }
+        }
+        assert!(outside.join("keep.txt").is_file());
         fs::remove_file(&link_home).unwrap();
 
         // Nested symlink inside a real Reformed home is unlinked without touching its target.

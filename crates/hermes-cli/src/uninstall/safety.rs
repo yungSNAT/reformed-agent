@@ -3,7 +3,7 @@
 //! guards, fail-closed Linux `/proc/self/mountinfo` parsing (with octal escape
 //! decoding), and preflight mount/boundary tree scanning.
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(unix, test))]
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs;
@@ -115,6 +115,71 @@ pub(super) fn try_resolve_existing(path: &Path) -> Result<Option<PathBuf>, Agent
 
 pub(super) fn resolve_target_or_raw(path: &Path) -> Result<PathBuf, AgentError> {
     Ok(try_resolve_existing(path)?.unwrap_or_else(|| path.to_path_buf()))
+}
+
+/// Strips trailing directory separators and trailing `.` (`CurDir`) components
+/// so `symlink_metadata` inspects the terminal symlink itself rather than
+/// following it through `/path/to/link/` or `/path/to/link/.`.
+pub(super) fn strip_trailing_curdir(path: &Path) -> PathBuf {
+    let mut comps: Vec<std::path::Component<'_>> = path.components().collect();
+    while comps.len() > 1 && matches!(comps.last(), Some(std::path::Component::CurDir)) {
+        comps.pop();
+    }
+    comps.iter().collect()
+}
+
+/// Checks on Unix whether `target` or any of its ancestors shares `(dev, ino)`
+/// with a protected directory (catching bind-mount aliases that `canonicalize`
+/// cannot resolve back to the original mount path).
+#[cfg(unix)]
+pub(super) fn shares_inode_with_protected_prefix(
+    target: &Path,
+    protected_prefixes: &[PathBuf],
+    protected_exact: &[PathBuf],
+) -> Result<bool, AgentError> {
+    use std::os::unix::fs::MetadataExt;
+    let target_meta = fs::metadata(target).map_err(|e| io_err(target, e))?;
+    let target_id = (target_meta.dev(), target_meta.ino());
+    let mut exact_ids = HashSet::new();
+    for p in protected_exact {
+        if let Ok(m) = fs::metadata(p) {
+            exact_ids.insert((m.dev(), m.ino()));
+        }
+    }
+    if exact_ids.contains(&target_id) {
+        return Ok(true);
+    }
+    let mut prefix_ids = HashSet::new();
+    for p in protected_prefixes {
+        if let Ok(m) = fs::metadata(p) {
+            prefix_ids.insert((m.dev(), m.ino()));
+        }
+    }
+    for anc in target.ancestors() {
+        if let Ok(m) = fs::metadata(anc) {
+            if prefix_ids.contains(&(m.dev(), m.ino())) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(unix)]
+pub(super) fn protected_unix_prefix_paths(user_home: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = PROTECTED_SYSTEM_PREFIXES
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+    out.push(user_home.join(".hermes"));
+    out
+}
+
+#[cfg(unix)]
+pub(super) fn protected_unix_exact_paths(user_home: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = PROTECTED_EXACT_ROOTS.iter().map(PathBuf::from).collect();
+    out.push(user_home.to_path_buf());
+    out
 }
 
 pub(super) fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
@@ -401,81 +466,5 @@ pub(super) fn preflight_scan_tree(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn mountinfo_parser_decodes_octal_and_non_utf8_and_fails_closed_on_malformed() {
-        let sample = b"22 1 8:1 / / rw - ext4 /dev/sda1 rw\n\
-                       45 22 8:1 /srv /home/u/my\\040dir\\377bind rw - ext4 /dev/sda1 rw\n";
-        let targets = parse_mountinfo_targets(sample).unwrap();
-        assert_eq!(targets.len(), 2);
-        assert!(targets.contains(b"/".as_slice()));
-        assert!(targets.contains(b"/home/u/my dir\xffbind".as_slice()));
-
-        assert!(parse_mountinfo_targets(b"").is_err());
-        assert!(parse_mountinfo_targets(b"1 2 3\n").is_err());
-        assert!(parse_mountinfo_targets(b"1 2 3 4 /missing-sep rw ext4 /dev/sda1 rw\n").is_err());
-        assert!(parse_mountinfo_targets(b"1 2 3 4 /short-tail rw - ext4 /dev/sda1\n").is_err());
-        assert!(
-            parse_mountinfo_targets(b"1 2 3 4 relative/path rw - ext4 /dev/sda1 rw\n").is_err()
-        );
-        assert!(
-            parse_mountinfo_targets(b"1 2 3 4 /nul\\000byte rw - ext4 /dev/sda1 rw\n").is_err()
-        );
-        assert!(parse_mountinfo_targets(b"1 2 3 4 /bad\\999 rw - ext4 /dev/sda1 rw\n").is_err());
-        assert!(parse_mountinfo_targets(b"1 2 3 4 /trunc\\04 rw - ext4 /dev/sda1 rw\n").is_err());
-    }
-
-    #[test]
-    fn preflight_scan_refuses_regular_file_bind_mount_with_zero_deletion() {
-        let dir = tempfile::tempdir().unwrap();
-        let boundary = fs::canonicalize(dir.path()).unwrap();
-        let file = boundary.join("bound.txt");
-        fs::write(&file, "secret").unwrap();
-        let canon_file = fs::canonicalize(&file).unwrap();
-        let mut mounts = HashSet::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::ffi::OsStrExt;
-            mounts.insert(canon_file.as_os_str().as_bytes().to_vec());
-        }
-        #[cfg(not(unix))]
-        {
-            mounts.insert(canon_file.as_os_str().as_encoded_bytes().to_vec());
-        }
-        #[cfg(unix)]
-        let root_dev = {
-            use std::os::unix::fs::MetadataExt;
-            fs::symlink_metadata(&boundary).unwrap().dev()
-        };
-        let err = preflight_scan_tree(
-            &boundary,
-            &boundary,
-            0,
-            #[cfg(unix)]
-            root_dev,
-            &mounts,
-        )
-        .unwrap_err();
-        assert!(err.to_string().contains("bind-mount boundary"));
-        assert!(file.is_file());
-    }
-
-    #[test]
-    fn state_db_family_matches_suffixes_including_raw_non_utf8() {
-        assert!(is_state_db_family(OsStr::new("state.db")));
-        assert!(is_state_db_family(OsStr::new("state.db-wal")));
-        assert!(is_state_db_family(OsStr::new("state.db-shm")));
-        assert!(is_state_db_family(OsStr::new("state.db-journal")));
-        assert!(is_state_db_family(OsStr::new("state.db.bak")));
-        assert!(!is_state_db_family(OsStr::new("state.db_other")));
-        assert!(!is_state_db_family(OsStr::new("other.db")));
-        #[cfg(unix)]
-        {
-            use std::os::unix::ffi::OsStrExt;
-            let raw = OsStr::from_bytes(b"state.db-\xffbak");
-            assert!(is_state_db_family(raw));
-        }
-    }
-}
+#[path = "safety_tests.rs"]
+mod tests;
