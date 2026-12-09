@@ -133,18 +133,16 @@ jobs:
           fallback: none
       - name: Generate parity governance artifacts
         run: |
-          cargo build --locked -p hermes-parity-tools
-          PT=./target/debug/hermes-parity-tools
-          "$PT" generate-parity-matrix --local-ref HEAD --upstream-branch parity-reference --no-fetch
-          "$PT" generate-workstream-status --upstream-ref upstream/parity-reference --no-fetch
-          "$PT" generate-test-intent-mapping
-          "$PT" validate-intentional-divergence --check --allow-warnings --upstream-ref upstream/parity-reference --no-fetch
-          "$PT" generate-test-coverage-audit
-          "$PT" generate-test-coverage-audit --check
-          "$PT" generate-adapter-matrix
-          "$PT" generate-shared-diff-backlog --local-ref HEAD --no-fetch --upstream-branch parity-reference
-          "$PT" generate-upstream-patch-queue --local-ref HEAD --max-commits 0 --upstream-branch parity-reference --no-fetch --cursor=
-          "$PT" generate-global-parity-proof
+          cargo run --locked -q -p hermes-parity-tools -- generate-parity-matrix --local-ref HEAD --upstream-branch parity-reference --no-fetch
+          cargo run --locked -q -p hermes-parity-tools -- generate-workstream-status --upstream-ref upstream/parity-reference --no-fetch
+          cargo run --locked -q -p hermes-parity-tools -- generate-test-intent-mapping
+          cargo run --locked -q -p hermes-parity-tools -- validate-intentional-divergence --check --allow-warnings --upstream-ref upstream/parity-reference --no-fetch
+          cargo run --locked -q -p hermes-parity-tools -- generate-test-coverage-audit
+          cargo run --locked -q -p hermes-parity-tools -- generate-test-coverage-audit --check
+          cargo run --locked -q -p hermes-parity-tools -- generate-adapter-matrix
+          cargo run --locked -q -p hermes-parity-tools -- generate-shared-diff-backlog --local-ref HEAD --no-fetch --upstream-branch parity-reference
+          cargo run --locked -q -p hermes-parity-tools -- generate-upstream-patch-queue --local-ref HEAD --max-commits 0 --upstream-branch parity-reference --no-fetch --cursor=
+          cargo run --locked -q -p hermes-parity-tools -- generate-global-parity-proof
       # Scans the tracked tree. Every run except one on the default branch reads the allow list
       # from the default branch, so an entry and the file it allows cannot land together and
       # a pull request cannot choose its own list by choosing its base.
@@ -153,10 +151,10 @@ jobs:
           DEFAULT: ${{ github.event.repository.default_branch }}
         run: |
           if [ "$GITHUB_REF" = "refs/heads/$DEFAULT" ]; then
-            ./target/debug/hermes-parity-tools check-rust-only
+            cargo run --locked -q -p hermes-parity-tools -- check-rust-only
           else
             git fetch --no-tags --depth=1 origin "+refs/heads/$DEFAULT:refs/remotes/origin/$DEFAULT"
-            ./target/debug/hermes-parity-tools check-rust-only --allow-from "origin/$DEFAULT"
+            cargo run --locked -q -p hermes-parity-tools -- check-rust-only --allow-from "origin/$DEFAULT"
           fi
       # The file is read from the tree, so a change to it can carry the edge it permits. Make that
       # change loud on every run except one on the default branch.
@@ -164,7 +162,7 @@ jobs:
         env:
           DEFAULT: ${{ github.event.repository.default_branch }}
         run: |
-          ./target/debug/hermes-parity-tools check-crate-layers
+          cargo run --locked -q -p hermes-parity-tools -- check-crate-layers
           if [ "$GITHUB_REF" != "refs/heads/$DEFAULT" ] && ! git diff --quiet "origin/$DEFAULT" -- .github/crate-layers; then
             echo "::warning file=.github/crate-layers::This change edits the crate layers: check each moved crate and exception."
           fi
@@ -182,13 +180,13 @@ jobs:
           cargo test --locked -p hermes-cli --features legacy-cli --test legacy_wrapper --test gateway_lifecycle
           cargo test --workspace --locked --doc
       - name: Verify fork carry contracts
-        run: ./target/debug/hermes-parity-tools check-fork-carry
+        run: cargo run --locked -q -p hermes-parity-tools -- check-fork-carry
       - name: Upstream slash-command parity gate
-        run: ./target/debug/hermes-parity-tools run-upstream-slash-parity-gate --upstream-ref upstream/parity-reference
+        run: cargo run --locked -q -p hermes-parity-tools -- run-upstream-slash-parity-gate --upstream-ref upstream/parity-reference
       - name: Upstream surface coverage gate
-        run: ./target/debug/hermes-parity-tools run-upstream-surface-coverage-gate --repo-root . --upstream-ref upstream/parity-reference --local-ref HEAD
+        run: cargo run --locked -q -p hermes-parity-tools -- run-upstream-surface-coverage-gate --repo-root . --upstream-ref upstream/parity-reference --local-ref HEAD
       - name: Global parity governance contract
-        run: cargo test --locked -p hermes-source-parity-tests --test global_parity_governance
+        run: cargo test -p hermes-source-parity-tests --test global_parity_governance
       - name: Upstream webhook sync script lint
         run: |
           python3 -m py_compile scripts/upstream_webhook_sync.py
