@@ -7,12 +7,15 @@
 
 pub mod capture;
 pub mod diff;
+mod fs_ops;
 pub mod limits;
 pub mod restore;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_edge;
+#[cfg(test)]
+mod tests_security;
 
 pub use capture::{capture_checkpoint, list_session_checkpoints, CheckpointRecord};
 pub use diff::{diff_checkpoints, CheckpointDiffEntry, DiffStatus};

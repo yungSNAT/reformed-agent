@@ -1,22 +1,26 @@
 //! Bounded workspace restoration from a captured checkpoint (`T3C-1`).
 //!
-//! Preflights repository provenance, tree integrity, entry modes, blob budgets
-//! and workspace divergence before mutating a single file, then restores files
-//! directly from `record.tree_oid` via `git cat-file` without running `git reset`,
-//! `git checkout`, or `git restore`, leaving the user's `HEAD` and real staging
-//! index completely untouched.
+//! Preflights repository provenance, commit/ref integrity, submodule boundaries,
+//! entry modes, blob budgets and workspace divergence before mutating a single
+//! file, then restores files directly from `record.tree_oid` via `git cat-file`
+//! without running `git reset`, `git checkout`, or `git restore`, leaving the
+//! user's `HEAD` and real staging index completely untouched.
 
-use std::io::{ErrorKind, Read};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use tempfile::NamedTempFile;
 
 use super::capture::CheckpointRecord;
+use super::fs_ops::{
+    compute_restored_unix_mode, ensure_parent_dirs_nofollow, open_regular_nofollow,
+    reject_submodules, reject_symbolic_ref, verify_tree_oid,
+};
 use super::limits::{
-    empty_hooks_dir, hardened_git_cmd, resolve_worktree_info, run_git_checked, validate_hex_oid,
-    validate_identifier, validate_rel_path, verify_tree_oid, CheckpointError, CheckpointLimits,
-    CHECKPOINT_REF_PREFIX, MAX_META_STDOUT_BYTES,
+    check_deadline, empty_hooks_dir, hardened_git_cmd, resolve_worktree_info, run_git_bounded,
+    run_git_checked, validate_hex_oid, validate_identifier, validate_rel_path_excluding,
+    CheckpointError, CheckpointLimits, CHECKPOINT_REF_PREFIX, MAX_META_STDOUT_BYTES,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +63,33 @@ fn verify_provenance(
     }
     let commit_oid = validate_hex_oid(&record.commit_oid)?;
     let tree_oid = validate_hex_oid(&record.tree_oid)?;
+
+    // Confirm `commit_oid` is strictly a commit object, not a bare tree or tag.
+    let mut ty_cmd = hardened_git_cmd(top, hooks_dir, None)?;
+    ty_cmd.args(["cat-file", "-t", commit_oid]);
+    let ty_out = run_git_bounded(ty_cmd, None, deadline, MAX_META_STDOUT_BYTES)?;
+    if !ty_out.status.success() || String::from_utf8_lossy(&ty_out.stdout).trim() != "commit" {
+        return Err(CheckpointError::ProvenanceMismatch(
+            "record commit_oid is not a valid commit object".into(),
+        ));
+    }
+
+    // Confirm the hidden checkpoint ref is non-symbolic and still resolves to `commit_oid`.
+    reject_symbolic_ref(top, hooks_dir, &record.ref_name, deadline)?;
+    let mut ref_cmd = hardened_git_cmd(top, hooks_dir, None)?;
+    ref_cmd.args([
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        &format!("{}^{{commit}}", record.ref_name),
+    ]);
+    let ref_out = run_git_bounded(ref_cmd, None, deadline, MAX_META_STDOUT_BYTES)?;
+    if !ref_out.status.success() || String::from_utf8_lossy(&ref_out.stdout).trim() != commit_oid {
+        return Err(CheckpointError::ProvenanceMismatch(
+            "checkpoint ref does not resolve to record commit_oid".into(),
+        ));
+    }
+
     let resolved_tree = verify_tree_oid(top, hooks_dir, commit_oid, deadline)?;
     if resolved_tree != tree_oid {
         return Err(CheckpointError::ProvenanceMismatch(
@@ -147,15 +178,28 @@ fn workspace_mode_matches(_meta: &std::fs::Metadata, _expected_mode: &str) -> bo
 }
 
 #[cfg(unix)]
-fn apply_file_mode(path: &Path, mode: &str) -> Result<(), CheckpointError> {
+fn apply_file_mode(
+    tmp_path: &Path,
+    existing_dest: &Path,
+    git_mode: &str,
+) -> Result<(), CheckpointError> {
     use std::os::unix::fs::PermissionsExt;
-    let perm = if mode == "100755" { 0o755 } else { 0o644 };
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(perm))?;
+    let existing_mode = std::fs::symlink_metadata(existing_dest)
+        .ok()
+        .filter(|m| m.file_type().is_file())
+        .map(|m| m.permissions().mode());
+    let perm = compute_restored_unix_mode(existing_mode, git_mode);
+    std::fs::set_permissions(tmp_path, std::fs::Permissions::from_mode(perm))?;
     Ok(())
 }
 
 #[cfg(not(unix))]
-fn apply_file_mode(_path: &Path, _mode: &str) -> Result<(), CheckpointError> {
+fn apply_file_mode(
+    _tmp_path: &Path,
+    _existing_dest: &Path,
+    git_mode: &str,
+) -> Result<(), CheckpointError> {
+    let _ = compute_restored_unix_mode(None, git_mode);
     Ok(())
 }
 
@@ -173,32 +217,30 @@ fn check_divergence(
     top: &Path,
     hooks_dir: &Path,
     paths: &[String],
-    expected_tree_oid: &str,
+    verified_expected: &str,
     limits: &CheckpointLimits,
     deadline: Instant,
 ) -> Result<(), CheckpointError> {
-    let verified_expected = verify_tree_oid(top, hooks_dir, expected_tree_oid, deadline)?;
     for rel in paths {
+        check_deadline(deadline)?;
         let expected =
-            tree_entry_for_path(top, hooks_dir, &verified_expected, rel, limits, deadline)?;
+            tree_entry_for_path(top, hooks_dir, verified_expected, rel, limits, deadline)?;
         let abs = top.join(rel);
-        match (expected, std::fs::symlink_metadata(&abs)) {
-            (Some(exp), Ok(meta)) => {
-                if !meta.file_type().is_file() {
-                    return Err(CheckpointError::SymlinkOrSpecialFile(rel.clone()));
-                }
+        let opened = open_regular_nofollow(&abs, rel)?;
+        match (expected, opened) {
+            (Some(exp), Some(file)) => {
+                let meta = file.metadata()?;
                 if !workspace_mode_matches(&meta, &exp.mode) {
                     return Err(CheckpointError::WorkspaceDiverged);
                 }
                 let mut buf = Vec::new();
-                std::fs::File::open(&abs)?
-                    .take(limits.max_file_bytes.saturating_add(1))
+                file.take(limits.max_file_bytes.saturating_add(1))
                     .read_to_end(&mut buf)?;
                 if buf != exp.bytes {
                     return Err(CheckpointError::WorkspaceDiverged);
                 }
             }
-            (None, Err(e)) if e.kind() == ErrorKind::NotFound => {}
+            (None, None) => {}
             _ => return Err(CheckpointError::WorkspaceDiverged),
         }
     }
@@ -208,8 +250,12 @@ fn check_divergence(
 /// Restores the bounded target paths (`restore_paths`, or `record.captured_paths`
 /// when `None`) from `record.tree_oid`.
 ///
-/// Preflights provenance, budgets, target blobs, destination safety and optional
-/// divergence before writing or deleting any file on disk.
+/// Concurrency policy: assumes a single active writer to the workspace during
+/// restoration. Preflights provenance, submodule boundaries, budgets, target
+/// blobs, destination safety and optional divergence (`expected_current_tree_oid`)
+/// using no-follow opens before mutating disk, then writes atomically via
+/// same-directory temporary files and re-verifies destinations immediately
+/// before rename or removal.
 pub fn restore_checkpoint(
     worktree_root: &Path,
     record: &CheckpointRecord,
@@ -219,8 +265,15 @@ pub fn restore_checkpoint(
 ) -> Result<Vec<String>, CheckpointError> {
     let deadline = Instant::now() + limits.command_timeout;
     let hooks_dir = empty_hooks_dir()?;
-    let (top, common, _) = resolve_worktree_info(worktree_root, hooks_dir.path(), deadline)?;
-    let verified_tree = verify_provenance(&top, &common, hooks_dir.path(), record, deadline)?;
+    let info = resolve_worktree_info(worktree_root, hooks_dir.path(), deadline)?;
+    let excluded = [info.git_dir.as_path(), info.common_dir.as_path()];
+    let verified_tree = verify_provenance(
+        &info.top,
+        &info.common_dir,
+        hooks_dir.path(),
+        record,
+        deadline,
+    )?;
 
     let raw_paths: Vec<PathBuf> = match restore_paths {
         Some(custom) => custom.to_vec(),
@@ -237,12 +290,33 @@ pub fn restore_checkpoint(
     }
     let mut safe_paths = Vec::with_capacity(raw_paths.len());
     for p in &raw_paths {
-        safe_paths.push(validate_rel_path(&top, p)?);
+        safe_paths.push(validate_rel_path_excluding(&info.top, p, &excluded)?);
     }
 
-    if let Some(expected_oid) = expected_current_tree_oid {
+    let verified_expected = match expected_current_tree_oid {
+        Some(oid) => Some(verify_tree_oid(&info.top, hooks_dir.path(), oid, deadline)?),
+        None => None,
+    };
+
+    // Enforce submodule boundary across index, HEAD, checkpoint tree and expected tree.
+    let mut check_trees: Vec<&str> = vec![verified_tree.as_str()];
+    if let Some(ref head) = info.head_oid {
+        check_trees.push(head.as_str());
+    }
+    if let Some(ref exp) = verified_expected {
+        check_trees.push(exp.as_str());
+    }
+    reject_submodules(
+        &info.top,
+        hooks_dir.path(),
+        &check_trees,
+        &safe_paths,
+        deadline,
+    )?;
+
+    if let Some(ref expected_oid) = verified_expected {
         check_divergence(
-            &top,
+            &info.top,
             hooks_dir.path(),
             &safe_paths,
             expected_oid,
@@ -255,10 +329,11 @@ pub fn restore_checkpoint(
     let mut plan: Vec<(String, Option<TreeBlob>)> = Vec::with_capacity(safe_paths.len());
     let mut total_bytes: u64 = 0;
     for rel in &safe_paths {
-        let abs = top.join(rel);
+        check_deadline(deadline)?;
+        let abs = info.top.join(rel);
         let _ = require_regular_if_exists(&abs, rel)?;
         let blob = tree_entry_for_path(
-            &top,
+            &info.top,
             hooks_dir.path(),
             &verified_tree,
             rel,
@@ -281,15 +356,16 @@ pub fn restore_checkpoint(
 
     let mut restored = Vec::with_capacity(plan.len());
     for (rel, blob) in plan {
-        validate_rel_path(&top, Path::new(&rel))?;
-        let abs = top.join(&rel);
+        check_deadline(deadline)?;
+        validate_rel_path_excluding(&info.top, Path::new(&rel), &excluded)?;
+        let abs = info.top.join(&rel);
         match blob {
             Some(b) => {
-                let parent = abs.parent().unwrap_or(&top);
-                std::fs::create_dir_all(parent)?;
-                let tmp = NamedTempFile::new_in(parent)?;
+                let parent = ensure_parent_dirs_nofollow(&info.top, &rel, &excluded)?;
+                let _ = require_regular_if_exists(&abs, &rel)?;
+                let tmp = NamedTempFile::new_in(&parent)?;
                 std::fs::write(tmp.path(), &b.bytes)?;
-                apply_file_mode(tmp.path(), &b.mode)?;
+                apply_file_mode(tmp.path(), &abs, &b.mode)?;
                 tmp.persist(&abs)
                     .map_err(|e| CheckpointError::Io(e.error))?;
                 restored.push(rel);

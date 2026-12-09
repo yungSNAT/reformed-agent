@@ -3,6 +3,7 @@
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use hermes_core::git::{lazy_fetch_guard, LazyFetchGuard};
@@ -170,12 +171,56 @@ fn is_unsafe_segment(s: &str) -> bool {
         .any(|r| stem.eq_ignore_ascii_case(r))
 }
 
+/// Resolved worktree paths and optional HEAD commit OID.
+#[derive(Debug, Clone)]
+pub(crate) struct WorktreeInfo {
+    pub top: PathBuf,
+    pub git_dir: PathBuf,
+    pub common_dir: PathBuf,
+    pub head_oid: Option<String>,
+}
+
+/// Returns `Err(TimedOut)` when the operation-wide deadline has elapsed.
+pub(crate) fn check_deadline(deadline: Instant) -> Result<(), CheckpointError> {
+    if Instant::now() >= deadline {
+        return Err(CheckpointError::TimedOut);
+    }
+    Ok(())
+}
+
+pub(crate) fn recv_pipe_bounded(
+    rx: &mpsc::Receiver<Vec<u8>>,
+    deadline: Instant,
+) -> Result<Vec<u8>, CheckpointError> {
+    rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        .map_err(|_| CheckpointError::TimedOut)
+}
+
+fn path_within_excluded(candidate: &Path, excluded: &[PathBuf]) -> bool {
+    if excluded.is_empty() {
+        return false;
+    }
+    let canon = std::fs::canonicalize(candidate).unwrap_or_else(|_| candidate.to_path_buf());
+    excluded.iter().any(|ex| {
+        canon == *ex || canon.starts_with(ex) || candidate == *ex || candidate.starts_with(ex)
+    })
+}
+
 /// Validates that `rel` is a safe relative workspace path without traversal,
-/// `.git` components, Windows reserved names/ADS, or symlink/special-file ancestors.
-pub fn validate_rel_path(worktree_root: &Path, rel: &Path) -> Result<String, CheckpointError> {
+/// `.git` components, resolved Git metadata dirs, Windows reserved names/ADS,
+/// or symlink/special-file ancestors.
+pub(crate) fn validate_rel_path_excluding(
+    worktree_root: &Path,
+    rel: &Path,
+    excluded_dirs: &[&Path],
+) -> Result<String, CheckpointError> {
     if rel.is_absolute() || rel.as_os_str().is_empty() {
         return Err(CheckpointError::InvalidPath(rel.display().to_string()));
     }
+    let canon_excluded: Vec<PathBuf> = excluded_dirs
+        .iter()
+        .map(|d| std::fs::canonicalize(d).unwrap_or_else(|_| d.to_path_buf()))
+        .collect();
     let comps: Vec<Component<'_>> = rel.components().collect();
     let mut parts: Vec<String> = Vec::with_capacity(comps.len());
     let mut cursor = worktree_root.to_path_buf();
@@ -190,6 +235,9 @@ pub fn validate_rel_path(worktree_root: &Path, rel: &Path) -> Result<String, Che
             return Err(CheckpointError::InvalidPath(rel.display().to_string()));
         }
         cursor.push(seg);
+        if path_within_excluded(&cursor, &canon_excluded) {
+            return Err(CheckpointError::InvalidPath(rel.display().to_string()));
+        }
         let is_last = idx + 1 == comps.len();
         match std::fs::symlink_metadata(&cursor) {
             Ok(meta) => {
@@ -206,6 +254,12 @@ pub fn validate_rel_path(worktree_root: &Path, rel: &Path) -> Result<String, Che
         parts.push(s.to_owned());
     }
     Ok(parts.join("/"))
+}
+
+/// Validates that `rel` is a safe relative workspace path without traversal,
+/// `.git` components, Windows reserved names/ADS, or symlink/special-file ancestors.
+pub fn validate_rel_path(worktree_root: &Path, rel: &Path) -> Result<String, CheckpointError> {
+    validate_rel_path_excluding(worktree_root, rel, &[])
 }
 
 /// Creates a guaranteed-empty temporary directory used for `core.hooksPath`.
@@ -247,6 +301,7 @@ pub(crate) fn hardened_git_cmd(
         cmd.arg("--no-lazy-fetch");
     }
     cmd.args([
+        "--no-replace-objects",
         "--no-optional-locks",
         "-c",
         "core.fsmonitor=false",
@@ -296,19 +351,21 @@ pub(crate) fn run_git_bounded(
     let mut stdout_pipe = child.stdout.take();
     let mut stderr_pipe = child.stderr.take();
     let out_cap = max_stdout.saturating_add(1);
-    let out_handle = std::thread::spawn(move || {
+    let (out_tx, out_rx) = mpsc::channel();
+    std::thread::spawn(move || {
         let mut buf = Vec::new();
         if let Some(ref mut p) = stdout_pipe {
             let _ = p.take(out_cap).read_to_end(&mut buf);
         }
-        buf
+        let _ = out_tx.send(buf);
     });
-    let err_handle = std::thread::spawn(move || {
+    let (err_tx, err_rx) = mpsc::channel();
+    std::thread::spawn(move || {
         let mut buf = Vec::new();
         if let Some(ref mut p) = stderr_pipe {
             let _ = p.take(MAX_STDERR_BYTES).read_to_end(&mut buf);
         }
-        buf
+        let _ = err_tx.send(buf);
     });
     let status = loop {
         if let Some(st) = child.try_wait()? {
@@ -321,11 +378,15 @@ pub(crate) fn run_git_bounded(
         }
         std::thread::sleep(Duration::from_millis(5));
     };
+    let stdout = recv_pipe_bounded(&out_rx, deadline).inspect_err(|_| {
+        let _ = child.kill();
+    })?;
+    let stderr = recv_pipe_bounded(&err_rx, deadline).inspect_err(|_| {
+        let _ = child.kill();
+    })?;
     if let Some(h) = stdin_handle {
         let _ = h.join();
     }
-    let stdout = out_handle.join().unwrap_or_default();
-    let stderr = err_handle.join().unwrap_or_default();
     if stdout.len() as u64 > max_stdout {
         return Err(CheckpointError::BudgetExceeded {
             detail: format!("git stdout exceeded {max_stdout} bytes"),
@@ -352,18 +413,19 @@ pub(crate) fn run_git_checked(
     Ok(out.stdout)
 }
 
-/// Resolves canonical absolute worktree root, common Git dir and HEAD OID,
-/// distinguishing a genuinely unborn repository from operational failures.
+/// Resolves canonical absolute worktree root, Git dir, common Git dir and HEAD OID,
+/// distinguishing a genuinely unborn repository from corrupt refs or operational failures.
 pub(crate) fn resolve_worktree_info(
     worktree_root: &Path,
     hooks_dir: &Path,
     deadline: Instant,
-) -> Result<(PathBuf, PathBuf, Option<String>), CheckpointError> {
+) -> Result<WorktreeInfo, CheckpointError> {
     let mut top_cmd = hardened_git_cmd(worktree_root, hooks_dir, None)?;
     top_cmd.args([
         "rev-parse",
         "--path-format=absolute",
         "--show-toplevel",
+        "--git-dir",
         "--git-common-dir",
     ]);
     let raw = run_git_bounded(top_cmd, None, deadline, MAX_META_STDOUT_BYTES)?;
@@ -374,41 +436,42 @@ pub(crate) fn resolve_worktree_info(
         .map_err(|_| CheckpointError::GitFailed("non-UTF-8 rev-parse output".into()))?;
     let mut lines = text.lines();
     let top = PathBuf::from(lines.next().ok_or(CheckpointError::NotAGitRepo)?.trim());
-    let common = PathBuf::from(lines.next().ok_or(CheckpointError::NotAGitRepo)?.trim());
+    let git_dir = PathBuf::from(lines.next().ok_or(CheckpointError::NotAGitRepo)?.trim());
+    let common_dir = PathBuf::from(lines.next().ok_or(CheckpointError::NotAGitRepo)?.trim());
     let mut head_cmd = hardened_git_cmd(&top, hooks_dir, None)?;
     head_cmd.args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
     let head_out = run_git_bounded(head_cmd, None, deadline, MAX_META_STDOUT_BYTES)?;
     if head_out.status.success() {
         let oid = String::from_utf8_lossy(&head_out.stdout).trim().to_owned();
-        return Ok((top, common, Some(validate_hex_oid(&oid)?.to_owned())));
+        return Ok(WorktreeInfo {
+            top,
+            git_dir,
+            common_dir,
+            head_oid: Some(validate_hex_oid(&oid)?.to_owned()),
+        });
     }
-    // Distinguish genuinely unborn HEAD (valid symbolic ref) from Git corruption/failure.
+    // Distinguish genuinely unborn HEAD (missing branch ref) from existing corrupt branch refs.
     let mut sym_cmd = hardened_git_cmd(&top, hooks_dir, None)?;
     sym_cmd.args(["symbolic-ref", "--quiet", "HEAD"]);
     let sym_out = run_git_bounded(sym_cmd, None, deadline, MAX_META_STDOUT_BYTES)?;
     if sym_out.status.success() {
-        return Ok((top, common, None));
+        let symref = String::from_utf8_lossy(&sym_out.stdout).trim().to_owned();
+        let mut sr = hardened_git_cmd(&top, hooks_dir, None)?;
+        sr.args(["show-ref", "--verify", "--quiet", &symref]);
+        let sr_out = run_git_bounded(sr, None, deadline, MAX_META_STDOUT_BYTES)?;
+        if sr_out.status.success() || !sr_out.stderr.is_empty() || git_dir.join(&symref).exists() {
+            return Err(CheckpointError::GitFailed(format!(
+                "HEAD symbolic ref {symref} exists but is corrupt or invalid"
+            )));
+        }
+        return Ok(WorktreeInfo {
+            top,
+            git_dir,
+            common_dir,
+            head_oid: None,
+        });
     }
     Err(CheckpointError::GitFailed(
         String::from_utf8_lossy(&head_out.stderr).trim().to_owned(),
     ))
-}
-
-/// Resolves `spec` to a verified tree OID using `git rev-parse --verify <spec>^{tree}`.
-pub(crate) fn verify_tree_oid(
-    top: &Path,
-    hooks_dir: &Path,
-    spec: &str,
-    deadline: Instant,
-) -> Result<String, CheckpointError> {
-    let mut cmd = hardened_git_cmd(top, hooks_dir, None)?;
-    cmd.args([
-        "rev-parse",
-        "--verify",
-        "--quiet",
-        &format!("{spec}^{{tree}}"),
-    ]);
-    let raw = run_git_checked(cmd, None, deadline, MAX_META_STDOUT_BYTES)?;
-    let oid = String::from_utf8_lossy(&raw).trim().to_owned();
-    Ok(validate_hex_oid(&oid)?.to_owned())
 }

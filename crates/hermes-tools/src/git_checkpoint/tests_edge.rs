@@ -190,9 +190,11 @@ fn internal_parsers_stdout_budget_corrupt_head_and_restore_edge_guards() {
         Err(CheckpointError::GitFailed(_))
     ));
 
-    // Malformed porcelain & non-UTF-8 rename source rejected.
-    assert!(capture::parse_porcelain_z(b"ab\0").is_err());
-    assert!(capture::parse_porcelain_z(b"R  dst\0\xff\xfe\0").is_err());
+    // Malformed ls-files / ls-tree entries & non-UTF-8 paths rejected.
+    assert!(capture::parse_ls_files_stage_z(b"notab\0").is_err());
+    assert!(capture::parse_ls_files_stage_z(b"100644 oid 0\t\xff\xfe\0").is_err());
+    assert!(capture::parse_ls_tree_r_z(b"notab\0").is_err());
+    assert!(capture::parse_ls_tree_r_z(b"100644 blob oid\t\xff\xfe\0").is_err());
 
     // ls-tree entry parser rejects submodules (160000) and symlinks (120000).
     let oid = "a".repeat(40);
@@ -278,16 +280,7 @@ fn internal_parsers_stdout_budget_corrupt_head_and_restore_edge_guards() {
 
     assert!(limits::validate_checkpoint_ref_or_oid("refs/reformed-checkpoints/a/b/c").is_err());
 
-    // Cover rename/copy porcelain parsing (with and without trailing orig), non-NotFound IO errors,
-    // and corrupt HEAD failing both rev-parse and symbolic-ref.
-    assert_eq!(
-        capture::parse_porcelain_z(b"R  dst.txt\0src.txt\0").expect("rename"),
-        vec!["dst.txt".to_string(), "src.txt".to_string()]
-    );
-    assert_eq!(
-        capture::parse_porcelain_z(b"R  dst.txt\0").expect("rename truncated"),
-        vec!["dst.txt".to_string()]
-    );
+    // Cover non-NotFound IO errors and corrupt HEAD failing both rev-parse and symbolic-ref.
     assert!(matches!(
         capture::read_regular_bounded(repo.path(), "bad\0name", 1024),
         Err(CheckpointError::Io(_))
@@ -334,12 +327,34 @@ fn internal_parsers_stdout_budget_corrupt_head_and_restore_edge_guards() {
             ),
             Err(CheckpointError::WorkspaceDiverged)
         ));
-        // Unchecked restore restores executable bit (0o755).
+        // Unchecked restore restores executable bit without widening 0o600 files.
         restore_checkpoint(repo.path(), &cp_exec, None, None, &limits).expect("restore exec");
         let mode = std::fs::metadata(&script)
             .expect("meta")
             .permissions()
             .mode();
         assert_ne!(mode & 0o111, 0);
+
+        // Restrictive 0o600 file MUST NOT be widened to 0o644 on restore.
+        let secret = repo.path().join("secret.txt");
+        std::fs::write(&secret, "v1\n").expect("write secret");
+        std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod600");
+        let cp_sec = capture_checkpoint(
+            repo.path(),
+            "s-perm",
+            "t1",
+            &[PathBuf::from("secret.txt")],
+            &limits,
+        )
+        .expect("cp_sec");
+        std::fs::write(&secret, "v2\n").expect("mutate secret");
+        restore_checkpoint(repo.path(), &cp_sec, None, None, &limits).expect("restore sec");
+        let sec_mode = std::fs::metadata(&secret)
+            .expect("meta sec")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(sec_mode, 0o600);
     }
 }

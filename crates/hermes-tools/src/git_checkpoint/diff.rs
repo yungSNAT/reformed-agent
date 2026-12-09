@@ -5,10 +5,10 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
+use super::fs_ops::verify_tree_oid;
 use super::limits::{
     empty_hooks_dir, hardened_git_cmd, resolve_worktree_info, run_git_checked,
-    validate_checkpoint_ref_or_oid, verify_tree_oid, CheckpointError, CheckpointLimits,
-    MAX_META_STDOUT_BYTES,
+    validate_checkpoint_ref_or_oid, CheckpointError, CheckpointLimits, MAX_META_STDOUT_BYTES,
 };
 
 /// Change classification between two checkpoints.
@@ -39,11 +39,11 @@ pub fn diff_checkpoints(
     let from_valid = validate_checkpoint_ref_or_oid(from_ref)?;
     let to_valid = validate_checkpoint_ref_or_oid(to_ref)?;
     let hooks_dir = empty_hooks_dir()?;
-    let (top, _, _) = resolve_worktree_info(worktree_root, hooks_dir.path(), deadline)?;
-    let from_tree = verify_tree_oid(&top, hooks_dir.path(), from_valid, deadline)?;
-    let to_tree = verify_tree_oid(&top, hooks_dir.path(), to_valid, deadline)?;
+    let info = resolve_worktree_info(worktree_root, hooks_dir.path(), deadline)?;
+    let from_tree = verify_tree_oid(&info.top, hooks_dir.path(), from_valid, deadline)?;
+    let to_tree = verify_tree_oid(&info.top, hooks_dir.path(), to_valid, deadline)?;
 
-    let mut cmd = hardened_git_cmd(&top, hooks_dir.path(), None)?;
+    let mut cmd = hardened_git_cmd(&info.top, hooks_dir.path(), None)?;
     cmd.args([
         "diff-tree",
         "-r",

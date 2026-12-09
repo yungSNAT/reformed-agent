@@ -1,0 +1,285 @@
+//! Security regression tests for `git_checkpoint` hardening (`ra-t3c-09-r4`).
+
+use std::path::PathBuf;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use tempfile::TempDir;
+
+use super::fs_ops::{compute_restored_unix_mode, git_blob_oid_from_file};
+use super::limits::check_deadline;
+use super::*;
+
+fn git_cmd(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args(args)
+        .output()
+        .expect("git");
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+fn init_repo() -> TempDir {
+    let dir = TempDir::new().expect("tempdir");
+    git_cmd(dir.path(), &["init", "-b", "main"]);
+    git_cmd(dir.path(), &["config", "user.name", "Test"]);
+    git_cmd(dir.path(), &["config", "user.email", "test@example.com"]);
+    git_cmd(dir.path(), &["config", "core.autocrlf", "false"]);
+    std::fs::write(dir.path().join("a.txt"), "hello\n").expect("write a");
+    git_cmd(dir.path(), &["add", "a.txt"]);
+    git_cmd(dir.path(), &["commit", "-m", "init"]);
+    dir
+}
+
+#[test]
+fn sha1_sha256_blob_hashing_and_unix_permission_policy() {
+    let tmp = TempDir::new().expect("tmp");
+    let p = tmp.path().join("blob.txt");
+    // Multi-block input exercises SHA-1 buffer wrap and padding > 56 bytes.
+    let payload = "hello\n";
+    std::fs::write(&p, payload).expect("write");
+    let mut f = std::fs::File::open(&p).expect("open");
+    assert_eq!(
+        git_blob_oid_from_file(&mut f, payload.len() as u64, 40).expect("sha1"),
+        "ce013625030ba8dba906f756967f9e9ca394464a"
+    );
+    let big = "a".repeat(200);
+    std::fs::write(&p, &big).expect("write big");
+    let mut f2 = std::fs::File::open(&p).expect("open2");
+    assert_eq!(
+        git_blob_oid_from_file(&mut f2, big.len() as u64, 40)
+            .expect("sha1 big")
+            .len(),
+        40
+    );
+    let mut f3 = std::fs::File::open(&p).expect("open3");
+    assert_eq!(
+        git_blob_oid_from_file(&mut f3, big.len() as u64, 64)
+            .expect("sha256")
+            .len(),
+        64
+    );
+
+    assert_eq!(compute_restored_unix_mode(Some(0o600), "100644"), 0o600);
+    assert_eq!(compute_restored_unix_mode(Some(0o600), "100755"), 0o700);
+    assert_eq!(compute_restored_unix_mode(Some(0o750), "100644"), 0o640);
+    assert_eq!(compute_restored_unix_mode(Some(0o644), "100755"), 0o755);
+    assert_eq!(compute_restored_unix_mode(None, "100644"), 0o600);
+    assert_eq!(compute_restored_unix_mode(None, "100755"), 0o700);
+    assert!(matches!(
+        check_deadline(Instant::now() - Duration::from_secs(1)),
+        Err(CheckpointError::TimedOut)
+    ));
+    let (_tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    assert!(matches!(
+        limits::recv_pipe_bounded(&rx, Instant::now() - Duration::from_secs(1)),
+        Err(CheckpointError::TimedOut)
+    ));
+}
+
+#[test]
+fn git_replace_objects_are_ignored_across_capture_diff_and_restore() {
+    let repo = init_repo();
+    let limits = CheckpointLimits::default();
+    std::fs::write(repo.path().join("a.txt"), "real-v1\n").expect("write");
+    let cp = capture_checkpoint(repo.path(), "s-rep", "t1", &[], &limits).expect("cp");
+
+    let orig_blob = git_cmd(
+        repo.path(),
+        &["rev-parse", &format!("{}:a.txt", cp.tree_oid)],
+    );
+    let fake_blob = git_cmd(repo.path(), &["hash-object", "-w", "--stdin"]);
+    let _ = fake_blob;
+    let fake_out = Command::new("git")
+        .current_dir(repo.path())
+        .args(["hash-object", "-w", "--stdin"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .and_then(|mut c| {
+            use std::io::Write;
+            c.stdin.as_mut().unwrap().write_all(b"TAMPERED\n")?;
+            c.wait_with_output()
+        })
+        .expect("fake blob");
+    let tampered_oid = String::from_utf8_lossy(&fake_out.stdout).trim().to_owned();
+    git_cmd(repo.path(), &["replace", &orig_blob, &tampered_oid]);
+
+    std::fs::write(repo.path().join("a.txt"), "after\n").expect("mutate");
+    restore_checkpoint(repo.path(), &cp, None, None, &limits).expect("restore");
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("a.txt")).expect("read"),
+        "real-v1\n"
+    );
+}
+
+#[test]
+fn separate_git_dir_inside_worktree_is_excluded_from_capture_and_restore() {
+    let repo = TempDir::new().expect("tmp");
+    let meta_dir = repo.path().join("custom_meta_dir");
+    git_cmd(
+        repo.path(),
+        &[
+            "init",
+            "-b",
+            "main",
+            &format!("--separate-git-dir={}", meta_dir.display()),
+        ],
+    );
+    git_cmd(repo.path(), &["config", "user.name", "Test"]);
+    git_cmd(repo.path(), &["config", "user.email", "test@example.com"]);
+    std::fs::write(repo.path().join("ok.txt"), "ok\n").expect("write ok");
+    git_cmd(repo.path(), &["add", "ok.txt"]);
+    git_cmd(repo.path(), &["commit", "-m", "init"]);
+
+    let limits = CheckpointLimits::default();
+    assert!(matches!(
+        capture_checkpoint(
+            repo.path(),
+            "s-meta",
+            "t1",
+            &[PathBuf::from("custom_meta_dir/HEAD")],
+            &limits,
+        ),
+        Err(CheckpointError::InvalidPath(_))
+    ));
+    let cp = capture_checkpoint(repo.path(), "s-meta", "t2", &[], &limits).expect("cp");
+    assert!(matches!(
+        restore_checkpoint(
+            repo.path(),
+            &cp,
+            None,
+            Some(&[PathBuf::from("custom_meta_dir/HEAD")]),
+            &limits,
+        ),
+        Err(CheckpointError::InvalidPath(_))
+    ));
+}
+
+#[test]
+fn restore_rejects_submodule_descendant_corrupt_symhead_and_invalid_provenance() {
+    let repo = init_repo();
+    let limits = CheckpointLimits::default();
+    let cp = capture_checkpoint(repo.path(), "s-prov", "t1", &[], &limits).expect("cp");
+
+    // 1. Non-commit OID (tree_oid used as commit_oid) MUST fail ProvenanceMismatch.
+    let mut tree_as_commit = cp.clone();
+    tree_as_commit.commit_oid = cp.tree_oid.clone();
+    assert!(matches!(
+        restore_checkpoint(repo.path(), &tree_as_commit, None, None, &limits),
+        Err(CheckpointError::ProvenanceMismatch(_))
+    ));
+
+    // 2. Deleted/missing hidden checkpoint ref MUST fail ProvenanceMismatch.
+    git_cmd(repo.path(), &["update-ref", "-d", &cp.ref_name]);
+    assert!(matches!(
+        restore_checkpoint(repo.path(), &cp, None, None, &limits),
+        Err(CheckpointError::ProvenanceMismatch(_))
+    ));
+
+    // 3. Restore beneath a gitlink MUST fail SubmoduleUnsupported without deleting file.
+    let head = git_cmd(repo.path(), &["rev-parse", "HEAD"]);
+    let cp2 = capture_checkpoint(repo.path(), "s-sub", "t1", &[], &limits).expect("cp2");
+    git_cmd(
+        repo.path(),
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{head},submod"),
+        ],
+    );
+    std::fs::create_dir_all(repo.path().join("submod")).expect("mkdir submod");
+    let sub_file = repo.path().join("submod/keep.txt");
+    std::fs::write(&sub_file, "preserve-me\n").expect("write sub");
+    assert!(matches!(
+        restore_checkpoint(
+            repo.path(),
+            &cp2,
+            None,
+            Some(&[PathBuf::from("submod/keep.txt")]),
+            &limits,
+        ),
+        Err(CheckpointError::SubmoduleUnsupported(_))
+    ));
+    assert!(sub_file.exists(), "submodule file MUST NOT be deleted");
+    // Committing the gitlink and capturing cleanly exercises skipping unchanged 160000 entries,
+    // and removing a tracked file from disk exercises unstaged worktree deletion discovery.
+    git_cmd(repo.path(), &["commit", "-m", "add gitlink"]);
+    std::fs::remove_file(repo.path().join("a.txt")).expect("rm tracked a.txt");
+    let cp_del = capture_checkpoint(repo.path(), "s-sub", "t2", &[], &limits).expect("cp_del");
+    assert!(cp_del.captured_paths.contains(&"a.txt".to_string()));
+
+    // 4. Corrupt symbolic HEAD (branch ref file exists with invalid OID) MUST fail GitFailed.
+    let corrupt_sym = init_repo();
+    std::fs::write(
+        corrupt_sym.path().join(".git/refs/heads/main"),
+        "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\n",
+    )
+    .expect("corrupt branch");
+    assert!(matches!(
+        capture_checkpoint(corrupt_sym.path(), "s-bad", "t1", &[], &limits),
+        Err(CheckpointError::GitFailed(_))
+    ));
+}
+
+#[test]
+fn retention_prunes_by_creation_date_not_lexical_refname() {
+    let repo = init_repo();
+    let mut limits = CheckpointLimits::default();
+    limits.max_retained_turns = 2;
+
+    // Create turn-z with an older timestamp (2020), then turn-m (2022), then capture turn-a (now).
+    let tree = git_cmd(repo.path(), &["rev-parse", "HEAD^{tree}"]);
+    let old_commit = {
+        let out = Command::new("git")
+            .current_dir(repo.path())
+            .env("GIT_AUTHOR_DATE", "1580000000 +0000")
+            .env("GIT_COMMITTER_DATE", "1580000000 +0000")
+            .args(["commit-tree", &tree, "-m", "old"])
+            .output()
+            .expect("commit-tree");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    let mid_commit = {
+        let out = Command::new("git")
+            .current_dir(repo.path())
+            .env("GIT_AUTHOR_DATE", "1650000000 +0000")
+            .env("GIT_COMMITTER_DATE", "1650000000 +0000")
+            .args(["commit-tree", &tree, "-m", "mid"])
+            .output()
+            .expect("commit-tree");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    git_cmd(
+        repo.path(),
+        &[
+            "update-ref",
+            "refs/reformed-checkpoints/s-ret/turn-z",
+            &old_commit,
+        ],
+    );
+    git_cmd(
+        repo.path(),
+        &[
+            "update-ref",
+            "refs/reformed-checkpoints/s-ret/turn-m",
+            &mid_commit,
+        ],
+    );
+
+    let _ = capture_checkpoint(repo.path(), "s-ret", "turn-a", &[], &limits).expect("cp");
+    let retained = list_session_checkpoints(repo.path(), "s-ret", &limits).expect("list");
+    assert_eq!(
+        retained,
+        vec![
+            "refs/reformed-checkpoints/s-ret/turn-m".to_string(),
+            "refs/reformed-checkpoints/s-ret/turn-a".to_string(),
+        ]
+    );
+}

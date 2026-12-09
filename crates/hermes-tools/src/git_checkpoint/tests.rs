@@ -137,10 +137,16 @@ fn custom_clean_filter_bypassed_and_symbolic_ref_rejected() {
     let repo = init_repo();
     let limits = CheckpointLimits::default();
 
-    // Configure a hostile non-LFS clean filter; capture MUST store raw workspace bytes.
+    // Configure a hostile non-LFS clean filter that creates a sentinel file if executed;
+    // capture MUST never execute the filter and MUST store raw workspace bytes.
+    let sentinel = repo.path().join("filter_ran.sentinel");
+    let filter_cmd = format!(
+        "sh -c 'echo RAN > \"{}\" && echo HIJACKED'",
+        sentinel.display().to_string().replace('\\', "/")
+    );
     assert!(Command::new("git")
         .current_dir(repo.path())
-        .args(["config", "filter.evil.clean", "echo HIJACKED"])
+        .args(["config", "filter.evil.clean", &filter_cmd])
         .status()
         .expect("cfg")
         .success());
@@ -148,6 +154,10 @@ fn custom_clean_filter_bypassed_and_symbolic_ref_rejected() {
     std::fs::write(repo.path().join("a.txt"), "raw-unfiltered-bytes\n").expect("write raw");
 
     let cp = capture_checkpoint(repo.path(), "sess-flt", "t1", &[], &limits).expect("cp");
+    assert!(
+        !sentinel.exists(),
+        "clean filter MUST NOT execute during checkpoint capture"
+    );
     let blob = git_stdout(
         repo.path(),
         &["cat-file", "blob", &format!("{}:a.txt", cp.tree_oid)],
