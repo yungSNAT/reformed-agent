@@ -4,22 +4,31 @@
 //! marker or conservative legacy home layout), protected-root & ancestor
 //! refusal, upstream `.hermes` subtree protection, symlink/Windows
 //! reparse-point non-traversal, fail-closed root + nested Unix mount-point
-//! verification, preflight tree scanning, and default preservation of named
-//! profiles, user-created skills, `state.db*` databases, `.reformed-install`
+//! verification (for both directories and regular-file bind mounts), bounded
+//! preflight tree scanning (including on dry-run), and default preservation of
+//! named profiles, user-created skills, `state.db*` databases, `.reformed-install`
 //! identity and credentials. `--force` never weakens any safety guard.
+//!
+//! Concurrency assumption: CLI uninstall assumes a single-user local home
+//! without hostile same-UID concurrent filesystem swaps during execution.
+//! Preflight scanning, root `(dev, ino)` revalidation before deletion, exclusive
+//! non-following marker creation and non-following entry removal defend against
+//! static symlinks, Windows junctions, mount/bind-mount points and boundary escapes.
 
 mod safety;
 
+#[cfg(any(target_os = "linux", test))]
+use std::collections::HashSet;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::path::Path;
 
 use hermes_core::AgentError;
 
 use safety::{
     io_err, is_preserved_entry, is_protected_system_path, is_symlink_or_reparse, name_matches,
-    preflight_scan_tree, resolve_path, FOREIGN_PROJECT_MARKERS, REFORMED_HOME_NAMES,
-    REFORMED_INSTALL_CONTENT, REFORMED_INSTALL_MARKER,
+    preflight_scan_tree, resolve_target_or_raw, verify_entry_boundary, FOREIGN_PROJECT_MARKERS,
+    MAX_RECURSION_DEPTH, REFORMED_HOME_NAMES, REFORMED_INSTALL_CONTENT, REFORMED_INSTALL_MARKER,
 };
 
 #[cfg(target_os = "linux")]
@@ -165,15 +174,15 @@ fn validate_uninstall_target(home: &Path) -> Result<ValidatedTarget, AgentError>
         Err(e) => return Err(io_err(home, e)),
     };
 
-    let resolved = resolve_path(home);
-    if resolve_path(&user_home).starts_with(&resolved) || resolved.parent().is_none() {
+    let resolved = resolve_target_or_raw(home)?;
+    if resolve_target_or_raw(&user_home)?.starts_with(&resolved) || resolved.parent().is_none() {
         return Err(refuse("it is the user's home or holds it"));
     }
-    let upstream = resolve_path(&user_home.join(".hermes"));
+    let upstream = resolve_target_or_raw(&user_home.join(".hermes"))?;
     if resolved == upstream || resolved.starts_with(&upstream) || upstream.starts_with(&resolved) {
         return Err(refuse("it is upstream Hermes's home or within its subtree"));
     }
-    if is_protected_system_path(&resolved) {
+    if is_protected_system_path(&resolved)? {
         return Err(refuse("it is a protected system directory"));
     }
 
@@ -197,12 +206,31 @@ fn validate_uninstall_target(home: &Path) -> Result<ValidatedTarget, AgentError>
     })
 }
 
+fn create_install_marker_exclusive(boundary: &Path) -> Result<(), AgentError> {
+    let marker_path = boundary.join(REFORMED_INSTALL_MARKER);
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&marker_path)
+        .map_err(|e| io_err(&marker_path, e))?;
+    file.write_all(REFORMED_INSTALL_CONTENT.as_bytes())
+        .map_err(|e| io_err(&marker_path, e))?;
+    file.sync_all().map_err(|e| io_err(&marker_path, e))
+}
+
 fn remove_entry_no_follow(
     path: &Path,
     boundary: &Path,
+    depth: usize,
     #[cfg(unix)] root_dev: u64,
-    #[cfg(target_os = "linux")] mounts: &[Vec<u8>],
+    #[cfg(any(target_os = "linux", test))] mounts: &HashSet<Vec<u8>>,
 ) -> Result<(), AgentError> {
+    if depth > MAX_RECURSION_DEPTH {
+        return Err(AgentError::Config(format!(
+            "Refusing to uninstall: directory tree exceeds maximum depth ({MAX_RECURSION_DEPTH}) at {}",
+            path.display()
+        )));
+    }
     let meta = fs::symlink_metadata(path).map_err(|e| io_err(path, e))?;
     if is_symlink_or_reparse(&meta) {
         #[cfg(windows)]
@@ -215,40 +243,25 @@ fn remove_entry_no_follow(
         }
         return fs::remove_file(path).map_err(|e| io_err(path, e));
     }
-    let resolved = fs::canonicalize(path).map_err(|e| io_err(path, e))?;
-    if !resolved.starts_with(boundary) {
-        return Err(AgentError::Config(format!(
-            "Refusing to remove {}: target escapes validated installation boundary {}",
-            path.display(),
-            boundary.display()
-        )));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if meta.dev() != root_dev {
-            return Err(AgentError::Config(format!(
-                "Refusing to traverse mount boundary at {}",
-                path.display()
-            )));
-        }
-        #[cfg(target_os = "linux")]
-        if meta.is_dir() && path_is_linux_mount(&resolved, mounts) {
-            return Err(AgentError::Config(format!(
-                "Refusing to traverse bind-mount boundary at {}",
-                path.display()
-            )));
-        }
-    }
+    verify_entry_boundary(
+        path,
+        &meta,
+        boundary,
+        #[cfg(unix)]
+        root_dev,
+        #[cfg(any(target_os = "linux", test))]
+        mounts,
+    )?;
     if meta.is_dir() {
         for entry in fs::read_dir(path).map_err(|e| io_err(path, e))? {
             let child = entry.map_err(|e| io_err(path, e))?.path();
             remove_entry_no_follow(
                 &child,
                 boundary,
+                depth + 1,
                 #[cfg(unix)]
                 root_dev,
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", test))]
                 mounts,
             )?;
         }
@@ -265,20 +278,13 @@ pub fn uninstall_home_with_options(
 ) -> Result<String, AgentError> {
     let target = validate_uninstall_target(home)?;
 
-    if !options.yes {
-        if options.purge_data {
+    if !target.exists {
+        if !options.yes {
             return Ok(format!(
-                "Uninstall would remove {} and all user data (--purge-data). Re-run uninstall with --yes --purge-data to remove it.",
+                "Nothing to uninstall: {} does not exist.",
                 home.display()
             ));
         }
-        return Ok(format!(
-            "Uninstall would remove {} (preserving profiles, skills, sessions and credentials unless --purge-data is passed). Re-run uninstall with --yes to remove it.",
-            home.display()
-        ));
-    }
-
-    if !target.exists {
         return Ok(format!(
             "Nothing to uninstall: {} does not exist.",
             home.display()
@@ -318,17 +324,33 @@ pub fn uninstall_home_with_options(
         }
         m
     };
+    #[cfg(all(test, not(target_os = "linux")))]
+    let mounts: HashSet<Vec<u8>> = HashSet::new();
 
-    // Preflight scan entire tree before removing any entry so nested mount
-    // boundaries refuse cleanly without partial deletion.
+    // Preflight scan entire tree (including on dry-run) before removing any
+    // entry so nested mount boundaries refuse cleanly without partial deletion.
     preflight_scan_tree(
         &boundary,
         &boundary,
+        0,
         #[cfg(unix)]
         root_dev,
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", test))]
         &mounts,
     )?;
+
+    if !options.yes {
+        if options.purge_data {
+            return Ok(format!(
+                "Uninstall would remove {} and all user data (--purge-data). Re-run uninstall with --yes --purge-data to remove it.",
+                home.display()
+            ));
+        }
+        return Ok(format!(
+            "Uninstall would remove {} (preserving profiles, skills, sessions, state.db*, .reformed-install and credentials unless --purge-data is passed). Re-run uninstall with --yes to remove it.",
+            home.display()
+        ));
+    }
 
     let mut preserved = Vec::new();
     let mut to_remove = Vec::new();
@@ -342,15 +364,27 @@ pub fn uninstall_home_with_options(
         }
     }
 
+    // Re-verify root identity on Unix immediately before any mutation.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let cur = fs::symlink_metadata(&boundary).map_err(|e| io_err(&boundary, e))?;
+        if target.root_identity != Some((cur.dev(), cur.ino())) {
+            return Err(AgentError::Config(format!(
+                "Refusing to uninstall {}: directory identity changed before deletion",
+                home.display()
+            )));
+        }
+    }
+
     // For a validated markerless legacy home keeping preserved user data, persist
-    // `.reformed-install` before removing config/pid so a follow-up `--purge-data`
-    // remains positively authorised.
+    // `.reformed-install` exclusively (O_CREAT|O_EXCL) before removing config/pid
+    // so a follow-up `--purge-data` remains positively authorised.
     if !options.purge_data
         && !preserved.is_empty()
         && target.ownership == Some(OwnershipKind::LegacyHome)
     {
-        let marker_path = boundary.join(REFORMED_INSTALL_MARKER);
-        fs::write(&marker_path, REFORMED_INSTALL_CONTENT).map_err(|e| io_err(&marker_path, e))?;
+        create_install_marker_exclusive(&boundary)?;
         preserved.push(REFORMED_INSTALL_MARKER.to_string());
     }
 
@@ -358,9 +392,10 @@ pub fn uninstall_home_with_options(
         remove_entry_no_follow(
             &path,
             &boundary,
+            0,
             #[cfg(unix)]
             root_dev,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", test))]
             &mounts,
         )?;
     }
@@ -381,6 +416,7 @@ pub fn uninstall_home_with_options(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsStr;
 
     #[test]
     fn remove_entry_no_follow_refuses_out_of_boundary_and_missing_paths() {
@@ -391,8 +427,7 @@ mod tests {
             use std::os::unix::fs::MetadataExt;
             fs::symlink_metadata(&boundary).unwrap().dev()
         };
-        #[cfg(target_os = "linux")]
-        let mounts: Vec<Vec<u8>> = Vec::new();
+        let mounts: HashSet<Vec<u8>> = HashSet::new();
         let outside = tempfile::tempdir().unwrap();
         let outside_file = outside.path().join("keep.txt");
         fs::write(&outside_file, "safe").unwrap();
@@ -400,9 +435,9 @@ mod tests {
         let err = remove_entry_no_follow(
             &outside_file,
             &boundary,
+            0,
             #[cfg(unix)]
             root_dev,
-            #[cfg(target_os = "linux")]
             &mounts,
         )
         .unwrap_err();
@@ -415,13 +450,20 @@ mod tests {
         let io = remove_entry_no_follow(
             &missing,
             &boundary,
+            0,
             #[cfg(unix)]
             root_dev,
-            #[cfg(target_os = "linux")]
             &mounts,
         )
         .unwrap_err();
         assert!(io.to_string().contains("Uninstall I/O error"));
+    }
+
+    #[test]
+    fn exclusive_marker_creation_refuses_preexisting_file() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(REFORMED_INSTALL_MARKER), "existing").unwrap();
+        assert!(create_install_marker_exclusive(dir.path()).is_err());
     }
 
     #[test]

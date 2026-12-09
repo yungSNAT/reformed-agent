@@ -372,6 +372,7 @@
             };
             assert_eq!(hermes_config::hermes_home(), state);
             let sentinel = state.join("config.yaml");
+            fs::write(state.join(".reformed-install"), "reformed-agent\n").unwrap();
             fs::write(&sentinel, "model: keep on dry run\n").unwrap();
 
             run_uninstall(hermes_cli::uninstall::UninstallOptions {
@@ -386,6 +387,7 @@
             );
             run_uninstall(hermes_cli::uninstall::UninstallOptions {
                 yes: true,
+                purge_data: true,
                 ..Default::default()
             })
             .await
@@ -393,6 +395,7 @@
             assert!(!state.exists());
             run_uninstall(hermes_cli::uninstall::UninstallOptions {
                 yes: true,
+                purge_data: true,
                 ..Default::default()
             })
             .await

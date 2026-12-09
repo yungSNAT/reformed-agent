@@ -3,11 +3,16 @@
 //! guards, fail-closed Linux `/proc/self/mountinfo` parsing (with octal escape
 //! decoding), and preflight mount/boundary tree scanning.
 
+#[cfg(any(target_os = "linux", test))]
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use hermes_core::AgentError;
+
+pub(super) const MAX_RECURSION_DEPTH: usize = 128;
 
 pub(super) const REFORMED_INSTALL_MARKER: &str = ".reformed-install";
 pub(super) const REFORMED_INSTALL_CONTENT: &str = "reformed-agent\n";
@@ -95,8 +100,21 @@ pub(super) fn is_preserved_entry(name: &OsStr) -> bool {
         })
 }
 
-pub(super) fn resolve_path(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+/// Canonicalises an existing path, returning `Ok(None)` only when the path does
+/// not exist and failing closed on unexpected permission or I/O errors.
+pub(super) fn try_resolve_existing(path: &Path) -> Result<Option<PathBuf>, AgentError> {
+    match fs::canonicalize(path) {
+        Ok(canon) => Ok(Some(canon)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(AgentError::Config(format!(
+            "Refusing to uninstall: cannot canonicalise {} ({e})",
+            path.display()
+        ))),
+    }
+}
+
+pub(super) fn resolve_target_or_raw(path: &Path) -> Result<PathBuf, AgentError> {
+    Ok(try_resolve_existing(path)?.unwrap_or_else(|| path.to_path_buf()))
 }
 
 pub(super) fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
@@ -115,26 +133,38 @@ pub(super) fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
 }
 
 #[cfg(unix)]
-pub(super) fn is_protected_system_path(resolved: &Path) -> bool {
-    PROTECTED_SYSTEM_PREFIXES.iter().any(|root| {
+pub(super) fn is_protected_system_path(resolved: &Path) -> Result<bool, AgentError> {
+    for root in PROTECTED_SYSTEM_PREFIXES {
         let root_path = Path::new(root);
-        let canon = resolve_path(root_path);
-        resolved == root_path
+        if resolved == root_path
             || resolved.starts_with(root_path)
             || root_path.starts_with(resolved)
-            || resolved == canon
-            || resolved.starts_with(&canon)
-            || canon.starts_with(resolved)
-    }) || PROTECTED_EXACT_ROOTS.iter().any(|root| {
+        {
+            return Ok(true);
+        }
+        if let Some(canon) = try_resolve_existing(root_path)? {
+            if resolved == canon || resolved.starts_with(&canon) || canon.starts_with(resolved) {
+                return Ok(true);
+            }
+        }
+    }
+    for root in PROTECTED_EXACT_ROOTS {
         let root_path = Path::new(root);
-        resolved == root_path || resolved == resolve_path(root_path)
-    })
+        if resolved == root_path {
+            return Ok(true);
+        }
+        if let Some(canon) = try_resolve_existing(root_path)? {
+            if resolved == canon {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(windows)]
-fn normalize_windows_path(path: &Path) -> String {
-    resolve_path(path)
-        .to_string_lossy()
+fn normalize_windows_str(path: &Path) -> String {
+    path.to_string_lossy()
         .trim_start_matches(r"\\?\")
         .trim_end_matches(['\\', '/'])
         .replace('/', "\\")
@@ -142,21 +172,26 @@ fn normalize_windows_path(path: &Path) -> String {
 }
 
 #[cfg(windows)]
-pub(super) fn is_protected_system_path(resolved: &Path) -> bool {
-    let norm = normalize_windows_path(resolved);
+fn normalize_windows_existing_or_raw(path: &Path) -> Result<String, AgentError> {
+    Ok(normalize_windows_str(&resolve_target_or_raw(path)?))
+}
+
+#[cfg(windows)]
+pub(super) fn is_protected_system_path(resolved: &Path) -> Result<bool, AgentError> {
+    let norm = normalize_windows_existing_or_raw(resolved)?;
     let b = norm.as_bytes();
     if b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
-        return true;
+        return Ok(true);
     }
     let drive = std::env::var("SystemDrive")
         .unwrap_or_else(|_| "C:".to_string())
         .trim_end_matches(['\\', '/'])
         .to_ascii_lowercase();
     let mut protected_prefixes = vec![
-        normalize_windows_path(Path::new(&format!(r"{drive}\Windows"))),
-        normalize_windows_path(Path::new(&format!(r"{drive}\Program Files"))),
-        normalize_windows_path(Path::new(&format!(r"{drive}\Program Files (x86)"))),
-        normalize_windows_path(Path::new(&format!(r"{drive}\ProgramData"))),
+        normalize_windows_existing_or_raw(Path::new(&format!(r"{drive}\Windows")))?,
+        normalize_windows_existing_or_raw(Path::new(&format!(r"{drive}\Program Files")))?,
+        normalize_windows_existing_or_raw(Path::new(&format!(r"{drive}\Program Files (x86)")))?,
+        normalize_windows_existing_or_raw(Path::new(&format!(r"{drive}\ProgramData")))?,
     ];
     for env_key in [
         "SystemRoot",
@@ -168,7 +203,7 @@ pub(super) fn is_protected_system_path(resolved: &Path) -> bool {
         if let Ok(val) = std::env::var(env_key) {
             let trimmed = val.trim();
             if !trimmed.is_empty() {
-                let p = normalize_windows_path(Path::new(trimmed));
+                let p = normalize_windows_existing_or_raw(Path::new(trimmed))?;
                 if !p.is_empty() && !protected_prefixes.contains(&p) {
                     protected_prefixes.push(p);
                 }
@@ -176,14 +211,14 @@ pub(super) fn is_protected_system_path(resolved: &Path) -> bool {
         }
     }
     let protected_exact = [
-        normalize_windows_path(Path::new(&format!(r"{drive}\Users"))),
-        normalize_windows_path(Path::new(&format!(r"{drive}\Temp"))),
+        normalize_windows_existing_or_raw(Path::new(&format!(r"{drive}\Users")))?,
+        normalize_windows_existing_or_raw(Path::new(&format!(r"{drive}\Temp")))?,
     ];
     let norm_slash = format!(r"{norm}\");
-    protected_prefixes
+    Ok(protected_prefixes
         .iter()
         .any(|p| norm == *p || norm.starts_with(&format!(r"{p}\")) || p.starts_with(&norm_slash))
-        || protected_exact.contains(&norm)
+        || protected_exact.contains(&norm))
 }
 
 /// Decodes Linux `/proc/self/mountinfo` octal escape sequences (e.g. `\040`, `\377`)
@@ -217,21 +252,32 @@ pub(super) fn unescape_mountinfo_bytes(raw: &[u8]) -> Result<Vec<u8>, &'static s
     Ok(out)
 }
 
-/// Parses Linux `/proc/self/mountinfo` bytes into raw mount-target paths.
-/// Fails closed on empty or malformed input.
+/// Parses Linux `/proc/self/mountinfo` bytes into a set of raw mount-target paths.
+/// Validates mandatory record structure (`-` separator with >= 3 trailing fields),
+/// absolute mount targets, and NUL-free decoded path bytes; fails closed on any error.
 #[cfg(any(target_os = "linux", test))]
-pub(super) fn parse_mountinfo_targets(bytes: &[u8]) -> Result<Vec<Vec<u8>>, &'static str> {
-    let mut targets = Vec::new();
+pub(super) fn parse_mountinfo_targets(bytes: &[u8]) -> Result<HashSet<Vec<u8>>, &'static str> {
+    let mut targets = HashSet::new();
     for line in bytes.split(|&b| b == b'\n') {
         let trimmed = line.strip_suffix(b"\r").unwrap_or(line);
         if trimmed.is_empty() {
             continue;
         }
-        let mut fields = trimmed.split(|&b| b == b' ').filter(|f| !f.is_empty());
-        let mp = fields
-            .nth(4)
-            .ok_or("malformed mountinfo line missing mount point")?;
-        targets.push(unescape_mountinfo_bytes(mp)?);
+        let fields: Vec<&[u8]> = trimmed
+            .split(|&b| b == b' ')
+            .filter(|f| !f.is_empty())
+            .collect();
+        let Some(sep_pos) = fields.iter().position(|f| *f == b"-") else {
+            return Err("malformed mountinfo line missing '-' separator");
+        };
+        if sep_pos < 6 || fields.len() < sep_pos + 4 {
+            return Err("malformed mountinfo line missing mandatory fields");
+        }
+        let decoded = unescape_mountinfo_bytes(fields[4])?;
+        if !decoded.starts_with(b"/") || decoded.contains(&0) {
+            return Err("malformed mountinfo mount target path");
+        }
+        targets.insert(decoded);
     }
     if targets.is_empty() {
         return Err("mountinfo contains no mount entries");
@@ -240,7 +286,7 @@ pub(super) fn parse_mountinfo_targets(bytes: &[u8]) -> Result<Vec<Vec<u8>>, &'st
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn load_linux_mount_targets() -> Result<Vec<Vec<u8>>, AgentError> {
+pub(super) fn load_linux_mount_targets() -> Result<HashSet<Vec<u8>>, AgentError> {
     let bytes = fs::read("/proc/self/mountinfo").map_err(|e| {
         AgentError::Config(format!(
             "Refusing to uninstall: cannot read /proc/self/mountinfo to verify mount boundaries ({e})"
@@ -253,64 +299,100 @@ pub(super) fn load_linux_mount_targets() -> Result<Vec<Vec<u8>>, AgentError> {
     })
 }
 
-#[cfg(target_os = "linux")]
-pub(super) fn path_is_linux_mount(resolved: &Path, mounts: &[Vec<u8>]) -> bool {
-    use std::os::unix::ffi::OsStrExt;
-    let raw = resolved.as_os_str().as_bytes();
-    mounts.iter().any(|m| m.as_slice() == raw)
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn path_is_linux_mount(resolved: &Path, mounts: &HashSet<Vec<u8>>) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        mounts.contains(resolved.as_os_str().as_bytes())
+    }
+    #[cfg(not(unix))]
+    {
+        mounts.contains(resolved.as_os_str().as_encoded_bytes())
+    }
 }
 
 pub(super) fn io_err(path: &Path, e: std::io::Error) -> AgentError {
     AgentError::Io(format!("Uninstall I/O error on {}: {e}", path.display()))
 }
 
+/// Shared boundary, device and Linux mount/bind-mount verification for every
+/// non-symlink filesystem entry (both directories and regular files).
+pub(super) fn verify_entry_boundary(
+    path: &Path,
+    meta: &fs::Metadata,
+    boundary: &Path,
+    #[cfg(unix)] root_dev: u64,
+    #[cfg(any(target_os = "linux", test))] mounts: &HashSet<Vec<u8>>,
+) -> Result<(), AgentError> {
+    let resolved = fs::canonicalize(path).map_err(|e| io_err(path, e))?;
+    if !resolved.starts_with(boundary) {
+        return Err(AgentError::Config(format!(
+            "Refusing to remove {}: target escapes validated installation boundary {}",
+            path.display(),
+            boundary.display()
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.dev() != root_dev {
+            return Err(AgentError::Config(format!(
+                "Refusing to traverse mount boundary at {}",
+                path.display()
+            )));
+        }
+    }
+    #[cfg(any(target_os = "linux", test))]
+    if path_is_linux_mount(&resolved, mounts) {
+        return Err(AgentError::Config(format!(
+            "Refusing to traverse mount or bind-mount boundary at {}",
+            path.display()
+        )));
+    }
+    let _ = meta;
+    Ok(())
+}
+
 /// Preflight safety scan across the entire non-symlink/non-reparse tree before
-/// any deletion occurs so a nested mount boundary or escape refuses cleanly
-/// without leaving a partially removed directory.
+/// any deletion occurs so a nested mount boundary (dir or regular-file bind
+/// mount) or escape refuses cleanly without leaving a partially removed directory.
 pub(super) fn preflight_scan_tree(
     path: &Path,
     boundary: &Path,
+    depth: usize,
     #[cfg(unix)] root_dev: u64,
-    #[cfg(target_os = "linux")] mounts: &[Vec<u8>],
+    #[cfg(any(target_os = "linux", test))] mounts: &HashSet<Vec<u8>>,
 ) -> Result<(), AgentError> {
+    if depth > MAX_RECURSION_DEPTH {
+        return Err(AgentError::Config(format!(
+            "Refusing to uninstall: directory tree exceeds maximum depth ({MAX_RECURSION_DEPTH}) at {}",
+            path.display()
+        )));
+    }
     for entry in fs::read_dir(path).map_err(|e| io_err(path, e))? {
         let child = entry.map_err(|e| io_err(path, e))?.path();
         let meta = fs::symlink_metadata(&child).map_err(|e| io_err(&child, e))?;
         if is_symlink_or_reparse(&meta) {
             continue;
         }
-        let resolved = fs::canonicalize(&child).map_err(|e| io_err(&child, e))?;
-        if !resolved.starts_with(boundary) {
-            return Err(AgentError::Config(format!(
-                "Refusing to remove {}: target escapes validated installation boundary {}",
-                child.display(),
-                boundary.display()
-            )));
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            if meta.dev() != root_dev {
-                return Err(AgentError::Config(format!(
-                    "Refusing to traverse mount boundary at {}",
-                    child.display()
-                )));
-            }
-            #[cfg(target_os = "linux")]
-            if meta.is_dir() && path_is_linux_mount(&resolved, mounts) {
-                return Err(AgentError::Config(format!(
-                    "Refusing to traverse bind-mount boundary at {}",
-                    child.display()
-                )));
-            }
-        }
+        verify_entry_boundary(
+            &child,
+            &meta,
+            boundary,
+            #[cfg(unix)]
+            root_dev,
+            #[cfg(any(target_os = "linux", test))]
+            mounts,
+        )?;
         if meta.is_dir() {
             preflight_scan_tree(
                 &child,
                 boundary,
+                depth + 1,
                 #[cfg(unix)]
                 root_dev,
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", test))]
                 mounts,
             )?;
         }
@@ -328,13 +410,56 @@ mod tests {
                        45 22 8:1 /srv /home/u/my\\040dir\\377bind rw - ext4 /dev/sda1 rw\n";
         let targets = parse_mountinfo_targets(sample).unwrap();
         assert_eq!(targets.len(), 2);
-        assert_eq!(targets[0], b"/");
-        assert_eq!(targets[1], b"/home/u/my dir\xffbind");
+        assert!(targets.contains(b"/".as_slice()));
+        assert!(targets.contains(b"/home/u/my dir\xffbind".as_slice()));
 
         assert!(parse_mountinfo_targets(b"").is_err());
         assert!(parse_mountinfo_targets(b"1 2 3\n").is_err());
-        assert!(parse_mountinfo_targets(b"1 2 3 4 /bad\\999 - ext4\n").is_err());
-        assert!(parse_mountinfo_targets(b"1 2 3 4 /trunc\\04 - ext4\n").is_err());
+        assert!(parse_mountinfo_targets(b"1 2 3 4 /missing-sep rw ext4 /dev/sda1 rw\n").is_err());
+        assert!(parse_mountinfo_targets(b"1 2 3 4 /short-tail rw - ext4 /dev/sda1\n").is_err());
+        assert!(
+            parse_mountinfo_targets(b"1 2 3 4 relative/path rw - ext4 /dev/sda1 rw\n").is_err()
+        );
+        assert!(
+            parse_mountinfo_targets(b"1 2 3 4 /nul\\000byte rw - ext4 /dev/sda1 rw\n").is_err()
+        );
+        assert!(parse_mountinfo_targets(b"1 2 3 4 /bad\\999 rw - ext4 /dev/sda1 rw\n").is_err());
+        assert!(parse_mountinfo_targets(b"1 2 3 4 /trunc\\04 rw - ext4 /dev/sda1 rw\n").is_err());
+    }
+
+    #[test]
+    fn preflight_scan_refuses_regular_file_bind_mount_with_zero_deletion() {
+        let dir = tempfile::tempdir().unwrap();
+        let boundary = fs::canonicalize(dir.path()).unwrap();
+        let file = boundary.join("bound.txt");
+        fs::write(&file, "secret").unwrap();
+        let canon_file = fs::canonicalize(&file).unwrap();
+        let mut mounts = HashSet::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            mounts.insert(canon_file.as_os_str().as_bytes().to_vec());
+        }
+        #[cfg(not(unix))]
+        {
+            mounts.insert(canon_file.as_os_str().as_encoded_bytes().to_vec());
+        }
+        #[cfg(unix)]
+        let root_dev = {
+            use std::os::unix::fs::MetadataExt;
+            fs::symlink_metadata(&boundary).unwrap().dev()
+        };
+        let err = preflight_scan_tree(
+            &boundary,
+            &boundary,
+            0,
+            #[cfg(unix)]
+            root_dev,
+            &mounts,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("bind-mount boundary"));
+        assert!(file.is_file());
     }
 
     #[test]

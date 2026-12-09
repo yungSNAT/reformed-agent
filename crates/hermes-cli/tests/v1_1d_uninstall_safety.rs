@@ -169,7 +169,9 @@ fn preserves_user_data_by_default_and_purges_only_with_explicit_flag() {
             },
         )
         .unwrap();
-        assert!(dry.contains("preserving profiles, skills, sessions and credentials"));
+        assert!(dry.contains(
+            "preserving profiles, skills, sessions, state.db*, .reformed-install and credentials"
+        ));
 
         // Dry run with --purge-data names purge.
         let dry_purge = uninstall_home_with_options(
