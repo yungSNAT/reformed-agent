@@ -358,9 +358,11 @@ fn check_all_command_guards_with_authority_governs_windows_floor_and_fails_close
     let interactive = interactive_yolo_authority();
     let unattended = unattended_authority();
 
-    // 1. Contradictory interactive authority + cron_session=true fails closed.
+    // 1. Contradictory interactive authority + cron_session=true fails closed even with YOLO/approval_mode_off.
     let inconsistent_ctx = CommandGuardContext {
         cron_session: true,
+        yolo_mode: true,
+        approval_mode_off: true,
         authority: Some(interactive.clone()),
         ..CommandGuardContext::default()
     };

@@ -1142,6 +1142,16 @@ pub fn check_all_command_guards_with_authority(
         return Ok(blocked);
     }
 
+    if let Some(ref auth) = context.authority {
+        if !auth.is_unattended() && context.cron_session {
+            return Ok(CommandGuardResult::blocked(
+                "BLOCKED: Inconsistent execution authority: interactive authority cannot execute in a cron session.".to_string(),
+                Some("inconsistent_authority_context".to_string()),
+                Some("interactive authority paired with cron_session=true".to_string()),
+            ));
+        }
+    }
+
     let windows_floor_hit = authority_guards::detect_windows_dangerous_command(command);
     let authority_allows_yolo = context
         .authority
@@ -1169,13 +1179,6 @@ pub fn check_all_command_guards_with_authority(
     }
 
     if let Some(ref auth) = context.authority {
-        if !auth.is_unattended() && context.cron_session {
-            return Ok(CommandGuardResult::blocked(
-                "BLOCKED: Inconsistent execution authority: interactive authority cannot execute in a cron session.".to_string(),
-                Some("inconsistent_authority_context".to_string()),
-                Some("interactive authority paired with cron_session=true".to_string()),
-            ));
-        }
         if auth.is_unattended() {
             if let Some(finding) = detect_dangerous_command_detail(command) {
                 let allowed_cron_recoverable = auth.allows_cron_recoverable_approve()
