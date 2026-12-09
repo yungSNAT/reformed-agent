@@ -109,8 +109,10 @@ fn unlimited_iteration_policy_still_enforces_independent_resource_budgets() {
     ));
 
     // Invalid budget configurations rejected.
-    let mut bad = SubAgentExecutionBudget::default();
-    bad.iteration_policy = IterationPolicy::Bounded(0);
+    let mut bad = SubAgentExecutionBudget {
+        iteration_policy: IterationPolicy::Bounded(0),
+        ..SubAgentExecutionBudget::default()
+    };
     assert!(bad.validate().is_err());
     bad.iteration_policy = IterationPolicy::Unlimited;
     bad.max_wall_clock_secs = 0;
