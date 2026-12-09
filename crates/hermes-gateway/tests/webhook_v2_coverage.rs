@@ -160,5 +160,124 @@ async fn webhook_adapter_covers_oversized_head_duplicate_headers_clock_and_repla
         assert!(r.starts_with("HTTP/1.1 400"), "header {hdr_name}: {r}");
     }
 
+    // 3. Replay store parent-is-file error (webhook_replay.rs:50) + capacity failure (webhook.rs:616-617)
+    //    + route duplicate idempotency/event/delivery headers (webhook.rs:700-739)
+    //    + head/body read timeouts (webhook.rs:444-446, 499-500).
+    let file_as_parent = dir.path().join("not-a-dir");
+    std::fs::write(&file_as_parent, b"x").unwrap();
+    assert!(WebhookReplayStore::open(file_as_parent.join("replay.db")).is_err());
+
+    let cap1_db = dir.path().join("cap1.sqlite3");
+    let cap1_store = Arc::new(WebhookReplayStore::open_with_capacity(cap1_db.clone(), 1).unwrap());
+    let port_rt = free_port();
+    let mut cfg_rt = make_cfg(port_rt, secret, cap1_db);
+    cfg_rt.routes.insert(
+        "with_idem".into(),
+        hermes_gateway::platforms::webhook::WebhookRouteConfig {
+            prompt: Some("p".into()),
+            signature_scheme: WebhookSignatureScheme::Generic,
+            idempotency_header: Some("X-Custom-Id".into()),
+            ..Default::default()
+        },
+    );
+    cfg_rt.routes.insert(
+        "plain".into(),
+        hermes_gateway::platforms::webhook::WebhookRouteConfig {
+            prompt: Some("p".into()),
+            signature_scheme: WebhookSignatureScheme::Generic,
+            ..Default::default()
+        },
+    );
+    let adapter_rt = WebhookAdapter::new(cfg_rt)
+        .with_replay_store(cap1_store)
+        .with_clock(Arc::new(|| Some(NOW)));
+    adapter_rt.start().await.unwrap();
+
+    // Duplicate custom idempotency header on route -> 400 (lines 700-701).
+    let req_dup_idem = format!(
+        "POST /webhook/with_idem HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nX-Webhook-Timestamp: {NOW}\r\nX-Webhook-Signature-V2: sha256={sig}\r\nX-Custom-Id: a\r\nX-Custom-Id: b\r\n\r\n",
+        body.len()
+    );
+    let mut b_idem = req_dup_idem.into_bytes();
+    b_idem.extend_from_slice(body);
+    assert!(send_raw(port_rt, &b_idem)
+        .await
+        .contains("duplicate delivery header"));
+
+    // Duplicate event header on route -> 400 (lines 721-722; consumes the 1 replay slot).
+    let req_dup_ev = format!(
+        "POST /webhook/plain HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nX-Webhook-Timestamp: {NOW}\r\nX-Webhook-Signature-V2: sha256={sig}\r\nX-GitHub-Event: push\r\nX-GitHub-Event: pull_request\r\n\r\n",
+        body.len()
+    );
+    let mut b_ev = req_dup_ev.into_bytes();
+    b_ev.extend_from_slice(body);
+    assert!(send_raw(port_rt, &b_ev)
+        .await
+        .contains("duplicate event header"));
+
+    // 2nd distinct signed body exceeds capacity=1 -> replay store Err -> fail closed 404 (lines 616-617).
+    let body2 = br#"{"ok":false}"#;
+    let sig2 = sign_v2(secret, &NOW.to_string(), body2);
+    let req_cap = format!(
+        "POST /webhook/plain HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nX-Webhook-Timestamp: {NOW}\r\nX-Webhook-Signature-V2: sha256={sig2}\r\n\r\n",
+        body2.len()
+    );
+    let mut b_cap = req_cap.into_bytes();
+    b_cap.extend_from_slice(body2);
+    assert!(send_raw(port_rt, &b_cap).await.starts_with("HTTP/1.1 404"));
+
+    // Duplicate delivery header on route (fresh store) -> 400 (lines 738-739).
+    let dup_deliv_db = dir.path().join("dup_deliv.sqlite3");
+    let dup_store = Arc::new(WebhookReplayStore::open(dup_deliv_db.clone()).unwrap());
+    let port_dd = free_port();
+    let mut cfg_dd = make_cfg(port_dd, secret, dup_deliv_db);
+    cfg_dd.routes.insert(
+        "plain".into(),
+        hermes_gateway::platforms::webhook::WebhookRouteConfig {
+            prompt: Some("p".into()),
+            signature_scheme: WebhookSignatureScheme::Generic,
+            ..Default::default()
+        },
+    );
+    let adapter_dd = WebhookAdapter::new(cfg_dd)
+        .with_replay_store(dup_store)
+        .with_clock(Arc::new(|| Some(NOW)));
+    adapter_dd.start().await.unwrap();
+    let req_dup_del = format!(
+        "POST /webhook/plain HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\nX-Webhook-Timestamp: {NOW}\r\nX-Webhook-Signature-V2: sha256={sig}\r\nX-GitHub-Event: push\r\nX-GitHub-Delivery: d1\r\nX-GitHub-Delivery: d2\r\n\r\n",
+        body.len()
+    );
+    let mut b_del = req_dup_del.into_bytes();
+    b_del.extend_from_slice(body);
+    assert!(send_raw(port_dd, &b_del)
+        .await
+        .contains("duplicate delivery header"));
+
+    // Parallel slow-loris head timeout + body timeout (lines 444-446, 499-500).
+    let (head_to, body_to) = tokio::join!(
+        async {
+            let mut s = TcpStream::connect(("127.0.0.1", port_dd)).await.unwrap();
+            s.write_all(b"POST /webhook HTTP/1.1\r\nHost: a\r\n")
+                .await
+                .unwrap();
+            let mut out = Vec::new();
+            let _ = s.read_to_end(&mut out).await;
+            String::from_utf8_lossy(&out).into_owned()
+        },
+        async {
+            let mut s = TcpStream::connect(("127.0.0.1", port_dd)).await.unwrap();
+            s.write_all(b"POST /webhook HTTP/1.1\r\nHost: a\r\nContent-Length: 20\r\n\r\nabc")
+                .await
+                .unwrap();
+            let mut out = Vec::new();
+            let _ = s.read_to_end(&mut out).await;
+            String::from_utf8_lossy(&out).into_owned()
+        }
+    );
+    assert!(head_to.contains("request head timeout"), "{head_to}");
+    assert!(body_to.contains("body read timeout"), "{body_to}");
+
+    adapter_dd.stop().await.unwrap();
+    adapter_rt.stop().await.unwrap();
     adapter.stop().await.unwrap();
 }
