@@ -156,7 +156,7 @@ async fn build_webhook_config_rejects_invalid_scheme_and_routes_at_startup() {
         .insert("host".into(), serde_json::json!("127.0.0.1"));
     valid_scheme
         .extra
-        .insert("signature_scheme".into(), serde_json::json!("v2"));
+        .insert("signature_scheme".into(), serde_json::json!("generic"));
     let valid_cfg = build_webhook_config(&valid_scheme, "fixture-secret".into());
     assert!(valid_cfg.invalid_config_error.is_none());
 

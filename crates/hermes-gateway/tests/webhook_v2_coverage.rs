@@ -66,7 +66,17 @@ fn strict_headers_reject_empty_and_bare_lf_lines_and_svix_accepts_raw_secret() {
 }
 
 async fn send_raw(port: u16, req: &[u8]) -> String {
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let mut stream = None;
+    for _ in 0..10 {
+        match TcpStream::connect(("127.0.0.1", port)).await {
+            Ok(s) => {
+                stream = Some(s);
+                break;
+            }
+            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
+        }
+    }
+    let mut stream = stream.expect("connect to webhook adapter");
     stream.write_all(req).await.unwrap();
     let _ = stream.shutdown().await;
     let mut resp = Vec::new();
