@@ -384,12 +384,11 @@ pub fn uninstall_home_with_options(
         let cur = fs::symlink_metadata(&boundary).map_err(|e| io_err(&boundary, e))?;
         let id = (cur.dev(), cur.ino());
         check_unix_root_identity(home, target.root_identity, id, "after validation")?;
-        if let Some(parent) = boundary.parent() {
-            let pdev = fs::symlink_metadata(parent)
-                .map_err(|e| io_err(parent, e))?
-                .dev();
-            check_unix_parent_dev(home, pdev, cur.dev())?;
-        }
+        let parent = boundary.parent().unwrap_or(Path::new("/"));
+        let pdev = fs::symlink_metadata(parent)
+            .map_err(|e| io_err(parent, e))?
+            .dev();
+        check_unix_parent_dev(home, pdev, cur.dev())?;
         cur.dev()
     };
     #[cfg(target_os = "linux")]
