@@ -11,6 +11,8 @@ pub mod limits;
 pub mod restore;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_edge;
 
 pub use capture::{capture_checkpoint, list_session_checkpoints, CheckpointRecord};
 pub use diff::{diff_checkpoints, CheckpointDiffEntry, DiffStatus};
