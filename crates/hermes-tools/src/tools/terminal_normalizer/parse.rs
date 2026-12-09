@@ -6,6 +6,7 @@ fn strip_line_continuations(cmd: &str) -> std::borrow::Cow<'_, str> {
     let b = cmd.as_bytes();
     let mut quote: Option<u8> = None;
     let mut in_comment = false;
+    let mut prev_escaped = false;
     let mut i = 0usize;
     while i < b.len() {
         let ch = b[i];
@@ -16,19 +17,24 @@ fn strip_line_continuations(cmd: &str) -> std::borrow::Cow<'_, str> {
             if ch == b'\n' {
                 in_comment = false;
             }
+            prev_escaped = false;
             continue;
         }
         if ch == b'\\' && quote != Some(b'\'') && i + 1 < b.len() {
             if b[i + 1] == b'\n' {
                 i += 2;
+                prev_escaped = false;
                 continue;
             }
             out.push('\\');
             let next = cmd[i + 1..].chars().next().unwrap_or('\0');
             out.push(next);
             i += 1 + next.len_utf8();
+            prev_escaped = true;
             continue;
         }
+        let escaped = prev_escaped;
+        prev_escaped = false;
         if let Some(q) = quote {
             if ch == q {
                 quote = None;
@@ -36,6 +42,7 @@ fn strip_line_continuations(cmd: &str) -> std::borrow::Cow<'_, str> {
         } else if ch == b'\'' || ch == b'"' {
             quote = Some(ch);
         } else if ch == b'#'
+            && !escaped
             && (i == 0 || b[i - 1].is_ascii_whitespace() || matches!(b[i - 1], b';' | b'&' | b'|'))
         {
             in_comment = true;
