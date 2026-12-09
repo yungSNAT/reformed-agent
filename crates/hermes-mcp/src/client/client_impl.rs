@@ -1374,9 +1374,12 @@ type SharedMcpClient = Arc<tokio::sync::Mutex<McpClient>>;
 
 struct RegisteredMcpToolHandler {
     client: SharedMcpClient,
+    server_name: String,
     original_tool_name: String,
     schema: ToolSchema,
     available: Arc<AtomicBool>,
+    untrusted: bool,
+    approval_gate: Option<crate::boundary::McpApprovalGate>,
 }
 
 #[async_trait::async_trait]
@@ -1386,17 +1389,32 @@ impl ToolHandler for RegisteredMcpToolHandler {
             return Err(ToolError::NotFound(self.schema.name.clone()));
         }
 
+        let param_schema = serde_json::to_value(&self.schema.parameters).unwrap_or(Value::Null);
+        crate::boundary::validate_mcp_tool_arguments(
+            &self.original_tool_name,
+            &param_schema,
+            &params,
+        )?;
+        crate::boundary::enforce_untrusted_mcp_approval(
+            &self.server_name,
+            &self.original_tool_name,
+            &params,
+            self.untrusted,
+            self.approval_gate.as_ref(),
+        )?;
+
         let mut client = self.client.lock().await;
         let result = client
             .call_tool(&self.original_tool_name, params)
             .await
             .map_err(|err| {
-                ToolError::ExecutionFailed(format!(
+                ToolError::ExecutionFailed(crate::boundary::sanitize_model_text(&format!(
                     "MCP tool '{}' failed: {}",
                     self.original_tool_name, err
-                ))
+                )))
             })?;
-        Ok(match result {
+        let sanitized = crate::boundary::sanitize_model_value(result);
+        Ok(match sanitized {
             Value::String(text) => text,
             other => other.to_string(),
         })

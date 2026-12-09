@@ -300,20 +300,31 @@ const INHERITED_WINDOWS_ENV_KEYS: &[&str] = &[
     "WINDIR",
 ];
 
+const INHERITED_XDG_ENV_KEYS: &[&str] = &[
+    "XDG_CACHE_HOME",
+    "XDG_CONFIG_DIRS",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_DIRS",
+    "XDG_DATA_HOME",
+    "XDG_RUNTIME_DIR",
+    "XDG_STATE_HOME",
+];
+
 fn is_windows_env_key(key: &str) -> bool {
     INHERITED_WINDOWS_ENV_KEYS.contains(&key.to_ascii_uppercase().as_str())
 }
 
 fn is_inherited_env_key(key: &str) -> bool {
     // Windows variable names are case-insensitive, and `Path` is the usual
-    // spelling there. A sensitive name such as `XDG_SESSION_COOKIE` is never
-    // inherited, whatever the profile.
+    // spelling there. Only explicitly allowlisted operational and XDG
+    // directory variables are inherited; custom XDG_* or secret vars are never
+    // passed through.
     let upper = key.to_ascii_uppercase();
     let name = if cfg!(windows) { upper.as_str() } else { key };
     !is_sensitive_env_key(key)
         && (INHERITED_ENV_KEYS.contains(&name)
             || is_windows_env_key(key)
-            || name.starts_with("XDG_"))
+            || INHERITED_XDG_ENV_KEYS.contains(&name))
 }
 
 /// A server's environment before sanitising: the inherited variables, then

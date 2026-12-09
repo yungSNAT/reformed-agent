@@ -216,9 +216,12 @@ fn registered_tool_schema_returns_an_independent_copy() {
         client: Arc::new(tokio::sync::Mutex::new(McpClient::new(
             unconfigured_server(),
         ))),
+        server_name: "local".into(),
         original_tool_name: "echo".into(),
         schema: expected.clone(),
         available: Arc::new(AtomicBool::new(true)),
+        untrusted: false,
+        approval_gate: None,
     };
     let mut copy = handler.schema();
     assert_eq!(copy.name, "local_echo");
