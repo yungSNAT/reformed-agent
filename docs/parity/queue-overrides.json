@@ -4198,11 +4198,6 @@
       "notes": "Upstream Electron/React desktop-web delta is superseded by Reformed Agent's Rust-first shipped surfaces: this repo has no apps/desktop, apps/shared, or web runtime tree, while Rust CLI/TUI/gateway/tool surfaces own operator UX, session, terminal, voice, status, and gateway behavior. Mixed commits touching Rust/runtime/provider/platform files remain pending for separate evidence.",
       "owner": "rust-runtime"
     },
-    "6792ae9eb6de2fb47a43cec50a9f134dbda21feb": {
-      "disposition": "ported",
-      "notes": "Ported in part: a Rust Telegram approval tap resolves only from the chat the card was sent to, and a tap without its message only for a card in the tapper's own direct chat. Left: upstream's live-card index for message-less DM Topic taps.",
-      "owner": "rust-runtime"
-    },
     "67af8fd1a966f6354029601d26ccb530aaa24649": {
       "disposition": "superseded",
       "notes": "This repo ships no apps/desktop or apps/shared tree (rust-cli-tui-primary-ux-surface divergence): desktop app files; JS, Python and CI tooling not carried; website lockfile already at fixed versions (dompurify 3.5.1, ws 7.5.14). Divergence rust-no-nous-billing-or-desktop-app; rule 7/4.",
@@ -4625,11 +4620,6 @@
       "notes": "Ported to Rust's edit surface: oversized Telegram edit previews are clipped to the Bot API text limit instead of failing mid-stream; final sends continue through the normal send/split path.",
       "owner": "rust-runtime"
     },
-    "73b7de94c7808db07f5839d02c5cf9a8eb3a4fbb": {
-      "disposition": "ported",
-      "notes": "Ported in part: Rust MCP listings mask URL userinfo, secret query parameters, secret flag values, bearer tokens, known key prefixes, JWTs and environment values whilst hosts and ports stay visible. Left: upstream's blanket masking of the command and first 2 args, and short flags (-t value) as secret flags.",
-      "owner": "rust-runtime"
-    },
     "73cd8622f9fcd5e368060d1a1678e08bd3d0a794": {
       "disposition": "ported",
       "notes": "Ported as a Rust-native terminal billing surface: `hermes billing` and `/billing` now render Nous billing state fail-open from the auth store and billing API, support scoped `billing:manage` device-code step-up, explicit-confirmation charge and auto-reload actions with idempotency-key handling and typed error mapping, charge status polling, deterministic portal URL normalization, decimal-string money formatting, and focused Rust tests for state parsing, scope detection, client contracts, CLI parsing, slash behavior, auth isolation, and confirmation gating."
@@ -5018,11 +5008,6 @@
     "7daa6d83fcaa4822f5a6f878c5e78f0d94ff1d26": {
       "disposition": "superseded",
       "notes": "Upstream Electron desktop/bootstrap-only delta is superseded by Reformed Agent's Rust-first shipped surfaces: the local repo does not ship apps/desktop or apps/bootstrap-installer as runtime products, while Rust CLI/TUI/gateway/provider surfaces own operator UX, model/tool visibility, update/status behavior, preview rendering, pet UX, project/coding panes, and platform integration. Mixed commits touching gateway/provider/install/runtime files remain pending for separate Rust evidence.",
-      "owner": "rust-runtime"
-    },
-    "7dc5d2355a6b04d406dc179354371c9a554f8c39": {
-      "disposition": "ported",
-      "notes": "Ported in part: the Rust MCP SSE read timeout is now at least the tool-call timeout. Left: MCP server trust tiers (ignoring an untrusted server's readOnlyHint), which Rust lacks.",
       "owner": "rust-runtime"
     },
     "7de8cd4c5f67": {
@@ -6263,11 +6248,6 @@
     "9d6992ee8a7b": {
       "disposition": "superseded",
       "notes": "Upstream desktop/Electron/bootstrap-installer GUI delta is superseded by the approved rust-cli-tui-primary-ux-surface divergence: this Rust repo has no apps/desktop or apps/bootstrap-installer tree, and Rust CLI/TUI/gateway/install paths own runtime UX instead."
-    },
-    "9d71fb50353bdeaa2d8cd56efe7991cf32b7fc71": {
-      "disposition": "ported",
-      "notes": "Ported in part: Rust debug share and the doctor bundle's debug report redact session tickets and the X-Hermes-Session-Token header. Left: upstream's --no-redact flag, its allowlisted public-paste summary and size cap; the doctor bundle still copies raw log files.",
-      "owner": "rust-runtime"
     },
     "9d72680ca34a": {
       "disposition": "superseded",

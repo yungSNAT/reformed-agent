@@ -106,7 +106,7 @@ request's overrides applied and confirm it writes the same commit.
   adversarial review before it merges, and usually takes 2 to 3 rounds.
 - Give each port worker that reviewer's checklist before it starts.
 - Run one heavy build at a time.
-- A partial port gets a `ported` override whose note says what was left.
+- A partial port gets a `ported` override only when every omitted part has no Rust peer or an approved divergence; omit partial ports with outstanding security-sensitive or applicable Rust work so they stay pending until complete.
 - Never mark unported `left:` commits as `superseded`; omit them from `queue-overrides.json` so they stay pending until ported or backed by an approved divergence.
 
 ## Report
