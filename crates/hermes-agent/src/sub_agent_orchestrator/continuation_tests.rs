@@ -61,6 +61,12 @@ fn unlimited_iteration_policy_still_enforces_independent_resource_budgets() {
         max_depth: 2,
     };
     b.validate().expect("valid");
+    assert!(b
+        .check_usage(&SubAgentBudgetUsage {
+            iterations_completed: 2,
+            ..Default::default()
+        })
+        .is_ok());
     assert!(matches!(
         b.check_usage(&SubAgentBudgetUsage {
             iterations_completed: 3,
@@ -247,6 +253,12 @@ fn continuation_persistence_round_trip_and_id_validation() {
 
     remove_continuation(tmp.path(), &rec.sub_agent_id).expect("remove");
     remove_continuation(tmp.path(), &rec.sub_agent_id).expect("remove idempotent");
+    let dir_as_file = continuation_path(tmp.path(), "dir-entry").expect("dir path");
+    std::fs::create_dir_all(&dir_as_file).expect("mkdir dir_as_file");
+    assert!(matches!(
+        remove_continuation(tmp.path(), "dir-entry"),
+        Err(SubAgentResumeError::Storage(_))
+    ));
     assert!(matches!(
         load_continuation(tmp.path(), &rec.sub_agent_id),
         Err(SubAgentResumeError::Storage(_))
