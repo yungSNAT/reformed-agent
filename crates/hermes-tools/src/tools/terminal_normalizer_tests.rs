@@ -231,6 +231,7 @@ fn alcuin_r1_regressions_cr_bs_overlong_priority_stack_frames_ts_ranges_and_shel
     let same_sev = collapse_cr_bs("error: disk full\rerror: retrying");
     assert!(same_sev.contains("error: disk full") && same_sev.contains("error: retrying"));
     assert_eq!(collapse_cr_bs("\x08error: leading bs"), "error: leading bs");
+    assert_eq!(collapse_cr_bs("error: ok\x08k"), "error: ok");
     // (3) Diagnostic formed via backspace correction is classified and preserved in middle.
     let mut bs_formed: Vec<String> = (1..=80).map(|i| format!("ok {i}")).collect();
     bs_formed[30] = "erX\x08ror: disk full".to_string();
@@ -243,4 +244,33 @@ fn alcuin_r1_regressions_cr_bs_overlong_priority_stack_frames_ts_ranges_and_shel
     assert!(is_already_compressed_command("rtk cargo test;#comment\n"));
     assert!(is_already_compressed_command("rtk cargo test 2>&1"));
     assert!(is_already_compressed_command("rtk cargo test &> out.log"));
+
+    // r3 regressions:
+    // (1) Never-worse guard cannot restore a raw line > MAX_LINE_BYTES shrunk by \x08.
+    let raw_over = format!(
+        "{}\x08xy\nerror: a\rerror: b",
+        "x".repeat(MAX_LINE_BYTES - 1)
+    );
+    let raw_over_out = normalize_terminal_stream(&raw_over, 1, false);
+    assert!(raw_over_out.lines().all(|l| l.len() <= MAX_LINE_BYTES));
+    // (2) Diagnostic formed then erased via backspaces is preserved in omitted middle.
+    let mut bs_erased: Vec<String> = (1..=80).map(|i| format!("ok {i}")).collect();
+    bs_erased[30] = format!("erX\x08ror: disk full{}done", "\x08".repeat(16));
+    let bs_erased_out = normalize_terminal_stream(&(bs_erased.join("\n") + "\n"), 0, false);
+    assert!(bs_erased_out.contains("error: disk full"));
+    // (3) Excerpt space reservation never drops an earlier diagnostic near the boundary.
+    let two_diags = format!(
+        "{}error: first{}error: second",
+        "x".repeat(MAX_LINE_BYTES - 80),
+        "x".repeat(300)
+    );
+    let two_diags_out = normalize_terminal_stream(&two_diags, 1, false);
+    assert!(two_diags_out.len() <= MAX_LINE_BYTES);
+    assert!(two_diags_out.contains("error: first"));
+    // (4) Escaped whitespace/redirection and >| clobber are not misclassified.
+    assert!(!is_already_compressed_command(
+        "rtk echo foo\\ # ; printf raw"
+    ));
+    assert!(!is_already_compressed_command("rtk echo \\>& printf raw"));
+    assert!(!is_already_compressed_command("echo ok >| rtk"));
 }

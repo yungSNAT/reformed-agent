@@ -90,7 +90,7 @@ pub fn normalize_terminal_stream(text: &str, exit_code: i32, already_compressed:
         signals.saw_error |= line_err;
         signals.saw_warning |= line_warn;
         let (bounded, was_bounded) = bound_and_truncate_line(&collapsed_cr);
-        any_line_bounded |= was_bounded;
+        any_line_bounded |= was_bounded || raw.len() > MAX_LINE_BYTES;
         processed.push(LineItem {
             text: bounded,
             is_error: line_err,
@@ -150,21 +150,28 @@ fn apply_backspaces_preserving_diag(s: &str) -> String {
     if !s.contains('\x08') {
         return s.to_string();
     }
-    let (raw_err, raw_warn) = scan_raw_line_signals(s);
     let mut chars: Vec<char> = Vec::with_capacity(s.len());
+    let mut erased_diag: Option<String> = None;
+    let mut prev_was_bs = false;
     for ch in s.chars() {
         if ch == '\x08' {
+            if !prev_was_bs && !chars.is_empty() {
+                let snap: String = chars.iter().collect();
+                let (e, w) = scan_raw_line_signals(&snap);
+                if e || w {
+                    erased_diag = Some(snap);
+                }
+            }
             chars.pop();
+            prev_was_bs = true;
         } else {
             chars.push(ch);
+            prev_was_bs = false;
         }
     }
     let clean: String = chars.into_iter().collect();
-    if raw_err || raw_warn {
-        let preserved_raw = s.replace('\x08', "");
-        if !clean.contains(&preserved_raw) {
-            return format!("{preserved_raw} [overwritten by: {clean}]");
-        }
+    if let Some(diag) = erased_diag.filter(|d| !clean.contains(d.as_str())) {
+        return format!("{diag} [overwritten by: {clean}]");
     }
     clean
 }
@@ -214,6 +221,16 @@ fn find_diagnostic_beyond(line: &str, cut: usize) -> Option<usize> {
     find_in(ERROR_TOKENS).or_else(|| find_in(&["warning", "warn"]))
 }
 
+fn build_diag_suffix(line: &str, pos: usize, label: &str, tail_note: &str) -> String {
+    let start = line.floor_char_boundary(pos.saturating_sub(DIAG_EXCERPT_RADIUS));
+    let end = line.floor_char_boundary((pos + DIAG_EXCERPT_RADIUS).min(line.len()));
+    format!(
+        "... [diag excerpt: ...{}...] [truncated {label}: {} bytes{tail_note}]",
+        &line[start..end],
+        line.len()
+    )
+}
+
 fn format_truncated_line(
     line: &str,
     max_len: usize,
@@ -225,15 +242,20 @@ fn format_truncated_line(
     let base_limit = preview_limit.min(max_len.saturating_sub(marker.len()));
     let base_cut = line.floor_char_boundary(base_limit.min(line.len()));
     if let Some(pos) = find_diagnostic_beyond(line, base_cut) {
-        let start = line.floor_char_boundary(pos.saturating_sub(DIAG_EXCERPT_RADIUS));
-        let end = line.floor_char_boundary((pos + DIAG_EXCERPT_RADIUS).min(line.len()));
-        let suffix = format!(
-            "... [diag excerpt: ...{}...] [truncated {label}: {} bytes{tail_note}]",
-            &line[start..end],
-            line.len()
+        let mut suffix = build_diag_suffix(line, pos, label, tail_note);
+        let mut cut = line.floor_char_boundary(
+            preview_limit
+                .min(max_len.saturating_sub(suffix.len()))
+                .min(line.len()),
         );
-        let cut_limit = preview_limit.min(max_len.saturating_sub(suffix.len()));
-        let cut = line.floor_char_boundary(cut_limit.min(line.len()));
+        if let Some(earlier) = find_diagnostic_beyond(line, cut).filter(|&e| e < pos) {
+            suffix = build_diag_suffix(line, earlier, label, tail_note);
+            cut = line.floor_char_boundary(
+                preview_limit
+                    .min(max_len.saturating_sub(suffix.len()))
+                    .min(line.len()),
+            );
+        }
         return format!("{}{suffix}", &line[..cut]);
     }
     format!("{}{marker}", &line[..base_cut])
