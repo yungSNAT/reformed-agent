@@ -11,12 +11,44 @@ fn mountinfo_parser_decodes_octal_and_non_utf8_and_fails_closed_on_malformed() {
 
     assert!(parse_mountinfo_targets(b"").is_err());
     assert!(parse_mountinfo_targets(b"1 2 3\n").is_err());
-    assert!(parse_mountinfo_targets(b"1 2 3 4 /missing-sep rw ext4 /dev/sda1 rw\n").is_err());
-    assert!(parse_mountinfo_targets(b"1 2 3 4 /short-tail rw - ext4 /dev/sda1\n").is_err());
-    assert!(parse_mountinfo_targets(b"1 2 3 4 relative/path rw - ext4 /dev/sda1 rw\n").is_err());
-    assert!(parse_mountinfo_targets(b"1 2 3 4 /nul\\000byte rw - ext4 /dev/sda1 rw\n").is_err());
-    assert!(parse_mountinfo_targets(b"1 2 3 4 /bad\\999 rw - ext4 /dev/sda1 rw\n").is_err());
-    assert!(parse_mountinfo_targets(b"1 2 3 4 /trunc\\04 rw - ext4 /dev/sda1 rw\n").is_err());
+    assert!(parse_mountinfo_targets(b"1 2 8:1 / /missing-sep rw ext4 /dev/sda1 rw\n").is_err());
+    assert!(parse_mountinfo_targets(b"1 2 8:1 / /short-tail rw - ext4 /dev/sda1\n").is_err());
+    assert!(parse_mountinfo_targets(b"1 2 8:1 / relative/path rw - ext4 /dev/sda1 rw\n").is_err());
+    assert!(parse_mountinfo_targets(b"1 2 8:1 / /nul\\000byte rw - ext4 /dev/sda1 rw\n").is_err());
+    assert!(parse_mountinfo_targets(b"1 2 8:1 / /bad\\999 rw - ext4 /dev/sda1 rw\n").is_err());
+    assert!(parse_mountinfo_targets(b"1 2 8:1 / /trunc\\04 rw - ext4 /dev/sda1 rw\n").is_err());
+}
+
+#[test]
+fn backing_path_alias_refuses_bind_mounted_protected_subdirs_and_allows_separate_home() {
+    let mountinfo = b"22 1 8:1 / / rw - ext4 /dev/sda1 rw\n\
+                      30 22 8:2 / /home rw - ext4 /dev/sda2 rw\n\
+                      45 22 8:2 /u/.hermes/sub /tmp/alias rw - ext4 /dev/sda2 rw\n\
+                      46 22 8:1 /etc/ssl /tmp/etc_alias rw - ext4 /dev/sda1 rw\n";
+    let entries = parse_mountinfo_entries(mountinfo).unwrap();
+    let prefixes = vec![b"/home/u/.hermes".to_vec(), b"/etc".to_vec()];
+    let exacts = vec![b"/home".to_vec(), b"/home/u".to_vec()];
+
+    // Bind-mounted protected subdir and nested targets beneath it are refused.
+    assert!(backing_path_aliases_protected(b"/tmp/alias", &prefixes, &exacts, &entries).unwrap());
+    assert!(
+        backing_path_aliases_protected(b"/tmp/alias/nested", &prefixes, &exacts, &entries).unwrap()
+    );
+    assert!(
+        backing_path_aliases_protected(b"/tmp/etc_alias/certs", &prefixes, &exacts, &entries)
+            .unwrap()
+    );
+
+    // Normal installation on separately mounted /home filesystem is allowed.
+    assert!(!backing_path_aliases_protected(
+        b"/home/u/.reformed-agent",
+        &prefixes,
+        &exacts,
+        &entries
+    )
+    .unwrap());
+    // Exact protected root /home itself is still refused.
+    assert!(backing_path_aliases_protected(b"/home", &prefixes, &exacts, &entries).unwrap());
 }
 
 #[test]

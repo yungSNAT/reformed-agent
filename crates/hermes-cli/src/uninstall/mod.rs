@@ -15,6 +15,8 @@
 //! non-following marker creation and non-following entry removal defend against
 //! static symlinks, Windows junctions, mount/bind-mount points and boundary escapes.
 
+#[cfg(any(target_os = "linux", test))]
+mod mounts;
 mod safety;
 
 #[cfg(any(target_os = "linux", test))]
@@ -38,7 +40,7 @@ use safety::{
 };
 
 #[cfg(target_os = "linux")]
-use safety::{load_linux_mount_targets, path_is_linux_mount};
+use safety::{backing_path_aliases_protected, load_linux_mount_entries, path_is_linux_mount};
 
 /// Options controlling `reformed uninstall`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -334,10 +336,49 @@ pub fn uninstall_home_with_options(
     };
     #[cfg(target_os = "linux")]
     let mounts = {
-        let m = load_linux_mount_targets()?;
+        use std::os::unix::ffi::OsStrExt;
+        let (entries, m) = load_linux_mount_entries()?;
         if path_is_linux_mount(&boundary, &m) {
             return Err(AgentError::Config(format!(
                 "Refusing to uninstall {}: target is a Linux mount or bind-mount point",
+                home.display()
+            )));
+        }
+        let user_home = hermes_config::user_home_dir();
+        let prefixes: Vec<Vec<u8>> = protected_unix_prefix_paths(&user_home)
+            .into_iter()
+            .map(|p| {
+                resolve_target_or_raw(&p)
+                    .unwrap_or(p)
+                    .as_os_str()
+                    .as_bytes()
+                    .to_vec()
+            })
+            .collect();
+        let exacts: Vec<Vec<u8>> = protected_unix_exact_paths(&user_home)
+            .into_iter()
+            .map(|p| {
+                resolve_target_or_raw(&p)
+                    .unwrap_or(p)
+                    .as_os_str()
+                    .as_bytes()
+                    .to_vec()
+            })
+            .collect();
+        if backing_path_aliases_protected(
+            boundary.as_os_str().as_bytes(),
+            &prefixes,
+            &exacts,
+            &entries,
+        )
+        .map_err(|reason| {
+            AgentError::Config(format!(
+                "Refusing to uninstall {}: cannot verify mount backing location ({reason})",
+                home.display()
+            ))
+        })? {
+            return Err(AgentError::Config(format!(
+                "Refusing to uninstall {}: target aliases a protected directory through a bind mount",
                 home.display()
             )));
         }

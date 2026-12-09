@@ -286,96 +286,14 @@ pub(super) fn is_protected_system_path(resolved: &Path) -> Result<bool, AgentErr
         || protected_exact.contains(&norm))
 }
 
-/// Decodes Linux `/proc/self/mountinfo` octal escape sequences (e.g. `\040`, `\377`)
-/// into raw filesystem path bytes without UTF-8 loss.
-#[cfg(any(target_os = "linux", test))]
-pub(super) fn unescape_mountinfo_bytes(raw: &[u8]) -> Result<Vec<u8>, &'static str> {
-    let mut out = Vec::with_capacity(raw.len());
-    let mut i = 0;
-    while i < raw.len() {
-        if raw[i] == b'\\' {
-            if i + 3 >= raw.len() {
-                return Err("truncated octal escape in mountinfo");
-            }
-            let d0 = raw[i + 1];
-            let d1 = raw[i + 2];
-            let d2 = raw[i + 3];
-            if !(b'0'..=b'3').contains(&d0)
-                || !(b'0'..=b'7').contains(&d1)
-                || !(b'0'..=b'7').contains(&d2)
-            {
-                return Err("invalid octal escape in mountinfo");
-            }
-            let byte = ((d0 - b'0') << 6) | ((d1 - b'0') << 3) | (d2 - b'0');
-            out.push(byte);
-            i += 4;
-        } else {
-            out.push(raw[i]);
-            i += 1;
-        }
-    }
-    Ok(out)
-}
-
-/// Parses Linux `/proc/self/mountinfo` bytes into a set of raw mount-target paths.
-/// Validates mandatory record structure (`-` separator with >= 3 trailing fields),
-/// absolute mount targets, and NUL-free decoded path bytes; fails closed on any error.
-#[cfg(any(target_os = "linux", test))]
-pub(super) fn parse_mountinfo_targets(bytes: &[u8]) -> Result<HashSet<Vec<u8>>, &'static str> {
-    let mut targets = HashSet::new();
-    for line in bytes.split(|&b| b == b'\n') {
-        let trimmed = line.strip_suffix(b"\r").unwrap_or(line);
-        if trimmed.is_empty() {
-            continue;
-        }
-        let fields: Vec<&[u8]> = trimmed
-            .split(|&b| b == b' ')
-            .filter(|f| !f.is_empty())
-            .collect();
-        let Some(sep_pos) = fields.iter().position(|f| *f == b"-") else {
-            return Err("malformed mountinfo line missing '-' separator");
-        };
-        if sep_pos < 6 || fields.len() < sep_pos + 4 {
-            return Err("malformed mountinfo line missing mandatory fields");
-        }
-        let decoded = unescape_mountinfo_bytes(fields[4])?;
-        if !decoded.starts_with(b"/") || decoded.contains(&0) {
-            return Err("malformed mountinfo mount target path");
-        }
-        targets.insert(decoded);
-    }
-    if targets.is_empty() {
-        return Err("mountinfo contains no mount entries");
-    }
-    Ok(targets)
-}
-
 #[cfg(target_os = "linux")]
-pub(super) fn load_linux_mount_targets() -> Result<HashSet<Vec<u8>>, AgentError> {
-    let bytes = fs::read("/proc/self/mountinfo").map_err(|e| {
-        AgentError::Config(format!(
-            "Refusing to uninstall: cannot read /proc/self/mountinfo to verify mount boundaries ({e})"
-        ))
-    })?;
-    parse_mountinfo_targets(&bytes).map_err(|reason| {
-        AgentError::Config(format!(
-            "Refusing to uninstall: cannot verify mount boundaries ({reason})"
-        ))
-    })
-}
-
+pub(super) use super::mounts::load_linux_mount_entries;
+#[cfg(test)]
+pub(super) use super::mounts::parse_mountinfo_targets;
 #[cfg(any(target_os = "linux", test))]
-pub(super) fn path_is_linux_mount(resolved: &Path, mounts: &HashSet<Vec<u8>>) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        mounts.contains(resolved.as_os_str().as_bytes())
-    }
-    #[cfg(not(unix))]
-    {
-        mounts.contains(resolved.as_os_str().as_encoded_bytes())
-    }
-}
+pub(super) use super::mounts::{
+    backing_path_aliases_protected, parse_mountinfo_entries, path_is_linux_mount,
+};
 
 pub(super) fn io_err(path: &Path, e: std::io::Error) -> AgentError {
     AgentError::Io(format!("Uninstall I/O error on {}: {e}", path.display()))

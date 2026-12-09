@@ -314,6 +314,7 @@ fn refuses_symlink_target_and_does_not_follow_nested_symlinks() {
             link_home.clone(),
             std::path::PathBuf::from(format!("{}/", link_home.display())),
             link_home.join("."),
+            std::path::PathBuf::from(format!("{}/./", link_home.display())),
         ];
         for spelling in &spellings {
             for yes in [false, true] {
