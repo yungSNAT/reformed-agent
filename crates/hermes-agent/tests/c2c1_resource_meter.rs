@@ -273,7 +273,7 @@ async fn turn_resource_meter_excludes_rejected_tool_calls_in_agent_loop() {
             id: "call_bad_json".into(),
             function: FunctionCall {
                 name: "dummy_tool".into(),
-                arguments: "{not-json".into(),
+                arguments: r#"{"value":1e999}"#.into(),
             },
             extra_content: None,
         }],
