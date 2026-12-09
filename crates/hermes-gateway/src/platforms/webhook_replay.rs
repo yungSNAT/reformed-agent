@@ -312,4 +312,15 @@ mod durability_tests {
             assert!(h.join().unwrap());
         }
     }
+
+    #[test]
+    fn open_fails_closed_when_parent_path_is_a_regular_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("not_a_dir");
+        std::fs::write(&file, b"x").unwrap();
+        let err = WebhookReplayStore::open(file.join("replay.db"))
+            .err()
+            .unwrap();
+        assert!(err.contains("failed to create replay dir"));
+    }
 }
