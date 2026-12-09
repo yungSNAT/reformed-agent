@@ -19,6 +19,15 @@ pub const fn clamp_index_desc_limit(raw: usize) -> usize {
     }
 }
 
+/// Resolves `skills.index_desc_limit` from optional config, clamping to `[60, 1024]`.
+#[must_use]
+pub const fn effective_index_desc_limit(configured: Option<usize>) -> usize {
+    match configured {
+        Some(raw) => clamp_index_desc_limit(raw),
+        None => DEFAULT_INDEX_DESC_LIMIT,
+    }
+}
+
 /// Normalizes whitespace and truncates `description` to at most `clamp_index_desc_limit(limit)`
 /// Unicode scalar values, appending `"..."` when truncated.
 #[must_use]
@@ -47,9 +56,16 @@ pub struct SkillIndexCacheKey {
 #[derive(Debug, Default)]
 pub struct SkillIndexCache {
     cached: Option<(SkillIndexCacheKey, Vec<(String, String)>)>,
+    builds: usize,
 }
 
 impl SkillIndexCache {
+    /// Number of times the index has been built (for verifying cache reuse).
+    #[must_use]
+    pub const fn build_count(&self) -> usize {
+        self.builds
+    }
+
     /// Returns cached `(name, truncated_description)` entries if both `source_fingerprint`
     /// and the clamped `desc_limit` match; otherwise rebuilds and caches the index.
     pub fn get_or_build(
@@ -73,6 +89,7 @@ impl SkillIndexCache {
                     )
                 })
                 .collect();
+            self.builds += 1;
             self.cached = Some((key, built));
         }
         &self.cached.as_ref().expect("populated").1
@@ -84,28 +101,49 @@ mod tests {
     use super::*;
 
     #[test]
-    fn clamps_limit_truncates_utf8_and_invalidates_cache_on_limit_change() {
-        assert_eq!(clamp_index_desc_limit(0), 60);
-        assert_eq!(clamp_index_desc_limit(60), 60);
-        assert_eq!(clamp_index_desc_limit(200), 200);
-        assert_eq!(clamp_index_desc_limit(9999), 1024);
+    fn clamps_limit_truncates_utf8_and_invalidates_cache_on_limit_or_source_change() {
+        assert_eq!(effective_index_desc_limit(None), 60);
+        assert_eq!(effective_index_desc_limit(Some(0)), 60);
+        assert_eq!(effective_index_desc_limit(Some(60)), 60);
+        assert_eq!(effective_index_desc_limit(Some(200)), 200);
+        assert_eq!(effective_index_desc_limit(Some(1024)), 1024);
+        assert_eq!(effective_index_desc_limit(Some(9999)), 1024);
 
         let short = truncate_skill_description("  hello\n  world  ", 60);
         assert_eq!(short, "hello world");
 
-        let long_desc = "α".repeat(90);
-        let trunc = truncate_skill_description(&long_desc, 60);
-        assert_eq!(trunc.chars().count(), 60);
-        assert!(trunc.ends_with("..."));
+        // Exact boundaries at 60 and 1024 chars are not truncated; +1 char truncates with "...".
+        let exact_60 = "α".repeat(60);
+        assert_eq!(truncate_skill_description(&exact_60, 60), exact_60);
+        let over_60 = "α".repeat(61);
+        let t60 = truncate_skill_description(&over_60, 60);
+        assert_eq!(t60.chars().count(), 60);
+        assert!(t60.ends_with("..."));
+
+        let exact_1024 = "b".repeat(1024);
+        assert_eq!(truncate_skill_description(&exact_1024, 1024), exact_1024);
+        let over_1024 = "b".repeat(1025);
+        let t1024 = truncate_skill_description(&over_1024, 2000);
+        assert_eq!(t1024.chars().count(), 1024);
+        assert!(t1024.ends_with("..."));
 
         let mut cache = SkillIndexCache::default();
-        let src = [("alpha", long_desc.as_str())];
+        let src = [("alpha", over_60.as_str())];
         let first = cache.get_or_build("fp-1", 60, &src).to_vec();
+        assert_eq!(cache.build_count(), 1);
         assert_eq!(first[0].1.chars().count(), 60);
-        // Cache hit with identical fingerprint and clamped limit.
+
+        // Cache hit with identical fingerprint and equivalent clamped limit does NOT rebuild.
         assert_eq!(cache.get_or_build("fp-1", 10, &src), first.as_slice());
+        assert_eq!(cache.build_count(), 1);
+
         // Changing index_desc_limit invalidates cached entry immediately.
-        let wider = cache.get_or_build("fp-1", 80, &src);
-        assert_eq!(wider[0].1.chars().count(), 80);
+        let wider_len = cache.get_or_build("fp-1", 80, &src)[0].1.chars().count();
+        assert_eq!(wider_len, 61);
+        assert_eq!(cache.build_count(), 2);
+
+        // Changing source fingerprint invalidates cached entry immediately.
+        let _ = cache.get_or_build("fp-2", 80, &src);
+        assert_eq!(cache.build_count(), 3);
     }
 }

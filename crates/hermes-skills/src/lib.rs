@@ -26,8 +26,9 @@ pub use hub::{
     RegistrySkillMeta, SkillsHubClient,
 };
 pub use index_desc::{
-    clamp_index_desc_limit, truncate_skill_description, SkillIndexCache, SkillIndexCacheKey,
-    DEFAULT_INDEX_DESC_LIMIT, MAX_INDEX_DESC_LIMIT, MIN_INDEX_DESC_LIMIT,
+    clamp_index_desc_limit, effective_index_desc_limit, truncate_skill_description,
+    SkillIndexCache, SkillIndexCacheKey, DEFAULT_INDEX_DESC_LIMIT, MAX_INDEX_DESC_LIMIT,
+    MIN_INDEX_DESC_LIMIT,
 };
 pub use provenance::{
     get_current_write_origin, is_background_review, normalize_write_origin,
