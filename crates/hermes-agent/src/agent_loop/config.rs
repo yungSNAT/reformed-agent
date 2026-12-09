@@ -280,7 +280,7 @@ fn should_inject_tool_enforcement_for_model(_model: &str) -> bool {
     !disabled
 }
 
-pub use hermes_config::{PromptConfig, PromptProfile};
+pub use hermes_config::{HarnessPresentationProfile, PromptConfig, PromptProfile};
 
 /// Configuration for the agent loop.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -318,6 +318,15 @@ pub struct AgentConfig {
     /// mandatory policy and identity under ~1k tokens).
     #[serde(default)]
     pub prompt_profile: PromptProfile,
+
+    /// Presentation-only harness profile (`full` by default; `thin` / `auto`
+    /// resolve to H1 `minimal` prompt presentation without changing authority).
+    #[serde(default)]
+    pub harness_profile: HarnessPresentationProfile,
+
+    /// Opt-in per-turn compact resource meter rendering (`display.turn_resource_meter`).
+    #[serde(default)]
+    pub turn_resource_meter: bool,
 
     /// Optional personality overlay appended to the system prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -750,6 +759,8 @@ impl Default for AgentConfig {
             retry: RetryConfig::default(),
             system_prompt: None,
             prompt_profile: PromptProfile::Standard,
+            harness_profile: HarnessPresentationProfile::Full,
+            turn_resource_meter: false,
             personality: None,
             extra_body: None,
             stream: false,

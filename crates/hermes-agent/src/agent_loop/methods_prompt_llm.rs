@@ -142,7 +142,11 @@ impl AgentLoop {
     ) -> String {
         let tool_names: HashSet<&str> = tool_schemas.iter().map(|t| t.name.as_str()).collect();
         let mut builder = self.build_mandatory_system_prompt(&tool_names, model_for_prompt);
-        if self.config.prompt_profile == PromptProfile::Minimal {
+        let effective_profile = self
+            .config
+            .harness_profile
+            .resolve_prompt_profile(model_for_prompt, self.config.prompt_profile);
+        if effective_profile == PromptProfile::Minimal {
             return builder.build().to_string();
         }
         builder = builder.with_block(CONVERSATIONAL_SUPPORT_GUIDANCE);
