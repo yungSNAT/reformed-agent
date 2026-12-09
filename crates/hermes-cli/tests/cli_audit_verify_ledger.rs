@@ -8,7 +8,8 @@ use hermes_core::audit_ledger::store::FileDecisionLedger;
 use hermes_core::authority::{
     ActionKind, ApprovalPolicy, AuthorityDecision, AuthorityDecisionSink, DecisionOutcome,
     DecisionReason, ExecutionAttendance, ExecutionAuthority, ExecutionOrigin, NetworkPolicy,
-    PolicyRevision, PolicyRule, PrincipalId, PrincipalKind, ProfileId, RequestId, TargetDescriptor,
+    PolicyRevision, PolicyRule, PrincipalId, PrincipalKind, ProfileId, RequestId, RequestScope,
+    TargetDescriptor,
 };
 
 fn build_sample_ledger(dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
@@ -24,7 +25,7 @@ fn build_sample_ledger(dir: &std::path::Path) -> (std::path::PathBuf, std::path:
     );
     let decision = AuthorityDecision::from_authority(
         &auth,
-        RequestId::opaque("req", "cli-1"),
+        RequestId::opaque(RequestScope::Req, "cli-1"),
         ActionKind::ShipCode,
         TargetDescriptor::ShipCodeGitPush,
         DecisionOutcome::Denied,

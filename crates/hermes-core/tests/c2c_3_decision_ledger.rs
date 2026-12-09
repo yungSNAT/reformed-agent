@@ -11,7 +11,8 @@ use hermes_core::audit_ledger::{canonical_checkpoint_json, to_canonical_json, GE
 use hermes_core::authority::{
     ActionKind, ApprovalPolicy, AuthorityDecision, AuthorityDecisionSink, DecisionOutcome,
     DecisionReason, ExecutionAttendance, ExecutionAuthority, ExecutionOrigin, NetworkPolicy,
-    PolicyRevision, PolicyRule, PrincipalId, PrincipalKind, ProfileId, RequestId, TargetDescriptor,
+    PolicyRevision, PolicyRule, PrincipalId, PrincipalKind, ProfileId, RequestId, RequestScope,
+    TargetDescriptor,
 };
 
 fn sample_decision(req: &str, outcome: DecisionOutcome) -> AuthorityDecision {
@@ -25,7 +26,7 @@ fn sample_decision(req: &str, outcome: DecisionOutcome) -> AuthorityDecision {
     );
     AuthorityDecision::from_authority(
         &auth,
-        RequestId::opaque("req", req),
+        RequestId::opaque(RequestScope::Req, req),
         ActionKind::ShipCode,
         TargetDescriptor::ShipCodeGitPush,
         outcome,
