@@ -1443,9 +1443,15 @@ mod tests {
     fn test_terminal_handler_yolo_bypasses_recoverable_confirmation() {
         let _lock = TEST_ENV_LOCK.lock().unwrap();
         let _yolo = EnvGuard::set("HERMES_YOLO_MODE", "1");
+        let _interactive = EnvGuard::remove("HERMES_INTERACTIVE");
         let _session = EnvGuard::remove("HERMES_SESSION_KEY");
         let _sudo = EnvGuard::remove("SUDO_PASSWORD");
         let handler = TerminalHandler::new(std::sync::Arc::new(MockBackend));
+        let err = block_on(handler.execute(json!({"command": "rm -rf /tmp/hermes-safe-test"})))
+            .unwrap_err();
+        assert!(err.to_string().contains("Silence is not consent"));
+
+        let _interactive = EnvGuard::set("HERMES_INTERACTIVE", "1");
         let result =
             block_on(handler.execute(json!({"command": "rm -rf /tmp/hermes-safe-test"}))).unwrap();
         assert!(result.contains("rm -rf /tmp/hermes-safe-test"));
@@ -1455,6 +1461,7 @@ mod tests {
     fn test_terminal_handler_yolo_does_not_bypass_hardline() {
         let _lock = TEST_ENV_LOCK.lock().unwrap();
         let _yolo = EnvGuard::set("HERMES_YOLO_MODE", "1");
+        let _interactive = EnvGuard::set("HERMES_INTERACTIVE", "1");
         let _session = EnvGuard::remove("HERMES_SESSION_KEY");
         let _sudo = EnvGuard::remove("SUDO_PASSWORD");
         let handler = TerminalHandler::new(std::sync::Arc::new(MockBackend));
@@ -1466,6 +1473,7 @@ mod tests {
     fn test_terminal_handler_session_yolo_bypasses_recoverable_confirmation() {
         let _lock = TEST_ENV_LOCK.lock().unwrap();
         let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
+        let _interactive = EnvGuard::set("HERMES_INTERACTIVE", "1");
         let _session = EnvGuard::set("HERMES_SESSION_KEY", "terminal-session-yolo");
         let _sudo = EnvGuard::remove("SUDO_PASSWORD");
         crate::approval::clear_session("terminal-session-yolo");
