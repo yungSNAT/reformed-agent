@@ -166,30 +166,47 @@ pub(super) fn classify_ship_code_tokens(
 }
 
 fn is_windows_root_target(raw: &str) -> bool {
-    let t = raw
+    let normalized = raw
         .trim()
         .trim_matches(|c| c == '"' || c == '\'')
-        .to_ascii_lowercase();
+        .to_ascii_lowercase()
+        .replace('\\', "/");
+    let mut collapsed = String::with_capacity(normalized.len());
+    let mut prev_slash = false;
+    for ch in normalized.chars() {
+        if ch == '/' {
+            if !prev_slash {
+                collapsed.push('/');
+            }
+            prev_slash = true;
+        } else {
+            collapsed.push(ch);
+            prev_slash = false;
+        }
+    }
+    let t = collapsed.as_str();
     if matches!(
-        t.as_str(),
-        "\\" | "/" | "%systemroot%" | "%windir%" | "$env:systemroot" | "$env:windir"
+        t,
+        "/" | "/*" | "/." | "/./" | "%systemroot%" | "%windir%" | "$env:systemroot" | "$env:windir"
     ) {
         return true;
     }
-    if t.starts_with("%systemroot%\\")
-        || t.starts_with("%windir%\\")
-        || t.starts_with("$env:systemroot\\")
-        || t.starts_with("$env:windir\\")
-        || t.starts_with("c:\\windows")
-        || t.starts_with("c:/windows")
+    if t.starts_with("%systemroot%/")
+        || t.starts_with("%windir%/")
+        || t.starts_with("$env:systemroot/")
+        || t.starts_with("$env:windir/")
     {
         return true;
     }
     let bytes = t.as_bytes();
-    bytes.len() >= 2
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && matches!(t.get(2..), Some("" | "\\" | "/" | "\\*" | "/*"))
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        let rest = &t[2..];
+        if rest == "/windows" || rest.starts_with("/windows/") {
+            return true;
+        }
+        return matches!(rest, "" | "/" | "/*" | "/." | "/./" | "/./*" | ".");
+    }
+    false
 }
 
 pub(super) fn classify_windows_floor_tokens(
