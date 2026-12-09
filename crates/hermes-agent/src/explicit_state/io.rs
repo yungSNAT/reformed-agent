@@ -52,7 +52,6 @@ fn reject_symlink_ancestors(path: &Path) -> Result<(), String> {
 /// OS-managed advisory lock guard on `.STATE.md.lock`. The lockfile is never
 /// unlinked on drop so there is no unlink-vs-recreate race and abrupt process
 /// termination releases the OS lock automatically without leaving stale locks.
-#[derive(Debug)]
 struct StateLockGuard {
     _file: fs::File,
 }
@@ -367,24 +366,25 @@ mod unit_tests {
         // Path with no parent fails cleanly without panicking.
         assert!(read_verified_state(Path::new("/"), "s").is_err());
 
-        // Non-directory ancestor triggers non-NotFound metadata error (ENOTDIR).
-        let not_dir_state = f1.join("sub").join("STATE.md");
-        assert!(reject_symlink_ancestors(&not_dir_state).is_err());
-        assert!(StateLockGuard::acquire_shared_if_present(&f1).is_err());
-
         #[cfg(unix)]
         {
             use std::os::unix::fs::symlink;
+            // Non-directory ancestor triggers non-NotFound metadata error (ENOTDIR on Unix).
+            let not_dir_state = f1.join("sub").join("STATE.md");
+            assert!(reject_symlink_ancestors(&not_dir_state).is_err());
+            assert!(StateLockGuard::acquire_shared_if_present(&f1).is_err());
             // Symlinked lockfile is refused by both reader and writer.
             let lock_dir = dir.path().join("sym_lock");
             fs::create_dir_all(&lock_dir).unwrap();
             symlink(&f1, lock_dir.join(".STATE.md.lock")).unwrap();
-            assert!(StateLockGuard::acquire_exclusive(&lock_dir)
-                .unwrap_err()
-                .contains("symlinked"));
-            assert!(StateLockGuard::acquire_shared_if_present(&lock_dir)
-                .unwrap_err()
-                .contains("symlinked"));
+            match StateLockGuard::acquire_exclusive(&lock_dir) {
+                Err(err) => assert!(err.contains("symlinked")),
+                Ok(_) => panic!("expected symlinked lock rejection"),
+            }
+            match StateLockGuard::acquire_shared_if_present(&lock_dir) {
+                Err(err) => assert!(err.contains("symlinked")),
+                Ok(_) => panic!("expected symlinked lock rejection"),
+            }
 
             // sync_dir distinguishes pre-publication vs post-publication errors.
             let missing = dir.path().join("missing-dir");
