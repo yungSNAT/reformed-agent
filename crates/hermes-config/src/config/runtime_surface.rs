@@ -435,6 +435,80 @@ impl PromptConfig {
     }
 }
 
+/// Presentation-only harness profile (`harness.profile = "full" | "thin" | "auto"`).
+///
+/// Controls prompt verbosity and orchestration presentation only; never modifies
+/// permissions, approval policies, network policies, credentials or execution
+/// authority. Distinct from V1-1B `ExecutionAuthority` profile identifiers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HarnessPresentationProfile {
+    /// Preserves existing behaviour, including explicitly configured H1 settings.
+    #[default]
+    Full,
+    /// Reuses the H1 minimal prompt builder whilst keeping mandatory policy text intact.
+    Thin,
+    /// Selects `Thin` only for positively recognised frontier models; defaults to `Full`.
+    Auto,
+}
+
+const FRONTIER_THIN_MODEL_PREFIXES: &[&str] = &[
+    "claude-opus-4",
+    "claude-sonnet-4",
+    "gpt-5",
+    "gpt-6",
+    "o3",
+    "o4",
+    "gemini-2.5-pro",
+    "gemini-3",
+    "gemini-4",
+];
+
+impl HarnessPresentationProfile {
+    /// Resolves the effective H1 [`PromptProfile`] after the target model route is known.
+    pub fn resolve_prompt_profile(self, model: &str, explicit_prompt: PromptProfile) -> PromptProfile {
+        match self {
+            Self::Full => explicit_prompt,
+            Self::Thin => PromptProfile::Minimal,
+            Self::Auto => {
+                let normalized = model
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(model)
+                    .trim()
+                    .to_ascii_lowercase();
+                if FRONTIER_THIN_MODEL_PREFIXES
+                    .iter()
+                    .any(|prefix| normalized.starts_with(prefix))
+                {
+                    PromptProfile::Minimal
+                } else {
+                    explicit_prompt
+                }
+            }
+        }
+    }
+
+    /// Tool schemas eligible for presentation trimming. Empty by default so
+    /// `T_advertised ⊆ T_authorised` holds without hiding file/state tools.
+    pub const fn trimmed_tool_allowlist(self) -> &'static [&'static str] {
+        &[]
+    }
+}
+
+/// Harness presentation configuration (`[harness]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct HarnessConfig {
+    #[serde(default)]
+    pub profile: HarnessPresentationProfile,
+}
+
+impl HarnessConfig {
+    pub fn is_default(&self) -> bool {
+        self.profile == HarnessPresentationProfile::Full
+    }
+}
+
 /// MCP server entry.
 #[derive(Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct McpServerEntry {
