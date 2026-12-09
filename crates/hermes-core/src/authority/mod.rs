@@ -5,7 +5,11 @@
 //! introducing a second policy engine.
 
 mod decision;
+mod permission;
+#[cfg(test)]
+mod permission_tests;
 pub use decision::*;
+pub use permission::*;
 
 use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
@@ -309,6 +313,8 @@ pub struct ExecutionAuthority {
     attendance: ExecutionAttendance,
     approval_policy: ApprovalPolicy,
     network_policy: NetworkPolicy,
+    #[serde(default)]
+    permission_envelope: PermissionEnvelope,
 }
 
 #[derive(Deserialize)]
@@ -320,6 +326,8 @@ struct RawExecutionAuthority {
     attendance: ExecutionAttendance,
     approval_policy: ApprovalPolicy,
     network_policy: NetworkPolicy,
+    #[serde(default)]
+    permission_envelope: PermissionEnvelope,
 }
 
 impl<'de> Deserialize<'de> for ExecutionAuthority {
@@ -328,7 +336,7 @@ impl<'de> Deserialize<'de> for ExecutionAuthority {
         D: Deserializer<'de>,
     {
         let raw = RawExecutionAuthority::deserialize(deserializer)?;
-        Self::try_new(
+        let auth = Self::try_new(
             raw.origin,
             raw.principal,
             raw.profile_id,
@@ -336,7 +344,9 @@ impl<'de> Deserialize<'de> for ExecutionAuthority {
             raw.approval_policy,
             raw.network_policy,
         )
-        .map_err(serde::de::Error::custom)
+        .map_err(serde::de::Error::custom)?;
+        auth.with_permission_envelope(raw.permission_envelope)
+            .map_err(serde::de::Error::custom)
     }
 }
 
@@ -366,6 +376,7 @@ impl ExecutionAuthority {
             attendance,
             approval_policy,
             network_policy,
+            permission_envelope: PermissionEnvelope::default(),
         })
     }
 
@@ -392,6 +403,7 @@ impl ExecutionAuthority {
             attendance,
             approval_policy: effective_approval,
             network_policy,
+            permission_envelope: PermissionEnvelope::default(),
         }
     }
 
@@ -413,6 +425,14 @@ impl ExecutionAuthority {
             (_, _, p) => p,
         };
         let network_policy = self.network_policy.min(requested_network);
+        let permission_envelope = if attendance == ExecutionAttendance::Unattended {
+            self.permission_envelope.narrow(&AuthorityConstraint {
+                max_mode: PermissionMode::Auto,
+                ..AuthorityConstraint::default()
+            })
+        } else {
+            self.permission_envelope.clone()
+        };
         Self {
             origin: child_origin,
             principal: self.principal.clone(),
@@ -420,6 +440,7 @@ impl ExecutionAuthority {
             attendance,
             approval_policy,
             network_policy,
+            permission_envelope,
         }
     }
 
@@ -452,5 +473,31 @@ impl ExecutionAuthority {
         self.origin == ExecutionOrigin::Cron
             && self.attendance == ExecutionAttendance::Unattended
             && self.approval_policy == ApprovalPolicy::CronRecoverableApprove
+    }
+    pub fn permission_envelope(&self) -> &PermissionEnvelope {
+        &self.permission_envelope
+    }
+    /// Returns a copy carrying `envelope`, rejecting `FullAccess` when unattended.
+    pub fn with_permission_envelope(&self, envelope: PermissionEnvelope) -> Result<Self, String> {
+        if self.attendance == ExecutionAttendance::Unattended
+            && envelope.effective_mode() == PermissionMode::FullAccess
+        {
+            return Err(
+                "unattended execution authority cannot hold PermissionMode::FullAccess".into(),
+            );
+        }
+        let mut next = self.clone();
+        next.permission_envelope = envelope;
+        Ok(next)
+    }
+    /// Monotonically narrows this authority's permission envelope by `constraint`.
+    pub fn narrow_permissions(&self, constraint: &AuthorityConstraint) -> Self {
+        let mut next = self.clone();
+        next.permission_envelope = self.permission_envelope.narrow(constraint);
+        next
+    }
+    /// Evaluates the canonical execution decision for `action`.
+    pub fn evaluate_action(&self, action: ActionClass) -> ExecutionDecision {
+        self.permission_envelope.evaluate(action)
     }
 }
