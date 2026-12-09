@@ -170,6 +170,18 @@ impl TerminalHandler {
         self
     }
 
+    /// Bind an explicit centralised execution authority (V1-1B) to command approval.
+    pub fn with_authority(mut self, authority: hermes_core::authority::ExecutionAuthority) -> Self {
+        self.approval = self.approval.with_authority(authority);
+        self
+    }
+
+    /// Attach a fail-closed authority decision sink (V1-1B / C2C-3) to command approval.
+    pub fn with_decision_sink(mut self, sink: hermes_core::authority::SharedDecisionSink) -> Self {
+        self.approval = self.approval.with_decision_sink(sink);
+        self
+    }
+
     /// Use the caller's working directory when the tool call omits `workdir`.
     pub fn with_session_workdir(mut self, workdir: String) -> Self {
         self.session_workdir = Some(workdir);
@@ -237,18 +249,51 @@ impl ToolHandler for TerminalHandler {
             }
         }
 
-        let decision = if let Some(binding) = &self.gateway_approval {
-            binding
+        let (decision, evaluated_authority) = if let Some(binding) = &self.gateway_approval {
+            let session_yolo = crate::approval::is_session_yolo_enabled(&binding.session_key);
+            let authority = self
+                .approval
+                .resolve_execution_authority(session_yolo, true);
+            let decision = binding
                 .generation
                 .while_current(|| {
-                    self.approval
-                        .check_gateway_approval(command, &binding.session_key)
+                    self.approval.check_approval_with_authority(
+                        command,
+                        "local",
+                        session_yolo,
+                        std::env::var("SUDO_PASSWORD")
+                            .map(|v| !v.trim().is_empty())
+                            .unwrap_or(false),
+                        &authority,
+                    )
                 })
                 .ok_or_else(|| {
                     ToolError::ExecutionFailed("The gateway conversation has ended.".into())
-                })?
+                })?;
+            (decision, authority)
         } else {
-            self.approval.check_approval_from_env(command, "local")
+            let session_yolo = std::env::var("HERMES_SESSION_KEY")
+                .ok()
+                .is_some_and(|k| crate::approval::is_session_yolo_enabled(&k));
+            let authority = self
+                .approval
+                .resolve_execution_authority(session_yolo, false);
+            let decision = self.approval.check_approval_with_authority(
+                command,
+                "local",
+                session_yolo
+                    || std::env::var("HERMES_YOLO_MODE").ok().is_some_and(|v| {
+                        matches!(
+                            v.trim().to_ascii_lowercase().as_str(),
+                            "1" | "true" | "yes" | "on"
+                        )
+                    }),
+                std::env::var("SUDO_PASSWORD")
+                    .map(|v| !v.trim().is_empty())
+                    .unwrap_or(false),
+                &authority,
+            );
+            (decision, authority)
         };
         match decision {
             ApprovalDecision::Denied => {
@@ -261,6 +306,9 @@ impl ToolHandler for TerminalHandler {
                 if let Some(binding) = &self.gateway_approval {
                     crate::gateway_approval::authorise(binding, command, &params)
                         .await
+                        .map_err(ToolError::ExecutionFailed)?;
+                    self.approval
+                        .record_confirmed_execution(&evaluated_authority)
                         .map_err(ToolError::ExecutionFailed)?;
                 } else {
                     tracing::warn!(
@@ -1395,9 +1443,15 @@ mod tests {
     fn test_terminal_handler_yolo_bypasses_recoverable_confirmation() {
         let _lock = TEST_ENV_LOCK.lock().unwrap();
         let _yolo = EnvGuard::set("HERMES_YOLO_MODE", "1");
+        let _interactive = EnvGuard::remove("HERMES_INTERACTIVE");
         let _session = EnvGuard::remove("HERMES_SESSION_KEY");
         let _sudo = EnvGuard::remove("SUDO_PASSWORD");
         let handler = TerminalHandler::new(std::sync::Arc::new(MockBackend));
+        let err = block_on(handler.execute(json!({"command": "rm -rf /tmp/hermes-safe-test"})))
+            .unwrap_err();
+        assert!(err.to_string().contains("Silence is not consent"));
+
+        let _interactive = EnvGuard::set("HERMES_INTERACTIVE", "1");
         let result =
             block_on(handler.execute(json!({"command": "rm -rf /tmp/hermes-safe-test"}))).unwrap();
         assert!(result.contains("rm -rf /tmp/hermes-safe-test"));
@@ -1407,6 +1461,7 @@ mod tests {
     fn test_terminal_handler_yolo_does_not_bypass_hardline() {
         let _lock = TEST_ENV_LOCK.lock().unwrap();
         let _yolo = EnvGuard::set("HERMES_YOLO_MODE", "1");
+        let _interactive = EnvGuard::set("HERMES_INTERACTIVE", "1");
         let _session = EnvGuard::remove("HERMES_SESSION_KEY");
         let _sudo = EnvGuard::remove("SUDO_PASSWORD");
         let handler = TerminalHandler::new(std::sync::Arc::new(MockBackend));
@@ -1418,6 +1473,7 @@ mod tests {
     fn test_terminal_handler_session_yolo_bypasses_recoverable_confirmation() {
         let _lock = TEST_ENV_LOCK.lock().unwrap();
         let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
+        let _interactive = EnvGuard::set("HERMES_INTERACTIVE", "1");
         let _session = EnvGuard::set("HERMES_SESSION_KEY", "terminal-session-yolo");
         let _sudo = EnvGuard::remove("SUDO_PASSWORD");
         crate::approval::clear_session("terminal-session-yolo");

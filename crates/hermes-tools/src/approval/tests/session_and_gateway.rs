@@ -1,6 +1,7 @@
 #[test]
 fn test_yolo_env_truthy_values_bypass_recoverable_confirmations() {
     let _lock = TEST_ENV_LOCK.lock().unwrap();
+    let _interactive = EnvGuard::set("HERMES_INTERACTIVE", "1");
     let _session = EnvGuard::remove("HERMES_SESSION_KEY");
     let _sudo = EnvGuard::remove("SUDO_PASSWORD");
     let manager = ApprovalManager::new();
@@ -115,6 +116,7 @@ fn test_session_scoped_yolo_only_bypasses_current_session() {
     let _guard = lock_test_state();
     reset_approval_state_unlocked();
     let _lock = TEST_ENV_LOCK.lock().unwrap();
+    let _interactive = EnvGuard::set("HERMES_INTERACTIVE", "1");
     let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
     let _sudo = EnvGuard::remove("SUDO_PASSWORD");
     let manager = ApprovalManager::new();
@@ -154,6 +156,7 @@ fn test_session_scoped_yolo_does_not_bypass_hardline_or_sudo_floor() {
     let _guard = lock_test_state();
     reset_approval_state_unlocked();
     let _lock = TEST_ENV_LOCK.lock().unwrap();
+    let _interactive = EnvGuard::set("HERMES_INTERACTIVE", "1");
     let _yolo = EnvGuard::remove("HERMES_YOLO_MODE");
     let _sudo = EnvGuard::remove("SUDO_PASSWORD");
     let _session = EnvGuard::set("HERMES_SESSION_KEY", "session-a");

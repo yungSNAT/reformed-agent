@@ -20,6 +20,7 @@ url = { workspace = true }
 bytes = { workspace = true }
 indexmap = { workspace = true }
 futures = { workspace = true }
+sha2 = "0.10"
 
 [dev-dependencies]
 tempfile = "3"

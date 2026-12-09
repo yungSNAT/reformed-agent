@@ -478,6 +478,8 @@ pub struct Gateway {
     mcp_reload_generation: RwLock<u64>,
     /// Optional hook registry for runtime event emission.
     hook_registry: RwLock<Option<Arc<HookRegistry>>>,
+    /// Optional authority decision sink for durable audit logging (V1-1B / C2C-3).
+    decision_sink: RwLock<Option<hermes_core::authority::SharedDecisionSink>>,
     /// Per-platform allowlist policy for group and slash-command traffic.
     platform_access_policies: RwLock<HashMap<String, PlatformAccessPolicy>>,
     /// One-shot warnings for platform policies that fail closed by default.
