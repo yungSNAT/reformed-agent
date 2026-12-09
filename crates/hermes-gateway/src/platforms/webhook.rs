@@ -583,32 +583,34 @@ enum AdmissionOutcome {
     DuplicateDeliveryHeader,
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn admit_authenticated_with_idempotency(
+struct AdmissionRequest<'a> {
     scheme: WebhookSignatureScheme,
-    headers: &ParsedHeaders,
-    body_bytes: &[u8],
-    secret: &str,
-    profile: &str,
-    route_scope: &str,
-    custom_id_header: Option<&str>,
-    replay_store: &Result<Arc<WebhookReplayStore>, String>,
-    clock: &WebhookClock,
-) -> AdmissionOutcome {
-    let store = match replay_store {
+    headers: &'a ParsedHeaders,
+    body_bytes: &'a [u8],
+    secret: &'a str,
+    profile: &'a str,
+    route_scope: &'a str,
+    custom_id_header: Option<&'a str>,
+    replay_store: &'a Result<Arc<WebhookReplayStore>, String>,
+    clock: &'a WebhookClock,
+}
+
+async fn admit_authenticated_with_idempotency(req: AdmissionRequest<'_>) -> AdmissionOutcome {
+    let store = match req.replay_store {
         Ok(store) => Arc::clone(store),
         Err(err) => {
             warn!("webhook admission failed closed: replay store unavailable ({err})");
             return AdmissionOutcome::Rejected;
         }
     };
-    let headers_owned = headers.clone();
-    let body_owned = body_bytes.to_vec();
-    let secret_owned = secret.to_string();
-    let profile_owned = profile.to_string();
-    let route_owned = route_scope.to_string();
-    let custom_id_owned = custom_id_header.map(|h| h.to_ascii_lowercase());
-    let clock_owned = Arc::clone(clock);
+    let scheme = req.scheme;
+    let headers_owned = req.headers.clone();
+    let body_owned = req.body_bytes.to_vec();
+    let secret_owned = req.secret.to_string();
+    let profile_owned = req.profile.to_string();
+    let route_owned = req.route_scope.to_string();
+    let custom_id_owned = req.custom_id_header.map(|h| h.to_ascii_lowercase());
+    let clock_owned = Arc::clone(req.clock);
 
     match tokio::task::spawn_blocking(move || {
         store.admit_with_clock(
@@ -658,17 +660,17 @@ async fn admit_authenticated(
     clock: &WebhookClock,
 ) -> bool {
     matches!(
-        admit_authenticated_with_idempotency(
+        admit_authenticated_with_idempotency(AdmissionRequest {
             scheme,
             headers,
             body_bytes,
             secret,
             profile,
             route_scope,
-            None,
+            custom_id_header: None,
             replay_store,
             clock,
-        )
+        })
         .await,
         AdmissionOutcome::Admitted
     )
@@ -717,17 +719,17 @@ async fn handle_route_payload(
         return Ok(());
     };
     let secret = route.secret.as_deref().unwrap_or(&config.secret);
-    match admit_authenticated_with_idempotency(
-        route.signature_scheme,
+    match admit_authenticated_with_idempotency(AdmissionRequest {
+        scheme: route.signature_scheme,
         headers,
         body_bytes,
         secret,
-        &config.profile,
-        route_name,
-        route.idempotency_header.as_deref(),
-        &ctx.replay_store,
-        &ctx.clock,
-    )
+        profile: &config.profile,
+        route_scope: route_name,
+        custom_id_header: route.idempotency_header.as_deref(),
+        replay_store: &ctx.replay_store,
+        clock: &ctx.clock,
+    })
     .await
     {
         AdmissionOutcome::Admitted => {}
