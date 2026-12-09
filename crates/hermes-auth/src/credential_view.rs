@@ -2,7 +2,7 @@
 //!
 //! Ensures credentials passed to status endpoints, diagnostics, logs or UI
 //! read models can never accidentally serialize raw access tokens, refresh
-//! tokens, or shared secrets.
+//! tokens, or arbitrary unvalidated metadata strings.
 
 use std::fmt;
 
@@ -30,12 +30,12 @@ impl RedactedSecret {
         &self.0
     }
 
-    /// Returns a domain-separated, caller-keyed 8-hex-character SHA-256 prefix
-    /// for correlation within a single key domain without unkeyed offline
-    /// candidate verification.
+    /// Returns an 8-hex-character HMAC-SHA-256 prefix keyed by a caller-supplied
+    /// 256-bit secret key (e.g., per-process CSPRNG key) so low-entropy secrets
+    /// cannot be offline-verified or correlated across key domains.
     #[must_use]
-    pub fn keyed_fingerprint_prefix(&self, key: &[u8]) -> String {
-        keyed_fingerprint_prefix(key, &self.0)
+    pub fn keyed_fingerprint_prefix(&self, key: &[u8; 32]) -> String {
+        hmac_sha256_prefix(key, self.0.as_bytes())
     }
 }
 
@@ -51,14 +51,22 @@ impl fmt::Display for RedactedSecret {
     }
 }
 
-fn keyed_fingerprint_prefix(key: &[u8], secret: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(b"hermes-auth:secret-fp:v1\0");
-    hasher.update((key.len() as u64).to_be_bytes());
-    hasher.update(key);
-    hasher.update(b"\0");
-    hasher.update(secret.as_bytes());
-    let digest = hasher.finalize();
+fn hmac_sha256_prefix(key: &[u8; 32], msg: &[u8]) -> String {
+    let mut ipad = [0x36u8; 64];
+    let mut opad = [0x5cu8; 64];
+    for i in 0..32 {
+        ipad[i] ^= key[i];
+        opad[i] ^= key[i];
+    }
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(msg);
+    let inner_hash = inner.finalize();
+
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_hash);
+    let digest = outer.finalize();
     format!(
         "{:02x}{:02x}{:02x}{:02x}",
         digest[0], digest[1], digest[2], digest[3]
@@ -66,40 +74,66 @@ fn keyed_fingerprint_prefix(key: &[u8], secret: &str) -> String {
 }
 
 const REDACTED_META: &str = "[REDACTED_METADATA]";
-const MAX_LABEL_LEN: usize = 64;
-const MAX_SCOPE_LEN: usize = 256;
 
-fn looks_like_secret_token(value: &str) -> bool {
-    let lower = value.to_ascii_lowercase();
-    let prefixes = [
-        "bearer ", "sk-", "ghp_", "gho_", "ghu_", "ghs_", "eyj", "xox", "akia",
-    ];
-    if prefixes.iter().any(|p| lower.contains(p)) {
-        return true;
-    }
-    value.split_whitespace().any(|tok| {
-        tok.len() >= 32
-            && tok.bytes().any(|b| b.is_ascii_digit())
-            && tok.bytes().any(|b| b.is_ascii_alphabetic())
-    })
+const ALLOWED_PROVIDERS: &[&str] = &[
+    "anthropic",
+    "bedrock",
+    "copilot",
+    "gemini",
+    "github",
+    "ollama",
+    "openai",
+    "openai-codex",
+    "openrouter",
+    "qwen",
+    "vertex",
+    "vllm",
+];
+
+const ALLOWED_TOKEN_TYPES: &[&str] = &["Bearer", "Basic", "DPoP", "MAC", "OAuth"];
+
+const ALLOWED_SCOPES: &[&str] = &[
+    "api",
+    "chat",
+    "email",
+    "models",
+    "offline_access",
+    "openid",
+    "profile",
+    "read",
+    "write",
+];
+
+fn allowlist_single(raw: &str, allowed: &[&str]) -> String {
+    let trimmed = raw.trim();
+    allowed
+        .iter()
+        .find(|&&item| item.eq_ignore_ascii_case(trimmed))
+        .map_or_else(|| REDACTED_META.to_owned(), |&item| item.to_owned())
 }
 
-fn sanitize_metadata(raw: &str, max_len: usize) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty()
-        || trimmed.len() > max_len
-        || trimmed.chars().any(char::is_control)
-        || looks_like_secret_token(trimmed)
-    {
+fn allowlist_scopes(raw: &str) -> String {
+    let mut out = Vec::new();
+    for tok in raw.split_whitespace() {
+        let Some(&canon) = ALLOWED_SCOPES
+            .iter()
+            .find(|&&s| s.eq_ignore_ascii_case(tok))
+        else {
+            return REDACTED_META.to_owned();
+        };
+        out.push(canon);
+    }
+    if out.is_empty() {
         return REDACTED_META.to_owned();
     }
-    trimmed.to_owned()
+    out.join(" ")
 }
 
 /// Serializable, secret-free read model of a stored credential.
 ///
-/// Fields are private and sanitized on construction so raw tokens or secret-like
-/// metadata cannot be leaked through `Debug` or `Serialize`.
+/// Fields are private and strictly allowlisted on construction so neither raw
+/// tokens nor arbitrary opaque secrets embedded in metadata can reach `Debug`
+/// or `Serialize`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CredentialView {
     provider: String,
@@ -146,12 +180,9 @@ impl CredentialView {
 impl From<&OAuthCredential> for CredentialView {
     fn from(cred: &OAuthCredential) -> Self {
         Self {
-            provider: sanitize_metadata(&cred.provider, MAX_LABEL_LEN),
-            token_type: sanitize_metadata(&cred.token_type, MAX_LABEL_LEN),
-            scope: cred
-                .scope
-                .as_deref()
-                .map(|s| sanitize_metadata(s, MAX_SCOPE_LEN)),
+            provider: allowlist_single(&cred.provider, ALLOWED_PROVIDERS),
+            token_type: allowlist_single(&cred.token_type, ALLOWED_TOKEN_TYPES),
+            scope: cred.scope.as_deref().map(allowlist_scopes),
             has_access_token: !cred.access_token.is_empty(),
             has_refresh_token: cred.refresh_token.as_deref().is_some_and(|t| !t.is_empty()),
             expires_at: cred.expires_at,
@@ -164,21 +195,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn redacted_secret_never_leaks_and_uses_keyed_fingerprint() {
-        let canary = "sk-live-CANARY-SECRET-998877";
+    fn redacted_secret_never_leaks_and_uses_256bit_hmac_fingerprint() {
+        let canary = "opaque-secret-CANARY";
         let secret = RedactedSecret::new(canary);
         assert_eq!(format!("{secret}"), "[REDACTED]");
         assert_eq!(format!("{secret:?}"), "[REDACTED]");
         assert_eq!(secret.expose_secret(), canary);
-        let fp_a = secret.keyed_fingerprint_prefix(b"key-a");
-        let fp_b = secret.keyed_fingerprint_prefix(b"key-b");
+        let fp_a = secret.keyed_fingerprint_prefix(&[0x11u8; 32]);
+        let fp_b = secret.keyed_fingerprint_prefix(&[0x22u8; 32]);
         assert_eq!(fp_a.len(), 8);
         assert_ne!(fp_a, fp_b);
         assert!(!fp_a.contains("CANARY"));
     }
 
     #[test]
-    fn credential_view_serializes_sanitized_metadata_without_leaking_tokens() {
+    fn credential_view_serializes_allowlisted_metadata_without_leaking_tokens() {
         let access_canary = "access-CANARY-112233";
         let refresh_canary = "refresh-CANARY-445566";
         let cred = OAuthCredential {
@@ -186,7 +217,7 @@ mod tests {
             access_token: access_canary.to_owned(),
             refresh_token: Some(refresh_canary.to_owned()),
             token_type: "Bearer".to_owned(),
-            scope: Some("openid".to_owned()),
+            scope: Some("openid read".to_owned()),
             expires_at: None,
         };
         let view = CredentialView::from(&cred);
@@ -198,35 +229,35 @@ mod tests {
         assert!(!debug.contains(refresh_canary));
         assert_eq!(view.provider(), "anthropic");
         assert_eq!(view.token_type(), "Bearer");
-        assert_eq!(view.scope(), Some("openid"));
+        assert_eq!(view.scope(), Some("openid read"));
         assert!(view.has_access_token());
         assert!(view.has_refresh_token());
         assert_eq!(view.expires_at(), None);
     }
 
     #[test]
-    fn credential_view_redacts_adversarial_metadata_in_debug_and_serialize() {
-        let secret_meta = "sk-secret-CANARY-0001";
-        let jwt_meta = "Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig";
-        let high_entropy = "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6";
+    fn credential_view_redacts_arbitrary_opaque_secrets_in_metadata() {
+        let opaque_a = "my-custom-opaque-secret";
+        let opaque_b = "short-pin-4921";
+        let opaque_c = "custom-tenant-secret";
         let cred = OAuthCredential {
-            provider: secret_meta.to_owned(),
+            provider: opaque_a.to_owned(),
             access_token: "tok".to_owned(),
             refresh_token: None,
-            token_type: jwt_meta.to_owned(),
-            scope: Some(format!("read {high_entropy}")),
+            token_type: opaque_b.to_owned(),
+            scope: Some(format!("read {opaque_c}")),
             expires_at: None,
         };
         let view = CredentialView::from(&cred);
         let json = serde_json::to_string(&view).expect("serialize");
         let debug = format!("{view:?}");
-        for forbidden in [secret_meta, jwt_meta, high_entropy] {
+        for forbidden in [opaque_a, opaque_b, opaque_c] {
             assert!(!json.contains(forbidden));
             assert!(!debug.contains(forbidden));
         }
         assert_eq!(view.provider(), REDACTED_META);
         assert_eq!(view.token_type(), REDACTED_META);
         assert_eq!(view.scope(), Some(REDACTED_META));
-        assert_eq!(sanitize_metadata("ok\nbad", MAX_LABEL_LEN), REDACTED_META);
+        assert_eq!(allowlist_scopes("   "), REDACTED_META);
     }
 }
