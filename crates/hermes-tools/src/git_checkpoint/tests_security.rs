@@ -272,3 +272,14 @@ fn retention_prunes_by_creation_date_not_lexical_refname() {
         ]
     );
 }
+
+#[test]
+fn ensure_parent_dirs_nofollow_handles_missing_and_existing_ancestors() {
+    let repo = init_repo();
+    let first = super::fs_ops::ensure_parent_dirs_nofollow(repo.path(), "sub/nested/a.txt", &[])
+        .expect("create missing parents");
+    let second = super::fs_ops::ensure_parent_dirs_nofollow(repo.path(), "sub/nested/b.txt", &[])
+        .expect("reuse existing parents");
+    assert_eq!(first, second);
+    assert!(first.is_dir());
+}
