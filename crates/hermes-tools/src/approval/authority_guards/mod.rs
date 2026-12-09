@@ -172,18 +172,15 @@ pub(super) fn strip_wrapper_prefix<'a>(
             }
             break;
         }
-        if matches!(exe, "nohup" | "time" | "command") {
-            if exe == "command" && matches!(tok, "-v" | "-V") {
-                return Ok(&[]);
-            }
-            if exe == "command" && matches!(tok, "-p") {
-                i += 1;
-                continue;
-            }
-            if tok.starts_with('-') {
-                return Err(());
-            }
-            break;
+        if exe == "command" && matches!(tok, "-v" | "-V") {
+            return Ok(&[]);
+        }
+        if exe == "command" && matches!(tok, "-p") {
+            i += 1;
+            continue;
+        }
+        if tok.starts_with('-') {
+            return Err(());
         }
         break;
     }

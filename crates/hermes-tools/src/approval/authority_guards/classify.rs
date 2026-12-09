@@ -319,7 +319,6 @@ fn parse_strict_literal_heredoc(trimmed: &str) -> Result<(String, bool), &'stati
     let bytes = trimmed.as_bytes();
     let mut i = 0;
     let mut in_single_quote = false;
-    let mut found: Option<(String, bool)> = None;
     while i < bytes.len() {
         let b = bytes[i];
         if in_single_quote {
@@ -337,9 +336,6 @@ fn parse_strict_literal_heredoc(trimmed: &str) -> Result<(String, bool), &'stati
         if b == b'<' && bytes.get(i + 1) == Some(&b'<') {
             if bytes.get(i + 2) == Some(&b'<') {
                 return Err("here-string operator fails closed");
-            }
-            if found.is_some() {
-                return Err("multiple heredocs on one line fail closed");
             }
             i += 2;
             let strip_tabs = if bytes.get(i) == Some(&b'-') {
@@ -373,12 +369,11 @@ fn parse_strict_literal_heredoc(trimmed: &str) -> Result<(String, bool), &'stati
             if !trimmed[i..].trim().is_empty() {
                 return Err("trailing tokens after heredoc delimiter fail closed");
             }
-            found = Some((ident.to_string(), strip_tabs));
-            break;
+            return Ok((ident.to_string(), strip_tabs));
         }
         i += 1;
     }
-    found.ok_or("ambiguous heredoc introducer")
+    Err("ambiguous heredoc introducer")
 }
 
 /// Strips POSIX heredoc bodies ONLY when provably literal: a single `<<'IDENT'` / `<<-'IDENT'`
