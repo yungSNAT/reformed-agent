@@ -20,6 +20,7 @@ pub mod explicit_state;
 pub mod fallback;
 pub(crate) use hermes_config::file_safety;
 pub mod gemini_schema;
+pub mod handoff;
 pub mod honcho_provider;
 pub mod interrupt;
 pub mod local_backends;
