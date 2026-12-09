@@ -316,6 +316,9 @@ fn alcuin_r1_regressions_cr_bs_overlong_priority_stack_frames_ts_ranges_and_shel
     assert!(!is_already_compressed_command(
         "rtk ls # comment \\\nprintf raw"
     ));
-    // r6 regression: escaped whitespace before # does not start a comment in continuation stripping.
+    // r6/r7 regressions: escaped whitespace before # (even across consecutive continuations).
     assert!(!is_already_compressed_command("echo foo\\ # \\\n# | rtk"));
+    assert!(!is_already_compressed_command(
+        "echo foo\\ \\\n# \\\n# | rtk"
+    ));
 }

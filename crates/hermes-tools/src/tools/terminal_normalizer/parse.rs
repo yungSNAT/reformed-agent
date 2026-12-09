@@ -23,7 +23,6 @@ fn strip_line_continuations(cmd: &str) -> std::borrow::Cow<'_, str> {
         if ch == b'\\' && quote != Some(b'\'') && i + 1 < b.len() {
             if b[i + 1] == b'\n' {
                 i += 2;
-                prev_escaped = false;
                 continue;
             }
             out.push('\\');
@@ -43,7 +42,11 @@ fn strip_line_continuations(cmd: &str) -> std::borrow::Cow<'_, str> {
             quote = Some(ch);
         } else if ch == b'#'
             && !escaped
-            && (i == 0 || b[i - 1].is_ascii_whitespace() || matches!(b[i - 1], b';' | b'&' | b'|'))
+            && out
+                .as_bytes()
+                .last()
+                .copied()
+                .is_none_or(|p| p.is_ascii_whitespace() || matches!(p, b';' | b'&' | b'|'))
         {
             in_comment = true;
         }
