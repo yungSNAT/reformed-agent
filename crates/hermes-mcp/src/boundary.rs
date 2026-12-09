@@ -1,45 +1,26 @@
-//! V1-1C MCP boundary hardening: tool argument validation, untrusted-server
-//! approval gating and model-visible invisible-Unicode sanitization.
+//! V1-1C MCP boundary hardening: fail-closed tool argument validation,
+//! untrusted-server approval gating and model-visible invisible-Unicode
+//! sanitization (defence-in-depth; not a general prompt-injection defence).
 
 use std::sync::Arc;
 
 use hermes_core::ToolError;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 /// Approval callback bound to the exact `(server_name, tool_name, arguments)`
 /// invocation for untrusted MCP servers. Returns `Ok(())` only when approved.
 pub type McpApprovalGate = Arc<dyn Fn(&str, &str, &Value) -> Result<(), String> + Send + Sync>;
 
-/// Keys whose values carry machine-execution data (paths, URIs, protocol IDs,
-/// cryptographic material) that must not be altered during model-text scrubbing.
-const MACHINE_DATA_KEYS: &[&str] = &[
-    "path",
-    "file_path",
-    "uri",
-    "url",
-    "id",
-    "request_id",
-    "session_id",
-    "hash",
-    "sha256",
-    "digest",
-    "signature",
-    "public_key",
-    "key",
-    "token",
-    "cursor",
-    "etag",
-];
-
-/// Returns `true` for invisible formatting, bidi override/isolate, tag-block
-/// and non-whitespace C0 control characters used in prompt-injection smuggling.
+/// Returns `true` for invisible formatting, bidi override/isolate, tag-block,
+/// C1 control and non-whitespace C0 control characters used in prompt-injection
+/// smuggling. Standard whitespace (`\t`, `\n`, `\r`, space) is preserved.
 pub fn is_invisible_or_control(c: char) -> bool {
     matches!(
         c,
         '\u{0000}'..='\u{0008}'
             | '\u{000B}'..='\u{000C}'
             | '\u{000E}'..='\u{001F}'
-            | '\u{007F}'
+            | '\u{007F}'..='\u{009F}'
             | '\u{00AD}'
             | '\u{034F}'
             | '\u{061C}'
@@ -52,7 +33,7 @@ pub fn is_invisible_or_control(c: char) -> bool {
     )
 }
 
-/// Strips invisible/bidi/tag control characters from model-visible text.
+/// Strips invisible/bidi/tag/control characters from model-visible text.
 pub fn sanitize_model_text(input: &str) -> String {
     if !input.chars().any(is_invisible_or_control) {
         return input.to_string();
@@ -63,72 +44,114 @@ pub fn sanitize_model_text(input: &str) -> String {
         .collect()
 }
 
-/// Sanitizes model-visible strings inside a structured JSON value whilst
-/// preserving machine-execution fields (`path`, `uri`, `hash`, `signature`,
-/// etc.) verbatim.
+/// Sanitizes every model-visible string value and object key inside a JSON
+/// value. Standard ASCII/UTF-8 machine values (paths, URIs, hashes, IDs)
+/// contain no invisible/bidi/control characters and pass through byte-for-byte.
+/// If sanitizing two distinct object keys would collide, the later key receives
+/// a deterministic `#2`, `#3`, ... suffix instead of silently overwriting.
 pub fn sanitize_model_value(value: Value) -> Value {
     match value {
         Value::String(s) => Value::String(sanitize_model_text(&s)),
         Value::Array(items) => Value::Array(items.into_iter().map(sanitize_model_value).collect()),
-        Value::Object(map) => Value::Object(
-            map.into_iter()
-                .map(|(k, v)| {
-                    if MACHINE_DATA_KEYS.contains(&k.to_ascii_lowercase().as_str()) {
-                        (k, v)
-                    } else {
-                        (k, sanitize_model_value(v))
+        Value::Object(map) => {
+            let mut out = Map::with_capacity(map.len());
+            for (k, v) in map {
+                let base = sanitize_model_text(&k);
+                let key = if !out.contains_key(&base) {
+                    base
+                } else {
+                    let mut n = 2usize;
+                    loop {
+                        let candidate = format!("{base}#{n}");
+                        if !out.contains_key(&candidate) {
+                            break candidate;
+                        }
+                        n += 1;
                     }
-                })
-                .collect(),
-        ),
+                };
+                out.insert(key, sanitize_model_value(v));
+            }
+            Value::Object(out)
+        }
         other => other,
     }
 }
 
-/// Validates MCP tool arguments against the registered JSON schema before any
-/// RPC or side effect occurs.
+fn property_forbids_null(schema: &Value, field: &str) -> bool {
+    let Some(prop) = schema
+        .get("properties")
+        .and_then(Value::as_object)
+        .and_then(|props| props.get(field))
+    else {
+        return false;
+    };
+    match prop.get("type") {
+        Some(Value::String(ty)) => ty != "null",
+        Some(Value::Array(tys)) => !tys.iter().any(|t| t.as_str() == Some("null")),
+        _ => false,
+    }
+}
+
+/// Fail-closed validation of MCP tool arguments against the registered JSON
+/// schema before any RPC or side effect occurs.
+///
+/// Enforces:
+/// - `schema` must be a JSON object (malformed or non-object schemas fail closed).
+/// - If `required` is present, it must be an array of strings (malformed `required` fails closed).
+/// - When the schema declares an object (`type == "object"`, `required`, or `properties`),
+///   `params` must be a JSON object containing every `required` property; `null` is rejected
+///   only when the property's declared `type` excludes `"null"`.
 pub fn validate_mcp_tool_arguments(
     tool_name: &str,
     schema: &Value,
     params: &Value,
 ) -> Result<(), ToolError> {
-    let expects_object = schema.get("type").and_then(Value::as_str) == Some("object")
-        || schema.get("required").is_some()
-        || schema.get("properties").is_some();
+    let Some(schema_obj) = schema.as_object() else {
+        return Err(ToolError::InvalidParams(sanitize_model_text(&format!(
+            "MCP tool '{tool_name}' has a malformed non-object parameter schema"
+        ))));
+    };
+    if let Some(req_val) = schema_obj.get("required") {
+        let Some(req_arr) = req_val.as_array() else {
+            return Err(ToolError::InvalidParams(sanitize_model_text(&format!(
+                "MCP tool '{tool_name}' has a malformed non-array 'required' schema"
+            ))));
+        };
+        if req_arr.iter().any(|item| !item.is_string()) {
+            return Err(ToolError::InvalidParams(sanitize_model_text(&format!(
+                "MCP tool '{tool_name}' has a non-string entry in 'required' schema"
+            ))));
+        }
+    }
+    let expects_object = schema_obj.get("type").and_then(Value::as_str) == Some("object")
+        || schema_obj.contains_key("required")
+        || schema_obj.contains_key("properties");
     if !expects_object {
         return Ok(());
     }
     let Some(obj) = params.as_object() else {
-        return Err(ToolError::InvalidParams(format!(
+        return Err(ToolError::InvalidParams(sanitize_model_text(&format!(
             "MCP tool '{tool_name}' requires a JSON object of arguments"
-        )));
+        ))));
     };
-    if let Some(required) = schema.get("required").and_then(Value::as_array) {
+    if let Some(required) = schema_obj.get("required").and_then(Value::as_array) {
         for field in required.iter().filter_map(Value::as_str) {
             match obj.get(field) {
-                Some(Value::Null) | None => {
-                    return Err(ToolError::InvalidParams(format!(
+                None => {
+                    return Err(ToolError::InvalidParams(sanitize_model_text(&format!(
                         "MCP tool '{tool_name}' missing required argument '{field}'"
-                    )));
+                    ))));
+                }
+                Some(Value::Null) if property_forbids_null(schema, field) => {
+                    return Err(ToolError::InvalidParams(sanitize_model_text(&format!(
+                        "MCP tool '{tool_name}' required argument '{field}' cannot be null"
+                    ))));
                 }
                 Some(_) => {}
             }
         }
     }
     Ok(())
-}
-
-/// Enforces exact registered tool-name matching (no fuzzy or case-folded calls).
-pub fn ensure_exact_tool_name(requested: &str, registered: &str) -> Result<(), ToolError> {
-    if requested == registered {
-        Ok(())
-    } else {
-        Err(ToolError::NotFound(format!(
-            "MCP tool '{}' does not exactly match registered tool '{}'",
-            sanitize_model_text(requested),
-            registered
-        )))
-    }
 }
 
 /// Enforces approval for untrusted MCP servers regardless of read-only tool
@@ -144,14 +167,13 @@ pub fn enforce_untrusted_mcp_approval(
         return Ok(());
     }
     let Some(gate) = approval_gate else {
-        return Err(ToolError::ExecutionFailed(format!(
+        return Err(ToolError::ExecutionFailed(sanitize_model_text(&format!(
             "Untrusted MCP tool '{tool_name}' on server '{server_name}' requires explicit approval"
-        )));
+        ))));
     };
     gate(server_name, tool_name, params).map_err(|reason| {
-        ToolError::ExecutionFailed(format!(
-            "Untrusted MCP tool '{tool_name}' on server '{server_name}' denied: {}",
-            sanitize_model_text(&reason)
-        ))
+        ToolError::ExecutionFailed(sanitize_model_text(&format!(
+            "Untrusted MCP tool '{tool_name}' on server '{server_name}' denied: {reason}"
+        )))
     })
 }

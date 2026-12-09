@@ -157,11 +157,13 @@ fn register_mcp_tools_in_registry(
         if schema.description.trim().is_empty() {
             schema.description = format!("MCP tool '{}' from server '{}'", tool.name, server_name);
         }
+        let param_schema = serde_json::to_value(&schema.parameters).map_err(|e| e.to_string());
         let handler = Arc::new(RegisteredMcpToolHandler {
             client: Arc::clone(&client),
             server_name: server_name.to_string(),
             original_tool_name: tool.name.clone(),
             schema: schema.clone(),
+            param_schema,
             available: Arc::clone(&available),
             untrusted: config.untrusted,
             approval_gate: config.approval_gate.clone(),

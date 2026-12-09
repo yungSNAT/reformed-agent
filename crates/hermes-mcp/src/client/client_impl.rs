@@ -1377,6 +1377,7 @@ struct RegisteredMcpToolHandler {
     server_name: String,
     original_tool_name: String,
     schema: ToolSchema,
+    param_schema: Result<Value, String>,
     available: Arc<AtomicBool>,
     untrusted: bool,
     approval_gate: Option<crate::boundary::McpApprovalGate>,
@@ -1386,13 +1387,20 @@ struct RegisteredMcpToolHandler {
 impl ToolHandler for RegisteredMcpToolHandler {
     async fn execute(&self, params: Value) -> Result<String, ToolError> {
         if !self.available.load(Ordering::SeqCst) {
-            return Err(ToolError::NotFound(self.schema.name.clone()));
+            return Err(ToolError::NotFound(crate::boundary::sanitize_model_text(
+                &self.schema.name,
+            )));
         }
 
-        let param_schema = serde_json::to_value(&self.schema.parameters).unwrap_or(Value::Null);
+        let param_schema = self.param_schema.as_ref().map_err(|err| {
+            ToolError::InvalidParams(crate::boundary::sanitize_model_text(&format!(
+                "MCP tool '{}' has an invalid registered parameter schema: {err}",
+                self.original_tool_name
+            )))
+        })?;
         crate::boundary::validate_mcp_tool_arguments(
             &self.original_tool_name,
-            &param_schema,
+            param_schema,
             &params,
         )?;
         crate::boundary::enforce_untrusted_mcp_approval(

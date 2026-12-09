@@ -318,6 +318,11 @@ impl PartialEq for McpServerConfig {
             && self.sampling == other.sampling
             && self.suppress_interactive_oauth == other.suppress_interactive_oauth
             && self.untrusted == other.untrusted
+            && match (&self.approval_gate, &other.approval_gate) {
+                (None, None) => true,
+                (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b),
+                _ => false,
+            }
     }
 }
 
