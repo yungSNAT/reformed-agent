@@ -2733,6 +2733,7 @@ dependencies = [
  "futures",
  "indexmap",
  "jiff",
+ "libc",
  "regex",
  "serde",
  "serde_json",

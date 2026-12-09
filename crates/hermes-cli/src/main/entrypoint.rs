@@ -29,6 +29,7 @@ async fn run_main() {
     let runs_before_oneshot = matches!(
         effective_command,
         CliCommand::ImportHermesSessions(_)
+            | CliCommand::Audit(_)
             | CliCommand::Migrate(_)
             | CliCommand::ImportAgent(_)
             | CliCommand::SloRollback(_)
@@ -51,6 +52,23 @@ async fn run_main() {
              without the saved history. Run `reformed resume <id>` in a terminal instead."
         );
         std::process::exit(1);
+    }
+    if let CliCommand::Audit(AuditArgs {
+        command:
+            AuditSubcommand::VerifyLedger {
+                path,
+                expected_checkpoint,
+                json,
+            },
+    }) = &effective_command
+    {
+        let (code, output) =
+            hermes_cli::commands::run_verify_ledger(path, expected_checkpoint.as_deref(), *json);
+        println!("{output}");
+        if code != 0 {
+            std::process::exit(code);
+        }
+        return;
     }
     if let CliCommand::ImportHermesSessions(ImportHermesSessionsArgs {
         export,
@@ -855,7 +873,7 @@ async fn run_main() {
         CliCommand::ImportHermesSessions(_) => unreachable!("offline import already handled"),
         CliCommand::Migrate(_) => unreachable!("migration already handled"),
         CliCommand::ImportAgent(_) => unreachable!("agent import already handled"),
-        CliCommand::SloRollback(_) | CliCommand::SessionEval(_) => {
+        CliCommand::SloRollback(_) | CliCommand::SessionEval(_) | CliCommand::Audit(_) => {
             unreachable!("headless report command already handled")
         }
         CliCommand::Version => hermes_cli::commands::handle_cli_version(),

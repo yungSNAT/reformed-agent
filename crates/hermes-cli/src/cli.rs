@@ -216,6 +216,9 @@ pub enum CliCommand {
     /// Convert a Hermes JSONL session export into resumable snapshots in a new profile.
     ImportHermesSessions(ImportHermesSessionsArgs),
 
+    /// Independent offline audit ledger inspection and verification.
+    Audit(AuditArgs),
+
     /// Move a Hermes Agent home into this one: config, .env, sessions, memories,
     /// skills, SOUL.md, plugins, cron jobs and scripts. A dry run unless --apply.
     Migrate(MigrateArgs),
@@ -1092,6 +1095,28 @@ pub struct ImportHermesSessionsArgs {
     /// New profile directory under an existing private directory.
     #[arg(long)]
     pub profile_dir: std::path::PathBuf,
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct AuditArgs {
+    #[command(subcommand)]
+    pub command: AuditSubcommand,
+}
+
+#[derive(Debug, Clone, Subcommand)]
+pub enum AuditSubcommand {
+    /// Independently verify a canonical NDJSON decision ledger offline.
+    #[command(name = "verify-ledger")]
+    VerifyLedger {
+        /// Path to the canonical NDJSON decision ledger file.
+        path: std::path::PathBuf,
+        /// Optional path to an externally trusted JSON checkpoint file.
+        #[arg(long)]
+        expected_checkpoint: Option<std::path::PathBuf>,
+        /// Emit a single machine-readable JSON verification document.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Debug, Clone, Args)]
