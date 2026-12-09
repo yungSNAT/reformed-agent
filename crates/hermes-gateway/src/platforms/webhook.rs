@@ -715,13 +715,7 @@ async fn handle_route_payload(
         }
     };
 
-    let event_type = match event_type(headers, &payload) {
-        Ok(value) => value,
-        Err(_) => {
-            write_json_response(writer, 400, r#"{"error":"duplicate event header"}"#).await?;
-            return Ok(());
-        }
-    };
+    let event_type = event_type(headers, &payload);
     if !route.event_types.is_empty()
         && !route
             .event_types
@@ -732,13 +726,7 @@ async fn handle_route_payload(
         return Ok(());
     }
 
-    let delivery_id_opt = match delivery_id(headers, route) {
-        Ok(id) => id,
-        Err(_) => {
-            write_json_response(writer, 400, r#"{"error":"duplicate delivery header"}"#).await?;
-            return Ok(());
-        }
-    };
+    let delivery_id_opt = delivery_id(headers, route);
     if let Some(delivery_id) = delivery_id_opt {
         let key = format!("{route_name}:{delivery_id}");
         let mut seen = ctx.seen_deliveries.write().await;
@@ -827,39 +815,34 @@ fn route_name_for_path<'a>(path: &'a str, base_path: &str) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
-fn event_type(
-    headers: &ParsedHeaders,
-    payload: &serde_json::Value,
-) -> Result<String, &'static str> {
-    let mut selected = None;
+fn event_type(headers: &ParsedHeaders, payload: &serde_json::Value) -> String {
     for key in ["x-github-event", "x-gitlab-event", "x-webhook-event"] {
-        if let Some(value) = headers.unique(key)? {
-            if selected.is_none() && !value.trim().is_empty() {
-                selected = Some(value.trim().to_string());
-            }
+        if let Some(value) = headers
+            .unique(key)
+            .ok()
+            .flatten()
+            .filter(|v| !v.trim().is_empty())
+        {
+            return value.trim().to_string();
         }
-    }
-    if let Some(value) = selected {
-        return Ok(value);
     }
     for key in ["event_type", "event", "action", "type"] {
         if let Some(value) = lookup_string(payload, key).filter(|v| !v.trim().is_empty()) {
-            return Ok(value);
+            return value;
         }
     }
-    Ok("webhook".to_string())
+    "webhook".to_string()
 }
 
-fn delivery_id(
-    headers: &ParsedHeaders,
-    route: &WebhookRouteConfig,
-) -> Result<Option<String>, &'static str> {
-    let mut selected = None;
+fn delivery_id(headers: &ParsedHeaders, route: &WebhookRouteConfig) -> Option<String> {
     if let Some(header) = route.idempotency_header.as_deref() {
-        if let Some(value) = headers.unique(&header.to_ascii_lowercase())? {
-            if !value.trim().is_empty() {
-                selected = Some(value.trim().to_string());
-            }
+        if let Some(value) = headers
+            .unique(&header.to_ascii_lowercase())
+            .ok()
+            .flatten()
+            .filter(|v| !v.trim().is_empty())
+        {
+            return Some(value.trim().to_string());
         }
     }
     for key in [
@@ -869,13 +852,16 @@ fn delivery_id(
         "svix-id",
         "idempotency-key",
     ] {
-        if let Some(value) = headers.unique(key)? {
-            if selected.is_none() && !value.trim().is_empty() {
-                selected = Some(value.trim().to_string());
-            }
+        if let Some(value) = headers
+            .unique(key)
+            .ok()
+            .flatten()
+            .filter(|v| !v.trim().is_empty())
+        {
+            return Some(value.trim().to_string());
         }
     }
-    Ok(selected)
+    None
 }
 
 fn prune_seen(seen: &mut HashMap<String, Instant>) {
@@ -1112,9 +1098,7 @@ pub fn fuzz_request(request: &[u8], template: &str) {
     let Ok(payload) = serde_json::from_slice::<serde_json::Value>(body) else {
         return;
     };
-    let Ok(event) = event_type(&headers, &payload) else {
-        return;
-    };
+    let event = event_type(&headers, &payload);
     let _ = delivery_id(&headers, &WebhookRouteConfig::default());
     let rendered = render_prompt(Some(template), &payload, &event, "route");
     let template = template.trim();
@@ -1472,7 +1456,7 @@ mod tests {
 
         let payload: serde_json::Value = serde_json::from_slice(body).unwrap();
         assert_eq!(
-            event_type(&headers, &payload).unwrap(),
+            event_type(&headers, &payload),
             "pull_request",
             "provider event header wins"
         );
@@ -1483,9 +1467,7 @@ mod tests {
 
         let key = format!(
             "github:{}",
-            delivery_id(&headers, config.routes.get("github").unwrap())
-                .unwrap()
-                .unwrap()
+            delivery_id(&headers, config.routes.get("github").unwrap()).unwrap()
         );
         seen.write().await.insert(key.clone(), Instant::now());
         assert!(seen.read().await.contains_key(&key));
