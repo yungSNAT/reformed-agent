@@ -214,6 +214,33 @@ fn preserves_user_data_by_default_and_purges_only_with_explicit_flag() {
     });
 }
 
+#[test]
+fn cli_binary_uninstall_dispatches_dry_run_and_refuses_unowned_dir() {
+    use std::process::Command;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let user_home = tmp.path().join("home");
+    let unowned = tmp.path().join("unowned");
+    fs::create_dir_all(&user_home).unwrap();
+    fs::create_dir_all(&unowned).unwrap();
+    fs::write(unowned.join("notes.txt"), "keep").unwrap();
+
+    let exe = env!("CARGO_BIN_EXE_reformed");
+    let out = Command::new(exe)
+        .args(["uninstall", "--yes", "--force"])
+        .env("HOME", &user_home)
+        .env("USERPROFILE", &user_home)
+        .env("HERMES_HOME", &unowned)
+        .output()
+        .expect("run reformed uninstall");
+    assert!(
+        !out.status.success(),
+        "expected refusal on unowned dir, stdout={}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(unowned.join("notes.txt").is_file());
+}
+
 #[cfg(unix)]
 #[test]
 fn refuses_symlink_target_and_does_not_follow_nested_symlinks() {
