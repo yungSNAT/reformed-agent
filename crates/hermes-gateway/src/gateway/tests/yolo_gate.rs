@@ -273,3 +273,33 @@ async fn yolo_command_emits_authority_decisions_and_fails_closed_on_sink_error()
     assert_eq!(events[2].decision(), DecisionOutcome::Approved);
     assert_eq!(events[2].policy_rule(), PolicyRule::YoloAdminPrivateDm);
 }
+
+#[tokio::test]
+async fn yolo_on_is_refused_for_unattended_origin_and_blank_user_id() {
+    let mut dm = DmManager::with_pair_behavior();
+    dm.add_admin("fixture-admin");
+    let (gw, sent) = yolo_gateway(dm).await;
+    gw.register_adapter(
+        "webhook",
+        Arc::new(TestAdapter {
+            messages: sent.clone(),
+        }),
+    )
+    .await;
+
+    let mut webhook_msg = yolo_from("fixture-admin", "wh-dm", true);
+    webhook_msg.platform = "webhook".into();
+    assert_eq!(
+        route_yolo(&gw, &sent, &webhook_msg).await,
+        (
+            "🚫 /yolo can't be turned on in an unattended session.".to_string(),
+            false
+        )
+    );
+
+    let blank_user = yolo_from("   ", "blank-user-dm", true);
+    assert_eq!(
+        Gateway::gateway_turn_attendance(&blank_user),
+        hermes_core::authority::ExecutionAttendance::Unattended
+    );
+}
