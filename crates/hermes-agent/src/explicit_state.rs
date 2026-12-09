@@ -3,7 +3,7 @@
 //! untrusted-memory framing.
 
 use std::fs;
-use std::io::Write;
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 pub const STATE_SCHEMA_VERSION: u32 = 1;
 pub const MAX_FRONTMATTER_BYTES: usize = 4 * 1024;
 pub const MAX_BODY_BYTES: usize = 256 * 1024;
+pub const MAX_STATE_FILE_BYTES: usize = MAX_FRONTMATTER_BYTES + MAX_BODY_BYTES + 64;
 
 /// Parsed, verified `STATE.md` document.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +43,8 @@ fn is_lower_hex_64(s: &str) -> bool {
 fn is_valid_session_id(session_id: &str) -> bool {
     !session_id.is_empty()
         && session_id.len() <= 64
+        && session_id != "."
+        && session_id != ".."
         && !session_id.contains("..")
         && session_id
             .bytes()
@@ -53,14 +56,11 @@ fn is_valid_session_id(session_id: &str) -> bool {
 pub fn normalise_body(raw: &str) -> String {
     let stripped = raw.strip_prefix('\u{FEFF}').unwrap_or(raw);
     let lf = stripped.replace("\r\n", "\n").replace('\r', "\n");
-    if lf.is_empty() {
+    let trimmed = lf.trim_end_matches('\n');
+    if trimmed.is_empty() {
         return String::new();
     }
-    if lf.ends_with('\n') {
-        lf
-    } else {
-        format!("{lf}\n")
-    }
+    format!("{trimmed}\n")
 }
 
 /// Computes the deterministic profile- and session-scoped `STATE.md` path:
@@ -187,6 +187,9 @@ pub fn parse_verified_state_bytes(
     }
     let (schema_version, session_id, revision, curated_through_turn, content_sha256) =
         parse_frontmatter(fm)?;
+    if !is_valid_session_id(&session_id) {
+        return Err(format!("invalid session_id in STATE.md: '{session_id}'"));
+    }
     if session_id != expected_session_id {
         return Err(format!(
             "STATE.md session_id '{session_id}' does not match expected '{expected_session_id}'"
@@ -212,21 +215,106 @@ pub fn parse_verified_state_bytes(
     ))
 }
 
-/// Reads and verifies `STATE.md` from disk, refusing symlinks.
+fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+fn reject_symlink_ancestors(path: &Path) -> Result<(), String> {
+    let mut cur = path.parent();
+    for _ in 0..2 {
+        let Some(dir) = cur else { break };
+        if let Ok(meta) = fs::symlink_metadata(dir) {
+            if is_symlink_or_reparse(&meta) {
+                return Err(format!(
+                    "refusing symlinked STATE.md parent directory: {}",
+                    dir.display()
+                ));
+            }
+        }
+        cur = dir.parent();
+    }
+    Ok(())
+}
+
+struct StateLockGuard {
+    lock_path: PathBuf,
+}
+
+impl StateLockGuard {
+    fn acquire(parent: &Path) -> Result<Self, String> {
+        let lock_path = parent.join(".STATE.md.lock");
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock_path)
+        {
+            Ok(_) => Ok(Self { lock_path }),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                Err("STATE.md CAS lock busy: concurrent writer in progress".to_string())
+            }
+            Err(e) => Err(format!("cannot acquire STATE.md CAS lock: {e}")),
+        }
+    }
+}
+
+impl Drop for StateLockGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.lock_path);
+    }
+}
+
+/// Reads and verifies `STATE.md` from disk, refusing symlinks, symlinked
+/// parent directories, non-regular files and oversized payloads.
 pub fn read_verified_state(
     path: &Path,
     expected_session_id: &str,
 ) -> Result<(ExplicitStateDoc, String), String> {
-    let meta = fs::symlink_metadata(path).map_err(|e| format!("cannot stat STATE.md: {e}"))?;
-    if meta.file_type().is_symlink() {
+    reject_symlink_ancestors(path)?;
+    let pre = fs::symlink_metadata(path).map_err(|e| format!("cannot stat STATE.md: {e}"))?;
+    if is_symlink_or_reparse(&pre) {
         return Err("refusing to read symlink STATE.md".to_string());
     }
-    let bytes = fs::read(path).map_err(|e| format!("cannot read STATE.md: {e}"))?;
+    if !pre.file_type().is_file() {
+        return Err("STATE.md must be a regular file".to_string());
+    }
+    let file = fs::File::open(path).map_err(|e| format!("cannot open STATE.md: {e}"))?;
+    let post = file
+        .metadata()
+        .map_err(|e| format!("cannot fstat STATE.md: {e}"))?;
+    if !post.is_file() {
+        return Err("STATE.md must be a regular file".to_string());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if post.dev() != pre.dev() || post.ino() != pre.ino() {
+            return Err("STATE.md identity changed during open (TOCTOU)".to_string());
+        }
+    }
+    let mut bytes = Vec::new();
+    file.take((MAX_STATE_FILE_BYTES as u64) + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("cannot read STATE.md: {e}"))?;
+    if bytes.len() > MAX_STATE_FILE_BYTES {
+        return Err("STATE.md file exceeds maximum allowed size".to_string());
+    }
     parse_verified_state_bytes(&bytes, expected_session_id)
 }
 
-/// Atomically writes `STATE.md` using compare-and-swap against `expected_prev`
-/// (`Some((prev_revision, prev_full_sha256))` for updates, `None` for initial create).
+/// Atomically writes `STATE.md` under an exclusive per-directory CAS lock
+/// (`Some((prev_revision, prev_full_sha256))` for updates, `None` for
+/// no-clobber initial creation).
 pub fn write_state_cas(
     path: &Path,
     session_id: &str,
@@ -242,6 +330,14 @@ pub fn write_state_cas(
     if body.len() > MAX_BODY_BYTES {
         return Err("STATE.md body exceeds size limit".to_string());
     }
+
+    reject_symlink_ancestors(path)?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| "STATE.md path has no parent directory".to_string())?;
+    fs::create_dir_all(parent).map_err(|e| format!("cannot create STATE.md dir: {e}"))?;
+    reject_symlink_ancestors(path)?;
+    let _lock = StateLockGuard::acquire(parent)?;
 
     match expected_prev {
         None => {
@@ -273,16 +369,17 @@ pub fn write_state_cas(
     );
     let full_digest = sha256_hex(rendered.as_bytes());
 
-    let parent = path
-        .parent()
-        .ok_or_else(|| "STATE.md path has no parent directory".to_string())?;
-    fs::create_dir_all(parent).map_err(|e| format!("cannot create STATE.md dir: {e}"))?;
     let tmp_path = parent.join(format!(
         ".STATE.md.tmp-{}-{}",
         std::process::id(),
         uuid::Uuid::new_v4()
     ));
-    persist_atomic(&tmp_path, path, rendered.as_bytes())?;
+    persist_atomic(
+        &tmp_path,
+        path,
+        rendered.as_bytes(),
+        expected_prev.is_none(),
+    )?;
 
     Ok((
         ExplicitStateDoc {
@@ -297,7 +394,23 @@ pub fn write_state_cas(
     ))
 }
 
-fn persist_atomic(tmp_path: &Path, path: &Path, bytes: &[u8]) -> Result<(), String> {
+fn sync_parent_dir(path: &Path) {
+    #[cfg(unix)]
+    if let Some(parent) = path.parent() {
+        if let Ok(dir) = fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+fn persist_atomic(
+    tmp_path: &Path,
+    path: &Path,
+    bytes: &[u8],
+    no_clobber: bool,
+) -> Result<(), String> {
     let write_res = (|| -> std::io::Result<()> {
         let mut f = fs::OpenOptions::new()
             .write(true)
@@ -310,10 +423,18 @@ fn persist_atomic(tmp_path: &Path, path: &Path, bytes: &[u8]) -> Result<(), Stri
         let _ = fs::remove_file(tmp_path);
         return Err(format!("cannot write temp STATE.md: {e}"));
     }
-    if let Err(e) = fs::rename(tmp_path, path) {
+    let publish_res = if no_clobber {
+        let link = fs::hard_link(tmp_path, path);
+        let _ = fs::remove_file(tmp_path);
+        link
+    } else {
+        fs::rename(tmp_path, path)
+    };
+    if let Err(e) = publish_res {
         let _ = fs::remove_file(tmp_path);
         return Err(format!("cannot atomically persist STATE.md: {e}"));
     }
+    sync_parent_dir(path);
     Ok(())
 }
 
@@ -337,14 +458,14 @@ mod unit_tests {
         let dir = tempfile::tempdir().unwrap();
         let missing_tmp = dir.path().join("no-such-dir").join(".tmp");
         let target = dir.path().join("STATE.md");
-        let err = persist_atomic(&missing_tmp, &target, b"hello").unwrap_err();
+        let err = persist_atomic(&missing_tmp, &target, b"hello", false).unwrap_err();
         assert!(err.contains("cannot write temp STATE.md"));
 
         let ok_tmp = dir.path().join(".ok-tmp");
         let existing_dir = dir.path().join("occupied-dir");
         fs::create_dir_all(&existing_dir).unwrap();
         fs::write(existing_dir.join("keep"), b"1").unwrap();
-        let err = persist_atomic(&ok_tmp, &existing_dir, b"hello").unwrap_err();
+        let err = persist_atomic(&ok_tmp, &existing_dir, b"hello", false).unwrap_err();
         assert!(err.contains("cannot atomically persist STATE.md"));
         assert!(!ok_tmp.exists());
     }

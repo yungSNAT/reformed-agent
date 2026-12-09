@@ -4,7 +4,7 @@ use std::fs;
 
 use hermes_agent::explicit_state::{
     normalise_body, parse_verified_state_bytes, read_verified_state, render_untrusted_state_memory,
-    state_file_path, write_state_cas, MAX_BODY_BYTES, MAX_FRONTMATTER_BYTES,
+    state_file_path, write_state_cas, MAX_BODY_BYTES, MAX_FRONTMATTER_BYTES, MAX_STATE_FILE_BYTES,
 };
 
 #[test]
@@ -16,15 +16,25 @@ fn state_file_path_validates_session_id_and_scopes_to_profile() {
             || p.ends_with(r"sessions\sess_01-a.b\STATE.md")
     );
 
-    for bad in ["", "../escape", "a/b", r"a\b", "bad space", &"x".repeat(65)] {
+    for bad in [
+        "",
+        ".",
+        "..",
+        "../escape",
+        "a/b",
+        r"a\b",
+        "bad space",
+        &"x".repeat(65),
+    ] {
         assert!(
             state_file_path(dir.path(), bad).is_err(),
             "expected err for {bad:?}"
         );
     }
     assert_eq!(normalise_body(""), "");
+    assert_eq!(normalise_body("\n\n"), "");
     assert_eq!(normalise_body("\u{FEFF}a\r\nb\rc"), "a\nb\nc\n");
-    assert_eq!(normalise_body("already\n"), "already\n");
+    assert_eq!(normalise_body("already\n\n\n"), "already\n");
 }
 
 #[test]
@@ -151,5 +161,62 @@ fn parser_rejects_bom_malformed_frontmatter_aliases_duplicates_and_bad_hashes() 
         std::os::unix::fs::symlink(&p, &link).unwrap();
         let err = read_verified_state(&link, "s").unwrap_err();
         assert!(err.contains("symlink"));
+
+        // Symlinked parent directory is rejected on both read and write.
+        let real_parent = dir.path().join("real-sess");
+        fs::create_dir_all(&real_parent).unwrap();
+        let sym_parent = dir.path().join("sessions").join("sym-sess");
+        std::os::unix::fs::symlink(&real_parent, &sym_parent).unwrap();
+        let sym_state = sym_parent.join("STATE.md");
+        assert!(write_state_cas(&sym_state, "sym-sess", 1, 1, "x", None)
+            .unwrap_err()
+            .contains("symlinked"));
+        assert!(read_verified_state(&sym_state, "sym-sess")
+            .unwrap_err()
+            .contains("symlinked"));
     }
+
+    // Oversized file is rejected by bounded read.
+    let big_path = dir.path().join("sessions").join("big").join("STATE.md");
+    fs::create_dir_all(big_path.parent().unwrap()).unwrap();
+    fs::write(&big_path, vec![b'x'; MAX_STATE_FILE_BYTES + 16]).unwrap();
+    assert!(read_verified_state(&big_path, "big")
+        .unwrap_err()
+        .contains("maximum allowed size"));
+}
+
+#[test]
+fn concurrent_cas_writers_allow_at_most_one_winner_and_preserve_integrity() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = state_file_path(dir.path(), "race-sess").unwrap();
+    let (_, init_digest) = write_state_cas(&path, "race-sess", 1, 1, "init", None).unwrap();
+
+    let winners = std::sync::atomic::AtomicUsize::new(0);
+    let barrier = std::sync::Barrier::new(4);
+    std::thread::scope(|s| {
+        for idx in 0..4usize {
+            let path = &path;
+            let init_digest = &init_digest;
+            let winners = &winners;
+            let barrier = &barrier;
+            s.spawn(move || {
+                barrier.wait();
+                if write_state_cas(
+                    path,
+                    "race-sess",
+                    2,
+                    2,
+                    &format!("writer-{idx}"),
+                    Some((1, init_digest.as_str())),
+                )
+                .is_ok()
+                {
+                    winners.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            });
+        }
+    });
+    assert_eq!(winners.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let (doc, _) = read_verified_state(&path, "race-sess").unwrap();
+    assert_eq!(doc.revision, 2);
 }
