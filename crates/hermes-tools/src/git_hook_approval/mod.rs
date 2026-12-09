@@ -209,7 +209,17 @@ pub fn discover_hooks(repo_dir: &Path, operation: GitHookOperation) -> HookDisco
         });
     }
 
-    let rev = match run_git(
+    match discover_hooks_inner(repo_dir, operation) {
+        Ok(discovery) => HookDiscoveryOutcome::Verified(discovery),
+        Err(reason) => HookDiscoveryOutcome::Ambiguous(reason),
+    }
+}
+
+fn discover_hooks_inner(
+    repo_dir: &Path,
+    operation: GitHookOperation,
+) -> Result<HookDiscovery, String> {
+    let rev = run_git(
         repo_dir,
         &[
             "rev-parse",
@@ -218,43 +228,24 @@ pub fn discover_hooks(repo_dir: &Path, operation: GitHookOperation) -> HookDisco
             "--git-dir",
             "--is-bare-repository",
         ],
-    ) {
-        Ok(out) => out,
-        Err(err) => return HookDiscoveryOutcome::Ambiguous(err),
-    };
-    let lines: Vec<&str> = rev.lines().collect();
-    if lines.len() < 3 {
-        return HookDiscoveryOutcome::Ambiguous(
-            "unexpected git rev-parse output while resolving hooks".to_string(),
-        );
-    }
-    let common_dir = canonical_or_raw(Path::new(lines[0].trim()));
-    let git_dir = canonical_or_raw(Path::new(lines[1].trim()));
-    let is_bare = lines[2].trim() == "true";
-
+    )?;
+    let (common_dir, git_dir, is_bare) = parse_rev_parse_dirs(&rev)?;
     let base_dir = if is_bare {
         git_dir
     } else {
-        match run_git(repo_dir, &["rev-parse", "--show-toplevel"]) {
-            Ok(top) => canonical_or_raw(Path::new(top.trim())),
-            Err(err) => return HookDiscoveryOutcome::Ambiguous(err),
-        }
+        canonical_or_raw(Path::new(
+            run_git(repo_dir, &["rev-parse", "--show-toplevel"])?.trim(),
+        ))
     };
-
-    let hooks_dir = match resolve_hooks_dir(repo_dir, &base_dir, &common_dir) {
-        Ok(dir) => dir,
-        Err(err) => return HookDiscoveryOutcome::Ambiguous(err),
-    };
+    let hooks_dir = resolve_hooks_dir(repo_dir, &base_dir, &common_dir)?;
 
     let mut hooks = Vec::new();
     for &name in operation.candidate_hooks() {
-        match inspect_hook_file(&hooks_dir.join(name), name) {
-            Ok(Some(hook)) => hooks.push(hook),
-            Ok(None) => {}
-            Err(err) => return HookDiscoveryOutcome::Ambiguous(err),
+        if let Some(hook) = inspect_hook_file(&hooks_dir.join(name), name)? {
+            hooks.push(hook);
         }
     }
-    HookDiscoveryOutcome::Verified(HookDiscovery {
+    Ok(HookDiscovery {
         repo_common_dir: common_dir,
         hooks_dir,
         hooks,
@@ -360,21 +351,14 @@ fn inspect_hook_file(path: &Path, name: &str) -> Result<Option<DetectedHook>, St
     if !meta.is_file() || !is_hook_executable(&meta) {
         return Ok(None);
     }
-    if meta.len() > MAX_HOOK_BYTES {
-        return Err(format!(
-            "hook {} exceeds {} byte hashing limit",
-            path.display(),
-            MAX_HOOK_BYTES
-        ));
-    }
 
-    let mut file =
-        File::open(path).map_err(|e| format!("cannot read hook {}: {e}", path.display()))?;
+    let file = File::open(path).map_err(|e| format!("cannot read hook {}: {e}", path.display()))?;
+    let mut reader = file.take(MAX_HOOK_BYTES.saturating_add(1));
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 8192];
     let mut total: u64 = 0;
     loop {
-        let n = file
+        let n = reader
             .read(&mut buf)
             .map_err(|e| format!("failed reading hook {}: {e}", path.display()))?;
         if n == 0 {
@@ -383,7 +367,7 @@ fn inspect_hook_file(path: &Path, name: &str) -> Result<Option<DetectedHook>, St
         total = total.saturating_add(n as u64);
         if total > MAX_HOOK_BYTES {
             return Err(format!(
-                "hook {} grew past {} byte hashing limit while reading",
+                "hook {} exceeds {} byte hashing limit",
                 path.display(),
                 MAX_HOOK_BYTES
             ));
@@ -439,6 +423,18 @@ fn run_git(repo_dir: &Path, args: &[&str]) -> Result<String, String> {
         ));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn parse_rev_parse_dirs(rev: &str) -> Result<(PathBuf, PathBuf, bool), String> {
+    let lines: Vec<&str> = rev.lines().collect();
+    if lines.len() < 3 {
+        return Err("unexpected git rev-parse output while resolving hooks".to_string());
+    }
+    Ok((
+        canonical_or_raw(Path::new(lines[0].trim())),
+        canonical_or_raw(Path::new(lines[1].trim())),
+        lines[2].trim() == "true",
+    ))
 }
 
 fn canonical_or_raw(path: &Path) -> PathBuf {

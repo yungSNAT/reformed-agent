@@ -388,4 +388,39 @@ fn bare_repo_and_empty_or_directory_hooks_handled_safely() {
         ),
         HookApprovalDecision::DenyAmbiguous(_)
     ));
+
+    // Cover ApiOnly candidate_hooks, short rev-parse, .git dir without worktree,
+    // invalid .git/config, unset hooksPath default, bad hook path IO error and symlink hook.
+    assert!(GitHookOperation::ApiOnly.candidate_hooks().is_empty());
+    assert!(parse_rev_parse_dirs("only-one-line").is_err());
+
+    let repo = init_repo();
+    assert!(matches!(
+        discover_hooks(&repo.path().join(".git"), GitHookOperation::Push),
+        HookDiscoveryOutcome::Ambiguous(_)
+    ));
+    assert!(inspect_hook_file(Path::new("bad\0hook"), "pre-push").is_err());
+
+    #[cfg(unix)]
+    {
+        let dangling = repo.path().join(".git").join("hooks").join("pre-push");
+        std::os::unix::fs::symlink(repo.path().join("does-not-exist"), &dangling)
+            .expect("dangling symlink");
+        assert!(matches!(
+            discover_hooks(repo.path(), GitHookOperation::Push),
+            HookDiscoveryOutcome::Ambiguous(_)
+        ));
+        let _ = fs::remove_file(&dangling);
+        // Unset local core.hooksPath so default common_dir/hooks fallback runs on clean runners.
+        let _ = Command::new("git")
+            .args(["config", "--unset", "core.hooksPath"])
+            .current_dir(repo.path())
+            .status();
+        let _ = discover_hooks(repo.path(), GitHookOperation::Push);
+    }
+
+    // Corrupt .git/config causes git config core.hooksPath to fail with non-1 exit status.
+    let bad_cfg = init_repo();
+    fs::write(bad_cfg.path().join(".git").join("config"), "[broken\n").expect("bad cfg");
+    assert!(resolve_hooks_dir(bad_cfg.path(), bad_cfg.path(), bad_cfg.path()).is_err());
 }
