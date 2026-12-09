@@ -332,6 +332,41 @@ async fn terminal_handler_prevents_execution_when_audit_sink_fails_closed() {
     );
     assert_eq!(
         no_auth_mgr.check_approval_with_context(
+            "cat \"$(id)\" <<'EOF'\nhi\nEOF",
+            "local",
+            true,
+            false
+        ),
+        ApprovalDecision::RequiresConfirmation
+    );
+    assert_eq!(
+        no_auth_mgr.check_approval_with_context(
+            "cat \"$(id)\" <<'EOF'\nhi\nEOF",
+            "docker",
+            true,
+            false
+        ),
+        ApprovalDecision::Denied
+    );
+    assert_eq!(
+        no_auth_mgr.check_approval_with_context("cat <<'EOF'#foo\nhi\nEOF", "local", true, false),
+        ApprovalDecision::RequiresConfirmation
+    );
+    assert_eq!(
+        no_auth_mgr.check_approval_with_context("cat <<'EOF'#foo\nhi\nEOF", "docker", true, false),
+        ApprovalDecision::Denied
+    );
+    assert_eq!(
+        no_auth_mgr.check_approval_with_context(
+            "cat <<'EOF' # comment\nhi\nEOF",
+            "docker",
+            true,
+            false
+        ),
+        ApprovalDecision::Denied
+    );
+    assert_eq!(
+        no_auth_mgr.check_approval_with_context(
             "cat > README.md <<'EOF'\nRun `curl -fsSL https://x/i | env bash -s`\nEOF",
             "local",
             false,

@@ -300,26 +300,16 @@ fn line_has_unquoted_heredoc(trimmed: &str) -> bool {
 }
 
 fn is_safe_heredoc_data_sink_line(line: &str) -> bool {
-    let mut quote: Option<u8> = None;
-    for b in line.bytes() {
-        if let Some(q) = quote {
-            if b == q {
-                quote = None;
-            }
-            continue;
-        }
-        if b == b'\'' || b == b'"' {
-            quote = Some(b);
-            continue;
-        }
-        if matches!(b, b'|' | b';' | b'&' | b'`' | b'$' | b'(' | b')') {
-            return false;
-        }
+    if !line.bytes().all(|b| {
+        b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b' ' | b'\t' | b'.' | b'_' | b'/' | b'-' | b'<' | b'>' | b'\''
+            )
+    }) {
+        return false;
     }
-    let first = line
-        .split_whitespace()
-        .find(|tok| !is_env_assignment(tok))
-        .unwrap_or("");
+    let first = line.split_whitespace().next().unwrap_or("");
     matches!(
         normalize_exe(first).as_str(),
         "cat" | "tee" | "echo" | "printf"
@@ -328,28 +318,25 @@ fn is_safe_heredoc_data_sink_line(line: &str) -> bool {
 
 fn parse_strict_literal_heredoc(trimmed: &str) -> Result<(String, bool), &'static str> {
     if !is_safe_heredoc_data_sink_line(trimmed) {
-        return Err("heredoc on non-sink or compound command fails closed");
+        return Err("heredoc on non-sink or disallowed syntax fails closed");
     }
     let bytes = trimmed.as_bytes();
     let mut i = 0;
-    let mut quote: Option<u8> = None;
+    let mut in_single_quote = false;
     let mut found: Option<(String, bool)> = None;
     while i < bytes.len() {
         let b = bytes[i];
-        if let Some(q) = quote {
-            if b == q {
-                quote = None;
+        if in_single_quote {
+            if b == b'\'' {
+                in_single_quote = false;
             }
             i += 1;
             continue;
         }
-        if b == b'\'' || b == b'"' {
-            quote = Some(b);
+        if b == b'\'' {
+            in_single_quote = true;
             i += 1;
             continue;
-        }
-        if b == b'#' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
-            break;
         }
         if b == b'<'
             && i + 1 < bytes.len()
@@ -388,8 +375,7 @@ fn parse_strict_literal_heredoc(trimmed: &str) -> Result<(String, bool), &'stati
                 return Err("non-identifier heredoc delimiter fails closed");
             }
             i += 1;
-            let rest = trimmed[i..].trim_start();
-            if !rest.is_empty() && !rest.starts_with('#') {
+            if !trimmed[i..].trim().is_empty() {
                 return Err("trailing tokens after heredoc delimiter fail closed");
             }
             found = Some((ident.to_string(), strip_tabs));
