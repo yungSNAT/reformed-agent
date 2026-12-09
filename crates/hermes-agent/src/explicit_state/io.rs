@@ -293,11 +293,11 @@ fn sync_dir(dir: &Path, post_publish: bool) -> Result<(), String> {
 
 #[cfg(windows)]
 fn rename_atomic(from: &Path, to: &Path) -> std::io::Result<()> {
-    for attempt in 0..6 {
+    for attempt in 0..10u64 {
         match fs::rename(from, to) {
             Ok(()) => return Ok(()),
-            Err(e) if e.kind() == ErrorKind::PermissionDenied && attempt < 5 => {
-                std::thread::sleep(std::time::Duration::from_millis(15));
+            Err(e) if e.kind() == ErrorKind::PermissionDenied && attempt < 9 => {
+                std::thread::sleep(std::time::Duration::from_millis(25 * (attempt + 1)));
             }
             Err(e) => return Err(e),
         }
@@ -339,10 +339,7 @@ fn persist_atomic(
         let _ = fs::remove_file(tmp_path);
         return Err(format!("cannot atomically persist STATE.md: {e}"));
     }
-    match path.parent() {
-        Some(parent) => sync_dir(parent, true),
-        None => Ok(()),
-    }
+    sync_dir(path.parent().unwrap_or(Path::new(".")), true)
 }
 
 #[cfg(test)]
@@ -393,9 +390,10 @@ mod unit_tests {
             .unwrap_err()
             .contains("regular file"));
 
-        // Path with no parent fails cleanly without panicking.
+        // Path with no parent and 1-level path fail/succeed cleanly without panicking.
         assert!(read_verified_state(Path::new("/"), "s").is_err());
         assert!(sync_ancestors(Path::new("/")).is_ok());
+        assert!(sync_ancestors(Path::new("/nonexistent-top")).is_ok());
 
         // Late-appearing lockfile after unlocked read triggers a locked re-read.
         let late_dir = dir.path().join("late_lock");
