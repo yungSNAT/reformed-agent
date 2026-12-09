@@ -416,12 +416,21 @@ fn check_all_command_guards_with_authority_governs_windows_floor_and_fails_close
     let danger_non_interactive = check_all_command_guards_with_authority(
         "rm -rf /tmp/nonexistent-test",
         "local",
-        non_interactive_ctx,
+        non_interactive_ctx.clone(),
         None,
         None,
     )
     .unwrap();
     assert!(!danger_non_interactive.approved);
+    let benign_non_interactive = check_all_command_guards_with_authority(
+        "echo hello",
+        "local",
+        non_interactive_ctx,
+        None,
+        None,
+    )
+    .unwrap();
+    assert!(benign_non_interactive.approved);
 
     // 4. Interactive surface + Windows floor command ALWAYS invokes confirmation callback.
     let interactive_ctx = CommandGuardContext {
