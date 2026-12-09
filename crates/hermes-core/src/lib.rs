@@ -13,6 +13,7 @@ pub mod git;
 pub mod mcp;
 pub mod nous_urls;
 pub mod providers;
+pub mod runtime_lifecycle;
 pub mod schema_sanitizer;
 pub mod secret_values;
 pub mod subprocess;
