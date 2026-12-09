@@ -37,11 +37,13 @@ fn with_temp_user_home(body: impl FnOnce(&Path)) {
 }
 
 #[test]
-fn refuses_arbitrary_dir_without_reformed_ownership_even_with_force() {
+fn refuses_arbitrary_dir_even_with_generic_config_yaml_and_protects_upstream_subtree() {
     with_temp_user_home(|user_home| {
+        // Generic config.yaml in an arbitrary dir must NOT authorise deletion.
         let dir = user_home.join("my-project");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("notes.txt"), "important").unwrap();
+        fs::write(dir.join("config.yaml"), "name: unrelated\n").unwrap();
 
         for force in [false, true] {
             let err = uninstall_home_with_options(
@@ -59,6 +61,22 @@ fn refuses_arbitrary_dir_without_reformed_ownership_even_with_force() {
             );
         }
         assert!(dir.join("notes.txt").is_file());
+
+        // Descendants of upstream ~/.hermes must be protected even if they hold markers.
+        let upstream_child = user_home.join(".hermes").join("profiles").join("default");
+        fs::create_dir_all(&upstream_child).unwrap();
+        fs::write(upstream_child.join(".reformed-install"), "v1\n").unwrap();
+        let err = uninstall_home_with_options(
+            &upstream_child,
+            UninstallOptions {
+                yes: true,
+                force: true,
+                purge_data: true,
+            },
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("upstream Hermes"), "{err}");
+        assert!(upstream_child.join(".reformed-install").is_file());
     });
 }
 
@@ -130,12 +148,14 @@ fn preserves_user_data_by_default_and_purges_only_with_explicit_flag() {
         fs::create_dir_all(home.join("skills").join("custom")).unwrap();
         fs::create_dir_all(home.join("sessions")).unwrap();
         fs::create_dir_all(home.join("cache").join("nested")).unwrap();
+        fs::write(home.join(".reformed-install"), "reformed-agent\n").unwrap();
         fs::write(home.join("config.yaml"), "model: local\n").unwrap();
         fs::write(home.join("cache").join("nested").join("tmp.bin"), b"123").unwrap();
         fs::write(home.join("profiles").join("work").join("p.yaml"), "ok").unwrap();
         fs::write(home.join("skills").join("custom").join("SKILL.md"), "ok").unwrap();
         fs::write(home.join("sessions").join("s1.json"), "{}").unwrap();
         fs::write(home.join("state.db"), b"sqlite").unwrap();
+        fs::write(home.join("state.db-journal"), b"journal").unwrap();
         fs::write(home.join(".env"), "API_KEY=secret").unwrap();
         fs::write(home.join("vault.json"), "{}").unwrap();
 
@@ -184,6 +204,8 @@ fn preserves_user_data_by_default_and_purges_only_with_explicit_flag() {
             .is_file());
         assert!(home.join("sessions").join("s1.json").is_file());
         assert!(home.join("state.db").is_file());
+        assert!(home.join("state.db-journal").is_file());
+        assert!(home.join(".reformed-install").is_file());
         assert!(home.join(".env").is_file());
         assert!(home.join("vault.json").is_file());
 
@@ -268,6 +290,7 @@ fn refuses_symlink_target_and_does_not_follow_nested_symlinks() {
 
         // Nested symlink inside a real Reformed home is unlinked without touching its target.
         fs::create_dir_all(&link_home).unwrap();
+        fs::write(link_home.join(".reformed-install"), "reformed-agent\n").unwrap();
         fs::write(link_home.join("config.yaml"), "model: local\n").unwrap();
         symlink(&outside, link_home.join("escape")).unwrap();
 
@@ -324,6 +347,7 @@ fn refuses_windows_junction_target_and_unlinks_nested_junction_without_following
         fs::remove_dir(&junction_home).unwrap();
 
         fs::create_dir_all(&junction_home).unwrap();
+        fs::write(junction_home.join(".reformed-install"), "reformed-agent\n").unwrap();
         fs::write(junction_home.join("config.yaml"), "model: local\n").unwrap();
         let nested = junction_home.join("escape");
         let st2 = Command::new("cmd")
