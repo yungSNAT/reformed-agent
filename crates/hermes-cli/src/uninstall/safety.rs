@@ -212,10 +212,9 @@ pub(super) fn is_protected_system_path(resolved: &Path) -> Result<bool, AgentErr
     }
     for root in PROTECTED_EXACT_ROOTS {
         let root_path = Path::new(root);
-        if resolved == root_path {
-            return Ok(true);
-        }
-        if try_resolve_existing(root_path)?.is_some_and(|canon| resolved == canon) {
+        if resolved == root_path
+            || try_resolve_existing(root_path)?.is_some_and(|canon| resolved == canon)
+        {
             return Ok(true);
         }
     }

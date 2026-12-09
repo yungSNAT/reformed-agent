@@ -426,15 +426,16 @@ pub fn uninstall_home_with_options(
 
     // Preflight scan entire tree (including on dry-run) before removing any
     // entry so nested mount boundaries refuse cleanly without partial deletion.
-    preflight_scan_tree(
-        &boundary,
-        &boundary,
-        0,
-        #[cfg(unix)]
-        root_dev,
-        #[cfg(any(target_os = "linux", test))]
-        &mounts,
-    )?;
+    #[cfg(target_os = "linux")]
+    preflight_scan_tree(&boundary, &boundary, 0, root_dev, &mounts)?;
+    #[cfg(all(unix, not(target_os = "linux"), test))]
+    preflight_scan_tree(&boundary, &boundary, 0, root_dev, &mounts)?;
+    #[cfg(all(unix, not(target_os = "linux"), not(test)))]
+    preflight_scan_tree(&boundary, &boundary, 0, root_dev)?;
+    #[cfg(all(not(unix), test))]
+    preflight_scan_tree(&boundary, &boundary, 0, &mounts)?;
+    #[cfg(all(not(unix), not(test)))]
+    preflight_scan_tree(&boundary, &boundary, 0)?;
 
     if !options.yes {
         if options.purge_data {
@@ -482,15 +483,16 @@ pub fn uninstall_home_with_options(
     }
 
     for path in to_remove {
-        remove_entry_no_follow(
-            &path,
-            &boundary,
-            0,
-            #[cfg(unix)]
-            root_dev,
-            #[cfg(any(target_os = "linux", test))]
-            &mounts,
-        )?;
+        #[cfg(target_os = "linux")]
+        remove_entry_no_follow(&path, &boundary, 0, root_dev, &mounts)?;
+        #[cfg(all(unix, not(target_os = "linux"), test))]
+        remove_entry_no_follow(&path, &boundary, 0, root_dev, &mounts)?;
+        #[cfg(all(unix, not(target_os = "linux"), not(test)))]
+        remove_entry_no_follow(&path, &boundary, 0, root_dev)?;
+        #[cfg(all(not(unix), test))]
+        remove_entry_no_follow(&path, &boundary, 0, &mounts)?;
+        #[cfg(all(not(unix), not(test)))]
+        remove_entry_no_follow(&path, &boundary, 0)?;
     }
 
     if preserved.is_empty() {
