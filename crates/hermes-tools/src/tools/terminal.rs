@@ -361,7 +361,7 @@ impl ToolHandler for TerminalHandler {
             .await
         {
             Ok(output) => {
-                let rendered = format_command_output(&output);
+                let raw_rendered = format_command_output(&output);
                 if !background && terminal_verification_recording_enabled() {
                     let session_id = params
                         .get("session_id")
@@ -373,10 +373,10 @@ impl ToolHandler for TerminalHandler {
                         workdir.map(Path::new),
                         session_id.as_deref(),
                         output.exit_code,
-                        &rendered,
+                        &raw_rendered,
                     );
                 }
-                Ok(rendered)
+                Ok(format_command_output_for_command(command, &output))
             }
             Err(e) => Err(ToolError::ExecutionFailed(e.to_string())),
         }
@@ -447,7 +447,45 @@ impl ToolHandler for TerminalHandler {
     }
 }
 
-/// Format command output for display.
+/// Format command output for display with B4.1 presentation normalization.
+/// Preserves ANSI stripping, secret redaction, stdout/stderr provenance, and exit code,
+/// while skipping normalization when `command` already invokes `rtk`.
+fn format_command_output_for_command(command: &str, output: &CommandOutput) -> String {
+    let already_compressed =
+        crate::tools::terminal_normalizer::is_already_compressed_command(command);
+    let mut result = String::new();
+    if !output.stdout.is_empty() {
+        let clean = redact_terminal_output_text(&strip_ansi(&output.stdout));
+        result.push_str(
+            &crate::tools::terminal_normalizer::normalize_terminal_stream(
+                &clean,
+                output.exit_code,
+                already_compressed,
+            ),
+        );
+    }
+    if !output.stderr.is_empty() {
+        if !result.is_empty() {
+            result.push_str("\n--- STDERR ---\n");
+        }
+        let clean = redact_terminal_output_text(&strip_ansi(&output.stderr));
+        result.push_str(
+            &crate::tools::terminal_normalizer::normalize_terminal_stream(
+                &clean,
+                output.exit_code,
+                already_compressed,
+            ),
+        );
+    }
+    if output.exit_code != 0 {
+        result.push_str(&format!("\n[exit code: {}]", output.exit_code));
+    } else if result.is_empty() {
+        result = format!("[exit code: {}]", output.exit_code);
+    }
+    result
+}
+
+/// Format command output for display (raw redacted form, used for verification evidence).
 fn format_command_output(output: &CommandOutput) -> String {
     let mut result = String::new();
     if !output.stdout.is_empty() {
@@ -1669,5 +1707,38 @@ mod tests {
         assert!(rendered.contains("stdout from false"));
         assert!(rendered.contains("stderr from false"));
         assert!(rendered.contains("[exit code: 7]"));
+    }
+
+    #[test]
+    fn format_command_output_for_command_normalizes_and_skips_rtk_double_compression() {
+        let long_out = (1..=80)
+            .map(|i| format!("step {i} completed ok"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        let output = CommandOutput {
+            exit_code: 0,
+            stdout: long_out.clone(),
+            stderr: "minor stderr\n".to_string(),
+        };
+        let norm = format_command_output_for_command("cargo build", &output);
+        assert!(norm.contains("showing 5 head, 10 tail"));
+        assert!(norm.contains("\n--- STDERR ---\nminor stderr\n"));
+
+        let bypass = format_command_output_for_command("rtk cargo build", &output);
+        assert_eq!(
+            bypass,
+            format!("{long_out}\n--- STDERR ---\nminor stderr\n")
+        );
+
+        let empty_ok = CommandOutput {
+            exit_code: 0,
+            stdout: String::new(),
+            stderr: String::new(),
+        };
+        assert_eq!(
+            format_command_output_for_command("true", &empty_ok),
+            "[exit code: 0]"
+        );
     }
 }

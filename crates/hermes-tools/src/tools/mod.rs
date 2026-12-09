@@ -38,6 +38,7 @@ pub mod skills;
 pub mod spotify;
 pub mod telemetry_snapshot;
 pub mod terminal;
+pub mod terminal_normalizer;
 pub mod todo;
 pub mod tool_policy_simulate;
 pub mod tool_result_storage;

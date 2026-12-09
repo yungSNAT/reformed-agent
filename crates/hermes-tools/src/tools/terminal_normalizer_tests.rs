@@ -1,0 +1,168 @@
+use super::*;
+
+#[test]
+fn detects_rtk_command_invocations_without_false_positives() {
+    assert!(is_already_compressed_command("rtk cargo test"));
+    assert!(is_already_compressed_command(
+        "RUST_LOG=info rtk.exe git status"
+    ));
+    assert!(is_already_compressed_command(
+        "sudo env FOO=1 /usr/local/bin/rtk ls"
+    ));
+    assert!(is_already_compressed_command(
+        "cargo test | rtk pipe -f cargo-test"
+    ));
+    assert!(is_already_compressed_command(
+        "rtk git status && rtk git diff"
+    ));
+    assert!(is_already_compressed_command("rtk ls; rtk git log"));
+    assert!(!is_already_compressed_command(
+        "cargo test && rtk git status"
+    ));
+    assert!(!is_already_compressed_command("echo 'a | rtk b'"));
+    assert!(!is_already_compressed_command("echo \"a && rtk b\""));
+    assert!(!is_already_compressed_command("cargo test"));
+    assert!(!is_already_compressed_command("echo rtk is installed"));
+    assert!(!is_already_compressed_command(""));
+}
+
+#[test]
+fn skips_empty_short_or_already_compressed_streams() {
+    assert_eq!(normalize_terminal_stream("", 0, false), "");
+    let short = "ok line 1\nok line 2\n";
+    assert_eq!(normalize_terminal_stream(short, 0, false), short);
+    let long_clean = (1..=80)
+        .map(|i| format!("step {i} completed ok"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    assert_eq!(normalize_terminal_stream(&long_clean, 0, true), long_clean);
+}
+
+#[test]
+fn truncates_giant_json_with_diagnostic_excerpt_and_overlong_lines() {
+    let pad = "a".repeat(2100);
+    let giant = format!("{{\"data\":\"{pad}\",\"msg\":\"fatal error: quota exceeded\"}}\nafter\n");
+    let out = normalize_terminal_stream(&giant, 0, false);
+    assert!(out.contains("[diag excerpt:"));
+    assert!(out.contains("fatal error: quota exceeded"));
+    assert!(out.contains("not valid JSON]"));
+    assert!(out.ends_with("after\n"));
+
+    let plain_json = format!("{{\"data\":\"{}\"}}\n", "🦀".repeat(600));
+    let j_out = normalize_terminal_stream(&plain_json, 0, false);
+    assert!(j_out.contains("[truncated JSON-like line:"));
+    assert!(!j_out.contains("[diag excerpt:"));
+
+    let overlong = "x".repeat(MAX_LINE_BYTES + 100);
+    let o_out = normalize_terminal_stream(&overlong, 0, false);
+    assert!(o_out.contains("[truncated overlong line:"));
+}
+
+#[test]
+fn collapses_cr_bs_while_preserving_sticky_overwritten_diagnostics() {
+    let mut lines: Vec<String> = (1..=80).map(|i| format!("step {i} ok")).collect();
+    lines[30] = "fatal error: disk full\rprogress 100% done\x08!".to_string();
+    let input = lines.join("\n") + "\n";
+    let out = normalize_terminal_stream(&input, 0, false);
+    // Sticky error disables clean-success squelch (uses 20 head / 40 tail instead of 5 / 10)
+    // AND preserves the overwritten diagnostic text.
+    assert!(out.contains("showing 20 head, 40 tail"));
+    assert!(out.contains("fatal error: disk full [overwritten by: progress 100% don!]"));
+
+    // Windows CRLF lines must never be erased by CR collapsing.
+    let crlf = "line one\r\nline two\r\n";
+    assert_eq!(
+        normalize_terminal_stream(crlf, 0, false),
+        "line one\nline two\n"
+    );
+    assert_eq!(collapse_cr_bs("\r\r"), "");
+}
+
+#[test]
+fn collapses_timestamped_repeats_and_progress_but_exempts_diagnostics_and_stack_frames() {
+    let input = [
+        "[2026-12-09T12:00:01Z] heartbeat ok",
+        "[2026-12-09T12:00:02Z] heartbeat ok",
+        "[2026-12-09T12:00:03Z] heartbeat ok",
+        "[2026-12-09T12:00:04Z] heartbeat ok",
+        "2026-12-09 12:00:05,5-0500 Compiling alpha v1",
+        "2026-12-09 12:00:06.12+02:00 Compiling beta v1",
+        "12:00:07.500 Compiling gamma v1",
+        "[12:00:08] Compiling delta v1",
+        "[2026-12-09] Compiling error-crate failed",
+        "  0: std::panicking::begin_panic",
+        "  at src/main.rs:42",
+        "12:34:56alpha distinct op",
+        "12:34:56beta distinct op",
+        "12:34:56gamma distinct op",
+    ]
+    .join("\n")
+        + "\n";
+    let out = normalize_terminal_stream(&input, 0, false);
+    assert!(out.contains("repeated 3 more times"));
+    assert!(out.contains("2 more 'Compiling' lines"));
+    assert!(out.contains("Compiling error-crate failed"));
+    assert!(out.contains("0: std::panicking::begin_panic"));
+    assert!(out.contains("12:34:56beta distinct op"));
+
+    // Invalid timestamp suffixes are rejected conservatively.
+    assert_eq!(strip_leading_timestamp("12:34:56. x"), "12:34:56. x");
+    assert_eq!(strip_leading_timestamp("12:34:56+12x y"), "12:34:56+12x y");
+    assert_eq!(
+        strip_leading_timestamp("[not-a-ts] keep"),
+        "[not-a-ts] keep"
+    );
+}
+
+#[test]
+fn clean_warning_and_failure_retention_budgets_and_middle_excerpts() {
+    let lines: Vec<String> = (1..=100)
+        .map(|i| format!("step {i} completed ok"))
+        .collect();
+    let clean = lines.join("\n") + "\n";
+    let clean_out = normalize_terminal_stream(&clean, 0, false);
+    assert!(clean_out.contains("showing 5 head, 10 tail"));
+
+    let mut warn_lines = lines.clone();
+    warn_lines[30] = "warning: deprecated api".to_string();
+    let warn_out = normalize_terminal_stream(&(warn_lines.join("\n") + "\n"), 0, false);
+    assert!(warn_out.contains("showing 15 head, 25 tail"));
+    assert!(warn_out.contains("warning: deprecated api"));
+
+    let mut fail_lines = lines.clone();
+    for (k, slot) in fail_lines.iter_mut().enumerate().take(40).skip(22) {
+        *slot = format!("error detail {k}");
+    }
+    let fail_out = normalize_terminal_stream(&(fail_lines.join("\n") + "\n"), 1, false);
+    assert!(fail_out.contains("showing 20 head, 40 tail"));
+    assert!(fail_out.contains("[preserved 12 diagnostic lines from omitted middle]"));
+
+    // Never-worse guard: when all middle lines are preserved (omitted == 0), returns raw unchanged.
+    let mut exact: Vec<String> = (1..=65).map(|i| format!("ok {i}")).collect();
+    for (k, slot) in exact.iter_mut().enumerate().take(25).skip(20) {
+        *slot = format!("error mid {k}");
+    }
+    let exact_raw = exact.join("\n");
+    assert_eq!(normalize_terminal_stream(&exact_raw, 1, false), exact_raw);
+}
+
+#[test]
+fn covers_remaining_edge_cases() {
+    assert!(!is_already_compressed_command("FOO=1"));
+    assert_eq!(collapse_cr_bs("loading 10%\rloading 100%"), "loading 100%");
+    assert_eq!(collapse_cr_bs("loading\rfatal error"), "fatal error");
+    assert_eq!(
+        strip_leading_timestamp("2026-12-09T12:34:56+99:99 msg"),
+        "2026-12-09T12:34:56+99:99 msg"
+    );
+    assert_eq!(
+        strip_leading_timestamp("[12:34:56]no-ws"),
+        "[12:34:56]no-ws"
+    );
+    assert_eq!(strip_leading_timestamp("[unclosed"), "[unclosed");
+    assert_eq!(
+        normalize_terminal_stream("Compiling a\nCompiling b\n", 0, false),
+        "Compiling a\nCompiling b\n"
+    );
+}
