@@ -1,0 +1,331 @@
+//! Filesystem locking, symlink/reparse checks and atomic CAS persistence for `STATE.md`.
+
+use std::fs;
+use std::io::{ErrorKind, Read, Write};
+use std::path::Path;
+
+use super::{
+    is_valid_session_id, normalise_body, parse_verified_state_bytes, sha256_hex, ExplicitStateDoc,
+    MAX_BODY_BYTES, MAX_STATE_FILE_BYTES, STATE_SCHEMA_VERSION,
+};
+
+fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+fn reject_symlink_ancestors(path: &Path) -> Result<(), String> {
+    let mut cur = path.parent();
+    for _ in 0..2 {
+        let Some(dir) = cur else { break };
+        match fs::symlink_metadata(dir) {
+            Ok(meta) if is_symlink_or_reparse(&meta) => {
+                return Err(format!(
+                    "refusing symlinked STATE.md parent directory: {}",
+                    dir.display()
+                ));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(format!(
+                    "cannot inspect STATE.md parent directory {}: {e}",
+                    dir.display()
+                ));
+            }
+        }
+        cur = dir.parent();
+    }
+    Ok(())
+}
+
+/// OS-managed advisory lock guard on `.STATE.md.lock`. The lockfile is never
+/// unlinked on drop so there is no unlink-vs-recreate race and abrupt process
+/// termination releases the OS lock automatically without leaving stale locks.
+struct StateLockGuard {
+    _file: fs::File,
+}
+
+impl StateLockGuard {
+    fn open_lock_file_rw(parent: &Path) -> Result<fs::File, String> {
+        let lock_path = parent.join(".STATE.md.lock");
+        if let Ok(meta) = fs::symlink_metadata(&lock_path) {
+            if is_symlink_or_reparse(&meta) {
+                return Err("refusing symlinked STATE.md lock file".to_string());
+            }
+        }
+        fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .map_err(|e| format!("cannot open STATE.md lock file: {e}"))
+    }
+
+    fn acquire_exclusive(parent: &Path) -> Result<Self, String> {
+        let file = Self::open_lock_file_rw(parent)?;
+        file.lock()
+            .map_err(|e| format!("cannot acquire exclusive STATE.md lock: {e}"))?;
+        Ok(Self { _file: file })
+    }
+
+    fn acquire_shared_if_present(parent: &Path) -> Result<Option<Self>, String> {
+        let lock_path = parent.join(".STATE.md.lock");
+        match fs::symlink_metadata(&lock_path) {
+            Ok(meta) if is_symlink_or_reparse(&meta) => {
+                return Err("refusing symlinked STATE.md lock file".to_string());
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("cannot inspect STATE.md lock file: {e}")),
+        }
+        let file = match fs::OpenOptions::new().read(true).open(&lock_path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("cannot open STATE.md lock file: {e}")),
+        };
+        file.lock_shared()
+            .map_err(|e| format!("cannot acquire shared STATE.md lock: {e}"))?;
+        Ok(Some(Self { _file: file }))
+    }
+}
+
+/// Reads and verifies `STATE.md` from disk under a shared OS lock when present,
+/// refusing symlinks, symlinked parent directories, non-regular files and oversized payloads.
+pub fn read_verified_state(
+    path: &Path,
+    expected_session_id: &str,
+) -> Result<(ExplicitStateDoc, String), String> {
+    reject_symlink_ancestors(path)?;
+    let _lock = match path.parent() {
+        Some(parent) => StateLockGuard::acquire_shared_if_present(parent)?,
+        None => None,
+    };
+    read_verified_state_unlocked(path, expected_session_id)
+}
+
+fn read_verified_state_unlocked(
+    path: &Path,
+    expected_session_id: &str,
+) -> Result<(ExplicitStateDoc, String), String> {
+    reject_symlink_ancestors(path)?;
+    let pre = fs::symlink_metadata(path).map_err(|e| format!("cannot stat STATE.md: {e}"))?;
+    if is_symlink_or_reparse(&pre) {
+        return Err("refusing to read symlink STATE.md".to_string());
+    }
+    if !pre.file_type().is_file() {
+        return Err("STATE.md must be a regular file".to_string());
+    }
+    let file = fs::File::open(path).map_err(|e| format!("cannot open STATE.md: {e}"))?;
+    let post = file
+        .metadata()
+        .map_err(|e| format!("cannot fstat STATE.md: {e}"))?;
+    if !post.is_file() {
+        return Err("STATE.md must be a regular file".to_string());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if post.dev() != pre.dev() || post.ino() != pre.ino() {
+            return Err("STATE.md identity changed during open (TOCTOU)".to_string());
+        }
+    }
+    let mut bytes = Vec::new();
+    file.take((MAX_STATE_FILE_BYTES as u64) + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("cannot read STATE.md: {e}"))?;
+    if bytes.len() > MAX_STATE_FILE_BYTES {
+        return Err("STATE.md file exceeds maximum allowed size".to_string());
+    }
+    parse_verified_state_bytes(&bytes, expected_session_id)
+}
+
+/// Atomically writes `STATE.md` under an exclusive OS-managed per-directory lock
+/// (`Some((prev_revision, prev_full_sha256))` for updates, `None` for
+/// no-clobber initial creation). Enforces monotonic `revision` and
+/// non-decreasing `curated_through_turn`.
+pub fn write_state_cas(
+    path: &Path,
+    session_id: &str,
+    revision: u64,
+    curated_through_turn: u64,
+    raw_body: &str,
+    expected_prev: Option<(u64, &str)>,
+) -> Result<(ExplicitStateDoc, String), String> {
+    if !is_valid_session_id(session_id) {
+        return Err(format!("invalid session_id: '{session_id}'"));
+    }
+    let body = normalise_body(raw_body);
+    if body.len() > MAX_BODY_BYTES {
+        return Err("STATE.md body exceeds size limit".to_string());
+    }
+
+    reject_symlink_ancestors(path)?;
+    let parent = path
+        .parent()
+        .ok_or_else(|| "STATE.md path has no parent directory".to_string())?;
+    let created_parent = !parent.exists();
+    let created_sessions = parent.parent().is_some_and(|g| !g.exists());
+    fs::create_dir_all(parent).map_err(|e| format!("cannot create STATE.md dir: {e}"))?;
+    if created_sessions {
+        if let Some(root) = parent.parent().and_then(Path::parent) {
+            sync_dir(root)?;
+        }
+    }
+    if created_parent {
+        if let Some(grandparent) = parent.parent() {
+            sync_dir(grandparent)?;
+        }
+    }
+    reject_symlink_ancestors(path)?;
+    let _lock = StateLockGuard::acquire_exclusive(parent)?;
+
+    match expected_prev {
+        None => {
+            if revision == 0 {
+                return Err("initial revision must be >= 1".to_string());
+            }
+            if fs::symlink_metadata(path).is_ok() {
+                return Err(
+                    "STATE.md already exists; pass expected_prev for CAS update".to_string()
+                );
+            }
+        }
+        Some((prev_rev, prev_digest)) => {
+            if revision <= prev_rev {
+                return Err(format!(
+                    "revision {revision} must strictly exceed previous revision {prev_rev}"
+                ));
+            }
+            let (existing, actual_digest) = read_verified_state_unlocked(path, session_id)?;
+            if existing.revision != prev_rev || actual_digest != prev_digest {
+                return Err("STATE.md CAS mismatch: file changed concurrently".to_string());
+            }
+            if curated_through_turn < existing.curated_through_turn {
+                return Err(format!(
+                    "curated_through_turn {curated_through_turn} cannot regress below {}",
+                    existing.curated_through_turn
+                ));
+            }
+        }
+    }
+
+    let content_sha256 = sha256_hex(body.as_bytes());
+    let rendered = format!(
+        "---\nschema_version: {STATE_SCHEMA_VERSION}\nsession_id: \"{session_id}\"\nrevision: {revision}\ncurated_through_turn: {curated_through_turn}\ncontent_sha256: \"{content_sha256}\"\n---\n{body}"
+    );
+    let full_digest = sha256_hex(rendered.as_bytes());
+
+    let tmp_path = parent.join(format!(
+        ".STATE.md.tmp-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ));
+    persist_atomic(
+        &tmp_path,
+        path,
+        rendered.as_bytes(),
+        expected_prev.is_none(),
+    )?;
+
+    Ok((
+        ExplicitStateDoc {
+            schema_version: STATE_SCHEMA_VERSION,
+            session_id: session_id.to_string(),
+            revision,
+            curated_through_turn,
+            content_sha256,
+            body,
+        },
+        full_digest,
+    ))
+}
+
+fn sync_dir(dir: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        let handle = fs::File::open(dir).map_err(|e| {
+            format!(
+                "published STATE.md but failed to open directory {} for fsync: {e}",
+                dir.display()
+            )
+        })?;
+        handle.sync_all().map_err(|e| {
+            format!(
+                "published STATE.md but failed to fsync directory {}: {e}",
+                dir.display()
+            )
+        })?;
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+
+fn persist_atomic(
+    tmp_path: &Path,
+    path: &Path,
+    bytes: &[u8],
+    no_clobber: bool,
+) -> Result<(), String> {
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(tmp_path)?;
+        f.write_all(bytes)?;
+        f.sync_all()
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(tmp_path);
+        return Err(format!("cannot write temp STATE.md: {e}"));
+    }
+    let publish_res = if no_clobber {
+        let link = fs::hard_link(tmp_path, path);
+        let _ = fs::remove_file(tmp_path);
+        link
+    } else {
+        fs::rename(tmp_path, path)
+    };
+    if let Err(e) = publish_res {
+        let _ = fs::remove_file(tmp_path);
+        return Err(format!("cannot atomically persist STATE.md: {e}"));
+    }
+    if let Some(parent) = path.parent() {
+        sync_dir(parent)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn persist_atomic_reports_write_and_rename_errors_and_cleans_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing_tmp = dir.path().join("no-such-dir").join(".tmp");
+        let target = dir.path().join("STATE.md");
+        let err = persist_atomic(&missing_tmp, &target, b"hello", false).unwrap_err();
+        assert!(err.contains("cannot write temp STATE.md"));
+
+        let ok_tmp = dir.path().join(".ok-tmp");
+        let existing_dir = dir.path().join("occupied-dir");
+        fs::create_dir_all(&existing_dir).unwrap();
+        fs::write(existing_dir.join("keep"), b"1").unwrap();
+        let err = persist_atomic(&ok_tmp, &existing_dir, b"hello", false).unwrap_err();
+        assert!(err.contains("cannot atomically persist STATE.md"));
+        assert!(!ok_tmp.exists());
+    }
+}

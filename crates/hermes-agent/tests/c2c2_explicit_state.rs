@@ -220,3 +220,68 @@ fn concurrent_cas_writers_allow_at_most_one_winner_and_preserve_integrity() {
     let (doc, _) = read_verified_state(&path, "race-sess").unwrap();
     assert_eq!(doc.revision, 2);
 }
+
+#[test]
+fn crash_leftover_lockfile_monotonic_turn_and_bom_idempotence() {
+    // Multiple leading BOMs collapse idempotently.
+    let once = normalise_body("\u{FEFF}\u{FEFF}line 1\r\n\n\n");
+    assert_eq!(once, "line 1\n");
+    assert_eq!(normalise_body(&once), once);
+
+    // Pre-existing leftover .STATE.md.lock file (simulating abrupt process crash)
+    // does NOT block subsequent OS-locked writes.
+    let dir = tempfile::tempdir().unwrap();
+    let path = state_file_path(dir.path(), "recover-sess").unwrap();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path.parent().unwrap().join(".STATE.md.lock"), b"stale").unwrap();
+    let (_, d1) = write_state_cas(&path, "recover-sess", 1, 5, "initial", None).unwrap();
+
+    // Regressing curated_through_turn is rejected even with higher revision.
+    let regress = write_state_cas(
+        &path,
+        "recover-sess",
+        2,
+        4,
+        "regressed",
+        Some((1, d1.as_str())),
+    )
+    .unwrap_err();
+    assert!(regress.contains("cannot regress"));
+
+    // Non-decreasing curated_through_turn succeeds.
+    let (doc2, _) = write_state_cas(
+        &path,
+        "recover-sess",
+        2,
+        5,
+        "same turn ok",
+        Some((1, d1.as_str())),
+    )
+    .unwrap();
+    assert_eq!(doc2.revision, 2);
+    assert_eq!(doc2.curated_through_turn, 5);
+}
+
+#[test]
+fn concurrent_initial_creation_allows_at_most_one_winner() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = state_file_path(dir.path(), "init-race").unwrap();
+    let winners = std::sync::atomic::AtomicUsize::new(0);
+    let barrier = std::sync::Barrier::new(4);
+    std::thread::scope(|s| {
+        for idx in 0..4usize {
+            let path = &path;
+            let winners = &winners;
+            let barrier = &barrier;
+            s.spawn(move || {
+                barrier.wait();
+                if write_state_cas(path, "init-race", 1, 1, &format!("init-{idx}"), None).is_ok() {
+                    winners.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            });
+        }
+    });
+    assert_eq!(winners.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let (doc, _) = read_verified_state(&path, "init-race").unwrap();
+    assert_eq!(doc.revision, 1);
+}
