@@ -69,6 +69,35 @@ impl WebhookReplayStore {
         digest: &str,
         now_secs: i64,
     ) -> Result<bool, String> {
+        let digest_owned = digest.to_string();
+        self.admit_with_clock(
+            profile,
+            route,
+            || Some(now_secs),
+            |_| Ok::<Option<String>, std::convert::Infallible>(Some(digest_owned)),
+        )
+        .map(|opt| opt.unwrap_or(false))
+    }
+
+    /// Serialises clock sampling, caller authentication (`verify`) and durable replay
+    /// admission inside a single `BEGIN IMMEDIATE` SQLite transaction so concurrent
+    /// requests cannot observe out-of-order clock samples against the persisted
+    /// high-water mark.
+    ///
+    /// Returns `Ok(Ok(true))` on admission, `Ok(Ok(false))` on auth failure or replay,
+    /// `Ok(Err(e))` when `verify` rejects with a caller-specific error before admission,
+    /// and `Err(msg)` on clock unavailability, clock regression or storage error.
+    pub fn admit_with_clock<E, C, V>(
+        &self,
+        profile: &str,
+        route: &str,
+        clock: C,
+        verify: V,
+    ) -> Result<Result<bool, E>, String>
+    where
+        C: FnOnce() -> Option<i64>,
+        V: FnOnce(i64) -> Result<Option<String>, E>,
+    {
         let mut conn = self
             .conn
             .lock()
@@ -76,6 +105,13 @@ impl WebhookReplayStore {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| format!("replay store begin transaction failed: {e}"))?;
+
+        let now_secs = clock().ok_or_else(|| "webhook clock unavailable".to_string())?;
+        let digest = match verify(now_secs) {
+            Ok(Some(d)) => d,
+            Ok(None) => return Ok(Ok(false)),
+            Err(e) => return Ok(Err(e)),
+        };
 
         let hwm: Option<i64> = tx
             .query_row(
@@ -114,7 +150,7 @@ impl WebhookReplayStore {
         if exists {
             tx.commit()
                 .map_err(|e| format!("replay store commit failed: {e}"))?;
-            return Ok(false);
+            return Ok(Ok(false));
         }
 
         let count: i64 = tx
@@ -132,7 +168,7 @@ impl WebhookReplayStore {
 
         tx.commit()
             .map_err(|e| format!("replay store commit failed: {e}"))?;
-        Ok(true)
+        Ok(Ok(true))
     }
 }
 
@@ -242,5 +278,39 @@ mod durability_tests {
         let err = reopened.check_and_record("p", "r", "d3", 1699).unwrap_err();
         assert!(err.contains("clock regressed"), "{err}");
         assert!(reopened.check_and_record("p", "r", "d3", 1700).unwrap());
+    }
+
+    #[test]
+    fn concurrent_admit_with_clock_serialises_advancing_samples_without_false_regression() {
+        use std::sync::atomic::{AtomicI64, Ordering};
+        use std::sync::{Arc, Barrier};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(WebhookReplayStore::open(dir.path().join("conc.db")).unwrap());
+        let tick = Arc::new(AtomicI64::new(2000));
+        let barrier = Arc::new(Barrier::new(8));
+
+        let handles: Vec<_> = (0..8)
+            .map(|i| {
+                let s = Arc::clone(&store);
+                let t = Arc::clone(&tick);
+                let b = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    b.wait();
+                    s.admit_with_clock(
+                        "p",
+                        "r",
+                        || Some(t.fetch_add(1, Ordering::SeqCst)),
+                        |now| Ok::<Option<String>, ()>(Some(format!("d-{i}-{now}"))),
+                    )
+                    .unwrap()
+                    .unwrap()
+                })
+            })
+            .collect();
+
+        for h in handles {
+            assert!(h.join().unwrap());
+        }
     }
 }

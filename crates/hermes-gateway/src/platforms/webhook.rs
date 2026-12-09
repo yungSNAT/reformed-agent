@@ -577,46 +577,71 @@ async fn handle_webhook_request(
     Ok(())
 }
 
-fn verify_authenticated_request(
+enum AdmissionOutcome {
+    Admitted,
+    Rejected,
+    DuplicateDeliveryHeader,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn admit_authenticated_with_idempotency(
     scheme: WebhookSignatureScheme,
     headers: &ParsedHeaders,
     body_bytes: &[u8],
     secret: &str,
-    clock: &WebhookClock,
-) -> Option<(String, i64)> {
-    let Some(now) = clock() else {
-        warn!("webhook admission failed closed: clock unavailable");
-        return None;
-    };
-    let digest = verify_pinned_auth(scheme, headers, body_bytes, secret, now)?;
-    Some((digest, now))
-}
-
-async fn record_replay_digest(
     profile: &str,
     route_scope: &str,
-    digest: String,
-    now: i64,
+    custom_id_header: Option<&str>,
     replay_store: &Result<Arc<WebhookReplayStore>, String>,
-) -> bool {
+    clock: &WebhookClock,
+) -> AdmissionOutcome {
     let store = match replay_store {
         Ok(store) => Arc::clone(store),
         Err(err) => {
             warn!("webhook admission failed closed: replay store unavailable ({err})");
-            return false;
+            return AdmissionOutcome::Rejected;
         }
     };
+    let headers_owned = headers.clone();
+    let body_owned = body_bytes.to_vec();
+    let secret_owned = secret.to_string();
     let profile_owned = profile.to_string();
     let route_owned = route_scope.to_string();
+    let custom_id_owned = custom_id_header.map(|h| h.to_ascii_lowercase());
+    let clock_owned = Arc::clone(clock);
+
     match tokio::task::spawn_blocking(move || {
-        store.check_and_record(&profile_owned, &route_owned, &digest, now)
+        store.admit_with_clock(
+            &profile_owned,
+            &route_owned,
+            || clock_owned(),
+            |now| {
+                let Some(digest) =
+                    verify_pinned_auth(scheme, &headers_owned, &body_owned, &secret_owned, now)
+                else {
+                    return Ok(None);
+                };
+                if let Some(ref id_hdr) = custom_id_owned {
+                    if headers_owned.unique(id_hdr).is_err() {
+                        return Err(());
+                    }
+                }
+                Ok(Some(digest))
+            },
+        )
     })
     .await
     {
-        Ok(Ok(admitted)) => admitted,
-        Ok(Err(_)) | Err(_) => {
-            warn!("webhook admission failed closed: replay store or task error");
-            false
+        Ok(Ok(Ok(true))) => AdmissionOutcome::Admitted,
+        Ok(Ok(Ok(false))) => AdmissionOutcome::Rejected,
+        Ok(Ok(Err(()))) => AdmissionOutcome::DuplicateDeliveryHeader,
+        Ok(Err(err)) => {
+            warn!("webhook admission failed closed: {err}");
+            AdmissionOutcome::Rejected
+        }
+        Err(_) => {
+            warn!("webhook admission failed closed: replay task panicked");
+            AdmissionOutcome::Rejected
         }
     }
 }
@@ -632,12 +657,21 @@ async fn admit_authenticated(
     replay_store: &Result<Arc<WebhookReplayStore>, String>,
     clock: &WebhookClock,
 ) -> bool {
-    let Some((digest, now)) =
-        verify_authenticated_request(scheme, headers, body_bytes, secret, clock)
-    else {
-        return false;
-    };
-    record_replay_digest(profile, route_scope, digest, now, replay_store).await
+    matches!(
+        admit_authenticated_with_idempotency(
+            scheme,
+            headers,
+            body_bytes,
+            secret,
+            profile,
+            route_scope,
+            None,
+            replay_store,
+            clock,
+        )
+        .await,
+        AdmissionOutcome::Admitted
+    )
 }
 
 async fn handle_simple_payload(
@@ -683,29 +717,29 @@ async fn handle_route_payload(
         return Ok(());
     };
     let secret = route.secret.as_deref().unwrap_or(&config.secret);
-    let Some((digest, now)) = verify_authenticated_request(
+    match admit_authenticated_with_idempotency(
         route.signature_scheme,
         headers,
         body_bytes,
         secret,
+        &config.profile,
+        route_name,
+        route.idempotency_header.as_deref(),
+        &ctx.replay_store,
         &ctx.clock,
-    ) else {
-        // The unknown-route reply, so a probe cannot tell which route names exist.
-        write_empty_response(writer, 404).await?;
-        return Ok(());
-    };
-    if let Some(custom_id_header) = route.idempotency_header.as_deref() {
-        if headers
-            .unique(&custom_id_header.to_ascii_lowercase())
-            .is_err()
-        {
+    )
+    .await
+    {
+        AdmissionOutcome::Admitted => {}
+        AdmissionOutcome::Rejected => {
+            // The unknown-route reply, so a probe cannot tell which route names exist.
+            write_empty_response(writer, 404).await?;
+            return Ok(());
+        }
+        AdmissionOutcome::DuplicateDeliveryHeader => {
             write_json_response(writer, 400, r#"{"error":"duplicate delivery header"}"#).await?;
             return Ok(());
         }
-    }
-    if !record_replay_digest(&config.profile, route_name, digest, now, &ctx.replay_store).await {
-        write_empty_response(writer, 404).await?;
-        return Ok(());
     }
 
     let payload: serde_json::Value = match serde_json::from_slice(body_bytes) {
@@ -1856,8 +1890,11 @@ mod tests {
         let adapter = make_adapter(config);
         adapter.send_message("chat-1", "m1", None).await.unwrap();
 
-        // Inbound GitHub signature header is rejected on the Hermes-owned outbound endpoint.
-        let github_poll = format!("X-Hub-Signature-256: {}\r\n", sign("global-secret", b""));
+        // Properly formatted inbound GitHub signature header is rejected on the Hermes-owned outbound endpoint.
+        let github_poll = format!(
+            "X-Hub-Signature-256: sha256={}\r\n",
+            sign("global-secret", b"")
+        );
         assert!(request_reply(&adapter, &poll(&github_poll))
             .await
             .starts_with("HTTP/1.1 404"));
