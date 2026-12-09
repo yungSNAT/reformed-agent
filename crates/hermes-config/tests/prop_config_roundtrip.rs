@@ -167,6 +167,7 @@ fn gateway_config(
         sessions: SessionsMaintenanceConfig::default(),
         streaming,
         display: Default::default(),
+        context_policy: Default::default(),
         harness: hermes_config::HarnessConfig {
             profile: match max_turns % 3 {
                 0 => hermes_config::HarnessPresentationProfile::Full,

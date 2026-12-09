@@ -7,6 +7,7 @@
 //! and sensible defaults.
 
 pub mod config;
+pub mod context_policy;
 
 /// Project selected for agent and Kanban checkpoints, independent of plugin memory.
 pub fn contextlattice_checkpoint_project() -> String {
@@ -43,6 +44,7 @@ pub use config::{
     WebsiteBlocklistConfig, DEFAULT_TOOL_OUTPUT_MAX_BYTES, DEFAULT_TOOL_OUTPUT_MAX_LINES,
     DEFAULT_TOOL_OUTPUT_MAX_LINE_LENGTH,
 };
+pub use context_policy::{CompactionPolicy, ContextPolicyConfig, StateMode};
 pub use file_identity::{file_identity, file_identity_from_file, FileIdentity};
 pub use loader::{
     apply_user_config_patch, atomic_json_write, atomic_json_write_pretty, atomic_write_bytes,
