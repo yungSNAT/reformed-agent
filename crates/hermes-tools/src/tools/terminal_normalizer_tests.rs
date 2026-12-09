@@ -304,4 +304,16 @@ fn alcuin_r1_regressions_cr_bs_overlong_priority_stack_frames_ts_ranges_and_shel
     assert!(is_already_compressed_command(
         "rtk echo 'a\\\nb' \\\n&& rtk ls \"x\\y\""
     ));
+    // r5 regressions:
+    // (1) Overlapping backspace window preserves diagnostics crossing the 512-byte boundary.
+    let boundary_bs = format!(
+        "error: disk full{}{}done",
+        "x".repeat(498),
+        "\x08".repeat(514),
+    );
+    assert!(collapse_cr_bs(&boundary_bs).contains("error: disk full"));
+    // (2) Backslash-newline inside a shell comment does not continue the comment line.
+    assert!(!is_already_compressed_command(
+        "rtk ls # comment \\\nprintf raw"
+    ));
 }

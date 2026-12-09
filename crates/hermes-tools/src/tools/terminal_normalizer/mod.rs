@@ -152,6 +152,7 @@ fn apply_backspaces_preserving_diag(s: &str) -> String {
     }
     const MAX_ERASED_DIAGS: usize = 8;
     const SCAN_WINDOW_BYTES: usize = 512;
+    const SCAN_OVERLAP_BYTES: usize = 64;
     let mut buf = String::with_capacity(s.len().min(MAX_LINE_BYTES));
     let mut erased_diags: Vec<String> = Vec::new();
     let mut prev_was_bs = false;
@@ -159,7 +160,9 @@ fn apply_backspaces_preserving_diag(s: &str) -> String {
     let mut scanned_floor = usize::MAX;
     for ch in s.chars() {
         if ch == '\x08' {
-            let need_scan = !prev_was_bs || buf.len() < scanned_floor;
+            let need_scan = !prev_was_bs
+                || (scanned_floor > 0
+                    && buf.len() <= scanned_floor.saturating_add(SCAN_OVERLAP_BYTES));
             if need_scan && !buf.is_empty() && erased_diags.len() < MAX_ERASED_DIAGS {
                 let raw_start = if !prev_was_bs {
                     dirty_start
