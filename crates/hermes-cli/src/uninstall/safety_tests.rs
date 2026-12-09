@@ -49,6 +49,36 @@ fn backing_path_alias_refuses_bind_mounted_protected_subdirs_and_allows_separate
     .unwrap());
     // Exact protected root /home itself is still refused.
     assert!(backing_path_aliases_protected(b"/home", &prefixes, &exacts, &entries).unwrap());
+
+    // Protected subtree spanning a separate nested mount (8:3 mounted inside /home/u/.hermes/data)
+    // accessed through an alternate mount (/mnt/alt) is refused whilst /home/u/.reformed-agent stays allowed.
+    let multi_mount = b"22 1 8:1 / / rw - ext4 /dev/sda1 rw\n\
+                        30 22 8:2 / /home rw - ext4 /dev/sda2 rw\n\
+                        40 30 8:3 / /home/u/.hermes/data rw - ext4 /dev/sda3 rw\n\
+                        41 22 8:3 /sub /mnt/alt rw - ext4 /dev/sda3 rw\n";
+    let multi_entries = parse_mountinfo_entries(multi_mount).unwrap();
+    assert!(
+        backing_path_aliases_protected(b"/mnt/alt/nested", &prefixes, &exacts, &multi_entries)
+            .unwrap()
+    );
+    assert!(!backing_path_aliases_protected(
+        b"/home/u/.reformed-agent",
+        &prefixes,
+        &exacts,
+        &multi_entries
+    )
+    .unwrap());
+
+    // Fail closed if a protected path has no containing mount.
+    let no_root = b"30 22 8:2 / /home rw - ext4 /dev/sda2 rw\n";
+    let no_root_entries = parse_mountinfo_entries(no_root).unwrap();
+    assert!(backing_path_aliases_protected(
+        b"/home/u/.reformed-agent",
+        &prefixes,
+        &exacts,
+        &no_root_entries
+    )
+    .is_err());
 }
 
 #[test]

@@ -152,8 +152,9 @@ fn resolve_backing_location<'a>(
 }
 
 /// Checks whether `target` resolves through its containing Linux mount to the
-/// same backing `(dev_id, path)` subtree as a protected prefix or exact root
-/// (catching bind-mounted protected subdirectories and targets beneath them).
+/// same backing `(dev_id, path)` subtree as a protected prefix, any nested
+/// mount within a protected prefix, or a protected exact root. Fails closed if
+/// the target or any protected path has no containing mount.
 pub(super) fn backing_path_aliases_protected(
     target: &[u8],
     protected_prefixes: &[Vec<u8>],
@@ -163,20 +164,31 @@ pub(super) fn backing_path_aliases_protected(
     let (t_dev, t_back) =
         resolve_backing_location(target, entries).ok_or("no containing mount found for target")?;
     for p in protected_prefixes {
-        if let Some((p_dev, p_back)) = resolve_backing_location(p, entries) {
-            if p_dev == t_dev
-                && (path_is_same_or_descendant(&t_back, &p_back)
-                    || path_is_same_or_descendant(&p_back, &t_back))
+        let norm_p = trim_trailing_slash(p.clone());
+        let (p_dev, p_back) = resolve_backing_location(&norm_p, entries)
+            .ok_or("no containing mount found for protected prefix")?;
+        if p_dev == t_dev
+            && (path_is_same_or_descendant(&t_back, &p_back)
+                || path_is_same_or_descendant(&p_back, &t_back))
+        {
+            return Ok(true);
+        }
+        // Also check any nested mount mounted inside this protected prefix.
+        for entry in entries {
+            if path_is_same_or_descendant(&entry.mount_point, &norm_p)
+                && entry.dev_id.as_slice() == t_dev
+                && (path_is_same_or_descendant(&t_back, &entry.root)
+                    || path_is_same_or_descendant(&entry.root, &t_back))
             {
                 return Ok(true);
             }
         }
     }
     for p in protected_exact {
-        if let Some((p_dev, p_back)) = resolve_backing_location(p, entries) {
-            if p_dev == t_dev && t_back == p_back {
-                return Ok(true);
-            }
+        let (p_dev, p_back) = resolve_backing_location(p, entries)
+            .ok_or("no containing mount found for protected exact root")?;
+        if p_dev == t_dev && t_back == p_back {
+            return Ok(true);
         }
     }
     Ok(false)
