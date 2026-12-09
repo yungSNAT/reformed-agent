@@ -82,10 +82,13 @@ pub fn normalize_terminal_stream(text: &str, exit_code: i32, already_compressed:
     let mut any_line_bounded = false;
     for raw_with_cr in line_slice {
         let raw = raw_with_cr.strip_suffix('\r').unwrap_or(raw_with_cr);
-        let (line_err, line_warn) = scan_raw_line_signals(raw);
+        let (raw_err, raw_warn) = scan_raw_line_signals(raw);
+        let collapsed_cr = collapse_cr_bs(raw);
+        let (post_err, post_warn) = scan_raw_line_signals(&collapsed_cr);
+        let line_err = raw_err || post_err;
+        let line_warn = raw_warn || post_warn;
         signals.saw_error |= line_err;
         signals.saw_warning |= line_warn;
-        let collapsed_cr = collapse_cr_bs(raw);
         let (bounded, was_bounded) = bound_and_truncate_line(&collapsed_cr);
         any_line_bounded |= was_bounded;
         processed.push(LineItem {
@@ -157,19 +160,18 @@ fn apply_backspaces_preserving_diag(s: &str) -> String {
         }
     }
     let clean: String = chars.into_iter().collect();
-    let (clean_err, clean_warn) = scan_raw_line_signals(&clean);
-    let lost_err = raw_err && !clean_err;
-    let lost_warn = !raw_err && raw_warn && !clean_warn;
-    if lost_err || lost_warn {
+    if raw_err || raw_warn {
         let preserved_raw = s.replace('\x08', "");
-        return format!("{preserved_raw} [overwritten by: {clean}]");
+        if !clean.contains(&preserved_raw) {
+            return format!("{preserved_raw} [overwritten by: {clean}]");
+        }
     }
     clean
 }
 
 /// Collapses carriage-return overwrites (`\r`) and backspaces (`\x08`) for clean display,
-/// preserving earlier overwritten errors (even if followed by warnings) and overwritten
-/// warnings so actionable diagnostic evidence is never erased.
+/// preserving distinct earlier diagnostic segments even when the final segment also carries
+/// a diagnostic, so actionable evidence is never erased.
 fn collapse_cr_bs(raw: &str) -> String {
     if !raw.contains('\r') {
         return apply_backspaces_preserving_diag(raw);
@@ -179,23 +181,19 @@ fn collapse_cr_bs(raw: &str) -> String {
         return String::new();
     };
     let final_clean = apply_backspaces_preserving_diag(last_seg);
-    let (final_err, final_warn) = scan_raw_line_signals(&final_clean);
-    let earlier = &segments[..segments.len() - 1];
-    if !final_err {
-        if let Some(err_seg) = earlier.iter().find(|s| scan_raw_line_signals(s).0) {
-            return format!(
-                "{} [overwritten by: {final_clean}]",
-                apply_backspaces_preserving_diag(err_seg)
-            );
+    let mut earlier_diags: Vec<String> = Vec::new();
+    for seg in &segments[..segments.len() - 1] {
+        let seg_clean = apply_backspaces_preserving_diag(seg);
+        let (e, w) = scan_raw_line_signals(&seg_clean);
+        if (e || w) && seg_clean != final_clean && !earlier_diags.contains(&seg_clean) {
+            earlier_diags.push(seg_clean);
         }
     }
-    if !final_err && !final_warn {
-        if let Some(warn_seg) = earlier.iter().find(|s| scan_raw_line_signals(s).1) {
-            return format!(
-                "{} [overwritten by: {final_clean}]",
-                apply_backspaces_preserving_diag(warn_seg)
-            );
-        }
+    if !earlier_diags.is_empty() {
+        return format!(
+            "{} [overwritten by: {final_clean}]",
+            earlier_diags.join(" | ")
+        );
     }
     final_clean
 }
@@ -216,54 +214,47 @@ fn find_diagnostic_beyond(line: &str, cut: usize) -> Option<usize> {
     find_in(ERROR_TOKENS).or_else(|| find_in(&["warning", "warn"]))
 }
 
+fn format_truncated_line(
+    line: &str,
+    max_len: usize,
+    preview_limit: usize,
+    label: &str,
+    tail_note: &str,
+) -> String {
+    let marker = format!("... [truncated {label}: {} bytes{tail_note}]", line.len());
+    let base_limit = preview_limit.min(max_len.saturating_sub(marker.len()));
+    let base_cut = line.floor_char_boundary(base_limit.min(line.len()));
+    if let Some(pos) = find_diagnostic_beyond(line, base_cut) {
+        let start = line.floor_char_boundary(pos.saturating_sub(DIAG_EXCERPT_RADIUS));
+        let end = line.floor_char_boundary((pos + DIAG_EXCERPT_RADIUS).min(line.len()));
+        let suffix = format!(
+            "... [diag excerpt: ...{}...] [truncated {label}: {} bytes{tail_note}]",
+            &line[start..end],
+            line.len()
+        );
+        let cut_limit = preview_limit.min(max_len.saturating_sub(suffix.len()));
+        let cut = line.floor_char_boundary(cut_limit.min(line.len()));
+        return format!("{}{suffix}", &line[..cut]);
+    }
+    format!("{}{marker}", &line[..base_cut])
+}
+
 fn bound_and_truncate_line(line: &str) -> (String, bool) {
     let trimmed = line.trim_start();
     let is_json_like = trimmed.starts_with('{') || trimmed.starts_with('[');
     if is_json_like && line.len() > GIANT_JSON_BYTES {
-        let cut = line.floor_char_boundary(JSON_PREVIEW_BYTES.min(line.len()));
-        let preview = &line[..cut];
-        if let Some(pos) = find_diagnostic_beyond(line, cut) {
-            let start = line.floor_char_boundary(pos.saturating_sub(DIAG_EXCERPT_RADIUS));
-            let end = line.floor_char_boundary((pos + DIAG_EXCERPT_RADIUS).min(line.len()));
-            return (
-                format!(
-                    "{preview}... [diag excerpt: ...{}...] [truncated JSON-like line: {} bytes, not valid JSON]",
-                    &line[start..end],
-                    line.len()
-                ),
-                true,
-            );
-        }
-        return (
-            format!(
-                "{preview}... [truncated JSON-like line: {} bytes, not valid JSON]",
-                line.len()
-            ),
-            true,
+        let out = format_truncated_line(
+            line,
+            MAX_LINE_BYTES,
+            JSON_PREVIEW_BYTES,
+            "JSON-like line",
+            ", not valid JSON",
         );
+        return (out, true);
     }
     if line.len() > MAX_LINE_BYTES {
-        let cut = line.floor_char_boundary(MAX_LINE_BYTES);
-        let preview = &line[..cut];
-        if let Some(pos) = find_diagnostic_beyond(line, cut) {
-            let start = line.floor_char_boundary(pos.saturating_sub(DIAG_EXCERPT_RADIUS));
-            let end = line.floor_char_boundary((pos + DIAG_EXCERPT_RADIUS).min(line.len()));
-            return (
-                format!(
-                    "{preview}... [diag excerpt: ...{}...] [truncated overlong line: {} bytes]",
-                    &line[start..end],
-                    line.len()
-                ),
-                true,
-            );
-        }
-        return (
-            format!(
-                "{preview}... [truncated overlong line: {} bytes]",
-                line.len()
-            ),
-            true,
-        );
+        let out = format_truncated_line(line, MAX_LINE_BYTES, MAX_LINE_BYTES, "overlong line", "");
+        return (out, true);
     }
     (line.to_string(), false)
 }

@@ -20,6 +20,27 @@ pub fn is_already_compressed_command(command: &str) -> bool {
     non_empty > 0
 }
 
+fn step_quote(b: &[u8], i: &mut usize, quote: &mut Option<u8>) -> bool {
+    let ch = b[*i];
+    if ch == b'\\' && *quote != Some(b'\'') && *i + 1 < b.len() {
+        *i += 2;
+        return true;
+    }
+    if let Some(q) = *quote {
+        if ch == q {
+            *quote = None;
+        }
+        *i += 1;
+        return true;
+    }
+    if ch == b'\'' || ch == b'"' {
+        *quote = Some(ch);
+        *i += 1;
+        return true;
+    }
+    false
+}
+
 fn split_unquoted_statements(cmd: &str) -> Option<Vec<&str>> {
     let mut out = Vec::new();
     let b = cmd.as_bytes();
@@ -27,21 +48,16 @@ fn split_unquoted_statements(cmd: &str) -> Option<Vec<&str>> {
     let mut quote: Option<u8> = None;
     let mut i = 0usize;
     while i < b.len() {
+        if step_quote(b, &mut i, &mut quote) {
+            continue;
+        }
         let ch = b[i];
-        if ch == b'\\' && quote != Some(b'\'') && i + 1 < b.len() {
-            i += 2;
-            continue;
-        }
-        if let Some(q) = quote {
-            if ch == q {
-                quote = None;
+        if ch == b'#' && (i == start || b[i - 1].is_ascii_whitespace() || b[i - 1] == b'|') {
+            out.push(&cmd[start..i]);
+            while i < b.len() && b[i] != b'\n' {
+                i += 1;
             }
-            i += 1;
-            continue;
-        }
-        if ch == b'\'' || ch == b'"' {
-            quote = Some(ch);
-            i += 1;
+            start = i;
             continue;
         }
         if ch == b';' || ch == b'\n' {
@@ -58,8 +74,12 @@ fn split_unquoted_statements(cmd: &str) -> Option<Vec<&str>> {
             continue;
         }
         if ch == b'&' {
-            out.push(&cmd[start..i]);
-            start = i + 1;
+            let is_redir =
+                (i > 0 && matches!(b[i - 1], b'>' | b'<')) || (i + 1 < b.len() && b[i + 1] == b'>');
+            if !is_redir {
+                out.push(&cmd[start..i]);
+                start = i + 1;
+            }
             i += 1;
             continue;
         }
@@ -79,21 +99,10 @@ fn split_unquoted_pipes(stmt: &str) -> Vec<&str> {
     let mut quote: Option<u8> = None;
     let mut i = 0usize;
     while i < b.len() {
-        let ch = b[i];
-        if ch == b'\\' && quote != Some(b'\'') && i + 1 < b.len() {
-            i += 2;
+        if step_quote(b, &mut i, &mut quote) {
             continue;
         }
-        if let Some(q) = quote {
-            if ch == q {
-                quote = None;
-            }
-            i += 1;
-            continue;
-        }
-        if ch == b'\'' || ch == b'"' {
-            quote = Some(ch);
-        } else if ch == b'|' {
+        if b[i] == b'|' {
             out.push(&stmt[start..i]);
             start = i + 1;
         }

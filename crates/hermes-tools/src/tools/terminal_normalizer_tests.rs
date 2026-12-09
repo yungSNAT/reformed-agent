@@ -222,4 +222,25 @@ fn alcuin_r1_regressions_cr_bs_overlong_priority_stack_frames_ts_ranges_and_shel
     assert!(!is_already_compressed_command("echo \\| rtk"));
     assert!(!is_already_compressed_command("rtk \"unclosed"));
     assert!(!is_already_compressed_command("echo \\; rtk"));
+
+    // r2 regressions:
+    // (1) Hard 1 MiB bound: output len <= MAX_LINE_BYTES even for MAX_LINE_BYTES + 1 and with diag excerpt.
+    assert!(over_out.len() <= MAX_LINE_BYTES);
+    assert!(just_out.len() <= MAX_LINE_BYTES);
+    // (2) Distinct overwritten diagnostics of equal severity are preserved; leading \x08 keeps clean text.
+    let same_sev = collapse_cr_bs("error: disk full\rerror: retrying");
+    assert!(same_sev.contains("error: disk full") && same_sev.contains("error: retrying"));
+    assert_eq!(collapse_cr_bs("\x08error: leading bs"), "error: leading bs");
+    // (3) Diagnostic formed via backspace correction is classified and preserved in middle.
+    let mut bs_formed: Vec<String> = (1..=80).map(|i| format!("ok {i}")).collect();
+    bs_formed[30] = "erX\x08ror: disk full".to_string();
+    let bs_out = normalize_terminal_stream(&(bs_formed.join("\n") + "\n"), 0, false);
+    assert!(bs_out.contains("showing 20 head, 40 tail"));
+    assert!(bs_out.contains("error: disk full"));
+    // (4) Shell comments and redirections (&> / 2>&1).
+    assert!(!is_already_compressed_command("echo ok # | rtk"));
+    assert!(!is_already_compressed_command("echo ok|#comment"));
+    assert!(is_already_compressed_command("rtk cargo test;#comment\n"));
+    assert!(is_already_compressed_command("rtk cargo test 2>&1"));
+    assert!(is_already_compressed_command("rtk cargo test &> out.log"));
 }
