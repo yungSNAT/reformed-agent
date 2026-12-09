@@ -314,21 +314,24 @@ fn sqlite_replay_store_coordinates_independent_instances_survives_restart_and_fa
         "exactly one concurrent instance may admit"
     );
 
-    // Restart survival + profile/route isolation + TTL expiry.
+    // Restart survival + profile/route isolation + TTL expiry + clock-regression fail-closed.
     let reopened = WebhookReplayStore::open(db_path.clone()).unwrap();
     assert_eq!(reopened.path(), db_path.as_path());
-    assert!(!reopened
-        .check_and_record("prod", "deploy", "same-digest", NOW + REPLAY_TTL_SECS)
-        .unwrap());
     assert!(reopened
         .check_and_record("staging", "deploy", "same-digest", NOW + 10)
         .unwrap());
     assert!(reopened
         .check_and_record("prod", "alerts", "same-digest", NOW + 10)
         .unwrap());
+    assert!(!reopened
+        .check_and_record("prod", "deploy", "same-digest", NOW + REPLAY_TTL_SECS)
+        .unwrap());
     assert!(reopened
         .check_and_record("prod", "deploy", "same-digest", NOW + REPLAY_TTL_SECS + 1)
         .unwrap());
+    assert!(reopened
+        .check_and_record("prod", "deploy", "regressed", NOW + 10)
+        .is_err());
 
     // Capacity exhaustion fails closed AND preserves previously committed records.
     let cap_path = dir.path().join("cap.sqlite3");

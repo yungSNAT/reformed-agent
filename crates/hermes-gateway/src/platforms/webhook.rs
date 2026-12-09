@@ -549,9 +549,11 @@ async fn handle_webhook_request(
             None => write_empty_response(&mut writer, 404).await?,
         }
     } else if method == "GET" && path == format!("{}/outbound", config.path).as_str() {
-        // A poll drains the queue, so it needs the global secret and replay check as a POST does.
+        // Outbound polling is a Hermes-owned endpoint and always requires timestamped
+        // Generic V2 HMAC with the global secret so non-timestamped inbound schemes
+        // (GitHub, Linear, GitLab) can poll repeatedly whilst retaining replay protection.
         if !admit_authenticated(
-            config.signature_scheme,
+            WebhookSignatureScheme::Generic,
             &headers,
             body_bytes,
             &config.secret,
@@ -1845,6 +1847,44 @@ mod tests {
             assert!(reply.contains(r#""text":"reply""#), "{host}: {reply}");
             assert!(adapter.drain_outbound().await.is_empty(), "{host}");
         }
+    }
+
+    #[tokio::test]
+    async fn outbound_poll_supports_repeated_polls_when_inbound_scheme_is_non_timestamped() {
+        let mut config = config_with_route_secret("127.0.0.1", "route-secret");
+        config.signature_scheme = WebhookSignatureScheme::Github;
+        let adapter = make_adapter(config);
+        adapter.send_message("chat-1", "m1", None).await.unwrap();
+
+        // Inbound GitHub signature header is rejected on the Hermes-owned outbound endpoint.
+        let github_poll = format!("X-Hub-Signature-256: {}\r\n", sign("global-secret", b""));
+        assert!(request_reply(&adapter, &poll(&github_poll))
+            .await
+            .starts_with("HTTP/1.1 404"));
+
+        let poll1 = format!(
+            "X-Webhook-Timestamp: {TEST_NOW}\r\nX-Webhook-Signature-V2: {}\r\n",
+            sign_v2("global-secret", TEST_NOW, b"")
+        );
+        let reply1 = request_reply(&adapter, &poll(&poll1)).await;
+        assert!(reply1.starts_with("HTTP/1.1 200"), "{reply1}");
+        assert!(reply1.contains(r#""text":"m1""#), "{reply1}");
+
+        // Replaying poll1 is still rejected.
+        assert!(request_reply(&adapter, &poll(&poll1))
+            .await
+            .starts_with("HTTP/1.1 404"));
+
+        // A second poll with a fresh timestamp succeeds.
+        adapter.send_message("chat-1", "m2", None).await.unwrap();
+        let next_ts = TEST_NOW + 1;
+        let poll2 = format!(
+            "X-Webhook-Timestamp: {next_ts}\r\nX-Webhook-Signature-V2: {}\r\n",
+            sign_v2("global-secret", next_ts, b"")
+        );
+        let reply2 = request_reply(&adapter, &poll(&poll2)).await;
+        assert!(reply2.starts_with("HTTP/1.1 200"), "{reply2}");
+        assert!(reply2.contains(r#""text":"m2""#), "{reply2}");
     }
 
     #[tokio::test]

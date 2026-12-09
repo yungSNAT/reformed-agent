@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 
 /// Minimum retention window for admitted authenticated request digests (seconds).
 pub const REPLAY_TTL_SECS: i64 = 600;
@@ -77,6 +77,26 @@ impl WebhookReplayStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| format!("replay store begin transaction failed: {e}"))?;
 
+        let hwm: Option<i64> = tx
+            .query_row(
+                "SELECT max_seen_at FROM webhook_replay_meta WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("replay store high-water mark lookup failed: {e}"))?;
+        if let Some(prev) = hwm.filter(|&prev| now_secs < prev) {
+            return Err(format!(
+                "replay store clock regressed ({now_secs} < {prev})"
+            ));
+        }
+        tx.execute(
+            "INSERT INTO webhook_replay_meta (id, max_seen_at) VALUES (1, ?1)
+             ON CONFLICT(id) DO UPDATE SET max_seen_at = MAX(max_seen_at, excluded.max_seen_at)",
+            params![now_secs],
+        )
+        .map_err(|e| format!("replay store high-water mark update failed: {e}"))?;
+
         let cutoff = now_secs.saturating_sub(REPLAY_TTL_SECS);
         tx.execute(
             "DELETE FROM webhook_replays WHERE seen_at < ?1",
@@ -134,7 +154,11 @@ fn open_configured(path: &Path) -> Result<Connection, String> {
              PRIMARY KEY (profile, route, digest)
          ) WITHOUT ROWID;
          CREATE INDEX IF NOT EXISTS idx_webhook_replays_seen_at
-             ON webhook_replays (seen_at);",
+             ON webhook_replays (seen_at);
+         CREATE TABLE IF NOT EXISTS webhook_replay_meta (
+             id INTEGER PRIMARY KEY CHECK (id = 1),
+             max_seen_at INTEGER NOT NULL
+         ) WITHOUT ROWID;",
     )
     .map_err(|e| format!("failed to initialise replay store schema: {e}"))?;
 
@@ -201,5 +225,22 @@ mod durability_tests {
             .unwrap_err()
             .contains("persistent file"));
         assert!(WebhookReplayStore::open(PathBuf::from(":memory:")).is_err());
+    }
+
+    #[test]
+    fn clock_regression_fails_closed_across_pruning_and_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("replay-hwm.db");
+        let store = WebhookReplayStore::open(db.clone()).unwrap();
+        assert!(store.check_and_record("p", "r", "d1", 1000).unwrap());
+        assert!(store.check_and_record("p", "r", "d2", 1700).unwrap());
+        let err = store.check_and_record("p", "r", "d1", 1000).unwrap_err();
+        assert!(err.contains("clock regressed"), "{err}");
+        drop(store);
+
+        let reopened = WebhookReplayStore::open(db).unwrap();
+        let err = reopened.check_and_record("p", "r", "d3", 1699).unwrap_err();
+        assert!(err.contains("clock regressed"), "{err}");
+        assert!(reopened.check_and_record("p", "r", "d3", 1700).unwrap());
     }
 }
