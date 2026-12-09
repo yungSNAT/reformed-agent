@@ -4,7 +4,7 @@
 //! the export root, and an optional independently trusted external checkpoint. Performs
 //! zero network, provider, credential, or agent-loop initialisation.
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 
@@ -94,8 +94,8 @@ enum LineRead {
     TooLarge,
 }
 
-fn read_bounded_line(
-    reader: &mut BufReader<File>,
+fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
     buf: &mut Vec<u8>,
     max_bytes: usize,
 ) -> std::io::Result<LineRead> {
@@ -124,7 +124,7 @@ pub fn verify_ledger_file(
     ledger_path: &Path,
     expected_checkpoint: Option<&LedgerCheckpoint>,
 ) -> VerificationReport {
-    let file = match File::open(ledger_path) {
+    let file = match super::fs_ops::open_regular_file_nonblocking(ledger_path) {
         Ok(f) => f,
         Err(e) => {
             return VerificationReport::failed_empty(
@@ -134,13 +134,21 @@ pub fn verify_ledger_file(
         }
     };
     let mut reader = BufReader::new(file);
-    let mut buf = Vec::new();
     let export_root = ledger_path.parent().unwrap_or_else(|| Path::new("."));
+    verify_ledger_reader(&mut reader, export_root, expected_checkpoint)
+}
+
+fn verify_ledger_reader<R: BufRead>(
+    reader: &mut R,
+    export_root: &Path,
+    expected_checkpoint: Option<&LedgerCheckpoint>,
+) -> VerificationReport {
+    let mut buf = Vec::new();
     let mut state = VerifyState::new();
     let mut line_no: usize = 0;
 
     loop {
-        let kind = match read_bounded_line(&mut reader, &mut buf, MAX_RECORD_BYTES) {
+        let kind = match read_bounded_line(reader, &mut buf, MAX_RECORD_BYTES) {
             Ok(k) => k,
             Err(e) => {
                 return state.fail("ledger_read_error", format!("failed to read ledger: {e}"))
@@ -308,17 +316,6 @@ pub fn verify_ledger_file(
     }
 }
 
-fn open_artifact_nofollow(art_path: &Path) -> std::io::Result<File> {
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC);
-    }
-    opts.open(art_path)
-}
-
 fn hash_artifact_handle(mut file: File) -> std::io::Result<(String, u64)> {
     let mut hasher = Sha256::new();
     let mut total_bytes: u64 = 0;
@@ -334,87 +331,11 @@ fn hash_artifact_handle(mut file: File) -> std::io::Result<(String, u64)> {
     Ok((super::encode_lower_hex(&hasher.finalize()), total_bytes))
 }
 
-fn map_open_artifact_error(e: std::io::Error, _sha256: &str) -> (&'static str, String) {
-    #[cfg(unix)]
-    if e.raw_os_error() == Some(libc::ELOOP) {
-        return (
-            "artifact_symlink_prohibited",
-            format!("artifact path {_sha256} must not traverse symlinks"),
-        );
-    }
-    ("artifact_read_error", format!("open artifact failed: {e}"))
-}
-
-fn validate_opened_artifact_meta(
-    _expected_meta: &std::fs::Metadata,
-    fd_meta: &std::fs::Metadata,
-    sha256: &str,
-) -> Result<(), (&'static str, String)> {
-    if !fd_meta.file_type().is_file() {
-        return Err((
-            "artifact_not_regular_file",
-            format!("artifact {sha256} is not a regular file"),
-        ));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if fd_meta.dev() != _expected_meta.dev() || fd_meta.ino() != _expected_meta.ino() {
-            return Err((
-                "artifact_identity_changed",
-                format!("artifact {sha256} changed between check and open"),
-            ));
-        }
-    }
-    Ok(())
-}
-
 pub(super) fn verify_artifact(
     export_root: &Path,
     art: &ArtifactRef,
 ) -> Result<(), (&'static str, String)> {
-    let artifacts_dir = export_root.join("artifacts");
-    let sha_dir = artifacts_dir.join("sha256");
-    let art_path = sha_dir.join(&art.sha256);
-
-    for ancestor in [&artifacts_dir, &sha_dir] {
-        let meta = std::fs::symlink_metadata(ancestor).map_err(|e| {
-            (
-                "artifact_missing",
-                format!("artifact {} unavailable: {e}", art.sha256),
-            )
-        })?;
-        if meta.file_type().is_symlink() {
-            return Err((
-                "artifact_symlink_prohibited",
-                format!("artifact path {} must not traverse symlinks", art.sha256),
-            ));
-        }
-    }
-    let expected_meta = std::fs::symlink_metadata(&art_path).map_err(|e| {
-        (
-            "artifact_missing",
-            format!("artifact {} unavailable: {e}", art.sha256),
-        )
-    })?;
-    if expected_meta.file_type().is_symlink() {
-        return Err((
-            "artifact_symlink_prohibited",
-            format!("artifact path {} must not traverse symlinks", art.sha256),
-        ));
-    }
-    if !expected_meta.file_type().is_file() {
-        return Err((
-            "artifact_not_regular_file",
-            format!("artifact {} is not a regular file", art.sha256),
-        ));
-    }
-    let file =
-        open_artifact_nofollow(&art_path).map_err(|e| map_open_artifact_error(e, &art.sha256))?;
-    let fd_meta = file
-        .metadata()
-        .map_err(|e| ("artifact_read_error", format!("artifact fstat failed: {e}")))?;
-    validate_opened_artifact_meta(&expected_meta, &fd_meta, &art.sha256)?;
+    let file = super::fs_ops::open_artifact_readonly(export_root, &art.sha256)?;
     let (actual_digest, total_bytes) = hash_artifact_handle(file)
         .map_err(|e| ("artifact_read_error", format!("read artifact failed: {e}")))?;
     if total_bytes != art.byte_length {
@@ -440,36 +361,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn open_error_and_opened_meta_validation_cover_fail_closed_branches() {
-        let dir = tempfile::tempdir().unwrap();
-        let f1 = dir.path().join("a");
-        let f2 = dir.path().join("b");
-        std::fs::write(&f1, b"a").unwrap();
-        std::fs::write(&f2, b"b").unwrap();
-        let m1 = std::fs::metadata(&f1).unwrap();
-        let m2 = std::fs::metadata(&f2).unwrap();
-        let mdir = std::fs::metadata(dir.path()).unwrap();
-
-        let (code, _) = map_open_artifact_error(std::io::Error::other("io"), "abc");
-        assert_eq!(code, "artifact_read_error");
-        #[cfg(unix)]
-        {
-            let (code, _) =
-                map_open_artifact_error(std::io::Error::from_raw_os_error(libc::ELOOP), "abc");
-            assert_eq!(code, "artifact_symlink_prohibited");
-            assert_eq!(
-                validate_opened_artifact_meta(&m1, &m2, "abc")
-                    .unwrap_err()
-                    .0,
-                "artifact_identity_changed"
-            );
+    fn verify_ledger_reader_reports_io_error_fail_closed() {
+        struct FailReader;
+        impl Read for FailReader {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("simulated read failure"))
+            }
         }
-        assert_eq!(
-            validate_opened_artifact_meta(&m1, &mdir, "abc")
-                .unwrap_err()
-                .0,
-            "artifact_not_regular_file"
-        );
-        let _ = m2;
+        let mut r = BufReader::new(FailReader);
+        let rep = verify_ledger_reader(&mut r, Path::new("."), None);
+        assert!(!rep.valid && rep.reason_code == "ledger_read_error");
     }
 }

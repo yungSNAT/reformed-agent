@@ -2,10 +2,23 @@
 //!
 //! Performs zero provider, credential, network, config-home, or agent-loop initialisation.
 
+use std::io::Read;
 use std::path::Path;
 
 use hermes_core::audit_ledger::verify::{verify_ledger_file, VerificationReport};
-use hermes_core::audit_ledger::LedgerCheckpoint;
+use hermes_core::audit_ledger::{open_regular_file_nonblocking, LedgerCheckpoint};
+
+/// Maximum permitted checkpoint JSON file size (16 KiB) to prevent unbounded memory reads.
+const MAX_CHECKPOINT_BYTES: u64 = 16 * 1024;
+
+#[derive(Clone, Copy)]
+enum CheckpointStatus {
+    NotSupplied,
+    ReadOrParseError,
+    Anchored,
+    Mismatch,
+    NotEvaluated,
+}
 
 fn checkpoint_error(reason_code: &str, message: String, json_output: bool) -> (i32, String) {
     let report = VerificationReport {
@@ -19,7 +32,40 @@ fn checkpoint_error(reason_code: &str, message: String, json_output: bool) -> (i
         reason_code: reason_code.to_string(),
         message,
     };
-    (2, format_report(&report, json_output, true))
+    (
+        2,
+        format_report(&report, json_output, CheckpointStatus::ReadOrParseError),
+    )
+}
+
+fn read_bounded_checkpoint(path: &Path) -> Result<LedgerCheckpoint, (&'static str, String)> {
+    let file = open_regular_file_nonblocking(path).map_err(|e| {
+        (
+            "checkpoint_read_error",
+            format!("failed to read expected checkpoint file: {e}"),
+        )
+    })?;
+    let mut raw = String::new();
+    file.take(MAX_CHECKPOINT_BYTES + 1)
+        .read_to_string(&mut raw)
+        .map_err(|e| {
+            (
+                "checkpoint_read_error",
+                format!("failed to read expected checkpoint file: {e}"),
+            )
+        })?;
+    if raw.len() as u64 > MAX_CHECKPOINT_BYTES {
+        return Err((
+            "checkpoint_too_large",
+            format!("expected checkpoint exceeds maximum size ({MAX_CHECKPOINT_BYTES} bytes)"),
+        ));
+    }
+    serde_json::from_str::<LedgerCheckpoint>(&raw).map_err(|e| {
+        (
+            "checkpoint_parse_error",
+            format!("failed to parse expected checkpoint JSON: {e}"),
+        )
+    })
 }
 
 /// Runs offline ledger verification and returns `(exit_code, formatted_stdout)`.
@@ -28,53 +74,47 @@ pub fn run_verify_ledger(
     expected_checkpoint_path: Option<&Path>,
     json_output: bool,
 ) -> (i32, String) {
-    let checkpoint_supplied = expected_checkpoint_path.is_some();
     let checkpoint = match expected_checkpoint_path {
-        Some(cp_path) => match std::fs::read_to_string(cp_path) {
-            Ok(raw) => match serde_json::from_str::<LedgerCheckpoint>(&raw) {
-                Ok(cp) => Some(cp),
-                Err(e) => {
-                    return checkpoint_error(
-                        "checkpoint_parse_error",
-                        format!("failed to parse expected checkpoint JSON: {e}"),
-                        json_output,
-                    );
-                }
-            },
-            Err(e) => {
-                return checkpoint_error(
-                    "checkpoint_read_error",
-                    format!("failed to read expected checkpoint file: {e}"),
-                    json_output,
-                );
-            }
+        Some(cp_path) => match read_bounded_checkpoint(cp_path) {
+            Ok(cp) => Some(cp),
+            Err((code, msg)) => return checkpoint_error(code, msg, json_output),
         },
         None => None,
     };
 
     let report = verify_ledger_file(ledger_path, checkpoint.as_ref());
     let exit_code = if report.valid { 0 } else { 1 };
-    (
-        exit_code,
-        format_report(&report, json_output, checkpoint_supplied),
-    )
+    let cp_status = if checkpoint.is_none() {
+        CheckpointStatus::NotSupplied
+    } else if report.authenticity_verified {
+        CheckpointStatus::Anchored
+    } else if report.reason_code == "checkpoint_mismatch" {
+        CheckpointStatus::Mismatch
+    } else {
+        CheckpointStatus::NotEvaluated
+    };
+    (exit_code, format_report(&report, json_output, cp_status))
 }
 
 fn format_report(
     report: &VerificationReport,
     json_output: bool,
-    checkpoint_supplied: bool,
+    cp_status: CheckpointStatus,
 ) -> String {
     if json_output {
         return serde_json::to_string(report).unwrap_or_default();
     }
     let status = if report.valid { "PASS" } else { "FAIL" };
-    let auth_line = if report.authenticity_verified {
-        "External checkpoint: PASS (anchored)"
-    } else if checkpoint_supplied {
-        "External checkpoint: FAIL (mismatch or unreadable)"
-    } else {
-        "External checkpoint: Not supplied (unanchored)"
+    let auth_line = match cp_status {
+        CheckpointStatus::NotSupplied => "External checkpoint: Not supplied (unanchored)",
+        CheckpointStatus::ReadOrParseError => {
+            "External checkpoint: FAIL (unreadable or invalid checkpoint)"
+        }
+        CheckpointStatus::Anchored => "External checkpoint: PASS (anchored)",
+        CheckpointStatus::Mismatch => "External checkpoint: FAIL (checkpoint mismatch)",
+        CheckpointStatus::NotEvaluated => {
+            "External checkpoint: Not evaluated (ledger failed before checkpoint check)"
+        }
     };
     format!(
         "Decision ledger verification: {status}\nRecords: {}\nLast seq: {}\nArtifacts checked: {}\n{auth_line}\nReason code: {}\n{}",

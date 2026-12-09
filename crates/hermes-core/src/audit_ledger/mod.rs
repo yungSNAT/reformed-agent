@@ -4,9 +4,12 @@
 //! Uses a strict RFC 8785 canonical NDJSON wire format (schema version 1) over
 //! allowlisted typed fields produced by `V1-1B` execution authority.
 
+mod fs_ops;
 mod json_scan;
 pub mod store;
 pub mod verify;
+
+pub use fs_ops::open_regular_file_nonblocking;
 
 use std::collections::BTreeMap;
 
