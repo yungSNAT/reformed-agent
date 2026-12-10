@@ -232,26 +232,28 @@ impl MemoryProviderPlugin for RetainDbMemoryPlugin {
                 format!("hermes-{}", profile)
             }
         });
-        let client = Client::builder()
+        if let Ok(client) = Client::builder()
             .timeout(Duration::from_secs(45))
             .build()
-            .expect("default HTTP client builds");
-        let queue_db_path = Path::new(hermes_home).join("retaindb_queue.db");
-        *self.state.lock().unwrap() = Some(RetainState {
-            client,
-            base,
-            token: api_key,
-            project,
-            user_id: "default".into(),
-            agent_id: "hermes".into(),
-            session_id: session_id.to_string(),
-            queue_db_path,
-        });
-        tracing::info!("RetainDB memory plugin initialized");
-        if let Some(st) = self.state.lock().unwrap().clone() {
-            ensure_retaindb_queue(&st.queue_db_path);
-            seed_retaindb_soul(&st, Path::new(hermes_home));
-            drain_retaindb_queue_async(st);
+            .inspect_err(|e| tracing::warn!("RetainDB client build failed: {e}"))
+        {
+            let queue_db_path = Path::new(hermes_home).join("retaindb_queue.db");
+            *self.state.lock().unwrap() = Some(RetainState {
+                client,
+                base,
+                token: api_key,
+                project,
+                user_id: "default".into(),
+                agent_id: "hermes".into(),
+                session_id: session_id.to_string(),
+                queue_db_path,
+            });
+            tracing::info!("RetainDB memory plugin initialized");
+            if let Some(st) = self.state.lock().unwrap().clone() {
+                ensure_retaindb_queue(&st.queue_db_path);
+                seed_retaindb_soul(&st, Path::new(hermes_home));
+                drain_retaindb_queue_async(st);
+            }
         }
     }
 

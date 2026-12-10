@@ -28,7 +28,11 @@ fn run_child(test: &str, case: &str, overrides: &[(&str, &str)]) {
     }
     command.envs(overrides.iter().copied());
 
-    let output = command.output().unwrap();
+    let output = crate::memory_plugins::config_io::run_command_bounded(
+        &mut command,
+        std::time::Duration::from_secs(15),
+    )
+    .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(

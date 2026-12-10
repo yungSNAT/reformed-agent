@@ -128,7 +128,11 @@ esac
             command.env_remove("HERMES_BYTEROVER_AUTO_EXTRACT");
         }
 
-        let output = command.output().expect("run isolated ByteRover tests");
+        let output = crate::memory_plugins::config_io::run_command_bounded(
+            &mut command,
+            Duration::from_secs(15),
+        )
+        .expect("run isolated ByteRover tests");
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
@@ -186,13 +190,18 @@ esac
         );
         fs::remove_file(fake).unwrap();
 
-        let blocked = home.join("not-a-directory");
-        fs::write(&blocked, "sentinel").unwrap();
-        assert_eq!(
-            run_brv(&["status"], 15, text(&blocked.join("impossible"))),
-            (false, MISSING_CLI.to_owned())
-        );
-        assert_eq!(fs::read_to_string(blocked).unwrap(), "sentinel");
+        // Do not exercise the missing-CLI branch on hosts with a system fallback.
+        if !Path::new("/usr/local/bin/brv").exists() {
+            // Even if resolution unexpectedly finds a host executable, this
+            // working directory cannot be entered and the executable cannot run.
+            let blocked = home.join("not-a-directory");
+            fs::write(&blocked, "sentinel").unwrap();
+            assert_eq!(
+                run_brv(&["status"], 15, text(&blocked.join("impossible"))),
+                (false, MISSING_CLI.to_owned())
+            );
+            assert_eq!(fs::read_to_string(blocked).unwrap(), "sentinel");
+        }
     }
 
     fn check_command_results(home: &Path) {
@@ -400,12 +409,14 @@ esac
         );
 
         plugin.shutdown();
-        wait_for("hook diagnostics", || {
-            let log = fs::read_to_string(&log_path).unwrap();
-            log.contains("ByteRover sync_turn curate failed")
-                && log.contains("ByteRover memory mirror failed")
-                && log.contains("ByteRover memory plugin shutdown")
-        });
+        if tracing::level_filters::STATIC_MAX_LEVEL >= tracing::level_filters::LevelFilter::DEBUG {
+            wait_for("hook diagnostics", || {
+                let log = fs::read_to_string(&log_path).unwrap();
+                log.contains("ByteRover sync_turn curate failed")
+                    && log.contains("ByteRover memory mirror failed")
+                    && log.contains("ByteRover memory plugin shutdown")
+            });
+        }
         assert!(fs::read_dir(skipped).unwrap().next().is_none());
         assert_eq!(plugin.working_dir(), text(&active));
         assert_eq!(plugin.session_id.lock().unwrap().as_str(), "hooks");

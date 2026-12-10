@@ -608,10 +608,11 @@ impl HolographicMemoryPlugin {
                 Ok(stmt) => stmt,
                 Err(_) => continue,
             };
-            let rows = stmt
+            for mut row in stmt
                 .query_map(params_from_iter(values.iter()), row_to_fact)
-                .expect("valid LIKE query");
-            for mut row in rows.flatten() {
+                .into_iter()
+                .flat_map(|rows| rows.flatten())
+            {
                 let fact_id = row["fact_id"].as_i64().unwrap_or_default();
                 if seen.insert(fact_id) {
                     row["fts_rank"] = json!(0.25);

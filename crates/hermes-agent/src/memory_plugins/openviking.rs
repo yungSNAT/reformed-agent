@@ -578,38 +578,42 @@ impl MemoryProviderPlugin for OpenVikingMemoryPlugin {
         let config = OpenVikingConfig::load(hermes_home);
         let api_key_type = config.api_key_type.clone();
         *self.recall.lock().unwrap() = config.recall.clone();
-        let client = Client::builder()
+        if let Ok(client) = Client::builder()
             .timeout(Duration::from_secs(45))
             .build()
-            .expect("default HTTP client builds");
-        let st = VikingState {
-            client,
-            endpoint: config.endpoint,
-            api_key: config.api_key,
-            account: config.account,
-            user: config.user,
-            agent: config.agent,
-            session_id: session_id.to_string(),
-            turn_count: 0,
-        };
-        let health_url = format!("{}/health", st.endpoint);
-        let h = viking_headers(&st);
-        if st
-            .client
-            .get(&health_url)
-            .headers(h)
-            .send()
-            .map(|r| r.status().is_success())
-            .unwrap_or(false)
+            .inspect_err(|e| tracing::warn!("OpenViking client: {e}"))
         {
-            *self.state.lock().unwrap() = Some(st);
-            tracing::info!("OpenViking memory plugin initialized ({api_key_type} credential mode)");
-        } else {
-            tracing::warn!(
-                "OpenViking health check failed for {}; OpenViking memory disabled for this session",
-                st.endpoint
-            );
-            *self.state.lock().unwrap() = None;
+            let st = VikingState {
+                client,
+                endpoint: config.endpoint,
+                api_key: config.api_key,
+                account: config.account,
+                user: config.user,
+                agent: config.agent,
+                session_id: session_id.to_string(),
+                turn_count: 0,
+            };
+            let health_url = format!("{}/health", st.endpoint);
+            let h = viking_headers(&st);
+            if st
+                .client
+                .get(&health_url)
+                .headers(h)
+                .send()
+                .map(|r| r.status().is_success())
+                .unwrap_or(false)
+            {
+                *self.state.lock().unwrap() = Some(st);
+                tracing::info!(
+                    "OpenViking memory plugin initialized ({api_key_type} credential mode)"
+                );
+            } else {
+                tracing::warn!(
+                    "OpenViking health check failed for {}; OpenViking memory disabled for this session",
+                    st.endpoint
+                );
+                *self.state.lock().unwrap() = None;
+            }
         }
     }
 

@@ -861,6 +861,7 @@ mod tests {
         let _ = SupermemoryConfig::load(dir.path().to_str().unwrap());
         plugin.initialize("s", dir.path().to_str().unwrap());
         {
+            let _guard = config_io::TEST_ENV_LOCK.lock().expect("env lock");
             let _g1 = EnvGuard::set("HERMES_SM_UNIT_PREV", "a");
             let _g2 = EnvGuard::set("HERMES_SM_UNIT_PREV", "b");
         }

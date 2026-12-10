@@ -6,6 +6,60 @@ use serde_json::{Map, Value};
 #[cfg(test)]
 pub(crate) static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+#[cfg(test)]
+pub(crate) fn run_command_bounded(
+    command: &mut std::process::Command,
+    timeout: std::time::Duration,
+) -> Result<std::process::Output, String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn bounded test child");
+    let mut stdout_pipe = child.stdout.take().expect("piped stdout");
+    let mut stderr_pipe = child.stderr.take().expect("piped stderr");
+    let stdout_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stdout_pipe.read_to_end(&mut buf);
+        buf
+    });
+    let stderr_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stderr_pipe.read_to_end(&mut buf);
+        buf
+    });
+
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("poll bounded test child") {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let status = child.wait().expect("reap timed-out test child");
+            let stdout =
+                String::from_utf8_lossy(&stdout_thread.join().unwrap_or_default()).into_owned();
+            let stderr =
+                String::from_utf8_lossy(&stderr_thread.join().unwrap_or_default()).into_owned();
+            return Err(format!(
+                "bounded test child timed out after {timeout:?} ({status}):\n{stdout}\n{stderr}"
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+
+    Ok(std::process::Output {
+        status,
+        stdout: stdout_thread.join().unwrap_or_default(),
+        stderr: stderr_thread.join().unwrap_or_default(),
+    })
+}
+
 const DEFAULT_HOME_DIR: &str = ".reformed-agent";
 /// Same rule as `hermes_config::hermes_home`: upstream's `~/.hermes` is never
 /// chosen implicitly.
@@ -221,5 +275,24 @@ mod tests {
         let _home = EnvGuard::set("HERMES_HOME", format!("  {}  ", padded.display()));
         assert_eq!(hermes_config::hermes_home(), padded);
         assert_eq!(PathBuf::from(crate::default_memory_home()), padded);
+    }
+
+    #[test]
+    fn bounded_command_timeout_kills_and_reaps_child() {
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = std::process::Command::new("cmd");
+            c.args(["/C", "ping", "-n", "30", "127.0.0.1"]);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut c = std::process::Command::new("sh");
+            c.args(["-c", "sleep 30"]);
+            c
+        };
+        let err = run_command_bounded(&mut cmd, std::time::Duration::from_millis(50))
+            .expect_err("hung child should time out");
+        assert!(err.contains("timed out"), "{err}");
     }
 }

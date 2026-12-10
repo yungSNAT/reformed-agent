@@ -880,6 +880,7 @@ mod tests {
         let cfg = Mem0Config::load(dir.path().to_str().unwrap());
         assert!(!cfg.base_url.is_empty());
         {
+            let _guard = config_io::TEST_ENV_LOCK.lock().expect("env lock");
             let _g1 = EnvGuard::set("HERMES_MEM0_UNIT_PREV", "a");
             let _g2 = EnvGuard::set("HERMES_MEM0_UNIT_PREV", "b");
         }
