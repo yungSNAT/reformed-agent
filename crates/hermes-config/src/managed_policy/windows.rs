@@ -9,8 +9,16 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::ptr::null_mut;
 
-use windows_sys::core::PWSTR;
-use windows_sys::Win32::Foundation::HANDLE;
+use windows_sys::core::{GUID, PWSTR};
+use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
+use windows_sys::Wdk::Storage::FileSystem::{
+    NtCreateFile, FILE_DIRECTORY_FILE, FILE_OPEN, FILE_OPEN_REPARSE_POINT,
+    FILE_SYNCHRONOUS_IO_NONALERT,
+};
+use windows_sys::Win32::Foundation::{
+    HANDLE, OBJ_CASE_INSENSITIVE, STATUS_NOT_A_DIRECTORY, STATUS_OBJECT_NAME_NOT_FOUND,
+    STATUS_OBJECT_PATH_NOT_FOUND, UNICODE_STRING,
+};
 use windows_sys::Win32::Storage::FileSystem::{
     FileIdInfo, GetDriveTypeW, GetFileInformationByHandleEx, GetFinalPathNameByHandleW,
     GetVolumeInformationByHandleW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
@@ -20,6 +28,7 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
+use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 use windows_sys::Win32::UI::Shell::{FOLDERID_ProgramData, SHGetKnownFolderPath};
 
 use super::schema::ManagedPolicyError;
@@ -27,87 +36,49 @@ use super::windows_acl::{
     verify_owner_and_dacl, DIR_WRITE_MASK, FILE_WRITE_MASK, PROGRAM_DATA_MASK, ROOT_SHARED_MASK,
 };
 
-const OBJ_CASE_INSENSITIVE: u32 = 0x0000_0040;
-const FILE_OPEN: u32 = 0x0000_0001;
-const FILE_DIRECTORY_FILE: u32 = 0x0000_0001;
-const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x0000_0020;
-const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-
-const STATUS_OBJECT_NAME_NOT_FOUND: i32 = 0xC000_0034_u32 as i32;
-const STATUS_OBJECT_PATH_NOT_FOUND: i32 = 0xC000_003A_u32 as i32;
-const STATUS_NOT_A_DIRECTORY: i32 = 0xC000_0103_u32 as i32;
-
-#[repr(C)]
-struct UnicodeString {
-    length: u16,
-    maximum_length: u16,
-    buffer: *mut u16,
-}
-
-#[repr(C)]
-struct ObjectAttributes {
-    length: u32,
-    root_directory: HANDLE,
-    object_name: *mut UnicodeString,
-    attributes: u32,
-    security_descriptor: *mut core::ffi::c_void,
-    security_quality_of_service: *mut core::ffi::c_void,
-}
-
-#[repr(C)]
-struct IoStatusBlock {
-    status_or_ptr: usize,
-    information: usize,
-}
-
-#[link(name = "ntdll")]
-unsafe extern "system" {
-    fn NtCreateFile(
-        file_handle: *mut HANDLE,
-        desired_access: u32,
-        object_attributes: *mut ObjectAttributes,
-        io_status_block: *mut IoStatusBlock,
-        allocation_size: *mut i64,
-        file_attributes: u32,
-        share_access: u32,
-        create_disposition: u32,
-        create_options: u32,
-        ea_buffer: *mut core::ffi::c_void,
-        ea_length: u32,
-    ) -> i32;
-}
-
 /// Resolves the authoritative machine `ProgramData` directory via the Windows
 /// Known Folder API (`SHGetKnownFolderPath`), ignoring process environment variables.
 pub(super) fn resolve_program_data_dir() -> Result<PathBuf, ManagedPolicyError> {
+    known_folder(&FOLDERID_ProgramData)
+}
+
+pub(super) fn known_folder(id: &GUID) -> Result<PathBuf, ManagedPolicyError> {
     let mut wide: PWSTR = null_mut();
-    // SAFETY: `FOLDERID_ProgramData` is a valid KNOWNFOLDERID; `wide` is freed via `CoTaskMemFree`.
+    // SAFETY: Both pointers are valid for the call. We free the returned allocation below.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let hr = unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramData, 0, null_mut(), &mut wide) };
-    if hr < 0 || wide.is_null() {
-        return Err(ManagedPolicyError::UntrustedLocation(format!(
-            "SHGetKnownFolderPath(FOLDERID_ProgramData) failed (HRESULT=0x{:08x})",
-            hr as u32
-        )));
-    }
-    let path = {
+    let hr = unsafe { SHGetKnownFolderPath(id, 0, null_mut(), &mut wide) };
+    let path = if hr >= 0 && !wide.is_null() {
         let mut len = 0usize;
-        // SAFETY: `SHGetKnownFolderPath` returns a NUL-terminated UTF-16 string.
+        // SAFETY: A successful call returns a NUL-terminated UTF-16 string.
         // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
         unsafe {
             while *wide.add(len) != 0 {
                 len += 1;
             }
-            let os = OsString::from_wide(std::slice::from_raw_parts(wide, len));
-            CoTaskMemFree(wide.cast());
-            PathBuf::from(os)
+            Some(PathBuf::from(OsString::from_wide(
+                std::slice::from_raw_parts(wide, len),
+            )))
         }
+    } else {
+        None
     };
-    require_trusted(
-        !path.as_os_str().is_empty() && path.is_absolute(),
-        "resolved ProgramData known folder is not an absolute path",
-    )?;
-    Ok(path)
+    // SAFETY: The caller owns the returned allocation even on failure. Null is a no-op.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    unsafe { CoTaskMemFree(wide.cast()) };
+    checked_known_folder(hr, path)
+}
+
+fn checked_known_folder(hr: i32, path: Option<PathBuf>) -> Result<PathBuf, ManagedPolicyError> {
+    match path {
+        Some(path) if hr >= 0 && path.is_absolute() => Ok(path),
+        Some(_) if hr >= 0 => Err(ManagedPolicyError::UntrustedLocation(
+            "resolved known folder is not an absolute path".into(),
+        )),
+        _ => Err(ManagedPolicyError::UntrustedLocation(format!(
+            "SHGetKnownFolderPath failed (HRESULT=0x{:08x})",
+            hr as u32
+        ))),
+    }
 }
 
 pub(super) fn require_trusted(cond: bool, msg: &str) -> Result<(), ManagedPolicyError> {
@@ -204,8 +175,6 @@ fn split_windows_segments(
 ) -> Result<(PathBuf, Vec<OsString>, OsString), ManagedPolicyError> {
     require_trusted(path.is_absolute(), "managed policy path must be absolute")?;
     let mut root = PathBuf::new();
-    let mut saw_disk_prefix = false;
-    let mut saw_root = false;
     let mut normals: Vec<OsString> = Vec::new();
     for comp in path.components() {
         match comp {
@@ -215,11 +184,9 @@ fn split_windows_segments(
                         "managed policy path must reside on a local disk volume".into(),
                     ));
                 }
-                saw_disk_prefix = true;
                 root.push(p.as_os_str());
             }
             Component::RootDir => {
-                saw_root = true;
                 root.push(comp.as_os_str());
             }
             Component::Normal(seg) => normals.push(seg.to_os_string()),
@@ -230,10 +197,6 @@ fn split_windows_segments(
             }
         }
     }
-    require_trusted(
-        saw_disk_prefix && saw_root,
-        "managed policy path must start at a local disk volume root",
-    )?;
     let Some((leaf, parents)) = normals.split_last() else {
         return Err(ManagedPolicyError::UntrustedLocation(
             "managed policy path has no filename".into(),
@@ -256,23 +219,19 @@ pub(super) fn nt_open_relative(
     let byte_len = u16::try_from(wide.len().saturating_mul(2)).map_err(|_| {
         ManagedPolicyError::Unreadable("path segment exceeds UNICODE_STRING".into())
     })?;
-    let mut uname = UnicodeString {
-        length: byte_len,
-        maximum_length: byte_len,
-        buffer: wide.as_mut_ptr(),
+    let uname = UNICODE_STRING {
+        Length: byte_len,
+        MaximumLength: byte_len,
+        Buffer: wide.as_mut_ptr(),
     };
-    let mut oa = ObjectAttributes {
-        length: size_of::<ObjectAttributes>() as u32,
-        root_directory: parent.as_raw_handle() as HANDLE,
-        object_name: &mut uname,
-        attributes: OBJ_CASE_INSENSITIVE,
-        security_descriptor: null_mut(),
-        security_quality_of_service: null_mut(),
+    let oa = OBJECT_ATTRIBUTES {
+        Length: size_of::<OBJECT_ATTRIBUTES>() as u32,
+        RootDirectory: parent.as_raw_handle(),
+        ObjectName: &uname,
+        Attributes: OBJ_CASE_INSENSITIVE,
+        ..Default::default()
     };
-    let mut iosb = IoStatusBlock {
-        status_or_ptr: 0,
-        information: 0,
-    };
+    let mut iosb = IO_STATUS_BLOCK::default();
     let desired_access = if is_dir {
         FILE_READ_ATTRIBUTES | FILE_TRAVERSE | READ_CONTROL | SYNCHRONIZE
     } else {
@@ -291,7 +250,7 @@ pub(super) fn nt_open_relative(
         NtCreateFile(
             &mut out_handle,
             desired_access,
-            &mut oa,
+            &oa,
             &mut iosb,
             null_mut(),
             0,
@@ -343,7 +302,7 @@ fn handle_file_identity(file: &File) -> Option<(u64, [u8; 16])> {
     Some((info.VolumeSerialNumber, info.FileId.Identifier))
 }
 
-fn open_dir_for_identity(path: &Path) -> Option<(u64, [u8; 16])> {
+pub(super) fn open_dir_for_identity(path: &Path) -> Option<(u64, [u8; 16])> {
     let f = OpenOptions::new()
         .read(true)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
@@ -394,26 +353,18 @@ pub(super) fn verify_local_volume_root_handle(dir: &File) -> Result<(), ManagedP
     // SAFETY: `handle` is open; zero-length call queries required UTF-16 buffer length.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let needed = unsafe { GetFinalPathNameByHandleW(handle, null_mut(), 0, flags) };
-    if needed == 0 {
-        return Err(ManagedPolicyError::UntrustedLocation(
-            "root handle is not a local volume root".into(),
-        ));
-    }
+    require_trusted(needed != 0, "root handle is not a local volume root")?;
     let mut wide = vec![0u16; needed as usize];
     // SAFETY: `wide` has `needed` UTF-16 elements.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let written = unsafe { GetFinalPathNameByHandleW(handle, wide.as_mut_ptr(), needed, flags) };
-    if written == 0 || written >= needed {
-        return Err(ManagedPolicyError::UntrustedLocation(
-            "unable to resolve local volume GUID root".into(),
-        ));
-    }
-    let guid_str = String::from_utf16_lossy(&wide[..written as usize]);
+    let written = checked_volume_length(written, wide.len())?;
+    let guid_str = String::from_utf16_lossy(&wide[..written]);
     require_trusted(
         is_volume_guid_root(&guid_str),
         "root handle is not an actual volume root (SUBST or subpath rejected)",
     )?;
-    wide[written as usize] = 0;
+    wide[written] = 0;
     // SAFETY: `wide` is NUL-terminated UTF-16 volume GUID root path.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let drive_type = unsafe { GetDriveTypeW(wide.as_ptr()) };
@@ -434,4 +385,50 @@ pub(super) fn verify_dir_handle_security(
     let handle = dir.as_raw_handle() as HANDLE;
     verify_volume_acls(handle)?;
     verify_owner_and_dacl(handle, write_mask)
+}
+
+fn checked_volume_length(written: u32, capacity: usize) -> Result<usize, ManagedPolicyError> {
+    let written = written as usize;
+    if written == 0 || written >= capacity {
+        return Err(ManagedPolicyError::UntrustedLocation(
+            "unable to resolve local volume GUID root".into(),
+        ));
+    }
+    Ok(written)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn known_folder_failures_and_short_volume_buffers_are_untrusted() {
+        assert!(matches!(
+            known_folder(&GUID::from_u128(0)),
+            Err(ManagedPolicyError::UntrustedLocation(_))
+        ));
+        for (hr, path) in [
+            (-1, Some(PathBuf::from(r"C:\stale"))),
+            (0, None),
+            (0, Some(PathBuf::from("relative"))),
+        ] {
+            assert!(matches!(
+                checked_known_folder(hr, path),
+                Err(ManagedPolicyError::UntrustedLocation(_))
+            ));
+        }
+        for written in [0, 8, 9] {
+            assert!(matches!(
+                checked_volume_length(written, 8),
+                Err(ManagedPolicyError::UntrustedLocation(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn a_pipe_has_no_volume_file_identity() {
+        let (reader, _writer) = std::io::pipe().unwrap();
+        let file = File::from(OwnedHandle::from(reader));
+        assert!(handle_file_identity(&file).is_none());
+    }
 }

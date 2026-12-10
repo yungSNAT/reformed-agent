@@ -83,6 +83,12 @@ fn rejects_non_object_json_duplicate_keys_unknown_fields_and_bad_values() {
         parse_managed_policy_json(dup_nested),
         Err(ManagedPolicyError::InvalidJson(_))
     ));
+    // Reject duplicates even inside an array, before reporting the wrong element type.
+    let nested = r#"{"schema_version":1,"organization":"A","limits":{"allowed_providers":[{"x":{},"x":1}]}}"#;
+    assert!(matches!(
+        parse_managed_policy_json(nested),
+        Err(ManagedPolicyError::InvalidJson(message)) if message.contains("duplicate JSON key 'x'")
+    ));
 
     // Unknown top-level and nested fields must fail closed.
     let unk_top = r#"{"schema_version":1,"organization":"A","extra":true}"#;

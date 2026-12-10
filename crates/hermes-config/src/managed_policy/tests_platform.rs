@@ -4,6 +4,31 @@ use super::*;
 
 #[cfg(windows)]
 #[test]
+fn known_folder_ignores_the_program_data_environment() {
+    const EXPECTED: &str = "HERMES_TEST_EXPECTED_POLICY_PATH";
+    if let Some(expected) = std::env::var_os(EXPECTED) {
+        let path = default_managed_policy_path().expect("known folder path");
+        assert_eq!(path, Path::new(&expected));
+        assert!(!path.starts_with(std::env::var_os("ProgramData").unwrap()));
+        return;
+    }
+    // Change only the child environment. Other tests can read it concurrently.
+    let tmp = tempfile::tempdir().unwrap();
+    let test = "known_folder_ignores_the_program_data_environment";
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg(test)
+        .env(EXPECTED, default_managed_policy_path().unwrap())
+        .env("ProgramData", tmp.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+        "{output:?}"
+    );
+}
+
+#[cfg(windows)]
+#[test]
 fn windows_discovery_ancestry_and_acl_hardening() {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::{
@@ -13,63 +38,44 @@ fn windows_discovery_ancestry_and_acl_hardening() {
         ACCESS_ALLOWED_ACE_TYPE, ACCESS_ALLOWED_CALLBACK_ACE_TYPE, ACCESS_DENIED_ACE_TYPE,
     };
 
-    // Environment changes to ProgramData must NOT redirect Known Folder discovery.
-    let _guard = crate::managed_gateway::test_lock::lock();
-    let baseline = default_managed_policy_path().expect("baseline path");
-    let orig = std::env::var_os("ProgramData");
     let tmp = tempfile::tempdir().expect("tempdir");
-    // SAFETY: serialized via `managed_gateway::test_lock::lock()` and restored immediately below.
-    unsafe { std::env::set_var("ProgramData", tmp.path()) };
-    let after_env = default_managed_policy_path().expect("known folder path");
-    match orig {
-        Some(v) => unsafe { std::env::set_var("ProgramData", v) },
-        None => unsafe { std::env::remove_var("ProgramData") },
-    }
-    assert_eq!(baseline, after_env);
-    assert!(!after_env.starts_with(tmp.path()));
 
     // Trusted absence under a trusted Windows system directory returns Ok(None).
-    let trusted_absent = Path::new(r"C:\Windows\System32\drivers\etc\reformed-agent-absent.json");
+    let system = super::windows::known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_System)
+        .expect("resolve system directory");
+    let etc = system.join(r"drivers\etc");
+    let trusted_absent = etc.join("reformed-agent-absent.json");
     assert_eq!(
-        SystemPolicyFs.verify_and_read(trusted_absent, MAX_POLICY_BYTES),
+        SystemPolicyFs.verify_and_read(&trusted_absent, MAX_POLICY_BYTES),
         Ok(None)
     );
-    let trusted_absent_dir =
-        Path::new(r"C:\Windows\System32\drivers\etc\reformed-agent-absent-dir\policy.json");
+    let trusted_absent_dir = etc.join(r"reformed-agent-absent-dir\policy.json");
     assert_eq!(
-        SystemPolicyFs.verify_and_read(trusted_absent_dir, MAX_POLICY_BYTES),
+        SystemPolicyFs.verify_and_read(&trusted_absent_dir, MAX_POLICY_BYTES),
         Ok(None)
     );
     assert!(matches!(
-        SystemPolicyFs.verify_and_read(
-            Path::new(r"C:\Windows\..\Windows\policy.json"),
-            MAX_POLICY_BYTES
-        ),
+        SystemPolicyFs.verify_and_read(&etc.join(r"..\etc\policy.json"), MAX_POLICY_BYTES),
         Err(ManagedPolicyError::UntrustedLocation(_))
     ));
     assert!(matches!(
-        SystemPolicyFs.verify_and_read(Path::new(r"C:\"), MAX_POLICY_BYTES),
+        SystemPolicyFs.verify_and_read(system.ancestors().last().unwrap(), MAX_POLICY_BYTES),
         Err(ManagedPolicyError::UntrustedLocation(_))
     ));
     assert!(matches!(
-        SystemPolicyFs.verify_and_read(
-            Path::new(r"C:\Windows\System32\drivers\etc\services\policy.json"),
-            MAX_POLICY_BYTES
-        ),
+        SystemPolicyFs.verify_and_read(&etc.join(r"services\policy.json"), MAX_POLICY_BYTES),
         Err(ManagedPolicyError::UnsafeFileType(_))
     ));
 
-    let services = Path::new(r"C:\Windows\System32\drivers\etc\services");
-    if services.exists() {
-        assert!(SystemPolicyFs
-            .verify_and_read(services, MAX_POLICY_BYTES)
-            .expect("read trusted Windows services")
-            .is_some());
-        assert!(matches!(
-            SystemPolicyFs.verify_and_read(services, 1),
-            Err(ManagedPolicyError::TooLarge { .. })
-        ));
-    }
+    let services = etc.join("services");
+    assert!(SystemPolicyFs
+        .verify_and_read(&services, MAX_POLICY_BYTES)
+        .expect("read trusted Windows services")
+        .is_some());
+    assert!(matches!(
+        SystemPolicyFs.verify_and_read(&services, 1),
+        Err(ManagedPolicyError::TooLarge { .. })
+    ));
 
     // Real NTFS directory junction must be opened with FILE_OPEN_REPARSE_POINT and rejected.
     let junc_target = tmp.path().join("target_dir");
@@ -82,11 +88,30 @@ fn windows_discovery_ancestry_and_acl_hardening() {
         .output()
         .expect("run mklink /J");
     assert!(mk.status.success(), "mklink /J failed: {:?}", mk);
+    assert!(super::windows::open_dir_for_identity(&junc_target).is_some());
+    assert!(super::windows::open_dir_for_identity(&junc_link).is_none());
     let tmp_handle = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS)
         .open(tmp.path())
         .expect("open tmp dir");
+    for name in [String::new(), "bad\0name".into(), "a".repeat(32_768)] {
+        assert!(matches!(
+            super::windows::nt_open_relative(&tmp_handle, std::ffi::OsStr::new(&name), false),
+            Err(ManagedPolicyError::Unreadable(_))
+        ));
+    }
+    // A sharing violation must never look like a missing policy.
+    let _locked = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .open(tmp.path().join("locked"))
+        .unwrap();
+    assert!(matches!(
+        super::windows::nt_open_relative(&tmp_handle, std::ffi::OsStr::new("locked"), false),
+        Err(ManagedPolicyError::Unreadable(_))
+    ));
     let junc_handle =
         super::windows::nt_open_relative(&tmp_handle, std::ffi::OsStr::new("junc_dir"), true)
             .expect("nt_open_relative junction")
@@ -219,6 +244,20 @@ fn windows_discovery_ancestry_and_acl_hardening() {
     };
 
     // Valid 20-byte ACCESS_DENIED_ACE is accepted; header-only 4-byte deny ACE is rejected.
+    for (kind, sid) in [
+        (ACCESS_ALLOWED_ACE_TYPE, &[][..]),
+        (ACCESS_ALLOWED_ACE_TYPE, &sid_everyone[..4]),
+        (ACCESS_DENIED_ACE_TYPE, &sid_everyone[..4]),
+    ] {
+        let mut short = build_ace(kind as u8, 0, FILE_DELETE_CHILD, sid);
+        assert!(matches!(
+            super::windows_acl::check_ace_ptr(
+                short.as_mut_ptr().cast(),
+                super::windows_acl::FILE_WRITE_MASK
+            ),
+            Err(ManagedPolicyError::UntrustedLocation(_))
+        ));
+    }
     let mut valid_deny = build_ace(
         ACCESS_DENIED_ACE_TYPE as u8,
         0,

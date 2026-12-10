@@ -3,9 +3,9 @@
 use std::ffi::{CString, OsStr};
 use std::fs::File;
 use std::io::Read;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path};
 
 use super::schema::ManagedPolicyError;
@@ -110,26 +110,19 @@ fn cstring_segment(seg: &OsStr) -> Result<CString, ManagedPolicyError> {
         .map_err(|_| ManagedPolicyError::Unreadable("path segment contains NUL byte".into()))
 }
 
-fn open_root_dir() -> Result<OwnedFd, ManagedPolicyError> {
-    let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
-    // SAFETY: literal NUL-terminated path passed to POSIX `open`.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let fd = unsafe { libc::open(c"/".as_ptr(), flags) };
-    if fd < 0 {
-        return Err(ManagedPolicyError::Unreadable(
-            std::io::Error::last_os_error().to_string(),
-        ));
-    }
-    // SAFETY: `fd >= 0` is a freshly opened owned file descriptor.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+fn open_root_dir() -> Result<File, ManagedPolicyError> {
+    File::options()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC)
+        .open("/")
+        .map_err(|err| ManagedPolicyError::Unreadable(err.to_string()))
 }
 
 fn open_child_dir(
-    parent: &OwnedFd,
+    parent: &File,
     seg: &OsStr,
     label: &str,
-) -> Result<Option<OwnedFd>, ManagedPolicyError> {
+) -> Result<Option<File>, ManagedPolicyError> {
     let c_seg = cstring_segment(seg)?;
     let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
     // SAFETY: `parent` is a valid open directory fd and `c_seg` is a NUL-terminated path segment.
@@ -147,10 +140,10 @@ fn open_child_dir(
     }
     // SAFETY: `fd >= 0` is a freshly opened owned file descriptor.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    Ok(Some(unsafe { OwnedFd::from_raw_fd(fd) }))
+    Ok(Some(unsafe { File::from_raw_fd(fd) }))
 }
 
-fn open_leaf_file(parent: &OwnedFd, leaf: &OsStr) -> Result<Option<File>, ManagedPolicyError> {
+fn open_leaf_file(parent: &File, leaf: &OsStr) -> Result<Option<File>, ManagedPolicyError> {
     let c_leaf = cstring_segment(leaf)?;
     let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
     // SAFETY: `parent` is a valid open directory fd and `c_leaf` is a NUL-terminated filename.
@@ -171,26 +164,16 @@ fn open_leaf_file(parent: &OwnedFd, leaf: &OsStr) -> Result<Option<File>, Manage
     Ok(Some(unsafe { File::from_raw_fd(fd) }))
 }
 
-fn verify_dir_fd(fd: &OwnedFd, label: &str) -> Result<(), ManagedPolicyError> {
-    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
-    // SAFETY: `fd` is an open descriptor and `stat` is valid writable storage.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let rc = unsafe { libc::fstat(fd.as_raw_fd(), stat.as_mut_ptr()) };
-    if rc != 0 {
-        return Err(ManagedPolicyError::Unreadable(
-            std::io::Error::last_os_error().to_string(),
-        ));
-    }
-    // SAFETY: `fstat` succeeded and initialized `stat`.
-    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
-    let st = unsafe { stat.assume_init() };
-    if (st.st_mode & libc::S_IFMT) != libc::S_IFDIR {
+fn verify_dir_fd(fd: &File, label: &str) -> Result<(), ManagedPolicyError> {
+    let meta = fd
+        .metadata()
+        .map_err(|err| ManagedPolicyError::Unreadable(err.to_string()))?;
+    if !meta.is_dir() {
         return Err(ManagedPolicyError::UnsafeFileType(format!(
             "ancestor {label} is not a trusted directory"
         )));
     }
-    #[allow(clippy::unnecessary_cast)]
-    check_unix_owner_and_mode(st.st_uid, st.st_mode as u32, label)?;
+    check_unix_owner_and_mode(meta.uid(), meta.mode(), label)?;
     check_platform_acl_fd(fd.as_raw_fd(), label)
 }
 
@@ -311,4 +294,28 @@ fn verify_opened_handle_and_read(
         });
     }
     Ok(buf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reject_a_regular_file_as_an_ancestor_and_report_oversized_names() {
+        let file = tempfile::tempfile().unwrap();
+        assert!(matches!(
+            verify_dir_fd(&file, "file"),
+            Err(ManagedPolicyError::UnsafeFileType(_))
+        ));
+        let dir = open_root_dir().unwrap();
+        let name = "a".repeat(4096);
+        assert!(matches!(
+            open_child_dir(&dir, OsStr::new(&name), &name),
+            Err(ManagedPolicyError::Unreadable(_))
+        ));
+        assert!(matches!(
+            open_leaf_file(&dir, OsStr::new(&name)),
+            Err(ManagedPolicyError::Unreadable(_))
+        ));
+    }
 }

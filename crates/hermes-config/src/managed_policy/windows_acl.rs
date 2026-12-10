@@ -213,22 +213,36 @@ fn validate_ace_sid_bounds(
     // SAFETY: `ace_size >= sid_offset + expected_len` ensures the full SID lies inside the ACE.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let valid = unsafe { IsValidSid(sid_ptr) } != 0;
-    if !valid {
-        return Err(ManagedPolicyError::UntrustedLocation(
-            "DACL ACE contains invalid SID".into(),
-        ));
-    }
+    require_trusted(valid, "DACL ACE contains invalid SID")?;
     // SAFETY: `IsValidSid(sid_ptr)` returned true.
     // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
     let actual_len = unsafe { GetLengthSid(sid_ptr) } as usize;
-    if actual_len != expected_len || ace_size < sid_offset + actual_len {
-        return Err(ManagedPolicyError::UntrustedLocation(
-            "DACL ACE SID length mismatch".into(),
-        ));
-    }
-    sid_to_string(sid_ptr).ok_or_else(|| {
+    // The expected length was bounded against the ACE before calling Windows.
+    // Convert only after checking that Windows agrees with the encoded length.
+    checked_trustee(actual_len, expected_len, || sid_to_string(sid_ptr))
+}
+
+fn checked_trustee(
+    actual: usize,
+    expected: usize,
+    resolve: impl FnOnce() -> Option<String>,
+) -> Result<String, ManagedPolicyError> {
+    require_trusted(actual == expected, "DACL ACE SID length mismatch")?;
+    resolve().ok_or_else(|| {
         ManagedPolicyError::UntrustedLocation("unresolvable trustee SID in DACL ACE".into())
     })
+}
+
+#[test]
+fn refuse_inconsistent_or_unresolvable_trustees() {
+    assert!(matches!(
+        checked_trustee(12, 8, || panic!("must not read beyond the checked SID")),
+        Err(ManagedPolicyError::UntrustedLocation(_))
+    ));
+    assert!(matches!(
+        checked_trustee(12, 12, || None),
+        Err(ManagedPolicyError::UntrustedLocation(_))
+    ));
 }
 
 pub(super) fn check_ace_ptr(
