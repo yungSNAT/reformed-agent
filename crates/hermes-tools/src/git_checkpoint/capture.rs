@@ -146,7 +146,10 @@ fn collect_tracked_dirty_paths(
             dirty.insert(path.clone());
             continue;
         }
-        if matches!(mode.as_str(), "160000" | "120000") {
+        if mode == "120000" {
+            return Err(CheckpointError::SymlinkOrSpecialFile(path.clone()));
+        }
+        if mode == "160000" {
             continue;
         }
         let safe_rel = validate_rel_path_excluding(&info.top, Path::new(path), &excluded)?;

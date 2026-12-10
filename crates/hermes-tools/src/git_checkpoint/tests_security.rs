@@ -283,3 +283,61 @@ fn ensure_parent_dirs_nofollow_handles_missing_and_existing_ancestors() {
     assert_eq!(first, second);
     assert!(first.is_dir());
 }
+
+#[test]
+fn tracked_symlink_in_index_is_explicitly_rejected() {
+    let repo = init_repo();
+    // Seed a tracked symlink entry (mode 120000) directly in the Git index + HEAD
+    // so both Windows and Unix test the fail-closed mode 120000 check deterministically.
+    let blob = {
+        let mut child = Command::new("git")
+            .current_dir(repo.path())
+            .args(["hash-object", "-w", "--stdin"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn hash-object");
+        use std::io::Write;
+        child
+            .stdin
+            .as_mut()
+            .expect("stdin")
+            .write_all(b"README.md")
+            .expect("write");
+        let out = child.wait_with_output().expect("out");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+    git_cmd(
+        repo.path(),
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            "120000",
+            &blob,
+            "link-file",
+        ],
+    );
+    git_cmd(repo.path(), &["commit", "-m", "track symlink"]);
+    let err = capture_checkpoint(
+        repo.path(),
+        "s-sym",
+        "t-1",
+        &[],
+        &CheckpointLimits::default(),
+    )
+    .expect_err("tracked symlink must fail closed");
+    assert!(matches!(err, CheckpointError::SymlinkOrSpecialFile(_)));
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_fifo_is_rejected_without_blocking() {
+    let repo = init_repo();
+    let fifo = repo.path().join("pipe.fifo");
+    let status = Command::new("mkfifo").arg(&fifo).status().expect("mkfifo");
+    assert!(status.success());
+    let err = super::fs_ops::open_regular_nofollow(&fifo, "pipe.fifo")
+        .expect_err("FIFO must fail closed without blocking");
+    assert!(matches!(err, CheckpointError::SymlinkOrSpecialFile(_)));
+}
