@@ -899,6 +899,83 @@ mod tests {
         assert_eq!(payload["retrieval_mode"], "fast");
         assert_eq!(payload["sources"], json!(["topic_rollups", "qdrant"]));
     }
+
+    #[test]
+    fn contextlattice_covers_empty_config_fields_http_edges_and_background_ops() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("contextlattice.json"),
+            r#"{"orchestrator_url":"","project":"","agent_id":"","default_file_name":"","pressure_fast_sources":[],"api_key":""}"#,
+        )
+        .unwrap();
+        let _ = ContextLatticeConfig::load(dir.path().to_str().unwrap());
+        std::fs::write(dir.path().join("contextlattice.json"), "not-json").unwrap();
+        let _ = ContextLatticeConfig::load(dir.path().to_str().unwrap());
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = std::thread::spawn(move || {
+            let responses = [
+                ("500 Error", "boom"),
+                ("200 OK", ""),
+                (
+                    "200 OK",
+                    r#"{"status":{"queue":{"pending_total":0,"cooldown_active":99}}}"#,
+                ),
+                ("200 OK", r#"{"results":[{"summary":"found fact"}]}"#),
+                ("200 OK", r#"{"ok":true}"#),
+                ("200 OK", r#"{"ok":true}"#),
+            ];
+            for (status, body) in responses {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf);
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+
+        let mut cfg = ContextLatticeConfig::load(dir.path().to_str().unwrap());
+        cfg.orchestrator_url = format!("http://{addr}");
+        cfg.pressure_aware = true;
+        cfg.pressure_pending_threshold = 50;
+        cfg.pressure_cooldown_threshold = 1;
+        assert!(
+            ContextLatticeMemoryPlugin::send_json(&cfg, Method::POST, "/a", &json!({})).is_err()
+        );
+        assert_eq!(
+            ContextLatticeMemoryPlugin::send_json(&cfg, Method::POST, "/b", &json!({})).unwrap(),
+            json!({})
+        );
+        let p = ContextLatticeMemoryPlugin::new();
+        *p.config.lock().unwrap() = Some(cfg.clone());
+        let snap =
+            ContextLatticeMemoryPlugin::queue_pressure_snapshot(&cfg, &p.pressure_cache).unwrap();
+        assert!(snap.pressure_active);
+
+        p.queue_prefetch("query", "sess");
+        for _ in 0..50 {
+            if !p.prefetch_result.lock().unwrap().is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(p.prefetch_result.lock().unwrap().contains("found fact"));
+
+        p.sync_turn("hello user message", "assistant reply", "sess");
+        let write_out = p.handle_tool_call(
+            "contextlattice_write",
+            &json!({"content": "saved", "file_name": "notes.md"}),
+        );
+        assert!(write_out.contains("true"), "{write_out}");
+        srv.join().unwrap();
+    }
 }
 
 #[cfg(test)]

@@ -397,17 +397,54 @@ fn commit_openviking_session(st: &VikingState) -> bool {
     }
 }
 
+fn log_sync_turn_trace(
+    session_id: &str,
+    cached_session: &str,
+    messages: &[Value],
+    turn_messages: &[Value],
+    batch_messages: &[Value],
+    user_content: &str,
+    assistant_content: &str,
+) {
+    tracing::info!(
+        "OpenViking sync_turn trace: session_arg={:?} cached_session={:?} messages_present={} message_count={} turn_message_count={} batch_message_count={} user_len={} assistant_len={} user_preview={:?} assistant_preview={:?}",
+        session_id,
+        cached_session,
+        !messages.is_empty(),
+        messages.len(),
+        turn_messages.len(),
+        batch_messages.len(),
+        user_content.len(),
+        assistant_content.len(),
+        preview_sync_value(user_content),
+        preview_sync_value(assistant_content),
+    );
+}
+
+fn run_deferred_commit_with_timeout(
+    st: &VikingState,
+    writers: &InflightWriters,
+    timeout: Duration,
+    context: &'static str,
+) {
+    if !drain_writers_for_session(writers, &st.session_id, timeout) {
+        tracing::warn!(
+            "OpenViking writer for {} still alive after drain during {context}; leaving session uncommitted",
+            st.session_id
+        );
+        return;
+    }
+    let _ = commit_openviking_session(st);
+}
+
 fn spawn_deferred_commit(st: VikingState, writers: InflightWriters, context: &'static str) {
     std::thread::spawn(move || {
-        if !drain_writers_for_session(&writers, &st.session_id, openviking_session_drain_timeout())
-        {
-            tracing::warn!(
-                "OpenViking writer for {} still alive after drain during {context}; leaving session uncommitted",
-                st.session_id
-            );
-            return;
-        }
-        let _ = commit_openviking_session(&st);
+        run_deferred_commit_with_timeout(
+            &st,
+            &writers,
+            openviking_session_drain_timeout(),
+            context,
+        );
     });
 }
 
@@ -466,13 +503,10 @@ impl MemoryProviderPlugin for OpenVikingMemoryPlugin {
         let config = OpenVikingConfig::load(hermes_home);
         let api_key_type = config.api_key_type.clone();
         *self.recall.lock().unwrap() = config.recall.clone();
-        let client = match Client::builder().timeout(Duration::from_secs(45)).build() {
-            Ok(c) => c,
-            Err(e) => {
-                tracing::warn!("OpenViking client: {}", e);
-                return;
-            }
-        };
+        let client = Client::builder()
+            .timeout(Duration::from_secs(45))
+            .build()
+            .expect("default HTTP client builds");
         let st = VikingState {
             client,
             endpoint: config.endpoint,
@@ -607,18 +641,14 @@ impl MemoryProviderPlugin for OpenVikingMemoryPlugin {
         let batch_messages = messages_to_openviking_batch(&turn_messages, Some(&stc.agent));
 
         if openviking_sync_trace_enabled() {
-            tracing::info!(
-                "OpenViking sync_turn trace: session_arg={:?} cached_session={:?} messages_present={} message_count={} turn_message_count={} batch_message_count={} user_len={} assistant_len={} user_preview={:?} assistant_preview={:?}",
+            log_sync_turn_trace(
                 session_id,
-                stc.session_id,
-                !messages.is_empty(),
-                messages.len(),
-                turn_messages.len(),
-                batch_messages.len(),
-                user_content.len(),
-                assistant_content.len(),
-                preview_sync_value(user_content),
-                preview_sync_value(assistant_content),
+                &stc.session_id,
+                messages,
+                &turn_messages,
+                &batch_messages,
+                user_content,
+                assistant_content,
             );
         }
 

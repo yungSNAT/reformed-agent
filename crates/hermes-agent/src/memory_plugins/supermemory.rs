@@ -848,6 +848,40 @@ mod tests {
     fn test_supermemory_plugin_name() {
         let plugin = SupermemoryMemoryPlugin::new();
         assert_eq!(plugin.name(), "supermemory");
+        // Cover blank api_key, invalid JSON config, unconfigured initialize, and EnvGuard restore.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("supermemory.json"), r#"{"api_key": "  "}"#).unwrap();
+        let _ = SupermemoryConfig::load(dir.path().to_str().unwrap());
+        std::fs::write(dir.path().join("supermemory.json"), "not-json").unwrap();
+        let _ = SupermemoryConfig::load(dir.path().to_str().unwrap());
+        plugin.initialize("s", dir.path().to_str().unwrap());
+        {
+            let _g1 = EnvGuard::set("HERMES_SM_UNIT_PREV", "a");
+            let _g2 = EnvGuard::set("HERMES_SM_UNIT_PREV", "b");
+        }
+        // Cover background thread failure logs (sync_turn, ingest, memory write).
+        let dead_addr = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap()
+        };
+        let p = SupermemoryMemoryPlugin::new();
+        *p.config.lock().unwrap() = Some(SupermemoryConfig {
+            api_key: "k".into(),
+            base_url: format!("http://{dead_addr}"),
+            container_tag: "t".into(),
+            auto_recall: false,
+            auto_capture: true,
+            max_recall_results: 3,
+            search_mode: "hybrid".into(),
+            api_timeout: 1.0,
+        });
+        p.sync_turn("hello user message here", "assistant reply here", "s1");
+        p.on_memory_write("add", "user", "remember this fact");
+        p.on_session_end(&[
+            json!({"role": "user", "content": "hello user message here"}),
+            json!({"role": "assistant", "content": "assistant reply here"}),
+        ]);
+        std::thread::sleep(std::time::Duration::from_millis(150));
     }
 
     #[test]

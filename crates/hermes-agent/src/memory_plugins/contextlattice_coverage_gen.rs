@@ -30,10 +30,10 @@ fn run_child(test: &str, case: &str, overrides: &[(&str, &str)]) {
 
     let output = command.output().unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success() && stdout.contains(CHILD_DONE),
-        "{test_name} ({case}) did not complete:\n{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr)
+        "{test_name} ({case}) did not complete:\n{stdout}\n{stderr}"
     );
 }
 
@@ -516,6 +516,7 @@ impl std::io::Write for LogWriter {
         self.0
             .send(String::from_utf8_lossy(bytes).into_owned())
             .map_err(|_| std::io::Error::from(std::io::ErrorKind::BrokenPipe))?;
+        let _ = self.flush();
         Ok(bytes.len())
     }
 
@@ -526,13 +527,12 @@ impl std::io::Write for LogWriter {
 
 fn expect_log(receiver: &std::sync::mpsc::Receiver<String>, text: &str) {
     let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
+    let mut matched = false;
+    while !matched {
         let line = receiver
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .unwrap_or_else(|error| panic!("waiting for {text:?}: {error}"));
-        if line.contains(text) {
-            return;
-        }
+        matched = line.contains(text);
     }
 }
 

@@ -201,6 +201,26 @@ impl HonchoConfig {
         config_io::default_hermes_home().join("honcho.json")
     }
 
+    fn apply_endpoint_overrides(
+        endpoints: &mut HashMap<String, String>,
+        lookup: impl Fn(&str) -> Option<String>,
+    ) {
+        for (key, env) in [
+            ("profile", "HONCHO_ENDPOINT_PROFILE"),
+            ("search", "HONCHO_ENDPOINT_SEARCH"),
+            ("context", "HONCHO_ENDPOINT_CONTEXT"),
+            ("conclude", "HONCHO_ENDPOINT_CONCLUDE"),
+            ("messages", "HONCHO_ENDPOINT_MESSAGES"),
+            ("flush", "HONCHO_ENDPOINT_FLUSH"),
+        ] {
+            if let Some(value) = lookup(env) {
+                if !value.trim().is_empty() {
+                    endpoints.insert(key.to_string(), value);
+                }
+            }
+        }
+    }
+
     fn from_env() -> Self {
         let api_key = std::env::var("HONCHO_API_KEY").unwrap_or_default();
         let base_url = std::env::var("HONCHO_BASE_URL").unwrap_or_default();
@@ -210,20 +230,7 @@ impl HonchoConfig {
             .unwrap_or(DEFAULT_TIMEOUT_SECS)
             .clamp(1.0, 60.0);
         let mut endpoints = HashMap::new();
-        for (key, env) in [
-            ("profile", "HONCHO_ENDPOINT_PROFILE"),
-            ("search", "HONCHO_ENDPOINT_SEARCH"),
-            ("context", "HONCHO_ENDPOINT_CONTEXT"),
-            ("conclude", "HONCHO_ENDPOINT_CONCLUDE"),
-            ("messages", "HONCHO_ENDPOINT_MESSAGES"),
-            ("flush", "HONCHO_ENDPOINT_FLUSH"),
-        ] {
-            if let Ok(value) = std::env::var(env) {
-                if !value.trim().is_empty() {
-                    endpoints.insert(key.to_string(), value);
-                }
-            }
-        }
+        Self::apply_endpoint_overrides(&mut endpoints, |key| std::env::var(key).ok());
         Self {
             enabled: !api_key.trim().is_empty() || !base_url.trim().is_empty(),
             api_key,
@@ -293,6 +300,13 @@ impl HonchoConfig {
             .unwrap_or_else(|| default.to_string())
     }
 
+    fn adopt_fresh_oauth(&mut self, current: HonchoOAuthCredential) -> Result<bool, String> {
+        self.api_key = current.access_token.clone();
+        seed_oauth_cache(&self.config_path, &self.host, &current);
+        self.oauth = Some(current);
+        Ok(false)
+    }
+
     fn refresh_oauth_if_needed(&mut self) -> Result<bool, String> {
         let Some(mut current) = self.oauth.clone() else {
             return Ok(false);
@@ -320,9 +334,7 @@ impl HonchoConfig {
         }
         seed_oauth_cache(&self.config_path, &self.host, &current);
         if !current.is_expired(now) {
-            self.api_key = current.access_token.clone();
-            self.oauth = Some(current);
-            return Ok(false);
+            return self.adopt_fresh_oauth(current);
         }
 
         let _process_guard = honcho_oauth_refresh_lock()
@@ -334,10 +346,7 @@ impl HonchoConfig {
             current = on_disk;
         }
         if !current.is_expired(now) {
-            self.api_key = current.access_token.clone();
-            self.oauth = Some(current);
-            seed_oauth_cache(&self.config_path, &self.host, self.oauth.as_ref().unwrap());
-            return Ok(false);
+            return self.adopt_fresh_oauth(current);
         }
 
         match exchange_oauth_refresh_token(&current, now) {
@@ -449,13 +458,17 @@ impl HonchoConfig {
 }
 
 fn active_host() -> String {
-    if let Ok(explicit) = std::env::var("HERMES_HONCHO_HOST") {
+    active_host_with(|key| std::env::var(key).ok())
+}
+
+fn active_host_with(lookup: impl Fn(&str) -> Option<String>) -> String {
+    if let Some(explicit) = lookup("HERMES_HONCHO_HOST") {
         let explicit = explicit.trim();
         if !explicit.is_empty() {
             return explicit.to_string();
         }
     }
-    let profile = std::env::var("HERMES_PROFILE").unwrap_or_default();
+    let profile = lookup("HERMES_PROFILE").unwrap_or_default();
     profile_host_key(Some(profile.trim()))
 }
 
@@ -751,15 +764,7 @@ impl Drop for ConfigRefreshLock {
 }
 
 #[cfg(unix)]
-fn lock_file_exclusive(file: &File) -> Result<(), String> {
-    use std::os::fd::AsRawFd;
-
-    unsafe extern "C" {
-        fn flock(fd: std::os::raw::c_int, operation: std::os::raw::c_int) -> std::os::raw::c_int;
-    }
-
-    const LOCK_EX: std::os::raw::c_int = 2;
-    let rc = unsafe { flock(file.as_raw_fd(), LOCK_EX) };
+fn flock_result(rc: std::os::raw::c_int) -> Result<(), String> {
     if rc == 0 {
         Ok(())
     } else {
@@ -768,20 +773,24 @@ fn lock_file_exclusive(file: &File) -> Result<(), String> {
 }
 
 #[cfg(unix)]
-fn unlock_file(file: &File) -> Result<(), String> {
+fn flock_file(file: &File, operation: std::os::raw::c_int) -> Result<(), String> {
     use std::os::fd::AsRawFd;
 
     unsafe extern "C" {
         fn flock(fd: std::os::raw::c_int, operation: std::os::raw::c_int) -> std::os::raw::c_int;
     }
 
-    const LOCK_UN: std::os::raw::c_int = 8;
-    let rc = unsafe { flock(file.as_raw_fd(), LOCK_UN) };
-    if rc == 0 {
-        Ok(())
-    } else {
-        Err(std::io::Error::last_os_error().to_string())
-    }
+    flock_result(unsafe { flock(file.as_raw_fd(), operation) })
+}
+
+#[cfg(unix)]
+fn lock_file_exclusive(file: &File) -> Result<(), String> {
+    flock_file(file, 2)
+}
+
+#[cfg(unix)]
+fn unlock_file(file: &File) -> Result<(), String> {
+    flock_file(file, 8)
 }
 
 #[cfg(not(unix))]

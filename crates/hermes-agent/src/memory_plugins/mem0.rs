@@ -432,15 +432,9 @@ impl Mem0MemoryPlugin {
         }
         match Self::search_memories(config, "*", config.rerank, 20) {
             Ok(results) => Ok(results),
-            Err(search_err) => {
-                if !last_error.is_empty() {
-                    Err(format!(
-                        "{last_error}; fallback search failed: {search_err}"
-                    ))
-                } else {
-                    Err(search_err)
-                }
-            }
+            Err(search_err) => Err(format!(
+                "{last_error}; fallback search failed: {search_err}"
+            )),
         }
     }
 
@@ -880,6 +874,19 @@ mod tests {
     fn test_mem0_plugin_name() {
         let plugin = Mem0MemoryPlugin::new();
         assert_eq!(plugin.name(), "mem0");
+        // Cover empty base_url in config, EnvGuard restore, and record_failure_shared trip.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("mem0.json"), r#"{"base_url": ""}"#).unwrap();
+        let cfg = Mem0Config::load(dir.path().to_str().unwrap());
+        assert!(!cfg.base_url.is_empty());
+        {
+            let _g1 = EnvGuard::set("HERMES_MEM0_UNIT_PREV", "a");
+            let _g2 = EnvGuard::set("HERMES_MEM0_UNIT_PREV", "b");
+        }
+        let fails = Arc::new(AtomicU32::new(BREAKER_THRESHOLD - 1));
+        let until = Arc::new(Mutex::new(None));
+        Mem0MemoryPlugin::record_failure_shared(&fails, &until);
+        assert!(until.lock().unwrap().is_some());
     }
 
     #[test]

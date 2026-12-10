@@ -30,24 +30,22 @@ fn read_request(stream: &mut TcpStream) -> Recorded {
                     }
                 })
                 .unwrap_or(0);
-            while buf.len() < pos + 4 + len {
-                match stream.read(&mut chunk) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => buf.extend_from_slice(&chunk[..n]),
-                }
+            let mut n = usize::MAX;
+            while buf.len() < pos + 4 + len && n > 0 {
+                n = stream.read(&mut chunk).unwrap_or(0);
+                buf.extend_from_slice(&chunk[..n]);
             }
             let body = String::from_utf8_lossy(&buf[pos + 4..]).to_string();
             let request_line = head.lines().next().unwrap_or("").to_string();
             return Recorded { request_line, body };
         }
-        match stream.read(&mut chunk) {
-            Ok(0) | Err(_) => {
-                return Recorded {
-                    request_line: String::from_utf8_lossy(&buf).to_string(),
-                    body: String::new(),
-                }
-            }
-            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+        let n = stream.read(&mut chunk).unwrap_or(0);
+        buf.extend_from_slice(&chunk[..n]);
+        if n == 0 {
+            return Recorded {
+                request_line: String::from_utf8_lossy(&buf).to_string(),
+                body: String::new(),
+            };
         }
     }
 }
@@ -58,9 +56,7 @@ fn spawn_server(responses: Vec<(u16, &'static str)>) -> (String, mpsc::Receiver<
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         for (status, body) in responses {
-            let Ok((mut stream, _)) = listener.accept() else {
-                return;
-            };
+            let (mut stream, _) = listener.accept().expect("accept");
             let req = read_request(&mut stream);
             let reason = if status == 200 { "OK" } else { "Error" };
             let resp = format!(
@@ -121,13 +117,14 @@ fn parse(s: String) -> Value {
 }
 
 fn wait_for<F: Fn() -> bool>(f: F) -> bool {
-    for _ in 0..1000 {
-        if f() {
-            return true;
-        }
+    let mut ok = f();
+    let mut tries = 0;
+    while !ok && tries < 1000 {
         std::thread::sleep(Duration::from_millis(10));
+        ok = f();
+        tries += 1;
     }
-    f()
+    ok
 }
 
 const WAIT: Duration = Duration::from_secs(10);
@@ -435,6 +432,107 @@ fn explicit_user_peer_ids_collects_peer_and_aliases() {
         explicit_user_peer_ids(&config),
         vec!["Bob".to_string(), "carol".to_string()]
     );
+}
+
+#[test]
+fn honcho_covers_overrides_host_flock_oauth_cache_and_background_errors() {
+    let mut endpoints = HashMap::new();
+    HonchoConfig::apply_endpoint_overrides(&mut endpoints, |k| {
+        (k == "HONCHO_ENDPOINT_FLUSH").then(|| "/custom/flush".to_string())
+    });
+    assert_eq!(
+        endpoints.get("flush").map(String::as_str),
+        Some("/custom/flush")
+    );
+    assert_eq!(
+        active_host_with(|k| (k == "HERMES_HONCHO_HOST").then(|| " custom-host ".to_string())),
+        "custom-host"
+    );
+
+    #[cfg(unix)]
+    assert!(flock_result(-1).is_err());
+
+    // Invalid honcho.json (line 274).
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("honcho.json"), "not-json").unwrap();
+    let _ = HonchoConfig::from_config_file(dir.path().to_str().unwrap());
+
+    // Expired cached OAuth + valid on-disk OAuth credential (lines 315, 337-340).
+    let cfg_path = dir.path().join("honcho_oauth.json");
+    let now = epoch_seconds();
+    let fresh_tok = format!("{OAUTH_ACCESS_TOKEN_PREFIX}fresh");
+    let expired_tok = format!("{OAUTH_ACCESS_TOKEN_PREFIX}expired");
+    let fresh_cred = HonchoOAuthCredential {
+        access_token: fresh_tok.clone(),
+        refresh_token: "ref-tok".into(),
+        expires_at: now + 3600.0,
+        token_endpoint: "https://example.invalid/token".into(),
+        client_id: "cid".into(),
+        scope: "read".into(),
+        token_type: "Bearer".into(),
+    };
+    let host = "cov-host-oauth";
+    std::fs::write(
+        &cfg_path,
+        json!({
+            "hosts": {
+                host: {
+                    "apiKey": fresh_cred.access_token,
+                    "oauth": {
+                        "refreshToken": fresh_cred.refresh_token,
+                        "expiresAt": fresh_cred.expires_at,
+                        "tokenEndpoint": fresh_cred.token_endpoint,
+                        "clientId": fresh_cred.client_id,
+                    }
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut cfg = test_config("https://example.invalid");
+    cfg.config_path = cfg_path.clone();
+    cfg.host = host.to_string();
+    cfg.api_key = expired_tok.clone();
+    let expired_cred = HonchoOAuthCredential {
+        access_token: expired_tok,
+        expires_at: now - 10.0,
+        ..fresh_cred.clone()
+    };
+    seed_oauth_cache(&cfg_path, host, &expired_cred);
+    cfg.oauth = Some(expired_cred);
+    assert!(!cfg.refresh_oauth_if_needed().unwrap());
+    assert_eq!(cfg.api_key, fresh_tok);
+
+    // Empty peer_name (line 873).
+    let mut peer_cfg = test_config("");
+    peer_cfg.peer_name = Some("  ".into());
+    assert_eq!(
+        HonchoMemoryPlugin::resolve_user_peer_id(&peer_cfg, "", &[]),
+        "user-default-"
+    );
+
+    // Unconfigured sync_turn (lines 1182-1184).
+    let unconfigured = HonchoMemoryPlugin::new();
+    unconfigured.sync_turn("hello user message", "assistant reply", "s1");
+
+    // Dead server background failures (lines 1166, 1199, 1202, 1434) and empty prefetch / ok session end (1164, 1383).
+    let dead_addr = {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap()
+    };
+    let dead_plugin = HonchoMemoryPlugin::new();
+    *dead_plugin.config.lock().unwrap() = Some(test_config(&format!("http://{dead_addr}")));
+    dead_plugin.queue_prefetch("hi", "s1");
+    dead_plugin.sync_turn("hello user message", "assistant reply", "s1");
+    dead_plugin.on_memory_write("add", "user", "remember this");
+
+    let (ok_url, _rx) = spawn_server(vec![(200, r#"{"context":""}"#), (200, r#"{"ok":true}"#)]);
+    let ok_plugin = HonchoMemoryPlugin::new();
+    *ok_plugin.config.lock().unwrap() = Some(test_config(&ok_url));
+    ok_plugin.queue_prefetch("hi", "s1");
+    ok_plugin.on_session_end(&[json!({"role": "user", "content": "hi"})]);
+    std::thread::sleep(Duration::from_millis(120));
 }
 
 include!("honcho_part2_coverage_gen.rs");

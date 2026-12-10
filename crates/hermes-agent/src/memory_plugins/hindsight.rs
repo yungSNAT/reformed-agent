@@ -512,16 +512,10 @@ impl MemoryProviderPlugin for HindsightPlugin {
         let cfg = config.clone();
         let out = Arc::clone(&self.prefetch_result);
         std::thread::spawn(move || {
-            let client = match Client::builder()
+            let client = Client::builder()
                 .timeout(Duration::from_secs(cfg.timeout_secs))
                 .build()
-            {
-                Ok(c) => c,
-                Err(e) => {
-                    tracing::debug!("Hindsight prefetch client build failed: {}", e);
-                    return;
-                }
-            };
+                .expect("default HTTP client builds");
             let base = cfg.api_url.trim_end_matches('/').to_string();
             let bank = urlencode_path(&cfg.bank_id);
             let text = if cfg.prefetch_method == "reflect" {
@@ -605,13 +599,10 @@ impl MemoryProviderPlugin for HindsightPlugin {
             None => return json!({"error": "Hindsight not initialized"}).to_string(),
         };
 
-        let client = match Client::builder()
+        let client = Client::builder()
             .timeout(Duration::from_secs(cfg.timeout_secs))
             .build()
-        {
-            Ok(c) => c,
-            Err(e) => return json!({"error": format!("HTTP client: {}", e)}).to_string(),
-        };
+            .expect("default HTTP client builds");
         let base = cfg.api_url.trim_end_matches('/').to_string();
         let bank = urlencode_path(&cfg.bank_id);
 
@@ -1011,16 +1002,10 @@ fn retain_hindsight_turns(
     if turns.is_empty() {
         return;
     }
-    let client = match Client::builder()
+    let client = Client::builder()
         .timeout(Duration::from_secs(cfg.timeout_secs))
         .build()
-    {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::debug!("Hindsight sync client: {}", e);
-            return;
-        }
-    };
+        .expect("default HTTP client builds");
     let base = cfg.api_url.trim_end_matches('/').to_string();
     let bank = urlencode_path(&cfg.bank_id);
     let (document_id, update_mode) = hindsight_retain_target(

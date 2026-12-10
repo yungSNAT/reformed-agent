@@ -1,13 +1,15 @@
+fn is_truthy_sync_flag(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    )
+}
+
 fn openviking_sync_trace_enabled() -> bool {
     std::env::var(SYNC_TRACE_ENV)
         .ok()
-        .map(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        })
-        .unwrap_or(false)
+        .as_deref()
+        .is_some_and(is_truthy_sync_flag)
 }
 
 fn preview_sync_value(value: impl AsRef<str>) -> String {
