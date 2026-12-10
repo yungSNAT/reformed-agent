@@ -523,9 +523,8 @@ mod tests {
         });
         let overrides = sessions.tool_overrides("s1");
         let _ = overrides
-            .values()
-            .next()
-            .unwrap()
+            .get("browser_navigate")
+            .expect("browser_navigate override")
             .execute(serde_json::json!({"url": "https://example.com"}))
             .await;
         let lease = BrowserLease(overrides);
