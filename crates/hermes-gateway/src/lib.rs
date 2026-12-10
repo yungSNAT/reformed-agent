@@ -160,10 +160,74 @@ pub use platforms::webhook::WebhookAdapter;
 #[cfg(test)]
 pub(crate) mod test_child {
     use std::io::Read;
+    #[cfg(unix)]
+    use std::os::unix::process::CommandExt;
     use std::process::{Command, Output, Stdio};
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::sync::{Arc, Mutex};
+    use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
 
     const CHILD_TIMEOUT: Duration = Duration::from_secs(15);
+    const PIPE_DRAIN_GRACE: Duration = Duration::from_millis(500);
+
+    struct PipeReader {
+        buf: Arc<Mutex<Vec<u8>>>,
+        done: mpsc::Receiver<()>,
+        thread: JoinHandle<()>,
+    }
+
+    impl PipeReader {
+        fn spawn<R: Read + Send + 'static>(mut reader: R) -> Self {
+            let buf = Arc::new(Mutex::new(Vec::new()));
+            let buf_clone = Arc::clone(&buf);
+            let (tx, done) = mpsc::channel();
+            let thread = std::thread::spawn(move || {
+                let mut chunk = [0u8; 4096];
+                loop {
+                    match reader.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => {
+                            let mut guard = buf_clone.lock().expect("pipe lock");
+                            guard.extend_from_slice(&chunk[..n]);
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(_) => break,
+                    }
+                }
+                let _ = tx.send(());
+            });
+            Self { buf, done, thread }
+        }
+
+        fn finish_bounded(self, grace: Duration) -> (Vec<u8>, bool) {
+            let closed = match self.done.recv_timeout(grace) {
+                Ok(()) | Err(RecvTimeoutError::Disconnected) => {
+                    let _ = self.thread.join();
+                    true
+                }
+                Err(RecvTimeoutError::Timeout) => false,
+            };
+            let bytes = self.buf.lock().expect("pipe lock").clone();
+            (bytes, closed)
+        }
+    }
+
+    #[cfg(unix)]
+    fn kill_process_tree(pid: u32) -> bool {
+        Command::new("kill")
+            .args(["-s", "KILL", "--", &format!("-{pid}")])
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    #[cfg(windows)]
+    fn kill_process_tree(pid: u32) -> bool {
+        Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .status()
+            .is_ok_and(|s| s.success())
+    }
 
     pub(crate) fn run_command_bounded(command: &mut Command, label: &str) -> Output {
         try_run_command_bounded(command, label, CHILD_TIMEOUT).unwrap_or_else(|e| panic!("{e}"))
@@ -174,28 +238,16 @@ pub(crate) mod test_child {
         label: &str,
         timeout: Duration,
     ) -> Result<Output, String> {
+        #[cfg(unix)]
+        command.process_group(0);
         let mut child = command
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap_or_else(|e| panic!("spawn {label}: {e}"));
 
-        let stdout_pipe = child.stdout.take();
-        let stderr_pipe = child.stderr.take();
-        let stdout_thread = std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            if let Some(mut pipe) = stdout_pipe {
-                let _ = pipe.read_to_end(&mut buf);
-            }
-            buf
-        });
-        let stderr_thread = std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            if let Some(mut pipe) = stderr_pipe {
-                let _ = pipe.read_to_end(&mut buf);
-            }
-            buf
-        });
+        let stdout_reader = PipeReader::spawn(child.stdout.take().expect("piped stdout"));
+        let stderr_reader = PipeReader::spawn(child.stderr.take().expect("piped stderr"));
 
         let deadline = Instant::now() + timeout;
         let status = loop {
@@ -206,6 +258,7 @@ pub(crate) mod test_child {
                 break Some(status);
             }
             if Instant::now() >= deadline {
+                let _ = kill_process_tree(child.id());
                 let _ = child.kill();
                 let _ = child.wait();
                 break None;
@@ -213,8 +266,28 @@ pub(crate) mod test_child {
             std::thread::sleep(Duration::from_millis(25));
         };
 
-        let stdout = stdout_thread.join().unwrap_or_default();
-        let stderr = stderr_thread.join().unwrap_or_default();
+        let (stdout, stdout_closed) = stdout_reader.finish_bounded(PIPE_DRAIN_GRACE);
+        let (stderr, stderr_closed) = stderr_reader.finish_bounded(PIPE_DRAIN_GRACE);
+        finalize_bounded_output(
+            label,
+            timeout,
+            status,
+            stdout,
+            stdout_closed,
+            stderr,
+            stderr_closed,
+        )
+    }
+
+    fn finalize_bounded_output(
+        label: &str,
+        timeout: Duration,
+        status: Option<std::process::ExitStatus>,
+        stdout: Vec<u8>,
+        stdout_closed: bool,
+        stderr: Vec<u8>,
+        stderr_closed: bool,
+    ) -> Result<Output, String> {
         let Some(status) = status else {
             return Err(format!(
                 "{label} timed out after {}ms\nstdout:\n{}\nstderr:\n{}",
@@ -223,6 +296,13 @@ pub(crate) mod test_child {
                 String::from_utf8_lossy(&stderr),
             ));
         };
+        if !stdout_closed || !stderr_closed {
+            return Err(format!(
+                "{label} pipe drain timed out\nstdout:\n{}\nstderr:\n{}",
+                String::from_utf8_lossy(&stdout),
+                String::from_utf8_lossy(&stderr),
+            ));
+        }
         Ok(Output {
             status,
             stdout,
@@ -253,6 +333,38 @@ pub(crate) mod test_child {
     }
 
     #[test]
+    fn try_run_command_bounded_captures_output() {
+        #[cfg(windows)]
+        let mut command = {
+            let mut cmd = Command::new("cmd");
+            cmd.args(["/C", "echo hello"]);
+            cmd
+        };
+        #[cfg(not(windows))]
+        let mut command = {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", "printf out; printf err >&2"]);
+            cmd
+        };
+        let out = try_run_command_bounded(&mut command, "echo-child", Duration::from_secs(5))
+            .expect("command should succeed");
+        assert!(out.status.success());
+        assert!(!out.stdout.is_empty());
+        let drain_err = finalize_bounded_output(
+            "drain-child",
+            Duration::from_secs(1),
+            Some(out.status),
+            b"partial".to_vec(),
+            false,
+            Vec::new(),
+            true,
+        )
+        .unwrap_err();
+        assert!(drain_err.contains("pipe drain timed out"), "{drain_err}");
+        assert!(drain_err.contains("partial"), "{drain_err}");
+    }
+
+    #[test]
     fn try_run_command_bounded_kills_hung_child() {
         #[cfg(windows)]
         let mut command = {
@@ -262,12 +374,70 @@ pub(crate) mod test_child {
         };
         #[cfg(not(windows))]
         let mut command = {
-            let mut cmd = Command::new("sleep");
-            cmd.arg("5");
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", "sleep 30 & wait"]);
             cmd
         };
         let err = try_run_command_bounded(&mut command, "hung-child", Duration::from_millis(50))
             .unwrap_err();
         assert!(err.contains("hung-child timed out after"), "{err}");
+    }
+
+    #[test]
+    fn pipe_reader_finish_bounded_snapshots_when_pipe_stays_open() {
+        struct BlockingReader {
+            step: u8,
+            ready: mpsc::Sender<()>,
+            release: mpsc::Receiver<()>,
+        }
+        impl Read for BlockingReader {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                match self.step {
+                    0 => {
+                        self.step = 1;
+                        Err(std::io::Error::from(std::io::ErrorKind::Interrupted))
+                    }
+                    1 => {
+                        self.step = 2;
+                        let data = b"partial";
+                        buf[..data.len()].copy_from_slice(data);
+                        Ok(data.len())
+                    }
+                    _ => {
+                        let _ = self.ready.send(());
+                        let _ = self.release.recv_timeout(Duration::from_secs(2));
+                        let _ = self.ready.send(());
+                        Err(std::io::Error::other("forced eof"))
+                    }
+                }
+            }
+        }
+
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let reader = PipeReader::spawn(BlockingReader {
+            step: 0,
+            ready: ready_tx,
+            release: release_rx,
+        });
+        ready_rx.recv().expect("reader should reach blocking read");
+        let started = Instant::now();
+        let (bytes, closed) = reader.finish_bounded(Duration::from_millis(25));
+        assert!(!closed);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(bytes, b"partial");
+        let _ = release_tx.send(());
+        let _ = ready_rx.recv();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn kill_process_tree_terminates_process_group() {
+        let mut command = Command::new("sleep");
+        command.arg("30").process_group(0);
+        let mut child = command.spawn().expect("spawn sleep");
+        assert!(kill_process_tree(child.id()));
+        let status = child.wait().expect("wait killed child");
+        assert!(!status.success());
     }
 }
