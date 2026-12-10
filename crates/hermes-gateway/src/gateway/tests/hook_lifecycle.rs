@@ -1834,10 +1834,20 @@ async fn gateway_hook_error_does_not_break_reset_command() {
         .any(|(_, text)| { text.contains("New conversation") || text.contains("Session reset") }));
 }
 
-struct StartStopFailAdapter;
+struct EdgeAdapter {
+    platform: &'static str,
+    running: bool,
+    messages: Arc<Mutex<Vec<(String, String)>>>,
+}
 
 #[async_trait]
-impl PlatformAdapter for StartStopFailAdapter {
+impl PlatformAdapter for EdgeAdapter {
+    fn platform_name(&self) -> &str {
+        self.platform
+    }
+    fn is_running(&self) -> bool {
+        self.running
+    }
     async fn start(&self) -> Result<(), GatewayError> {
         Err(GatewayError::ConnectionFailed("start boom".into()))
     }
@@ -1846,11 +1856,23 @@ impl PlatformAdapter for StartStopFailAdapter {
     }
     async fn send_message(
         &self,
-        _chat_id: &str,
-        _text: &str,
+        chat_id: &str,
+        text: &str,
         _parse_mode: Option<ParseMode>,
     ) -> Result<(), GatewayError> {
+        self.messages
+            .lock()
+            .unwrap()
+            .push((chat_id.to_string(), text.to_string()));
         Ok(())
+    }
+    async fn add_reaction(
+        &self,
+        _chat_id: &str,
+        _message_id: &str,
+        _emoji: &str,
+    ) -> Result<(), GatewayError> {
+        Err(GatewayError::SendFailed("add failed".into()))
     }
     async fn edit_message(
         &self,
@@ -1860,6 +1882,14 @@ impl PlatformAdapter for StartStopFailAdapter {
     ) -> Result<(), GatewayError> {
         Ok(())
     }
+    async fn remove_reaction(
+        &self,
+        _chat_id: &str,
+        _message_id: &str,
+        _emoji: &str,
+    ) -> Result<(), GatewayError> {
+        Err(GatewayError::SendFailed("remove failed".into()))
+    }
     async fn send_file(
         &self,
         _chat_id: &str,
@@ -1868,20 +1898,47 @@ impl PlatformAdapter for StartStopFailAdapter {
     ) -> Result<(), GatewayError> {
         Ok(())
     }
-    async fn send_image_url(
-        &self,
-        _chat_id: &str,
-        _image_url: &str,
-        _caption: Option<&str>,
-    ) -> Result<(), GatewayError> {
-        Ok(())
+}
+
+fn telegram_incoming(
+    chat_id: &str,
+    user_id: &str,
+    text: &str,
+    message_id: Option<&str>,
+    is_dm: bool,
+) -> IncomingMessage {
+    IncomingMessage {
+        platform: "telegram".into(),
+        chat_id: chat_id.into(),
+        user_id: user_id.into(),
+        text: text.into(),
+        message_id: message_id.map(str::to_string),
+        thread_id: None,
+        is_dm,
     }
-    fn is_running(&self) -> bool {
-        false
-    }
-    fn platform_name(&self) -> &str {
-        "fail"
-    }
+}
+
+async fn gateway_with_test_adapter(
+    session_cfg: SessionConfig,
+    gw_cfg: GatewayConfig,
+) -> (
+    Gateway,
+    Arc<SessionManager>,
+    Arc<Mutex<Vec<(String, String)>>>,
+) {
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let session_mgr = Arc::new(SessionManager::new(session_cfg));
+    let mut dm = DmManager::with_ignore_behavior();
+    dm.authorize_user("user1");
+    let gw = Gateway::new(session_mgr.clone(), dm, gw_cfg);
+    gw.register_adapter(
+        "test",
+        Arc::new(TestAdapter {
+            messages: sent.clone(),
+        }),
+    )
+    .await;
+    (gw, session_mgr, sent)
 }
 
 #[tokio::test]
@@ -1970,12 +2027,10 @@ async fn gateway_core_helpers_lifecycle_policy_profile_and_recovery_edges() {
 
     let events = Arc::new(Mutex::new(Vec::new()));
     let mut hooks = HookRegistry::new();
-    hooks.register_in_process(
-        "on_session_finalize",
-        Arc::new(RecordingHook {
-            seen: events.clone(),
-        }),
-    );
+    let hook = Arc::new(RecordingHook {
+        seen: events.clone(),
+    });
+    hooks.register_in_process("on_session_finalize", hook);
     gw.set_hook_registry(Arc::new(hooks)).await;
     gw.emit_session_finalize(
         "k",
@@ -1998,74 +2053,17 @@ async fn gateway_core_helpers_lifecycle_policy_profile_and_recovery_edges() {
     )
     .await;
 
-    gw.register_adapter("fail", Arc::new(StartStopFailAdapter))
-        .await;
+    gw.register_adapter(
+        "fail",
+        Arc::new(EdgeAdapter {
+            platform: "fail",
+            running: false,
+            messages: Arc::default(),
+        }),
+    )
+    .await;
     assert!(gw.start_all().await.is_err());
     assert!(gw.stop_all().await.is_ok());
-}
-
-struct FailingReactionAdapter {
-    messages: Arc<Mutex<Vec<(String, String)>>>,
-}
-
-#[async_trait]
-impl PlatformAdapter for FailingReactionAdapter {
-    async fn start(&self) -> Result<(), GatewayError> {
-        Ok(())
-    }
-    async fn stop(&self) -> Result<(), GatewayError> {
-        Ok(())
-    }
-    async fn send_message(
-        &self,
-        chat_id: &str,
-        text: &str,
-        _parse_mode: Option<ParseMode>,
-    ) -> Result<(), GatewayError> {
-        self.messages
-            .lock()
-            .unwrap()
-            .push((chat_id.to_string(), text.to_string()));
-        Ok(())
-    }
-    async fn edit_message(
-        &self,
-        _chat_id: &str,
-        _message_id: &str,
-        _text: &str,
-    ) -> Result<(), GatewayError> {
-        Ok(())
-    }
-    async fn send_file(
-        &self,
-        _chat_id: &str,
-        _file_path: &str,
-        _caption: Option<&str>,
-    ) -> Result<(), GatewayError> {
-        Ok(())
-    }
-    async fn add_reaction(
-        &self,
-        _chat_id: &str,
-        _message_id: &str,
-        _emoji: &str,
-    ) -> Result<(), GatewayError> {
-        Err(GatewayError::SendFailed("add failed".into()))
-    }
-    async fn remove_reaction(
-        &self,
-        _chat_id: &str,
-        _message_id: &str,
-        _emoji: &str,
-    ) -> Result<(), GatewayError> {
-        Err(GatewayError::SendFailed("remove failed".into()))
-    }
-    fn is_running(&self) -> bool {
-        true
-    }
-    fn platform_name(&self) -> &str {
-        "telegram"
-    }
 }
 
 #[tokio::test]
@@ -2103,7 +2101,9 @@ async fn routing_methods_policies_reactions_drain_cap_and_quick_aliases() {
     );
     gw.register_adapter(
         "telegram",
-        Arc::new(FailingReactionAdapter {
+        Arc::new(EdgeAdapter {
+            platform: "telegram",
+            running: true,
             messages: sent.clone(),
         }),
     )
@@ -2111,15 +2111,7 @@ async fn routing_methods_policies_reactions_drain_cap_and_quick_aliases() {
     gw.set_message_handler(Arc::new(|_| Box::pin(async { Ok("ok".into()) })))
         .await;
 
-    let pair_dm = IncomingMessage {
-        platform: "telegram".into(),
-        chat_id: "c-pair".into(),
-        user_id: "stranger".into(),
-        text: "hi".into(),
-        message_id: None,
-        thread_id: None,
-        is_dm: true,
-    };
+    let pair_dm = telegram_incoming("c-pair", "stranger", "hi", None, true);
     gw.route_message(&pair_dm).await.unwrap();
     assert!(sent
         .lock()
@@ -2141,28 +2133,12 @@ async fn routing_methods_policies_reactions_drain_cap_and_quick_aliases() {
     };
     policies.insert("discord".into(), discord_policy.clone());
     gw.set_platform_access_policies(policies).await;
-    let disabled_group = IncomingMessage {
-        platform: "telegram".into(),
-        chat_id: "-1001".into(),
-        user_id: "user1".into(),
-        text: "hello".into(),
-        message_id: Some("m1".into()),
-        thread_id: None,
-        is_dm: false,
-    };
+    let disabled_group = telegram_incoming("-1001", "user1", "hello", Some("m1"), false);
     gw.route_message(&disabled_group).await.unwrap();
     gw.warn_fail_closed_default_once("discord", &discord_policy)
         .await;
 
-    let react_dm = IncomingMessage {
-        platform: "telegram".into(),
-        chat_id: "c-react".into(),
-        user_id: "user1".into(),
-        text: "react test".into(),
-        message_id: Some("m2".into()),
-        thread_id: None,
-        is_dm: true,
-    };
+    let react_dm = telegram_incoming("c-react", "user1", "react test", Some("m2"), true);
     gw.route_message(&react_dm).await.unwrap();
 
     for cmd in [
@@ -2176,23 +2152,9 @@ async fn routing_methods_policies_reactions_drain_cap_and_quick_aliases() {
         assert!(gw.resolve_quick_command(cmd).await.unwrap().is_some());
     }
 
-    let gw_drain = Arc::new(Gateway::new(
-        Arc::new(SessionManager::new(SessionConfig::default())),
-        {
-            let mut d = DmManager::with_ignore_behavior();
-            d.authorize_user("user1");
-            d
-        },
-        GatewayConfig::default(),
-    ));
-    gw_drain
-        .register_adapter(
-            "test",
-            Arc::new(TestAdapter {
-                messages: Arc::default(),
-            }),
-        )
-        .await;
+    let (gw_drain, _, _) =
+        gateway_with_test_adapter(SessionConfig::default(), GatewayConfig::default()).await;
+    let gw_drain = Arc::new(gw_drain);
     let gw_ref = gw_drain.clone();
     gw_drain
         .set_message_handler(Arc::new(move |_| {
@@ -2216,31 +2178,20 @@ async fn routing_methods_policies_reactions_drain_cap_and_quick_aliases() {
 
 #[tokio::test]
 async fn routing_send_streaming_compression_background_expiry_and_utf8_edges() {
-    let sent = Arc::new(Mutex::new(Vec::new()));
-    let session_mgr = Arc::new(SessionManager::new(SessionConfig {
-        reset_policy: hermes_config::SessionResetPolicy::Idle { timeout_minutes: 0 },
-        ..SessionConfig::default()
-    }));
-    let mut dm = DmManager::with_ignore_behavior();
-    dm.authorize_user("user1");
     let display = hermes_config::DisplayConfig {
         busy_ack_enabled: Some(false),
         ..Default::default()
     };
-    let gw = Gateway::new(
-        session_mgr.clone(),
-        dm,
+    let (gw, session_mgr, _sent) = gateway_with_test_adapter(
+        SessionConfig {
+            reset_policy: hermes_config::SessionResetPolicy::Idle { timeout_minutes: 0 },
+            ..SessionConfig::default()
+        },
         GatewayConfig {
             streaming_enabled: true,
             display,
             ..GatewayConfig::default()
         },
-    );
-    gw.register_adapter(
-        "test",
-        Arc::new(TestAdapter {
-            messages: sent.clone(),
-        }),
     )
     .await;
 
@@ -2312,32 +2263,16 @@ async fn routing_send_streaming_compression_background_expiry_and_utf8_edges() {
     let stale_gen = SessionGeneration::default();
     gw.set_message_handler_with_context(Arc::new(|_, _| Box::pin(async { Ok("btw-ans".into()) })))
         .await;
-    assert!(gw
-        .handle_background_command(&test_incoming("q"), &comp_key, "q", true, None, &stale_gen)
-        .await
-        .unwrap());
-    assert!(gw
-        .handle_background_command(
-            &test_incoming("q"),
-            &comp_key,
-            "q",
-            true,
-            None,
-            &admitted.generation
-        )
-        .await
-        .unwrap());
-    assert!(gw
-        .handle_background_command(
-            &test_incoming("q"),
-            &comp_key,
-            "q",
-            false,
-            None,
-            &admitted.generation
-        )
-        .await
-        .unwrap());
+    for (btw, gen) in [
+        (true, &stale_gen),
+        (true, &admitted.generation),
+        (false, &admitted.generation),
+    ] {
+        assert!(gw
+            .handle_background_command(&test_incoming("q"), &comp_key, "q", btw, None, gen)
+            .await
+            .unwrap());
+    }
     gw.set_message_handler_with_context(Arc::new(|_, _| {
         Box::pin(async { Err(GatewayError::Platform("fail".into())) })
     }))
@@ -2349,7 +2284,7 @@ async fn routing_send_streaming_compression_background_expiry_and_utf8_edges() {
             "q",
             false,
             None,
-            &admitted.generation
+            &admitted.generation,
         )
         .await
         .unwrap());
@@ -2393,18 +2328,8 @@ async fn routing_send_streaming_compression_background_expiry_and_utf8_edges() {
 
 #[tokio::test]
 async fn slash_command_methods_remaining_arms_and_helpers() {
-    let sent = Arc::new(Mutex::new(Vec::new()));
-    let session_mgr = Arc::new(SessionManager::new(SessionConfig::default()));
-    let mut dm = DmManager::with_ignore_behavior();
-    dm.authorize_user("user1");
-    let gw = Gateway::new(session_mgr.clone(), dm, GatewayConfig::default());
-    gw.register_adapter(
-        "test",
-        Arc::new(TestAdapter {
-            messages: sent.clone(),
-        }),
-    )
-    .await;
+    let (gw, session_mgr, _sent) =
+        gateway_with_test_adapter(SessionConfig::default(), GatewayConfig::default()).await;
 
     assert_eq!(gw.default_tool_progress_for_platform("telegram"), "off");
     assert_eq!(gw.default_tool_progress_for_platform("discord"), "all");

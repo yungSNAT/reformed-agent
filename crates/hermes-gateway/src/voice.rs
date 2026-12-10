@@ -1331,6 +1331,16 @@ mod tests {
         assert!(mistral.to_string().contains("MISTRAL_API_KEY"));
     }
 
+    async fn mount_auth_post_mock(auth: &str, body: &[u8]) -> wiremock::MockServer {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::header("Authorization", auth))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_bytes(body.to_vec()))
+            .mount(&server)
+            .await;
+        server
+    }
+
     #[tokio::test]
     async fn openai_tts_missing_key_and_custom_auth_headers_and_env_restore() {
         {
@@ -1342,15 +1352,7 @@ mod tests {
                 .unwrap_err();
             assert!(err.to_string().contains("OPENAI"));
 
-            let server = wiremock::MockServer::start().await;
-            wiremock::Mock::given(wiremock::matchers::method("POST"))
-                .and(wiremock::matchers::header(
-                    "Authorization",
-                    "Bearer stt-tok",
-                ))
-                .respond_with(wiremock::ResponseTemplate::new(200).set_body_string("ok"))
-                .mount(&server)
-                .await;
+            let server = mount_auth_post_mock("Bearer stt-tok", b"ok").await;
             std::env::set_var("HERMES_CUSTOM_STT_AUTH_HEADER", "Bearer stt-tok");
             let stt_vm = VoiceManager::new(VoiceConfig {
                 stt_provider: SttProvider::Custom(server.uri()),
@@ -1360,17 +1362,7 @@ mod tests {
             std::env::remove_var("HERMES_CUSTOM_STT_AUTH_HEADER");
             assert_eq!(transcript, "ok");
 
-            let tts_server = wiremock::MockServer::start().await;
-            wiremock::Mock::given(wiremock::matchers::method("POST"))
-                .and(wiremock::matchers::header(
-                    "Authorization",
-                    "Bearer tts-tok",
-                ))
-                .respond_with(
-                    wiremock::ResponseTemplate::new(200).set_body_bytes(b"audio".as_slice()),
-                )
-                .mount(&tts_server)
-                .await;
+            let tts_server = mount_auth_post_mock("Bearer tts-tok", b"audio").await;
             std::env::set_var("HERMES_CUSTOM_TTS_AUTH_HEADER", "Bearer tts-tok");
             let audio = vm
                 .handle_voice_output("hello", Some(&TtsProvider::Custom(tts_server.uri())))

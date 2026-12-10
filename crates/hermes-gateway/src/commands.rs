@@ -1310,18 +1310,20 @@ mod tests {
 
     #[test]
     fn test_tools_list_enable_disable() {
-        assert!(matches!(
-            handle_command("/tools"),
-            GatewayCommandResult::ListTools { filter: None }
-        ));
-        assert!(matches!(
-            handle_command("/tools list"),
-            GatewayCommandResult::ListTools { filter: None }
-        ));
-        assert!(matches!(
-            handle_command("/tools list grep"),
-            GatewayCommandResult::ListTools { ref filter } if filter.as_deref() == Some("grep")
-        ));
+        for (command, expected) in [
+            ("/tools", None),
+            ("/tools list", None),
+            ("/tools list grep", Some("grep")),
+            ("/tools my_filter", Some("my_filter")),
+        ] {
+            assert!(
+                matches!(
+                    handle_command(command),
+                    GatewayCommandResult::ListTools { ref filter } if filter.as_deref() == expected
+                ),
+                "{command}"
+            );
+        }
         assert!(matches!(
             handle_command("/tools enable fs_read"),
             GatewayCommandResult::EnableTool { ref name } if name == "fs_read"
@@ -1333,11 +1335,6 @@ mod tests {
         assert!(matches!(
             handle_command("/tools enable"),
             GatewayCommandResult::Reply(ref msg) if msg.contains("Usage")
-        ));
-        assert!(matches!(
-            handle_command("/tools my_filter"),
-            GatewayCommandResult::ListTools { ref filter }
-                if filter.as_deref() == Some("my_filter")
         ));
     }
 
